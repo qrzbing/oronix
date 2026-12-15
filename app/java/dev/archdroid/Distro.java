@@ -251,6 +251,7 @@ final class Distro {
                     "export NIX_REMOTE=\n" +
                     "export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n" +
                     "export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n" +
+                    "export GC_NPROCS=\"${GC_NPROCS:-$(nproc 2>/dev/null || echo 1)}\"\n" +
                     "export PATH=\"/root/.nix-profile/bin:/nix/var/nix/profiles/default/bin:$PATH\"\n");
                 File bashrc = new File(rootfs, "root/.bashrc");
                 if (!bashrc.exists()) {

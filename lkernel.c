@@ -106,6 +106,14 @@ static uintptr_t g_page_size = 4096UL;
 #define K_TCSETS2  0x402c542bU
 #define K_TCSETSW2 0x402c542cU
 #define K_TCSETSF2 0x402c542dU
+#define K_SOL_SOCKET  1
+#define K_SO_PEERCRED 17
+
+struct k_ucred {
+    int32_t  pid;
+    uint32_t uid;
+    uint32_t gid;
+};
 
 struct k_termios {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
@@ -174,7 +182,13 @@ static int g_fake_root = 1;
 static int g_tcgets2_denied;
 static uint32_t g_real_uid;
 static uint32_t g_real_gid;
+static uint32_t g_ruid, g_euid, g_suid, g_fsuid;
+static uint32_t g_rgid, g_egid, g_sgid, g_fsgid;
+#define MAX_VGROUPS 64
+static uint32_t g_vgroups[MAX_VGROUPS] = { 0 };
+static int g_nvgroups = 1;
 static volatile int g_exec_lock;
+static volatile uint64_t g_dethread_owner; /* (pid << 32) | caller_tid while de-threading for execve */
 static uintptr_t g_host_img_lo;
 static uintptr_t g_host_img_hi;
 static uintptr_t g_host_text_lo;
@@ -805,6 +819,88 @@ static uintptr_t parse_hex(const char *s, const char **endp) {
     return v;
 }
 
+static int is_zombie_task(int task_dfd, const char *name) {
+    char spath[32];
+    size_t nl = c_strlen(name);
+    if (nl + 6 > sizeof(spath)) return 0;
+    memcpy(spath, name, nl);
+    memcpy(spath + nl, "/stat", 6);
+    int fd = (int)sc4(__NR_openat, task_dfd, (long)spath, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 1;
+    char buf[256];
+    long n = sc3(__NR_read, fd, (long)buf, sizeof(buf) - 1);
+    sc1(__NR_close, fd);
+    if (n <= 0) return 1;
+    buf[n] = '\0';
+    for (long i = n - 1; i >= 0; i--) {
+        if (buf[i] == ')') return (i + 2 < n && (buf[i + 2] == 'Z' || buf[i + 2] == 'X'));
+    }
+    return 0;
+}
+
+/* proc_task_readdir truncates via next_tid() when a sibling exits mid-scan; check exact nr_threads. */
+static int proc_nr_threads(void) {
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/status", O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    char buf[2048];
+    long n = sc3(__NR_read, fd, (long)buf, sizeof(buf) - 1);
+    sc1(__NR_close, fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    for (long i = 0; i + 9 < n; i++) {
+        if ((i == 0 || buf[i - 1] == '\n') && c_strncmp(buf + i, "Threads:", 8) == 0) {
+            long j = i + 8;
+            while (j < n && (buf[j] == ' ' || buf[j] == '\t')) j++;
+            int cnt = 0;
+            while (j < n && buf[j] >= '0' && buf[j] <= '9') cnt = cnt * 10 + (buf[j++] - '0');
+            return cnt;
+        }
+    }
+    return 0;
+}
+
+/* Kernel execve() terminates sibling threads before replacing VM; userspace execve() must do the same.
+ * SIGSYS stays unmasked everywhere (SA_NODEFER), so tgkill(SIGSYS) wakes even blocked siblings cleanly. */
+static void dethread_siblings(void) {
+    long pid = sc0(__NR_getpid);
+    long self = sc0(__NR_gettid);
+    uint64_t owner = ((uint64_t)(uint32_t)pid << 32) | (uint32_t)self;
+    __atomic_store_n(&g_dethread_owner, owner, __ATOMIC_RELEASE);
+    struct k_timespec ts = { 0, 1000000L };
+    for (int round = 0; round < 500; round++) {
+        int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+        if (dfd < 0) break;
+        int alive = 0, leader_zombie = 0, send = (round == 0 || (round & 3) == 0);
+        char dbuf[4096];
+        for (;;) {
+            long n = sc3(__NR_getdents64, dfd, (long)dbuf, sizeof(dbuf));
+            if (n <= 0) break;
+            for (long pos = 0; pos < n; ) {
+                struct linux_dirent64 *d = (struct linux_dirent64 *)(dbuf + pos);
+                if (d->d_name[0] >= '1' && d->d_name[0] <= '9') {
+                    long tid = 0;
+                    for (const char *s = d->d_name; *s >= '0' && *s <= '9'; s++) tid = tid * 10 + (*s - '0');
+                    if (tid == self) {
+                        /* current thread */
+                    } else if (tid == pid && is_zombie_task(dfd, d->d_name)) {
+                        leader_zombie = 1;
+                    } else {
+                        /* Count even -ESRCH entries since a dying sibling can truncate proc_task_readdir */
+                        if (send) (void)sc3(__NR_tgkill, pid, tid, SIGSYS);
+                        alive++;
+                    }
+                }
+                pos += d->d_reclen;
+            }
+        }
+        sc1(__NR_close, dfd);
+        int expect = (self == pid || !leader_zombie) ? 1 : 2;
+        if (alive == 0 && proc_nr_threads() <= expect) break;
+        if (round < 4) (void)sc0(__NR_sched_yield);
+        else (void)sc2(__NR_nanosleep, (long)&ts, 0);
+    }
+}
+
 static void unmap_guest_memory(void) {
     int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) return;
@@ -934,8 +1030,10 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
         argv_ptrs[i] = sp;
     }
 
-    uint64_t uid = g_fake_root ? 0 : (uint64_t)sc0(__NR_getuid);
-    uint64_t gid = g_fake_root ? 0 : (uint64_t)sc0(__NR_getgid);
+    uint64_t ruid = g_fake_root ? g_ruid : (uint64_t)sc0(__NR_getuid);
+    uint64_t euid = g_fake_root ? g_euid : ruid;
+    uint64_t rgid = g_fake_root ? g_rgid : (uint64_t)sc0(__NR_getgid);
+    uint64_t egid = g_fake_root ? g_egid : rgid;
 
     uint64_t auxv[36];
     int ai = 0;
@@ -947,10 +1045,10 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
     PUSH_AUX(AT_BASE, interp_bias);
     PUSH_AUX(AT_FLAGS, 0);
     PUSH_AUX(AT_ENTRY, main_elf->entry);
-    PUSH_AUX(AT_UID, uid);
-    PUSH_AUX(AT_EUID, uid);
-    PUSH_AUX(AT_GID, gid);
-    PUSH_AUX(AT_EGID, gid);
+    PUSH_AUX(AT_UID, ruid);
+    PUSH_AUX(AT_EUID, euid);
+    PUSH_AUX(AT_GID, rgid);
+    PUSH_AUX(AT_EGID, egid);
     PUSH_AUX(AT_SECURE, 0);
     PUSH_AUX(AT_RANDOM, rand_addr);
     PUSH_AUX(AT_EXECFN, execfn_addr);
@@ -1089,6 +1187,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
 
     if (unmap_old) {
         if (committed) *committed = 1;
+        dethread_siblings();
         unmap_guest_memory();
         close_cloexec_fds();
         reset_guest_signals();
@@ -1211,6 +1310,10 @@ static long host_linkat_or_copy(const char *src, const char *dst, long flags) {
 
 static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t bufsiz,
                               char *host, char *vpath) {
+    /* Linux allows readlinkat(O_PATH|O_NOFOLLOW fd, "", ...) since 2.6.39 (used by systemd-tmpfiles) */
+    if (path && path[0] == '\0') {
+        return sc4(__NR_readlinkat, dirfd, (long)"", (long)buf, (long)bufsiz);
+    }
     int rc = resolve_guest_path(dirfd, path, 0, host, PATH_MAX_LEN, vpath, PATH_MAX_LEN);
     if (rc < 0) return rc;
 
@@ -1348,6 +1451,7 @@ static int __attribute__((noinline)) call_with_stack(uintptr_t new_sp, int (*fn)
 static void __attribute__((noinline, noreturn)) finish_exec_on_host(void *p, uint64_t saved_mask) {
     struct exec_on_host_args *a = (struct exec_on_host_args *)p;
     uintptr_t entry = a->entry, sp = a->sp;
+    __atomic_store_n(&g_dethread_owner, 0, __ATOMIC_RELEASE);
     __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
     /* Restore main-thread SIGSYS altstack (clone(CLONE_VM) cleared it in worker-thread parents) */
     stack_t ss;
@@ -1368,6 +1472,7 @@ static int exec_host_and_enter(void *p) {
     int rc = exec_on_host_thunk(a);
     if (rc < 0) {
         int committed = a->committed;
+        __atomic_store_n(&g_dethread_owner, 0, __ATOMIC_RELEASE);
         __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
         if (committed) sc1(__NR_exit_group, 127);
         return rc;
@@ -1390,7 +1495,22 @@ static long host_open_with_proc_fallback(const char *hpath, long flags, long mod
     return r;
 }
 
-static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
+static long vcred_setres(int priv, uint32_t *r, uint32_t *e, uint32_t *s, uint32_t *fs,
+                         uint32_t nr, uint32_t ne, uint32_t ns) {
+    const uint32_t NO = (uint32_t)-1;
+    if (!priv) {
+        if (nr != NO && nr != *r && nr != *e && nr != *s) return -EPERM;
+        if (ne != NO && ne != *r && ne != *e && ne != *s) return -EPERM;
+        if (ns != NO && ns != *r && ns != *e && ns != *s) return -EPERM;
+    }
+    if (nr != NO) *r = nr;
+    if (ne != NO) *e = ne;
+    if (ns != NO) *s = ns;
+    *fs = *e;
+    return 0;
+}
+
+static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, void *ucontext) {
     (void)sig;
     (void)info;
     ucontext_t *uc = (ucontext_t *)ucontext;
@@ -1623,12 +1743,14 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_chmod: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a2);
+        if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
         break;
     }
 #endif
     case __NR_fchmodat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a3);
+        if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
         break;
     }
 #if defined(__NR_chown) || defined(__NR_lchown)
@@ -1715,7 +1837,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         break;
     }
     case __NR_chroot: {
-        if (!g_fake_root) { ret = -EPERM; break; }
+        if (!g_fake_root || g_euid != 0) { ret = -EPERM; break; }
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         if (rc < 0) { ret = rc; break; }
         struct stat st;
@@ -1778,6 +1900,15 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_connect:
     case __NR_bind:
         ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1);
+        break;
+    case __NR_getsockopt:
+        ret = sc5(__NR_getsockopt, a1, a2, a3, a4, a5);
+        if (ret == 0 && g_fake_root && a2 == K_SOL_SOCKET && a3 == K_SO_PEERCRED &&
+            a4 && a5 && *(uint32_t *)a5 >= sizeof(struct k_ucred)) {
+            struct k_ucred *cr = (struct k_ucred *)a4;
+            if (cr->uid == g_real_uid) cr->uid = 0;
+            if (cr->gid == g_real_gid) cr->gid = 0;
+        }
         break;
     case __NR_ioctl: {
         uint32_t cmd = (uint32_t)a2;
@@ -1942,37 +2073,107 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         break;
     }
 
-    /* --- Fake root identity (optional, default on for apk/pacman) --- */
-    case __NR_getuid:
-    case __NR_geteuid:
-    case __NR_getgid:
-    case __NR_getegid:
-        ret = g_fake_root ? 0 : sc0(nr);
-        break;
+    /* --- Fake root identity with virtual cred tracking (needed by sshd permanently_set_uid) --- */
+    case __NR_getuid:  ret = g_fake_root ? (long)g_ruid : sc0(nr); break;
+    case __NR_geteuid: ret = g_fake_root ? (long)g_euid : sc0(nr); break;
+    case __NR_getgid:  ret = g_fake_root ? (long)g_rgid : sc0(nr); break;
+    case __NR_getegid: ret = g_fake_root ? (long)g_egid : sc0(nr); break;
     case __NR_getresuid:
     case __NR_getresgid:
         if (g_fake_root) {
-            if (a1) *(uint32_t *)a1 = 0;
-            if (a2) *(uint32_t *)a2 = 0;
-            if (a3) *(uint32_t *)a3 = 0;
+            int u = (nr == __NR_getresuid);
+            if (a1) *(uint32_t *)a1 = u ? g_ruid : g_rgid;
+            if (a2) *(uint32_t *)a2 = u ? g_euid : g_egid;
+            if (a3) *(uint32_t *)a3 = u ? g_suid : g_sgid;
             ret = 0;
         } else {
             ret = sc3(nr, a1, a2, a3);
         }
         break;
     case __NR_setuid:
-    case __NR_setgid:
+    case __NR_setgid: {
+        if (!g_fake_root) { ret = sc1(nr, a1); break; }
+        uint32_t v = (uint32_t)a1;
+        if (v == (uint32_t)-1) { ret = -EINVAL; break; }
+        int priv = (g_euid == 0);
+        uint32_t *r = (nr == __NR_setuid) ? &g_ruid : &g_rgid;
+        uint32_t *e = (nr == __NR_setuid) ? &g_euid : &g_egid;
+        uint32_t *s = (nr == __NR_setuid) ? &g_suid : &g_sgid;
+        uint32_t *fs = (nr == __NR_setuid) ? &g_fsuid : &g_fsgid;
+        if (priv) { *r = *e = *s = *fs = v; ret = 0; }
+        else if (v == *r || v == *s) { *e = *fs = v; ret = 0; }
+        else ret = -EPERM;
+        break;
+    }
     case __NR_setreuid:
-    case __NR_setregid:
+    case __NR_setregid: {
+        if (!g_fake_root) { ret = sc2(nr, a1, a2); break; }
+        const uint32_t NO = (uint32_t)-1;
+        uint32_t rv = (uint32_t)a1, ev = (uint32_t)a2;
+        uint32_t *r = (nr == __NR_setreuid) ? &g_ruid : &g_rgid;
+        uint32_t *e = (nr == __NR_setreuid) ? &g_euid : &g_egid;
+        uint32_t *s = (nr == __NR_setreuid) ? &g_suid : &g_sgid;
+        uint32_t *fs = (nr == __NR_setreuid) ? &g_fsuid : &g_fsgid;
+        if (g_euid != 0 && ((rv != NO && rv != *r && rv != *e) || (ev != NO && ev != *r && ev != *e && ev != *s))) {
+            ret = -EPERM;
+        } else {
+            uint32_t old_r = *r;
+            if (rv != NO) *r = rv;
+            if (ev != NO) *e = ev;
+            if (rv != NO || (ev != NO && ev != old_r)) *s = *e;
+            *fs = *e;
+            ret = 0;
+        }
+        break;
+    }
     case __NR_setresuid:
+        ret = g_fake_root
+            ? vcred_setres(g_euid == 0, &g_ruid, &g_euid, &g_suid, &g_fsuid, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3)
+            : sc3(nr, a1, a2, a3);
+        break;
     case __NR_setresgid:
+        ret = g_fake_root
+            ? vcred_setres(g_euid == 0, &g_rgid, &g_egid, &g_sgid, &g_fsgid, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3)
+            : sc3(nr, a1, a2, a3);
+        break;
+    case __NR_getgroups:
+        if (!g_fake_root) {
+            ret = sc2(nr, a1, a2);
+        } else if ((int)a1 == 0) {
+            ret = g_nvgroups;
+        } else if ((int)a1 < 0 || (int)a1 < g_nvgroups) {
+            ret = -EINVAL;
+        } else {
+            if (g_nvgroups > 0) memcpy((void *)a2, g_vgroups, (size_t)g_nvgroups * sizeof(uint32_t));
+            ret = g_nvgroups;
+        }
+        break;
     case __NR_setgroups:
-        ret = g_fake_root ? 0 : sc3(nr, a1, a2, a3);
+        if (!g_fake_root) {
+            ret = sc2(nr, a1, a2);
+        } else if (g_euid != 0) {
+            ret = -EPERM;
+        } else if ((size_t)a1 > MAX_VGROUPS) {
+            ret = -EINVAL;
+        } else {
+            if (a1 > 0) memcpy(g_vgroups, (const void *)a2, (size_t)a1 * sizeof(uint32_t));
+            g_nvgroups = (int)a1;
+            ret = 0;
+        }
         break;
 #ifdef __NR_setfsuid
     case __NR_setfsuid:
     case __NR_setfsgid:
-        ret = g_fake_root ? 0 : -ENOSYS;
+        if (!g_fake_root) { ret = -ENOSYS; break; }
+        {
+            uint32_t v = (uint32_t)a1;
+            uint32_t *fs = (nr == __NR_setfsuid) ? &g_fsuid : &g_fsgid;
+            uint32_t *r = (nr == __NR_setfsuid) ? &g_ruid : &g_rgid;
+            uint32_t *e = (nr == __NR_setfsuid) ? &g_euid : &g_egid;
+            uint32_t *s = (nr == __NR_setfsuid) ? &g_suid : &g_sgid;
+            ret = (long)*fs;
+            if (v != (uint32_t)-1 && (g_euid == 0 || v == *r || v == *e || v == *s || v == *fs)) *fs = v;
+        }
         break;
 #endif
     /* Harmless syscalls that Android Zygote seccomp may trap with RET_TRAP (higher priority than our RET_ERRNO) */
@@ -1983,6 +2184,12 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_io_uring_setup:
     case __NR_io_uring_enter:
     case __NR_io_uring_register:
+#ifdef __NR_fanotify_init
+    case __NR_fanotify_init:
+#endif
+#ifdef __NR_fanotify_mark
+    case __NR_fanotify_mark:
+#endif
 #ifdef __NR_set_robust_list
     case __NR_set_robust_list:
 #endif
@@ -2013,6 +2220,11 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         } else {
             ret = sc3(__NR_dup3, a1, a2, 0);
         }
+        break;
+#endif
+#ifdef __NR_pause
+    case __NR_pause:
+        ret = sc5(__NR_ppoll, 0, 0, 0, 0, 8);
         break;
 #endif
 #ifdef __NR_poll
@@ -2103,6 +2315,18 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
 #elif defined(__aarch64__)
     uc->uc_mcontext.regs[0] = (uint64_t)ret;
 #endif
+}
+
+/* Tiny wrapper so sibling threads killed during execve() exit using minimal stack space */
+static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
+    uint64_t owner = __atomic_load_n(&g_dethread_owner, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(owner != 0, 0) &&
+        (uint32_t)sc0(__NR_getpid) == (uint32_t)(owner >> 32) &&
+        (uint32_t)sc0(__NR_gettid) != (uint32_t)owner) {
+        sc1(__NR_exit, 0);
+    }
+    if (__builtin_expect(info && info->si_code != SYS_SECCOMP, 0)) return;
+    sigsys_dispatch(sig, info, ucontext);
 }
 
 #if defined(__x86_64__)
@@ -2236,7 +2460,7 @@ static void install_seccomp_and_sigsys(void) {
         __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
         __NR_getresuid, __NR_getresgid,
         __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
-        __NR_setresuid, __NR_setresgid, __NR_setgroups,
+        __NR_setresuid, __NR_setresgid, __NR_getgroups, __NR_setgroups,
     };
 
     uint32_t lo_hi = (uint32_t)(g_host_text_lo >> 32);
@@ -2305,6 +2529,15 @@ static void install_seccomp_and_sigsys(void) {
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETS2, 3, 0);
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSW2, 2, 0);
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSF2, 1, 0);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+
+    /* Trap getsockopt only for SOL_SOCKET/SO_PEERCRED (e.g. tmux getpeereid check) */
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getsockopt, 0, 6);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_SOL_SOCKET, 0, 2);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2]));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_SO_PEERCRED, 1, 0);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
 

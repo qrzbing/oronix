@@ -31,7 +31,9 @@ EOF
 cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #define _GNU_SOURCE
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
@@ -71,6 +73,18 @@ static void *spawn_worker(void *arg) {
     assert(cp > 0 && waitpid(cp, &st2, 0) == cp);
     assert(WIFEXITED(st2) && WEXITSTATUS(st2) == 42);
     return (void *)1L;
+}
+
+static void *sleep_worker(void *arg) {
+    (void)arg;
+    for (;;) pause();
+}
+
+static void *exec_from_worker(void *arg) {
+    (void)arg;
+    char *a[] = { "/bin/guest_check", "--child", NULL };
+    execv("/bin/guest_check", a);
+    _exit(127);
 }
 
 int main(int argc, char **argv) {
@@ -140,6 +154,13 @@ int main(int argc, char **argv) {
     assert(symlink("/nonexistent-target", "/tmp/dangling") == 0);
     assert(lchown("/tmp/dangling", 0, 0) == 0);
 
+    /* 3a. Empty-path readlinkat on O_PATH|O_NOFOLLOW symlink fd (systemd-tmpfiles) */
+    int lfd = open("/tmp/abs_link", O_PATH | O_NOFOLLOW);
+    assert(lfd >= 0);
+    char lbuf[64] = {0};
+    assert(readlinkat(lfd, "", lbuf, sizeof(lbuf) - 1) == 15 && strcmp(lbuf, "/etc/os-release") == 0);
+    close(lfd);
+
     /* 3b. Long AF_UNIX socket (>108B host path via /proc/self/fd/<dirfd>/<base>) + chroot("/") */
     char longdir[128] = "/tmp/";
     memset(longdir + 5, 'u', 85);
@@ -157,8 +178,33 @@ int main(int argc, char **argv) {
     assert(connect(cli, (struct sockaddr *)&un, sizeof(un)) == 0);
     int acc = accept(srv, NULL, NULL);
     assert(acc >= 0);
+    struct ucred cred = { .pid = -1, .uid = 99999, .gid = 99999 };
+    socklen_t clen = sizeof(cred);
+    assert(getsockopt(acc, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0);
+    assert(cred.pid == getpid() && cred.uid == 0 && cred.gid == 0);
     close(acc); close(cli); close(srv);
     assert(chroot("/") == 0);
+
+    /* 3b2. Virtual supplementary groups + permanent privilege drop (sshd permanently_set_uid) */
+    gid_t grps[8] = {0};
+    assert(getgroups(8, grps) == 1 && grps[0] == 0);
+    pid_t cpid = fork();
+    if (cpid == 0) {
+        gid_t g1 = 65534;
+        assert(setgroups(1, &g1) == 0);
+        assert(setresgid(65534, 65534, 65534) == 0);
+        assert(setresuid(65534, 65534, 65534) == 0);
+        assert(getuid() == 65534 && geteuid() == 65534 && getgid() == 65534 && getegid() == 65534);
+        assert(setgid(0) == -1 && errno == EPERM);
+        assert(setegid(0) == -1 && errno == EPERM);
+        assert(setuid(0) == -1 && errno == EPERM);
+        assert(seteuid(0) == -1 && errno == EPERM);
+        assert(setgroups(0, NULL) == -1 && errno == EPERM);
+        assert(chroot("/") == -1 && errno == EPERM);
+        _exit(0);
+    }
+    int cst = 0;
+    assert(cpid > 0 && waitpid(cpid, &cst, 0) == cpid && WIFEXITED(cst) && WEXITSTATUS(cst) == 0);
 
     /* 3c. rt_sigprocmask must persist across SIGSYS/rt_sigreturn, while never blocking SIGSYS */
     sigset_t sset, sold;
@@ -204,6 +250,26 @@ int main(int argc, char **argv) {
     void *sp_res = NULL;
     assert(pthread_create(&sp_th, NULL, spawn_worker, NULL) == 0);
     assert(pthread_join(sp_th, &sp_res) == 0 && (long)sp_res == 1L);
+
+    /* 4c. Multithreaded execve() without fork() (main thread & worker thread; Node process.execve / nix shell) */
+    for (int iter = 0; iter < 5; iter++) for (int mode = 0; mode < 2; mode++) {
+        pid_t mp = fork();
+        if (mp == 0) {
+            pthread_t sl[6];
+            for (int i = 0; i < 6; i++) assert(pthread_create(&sl[i], NULL, sleep_worker, NULL) == 0);
+            if (mode == 0) {
+                char *a[] = { "/bin/guest_check", "--child", NULL };
+                execv("/bin/guest_check", a);
+                _exit(127);
+            } else {
+                pthread_t ew;
+                assert(pthread_create(&ew, NULL, exec_from_worker, NULL) == 0);
+                for (;;) pause();
+            }
+        }
+        int mst = 0;
+        assert(mp > 0 && waitpid(mp, &mst, 0) == mp && WIFEXITED(mst) && WEXITSTATUS(mst) == 42);
+    }
 
     /* 5. Real pthread_create (untrapped hot clone!) + concurrent trapped openat */
     pthread_t th[4];
