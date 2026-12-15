@@ -12,15 +12,26 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/ucontext.h>
+#if defined(__x86_64__)
 #include <asm/unistd_64.h>
 #include <asm/prctl.h>
+#define TARGET_ELF_MACHINE EM_X86_64
+#define TARGET_AUDIT_ARCH  AUDIT_ARCH_X86_64
+_Static_assert(offsetof(struct stat, st_uid) == 28 && offsetof(struct stat, st_gid) == 32,
+               "x86_64 kernel struct stat layout mismatch");
+#elif defined(__aarch64__)
+#include <asm/unistd.h>
+#define TARGET_ELF_MACHINE EM_AARCH64
+#define TARGET_AUDIT_ARCH  AUDIT_ARCH_AARCH64
+_Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_gid) == 28,
+               "aarch64 kernel struct stat layout mismatch");
+#else
+#error "Unsupported architecture: only x86_64 and aarch64 are supported"
+#endif
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <linux/stat.h>
-
-_Static_assert(offsetof(struct stat, st_uid) == 28 && offsetof(struct stat, st_gid) == 32,
-               "x86_64 kernel struct stat layout mismatch");
 
 #ifndef SA_RESTORER
 #define SA_RESTORER 0x04000000
@@ -41,7 +52,11 @@ _Static_assert(offsetof(struct stat, st_uid) == 28 && offsetof(struct stat, st_g
 #define SYS_SECCOMP 1
 #endif
 #ifndef __NR_rseq
+#if defined(__aarch64__)
+#define __NR_rseq 293
+#else
 #define __NR_rseq 334
+#endif
 #endif
 #ifndef __NR_clone3
 #define __NR_clone3 435
@@ -59,8 +74,6 @@ _Static_assert(offsetof(struct stat, st_uid) == 28 && offsetof(struct stat, st_g
 #define SYS_seccomp __NR_seccomp
 #endif
 
-#define PAGE_SIZE 4096UL
-#define PAGE_MASK (~(PAGE_SIZE - 1UL))
 #define PATH_MAX_LEN 4096
 #define MAX_SYMLINKS 40
 #define HOST_ARENA_SIZE (1024UL * 1024UL)
@@ -68,6 +81,8 @@ _Static_assert(offsetof(struct stat, st_uid) == 28 && offsetof(struct stat, st_g
 #define STAGE_OFFSET ALTSTACK_SIZE
 #define STAGE_SIZE (HOST_ARENA_SIZE - ALTSTACK_SIZE)
 #define GUEST_STACK_SIZE (8UL * 1024UL * 1024UL)
+
+static uintptr_t g_page_size = 4096UL;
 
 struct k_timespec {
     long tv_sec;
@@ -99,9 +114,9 @@ struct linux_dirent64 {
     char     d_name[];
 };
 
-extern char __executable_start[];
-extern char _etext[];
-extern char _end[];
+extern char __executable_start[] __attribute__((visibility("hidden")));
+extern char _etext[] __attribute__((visibility("hidden")));
+extern char _end[] __attribute__((visibility("hidden")));
 
 static char g_rootfs[PATH_MAX_LEN];
 static size_t g_rootfs_len;
@@ -118,8 +133,9 @@ static uint8_t *g_host_arena;
 static uintptr_t g_orig_brk;
 static unsigned long g_vdso_ehdr;
 
-/* --- Raw x86_64 syscalls (execute inside host text range -> BPF allows) --- */
+/* --- Raw syscalls (execute inside host text range -> BPF allows) --- */
 
+#if defined(__x86_64__)
 static inline long sc0(long nr) {
     long ret;
     __asm__ volatile("syscall" : "=a"(ret) : "a"(nr) : "rcx", "r11", "memory");
@@ -170,6 +186,90 @@ static inline long sc6(long nr, long a1, long a2, long a3, long a4, long a5, lon
                      : "rcx", "r11", "memory");
     return ret;
 }
+
+static inline void cpu_relax(void) { __asm__ volatile("pause" ::: "memory"); }
+static inline void reset_guest_tls(void) { (void)sc2(__NR_arch_prctl, ARCH_SET_FS, 0); }
+static inline void flush_icache(uintptr_t start, uintptr_t end) { (void)start; (void)end; }
+
+#elif defined(__aarch64__)
+static inline long sc0(long nr) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0");
+    __asm__ volatile("svc #0" : "=r"(x0) : "r"(x8) : "memory");
+    return x0;
+}
+
+static inline long sc1(long nr, long a1) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a1;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory");
+    return x0;
+}
+
+static inline long sc2(long nr, long a1, long a2) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
+    return x0;
+}
+
+static inline long sc3(long nr, long a1, long a2, long a3) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    register long x2 __asm__("x2") = a3;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    return x0;
+}
+
+static inline long sc4(long nr, long a1, long a2, long a3, long a4) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    register long x2 __asm__("x2") = a3;
+    register long x3 __asm__("x3") = a4;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
+    return x0;
+}
+
+static inline long sc5(long nr, long a1, long a2, long a3, long a4, long a5) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    register long x2 __asm__("x2") = a3;
+    register long x3 __asm__("x3") = a4;
+    register long x4 __asm__("x4") = a5;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4) : "memory");
+    return x0;
+}
+
+static inline long sc6(long nr, long a1, long a2, long a3, long a4, long a5, long a6) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    register long x2 __asm__("x2") = a3;
+    register long x3 __asm__("x3") = a4;
+    register long x4 __asm__("x4") = a5;
+    register long x5 __asm__("x5") = a6;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+    return x0;
+}
+
+static inline void cpu_relax(void) { __asm__ volatile("yield" ::: "memory"); }
+static inline void reset_guest_tls(void) { __asm__ volatile("msr tpidr_el0, xzr" ::: "memory"); }
+
+static inline void flush_icache(uintptr_t start, uintptr_t end) {
+    for (uintptr_t p = start & ~15UL; p < end; p += 16) {
+        __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+    }
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (uintptr_t p = start & ~15UL; p < end; p += 16) {
+        __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
+    }
+    __asm__ volatile("dsb ish\nisb" ::: "memory");
+}
+#endif
 
 /* --- Freestanding helpers (no libc, no TLS) --- */
 
@@ -239,8 +339,8 @@ static void die(const char *msg, long err) {
     __builtin_unreachable();
 }
 
-static uintptr_t page_down(uintptr_t v) { return v & PAGE_MASK; }
-static uintptr_t page_up(uintptr_t v) { return (v + PAGE_SIZE - 1UL) & PAGE_MASK; }
+static uintptr_t page_down(uintptr_t v) { return v & ~(g_page_size - 1UL); }
+static uintptr_t page_up(uintptr_t v) { return (v + g_page_size - 1UL) & ~(g_page_size - 1UL); }
 
 static long pread_all(int fd, void *buf, size_t n, uint64_t off) {
     uint8_t *p = (uint8_t *)buf;
@@ -470,7 +570,7 @@ static int load_elf_file(int fd, struct loaded_elf *out) {
     if (pread_all(fd, &eh, sizeof(eh), 0) != (long)sizeof(eh)) return -ENOEXEC;
     if (eh.e_ident[EI_MAG0] != ELFMAG0 || eh.e_ident[EI_MAG1] != ELFMAG1 ||
         eh.e_ident[EI_MAG2] != ELFMAG2 || eh.e_ident[EI_MAG3] != ELFMAG3 ||
-        eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_machine != EM_X86_64)
+        eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_machine != TARGET_ELF_MACHINE)
         return -ENOEXEC;
     if (eh.e_type != ET_EXEC && eh.e_type != ET_DYN) return -ENOEXEC;
     if (eh.e_phnum == 0 || eh.e_phnum > 64 || eh.e_phentsize != sizeof(Elf64_Phdr))
@@ -546,6 +646,7 @@ static int load_elf_file(int fd, struct loaded_elf *out) {
                 }
                 long mp = sc3(__NR_mprotect, (long)seg_start, (long)flen, final_prot);
                 if (mp < 0) return (int)mp;
+                if (final_prot & PROT_EXEC) flush_icache(seg_start, seg_start + flen);
                 need_zero_tail = 0;
             }
             if (need_zero_tail) {
@@ -723,7 +824,7 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
     PUSH_AUX(AT_PHDR, main_elf->phdr_addr);
     PUSH_AUX(AT_PHENT, main_elf->phent);
     PUSH_AUX(AT_PHNUM, main_elf->phnum);
-    PUSH_AUX(AT_PAGESZ, PAGE_SIZE);
+    PUSH_AUX(AT_PAGESZ, g_page_size);
     PUSH_AUX(AT_BASE, interp_bias);
     PUSH_AUX(AT_FLAGS, 0);
     PUSH_AUX(AT_ENTRY, main_elf->entry);
@@ -862,7 +963,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     if (pread_all(fd, &probe_eh, sizeof(probe_eh), 0) != (long)sizeof(probe_eh) ||
         probe_eh.e_ident[EI_MAG0] != ELFMAG0 || probe_eh.e_ident[EI_MAG1] != ELFMAG1 ||
         probe_eh.e_ident[EI_MAG2] != ELFMAG2 || probe_eh.e_ident[EI_MAG3] != ELFMAG3 ||
-        probe_eh.e_ident[EI_CLASS] != ELFCLASS64 || probe_eh.e_machine != EM_X86_64) {
+        probe_eh.e_ident[EI_CLASS] != ELFCLASS64 || probe_eh.e_machine != TARGET_ELF_MACHINE) {
         sc1(__NR_close, fd);
         return -ENOEXEC;
     }
@@ -871,7 +972,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         unmap_guest_memory();
         close_cloexec_fds();
         reset_guest_signals();
-        (void)sc2(__NR_arch_prctl, ARCH_SET_FS, 0);
+        reset_guest_tls();
     }
 
     struct loaded_elf main_elf;
@@ -1016,8 +1117,8 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     (void)sig;
     (void)info;
     ucontext_t *uc = (ucontext_t *)ucontext;
+#if defined(__x86_64__)
     greg_t *g = uc->uc_mcontext.gregs;
-
     long nr = g[REG_RAX];
     long a1 = g[REG_RDI];
     long a2 = g[REG_RSI];
@@ -1025,34 +1126,52 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     long a4 = g[REG_R10];
     long a5 = g[REG_R8];
     long a6 = g[REG_R9];
+    uintptr_t pc = (uintptr_t)g[REG_RIP];
+#elif defined(__aarch64__)
+    long nr = (long)uc->uc_mcontext.regs[8];
+    long a1 = (long)uc->uc_mcontext.regs[0];
+    long a2 = (long)uc->uc_mcontext.regs[1];
+    long a3 = (long)uc->uc_mcontext.regs[2];
+    long a4 = (long)uc->uc_mcontext.regs[3];
+    long a5 = (long)uc->uc_mcontext.regs[4];
+    long a6 = (long)uc->uc_mcontext.regs[5];
+    uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+#endif
     (void)a6;
     long ret = -ENOSYS;
     char p1[PATH_MAX_LEN];
     char p2[PATH_MAX_LEN];
 
     /* Guard against infinite recursion if Android's own Zygote seccomp traps a host syscall */
-    uintptr_t rip = (uintptr_t)g[REG_RIP];
-    if (rip >= g_host_text_lo && rip < g_host_text_hi) {
+    if (pc >= g_host_text_lo && pc < g_host_text_hi) {
         write_str(2, "lkernel: host syscall blocked by parent seccomp nr=");
         write_num(2, nr);
         write_str(2, "\n");
+#if defined(__x86_64__)
         g[REG_RAX] = -ENOSYS;
+#elif defined(__aarch64__)
+        uc->uc_mcontext.regs[0] = (uint64_t)-ENOSYS;
+#endif
         return;
     }
 
     switch (nr) {
     /* --- Open / Create --- */
+#ifdef __NR_open
     case __NR_open: {
         int follow = !((a2 & (O_NOFOLLOW | O_CREAT)) == (O_NOFOLLOW | O_CREAT) || (a2 & O_NOFOLLOW));
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, follow, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_openat, AT_FDCWD, (long)p1, a2, a3);
         break;
     }
+#endif
+#ifdef __NR_creat
     case __NR_creat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_openat, AT_FDCWD, (long)p1, O_CREAT | O_WRONLY | O_TRUNC, a2);
         break;
     }
+#endif
     case __NR_openat: {
         int follow = !(a3 & O_NOFOLLOW);
         int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
@@ -1061,18 +1180,22 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     }
 
     /* --- Stat / Access (always forward via modern *at syscalls allowed by Android Zygote seccomp) --- */
+#ifdef __NR_stat
     case __NR_stat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0);
         if (ret == 0) patch_fake_stat((void *)a2);
         break;
     }
+#endif
+#ifdef __NR_lstat
     case __NR_lstat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW);
         if (ret == 0) patch_fake_stat((void *)a2);
         break;
     }
+#endif
     case __NR_fstat:
         ret = sc2(__NR_fstat, a1, a2);
         if (ret == 0) patch_fake_stat((void *)a2);
@@ -1099,11 +1222,13 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         if (ret == 0) patch_fake_statx((void *)a5);
         break;
     }
+#ifdef __NR_access
     case __NR_access: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a2);
         break;
     }
+#endif
     case __NR_faccessat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3);
@@ -1117,28 +1242,34 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     }
 
     /* --- Readlink / Symlink / Link / Rename / Unlink / Dir --- */
+#ifdef __NR_readlink
     case __NR_readlink:
         ret = handle_readlinkat(AT_FDCWD, (const char *)a1, (char *)a2, (size_t)a3);
         break;
+#endif
     case __NR_readlinkat:
         ret = handle_readlinkat((int)a1, (const char *)a2, (char *)a3, (size_t)a4);
         break;
+#ifdef __NR_symlink
     case __NR_symlink: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_symlinkat, a1, AT_FDCWD, (long)p2);
         break;
     }
+#endif
     case __NR_symlinkat: {
         int rc = resolve_guest_path((int)a2, (const char *)a3, 0, p2, sizeof(p2), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_symlinkat, a1, AT_FDCWD, (long)p2);
         break;
     }
+#ifdef __NR_link
     case __NR_link: {
         int r1 = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         int r2 = r1 < 0 ? r1 : resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
         ret = r2 < 0 ? r2 : sc5(__NR_linkat, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, 0);
         break;
     }
+#endif
     case __NR_linkat: {
         int follow = (a5 & AT_SYMLINK_FOLLOW) != 0;
         int r1 = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
@@ -1146,51 +1277,63 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = r2 < 0 ? r2 : sc5(__NR_linkat, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, a5);
         break;
     }
+#ifdef __NR_rename
     case __NR_rename: {
         int r1 = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         int r2 = r1 < 0 ? r1 : resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
-        ret = r2 < 0 ? r2 : sc4(__NR_renameat, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2);
+        ret = r2 < 0 ? r2 : sc5(__NR_renameat2, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, 0);
         break;
     }
+#endif
+#ifdef __NR_renameat
     case __NR_renameat:
+#endif
     case __NR_renameat2: {
         int r1 = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
         int r2 = r1 < 0 ? r1 : resolve_guest_path((int)a3, (const char *)a4, 0, p2, sizeof(p2), NULL, 0);
         if (r2 < 0) ret = r2;
-        else if (nr == __NR_renameat) ret = sc4(__NR_renameat, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2);
-        else ret = sc5(__NR_renameat2, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, a5);
+        else ret = sc5(__NR_renameat2, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2,
+                       nr == __NR_renameat2 ? a5 : 0);
         break;
     }
+#ifdef __NR_unlink
     case __NR_unlink: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, 0);
         break;
     }
+#endif
     case __NR_unlinkat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, a3);
         break;
     }
+#ifdef __NR_rmdir
     case __NR_rmdir: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, AT_REMOVEDIR);
         break;
     }
+#endif
+#ifdef __NR_mkdir
     case __NR_mkdir: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a2);
         break;
     }
+#endif
     case __NR_mkdirat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a3);
         break;
     }
+#ifdef __NR_mknod
     case __NR_mknod: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a2, a3);
         break;
     }
+#endif
     case __NR_mknodat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a3, a4);
@@ -1198,16 +1341,19 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     }
 
     /* --- Metadata / Cwd / Statfs / Xattr --- */
+#ifdef __NR_chmod
     case __NR_chmod: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a2);
         break;
     }
+#endif
     case __NR_fchmodat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a3);
         break;
     }
+#if defined(__NR_chown) || defined(__NR_lchown)
     case __NR_chown:
     case __NR_lchown: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, nr == __NR_chown, p1, sizeof(p1), NULL, 0);
@@ -1223,6 +1369,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         }
         break;
     }
+#endif
     case __NR_fchownat: {
         if ((a5 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
             ret = g_fake_root ? 0 : sc5(__NR_fchownat, a1, a2, a3, a4, a5);
@@ -1243,6 +1390,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = rc < 0 ? rc : sc2(__NR_truncate, (long)p1, a2);
         break;
     }
+#ifdef __NR_utime
     case __NR_utime: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         if (rc < 0) { ret = rc; break; }
@@ -1255,6 +1403,8 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = sc4(__NR_utimensat, AT_FDCWD, (long)p1, a2 ? (long)ts : 0, 0);
         break;
     }
+#endif
+#if defined(__NR_utimes) || defined(__NR_futimesat)
     case __NR_utimes:
     case __NR_futimesat: {
         int dfd = (nr == __NR_utimes) ? AT_FDCWD : (int)a1;
@@ -1270,6 +1420,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = sc4(__NR_utimensat, AT_FDCWD, (long)p1, tv ? (long)ts : 0, 0);
         break;
     }
+#endif
     case __NR_utimensat: {
         if (!a2) {
             ret = sc4(__NR_utimensat, a1, 0, a3, a4);
@@ -1360,7 +1511,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         char *const *eenvp = (nr == __NR_execve) ? (char *const *)a3 : (char *const *)a4;
         uintptr_t entry = 0, sp = 0;
         while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) {
-            __asm__ volatile("pause" ::: "memory");
+            cpu_relax();
         }
         int rc = exec_guest_image(dfd, epath, eargv, eenvp, 1, &entry, &sp);
         __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
@@ -1369,25 +1520,37 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
             break;
         }
         /* Atomically enter newly loaded ELF on rt_sigreturn */
+#if defined(__x86_64__)
         g[REG_RAX] = 0; g[REG_RBX] = 0; g[REG_RCX] = 0; g[REG_RDX] = 0;
         g[REG_RSI] = 0; g[REG_RDI] = 0; g[REG_RBP] = 0;
         g[REG_R8]  = 0; g[REG_R9]  = 0; g[REG_R10] = 0; g[REG_R11] = 0;
         g[REG_R12] = 0; g[REG_R13] = 0; g[REG_R14] = 0; g[REG_R15] = 0;
         g[REG_RSP] = (greg_t)sp;
         g[REG_RIP] = (greg_t)entry;
+#elif defined(__aarch64__)
+        for (int i = 0; i < 31; i++) uc->uc_mcontext.regs[i] = 0;
+        uc->uc_mcontext.sp = (uint64_t)sp;
+        uc->uc_mcontext.pc = (uint64_t)entry;
+#endif
         return;
     }
+#ifdef __NR_vfork
     case __NR_vfork:
         /* Avoid shared VM across userspace execve */
         ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
         break;
+#endif
     case __NR_clone: {
         /* Only trapped when CLONE_VFORK is set (e.g. glibc posix_spawn).
          * Strip CLONE_VM|CLONE_VFORK so userspace execve won't tear down parent VM or deadlock. */
         long flags = a1 & ~(long)(CLONE_VM | CLONE_VFORK);
         long r = sc5(__NR_clone, flags, 0, a3, a4, a5);
         if (r == 0 && a2 != 0) {
+#if defined(__x86_64__)
             g[REG_RSP] = a2;
+#elif defined(__aarch64__)
+            uc->uc_mcontext.sp = (uint64_t)a2;
+#endif
         }
         ret = r;
         break;
@@ -1440,12 +1603,17 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         break;
 
     /* --- Legacy x86_64 syscalls trapped by Android Zygote seccomp -> modern equivalents --- */
+#ifdef __NR_fork
     case __NR_fork:
         ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
         break;
+#endif
+#ifdef __NR_pipe
     case __NR_pipe:
         ret = sc2(__NR_pipe2, a1, 0);
         break;
+#endif
+#ifdef __NR_dup2
     case __NR_dup2:
         if (a1 == a2) {
             long fl = sc3(__NR_fcntl, a1, F_GETFL, 0);
@@ -1454,6 +1622,8 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
             ret = sc3(__NR_dup3, a1, a2, 0);
         }
         break;
+#endif
+#ifdef __NR_poll
     case __NR_poll: {
         struct k_timespec ts;
         const struct k_timespec *tsp = NULL;
@@ -1465,6 +1635,8 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = sc5(__NR_ppoll, a1, a2, (long)tsp, 0, 8);
         break;
     }
+#endif
+#ifdef __NR_select
     case __NR_select: {
         struct k_timespec ts;
         struct k_timespec *tsp = NULL;
@@ -1481,24 +1653,38 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         }
         break;
     }
+#endif
+#ifdef __NR_epoll_create
     case __NR_epoll_create:
         ret = sc1(__NR_epoll_create1, 0);
         break;
+#endif
+#ifdef __NR_epoll_wait
     case __NR_epoll_wait:
         ret = sc6(__NR_epoll_pwait, a1, a2, a3, a4, 0, 8);
         break;
+#endif
+#ifdef __NR_inotify_init
     case __NR_inotify_init:
         ret = sc1(__NR_inotify_init1, 0);
         break;
+#endif
+#ifdef __NR_eventfd
     case __NR_eventfd:
         ret = sc2(__NR_eventfd2, a1, 0);
         break;
+#endif
+#ifdef __NR_signalfd
     case __NR_signalfd:
         ret = sc4(__NR_signalfd4, a1, a2, a3, 0);
         break;
+#endif
+#ifdef __NR_getpgrp
     case __NR_getpgrp:
         ret = sc1(__NR_getpgid, 0);
         break;
+#endif
+#ifdef __NR_time
     case __NR_time: {
         struct k_timespec ts;
         long r = sc2(__NR_clock_gettime, CLOCK_REALTIME, (long)&ts);
@@ -1509,6 +1695,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         }
         break;
     }
+#endif
 
     default:
         /* Reached only when Android's parent Zygote seccomp trapped an unlisted syscall */
@@ -1519,9 +1706,14 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         break;
     }
 
+#if defined(__x86_64__)
     g[REG_RAX] = ret;
+#elif defined(__aarch64__)
+    uc->uc_mcontext.regs[0] = (uint64_t)ret;
+#endif
 }
 
+#if defined(__x86_64__)
 /* Kernel rt_sigreturn trampoline (inside host text range -> BPF allows) */
 void sigsys_restorer(void);
 __asm__(
@@ -1532,6 +1724,7 @@ __asm__(
     "  mov $15, %rax\n"
     "  syscall\n"
 );
+#endif
 
 /* --- Selective reverse-range seccomp BPF installation --- */
 
@@ -1546,35 +1739,106 @@ static void install_seccomp_and_sigsys(void) {
     struct k_sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler_fn = (void (*)(int))(void *)sigsys_handler;
+#if defined(__x86_64__)
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTORER | SA_NODEFER;
     sa.sa_restorer = sigsys_restorer;
+#elif defined(__aarch64__)
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+#endif
     r = sc4(__NR_rt_sigaction, SIGSYS, (long)&sa, 0, 8);
     if (r < 0) die("rt_sigaction(SIGSYS) failed", r);
 
     /*
      * BPF program layout:
-     *   1. Allow any syscall whose RIP lies in [g_host_text_lo, g_host_text_hi) (our runtime).
-     *   2. Return ENOSYS directly for clone3/openat2/fchmodat2 so libc falls back cleanly.
+     *   1. Allow any syscall whose PC lies in [g_host_text_lo, g_host_text_hi) (our runtime).
+     *   2. Return ENOSYS directly for rseq/clone3/openat2/fchmodat2 so libc falls back cleanly.
      *   3. Trap clone only when CLONE_VFORK is set; allow fork and pthread_create directly.
      *   4. Trap only path/exec/identity/sigaction syscalls; allow all hot syscalls directly.
      */
     static const uint32_t trapped[] = {
-        __NR_open, __NR_creat, __NR_openat,
-        __NR_stat, __NR_lstat, __NR_fstat, __NR_newfstatat, __NR_statx,
-        __NR_access, __NR_faccessat, __NR_faccessat2,
-        __NR_readlink, __NR_readlinkat,
-        __NR_symlink, __NR_symlinkat, __NR_link, __NR_linkat,
-        __NR_rename, __NR_renameat, __NR_renameat2,
-        __NR_unlink, __NR_unlinkat, __NR_rmdir,
-        __NR_mkdir, __NR_mkdirat, __NR_mknod, __NR_mknodat,
-        __NR_chmod, __NR_fchmodat,
-        __NR_chown, __NR_lchown, __NR_fchownat, __NR_fchown,
-        __NR_truncate, __NR_utime, __NR_utimes, __NR_futimesat, __NR_utimensat,
+#ifdef __NR_open
+        __NR_open,
+#endif
+#ifdef __NR_creat
+        __NR_creat,
+#endif
+        __NR_openat,
+#ifdef __NR_stat
+        __NR_stat,
+#endif
+#ifdef __NR_lstat
+        __NR_lstat,
+#endif
+        __NR_fstat, __NR_newfstatat, __NR_statx,
+#ifdef __NR_access
+        __NR_access,
+#endif
+        __NR_faccessat, __NR_faccessat2,
+#ifdef __NR_readlink
+        __NR_readlink,
+#endif
+        __NR_readlinkat,
+#ifdef __NR_symlink
+        __NR_symlink,
+#endif
+        __NR_symlinkat,
+#ifdef __NR_link
+        __NR_link,
+#endif
+        __NR_linkat,
+#ifdef __NR_rename
+        __NR_rename,
+#endif
+#ifdef __NR_renameat
+        __NR_renameat,
+#endif
+        __NR_renameat2,
+#ifdef __NR_unlink
+        __NR_unlink,
+#endif
+        __NR_unlinkat,
+#ifdef __NR_rmdir
+        __NR_rmdir,
+#endif
+#ifdef __NR_mkdir
+        __NR_mkdir,
+#endif
+        __NR_mkdirat,
+#ifdef __NR_mknod
+        __NR_mknod,
+#endif
+        __NR_mknodat,
+#ifdef __NR_chmod
+        __NR_chmod,
+#endif
+        __NR_fchmodat,
+#ifdef __NR_chown
+        __NR_chown,
+#endif
+#ifdef __NR_lchown
+        __NR_lchown,
+#endif
+        __NR_fchownat, __NR_fchown,
+        __NR_truncate,
+#ifdef __NR_utime
+        __NR_utime,
+#endif
+#ifdef __NR_utimes
+        __NR_utimes,
+#endif
+#ifdef __NR_futimesat
+        __NR_futimesat,
+#endif
+        __NR_utimensat,
         __NR_chdir, __NR_chroot, __NR_getcwd, __NR_statfs,
         __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr,
         __NR_setxattr, __NR_lsetxattr, __NR_removexattr, __NR_lremovexattr,
         __NR_connect, __NR_bind,
-        __NR_execve, __NR_execveat, __NR_vfork, __NR_rt_sigaction, __NR_rt_sigprocmask,
+        __NR_execve, __NR_execveat,
+#ifdef __NR_vfork
+        __NR_vfork,
+#endif
+        __NR_rt_sigaction, __NR_rt_sigprocmask,
         __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
         __NR_getresuid, __NR_getresgid,
         __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
@@ -1616,9 +1880,9 @@ static void install_seccomp_and_sigsys(void) {
         f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     }
 
-    /* Check arch == AUDIT_ARCH_X86_64 */
+    /* Check arch == TARGET_AUDIT_ARCH */
     f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, TARGET_AUDIT_ARCH, 1, 0);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
 
     /* Load syscall nr */
@@ -1668,6 +1932,7 @@ static void install_seccomp_and_sigsys(void) {
 /* --- Entrypoint --- */
 
 static void __attribute__((noreturn)) enter_guest(uintptr_t entry, uintptr_t sp) {
+#if defined(__x86_64__)
     /* Place entry just below guest SP so ret pops entry while restoring 16B-aligned SP and zeroing all GPRs */
     __asm__ volatile(
         "mov %0, %%rsp\n"
@@ -1692,6 +1957,48 @@ static void __attribute__((noreturn)) enter_guest(uintptr_t entry, uintptr_t sp)
         : "S"(sp), "a"(entry)
         : "memory"
     );
+#elif defined(__aarch64__)
+    register uintptr_t x0 __asm__("x0") = entry;
+    register uintptr_t x1 __asm__("x1") = sp;
+    __asm__ volatile(
+        "mov sp, x1\n"
+        "mov x16, x0\n"
+        "mov x0, #0\n"
+        "mov x1, #0\n"
+        "mov x2, #0\n"
+        "mov x3, #0\n"
+        "mov x4, #0\n"
+        "mov x5, #0\n"
+        "mov x6, #0\n"
+        "mov x7, #0\n"
+        "mov x8, #0\n"
+        "mov x9, #0\n"
+        "mov x10, #0\n"
+        "mov x11, #0\n"
+        "mov x12, #0\n"
+        "mov x13, #0\n"
+        "mov x14, #0\n"
+        "mov x15, #0\n"
+        "mov x17, #0\n"
+        "mov x18, #0\n"
+        "mov x19, #0\n"
+        "mov x20, #0\n"
+        "mov x21, #0\n"
+        "mov x22, #0\n"
+        "mov x23, #0\n"
+        "mov x24, #0\n"
+        "mov x25, #0\n"
+        "mov x26, #0\n"
+        "mov x27, #0\n"
+        "mov x28, #0\n"
+        "mov x29, #0\n"
+        "mov x30, #0\n"
+        "br x16\n"
+        :
+        : "r"(x0), "r"(x1)
+        : "memory"
+    );
+#endif
     __builtin_unreachable();
 }
 
@@ -1729,6 +2036,7 @@ void c_main(unsigned long *init_sp) {
     unsigned long *auxv = (unsigned long *)(ep + 1);
     for (size_t i = 0; auxv[i] != AT_NULL; i += 2) {
         if (auxv[i] == AT_SYSINFO_EHDR) g_vdso_ehdr = auxv[i + 1];
+        if (auxv[i] == AT_PAGESZ && auxv[i + 1] >= 4096) g_page_size = auxv[i + 1];
     }
 
     int argi = 1;
@@ -1786,6 +2094,7 @@ void c_main(unsigned long *init_sp) {
     enter_guest(entry, sp);
 }
 
+#if defined(__x86_64__)
 __asm__(
     ".text\n"
     ".globl _start\n"
@@ -1796,3 +2105,15 @@ __asm__(
     "  call c_main\n"
     "  ud2\n"
 );
+#elif defined(__aarch64__)
+__asm__(
+    ".text\n"
+    ".globl _start\n"
+    ".type _start, @function\n"
+    "_start:\n"
+    "  mov x0, sp\n"
+    "  and sp, x0, #-16\n"
+    "  bl c_main\n"
+    "  brk #0\n"
+);
+#endif

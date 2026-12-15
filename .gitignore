@@ -1,4 +1,5 @@
 lkernel
 work/
+build/
 *.o
 *.apk

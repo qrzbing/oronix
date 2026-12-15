@@ -1,24 +1,70 @@
 CC ?= gcc
-CFLAGS = -O2 -Wall -Wextra -ffreestanding -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE
+CFLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE
 LDFLAGS = -nostdlib -static-pie -Wl,--no-dynamic-linker
+
+ANDROID_SDK_ROOT ?= $(shell ls -d /nix/store/*-androidsdk/libexec/android-sdk 2>/dev/null | head -n 1)
+JAVA_HOME ?= $(shell ls -d /nix/store/*-openjdk-21* 2>/dev/null | grep -v 'minimal\|headless' | head -n 1)
+NDK_BIN ?= $(ANDROID_SDK_ROOT)/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64/bin
+BUILD_TOOLS ?= $(shell ls -d $(ANDROID_SDK_ROOT)/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+ANDROID_JAR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
+KEYSTORE ?= $(HOME)/.android/debug.keystore
+
+LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib \
+	-fno-stack-protector -fno-asynchronous-unwind-tables -fPIE -static-pie \
+	-Wl,--no-dynamic-linker -Wl,-z,max-page-size=16384
+JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
+
+.PHONY: all test android-bins apk clean
 
 all: lkernel
 
 lkernel: lkernel.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
-	@if readelf -r $@ | grep -q 'R_X86_64_'; then \
-		echo "ERROR: unexpected dynamic relocations in $@"; \
-		readelf -r $@; \
-		exit 1; \
-	fi
-	@if readelf -l $@ | grep -q 'INTERP'; then \
-		echo "ERROR: unexpected PT_INTERP in $@"; \
-		exit 1; \
-	fi
+	@if readelf -r $@ | grep -qE 'R_(X86_64|AARCH64)_'; then echo "ERROR: relocations in $@"; exit 1; fi
+	@if readelf -l $@ | grep -q 'INTERP'; then echo "ERROR: PT_INTERP in $@"; exit 1; fi
 	@ls -lh $@
 
 test: lkernel
 	./test.sh
 
+android-bins: lkernel.c app/jni/ptybridge.c
+	@mkdir -p build/jni/arm64-v8a build/jni/x86_64
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
+		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
+		lkernel.c -o build/jni/arm64-v8a/liblkernel.so
+	@if readelf -r build/jni/arm64-v8a/liblkernel.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
+	@if readelf -l build/jni/arm64-v8a/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
+	"$(NDK_BIN)/x86_64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
+		lkernel.c -o build/jni/x86_64/liblkernel.so
+	@if readelf -r build/jni/x86_64/liblkernel.so | grep -q 'R_X86_64_'; then echo "ERROR: x86_64 relocs"; exit 1; fi
+	@if readelf -l build/jni/x86_64/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: x86_64 INTERP"; exit 1; fi
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
+	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/x86_64/libptybridge.so
+	@ls -lh build/jni/*/*.so
+
+apk: android-bins
+	@mkdir -p build/classes build/dex build/pkg/lib/arm64-v8a build/pkg/lib/x86_64
+	cp build/jni/arm64-v8a/*.so build/pkg/lib/arm64-v8a/
+	cp build/jni/x86_64/*.so build/pkg/lib/x86_64/
+	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
+		-classpath "$(ANDROID_JAR)" -d build/classes app/java/dev/archdroid/*.java
+	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 26 \
+		--lib "$(ANDROID_JAR)" --output build/dex build/classes/dev/archdroid/*.class
+	"$(BUILD_TOOLS)/aapt2" link -o build/base.apk -I "$(ANDROID_JAR)" \
+		--manifest app/AndroidManifest.xml -A app/assets
+	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)
+	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)
+	"$(BUILD_TOOLS)/zipalign" -f -p 4 build/base.apk build/aligned.apk
+	@if [ ! -f "$(KEYSTORE)" ]; then \
+		mkdir -p "$$(dirname "$(KEYSTORE)")"; \
+		"$(JAVA_HOME)/bin/keytool" -genkeypair -v -keystore "$(KEYSTORE)" -storepass android \
+			-alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+			-dname "CN=Android Debug,O=Android,C=US"; \
+	fi
+	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/apksigner" sign \
+		--ks "$(KEYSTORE)" --ks-pass pass:android --key-pass pass:android \
+		--out build/archdroid.apk build/aligned.apk
+	@ls -lh build/archdroid.apk
+
 clean:
-	rm -f lkernel
+	rm -rf lkernel build
