@@ -28,7 +28,7 @@ lkernel: lkernel.c
 test: lkernel
 	./test.sh
 
-android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c app/jni/wlgpu.c app/jni/wlgpu.h app/jni/hwstub.c
+android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c app/jni/wlgpu.c app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
 	@mkdir -p build/jni/arm64-v8a build/jni/x86_64
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
 		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
@@ -43,6 +43,8 @@ android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c app/jni/wlgpu.c a
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/x86_64/libptybridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c app/jni/wlgpu.c -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c app/jni/wlgpu.c -landroid -llog -ldl -o build/jni/x86_64/libwlbridge.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
+	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/x86_64/libzinkkopper.so
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
 	@if [ -n "$(TURNIP_ANDROID_SO)" ]; then \
 		"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so; \

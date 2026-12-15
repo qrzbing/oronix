@@ -25,6 +25,10 @@ final class Distro {
     static final String KEY_MIRROR = "mirror";
     static final String KEY_PROXY = "proxy";
     static final String KEY_BINDS = "binds";
+    static final String KEY_VK_ICD = "vk_icd";
+    static final String KEY_ZINK = "zink";
+    static final String DEFAULT_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
+    static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
     static final String MIRROR_TUNA = "tuna";
     static final String MIRROR_BFSU = "bfsu";
     static final String MIRROR_OFFICIAL = "official";
@@ -82,11 +86,31 @@ final class Distro {
         return out.toArray(new String[0]);
     }
 
-    static void saveConfig(Context ctx, String mirror, String proxy, String binds) {
+    static String getVkIcd(Context ctx) {
+        return prefs(ctx).getString(KEY_VK_ICD, "").trim();
+    }
+
+    static boolean isZinkEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_ZINK, true);
+    }
+
+    static String resolveVkIcd(Context ctx, File rootfs) {
+        String custom = getVkIcd(ctx);
+        if (!custom.isEmpty()) return custom;
+        if (rootfs != null && new File(rootfs, DEFAULT_VK_ICD.substring(1)).isFile()) {
+            return DEFAULT_VK_ICD;
+        }
+        return "";
+    }
+
+    static void saveConfig(Context ctx, String mirror, String proxy, String binds,
+                           String vkIcd, boolean zink) {
         prefs(ctx).edit()
             .putString(KEY_MIRROR, mirror)
             .putString(KEY_PROXY, proxy != null ? proxy.trim() : "")
             .putString(KEY_BINDS, binds != null ? binds : "")
+            .putString(KEY_VK_ICD, vkIcd != null ? vkIcd.trim() : "")
+            .putBoolean(KEY_ZINK, zink)
             .apply();
     }
 
@@ -208,6 +232,7 @@ final class Distro {
         syncResolvConf(ctx, rootfs);
         syncPackageMirrors(ctx, distroId, rootfs);
         syncGuestProxy(ctx, rootfs);
+        syncGuestGpu(ctx, rootfs);
         for (String spec : getBinds(ctx)) {
             String guest = spec.substring(spec.indexOf(':') + 1);
             if (guest.equals("/proc") || guest.startsWith("/proc/")
@@ -310,6 +335,34 @@ final class Distro {
                     "export HTTPS_PROXY=\"" + url + "\"\n" +
                     "export NO_PROXY=\"127.0.0.1,localhost\"\n");
             }
+        } catch (Throwable ignored) {}
+    }
+
+    static void syncGuestGpu(Context ctx, File rootfs) {
+        File profDir = new File(rootfs, "etc/profile.d");
+        profDir.mkdirs();
+        File pf = new File(profDir, "archdroid-gpu.sh");
+        String icd = resolveVkIcd(ctx, rootfs);
+        try {
+            if (icd.isEmpty()) {
+                pf.delete();
+                return;
+            }
+            String q = "'" + icd.replace("'", "'\\''") + "'";
+            StringBuilder sb = new StringBuilder();
+            sb.append("export VK_DRIVER_FILES=").append(q).append('\n');
+            if (isZinkEnabled(ctx)) {
+                sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
+                sb.append("export GALLIUM_DRIVER=zink\n");
+                sb.append("if [ -r ").append(ZINK_SHIM_GUEST)
+                    .append(" ] && { [ -e /lib/ld-linux-aarch64.so.1 ] || [ -e /lib64/ld-linux-x86-64.so.2 ]; }; then\n")
+                    .append("  case \":${LD_PRELOAD:-}:\" in\n")
+                    .append("    *:").append(ZINK_SHIM_GUEST).append(":*) ;;\n")
+                    .append("    *) export LD_PRELOAD=\"").append(ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
+                    .append("  esac\n")
+                    .append("fi\n");
+            }
+            writeText(pf, sb.toString());
         } catch (Throwable ignored) {}
     }
 

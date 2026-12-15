@@ -107,6 +107,11 @@ public final class LinuxService extends Service {
                     if (b.endsWith(":/run/user/0")) { hasRuntime = true; break; }
                 }
                 if (!hasRuntime && binds.size() < 16) binds.add(wlDir.getPath() + ":/run/user/0");
+                File shim = new File(getApplicationInfo().nativeLibraryDir, "libzinkkopper.so");
+                if (WaylandServer.isGpuAvailable() && Distro.isZinkEnabled(this)
+                    && shim.isFile() && binds.size() < 16) {
+                    binds.add(shim.getAbsolutePath() + ":" + Distro.ZINK_SHIM_GUEST);
+                }
             }
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
             int[] res = PtyBridge.spawn(lkernel, rootfs, shell, binds.toArray(new String[0]), 80, 24);

@@ -3,6 +3,7 @@ package dev.archdroid;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.SparseIntArray;
@@ -10,9 +11,12 @@ import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 
 /**
@@ -93,6 +97,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             return;
         }
         updateTitle(title);
+        requestHighRefreshRate();
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -113,7 +118,26 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     protected void onResume() {
         super.onResume();
+        requestHighRefreshRate();
         WaylandServer.setForeground(this, true);
+    }
+
+    private void requestHighRefreshRate() {
+        Window win = getWindow();
+        if (win == null) return;
+        float hz = WaylandServer.targetRefreshHz();
+        int modeId = WaylandServer.preferredModeId();
+        WindowManager.LayoutParams lp = win.getAttributes();
+        boolean changed = false;
+        if (modeId > 0 && lp.preferredDisplayModeId != modeId) {
+            lp.preferredDisplayModeId = modeId;
+            changed = true;
+        }
+        if (hz > 0f && Math.abs(lp.preferredRefreshRate - hz) > 0.5f) {
+            lp.preferredRefreshRate = hz;
+            changed = true;
+        }
+        if (changed) win.setAttributes(lp);
     }
 
     @Override
@@ -165,7 +189,18 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         if (winId > 0 && width > 0 && height > 0) {
-            WaylandServer.attachSurface(winId, holder.getSurface(), width, height);
+            Surface s = holder.getSurface();
+            float hz = WaylandServer.targetRefreshHz();
+            if (s != null && hz > 0f) {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                                   Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+                } else if (Build.VERSION.SDK_INT >= 30) {
+                    s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+                }
+            }
+            float density = getResources().getDisplayMetrics().density;
+            WaylandServer.attachSurface(winId, s, width, height, density);
         }
     }
 

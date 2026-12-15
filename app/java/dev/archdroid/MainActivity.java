@@ -348,15 +348,37 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
         bEdit.setText(Distro.getBindsRaw(this));
         box.addView(bEdit);
 
+        TextView gLabel = new TextView(this);
+        gLabel.setText("\nVulkan ICD JSON (VK_DRIVER_FILES; blank = auto " + Distro.DEFAULT_VK_ICD + "):");
+        box.addView(gLabel);
+
+        EditText vkEdit = new EditText(this);
+        vkEdit.setHint(Distro.DEFAULT_VK_ICD);
+        vkEdit.setSingleLine(true);
+        vkEdit.setText(Distro.getVkIcd(this));
+        box.addView(vkEdit);
+
+        CheckBox zinkCheck = new CheckBox(this);
+        zinkCheck.setText("Enable Zink (OpenGL/GLES via Vulkan + Kopper)");
+        zinkCheck.setChecked(Distro.isZinkEnabled(this));
+        box.addView(zinkCheck);
+
+        TextView gHint = new TextView(this);
+        gHint.setText("Host GPU: " + WaylandServer.gpuStatusLabel()
+            + "\nPlace guest Turnip + freedreno_icd.aarch64.json in /opt/turnip/ (see README).");
+        gHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        box.addView(gHint);
+
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
 
         AlertDialog.Builder dlg = new AlertDialog.Builder(this)
-            .setTitle("Mirror, Proxy & Bind Mounts")
+            .setTitle("Settings")
             .setView(sv)
             .setPositiveButton("Save", (d0, w) -> {
                 String chosen = mirrorKeys[Math.max(0, mSpin.getSelectedItemPosition())];
-                Distro.saveConfig(this, chosen, pEdit.getText().toString(), bEdit.getText().toString());
+                Distro.saveConfig(this, chosen, pEdit.getText().toString(),
+                    bEdit.getText().toString(), vkEdit.getText().toString(), zinkCheck.isChecked());
                 customTarUrl = uEdit.getText().toString().trim();
                 Distro d = selectedDistro();
                 if (d != null && d.isInstalled(this)) {
@@ -378,7 +400,8 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
 
     private void showHelpDialog() {
         String msg = "Device ABI: " + Distro.deviceAbi() + "\n"
-            + "Android API: " + Build.VERSION.SDK_INT + "\n\n"
+            + "Android API: " + Build.VERSION.SDK_INT + "\n"
+            + "Host GPU: " + WaylandServer.gpuStatusLabel() + "\n\n"
             + "If heavy builds or pacman get killed on Android 12+, open Developer Options "
             + "and enable \"Disable child process restrictions\".";
         AlertDialog.Builder b = new AlertDialog.Builder(this)

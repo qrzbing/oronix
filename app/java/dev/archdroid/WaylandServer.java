@@ -31,7 +31,9 @@ final class WaylandServer {
 
     private static Context appCtx;
     private static WeakReference<Activity> foregroundRef = new WeakReference<>(null);
-    private static volatile int dispScale = 1;
+    private static volatile int dispScale120 = 120;
+    private static volatile float targetRefreshHz = 60f;
+    private static volatile int preferredModeId = 0;
     private static volatile boolean started = false;
 
     static {
@@ -51,8 +53,28 @@ final class WaylandServer {
         }
     }
 
-    static int displayScale() {
-        return dispScale;
+    static int scale120FromDensity(float density) {
+        return Math.max(120, Math.round(density * 120f));
+    }
+
+    static float targetRefreshHz() {
+        return targetRefreshHz;
+    }
+
+    static int preferredModeId() {
+        return preferredModeId;
+    }
+
+    static boolean isGpuAvailable() {
+        return started && (nativeGpuStatus() & 1) != 0;
+    }
+
+    static String gpuStatusLabel() {
+        if (!started) return "idle (start session to probe)";
+        int f = nativeGpuStatus();
+        if ((f & 1) == 0) return "wl_shm only (no Turnip ICD in APK)";
+        return "Turnip dmabuf (" + ((f & 2) != 0 ? "UBWC" : "linear")
+            + ", " + ((f & 4) != 0 ? "async sync_fd" : "sync fence") + ")";
     }
 
     static void setForeground(Activity a, boolean resumed) {
@@ -78,7 +100,8 @@ final class WaylandServer {
         appCtx = ctx.getApplicationContext();
         WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
-        int w = 1920, h = 1080, refreshMhz = 60000;
+        int w = 1920, h = 1080, modeId = 0;
+        float bestHz = 60f;
         if (wm != null) {
             Display d = wm.getDefaultDisplay();
             if (d != null) {
@@ -86,15 +109,31 @@ final class WaylandServer {
                 w = dm.widthPixels;
                 h = dm.heightPixels;
                 float hz = d.getRefreshRate();
-                if (hz >= 24f && hz <= 480f) refreshMhz = Math.round(hz * 1000f);
+                if (hz >= 24f && hz <= 480f) bestHz = hz;
+                /* Prefer the highest refresh mode at the current physical resolution (e.g. 120/144 Hz) */
+                Display.Mode cur = d.getMode();
+                if (cur != null) {
+                    int pw = cur.getPhysicalWidth(), ph = cur.getPhysicalHeight();
+                    for (Display.Mode m : d.getSupportedModes()) {
+                        if (m.getPhysicalWidth() == pw && m.getPhysicalHeight() == ph
+                            && m.getRefreshRate() > bestHz + 0.5f && m.getRefreshRate() <= 240.5f) {
+                            bestHz = m.getRefreshRate();
+                            modeId = m.getModeId();
+                        }
+                    }
+                    if (modeId == 0) modeId = cur.getModeId();
+                }
             }
         }
         if (dm.density <= 0f) dm = appCtx.getResources().getDisplayMetrics();
-        int scale = Math.max(1, Math.round(dm.density));
-        int mmW = dm.xdpi > 0f ? Math.round(w * 25.4f / dm.xdpi) : Math.round(w * 25.4f / (scale * 160f));
-        int mmH = dm.ydpi > 0f ? Math.round(h * 25.4f / dm.ydpi) : Math.round(h * 25.4f / (scale * 160f));
-        dispScale = scale;
-        started = nativeStart(socketPath, w, h, mmW, mmH, scale, refreshMhz);
+        int s120 = scale120FromDensity(dm.density);
+        int refreshMhz = Math.round(bestHz * 1000f);
+        int mmW = dm.xdpi > 0f ? Math.round(w * 25.4f / dm.xdpi) : Math.round(w * 25.4f / (dm.density * 160f));
+        int mmH = dm.ydpi > 0f ? Math.round(h * 25.4f / dm.ydpi) : Math.round(h * 25.4f / (dm.density * 160f));
+        dispScale120 = s120;
+        targetRefreshHz = bestHz;
+        preferredModeId = modeId;
+        started = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz);
         return started;
     }
 
@@ -130,8 +169,9 @@ final class WaylandServer {
         if (e != null && e.activity == act) e.activity = null;
     }
 
-    static void attachSurface(int winId, Surface surface, int w, int h) {
-        nativeAttachSurface(winId, surface, w, h, dispScale);
+    static void attachSurface(int winId, Surface surface, int w, int h, float density) {
+        int s120 = density > 0f ? scale120FromDensity(density) : dispScale120;
+        nativeAttachSurface(winId, surface, w, h, s120);
     }
 
     static void detachSurface(int winId) {
@@ -271,9 +311,10 @@ final class WaylandServer {
         });
     }
 
-    private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH, int scale, int refreshMhz);
+    private static native int nativeGpuStatus();
+    private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native void nativeStop();
-    private static native boolean nativeAttachSurface(int winId, Surface surface, int w, int h, int scale);
+    private static native boolean nativeAttachSurface(int winId, Surface surface, int w, int h, int scale120);
     private static native void nativeDetachSurface(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);
     private static native void nativeRequestClose(int winId);

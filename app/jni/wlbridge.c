@@ -3,9 +3,9 @@
  * Maps each xdg_toplevel 1:1 to a native Android Activity Surface (ANativeWindow),
  * delegating window layout, stacking, split-screen, and compositing to Android.
  *
- * shortcut: wl_shm only (no zwp_linux_dmabuf_v1, xdg_popup, wl_subcompositor,
- * wl_data_device_manager, wp_fractional_scale_v1, or SIGBUS guard on unsealed shm);
- * upgrade once the rootless multi-window lifecycle is verified on device.
+ * shortcut: no xdg_popup (immediately closed), real wl_subcompositor, real
+ * wl_data_device_manager (clipboard), zwp_text_input_v3 (IME), or SIGBUS guard on
+ * unsealed wl_shm pools; upgrade in the daily-GUI interaction pass.
  */
 #define _GNU_SOURCE
 #include "wlgpu.h"
@@ -46,12 +46,13 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ArchDroidWL", __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "ArchDroidWL", __VA_ARGS__)
 
-#define MAX_CLIENTS 32
-#define MAX_WINS    64
-#define MAX_OBJS    65536
-#define MAX_FDS     128
-#define MAX_IN_BUF  (4 * 1024 * 1024)
-#define MAX_OUT_BUF (4 * 1024 * 1024)
+#define MAX_CLIENTS      32
+#define MAX_WINS         64
+#define MAX_OBJS         65536
+#define MAX_FDS          128
+#define MAX_PENDING_RELS 128
+#define MAX_IN_BUF       (4 * 1024 * 1024)
+#define MAX_OUT_BUF      (4 * 1024 * 1024)
 
 enum global_name {
     G_COMPOSITOR = 1,
@@ -63,6 +64,8 @@ enum global_name {
     G_SUBCOMP    = 7,
     G_DATA_MGR   = 8,
     G_DMABUF     = 9,
+    G_FRAC_SCALE = 10,
+    G_VIEWPORTER = 11,
 };
 
 enum obj_type {
@@ -93,6 +96,10 @@ enum obj_type {
     OBJ_DATA_SRC,
     OBJ_DMABUF,
     OBJ_DMABUF_PARAMS,
+    OBJ_FRAC_SCALE_MGR,
+    OBJ_FRAC_SCALE,
+    OBJ_VIEWPORTER,
+    OBJ_VIEWPORT,
 };
 
 struct shm_pool {
@@ -127,6 +134,11 @@ struct wl_surf {
     uint32_t pending_buf_id;
     uint32_t pending_frame_cb;
     uint32_t committed_frame_cb;
+    uint32_t frac_scale_id;
+    uint32_t viewport_id;
+    int has_pending_src;
+    int32_t p_sx, p_sy, p_sw, p_sh;
+    int32_t c_sx, c_sy, c_sw, c_sh;
     int32_t scale;
     int has_role;
 };
@@ -145,9 +157,16 @@ struct wl_win {
     ANativeWindow *nw;
     struct wlgpu_win *gpu;
     int32_t phys_w, phys_h;
-    int32_t scale;
+    int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
     char title[256];
     char app_id[128];
+};
+
+struct pending_rel {
+    int fd;
+    int cidx; /* -1 after owning client disconnects; keeps buf ref alive until GPU read finishes */
+    uint32_t buf_id;
+    struct shm_buf *buf;
 };
 
 struct wl_obj {
@@ -289,7 +308,7 @@ static int g_wake_fd = -1;
 static pthread_t g_thread;
 static char g_sock_path[256];
 static int32_t g_disp_w = 1920, g_disp_h = 1080, g_disp_mm_w = 240, g_disp_mm_h = 150;
-static int32_t g_disp_scale = 2, g_disp_refresh_mhz = 60000;
+static int32_t g_disp_scale120 = 240, g_disp_refresh_mhz = 60000;
 static uint32_t g_serial = 1;
 static int g_next_win_id = 1;
 static int g_keymap_fd = -1;
@@ -298,6 +317,12 @@ static struct wl_client g_clients[MAX_CLIENTS];
 static struct wl_win g_wins[MAX_WINS];
 static struct java_cb g_cbs[MAX_CBS];
 static int g_ncbs;
+static struct pending_rel g_rels[MAX_PENDING_RELS];
+static int g_nrels;
+
+static int32_t ceil_int_scale(int32_t s120) {
+    return s120 > 0 ? (s120 + 119) / 120 : 1;
+}
 
 static uint32_t now_ms(void) {
     struct timespec ts;
@@ -574,6 +599,25 @@ static struct wl_win *find_win(int win_id) {
     return NULL;
 }
 
+static int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf) {
+    if (g_nrels < MAX_PENDING_RELS) {
+        buf->refs++;
+        g_rels[g_nrels++] = (struct pending_rel){ .fd = fd, .cidx = cidx, .buf_id = buf_id, .buf = buf };
+        return 1;
+    }
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    (void)poll(&pfd, 1, 200);
+    close(fd);
+    return 0;
+}
+
+static void send_frac_scale(struct wl_client *c, struct wl_surf *s) {
+    if (!c || !s || !s->frac_scale_id) return;
+    uint32_t s120 = (uint32_t)(s->win_idx >= 0 && g_wins[s->win_idx].scale120 > 0
+                               ? g_wins[s->win_idx].scale120 : g_disp_scale120);
+    wl_send_raw(c, s->frac_scale_id, 0, &s120, 4, -1); /* preferred_scale */
+}
+
 static void send_win_configure(struct wl_win *w) {
     if (!w || !w->in_use || !w->mapped || w->phys_w <= 0 || w->phys_h <= 0) return;
     struct wl_client *c = &g_clients[w->client_idx];
@@ -585,9 +629,9 @@ static void send_win_configure(struct wl_win *w) {
         wl_send_raw(c, w->deco_id, 0, dm.b, dm.n, -1);
     }
 
-    int32_t sc = w->scale > 0 ? w->scale : 1;
-    int32_t lw = w->phys_w / sc; if (lw < 1) lw = 1;
-    int32_t lh = w->phys_h / sc; if (lh < 1) lh = 1;
+    int32_t s120 = w->scale120 > 0 ? w->scale120 : 120;
+    int32_t lw = (int32_t)(((int64_t)w->phys_w * 120 + s120 / 2) / s120); if (lw < 1) lw = 1;
+    int32_t lh = (int32_t)(((int64_t)w->phys_h * 120 + s120 / 2) / s120); if (lh < 1) lh = 1;
 
     uint32_t states[6];
     uint32_t ns = 0;
@@ -634,21 +678,30 @@ static void destroy_win(struct wl_win *w, int notify_java) {
     if (notify_java && was_mapped) queue_cb(CB_CLOSE, wid, NULL, NULL);
 }
 
-static void blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b) {
+static void blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b,
+                               int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
     if (!nw || !b || !b->pool || !b->pool->data) return;
     if ((uint64_t)b->offset + (uint64_t)b->stride * (uint64_t)b->h > (uint64_t)b->pool->size) return;
 
     int32_t bw = (int32_t)b->w, bh = (int32_t)b->h;
-    if (ANativeWindow_getWidth(nw) != bw || ANativeWindow_getHeight(nw) != bh ||
+    int32_t cx = 0, cy = 0, rw = bw, rh = bh;
+    if (sw > 0 && sh > 0 && sx < bw && sy < bh) {
+        cx = sx > 0 ? sx : 0;
+        cy = sy > 0 ? sy : 0;
+        rw = (sx + sw < bw ? sx + sw : bw) - cx;
+        rh = (sy + sh < bh ? sy + sh : bh) - cy;
+        if (rw <= 0 || rh <= 0) { cx = cy = 0; rw = bw; rh = bh; }
+    }
+    if (ANativeWindow_getWidth(nw) != rw || ANativeWindow_getHeight(nw) != rh ||
         ANativeWindow_getFormat(nw) != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) {
-        if (ANativeWindow_setBuffersGeometry(nw, bw, bh, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) return;
+        if (ANativeWindow_setBuffersGeometry(nw, rw, rh, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) return;
     }
     ANativeWindow_Buffer out;
     if (ANativeWindow_lock(nw, &out, NULL) != 0) return;
 
-    uint32_t cw = (uint32_t)(out.width < bw ? out.width : bw);
-    uint32_t ch = (uint32_t)(out.height < bh ? out.height : bh);
-    const uint8_t *src_base = b->pool->data + b->offset;
+    uint32_t cw = (uint32_t)(out.width < rw ? out.width : rw);
+    uint32_t ch = (uint32_t)(out.height < rh ? out.height : rh);
+    const uint8_t *src_base = b->pool->data + b->offset + (size_t)cy * b->stride + (size_t)cx * 4;
     uint32_t *dst_base = (uint32_t *)out.bits;
     uint32_t alpha_or = (b->format == 1) ? 0xFF000000U : 0U; /* XRGB8888 -> opaque */
 
@@ -680,7 +733,7 @@ static void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
 
     if (ver >= 2) {
         struct msg_buf sm = {.n = 0};
-        mb_i32(&sm, g_disp_scale);
+        mb_i32(&sm, ceil_int_scale(g_disp_scale120));
         wl_send_raw(c, oid, 3, sm.b, sm.n, -1); /* scale */
         wl_send_raw(c, oid, 2, NULL, 0, -1);    /* done */
     }
@@ -807,6 +860,8 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 { G_DECO_MGR,   "zxdg_decoration_manager_v1", 1 },
                 { G_SUBCOMP,    "wl_subcompositor", 1 },
                 { G_DATA_MGR,   "wl_data_device_manager", 3 },
+                { G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1 },
+                { G_VIEWPORTER, "wp_viewporter", 1 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
                 struct msg_buf m = {.n = 0};
@@ -860,15 +915,27 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             } else if (name == G_DMABUF && wlgpu_available()) {
                 if (obj_set(c, nid, OBJ_DMABUF, v, NULL, 0)) {
                     static const uint32_t fmts[] = { 0x34325258U, 0x34325241U, 0x34324258U, 0x34324241U };
+                    int ubwc = wlgpu_has_ubwc();
                     for (size_t i = 0; i < sizeof(fmts) / sizeof(fmts[0]); i++) {
                         wl_send_raw(c, nid, 0, &fmts[i], 4, -1); /* format */
                         if (v >= 3) {
+                            if (ubwc) {
+                                struct msg_buf um = {.n = 0};
+                                mb_u32(&um, fmts[i]);
+                                mb_u32(&um, (uint32_t)(WLGPU_MOD_QCOM_COMPRESSED >> 32));
+                                mb_u32(&um, (uint32_t)WLGPU_MOD_QCOM_COMPRESSED);
+                                wl_send_raw(c, nid, 1, um.b, um.n, -1);
+                            }
                             struct msg_buf mm = {.n = 0};
-                            mb_u32(&mm, fmts[i]); mb_u32(&mm, 0); mb_u32(&mm, 0); /* LINEAR modifier */
-                            wl_send_raw(c, nid, 1, mm.b, mm.n, -1); /* modifier */
+                            mb_u32(&mm, fmts[i]); mb_u32(&mm, 0); mb_u32(&mm, 0); /* LINEAR */
+                            wl_send_raw(c, nid, 1, mm.b, mm.n, -1);
                         }
                     }
                 }
+            } else if (name == G_FRAC_SCALE) {
+                obj_set(c, nid, OBJ_FRAC_SCALE_MGR, v, NULL, 0);
+            } else if (name == G_VIEWPORTER) {
+                obj_set(c, nid, OBJ_VIEWPORTER, v, NULL, 0);
             }
         }
         break;
@@ -984,6 +1051,10 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             uint32_t cb = rd_u32(&r);
             if (r.ok) s->pending_frame_cb = cb;
         } else if (op == 6) { /* commit */
+            if (s->has_pending_src) {
+                s->c_sx = s->p_sx; s->c_sy = s->p_sy; s->c_sw = s->p_sw; s->c_sh = s->p_sh;
+                s->has_pending_src = 0;
+            }
             if (s->win_idx >= 0) {
                 struct wl_win *w = &g_wins[s->win_idx];
                 if (!w->mapped) {
@@ -995,17 +1066,25 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                     }
                 }
                 if (s->has_pending_buf) {
+                    int deferred = 0;
                     if (s->pending_buf && w->nw) {
                         ANativeWindow *nw = w->nw;
                         ANativeWindow_acquire(nw);
                         if (s->pending_buf->is_dmabuf) {
-                            wlgpu_present(&w->gpu, nw, w->phys_w, w->phys_h, s->pending_buf->gpu);
+                            int done_fd = -1;
+                            float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                            wlgpu_present(&w->gpu, nw, w->phys_w, w->phys_h, hz,
+                                          s->c_sx, s->c_sy, s->c_sw, s->c_sh,
+                                          s->pending_buf->gpu, &done_fd);
+                            if (done_fd >= 0) {
+                                deferred = add_pending_rel(done_fd, cidx, s->pending_buf_id, s->pending_buf);
+                            }
                         } else {
-                            blit_shm_to_window(nw, s->pending_buf);
+                            blit_shm_to_window(nw, s->pending_buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh);
                         }
                         ANativeWindow_release(nw);
                     }
-                    if (s->pending_buf_id && obj_get(c, s->pending_buf_id)) {
+                    if (!deferred && s->pending_buf_id && obj_get(c, s->pending_buf_id)) {
                         wl_send_raw(c, s->pending_buf_id, 0, NULL, 0, -1); /* wl_buffer.release */
                     }
                     buf_unref(s->pending_buf);
@@ -1082,7 +1161,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             w->surf_id = s->id;
             w->xdg_surf_id = oid;
             w->toplevel_id = tid;
-            w->scale = g_disp_scale;
+            w->scale120 = g_disp_scale120;
             w->focused = 1;
             s->win_idx = wi;
             s->has_role = 1;
@@ -1262,6 +1341,80 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
         }
         break;
     }
+    case OBJ_FRAC_SCALE_MGR:
+        if (op == 0) {
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_fractional_scale(id, surface) */
+            uint32_t fid = rd_u32(&r), sid = rd_u32(&r);
+            struct wl_obj *so = obj_get(c, sid);
+            if (!r.ok || !fid || !so || so->type != OBJ_SURFACE || !so->ptr) return;
+            struct wl_surf *s = (struct wl_surf *)so->ptr;
+            if (s->frac_scale_id) { send_error(c, oid, 0, "fractional_scale_exists"); return; }
+            if (obj_set(c, fid, OBJ_FRAC_SCALE, 1, NULL, sid)) {
+                s->frac_scale_id = fid;
+                send_frac_scale(c, s);
+            }
+        }
+        break;
+    case OBJ_FRAC_SCALE:
+        if (op == 0) {
+            struct wl_obj *so = obj_get(c, o->aux);
+            if (so && so->type == OBJ_SURFACE && so->ptr) {
+                struct wl_surf *s = (struct wl_surf *)so->ptr;
+                if (s->frac_scale_id == oid) s->frac_scale_id = 0;
+            }
+            obj_del(c, oid, 1);
+        }
+        break;
+    case OBJ_VIEWPORTER:
+        if (op == 0) {
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_viewport(id, surface) */
+            uint32_t vid = rd_u32(&r), sid = rd_u32(&r);
+            struct wl_obj *so = obj_get(c, sid);
+            if (!r.ok || !vid || !so || so->type != OBJ_SURFACE || !so->ptr) return;
+            struct wl_surf *s = (struct wl_surf *)so->ptr;
+            if (s->viewport_id) { send_error(c, oid, 0, "viewport_exists"); return; }
+            if (obj_set(c, vid, OBJ_VIEWPORT, 1, NULL, sid)) s->viewport_id = vid;
+        }
+        break;
+    case OBJ_VIEWPORT: {
+        struct wl_obj *so = obj_get(c, o->aux);
+        struct wl_surf *s = (so && so->type == OBJ_SURFACE && so->ptr &&
+                             ((struct wl_surf *)so->ptr)->viewport_id == oid)
+                            ? (struct wl_surf *)so->ptr : NULL;
+        if (op == 0) {
+            if (s) {
+                s->viewport_id = 0;
+                s->has_pending_src = 1;
+                s->p_sx = s->p_sy = s->p_sw = s->p_sh = 0;
+            }
+            obj_del(c, oid, 1);
+        } else if (!s) {
+            send_error(c, oid, 3, "no_surface");
+        } else if (op == 1) { /* set_source(fixed x, y, w, h) */
+            int32_t fx = rd_i32(&r), fy = rd_i32(&r), fw = rd_i32(&r), fh = rd_i32(&r);
+            if (!r.ok) return;
+            if (fx == -256 && fy == -256 && fw == -256 && fh == -256) {
+                s->has_pending_src = 1; s->p_sx = s->p_sy = s->p_sw = s->p_sh = 0;
+            } else if (fx >= 0 && fy >= 0 && fw > 0 && fh > 0) {
+                s->has_pending_src = 1;
+                s->p_sx = fx >> 8; s->p_sy = fy >> 8;
+                s->p_sw = (fw + 128) >> 8; s->p_sh = (fh + 128) >> 8;
+                if (s->p_sw < 1) s->p_sw = 1;
+                if (s->p_sh < 1) s->p_sh = 1;
+            } else {
+                send_error(c, oid, 0, "bad_value");
+            }
+        } else if (op == 2) { /* set_destination(int w, h) */
+            int32_t dw = rd_i32(&r), dh = rd_i32(&r);
+            if (!r.ok) return;
+            if (!((dw == -1 && dh == -1) || (dw > 0 && dh > 0))) {
+                send_error(c, oid, 0, "bad_value");
+            }
+        }
+        break;
+    }
     default:
         break;
     }
@@ -1272,6 +1425,9 @@ static void client_destroy(int cidx) {
     if (!c->in_use) return;
     for (int i = 0; i < MAX_WINS; i++) {
         if (g_wins[i].in_use && g_wins[i].client_idx == cidx) destroy_win(&g_wins[i], 1);
+    }
+    for (int i = 0; i < g_nrels; i++) {
+        if (g_rels[i].cidx == cidx) g_rels[i].cidx = -1;
     }
     if (c->objs) {
         for (uint32_t i = 1; i < c->objs_hi; i++) {
@@ -1363,12 +1519,15 @@ static void *server_loop(void *arg) {
     (void)arg;
     JNIEnv *env = NULL;
     if ((*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK) return NULL;
-    LOGI("Wayland server loop started on %s (%dx%d scale=%d)", g_sock_path, g_disp_w, g_disp_h, g_disp_scale);
+    LOGI("Wayland server loop started on %s (%dx%d scale=%.3f %.1fHz)",
+         g_sock_path, g_disp_w, g_disp_h, (double)g_disp_scale120 / 120.0,
+         (double)g_disp_refresh_mhz / 1000.0);
 
     for (;;) {
-        struct pollfd pfds[2 + MAX_CLIENTS];
+        struct pollfd pfds[2 + MAX_CLIENTS + MAX_PENDING_RELS];
         int map[MAX_CLIENTS];
-        int nfds = 0;
+        int rel_map[MAX_PENDING_RELS];
+        int nfds = 0, ncli = 0, nr = 0;
         pthread_mutex_lock(&g_lock);
         if (!g_running) { pthread_mutex_unlock(&g_lock); break; }
         pfds[nfds++] = (struct pollfd){ .fd = g_listen_fd, .events = POLLIN };
@@ -1378,8 +1537,13 @@ static void *server_loop(void *arg) {
             if (g_clients[i].dead) { client_destroy(i); continue; }
             short ev = POLLIN;
             if (g_clients[i].out_len > 0 || g_clients[i].out_nfds > 0) ev |= POLLOUT;
-            map[nfds - 2] = i;
+            map[ncli++] = i;
             pfds[nfds++] = (struct pollfd){ .fd = g_clients[i].fd, .events = ev };
+        }
+        int rel_base = nfds;
+        for (int i = 0; i < g_nrels; i++) {
+            rel_map[nr++] = i;
+            pfds[nfds++] = (struct pollfd){ .fd = g_rels[i].fd, .events = POLLIN };
         }
         pthread_mutex_unlock(&g_lock);
         drain_cbs(env);
@@ -1397,6 +1561,26 @@ static void *server_loop(void *arg) {
             ssize_t r = read(g_wake_fd, &tmp, sizeof(tmp));
             (void)r;
         }
+        /* Reap completed async GPU blit fences in reverse order before processing new reads */
+        for (int i = nr - 1; i >= 0; i--) {
+            if (!(pfds[rel_base + i].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) continue;
+            int ri = rel_map[i];
+            if (ri >= g_nrels) continue;
+            struct pending_rel pr_ent = g_rels[ri];
+            if (pr_ent.cidx >= 0) {
+                struct wl_client *rc = &g_clients[pr_ent.cidx];
+                if (rc->in_use && !rc->dead && pr_ent.buf_id) {
+                    struct wl_obj *bo = obj_get(rc, pr_ent.buf_id);
+                    if (bo && bo->type == OBJ_BUFFER && bo->ptr == pr_ent.buf) {
+                        wl_send_raw(rc, pr_ent.buf_id, 0, NULL, 0, -1); /* wl_buffer.release */
+                        client_flush(rc);
+                    }
+                }
+            }
+            buf_unref(pr_ent.buf);
+            close(pr_ent.fd);
+            g_rels[ri] = g_rels[--g_nrels];
+        }
         if (pfds[0].revents & POLLIN) {
             for (;;) {
                 int cfd = accept4(g_listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -1410,12 +1594,12 @@ static void *server_loop(void *arg) {
                 obj_set(&g_clients[slot], 1, OBJ_DISPLAY, 1, NULL, 0);
             }
         }
-        for (int i = 2; i < nfds; i++) {
-            int ci = map[i - 2];
+        for (int i = 0; i < ncli; i++) {
+            int ci = map[i];
             if (!g_clients[ci].in_use) continue;
-            if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) g_clients[ci].dead = 1;
-            if (!g_clients[ci].dead && (pfds[i].revents & POLLIN)) client_read(ci);
-            if (!g_clients[ci].dead && (pfds[i].revents & POLLOUT)) client_flush(&g_clients[ci]);
+            if (pfds[2 + i].revents & (POLLERR | POLLHUP | POLLNVAL)) g_clients[ci].dead = 1;
+            if (!g_clients[ci].dead && (pfds[2 + i].revents & POLLIN)) client_read(ci);
+            if (!g_clients[ci].dead && (pfds[2 + i].revents & POLLOUT)) client_flush(&g_clients[ci]);
             if (g_clients[ci].dead) client_destroy(ci);
         }
         pthread_mutex_unlock(&g_lock);
@@ -1430,9 +1614,18 @@ static void *server_loop(void *arg) {
 
 /* --- JNI exports --- */
 
-static int32_t to_fixed(jfloat px, int32_t scale) {
-    double s = scale > 0 ? (double)scale : 1.0;
-    return (int32_t)((double)px / s * 256.0);
+static int32_t to_fixed(jfloat px, int32_t scale120) {
+    double s = scale120 > 0 ? (double)scale120 : 120.0;
+    return (int32_t)((double)px * 120.0 / s * 256.0);
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_archdroid_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_lock);
+    jint flags = (wlgpu_available() ? 1 : 0) | (wlgpu_has_ubwc() ? 2 : 0) | (wlgpu_has_sync_fd() ? 4 : 0);
+    pthread_mutex_unlock(&g_lock);
+    return flags;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -1496,7 +1689,7 @@ Java_dev_archdroid_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jP
     g_disp_h = h > 0 ? h : 1080;
     g_disp_mm_w = mmW > 0 ? mmW : 240;
     g_disp_mm_h = mmH > 0 ? mmH : 150;
-    g_disp_scale = scale > 0 ? scale : 1;
+    g_disp_scale120 = scale >= 120 ? scale : 120;
     g_disp_refresh_mhz = refreshMhz > 0 ? refreshMhz : 60000;
     g_listen_fd = sfd;
     g_wake_fd = efd;
@@ -1505,6 +1698,7 @@ Java_dev_archdroid_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jP
 
     if (pthread_create(&g_thread, NULL, server_loop, NULL) != 0) {
         g_running = 0;
+        wlgpu_shutdown();
         close(sfd); close(efd); unlink(g_sock_path);
         g_listen_fd = g_wake_fd = -1;
         pthread_mutex_unlock(&g_lock);
@@ -1529,6 +1723,12 @@ Java_dev_archdroid_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_CLIENTS; i++) client_destroy(i);
     for (int i = 0; i < MAX_WINS; i++) destroy_win(&g_wins[i], 0);
+    wlgpu_wait_idle();
+    for (int i = 0; i < g_nrels; i++) {
+        buf_unref(g_rels[i].buf);
+        close(g_rels[i].fd);
+    }
+    g_nrels = 0;
     wlgpu_shutdown();
     if (g_listen_fd >= 0) { close(g_listen_fd); g_listen_fd = -1; }
     if (g_wake_fd >= 0) { close(g_wake_fd); g_wake_fd = -1; }
@@ -1551,10 +1751,12 @@ Java_dev_archdroid_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, ji
         return JNI_FALSE;
     }
     if (win->nw) ANativeWindow_release(win->nw);
+    int32_t new_s120 = scale >= 120 ? scale : 120;
+    int scale_changed = (win->scale120 != new_s120);
     win->nw = nw;
     win->phys_w = w;
     win->phys_h = h;
-    win->scale = scale > 0 ? scale : 1;
+    win->scale120 = new_s120;
 
     struct wl_client *c = &g_clients[win->client_idx];
     if (c->in_use && !c->dead) {
@@ -1564,6 +1766,10 @@ Java_dev_archdroid_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, ji
                     wl_send_raw(c, win->surf_id, 0, &i, 4, -1); /* wl_surface.enter */
                 }
             }
+        }
+        if (scale_changed || !win->configured) {
+            struct wl_obj *so = obj_get(c, win->surf_id);
+            if (so && so->type == OBJ_SURFACE && so->ptr) send_frac_scale(c, (struct wl_surf *)so->ptr);
         }
         send_win_configure(win);
         if (win->focused && c->focused_kb_surf != win->surf_id) {
@@ -1701,7 +1907,7 @@ Java_dev_archdroid_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint win
                 }
                 send_pointer_frame(c);
             } else {
-                int32_t fx = to_fixed(x, win->scale), fy = to_fixed(y, win->scale);
+                int32_t fx = to_fixed(x, win->scale120), fy = to_fixed(y, win->scale120);
                 ensure_pointer_enter(c, win->surf_id, fx, fy);
                 uint32_t ser = (kind == 1 || kind == 2) ? next_serial() : 0;
                 for (uint32_t i = 1; i < c->objs_hi; i++) {
@@ -1737,7 +1943,7 @@ Java_dev_archdroid_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
             uint32_t ser = (kind == 0 || kind == 2) ? next_serial() : 0;
-            int32_t fx = to_fixed(x, win->scale), fy = to_fixed(y, win->scale);
+            int32_t fx = to_fixed(x, win->scale120), fy = to_fixed(y, win->scale120);
             for (uint32_t i = 1; i < c->objs_hi; i++) {
                 if (c->objs[i].type != OBJ_TOUCH) continue;
                 struct msg_buf m = {.n = 0};
