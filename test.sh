@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(mktemp -d /tmp/lkernel-test.XXXXXX)"
+trap 'rm -rf "$ROOT"' EXIT
+
+echo "[1/3] Building synthetic FHS/Arch-style glibc rootfs (with absolute symlinks)..."
+mkdir -p "$ROOT/usr/bin" "$ROOT/usr/lib" "$ROOT/etc" "$ROOT/tmp" "$ROOT/dev/shm"
+ln -s /usr/bin "$ROOT/bin"
+ln -s /usr/lib "$ROOT/lib"
+ln -s /usr/lib "$ROOT/lib64"
+
+# Copy host glibc + dynamic linker into virtual /usr/lib so guest sees standard Arch/FHS paths
+LD_HOST="$(ldd /bin/sh | awk '/ld-linux-x86-64\.so\.2/ {print $1; exit}')"
+LIBC_HOST="$(ldd /bin/sh | awk '/libc\.so\.6/ {print $3; exit}')"
+cp -L "$LD_HOST" "$ROOT/usr/lib/ld-linux-x86-64.so.2"
+cp -L "$LIBC_HOST" "$ROOT/usr/lib/libc.so.6"
+
+cat > "$ROOT/etc/os-release" <<'EOF'
+NAME="Synthetic ArchDroid Test RootFS"
+ID=archdroid-test
+EOF
+
+# Build a guest helper binary linked against standard /lib64/ld-linux-x86-64.so.2 (NOT /nix/store)
+cat > "$ROOT/tmp/guest_check.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static void *worker(void *arg) {
+    int id = *(int *)arg;
+    char path[64];
+    snprintf(path, sizeof(path), "/tmp/thread_%d.txt", id);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    assert(fd >= 0);
+    assert(write(fd, "ok", 2) == 2);
+    close(fd);
+    return (void *)(long)(id + 100);
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--uid") == 0) {
+        printf("UID=%u\n", (unsigned)geteuid());
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--child") == 0) {
+        char exe[256] = {0};
+        ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+        assert(n > 0);
+        assert(strcmp(exe, "/usr/bin/guest_check") == 0);
+        printf("CHILD_OK:%s\n", exe);
+        return 42;
+    }
+
+    /* 1. Fake root + virtual cwd */
+    assert(geteuid() == 0);
+    assert(getegid() == 0);
+    char cwd[256];
+    assert(getcwd(cwd, sizeof(cwd)) != NULL);
+    assert(strcmp(cwd, "/") == 0);
+    assert(chdir("/etc") == 0);
+    assert(getcwd(cwd, sizeof(cwd)) != NULL);
+    assert(strcmp(cwd, "/etc") == 0);
+    assert(chdir("/") == 0);
+
+    /* 2. Virtualized /etc/os-release + absolute symlink resolution + /proc/self/exe */
+    FILE *f = fopen("/etc/os-release", "r");
+    assert(f != NULL);
+    char line[256] = {0};
+    assert(fgets(line, sizeof(line), f) != NULL);
+    fclose(f);
+    assert(strstr(line, "Synthetic ArchDroid Test RootFS") != NULL);
+
+    char exe[256] = {0};
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    assert(n > 0);
+    assert(strcmp(exe, "/usr/bin/guest_check") == 0);
+
+    /* 3. Absolute symlink jailed inside rootfs + .. clamp */
+    assert(symlink("/etc/os-release", "/tmp/abs_link") == 0);
+    int fd = open("/../../../../tmp/abs_link", O_RDONLY);
+    assert(fd >= 0);
+    close(fd);
+
+    /* 4. posix_spawn (uses clone(CLONE_VM|CLONE_VFORK) in glibc!) + execve */
+    char *cargv[] = { "/bin/guest_check", "--child", NULL };
+    pid_t pid = -1;
+    assert(posix_spawn(&pid, "/bin/guest_check", NULL, NULL, cargv, environ) == 0);
+    int status = 0;
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+    /* 5. Real pthread_create (untrapped hot clone!) + concurrent trapped openat */
+    pthread_t th[4];
+    int ids[4] = {0, 1, 2, 3};
+    for (int i = 0; i < 4; i++) assert(pthread_create(&th[i], NULL, worker, &ids[i]) == 0);
+    for (int i = 0; i < 4; i++) {
+        void *res = NULL;
+        assert(pthread_join(th[i], &res) == 0);
+        assert((long)res == i + 100);
+    }
+
+    /* 6. Shebang script execution */
+    int sfd = open("/tmp/run_shebang", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+    assert(sfd >= 0);
+    const char *script = "#!/bin/guest_check --child\n";
+    assert(write(sfd, script, strlen(script)) == (ssize_t)strlen(script));
+    close(sfd);
+    char *sargv[] = { "/tmp/run_shebang", NULL };
+    assert(posix_spawn(&pid, "/tmp/run_shebang", NULL, NULL, sargv, environ) == 0);
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+    /* 7. Syscall micro-benchmark: untrapped hot path (getpid) vs trapped path (access) */
+    struct timespec t0, t1, t2;
+    const int N = 100000;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int i = 0; i < N; i++) (void)getpid();
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    for (int i = 0; i < 10000; i++) (void)access("/etc/os-release", F_OK);
+    clock_gettime(CLOCK_MONOTONIC, &t2);
+
+    double ns_hot = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / N;
+    double ns_trap = ((t2.tv_sec - t1.tv_sec) * 1e9 + (t2.tv_nsec - t1.tv_nsec)) / 10000.0;
+    printf("ALL_CHECKS_PASSED hot_getpid=%.1fns trapped_access=%.1fns\n", ns_hot, ns_trap);
+    return 0;
+}
+EOF
+
+gcc -O2 -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
+    "$ROOT/tmp/guest_check.c" -o "$ROOT/usr/bin/guest_check"
+
+echo "[2/3] Running glibc self-checks inside lkernel..."
+./lkernel "$ROOT" /bin/guest_check
+
+echo "[3/3] Checking --no-fake-root preserves real UID..."
+OUT="$(./lkernel --no-fake-root "$ROOT" /bin/guest_check --uid)"
+EXPECTED="UID=$(id -u)"
+[ "$OUT" = "$EXPECTED" ] || { echo "Expected $EXPECTED, got $OUT"; exit 1; }
+echo "TEST_SUITE_OK ($OUT)"
