@@ -87,6 +87,7 @@ enum global_name {
     G_FRAC_SCALE = 10,
     G_VIEWPORTER = 11,
     G_TEXT_INPUT = 12,
+    G_DATA_CTRL  = 13,
 };
 
 enum obj_type {
@@ -117,6 +118,7 @@ enum obj_type {
     OBJ_DATA_DEV,
     OBJ_DATA_SRC,
     OBJ_DATA_OFFER,
+    OBJ_DC_OFFER,
     OBJ_DMABUF,
     OBJ_DMABUF_PARAMS,
     OBJ_FRAC_SCALE_MGR,
@@ -330,6 +332,9 @@ struct wl_text_input {
     size_t p_surr_len;
     int32_t p_cursor, p_anchor;
     uint32_t p_cause;
+    int has_p_cur, has_cur;
+    int32_t p_cx, p_cy, p_cw, p_ch;
+    int32_t cx, cy, cw, ch;
 };
 
 struct pending_rel {
@@ -465,7 +470,7 @@ static const char MIN_XKB_KEYMAP[] =
 enum cb_kind {
     CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4,
     CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7,
-    CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10,
+    CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
 };
 struct java_cb {
     enum cb_kind kind;
@@ -483,7 +488,7 @@ static JavaVM *g_jvm;
 static jclass g_cls;
 static jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_vsync;
 static jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update;
-static jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr;
+static jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
 
 static int g_running;
 static int g_listen_fd = -1;
@@ -658,6 +663,11 @@ static void drain_cbs(JNIEnv *env) {
             if (jb) (*env)->DeleteLocalRef(env, jb);
             break;
         }
+        case CB_IME_CURSOR:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_cursor, (jint)local[i].win_id,
+                                         (jint)local[i].i0, (jint)local[i].i1,
+                                         (jint)local[i].i2, (jint)local[i].i3);
+            break;
         }
         free(local[i].bytes);
         if ((*env)->ExceptionCheck(env)) {
@@ -880,7 +890,8 @@ static struct srv_obj *srv_obj_get(struct wl_client *c, uint32_t id) {
     return NULL;
 }
 
-static uint32_t srv_offer_new(struct wl_client *c, uint32_t gen, int is_host, int src_cidx, uint32_t src_id) {
+static uint32_t srv_offer_new(struct wl_client *c, uint32_t gen, int is_host,
+                              int src_cidx, uint32_t src_id, uint8_t type) {
     if (!c->srv_objs) {
         c->srv_objs = calloc(MAX_SRV_OBJS, sizeof(*c->srv_objs));
         if (!c->srv_objs) return 0;
@@ -895,7 +906,7 @@ static uint32_t srv_offer_new(struct wl_client *c, uint32_t gen, int is_host, in
     c->next_srv_id = (id == 0xfffffffeU) ? WL_SERVER_ID_START : (id + 1U);
     if (srv_obj_get(c, id)) return 0;
     c->srv_objs[slot] = (struct srv_obj){
-        .id = id, .type = OBJ_DATA_OFFER, .gen = gen,
+        .id = id, .type = type, .gen = gen,
         .is_host = is_host, .src_cidx = src_cidx, .src_id = src_id,
     };
     return id;
@@ -1048,7 +1059,7 @@ static int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_ho
             struct wl_win *w = &g_wins[cur->win_idx];
             if (!w->in_use) return 0;
             h->root = cur; h->nw = w->nw; h->s120 = w->scale120 > 0 ? w->scale120 : 120;
-            h->win_id = w->win_id; h->ox = ox; h->oy = oy;
+            h->win_id = w->win_id; h->ox = ox - cur->c_gx; h->oy = oy - cur->c_gy;
             h->base_z = wlgpu_has_sc() ? DMABUF_BASE_Z : 0; h->mapped = w->mapped;
             return 1;
         }
@@ -1057,7 +1068,7 @@ static int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_ho
             if (!p->in_use) return 0;
             struct wl_win *w = &g_wins[p->win_idx];
             h->root = cur; h->nw = p->nw; h->s120 = (w->in_use && w->scale120 > 0) ? w->scale120 : g_disp_scale120;
-            h->win_id = w->in_use ? w->win_id : 0; h->ox = ox; h->oy = oy;
+            h->win_id = w->in_use ? w->win_id : 0; h->ox = ox - cur->c_gx; h->oy = oy - cur->c_gy;
             h->base_z = wlgpu_has_sc() ? DMABUF_BASE_Z : 0; h->mapped = p->mapped && !p->done_sent;
             return 1;
         }
@@ -1084,6 +1095,22 @@ static int surf_log_size(const struct wl_surf *s, int32_t *lw, int32_t *lh) {
         return 1;
     }
     return 0;
+}
+
+/* Place xdg_surface window-geometry origin at (0,0) of the host SurfaceView without squishing. */
+static int root_phys_rect(const struct wl_surf *s, int32_t s120,
+                          int32_t host_w, int32_t host_h,
+                          int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
+    int32_t lw = 0, lh = 0;
+    if (!surf_log_size(s, &lw, &lh)) return 0;
+    int32_t x = -log_to_phys(s->c_gx, s120);
+    int32_t y = -log_to_phys(s->c_gy, s120);
+    int32_t w = log_to_phys(lw, s120); if (w < 1) w = 1;
+    int32_t h = log_to_phys(lh, s120); if (h < 1) h = 1;
+    if (x == 0 && host_w > 0 && w >= host_w - 1 && w <= host_w + 1) w = host_w;
+    if (y == 0 && host_h > 0 && h >= host_h - 1 && h <= host_h + 1) h = host_h;
+    *dx = x; *dy = y; *dw = w; *dh = h;
+    return 1;
 }
 
 static void send_frac_scale(struct wl_client *c, struct wl_surf *s) {
@@ -1150,7 +1177,20 @@ static void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int
         struct wl_surf *cs = surf_get(c, order[i]);
         if (cs && cs->sub) cs->sub->z_order = h.base_z + (i - rpos);
     }
-    sync_sub_geometries_rec(c, root, &h, 0, 0, h.mapped && h.nw != NULL, send_scale, 0);
+    if (root->win_idx >= 0) {
+        struct wl_win *w = &g_wins[root->win_idx];
+        int32_t dx, dy, dw, dh;
+        if (w->gpu && w->nw && root_phys_rect(root, h.s120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh)) {
+            wlgpu_win_set_rect(w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 1);
+        }
+    } else if (root->popup_idx >= 0) {
+        struct wl_popup *p = &g_popups[root->popup_idx];
+        int32_t dx, dy, dw, dh;
+        if (p->gpu && p->nw && root_phys_rect(root, h.s120, p->phys_w, p->phys_h, &dx, &dy, &dw, &dh)) {
+            wlgpu_win_set_rect(p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 1);
+        }
+    }
+    sync_sub_geometries_rec(c, root, &h, -root->c_gx, -root->c_gy, h.mapped && h.nw != NULL, send_scale, 0);
 }
 
 static void detach_sub_tree(struct wl_client *c, struct wl_surf *s, int depth) {
@@ -1551,21 +1591,23 @@ static void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
     int deferred = 0;
     if (buf && p->nw) {
         int had_gpu = (p->gpu != NULL);
+        struct wl_surf *ps = surf_get(c, p->surf_id);
+        int32_t s120 = (g_wins[p->win_idx].in_use && g_wins[p->win_idx].scale120 > 0)
+                       ? g_wins[p->win_idx].scale120 : g_disp_scale120;
+        int32_t dx = 0, dy = 0, dw = p->phys_w, dh = p->phys_h;
+        if (ps) root_phys_rect(ps, s120, p->phys_w, p->phys_h, &dx, &dy, &dw, &dh);
         ANativeWindow_acquire(p->nw);
         if (buf->is_dmabuf) {
             int done_fd = -1;
-            wlgpu_present_rect(&p->gpu, p->nw, 0, 0, p->phys_w, p->phys_h, DMABUF_BASE_Z, 0.0f,
+            wlgpu_present_rect(&p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
                                sx, sy, sw, sh, buf->gpu, &done_fd);
             if (done_fd >= 0) deferred = add_pending_rel(done_fd, cidx, buf_id, buf);
         } else {
-            present_shm_layer(&p->gpu, p->nw, 0, 0, p->phys_w, p->phys_h, DMABUF_BASE_Z, 0.0f,
+            present_shm_layer(&p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
                               buf, sx, sy, sw, sh, 1);
         }
         ANativeWindow_release(p->nw);
-        if (!had_gpu && p->gpu) {
-            struct wl_surf *ps = surf_get(c, p->surf_id);
-            if (ps) restack_and_sync_tree(c, ps, 0);
-        }
+        if (!had_gpu && p->gpu && ps) restack_and_sync_tree(c, ps, 0);
     }
     if (!deferred) release_buf_if_live(c, buf_id, buf);
 }
@@ -1587,6 +1629,7 @@ static void send_win_configure(struct wl_win *w) {
 
     uint32_t states[6];
     uint32_t ns = 0;
+    states[ns++] = 1; /* XDG_TOPLEVEL_STATE_MAXIMIZED (drops GTK3/GTK4/Firefox CSD shadow margins) */
     if (w->focused) states[ns++] = 4; /* XDG_TOPLEVEL_STATE_ACTIVATED */
     struct wl_obj *to = obj_get(c, w->toplevel_id);
     if (to && to->ver >= 2) {
@@ -1738,18 +1781,41 @@ static void clip_read_abort(void) {
     g_clip_read.fd = -1;
 }
 
+static int cancel_data_src(struct wl_client *c, uint32_t src_id) {
+    struct wl_obj *so = obj_get(c, src_id);
+    if (!so || so->type != OBJ_DATA_SRC) return 0;
+    wl_send_raw(c, src_id, so->aux ? 1 : 2, NULL, 0, -1); /* ext_data_control_source/wl_data_source.cancelled */
+    return 1;
+}
+
 static void cancel_client_selection_source(void) {
     if (g_sel.kind != 1) return;
     if (g_sel.src_cidx >= 0 && g_sel.src_cidx < MAX_CLIENTS) {
         struct wl_client *sc = &g_clients[g_sel.src_cidx];
-        if (sc->in_use && !sc->dead) {
-            struct wl_obj *so = obj_get(sc, g_sel.src_id);
-            if (so && so->type == OBJ_DATA_SRC) {
-                wl_send_raw(sc, g_sel.src_id, 2, NULL, 0, -1); /* wl_data_source.cancelled */
-                flush_or_wake(sc);
-            }
+        if (sc->in_use && !sc->dead && cancel_data_src(sc, g_sel.src_id)) {
+            flush_or_wake(sc);
         }
     }
+}
+
+static int send_selection_to_dev(struct wl_client *c, uint32_t dev_id, int is_dc) {
+    uint16_t sel_op = is_dc ? 1 : 5;
+    if (g_sel.kind == 0 || g_sel.nmimes <= 0) {
+        uint32_t zero = 0;
+        wl_send_raw(c, dev_id, sel_op, &zero, 4, -1);
+        return 1;
+    }
+    uint32_t oid = srv_offer_new(c, g_sel.gen, g_sel.kind == 2, g_sel.src_cidx, g_sel.src_id,
+                                 is_dc ? OBJ_DC_OFFER : OBJ_DATA_OFFER);
+    if (!oid) return 0;
+    wl_send_raw(c, dev_id, 0, &oid, 4, -1); /* data_offer */
+    for (int k = 0; k < g_sel.nmimes; k++) {
+        struct msg_buf m = {.n = 0};
+        mb_str(&m, g_sel.mimes[k]);
+        wl_send_raw(c, oid, 0, m.b, m.n, -1); /* offer */
+    }
+    wl_send_raw(c, dev_id, sel_op, &oid, 4, -1); /* selection */
+    return 1;
 }
 
 static void send_selection_to_client(struct wl_client *c, int force) {
@@ -1757,22 +1823,9 @@ static void send_selection_to_client(struct wl_client *c, int force) {
     if (!force && c->sel_sent_focused && c->last_sel_gen == g_sel.gen) return;
     int sent = 0;
     for (uint32_t i = 1; i < c->objs_hi; i++) {
-        if (c->objs[i].type != OBJ_DATA_DEV) continue;
-        if (g_sel.kind == 0 || g_sel.nmimes <= 0) {
-            uint32_t zero = 0;
-            wl_send_raw(c, i, 5, &zero, 4, -1); /* wl_data_device.selection(NULL) */
-        } else {
-            uint32_t oid = srv_offer_new(c, g_sel.gen, g_sel.kind == 2, g_sel.src_cidx, g_sel.src_id);
-            if (!oid) continue;
-            wl_send_raw(c, i, 0, &oid, 4, -1); /* wl_data_device.data_offer */
-            for (int k = 0; k < g_sel.nmimes; k++) {
-                struct msg_buf m = {.n = 0};
-                mb_str(&m, g_sel.mimes[k]);
-                wl_send_raw(c, oid, 0, m.b, m.n, -1); /* wl_data_offer.offer */
-            }
-            wl_send_raw(c, i, 5, &oid, 4, -1); /* wl_data_device.selection */
+        if (c->objs[i].type == OBJ_DATA_DEV && !c->objs[i].aux && send_selection_to_dev(c, i, 0)) {
+            sent = 1;
         }
-        sent = 1;
     }
     if (sent || g_sel.kind == 0) {
         c->last_sel_gen = g_sel.gen;
@@ -1782,10 +1835,16 @@ static void send_selection_to_client(struct wl_client *c, int force) {
 
 static void broadcast_selection_to_focused(void) {
     for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (g_clients[i].in_use && !g_clients[i].dead && g_clients[i].focused_kb_surf) {
-            send_selection_to_client(&g_clients[i], 1);
-            flush_or_wake(&g_clients[i]);
+        struct wl_client *c = &g_clients[i];
+        if (!c->in_use || c->dead) continue;
+        int dirty = 0;
+        if (c->focused_kb_surf) { send_selection_to_client(c, 1); dirty = 1; }
+        for (uint32_t j = 1; j < c->objs_hi; j++) {
+            if (c->objs[j].type == OBJ_DATA_DEV && c->objs[j].aux && send_selection_to_dev(c, j, 1)) {
+                dirty = 1;
+            }
         }
+        if (dirty) flush_or_wake(c);
     }
 }
 
@@ -1795,6 +1854,8 @@ static void maybe_start_clip_sync(void) {
     if (!mime) return;
     struct wl_client *sc = &g_clients[g_sel.src_cidx];
     if (!sc->in_use || sc->dead) return;
+    struct wl_obj *so = obj_get(sc, g_sel.src_id);
+    if (!so || so->type != OBJ_DATA_SRC) return;
     int pfd[2];
     if (pipe2(pfd, O_NONBLOCK | O_CLOEXEC) != 0) return;
     clip_read_abort();
@@ -1803,7 +1864,7 @@ static void maybe_start_clip_sync(void) {
     g_sel.sync_started = 1;
     struct msg_buf m = {.n = 0};
     mb_str(&m, mime);
-    wl_send_raw(sc, g_sel.src_id, 1, m.b, m.n, pfd[1]); /* wl_data_source.send */
+    wl_send_raw(sc, g_sel.src_id, so->aux ? 0 : 1, m.b, m.n, pfd[1]); /* send */
     close(pfd[1]);
 }
 
@@ -2004,7 +2065,7 @@ static int hit_test_sub_rec(struct wl_client *c, struct wl_surf *s, int32_t ox, 
                     return 1;
                 }
             } else if (!s->sub) {
-                *out_sid = s->id; *out_ox = 0; *out_oy = 0;
+                *out_sid = s->id; *out_ox = ox; *out_oy = oy;
                 return 1;
             }
         } else {
@@ -2023,7 +2084,7 @@ static int hit_test_sub_rec(struct wl_client *c, struct wl_surf *s, int32_t ox, 
                 return 1;
             }
         } else if (!s->sub) {
-            *out_sid = s->id; *out_ox = 0; *out_oy = 0;
+            *out_sid = s->id; *out_ox = ox; *out_oy = oy;
             return 1;
         }
     }
@@ -2033,18 +2094,21 @@ static int hit_test_sub_rec(struct wl_client *c, struct wl_surf *s, int32_t ox, 
 static uint32_t hit_test_root(struct wl_client *c, uint32_t root_id, int32_t s120,
                               float px, float py, float *out_ox_px, float *out_oy_px) {
     struct wl_surf *root = surf_get(c, root_id);
-    if (!root || root->c_stack.n == 0) { *out_ox_px = 0.0f; *out_oy_px = 0.0f; return root_id; }
     double sc = s120 > 0 ? (double)s120 : 120.0;
+    int32_t rgx = root ? root->c_gx : 0, rgy = root ? root->c_gy : 0;
+    float def_ox = (float)(-(double)rgx * sc / 120.0);
+    float def_oy = (float)(-(double)rgy * sc / 120.0);
+    if (!root || root->c_stack.n == 0) { *out_ox_px = def_ox; *out_oy_px = def_oy; return root_id; }
     double lx = (double)px * 120.0 / sc;
     double ly = (double)py * 120.0 / sc;
     uint32_t sid = root_id;
-    int32_t ox = 0, oy = 0;
-    if (hit_test_sub_rec(c, root, 0, 0, lx, ly, &sid, &ox, &oy, 0)) {
+    int32_t ox = -rgx, oy = -rgy;
+    if (hit_test_sub_rec(c, root, -rgx, -rgy, lx, ly, &sid, &ox, &oy, 0)) {
         *out_ox_px = (float)((double)ox * sc / 120.0);
         *out_oy_px = (float)((double)oy * sc / 120.0);
         return sid;
     }
-    *out_ox_px = 0.0f; *out_oy_px = 0.0f;
+    *out_ox_px = def_ox; *out_oy_px = def_oy;
     return root_id;
 }
 
@@ -2102,11 +2166,13 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
 
     if (oid >= WL_SERVER_ID_START) {
         struct srv_obj *so = srv_obj_get(c, oid);
-        if (!so || so->type != OBJ_DATA_OFFER) {
+        int is_dc = (so && so->type == OBJ_DC_OFFER);
+        if (!so || (so->type != OBJ_DATA_OFFER && !is_dc)) {
             if (op == 1) { int fd = pop_in_fd(c); if (fd >= 0) close(fd); }
             return;
         }
-        if (op == 1) { /* wl_data_offer.receive(mime, fd) */
+        uint16_t recv_op = is_dc ? 0 : 1, dest_op = is_dc ? 1 : 2;
+        if (op == recv_op) { /* receive(mime, fd) */
             const char *mime = rd_str(&r);
             int fd = pop_in_fd(c);
             if (!r.ok || fd < 0) { if (fd >= 0) close(fd); return; }
@@ -2124,14 +2190,14 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                     g_sel.src_cidx == so->src_cidx && g_sel.src_id == so->src_id) {
                     struct msg_buf m = {.n = 0};
                     mb_str(&m, mime);
-                    wl_send_raw(sc, so->src_id, 1, m.b, m.n, fd); /* wl_data_source.send */
+                    wl_send_raw(sc, so->src_id, src_o->aux ? 0 : 1, m.b, m.n, fd); /* send */
                     client_flush(sc);
                 }
                 close(fd);
             } else {
                 close(fd);
             }
-        } else if (op == 2) { /* wl_data_offer.destroy (no delete_id for server-allocated ids) */
+        } else if (op == dest_op) { /* destroy (no delete_id for server-allocated ids) */
             so->id = 0;
         }
         return;
@@ -2160,6 +2226,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 { G_DECO_MGR,   "zxdg_decoration_manager_v1", 1 },
                 { G_SUBCOMP,    "wl_subcompositor", 1 },
                 { G_DATA_MGR,   "wl_data_device_manager", 3 },
+                { G_DATA_CTRL,  "ext_data_control_manager_v1", 1 },
                 { G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1 },
                 { G_VIEWPORTER, "wp_viewporter", 1 },
                 { G_TEXT_INPUT, "zwp_text_input_manager_v3", 1 },
@@ -2213,6 +2280,8 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 obj_set(c, nid, OBJ_SUBCOMP, v, NULL, 0);
             } else if (name == G_DATA_MGR) {
                 obj_set(c, nid, OBJ_DATA_MGR, v, NULL, 0);
+            } else if (name == G_DATA_CTRL) {
+                obj_set(c, nid, OBJ_DATA_MGR, v > 1 ? 1 : v, NULL, 1);
             } else if (name == G_DMABUF && wlgpu_available()) {
                 if (obj_set(c, nid, OBJ_DMABUF, v, NULL, 0)) {
                     static const uint32_t fmts[] = { 0x34325258U, 0x34325241U, 0x34324258U, 0x34324241U };
@@ -2469,7 +2538,9 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             if (s->has_pending_input) {
                 s->c_input_empty = s->p_input_empty; s->has_pending_input = 0;
             }
+            int geom_changed = 0;
             if (s->has_pending_geom) {
+                if (s->c_gx != s->p_gx || s->c_gy != s->p_gy) geom_changed = 1;
                 s->c_gx = s->p_gx; s->c_gy = s->p_gy; s->c_gw = s->p_gw; s->c_gh = s->p_gh;
                 s->has_pending_geom = 0;
             }
@@ -2484,16 +2555,20 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                         queue_cb(CB_OPEN, w->win_id, w->title[0] ? w->title : "Linux", w->app_id);
                     }
                 }
+                int presented = 0;
                 if (s->has_pending_buf) {
                     int deferred = 0;
+                    if (s->pending_buf) { s->c_bw = s->pending_buf->w; s->c_bh = s->pending_buf->h; }
                     if (s->pending_buf && w->nw) {
                         int had_gpu = (w->gpu != NULL);
+                        int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
+                        root_phys_rect(s, w->scale120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
                         ANativeWindow *nw = w->nw;
                         ANativeWindow_acquire(nw);
                         if (s->pending_buf->is_dmabuf) {
                             int done_fd = -1;
                             float hz = (float)g_disp_refresh_mhz / 1000.0f;
-                            wlgpu_present_rect(&w->gpu, nw, 0, 0, w->phys_w, w->phys_h, DMABUF_BASE_Z, hz,
+                            wlgpu_present_rect(&w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
                                                s->c_sx, s->c_sy, s->c_sw, s->c_sh,
                                                s->pending_buf->gpu, &done_fd);
                             if (done_fd >= 0) {
@@ -2501,15 +2576,15 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                             }
                         } else {
                             float hz = (float)g_disp_refresh_mhz / 1000.0f;
-                            present_shm_layer(&w->gpu, nw, 0, 0, w->phys_w, w->phys_h, DMABUF_BASE_Z, hz,
+                            present_shm_layer(&w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
                                               s->pending_buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 1);
                         }
                         ANativeWindow_release(nw);
+                        presented = 1;
                         if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
                             s->stack_dirty = 1;
                         }
                     }
-                    if (s->pending_buf) { s->c_bw = s->pending_buf->w; s->c_bh = s->pending_buf->h; }
                     if (!deferred) release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
                     buf_unref(s->pending_buf);
                     s->pending_buf = NULL;
@@ -2517,6 +2592,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                     s->has_pending_buf = 0;
                 }
                 commit_child_subsurfaces(c, cidx, s, 0);
+                if (geom_changed || (!presented && dst_changed)) restack_and_sync_tree(c, s, 0);
                 if (s->pending_frame_cb) {
                     if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                     s->committed_frame_cb = s->pending_frame_cb;
@@ -2544,12 +2620,14 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                                       p->phys_x, p->phys_y, p->phys_w, p->phys_h);
                     }
                 }
+                int presented = 0;
                 if (s->has_pending_buf) {
                     if (s->pending_buf && !p->done_sent) {
                         s->c_bw = s->pending_buf->w; s->c_bh = s->pending_buf->h;
                         if (p->nw) {
                             present_popup_buf(c, cidx, p, s->pending_buf, s->pending_buf_id,
                                               s->c_sx, s->c_sy, s->c_sw, s->c_sh);
+                            presented = 1;
                         } else {
                             /* Hold initial popup frame until Android PopupWindow's SurfaceView attaches */
                             popup_release_held(c, p);
@@ -2567,6 +2645,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                     s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
                 }
                 commit_child_subsurfaces(c, cidx, s, 0);
+                if (geom_changed || (!presented && dst_changed)) restack_and_sync_tree(c, s, 0);
                 if (s->pending_frame_cb) {
                     if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                     s->committed_frame_cb = s->pending_frame_cb;
@@ -2701,9 +2780,8 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             struct wl_surf *ps = (pxo && pxo->type == OBJ_XDG_SURFACE) ? (struct wl_surf *)pxo->ptr : NULL;
             struct xdg_pos *pos = (pso && pso->type == OBJ_XDG_POS) ? (struct xdg_pos *)pso->ptr : NULL;
             int wi = -1, ppi = -1;
-            int32_t p_abs_x = 0, p_abs_y = 0, p_gx = 0, p_gy = 0;
+            int32_t p_abs_x = 0, p_abs_y = 0;
             if (ps) {
-                p_gx = ps->c_gx; p_gy = ps->c_gy;
                 if (ps->win_idx >= 0 && g_wins[ps->win_idx].in_use) {
                     wi = ps->win_idx;
                 } else if (ps->popup_idx >= 0 && g_popups[ps->popup_idx].in_use && !g_popups[ps->popup_idx].done_sent) {
@@ -2728,9 +2806,9 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             int32_t lim_h = phys_to_log(w->phys_h > 0 ? w->phys_h : g_disp_h, s120);
             int32_t abs_x = 0, abs_y = 0, lw = pos->w, lh = pos->h;
             place_axis(pos->ax, pos->aw, pos->w, pos->ox, pos->anchor, pos->gravity,
-                       pos->constraint, p_abs_x + p_gx, lim_w, 1, &abs_x, &lw);
+                       pos->constraint, p_abs_x, lim_w, 1, &abs_x, &lw);
             place_axis(pos->ay, pos->ah, pos->h, pos->oy, pos->anchor, pos->gravity,
-                       pos->constraint, p_abs_y + p_gy, lim_h, 0, &abs_y, &lh);
+                       pos->constraint, p_abs_y, lim_h, 0, &abs_y, &lh);
             struct wl_popup *p = &g_popups[pi];
             memset(p, 0, sizeof(*p));
             p->in_use = 1;
@@ -2743,8 +2821,8 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             p->popup_obj_id = pid;
             p->order = g_popup_order++;
             p->abs_x = abs_x; p->abs_y = abs_y;
-            p->rel_x = abs_x - (p_abs_x + p_gx);
-            p->rel_y = abs_y - (p_abs_y + p_gy);
+            p->rel_x = abs_x - p_abs_x;
+            p->rel_y = abs_y - p_abs_y;
             p->log_w = lw; p->log_h = lh;
             p->phys_x = log_to_phys(abs_x, s120);
             p->phys_y = log_to_phys(abs_y, s120);
@@ -2946,32 +3024,30 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             if (!r.ok || !id) return;
             struct wl_data_src *ds = calloc(1, sizeof(*ds));
             if (!ds) { send_error(c, 1, 2, "oom"); return; }
-            if (!obj_set(c, id, OBJ_DATA_SRC, o->ver, ds, 0)) free(ds);
+            if (!obj_set(c, id, OBJ_DATA_SRC, o->ver, ds, o->aux)) free(ds);
         } else if (op == 1) { /* get_data_device(id, seat) */
             uint32_t id = rd_u32(&r);
             (void)rd_u32(&r);
-            if (r.ok && id && obj_set(c, id, OBJ_DATA_DEV, o->ver, NULL, 0)) {
-                if (c->focused_kb_surf) send_selection_to_client(c, 1);
+            if (r.ok && id && obj_set(c, id, OBJ_DATA_DEV, o->ver, NULL, o->aux)) {
+                if (o->aux) send_selection_to_dev(c, id, 1);
+                else if (c->focused_kb_surf) send_selection_to_client(c, 1);
             }
+        } else if (op == 2 && o->aux) { /* ext_data_control_manager_v1.destroy */
+            obj_del(c, oid, 1);
         }
         break;
-    case OBJ_DATA_DEV:
-        if (op == 0) { /* start_drag(source?, origin, icon?, serial) - shortcut: cancel DnD immediately */
+    case OBJ_DATA_DEV: {
+        int is_dc = (o->aux != 0);
+        if (!is_dc && op == 0) { /* start_drag(source?, origin, icon?, serial) - shortcut: cancel DnD immediately */
             uint32_t src_id = rd_u32(&r);
             (void)rd_u32(&r); (void)rd_u32(&r); (void)rd_u32(&r);
-            if (r.ok && src_id) {
-                struct wl_obj *so = obj_get(c, src_id);
-                if (so && so->type == OBJ_DATA_SRC) wl_send_raw(c, src_id, 2, NULL, 0, -1);
-            }
-        } else if (op == 1) { /* set_selection(source?, serial) */
+            if (r.ok && src_id) cancel_data_src(c, src_id);
+        } else if ((!is_dc && op == 1) || (is_dc && op == 0)) { /* set_selection(source?[, serial]) */
             uint32_t src_id = rd_u32(&r);
-            (void)rd_u32(&r);
+            if (!is_dc) (void)rd_u32(&r);
             if (!r.ok) return;
-            if (!c->focused_kb_surf) {
-                if (src_id) {
-                    struct wl_obj *so = obj_get(c, src_id);
-                    if (so && so->type == OBJ_DATA_SRC) wl_send_raw(c, src_id, 2, NULL, 0, -1);
-                }
+            if (!is_dc && !c->focused_kb_surf) {
+                if (src_id) cancel_data_src(c, src_id);
                 break;
             }
             if (src_id == 0) {
@@ -2984,7 +3060,8 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 break;
             }
             struct wl_obj *so = obj_get(c, src_id);
-            struct wl_data_src *ds = (so && so->type == OBJ_DATA_SRC) ? (struct wl_data_src *)so->ptr : NULL;
+            struct wl_data_src *ds = (so && so->type == OBJ_DATA_SRC && so->aux == o->aux)
+                                     ? (struct wl_data_src *)so->ptr : NULL;
             if (!ds) break;
             if (g_sel.kind == 1 && !(g_sel.src_cidx == cidx && g_sel.src_id == src_id)) {
                 cancel_client_selection_source();
@@ -2999,10 +3076,14 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             g_sel.sync_started = 0;
             maybe_start_clip_sync();
             broadcast_selection_to_focused();
-        } else if (op == 2) {
-            obj_del(c, oid, 1); /* release */
+        } else if (is_dc && op == 2) { /* set_primary_selection(source?) - shortcut: primary selection unsupported */
+            uint32_t src_id = rd_u32(&r);
+            if (r.ok && src_id) cancel_data_src(c, src_id);
+        } else if ((!is_dc && op == 2) || (is_dc && op == 1)) {
+            obj_del(c, oid, 1); /* release / destroy */
         }
         break;
+    }
     case OBJ_DATA_SRC: {
         struct wl_data_src *ds = (struct wl_data_src *)o->ptr;
         if (op == 0 && ds) { /* offer(mime_type) */
@@ -3195,7 +3276,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             ti->p_state = 1;
             ti->has_p_content = 1; ti->p_hint = 0; ti->p_purpose = 0;
             ti->has_p_surr = 0; free(ti->p_surr); ti->p_surr = NULL; ti->p_surr_len = 0;
-            ti->p_cause = 0;
+            ti->p_cause = 0; ti->has_p_cur = 0;
         } else if (op == 2) { /* disable */
             ti->p_state = -1;
         } else if (op == 3) { /* set_surrounding_text(text, cursor, anchor) */
@@ -3216,6 +3297,11 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
         } else if (op == 5) { /* set_content_type(hint, purpose) */
             uint32_t hint = rd_u32(&r), purpose = rd_u32(&r);
             if (r.ok) { ti->p_hint = hint; ti->p_purpose = purpose; ti->has_p_content = 1; }
+        } else if (op == 6) { /* set_cursor_rectangle(x, y, w, h) */
+            int32_t cx = rd_i32(&r), cy = rd_i32(&r), cw = rd_i32(&r), ch = rd_i32(&r);
+            if (r.ok && cw >= 0 && ch >= 0) {
+                ti->p_cx = cx; ti->p_cy = cy; ti->p_cw = cw; ti->p_ch = ch; ti->has_p_cur = 1;
+            }
         } else if (op == 7) { /* commit */
             /* serial counts every commit issued on this zwp_text_input_v3 object */
             ti->serial++;
@@ -3228,6 +3314,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 } else if (ti->p_state == -1) {
                     ti->enabled = 0;
                 }
+                if (re_en || !ti->enabled) ti->has_cur = 0;
                 if (ti->enabled && ti->has_p_content) {
                     ti->hint = ti->p_hint; ti->purpose = ti->p_purpose;
                 }
@@ -3243,9 +3330,22 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                         queue_cb_bytes(CB_IME_SURR, wid, ti->p_surr, ti->p_surr_len,
                                        ti->p_cursor, ti->p_anchor, (int32_t)ti->p_cause);
                     }
+                    if (ti->enabled && ti->has_p_cur && (ti->p_cw > 0 || ti->p_ch > 0)) {
+                        struct surf_host h;
+                        if (find_surf_host(c, surf_get(c, ti->focused_surf), &h) && h.root && h.root->win_idx >= 0) {
+                            int32_t px = log_to_phys(h.ox + ti->p_cx, h.s120);
+                            int32_t py = log_to_phys(h.oy + ti->p_cy, h.s120);
+                            int32_t pw = ti->p_cw > 0 ? log_to_phys(ti->p_cw, h.s120) : 0;
+                            int32_t ph = ti->p_ch > 0 ? log_to_phys(ti->p_ch, h.s120) : 0;
+                            if (!ti->has_cur || px != ti->cx || py != ti->cy || pw != ti->cw || ph != ti->ch) {
+                                ti->cx = px; ti->cy = py; ti->cw = pw; ti->ch = ph; ti->has_cur = 1;
+                                queue_cb_ints(CB_IME_CURSOR, wid, px, py, pw, ph, 0);
+                            }
+                        }
+                    }
                 }
             }
-            ti->p_state = 0; ti->has_p_content = 0; ti->has_p_surr = 0; ti->p_cause = 0;
+            ti->p_state = 0; ti->has_p_content = 0; ti->has_p_surr = 0; ti->p_cause = 0; ti->has_p_cur = 0;
             free(ti->p_surr); ti->p_surr = NULL; ti->p_surr_len = 0;
         }
         break;
@@ -3577,6 +3677,7 @@ Java_dev_archdroid_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jP
         g_mid_clip_set     = (*env)->GetStaticMethodID(env, g_cls, "onGuestClipboard", "([B)V");
         g_mid_ime_state    = (*env)->GetStaticMethodID(env, g_cls, "onImeState",       "(IIII)V");
         g_mid_ime_surr     = (*env)->GetStaticMethodID(env, g_cls, "onImeSurrounding", "(I[BIII)V");
+        g_mid_ime_cursor   = (*env)->GetStaticMethodID(env, g_cls, "onImeCursor",      "(IIIII)V");
     }
 
     const char *path = (*env)->GetStringUTFChars(env, jPath, NULL);

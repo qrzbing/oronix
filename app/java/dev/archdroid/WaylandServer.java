@@ -470,6 +470,13 @@ final class WaylandServer {
         });
     }
 
+    static void onImeCursor(int winId, int x, int y, int w, int h) {
+        MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e != null && e.activity != null) e.activity.onImeCursor(x, y, w, h);
+        });
+    }
+
     private static native int nativeGpuStatus();
     private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native void nativeStop();

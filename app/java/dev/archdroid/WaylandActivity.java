@@ -346,8 +346,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private int lastButtonState = 0;
     private boolean imeEnabled = false;
     private boolean imeWantShow = false;
+    private boolean imeWasVisible = false;
     private int imeHint = 0;
     private int imePurpose = 0;
+    private boolean hasImeCursor = false;
+    private int imeCurX, imeCurY, imeCurW, imeCurH;
+    private int imeSeq = 0, tapDownImeSeq = 0, imeReshowToken = 0;
     private boolean hasSurr = false;
     private String surrText = "";
     private int surrCursor = 0;
@@ -386,6 +390,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                     WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout()
                     | WindowInsets.Type.ime());
+                boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
+                if (imeWasVisible && !imeVis) imeWantShow = false;
+                imeWasVisible = imeVis;
                 v.setPadding(ins.left, ins.top, ins.right, ins.bottom);
                 return WindowInsets.CONSUMED;
             });
@@ -566,14 +573,17 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (state == 0) {
             imeEnabled = false;
             imeWantShow = false;
+            hasImeCursor = false;
             hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
             if (activeIc != null) activeIc.resetLocal();
             hideIme();
             return;
         }
         boolean restart = !imeEnabled || state == 2 || imeHint != hint || imePurpose != purpose;
+        imeSeq++;
         imeEnabled = true;
         imeWantShow = true;
+        hasImeCursor = false;
         imeHint = hint;
         imePurpose = purpose;
         hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
@@ -596,6 +606,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             surrCursor = surrAnchor = 0;
         }
         if (cause == 1 && imeEnabled && sv != null) {
+            imeSeq++;
             InputMethodManager imm = getImm();
             if (imm == null) return;
             if (activeIc != null && activeIc.hasComposing()) {
@@ -605,6 +616,11 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 imm.updateSelection(sv, surrCursor, surrAnchor, -1, -1);
             }
         }
+    }
+
+    void onImeCursor(int x, int y, int w, int h) {
+        hasImeCursor = true;
+        imeCurX = x; imeCurY = y; imeCurW = w; imeCurH = h;
     }
 
     void openPopup(int popupId, int x, int y, int w, int h) {
@@ -701,6 +717,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                     tapDownTime = ev.getEventTime();
                     tapMoved = false;
                     tapWasPopupOpen = popups.size() > 0;
+                    tapDownImeSeq = imeSeq;
                 }
                 WaylandServer.touch(winId, popupId, 0, t, ev.getPointerId(idx), ev.getX(idx), ev.getY(idx));
                 WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
@@ -726,8 +743,25 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
                 if (popupId == 0 && act == MotionEvent.ACTION_UP && !tapMoved && !tapWasPopupOpen
                     && imeEnabled && (ev.getEventTime() - tapDownTime) < 400L) {
-                    imeWantShow = true;
-                    showIme();
+                    if (imePurpose == 13 || (!hasSurr && !hasImeCursor)) {
+                        imeWantShow = true;
+                        showIme();
+                    } else if (sv != null) {
+                        /* Wait briefly so GUI taps that blur/open popups do not reopen a dismissed IME. */
+                        final float tx = tapDownX, ty = tapDownY;
+                        final int seq = tapDownImeSeq, tok = ++imeReshowToken;
+                        sv.postDelayed(() -> {
+                            if (tok != imeReshowToken || !imeEnabled || !hasWindowFocus() || popups.size() > 0) return;
+                            float d = getResources().getDisplayMetrics().density;
+                            boolean near = hasImeCursor
+                                && ty >= imeCurY - 24f * d && ty <= imeCurY + imeCurH + 24f * d
+                                && tx >= imeCurX - 120f * d && tx <= imeCurX + imeCurW + 120f * d;
+                            if (imeSeq != seq || near) {
+                                imeWantShow = true;
+                                showIme();
+                            }
+                        }, 80L);
+                    }
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:

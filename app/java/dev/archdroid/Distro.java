@@ -230,6 +230,7 @@ final class Distro {
 
     static void syncRuntimeConfig(Context ctx, String distroId, File rootfs) {
         syncResolvConf(ctx, rootfs);
+        syncGuestBaseFiles(distroId, rootfs);
         syncPackageMirrors(ctx, distroId, rootfs);
         syncGuestProxy(ctx, rootfs);
         syncGuestGpu(ctx, rootfs);
@@ -241,6 +242,27 @@ final class Distro {
             File mp = new File(rootfs, guest.substring(1));
             if (!mp.exists()) mp.mkdirs();
         }
+    }
+
+    private static void syncGuestBaseFiles(String distroId, File rootfs) {
+        try {
+            File etc = new File(rootfs, "etc");
+            etc.mkdirs();
+            File mid = new File(etc, "machine-id");
+            String curMid = mid.isFile() ? new String(java.nio.file.Files.readAllBytes(mid.toPath()), StandardCharsets.UTF_8).trim() : "";
+            if (curMid.length() != 32) {
+                writeText(mid, java.util.UUID.randomUUID().toString().replace("-", "") + "\n");
+                try { Os.chmod(mid.getPath(), 0644); } catch (Throwable ignored) {}
+            }
+            if ("archarm".equals(distroId)) {
+                File lc = new File(etc, "locale.conf");
+                String curLc = lc.isFile() ? new String(java.nio.file.Files.readAllBytes(lc.toPath()), StandardCharsets.UTF_8).trim() : "";
+                if (curLc.isEmpty() || "LANG=C".equals(curLc)) {
+                    writeText(lc, "LANG=C.UTF-8\n");
+                    try { Os.chmod(lc.getPath(), 0644); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     static void syncPackageMirrors(Context ctx, String distroId, File rootfs) {
