@@ -5,6 +5,7 @@ final class PtyBridge {
         System.loadLibrary("ptybridge");
     }
 
+    static native void setPulsePort(int port);
     static native int[] spawn(String lkernelPath, String rootfsPath, String shellPath,
                               String cmd, String[] binds, boolean fakeRoot, int cols, int rows);
     static native int[] spawnPipe(String lkernelPath, String rootfsPath, String shellPath,

@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <jni.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -31,8 +32,27 @@ static void free_binds(char *binds[16], int nbinds) {
     for (int i = 0; i < nbinds; i++) free(binds[i]);
 }
 
+static int g_pulse_port = 0;
+
+static void format_pulse_server(char out[32], char *binds[16], int nbinds) {
+    out[0] = '\0';
+    int port = __atomic_load_n(&g_pulse_port, __ATOMIC_ACQUIRE);
+    if (port <= 0 || port > 65535) return;
+    /* Only expose PULSE_SERVER when /run/user/0 (holding pulse-cookie) is bind-mounted. */
+    const char *suf = ":/run/user/0";
+    size_t slen = strlen(suf);
+    for (int i = 0; i < nbinds; i++) {
+        size_t blen = strlen(binds[i]);
+        if (blen >= slen && strcmp(binds[i] + blen - slen, suf) == 0) {
+            snprintf(out, 32, "tcp:127.0.0.1:%d", port);
+            return;
+        }
+    }
+}
+
 static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
-                       const char *cmd, char *binds[16], int nbinds, int fake_root) {
+                       const char *cmd, char *binds[16], int nbinds, int fake_root,
+                       const char *pulse_server) {
     int maxfd = (int)sysconf(_SC_OPEN_MAX);
     if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
     for (int fd = 3; fd < maxfd; fd++) close(fd);
@@ -45,6 +65,10 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
     setenv("TERM", "xterm-256color", 1);
     setenv("XDG_RUNTIME_DIR", "/run/user/0", 1);
     setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    if (pulse_server && pulse_server[0] != '\0') {
+        setenv("PULSE_SERVER", pulse_server, 1);
+        setenv("PULSE_COOKIE", "/run/user/0/pulse-cookie", 1);
+    }
 
     char *argv[1 + 1 + 16 * 2 + 5];
     int ac = 0;
@@ -73,6 +97,12 @@ static jintArray make_pair(JNIEnv *env, int fd, pid_t pid) {
     jintArray out = (*env)->NewIntArray(env, 2);
     if (out) (*env)->SetIntArrayRegion(env, out, 0, 2, pair);
     return out;
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_lgd_PtyBridge_setPulsePort(JNIEnv *env, jclass cls, jint port) {
+    (void)env; (void)cls;
+    __atomic_store_n(&g_pulse_port, (port > 0 && port <= 65535) ? (int)port : 0, __ATOMIC_RELEASE);
 }
 
 JNIEXPORT jintArray JNICALL
@@ -105,6 +135,9 @@ Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
     ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
     ioctl(master, TIOCSWINSZ, &ws);
 
+    char pulse_srv[32];
+    format_pulse_server(pulse_srv, binds, nbinds);
+
     pid_t pid = fork();
     if (pid == 0) {
         close(master);
@@ -116,7 +149,7 @@ Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
         dup2(slave, 1);
         dup2(slave, 2);
         if (slave > 2) close(slave);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv);
     }
 
     free_binds(binds, nbinds);
@@ -159,6 +192,9 @@ Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
         goto fail_str;
     }
 
+    char pulse_srv[32];
+    format_pulse_server(pulse_srv, binds, nbinds);
+
     pid_t pid = fork();
     if (pid == 0) {
         close(pfd[0]);
@@ -171,7 +207,7 @@ Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
         dup2(pfd[1], 1);
         dup2(pfd[1], 2);
         if (pfd[1] > 2) close(pfd[1]);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv);
     }
 
     close(pfd[1]);

@@ -34,7 +34,7 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DesktopLogicTest; \
 	fi
 
-android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c app/jni/wlgpu.c app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
+android-bins: lkernel.c app/jni/ptybridge.c app/jni/pabridge.c app/jni/wlbridge.c app/jni/wlgpu.c app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
 	@mkdir -p build/jni/arm64-v8a build/jni/x86_64
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
 		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
@@ -47,6 +47,8 @@ android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c app/jni/wlgpu.c a
 	@if readelf -l build/jni/x86_64/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: x86_64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/x86_64/libptybridge.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -o build/jni/arm64-v8a/libpabridge.so
+	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -o build/jni/x86_64/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c app/jni/wlgpu.c -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c app/jni/wlgpu.c -landroid -llog -ldl -o build/jni/x86_64/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so

@@ -70,12 +70,13 @@ public final class LinuxService extends Service {
         final boolean fakeRoot;
         final String[] binds;
         final boolean waylandAcquired;
+        final boolean pulseAcquired;
         int ptyFd = -1;
         int ptyPid = -1;
         TermServer termServer;
         final List<RunningApp> apps = new ArrayList<>();
 
-        InstanceSession(Instance inst, String[] binds, boolean waylandAcquired) {
+        InstanceSession(Instance inst, String[] binds, boolean waylandAcquired, boolean pulseAcquired) {
             this.id = inst.id;
             this.label = inst.name;
             this.rootfs = inst.rootfsPath;
@@ -83,6 +84,7 @@ public final class LinuxService extends Service {
             this.fakeRoot = inst.fakeRoot;
             this.binds = binds;
             this.waylandAcquired = waylandAcquired;
+            this.pulseAcquired = pulseAcquired;
         }
     }
 
@@ -286,14 +288,16 @@ public final class LinuxService extends Service {
             wlDir.mkdirs();
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
             boolean wlOk = WaylandServer.acquire(this, new File(wlDir, "wayland-0").getAbsolutePath());
+            boolean paOk = wlOk && PulseServer.acquire(wlDir) > 0;
             String[] binds = buildSessionBinds(inst, wlOk);
-            InstanceSession sess = new InstanceSession(inst, binds, wlOk);
+            InstanceSession sess = new InstanceSession(inst, binds, wlOk, paOk);
             synchronized (SESSIONS) {
                 SESSIONS.put(inst.id, sess);
             }
-            Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk);
+            Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk);
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
-                "实例已启动 · " + inst.name + " (" + (wlOk ? "Wayland 就绪" : "无 Wayland") + ")");
+                "实例已启动 · " + inst.name + " (" + (wlOk ? "Wayland 就绪" : "无 Wayland")
+                + (paOk ? " · 音频就绪" : "") + ")");
             notifyStateChanged();
             return sess;
         } catch (Throwable t) {
@@ -352,6 +356,7 @@ public final class LinuxService extends Service {
             boolean reapHere = ra.reaped.compareAndSet(false, true);
             PtyBridge.killGroup(ra.pid, reapHere);
         }
+        if (sess.pulseAcquired) PulseServer.release();
         if (sess.waylandAcquired) WaylandServer.release();
     }
 
