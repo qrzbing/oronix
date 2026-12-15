@@ -85,6 +85,8 @@ Java_dev_archdroid_PtyBridge_spawn(JNIEnv *env, jclass cls,
         sigprocmask(SIG_SETMASK, &empty, NULL);
 
         setenv("TERM", "xterm-256color", 1);
+        setenv("XDG_RUNTIME_DIR", "/run/user/0", 1);
+        setenv("WAYLAND_DISPLAY", "wayland-0", 1);
         char *argv[1 + 16 * 2 + 4];
         int ac = 0;
         argv[ac++] = (char *)lkernel;

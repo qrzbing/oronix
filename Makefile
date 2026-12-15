@@ -27,7 +27,7 @@ lkernel: lkernel.c
 test: lkernel
 	./test.sh
 
-android-bins: lkernel.c app/jni/ptybridge.c
+android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c
 	@mkdir -p build/jni/arm64-v8a build/jni/x86_64
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
 		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
@@ -40,6 +40,8 @@ android-bins: lkernel.c app/jni/ptybridge.c
 	@if readelf -l build/jni/x86_64/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: x86_64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/x86_64/libptybridge.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c -landroid -llog -o build/jni/arm64-v8a/libwlbridge.so
+	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c -landroid -llog -o build/jni/x86_64/libwlbridge.so
 	@ls -lh build/jni/*/*.so
 
 apk: android-bins

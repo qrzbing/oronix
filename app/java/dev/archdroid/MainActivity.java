@@ -153,6 +153,18 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        WaylandServer.setForeground(this, true);
+    }
+
+    @Override
+    protected void onPause() {
+        WaylandServer.setForeground(this, false);
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         LinuxService.setListener(null);
         super.onDestroy();

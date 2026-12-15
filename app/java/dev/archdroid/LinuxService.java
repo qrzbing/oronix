@@ -10,8 +10,12 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.system.Os;
 import android.util.Log;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 public final class LinuxService extends Service {
     private static final String TAG = "ArchDroid";
@@ -90,9 +94,22 @@ public final class LinuxService extends Service {
         stopSession();
         instance = this;
         try {
-            Distro.syncRuntimeConfig(this, distroId, new File(rootfs));
+            File rootDir = new File(rootfs);
+            Distro.syncRuntimeConfig(this, distroId, rootDir);
+            List<String> binds = new ArrayList<>(Arrays.asList(Distro.getBinds(this)));
+            File wlDir = new File(getCacheDir(), "wl");
+            wlDir.mkdirs();
+            try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
+            if (WaylandServer.start(this, new File(wlDir, "wayland-0").getAbsolutePath())) {
+                new File(rootDir, "run/user/0").mkdirs();
+                boolean hasRuntime = false;
+                for (String b : binds) {
+                    if (b.endsWith(":/run/user/0")) { hasRuntime = true; break; }
+                }
+                if (!hasRuntime && binds.size() < 16) binds.add(wlDir.getPath() + ":/run/user/0");
+            }
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
-            int[] res = PtyBridge.spawn(lkernel, rootfs, shell, Distro.getBinds(this), 80, 24);
+            int[] res = PtyBridge.spawn(lkernel, rootfs, shell, binds.toArray(new String[0]), 80, 24);
             if (res == null || res.length < 2 || res[0] < 0) {
                 throw new RuntimeException("PtyBridge.spawn failed for " + lkernel);
             }
@@ -118,6 +135,8 @@ public final class LinuxService extends Service {
         int pid = childPid;
         childPid = -1;
         if (pid > 0) PtyBridge.killGroup(pid);
+
+        WaylandServer.stop();
 
         int fd = ptyFd;
         ptyFd = -1;
