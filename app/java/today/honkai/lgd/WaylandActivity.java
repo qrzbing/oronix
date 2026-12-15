@@ -36,6 +36,8 @@ import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.SurroundingText;
 import android.widget.FrameLayout;
 import android.widget.PopupWindow;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 
@@ -374,7 +376,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private long doubleTapTimeoutMs = 300L;
     private float tapDownX, tapDownY;
     private long tapDownTime;
-    private boolean tapMoved, tapWasPopupOpen, backConsumed;
+    private boolean tapMoved, tapWasPopupOpen, backConsumed, backCbRegistered;
+    private Object backCb;
     /* Touch-to-pointer state for clients without wl_touch (e.g. Zed/GPUI); locked per gesture to avoid unmatched up/down. */
     private boolean emuActive, emuCanDrag;
     private int emuMode = EMU_NONE, emuPopup, emuScrollAxes, emuLastTapPopup = -1;
@@ -512,6 +515,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             try { if (pe.pw.isShowing()) pe.pw.dismiss(); } catch (Throwable ignored) {}
         }
         popups.clear();
+        syncBackCallback();
         if (vsyncScheduled) {
             Choreographer.getInstance().removeFrameCallback(frameCb);
             vsyncScheduled = false;
@@ -707,6 +711,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         pw.setClippingEnabled(true);
         PopupEntry pe = new PopupEntry(pw, x, y, Math.max(1, w), Math.max(1, h));
         popups.put(popupId, pe);
+        syncBackCallback();
         Runnable show = () -> {
             if (pe.closed || isFinishing() || isDestroyed() || sv == null || sv.getWindowToken() == null) return;
             int[] loc = new int[2];
@@ -788,7 +793,30 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (pe == null) return;
         pe.closed = true;
         popups.remove(popupId);
+        syncBackCallback();
         try { if (pe.pw.isShowing()) pe.pw.dismiss(); } catch (Throwable ignored) {}
+    }
+
+    private void syncBackCallback() {
+        if (Build.VERSION.SDK_INT < 33 || isDestroyed()) return;
+        boolean want = winId > 0 && popups.size() > 0 && !isFinishing() && WaylandServer.hasGrabbedPopup(winId);
+        if (want == backCbRegistered) return;
+        if (want) {
+            if (backCb == null) {
+                backCb = (OnBackInvokedCallback) () -> {
+                    if (winId > 0) WaylandServer.dismissPopups(winId);
+                    syncBackCallback();
+                };
+            }
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, (OnBackInvokedCallback) backCb);
+            backCbRegistered = true;
+        } else {
+            if (backCb != null) {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCb);
+            }
+            backCbRegistered = false;
+        }
     }
 
     private void syncMouseButtons(int popupId, int t, int state, float x, float y) {
@@ -1095,7 +1123,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 if (ev.getRepeatCount() == 0 && popups.size() > 0) {
                     backConsumed = WaylandServer.dismissPopups(winId);
                 }
-                if (backConsumed) return true;
+                if (backConsumed) {
+                    syncBackCallback();
+                    return true;
+                }
             } else if (action == KeyEvent.ACTION_UP && backConsumed) {
                 backConsumed = false;
                 return true;

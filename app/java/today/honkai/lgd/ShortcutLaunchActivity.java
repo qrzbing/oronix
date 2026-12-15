@@ -31,6 +31,8 @@ public final class ShortcutLaunchActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private int launchToken;
     private String instanceId;
+    private AppCatalog.LinuxApp launchApp;
+    private String exitZeroTail = "";
     private boolean finishedLaunch;
     private ProgressBar spinner;
     private TextView statusText;
@@ -43,13 +45,31 @@ public final class ShortcutLaunchActivity extends Activity {
         showFailure("等待应用窗口超时（25 秒）。若应用已在后台运行，可查看日志排查。", "");
     };
 
+    private final Runnable exitZeroTask = () -> {
+        if (finishedLaunch || isFinishing()) return;
+        showFailure("应用在打开窗口前已退出（code=0）", exitZeroTail);
+    };
+
+    private void completeLaunch() {
+        if (finishedLaunch) return;
+        finishedLaunch = true;
+        main.removeCallbacks(timeoutTask);
+        main.removeCallbacks(exitZeroTask);
+        finish();
+    }
+
     private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
         @Override
         public void onWindowOpened(int winId, String title, String appId, String instId) {
-            if (finishedLaunch) return;
-            finishedLaunch = true;
-            main.removeCallbacks(timeoutTask);
-            finish();
+            completeLaunch();
+        }
+        @Override
+        public void onWindowActivated(int winId, String appKey, String appId, String instId) {
+            if (finishedLaunch || launchApp == null) return;
+            if (DesktopLogic.matchWindowScore(instId, appKey, appId,
+                    instanceId, launchApp.key, launchApp.wmClass, launchApp.execBase) > 0) {
+                completeLaunch();
+            }
         }
         @Override public void onWindowClosed(int winId) {}
     };
@@ -58,6 +78,19 @@ public final class ShortcutLaunchActivity extends Activity {
         @Override
         public void onAppExited(int token, int exitCode, String tail) {
             if (token != launchToken || finishedLaunch) return;
+            if (exitCode == 0 && launchApp != null) {
+                if (WaylandServer.activateExistingWindow(ShortcutLaunchActivity.this,
+                        instanceId, launchApp.key, launchApp.wmClass, launchApp.execBase)) {
+                    completeLaunch();
+                    return;
+                }
+                /* Allow launchers that fork to background and exit 0 (e.g. ghidraRun) a short window. */
+                exitZeroTail = tail != null ? tail : "";
+                if (statusText != null) statusText.setText("启动进程已退出，等待窗口打开…");
+                main.removeCallbacks(exitZeroTask);
+                main.postDelayed(exitZeroTask, 4000L);
+                return;
+            }
             showFailure("应用在打开窗口前已退出（code=" + exitCode + "）", tail);
         }
         @Override
@@ -89,6 +122,7 @@ public final class ShortcutLaunchActivity extends Activity {
             return;
         }
         this.instanceId = inst.id;
+        this.launchApp = app;
 
         if (app.terminal) {
             Intent ti = new Intent(this, TerminalActivity.class);
@@ -173,6 +207,7 @@ public final class ShortcutLaunchActivity extends Activity {
     private void showFailure(String msg, String tail) {
         finishedLaunch = true;
         main.removeCallbacks(timeoutTask);
+        main.removeCallbacks(exitZeroTask);
         spinner.setVisibility(View.GONE);
         statusText.setText(msg);
         statusText.setTextColor(p.danger);
@@ -210,6 +245,7 @@ public final class ShortcutLaunchActivity extends Activity {
     @Override
     protected void onDestroy() {
         main.removeCallbacks(timeoutTask);
+        main.removeCallbacks(exitZeroTask);
         WaylandServer.removeWindowListener(winListener);
         LinuxService.removeLaunchListener(launchListener);
         super.onDestroy();

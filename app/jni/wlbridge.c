@@ -86,7 +86,7 @@ const size_t MIN_XKB_KEYMAP_SIZE = sizeof(MIN_XKB_KEYMAP);
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 JavaVM *g_jvm;
 jclass g_cls;
-jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_vsync;
+jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_vsync;
 jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
 
@@ -101,6 +101,9 @@ static uint32_t g_serial = 1;
 int g_next_win_id = 1;
 int g_next_popup_id = 1;
 uint32_t g_popup_order = 1;
+char g_act_tokens[MAX_ACT_TOKENS][32];
+int g_act_tok_next;
+uint32_t g_act_tok_seq;
 int g_keymap_fd = -1;
 
 struct wl_client g_clients[MAX_CLIENTS];
@@ -231,6 +234,15 @@ void drain_cbs(JNIEnv *env) {
             (*env)->DeleteLocalRef(env, jt);
             break;
         }
+        case CB_APP_ID: {
+            jstring ja = (*env)->NewStringUTF(env, local[i].a);
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_app_id, (jint)local[i].win_id, ja);
+            (*env)->DeleteLocalRef(env, ja);
+            break;
+        }
+        case CB_ACTIVATE:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_activate, (jint)local[i].win_id);
+            break;
         case CB_VSYNC:
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_vsync, (jint)local[i].win_id);
             break;

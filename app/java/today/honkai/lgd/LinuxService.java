@@ -690,7 +690,7 @@ public final class LinuxService extends Service {
         String script = AppCatalog.buildLaunchScript(this, inst, app);
         Bitmap icon = AppCatalog.getCachedIcon(this, inst, app);
         if (icon == null) icon = AppCatalog.makeMonogram(app.name, 128);
-        WaylandServer.registerPendingLaunch(inst.id, app.wmClass, app.execBase, app.name, icon);
+        WaylandServer.registerPendingLaunch(inst.id, app.key, app.wmClass, app.execBase, app.name, icon);
 
         String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
         String tag = !app.execBase.isEmpty() ? app.execBase : app.name;

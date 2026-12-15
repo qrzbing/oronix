@@ -105,6 +105,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1 },
                 { G_VIEWPORTER, "wp_viewporter", 1 },
                 { G_TEXT_INPUT, "zwp_text_input_manager_v3", 1 },
+                { G_ACTIVATION, "xdg_activation_v1", 1 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
                 struct msg_buf m = {.n = 0};
@@ -184,6 +185,8 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 obj_set(c, nid, OBJ_VIEWPORTER, v, NULL, 0);
             } else if (name == G_TEXT_INPUT) {
                 obj_set(c, nid, OBJ_TEXT_INPUT_MGR, v, NULL, 0);
+            } else if (name == G_ACTIVATION) {
+                obj_set(c, nid, OBJ_ACTIVATION, v > 1 ? 1 : v, NULL, 0);
             }
         }
         break;
@@ -748,7 +751,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             }
         } else if (op == 3) { /* set_app_id */
             const char *a = rd_str(&r);
-            if (r.ok && w && w->in_use) snprintf(w->app_id, sizeof(w->app_id), "%s", a);
+            if (r.ok && w && w->in_use) {
+                snprintf(w->app_id, sizeof(w->app_id), "%s", a);
+                if (w->mapped) queue_cb(CB_APP_ID, w->win_id, w->app_id, NULL);
+            }
         }
         break;
     }
@@ -1224,6 +1230,55 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         }
         break;
     }
+    case OBJ_ACTIVATION:
+        if (op == 0) { /* destroy */
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_activation_token(id) */
+            uint32_t tid = rd_u32(&r);
+            if (r.ok && tid) obj_set(c, tid, OBJ_ACTIVATION_TOKEN, 1, NULL, 0);
+        } else if (op == 2) { /* activate(token, surface) */
+            const char *tok = rd_str(&r);
+            uint32_t sid = rd_u32(&r);
+            if (!r.ok || !tok || !tok[0] || !sid) break;
+            int matched = -1;
+            for (int i = 0; i < MAX_ACT_TOKENS; i++) {
+                if (g_act_tokens[i][0] && strcmp(g_act_tokens[i], tok) == 0) {
+                    matched = i;
+                    break;
+                }
+            }
+            if (matched < 0) break;
+            g_act_tokens[matched][0] = '\0';
+            int wi = find_win_idx_for_surf(c, sid);
+            if (wi >= 0 && g_wins[wi].in_use && g_wins[wi].mapped && !g_wins[wi].focused) {
+                queue_cb(CB_ACTIVATE, g_wins[wi].win_id, NULL, NULL);
+            }
+        }
+        break;
+
+    case OBJ_ACTIVATION_TOKEN:
+        if (op == 4) { /* destroy */
+            obj_del(c, oid, 1);
+        } else if (op <= 3) {
+            if (o->aux) { send_error(c, oid, 0, "token already used"); return; }
+            if (op == 0) { (void)rd_u32(&r); (void)rd_u32(&r); }      /* set_serial(serial, seat) */
+            else if (op == 1) { (void)rd_str(&r); }                   /* set_app_id(app_id) */
+            else if (op == 2) { (void)rd_u32(&r); }                   /* set_surface(surface) */
+            else if (op == 3) {                                       /* commit */
+                o->aux = 1;
+                /* shortcut: issues tokens without requiring a focused requesting surface because
+                 * ShortcutLaunchActivity holds focus during single-instance relaunches; Java still
+                 * requires a foreground LGD Activity before raising any window. */
+                char *slot = g_act_tokens[g_act_tok_next];
+                g_act_tok_next = (g_act_tok_next + 1) % MAX_ACT_TOKENS;
+                snprintf(slot, sizeof(g_act_tokens[0]), "lgd-%x-%x", ++g_act_tok_seq, arc4random());
+                struct msg_buf m = {.n = 0};
+                mb_str(&m, slot);
+                wl_send_raw(c, oid, 0, m.b, m.n, -1); /* done */
+            }
+        }
+        break;
+
     default:
         break;
     }

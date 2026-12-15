@@ -1,11 +1,15 @@
 # LGD — Linux Gui on anDroid (`wmdroid`)
 
-在普通未 Root 的 Android 设备上直接运行未修改的 Linux 用户态程序与原生 Wayland 图形应用（支持 `arm64-v8a` / `x86_64`）：
+在普通未 Root 的 Android 设备上直接运行未修改的 Linux 用户态程序、原生 Wayland 图形应用与可选无根 X11 应用（支持 `arm64-v8a` / `x86_64`）：
 
 - **免 Root、免 Termux、免 `proot`/`ptrace`、免虚拟机**，直接复用宿主机 Linux 内核。
-- **多实例与图形应用启动器**：支持同时创建与运行多个 Linux 实例（Arch Linux ARM / Ubuntu / Alpine / Nix / 自定义 `.tar.gz`），缓存镜像复用；自动扫描实例内 `.desktop` 与 Nix profile 应用（含 rootfs 内软链解析与 PNG/SVG 图标缓存），支持**固定到桌面**、防 Android 14+ BAL 冷启动过渡页、应用启动参数与环境变量定制，以及集中日志查看（应用 / Wayland / 事件）与独立离线终端。
-- **单文件引擎**：[lkernel.c](lkernel.c)（约 2,822 行）编译为零 `libc` 依赖的 freestanding `static-pie`（无重定位、无 `PT_INTERP`），无需外部 tracer 进程。
-- **无根 Wayland GUI + GPU 硬件加速**：内置零第三方依赖的纯 C Wayland 合成器（多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务并同步应用图标），支持 `xdg_popup`（非抢焦 `PopupWindow`）、`wl_subcompositor`（子 `ASurfaceControl`）、`wl_data_device_manager` 与 `ext_data_control_manager_v1`（双向剪贴板，免 `wl-clipboard` 闪窗）、`zwp_text_input_v3`（中文 IME / 软键盘自动避让）、`wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch`、120/144 Hz 高刷请求，以及免 Root 高通 Adreno KGSL **Mesa Turnip（Vulkan 1.4）+ Zink（OpenGL 4.6 / GLES 3.2）** 零拷贝渲染（`zwp_linux_dmabuf_v1` + UBWC + 异步 `sync_fd` + `ASurfaceControl`）。
+- **多实例与图形应用启动器**：支持同时创建与运行多个 Linux 实例（Arch Linux ARM / Ubuntu / Alpine / Nix / 自定义 `.tar.gz`），缓存镜像复用；自动扫描实例内 `.desktop` 与 Nix profile 应用（含 rootfs 内软链解析与 PNG/SVG 图标缓存），支持**固定到桌面**、防 Android 14+ BAL 冷启动过渡页、单实例重复启动唤起已有窗口、应用启动参数与环境变量定制，以及集中日志查看（应用 / Wayland / 事件）与独立离线终端。
+- **零 `libc` 单翻译单元引擎**：[lkernel.c](lkernel.c) 通过 `#include` 汇总 [lkernel_sysv.c](lkernel_sysv.c)、[lkernel_elf.c](lkernel_elf.c)、[lkernel_dispatch.c](lkernel_dispatch.c)（合计约 4,389 行），编译为零 `libc` 依赖的 freestanding `static-pie`（无重定位、无 `PT_INTERP`），无需外部 tracer 进程。
+- **无根 Wayland / Xwayland GUI + 音频 + Portal + GPU 硬件加速**：
+  - 内置零第三方依赖的纯 C Wayland 合成器（多实例共享，支持 `wl_shm` 未 seal 缓冲 `SIGBUS` 防护），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务并同步应用图标）；支持 `xdg_wm_base` v3（`xdg_popup` 重定位、非抢焦 `PopupWindow`，切后台保留未 grab 对话框且点击遮挡弹窗可置顶，Android 13+ 为 grabbed 弹窗动态注册 `OnBackInvokedCallback`）、`xdg_activation_v1`、`wl_subcompositor`（子 `ASurfaceControl`）、`wl_data_device_manager` 与 `ext_data_control_manager_v1`（双向剪贴板）、`zwp_text_input_manager_v3`（中文 IME / 软键盘自动避让）、`wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch` 与无 `wl_touch` 客户端的触控转指针模拟、120/144 Hz 高刷请求。
+  - **可选无根 Xwayland**：客体安装 `xwayland-satellite` 与 `Xwayland` 时按实例自动拉起（`-glamor none -nolisten tcp`）并注入 `DISPLAY`（同时设置 `_JAVA_AWT_WM_NONREPARENTING=1`）。
+  - **免 Root GPU 加速**：高通 Adreno KGSL **Mesa Turnip（Vulkan 1.4）+ Zink（OpenGL 4.6 / GLES 3.2）** 零拷贝渲染（`zwp_linux_dmabuf_v1` + UBWC + 异步 `sync_fd` + `ASurfaceControl`）。
+  - **音频与桌面 Portal**：内置 PulseAudio 原生 TCP（v21）→ AAudio 播放桥（[pabridge.c](app/jni/pabridge.c)），以及按实例按需启动的 `dbus-daemon` + 极简 `xdg-desktop-portal`（`OpenURI` / `FileChooser` / `Settings` 浅深色跟随，[PortalBridge.java](app/java/today/honkai/lgd/PortalBridge.java)）。
 - **超轻量双架构 APK**：免 Gradle 构建（纯 Java 11 + `aapt2` 原生矢量图标，零 AndroidX/Compose 依赖）；可选通过 `TURNIP_ANDROID_SO` 打包宿主 Turnip 驱动（不传则静默降级为纯 `wl_shm` + `ASurfaceControl`）。
 
 > 说明：当前仓库目录名为 `wmdroid`，Android 应用包名为 **`today.honkai.lgd`**（显示名 **`LGD`**，全称 *Linux Gui on anDroid*）。此前旧包名 `dev.archdroid` 的数据目录相互独立，不会自动覆盖；同目录内旧版 `files/distros/<id>` 结构会在启动时自动无损迁移至 `instances.json`。
@@ -15,15 +19,19 @@
 ## 架构
 
 ```text
-MainActivity (WebView + 离线 xterm.js 5.5.0 + 扩展键栏)
+MainActivity / InstanceDetailActivity / ShortcutLaunchActivity / TerminalActivity (离线 xterm.js 5.5.0)
         │  http://127.0.0.1:<随机端口> + WebSocket (随机 128-bit token)
         ▼
-LinuxService (前台服务) ──► TermServer (本地 HTTP/RFC 6455 WS 桥)
-        │               └──► WaylandServer / libwlbridge.so (无根 Wayland 服务端)
-        │                       ├─ wl_shm ──► ANativeWindow (WaylandActivity 独立任务卡)
-        │                       └─ zwp_linux_dmabuf_v1 (LINEAR/UBWC + 异步 sync_fd)
-        │                            └─ 宿主 Turnip (HMI) GPU blit ──► AHB ──► ASurfaceControl
-        │  JNI (libptybridge.so) + PTY master/slave + -b <cache>/wl:/run/user/0
+LinuxService (specialUse 前台服务)
+        ├─► TermServer (本地 HTTP/RFC 6455 WS 桥)
+        ├─► PulseServer / libpabridge.so (PulseAudio TCP v21 ──► AAudio 播放)
+        ├─► PortalBridge (按需 dbus-daemon + xdg-desktop-portal: OpenURI/FileChooser/Settings)
+        ├─► XwaylandSession (按需 xwayland-satellite + Xwayland -glamor none -nolisten tcp)
+        ├─► WaylandServer / libwlbridge.so (无根 Wayland 服务端，多实例共享)
+        │       ├─ wl_shm (含 SIGBUS 防护) ──► ANativeWindow (WaylandActivity 独立任务卡)
+        │       └─ zwp_linux_dmabuf_v1 (LINEAR/UBWC + 异步 sync_fd)
+        │            └─ 宿主 Turnip (HMI) GPU blit ──► AHB ──► ASurfaceControl
+        └─► JNI (libptybridge.so) + PTY/管道 + -b <cache>/rt/<id>:/run/user/0 (+ wayland-0/pulse-cookie)
         ▼
 liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执行文件)
   ├─ 用户态 ELF64 加载器：映射主程序与 PT_INTERP、解析 #! shebang、同进程替换镜像
@@ -40,25 +48,31 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
   │    更新 auxv AT_*ID、SO_PEERCRED 伪装为 0
   └─ Android 沙盒兼容：多线程 execve 清理同组线程 (dethread_siblings)、TCGETS2 → TCGETS 回退、
        linkat 被拒回退复制、/proc/self/ns 遇 EACCES 回退 /dev/null、/dev/pts/* chmod 遇 EACCES 返回 0、
-       Zygote seccomp 拦截转发 (accept → accept4、x86_64 pause → ppoll，静默 io_uring / fanotify)
+       Zygote seccomp 拦截转发 (accept → accept4、x86_64 pause → ppoll，静默 io_uring / fanotify)、
+       用户态 SysV shm*/sem* 模拟 (lkernel_sysv.c)、AF_NETLINK RTM_GETLINK 经 RTM_GETADDR 回退
 ```
 
 ### 目录结构
 
 | 路径 | 职责 |
 | :--- | :--- |
-| [lkernel.c](lkernel.c) | 核心用户态 ELF64 加载器、路径虚拟化与选择性 `seccomp-bpf` 运行时（支持 Linux 独立运行与 Android `liblkernel.so`） |
-| [Makefile](Makefile) | 免 Gradle 构建：宿主 `lkernel`、双架构 `android-bins`（含 16 KiB 页对齐与零重定位校验）、`apk` 打包签名 |
-| [test.sh](test.sh) | `x86_64` 宿主机 glibc 回归测试（路径/符号链接、`SO_PEERCRED`、虚拟凭据降权、多线程直 `execv`、`-b` 挂载、微基准） |
-| [app/AndroidManifest.xml](app/AndroidManifest.xml) | 清单（`minSdk=26`、`targetSdk=35`、`extractNativeLibs="true"`） |
-| [app/jni/ptybridge.c](app/jni/ptybridge.c) | JNI PTY 桥：创建伪终端、`setsid`、关闭多余 FD、清空 Zygote 信号掩码、注入 `XDG_RUNTIME_DIR`/`WAYLAND_DISPLAY` 并 `execv(liblkernel.so, ...)` |
-| [app/jni/wlbridge.c](app/jni/wlbridge.c) | 零依赖纯 C 无根 Wayland 服务端（`wl_compositor` v4、`wl_shm`、`xdg_wm_base` v2 含 `xdg_popup`/`xdg_positioner`、`wl_subcompositor` v1、`wl_data_device_manager` v3 异步剪贴板、`zwp_text_input_manager_v3` v1、`wl_seat` v5 含原生 `wl_touch` 与只读密封 XKB keymap、`wl_output` v3、`zxdg_decoration_manager_v1` SSD、`zwp_linux_dmabuf_v1` v3、`wp_fractional_scale_v1`、`wp_viewporter`） |
+| [lkernel.c](lkernel.c) | 核心路径虚拟化、原始 syscall、freestanding helpers、选择性 `seccomp-bpf` 与入口（单 TU `#include` 以下三个 `lkernel_*.c`，支持 Linux 独立运行与 Android `liblkernel.so`） |
+| [lkernel_sysv.c](lkernel_sysv.c) | 用户态 SysV `shm*` / `sem*` IPC 模拟（由 `lkernel.c` 引入） |
+| [lkernel_elf.c](lkernel_elf.c) | 用户态 ELF64 与 `#!` shebang 加载器（由 `lkernel.c` 引入） |
+| [lkernel_dispatch.c](lkernel_dispatch.c) | `AF_NETLINK` `RTM_GETLINK` 回退与 `SIGSYS` syscall 分发器（由 `lkernel.c` 引入） |
+| [Makefile](Makefile) | 免 Gradle 构建：宿主 `lkernel`、`test`（`test.sh` + Java 宿主机单测）、双架构 `android-bins`（含 16 KiB 页对齐与零重定位校验）、`apk` 打包签名 |
+| [test.sh](test.sh) | `x86_64` 宿主机 glibc 回归测试（路径/符号链接、`SO_PEERCRED`、虚拟凭据降权、SysV IPC、多线程直 `execv`、`-b` 挂载、微基准） |
+| [app/AndroidManifest.xml](app/AndroidManifest.xml) | 清单（`minSdk=26`、`targetSdk=35`、`extractNativeLibs="true"`、`specialUse` 前台服务） |
+| [app/jni/ptybridge.c](app/jni/ptybridge.c) | JNI PTY/管道桥：创建伪终端或管道、`setsid`、关闭多余 FD、清空 Zygote 信号掩码、注入 `XDG_RUNTIME_DIR`/`WAYLAND_DISPLAY`/`PULSE_SERVER`/`DBUS_SESSION_BUS_ADDRESS`/`DISPLAY`/`_JAVA_AWT_WM_NONREPARENTING` 并 `execv(liblkernel.so, ...)` |
+| [app/jni/pabridge.c](app/jni/pabridge.c) | PulseAudio 原生 TCP（v21）到 Android AAudio 音频播放桥 |
+| [app/jni/wlbridge_priv.h](app/jni/wlbridge_priv.h) / [wlbridge.c](app/jni/wlbridge.c) | Wayland 服务端公共结构体、全局状态、事件循环、SHM/wire 辅助（含 `wl_shm` `SIGBUS` 防护）与最小密封 XKB keymap |
+| [app/jni/wl_shell.c](app/jni/wl_shell.c) / [wl_seat.c](app/jni/wl_seat.c) / [wl_dispatch.c](app/jni/wl_dispatch.c) / [wl_jni.c](app/jni/wl_jni.c) | 窗口/popup/subsurface 布局、剪贴板/`text-input-v3`/键鼠焦点、协议分发与 JNI 导出（支持 `wl_compositor` v4、`wl_shm`、`xdg_wm_base` v3、`xdg_activation_v1` v1、`wl_subcompositor` v1、`wl_data_device_manager` v3、`ext_data_control_manager_v1` v1、`zwp_text_input_manager_v3` v1、`wl_seat` v5、`wl_output` v4、`zxdg_decoration_manager_v1` v1、`zwp_linux_dmabuf_v1` v3、`wp_fractional_scale_v1` v1、`wp_viewporter` v1） |
 | [app/jni/wlgpu.h](app/jni/wlgpu.h) / [wlgpu.c](app/jni/wlgpu.c) | 宿主 GPU 与 `ASurfaceControl` 图层呈现器：无 Turnip 时亦可在 API 29+ 上将 `wl_shm` 与 `wl_subsurface` 通过池化 `AHardwareBuffer` 直出 `ASurfaceControl`；加载 `libvulkan_freedreno.so`（HMI）后导入 `dma-buf`（`LINEAR` / 高通 `UBWC`），通过 4 缓冲 `AHardwareBuffer` 与异步 `sync_fd` 零 CPU 等待呈现 |
 | [app/jni/hwstub.c](app/jni/hwstub.c) | 极简 `libhardware.so` 占位（`hw_get_module` 返回 `-ENOENT`），仅在传入 `TURNIP_ANDROID_SO` 时打包，使宿主 Turnip 可在 `untrusted_app` 命名空间直接 `dlopen` |
 | [app/jni/zinkkopper.c](app/jni/zinkkopper.c) | 3.9 KB 零 `DT_NEEDED` `LD_PRELOAD` 垫片（按需绑定至 `/run/user/0/libzinkkopper.so`）：仅在无 `/dev/dri/renderD128` 且 `libEGL_mesa` 调用 `eglInitialize` 时返回 `LIBGL_ALWAYS_SOFTWARE=1`，避免 Mesa 清除 `Options.Zink` 回退到 `wl_shm` 读回，从而直走 Kopper Vulkan WSI 零拷贝 |
-| [app/java/today/honkai/lgd/](app/java/today/honkai/lgd/) | Android 应用层：`MainActivity`（主页/镜像/设置）、`InstanceDetailActivity`（实例详情与应用列表）、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，仅接受 `instanceId` + `appKey`）、`TerminalActivity`（离线 `xterm.js`）、`LogActivity`、`LinuxService`（多实例前台服务）、`WaylandServer` / `WaylandActivity`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`UiKit`、`TermServer`、`TarGzExtractor` |
+| [app/java/today/honkai/lgd/](app/java/today/honkai/lgd/) | Android 应用层：`MainActivity`、`InstanceDetailActivity`、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，支持单实例唤起已有窗口，仅接受 `instanceId` + `appKey`）、`TerminalActivity`、`LogActivity`、`LinuxService`（多实例 `specialUse` 前台服务与 `XwaylandSession`）、`WaylandServer` / `WaylandActivity`、`PulseServer`、`PortalBridge` / `PortalActivity` / `DbusCodec`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`UiKit`、`TermServer`、`TarGzExtractor` |
 | [app/res/](app/res/) | 免 Gradle 原生资源：自适应启动图标、矢量图标与浅色/深色主题样式 |
-| [app/test/DesktopLogicTest.java](app/test/DesktopLogicTest.java) | `.desktop` 解析、rootfs 软链防越界/防环与启动脚本 wrap 的宿主机自测 |
+| [app/test/DesktopLogicTest.java](app/test/DesktopLogicTest.java) / [DbusCodecTest.java](app/test/DbusCodecTest.java) | `.desktop` 解析、软链防越界/防环、启动脚本/窗口匹配与 D-Bus 编解码的宿主机自测 |
 | [app/assets/term/](app/assets/term/) | 离线终端前端资源（`@xterm/xterm` 5.5.0、`addon-fit`、`index.html`） |
 
 ---
@@ -158,7 +172,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 启动会话后，`LinuxService` 会自动拉起内置无根 Wayland 服务端并注入 `XDG_RUNTIME_DIR=/run/user/0`、`WAYLAND_DISPLAY=wayland-0`；无需桌面环境即可直接运行原生 Wayland 软件（如 `foot`、`vkcube`、`glmark2-wayland` 等）。每个顶层窗口对应一个独立 Android 任务卡，可直接参与系统最近任务、分屏与浮窗。
 
-- **输入与交互**：手指/触控走原生 `wl_touch`（支持惯性滚动/多指），鼠标/触控板走 `wl_pointer`，键盘内置只读密封的最小 US XKB keymap；支持 `zwp_text_input_v3`（中文 IME 如小企鹅输入法 `fcitx5-android` 自动弹出/隐藏、软键盘避让、`delete_surrounding_text` 字节换算；显示中文需在客体安装中文字体如 `noto-fonts-cjk`）、`wl_data_device_manager` 双向剪贴板（宿主仅桥接纯 UTF-8 文本，客体间支持任意 MIME）以及非抢焦 `xdg_popup`（右键/下拉与嵌套子菜单，返回键/点外关闭）和 `wl_subcompositor`（子 `ASurfaceControl`，含 `sync`/`desync`、`place_above`/`place_below` 与 `wp_viewporter` 缩放）。
+- **输入与交互**：手指/触控默认走原生 `wl_touch`，对未绑定 `wl_touch` 的客户端（如 Zed/GPUI）自动模拟 `wl_pointer`（单击/长按右键/双击拖动/滑屏滚轮）；鼠标/触控板走 `wl_pointer`，键盘内置只读密封的最小 US XKB keymap；支持 `zwp_text_input_v3`（中文 IME 自动弹出/隐藏、软键盘避让、`delete_surrounding_text` 字节换算；显示中文需在客体安装中文字体如 `noto-fonts-cjk`）、`wl_data_device_manager` 与 `ext_data_control_manager_v1` 双向剪贴板（宿主仅桥接纯 UTF-8 文本，客体间支持任意 MIME）、非抢焦 `xdg_popup`（grabbed 菜单支持返回键/Android 13+ 手势返回与点外关闭；未 grab 对话框切后台保留、点击被遮挡弹窗可置顶）以及 `wl_subcompositor`（子 `ASurfaceControl`，含 `sync`/`desync`、`place_above`/`place_below` 与 `wp_viewporter` 缩放）。
 - **显示**：通过 `wp_fractional_scale_v1` + `wp_viewporter` 下发精确 `density × 120` 缩放因子，并自动向窗口/Surface 请求当前分辨率下的最高刷新率（OPD2413 实测由 60 Hz 切至 120.0 Hz，ColorOS 16 将普通应用渲染上限钳制在 120 Hz）。
 
 ### Turnip 驱动下载与加载（高通 Adreno 免 Root KGSL）
@@ -211,11 +225,11 @@ glmark2-wayland --size 1920x1080
 1. **禁用 Glycin 图片沙盒**（写入 `/etc/profile.d/lgd-compat.sh` 与启动脚本：`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）
    - **原因**：`gdk-pixbuf2 2.44+` 使用 `glycin` 调用 `bwrap` 解码图标与图片；免 Root Android 的 `untrusted_app` SELinux 策略拒绝读取 `/proc/sys/kernel/overflowuid` 且禁止 `CLONE_NEWUSER`，而 `glycin 2.2.6` 未将该报错纳入自动回退白名单，导致 GTK4/Firefox 加载图标失败。
    - **影响**：跳过 `bwrap` 探测后解码器仍在独立子进程运行（主力 `glycin-image-rs` 为 Rust）。因免 Root 下 `bwrap` 本就不可用，增量风险较低。
-2. **禁用浏览器 / Electron 内置沙盒**（仅在启动器匹配 Firefox 系注入 `MOZ_DISABLE_{CONTENT,RDD,GMP,SOCKET_PROCESS,UTILITY,GPU}_SANDBOX=1`，匹配 VS Code / Chromium / Electron 系追加 `--no-sandbox`，**不全局写入 `/etc/profile.d`**）
+2. **禁用浏览器 / Electron 内置沙盒**（Firefox 系环境变量 `MOZ_DISABLE_{CONTENT,RDD,GMP,SOCKET_PROCESS,UTILITY,GPU}_SANDBOX=1` 会同步写入 `/etc/profile.d/lgd-compat.sh` 与启动脚本，覆盖从终端/Thunar/D-Bus 拉起的 Firefox；VS Code / Chromium / Electron 系仅在启动器追加 `--no-sandbox`）
    - **原因**：`lkernel` 与客体进程共享同一套 Linux `seccomp` 与每进程唯一的 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与 `lkernel` 冲突导致子进程崩溃。
    - **⚠️ 安全风险**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法直接读取其他 App 私有数据或获取 Root），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.lgd` 应用的权限**（可读写所有已装实例的 rootfs、SSH/Git 凭据，以及通过 Wayland 读写剪贴板）。**开启此开关时强烈建议不要授予「全部文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），或在对应实例的绑定挂载中填 `# none`（仅按需挂载单个工作目录）；日常公网上网请优先使用 Android 原生浏览器。**
 
-> 提示：启动器还会为 Electron/VS Code 自动追加 `--ozone-platform=wayland --enable-wayland-ime`（开启 `fake-root` 时为 VS Code 系追加 `--user-data-dir=/root/.config/Code`）。ColorOS / MIUI 等 ROM 若拦截「固定到桌面」，请在系统设置 → 应用权限中允许 LGD「创建桌面快捷方式」。
+> 提示：启动器还会为 Electron/VS Code 自动追加 `--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3`（配置 Vulkan ICD 时附加 `--use-gl=angle --use-angle=vulkan`，开启 `fake-root` 时为 VS Code 系追加 `--user-data-dir=/root/.config/Code`）、为 Zed 追加 `--foreground` 与 `ZED_ALLOW_ROOT=true`、为纯 X11 应用（WPS 系列及显式设置 `GDK_BACKEND=x11`/`QT_QPA_PLATFORM=xcb`/`SDL_VIDEODRIVER=x11` 的应用）移除 Zink 与 `libzinkkopper.so` 覆写。客体安装 `xwayland-satellite` 与 `xorg-xwayland` 后即可自动运行无根 X11 应用。ColorOS / MIUI 等 ROM 若拦截「固定到桌面」，请在系统设置 → 应用权限中允许 LGD「创建桌面快捷方式」。
 
 ---
 
@@ -223,16 +237,16 @@ glmark2-wayland --size 1920x1080
 
 ### 后台保活（暂缓，按需再做）
 
-即使已开启「停用子进程限制」，长期后台运行仍存在另外 3 个与幽灵进程无关的被杀来源：
+即使已开启「停用子进程限制」，长期后台运行仍存在 2 个与幽灵进程无关的被杀来源（[LinuxService.java](app/java/today/honkai/lgd/LinuxService.java) 与 [AndroidManifest.xml](app/AndroidManifest.xml) 已切换为 `foregroundServiceType="specialUse"`，不再受 `dataSync` 6 小时配额限制）：
 
-1. **`dataSync` 前台服务配额**：[LinuxService.java](app/java/today/honkai/lgd/LinuxService.java) 与 [AndroidManifest.xml](app/AndroidManifest.xml) 当前声明为 `foregroundServiceType="dataSync"`。Android 15/16 对其在后台有 6 小时配额，超时会被系统停服；若后续需要长期后台挂机（如常驻 `sshd`），需切换为 `specialUse`。
-2. **电池优化 / OEM 后台冻结（如 ColorOS）**：若未将 `today.honkai.lgd` 加入电池优化白名单，切后台久了可能被系统 Doze 或 ROM 墓碑机制冻结/杀掉父进程（连带终止子进程）。需要时可执行 `adb shell dumpsys deviceidle whitelist +today.honkai.lgd`，并在系统电池设置中允许完全后台行为。
-3. **`lmkd` 内存不足**：物理内存吃紧时，系统仍会按进程优先级 `SIGKILL`。
+1. **电池优化 / OEM 后台冻结（如 ColorOS）**：若未将 `today.honkai.lgd` 加入电池优化白名单，切后台久了可能被系统 Doze 或 ROM 墓碑机制冻结/杀掉父进程（连带终止子进程）。需要时可执行 `adb shell dumpsys deviceidle whitelist +today.honkai.lgd`，并在系统电池设置中允许完全后台行为。
+2. **`lmkd` 内存不足**：物理内存吃紧时，系统仍会按进程优先级 `SIGKILL`。
 
 ### 其他限制与后续方向
 
-- **引擎功能**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)`、跨进程 SysV SHM 与 `/proc/stat` 伪造。
-- **会话管理**：停止会话时仅向主进程组发送信号（`kill(-pid, ...)`），已脱离进程组的孤儿守护进程（如 `tmux`/`gpg-agent`）不会自动清理；子进程自行退出后界面暂未自动刷新回 `Start`。
+- **引擎功能**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)` 与 `/proc/stat` 伪造；用户态 SysV `shm*`/`sem*`（固定 128 容量等）与 `AF_NETLINK` `RTM_GETLINK` 回退的边缘限制见 [lkernel_sysv.c](lkernel_sysv.c) / [lkernel_dispatch.c](lkernel_dispatch.c) 的 `shortcut:` 注释。
+- **会话管理**：停止会话时仅向主进程组发送信号（`kill(-pid, ...)`），已脱离进程组的孤儿守护进程（如 `tmux`/`gpg-agent`/`wpscloudsvr`）不会自动清理；子进程自行退出后界面暂未自动刷新回 `Start`。
 - **Nix 版本**：内置镜像基于 Alpine 3.21（Nix 2.23.3）；如需更新版本可将镜像源切至 Alpine `v3.23`（2.31.5）或 `edge`（2.36.0）。
 - **测试覆盖**：[test.sh](test.sh) 仅覆盖 `x86_64` glibc 宿主机，尚未配置 GitHub Actions 自动构建。
-- **GUI 待补齐**：尚未实现 `Xwayland -rootless`、拖放（`wl_data_device.start_drag` 立即取消）与 `primary_selection`；`wl_subsurface` 渲染依赖 API 29+ `ASurfaceControl`（API 26–28 仅回退主/弹窗 `wl_shm`）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）且不支持 `set_selection` 清空回写系统；目标 `AHardwareBuffer` 为兼容占位 `libhardware.so` 下的线性布局仍带 `CPU_READ_OFTEN`（客体渲染缓冲已启用 UBWC），仅支持单平面 `dmabuf` 与 `create_immed`；`vulkaninfo` 会因主动启用 `VK_KHR_display` 被 Turnip KGSL 拒绝；`wl_shm` 未加未 seal 缓冲的 `SIGBUS` 保护；尚未安装测试 GTK4/Firefox/mpv、Ubuntu 24.04，也未验证 `Cfg` 关闭 Zink 切换。
+- **Portal / 音频**：`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`），不支持本地文件/目录 Unix FD 传递；SAF `OpenFile` 为只读快照、`SaveFile` 在 `CLOSE_WRITE`/`MOVED_TO` 写回；[pabridge.c](app/jni/pabridge.c) 仅支持播放（不支持录音）。
+- **GUI 待补齐**：无根 `Xwayland` 需客体自行安装 `xwayland-satellite` + `Xwayland`（`xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`，且 X11 应用不走 `zwp_text_input_v3`，暂未桥接软键盘/中文输入）；拖放（`wl_data_device.start_drag` 立即取消）、`primary_selection` 与触控模拟滚轮惯性/捏合缩放尚未实现；`wl_subsurface` 渲染依赖 API 29+ `ASurfaceControl`（API 26–28 仅回退主/弹窗 `wl_shm`）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）且不支持 `set_selection` 清空回写系统；目标 `AHardwareBuffer` 为兼容占位 `libhardware.so` 下的线性布局仍带 `CPU_READ_OFTEN`（客体渲染缓冲已启用 UBWC），仅支持单平面 `dmabuf` 与 `create_immed`；`vulkaninfo` 会因主动启用 `VK_KHR_display` 被 Turnip KGSL 拒绝；`Ubuntu 24.04` 图形栈与关闭 Zink 切换尚未完整回归。

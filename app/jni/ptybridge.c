@@ -114,8 +114,13 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
     }
     if (has_bus) setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1);
     else unsetenv("DBUS_SESSION_BUS_ADDRESS");
-    if (xdisplay && xdisplay[0] != '\0') setenv("DISPLAY", xdisplay, 1);
-    else unsetenv("DISPLAY");
+    if (xdisplay && xdisplay[0] != '\0') {
+        setenv("DISPLAY", xdisplay, 1);
+        /* xwayland-satellite is non-reparenting; without this OpenJDK AWT ignores WM resizes. */
+        setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 0);
+    } else {
+        unsetenv("DISPLAY");
+    }
 
     char *argv[1 + 1 + 16 * 2 + 5];
     int ac = 0;

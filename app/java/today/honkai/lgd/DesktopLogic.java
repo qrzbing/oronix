@@ -209,6 +209,30 @@ final class DesktopLogic {
         return RECIPE_NONE;
     }
 
+    /** Returns >0 (higher is better) when an existing window matches a launched app in the same instance. */
+    static int matchWindowScore(String winInstId, String winAppKey, String winAppId,
+                                String instId, String appKey, String wmClass, String execBase) {
+        String wi = winInstId != null ? winInstId : "";
+        String ti = instId != null ? instId : "";
+        if (!wi.isEmpty() && !ti.isEmpty() && !wi.equals(ti)) return 0;
+        int bonus = !wi.isEmpty() ? 1 : 0;
+        String wak = winAppKey != null ? winAppKey.toLowerCase(Locale.US) : "";
+        String ak = appKey != null ? appKey.toLowerCase(Locale.US) : "";
+        if (!ak.isEmpty() && ak.equals(wak)) return 6 + bonus;
+        String aid = winAppId != null ? winAppId.toLowerCase(Locale.US) : "";
+        if (aid.isEmpty()) return 0;
+        String wm = wmClass != null ? wmClass.toLowerCase(Locale.US) : "";
+        String ex = execBase != null ? execBase.toLowerCase(Locale.US) : "";
+        String kb = ak.endsWith(".desktop") ? ak.substring(0, ak.length() - 8) : ak;
+        if (aid.equals(wm) || aid.equals(ex) || aid.equals(kb)) return 4 + bonus;
+        if ((!wm.isEmpty() && (aid.endsWith("." + wm) || wm.endsWith("." + aid)))
+            || (!ex.isEmpty() && (aid.endsWith("." + ex) || ex.endsWith("." + aid)))
+            || (!kb.isEmpty() && (aid.endsWith("." + kb) || kb.endsWith("." + aid)))) {
+            return 2 + bonus;
+        }
+        return 0;
+    }
+
     static String shQuote(String s) {
         if (s == null) return "''";
         return "'" + s.replace("'", "'\\''") + "'";

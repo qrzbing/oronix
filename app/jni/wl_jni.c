@@ -29,6 +29,8 @@ Java_today_honkai_lgd_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring
         g_mid_open         = (*env)->GetStaticMethodID(env, g_cls, "onWindowOpen",     "(ILjava/lang/String;Ljava/lang/String;)V");
         g_mid_close        = (*env)->GetStaticMethodID(env, g_cls, "onWindowClose",    "(I)V");
         g_mid_title        = (*env)->GetStaticMethodID(env, g_cls, "onWindowTitle",    "(ILjava/lang/String;)V");
+        g_mid_app_id       = (*env)->GetStaticMethodID(env, g_cls, "onWindowAppId",    "(ILjava/lang/String;)V");
+        g_mid_activate     = (*env)->GetStaticMethodID(env, g_cls, "onWindowActivate", "(I)V");
         g_mid_vsync        = (*env)->GetStaticMethodID(env, g_cls, "onRequestVsync",   "(I)V");
         g_mid_popup_open   = (*env)->GetStaticMethodID(env, g_cls, "onPopupOpen",      "(IIIIII)V");
         g_mid_popup_close  = (*env)->GetStaticMethodID(env, g_cls, "onPopupClose",     "(I)V");
@@ -126,6 +128,8 @@ Java_today_honkai_lgd_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     for (int i = 0; i < MAX_CLIENTS; i++) client_destroy(i);
     for (int i = 0; i < MAX_POPUPS; i++) destroy_popup(&g_popups[i], 0);
     for (int i = 0; i < MAX_WINS; i++) destroy_win(&g_wins[i], 0);
+    memset(g_act_tokens, 0, sizeof(g_act_tokens));
+    g_act_tok_next = 0;
     clip_read_abort();
     for (int i = 0; i < g_nclip_writes; i++) {
         close(g_clip_writes[i].fd);
@@ -299,6 +303,26 @@ Java_today_honkai_lgd_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jclass
         if (p->nw) { ANativeWindow_release(p->nw); p->nw = NULL; }
     }
     pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_lgd_WaylandServer_nativeHasGrabbedPopup(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    int found = 0;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win) {
+        int wi = (int)(win - g_wins);
+        for (int i = 0; i < MAX_POPUPS; i++) {
+            struct wl_popup *p = &g_popups[i];
+            if (p->in_use && p->win_idx == wi && !p->done_sent && p->grabbed) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return found ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL

@@ -123,6 +123,26 @@ public final class DesktopLogicTest {
         String r3 = DesktopLogic.resolveVirtualPath("/escape", links::get);
         check("/etc/passwd".equals(r3), "clamped to virtual root: " + r3);
 
+        /* 6. Existing window matching for single-instance relaunch */
+        int sKey = DesktopLogic.matchWindowScore("archarm", "wps-office-wps.desktop", "wps",
+            "archarm", "wps-office-wps.desktop", "wps", "wps");
+        int sExact = DesktopLogic.matchWindowScore("archarm", "", "wps",
+            "archarm", "wps-office-wps.desktop", "wps", "wps");
+        int sTerm = DesktopLogic.matchWindowScore("", "", "wps",
+            "archarm", "wps-office-wps.desktop", "wps", "wps");
+        int sSuffix = DesktopLogic.matchWindowScore("archarm", "", "org.mozilla.firefox",
+            "archarm", "firefox.desktop", "firefox", "firefox");
+        int sKeySuffix = DesktopLogic.matchWindowScore("archarm", "", "firefox",
+            "archarm", "org.mozilla.firefox.desktop", "", "");
+        check(sKey > sExact && sExact > sTerm && sTerm > sSuffix && sSuffix > 0 && sKeySuffix > 0,
+            "score order: " + sKey + "," + sExact + "," + sTerm + "," + sSuffix + "," + sKeySuffix);
+        check(DesktopLogic.matchWindowScore("archarm", "ghidra.desktop", "",
+            "archarm", "ghidra.desktop", "", "ghidrarun") > 0, "appKey fallback when appId empty");
+        check(DesktopLogic.matchWindowScore("ubuntu", "firefox.desktop", "firefox",
+            "archarm", "firefox.desktop", "firefox", "firefox") == 0, "cross-instance isolated");
+        check(DesktopLogic.matchWindowScore("archarm", "wps-office-pdf.desktop", "wpspdf",
+            "archarm", "wps-office-wps.desktop", "wps", "wps") == 0, "no substring false match");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

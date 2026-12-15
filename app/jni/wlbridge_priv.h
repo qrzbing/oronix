@@ -76,6 +76,7 @@
 #define MAX_CLIP_BYTES   (1024 * 1024)
 #define MAX_CLIP_WRITES  8
 #define MAX_TOUCH_PTS    16
+#define MAX_ACT_TOKENS   16
 #define MAX_SUB_DEPTH    32
 #define DMABUF_BASE_Z    1000
 
@@ -93,6 +94,7 @@ enum global_name {
     G_VIEWPORTER = 11,
     G_TEXT_INPUT = 12,
     G_DATA_CTRL  = 13,
+    G_ACTIVATION = 14,
 };
 
 enum obj_type {
@@ -132,6 +134,8 @@ enum obj_type {
     OBJ_VIEWPORT,
     OBJ_TEXT_INPUT_MGR,
     OBJ_TEXT_INPUT,
+    OBJ_ACTIVATION,
+    OBJ_ACTIVATION_TOKEN,
 };
 
 struct shm_pool {
@@ -391,7 +395,7 @@ struct wl_client {
 
 /* Pending callbacks emitted after dropping g_lock */
 enum cb_kind {
-    CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4,
+    CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4, CB_APP_ID = 13, CB_ACTIVATE = 14,
     CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7, CB_POPUP_RAISE = 12,
     CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
 };
@@ -429,7 +433,7 @@ extern const char *const HOST_CLIP_MIMES[4];
 extern pthread_mutex_t g_lock;
 extern JavaVM *g_jvm;
 extern jclass g_cls;
-extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_vsync;
+extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_vsync;
 extern jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
 extern int g_running;
@@ -442,6 +446,9 @@ extern int32_t g_disp_scale120, g_disp_refresh_mhz;
 extern int g_next_win_id;
 extern int g_next_popup_id;
 extern uint32_t g_popup_order;
+extern char g_act_tokens[MAX_ACT_TOKENS][32];
+extern int g_act_tok_next;
+extern uint32_t g_act_tok_seq;
 extern int g_keymap_fd;
 extern struct wl_client g_clients[MAX_CLIENTS];
 extern struct wl_win g_wins[MAX_WINS];
