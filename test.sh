@@ -40,6 +40,7 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -142,6 +143,15 @@ int main(int argc, char **argv) {
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     assert(n > 0);
     assert(strcmp(exe, "/usr/bin/guest_check") == 0);
+    char pid_exe[64], pid_buf[256] = {0}, real_buf[4096] = {0};
+    snprintf(pid_exe, sizeof(pid_exe), "/proc/%d/exe", (int)getpid());
+    n = readlink(pid_exe, pid_buf, sizeof(pid_buf) - 1);
+    assert(n > 0 && strcmp(pid_buf, "/usr/bin/guest_check") == 0);
+    assert(realpath("/proc/self/exe", real_buf) != NULL && strcmp(real_buf, "/usr/bin/guest_check") == 0);
+    struct stat exe_st, bin_st, lex_st;
+    assert(stat("/proc/self/exe", &exe_st) == 0 && stat("/usr/bin/guest_check", &bin_st) == 0);
+    assert(exe_st.st_ino == bin_st.st_ino && exe_st.st_dev == bin_st.st_dev);
+    assert(lstat("/proc/self/exe", &lex_st) == 0 && S_ISLNK(lex_st.st_mode));
 
     /* 3. Absolute symlink jailed inside rootfs + .. clamp + dangling lchown + fake stat uid */
     assert(symlink("/etc/os-release", "/tmp/abs_link") == 0);
@@ -154,12 +164,15 @@ int main(int argc, char **argv) {
     assert(symlink("/nonexistent-target", "/tmp/dangling") == 0);
     assert(lchown("/tmp/dangling", 0, 0) == 0);
 
-    /* 3a. Empty-path readlinkat on O_PATH|O_NOFOLLOW symlink fd (systemd-tmpfiles) */
+    /* 3a. Empty-path readlinkat on O_PATH|O_NOFOLLOW symlink fd (systemd-tmpfiles) + inotify_add_watch */
     int lfd = open("/tmp/abs_link", O_PATH | O_NOFOLLOW);
     assert(lfd >= 0);
     char lbuf[64] = {0};
     assert(readlinkat(lfd, "", lbuf, sizeof(lbuf) - 1) == 15 && strcmp(lbuf, "/etc/os-release") == 0);
     close(lfd);
+    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    assert(ifd >= 0 && inotify_add_watch(ifd, "/etc/os-release", IN_MODIFY) >= 0);
+    close(ifd);
 
     /* 3b. Long AF_UNIX socket (>108B host path via /proc/self/fd/<dirfd>/<base>) + chroot("/") */
     char longdir[128] = "/tmp/";

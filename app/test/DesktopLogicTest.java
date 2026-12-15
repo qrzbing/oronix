@@ -45,9 +45,12 @@ public final class DesktopLogicTest {
         String ffOn = DesktopLogic.buildLaunchScript(
             e.execClean, e.execBase, e.wmClass, "firefox.desktop", "", true, false, true, "", "");
         check(ffOn.contains("unset GLYCIN_DISABLE_SANDBOX"), "glycin unset override");
+        check(ffOn.contains("LGD_EGL_HIDE_SW_DEVICE"), "firefox hides sw EGLDevice");
+        check(ffOn.contains("MOZ_WEBRENDER"), "firefox enables webrender under zink");
         check(ffOn.contains("MOZ_DISABLE_CONTENT_SANDBOX=1"), "moz sandbox disabled");
         String ffOff = DesktopLogic.buildLaunchScript(
             e.execClean, e.execBase, e.wmClass, "firefox.desktop", "", true, true, false, "", "");
+        check(ffOff.contains("LGD_EGL_HIDE_SW_DEVICE"), "firefox hides sw EGLDevice even with sandbox");
         check(!ffOff.contains("MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox kept");
 
         /* 4. VS Code / Electron recipe + quoted %F + env prefix */
@@ -57,9 +60,25 @@ public final class DesktopLogicTest {
         String vsScript = DesktopLogic.buildLaunchScript(
             "/usr/bin/code", "code", "Code", "code.desktop", "/root/proj", true, true, true, "", "");
         check(vsScript.contains("--ozone-platform=wayland"), "electron wayland");
+        check(vsScript.contains("--wayland-text-input-version=3"), "electron text-input v3");
+        check(vsScript.contains("--use-gl=angle --use-angle=vulkan"), "electron angle vulkan");
+        check(!vsScript.contains("LGD_EGL_HIDE_SW_DEVICE"), "electron keeps EGLDevice for ANGLE");
+        String vsSw = DesktopLogic.buildLaunchScript(
+            "/usr/bin/code", "code", "Code", "code.desktop", "", true, true, true, "--disable-gpu", "");
+        check(!vsSw.contains("--use-angle=vulkan"), "electron respects --disable-gpu");
         check(vsScript.contains("--no-sandbox"), "electron no-sandbox");
         check(vsScript.contains("--user-data-dir=/root/.config/Code"), "vscode user-data-dir");
         check(vsScript.contains("cd '/root/proj'"), "workdir");
+
+        /* 4b. Zed recipe: ZED_ALLOW_ROOT only when fakeRoot, --foreground without duplication */
+        String zedRoot = DesktopLogic.buildLaunchScript(
+            "/opt/zed/bin/zed", "zed", "dev.zed.Zed", "dev.zed.Zed.desktop", "", true, true, true, "", "");
+        check(zedRoot.contains("ZED_ALLOW_ROOT"), "zed fakeRoot env");
+        check(zedRoot.contains("--foreground"), "zed foreground");
+        String zedUser = DesktopLogic.buildLaunchScript(
+            "/opt/zed/bin/zed --foreground", "zed", "dev.zed.Zed", "dev.zed.Zed.desktop", "", false, true, true, "", "");
+        check(!zedUser.contains("ZED_ALLOW_ROOT"), "zed no root env when !fakeRoot");
+        check(zedUser.indexOf("--foreground") == zedUser.lastIndexOf("--foreground"), "zed no dup foreground");
 
         /* 5. Symlink resolution clamped inside rootfs & loop protection */
         Map<String, String> links = new HashMap<>();

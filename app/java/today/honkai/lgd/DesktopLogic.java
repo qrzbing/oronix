@@ -16,6 +16,7 @@ final class DesktopLogic {
     static final int RECIPE_NONE = 0;
     static final int RECIPE_FIREFOX = 1;
     static final int RECIPE_ELECTRON = 2;
+    static final int RECIPE_ZED = 3;
 
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
     private static final Set<String> FIREFOX_APPS = new HashSet<>(Arrays.asList(
@@ -30,6 +31,9 @@ final class DesktopLogic {
     ));
     private static final Set<String> VSCODE_APPS = new HashSet<>(Arrays.asList(
         "code", "code-oss", "code-insiders", "codium", "vscodium", "cursor", "windsurf"
+    ));
+    private static final Set<String> ZED_APPS = new HashSet<>(Arrays.asList(
+        "zed", "zed-editor", "zed-preview", "dev.zed.zed", "dev.zed.zed-preview"
     ));
 
     static final class ParsedEntry {
@@ -183,6 +187,7 @@ final class DesktopLogic {
         for (String c : cands) {
             if (FIREFOX_APPS.contains(c)) return RECIPE_FIREFOX;
             if (ELECTRON_APPS.contains(c)) return RECIPE_ELECTRON;
+            if (ZED_APPS.contains(c)) return RECIPE_ZED;
         }
         return RECIPE_NONE;
     }
@@ -213,21 +218,43 @@ final class DesktopLogic {
 
         int recipe = matchRecipe(execBase, wmClass, key);
         StringBuilder recipeArgs = new StringBuilder();
-        if (recipe == RECIPE_FIREFOX && compatSandbox) {
-            sb.append("export MOZ_DISABLE_CONTENT_SANDBOX=1\n");
-            sb.append("export MOZ_DISABLE_RDD_SANDBOX=1\n");
-            sb.append("export MOZ_DISABLE_GMP_SANDBOX=1\n");
-            sb.append("export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1\n");
-            sb.append("export MOZ_DISABLE_UTILITY_SANDBOX=1\n");
-            sb.append("export MOZ_DISABLE_GPU_SANDBOX=1\n");
+        if (recipe == RECIPE_FIREFOX) {
+            /* Skip Mesa's pbuffer-only EGL_MESA_device_software and enable HW WebRender over Zink */
+            sb.append("export LGD_EGL_HIDE_SW_DEVICE=\"${LGD_EGL_HIDE_SW_DEVICE:-1}\"\n");
+            sb.append("if [ \"${MESA_LOADER_DRIVER_OVERRIDE:-}\" = zink ]; then export MOZ_WEBRENDER=\"${MOZ_WEBRENDER:-1}\"; fi\n");
+            if (compatSandbox) {
+                sb.append("export MOZ_DISABLE_CONTENT_SANDBOX=1\n");
+                sb.append("export MOZ_DISABLE_RDD_SANDBOX=1\n");
+                sb.append("export MOZ_DISABLE_GMP_SANDBOX=1\n");
+                sb.append("export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1\n");
+                sb.append("export MOZ_DISABLE_UTILITY_SANDBOX=1\n");
+                sb.append("export MOZ_DISABLE_GPU_SANDBOX=1\n");
+            }
         } else if (recipe == RECIPE_ELECTRON) {
             recipeArgs.append(" --ozone-platform=wayland --enable-wayland-ime");
+            if (!containsFlag(execClean, "--wayland-text-input-version") && !containsFlag(extraArgs, "--wayland-text-input-version")) {
+                recipeArgs.append(" --wayland-text-input-version=3");
+            }
+            /* Route ANGLE straight to Vulkan (Turnip) when an ICD is configured, skipping Mesa GLES->Zink */
+            if (!containsFlag(execClean, "--use-gl") && !containsFlag(extraArgs, "--use-gl")
+                && !containsFlag(execClean, "--use-angle") && !containsFlag(extraArgs, "--use-angle")
+                && !containsFlag(execClean, "--disable-gpu") && !containsFlag(extraArgs, "--disable-gpu")) {
+                sb.append("LGD_GPU_ARGS=''\n");
+                sb.append("if [ -n \"${VK_DRIVER_FILES:-}\" ]; then LGD_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
+                recipeArgs.append(" $LGD_GPU_ARGS");
+            }
             if (compatSandbox && !containsFlag(execClean, "--no-sandbox") && !containsFlag(extraArgs, "--no-sandbox")) {
                 recipeArgs.append(" --no-sandbox");
             }
             if (fakeRoot && execBase != null && VSCODE_APPS.contains(execBase.toLowerCase(Locale.US))
                 && !containsFlag(execClean, "--user-data-dir") && !containsFlag(extraArgs, "--user-data-dir")) {
                 recipeArgs.append(" --user-data-dir=/root/.config/Code");
+            }
+        } else if (recipe == RECIPE_ZED) {
+            if (fakeRoot) sb.append("export ZED_ALLOW_ROOT=\"${ZED_ALLOW_ROOT:-true}\"\n");
+            /* Keep Zed CLI attached so ShortcutLaunchActivity stays alive until the window opens and killGroup reaps it */
+            if (!containsFlag(execClean, "--foreground") && !containsFlag(extraArgs, "--foreground")) {
+                recipeArgs.append(" --foreground");
             }
         }
 

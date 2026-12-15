@@ -590,9 +590,10 @@ public final class InstanceDetailActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
-        String recipeNote = app.recipe == DesktopLogic.RECIPE_FIREFOX ? "已匹配内置配方：Firefox（自动注入 Wayland；开启沙盒兼容时关闭 MOZ 内置沙盒）"
-            : (app.recipe == DesktopLogic.RECIPE_ELECTRON ? "已匹配内置配方：Electron/Chromium（自动追加 Wayland/IME；开启沙盒兼容时追加 --no-sandbox）"
-                : "原始命令：" + app.execClean);
+        String recipeNote = app.recipe == DesktopLogic.RECIPE_FIREFOX ? "已匹配内置配方：Firefox（Wayland 与 Zink 硬件 WebRender；开启沙盒兼容时关闭 MOZ 内置沙盒）"
+            : (app.recipe == DesktopLogic.RECIPE_ELECTRON ? "已匹配内置配方：Electron/Chromium（Wayland/IME v3 与 ANGLE Vulkan；开启沙盒兼容时追加 --no-sandbox）"
+                : (app.recipe == DesktopLogic.RECIPE_ZED ? "已匹配内置配方：Zed（伪 root 时注入 ZED_ALLOW_ROOT 并追加 --foreground）"
+                    : "原始命令：" + app.execClean));
         TextView note = UiKit.text(this, recipeNote, 12f, p.textSecondary, UiKit.SANS);
         note.setBackground(UiKit.roundRect(this, p.bg, 10f));
         note.setPadding(dp(10), dp(8), dp(10), dp(8));

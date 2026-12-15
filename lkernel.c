@@ -453,6 +453,33 @@ static int find_bind_by_guest(const char *vpath) {
     return best;
 }
 
+static int is_proc_self_exe(const char *vpath) {
+    if (c_strncmp(vpath, "/proc/", 6) != 0) return 0;
+    const char *p = vpath + 6;
+    if (c_strncmp(p, "self/", 5) == 0) {
+        p += 5;
+    } else if (c_strncmp(p, "thread-self/", 12) == 0) {
+        p += 12;
+    } else {
+        long pid = 0;
+        if (*p < '0' || *p > '9') return 0;
+        while (*p >= '0' && *p <= '9') {
+            if (pid > 100000000L) return 0;
+            pid = pid * 10 + (*p++ - '0');
+        }
+        if (*p != '/' || pid != sc0(__NR_getpid)) return 0;
+        p++;
+    }
+    if (c_strcmp(p, "exe") == 0) return 1;
+    if (c_strncmp(p, "task/", 5) == 0) {
+        p += 5;
+        if (*p < '0' || *p > '9') return 0;
+        while (*p >= '0' && *p <= '9') p++;
+        return c_strcmp(p, "/exe") == 0;
+    }
+    return 0;
+}
+
 static int is_host_passthrough(const char *vpath) {
     if (find_bind_by_guest(vpath) >= 0) return 0;
     if (c_strcmp(vpath, "/proc") == 0 || c_strncmp(vpath, "/proc/", 6) == 0) return 1;
@@ -640,13 +667,20 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
         vpath[vlen] = '\0';
 
         int should_follow = (!is_last) || trailing_slash || follow_last;
-        if (should_follow && !is_host_passthrough(vpath)) {
+        int self_exe = should_follow && g_guest_exe[0] && is_proc_self_exe(vpath);
+        if (self_exe || (should_follow && !is_host_passthrough(vpath))) {
             /* Reuse host_out as probe buffer and shift rem in-place to keep SIGSYS stack frame <= 16 KiB */
-            int rc = build_host_from_vpath(vpath, host_out, host_sz);
-            if (rc < 0) return rc;
-
             char target[PATH_MAX_LEN];
-            long tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)host_out, (long)target, sizeof(target) - 1);
+            long tlen;
+            if (self_exe) {
+                tlen = (long)c_strlen(g_guest_exe);
+                if ((size_t)tlen >= sizeof(target)) return -ENAMETOOLONG;
+                memcpy(target, g_guest_exe, (size_t)tlen);
+            } else {
+                int rc = build_host_from_vpath(vpath, host_out, host_sz);
+                if (rc < 0) return rc;
+                tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)host_out, (long)target, sizeof(target) - 1);
+            }
             if (tlen >= 0) {
                 if (++symlinks > MAX_SYMLINKS) return -ELOOP;
                 target[tlen] = '\0';
@@ -1317,7 +1351,7 @@ static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t buf
     int rc = resolve_guest_path(dirfd, path, 0, host, PATH_MAX_LEN, vpath, PATH_MAX_LEN);
     if (rc < 0) return rc;
 
-    if (c_strcmp(vpath, "/proc/self/exe") == 0 || c_strcmp(vpath, "/proc/thread-self/exe") == 0) {
+    if (g_guest_exe[0] && is_proc_self_exe(vpath)) {
         size_t len = c_strlen(g_guest_exe);
         size_t n = len < bufsiz ? len : bufsiz;
         memcpy(buf, g_guest_exe, n);
@@ -1486,10 +1520,11 @@ static int __attribute__((noinline)) do_sigaltstack_thunk(void *p) {
 
 static long host_open_with_proc_fallback(const char *hpath, long flags, long mode) {
     long r = sc4(__NR_openat, AT_FDCWD, (long)hpath, flags, mode);
-    /* Android SELinux denies /proc/self/ns entries; Nix saveMountNamespace() throws on any open error */
+    /* Android SELinux denies /proc/self/ns (Nix saveMountNamespace throws) and /proc/bus/pci/devices (libpci exits 1 in Chromium GPU process) */
     if (r == -EACCES && (flags & O_ACCMODE) == O_RDONLY &&
         (c_strncmp(hpath, "/proc/self/ns/", 14) == 0 ||
-         c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0)) {
+         c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0 ||
+         c_strcmp(hpath, "/proc/bus/pci/devices") == 0)) {
         r = sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
     }
     return r;
@@ -2273,6 +2308,12 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         ret = sc1(__NR_inotify_init1, 0);
         break;
 #endif
+    case __NR_inotify_add_watch: {
+        int follow = !(((uint32_t)a3) & 0x02000000U); /* IN_DONT_FOLLOW */
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_inotify_add_watch, a1, (long)p1, a3);
+        break;
+    }
 #ifdef __NR_eventfd
     case __NR_eventfd:
         ret = sc2(__NR_eventfd2, a1, 0);
@@ -2448,7 +2489,7 @@ static void install_seccomp_and_sigsys(void) {
         __NR_futimesat,
 #endif
         __NR_utimensat,
-        __NR_chdir, __NR_chroot, __NR_getcwd, __NR_statfs,
+        __NR_chdir, __NR_chroot, __NR_getcwd, __NR_statfs, __NR_inotify_add_watch,
         __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr,
         __NR_setxattr, __NR_lsetxattr, __NR_removexattr, __NR_lremovexattr,
         __NR_connect, __NR_bind,

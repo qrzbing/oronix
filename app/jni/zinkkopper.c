@@ -1,13 +1,20 @@
 /*
- * Minimal zero-DT_NEEDED LD_PRELOAD shim for glibc/musl Linux guests running Mesa Zink
+ * Minimal zero-DT_NEEDED LD_PRELOAD shim for glibc Linux guests running Mesa Zink
  * on unrooted Android (where /dev/dri/renderD128 is blocked by SELinux).
  *
- * Mesa's eglInitialize() clears disp->Options.Zink after DRM init fails, dropping back
- * to wl_shm CPU readback instead of Kopper Vulkan WSI. Returning "1" for
- * LIBGL_ALWAYS_SOFTWARE only when queried from libEGL_mesa routes straight into the
- * swrast+Zink (Kopper -> zwp_linux_dmabuf_v1) path without forcing Zink onto a CPU GPU.
+ * 1. Mesa's eglInitialize() clears disp->Options.Zink after DRM init fails, dropping
+ *    back to wl_shm CPU readback instead of Kopper Vulkan WSI. Returning "1" for
+ *    LIBGL_ALWAYS_SOFTWARE only when queried from libEGL_mesa routes straight into
+ *    the swrast+Zink (Kopper -> zwp_linux_dmabuf_v1) path without forcing a CPU GPU.
+ * 2. When the main binary exports its own getenv (e.g. Firefox mozglue), it shadows
+ *    LD_PRELOAD in libEGL_mesa's R_*_GLOB_DAT slot; rebind that slot before
+ *    eglInitialize() while keeping the binary's getenv as the underlying lookup.
+ * 3. When LGD_EGL_HIDE_SW_DEVICE=1 (set by the Firefox recipe, not Electron/ANGLE),
+ *    hide EGL_MESA_device_software from eglQueryDevicesEXT() so Firefox skips the
+ *    pbuffer-only software EGLDevice (which lacks EGL_WINDOW_BIT) and picks Wayland.
  */
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct {
     const char *dli_fname;
@@ -16,10 +23,68 @@ typedef struct {
     void *dli_saddr;
 } Dl_info;
 
-extern void *dlsym(void *handle, const char *symbol);
+typedef struct {
+    uint32_t p_type, p_flags;
+    uint64_t p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align;
+} Elf64_Phdr;
+
+typedef struct {
+    int64_t d_tag;
+    uint64_t d_val;
+} Elf64_Dyn;
+
+typedef struct {
+    uint32_t st_name;
+    uint8_t st_info, st_other;
+    uint16_t st_shndx;
+    uint64_t st_value, st_size;
+} Elf64_Sym;
+
+typedef struct {
+    uint64_t r_offset, r_info;
+    int64_t r_addend;
+} Elf64_Rela;
+
+struct dl_phdr_info {
+    uint64_t dlpi_addr;
+    const char *dlpi_name;
+    const Elf64_Phdr *dlpi_phdr;
+    uint16_t dlpi_phnum;
+};
+
+extern void *dlvsym(void *handle, const char *symbol, const char *version);
 extern int dladdr(const void *addr, Dl_info *info);
+extern int dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *), void *data);
+extern int mprotect(void *addr, size_t len, int prot);
+extern unsigned long getauxval(unsigned long type);
 extern int access(const char *path, int mode);
-#define RTLD_NEXT ((void *)-1)
+
+#define RTLD_DEFAULT ((void *)0)
+#define RTLD_NEXT    ((void *)-1)
+#define PROT_READ    1
+#define PROT_WRITE   2
+#define AT_PAGESZ    6
+#define PT_DYNAMIC   2U
+#define PT_GNU_RELRO 0x6474e552U
+#define DT_NULL      0
+#define DT_PLTRELSZ  2
+#define DT_STRTAB    5
+#define DT_SYMTAB    6
+#define DT_RELA      7
+#define DT_RELASZ    8
+#define DT_SONAME    14
+#define DT_PLTREL    20
+#define DT_JMPREL    23
+#define EGL_EXTENSIONS 0x3055
+
+static char *(*g_real_getenv)(const char *);
+static char *(*g_def_getenv)(const char *);
+static void *(*g_real_dlsym)(void *, const char *);
+static void *(*g_real_gpa)(const char *);
+static unsigned int (*g_real_init)(void *, int *, int *);
+static unsigned int (*g_real_qd)(int, void **, int *);
+static const char *(*g_real_qds)(void *, int);
+static int g_rebind_lock;
 
 static int streq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -36,24 +101,294 @@ static int has_sub(const char *s, const char *sub) {
     return 0;
 }
 
+static int is_ptr_reloc(uint32_t rtype) {
+#if defined(__aarch64__)
+    return rtype == 1025U || rtype == 1026U || rtype == 257U;
+#elif defined(__x86_64__)
+    return rtype == 6U || rtype == 7U || rtype == 1U;
+#else
+    (void)rtype;
+    return 0;
+#endif
+}
+
+static void *(*get_real_dlsym(void))(void *, const char *) {
+    void *(*fn)(void *, const char *) = __atomic_load_n(&g_real_dlsym, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.34");
+#if defined(__aarch64__)
+        if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.17");
+#elif defined(__x86_64__)
+        if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
+#endif
+        if (fn) __atomic_store_n(&g_real_dlsym, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+static char *(*get_real_getenv(void))(const char *) {
+    char *(*fn)(const char *) = __atomic_load_n(&g_real_getenv, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        void *(*ds)(void *, const char *) = get_real_dlsym();
+        if (!ds) return NULL;
+        fn = (char *(*)(const char *))ds(RTLD_NEXT, "getenv");
+        if (fn) __atomic_store_n(&g_real_getenv, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+static int zink_active(char *(*fn)(const char *)) {
+    const char *drv = fn("MESA_LOADER_DRIVER_OVERRIDE");
+    const char *wl = fn("WAYLAND_DISPLAY");
+    return drv && streq(drv, "zink") && wl && wl[0] && access("/dev/dri/renderD128", 4) != 0;
+}
+
+static int hide_sw_enabled(char *(*fn)(const char *)) {
+    const char *hide = fn("LGD_EGL_HIDE_SW_DEVICE");
+    return hide && streq(hide, "1");
+}
+
+static char *egl_getenv(const char *name) {
+    char *(*fn)(const char *) = __atomic_load_n(&g_def_getenv, __ATOMIC_ACQUIRE);
+    if (!fn) fn = get_real_getenv();
+    if (!fn) return NULL;
+    char *val = fn(name);
+    if (!val && name && name[0] == 'L' && streq(name, "LIBGL_ALWAYS_SOFTWARE") && zink_active(fn)) {
+        return "1";
+    }
+    return val;
+}
+
+static uintptr_t dyn_ptr(uint64_t base, uint64_t val) {
+    if (!val) return 0;
+    return (uintptr_t)(val < base ? base + val : val);
+}
+
+struct soname_match {
+    uint64_t base;
+    const char *fname;
+    int matched;
+};
+
+static int soname_phdr_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    struct soname_match *m = (struct soname_match *)data;
+    if (info->dlpi_addr != m->base &&
+        (!info->dlpi_name || !m->fname || !streq(info->dlpi_name, m->fname))) {
+        return 0;
+    }
+    const Elf64_Dyn *dyn = NULL;
+    for (uint16_t i = 0; i < info->dlpi_phnum; i++) {
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+            dyn = (const Elf64_Dyn *)(uintptr_t)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+            break;
+        }
+    }
+    if (!dyn) return 0;
+    const char *strtab = NULL;
+    uint64_t soname_off = (uint64_t)-1;
+    for (; dyn->d_tag != DT_NULL; dyn++) {
+        if (dyn->d_tag == DT_STRTAB) strtab = (const char *)dyn_ptr(info->dlpi_addr, dyn->d_val);
+        else if (dyn->d_tag == DT_SONAME) soname_off = dyn->d_val;
+    }
+    if (strtab && soname_off != (uint64_t)-1) {
+        const char *sn = strtab + soname_off;
+        if (streq(sn, "libEGL.so.1") || streq(sn, "libEGL_mesa.so.0")) m->matched = 1;
+    }
+    return 1;
+}
+
+static int is_sys_egl(void *p) {
+    Dl_info di = {0};
+    if (!p || !dladdr(p, &di)) return 0;
+    if (has_sub(di.dli_fname, "libEGL_mesa") || has_sub(di.dli_fname, "libEGL.so.1")) return 1;
+    /* Firefox dlopens unversioned /usr/lib/libEGL.so; check DT_SONAME to exclude ANGLE's libEGL.so */
+    if (!has_sub(di.dli_fname, "libEGL")) return 0;
+    struct soname_match m = {(uint64_t)(uintptr_t)di.dli_fbase, di.dli_fname, 0};
+    dl_iterate_phdr(soname_phdr_cb, &m);
+    return m.matched;
+}
+
+static void patch_rela(uint64_t base, const Elf64_Rela *rela, size_t sz,
+                       const Elf64_Sym *symtab, const char *strtab,
+                       size_t pgsz, uintptr_t relro_lo, uintptr_t relro_hi) {
+    if (!rela || !symtab || !strtab || !sz) return;
+    for (size_t i = 0; i < sz / sizeof(Elf64_Rela); i++) {
+        uint32_t si = (uint32_t)(rela[i].r_info >> 32);
+        if (!si || !is_ptr_reloc((uint32_t)rela[i].r_info)) continue;
+        if (!streq(strtab + symtab[si].st_name, "getenv")) continue;
+        void **slot = (void **)(uintptr_t)(base + rela[i].r_offset);
+        if (__atomic_load_n(slot, __ATOMIC_ACQUIRE) == (void *)egl_getenv) continue;
+        uintptr_t pg = (uintptr_t)slot & ~(pgsz - 1);
+        /* glibc only mprotects complete RELRO pages; leave a partial tail page writable */
+        int was_ro = relro_hi > relro_lo && pg >= (relro_lo & ~(pgsz - 1)) && pg + pgsz <= relro_hi;
+        if (mprotect((void *)pg, pgsz, PROT_READ | PROT_WRITE) == 0) {
+            __atomic_store_n(slot, (void *)egl_getenv, __ATOMIC_RELEASE);
+            mprotect((void *)pg, pgsz, was_ro ? PROT_READ : (PROT_READ | PROT_WRITE));
+        }
+    }
+}
+
+static int rebind_phdr_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size; (void)data;
+    if (!info->dlpi_name || !has_sub(info->dlpi_name, "libEGL_mesa")) return 0;
+    const Elf64_Dyn *dyn = NULL;
+    uintptr_t relro_lo = 0, relro_hi = 0;
+    for (uint16_t i = 0; i < info->dlpi_phnum; i++) {
+        const Elf64_Phdr *ph = &info->dlpi_phdr[i];
+        if (ph->p_type == PT_DYNAMIC) {
+            dyn = (const Elf64_Dyn *)(uintptr_t)(info->dlpi_addr + ph->p_vaddr);
+        } else if (ph->p_type == PT_GNU_RELRO) {
+            relro_lo = (uintptr_t)(info->dlpi_addr + ph->p_vaddr);
+            relro_hi = relro_lo + (uintptr_t)ph->p_memsz;
+        }
+    }
+    if (!dyn) return 0;
+    const Elf64_Sym *symtab = NULL;
+    const char *strtab = NULL;
+    const Elf64_Rela *rela = NULL, *jmprel = NULL;
+    size_t relasz = 0, pltrelsz = 0;
+    uint64_t pltrel = DT_RELA;
+    for (; dyn->d_tag != DT_NULL; dyn++) {
+        if (dyn->d_tag == DT_SYMTAB) symtab = (const Elf64_Sym *)dyn_ptr(info->dlpi_addr, dyn->d_val);
+        else if (dyn->d_tag == DT_STRTAB) strtab = (const char *)dyn_ptr(info->dlpi_addr, dyn->d_val);
+        else if (dyn->d_tag == DT_RELA) rela = (const Elf64_Rela *)dyn_ptr(info->dlpi_addr, dyn->d_val);
+        else if (dyn->d_tag == DT_RELASZ) relasz = (size_t)dyn->d_val;
+        else if (dyn->d_tag == DT_JMPREL) jmprel = (const Elf64_Rela *)dyn_ptr(info->dlpi_addr, dyn->d_val);
+        else if (dyn->d_tag == DT_PLTRELSZ) pltrelsz = (size_t)dyn->d_val;
+        else if (dyn->d_tag == DT_PLTREL) pltrel = dyn->d_val;
+    }
+    size_t pgsz = (size_t)getauxval(AT_PAGESZ);
+    if (pgsz < 4096 || (pgsz & (pgsz - 1)) != 0) pgsz = 4096;
+    patch_rela(info->dlpi_addr, rela, relasz, symtab, strtab, pgsz, relro_lo, relro_hi);
+    if (pltrel == DT_RELA) {
+        patch_rela(info->dlpi_addr, jmprel, pltrelsz, symtab, strtab, pgsz, relro_lo, relro_hi);
+    }
+    return 0;
+}
+
+static void *find_shadowed_getenv(void) {
+    void *(*ds)(void *, const char *) = get_real_dlsym();
+    if (!ds) return NULL;
+    void *def = ds(RTLD_DEFAULT, "getenv");
+    Dl_info self_di = {0}, def_di = {0};
+    if (!def || !dladdr((void *)egl_getenv, &self_di) || !dladdr(def, &def_di) ||
+        def_di.dli_fbase == self_di.dli_fbase) {
+        return NULL;
+    }
+    return def;
+}
+
+static void rebind_mesa_egl_getenv(void) {
+    char *(*fn)(const char *) = get_real_getenv();
+    if (!fn || !zink_active(fn)) return;
+    /* Skip touching GOT/PLT unless another object (e.g. main exe) shadowed our getenv */
+    void *def = find_shadowed_getenv();
+    if (!def) return;
+    __atomic_store_n(&g_def_getenv, (char *(*)(const char *))def, __ATOMIC_RELEASE);
+    while (__atomic_exchange_n(&g_rebind_lock, 1, __ATOMIC_ACQUIRE)) {}
+    dl_iterate_phdr(rebind_phdr_cb, NULL);
+    __atomic_store_n(&g_rebind_lock, 0, __ATOMIC_RELEASE);
+}
+
+static unsigned int my_egl_init(void *dpy, int *maj, int *min) {
+    rebind_mesa_egl_getenv();
+    unsigned int (*fn)(void *, int *, int *) = __atomic_load_n(&g_real_init, __ATOMIC_ACQUIRE);
+    return fn ? fn(dpy, maj, min) : 0U;
+}
+
+static unsigned int my_egl_query_devices(int max_devs, void **devs, int *num_devs) {
+    unsigned int (*fn)(int, void **, int *) = __atomic_load_n(&g_real_qd, __ATOMIC_ACQUIRE);
+    if (!fn) return 0U;
+    char *(*ge)(const char *) = get_real_getenv();
+    if (!ge || !hide_sw_enabled(ge) || !zink_active(ge)) {
+        return fn(max_devs, devs, num_devs);
+    }
+    const char *(*qds)(void *, int) = __atomic_load_n(&g_real_qds, __ATOMIC_ACQUIRE);
+    if (!qds) {
+        void *(*gpa)(const char *) = __atomic_load_n(&g_real_gpa, __ATOMIC_ACQUIRE);
+        if (gpa) {
+            qds = (const char *(*)(void *, int))gpa("eglQueryDeviceStringEXT");
+            if (qds) __atomic_store_n(&g_real_qds, qds, __ATOMIC_RELEASE);
+        }
+    }
+    if (!qds) return fn(max_devs, devs, num_devs);
+    int total = 0;
+    if (!fn(0, NULL, &total) || total <= 0) {
+        if (num_devs) *num_devs = 0;
+        return 1U;
+    }
+    void *tmp[16];
+    int cap = total < 16 ? total : 16;
+    if (!fn(cap, tmp, &cap)) return 0U;
+    int kept = 0;
+    for (int i = 0; i < cap; i++) {
+        if (has_sub(qds(tmp[i], EGL_EXTENSIONS), "EGL_MESA_device_software")) continue;
+        if (devs && max_devs > 0 && kept < max_devs) devs[kept] = tmp[i];
+        kept++;
+    }
+    if (num_devs) *num_devs = (devs && max_devs > 0 && kept > max_devs) ? max_devs : kept;
+    return 1U;
+}
+
+static void *my_egl_gpa(const char *name) {
+    void *(*gpa)(const char *) = __atomic_load_n(&g_real_gpa, __ATOMIC_ACQUIRE);
+    if (!gpa) return NULL;
+    void *p = gpa(name);
+    if (!p || !name || name[0] != 'e') return p;
+    if (streq(name, "eglInitialize") && p != (void *)my_egl_init) {
+        __atomic_store_n(&g_real_init, (unsigned int (*)(void *, int *, int *))p, __ATOMIC_RELEASE);
+        return (void *)my_egl_init;
+    }
+    if (streq(name, "eglQueryDevicesEXT") && p != (void *)my_egl_query_devices) {
+        __atomic_store_n(&g_real_qd, (unsigned int (*)(int, void **, int *))p, __ATOMIC_RELEASE);
+        return (void *)my_egl_query_devices;
+    }
+    if (streq(name, "eglQueryDeviceStringEXT")) {
+        __atomic_store_n(&g_real_qds, (const char *(*)(void *, int))p, __ATOMIC_RELEASE);
+    }
+    return p;
+}
+
+static int need_egl_wrap(void) {
+    char *(*ge)(const char *) = get_real_getenv();
+    return ge && zink_active(ge) && (hide_sw_enabled(ge) || find_shadowed_getenv() != NULL);
+}
+
+__attribute__((visibility("default")))
+void *dlsym(void *handle, const char *symbol) {
+    void *(*fn)(void *, const char *) = get_real_dlsym();
+    if (!fn) return NULL;
+    if (handle == RTLD_NEXT || !symbol || symbol[0] != 'e') return fn(handle, symbol);
+    void *p = fn(handle, symbol);
+    if (!p) return NULL;
+    if (streq(symbol, "eglGetProcAddress") && p != (void *)my_egl_gpa && need_egl_wrap() && is_sys_egl(p)) {
+        __atomic_store_n(&g_real_gpa, (void *(*)(const char *))p, __ATOMIC_RELEASE);
+        return (void *)my_egl_gpa;
+    }
+    if (streq(symbol, "eglInitialize") && p != (void *)my_egl_init && need_egl_wrap() && is_sys_egl(p)) {
+        __atomic_store_n(&g_real_init, (unsigned int (*)(void *, int *, int *))p, __ATOMIC_RELEASE);
+        return (void *)my_egl_init;
+    }
+    if (streq(symbol, "eglQueryDevicesEXT") && p != (void *)my_egl_query_devices && need_egl_wrap() && is_sys_egl(p)) {
+        __atomic_store_n(&g_real_qd, (unsigned int (*)(int, void **, int *))p, __ATOMIC_RELEASE);
+        return (void *)my_egl_query_devices;
+    }
+    if (streq(symbol, "eglQueryDeviceStringEXT") && need_egl_wrap() && is_sys_egl(p)) {
+        __atomic_store_n(&g_real_qds, (const char *(*)(void *, int))p, __ATOMIC_RELEASE);
+    }
+    return p;
+}
+
 __attribute__((visibility("default")))
 char *getenv(const char *name) {
-    static char *(*real_getenv)(const char *);
-    char *(*fn)(const char *) = __atomic_load_n(&real_getenv, __ATOMIC_ACQUIRE);
-    if (!fn) {
-        fn = (char *(*)(const char *))dlsym(RTLD_NEXT, "getenv");
-        if (!fn) return NULL;
-        __atomic_store_n(&real_getenv, fn, __ATOMIC_RELEASE);
-    }
+    char *(*fn)(const char *) = get_real_getenv();
+    if (!fn) return NULL;
     char *val = fn(name);
-    if (!val && name && name[0] == 'L' && streq(name, "LIBGL_ALWAYS_SOFTWARE")) {
-        const char *drv = fn("MESA_LOADER_DRIVER_OVERRIDE");
-        const char *wl = fn("WAYLAND_DISPLAY");
-        if (drv && streq(drv, "zink") && wl && wl[0] && access("/dev/dri/renderD128", 4) != 0) {
-            Dl_info di = {0};
-            if (dladdr(__builtin_return_address(0), &di) && has_sub(di.dli_fname, "libEGL_mesa")) {
-                return "1";
-            }
+    if (!val && name && name[0] == 'L' && streq(name, "LIBGL_ALWAYS_SOFTWARE") && zink_active(fn)) {
+        Dl_info di = {0};
+        if (dladdr(__builtin_return_address(0), &di) && has_sub(di.dli_fname, "libEGL_mesa")) {
+            return "1";
         }
     }
     return val;

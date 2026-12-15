@@ -253,6 +253,11 @@ struct wl_win {
     char title[256];
     char app_id[128];
     struct touch_pt touches[MAX_TOUCH_PTS];
+    /* Single-finger pointer emulation for clients that bind wl_pointer but not wl_touch (e.g. Zed/GPUI) */
+    int emu_ptr_active;
+    int32_t emu_ptr_pid;
+    int emu_ptr_popup;
+    float emu_ptr_x, emu_ptr_y;
 };
 
 struct wl_popup {
@@ -3864,6 +3869,7 @@ Java_today_honkai_lgd_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls,
     if (win) {
         int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
+        win->emu_ptr_active = 0;
         dismiss_win_grabbed_popups(wi, -1, 1);
         if (c->in_use) detach_sub_tree(c, surf_get(c, win->surf_id), 0);
         wlgpu_win_detach(win->gpu);
@@ -4018,6 +4024,72 @@ Java_today_honkai_lgd_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint wi
     pthread_mutex_unlock(&g_lock);
 }
 
+static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
+                                    uint32_t timeMs, float x, float y, int arg) {
+    int wi = (int)(win - g_wins);
+    struct wl_client *c = &g_clients[win->client_idx];
+    uint32_t root_sid = win->surf_id;
+    int hit_pi = -1;
+    float rx = x, ry = y;
+    if (popupId > 0) {
+        struct wl_popup *p = find_popup(popupId);
+        if (!p || p->win_idx != wi || !p->mapped || p->done_sent) return;
+        root_sid = p->surf_id;
+        hit_pi = (int)(p - g_popups);
+    } else if (kind == 0 || kind == 1 || kind == 2) {
+        int pi = find_popup_at(wi, x, y);
+        if (pi >= 0) {
+            hit_pi = pi;
+            root_sid = g_popups[pi].surf_id;
+            rx = x - (float)g_popups[pi].phys_x;
+            ry = y - (float)g_popups[pi].phys_y;
+        }
+    }
+    if (kind == 4) {
+        if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, root_sid)) {
+            send_pointer_leave(c, c->focused_ptr_surf);
+            c->focused_ptr_surf = 0;
+        }
+    } else if (kind == 3) {
+        for (uint32_t i = 1; i < c->objs_hi; i++) {
+            if (c->objs[i].type != OBJ_POINTER) continue;
+            if (x != 0.0f) {
+                struct msg_buf m = {.n = 0};
+                mb_u32(&m, timeMs); mb_u32(&m, 0); mb_i32(&m, (int32_t)(x * 256.0));
+                wl_send_raw(c, i, 4, m.b, m.n, -1);
+            }
+            if (y != 0.0f) {
+                struct msg_buf m = {.n = 0};
+                mb_u32(&m, timeMs); mb_u32(&m, 1); mb_i32(&m, (int32_t)(y * 256.0));
+                wl_send_raw(c, i, 4, m.b, m.n, -1);
+            }
+        }
+        send_pointer_frame(c);
+    } else {
+        if (kind == 1) dismiss_win_grabbed_popups(wi, hit_pi, 0);
+        float ox = 0.0f, oy = 0.0f;
+        uint32_t target = hit_test_root(c, root_sid, win->scale120, rx, ry, &ox, &oy);
+        int32_t fx = to_fixed(rx - ox, win->scale120), fy = to_fixed(ry - oy, win->scale120);
+        ensure_pointer_enter(c, target, fx, fy);
+        uint32_t ser = (kind == 1 || kind == 2) ? next_serial() : 0;
+        for (uint32_t i = 1; i < c->objs_hi; i++) {
+            if (c->objs[i].type != OBJ_POINTER) continue;
+            if (kind == 0) {
+                struct msg_buf m = {.n = 0};
+                mb_u32(&m, timeMs); mb_i32(&m, fx); mb_i32(&m, fy);
+                wl_send_raw(c, i, 2, m.b, m.n, -1);
+            } else {
+                struct msg_buf m = {.n = 0};
+                mb_u32(&m, ser); mb_u32(&m, timeMs);
+                mb_u32(&m, (uint32_t)arg); mb_u32(&m, kind == 1 ? 1U : 0U);
+                wl_send_raw(c, i, 3, m.b, m.n, -1);
+            }
+        }
+        send_pointer_frame(c);
+    }
+    flush_or_wake(c);
+}
+
 JNIEXPORT void JNICALL
 Java_today_honkai_lgd_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                                jint kind, jint timeMs, jfloat x, jfloat y, jint arg) {
@@ -4026,72 +4098,9 @@ Java_today_honkai_lgd_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint 
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use) {
-        int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
-            uint32_t root_sid = win->surf_id;
-            int hit_pi = -1;
-            float rx = x, ry = y;
-            if (popupId > 0) {
-                struct wl_popup *p = find_popup(popupId);
-                if (!p || p->win_idx != wi || !p->mapped || p->done_sent) {
-                    pthread_mutex_unlock(&g_lock);
-                    return;
-                }
-                root_sid = p->surf_id;
-                hit_pi = (int)(p - g_popups);
-            } else if (kind == 0 || kind == 1 || kind == 2) {
-                int pi = find_popup_at(wi, x, y);
-                if (pi >= 0) {
-                    hit_pi = pi;
-                    root_sid = g_popups[pi].surf_id;
-                    rx = x - (float)g_popups[pi].phys_x;
-                    ry = y - (float)g_popups[pi].phys_y;
-                }
-            }
-            if (kind == 4) {
-                if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, root_sid)) {
-                    send_pointer_leave(c, c->focused_ptr_surf);
-                    c->focused_ptr_surf = 0;
-                }
-            } else if (kind == 3) {
-                for (uint32_t i = 1; i < c->objs_hi; i++) {
-                    if (c->objs[i].type != OBJ_POINTER) continue;
-                    if (x != 0.0f) {
-                        struct msg_buf m = {.n = 0};
-                        mb_u32(&m, (uint32_t)timeMs); mb_u32(&m, 0); mb_i32(&m, (int32_t)(x * 256.0));
-                        wl_send_raw(c, i, 4, m.b, m.n, -1);
-                    }
-                    if (y != 0.0f) {
-                        struct msg_buf m = {.n = 0};
-                        mb_u32(&m, (uint32_t)timeMs); mb_u32(&m, 1); mb_i32(&m, (int32_t)(y * 256.0));
-                        wl_send_raw(c, i, 4, m.b, m.n, -1);
-                    }
-                }
-                send_pointer_frame(c);
-            } else {
-                if (kind == 1) dismiss_win_grabbed_popups(wi, hit_pi, 0);
-                float ox = 0.0f, oy = 0.0f;
-                uint32_t target = hit_test_root(c, root_sid, win->scale120, rx, ry, &ox, &oy);
-                int32_t fx = to_fixed(rx - ox, win->scale120), fy = to_fixed(ry - oy, win->scale120);
-                ensure_pointer_enter(c, target, fx, fy);
-                uint32_t ser = (kind == 1 || kind == 2) ? next_serial() : 0;
-                for (uint32_t i = 1; i < c->objs_hi; i++) {
-                    if (c->objs[i].type != OBJ_POINTER) continue;
-                    if (kind == 0) {
-                        struct msg_buf m = {.n = 0};
-                        mb_u32(&m, (uint32_t)timeMs); mb_i32(&m, fx); mb_i32(&m, fy);
-                        wl_send_raw(c, i, 2, m.b, m.n, -1);
-                    } else {
-                        struct msg_buf m = {.n = 0};
-                        mb_u32(&m, ser); mb_u32(&m, (uint32_t)timeMs);
-                        mb_u32(&m, (uint32_t)arg); mb_u32(&m, kind == 1 ? 1U : 0U);
-                        wl_send_raw(c, i, 3, m.b, m.n, -1);
-                    }
-                }
-                send_pointer_frame(c);
-            }
-            flush_or_wake(c);
+            dispatch_pointer_locked(win, popupId, kind, (uint32_t)timeMs, x, y, arg);
         }
     }
     pthread_mutex_unlock(&g_lock);
@@ -4109,6 +4118,31 @@ Java_today_honkai_lgd_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint wi
         int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
+            int has_touch = 0;
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type == OBJ_TOUCH) { has_touch = 1; break; }
+            }
+            if (!has_touch) {
+                /* shortcut: emulate primary left-click/drag only (no touch-scroll axis) when wl_touch is unbound */
+                if (kind == 0 && !win->emu_ptr_active) {
+                    win->emu_ptr_active = 1; win->emu_ptr_pid = pid;
+                    win->emu_ptr_popup = popupId; win->emu_ptr_x = x; win->emu_ptr_y = y;
+                    dispatch_pointer_locked(win, popupId, 0, (uint32_t)timeMs, x, y, 0);
+                    dispatch_pointer_locked(win, popupId, 1, (uint32_t)timeMs, x, y, 0x110);
+                } else if (kind == 1 && win->emu_ptr_active && win->emu_ptr_pid == pid && win->emu_ptr_popup == popupId) {
+                    win->emu_ptr_x = x; win->emu_ptr_y = y;
+                    dispatch_pointer_locked(win, popupId, 0, (uint32_t)timeMs, x, y, 0);
+                } else if ((kind == 2 && win->emu_ptr_active && win->emu_ptr_pid == pid) ||
+                           (kind == 4 && win->emu_ptr_active)) {
+                    int ep = win->emu_ptr_popup;
+                    float ex = win->emu_ptr_x, ey = win->emu_ptr_y;
+                    win->emu_ptr_active = 0;
+                    dispatch_pointer_locked(win, ep, 2, (uint32_t)timeMs, ex, ey, 0x110);
+                }
+                pthread_mutex_unlock(&g_lock);
+                drain_cbs(env);
+                return;
+            }
             uint32_t target = win->surf_id;
             float lx_px = x, ly_px = y;
             if (kind == 0) {
