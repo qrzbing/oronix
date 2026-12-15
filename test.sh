@@ -31,7 +31,9 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -88,11 +90,36 @@ int main(int argc, char **argv) {
     assert(n > 0);
     assert(strcmp(exe, "/usr/bin/guest_check") == 0);
 
-    /* 3. Absolute symlink jailed inside rootfs + .. clamp */
+    /* 3. Absolute symlink jailed inside rootfs + .. clamp + dangling lchown + fake stat uid */
     assert(symlink("/etc/os-release", "/tmp/abs_link") == 0);
     int fd = open("/../../../../tmp/abs_link", O_RDONLY);
     assert(fd >= 0);
+    struct stat st;
+    assert(fstat(fd, &st) == 0 && st.st_uid == 0 && st.st_gid == 0);
     close(fd);
+    assert(stat("/etc/os-release", &st) == 0 && st.st_uid == 0 && st.st_gid == 0);
+    assert(symlink("/nonexistent-target", "/tmp/dangling") == 0);
+    assert(lchown("/tmp/dangling", 0, 0) == 0);
+
+    /* 3b. Long AF_UNIX socket (>108B host path via /proc/self/fd/<dirfd>/<base>) + chroot("/") */
+    char longdir[128] = "/tmp/";
+    memset(longdir + 5, 'u', 85);
+    longdir[90] = '\0';
+    assert(mkdir(longdir, 0755) == 0);
+    struct sockaddr_un un;
+    memset(&un, 0, sizeof(un));
+    un.sun_family = AF_UNIX;
+    snprintf(un.sun_path, sizeof(un.sun_path), "%s/s.sock", longdir);
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0);
+    int cli = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(srv >= 0 && cli >= 0);
+    assert(bind(srv, (struct sockaddr *)&un, sizeof(un)) == 0);
+    assert(listen(srv, 1) == 0);
+    assert(connect(cli, (struct sockaddr *)&un, sizeof(un)) == 0);
+    int acc = accept(srv, NULL, NULL);
+    assert(acc >= 0);
+    close(acc); close(cli); close(srv);
+    assert(chroot("/") == 0);
 
     /* 4. posix_spawn (uses clone(CLONE_VM|CLONE_VFORK) in glibc!) + execve */
     char *cargv[] = { "/bin/guest_check", "--child", NULL };

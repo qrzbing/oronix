@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/ucontext.h>
 #include <asm/unistd_64.h>
@@ -16,6 +17,10 @@
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <linux/stat.h>
+
+_Static_assert(offsetof(struct stat, st_uid) == 28 && offsetof(struct stat, st_gid) == 32,
+               "x86_64 kernel struct stat layout mismatch");
 
 #ifndef SA_RESTORER
 #define SA_RESTORER 0x04000000
@@ -102,6 +107,9 @@ static char g_rootfs[PATH_MAX_LEN];
 static size_t g_rootfs_len;
 static char g_guest_exe[PATH_MAX_LEN];
 static int g_fake_root = 1;
+static uint32_t g_real_uid;
+static uint32_t g_real_gid;
+static volatile int g_exec_lock;
 static uintptr_t g_host_img_lo;
 static uintptr_t g_host_img_hi;
 static uintptr_t g_host_text_lo;
@@ -900,6 +908,20 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     return 0;
 }
 
+static void patch_fake_stat(void *buf) {
+    if (!g_fake_root || !buf) return;
+    struct stat *st = (struct stat *)buf;
+    if (st->st_uid == g_real_uid) st->st_uid = 0;
+    if (st->st_gid == g_real_gid) st->st_gid = 0;
+}
+
+static void patch_fake_statx(void *buf) {
+    if (!g_fake_root || !buf) return;
+    struct statx *stx = (struct statx *)buf;
+    if (stx->stx_uid == g_real_uid) stx->stx_uid = 0;
+    if (stx->stx_gid == g_real_gid) stx->stx_gid = 0;
+}
+
 /* --- SIGSYS syscall dispatcher --- */
 
 static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t bufsiz) {
@@ -946,13 +968,44 @@ static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long
             int rc = resolve_guest_path(AT_FDCWD, gpath, 0, hpath, sizeof(hpath), NULL, 0);
             if (rc < 0) return rc;
             size_t hlen = c_strlen(hpath);
-            /* shortcut: AF_UNIX sun_path is 108B max; if rootfs prefix overflows, fall back to original */
+            struct sockaddr_un nun;
+            memset(&nun, 0, sizeof(nun));
+            nun.sun_family = AF_UNIX;
+
             if (hlen < sizeof(un->sun_path)) {
-                struct sockaddr_un nun;
-                memset(&nun, 0, sizeof(nun));
-                nun.sun_family = AF_UNIX;
                 memcpy(nun.sun_path, hpath, hlen + 1);
                 return sc3(nr, fd, (long)&nun, (long)(offsetof(struct sockaddr_un, sun_path) + hlen + 1));
+            }
+
+            /* Work around AF_UNIX sun_path[108] limit via /proc/self/fd/<parent_dfd>/<basename> */
+            size_t slash = hlen;
+            while (slash > 0 && hpath[slash - 1] != '/') slash--;
+            if (slash > 0 && slash < hlen) {
+                const char *base = hpath + slash;
+                size_t blen = hlen - slash;
+                hpath[slash - 1] = '\0';
+                int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)(slash == 1 ? "/" : hpath),
+                                   O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+                if (dfd >= 0) {
+                    const char *pfx = "/proc/self/fd/";
+                    size_t pos = c_strlen(pfx);
+                    memcpy(nun.sun_path, pfx, pos);
+                    int tmp = dfd;
+                    char rev[16];
+                    int ri = 0;
+                    if (tmp == 0) rev[ri++] = '0';
+                    while (tmp > 0 && ri < 15) { rev[ri++] = (char)('0' + (tmp % 10)); tmp /= 10; }
+                    while (ri--) nun.sun_path[pos++] = rev[ri];
+                    nun.sun_path[pos++] = '/';
+                    if (pos + blen < sizeof(nun.sun_path)) {
+                        memcpy(nun.sun_path + pos, base, blen + 1);
+                        long r = sc3(nr, fd, (long)&nun,
+                                     (long)(offsetof(struct sockaddr_un, sun_path) + pos + blen + 1));
+                        sc1(__NR_close, dfd);
+                        return r;
+                    }
+                    sc1(__NR_close, dfd);
+                }
             }
         }
     }
@@ -1011,13 +1064,19 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_stat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0);
+        if (ret == 0) patch_fake_stat((void *)a2);
         break;
     }
     case __NR_lstat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW);
+        if (ret == 0) patch_fake_stat((void *)a2);
         break;
     }
+    case __NR_fstat:
+        ret = sc2(__NR_fstat, a1, a2);
+        if (ret == 0) patch_fake_stat((void *)a2);
+        break;
     case __NR_newfstatat: {
         if ((a4 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
             ret = sc4(__NR_newfstatat, a1, a2, a3, a4);
@@ -1026,6 +1085,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
             int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
             ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a3, a4);
         }
+        if (ret == 0) patch_fake_stat((void *)a3);
         break;
     }
     case __NR_statx: {
@@ -1036,6 +1096,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
             int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
             ret = rc < 0 ? rc : sc5(__NR_statx, AT_FDCWD, (long)p1, a3, a4, a5);
         }
+        if (ret == 0) patch_fake_statx((void *)a5);
         break;
     }
     case __NR_access: {
@@ -1151,8 +1212,15 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_lchown: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, nr == __NR_chown, p1, sizeof(p1), NULL, 0);
         if (rc < 0) ret = rc;
-        else if (g_fake_root) ret = sc3(__NR_faccessat, AT_FDCWD, (long)p1, F_OK) == 0 ? 0 : -ENOENT;
-        else ret = sc5(__NR_fchownat, AT_FDCWD, (long)p1, a2, a3, nr == __NR_lchown ? AT_SYMLINK_NOFOLLOW : 0);
+        else if (g_fake_root) {
+            /* Use AT_SYMLINK_NOFOLLOW for lchown so dangling symlinks during pacman extract succeed */
+            struct stat st;
+            ret = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st,
+                      nr == __NR_lchown ? AT_SYMLINK_NOFOLLOW : 0);
+        } else {
+            ret = sc5(__NR_fchownat, AT_FDCWD, (long)p1, a2, a3,
+                      nr == __NR_lchown ? AT_SYMLINK_NOFOLLOW : 0);
+        }
         break;
     }
     case __NR_fchownat: {
@@ -1217,6 +1285,22 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = rc < 0 ? rc : sc1(__NR_chdir, (long)p1);
         break;
     }
+    case __NR_chroot: {
+        if (!g_fake_root) { ret = -EPERM; break; }
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        if (rc < 0) { ret = rc; break; }
+        struct stat st;
+        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st, 0);
+        if (sr < 0) { ret = sr; break; }
+        if (!S_ISDIR(st.st_mode)) { ret = -ENOTDIR; break; }
+        size_t nl = c_strlen(p1);
+        while (nl > 1 && p1[nl - 1] == '/') nl--;
+        memcpy(g_rootfs, p1, nl);
+        g_rootfs[nl] = '\0';
+        g_rootfs_len = nl;
+        ret = 0;
+        break;
+    }
     case __NR_getcwd: {
         long r = sc2(__NR_getcwd, (long)p1, sizeof(p1));
         if (r < 0) {
@@ -1275,7 +1359,11 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         char *const *eargv = (nr == __NR_execve) ? (char *const *)a2 : (char *const *)a3;
         char *const *eenvp = (nr == __NR_execve) ? (char *const *)a3 : (char *const *)a4;
         uintptr_t entry = 0, sp = 0;
+        while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) {
+            __asm__ volatile("pause" ::: "memory");
+        }
         int rc = exec_guest_image(dfd, epath, eargv, eenvp, 1, &entry, &sp);
+        __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
         if (rc < 0) {
             ret = rc;
             break;
@@ -1472,7 +1560,7 @@ static void install_seccomp_and_sigsys(void) {
      */
     static const uint32_t trapped[] = {
         __NR_open, __NR_creat, __NR_openat,
-        __NR_stat, __NR_lstat, __NR_newfstatat, __NR_statx,
+        __NR_stat, __NR_lstat, __NR_fstat, __NR_newfstatat, __NR_statx,
         __NR_access, __NR_faccessat, __NR_faccessat2,
         __NR_readlink, __NR_readlinkat,
         __NR_symlink, __NR_symlinkat, __NR_link, __NR_linkat,
@@ -1482,7 +1570,7 @@ static void install_seccomp_and_sigsys(void) {
         __NR_chmod, __NR_fchmodat,
         __NR_chown, __NR_lchown, __NR_fchownat, __NR_fchown,
         __NR_truncate, __NR_utime, __NR_utimes, __NR_futimesat, __NR_utimensat,
-        __NR_chdir, __NR_getcwd, __NR_statfs,
+        __NR_chdir, __NR_chroot, __NR_getcwd, __NR_statfs,
         __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr,
         __NR_setxattr, __NR_lsetxattr, __NR_removexattr, __NR_lremovexattr,
         __NR_connect, __NR_bind,
@@ -1653,6 +1741,8 @@ void c_main(unsigned long *init_sp) {
         sc1(__NR_exit_group, 2);
     }
 
+    g_real_uid = (uint32_t)sc0(__NR_getuid);
+    g_real_gid = (uint32_t)sc0(__NR_getgid);
     g_host_img_lo = page_down((uintptr_t)__executable_start);
     g_host_img_hi = page_up((uintptr_t)_end);
     g_host_text_lo = page_down((uintptr_t)__executable_start);
