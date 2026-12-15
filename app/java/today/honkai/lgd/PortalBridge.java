@@ -42,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +68,7 @@ final class PortalBridge {
     private static final String CHANNEL_ID = "lgd_portal";
     private static final int NOTIF_BASE = 3000;
     private static final int MAX_SAVE_WATCHERS = 16;
+    private static final long SAVE_FLUSH_TIMEOUT_MS = 1500;
 
     private static final String BUS_NAME = "org.freedesktop.portal.Desktop";
     private static final String IFACE_PEER = "org.freedesktop.DBus.Peer";
@@ -111,6 +113,7 @@ final class PortalBridge {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ConcurrentHashMap<String, Session> SESSIONS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, ActiveRequest> PICKERS = new ConcurrentHashMap<>();
+    private static final Set<String> DRAINING_PORTAL_DIRS = ConcurrentHashMap.newKeySet();
     private static final AtomicInteger PICKER_SEQ = new AtomicInteger(1);
     private static final AtomicInteger NOTIF_SEQ = new AtomicInteger(0);
 
@@ -138,6 +141,18 @@ final class PortalBridge {
         for (Session s : SESSIONS.values()) s.maybeEmitColorScheme(scheme);
     }
 
+    private static void cleanPortalDir(File portalDir) {
+        File[] children = portalDir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (!DRAINING_PORTAL_DIRS.contains(child.getAbsolutePath())) {
+                    Distro.deleteRecursive(child);
+                }
+            }
+        }
+        portalDir.delete();
+    }
+
     static Session start(Context ctx, Instance inst, String lkernel, File rtDir, String[] binds) {
         String dbusBin = findDbusDaemon(inst.rootfsDir());
         if (dbusBin == null) return null;
@@ -147,7 +162,7 @@ final class PortalBridge {
         File portalDir = new File(rtDir, "portal");
         busFile.delete();
         xdgOpenFile.delete();
-        Distro.deleteRecursive(portalDir);
+        cleanPortalDir(portalDir);
 
         String cmd = "unset LD_PRELOAD; exec " + DesktopLogic.shQuote(dbusBin)
             + " --session --address=unix:path=/run/user/0/bus --nofork --nopidfile --print-address=1";
@@ -281,6 +296,7 @@ final class PortalBridge {
     @SuppressWarnings("deprecation")
     private static final class SaveWatcher extends FileObserver {
         private final Context ctx;
+        final File dir;
         private final File target;
         private final String fileName;
         private final Uri safUri;
@@ -293,11 +309,13 @@ final class PortalBridge {
         SaveWatcher(Context ctx, File dir, File target, String fileName, Uri safUri, boolean persisted) {
             super(dir.getPath(), FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO);
             this.ctx = ctx;
+            this.dir = dir;
             this.target = target;
             this.fileName = fileName;
             this.safUri = safUri;
             this.persisted = persisted;
             this.flushTask = () -> {
+                if (stopped) return;
                 Thread t = new Thread(this::flushIfDirty, "PortalSave");
                 t.setDaemon(true);
                 t.start();
@@ -333,10 +351,14 @@ final class PortalBridge {
             }
         }
 
-        void close(boolean finalFlush) {
+        void stopWatchingOnly() {
             stopped = true;
             stopWatching();
             MAIN.removeCallbacks(flushTask);
+        }
+
+        void close(boolean finalFlush) {
+            stopWatchingOnly();
             if (finalFlush) flushIfDirty();
             if (persisted) {
                 try {
@@ -407,10 +429,15 @@ final class PortalBridge {
             if (dbusReaped.compareAndSet(false, true) && dbusPid > 0) {
                 PtyBridge.killGroup(dbusPid, true);
             }
-            closeSaveWatchers(true);
+            boolean flushed = closeSaveWatchers(true);
             busFile.delete();
             xdgOpenFile.delete();
-            Distro.deleteRecursive(portalDir);
+            cleanPortalDir(portalDir);
+            if (!flushed) {
+                Log.w(TAG, "Portal SaveFile flush timed out on close for " + instanceId + "; continuing in background");
+                AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
+                    "部分 SaveFile 回写较慢，已转入后台继续完成");
+            }
         }
 
         private void closeSocket() {
@@ -430,13 +457,42 @@ final class PortalBridge {
             activeByHandle.clear();
         }
 
-        private void closeSaveWatchers(boolean finalFlush) {
+        private void closeWatcherAsync(SaveWatcher sw, boolean finalFlush, boolean removeDir,
+                                       CountDownLatch latch) {
+            sw.stopWatchingOnly();
+            String dirKey = sw.dir.getAbsolutePath();
+            DRAINING_PORTAL_DIRS.add(dirKey);
+            Thread t = new Thread(() -> {
+                try {
+                    sw.close(finalFlush);
+                } finally {
+                    DRAINING_PORTAL_DIRS.remove(dirKey);
+                    if (removeDir || closed.get()) {
+                        Distro.deleteRecursive(sw.dir);
+                        portalDir.delete();
+                    }
+                    if (latch != null) latch.countDown();
+                }
+            }, "PortalSaveClose");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        private boolean closeSaveWatchers(boolean finalFlush) {
             List<SaveWatcher> copy;
             synchronized (saveWatchers) {
                 copy = new ArrayList<>(saveWatchers.values());
                 saveWatchers.clear();
             }
-            for (SaveWatcher sw : copy) sw.close(finalFlush);
+            if (copy.isEmpty()) return true;
+            CountDownLatch latch = new CountDownLatch(copy.size());
+            for (SaveWatcher sw : copy) closeWatcherAsync(sw, finalFlush, true, latch);
+            try {
+                return latch.await(SAVE_FLUSH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
 
         private void readDbusOutput(int pipeFd) {
@@ -588,7 +644,12 @@ final class PortalBridge {
                 if (path.startsWith(DbusCodec.REQUEST_PREFIX)) {
                     if ((iface.isEmpty() || IFACE_REQUEST.equals(iface)) && "Close".equals(member)) {
                         ActiveRequest req = activeByHandle.get(path);
-                        if (req != null && (req.sender == null || req.sender.equals(m.sender))) {
+                        if (req != null) {
+                            if (req.sender != null && !req.sender.equals(m.sender)) {
+                                sendError(m, "org.freedesktop.DBus.Error.AccessDenied",
+                                    "Request belongs to another connection");
+                                return;
+                            }
                             activeByHandle.remove(path, req);
                             req.cancel(false);
                         }
@@ -948,15 +1009,24 @@ final class PortalBridge {
 
         private void registerSaveWatcher(int id, SaveWatcher sw) {
             SaveWatcher evicted = null;
+            boolean dropNew = false;
             synchronized (saveWatchers) {
-                saveWatchers.put(id, sw);
-                if (saveWatchers.size() > MAX_SAVE_WATCHERS) {
-                    Iterator<Map.Entry<Integer, SaveWatcher>> it = saveWatchers.entrySet().iterator();
-                    evicted = it.next().getValue();
-                    it.remove();
+                if (closed.get()) {
+                    dropNew = true;
+                } else {
+                    saveWatchers.put(id, sw);
+                    if (saveWatchers.size() > MAX_SAVE_WATCHERS) {
+                        Iterator<Map.Entry<Integer, SaveWatcher>> it = saveWatchers.entrySet().iterator();
+                        evicted = it.next().getValue();
+                        it.remove();
+                    }
                 }
             }
-            if (evicted != null) evicted.close(true);
+            if (dropNew) {
+                closeWatcherAsync(sw, false, true, null);
+            } else if (evicted != null) {
+                closeWatcherAsync(evicted, true, false, null);
+            }
         }
 
         private boolean copyFromUri(Uri uri, File dest, ActiveRequest req) {

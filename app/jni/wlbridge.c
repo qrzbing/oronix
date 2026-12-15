@@ -3,7 +3,7 @@
  * Maps each xdg_toplevel 1:1 to a native Android Activity Surface (ANativeWindow),
  * xdg_popup to non-focusable PopupWindow, and wl_subsurface to child ASurfaceControl.
  *
- * shortcut: no SIGBUS guard on unsealed wl_shm pools; wl_data_device cancels DnD
+ * shortcut: wl_data_device cancels DnD
  * (clipboard only) and bridges plain UTF-8 with Android ClipboardManager (client-to-client
  * supports arbitrary MIME types); wl_subsurface rendering requires API 29+ ASurfaceControl.
  */
@@ -17,6 +17,8 @@
 #include <jni.h>
 #include <poll.h>
 #include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -926,23 +928,111 @@ static void release_buf_if_live(struct wl_client *c, uint32_t buf_id, struct shm
 }
 
 static void send_pointer_leave(struct wl_client *c, uint32_t surf_id);
-static void blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b,
-                               int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+static int blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b,
+                              int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+
+/* Single static SIGBUS guard serialized by g_lock so the signal handler never touches dynamic TLS. */
+static pthread_once_t g_sigbus_once = PTHREAD_ONCE_INIT;
+static struct sigaction g_old_sigbus;
+static pid_t g_shm_guard_tid;
+static uintptr_t g_shm_guard_lo;
+static uintptr_t g_shm_guard_hi;
+static sigjmp_buf g_shm_guard_jmp;
+
+static void shm_sigbus_handler(int sig, siginfo_t *info, void *uctx) {
+    pid_t tid = (pid_t)syscall(__NR_gettid);
+    if (tid > 0 && __atomic_load_n(&g_shm_guard_tid, __ATOMIC_ACQUIRE) == tid && info) {
+        uintptr_t addr = (uintptr_t)info->si_addr;
+        if (addr >= g_shm_guard_lo && addr < g_shm_guard_hi) {
+            __atomic_store_n(&g_shm_guard_tid, 0, __ATOMIC_RELAXED);
+            siglongjmp(g_shm_guard_jmp, 1);
+        }
+    }
+    if ((g_old_sigbus.sa_flags & SA_SIGINFO) && g_old_sigbus.sa_sigaction) {
+        g_old_sigbus.sa_sigaction(sig, info, uctx);
+        return;
+    }
+    if (g_old_sigbus.sa_handler == SIG_IGN) return;
+    if (g_old_sigbus.sa_handler != SIG_DFL && g_old_sigbus.sa_handler != NULL) {
+        g_old_sigbus.sa_handler(sig);
+        return;
+    }
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler = SIG_DFL;
+    sigaction(sig, &dfl, NULL);
+    if (info && info->si_code <= 0) {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, sig);
+        sigprocmask(SIG_UNBLOCK, &set, NULL);
+        raise(sig);
+    }
+}
+
+static void install_sigbus_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = shm_sigbus_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, &g_old_sigbus);
+}
+
+static __attribute__((noinline)) void copy_bgra_rows(uint32_t *dst_base, uint32_t dst_stride_px,
+                                                     const uint8_t *src_base, uint32_t src_stride,
+                                                     uint32_t w, uint32_t h, int opaque) {
+    uint32_t alpha_or = opaque ? 0xFF000000U : 0U; /* XRGB8888 -> opaque */
+    for (uint32_t y = 0; y < h; y++) {
+        const uint32_t * restrict src = (const uint32_t *)(src_base + (size_t)y * src_stride);
+        uint32_t * restrict dst = dst_base + (size_t)y * dst_stride_px;
+        for (uint32_t x = 0; x < w; x++) {
+            uint32_t p = src[x];
+            dst[x] = (p & 0xFF00FF00U) | ((p & 0x00FF0000U) >> 16) | ((p & 0x000000FFU) << 16) | alpha_or;
+        }
+    }
+}
+
+int wl_shm_copy_bgra(uint32_t *dst_base, uint32_t dst_stride_px,
+                     const uint8_t *src_base, uint32_t src_stride,
+                     uint32_t w, uint32_t h, int opaque) {
+    if (w == 0 || h == 0) return 1;
+    pthread_once(&g_sigbus_once, install_sigbus_handler);
+    g_shm_guard_lo = (uintptr_t)src_base;
+    g_shm_guard_hi = (uintptr_t)(src_base + (size_t)(h - 1) * src_stride + (size_t)w * 4);
+    pid_t tid = (pid_t)syscall(__NR_gettid);
+    if (sigsetjmp(g_shm_guard_jmp, 1) != 0) {
+        __atomic_store_n(&g_shm_guard_tid, 0, __ATOMIC_RELEASE);
+        return 0;
+    }
+    __atomic_store_n(&g_shm_guard_tid, tid, __ATOMIC_RELEASE);
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    copy_bgra_rows(dst_base, dst_stride_px, src_base, src_stride, w, h, opaque);
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_shm_guard_tid, 0, __ATOMIC_RELEASE);
+    return 1;
+}
 
 /* Route wl_shm through ASurfaceControl on API 29+ so the host SurfaceView BLAST layer never
  * gets a buffer-to-display scale transform that would distort child subsurface coordinates. */
-static void present_shm_layer(struct wlgpu_win **layer, ANativeWindow *nw,
+static void present_shm_layer(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
                               int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                               int32_t z_order, float hz, struct shm_buf *b,
                               int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                               int allow_nw_fallback) {
-    if (!nw || !b || !b->pool || !b->pool->data) return;
+    if (!c || !c->in_use || c->dead || !nw || !b || !b->pool || !b->pool->data) return;
     if ((uint64_t)b->offset + (uint64_t)b->stride * (uint64_t)b->h > (uint64_t)b->pool->size) return;
+    int rc = 0;
     if (wlgpu_has_sc()) {
-        wlgpu_present_shm(layer, nw, dx, dy, dw, dh, z_order, hz, b->format == 1,
-                          b->pool->data + b->offset, b->stride, b->w, b->h, sx, sy, sw, sh);
+        rc = wlgpu_present_shm(layer, nw, dx, dy, dw, dh, z_order, hz, b->format == 1,
+                               b->pool->data + b->offset, b->stride, b->w, b->h, sx, sy, sw, sh);
     } else if (allow_nw_fallback) {
-        blit_shm_to_window(nw, b, sx, sy, sw, sh);
+        rc = blit_shm_to_window(nw, b, sx, sy, sw, sh);
+    }
+    if (rc < 0) {
+        LOGW("SIGBUS reading wl_shm buffer (%ux%u stride=%u offset=%u pool=%zu); disconnecting client",
+             b->w, b->h, b->stride, b->offset, b->pool->size);
+        if (c && c->in_use && !c->dead) send_error(c, 1, 3, "truncated shm pool");
     }
 }
 static void dismiss_popup_tree(int pidx);
@@ -1307,7 +1397,7 @@ static void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
                                s->c_sx, s->c_sy, s->c_sw, s->c_sh, buf->gpu, &done_fd);
             if (done_fd >= 0) deferred = add_pending_rel(done_fd, cidx, buf_id, buf);
         } else {
-            present_shm_layer(&s->sub_layer, h.nw, px, py, pw, ph, s->sub->z_order, 0.0f,
+            present_shm_layer(c, &s->sub_layer, h.nw, px, py, pw, ph, s->sub->z_order, 0.0f,
                               buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 0);
         }
         ANativeWindow_release(h.nw);
@@ -1603,7 +1693,7 @@ static void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
                                sx, sy, sw, sh, buf->gpu, &done_fd);
             if (done_fd >= 0) deferred = add_pending_rel(done_fd, cidx, buf_id, buf);
         } else {
-            present_shm_layer(&p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
+            present_shm_layer(c, &p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
                               buf, sx, sy, sw, sh, 1);
         }
         ANativeWindow_release(p->nw);
@@ -1690,10 +1780,10 @@ static void destroy_win(struct wl_win *w, int notify_java) {
     if (notify_java && was_mapped) queue_cb(CB_CLOSE, wid, NULL, NULL);
 }
 
-static void blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b,
-                               int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
-    if (!nw || !b || !b->pool || !b->pool->data) return;
-    if ((uint64_t)b->offset + (uint64_t)b->stride * (uint64_t)b->h > (uint64_t)b->pool->size) return;
+static int blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b,
+                              int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
+    if (!nw || !b || !b->pool || !b->pool->data) return 0;
+    if ((uint64_t)b->offset + (uint64_t)b->stride * (uint64_t)b->h > (uint64_t)b->pool->size) return 0;
 
     int32_t bw = (int32_t)b->w, bh = (int32_t)b->h;
     int32_t cx = 0, cy = 0, rw = bw, rh = bh;
@@ -1706,26 +1796,18 @@ static void blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b,
     }
     if (ANativeWindow_getWidth(nw) != rw || ANativeWindow_getHeight(nw) != rh ||
         ANativeWindow_getFormat(nw) != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) {
-        if (ANativeWindow_setBuffersGeometry(nw, rw, rh, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) return;
+        if (ANativeWindow_setBuffersGeometry(nw, rw, rh, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) return 0;
     }
     ANativeWindow_Buffer out;
-    if (ANativeWindow_lock(nw, &out, NULL) != 0) return;
+    if (ANativeWindow_lock(nw, &out, NULL) != 0) return 0;
 
     uint32_t cw = (uint32_t)(out.width < rw ? out.width : rw);
     uint32_t ch = (uint32_t)(out.height < rh ? out.height : rh);
     const uint8_t *src_base = b->pool->data + b->offset + (size_t)cy * b->stride + (size_t)cx * 4;
     uint32_t *dst_base = (uint32_t *)out.bits;
-    uint32_t alpha_or = (b->format == 1) ? 0xFF000000U : 0U; /* XRGB8888 -> opaque */
-
-    for (uint32_t y = 0; y < ch; y++) {
-        const uint32_t * restrict src = (const uint32_t *)(src_base + (size_t)y * b->stride);
-        uint32_t * restrict dst = dst_base + (size_t)y * (size_t)out.stride;
-        for (uint32_t x = 0; x < cw; x++) {
-            uint32_t p = src[x];
-            dst[x] = (p & 0xFF00FF00U) | ((p & 0x00FF0000U) >> 16) | ((p & 0x000000FFU) << 16) | alpha_or;
-        }
-    }
+    int copied = wl_shm_copy_bgra(dst_base, (uint32_t)out.stride, src_base, b->stride, cw, ch, b->format == 1);
     ANativeWindow_unlockAndPost(nw);
+    return copied ? 1 : -1;
 }
 
 static void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
@@ -2390,7 +2472,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             int32_t off = rd_i32(&r), w = rd_i32(&r), h = rd_i32(&r), st = rd_i32(&r);
             uint32_t fmt = rd_u32(&r);
             if (!r.ok || (fmt != 0 && fmt != 1) || off < 0 || w <= 0 || h <= 0 ||
-                st < w * 4 || (uint64_t)off + (uint64_t)st * (uint64_t)h > (uint64_t)p->size) {
+                (uint64_t)st < (uint64_t)w * 4 || (uint64_t)off + (uint64_t)st * (uint64_t)h > (uint64_t)p->size) {
                 send_error(c, oid, 1, "invalid shm buffer");
                 return;
             }
@@ -2576,13 +2658,15 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                             }
                         } else {
                             float hz = (float)g_disp_refresh_mhz / 1000.0f;
-                            present_shm_layer(&w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
+                            present_shm_layer(c, &w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
                                               s->pending_buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 1);
                         }
                         ANativeWindow_release(nw);
-                        presented = 1;
-                        if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
-                            s->stack_dirty = 1;
+                        if (!c->dead) {
+                            presented = 1;
+                            if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
+                                s->stack_dirty = 1;
+                            }
                         }
                     }
                     if (!deferred) release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
@@ -2591,6 +2675,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                     s->pending_buf_id = 0;
                     s->has_pending_buf = 0;
                 }
+                if (c->dead) break;
                 commit_child_subsurfaces(c, cidx, s, 0);
                 if (geom_changed || (!presented && dst_changed)) restack_and_sync_tree(c, s, 0);
                 if (s->pending_frame_cb) {

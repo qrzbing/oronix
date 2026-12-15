@@ -1073,16 +1073,15 @@ int wlgpu_present_shm(struct wlgpu_win **winp, ANativeWindow *nw,
     uint32_t ch = (uint32_t)rh < ad.height ? (uint32_t)rh : ad.height;
     const uint8_t *sp = src_base + (size_t)cy * src_stride + (size_t)cx * 4;
     uint32_t *dp = (uint32_t *)bits;
-    uint32_t alpha_or = opaque ? 0xFF000000U : 0U;
-    for (uint32_t y = 0; y < ch; y++) {
-        const uint32_t * restrict src = (const uint32_t *)(sp + (size_t)y * src_stride);
-        uint32_t * restrict dst = dp + (size_t)y * ad.stride;
-        for (uint32_t x = 0; x < cw; x++) {
-            uint32_t p = src[x];
-            dst[x] = (p & 0xFF00FF00U) | ((p & 0x00FF0000U) >> 16) | ((p & 0x000000FFU) << 16) | alpha_or;
-        }
-    }
+    int copied = wl_shm_copy_bgra(dp, ad.stride, sp, src_stride, cw, ch, opaque);
     AHardwareBuffer_unlock(s->ahb, NULL);
+    if (!copied) {
+        pthread_mutex_lock(&gw->lock);
+        s->sf_busy = 0;
+        pthread_cond_signal(&gw->cond);
+        pthread_mutex_unlock(&gw->lock);
+        return -1;
+    }
     ARect sr = { 0, 0, rw, rh };
     commit_sc_slot(gw, slot_idx, -1, opaque, &sr, dx, dy, dw, dh, z_order, target_hz);
     return 1;

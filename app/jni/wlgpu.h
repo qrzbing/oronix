@@ -36,13 +36,20 @@ int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
                        struct wlgpu_buf *b, int *out_done_fd);
 
 /* Upload a wl_shm ARGB8888/XRGB8888 buffer (optional src crop) to a child ASurfaceControl.
- * Works on API 29+ even when Turnip Vulkan is unavailable (for wl_subsurface layers). */
+ * Works on API 29+ even when Turnip Vulkan is unavailable (for wl_subsurface layers).
+ * Returns 1 on success, 0 on transient/setup failure, -1 if reading src triggered SIGBUS. */
 int wlgpu_present_shm(struct wlgpu_win **winp, ANativeWindow *nw,
                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                       int32_t z_order, float target_hz, int opaque,
                       const uint8_t *src_base, uint32_t src_stride,
                       uint32_t bw, uint32_t bh,
                       int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+
+/* SIGBUS-guarded BGRA/BGRX -> RGBA/RGBX copy implemented in wlbridge.c (caller holds g_lock).
+ * Returns 1 on success, 0 if reading src_base raised SIGBUS (e.g. truncated memfd). */
+int wl_shm_copy_bgra(uint32_t *dst_base, uint32_t dst_stride_px,
+                     const uint8_t *src_base, uint32_t src_stride,
+                     uint32_t w, uint32_t h, int opaque);
 
 /* Update geometry, z-order, and visibility of an existing layer (reattaches last buffer if nw changed). */
 void wlgpu_win_set_rect(struct wlgpu_win *w, ANativeWindow *nw,
