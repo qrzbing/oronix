@@ -40,7 +40,6 @@ final class Distro {
     static final String THEME_DARK = "dark";
 
     static final String DEFAULT_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
-    static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
     static final String MIRROR_TUNA = "tuna";
     static final String MIRROR_BFSU = "bfsu";
     static final String MIRROR_OFFICIAL = "official";
@@ -517,11 +516,11 @@ final class Distro {
             if (zink) {
                 sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
                 sb.append("export GALLIUM_DRIVER=zink\n");
-                sb.append("if [ -r ").append(ZINK_SHIM_GUEST)
+                sb.append("if [ -r ").append(DesktopLogic.ZINK_SHIM_GUEST)
                     .append(" ] && { [ -e /lib/ld-linux-aarch64.so.1 ] || [ -e /lib64/ld-linux-x86-64.so.2 ]; }; then\n")
                     .append("  case \":${LD_PRELOAD:-}:\" in\n")
-                    .append("    *:").append(ZINK_SHIM_GUEST).append(":*) ;;\n")
-                    .append("    *) export LD_PRELOAD=\"").append(ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
+                    .append("    *:").append(DesktopLogic.ZINK_SHIM_GUEST).append(":*) ;;\n")
+                    .append("    *) export LD_PRELOAD=\"").append(DesktopLogic.ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
                     .append("  esac\n")
                     .append("fi\n");
             }

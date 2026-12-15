@@ -35,43 +35,67 @@ static void free_binds(char *binds[16], int nbinds) {
 
 static int g_pulse_port = 0;
 
-static void format_pulse_server(char out[32], char *binds[16], int nbinds) {
-    out[0] = '\0';
-    int port = __atomic_load_n(&g_pulse_port, __ATOMIC_ACQUIRE);
-    if (port <= 0 || port > 65535) return;
-    /* Only expose PULSE_SERVER when /run/user/0 (holding pulse-cookie) is bind-mounted. */
-    const char *suf = ":/run/user/0";
-    size_t slen = strlen(suf);
-    for (int i = 0; i < nbinds; i++) {
-        size_t blen = strlen(binds[i]);
-        if (blen >= slen && strcmp(binds[i] + blen - slen, suf) == 0) {
-            snprintf(out, 32, "tcp:127.0.0.1:%d", port);
-            return;
-        }
-    }
-}
-
-static int has_session_bus(char *binds[16], int nbinds) {
+static int find_runtime_dir(char *binds[16], int nbinds, char out[4096], size_t *out_len) {
     const char *suf = ":/run/user/0";
     size_t slen = strlen(suf);
     for (int i = 0; i < nbinds; i++) {
         size_t blen = strlen(binds[i]);
         if (blen > slen && strcmp(binds[i] + blen - slen, suf) == 0) {
             size_t hlen = blen - slen;
-            char path[4096];
-            if (hlen + 5 > sizeof(path)) return 0;
-            memcpy(path, binds[i], hlen);
-            memcpy(path + hlen, "/bus", 5);
-            struct stat st;
-            return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode);
+            if (hlen + 32 > 4096) return 0;
+            memcpy(out, binds[i], hlen);
+            out[hlen] = '\0';
+            if (out_len) *out_len = hlen;
+            return 1;
         }
     }
     return 0;
 }
 
+static void format_pulse_server(char out[32], char *binds[16], int nbinds) {
+    out[0] = '\0';
+    int port = __atomic_load_n(&g_pulse_port, __ATOMIC_ACQUIRE);
+    if (port <= 0 || port > 65535) return;
+    /* Only expose PULSE_SERVER when /run/user/0 (holding pulse-cookie) is bind-mounted. */
+    char rt[4096];
+    if (find_runtime_dir(binds, nbinds, rt, NULL)) {
+        snprintf(out, 32, "tcp:127.0.0.1:%d", port);
+    }
+}
+
+static int has_session_bus(char *binds[16], int nbinds) {
+    char path[4096];
+    size_t hlen = 0;
+    if (!find_runtime_dir(binds, nbinds, path, &hlen)) return 0;
+    memcpy(path + hlen, "/bus", 5);
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode);
+}
+
+static void read_xwayland_display(char out[16], char *binds[16], int nbinds) {
+    out[0] = '\0';
+    char path[4096];
+    size_t hlen = 0;
+    if (!find_runtime_dir(binds, nbinds, path, &hlen)) return;
+    memcpy(path + hlen, "/xwayland-display", 18);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return;
+    char buf[16];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 1) return;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+    if (n < 2 || n > 5 || buf[0] != ':') return;
+    for (ssize_t i = 1; i < n; i++) {
+        if (buf[i] < '0' || buf[i] > '9') return;
+    }
+    memcpy(out, buf, (size_t)n);
+    out[n] = '\0';
+}
+
 static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
                        const char *cmd, char *binds[16], int nbinds, int fake_root,
-                       const char *pulse_server, int has_bus) {
+                       const char *pulse_server, int has_bus, const char *xdisplay) {
     int maxfd = (int)sysconf(_SC_OPEN_MAX);
     if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
     for (int fd = 3; fd < maxfd; fd++) close(fd);
@@ -90,6 +114,8 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
     }
     if (has_bus) setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1);
     else unsetenv("DBUS_SESSION_BUS_ADDRESS");
+    if (xdisplay && xdisplay[0] != '\0') setenv("DISPLAY", xdisplay, 1);
+    else unsetenv("DISPLAY");
 
     char *argv[1 + 1 + 16 * 2 + 5];
     int ac = 0;
@@ -159,6 +185,8 @@ Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
     char pulse_srv[32];
     format_pulse_server(pulse_srv, binds, nbinds);
     int has_bus = has_session_bus(binds, nbinds);
+    char xdisplay[16];
+    read_xwayland_display(xdisplay, binds, nbinds);
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -171,7 +199,7 @@ Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
         dup2(slave, 1);
         dup2(slave, 2);
         if (slave > 2) close(slave);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv, has_bus);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv, has_bus, xdisplay);
     }
 
     free_binds(binds, nbinds);
@@ -217,6 +245,8 @@ Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
     char pulse_srv[32];
     format_pulse_server(pulse_srv, binds, nbinds);
     int has_bus = has_session_bus(binds, nbinds);
+    char xdisplay[16];
+    read_xwayland_display(xdisplay, binds, nbinds);
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -230,7 +260,7 @@ Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
         dup2(pfd[1], 1);
         dup2(pfd[1], 2);
         if (pfd[1] > 2) close(pfd[1]);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv, has_bus);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv, has_bus, xdisplay);
     }
 
     close(pfd[1]);

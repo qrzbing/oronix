@@ -561,6 +561,15 @@ final class WaylandServer {
         });
     }
 
+    static void onPopupRaise(int popupId) {
+        MAIN.post(() -> {
+            Integer wid = POPUP_WIN.get(popupId);
+            if (wid == null) return;
+            WindowEntry e = WINDOWS.get(wid);
+            if (e != null && e.activity != null) e.activity.raisePopup(popupId);
+        });
+    }
+
     static void onGuestClipboard(byte[] utf8) {
         MAIN.post(() -> {
             if (!started || utf8 == null || utf8.length == 0 || appCtx == null) return;

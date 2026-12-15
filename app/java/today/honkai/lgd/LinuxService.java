@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.system.Os;
 import android.util.Log;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -24,6 +25,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -63,6 +66,168 @@ public final class LinuxService extends Service {
         }
     }
 
+    private static final String[] BIN_DIRS = {
+        "/usr/bin", "/bin", "/usr/local/bin", "/root/.nix-profile/bin", "/nix/var/nix/profiles/default/bin"
+    };
+    private static final String XWL_READY_PREFIX = "Connected to Xwayland on ";
+    private static final String XWL_DISPLAY_FILE = "xwayland-display";
+
+    private static String findGuestBin(File rootfs, String name) {
+        if (rootfs == null || !rootfs.isDirectory()) return null;
+        for (String dir : BIN_DIRS) {
+            String cand = dir + "/" + name;
+            File f = AppCatalog.resolveGuestPath(rootfs, cand);
+            if (f != null && f.isFile()) return cand;
+        }
+        return null;
+    }
+
+    private static void cleanStaleXwlSockets(File rtDir) {
+        if (rtDir == null) return;
+        File[] files = rtDir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.getName().startsWith("xwls-")) f.delete();
+        }
+    }
+
+    private static final class XwaylandSession {
+        final String instanceId;
+        final File rootfs;
+        final File rtDir;
+        final File displayFile;
+        final int pid;
+        final AtomicBoolean reaped = new AtomicBoolean(false);
+        final AtomicBoolean closed = new AtomicBoolean(false);
+        final CountDownLatch readyLatch = new CountDownLatch(1);
+        volatile String display;
+        volatile boolean exited;
+
+        private XwaylandSession(String instanceId, File rootfs, File rtDir, File displayFile, int pid) {
+            this.instanceId = instanceId;
+            this.rootfs = rootfs;
+            this.rtDir = rtDir;
+            this.displayFile = displayFile;
+            this.pid = pid;
+        }
+
+        static XwaylandSession start(String instanceId, File rootfs, String shell, boolean fakeRoot,
+                                     String lkernel, File rtDir, String[] binds) {
+            String sat = findGuestBin(rootfs, "xwayland-satellite");
+            String xwl = sat != null ? findGuestBin(rootfs, "Xwayland") : null;
+            if (sat == null || xwl == null) return null;
+
+            File displayFile = new File(rtDir, XWL_DISPLAY_FILE);
+            displayFile.delete();
+            cleanStaleXwlSockets(rtDir);
+            File x11Dir = new File(rootfs, "tmp/.X11-unix");
+            x11Dir.mkdirs();
+            try { Os.chmod(x11Dir.getPath(), 01777); } catch (Throwable ignored) {}
+
+            String xwlDir = xwl.substring(0, xwl.lastIndexOf('/'));
+            String pathPrefix = ("/usr/bin".equals(xwlDir) || "/bin".equals(xwlDir))
+                ? "" : ("export PATH=" + DesktopLogic.shQuote(xwlDir) + ":\"$PATH\"; ");
+            String cmd = "unset LD_PRELOAD MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER DISPLAY; "
+                + pathPrefix + "export RUST_LOG=\"${RUST_LOG:-info}\"; "
+                + "exec " + DesktopLogic.shQuote(sat) + " -glamor none -nolisten tcp";
+            int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), shell, cmd, binds, fakeRoot);
+            if (pair == null || pair.length < 2 || pair[0] < 0) {
+                Log.w(TAG, "Failed to spawn xwayland-satellite for " + instanceId);
+                return null;
+            }
+
+            XwaylandSession xs = new XwaylandSession(instanceId, rootfs, rtDir, displayFile, pair[1]);
+            int pipeFd = pair[0];
+            Thread reader = new Thread(() -> xs.readLoop(pipeFd), "Xwl-" + instanceId);
+            reader.setDaemon(true);
+            reader.start();
+            return xs;
+        }
+
+        boolean isDead() { return closed.get() || exited; }
+
+        boolean awaitReady(long timeoutMs) {
+            try {
+                return readyLatch.await(timeoutMs, TimeUnit.MILLISECONDS) && display != null && !isDead();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return display != null && !isDead();
+            }
+        }
+
+        private void readLoop(int pipeFd) {
+            byte[] buf = new byte[2048];
+            StringBuilder lineBuf = new StringBuilder();
+            try {
+                int n;
+                while ((n = PtyBridge.readFd(pipeFd, buf)) > 0) {
+                    lineBuf.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                    int nl;
+                    while ((nl = lineBuf.indexOf("\n")) >= 0) {
+                        String line = lineBuf.substring(0, nl).trim();
+                        lineBuf.delete(0, nl + 1);
+                        if (line.isEmpty()) continue;
+                        if (display == null) {
+                            String parsed = parseDisplay(line);
+                            if (parsed != null && !closed.get()) {
+                                writeDisplayFile(parsed);
+                                display = parsed;
+                                readyLatch.countDown();
+                            }
+                        }
+                        AppLogStore.append(instanceId, AppLogStore.CAT_APP, "xwayland", line);
+                    }
+                }
+            } finally {
+                PtyBridge.closeFd(pipeFd);
+                if (reaped.compareAndSet(false, true) && pid > 0) PtyBridge.waitPid(pid);
+                cleanupFiles();
+                exited = true;
+                readyLatch.countDown();
+            }
+        }
+
+        private static String parseDisplay(String line) {
+            int idx = line.indexOf(XWL_READY_PREFIX);
+            if (idx < 0) return null;
+            int p = idx + XWL_READY_PREFIX.length();
+            if (p >= line.length() || line.charAt(p) != ':') return null;
+            int end = p + 1;
+            while (end < line.length() && Character.isDigit(line.charAt(end)) && end - p <= 5) end++;
+            return end > p + 1 ? line.substring(p, end) : null;
+        }
+
+        private void writeDisplayFile(String disp) {
+            File tmp = new File(rtDir, XWL_DISPLAY_FILE + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write((disp + "\n").getBytes(StandardCharsets.UTF_8));
+            } catch (Throwable t) {
+                tmp.delete();
+                return;
+            }
+            if (!tmp.renameTo(displayFile)) tmp.delete();
+        }
+
+        private void cleanupFiles() {
+            displayFile.delete();
+            String disp = display;
+            if (disp != null && disp.startsWith(":")) {
+                String num = disp.substring(1);
+                new File(rootfs, "tmp/.X" + num + "-lock").delete();
+                new File(rootfs, "tmp/.X11-unix/X" + num).delete();
+            }
+            cleanStaleXwlSockets(rtDir);
+        }
+
+        void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            exited = true;
+            readyLatch.countDown();
+            if (reaped.compareAndSet(false, true) && pid > 0) PtyBridge.killGroup(pid, true);
+            cleanupFiles();
+        }
+    }
+
     private static final class InstanceSession {
         final String id;
         final String label;
@@ -70,25 +235,31 @@ public final class LinuxService extends Service {
         final String shell;
         final boolean fakeRoot;
         final String[] binds;
+        final File rtDir;
         final boolean waylandAcquired;
         final boolean pulseAcquired;
         final PortalBridge.Session portal;
+        final Object xwlLock = new Object();
+        volatile XwaylandSession xwayland;
+        volatile boolean closed;
         int ptyFd = -1;
         int ptyPid = -1;
         TermServer termServer;
         final List<RunningApp> apps = new ArrayList<>();
 
-        InstanceSession(Instance inst, String[] binds, boolean waylandAcquired, boolean pulseAcquired,
-                        PortalBridge.Session portal) {
+        InstanceSession(Instance inst, String[] binds, File rtDir, boolean waylandAcquired, boolean pulseAcquired,
+                        PortalBridge.Session portal, XwaylandSession xwayland) {
             this.id = inst.id;
             this.label = inst.name;
             this.rootfs = inst.rootfsPath;
             this.shell = inst.shell;
             this.fakeRoot = inst.fakeRoot;
             this.binds = binds;
+            this.rtDir = rtDir;
             this.waylandAcquired = waylandAcquired;
             this.pulseAcquired = pulseAcquired;
             this.portal = portal;
+            this.xwayland = xwayland;
         }
     }
 
@@ -281,7 +452,7 @@ public final class LinuxService extends Service {
             File shim = new File(getApplicationInfo().nativeLibraryDir, "libzinkkopper.so");
             if (WaylandServer.isGpuAvailable() && inst.effectiveZink(this)
                 && shim.isFile() && binds.size() < 16) {
-                binds.add(shim.getAbsolutePath() + ":" + Distro.ZINK_SHIM_GUEST);
+                binds.add(shim.getAbsolutePath() + ":" + DesktopLogic.ZINK_SHIM_GUEST);
             }
         }
         return binds.toArray(new String[0]);
@@ -292,6 +463,9 @@ public final class LinuxService extends Service {
             InstanceSession existing = SESSIONS.get(inst.id);
             if (existing != null) return existing;
         }
+        boolean wlOk = false, paOk = false;
+        PortalBridge.Session portal = null;
+        XwaylandSession xwl = null;
         try {
             File rootDir = inst.rootfsDir();
             if (!rootDir.isDirectory()) throw new IllegalStateException("实例根目录不存在");
@@ -299,8 +473,8 @@ public final class LinuxService extends Service {
             File wlDir = new File(getCacheDir(), "wl");
             wlDir.mkdirs();
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
-            boolean wlOk = WaylandServer.acquire(this, new File(wlDir, "wayland-0").getAbsolutePath());
-            boolean paOk = wlOk && PulseServer.acquire(wlDir) > 0;
+            wlOk = WaylandServer.acquire(this, new File(wlDir, "wayland-0").getAbsolutePath());
+            paOk = wlOk && PulseServer.acquire(wlDir) > 0;
             File rtDir = null;
             if (!hasRuntimeBind(inst.effectiveBinds(this))) {
                 String safeId = InstanceStore.sanitizeId(inst.id);
@@ -308,23 +482,35 @@ public final class LinuxService extends Service {
                 rtDir = new File(new File(getCacheDir(), "rt"), safeId);
                 rtDir.mkdirs();
                 try { Os.chmod(rtDir.getPath(), 0700); } catch (Throwable ignored) {}
+                new File(rtDir, XWL_DISPLAY_FILE).delete();
+                cleanStaleXwlSockets(rtDir);
+                Distro.deleteRecursive(new File(rtDir, ".sysv"));
             }
             String[] binds = buildSessionBinds(inst, wlDir, rtDir, wlOk, paOk);
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
-            PortalBridge.Session portal = (rtDir != null && hasRuntimeBind(binds))
-                ? PortalBridge.start(this, inst, lkernel, rtDir, binds) : null;
+            boolean hasRt = rtDir != null && hasRuntimeBind(binds);
+            portal = hasRt ? PortalBridge.start(this, inst, lkernel, rtDir, binds) : null;
+            xwl = (wlOk && hasRt)
+                ? XwaylandSession.start(inst.id, rootDir, inst.shell, inst.fakeRoot, lkernel, rtDir, binds) : null;
             boolean portalOk = portal != null && portal.awaitReady(1000);
-            InstanceSession sess = new InstanceSession(inst, binds, wlOk, paOk, portal);
+            boolean xwlOk = xwl != null && xwl.awaitReady(1500);
+            InstanceSession sess = new InstanceSession(inst, binds, rtDir, wlOk, paOk, portal, xwl);
             synchronized (SESSIONS) {
                 SESSIONS.put(inst.id, sess);
             }
-            Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk + " portal=" + portalOk);
+            Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk
+                + " portal=" + portalOk + " xwl=" + xwlOk + (xwlOk ? "(" + xwl.display + ")" : ""));
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
                 "实例已启动 · " + inst.name + " (" + (wlOk ? "Wayland 就绪" : "无 Wayland")
-                + (paOk ? " · 音频就绪" : "") + (portalOk ? " · Portal 就绪" : "") + ")");
+                + (paOk ? " · 音频就绪" : "") + (portalOk ? " · Portal 就绪" : "")
+                + (xwlOk ? " · Xwayland " + xwl.display : "") + ")");
             notifyStateChanged();
             return sess;
         } catch (Throwable t) {
+            if (xwl != null) xwl.close();
+            if (portal != null) portal.close();
+            if (paOk) PulseServer.release();
+            if (wlOk) WaylandServer.release();
             Log.e(TAG, "Failed to start instance " + inst.id, t);
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
                 "实例启动失败: " + t.getMessage());
@@ -380,9 +566,43 @@ public final class LinuxService extends Service {
             boolean reapHere = ra.reaped.compareAndSet(false, true);
             PtyBridge.killGroup(ra.pid, reapHere);
         }
+        XwaylandSession xwl;
+        synchronized (sess.xwlLock) {
+            sess.closed = true;
+            xwl = sess.xwayland;
+            sess.xwayland = null;
+        }
+        if (xwl != null) xwl.close();
         if (sess.portal != null) sess.portal.close();
+        if (sess.rtDir != null) {
+            new File(sess.rtDir, XWL_DISPLAY_FILE).delete();
+            cleanStaleXwlSockets(sess.rtDir);
+            Distro.deleteRecursive(new File(sess.rtDir, ".sysv"));
+        }
         if (sess.pulseAcquired) PulseServer.release();
         if (sess.waylandAcquired) WaylandServer.release();
+    }
+
+    private void ensureXwayland(InstanceSession sess, long timeoutMs) {
+        if (!sess.waylandAcquired || sess.rtDir == null || !hasRuntimeBind(sess.binds)) return;
+        XwaylandSession cur = sess.xwayland;
+        if (cur != null && !cur.isDead()) {
+            cur.awaitReady(timeoutMs);
+            return;
+        }
+        XwaylandSession started;
+        String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+        synchronized (sess.xwlLock) {
+            if (sess.closed) return;
+            if (sess.xwayland != null && !sess.xwayland.isDead()) {
+                started = sess.xwayland;
+            } else {
+                started = XwaylandSession.start(sess.id, new File(sess.rootfs), sess.shell,
+                    sess.fakeRoot, lkernel, sess.rtDir, sess.binds);
+                sess.xwayland = started;
+            }
+        }
+        if (started != null) started.awaitReady(timeoutMs);
     }
 
     private String ensureTerminalIfRequested(String instId) {
@@ -465,6 +685,7 @@ public final class LinuxService extends Service {
             notifyLaunchError(token, "实例启动失败，请检查日志");
             return;
         }
+        ensureXwayland(sess, 1500);
 
         String script = AppCatalog.buildLaunchScript(this, inst, app);
         Bitmap icon = AppCatalog.getCachedIcon(this, inst, app);

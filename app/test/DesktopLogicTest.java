@@ -86,6 +86,22 @@ public final class DesktopLogicTest {
             "/opt/zed/bin/zed --foreground", "zed", "dev.zed.Zed", "dev.zed.Zed.desktop", "", false, true, true, "", "");
         check(!zedUser.contains("ZED_ALLOW_ROOT"), "zed no root env when !fakeRoot");
         check(zedUser.indexOf("--foreground") == zedUser.lastIndexOf("--foreground"), "zed no dup foreground");
+        check(zedUser.contains("QT_QPA_PLATFORM=\"${QT_QPA_PLATFORM:-wayland;xcb}\""), "qt wayland;xcb fallback");
+        check(!zedUser.contains("unset MESA_LOADER_DRIVER_OVERRIDE"), "wayland app keeps zink");
+
+        /* 4c. Pure X11 recipe (WPS) and explicit X11 extraEnv strip Zink/libzinkkopper.so before extraEnv */
+        check(DesktopLogic.matchRecipe("wps", "wpsoffice", "wps-office-prometheus.desktop") == DesktopLogic.RECIPE_X11, "wps recipe");
+        check(DesktopLogic.matchRecipe("et", "et", "wps-office-et.desktop") == DesktopLogic.RECIPE_X11, "et recipe");
+        String wpsScript = DesktopLogic.buildLaunchScript(
+            "/usr/bin/wps", "wps", "wpsoffice", "wps-office-prometheus.desktop", "", true, true, true, "", "");
+        check(wpsScript.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"), "wps unsets zink");
+        check(wpsScript.contains(DesktopLogic.ZINK_SHIM_GUEST), "wps strips zink shim");
+        String x11Override = DesktopLogic.buildLaunchScript(
+            "/usr/bin/ristretto", "ristretto", "Ristretto", "org.xfce.ristretto.desktop",
+            "", true, true, true, "", "GDK_BACKEND=x11\nMESA_LOADER_DRIVER_OVERRIDE=llvmpipe\n");
+        check(x11Override.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"), "forced x11 unsets zink");
+        check(x11Override.indexOf("unset MESA_LOADER_DRIVER_OVERRIDE") < x11Override.indexOf("export MESA_LOADER_DRIVER_OVERRIDE='llvmpipe'"),
+            "extraEnv overrides zink unset");
 
         /* 5. Symlink resolution clamped inside rootfs & loop protection */
         Map<String, String> links = new HashMap<>();

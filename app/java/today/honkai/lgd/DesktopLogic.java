@@ -17,6 +17,9 @@ final class DesktopLogic {
     static final int RECIPE_FIREFOX = 1;
     static final int RECIPE_ELECTRON = 2;
     static final int RECIPE_ZED = 3;
+    static final int RECIPE_X11 = 4;
+
+    static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
 
     static final String[] MOZ_SANDBOX_VARS = {
         "MOZ_DISABLE_CONTENT_SANDBOX",
@@ -43,6 +46,10 @@ final class DesktopLogic {
     ));
     private static final Set<String> ZED_APPS = new HashSet<>(Arrays.asList(
         "zed", "zed-editor", "zed-preview", "dev.zed.zed", "dev.zed.zed-preview"
+    ));
+    private static final Set<String> X11_APPS = new HashSet<>(Arrays.asList(
+        "wps", "et", "wpp", "wpspdf", "wpsoffice",
+        "wps-office-wps", "wps-office-et", "wps-office-wpp", "wps-office-pdf", "wps-office-prometheus"
     ));
 
     static final class ParsedEntry {
@@ -197,6 +204,7 @@ final class DesktopLogic {
             if (FIREFOX_APPS.contains(c)) return RECIPE_FIREFOX;
             if (ELECTRON_APPS.contains(c)) return RECIPE_ELECTRON;
             if (ZED_APPS.contains(c)) return RECIPE_ZED;
+            if (X11_APPS.contains(c)) return RECIPE_X11;
         }
         return RECIPE_NONE;
     }
@@ -227,7 +235,7 @@ final class DesktopLogic {
         sb.append("export XDG_SESSION_TYPE=\"${XDG_SESSION_TYPE:-wayland}\"\n");
         sb.append("export XDG_CURRENT_DESKTOP=\"${XDG_CURRENT_DESKTOP:-LGD}\"\n");
         sb.append("export GDK_BACKEND=\"${GDK_BACKEND:-wayland}\"\n");
-        sb.append("export QT_QPA_PLATFORM=\"${QT_QPA_PLATFORM:-wayland}\"\n");
+        sb.append("export QT_QPA_PLATFORM=\"${QT_QPA_PLATFORM:-wayland;xcb}\"\n");
         sb.append("export SDL_VIDEODRIVER=\"${SDL_VIDEODRIVER:-wayland}\"\n");
         sb.append("export MOZ_ENABLE_WAYLAND=\"${MOZ_ENABLE_WAYLAND:-1}\"\n");
         sb.append("export ELECTRON_OZONE_PLATFORM_HINT=\"${ELECTRON_OZONE_PLATFORM_HINT:-auto}\"\n");
@@ -279,6 +287,22 @@ final class DesktopLogic {
             }
         }
 
+        if (recipe == RECIPE_X11 || isForcedX11Env(extraEnv)) {
+            /* Strip Wayland-only Zink/Kopper overrides before X11-only apps run on shm Xwayland */
+            sb.append("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");
+            sb.append("case \":${LD_PRELOAD:-}:\" in\n");
+            sb.append("  *:").append(ZINK_SHIM_GUEST).append(":*)\n");
+            sb.append("    LGD_LP=''\n");
+            sb.append("    LGD_IFS=\"$IFS\"; IFS=':'\n");
+            sb.append("    for LGD_E in $LD_PRELOAD; do\n");
+            sb.append("      [ -n \"$LGD_E\" ] && [ \"$LGD_E\" != '").append(ZINK_SHIM_GUEST).append("' ] && LGD_LP=\"${LGD_LP:+$LGD_LP:}$LGD_E\"\n");
+            sb.append("    done\n");
+            sb.append("    IFS=\"$LGD_IFS\"\n");
+            sb.append("    if [ -n \"$LGD_LP\" ]; then export LD_PRELOAD=\"$LGD_LP\"; else unset LD_PRELOAD; fi\n");
+            sb.append("    unset LGD_LP LGD_IFS LGD_E ;;\n");
+            sb.append("esac\n");
+        }
+
         if (extraEnv != null && !extraEnv.trim().isEmpty()) {
             for (String line : extraEnv.split("\\r?\\n")) {
                 String t = line.trim();
@@ -314,6 +338,24 @@ final class DesktopLogic {
     private static boolean containsFlag(String s, String flag) {
         if (s == null || s.isEmpty()) return false;
         return s.contains(flag);
+    }
+
+    private static boolean isForcedX11Env(String extraEnv) {
+        if (extraEnv == null || extraEnv.isEmpty()) return false;
+        for (String line : extraEnv.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            int eq = t.indexOf('=');
+            if (eq <= 0) continue;
+            String k = t.substring(0, eq).trim();
+            String v = t.substring(eq + 1).trim();
+            if (("GDK_BACKEND".equals(k) && "x11".equals(v))
+                || ("QT_QPA_PLATFORM".equals(k) && "xcb".equals(v))
+                || ("SDL_VIDEODRIVER".equals(k) && "x11".equals(v))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

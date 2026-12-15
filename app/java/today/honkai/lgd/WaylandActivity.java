@@ -37,6 +37,7 @@ import android.view.inputmethod.SurroundingText;
 import android.widget.FrameLayout;
 import android.widget.PopupWindow;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 
 /**
  * Hosts a single Linux xdg_toplevel surface as a native Android multi-window Activity.
@@ -347,6 +348,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     private final SparseArray<PopupEntry> popups = new SparseArray<>();
+    private final ArrayList<Integer> pendingPopupRaises = new ArrayList<>();
+    private int activePopupGesture = 0;
     private WaylandView sv;
     private WaylandInputConnection activeIc;
     private int winId = -1;
@@ -391,6 +394,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         WaylandServer.pointer(winId, emuPopup, 1, t, emuDownX, emuDownY, BTN_RIGHT);
         WaylandServer.pointer(winId, emuPopup, 2, t, emuDownX, emuDownY, BTN_RIGHT);
     };
+
+    private final Runnable flushPopupRaisesTask = this::flushPopupRaises;
 
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         vsyncScheduled = false;
@@ -476,6 +481,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     protected void onPause() {
         cancelEmuTouch((int) SystemClock.uptimeMillis());
+        clearPendingPopupRaises();
+        activePopupGesture = 0;
         WaylandServer.setForeground(this, false);
         super.onPause();
     }
@@ -497,6 +504,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     protected void onDestroy() {
         cancelEmuTouch((int) SystemClock.uptimeMillis());
+        clearPendingPopupRaises();
+        activePopupGesture = 0;
         for (int i = 0; i < popups.size(); i++) {
             PopupEntry pe = popups.valueAt(i);
             pe.closed = true;
@@ -673,6 +682,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     void openPopup(int popupId, int x, int y, int w, int h) {
         closePopup(popupId);
+        clearPendingPopupRaises();
         if (sv == null || isFinishing() || isDestroyed()) return;
         SurfaceView psv = new SurfaceView(this);
         psv.setZOrderOnTop(true);
@@ -720,8 +730,60 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
     }
 
+    private void clearPendingPopupRaises() {
+        if (sv != null) sv.removeCallbacks(flushPopupRaisesTask);
+        pendingPopupRaises.clear();
+    }
+
+    void raisePopup(int popupId) {
+        PopupEntry pe = popups.get(popupId);
+        if (pe == null || pe.closed || popups.size() <= 1) return;
+        if (activePopupGesture != 0) {
+            pendingPopupRaises.remove((Integer) popupId);
+            pendingPopupRaises.add(popupId);
+            return;
+        }
+        reshowPopup(pe);
+    }
+
+    private void endPopupGesture(int popupId) {
+        if (activePopupGesture != popupId) return;
+        activePopupGesture = 0;
+        if (!pendingPopupRaises.isEmpty() && sv != null) {
+            sv.removeCallbacks(flushPopupRaisesTask);
+            /* Brief delay lets a quick tap on a dialog's close button close it without flickering. */
+            sv.postDelayed(flushPopupRaisesTask, 50L);
+        }
+    }
+
+    private void flushPopupRaises() {
+        if (activePopupGesture != 0 || pendingPopupRaises.isEmpty()) return;
+        ArrayList<Integer> ids = new ArrayList<>(pendingPopupRaises);
+        pendingPopupRaises.clear();
+        if (popups.size() <= 1) return;
+        for (int id : ids) {
+            PopupEntry pe = popups.get(id);
+            if (pe != null && !pe.closed) reshowPopup(pe);
+        }
+    }
+
+    private void reshowPopup(PopupEntry pe) {
+        if (pe.closed || !pe.pw.isShowing() || isFinishing() || isDestroyed()
+            || sv == null || sv.getWindowToken() == null) return;
+        int[] loc = new int[2];
+        sv.getLocationInWindow(loc);
+        try {
+            pe.pw.dismiss();
+            pe.pw.setWidth(pe.w);
+            pe.pw.setHeight(pe.h);
+            pe.pw.showAtLocation(sv, Gravity.NO_GRAVITY, loc[0] + pe.x, loc[1] + pe.y);
+        } catch (Throwable ignored) {}
+    }
+
     void closePopup(int popupId) {
         if (emuActive && emuPopup == popupId) cancelEmuTouch((int) SystemClock.uptimeMillis());
+        if (activePopupGesture == popupId) activePopupGesture = 0;
+        pendingPopupRaises.remove((Integer) popupId);
         PopupEntry pe = popups.get(popupId);
         if (pe == null) return;
         pe.closed = true;
@@ -919,18 +981,23 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         int t = (int) ev.getEventTime();
         if (isPointerEvent(ev)) {
             float x = ev.getX(), y = ev.getY();
-            WaylandServer.pointer(winId, popupId, 0, t, x, y, 0);
             int act = ev.getActionMasked();
+            if (popupId > 0 && act == MotionEvent.ACTION_DOWN) activePopupGesture = popupId;
+            WaylandServer.pointer(winId, popupId, 0, t, x, y, 0);
             int bs = ev.getButtonState();
             if (bs == 0 && act == MotionEvent.ACTION_DOWN) bs = MotionEvent.BUTTON_PRIMARY;
             if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) bs = 0;
             syncMouseButtons(popupId, t, bs, x, y);
+            if (popupId > 0 && bs == 0 && (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL)) {
+                endPopupGesture(popupId);
+            }
             return true;
         }
         int act = ev.getActionMasked();
         int idx = ev.getActionIndex();
         if (act == MotionEvent.ACTION_DOWN) {
             if (emuActive) cancelEmuTouch(t);
+            if (popupId > 0) activePopupGesture = popupId;
             if (popupId == 0) {
                 tapDownX = ev.getX(0); tapDownY = ev.getY(0);
                 tapDownTime = ev.getEventTime();
@@ -944,6 +1011,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             }
         } else if (emuActive && popupId == emuPopup) {
             handleEmulatedTouch(popupId, act, idx, t, ev);
+            if (popupId > 0 && (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL)) {
+                endPopupGesture(popupId);
+            }
             return true;
         }
         switch (act) {
@@ -970,11 +1040,15 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             case MotionEvent.ACTION_POINTER_UP:
                 WaylandServer.touch(winId, popupId, 2, t, ev.getPointerId(idx), 0f, 0f);
                 WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
-                if (act == MotionEvent.ACTION_UP) maybeReshowImeAfterTap(popupId, ev);
+                if (act == MotionEvent.ACTION_UP) {
+                    if (popupId > 0) endPopupGesture(popupId);
+                    maybeReshowImeAfterTap(popupId, ev);
+                }
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 tapMoved = true;
                 WaylandServer.touch(winId, popupId, 4, t, 0, 0f, 0f);
+                if (popupId > 0) endPopupGesture(popupId);
                 return true;
             default:
                 return false;
@@ -994,9 +1068,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 WaylandServer.pointer(winId, popupId, 4, t, 0f, 0f, 0);
                 return true;
             case MotionEvent.ACTION_BUTTON_PRESS:
-            case MotionEvent.ACTION_BUTTON_RELEASE:
-                syncMouseButtons(popupId, t, ev.getButtonState(), x, y);
+            case MotionEvent.ACTION_BUTTON_RELEASE: {
+                int bs = ev.getButtonState();
+                if (popupId > 0 && bs != 0) activePopupGesture = popupId;
+                syncMouseButtons(popupId, t, bs, x, y);
+                if (popupId > 0 && bs == 0) endPopupGesture(popupId);
                 return true;
+            }
             case MotionEvent.ACTION_SCROLL:
                 float vs = -ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * 15f;
                 float hs = ev.getAxisValue(MotionEvent.AXIS_HSCROLL) * 15f;
@@ -1013,13 +1091,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         int kc = ev.getKeyCode();
         int action = ev.getAction();
         if (kc == KeyEvent.KEYCODE_BACK && winId > 0) {
-            if (action == KeyEvent.ACTION_DOWN && popups.size() > 0) {
-                backConsumed = true;
-                return true;
-            }
-            if (action == KeyEvent.ACTION_UP && backConsumed) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0 && popups.size() > 0) {
+                    backConsumed = WaylandServer.dismissPopups(winId);
+                }
+                if (backConsumed) return true;
+            } else if (action == KeyEvent.ACTION_UP && backConsumed) {
                 backConsumed = false;
-                WaylandServer.dismissPopups(winId);
                 return true;
             }
         }

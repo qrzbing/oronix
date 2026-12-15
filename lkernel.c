@@ -30,8 +30,15 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #endif
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/futex.h>
+#include <linux/ipc.h>
 #include <linux/seccomp.h>
+#include <linux/sem.h>
+#include <linux/shm.h>
 #include <linux/stat.h>
+#include <asm/ipcbuf.h>
+#include <asm/sembuf.h>
+#include <asm/shmbuf.h>
 
 #ifndef SA_RESTORER
 #define SA_RESTORER 0x04000000
@@ -47,6 +54,36 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #endif
 #ifndef CLOCK_REALTIME
 #define CLOCK_REALTIME 0
+#endif
+#ifndef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 1
+#endif
+#ifndef IPC_64
+#define IPC_64 0x100
+#endif
+#ifndef SHM_STAT_ANY
+#define SHM_STAT_ANY 15
+#endif
+#ifndef SEM_STAT_ANY
+#define SEM_STAT_ANY 20
+#endif
+#ifndef SHM_EXEC
+#define SHM_EXEC 0100000
+#endif
+#ifndef SHM_DEST
+#define SHM_DEST 01000
+#endif
+#ifndef SHM_LOCK
+#define SHM_LOCK 11
+#endif
+#ifndef SHM_UNLOCK
+#define SHM_UNLOCK 12
+#endif
+#ifndef SEMVMX
+#define SEMVMX 32767
+#endif
+#ifndef SEMAEM
+#define SEMAEM 32767
 #endif
 #ifndef SYS_SECCOMP
 #define SYS_SECCOMP 1
@@ -109,6 +146,58 @@ static uintptr_t g_page_size = 4096UL;
 #define K_SOL_SOCKET      1
 #define K_SO_PEERCRED     17
 #define K_SCM_CREDENTIALS 2
+#define K_AF_NETLINK      16
+#define K_RTM_NEWLINK     16
+#define K_RTM_GETLINK     18
+#define K_RTM_NEWADDR     20
+#define K_RTM_GETADDR     22
+#define K_NLMSG_ERROR     2
+#define K_NLMSG_DONE      3
+#define K_NLM_F_REQUEST   1U
+#define K_NLM_F_MULTI     2U
+#define K_ARPHRD_LOOPBACK 772
+#define K_IFLA_IFNAME     3
+#define K_MSG_PEEK        2
+#define K_MSG_TRUNC       0x20U
+#define K_SIOCGIFNAME     0x8910U
+#define K_SIOCGIFFLAGS    0x8913U
+
+struct k_iovec {
+    void  *iov_base;
+    size_t iov_len;
+};
+
+struct k_sockaddr_nl {
+    uint16_t nl_family;
+    uint16_t nl_pad;
+    uint32_t nl_pid;
+    uint32_t nl_groups;
+};
+
+struct k_nlmsghdr {
+    uint32_t nlmsg_len;
+    uint16_t nlmsg_type;
+    uint16_t nlmsg_flags;
+    uint32_t nlmsg_seq;
+    uint32_t nlmsg_pid;
+};
+
+struct k_ifinfomsg {
+    uint8_t  ifi_family;
+    uint8_t  ifi_pad;
+    uint16_t ifi_type;
+    int32_t  ifi_index;
+    uint32_t ifi_flags;
+    uint32_t ifi_change;
+};
+
+struct k_rtattr {
+    uint16_t rta_len;
+    uint16_t rta_type;
+};
+_Static_assert(sizeof(struct k_sockaddr_nl) == 12 && sizeof(struct k_nlmsghdr) == 16 &&
+               sizeof(struct k_ifinfomsg) == 16 && sizeof(struct k_rtattr) == 4 &&
+               sizeof(struct k_iovec) == 16, "netlink/iovec ABI layout mismatch");
 
 struct k_ucred {
     int32_t  pid;
@@ -150,6 +239,16 @@ struct k_termios2 {
 };
 _Static_assert(sizeof(struct k_termios) == 36 && sizeof(struct k_termios2) == 44,
                "termios/termios2 size mismatch");
+_Static_assert(sizeof(struct ipc64_perm) == 48 && sizeof(struct shmid64_ds) == 112 &&
+               sizeof(struct sembuf) == 6 && sizeof(struct flock) == 32,
+               "SysV IPC/flock ABI layout mismatch");
+#if defined(__aarch64__)
+_Static_assert(sizeof(struct semid64_ds) == 88 && offsetof(struct semid64_ds, sem_nsems) == 64,
+               "aarch64 semid64_ds layout mismatch");
+#elif defined(__x86_64__)
+_Static_assert(sizeof(struct semid64_ds) == 104 && offsetof(struct semid64_ds, sem_nsems) == 80,
+               "x86_64 semid64_ds layout mismatch");
+#endif
 
 struct k_timespec {
     long tv_sec;
@@ -201,6 +300,7 @@ static int g_nbinds;
 static char g_guest_exe[PATH_MAX_LEN];
 static int g_fake_root = 1;
 static int g_tcgets2_denied;
+static int g_nl_bind_denied;
 static uint32_t g_real_uid;
 static uint32_t g_real_gid;
 static uint32_t g_ruid, g_euid, g_suid, g_fsuid;
@@ -733,6 +833,1228 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
     return build_host_from_vpath(vpath, host_out, host_sz);
 }
 
+/* --- Userspace SysV IPC emulation (Android Zygote seccomp blocks shm/sem) --- */
+/* shortcut: fixed-size IPC tables (128 shm/sem, 64 nsems, 64 undo/set, 32 att/shm, 256 local maps); raise constants if ENOSPC is hit. */
+/* shortcut: fork() does not bump shm_nattch (clone(SIGCHLD) stays untrapped); trap fork if cross-fork IPC_STAT precision is needed. */
+/* shortcut: GETNCNT/GETZCNT are not decremented if a blocked waiter is SIGKILLed; store waiter PIDs if exact post-SIGKILL counts matter. */
+
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#endif
+
+#define IPC_MAGIC          0x4C4B4950U
+#define IPC_VERSION        1U
+#define IPC_MAX_SHM        128
+#define IPC_MAX_SHM_ATT    32
+#define IPC_MAX_LOCAL_MAPS 256
+#define IPC_MAX_SHM_SIZE   (512UL * 1024UL * 1024UL)
+#define IPC_MAX_SEM        128
+#define IPC_MAX_NSEMS      64
+#define IPC_MAX_UNDO       64
+#define IPC_MAX_SEMOPS     32
+
+struct ipc_shm_att {
+    int32_t  pid;
+    uint32_t cnt;
+};
+
+struct ipc_shm {
+    uint32_t in_use; /* 0=free, 1=live, 2=SHM_DEST awaiting nattch==0 */
+    uint32_t gen;
+    int32_t  key;
+    uint16_t mode;
+    uint16_t _pad;
+    uint32_t uid, gid, cuid, cgid;
+    uint64_t size;
+    int64_t  atime, dtime, ctime;
+    int32_t  cpid, lpid;
+    uint32_t extra_att;
+    uint32_t _pad2;
+    struct ipc_shm_att att[IPC_MAX_SHM_ATT];
+};
+
+struct ipc_sem_undo {
+    int32_t pid;
+    int16_t sem_num;
+    int16_t adj;
+};
+
+struct ipc_sem {
+    uint32_t in_use;
+    uint32_t gen;
+    uint32_t seq; /* futex wait/wake word */
+    int32_t  key;
+    uint16_t nsems;
+    uint16_t mode;
+    uint32_t uid, gid, cuid, cgid;
+    int64_t  otime, ctime;
+    uint16_t val[IPC_MAX_NSEMS];
+    uint16_t ncnt[IPC_MAX_NSEMS];
+    uint16_t zcnt[IPC_MAX_NSEMS];
+    int32_t  pid[IPC_MAX_NSEMS];
+    struct ipc_sem_undo undo[IPC_MAX_UNDO];
+};
+
+struct ipc_state {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t next_gen;
+    uint32_t _pad;
+    struct ipc_shm shm[IPC_MAX_SHM];
+    struct ipc_sem sem[IPC_MAX_SEM];
+};
+
+static char g_ipc_dir[PATH_MAX_LEN];
+static size_t g_ipc_dir_len;
+static struct ipc_state *g_ipc_state;
+static volatile uint64_t g_ipc_owner; /* (pid << 32) | tid while holding ipc fcntl lock */
+static struct { uintptr_t addr; size_t len; int32_t id; } g_shm_maps[IPC_MAX_LOCAL_MAPS];
+
+static size_t fmt_u64(char *out, uint64_t v) {
+    char rev[24];
+    size_t ri = 0;
+    if (v == 0) rev[ri++] = '0';
+    while (v > 0) { rev[ri++] = (char)('0' + (v % 10)); v /= 10; }
+    for (size_t i = 0; i < ri; i++) out[i] = rev[ri - 1 - i];
+    out[ri] = '\0';
+    return ri;
+}
+
+static uint32_t ipc_cur_uid(void) { return g_fake_root ? g_euid : g_real_uid; }
+static uint32_t ipc_cur_gid(void) { return g_fake_root ? g_egid : g_real_gid; }
+
+static int64_t ipc_now_sec(void) {
+    struct k_timespec ts = {0, 0};
+    (void)sc2(__NR_clock_gettime, CLOCK_REALTIME, (long)&ts);
+    return (int64_t)ts.tv_sec;
+}
+
+static uint64_t ipc_now_mono_ns(void) {
+    struct k_timespec ts = {0, 0};
+    (void)sc2(__NR_clock_gettime, CLOCK_MONOTONIC, (long)&ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void init_ipc_dir(void) {
+    int bi = find_bind_by_guest("/run/user/0");
+    if (bi >= 0 && c_strcmp(g_binds[bi].guest, "/run/user/0") == 0) {
+        size_t hl = g_binds[bi].host_len;
+        if (hl + 7 < sizeof(g_ipc_dir)) {
+            memcpy(g_ipc_dir, g_binds[bi].host, hl);
+            memcpy(g_ipc_dir + hl, "/.sysv", 7);
+            g_ipc_dir_len = hl + 6;
+            return;
+        }
+    }
+    const char *base = (g_rootfs_len == 1 && g_rootfs[0] == '/') ? "" : g_rootfs;
+    size_t bl = c_strlen(base);
+    const char *suf = "/dev/shm/.sysv";
+    if (bl + 9 < PATH_MAX_LEN) {
+        char probe[PATH_MAX_LEN];
+        struct stat st;
+        memcpy(probe, base, bl);
+        memcpy(probe + bl, "/dev/shm", 9);
+        if (sc4(__NR_newfstatat, AT_FDCWD, (long)probe, (long)&st, 0) != 0 || !S_ISDIR(st.st_mode)) {
+            suf = "/tmp/.lkernel-sysv";
+        }
+    }
+    size_t sl = c_strlen(suf);
+    if (bl + sl + 1 < sizeof(g_ipc_dir)) {
+        memcpy(g_ipc_dir, base, bl);
+        memcpy(g_ipc_dir + bl, suf, sl + 1);
+        g_ipc_dir_len = bl + sl;
+    }
+}
+
+static int ipc_path(char *out, const char *name) {
+    size_t nl = c_strlen(name);
+    if (g_ipc_dir_len == 0 || g_ipc_dir_len + 1 + nl + 1 > PATH_MAX_LEN) return -ENAMETOOLONG;
+    memcpy(out, g_ipc_dir, g_ipc_dir_len);
+    out[g_ipc_dir_len] = '/';
+    memcpy(out + g_ipc_dir_len + 1, name, nl + 1);
+    return 0;
+}
+
+static int ipc_shm_path(char *out, int32_t id) {
+    char name[24];
+    name[0] = 's';
+    fmt_u64(name + 1, (uint32_t)id);
+    return ipc_path(out, name);
+}
+
+static void ipc_unlock(int lock_fd) {
+    sc1(__NR_close, lock_fd);
+    __atomic_store_n(&g_ipc_owner, 0, __ATOMIC_RELEASE);
+}
+
+static int ipc_map_state(char *pbuf, int create) {
+    if (ipc_path(pbuf, "state") < 0) return -ENAMETOOLONG;
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)pbuf,
+                      (create ? (O_CREAT | O_RDWR) : O_RDWR) | O_CLOEXEC, 0600);
+    if (fd < 0) return fd;
+    size_t need = page_up(sizeof(struct ipc_state));
+    struct stat st;
+    int reset = 0;
+    if (sc2(__NR_fstat, fd, (long)&st) != 0 || (size_t)st.st_size < need) {
+        if (!create || sc2(__NR_ftruncate, fd, (long)need) < 0) {
+            sc1(__NR_close, fd);
+            return -EIO;
+        }
+        reset = 1;
+    }
+    long m = sc6(__NR_mmap, 0, (long)need, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    sc1(__NR_close, fd);
+    if (m < 0 && m > -4096) return (int)m;
+    struct ipc_state *s = (struct ipc_state *)m;
+    if (reset || s->magic != IPC_MAGIC || s->version != IPC_VERSION) {
+        memset(s, 0, sizeof(*s));
+        s->magic = IPC_MAGIC;
+        s->version = IPC_VERSION;
+        s->next_gen = 1;
+    }
+    __atomic_store_n(&g_ipc_state, s, __ATOMIC_RELEASE);
+    return 0;
+}
+
+/* Uses fcntl F_SETLKW (not inherited across fork, released on SIGKILL) plus g_ipc_owner for intra-process exclusion. */
+static int ipc_lock(char *pbuf, int create) {
+    if (g_ipc_dir_len == 0) return -ENOSYS;
+    uint32_t pid = (uint32_t)sc0(__NR_getpid);
+    uint32_t tid = (uint32_t)sc0(__NR_gettid);
+    uint64_t self = ((uint64_t)pid << 32) | tid;
+    for (;;) {
+        uint64_t cur = __atomic_load_n(&g_ipc_owner, __ATOMIC_ACQUIRE);
+        if (cur == 0 || (uint32_t)(cur >> 32) != pid) {
+            if (__atomic_compare_exchange_n(&g_ipc_owner, &cur, self, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
+        }
+        cpu_relax();
+    }
+    if (ipc_path(pbuf, "lock") < 0) {
+        __atomic_store_n(&g_ipc_owner, 0, __ATOMIC_RELEASE);
+        return -ENAMETOOLONG;
+    }
+    if (create) (void)sc3(__NR_mkdirat, AT_FDCWD, (long)g_ipc_dir, 0700);
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)pbuf,
+                      (create ? (O_CREAT | O_RDWR) : O_RDWR) | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        __atomic_store_n(&g_ipc_owner, 0, __ATOMIC_RELEASE);
+        return fd;
+    }
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    long r;
+    do {
+        r = sc3(__NR_fcntl, fd, F_SETLKW, (long)&fl);
+    } while (r == -EINTR);
+    if (r < 0) {
+        ipc_unlock(fd);
+        return (int)r;
+    }
+    if (!__atomic_load_n(&g_ipc_state, __ATOMIC_ACQUIRE)) {
+        int mrc = ipc_map_state(pbuf, create);
+        if (mrc < 0) {
+            ipc_unlock(fd);
+            return mrc;
+        }
+    }
+    return fd;
+}
+
+static uint32_t ipc_next_gen(struct ipc_state *st) {
+    uint32_t g = st->next_gen + 1U;
+    if (g == 0 || g > 0x7fffffU) g = 1U;
+    st->next_gen = g;
+    return g;
+}
+
+static int32_t ipc_make_id(uint32_t gen, int idx) {
+    return (int32_t)((gen << 8) | (uint32_t)idx);
+}
+
+static int pid_is_dead(int32_t pid, int32_t self_pid) {
+    if (pid <= 0) return 1;
+    if (pid == self_pid) return 0;
+    if (sc2(__NR_kill, pid, 0) == -ESRCH) return 1;
+    char sp[40];
+    memcpy(sp, "/proc/", 6);
+    size_t n = 6 + fmt_u64(sp + 6, (uint32_t)pid);
+    memcpy(sp + n, "/stat", 6);
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)sp, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return fd == -ENOENT;
+    char buf[256];
+    long r = sc3(__NR_read, fd, (long)buf, sizeof(buf) - 1);
+    sc1(__NR_close, fd);
+    if (r <= 0) return r == 0;
+    for (long i = r - 1; i >= 0; i--) {
+        if (buf[i] == ')') return i + 2 < r && (buf[i + 2] == 'Z' || buf[i + 2] == 'X');
+    }
+    return 0;
+}
+
+static struct ipc_shm *shm_lookup(struct ipc_state *st, int32_t id, int *out_idx) {
+    if (id < 0) return NULL;
+    int idx = id & 0xff;
+    uint32_t gen = (uint32_t)id >> 8;
+    if (idx >= IPC_MAX_SHM || gen == 0) return NULL;
+    struct ipc_shm *s = &st->shm[idx];
+    if (s->in_use == 0 || s->gen != gen) return NULL;
+    if (out_idx) *out_idx = idx;
+    return s;
+}
+
+static uint32_t shm_prune_and_count(struct ipc_shm *s, int32_t self_pid) {
+    uint32_t total = s->extra_att;
+    for (int i = 0; i < IPC_MAX_SHM_ATT; i++) {
+        if (s->att[i].pid <= 0 || s->att[i].cnt == 0) continue;
+        if (pid_is_dead(s->att[i].pid, self_pid)) {
+            s->att[i].pid = 0;
+            s->att[i].cnt = 0;
+        } else {
+            total += s->att[i].cnt;
+        }
+    }
+    return total;
+}
+
+static void shm_maybe_reap(struct ipc_shm *s, int idx, int32_t self_pid, char *pbuf) {
+    if (s->in_use == 2 && shm_prune_and_count(s, self_pid) == 0) {
+        if (ipc_shm_path(pbuf, ipc_make_id(s->gen, idx)) == 0) {
+            (void)sc3(__NR_unlinkat, AT_FDCWD, (long)pbuf, 0);
+        }
+        s->in_use = 0;
+    }
+}
+
+static void ipc_fill_perm(struct ipc64_perm *p, int32_t key, uint32_t uid, uint32_t gid,
+                          uint32_t cuid, uint32_t cgid, uint16_t mode, uint32_t gen) {
+    memset(p, 0, sizeof(*p));
+    p->key = key;
+    p->uid = uid;
+    p->gid = gid;
+    p->cuid = cuid;
+    p->cgid = cgid;
+    p->mode = mode;
+    p->seq = (unsigned short)(gen & 0xffffU);
+}
+
+static long __attribute__((noinline)) handle_shmget(int32_t key, size_t size, int flg, char *pbuf) {
+    int want_create = (key == IPC_PRIVATE) || ((flg & IPC_CREAT) != 0);
+    int lfd = ipc_lock(pbuf, want_create);
+    if (lfd < 0) return lfd == -ENOENT ? -ENOENT : lfd;
+    struct ipc_state *st = g_ipc_state;
+    int32_t pid = (int32_t)sc0(__NR_getpid);
+    long ret = -ENOENT;
+
+    for (int i = 0; i < IPC_MAX_SHM; i++) shm_maybe_reap(&st->shm[i], i, pid, pbuf);
+
+    if (key != IPC_PRIVATE) {
+        for (int i = 0; i < IPC_MAX_SHM; i++) {
+            struct ipc_shm *s = &st->shm[i];
+            if (s->in_use == 1 && s->key == key) {
+                if ((flg & (IPC_CREAT | IPC_EXCL)) == (IPC_CREAT | IPC_EXCL)) ret = -EEXIST;
+                else if (size > s->size) ret = -EINVAL;
+                else ret = ipc_make_id(s->gen, i);
+                ipc_unlock(lfd);
+                return ret;
+            }
+        }
+        if (!(flg & IPC_CREAT)) { ipc_unlock(lfd); return -ENOENT; }
+    }
+
+    if (size == 0 || size > IPC_MAX_SHM_SIZE) { ipc_unlock(lfd); return -EINVAL; }
+    int slot = -1;
+    for (int i = 0; i < IPC_MAX_SHM; i++) {
+        if (st->shm[i].in_use == 0) { slot = i; break; }
+    }
+    if (slot < 0) { ipc_unlock(lfd); return -ENOSPC; }
+
+    uint32_t gen = ipc_next_gen(st);
+    int32_t id = ipc_make_id(gen, slot);
+    if (ipc_shm_path(pbuf, id) < 0) { ipc_unlock(lfd); return -ENAMETOOLONG; }
+    (void)sc3(__NR_unlinkat, AT_FDCWD, (long)pbuf, 0);
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)pbuf, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) { ipc_unlock(lfd); return fd; }
+    long tr = sc2(__NR_ftruncate, fd, (long)page_up(size));
+    sc1(__NR_close, fd);
+    if (tr < 0) {
+        (void)sc3(__NR_unlinkat, AT_FDCWD, (long)pbuf, 0);
+        ipc_unlock(lfd);
+        return tr;
+    }
+
+    struct ipc_shm *s = &st->shm[slot];
+    memset(s, 0, sizeof(*s));
+    s->in_use = 1;
+    s->gen = gen;
+    s->key = key;
+    s->mode = (uint16_t)(flg & 0777);
+    s->uid = s->cuid = ipc_cur_uid();
+    s->gid = s->cgid = ipc_cur_gid();
+    s->size = (uint64_t)size;
+    s->ctime = ipc_now_sec();
+    s->cpid = pid;
+    ipc_unlock(lfd);
+    return id;
+}
+
+static long __attribute__((noinline)) handle_shmat(int32_t id, uintptr_t req, int flg, char *pbuf) {
+    if ((flg & SHM_REMAP) && req == 0) return -EINVAL;
+    if (req != 0 && (req & (g_page_size - 1UL)) != 0) {
+        if (flg & SHM_RND) req = page_down(req);
+        else return -EINVAL;
+    }
+    int lfd = ipc_lock(pbuf, 0);
+    if (lfd < 0) return lfd == -ENOENT ? -EINVAL : lfd;
+    struct ipc_state *st = g_ipc_state;
+    int32_t pid = (int32_t)sc0(__NR_getpid);
+    int idx = -1;
+    struct ipc_shm *s = shm_lookup(st, id, &idx);
+    if (!s) { ipc_unlock(lfd); return -EINVAL; }
+    shm_maybe_reap(s, idx, pid, pbuf);
+    if (s->in_use == 0) { ipc_unlock(lfd); return -EIDRM; }
+
+    int mslot = -1;
+    for (int i = 0; i < IPC_MAX_LOCAL_MAPS; i++) {
+        if (g_shm_maps[i].len == 0) { mslot = i; break; }
+    }
+    if (mslot < 0) { ipc_unlock(lfd); return -ENOMEM; }
+
+    if (ipc_shm_path(pbuf, id) < 0) { ipc_unlock(lfd); return -ENAMETOOLONG; }
+    int ro = (flg & SHM_RDONLY) != 0;
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)pbuf, (ro ? O_RDONLY : O_RDWR) | O_CLOEXEC, 0);
+    if (fd < 0) { ipc_unlock(lfd); return fd == -ENOENT ? -EIDRM : fd; }
+
+    size_t mlen = page_up((size_t)s->size);
+    int prot = ro ? PROT_READ : (PROT_READ | PROT_WRITE);
+    if (flg & SHM_EXEC) prot |= PROT_EXEC;
+    int mflags = MAP_SHARED | ((flg & SHM_REMAP) ? MAP_FIXED : 0);
+    long addr = sc6(__NR_mmap, (long)req, (long)mlen, prot, mflags, fd, 0);
+    sc1(__NR_close, fd);
+    if (addr < 0 && addr > -4096) { ipc_unlock(lfd); return addr; }
+
+    g_shm_maps[mslot].addr = (uintptr_t)addr;
+    g_shm_maps[mslot].len = mlen;
+    g_shm_maps[mslot].id = id;
+
+    int free_a = -1, found_a = -1;
+    for (int i = 0; i < IPC_MAX_SHM_ATT; i++) {
+        if (s->att[i].pid == pid && s->att[i].cnt > 0) { found_a = i; break; }
+        if (s->att[i].cnt == 0 && free_a < 0) free_a = i;
+    }
+    if (found_a >= 0) {
+        s->att[found_a].cnt++;
+    } else {
+        if (free_a < 0) {
+            (void)shm_prune_and_count(s, pid);
+            for (int i = 0; i < IPC_MAX_SHM_ATT; i++) {
+                if (s->att[i].cnt == 0) { free_a = i; break; }
+            }
+        }
+        if (free_a >= 0) { s->att[free_a].pid = pid; s->att[free_a].cnt = 1; }
+        else s->extra_att++;
+    }
+    s->atime = ipc_now_sec();
+    s->lpid = pid;
+    ipc_unlock(lfd);
+    return addr;
+}
+
+static long __attribute__((noinline)) handle_shmdt(uintptr_t addr, char *pbuf) {
+    if (addr == 0 || !__atomic_load_n(&g_ipc_state, __ATOMIC_ACQUIRE)) return -EINVAL;
+    int lfd = ipc_lock(pbuf, 0);
+    if (lfd < 0) return -EINVAL;
+    int mslot = -1;
+    for (int i = 0; i < IPC_MAX_LOCAL_MAPS; i++) {
+        if (g_shm_maps[i].len != 0 && g_shm_maps[i].addr == addr) { mslot = i; break; }
+    }
+    if (mslot < 0) { ipc_unlock(lfd); return -EINVAL; }
+    size_t mlen = g_shm_maps[mslot].len;
+    int32_t id = g_shm_maps[mslot].id;
+    g_shm_maps[mslot].addr = 0;
+    g_shm_maps[mslot].len = 0;
+    g_shm_maps[mslot].id = 0;
+    (void)sc2(__NR_munmap, (long)addr, (long)mlen);
+
+    int32_t pid = (int32_t)sc0(__NR_getpid);
+    int idx = -1;
+    struct ipc_shm *s = shm_lookup(g_ipc_state, id, &idx);
+    if (s) {
+        int dec = 0;
+        for (int i = 0; i < IPC_MAX_SHM_ATT; i++) {
+            if (s->att[i].pid == pid && s->att[i].cnt > 0) {
+                if (--s->att[i].cnt == 0) s->att[i].pid = 0;
+                dec = 1;
+                break;
+            }
+        }
+        if (!dec && s->extra_att > 0) s->extra_att--;
+        s->dtime = ipc_now_sec();
+        s->lpid = pid;
+        shm_maybe_reap(s, idx, pid, pbuf);
+    }
+    ipc_unlock(lfd);
+    return 0;
+}
+
+static long __attribute__((noinline)) handle_shmctl(int32_t id, int cmd, void *buf, char *pbuf) {
+    cmd &= ~IPC_64;
+    int is_info = (cmd == IPC_INFO || cmd == SHM_INFO);
+    int lfd = ipc_lock(pbuf, is_info);
+    if (lfd < 0) return lfd == -ENOENT ? -EINVAL : lfd;
+    struct ipc_state *st = g_ipc_state;
+    int32_t pid = (int32_t)sc0(__NR_getpid);
+    long ret = -EINVAL;
+
+    if (cmd == IPC_INFO) {
+        if (!buf) { ipc_unlock(lfd); return -EFAULT; }
+        struct shminfo64 info;
+        memset(&info, 0, sizeof(info));
+        info.shmmax = IPC_MAX_SHM_SIZE;
+        info.shmmin = 1;
+        info.shmmni = IPC_MAX_SHM;
+        info.shmseg = IPC_MAX_LOCAL_MAPS;
+        info.shmall = (IPC_MAX_SHM_SIZE / g_page_size) * 4UL;
+        memcpy(buf, &info, sizeof(info));
+        int hi = 0;
+        for (int i = 0; i < IPC_MAX_SHM; i++) if (st->shm[i].in_use) hi = i;
+        ipc_unlock(lfd);
+        return hi;
+    }
+    if (cmd == SHM_INFO) {
+        if (!buf) { ipc_unlock(lfd); return -EFAULT; }
+        struct shm_info info;
+        memset(&info, 0, sizeof(info));
+        int hi = 0;
+        for (int i = 0; i < IPC_MAX_SHM; i++) {
+            shm_maybe_reap(&st->shm[i], i, pid, pbuf);
+            if (st->shm[i].in_use) {
+                info.used_ids++;
+                info.shm_tot += page_up((size_t)st->shm[i].size) / g_page_size;
+                info.shm_rss += page_up((size_t)st->shm[i].size) / g_page_size;
+                hi = i;
+            }
+        }
+        memcpy(buf, &info, sizeof(info));
+        ipc_unlock(lfd);
+        return hi;
+    }
+
+    int idx = -1;
+    struct ipc_shm *s = NULL;
+    if (cmd == SHM_STAT || cmd == SHM_STAT_ANY) {
+        if (id >= 0 && id < IPC_MAX_SHM && st->shm[id].in_use != 0) {
+            idx = id;
+            s = &st->shm[id];
+        }
+    } else {
+        s = shm_lookup(st, id, &idx);
+    }
+    if (!s) { ipc_unlock(lfd); return -EINVAL; }
+    if (cmd != IPC_RMID) {
+        shm_maybe_reap(s, idx, pid, pbuf);
+        if (s->in_use == 0) { ipc_unlock(lfd); return -EINVAL; }
+    }
+
+    if (cmd == IPC_RMID) {
+        s->in_use = 2;
+        s->ctime = ipc_now_sec();
+        shm_maybe_reap(s, idx, pid, pbuf);
+        ret = 0;
+    } else if (cmd == IPC_STAT || cmd == SHM_STAT || cmd == SHM_STAT_ANY) {
+        if (!buf) ret = -EFAULT;
+        else {
+            struct shmid64_ds ds;
+            memset(&ds, 0, sizeof(ds));
+            uint16_t mode = s->mode | (s->in_use == 2 ? (uint16_t)SHM_DEST : 0);
+            ipc_fill_perm(&ds.shm_perm, s->key, s->uid, s->gid, s->cuid, s->cgid, mode, s->gen);
+            ds.shm_segsz = (size_t)s->size;
+            ds.shm_atime = (long)s->atime;
+            ds.shm_dtime = (long)s->dtime;
+            ds.shm_ctime = (long)s->ctime;
+            ds.shm_cpid = s->cpid;
+            ds.shm_lpid = s->lpid;
+            ds.shm_nattch = shm_prune_and_count(s, pid);
+            memcpy(buf, &ds, sizeof(ds));
+            ret = (cmd == IPC_STAT) ? 0 : ipc_make_id(s->gen, idx);
+        }
+    } else if (cmd == IPC_SET) {
+        if (!buf) ret = -EFAULT;
+        else {
+            struct shmid64_ds ds;
+            memcpy(&ds, buf, sizeof(ds));
+            s->uid = ds.shm_perm.uid;
+            s->gid = ds.shm_perm.gid;
+            s->mode = (uint16_t)(ds.shm_perm.mode & 0777);
+            s->ctime = ipc_now_sec();
+            ret = 0;
+        }
+    } else if (cmd == SHM_LOCK || cmd == SHM_UNLOCK) {
+        ret = 0;
+    }
+    ipc_unlock(lfd);
+    return ret;
+}
+
+static struct ipc_sem *sem_lookup(struct ipc_state *st, int32_t id, int *out_idx) {
+    if (id < 0) return NULL;
+    int idx = id & 0xff;
+    uint32_t gen = (uint32_t)id >> 8;
+    if (idx >= IPC_MAX_SEM || gen == 0) return NULL;
+    struct ipc_sem *s = &st->sem[idx];
+    if (s->in_use == 0 || s->gen != gen) return NULL;
+    if (out_idx) *out_idx = idx;
+    return s;
+}
+
+static int sem_prune_undo(struct ipc_sem *s, int32_t self_pid) {
+    int changed = 0;
+    for (int i = 0; i < IPC_MAX_UNDO; i++) {
+        int32_t upid = s->undo[i].pid;
+        if (upid <= 0) continue;
+        if (pid_is_dead(upid, self_pid)) {
+            int n = s->undo[i].sem_num;
+            if (n >= 0 && n < (int)s->nsems) {
+                int32_t nv = (int32_t)s->val[n] + (int32_t)s->undo[i].adj;
+                if (nv < 0) nv = 0;
+                if (nv > SEMVMX) nv = SEMVMX;
+                if ((uint16_t)nv != s->val[n]) {
+                    s->val[n] = (uint16_t)nv;
+                    changed = 1;
+                }
+            }
+            s->undo[i].pid = 0;
+            s->undo[i].sem_num = 0;
+            s->undo[i].adj = 0;
+        }
+    }
+    if (changed) __atomic_add_fetch(&s->seq, 1U, __ATOMIC_RELEASE);
+    return changed;
+}
+
+static long __attribute__((noinline)) handle_semget(int32_t key, int nsems, int flg, char *pbuf) {
+    if (nsems < 0 || nsems > IPC_MAX_NSEMS) return -EINVAL;
+    int want_create = (key == IPC_PRIVATE) || ((flg & IPC_CREAT) != 0);
+    int lfd = ipc_lock(pbuf, want_create);
+    if (lfd < 0) return lfd == -ENOENT ? -ENOENT : lfd;
+    struct ipc_state *st = g_ipc_state;
+
+    if (key != IPC_PRIVATE) {
+        for (int i = 0; i < IPC_MAX_SEM; i++) {
+            struct ipc_sem *s = &st->sem[i];
+            if (s->in_use && s->key == key) {
+                long ret;
+                if ((flg & (IPC_CREAT | IPC_EXCL)) == (IPC_CREAT | IPC_EXCL)) ret = -EEXIST;
+                else if (nsems > (int)s->nsems) ret = -EINVAL;
+                else ret = ipc_make_id(s->gen, i);
+                ipc_unlock(lfd);
+                return ret;
+            }
+        }
+        if (!(flg & IPC_CREAT)) { ipc_unlock(lfd); return -ENOENT; }
+    }
+
+    if (nsems <= 0) { ipc_unlock(lfd); return -EINVAL; }
+    int slot = -1;
+    for (int i = 0; i < IPC_MAX_SEM; i++) {
+        if (!st->sem[i].in_use) { slot = i; break; }
+    }
+    if (slot < 0) { ipc_unlock(lfd); return -ENOSPC; }
+
+    struct ipc_sem *s = &st->sem[slot];
+    uint32_t next_seq = __atomic_load_n(&s->seq, __ATOMIC_RELAXED) + 1U;
+    memset(s, 0, sizeof(*s));
+    s->in_use = 1;
+    s->gen = ipc_next_gen(st);
+    __atomic_store_n(&s->seq, next_seq, __ATOMIC_RELEASE);
+    s->key = key;
+    s->nsems = (uint16_t)nsems;
+    s->mode = (uint16_t)(flg & 0777);
+    s->uid = s->cuid = ipc_cur_uid();
+    s->gid = s->cgid = ipc_cur_gid();
+    s->ctime = ipc_now_sec();
+    int32_t id = ipc_make_id(s->gen, slot);
+    ipc_unlock(lfd);
+    return id;
+}
+
+static long __attribute__((noinline)) handle_semctl(int32_t id, int semnum, int cmd, unsigned long arg, char *pbuf) {
+    cmd &= ~IPC_64;
+    int is_info = (cmd == IPC_INFO || cmd == SEM_INFO);
+    int lfd = ipc_lock(pbuf, is_info);
+    if (lfd < 0) return lfd == -ENOENT ? -EINVAL : lfd;
+    struct ipc_state *st = g_ipc_state;
+    int32_t pid = (int32_t)sc0(__NR_getpid);
+    uint32_t *wake = NULL;
+    long ret = -EINVAL;
+
+    if (is_info) {
+        if (!arg) { ipc_unlock(lfd); return -EFAULT; }
+        struct seminfo info;
+        memset(&info, 0, sizeof(info));
+        info.semmni = IPC_MAX_SEM;
+        info.semmsl = IPC_MAX_NSEMS;
+        info.semmns = IPC_MAX_SEM * IPC_MAX_NSEMS;
+        info.semopm = IPC_MAX_SEMOPS;
+        info.semvmx = SEMVMX;
+        info.semaem = (cmd == SEM_INFO) ? 0 : SEMAEM;
+        info.semmnu = IPC_MAX_SEM * IPC_MAX_UNDO;
+        info.semume = IPC_MAX_UNDO;
+        int hi = 0;
+        for (int i = 0; i < IPC_MAX_SEM; i++) {
+            if (st->sem[i].in_use) {
+                info.semusz++;
+                if (cmd == SEM_INFO) info.semaem += st->sem[i].nsems;
+                hi = i;
+            }
+        }
+        memcpy((void *)arg, &info, sizeof(info));
+        ipc_unlock(lfd);
+        return hi;
+    }
+
+    int idx = -1;
+    struct ipc_sem *s = NULL;
+    if (cmd == SEM_STAT || cmd == SEM_STAT_ANY) {
+        if (id >= 0 && id < IPC_MAX_SEM && st->sem[id].in_use) {
+            idx = id;
+            s = &st->sem[id];
+        }
+    } else {
+        s = sem_lookup(st, id, &idx);
+    }
+    if (!s) { ipc_unlock(lfd); return -EINVAL; }
+
+    if (sem_prune_undo(s, pid)) wake = &s->seq;
+
+    if (cmd == IPC_RMID) {
+        s->in_use = 0;
+        s->gen++;
+        __atomic_add_fetch(&s->seq, 1U, __ATOMIC_RELEASE);
+        wake = &s->seq;
+        ret = 0;
+    } else if (cmd == IPC_STAT || cmd == SEM_STAT || cmd == SEM_STAT_ANY) {
+        if (!arg) ret = -EFAULT;
+        else {
+            struct semid64_ds ds;
+            memset(&ds, 0, sizeof(ds));
+            ipc_fill_perm(&ds.sem_perm, s->key, s->uid, s->gid, s->cuid, s->cgid, s->mode, s->gen);
+            ds.sem_otime = (long)s->otime;
+            ds.sem_ctime = (long)s->ctime;
+            ds.sem_nsems = s->nsems;
+            memcpy((void *)arg, &ds, sizeof(ds));
+            ret = (cmd == IPC_STAT) ? 0 : ipc_make_id(s->gen, idx);
+        }
+    } else if (cmd == IPC_SET) {
+        if (!arg) ret = -EFAULT;
+        else {
+            struct semid64_ds ds;
+            memcpy(&ds, (const void *)arg, sizeof(ds));
+            s->uid = ds.sem_perm.uid;
+            s->gid = ds.sem_perm.gid;
+            s->mode = (uint16_t)(ds.sem_perm.mode & 0777);
+            s->ctime = ipc_now_sec();
+            ret = 0;
+        }
+    } else if (cmd == GETALL) {
+        if (!arg) ret = -EFAULT;
+        else {
+            memcpy((void *)arg, s->val, (size_t)s->nsems * sizeof(uint16_t));
+            ret = 0;
+        }
+    } else if (cmd == SETALL) {
+        if (!arg) ret = -EFAULT;
+        else {
+            uint16_t tmp[IPC_MAX_NSEMS];
+            memcpy(tmp, (const void *)arg, (size_t)s->nsems * sizeof(uint16_t));
+            int ok = 1;
+            for (uint16_t i = 0; i < s->nsems; i++) {
+                if (tmp[i] > SEMVMX) { ok = 0; break; }
+            }
+            if (!ok) {
+                ret = -ERANGE;
+            } else {
+                memcpy(s->val, tmp, (size_t)s->nsems * sizeof(uint16_t));
+                for (uint16_t i = 0; i < s->nsems; i++) s->pid[i] = pid;
+                memset(s->undo, 0, sizeof(s->undo));
+                s->ctime = ipc_now_sec();
+                __atomic_add_fetch(&s->seq, 1U, __ATOMIC_RELEASE);
+                wake = &s->seq;
+                ret = 0;
+            }
+        }
+    } else if (semnum >= 0 && semnum < (int)s->nsems) {
+        if (cmd == GETVAL) ret = s->val[semnum];
+        else if (cmd == GETPID) ret = s->pid[semnum];
+        else if (cmd == GETNCNT) ret = s->ncnt[semnum];
+        else if (cmd == GETZCNT) ret = s->zcnt[semnum];
+        else if (cmd == SETVAL) {
+            int v = (int)arg;
+            if (v < 0 || v > SEMVMX) {
+                ret = -ERANGE;
+            } else {
+                s->val[semnum] = (uint16_t)v;
+                s->pid[semnum] = pid;
+                for (int i = 0; i < IPC_MAX_UNDO; i++) {
+                    if (s->undo[i].pid > 0 && s->undo[i].sem_num == semnum) s->undo[i].pid = 0;
+                }
+                s->ctime = ipc_now_sec();
+                __atomic_add_fetch(&s->seq, 1U, __ATOMIC_RELEASE);
+                wake = &s->seq;
+                ret = 0;
+            }
+        }
+    }
+    ipc_unlock(lfd);
+    if (wake) (void)sc6(__NR_futex, (long)wake, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
+    return ret;
+}
+
+static long __attribute__((noinline)) handle_semtimedop(int32_t id, const struct sembuf *uops,
+                                                        size_t nsops, const struct k_timespec *uto,
+                                                        char *pbuf) {
+    if (nsops == 0) return -EINVAL;
+    if (nsops > IPC_MAX_SEMOPS) return -E2BIG;
+    if (!uops) return -EFAULT;
+    struct sembuf ops[IPC_MAX_SEMOPS];
+    memcpy(ops, uops, nsops * sizeof(struct sembuf));
+
+    int has_dl = 0;
+    uint64_t dl_ns = 0;
+    if (uto) {
+        struct k_timespec to;
+        memcpy(&to, uto, sizeof(to));
+        if (to.tv_sec < 0 || to.tv_nsec < 0 || to.tv_nsec >= 1000000000L) return -EINVAL;
+        if (to.tv_sec < 86400L * 365 * 100) {
+            has_dl = 1;
+            dl_ns = ipc_now_mono_ns() + (uint64_t)to.tv_sec * 1000000000ULL + (uint64_t)to.tv_nsec;
+        }
+    }
+
+    int32_t pid = (int32_t)sc0(__NR_getpid);
+    int first = 1;
+    int wait_idx = -1, wait_num = 0, wait_neg = 0;
+    uint32_t wait_gen = 0;
+
+    for (;;) {
+        int lfd = ipc_lock(pbuf, 0);
+        if (lfd < 0) return first ? -EINVAL : -EIDRM;
+        struct ipc_state *st = g_ipc_state;
+        if (wait_idx >= 0) {
+            struct ipc_sem *ws = &st->sem[wait_idx];
+            if (ws->in_use && ws->gen == wait_gen) {
+                if (wait_neg && ws->ncnt[wait_num] > 0) ws->ncnt[wait_num]--;
+                if (!wait_neg && ws->zcnt[wait_num] > 0) ws->zcnt[wait_num]--;
+            }
+            wait_idx = -1;
+        }
+
+        int idx = -1;
+        struct ipc_sem *s = sem_lookup(st, id, &idx);
+        if (!s) {
+            ipc_unlock(lfd);
+            return first ? -EINVAL : -EIDRM;
+        }
+        first = 0;
+
+        int need_wake = sem_prune_undo(s, pid);
+        int32_t tmp[IPC_MAX_NSEMS];
+        int32_t udelta[IPC_MAX_NSEMS];
+        uint8_t touched[IPC_MAX_NSEMS];
+        for (uint16_t i = 0; i < s->nsems; i++) {
+            tmp[i] = s->val[i];
+            udelta[i] = 0;
+            touched[i] = 0;
+        }
+
+        long err = 0;
+        for (size_t i = 0; i < nsops; i++) {
+            if (ops[i].sem_num >= s->nsems) { err = -EFBIG; break; }
+        }
+        int block = 0, blk_num = 0, blk_neg = 0, has_undo = 0;
+        for (size_t i = 0; err == 0 && i < nsops; i++) {
+            uint16_t n = ops[i].sem_num;
+            int32_t op = ops[i].sem_op;
+            if (op < 0) {
+                if (tmp[n] + op < 0) {
+                    if (ops[i].sem_flg & IPC_NOWAIT) err = -EAGAIN;
+                    else { block = 1; blk_num = n; blk_neg = 1; }
+                    break;
+                }
+                tmp[n] += op;
+                touched[n] = 1;
+            } else if (op == 0) {
+                if (tmp[n] != 0) {
+                    if (ops[i].sem_flg & IPC_NOWAIT) err = -EAGAIN;
+                    else { block = 1; blk_num = n; blk_neg = 0; }
+                    break;
+                }
+            } else {
+                if (tmp[n] + op > SEMVMX) { err = -ERANGE; break; }
+                tmp[n] += op;
+                touched[n] = 1;
+            }
+            if ((ops[i].sem_flg & SEM_UNDO) && op != 0) {
+                udelta[n] -= op;
+                has_undo = 1;
+            }
+        }
+
+        if (err == 0 && !block && has_undo) {
+            int need_slots = 0, free_slots = 0;
+            for (int i = 0; i < IPC_MAX_UNDO; i++) if (s->undo[i].pid <= 0) free_slots++;
+            for (uint16_t n = 0; n < s->nsems; n++) {
+                if (udelta[n] == 0) continue;
+                int32_t cur_adj = 0;
+                int found = 0;
+                for (int i = 0; i < IPC_MAX_UNDO; i++) {
+                    if (s->undo[i].pid == pid && s->undo[i].sem_num == (int16_t)n) {
+                        cur_adj = s->undo[i].adj;
+                        found = 1;
+                        break;
+                    }
+                }
+                int32_t na = cur_adj + udelta[n];
+                if (na < -SEMVMX || na > SEMVMX) { err = -ERANGE; break; }
+                if (!found && na != 0) need_slots++;
+            }
+            if (err == 0 && need_slots > free_slots) err = -ENOSPC;
+        }
+
+        uint32_t *seqp = &s->seq;
+        if (err == 0 && !block) {
+            if (has_undo) {
+                for (uint16_t n = 0; n < s->nsems; n++) {
+                    if (udelta[n] == 0) continue;
+                    int pos = -1, free_p = -1;
+                    for (int i = 0; i < IPC_MAX_UNDO; i++) {
+                        if (s->undo[i].pid == pid && s->undo[i].sem_num == (int16_t)n) { pos = i; break; }
+                        if (s->undo[i].pid <= 0 && free_p < 0) free_p = i;
+                    }
+                    int32_t na = (pos >= 0 ? s->undo[pos].adj : 0) + udelta[n];
+                    if (na == 0) {
+                        if (pos >= 0) s->undo[pos].pid = 0;
+                    } else {
+                        int dst = pos >= 0 ? pos : free_p;
+                        s->undo[dst].pid = pid;
+                        s->undo[dst].sem_num = (int16_t)n;
+                        s->undo[dst].adj = (int16_t)na;
+                    }
+                }
+            }
+            int changed = 0;
+            for (uint16_t n = 0; n < s->nsems; n++) {
+                if (touched[n]) {
+                    if ((uint16_t)tmp[n] != s->val[n]) changed = 1;
+                    s->val[n] = (uint16_t)tmp[n];
+                    s->pid[n] = pid;
+                }
+            }
+            s->otime = ipc_now_sec();
+            if (changed) {
+                __atomic_add_fetch(seqp, 1U, __ATOMIC_RELEASE);
+                need_wake = 1;
+            }
+            ipc_unlock(lfd);
+            if (need_wake) (void)sc6(__NR_futex, (long)seqp, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
+            return 0;
+        }
+
+        if (err != 0) {
+            ipc_unlock(lfd);
+            if (need_wake) (void)sc6(__NR_futex, (long)seqp, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
+            return err;
+        }
+
+        /* Cap each futex sleep to 100 ms so a SIGKILLed holder's SEM_UNDO is pruned promptly */
+        uint64_t slice_ns = 100000000ULL;
+        if (has_dl) {
+            uint64_t now_ns = ipc_now_mono_ns();
+            if (now_ns >= dl_ns) {
+                ipc_unlock(lfd);
+                if (need_wake) (void)sc6(__NR_futex, (long)seqp, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
+                return -EAGAIN;
+            }
+            if (dl_ns - now_ns < slice_ns) slice_ns = dl_ns - now_ns;
+        }
+        uint32_t seq = __atomic_load_n(seqp, __ATOMIC_ACQUIRE);
+        if (blk_neg) s->ncnt[blk_num]++; else s->zcnt[blk_num]++;
+        wait_idx = idx; wait_num = blk_num; wait_neg = blk_neg; wait_gen = s->gen;
+        ipc_unlock(lfd);
+        if (need_wake) (void)sc6(__NR_futex, (long)seqp, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
+
+        struct k_timespec rem = { (long)(slice_ns / 1000000000ULL), (long)(slice_ns % 1000000000ULL) };
+        long fr = sc6(__NR_futex, (long)seqp, FUTEX_WAIT, (long)seq, (long)&rem, 0, 0);
+        if (fr == -EINTR) {
+            int lfd2 = ipc_lock(pbuf, 0);
+            if (lfd2 >= 0) {
+                struct ipc_sem *ws = &g_ipc_state->sem[wait_idx];
+                if (ws->in_use && ws->gen == wait_gen) {
+                    if (wait_neg && ws->ncnt[wait_num] > 0) ws->ncnt[wait_num]--;
+                    if (!wait_neg && ws->zcnt[wait_num] > 0) ws->zcnt[wait_num]--;
+                }
+                ipc_unlock(lfd2);
+            }
+            return -EINTR;
+        }
+    }
+}
+
+static void __attribute__((noinline)) sysv_on_exec(void) {
+    /* Detach shm accounting (unmap_guest_memory drops VMAs next); keep SEM_UNDO per POSIX execve semantics */
+    if (__atomic_load_n(&g_ipc_state, __ATOMIC_ACQUIRE)) {
+        char pbuf[PATH_MAX_LEN];
+        int lfd = ipc_lock(pbuf, 0);
+        if (lfd >= 0) {
+            int32_t pid = (int32_t)sc0(__NR_getpid);
+            for (int i = 0; i < IPC_MAX_SHM; i++) {
+                struct ipc_shm *s = &g_ipc_state->shm[i];
+                if (s->in_use == 0) continue;
+                int removed = 0;
+                for (int j = 0; j < IPC_MAX_SHM_ATT; j++) {
+                    if (s->att[j].pid == pid && s->att[j].cnt > 0) {
+                        s->att[j].pid = 0;
+                        s->att[j].cnt = 0;
+                        removed = 1;
+                    }
+                }
+                if (removed) {
+                    s->dtime = ipc_now_sec();
+                    s->lpid = pid;
+                    shm_maybe_reap(s, i, pid, pbuf);
+                }
+            }
+            ipc_unlock(lfd);
+        }
+        __atomic_store_n(&g_ipc_state, NULL, __ATOMIC_RELEASE);
+    }
+    memset(g_shm_maps, 0, sizeof(g_shm_maps));
+}
+
+/* Android 11+ SELinux denies AF_NETLINK RTM_GETLINK dumps (EACCES) to hide MAC addresses,
+ * causing glibc if_nameindex() to return NULL (crashing callers like WPS libkccservice.so) and
+ * getifaddrs() to spin retrying if RTM_GETADDR returns an ifindex absent from RTM_GETLINK.
+ * Mirror Bionic's ifaddrs approach: collect ifindexes from RTM_GETADDR + SIOCGIFNAME/SIOCGIFFLAGS
+ * (no IFLA_ADDRESS / MAC) and synthesize RTM_NEWLINK + NLMSG_DONE when the kernel denies it.
+ * shortcut: covers sendto(addrlen=12)+recvmsg dumps (glibc); extend to sendmsg/recvfrom if needed. */
+#define NL_PENDING_MAX 8
+static struct { uint64_t key; uint32_t seq; uint32_t nl_pid; } g_nl_pending[NL_PENDING_MAX];
+static int g_nl_pending_cnt;
+
+static void nl_pending_put(uint32_t pid, int fd, uint32_t seq, uint32_t nl_pid) {
+    if (fd < 0) return;
+    uint64_t want = ((uint64_t)pid << 32) | (uint32_t)fd;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < NL_PENDING_MAX; i++) {
+            uint64_t cur = __atomic_load_n(&g_nl_pending[i].key, __ATOMIC_ACQUIRE);
+            int ok = (pass == 0) ? (cur == want || cur == 0) : (cur != 1 && (uint32_t)(cur >> 32) != pid);
+            if (!ok) continue;
+            if (__atomic_compare_exchange_n(&g_nl_pending[i].key, &cur, 1ULL, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                g_nl_pending[i].seq = seq;
+                g_nl_pending[i].nl_pid = nl_pid;
+                __atomic_store_n(&g_nl_pending[i].key, want, __ATOMIC_RELEASE);
+                if (cur == 0) __atomic_add_fetch(&g_nl_pending_cnt, 1, __ATOMIC_RELEASE);
+                return;
+            }
+        }
+    }
+}
+
+static int nl_pending_take(uint32_t pid, int fd, int peek, uint32_t *seq, uint32_t *nl_pid) {
+    if (fd < 0 || __atomic_load_n(&g_nl_pending_cnt, __ATOMIC_ACQUIRE) <= 0) return 0;
+    uint64_t want = ((uint64_t)pid << 32) | (uint32_t)fd;
+    for (int i = 0; i < NL_PENDING_MAX; i++) {
+        uint64_t cur = __atomic_load_n(&g_nl_pending[i].key, __ATOMIC_ACQUIRE);
+        if (cur != want) continue;
+        if (__atomic_compare_exchange_n(&g_nl_pending[i].key, &cur, 1ULL, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            *seq = g_nl_pending[i].seq;
+            *nl_pid = g_nl_pending[i].nl_pid;
+            __atomic_store_n(&g_nl_pending[i].key, peek ? want : 0ULL, __ATOMIC_RELEASE);
+            if (!peek) __atomic_sub_fetch(&g_nl_pending_cnt, 1, __ATOMIC_RELEASE);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void nl_pending_reset(void) {
+    memset(g_nl_pending, 0, sizeof(g_nl_pending));
+    __atomic_store_n(&g_nl_pending_cnt, 0, __ATOMIC_RELEASE);
+}
+
+static long __attribute__((noinline)) handle_sendto_nl(long fd, const void *buf, size_t len,
+                                                       long flags, const void *addr, long addrlen) {
+    long ret = sc6(__NR_sendto, fd, (long)buf, (long)len, flags, (long)addr, addrlen);
+    if (ret == -EACCES && buf && len >= sizeof(struct k_nlmsghdr) && addr && addrlen == 12) {
+        struct k_sockaddr_nl dst;
+        struct k_nlmsghdr nh;
+        memcpy(&dst, addr, sizeof(dst));
+        memcpy(&nh, buf, sizeof(nh));
+        if (dst.nl_family == K_AF_NETLINK && nh.nlmsg_type == K_RTM_GETLINK &&
+            (nh.nlmsg_flags & K_NLM_F_REQUEST) && (nh.nlmsg_flags & 0x300U) == 0x300U) {
+            struct k_sockaddr_nl local;
+            uint32_t llen = sizeof(local);
+            memset(&local, 0, sizeof(local));
+            if (sc3(__NR_getsockname, fd, (long)&local, (long)&llen) == 0 &&
+                llen >= 12 && local.nl_family == K_AF_NETLINK) {
+                uint32_t pid = (uint32_t)sc0(__NR_getpid);
+                uint32_t npid = local.nl_pid;
+                if (npid == 0 && __atomic_load_n(&g_nl_bind_denied, __ATOMIC_ACQUIRE)) npid = pid;
+                nl_pending_put(pid, (int)fd, nh.nlmsg_seq, npid);
+                return (long)len;
+            }
+        }
+    }
+    return ret;
+}
+
+static int nl_add_idx(int32_t *idxs, int n, int cap, int32_t v) {
+    if (v <= 0) return n;
+    for (int i = 0; i < n; i++) if (idxs[i] == v) return n;
+    if (n < cap) idxs[n++] = v;
+    return n;
+}
+
+static size_t nl_build_links(uint8_t *out, size_t cap, uint32_t seq, uint32_t nl_pid) {
+    int32_t idxs[64];
+    int nidx = 0;
+    nidx = nl_add_idx(idxs, nidx, 64, 1); /* always include loopback */
+
+    int nfd = (int)sc3(__NR_socket, K_AF_NETLINK, 3 /* SOCK_RAW */ | 02000000 /* SOCK_CLOEXEC */, 0);
+    if (nfd >= 0) {
+        struct { struct k_nlmsghdr nh; uint8_t family, pad[3]; } req;
+        memset(&req, 0, sizeof(req));
+        req.nh.nlmsg_len = sizeof(req);
+        req.nh.nlmsg_type = K_RTM_GETADDR;
+        req.nh.nlmsg_flags = K_NLM_F_REQUEST | 0x300U;
+        req.nh.nlmsg_seq = 1;
+        struct k_sockaddr_nl dst = { K_AF_NETLINK, 0, 0, 0 };
+        if (sc6(__NR_sendto, nfd, (long)&req, (long)sizeof(req), 0, (long)&dst, (long)sizeof(dst)) > 0) {
+            uint8_t rbuf[4096];
+            for (int iter = 0; iter < 32; iter++) {
+                long nr = sc6(__NR_recvfrom, nfd, (long)rbuf, (long)sizeof(rbuf), 0, 0, 0);
+                if (nr <= 0) break;
+                size_t off = 0;
+                int done = 0;
+                while (off + sizeof(struct k_nlmsghdr) <= (size_t)nr) {
+                    struct k_nlmsghdr h;
+                    memcpy(&h, rbuf + off, sizeof(h));
+                    if (h.nlmsg_len < sizeof(h) || h.nlmsg_len > (size_t)nr - off) break;
+                    if (h.nlmsg_type == K_RTM_NEWADDR && h.nlmsg_len >= sizeof(h) + 8) {
+                        int32_t ifi = 0;
+                        memcpy(&ifi, rbuf + off + sizeof(h) + 4, 4); /* ifaddrmsg.ifa_index */
+                        nidx = nl_add_idx(idxs, nidx, 64, ifi);
+                    } else if (h.nlmsg_type == K_NLMSG_DONE || h.nlmsg_type == K_NLMSG_ERROR) {
+                        done = 1;
+                        break;
+                    }
+                    size_t step = (h.nlmsg_len + 3U) & ~3U;
+                    if (step == 0 || step > (size_t)nr - off) break;
+                    off += step;
+                }
+                if (done) break;
+            }
+        }
+        sc1(__NR_close, nfd);
+    }
+
+    int sfd = (int)sc3(__NR_socket, 2 /* AF_INET */, 2 /* SOCK_DGRAM */ | 02000000 /* SOCK_CLOEXEC */, 0);
+    size_t pos = 0;
+    for (int i = 0; i < nidx; i++) {
+        char ifname[16];
+        uint32_t ifflags = (idxs[i] == 1) ? 0x49U : 0U;
+        ifname[0] = '\0';
+        if (sfd >= 0) {
+            uint8_t ifr[40];
+            memset(ifr, 0, sizeof(ifr));
+            memcpy(ifr + 16, &idxs[i], 4);
+            if (sc3(__NR_ioctl, sfd, K_SIOCGIFNAME, (long)ifr) == 0) {
+                memcpy(ifname, ifr, 15);
+                ifname[15] = '\0';
+                if (sc3(__NR_ioctl, sfd, K_SIOCGIFFLAGS, (long)ifr) == 0) {
+                    uint16_t fl16 = 0;
+                    memcpy(&fl16, ifr + 16, 2);
+                    ifflags = fl16;
+                }
+            }
+        }
+        if (ifname[0] == '\0') {
+            if (idxs[i] != 1) continue;
+            ifname[0] = 'l'; ifname[1] = 'o'; ifname[2] = '\0';
+        }
+        size_t nlen = c_strlen(ifname) + 1;
+        size_t rta_len = sizeof(struct k_rtattr) + nlen;
+        size_t rta_pad = (rta_len + 3U) & ~3U;
+        size_t msg_len = sizeof(struct k_nlmsghdr) + sizeof(struct k_ifinfomsg) + rta_pad;
+        if (pos + msg_len + sizeof(struct k_nlmsghdr) + 4 > cap) break;
+        memset(out + pos, 0, msg_len);
+        struct k_nlmsghdr nh = { (uint32_t)msg_len, K_RTM_NEWLINK, K_NLM_F_MULTI, seq, nl_pid };
+        struct k_ifinfomsg ifi = { 0, 0, (uint16_t)((ifflags & 0x8U) ? K_ARPHRD_LOOPBACK : 1),
+                                   idxs[i], ifflags, 0 };
+        struct k_rtattr rta = { (uint16_t)rta_len, K_IFLA_IFNAME };
+        memcpy(out + pos, &nh, sizeof(nh));
+        memcpy(out + pos + sizeof(nh), &ifi, sizeof(ifi));
+        memcpy(out + pos + sizeof(nh) + sizeof(ifi), &rta, sizeof(rta));
+        memcpy(out + pos + sizeof(nh) + sizeof(ifi) + sizeof(rta), ifname, nlen);
+        pos += msg_len;
+    }
+    if (sfd >= 0) sc1(__NR_close, sfd);
+
+    size_t done_len = sizeof(struct k_nlmsghdr) + 4;
+    if (pos + done_len <= cap) {
+        struct k_nlmsghdr nh2 = { (uint32_t)done_len, K_NLMSG_DONE, K_NLM_F_MULTI, seq, nl_pid };
+        int32_t z = 0;
+        memcpy(out + pos, &nh2, sizeof(nh2));
+        memcpy(out + pos + sizeof(nh2), &z, 4);
+        pos += done_len;
+    }
+    return pos;
+}
+
+static long __attribute__((noinline)) try_recvmsg_nl(long fd, struct k_msghdr *msg, long flags, char *pbuf) {
+    if (__atomic_load_n(&g_nl_pending_cnt, __ATOMIC_ACQUIRE) <= 0) return -1;
+    uint32_t seq = 0, nl_pid = 0;
+    uint32_t pid = (uint32_t)sc0(__NR_getpid);
+    int peek = ((int)flags & K_MSG_PEEK) != 0;
+    if (!nl_pending_take(pid, (int)fd, peek, &seq, &nl_pid)) return -1;
+    struct k_sockaddr_nl local;
+    uint32_t llen = sizeof(local);
+    memset(&local, 0, sizeof(local));
+    if (sc3(__NR_getsockname, fd, (long)&local, (long)&llen) != 0 ||
+        llen < 12 || local.nl_family != K_AF_NETLINK) {
+        if (peek) (void)nl_pending_take(pid, (int)fd, 0, &seq, &nl_pid);
+        return -1;
+    }
+    const uint8_t *src = (const uint8_t *)pbuf;
+    size_t total = nl_build_links((uint8_t *)pbuf, PATH_MAX_LEN, seq, nl_pid);
+    size_t rem = total, copied = 0;
+    if (msg && msg->msg_iov && msg->msg_iovlen > 0) {
+        const struct k_iovec *iov = (const struct k_iovec *)msg->msg_iov;
+        for (uint64_t i = 0; i < msg->msg_iovlen && rem > 0; i++) {
+            size_t n = iov[i].iov_len < rem ? iov[i].iov_len : rem;
+            if (n > 0 && iov[i].iov_base) memcpy(iov[i].iov_base, src + copied, n);
+            copied += n;
+            rem -= n;
+        }
+    }
+    if (msg) {
+        if (msg->msg_name && msg->msg_namelen >= 12) {
+            struct k_sockaddr_nl from;
+            memset(&from, 0, sizeof(from));
+            from.nl_family = K_AF_NETLINK;
+            memcpy(msg->msg_name, &from, sizeof(from));
+            msg->msg_namelen = sizeof(from);
+        }
+        msg->msg_controllen = 0;
+        msg->msg_flags = rem > 0 ? K_MSG_TRUNC : 0;
+    }
+    return (((uint32_t)flags & K_MSG_TRUNC) != 0) ? (long)total : (long)copied;
+}
+
 /* --- Userspace ELF64 loader --- */
 
 struct loaded_elf {
@@ -1243,6 +2565,8 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     if (unmap_old) {
         if (committed) *committed = 1;
         dethread_siblings();
+        sysv_on_exec();
+        nl_pending_reset();
         unmap_guest_memory();
         close_cloexec_fds();
         reset_guest_signals();
@@ -1396,6 +2720,19 @@ static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t buf
 }
 
 static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long addrlen, char *hpath) {
+    if (nr == __NR_bind && addr && addrlen == 12 && addr->sa_family == K_AF_NETLINK) {
+        long r = sc3(__NR_bind, fd, (long)addr, addrlen);
+        if (r == -EACCES) {
+            struct k_sockaddr_nl sa;
+            memcpy(&sa, addr, sizeof(sa));
+            /* Android 11+ SELinux denies anonymous netlink_route bind (Bionic skips bind and relies on sendto auto-bind) */
+            if (sa.nl_pid == 0 && sa.nl_groups == 0) {
+                __atomic_store_n(&g_nl_bind_denied, 1, __ATOMIC_RELEASE);
+                return 0;
+            }
+        }
+        return r;
+    }
     if (addr && addrlen > (long)sizeof(sa_family_t) && addr->sa_family == AF_UNIX) {
         const struct sockaddr_un *un = (const struct sockaddr_un *)addr;
         size_t path_cap = (size_t)addrlen - offsetof(struct sockaddr_un, sun_path);
@@ -1502,7 +2839,9 @@ static long handle_sendmsg(long fd, const struct k_msghdr *msg, long flags) {
     return sc3(__NR_sendmsg, fd, (long)&nm, flags);
 }
 
-static long handle_recvmsg(long fd, struct k_msghdr *msg, long flags) {
+static long handle_recvmsg(long fd, struct k_msghdr *msg, long flags, char *pbuf) {
+    long nl_ret = try_recvmsg_nl(fd, msg, flags, pbuf);
+    if (nl_ret >= 0) return nl_ret;
     long ret = sc3(__NR_recvmsg, fd, (long)msg, flags);
     if (ret < 0 || !g_fake_root || !msg || !msg->msg_control ||
         msg->msg_controllen < sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
@@ -2035,11 +3374,29 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
     case __NR_bind:
         ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1);
         break;
+    case __NR_sendto:
+        ret = handle_sendto_nl(a1, (const void *)a2, (size_t)a3, a4, (const void *)a5, a6);
+        break;
     case __NR_sendmsg:
         ret = handle_sendmsg(a1, (const struct k_msghdr *)a2, a3);
         break;
     case __NR_recvmsg:
-        ret = handle_recvmsg(a1, (struct k_msghdr *)a2, a3);
+        ret = handle_recvmsg(a1, (struct k_msghdr *)a2, a3, p1);
+        break;
+    case __NR_getsockname:
+        ret = sc3(__NR_getsockname, a1, a2, a3);
+        if (ret == 0 && a2 && a3 && __atomic_load_n(&g_nl_bind_denied, __ATOMIC_ACQUIRE)) {
+            uint32_t alen = *(uint32_t *)a3;
+            if (alen >= 12) {
+                struct k_sockaddr_nl sa;
+                memcpy(&sa, (const void *)a2, sizeof(sa));
+                if (sa.nl_family == K_AF_NETLINK && sa.nl_pid == 0) {
+                    /* Match kernel's auto-bind nl_pid assigned on the first sendto() */
+                    sa.nl_pid = (uint32_t)sc0(__NR_getpid);
+                    memcpy((void *)a2, &sa, sizeof(sa));
+                }
+            }
+        }
         break;
     case __NR_getsockopt:
         ret = sc5(__NR_getsockopt, a1, a2, a3, a4, a5);
@@ -2316,6 +3673,32 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         }
         break;
 #endif
+    case __NR_shmget:
+        ret = handle_shmget((int32_t)a1, (size_t)a2, (int)a3, p1);
+        break;
+    case __NR_shmat:
+        ret = handle_shmat((int32_t)a1, (uintptr_t)a2, (int)a3, p1);
+        break;
+    case __NR_shmdt:
+        ret = handle_shmdt((uintptr_t)a1, p1);
+        break;
+    case __NR_shmctl:
+        ret = handle_shmctl((int32_t)a1, (int)a2, (void *)a3, p1);
+        break;
+    case __NR_semget:
+        ret = handle_semget((int32_t)a1, (int)a2, (int)a3, p1);
+        break;
+    case __NR_semctl:
+        ret = handle_semctl((int32_t)a1, (int)a2, (int)a3, (unsigned long)a4, p1);
+        break;
+    case __NR_semop:
+        ret = handle_semtimedop((int32_t)a1, (const struct sembuf *)a2, (size_t)a3, NULL, p1);
+        break;
+    case __NR_semtimedop:
+        ret = handle_semtimedop((int32_t)a1, (const struct sembuf *)a2, (size_t)a3,
+                                (const struct k_timespec *)a4, p1);
+        break;
+
     /* Harmless syscalls that Android Zygote seccomp may trap with RET_TRAP (higher priority than our RET_ERRNO) */
     case __NR_rseq:
     case __NR_clone3:
@@ -2466,10 +3849,15 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 /* Tiny wrapper so sibling threads killed during execve() exit using minimal stack space */
 static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     uint64_t owner = __atomic_load_n(&g_dethread_owner, __ATOMIC_ACQUIRE);
-    if (__builtin_expect(owner != 0, 0) &&
-        (uint32_t)sc0(__NR_getpid) == (uint32_t)(owner >> 32) &&
-        (uint32_t)sc0(__NR_gettid) != (uint32_t)owner) {
-        sc1(__NR_exit, 0);
+    if (__builtin_expect(owner != 0, 0)) {
+        uint32_t cur_pid = (uint32_t)sc0(__NR_getpid);
+        uint32_t cur_tid = (uint32_t)sc0(__NR_gettid);
+        if (cur_pid == (uint32_t)(owner >> 32) && cur_tid != (uint32_t)owner) {
+            uint64_t self_id = ((uint64_t)cur_pid << 32) | cur_tid;
+            /* Let a sibling finish its brief IPC metadata lock before exiting */
+            if (__atomic_load_n(&g_ipc_owner, __ATOMIC_ACQUIRE) == self_id) return;
+            sc1(__NR_exit, 0);
+        }
     }
     if (__builtin_expect(info && info->si_code != SYS_SECCOMP, 0)) return;
     sigsys_dispatch(sig, info, ucontext);
@@ -2597,7 +3985,7 @@ static void install_seccomp_and_sigsys(void) {
         __NR_chdir, __NR_chroot, __NR_getcwd, __NR_statfs, __NR_inotify_add_watch,
         __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr,
         __NR_setxattr, __NR_lsetxattr, __NR_removexattr, __NR_lremovexattr,
-        __NR_connect, __NR_bind,
+        __NR_connect, __NR_bind, __NR_getsockname,
         __NR_execve, __NR_execveat,
 #ifdef __NR_vfork
         __NR_vfork,
@@ -2607,7 +3995,10 @@ static void install_seccomp_and_sigsys(void) {
         __NR_getresuid, __NR_getresgid,
         __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
         __NR_setresuid, __NR_setresgid, __NR_getgroups, __NR_setgroups,
+        __NR_shmget, __NR_shmat, __NR_shmdt, __NR_shmctl,
+        __NR_semget, __NR_semop, __NR_semtimedop, __NR_semctl,
     };
+    _Static_assert(sizeof(trapped) / sizeof(trapped[0]) < 180, "BPF filter buffer overflow");
 
     uint32_t lo_hi = (uint32_t)(g_host_text_lo >> 32);
     uint32_t lo_lo = (uint32_t)g_host_text_lo;
@@ -2662,10 +4053,19 @@ static void install_seccomp_and_sigsys(void) {
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
 
     if (g_fake_root) {
-        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendmsg, 1, 0);
-        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_recvmsg, 0, 1);
+        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendmsg, 0, 1);
         f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
     }
+    /* Always trap recvmsg for synthetic AF_NETLINK RTM_GETLINK replies (and fake-root SCM_CREDENTIALS) */
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_recvmsg, 0, 1);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+
+    /* Trap sendto only when addrlen == sizeof(sockaddr_nl) (12) for Android RTM_GETLINK EACCES fallback */
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendto, 0, 4);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[5]));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 12, 1, 0);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
 
     /* Trap clone only when CLONE_VFORK is set */
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4);
@@ -2907,6 +4307,7 @@ void c_main(unsigned long *init_sp) {
     g_rootfs_len = (size_t)rr;
     long cr = sc1(__NR_chdir, (long)g_rootfs);
     if (cr < 0) die("chdir(rootfs) failed", cr);
+    init_ipc_dir();
 
     /* Provide clean default guest env and strip Android/host-path variables (e.g. Zygote TMPDIR) */
     char *guest_env[1024];

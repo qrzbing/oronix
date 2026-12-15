@@ -34,6 +34,8 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
@@ -41,7 +43,10 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -335,6 +340,115 @@ int main(int argc, char **argv) {
     assert(posix_spawn(&pid, "/tmp/run_shebang", NULL, NULL, sargv, environ) == 0);
     assert(waitpid(pid, &status, 0) == pid);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+    /* 6b. SysV IPC (shm/sem) cross-process sharing, SHM_DEST attach, SEM_UNDO on SIGKILL, EIDRM */
+    {
+        key_t sk = 0x123456;
+        assert(shmget(sk, 4096, 0600) == -1 && errno == ENOENT);
+        int shmid = shmget(sk, 100, IPC_CREAT | IPC_EXCL | 0600);
+        assert(shmid >= 0);
+        assert(shmget(sk, 100, IPC_CREAT | IPC_EXCL | 0600) == -1 && errno == EEXIST);
+        assert(shmget(sk, 0, 0600) == shmid);
+        char *sm = shmat(shmid, NULL, 0);
+        assert(sm != (void *)-1);
+        strcpy(sm, "sysv-ok");
+        struct shmid_ds sds;
+        assert(shmctl(shmid, IPC_STAT, &sds) == 0 && sds.shm_segsz == 100 && sds.shm_nattch == 1);
+        /* Mark IPC_RMID while attached; another process must still be able to shmat (XShm pattern) */
+        assert(shmctl(shmid, IPC_RMID, NULL) == 0);
+        assert(shmget(sk, 0, 0600) == -1 && errno == ENOENT);
+        pid_t sp = fork();
+        if (sp == 0) {
+            char *cm = shmat(shmid, NULL, SHM_RDONLY);
+            assert(cm != (void *)-1 && strcmp(cm, "sysv-ok") == 0);
+            struct shmid_ds cds;
+            assert(shmctl(shmid, IPC_STAT, &cds) == 0 && cds.shm_nattch == 2);
+            assert(shmdt(cm) == 0);
+            _exit(0);
+        }
+        int sst = 0;
+        assert(sp > 0 && waitpid(sp, &sst, 0) == sp && WIFEXITED(sst) && WEXITSTATUS(sst) == 0);
+        assert(shmctl(shmid, IPC_STAT, &sds) == 0 && sds.shm_nattch == 1);
+        /* Attach in child and execve() to verify sysv_on_exec detaches accounting */
+        pid_t ep = fork();
+        if (ep == 0) {
+            char *em = shmat(shmid, NULL, 0);
+            assert(em != (void *)-1);
+            char *a[] = { "/bin/guest_check", "--uid", NULL };
+            execv("/bin/guest_check", a);
+            _exit(127);
+        }
+        assert(ep > 0 && waitpid(ep, &sst, 0) == ep && WIFEXITED(sst) && WEXITSTATUS(sst) == 0);
+        assert(shmctl(shmid, IPC_STAT, &sds) == 0 && sds.shm_nattch == 1);
+        assert(shmdt(sm) == 0);
+        assert(shmctl(shmid, IPC_STAT, &sds) == -1 && errno == EINVAL);
+
+        int semid = semget(IPC_PRIVATE, 2, IPC_CREAT | 0600);
+        assert(semid >= 0);
+        unsigned short initv[2] = { 1, 0 }, gotv[2] = { 0, 0 };
+        union { int val; struct semid_ds *buf; unsigned short *array; } su;
+        su.array = initv;
+        assert(semctl(semid, 0, SETALL, su) == 0);
+        su.array = gotv;
+        assert(semctl(semid, 0, GETALL, su) == 0 && gotv[0] == 1 && gotv[1] == 0);
+        struct semid_ds semds;
+        su.buf = &semds;
+        assert(semctl(semid, 0, IPC_STAT, su) == 0 && semds.sem_nsems == 2);
+
+        struct sembuf dec_nowait = { 1, -1, IPC_NOWAIT };
+        assert(semop(semid, &dec_nowait, 1) == -1 && errno == EAGAIN);
+        struct sembuf dec_wait = { 1, -1, 0 };
+        struct timespec short_to = { 0, 30000000L };
+        assert(semtimedop(semid, &dec_wait, 1, &short_to) == -1 && errno == EAGAIN);
+
+        /* Cross-process wake via semop */
+        pid_t wp = fork();
+        if (wp == 0) {
+            struct timespec sl = { 0, 20000000L };
+            nanosleep(&sl, NULL);
+            struct sembuf inc = { 1, 1, 0 };
+            assert(semop(semid, &inc, 1) == 0);
+            _exit(0);
+        }
+        assert(wp > 0 && semop(semid, &dec_wait, 1) == 0);
+        assert(waitpid(wp, &sst, 0) == wp && WIFEXITED(sst) && WEXITSTATUS(sst) == 0);
+
+        /* SEM_UNDO recovery after SIGKILL */
+        pid_t kp = fork();
+        if (kp == 0) {
+            struct sembuf lock_undo = { 0, -1, SEM_UNDO };
+            struct sembuf ready = { 1, 1, 0 };
+            assert(semop(semid, &lock_undo, 1) == 0);
+            assert(semop(semid, &ready, 1) == 0);
+            for (;;) pause();
+        }
+        assert(kp > 0 && semop(semid, &dec_wait, 1) == 0);
+        assert(semctl(semid, 0, GETVAL) == 0);
+        assert(kill(kp, SIGKILL) == 0);
+        assert(waitpid(kp, &sst, 0) == kp);
+        struct sembuf lock0 = { 0, -1, 0 };
+        struct timespec undo_to = { 1, 0 };
+        assert(semtimedop(semid, &lock0, 1, &undo_to) == 0);
+
+        /* IPC_RMID wakes blocked waiter with EIDRM */
+        pid_t rp = fork();
+        if (rp == 0) {
+            struct sembuf w0 = { 0, -1, 0 };
+            int rc = semop(semid, &w0, 1);
+            _exit((rc == -1 && errno == EIDRM) ? 0 : 1);
+        }
+        struct timespec sl2 = { 0, 25000000L };
+        nanosleep(&sl2, NULL);
+        assert(semctl(semid, 0, IPC_RMID) == 0);
+        assert(rp > 0 && waitpid(rp, &sst, 0) == rp && WIFEXITED(sst) && WEXITSTATUS(sst) == 0);
+
+        struct if_nameindex *ni = if_nameindex();
+        assert(ni != NULL);
+        if_freenameindex(ni);
+        struct ifaddrs *ifa = NULL;
+        assert(getifaddrs(&ifa) == 0);
+        if (ifa) freeifaddrs(ifa);
+    }
 
     /* 7. Syscall micro-benchmark: untrapped hot path (getpid) vs trapped path (access) */
     struct timespec t0, t1, t2;

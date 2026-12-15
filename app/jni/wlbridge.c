@@ -471,7 +471,7 @@ static const char MIN_XKB_KEYMAP[] =
 /* Pending callbacks emitted after dropping g_lock */
 enum cb_kind {
     CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4,
-    CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7,
+    CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7, CB_POPUP_RAISE = 12,
     CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
 };
 struct java_cb {
@@ -489,7 +489,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static JavaVM *g_jvm;
 static jclass g_cls;
 static jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_vsync;
-static jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update;
+static jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 static jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
 
 static int g_running;
@@ -647,6 +647,9 @@ static void drain_cbs(JNIEnv *env) {
         case CB_POPUP_UPDATE:
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_update, (jint)local[i].win_id,
                                          (jint)local[i].i1, (jint)local[i].i2, (jint)local[i].i3, (jint)local[i].i4);
+            break;
+        case CB_POPUP_RAISE:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_raise, (jint)local[i].win_id);
             break;
         case CB_CLIP_SET: {
             jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);
@@ -1573,6 +1576,31 @@ static void place_axis(int32_t a, int32_t aw, int32_t sz, int32_t off,
     *out_sz = sz;
 }
 
+static void place_popup(struct wl_popup *p, const struct xdg_pos *pos) {
+    struct wl_win *w = &g_wins[p->win_idx];
+    int32_t s120 = w->scale120 > 0 ? w->scale120 : g_disp_scale120;
+    int32_t lim_w = phys_to_log(w->phys_w > 0 ? w->phys_w : g_disp_w, s120);
+    int32_t lim_h = phys_to_log(w->phys_h > 0 ? w->phys_h : g_disp_h, s120);
+    int32_t p_abs_x = 0, p_abs_y = 0;
+    if (p->parent_popup_idx >= 0 && g_popups[p->parent_popup_idx].in_use) {
+        p_abs_x = g_popups[p->parent_popup_idx].abs_x;
+        p_abs_y = g_popups[p->parent_popup_idx].abs_y;
+    }
+    int32_t abs_x = 0, abs_y = 0, lw = pos->w, lh = pos->h;
+    place_axis(pos->ax, pos->aw, pos->w, pos->ox, pos->anchor, pos->gravity,
+               pos->constraint, p_abs_x, lim_w, 1, &abs_x, &lw);
+    place_axis(pos->ay, pos->ah, pos->h, pos->oy, pos->anchor, pos->gravity,
+               pos->constraint, p_abs_y, lim_h, 0, &abs_y, &lh);
+    p->abs_x = abs_x; p->abs_y = abs_y;
+    p->rel_x = abs_x - p_abs_x;
+    p->rel_y = abs_y - p_abs_y;
+    p->log_w = lw; p->log_h = lh;
+    p->phys_x = log_to_phys(abs_x, s120);
+    p->phys_y = log_to_phys(abs_y, s120);
+    p->phys_w = log_to_phys(lw, s120); if (p->phys_w < 1) p->phys_w = 1;
+    p->phys_h = log_to_phys(lh, s120); if (p->phys_h < 1) p->phys_h = 1;
+}
+
 static void popup_release_held(struct wl_client *c, struct wl_popup *p) {
     if (!p->has_held) return;
     release_buf_if_live(c, p->held_buf_id, p->held_buf);
@@ -1626,14 +1654,23 @@ static int popup_is_ancestor_or_self(int pidx, int anc_idx) {
     return 0;
 }
 
-static int dismiss_win_grabbed_popups(int win_idx, int keep_pidx, int all) {
+static void send_popup_configure(struct wl_client *c, struct wl_popup *p) {
+    struct msg_buf pm = {.n = 0};
+    mb_i32(&pm, p->rel_x); mb_i32(&pm, p->rel_y);
+    mb_i32(&pm, p->log_w); mb_i32(&pm, p->log_h);
+    wl_send_raw(c, p->popup_obj_id, 0, pm.b, pm.n, -1); /* xdg_popup.configure */
+    struct msg_buf sm = {.n = 0};
+    mb_u32(&sm, next_serial());
+    wl_send_raw(c, p->xdg_surf_id, 0, sm.b, sm.n, -1); /* xdg_surface.configure */
+}
+
+static int dismiss_win_grabbed_popups(int win_idx, int keep_pidx) {
     int count = 0;
     for (;;) {
         int best = -1;
         for (int i = 0; i < MAX_POPUPS; i++) {
             struct wl_popup *p = &g_popups[i];
-            if (!p->in_use || p->win_idx != win_idx || p->done_sent) continue;
-            if (!all && !p->grabbed) continue;
+            if (!p->in_use || p->win_idx != win_idx || p->done_sent || !p->grabbed) continue;
             if (keep_pidx >= 0 && popup_is_ancestor_or_self(keep_pidx, i)) continue;
             if (best < 0 || p->order > g_popups[best].order) best = i;
         }
@@ -1642,6 +1679,43 @@ static int dismiss_win_grabbed_popups(int win_idx, int keep_pidx, int all) {
         count++;
     }
     return count;
+}
+
+/* Bring an occluded ungrabbed popup (and its descendants) to the front on tap/click. */
+static void raise_popup_if_occluded(int pidx) {
+    if (pidx < 0 || pidx >= MAX_POPUPS) return;
+    struct wl_popup *p = &g_popups[pidx];
+    if (!p->in_use || !p->mapped || p->done_sent || p->grabbed) return;
+    int wi = p->win_idx, occluded = 0;
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        struct wl_popup *q = &g_popups[i];
+        if (q->in_use && q->win_idx == wi && q->mapped && !q->done_sent
+            && q->order > p->order && !popup_is_ancestor_or_self(i, pidx)) {
+            occluded = 1;
+            break;
+        }
+    }
+    if (!occluded) return;
+    int list[MAX_POPUPS], n = 0;
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        struct wl_popup *q = &g_popups[i];
+        if (q->in_use && q->win_idx == wi && q->mapped && !q->done_sent
+            && popup_is_ancestor_or_self(i, pidx)) {
+            list[n++] = i;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        for (int j = i + 1; j < n; j++) {
+            if (g_popups[list[j]].order < g_popups[list[i]].order) {
+                int tmp = list[i]; list[i] = list[j]; list[j] = tmp;
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        struct wl_popup *q = &g_popups[list[i]];
+        q->order = g_popup_order++;
+        queue_cb(CB_POPUP_RAISE, q->popup_id, NULL, NULL);
+    }
 }
 
 static void destroy_popup(struct wl_popup *p, int notify_java) {
@@ -1825,6 +1899,14 @@ static void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
     mb_i32(&mm, g_disp_refresh_mhz);
     wl_send_raw(c, oid, 1, mm.b, mm.n, -1); /* mode */
 
+    if (ver >= 4) {
+        struct msg_buf nm = {.n = 0};
+        mb_str(&nm, "LGD-0");
+        wl_send_raw(c, oid, 4, nm.b, nm.n, -1); /* name */
+        struct msg_buf dm = {.n = 0};
+        mb_str(&dm, "LGD Android Display");
+        wl_send_raw(c, oid, 5, dm.b, dm.n, -1); /* description */
+    }
     if (ver >= 2) {
         struct msg_buf sm = {.n = 0};
         mb_i32(&sm, ceil_int_scale(g_disp_scale120));
@@ -2302,9 +2384,9 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             static const struct { uint32_t id; const char *name; uint32_t ver; } globs[] = {
                 { G_COMPOSITOR, "wl_compositor", 4 },
                 { G_SHM,        "wl_shm", 1 },
-                { G_XDG_BASE,   "xdg_wm_base", 2 },
+                { G_XDG_BASE,   "xdg_wm_base", 3 },
                 { G_SEAT,       "wl_seat", 5 },
-                { G_OUTPUT,     "wl_output", 3 },
+                { G_OUTPUT,     "wl_output", 4 },
                 { G_DECO_MGR,   "zxdg_decoration_manager_v1", 1 },
                 { G_SUBCOMP,    "wl_subcompositor", 1 },
                 { G_DATA_MGR,   "wl_data_device_manager", 3 },
@@ -2343,7 +2425,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                     wl_send_raw(c, nid, 0, &f1, 4, -1);
                 }
             } else if (name == G_XDG_BASE) {
-                obj_set(c, nid, OBJ_XDG_BASE, v, NULL, 0);
+                obj_set(c, nid, OBJ_XDG_BASE, v > 3 ? 3 : v, NULL, 0);
             } else if (name == G_SEAT) {
                 if (obj_set(c, nid, OBJ_SEAT, v, NULL, 0)) {
                     uint32_t caps = 1 | 2 | 4; /* pointer | keyboard | touch */
@@ -2355,7 +2437,8 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                     }
                 }
             } else if (name == G_OUTPUT) {
-                if (obj_set(c, nid, OBJ_OUTPUT, v, NULL, 0)) send_output_info(c, nid, v);
+                uint8_t ov = v > 4 ? 4 : v;
+                if (obj_set(c, nid, OBJ_OUTPUT, ov, NULL, 0)) send_output_info(c, nid, ov);
             } else if (name == G_DECO_MGR) {
                 obj_set(c, nid, OBJ_DECO_MGR, v, NULL, 0);
             } else if (name == G_SUBCOMP) {
@@ -2692,13 +2775,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                         if (c->objs[i].type == OBJ_OUTPUT) wl_send_raw(c, s->id, 0, &i, 4, -1);
                     }
                     send_frac_scale(c, s);
-                    struct msg_buf pm = {.n = 0};
-                    mb_i32(&pm, p->rel_x); mb_i32(&pm, p->rel_y);
-                    mb_i32(&pm, p->log_w); mb_i32(&pm, p->log_h);
-                    wl_send_raw(c, p->popup_obj_id, 0, pm.b, pm.n, -1); /* xdg_popup.configure */
-                    struct msg_buf sm = {.n = 0};
-                    mb_u32(&sm, next_serial());
-                    wl_send_raw(c, p->xdg_surf_id, 0, sm.b, sm.n, -1); /* xdg_surface.configure */
+                    send_popup_configure(c, p);
                     int wid = g_wins[p->win_idx].in_use ? g_wins[p->win_idx].win_id : 0;
                     if (wid > 0) {
                         queue_cb_ints(CB_POPUP_OPEN, p->popup_id, wid,
@@ -2788,7 +2865,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             if (!r.ok) return;
             struct xdg_pos *pos = calloc(1, sizeof(*pos));
             if (!pos) { send_error(c, 1, 2, "oom"); return; }
-            if (!obj_set(c, pid, OBJ_XDG_POS, 1, pos, 0)) free(pos);
+            if (!obj_set(c, pid, OBJ_XDG_POS, o->ver, pos, 0)) free(pos);
         } else if (op == 2) { /* get_xdg_surface(id, surface) */
             uint32_t xid = rd_u32(&r), sid = rd_u32(&r);
             struct wl_obj *so = obj_get(c, sid);
@@ -2827,6 +2904,11 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             } else if (op == 6) {
                 int32_t ox = rd_i32(&r), oy = rd_i32(&r);
                 if (r.ok) { pos->ox = ox; pos->oy = oy; }
+            } else if (op == 7) { /* set_reactive (v3) */
+            } else if (op == 8) { /* set_parent_size (v3) */
+                (void)rd_i32(&r); (void)rd_i32(&r);
+            } else if (op == 9) { /* set_parent_configure (v3) */
+                (void)rd_u32(&r);
             }
         }
         break;
@@ -2865,15 +2947,12 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             struct wl_surf *ps = (pxo && pxo->type == OBJ_XDG_SURFACE) ? (struct wl_surf *)pxo->ptr : NULL;
             struct xdg_pos *pos = (pso && pso->type == OBJ_XDG_POS) ? (struct xdg_pos *)pso->ptr : NULL;
             int wi = -1, ppi = -1;
-            int32_t p_abs_x = 0, p_abs_y = 0;
             if (ps) {
                 if (ps->win_idx >= 0 && g_wins[ps->win_idx].in_use) {
                     wi = ps->win_idx;
                 } else if (ps->popup_idx >= 0 && g_popups[ps->popup_idx].in_use && !g_popups[ps->popup_idx].done_sent) {
                     ppi = ps->popup_idx;
                     wi = g_popups[ppi].win_idx;
-                    p_abs_x = g_popups[ppi].abs_x;
-                    p_abs_y = g_popups[ppi].abs_y;
                 }
             }
             int pi = -1;
@@ -2885,15 +2964,6 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 wl_send_raw(c, pid, 1, NULL, 0, -1); /* xdg_popup.popup_done */
                 break;
             }
-            struct wl_win *w = &g_wins[wi];
-            int32_t s120 = w->scale120 > 0 ? w->scale120 : g_disp_scale120;
-            int32_t lim_w = phys_to_log(w->phys_w > 0 ? w->phys_w : g_disp_w, s120);
-            int32_t lim_h = phys_to_log(w->phys_h > 0 ? w->phys_h : g_disp_h, s120);
-            int32_t abs_x = 0, abs_y = 0, lw = pos->w, lh = pos->h;
-            place_axis(pos->ax, pos->aw, pos->w, pos->ox, pos->anchor, pos->gravity,
-                       pos->constraint, p_abs_x, lim_w, 1, &abs_x, &lw);
-            place_axis(pos->ay, pos->ah, pos->h, pos->oy, pos->anchor, pos->gravity,
-                       pos->constraint, p_abs_y, lim_h, 0, &abs_y, &lh);
             struct wl_popup *p = &g_popups[pi];
             memset(p, 0, sizeof(*p));
             p->in_use = 1;
@@ -2905,14 +2975,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             p->xdg_surf_id = oid;
             p->popup_obj_id = pid;
             p->order = g_popup_order++;
-            p->abs_x = abs_x; p->abs_y = abs_y;
-            p->rel_x = abs_x - p_abs_x;
-            p->rel_y = abs_y - p_abs_y;
-            p->log_w = lw; p->log_h = lh;
-            p->phys_x = log_to_phys(abs_x, s120);
-            p->phys_y = log_to_phys(abs_y, s120);
-            p->phys_w = log_to_phys(lw, s120); if (p->phys_w < 1) p->phys_w = 1;
-            p->phys_h = log_to_phys(lh, s120); if (p->phys_h < 1) p->phys_h = 1;
+            place_popup(p, pos);
             s->popup_idx = pi;
             s->has_role = 1;
             obj_set(c, pid, OBJ_XDG_POPUP, o->ver, p, (uint32_t)pi);
@@ -2941,6 +3004,21 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 } else {
                     dismiss_popup_tree((int)pi);
                 }
+            }
+        } else if (op == 2) { /* reposition(positioner, token) (v3) */
+            uint32_t pos_id = rd_u32(&r), token = rd_u32(&r);
+            struct wl_obj *pso = obj_get(c, pos_id);
+            struct xdg_pos *pos = (pso && pso->type == OBJ_XDG_POS) ? (struct xdg_pos *)pso->ptr : NULL;
+            if (!r.ok || !p || p->done_sent || !g_wins[p->win_idx].in_use) break;
+            if (!pos || pos->w <= 0 || pos->h <= 0) {
+                send_error(c, oid, 0, "invalid_positioner");
+                return;
+            }
+            place_popup(p, pos);
+            wl_send_raw(c, p->popup_obj_id, 2, &token, 4, -1); /* xdg_popup.repositioned */
+            send_popup_configure(c, p);
+            if (p->mapped) {
+                queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
             }
         }
         break;
@@ -3759,6 +3837,7 @@ Java_today_honkai_lgd_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring
         g_mid_popup_open   = (*env)->GetStaticMethodID(env, g_cls, "onPopupOpen",      "(IIIIII)V");
         g_mid_popup_close  = (*env)->GetStaticMethodID(env, g_cls, "onPopupClose",     "(I)V");
         g_mid_popup_update = (*env)->GetStaticMethodID(env, g_cls, "onPopupUpdate",    "(IIIII)V");
+        g_mid_popup_raise  = (*env)->GetStaticMethodID(env, g_cls, "onPopupRaise",     "(I)V");
         g_mid_clip_set     = (*env)->GetStaticMethodID(env, g_cls, "onGuestClipboard", "([B)V");
         g_mid_ime_state    = (*env)->GetStaticMethodID(env, g_cls, "onImeState",       "(IIII)V");
         g_mid_ime_surr     = (*env)->GetStaticMethodID(env, g_cls, "onImeSurrounding", "(I[BIII)V");
@@ -3949,7 +4028,9 @@ Java_today_honkai_lgd_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls,
     if (win) {
         int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
-        dismiss_win_grabbed_popups(wi, -1, 1);
+        /* Keep ungrabbed popups (e.g. xwayland-satellite dialogs): popup_done triggers XUnmapWindow,
+         * which can leave a Qt modal dialog invisibly stuck in QDialog::exec() across backgrounding. */
+        dismiss_win_grabbed_popups(wi, -1);
         if (c->in_use) detach_sub_tree(c, surf_get(c, win->surf_id), 0);
         wlgpu_win_detach(win->gpu);
         if (win->nw) {
@@ -3984,7 +4065,8 @@ Java_today_honkai_lgd_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass
     if (w > 0) p->phys_w = w;
     if (h > 0) p->phys_h = h;
     if (nw && c->in_use && !c->dead) {
-        if (p->has_held) {
+        int had_held = p->has_held;
+        if (had_held) {
             struct shm_buf *hb = p->held_buf;
             uint32_t hbid = p->held_buf_id;
             int32_t sx = p->held_sx, sy = p->held_sy, sw = p->held_sw, sh = p->held_sh;
@@ -3996,6 +4078,8 @@ Java_today_honkai_lgd_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass
         if (root) {
             flush_attached_subs(c, p->client_idx, root, 0);
             restack_and_sync_tree(c, root, 0);
+            /* API 26-28 lacks ASurfaceControl's cached last_slot; nudge a repaint on re-attach. */
+            if (!had_held && !p->gpu && root->c_bw > 0) send_popup_configure(c, p);
             if (root->committed_frame_cb && g_wins[p->win_idx].in_use) {
                 queue_cb(CB_VSYNC, g_wins[p->win_idx].win_id, NULL, NULL);
             }
@@ -4028,7 +4112,7 @@ Java_today_honkai_lgd_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls,
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win) {
-        dismissed = dismiss_win_grabbed_popups((int)(win - g_wins), -1, 1);
+        dismissed = dismiss_win_grabbed_popups((int)(win - g_wins), -1);
         if (dismissed > 0) flush_or_wake(&g_clients[win->client_idx]);
     }
     pthread_mutex_unlock(&g_lock);
@@ -4051,7 +4135,7 @@ Java_today_honkai_lgd_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, jint
                 if (f) {
                     focus_win_keyboard(win);
                 } else {
-                    dismiss_win_grabbed_popups(wi, -1, 0);
+                    dismiss_win_grabbed_popups(wi, -1);
                     if (c->focused_kb_surf == win->surf_id) {
                         send_keyboard_leave(c, win->surf_id);
                         c->focused_kb_surf = 0;
@@ -4166,7 +4250,10 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
         }
         send_pointer_frame(c);
     } else {
-        if (kind == 1) dismiss_win_grabbed_popups(wi, hit_pi, 0);
+        if (kind == 1) {
+            dismiss_win_grabbed_popups(wi, hit_pi);
+            raise_popup_if_occluded(hit_pi);
+        }
         float ox = 0.0f, oy = 0.0f;
         uint32_t target = hit_test_root(c, root_sid, win->scale120, rx, ry, &ox, &oy);
         int32_t fx = to_fixed(rx - ox, win->scale120), fy = to_fixed(ry - oy, win->scale120);
@@ -4259,7 +4346,8 @@ Java_today_honkai_lgd_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint wi
                         base_y = (float)g_popups[pi].phys_y;
                     }
                 }
-                dismiss_win_grabbed_popups(wi, hit_pi, 0);
+                dismiss_win_grabbed_popups(wi, hit_pi);
+                raise_popup_if_occluded(hit_pi);
                 float ox = 0.0f, oy = 0.0f;
                 target = hit_test_root(c, root_sid, win->scale120, x - base_x, y - base_y, &ox, &oy);
                 lx_px = x - base_x - ox;
