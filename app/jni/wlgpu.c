@@ -30,8 +30,8 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ArchDroidWL", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "ArchDroidWL", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "LGDWL", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "LGDWL", __VA_ARGS__)
 
 #define DRM_FORMAT_XRGB8888 0x34325258U
 #define DRM_FORMAT_ARGB8888 0x34325241U

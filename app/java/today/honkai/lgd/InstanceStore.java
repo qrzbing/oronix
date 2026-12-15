@@ -1,0 +1,226 @@
+package today.honkai.lgd;
+
+import android.content.Context;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+final class InstanceStore {
+    private static final Object LOCK = new Object();
+    private static List<Instance> cache;
+
+    private static File storeFile(Context ctx) {
+        return new File(ctx.getApplicationContext().getFilesDir(), "instances.json");
+    }
+
+    static File instancesRoot(Context ctx) {
+        return new File(ctx.getApplicationContext().getFilesDir(), "instances");
+    }
+
+    static List<Instance> list(Context ctx) {
+        synchronized (LOCK) {
+            if (cache == null) {
+                cache = loadAndMigrate(ctx.getApplicationContext());
+            }
+            return new ArrayList<>(cache);
+        }
+    }
+
+    static void reload(Context ctx) {
+        synchronized (LOCK) {
+            cache = loadAndMigrate(ctx.getApplicationContext());
+        }
+    }
+
+    static Instance find(Context ctx, String id) {
+        if (id == null || id.isEmpty()) return null;
+        synchronized (LOCK) {
+            if (cache == null) cache = loadAndMigrate(ctx.getApplicationContext());
+            for (Instance i : cache) {
+                if (id.equals(i.id)) return i;
+            }
+            return null;
+        }
+    }
+
+    static void upsert(Context ctx, Instance inst) {
+        synchronized (LOCK) {
+            if (cache == null) cache = loadAndMigrate(ctx.getApplicationContext());
+            for (int i = 0; i < cache.size(); i++) {
+                if (cache.get(i).id.equals(inst.id)) {
+                    cache.set(i, inst);
+                    saveLocked(ctx);
+                    return;
+                }
+            }
+            cache.add(inst);
+            saveLocked(ctx);
+        }
+    }
+
+    static void remove(Context ctx, String id) {
+        synchronized (LOCK) {
+            if (cache == null) cache = loadAndMigrate(ctx.getApplicationContext());
+            cache.removeIf(i -> i.id.equals(id));
+            saveLocked(ctx);
+        }
+    }
+
+    static void save(Context ctx) {
+        synchronized (LOCK) {
+            if (cache != null) saveLocked(ctx);
+        }
+    }
+
+    static int countUsingImage(Context ctx, String imageId) {
+        int n = 0;
+        for (Instance i : list(ctx)) {
+            if (imageId.equals(i.imageId) || imageId.equals(i.distroId)) n++;
+        }
+        return n;
+    }
+
+    static String uniqueId(Context ctx, String desired) {
+        String base = sanitizeId(desired);
+        if (base.isEmpty()) base = "linux";
+        Set<String> used = new HashSet<>();
+        for (Instance i : list(ctx)) used.add(i.id);
+        if (!used.contains(base)) return base;
+        for (int n = 2; n < 1000; n++) {
+            String cand = base + "-" + n;
+            if (!used.contains(cand)) return cand;
+        }
+        return base + "-" + (System.currentTimeMillis() % 100000);
+    }
+
+    static String sanitizeId(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        StringBuilder sb = new StringBuilder();
+        boolean dash = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                sb.append(c);
+                dash = false;
+            } else if ((c == '-' || c == '_' || c == ' ') && sb.length() > 0 && !dash) {
+                sb.append('-');
+                dash = true;
+            }
+        }
+        while (sb.length() > 0 && sb.charAt(sb.length() - 1) == '-') sb.setLength(sb.length() - 1);
+        if (sb.length() > 40) sb.setLength(40);
+        return sb.toString();
+    }
+
+    static String detectShell(File rootfs, String fallback) {
+        if (new File(rootfs, "bin/bash").exists() || new File(rootfs, "usr/bin/bash").exists()) {
+            return "/bin/bash";
+        }
+        if (new File(rootfs, "bin/sh").exists() || new File(rootfs, "usr/bin/sh").exists()) {
+            return "/bin/sh";
+        }
+        return fallback != null ? fallback : "/bin/sh";
+    }
+
+    private static List<Instance> loadAndMigrate(Context ctx) {
+        List<Instance> list = new ArrayList<>();
+        Set<String> knownPaths = new HashSet<>();
+        Set<String> knownIds = new HashSet<>();
+        boolean dirty = false;
+
+        File f = storeFile(ctx);
+        if (f.isFile()) {
+            try {
+                String txt = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+                JSONArray arr = new JSONArray(txt);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    Instance inst = Instance.fromJson(o);
+                    if (inst.id.isEmpty() || inst.rootfsPath.isEmpty()) continue;
+                    if (!inst.rootfsDir().isDirectory()) { dirty = true; continue; }
+                    list.add(inst);
+                    knownIds.add(inst.id);
+                    knownPaths.add(inst.rootfsPath);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        /* Non-destructive migration of legacy files/distros/<id> directories */
+        File legacyDir = new File(ctx.getFilesDir(), "distros");
+        File[] children = legacyDir.isDirectory() ? legacyDir.listFiles() : null;
+        if (children != null) {
+            for (File dir : children) {
+                if (!dir.isDirectory()) continue;
+                String abs = dir.getAbsolutePath();
+                if (knownPaths.contains(abs)) continue;
+                boolean looksValid = new File(dir, ".archdroid_ready").isFile()
+                    || new File(dir, "etc").isDirectory()
+                    || new File(dir, "usr").isDirectory()
+                    || new File(dir, "bin").isDirectory();
+                if (!looksValid) continue;
+
+                String dirName = dir.getName();
+                String id = sanitizeId(dirName);
+                if (id.isEmpty()) id = "linux";
+                String finalId = id;
+                int suffix = 2;
+                while (knownIds.contains(finalId)) finalId = id + "-" + (suffix++);
+
+                Distro tpl = Distro.findTemplate(dirName);
+                Instance inst = new Instance();
+                inst.id = finalId;
+                inst.distroId = tpl != null ? tpl.id : "custom";
+                inst.imageId = inst.distroId;
+                inst.name = tpl != null ? tpl.label : dirName;
+                inst.rootfsPath = abs;
+                inst.shell = detectShell(dir, tpl != null ? tpl.shell : "/bin/sh");
+                list.add(inst);
+                knownIds.add(finalId);
+                knownPaths.add(abs);
+                dirty = true;
+            }
+        }
+
+        if (dirty) {
+            cache = list;
+            saveLocked(ctx);
+        }
+        return list;
+    }
+
+    private static void saveLocked(Context ctx) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (Instance i : cache) arr.put(i.toJson());
+            File f = storeFile(ctx);
+            File tmp = new File(f.getParentFile(), "instances.json.tmp");
+            if (f.getParentFile() != null) f.getParentFile().mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(arr.toString(2).getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(f)) {
+                try (FileOutputStream fos = new FileOutputStream(f)) {
+                    fos.write(arr.toString(2).getBytes(StandardCharsets.UTF_8));
+                }
+                tmp.delete();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static String formatBytes(long bytes) {
+        if (bytes < 0) return "";
+        if (bytes < 1024L * 1024L) return String.format(Locale.US, "%.0f KB", Math.max(1, bytes / 1024.0));
+        if (bytes < 1024L * 1024L * 1024L) return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        return String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    }
+}

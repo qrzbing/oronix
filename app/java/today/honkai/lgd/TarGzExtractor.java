@@ -1,4 +1,4 @@
-package dev.archdroid;
+package today.honkai.lgd;
 
 import android.system.Os;
 import java.io.*;

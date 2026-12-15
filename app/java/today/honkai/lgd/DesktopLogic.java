@@ -1,0 +1,321 @@
+package today.honkai.lgd;
+
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.regex.Pattern;
+
+/** Pure Java helpers for .desktop parsing, symlink clamping, and launch wrapping (no Android deps). */
+final class DesktopLogic {
+    static final int RECIPE_NONE = 0;
+    static final int RECIPE_FIREFOX = 1;
+    static final int RECIPE_ELECTRON = 2;
+
+    private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+    private static final Set<String> FIREFOX_APPS = new HashSet<>(Arrays.asList(
+        "firefox", "firefox-esr", "firefox-developer-edition", "firefox-nightly",
+        "librewolf", "waterfox", "thunderbird", "zen", "zen-bin", "floorp"
+    ));
+    private static final Set<String> ELECTRON_APPS = new HashSet<>(Arrays.asList(
+        "code", "code-oss", "code-insiders", "codium", "vscodium", "cursor", "windsurf",
+        "electron", "chromium", "google-chrome", "google-chrome-stable", "brave",
+        "brave-browser", "obsidian", "discord", "slack", "element-desktop",
+        "signal-desktop", "spotify", "vesktop"
+    ));
+    private static final Set<String> VSCODE_APPS = new HashSet<>(Arrays.asList(
+        "code", "code-oss", "code-insiders", "codium", "vscodium", "cursor", "windsurf"
+    ));
+
+    static final class ParsedEntry {
+        String name;
+        String execRaw;
+        String execClean;
+        String execBase;
+        String icon = "";
+        String wmClass = "";
+        String workDir = "";
+        String categories = "";
+        boolean terminal;
+        boolean hidden;
+        boolean noDisplay;
+        String type = "";
+    }
+
+    static ParsedEntry parseDesktopEntry(String content, Locale locale) {
+        if (content == null || content.isEmpty()) return null;
+        boolean inMain = false;
+        Map<String, String> vals = new HashMap<>();
+        for (String raw : content.split("\\r?\\n")) {
+            String line = raw.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            if (line.startsWith("[") && line.endsWith("]")) {
+                if (inMain) break; /* ignore [Desktop Action ...] and later groups */
+                inMain = "[Desktop Entry]".equals(line);
+                continue;
+            }
+            if (!inMain) continue;
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            String k = line.substring(0, eq).trim();
+            String v = line.substring(eq + 1).trim();
+            if (!vals.containsKey(k)) vals.put(k, v);
+        }
+        String type = vals.getOrDefault("Type", "");
+        String execRaw = vals.getOrDefault("Exec", "");
+        if (!"Application".equals(type) || execRaw.isEmpty()) return null;
+
+        String name = pickLocalized(vals, "Name", locale);
+        if (name == null || name.isEmpty()) return null;
+
+        ParsedEntry e = new ParsedEntry();
+        e.type = type;
+        e.name = unescapeDesktopValue(name);
+        e.execRaw = execRaw;
+        e.execClean = stripFieldCodes(execRaw);
+        e.execBase = extractExecBase(e.execClean);
+        e.icon = vals.getOrDefault("Icon", "");
+        e.wmClass = vals.getOrDefault("StartupWMClass", "");
+        e.workDir = unescapeDesktopValue(vals.getOrDefault("Path", ""));
+        e.categories = vals.getOrDefault("Categories", "");
+        e.terminal = "true".equalsIgnoreCase(vals.get("Terminal"));
+        e.hidden = "true".equalsIgnoreCase(vals.get("Hidden"));
+        e.noDisplay = "true".equalsIgnoreCase(vals.get("NoDisplay"));
+        return e.execClean.isEmpty() ? null : e;
+    }
+
+    private static String pickLocalized(Map<String, String> vals, String key, Locale locale) {
+        if (locale != null) {
+            String lang = locale.getLanguage();
+            String country = locale.getCountry();
+            if (!lang.isEmpty() && !country.isEmpty()) {
+                String v = vals.get(key + "[" + lang + "_" + country + "]");
+                if (v != null && !v.isEmpty()) return v;
+            }
+            if ("zh".equals(lang)) {
+                String v = vals.get(key + "[zh_CN]");
+                if (v != null && !v.isEmpty()) return v;
+            }
+            if (!lang.isEmpty()) {
+                String v = vals.get(key + "[" + lang + "]");
+                if (v != null && !v.isEmpty()) return v;
+            }
+        }
+        return vals.get(key);
+    }
+
+    private static String unescapeDesktopValue(String s) {
+        if (s == null || s.indexOf('\\') < 0) return s != null ? s : "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length()) {
+                char n = s.charAt(++i);
+                if (n == 's') sb.append(' ');
+                else if (n == 'n') sb.append('\n');
+                else if (n == 't') sb.append('\t');
+                else sb.append(n);
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Removes freedesktop Exec field codes (%u, %U, %f, %F, ...) while keeping quoting intact. */
+    static String stripFieldCodes(String exec) {
+        if (exec == null) return "";
+        exec = exec.replaceAll("[\"']%[fFuUdDnNickvm][\"']", "");
+        StringBuilder out = new StringBuilder(exec.length());
+        char quote = 0;
+        for (int i = 0; i < exec.length(); i++) {
+            char c = exec.charAt(i);
+            if (quote == 0 && (c == '"' || c == '\'')) {
+                quote = c;
+                out.append(c);
+            } else if (quote != 0 && c == quote) {
+                quote = 0;
+                out.append(c);
+            } else if (c == '\\' && quote != '\'' && i + 1 < exec.length()) {
+                out.append(c).append(exec.charAt(++i));
+            } else if (c == '%' && quote == 0 && i + 1 < exec.length()) {
+                char n = exec.charAt(i + 1);
+                if (n == '%') {
+                    out.append('%');
+                    i++;
+                } else if ("fFuUdDnNickvm".indexOf(n) >= 0) {
+                    i++;
+                } else {
+                    out.append(c);
+                }
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString().replaceAll("\\s+", " ").trim();
+    }
+
+    static String extractExecBase(String execClean) {
+        if (execClean == null || execClean.isEmpty()) return "";
+        String[] toks = execClean.trim().split("\\s+");
+        int idx = 0;
+        if (idx < toks.length && ("env".equals(toks[idx]) || toks[idx].endsWith("/env"))) {
+            idx++;
+            while (idx < toks.length && (toks[idx].contains("=") || toks[idx].startsWith("-"))) idx++;
+        }
+        if (idx >= toks.length) return "";
+        String cmd = toks[idx].replace("\"", "").replace("'", "");
+        int sl = cmd.lastIndexOf('/');
+        return (sl >= 0 ? cmd.substring(sl + 1) : cmd).toLowerCase(Locale.US);
+    }
+
+    static int matchRecipe(String execBase, String wmClass, String key) {
+        String[] cands = {
+            execBase != null ? execBase.toLowerCase(Locale.US) : "",
+            wmClass != null ? wmClass.toLowerCase(Locale.US) : "",
+            key != null ? key.toLowerCase(Locale.US).replace(".desktop", "") : ""
+        };
+        for (String c : cands) {
+            if (FIREFOX_APPS.contains(c)) return RECIPE_FIREFOX;
+            if (ELECTRON_APPS.contains(c)) return RECIPE_ELECTRON;
+        }
+        return RECIPE_NONE;
+    }
+
+    static String shQuote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+
+    static String buildLaunchScript(String execClean, String execBase, String wmClass,
+                                    String key, String workDir, boolean fakeRoot,
+                                    boolean compatGlycin, boolean compatSandbox,
+                                    String extraArgs, String extraEnv) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("export XDG_SESSION_TYPE=\"${XDG_SESSION_TYPE:-wayland}\"\n");
+        sb.append("export XDG_CURRENT_DESKTOP=\"${XDG_CURRENT_DESKTOP:-LGD}\"\n");
+        sb.append("export GDK_BACKEND=\"${GDK_BACKEND:-wayland}\"\n");
+        sb.append("export QT_QPA_PLATFORM=\"${QT_QPA_PLATFORM:-wayland}\"\n");
+        sb.append("export SDL_VIDEODRIVER=\"${SDL_VIDEODRIVER:-wayland}\"\n");
+        sb.append("export MOZ_ENABLE_WAYLAND=\"${MOZ_ENABLE_WAYLAND:-1}\"\n");
+        sb.append("export ELECTRON_OZONE_PLATFORM_HINT=\"${ELECTRON_OZONE_PLATFORM_HINT:-auto}\"\n");
+
+        if (compatGlycin) {
+            sb.append("export GLYCIN_DISABLE_SANDBOX='i-know-the-risks'\n");
+        } else {
+            sb.append("unset GLYCIN_DISABLE_SANDBOX\n");
+        }
+
+        int recipe = matchRecipe(execBase, wmClass, key);
+        StringBuilder recipeArgs = new StringBuilder();
+        if (recipe == RECIPE_FIREFOX && compatSandbox) {
+            sb.append("export MOZ_DISABLE_CONTENT_SANDBOX=1\n");
+            sb.append("export MOZ_DISABLE_RDD_SANDBOX=1\n");
+            sb.append("export MOZ_DISABLE_GMP_SANDBOX=1\n");
+            sb.append("export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1\n");
+            sb.append("export MOZ_DISABLE_UTILITY_SANDBOX=1\n");
+            sb.append("export MOZ_DISABLE_GPU_SANDBOX=1\n");
+        } else if (recipe == RECIPE_ELECTRON) {
+            recipeArgs.append(" --ozone-platform=wayland --enable-wayland-ime");
+            if (compatSandbox && !containsFlag(execClean, "--no-sandbox") && !containsFlag(extraArgs, "--no-sandbox")) {
+                recipeArgs.append(" --no-sandbox");
+            }
+            if (fakeRoot && execBase != null && VSCODE_APPS.contains(execBase.toLowerCase(Locale.US))
+                && !containsFlag(execClean, "--user-data-dir") && !containsFlag(extraArgs, "--user-data-dir")) {
+                recipeArgs.append(" --user-data-dir=/root/.config/Code");
+            }
+        }
+
+        if (extraEnv != null && !extraEnv.trim().isEmpty()) {
+            for (String line : extraEnv.split("\\r?\\n")) {
+                String t = line.trim();
+                if (t.isEmpty() || t.startsWith("#")) continue;
+                int eq = t.indexOf('=');
+                if (eq <= 0) continue;
+                String k = t.substring(0, eq).trim();
+                String v = t.substring(eq + 1);
+                if (ENV_KEY.matcher(k).matches()) {
+                    sb.append("export ").append(k).append('=').append(shQuote(v)).append('\n');
+                }
+            }
+        }
+
+        if (workDir != null && !workDir.trim().isEmpty()) {
+            sb.append("cd ").append(shQuote(workDir.trim())).append(" 2>/dev/null || true\n");
+        }
+
+        String mergedExtra = (recipeArgs.toString()
+            + (extraArgs != null && !extraArgs.trim().isEmpty() ? (" " + extraArgs.trim()) : "")).trim();
+        String cmd = execClean.trim();
+        if (!mergedExtra.isEmpty()) {
+            if (cmd.endsWith(" --")) {
+                cmd = cmd.substring(0, cmd.length() - 3) + " " + mergedExtra + " --";
+            } else {
+                cmd = cmd + " " + mergedExtra;
+            }
+        }
+        sb.append("exec ").append(cmd);
+        return sb.toString();
+    }
+
+    private static boolean containsFlag(String s, String flag) {
+        if (s == null || s.isEmpty()) return false;
+        return s.contains(flag);
+    }
+
+    /**
+     * Resolves a virtual path (and any symlinks returned by readlink) strictly inside rootfs '/'.
+     * Returns normalized virtual path starting with '/', or null on symlink loop.
+     */
+    static String resolveVirtualPath(String vpath, Function<String, String> readlink) {
+        if (vpath == null || vpath.isEmpty()) return "/";
+        Deque<String> queue = new ArrayDeque<>();
+        pushParts(queue, vpath, false);
+        Deque<String> cur = new ArrayDeque<>();
+        int hops = 0;
+
+        while (!queue.isEmpty()) {
+            String part = queue.pollFirst();
+            if (part.isEmpty() || ".".equals(part)) continue;
+            if ("..".equals(part)) {
+                if (!cur.isEmpty()) cur.pollLast();
+                continue;
+            }
+            cur.addLast(part);
+            String joined = joinParts(cur);
+            String target = readlink != null ? readlink.apply(joined) : null;
+            if (target != null && !target.isEmpty()) {
+                if (++hops > 16) return null;
+                cur.pollLast();
+                if (target.startsWith("/")) cur.clear();
+                pushParts(queue, target, true);
+            }
+        }
+        return joinParts(cur);
+    }
+
+    private static void pushParts(Deque<String> q, String path, boolean front) {
+        String[] parts = path.split("/");
+        if (front) {
+            for (int i = parts.length - 1; i >= 0; i--) {
+                if (!parts[i].isEmpty()) q.addFirst(parts[i]);
+            }
+        } else {
+            for (String p : parts) {
+                if (!p.isEmpty()) q.addLast(p);
+            }
+        }
+    }
+
+    private static String joinParts(Deque<String> parts) {
+        if (parts.isEmpty()) return "/";
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) sb.append('/').append(p);
+        return sb.toString();
+    }
+}

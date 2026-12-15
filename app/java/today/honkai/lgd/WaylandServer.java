@@ -1,4 +1,4 @@
-package dev.archdroid;
+package today.honkai.lgd;
 
 import android.app.Activity;
 import android.app.Notification;
@@ -10,6 +10,7 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -20,19 +21,51 @@ import android.util.SparseArray;
 import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
+import java.io.File;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Rootless Wayland bridge coordinating libwlbridge.so with one WaylandActivity per xdg_toplevel.
+ * Shared across concurrently running Linux instances via reference counting.
  */
 final class WaylandServer {
-    private static final String TAG = "ArchDroidWL";
-    private static final String BAL_CHANNEL_ID = "archdroid_wl_win";
+    private static final String TAG = "LGDWL";
+    private static final String BAL_CHANNEL_ID = "lgd_wl_win";
     private static final int BAL_NOTIF_BASE = 2000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final SparseArray<WindowEntry> WINDOWS = new SparseArray<>();
     private static final SparseArray<Integer> POPUP_WIN = new SparseArray<>();
+    private static final List<PendingLaunch> PENDING_LAUNCHES = new ArrayList<>();
+    private static final CopyOnWriteArrayList<WindowListener> WIN_LISTENERS = new CopyOnWriteArrayList<>();
+
+    interface WindowListener {
+        void onWindowOpened(int winId, String title, String appId, String instanceId);
+        void onWindowClosed(int winId);
+    }
+
+    private static final class PendingLaunch {
+        final String instanceId;
+        final String wmClass;
+        final String execBase;
+        final String title;
+        final Bitmap icon;
+        final long ts;
+
+        PendingLaunch(String instanceId, String wmClass, String execBase, String title, Bitmap icon) {
+            this.instanceId = instanceId != null ? instanceId : "";
+            this.wmClass = wmClass != null ? wmClass.toLowerCase(Locale.US) : "";
+            this.execBase = execBase != null ? execBase.toLowerCase(Locale.US) : "";
+            this.title = title != null ? title : "";
+            this.icon = icon;
+            this.ts = System.currentTimeMillis();
+        }
+    }
 
     private static Context appCtx;
     private static WeakReference<Activity> foregroundRef = new WeakReference<>(null);
@@ -40,6 +73,10 @@ final class WaylandServer {
     private static volatile float targetRefreshHz = 60f;
     private static volatile int preferredModeId = 0;
     private static volatile boolean started = false;
+    private static volatile int lastGpuFlags = -1;
+    private static volatile int openWindowCount = 0;
+    private static int refCount = 0;
+    private static String lastSocketPath;
 
     private static ClipboardManager.OnPrimaryClipChangedListener clipListener;
     private static boolean settingClip = false;
@@ -54,6 +91,8 @@ final class WaylandServer {
 
     static final class WindowEntry {
         final int winId;
+        final String instanceId;
+        final Bitmap icon;
         String title;
         WaylandActivity activity;
         boolean vsyncPending;
@@ -62,34 +101,125 @@ final class WaylandServer {
         int imeHint;
         int imePurpose;
 
-        WindowEntry(int winId, String title) {
+        WindowEntry(int winId, String title, String instanceId, Bitmap icon) {
             this.winId = winId;
             this.title = title;
+            this.instanceId = instanceId;
+            this.icon = icon;
         }
+    }
+
+    static void addWindowListener(WindowListener l) {
+        if (l != null) WIN_LISTENERS.addIfAbsent(l);
+    }
+
+    static void removeWindowListener(WindowListener l) {
+        if (l != null) WIN_LISTENERS.remove(l);
+    }
+
+    static void registerPendingLaunch(String instanceId, String wmClass, String execBase, String title, Bitmap icon) {
+        synchronized (PENDING_LAUNCHES) {
+            long now = System.currentTimeMillis();
+            PENDING_LAUNCHES.removeIf(p -> now - p.ts > 30000L);
+            if (PENDING_LAUNCHES.size() >= 8) PENDING_LAUNCHES.remove(0);
+            PENDING_LAUNCHES.add(new PendingLaunch(instanceId, wmClass, execBase, title, icon));
+        }
+    }
+
+    private static PendingLaunch consumePendingLaunch(String appId) {
+        String key = appId != null ? appId.toLowerCase(Locale.US) : "";
+        long now = System.currentTimeMillis();
+        synchronized (PENDING_LAUNCHES) {
+            PENDING_LAUNCHES.removeIf(p -> now - p.ts > 30000L);
+            if (!key.isEmpty()) {
+                for (Iterator<PendingLaunch> it = PENDING_LAUNCHES.iterator(); it.hasNext(); ) {
+                    PendingLaunch p = it.next();
+                    if (key.equals(p.wmClass) || key.equals(p.execBase)
+                        || (!p.wmClass.isEmpty() && key.contains(p.wmClass))) {
+                        it.remove();
+                        return p;
+                    }
+                }
+            }
+            /* Fallback: match most recent launch within 12s when app_id differs from .desktop metadata */
+            for (int i = PENDING_LAUNCHES.size() - 1; i >= 0; i--) {
+                PendingLaunch p = PENDING_LAUNCHES.get(i);
+                if (now - p.ts <= 12000L) {
+                    PENDING_LAUNCHES.remove(i);
+                    return p;
+                }
+            }
+        }
+        return null;
     }
 
     static int scale120FromDensity(float density) {
         return Math.max(120, Math.round(density * 120f));
     }
 
-    static float targetRefreshHz() {
-        return targetRefreshHz;
-    }
+    static float targetRefreshHz() { return targetRefreshHz; }
+    static int preferredModeId() { return preferredModeId; }
+    static boolean isRunning() { return started; }
+    static int windowCount() { return openWindowCount; }
 
-    static int preferredModeId() {
-        return preferredModeId;
+    static boolean hasBundledTurnip(Context ctx) {
+        return new File(ctx.getApplicationInfo().nativeLibraryDir, "libvulkan_freedreno.so").isFile();
     }
 
     static boolean isGpuAvailable() {
         return started && (nativeGpuStatus() & 1) != 0;
     }
 
-    static String gpuStatusLabel() {
-        if (!started) return "idle (start session to probe)";
+    static String gpuShortLabel(Context ctx) {
+        int f = started ? nativeGpuStatus() : lastGpuFlags;
+        if (f >= 0) {
+            if ((f & 1) == 0) return "wl_shm";
+            return (f & 2) != 0 ? "Turnip UBWC" : "Turnip 线性";
+        }
+        return hasBundledTurnip(ctx) ? "Turnip 就绪" : "wl_shm";
+    }
+
+    static String gpuStatusLabel(Context ctx) {
+        if (!started) {
+            return hasBundledTurnip(ctx) ? "空闲（已内置 Turnip，启动后探测）" : "空闲（未内置 Turnip，将使用 wl_shm）";
+        }
         int f = nativeGpuStatus();
-        if ((f & 1) == 0) return "wl_shm only (no Turnip ICD in APK)";
+        lastGpuFlags = f;
+        if ((f & 1) == 0) return "仅 wl_shm（未检测到可用 Turnip）";
         return "Turnip dmabuf (" + ((f & 2) != 0 ? "UBWC" : "linear")
             + ", " + ((f & 4) != 0 ? "async sync_fd" : "sync fence") + ")";
+    }
+
+    static synchronized boolean acquire(Context ctx, String socketPath) {
+        lastSocketPath = socketPath;
+        if (started) {
+            refCount++;
+            return true;
+        }
+        if (startInternal(ctx, socketPath)) {
+            refCount = 1;
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                "Wayland 合成器已启动 (" + gpuStatusLabel(ctx) + ")");
+            return true;
+        }
+        return false;
+    }
+
+    static synchronized void release() {
+        if (refCount > 0) refCount--;
+        if (refCount == 0 && started) {
+            stopInternal();
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland", "Wayland 合成器已停止");
+        }
+    }
+
+    static synchronized boolean restart(Context ctx) {
+        if (refCount <= 0 || lastSocketPath == null) return false;
+        stopInternal();
+        boolean ok = startInternal(ctx, lastSocketPath);
+        AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+            ok ? "Wayland 合成器已重启" : "Wayland 合成器重启失败");
+        return ok;
     }
 
     static void setForeground(Activity a, boolean resumed) {
@@ -111,7 +241,7 @@ final class WaylandServer {
     }
 
     @SuppressWarnings("deprecation")
-    static boolean start(Context ctx, String socketPath) {
+    private static boolean startInternal(Context ctx, String socketPath) {
         appCtx = ctx.getApplicationContext();
         WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
@@ -125,7 +255,6 @@ final class WaylandServer {
                 h = dm.heightPixels;
                 float hz = d.getRefreshRate();
                 if (hz >= 24f && hz <= 480f) bestHz = hz;
-                /* Prefer the highest refresh mode at the current physical resolution (e.g. 120/144 Hz) */
                 Display.Mode cur = d.getMode();
                 if (cur != null) {
                     int pw = cur.getPhysicalWidth(), ph = cur.getPhysicalHeight();
@@ -150,6 +279,7 @@ final class WaylandServer {
         preferredModeId = modeId;
         started = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz);
         if (started) {
+            lastGpuFlags = nativeGpuStatus();
             MAIN.post(() -> {
                 if (!started || appCtx == null || clipListener != null) return;
                 try {
@@ -171,10 +301,11 @@ final class WaylandServer {
         return started;
     }
 
-    static void stop() {
+    private static void stopInternal() {
         if (!started) return;
         started = false;
         nativeStop();
+        openWindowCount = 0;
         MAIN.post(() -> {
             if (clipListener != null && appCtx != null) {
                 try {
@@ -195,6 +326,11 @@ final class WaylandServer {
             }
             WINDOWS.clear();
         });
+    }
+
+    static Bitmap getWindowIcon(int winId) {
+        WindowEntry e = WINDOWS.get(winId);
+        return e != null ? e.icon : null;
     }
 
     static String registerActivity(int winId, WaylandActivity act) {
@@ -221,46 +357,24 @@ final class WaylandServer {
         nativeAttachSurface(winId, surface, w, h, s120);
     }
 
-    static void detachSurface(int winId) {
-        nativeDetachSurface(winId);
-    }
-
-    static void setFocus(int winId, boolean focused) {
-        nativeSetFocus(winId, focused);
-    }
-
-    static void requestClose(int winId) {
-        nativeRequestClose(winId);
-    }
-
-    static void onVsync(int winId, int timeMs) {
-        nativeVsync(winId, timeMs);
-    }
-
+    static void detachSurface(int winId) { nativeDetachSurface(winId); }
+    static void setFocus(int winId, boolean focused) { nativeSetFocus(winId, focused); }
+    static void requestClose(int winId) { nativeRequestClose(winId); }
+    static void onVsync(int winId, int timeMs) { nativeVsync(winId, timeMs); }
     static void pointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg) {
         nativePointer(winId, popupId, kind, timeMs, x, y, arg);
     }
-
     static void touch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y) {
         nativeTouch(winId, popupId, kind, timeMs, pid, x, y);
     }
-
     static void key(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked) {
         nativeKey(winId, timeMs, evdevKey, state, modsDepressed, modsLocked);
     }
-
     static void attachPopupSurface(int popupId, Surface surface, int w, int h) {
         nativeAttachPopupSurface(popupId, surface, w, h);
     }
-
-    static void detachPopupSurface(int popupId) {
-        nativeDetachPopupSurface(popupId);
-    }
-
-    static boolean dismissPopups(int winId) {
-        return nativeDismissPopups(winId);
-    }
-
+    static void detachPopupSurface(int popupId) { nativeDetachPopupSurface(popupId); }
+    static boolean dismissPopups(int winId) { return nativeDismissPopups(winId); }
     static void imeUpdate(int winId, int delBefore, int delAfter,
                           byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor) {
         nativeImeUpdate(winId, delBefore, delAfter, commitUtf8, preeditUtf8, preeditCursor);
@@ -272,7 +386,7 @@ final class WaylandServer {
             ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return;
             ClipData cd = cm.getPrimaryClip();
-            if (cd == null || cd.getItemCount() == 0) return; /* Android 10+ returns null when unfocused */
+            if (cd == null || cd.getItemCount() == 0) return;
             ClipDescription desc = cd.getDescription();
             long ts = desc != null ? desc.getTimestamp() : -1L;
             CharSequence cs = cd.getItemAt(0).coerceToText(ctx);
@@ -287,11 +401,9 @@ final class WaylandServer {
         }
     }
 
-    /* --- Called from native libwlbridge.so --- */
-
     private static Intent buildWindowIntent(Context ctx, int winId) {
         Intent intent = new Intent(ctx, WaylandActivity.class);
-        intent.setData(Uri.parse("archdroid-wl://win/" + winId));
+        intent.setData(Uri.parse("lgd-wl://win/" + winId));
         intent.putExtra(WaylandActivity.EXTRA_WIN_ID, winId);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
         return intent;
@@ -300,7 +412,6 @@ final class WaylandServer {
     private static void launchWindow(Activity fg, WindowEntry e) {
         Context ctx = appCtx;
         if (ctx == null) return;
-        /* Sync Android clipboard while fg holds focus so one-shot clients (e.g. wl-paste) see fresh text on first selection */
         syncClipboardFromAndroid(fg);
         Intent intent = buildWindowIntent(ctx, e.winId);
         try {
@@ -319,7 +430,7 @@ final class WaylandServer {
             if (nm == null) return;
             if (Build.VERSION.SDK_INT >= 26) {
                 nm.createNotificationChannel(new NotificationChannel(
-                    BAL_CHANNEL_ID, "Linux Windows", NotificationManager.IMPORTANCE_HIGH));
+                    BAL_CHANNEL_ID, "Linux 窗口", NotificationManager.IMPORTANCE_HIGH));
             }
             Intent intent = buildWindowIntent(ctx, e.winId);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -327,8 +438,8 @@ final class WaylandServer {
                 ctx, e.winId, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = new Notification.Builder(ctx, BAL_CHANNEL_ID)
                 .setContentTitle(e.title)
-                .setContentText("Tap to open Linux window")
-                .setSmallIcon(android.R.drawable.sym_def_app_icon)
+                .setContentText("点按打开 Linux 窗口")
+                .setSmallIcon(R.drawable.ic_terminal)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .build();
@@ -347,22 +458,36 @@ final class WaylandServer {
         } catch (Throwable ignored) {}
     }
 
+    /* --- Called from native libwlbridge.so --- */
+
     static void onWindowOpen(int winId, String title, String appId) {
         MAIN.post(() -> {
+            PendingLaunch pl = consumePendingLaunch(appId);
             String label = (title != null && !title.isEmpty()) ? title
-                : ((appId != null && !appId.isEmpty()) ? appId : "Linux #" + winId);
-            WindowEntry e = new WindowEntry(winId, label);
+                : ((appId != null && !appId.isEmpty()) ? appId
+                    : ((pl != null && !pl.title.isEmpty()) ? pl.title : "Linux #" + winId));
+            String instId = pl != null ? pl.instanceId : "";
+            Bitmap icon = pl != null ? pl.icon : null;
+            WindowEntry e = new WindowEntry(winId, label, instId, icon);
             WINDOWS.put(winId, e);
+            openWindowCount = WINDOWS.size();
+            AppLogStore.append(instId, AppLogStore.CAT_EVENT, "wayland",
+                "打开窗口 #" + winId + " · " + label + (appId != null && !appId.isEmpty() ? " (" + appId + ")" : ""));
+
             Context ctx = appCtx;
-            if (ctx == null) return;
-            Activity fg = foregroundRef.get();
-            if (fg != null && !fg.isFinishing()) {
-                launchWindow(fg, e);
-            } else {
-                /* Android 14+ blocks background startActivity with silent result 102; notify and retry on foreground */
-                e.pendingBal = true;
-                postBalNotif(ctx, e);
-                Log.i(TAG, "Deferred window id=" + winId + " title=" + label + " (background BAL)");
+            if (ctx != null) {
+                Activity fg = foregroundRef.get();
+                if (fg != null && !fg.isFinishing()) {
+                    launchWindow(fg, e);
+                } else {
+                    e.pendingBal = true;
+                    postBalNotif(ctx, e);
+                    AppLogStore.append(instId, AppLogStore.CAT_EVENT, "wayland",
+                        "后台延迟弹窗 #" + winId + "（已发送通知）");
+                }
+            }
+            for (WindowListener l : WIN_LISTENERS) {
+                try { l.onWindowOpened(winId, label, appId, instId); } catch (Throwable ignored) {}
             }
         });
     }
@@ -371,8 +496,15 @@ final class WaylandServer {
         MAIN.post(() -> {
             WindowEntry e = WINDOWS.get(winId);
             WINDOWS.remove(winId);
+            openWindowCount = WINDOWS.size();
             cancelBalNotif(winId);
-            if (e != null && e.activity != null) e.activity.closeFromServer();
+            if (e != null) {
+                AppLogStore.append(e.instanceId, AppLogStore.CAT_EVENT, "wayland", "关闭窗口 #" + winId + " · " + e.title);
+                if (e.activity != null) e.activity.closeFromServer();
+            }
+            for (WindowListener l : WIN_LISTENERS) {
+                try { l.onWindowClosed(winId); } catch (Throwable ignored) {}
+            }
         });
     }
 
@@ -436,7 +568,7 @@ final class WaylandServer {
                 settingClip = true;
                 try {
                     lastWrittenClipText = text;
-                    cm.setPrimaryClip(ClipData.newPlainText("ArchDroid", text));
+                    cm.setPrimaryClip(ClipData.newPlainText("LGD", text));
                     ClipDescription desc = cm.getPrimaryClipDescription();
                     lastWrittenClipTs = desc != null ? desc.getTimestamp() : -1L;
                     lastSeenClipTs = lastWrittenClipTs;

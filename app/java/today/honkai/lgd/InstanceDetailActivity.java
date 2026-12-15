@@ -1,0 +1,906 @@
+package today.honkai.lgd;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+public final class InstanceDetailActivity extends Activity {
+    static final String EXTRA_INSTANCE_ID = "instance_id";
+
+    private static final int FILTER_ALL = 0;
+    private static final int FILTER_GUI = 1;
+    private static final int FILTER_TERM = 2;
+
+    private UiKit.Palette p;
+    private String instanceId;
+    private int lastCols = 1;
+    private int filterMode = FILTER_ALL;
+    private boolean showHidden = false;
+    private String searchQuery = "";
+
+    private TextView collapsedTitle;
+    private TextView bigTitle;
+    private TextView bigSub;
+    private FrameLayout heroHost;
+    private TextView appsHeader;
+    private LinearLayout appsContainer;
+    private ImageView clearSearchBtn;
+
+    private List<AppCatalog.LinuxApp> allApps = new ArrayList<>();
+    private final Map<String, Bitmap> iconMap = new HashMap<>();
+    private final Runnable stateListener = this::refreshHero;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        p = UiKit.applyThemeAndBars(this);
+        lastCols = UiKit.gridColumns(this);
+        instanceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : null;
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null) {
+            Toast.makeText(this, "实例不存在", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(p.bg);
+
+        /* --- Top App Bar --- */
+        FrameLayout topBar = new FrameLayout(this);
+        topBar.setMinimumHeight(dp(52));
+
+        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, "返回");
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.START | Gravity.CENTER_VERTICAL);
+        blp.setMarginStart(dp(8));
+        back.setOnClickListener(v -> finish());
+        topBar.addView(back, blp);
+
+        collapsedTitle = UiKit.text(this, inst.name, 17f, p.textPrimary, UiKit.SANS_BOLD);
+        UiKit.ellipsizeSingle(collapsedTitle);
+        collapsedTitle.setAlpha(0f);
+        FrameLayout.LayoutParams ctlp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        ctlp.setMarginStart(dp(56));
+        ctlp.setMarginEnd(dp(100));
+        topBar.addView(collapsedTitle, ctlp);
+
+        LinearLayout rightActs = new LinearLayout(this);
+        rightActs.setOrientation(LinearLayout.HORIZONTAL);
+        rightActs.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView gear = UiKit.iconButton(this, p, R.drawable.ic_settings, p.textPrimary, "实例设置");
+        gear.setOnClickListener(v -> showInstanceSettings());
+        ImageView more = UiKit.iconButton(this, p, R.drawable.ic_more, p.textPrimary, "更多");
+        more.setOnClickListener(this::showOverflowMenu);
+        rightActs.addView(gear);
+        rightActs.addView(more, UiKit.lpWrap(this, 2, 0, 0, 0));
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
+        rlp.setMarginEnd(dp(8));
+        topBar.addView(rightActs, rlp);
+
+        root.addView(topBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        /* --- Scroll Body --- */
+        ScrollView scroll = new ScrollView(this);
+        scroll.setClipToPadding(false);
+        scroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+            float start = dp(32), end = dp(84);
+            float a = Math.max(0f, Math.min(1f, (sy - start) / (end - start)));
+            collapsedTitle.setAlpha(a);
+            float inv = 1f - a * 0.65f;
+            if (bigTitle != null) bigTitle.setAlpha(inv);
+            if (bigSub != null) bigSub.setAlpha(inv);
+        });
+
+        LinearLayout col = UiKit.centeredColumn(this, true);
+
+        bigTitle = UiKit.text(this, inst.name, 28f, p.textPrimary, UiKit.SANS_BOLD);
+        bigTitle.setPadding(dp(2), dp(8), dp(2), dp(2));
+        col.addView(bigTitle);
+
+        bigSub = UiKit.text(this, inst.distroLabel() + "  ·  " + inst.id, 13.5f, p.textSecondary, UiKit.SANS);
+        bigSub.setPadding(dp(2), 0, dp(2), dp(16));
+        col.addView(bigSub);
+
+        heroHost = new FrameLayout(this);
+        col.addView(heroHost, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        /* Apps Section Header */
+        LinearLayout appHdr = new LinearLayout(this);
+        appHdr.setOrientation(LinearLayout.HORIZONTAL);
+        appHdr.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams ahlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ahlp.topMargin = dp(20);
+        ahlp.bottomMargin = dp(10);
+
+        appsHeader = UiKit.text(this, "应用", 13.5f, p.textSecondary, UiKit.SANS_MED);
+        appsHeader.setPadding(dp(4), 0, 0, 0);
+        appHdr.addView(appsHeader, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageView tuneBtn = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, "筛选");
+        tuneBtn.setOnClickListener(this::showFilterMenu);
+        ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, "刷新应用列表");
+        refBtn.setOnClickListener(v -> scanApps(true));
+        ImageView addAppBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "添加自定义应用");
+        addAppBtn.setOnClickListener(v -> showAddCustomAppDialog(null));
+        appHdr.addView(tuneBtn);
+        appHdr.addView(refBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
+        appHdr.addView(addAppBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
+        col.addView(appHdr, ahlp);
+
+        /* Search Pill */
+        LinearLayout searchBar = new LinearLayout(this);
+        searchBar.setOrientation(LinearLayout.HORIZONTAL);
+        searchBar.setGravity(Gravity.CENTER_VERTICAL);
+        searchBar.setBackground(UiKit.roundRect(this, p.surfaceMuted, 16f));
+        searchBar.setMinimumHeight(dp(46));
+        searchBar.setPadding(dp(14), dp(4), dp(8), dp(4));
+
+        ImageView sIcon = new ImageView(this);
+        sIcon.setImageResource(R.drawable.ic_search);
+        sIcon.setImageTintList(ColorStateList.valueOf(p.textTertiary));
+        searchBar.addView(sIcon, new LinearLayout.LayoutParams(dp(18), dp(18)));
+
+        EditText searchEt = new EditText(this);
+        searchEt.setBackground(null);
+        searchEt.setSingleLine(true);
+        searchEt.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        searchEt.setHint("搜索应用或命令");
+        searchEt.setHintTextColor(p.textTertiary);
+        searchEt.setTextColor(p.textPrimary);
+        searchEt.setTextSize(14.5f);
+        searchEt.setTypeface(UiKit.SANS);
+        searchEt.setPadding(dp(10), dp(6), dp(6), dp(6));
+        searchEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                searchQuery = s != null ? s.toString().trim().toLowerCase(Locale.getDefault()) : "";
+                clearSearchBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                renderApps();
+            }
+        });
+        searchBar.addView(searchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        clearSearchBtn = UiKit.iconButton(this, p, R.drawable.ic_close, p.textTertiary, "清空搜索");
+        clearSearchBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        clearSearchBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        clearSearchBtn.setVisibility(View.GONE);
+        clearSearchBtn.setOnClickListener(v -> searchEt.setText(""));
+        searchBar.addView(clearSearchBtn);
+
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sblp.bottomMargin = dp(12);
+        col.addView(searchBar, sblp);
+
+        appsContainer = new LinearLayout(this);
+        appsContainer.setOrientation(LinearLayout.VERTICAL);
+        col.addView(appsContainer, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        scroll.addView(col);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+
+        UiKit.applySystemBarInsets(root, (l, t, r, b) -> {
+            topBar.setPadding(l, t + dp(4), r, dp(4));
+            scroll.setPadding(l, 0, r, b + dp(12));
+        });
+
+        refreshHero();
+        scanApps(false);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (UiKit.isDark(this) != p.dark) {
+            recreate();
+            return;
+        }
+        WaylandServer.setForeground(this, true);
+        LinuxService.addStateListener(stateListener);
+        refreshHero();
+    }
+
+    @Override
+    protected void onPause() {
+        WaylandServer.setForeground(this, false);
+        LinuxService.removeStateListener(stateListener);
+        super.onPause();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (UiKit.isDark(this) != p.dark || UiKit.gridColumns(this) != lastCols) {
+            recreate();
+        }
+    }
+
+    private void refreshHero() {
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null) { finish(); return; }
+        bigTitle.setText(inst.name);
+        collapsedTitle.setText(inst.name);
+        bigSub.setText(inst.distroLabel() + "  ·  " + inst.id);
+
+        boolean running = LinuxService.isRunning(inst.id);
+        heroHost.removeAllViews();
+
+        FrameLayout card = running
+            ? UiKit.watermarkCard(this, p.greenBgStart, p.greenBgEnd, 22f, R.drawable.ic_check_badge, 0, 128, 18, 28)
+            : UiKit.watermarkCard(this, p.surface, p.surface, 22f, R.drawable.ic_power, p.watermarkMuted, 132, 20, 32);
+
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setPadding(dp(20), dp(18), dp(20), dp(18));
+
+        TextView st = UiKit.text(this, running ? "运行中" : "已关机", 20f,
+            running ? p.greenBtnText : p.textPrimary, UiKit.SANS_BOLD);
+        inner.addView(st);
+
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setGravity(Gravity.CENTER_VERTICAL);
+        boolean hasVk = !inst.effectiveVkIcd(this).isEmpty();
+        chips.addView(UiKit.metaChip(this, p,
+            hasVk ? (inst.effectiveZink(this) ? "Turnip + Zink" : "Turnip") : "wl_shm",
+            R.drawable.ic_gpu, running));
+        chips.addView(UiKit.metaChip(this, p,
+            inst.fakeRoot ? "fake-root" : "普通用户", R.drawable.ic_shield, running),
+            UiKit.lpWrap(this, 8, 0, 0, 0));
+        if (running) {
+            int ac = LinuxService.runningAppCount(inst.id);
+            chips.addView(UiKit.metaChip(this, p, ac + " 个进程", R.drawable.ic_apps, true),
+                UiKit.lpWrap(this, 8, 0, 0, 0));
+        }
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(10);
+        inner.addView(chips, clp);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.CENTER_VERTICAL);
+        if (running) {
+            LinearLayout stopBtn = UiKit.tonalButton(this, "关机", R.drawable.ic_power, p.greenBtnBg, p.greenBtnText, p.greenPill);
+            stopBtn.setOnClickListener(v -> LinuxService.stopInstance(this, inst.id));
+            LinearLayout restartBtn = UiKit.tonalButton(this, "重启", R.drawable.ic_refresh, p.greenBtnBg, p.greenBtnText, p.greenPill);
+            restartBtn.setOnClickListener(v -> LinuxService.restartInstance(this, inst.id));
+            LinearLayout termBtn = UiKit.tonalButton(this, "终端", R.drawable.ic_terminal, p.greenBtnBg, p.greenBtnText, p.greenPill);
+            termBtn.setOnClickListener(v -> openTerminal(inst.id));
+            btns.addView(stopBtn);
+            btns.addView(restartBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+            btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+        } else {
+            LinearLayout startBtn = UiKit.tonalButton(this, "启动", R.drawable.ic_play, p.accentSoft, p.accentText, p.accentPressed);
+            startBtn.setOnClickListener(v -> LinuxService.startInstance(this, inst.id));
+            LinearLayout termBtn = UiKit.tonalButton(this, "终端", R.drawable.ic_terminal, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+            termBtn.setOnClickListener(v -> openTerminal(inst.id));
+            btns.addView(startBtn);
+            btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+        }
+        LinearLayout.LayoutParams btlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btlp.topMargin = dp(16);
+        inner.addView(btns, btlp);
+
+        card.addView(inner, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        heroHost.addView(card, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void scanApps(boolean force) {
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null) return;
+        new Thread(() -> {
+            List<AppCatalog.LinuxApp> list = AppCatalog.scan(inst, force);
+            int visCount = 0;
+            for (AppCatalog.LinuxApp a : list) {
+                if (AppCatalog.isVisible(inst, a)) visCount++;
+            }
+            if (inst.cachedAppCount != visCount) {
+                inst.cachedAppCount = visCount;
+                InstanceStore.save(getApplicationContext());
+            }
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                allApps = list;
+                renderApps();
+                if (force) Toast.makeText(this, "已扫描 " + list.size() + " 个应用条目", Toast.LENGTH_SHORT).show();
+            });
+        }, "ScanApps").start();
+    }
+
+    private void renderApps() {
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null) return;
+        List<AppCatalog.LinuxApp> filtered = new ArrayList<>();
+        for (AppCatalog.LinuxApp a : allApps) {
+            boolean visible = AppCatalog.isVisible(inst, a);
+            if (!showHidden && !visible) continue;
+            if (filterMode == FILTER_GUI && a.terminal) continue;
+            if (filterMode == FILTER_TERM && !a.terminal) continue;
+            if (!searchQuery.isEmpty()) {
+                String hay = (a.name + " " + a.execBase + " " + a.key + " " + a.execClean).toLowerCase(Locale.getDefault());
+                if (!hay.contains(searchQuery)) continue;
+            }
+            filtered.add(a);
+        }
+        appsHeader.setText(filtered.isEmpty() ? "应用" : ("应用  ·  " + filtered.size()));
+        appsContainer.removeAllViews();
+
+        if (filtered.isEmpty()) {
+            LinearLayout empty = new LinearLayout(this);
+            empty.setOrientation(LinearLayout.VERTICAL);
+            empty.setGravity(Gravity.CENTER_HORIZONTAL);
+            empty.setBackground(UiKit.roundRect(this, p.surface, 20f));
+            empty.setPadding(dp(24), dp(36), dp(24), dp(32));
+
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(R.drawable.ic_apps);
+            iv.setImageTintList(ColorStateList.valueOf(p.textTertiary));
+            empty.addView(iv, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+            TextView t = UiKit.text(this, searchQuery.isEmpty() ? "暂未发现应用" : "没有匹配的应用",
+                15.5f, p.textPrimary, UiKit.SANS_BOLD);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(12), 0, dp(4));
+            empty.addView(t);
+
+            TextView s = UiKit.text(this,
+                searchQuery.isEmpty() ? "可在终端安装软件后点右上角刷新，或点 + 手动添加命令。" : "尝试更换关键词或调整筛选条件。",
+                13f, p.textSecondary, UiKit.SANS);
+            s.setGravity(Gravity.CENTER);
+            empty.addView(s);
+
+            appsContainer.addView(empty, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+
+        List<View> cards = new ArrayList<>(filtered.size());
+        for (AppCatalog.LinuxApp app : filtered) cards.add(buildAppCard(inst, app));
+        UiKit.addToGrid(this, appsContainer, cards, UiKit.gridColumns(this), 10);
+    }
+
+    private View buildAppCard(Instance inst, AppCatalog.LinuxApp app) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(UiKit.rippleRound(this, p.surface, p.surfacePressed, 18f));
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setPadding(dp(14), dp(12), dp(8), dp(12));
+        card.setOnClickListener(v -> launchApp(inst, app));
+        card.setOnLongClickListener(v -> { showAppMenu(v, inst, app); return true; });
+
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        UiKit.clipRounded(icon, dp(10));
+        Bitmap existing = iconMap.get(app.key);
+        if (existing != null) {
+            icon.setImageBitmap(existing);
+        } else {
+            icon.setImageBitmap(AppCatalog.makeMonogram(app.name, 96));
+            icon.setTag(app.key);
+            AppCatalog.loadIconAsync(this, inst, app, bmp -> {
+                if (bmp != null) {
+                    iconMap.put(app.key, bmp);
+                    if (app.key.equals(icon.getTag())) icon.setImageBitmap(bmp);
+                }
+            });
+        }
+        card.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        TextView name = UiKit.text(this, app.name, 15.5f, p.textPrimary, UiKit.SANS_MED);
+        UiKit.ellipsizeSingle(name);
+        info.addView(name);
+
+        String subTxt = !app.execBase.isEmpty() ? app.execBase : app.key;
+        if (app.key.endsWith(".desktop") && !app.key.equalsIgnoreCase(app.execBase + ".desktop")) {
+            subTxt = app.key.substring(0, app.key.length() - 8);
+        }
+        TextView sub = UiKit.text(this, subTxt, 12f, p.textSecondary, UiKit.SANS);
+        UiKit.ellipsizeSingle(sub);
+        sub.setPadding(0, dp(2), 0, 0);
+        info.addView(sub);
+
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ilp.setMarginStart(dp(12));
+        ilp.setMarginEnd(dp(8));
+        card.addView(info, ilp);
+
+        Instance.AppOverride ov = inst.appOverrides.get(app.key);
+        boolean hasOv = ov != null && !ov.isEmpty();
+        String tag;
+        int tagBg = p.surfaceMuted, tagFg = p.textSecondary;
+        if (!AppCatalog.isVisible(inst, app)) {
+            tag = "已隐藏";
+        } else if (hasOv) {
+            tag = "已定制"; tagBg = p.accentSoft; tagFg = p.accentText;
+        } else if (app.custom) {
+            tag = "自定义";
+        } else if (app.terminal) {
+            tag = "终端";
+        } else {
+            tag = "GUI";
+        }
+        card.addView(UiKit.pill(this, tag, tagBg, tagFg, 0, 24, 11f, 999f));
+
+        ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, "操作");
+        dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        dots.setPadding(dp(7), dp(7), dp(7), dp(7));
+        dots.setOnClickListener(v -> showAppMenu(v, inst, app));
+        card.addView(dots, UiKit.lpWrap(this, 2, 0, 0, 0));
+        return card;
+    }
+
+    private void launchApp(Instance inst, AppCatalog.LinuxApp app) {
+        Intent i = new Intent(this, ShortcutLaunchActivity.class);
+        i.setAction(ShortcutLaunchActivity.ACTION_LAUNCH);
+        i.putExtra(ShortcutLaunchActivity.EXTRA_INSTANCE_ID, inst.id);
+        i.putExtra(ShortcutLaunchActivity.EXTRA_APP_KEY, app.key);
+        startActivity(i);
+    }
+
+    private void openTerminal(String instId) {
+        Intent i = new Intent(this, TerminalActivity.class);
+        i.putExtra(TerminalActivity.EXTRA_INSTANCE_ID, instId);
+        startActivity(i);
+    }
+
+    /* ======================== MENUS & DIALOGS ======================== */
+
+    private void showOverflowMenu(View anchor) {
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null) return;
+        PopupMenu pm = new PopupMenu(this, anchor);
+        pm.getMenu().add(0, 1, 0, "打开终端");
+        pm.getMenu().add(0, 2, 1, "查看日志");
+        pm.getMenu().add(0, 3, 2, "快捷方式权限设置");
+        pm.getMenu().add(0, 4, 3, "重置实例");
+        pm.getMenu().add(0, 5, 4, "删除实例");
+        pm.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == 1) openTerminal(inst.id);
+            else if (id == 2) {
+                Intent i = new Intent(this, LogActivity.class);
+                i.putExtra(LogActivity.EXTRA_INSTANCE_ID, inst.id);
+                startActivity(i);
+            } else if (id == 3) {
+                openAppDetailsSettings();
+            } else if (id == 4) {
+                confirmReset(inst);
+            } else if (id == 5) {
+                confirmDelete(inst);
+            }
+            return true;
+        });
+        pm.show();
+    }
+
+    private void showFilterMenu(View anchor) {
+        PopupMenu pm = new PopupMenu(this, anchor);
+        pm.getMenu().add(0, 1, 0, (filterMode == FILTER_ALL ? "✓ " : "") + "全部应用");
+        pm.getMenu().add(0, 2, 1, (filterMode == FILTER_GUI ? "✓ " : "") + "仅图形应用");
+        pm.getMenu().add(0, 3, 2, (filterMode == FILTER_TERM ? "✓ " : "") + "仅终端应用");
+        pm.getMenu().add(0, 4, 3, (showHidden ? "✓ " : "") + "显示隐藏项");
+        pm.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == 1) filterMode = FILTER_ALL;
+            else if (id == 2) filterMode = FILTER_GUI;
+            else if (id == 3) filterMode = FILTER_TERM;
+            else if (id == 4) showHidden = !showHidden;
+            renderApps();
+            return true;
+        });
+        pm.show();
+    }
+
+    private void showAppMenu(View anchor, Instance inst, AppCatalog.LinuxApp app) {
+        PopupMenu pm = new PopupMenu(this, anchor);
+        pm.getMenu().add(0, 1, 0, "启动");
+        pm.getMenu().add(0, 2, 1, "固定到桌面");
+        pm.getMenu().add(0, 3, 2, "编辑启动参数与环境");
+        boolean hidden = !AppCatalog.isVisible(inst, app);
+        if (!app.hiddenByDefault) pm.getMenu().add(0, 4, 3, hidden ? "取消隐藏" : "隐藏");
+        if (app.custom) pm.getMenu().add(0, 5, 4, "删除自定义应用");
+        pm.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == 1) {
+                launchApp(inst, app);
+            } else if (id == 2) {
+                Bitmap bmp = iconMap.get(app.key);
+                if (bmp == null) bmp = AppCatalog.getCachedIcon(this, inst, app);
+                boolean ok = AppCatalog.pinShortcut(this, inst, app, bmp);
+                if (!ok) {
+                    new AlertDialog.Builder(this)
+                        .setTitle("无法固定到桌面")
+                        .setMessage("当前桌面不支持或未授予「创建桌面快捷方式」权限。")
+                        .setPositiveButton("前往设置", (d, w) -> openAppDetailsSettings())
+                        .setNegativeButton("取消", null)
+                        .show();
+                }
+            } else if (id == 3) {
+                showEditAppDialog(inst, app);
+            } else if (id == 4) {
+                Instance.AppOverride ov = inst.appOverrides.computeIfAbsent(app.key, k -> new Instance.AppOverride());
+                ov.hidden = !ov.hidden;
+                if (ov.isEmpty()) inst.appOverrides.remove(app.key);
+                InstanceStore.save(this);
+                renderApps();
+            } else if (id == 5) {
+                inst.customApps.removeIf(c -> c.key.equals(app.key));
+                inst.appOverrides.remove(app.key);
+                InstanceStore.save(this);
+                AppCatalog.invalidate(inst.id);
+                scanApps(true);
+            }
+            return true;
+        });
+        pm.show();
+    }
+
+    private void showEditAppDialog(Instance inst, AppCatalog.LinuxApp app) {
+        Instance.AppOverride cur = inst.appOverrides.get(app.key);
+        if (cur == null) cur = new Instance.AppOverride();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        String recipeNote = app.recipe == DesktopLogic.RECIPE_FIREFOX ? "已匹配内置配方：Firefox（自动注入 Wayland；开启沙盒兼容时关闭 MOZ 内置沙盒）"
+            : (app.recipe == DesktopLogic.RECIPE_ELECTRON ? "已匹配内置配方：Electron/Chromium（自动追加 Wayland/IME；开启沙盒兼容时追加 --no-sandbox）"
+                : "原始命令：" + app.execClean);
+        TextView note = UiKit.text(this, recipeNote, 12f, p.textSecondary, UiKit.SANS);
+        note.setBackground(UiKit.roundRect(this, p.bg, 10f));
+        note.setPadding(dp(10), dp(8), dp(10), dp(8));
+        box.addView(note);
+
+        box.addView(fieldLabel("附加启动参数"));
+        EditText argsEt = new EditText(this);
+        argsEt.setSingleLine(true);
+        argsEt.setHint("例如 --disable-gpu --scale=1.5");
+        argsEt.setText(cur.extraArgs);
+        box.addView(argsEt);
+
+        box.addView(fieldLabel("环境变量（每行 KEY=VALUE）"));
+        EditText envEt = new EditText(this);
+        envEt.setMinLines(2);
+        envEt.setMaxLines(5);
+        envEt.setHint("例如\nLANG=zh_CN.UTF-8\nGSK_RENDERER=vulkan");
+        envEt.setTypeface(Typeface.MONOSPACE);
+        envEt.setTextSize(13f);
+        envEt.setText(cur.extraEnv);
+        box.addView(envEt);
+
+        box.addView(fieldLabel("禁用 Glycin 图片沙盒"));
+        Spinner gSpin = triSpinner(cur.compatGlycin, inst.effectiveCompatGlycin(this));
+        box.addView(gSpin);
+
+        box.addView(fieldLabel("禁用浏览器 / Electron 内置沙盒"));
+        Spinner sSpin = triSpinner(cur.compatSandbox, inst.effectiveCompatSandbox(this));
+        box.addView(sSpin);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        Instance.AppOverride base = cur;
+        new AlertDialog.Builder(this)
+            .setTitle(app.name)
+            .setView(sv)
+            .setPositiveButton("保存", (d, w) -> {
+                base.extraArgs = argsEt.getText().toString().trim();
+                base.extraEnv = envEt.getText().toString();
+                base.compatGlycin = triValue(gSpin.getSelectedItemPosition());
+                base.compatSandbox = triValue(sSpin.getSelectedItemPosition());
+                if (base.isEmpty()) inst.appOverrides.remove(app.key);
+                else inst.appOverrides.put(app.key, base);
+                InstanceStore.save(this);
+                renderApps();
+            })
+            .setNeutralButton("预览脚本", (d, w) -> {
+                String preview = DesktopLogic.buildLaunchScript(
+                    app.execClean, app.execBase, app.wmClass, app.key, app.workDir, inst.fakeRoot,
+                    triValue(gSpin.getSelectedItemPosition()) != null ? triValue(gSpin.getSelectedItemPosition()) : inst.effectiveCompatGlycin(this),
+                    triValue(sSpin.getSelectedItemPosition()) != null ? triValue(sSpin.getSelectedItemPosition()) : inst.effectiveCompatSandbox(this),
+                    argsEt.getText().toString().trim(), envEt.getText().toString());
+                new AlertDialog.Builder(this)
+                    .setTitle("启动脚本预览")
+                    .setMessage(preview)
+                    .setPositiveButton("确定", null)
+                    .show();
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void showAddCustomAppDialog(Instance.CustomApp edit) {
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        box.addView(fieldLabel("显示名称"));
+        EditText nameEt = new EditText(this);
+        nameEt.setSingleLine(true);
+        nameEt.setHint("例如 Kitty / Zed / VS Code");
+        if (edit != null) nameEt.setText(edit.name);
+        box.addView(nameEt);
+
+        box.addView(fieldLabel("启动命令"));
+        EditText execEt = new EditText(this);
+        execEt.setSingleLine(true);
+        execEt.setHint("例如 kitty 或 code");
+        if (edit != null) execEt.setText(edit.exec);
+        box.addView(execEt);
+
+        CheckBox termCb = new CheckBox(this);
+        termCb.setText("在内置终端中运行（适用于命令行工具）");
+        if (edit != null) termCb.setChecked(edit.terminal);
+        box.addView(termCb);
+
+        new AlertDialog.Builder(this)
+            .setTitle(edit == null ? "添加自定义应用" : "编辑自定义应用")
+            .setView(box)
+            .setPositiveButton("保存", (d, w) -> {
+                String n = nameEt.getText().toString().trim();
+                String e = execEt.getText().toString().trim();
+                if (n.isEmpty() || e.isEmpty()) {
+                    Toast.makeText(this, "请填写名称和命令", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Instance.CustomApp ca = edit != null ? edit : new Instance.CustomApp();
+                if (edit == null) {
+                    ca.key = "custom:" + InstanceStore.sanitizeId(n) + "-" + (System.currentTimeMillis() % 10000);
+                    inst.customApps.add(ca);
+                }
+                ca.name = n;
+                ca.exec = e;
+                ca.terminal = termCb.isChecked();
+                InstanceStore.save(this);
+                AppCatalog.invalidate(inst.id);
+                scanApps(true);
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void showInstanceSettings() {
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        box.addView(fieldLabel("实例名称"));
+        EditText nameEt = new EditText(this);
+        nameEt.setSingleLine(true);
+        nameEt.setText(inst.name);
+        box.addView(nameEt);
+
+        box.addView(fieldLabel("登录 Shell"));
+        EditText shellEt = new EditText(this);
+        shellEt.setSingleLine(true);
+        shellEt.setText(inst.shell);
+        box.addView(shellEt);
+
+        box.addView(fieldLabel("HTTP 代理（留空则跟随全局：" + (Distro.getProxy(this).isEmpty() ? "直连" : Distro.getProxy(this)) + "）"));
+        EditText proxyEt = new EditText(this);
+        proxyEt.setSingleLine(true);
+        proxyEt.setHint("跟随全局");
+        if (inst.proxy != null) proxyEt.setText(inst.proxy);
+        box.addView(proxyEt);
+
+        box.addView(fieldLabel("绑定挂载（留空则跟随全局；填 # none 禁用全部挂载；每行 host:guest）"));
+        EditText bindsEt = new EditText(this);
+        bindsEt.setMinLines(2);
+        bindsEt.setMaxLines(5);
+        bindsEt.setHint("跟随全局");
+        if (inst.binds != null) bindsEt.setText(inst.binds);
+        box.addView(bindsEt);
+
+        box.addView(fieldLabel("Vulkan ICD JSON（留空跟随全局/自动）"));
+        EditText vkEt = new EditText(this);
+        vkEt.setSingleLine(true);
+        if (inst.vkIcd != null) vkEt.setText(inst.vkIcd);
+        box.addView(vkEt);
+
+        box.addView(fieldLabel("启用 Zink"));
+        Spinner zSpin = triSpinner(inst.zink, Distro.isZinkEnabled(this));
+        box.addView(zSpin);
+
+        box.addView(fieldLabel("禁用 Glycin 图片沙盒"));
+        Spinner gSpin = triSpinner(inst.compatGlycin, Distro.isCompatGlycin(this));
+        box.addView(gSpin);
+
+        box.addView(fieldLabel("禁用浏览器 / Electron 内置沙盒"));
+        Spinner sSpin = triSpinner(inst.compatSandbox, Distro.isCompatSandbox(this));
+        box.addView(sSpin);
+
+        CheckBox frCb = new CheckBox(this);
+        frCb.setText("伪装 root 凭据（fake-root，apt/pacman 需要）");
+        frCb.setChecked(inst.fakeRoot);
+        box.addView(frCb);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        new AlertDialog.Builder(this)
+            .setTitle("实例设置")
+            .setView(sv)
+            .setPositiveButton("保存", (d, w) -> {
+                String n = nameEt.getText().toString().trim();
+                if (!n.isEmpty()) inst.name = n;
+                String sh = shellEt.getText().toString().trim();
+                if (!sh.isEmpty()) inst.shell = sh;
+                String pr = proxyEt.getText().toString().trim();
+                inst.proxy = pr.isEmpty() ? null : pr;
+                String bd = bindsEt.getText().toString();
+                inst.binds = bd.trim().isEmpty() ? null : bd;
+                String vk = vkEt.getText().toString().trim();
+                inst.vkIcd = vk.isEmpty() ? null : vk;
+                inst.zink = triValue(zSpin.getSelectedItemPosition());
+                inst.compatGlycin = triValue(gSpin.getSelectedItemPosition());
+                inst.compatSandbox = triValue(sSpin.getSelectedItemPosition());
+                inst.fakeRoot = frCb.isChecked();
+                InstanceStore.save(this);
+                Distro.syncRuntimeConfig(this, inst);
+                refreshHero();
+                Toast.makeText(this, "已保存（挂载与 shell 变更重启后生效）", Toast.LENGTH_SHORT).show();
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void confirmReset(Instance inst) {
+        new AlertDialog.Builder(this)
+            .setTitle("重置 " + inst.name + "？")
+            .setMessage("这将清空该实例的 rootfs 并从镜像重新解压，实例配置与自定义应用会保留。")
+            .setPositiveButton("重置", (d, w) -> {
+                LinuxService.stopInstance(this, inst.id);
+                runProgress("正在重置实例", l -> {
+                    waitStopped(inst.id);
+                    Distro.reinstallInstance(getApplicationContext(), inst, l);
+                }, () -> {
+                    AppCatalog.invalidate(inst.id);
+                    iconMap.clear();
+                    refreshHero();
+                    scanApps(true);
+                });
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void confirmDelete(Instance inst) {
+        new AlertDialog.Builder(this)
+            .setTitle("删除 " + inst.name + "？")
+            .setMessage("这将永久删除该实例的 rootfs 目录，不会影响已缓存的系统镜像。")
+            .setPositiveButton("删除", (d, w) -> {
+                LinuxService.stopInstance(this, inst.id);
+                runProgress("正在删除实例", l -> {
+                    l.onStage("正在停止并删除文件...", 30);
+                    waitStopped(inst.id);
+                    Distro.deleteRecursive(inst.rootfsDir());
+                    InstanceStore.remove(getApplicationContext(), inst.id);
+                    AppCatalog.invalidate(inst.id);
+                    l.onStage("已删除", 100);
+                }, this::finish);
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private static void waitStopped(String instId) {
+        for (int i = 0; i < 30 && LinuxService.isRunning(instId); i++) {
+            try { Thread.sleep(100); } catch (InterruptedException ignored) { break; }
+        }
+    }
+
+    private interface TaskBody { void run(Distro.InstallListener l) throws Exception; }
+
+    private void runProgress(String title, TaskBody body, Runnable onDone) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(14), dp(22), dp(6));
+        TextView msg = UiKit.text(this, "准备中...", 13.5f, p.textSecondary, UiKit.SANS);
+        box.addView(msg);
+        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setIndeterminate(true);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = dp(12);
+        box.addView(pb, plp);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle(title).setView(box).setCancelable(false).create();
+        dlg.show();
+        new Thread(() -> {
+            try {
+                body.run((t, pct) -> runOnUiThread(() -> {
+                    msg.setText(t);
+                    pb.setIndeterminate(pct <= 0);
+                    if (pct > 0) pb.setProgress(Math.min(100, pct));
+                }));
+                runOnUiThread(() -> { if (dlg.isShowing()) dlg.dismiss(); onDone.run(); });
+            } catch (Throwable t) {
+                runOnUiThread(() -> {
+                    if (dlg.isShowing()) dlg.dismiss();
+                    new AlertDialog.Builder(this).setTitle("失败")
+                        .setMessage(t.getMessage()).setPositiveButton("确定", null).show();
+                });
+            }
+        }, "InstOp").start();
+    }
+
+    private void openAppDetailsSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName())));
+        } catch (Throwable ignored) {}
+    }
+
+    private TextView fieldLabel(String text) {
+        TextView tv = UiKit.text(this, text, 12.5f, p.textSecondary, UiKit.SANS_MED);
+        tv.setPadding(0, dp(12), 0, dp(2));
+        return tv;
+    }
+
+    private Spinner triSpinner(Boolean cur, boolean inherited) {
+        String[] opts = { "跟随上级（当前" + (inherited ? "开启" : "关闭") + "）", "开启", "关闭" };
+        Spinner sp = new Spinner(this);
+        ArrayAdapter<String> a = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, opts);
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sp.setAdapter(a);
+        sp.setSelection(cur == null ? 0 : (cur ? 1 : 2));
+        return sp;
+    }
+
+    private static Boolean triValue(int pos) {
+        if (pos == 1) return Boolean.TRUE;
+        if (pos == 2) return Boolean.FALSE;
+        return null;
+    }
+
+    private int dp(float v) { return UiKit.dp(this, v); }
+}

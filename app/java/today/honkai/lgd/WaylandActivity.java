@@ -1,8 +1,9 @@
-package dev.archdroid;
+package today.honkai.lgd;
 
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
@@ -484,7 +485,16 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @SuppressWarnings("deprecation")
     void updateTitle(String title) {
         setTitle(title);
-        setTaskDescription(new ActivityManager.TaskDescription(title));
+        Bitmap icon = winId > 0 ? WaylandServer.getWindowIcon(winId) : null;
+        if (icon != null) {
+            if (Build.VERSION.SDK_INT >= 28) {
+                setTaskDescription(new ActivityManager.TaskDescription(title, icon, Color.BLACK));
+            } else {
+                setTaskDescription(new ActivityManager.TaskDescription(title, icon));
+            }
+        } else {
+            setTaskDescription(new ActivityManager.TaskDescription(title));
+        }
     }
 
     void scheduleVsync() {

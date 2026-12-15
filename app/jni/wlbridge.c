@@ -1,5 +1,5 @@
 /*
- * Minimal zero-dependency rootless Wayland server for ArchDroid.
+ * Minimal zero-dependency rootless Wayland server for LGD.
  * Maps each xdg_toplevel 1:1 to a native Android Activity Surface (ANativeWindow),
  * xdg_popup to non-focusable PopupWindow, and wl_subsurface to child ASurfaceControl.
  *
@@ -53,8 +53,8 @@
 #define MSG_CMSG_CLOEXEC 0x40000000
 #endif
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ArchDroidWL", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "ArchDroidWL", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "LGDWL", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "LGDWL", __VA_ARGS__)
 
 #define MAX_CLIENTS      32
 #define MAX_WINS         64
@@ -1733,7 +1733,7 @@ static void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
     mb_i32(&gm, 0); mb_i32(&gm, 0);
     mb_i32(&gm, g_disp_mm_w); mb_i32(&gm, g_disp_mm_h);
     mb_i32(&gm, 0); /* subpixel unknown */
-    mb_str(&gm, "ArchDroid"); mb_str(&gm, "AndroidDisplay");
+    mb_str(&gm, "LGD"); mb_str(&gm, "AndroidDisplay");
     mb_i32(&gm, 0); /* transform normal */
     wl_send_raw(c, oid, 0, gm.b, gm.n, -1); /* geometry */
 
@@ -3649,7 +3649,7 @@ static int32_t to_fixed(jfloat px, int32_t scale120) {
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_archdroid_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
+Java_today_honkai_lgd_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     jint flags = (wlgpu_available() ? 1 : 0) | (wlgpu_has_ubwc() ? 2 : 0) | (wlgpu_has_sync_fd() ? 4 : 0);
@@ -3658,7 +3658,7 @@ Java_dev_archdroid_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_dev_archdroid_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jPath,
+Java_today_honkai_lgd_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jPath,
                                              jint w, jint h, jint mmW, jint mmH,
                                              jint scale, jint refreshMhz) {
     pthread_mutex_lock(&g_lock);
@@ -3751,7 +3751,7 @@ Java_dev_archdroid_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jP
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
+Java_today_honkai_lgd_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     (void)cls;
     pthread_mutex_lock(&g_lock);
     if (!g_running) { pthread_mutex_unlock(&g_lock); return; }
@@ -3791,7 +3791,7 @@ Java_dev_archdroid_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_dev_archdroid_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, jint winId,
+Java_today_honkai_lgd_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, jint winId,
                                                      jobject jSurface, jint w, jint h, jint scale) {
     (void)cls;
     ANativeWindow *nw = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
@@ -3857,7 +3857,7 @@ Java_dev_archdroid_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, ji
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_lgd_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -3878,7 +3878,7 @@ Java_dev_archdroid_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls, ji
 }
 
 JNIEXPORT jboolean JNICALL
-Java_dev_archdroid_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass cls, jint popupId,
+Java_today_honkai_lgd_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass cls, jint popupId,
                                                           jobject jSurface, jint w, jint h) {
     (void)cls;
     ANativeWindow *nw = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
@@ -3923,7 +3923,7 @@ Java_dev_archdroid_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass cl
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jclass cls, jint popupId) {
+Java_today_honkai_lgd_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jclass cls, jint popupId) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_popup *p = find_popup(popupId);
@@ -3937,7 +3937,7 @@ Java_dev_archdroid_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jclass cl
 }
 
 JNIEXPORT jboolean JNICALL
-Java_dev_archdroid_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_lgd_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls, jint winId) {
     (void)cls;
     int dismissed = 0;
     pthread_mutex_lock(&g_lock);
@@ -3952,7 +3952,7 @@ Java_dev_archdroid_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls, ji
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, jint winId, jboolean focused) {
+Java_today_honkai_lgd_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, jint winId, jboolean focused) {
     (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -3982,7 +3982,7 @@ Java_dev_archdroid_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, jint wi
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeRequestClose(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_lgd_WaylandServer_nativeRequestClose(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -3998,7 +3998,7 @@ Java_dev_archdroid_WaylandServer_nativeRequestClose(JNIEnv *env, jclass cls, jin
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint winId, jint timeMs) {
+Java_today_honkai_lgd_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint winId, jint timeMs) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -4019,7 +4019,7 @@ Java_dev_archdroid_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint winId
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint winId, jint popupId,
+Java_today_honkai_lgd_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                                jint kind, jint timeMs, jfloat x, jfloat y, jint arg) {
     (void)cls;
     /* kind: 0=motion, 1=down(arg=btn), 2=up(arg=btn), 3=axis(x=v,y=h), 4=leave */
@@ -4099,7 +4099,7 @@ Java_dev_archdroid_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint win
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId, jint popupId,
+Java_today_honkai_lgd_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                              jint kind, jint timeMs, jint pid, jfloat x, jfloat y) {
     (void)cls;
     /* kind: 0=down, 1=motion, 2=up, 3=frame, 4=cancel */
@@ -4192,7 +4192,7 @@ Java_dev_archdroid_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winId,
+Java_today_honkai_lgd_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winId,
                                            jint timeMs, jint evdevKey, jint state,
                                            jint modsDepressed, jint modsLocked) {
     (void)cls;
@@ -4231,7 +4231,7 @@ Java_dev_archdroid_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winId,
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclass cls, jbyteArray jUtf8) {
+Java_today_honkai_lgd_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclass cls, jbyteArray jUtf8) {
     (void)cls;
     uint8_t *cp = NULL;
     size_t len = 0;
@@ -4266,7 +4266,7 @@ Java_dev_archdroid_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclass cls,
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeImeUpdate(JNIEnv *env, jclass cls, jint winId,
+Java_today_honkai_lgd_WaylandServer_nativeImeUpdate(JNIEnv *env, jclass cls, jint winId,
                                                  jint delBefore, jint delAfter,
                                                  jbyteArray jCommit, jbyteArray jPreedit,
                                                  jint preeditCursor) {

@@ -1,4 +1,4 @@
-package dev.archdroid;
+package today.honkai.lgd;
 
 import android.content.res.AssetManager;
 import android.util.Base64;
@@ -28,6 +28,7 @@ final class TermServer {
     private int scrollLen = 0;
 
     private volatile boolean running = true;
+    private volatile Runnable onExit;
     private final Object clientLock = new Object();
     private OutputStream activeWsOut;
     private Socket activeWsSock;
@@ -51,6 +52,15 @@ final class TermServer {
         ptyThread.start();
     }
 
+    void setOnExit(Runnable r) {
+        this.onExit = r;
+        if (!running && r != null) r.run();
+    }
+
+    boolean isRunning() {
+        return running;
+    }
+
     String pageUrl() {
         return "http://127.0.0.1:" + server.getLocalPort() + "/?token=" + token;
     }
@@ -58,6 +68,7 @@ final class TermServer {
     void close() {
         running = false;
         try { server.close(); } catch (IOException ignored) {}
+        running = false;
         synchronized (clientLock) {
             if (activeWsSock != null) {
                 try { activeWsSock.close(); } catch (IOException ignored) {}
@@ -65,6 +76,8 @@ final class TermServer {
                 activeWsOut = null;
             }
         }
+        Runnable cb = onExit;
+        if (cb != null) cb.run();
     }
 
     private void ptyReadLoop() {
@@ -85,6 +98,7 @@ final class TermServer {
                 }
             }
         }
+        running = false;
         synchronized (clientLock) {
             if (activeWsSock != null) {
                 try { activeWsSock.close(); } catch (IOException ignored) {}
@@ -92,6 +106,8 @@ final class TermServer {
                 activeWsOut = null;
             }
         }
+        Runnable cb = onExit;
+        if (cb != null) cb.run();
     }
 
     private synchronized void appendScrollback(byte[] src, int n) {

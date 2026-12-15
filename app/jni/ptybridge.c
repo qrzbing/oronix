@@ -9,51 +9,94 @@
 #include <termios.h>
 #include <unistd.h>
 
+static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[16]) {
+    int nbinds = 0;
+    if (!jBinds) return 0;
+    jsize n = (*env)->GetArrayLength(env, jBinds);
+    if (n > 16) n = 16;
+    for (jsize i = 0; i < n; i++) {
+        jstring jb = (jstring)(*env)->GetObjectArrayElement(env, jBinds, i);
+        if (!jb) continue;
+        const char *s = (*env)->GetStringUTFChars(env, jb, NULL);
+        if (s) {
+            if (s[0] != '\0') binds[nbinds++] = strdup(s);
+            (*env)->ReleaseStringUTFChars(env, jb, s);
+        }
+        (*env)->DeleteLocalRef(env, jb);
+    }
+    return nbinds;
+}
+
+static void free_binds(char *binds[16], int nbinds) {
+    for (int i = 0; i < nbinds; i++) free(binds[i]);
+}
+
+static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
+                       const char *cmd, char *binds[16], int nbinds, int fake_root) {
+    int maxfd = (int)sysconf(_SC_OPEN_MAX);
+    if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
+    for (int fd = 3; fd < maxfd; fd++) close(fd);
+
+    /* Unblock signals so guest does not inherit Zygote/ART blocked masks */
+    sigset_t empty;
+    sigemptyset(&empty);
+    sigprocmask(SIG_SETMASK, &empty, NULL);
+
+    setenv("TERM", "xterm-256color", 1);
+    setenv("XDG_RUNTIME_DIR", "/run/user/0", 1);
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+
+    char *argv[1 + 1 + 16 * 2 + 5];
+    int ac = 0;
+    argv[ac++] = (char *)lkernel;
+    if (!fake_root) argv[ac++] = "--no-fake-root";
+    for (int i = 0; i < nbinds; i++) {
+        argv[ac++] = "-b";
+        argv[ac++] = binds[i];
+    }
+    argv[ac++] = "--";
+    argv[ac++] = (char *)rootfs;
+    argv[ac++] = (char *)shell;
+    if (cmd && cmd[0] != '\0') {
+        argv[ac++] = "-lc";
+        argv[ac++] = (char *)cmd;
+    } else {
+        argv[ac++] = "-l";
+    }
+    argv[ac] = NULL;
+    execv(lkernel, argv);
+    _exit(127);
+}
+
+static jintArray make_pair(JNIEnv *env, int fd, pid_t pid) {
+    jint pair[2] = { (jint)fd, (jint)pid };
+    jintArray out = (*env)->NewIntArray(env, 2);
+    if (out) (*env)->SetIntArrayRegion(env, out, 0, 2, pair);
+    return out;
+}
+
 JNIEXPORT jintArray JNICALL
-Java_dev_archdroid_PtyBridge_spawn(JNIEnv *env, jclass cls,
-                                   jstring jLkernel, jstring jRootfs, jstring jShell,
-                                   jobjectArray jBinds, jint cols, jint rows) {
+Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
+                                      jstring jLkernel, jstring jRootfs, jstring jShell,
+                                      jstring jCmd, jobjectArray jBinds, jboolean fakeRoot,
+                                      jint cols, jint rows) {
     (void)cls;
     const char *lkernel = (*env)->GetStringUTFChars(env, jLkernel, NULL);
     const char *rootfs  = (*env)->GetStringUTFChars(env, jRootfs, NULL);
     const char *shell   = (*env)->GetStringUTFChars(env, jShell, NULL);
-    if (!lkernel || !rootfs || !shell) return NULL;
+    const char *cmd     = jCmd ? (*env)->GetStringUTFChars(env, jCmd, NULL) : NULL;
+    if (!lkernel || !rootfs || !shell) goto fail_str;
 
     char *binds[16];
-    int nbinds = 0;
-    if (jBinds) {
-        jsize n = (*env)->GetArrayLength(env, jBinds);
-        if (n > 16) n = 16;
-        for (jsize i = 0; i < n; i++) {
-            jstring jb = (jstring)(*env)->GetObjectArrayElement(env, jBinds, i);
-            if (!jb) continue;
-            const char *s = (*env)->GetStringUTFChars(env, jb, NULL);
-            if (s) {
-                if (s[0] != '\0') binds[nbinds++] = strdup(s);
-                (*env)->ReleaseStringUTFChars(env, jb, s);
-            }
-            (*env)->DeleteLocalRef(env, jb);
-        }
-    }
+    int nbinds = copy_binds(env, jBinds, binds);
 
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
-    if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) {
-        if (master >= 0) close(master);
-        for (int i = 0; i < nbinds; i++) free(binds[i]);
-        (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
-        (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
-        (*env)->ReleaseStringUTFChars(env, jShell, shell);
-        return NULL;
-    }
-
     char slave_name[128];
-    if (ptsname_r(master, slave_name, sizeof(slave_name)) != 0) {
-        close(master);
-        for (int i = 0; i < nbinds; i++) free(binds[i]);
-        (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
-        (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
-        (*env)->ReleaseStringUTFChars(env, jShell, shell);
-        return NULL;
+    if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0 ||
+        ptsname_r(master, slave_name, sizeof(slave_name)) != 0) {
+        if (master >= 0) close(master);
+        free_binds(binds, nbinds);
+        goto fail_str;
     }
 
     struct winsize ws;
@@ -73,53 +116,87 @@ Java_dev_archdroid_PtyBridge_spawn(JNIEnv *env, jclass cls,
         dup2(slave, 1);
         dup2(slave, 2);
         if (slave > 2) close(slave);
-
-        /* Close inherited Java/Binder FDs above stderr */
-        int maxfd = (int)sysconf(_SC_OPEN_MAX);
-        if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
-        for (int fd = 3; fd < maxfd; fd++) close(fd);
-
-        /* Start guest with a clean unblocked signal mask (don't inherit Zygote/ART blocked signals) */
-        sigset_t empty;
-        sigemptyset(&empty);
-        sigprocmask(SIG_SETMASK, &empty, NULL);
-
-        setenv("TERM", "xterm-256color", 1);
-        setenv("XDG_RUNTIME_DIR", "/run/user/0", 1);
-        setenv("WAYLAND_DISPLAY", "wayland-0", 1);
-        char *argv[1 + 16 * 2 + 4];
-        int ac = 0;
-        argv[ac++] = (char *)lkernel;
-        for (int i = 0; i < nbinds; i++) {
-            argv[ac++] = "-b";
-            argv[ac++] = binds[i];
-        }
-        argv[ac++] = (char *)rootfs;
-        argv[ac++] = (char *)shell;
-        argv[ac++] = "-l";
-        argv[ac] = NULL;
-        execv(lkernel, argv);
-        _exit(127);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE);
     }
 
-    for (int i = 0; i < nbinds; i++) free(binds[i]);
+    free_binds(binds, nbinds);
     (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
     (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     (*env)->ReleaseStringUTFChars(env, jShell, shell);
+    if (jCmd && cmd) (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
 
     if (pid < 0) {
         close(master);
         return NULL;
     }
+    return make_pair(env, master, pid);
 
-    jint pair[2] = { master, (jint)pid };
-    jintArray out = (*env)->NewIntArray(env, 2);
-    if (out) (*env)->SetIntArrayRegion(env, out, 0, 2, pair);
-    return out;
+fail_str:
+    if (lkernel) (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
+    if (rootfs)  (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
+    if (shell)   (*env)->ReleaseStringUTFChars(env, jShell, shell);
+    if (jCmd && cmd) (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
+    return NULL;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
+                                          jstring jLkernel, jstring jRootfs, jstring jShell,
+                                          jstring jCmd, jobjectArray jBinds, jboolean fakeRoot) {
+    (void)cls;
+    const char *lkernel = (*env)->GetStringUTFChars(env, jLkernel, NULL);
+    const char *rootfs  = (*env)->GetStringUTFChars(env, jRootfs, NULL);
+    const char *shell   = (*env)->GetStringUTFChars(env, jShell, NULL);
+    const char *cmd     = (*env)->GetStringUTFChars(env, jCmd, NULL);
+    if (!lkernel || !rootfs || !shell || !cmd) goto fail_str;
+
+    char *binds[16];
+    int nbinds = copy_binds(env, jBinds, binds);
+
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) != 0) {
+        free_binds(binds, nbinds);
+        goto fail_str;
+    }
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pfd[0]);
+        setsid();
+        int dn = open("/dev/null", O_RDONLY);
+        if (dn >= 0) {
+            dup2(dn, 0);
+            if (dn > 2) close(dn);
+        }
+        dup2(pfd[1], 1);
+        dup2(pfd[1], 2);
+        if (pfd[1] > 2) close(pfd[1]);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE);
+    }
+
+    close(pfd[1]);
+    free_binds(binds, nbinds);
+    (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
+    (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
+    (*env)->ReleaseStringUTFChars(env, jShell, shell);
+    (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
+
+    if (pid < 0) {
+        close(pfd[0]);
+        return NULL;
+    }
+    return make_pair(env, pfd[0], pid);
+
+fail_str:
+    if (lkernel) (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
+    if (rootfs)  (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
+    if (shell)   (*env)->ReleaseStringUTFChars(env, jShell, shell);
+    if (cmd)     (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
+    return NULL;
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_PtyBridge_setWinsize(JNIEnv *env, jclass cls, jint fd, jint cols, jint rows) {
+Java_today_honkai_lgd_PtyBridge_setWinsize(JNIEnv *env, jclass cls, jint fd, jint cols, jint rows) {
     (void)env; (void)cls;
     if (fd < 0 || cols <= 0 || rows <= 0) return;
     struct winsize ws;
@@ -130,7 +207,7 @@ Java_dev_archdroid_PtyBridge_setWinsize(JNIEnv *env, jclass cls, jint fd, jint c
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_archdroid_PtyBridge_readFd(JNIEnv *env, jclass cls, jint fd, jbyteArray jbuf) {
+Java_today_honkai_lgd_PtyBridge_readFd(JNIEnv *env, jclass cls, jint fd, jbyteArray jbuf) {
     (void)cls;
     jsize len = (*env)->GetArrayLength(env, jbuf);
     jbyte *buf = (*env)->GetByteArrayElements(env, jbuf, NULL);
@@ -144,7 +221,7 @@ Java_dev_archdroid_PtyBridge_readFd(JNIEnv *env, jclass cls, jint fd, jbyteArray
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_archdroid_PtyBridge_writeFd(JNIEnv *env, jclass cls, jint fd, jbyteArray jbuf, jint len) {
+Java_today_honkai_lgd_PtyBridge_writeFd(JNIEnv *env, jclass cls, jint fd, jbyteArray jbuf, jint len) {
     (void)cls;
     if (len <= 0) return 0;
     jbyte *buf = (*env)->GetByteArrayElements(env, jbuf, NULL);
@@ -164,19 +241,35 @@ Java_dev_archdroid_PtyBridge_writeFd(JNIEnv *env, jclass cls, jint fd, jbyteArra
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_PtyBridge_closeFd(JNIEnv *env, jclass cls, jint fd) {
+Java_today_honkai_lgd_PtyBridge_closeFd(JNIEnv *env, jclass cls, jint fd) {
     (void)env; (void)cls;
     if (fd >= 0) close(fd);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_PtyBridge_killGroup(JNIEnv *env, jclass cls, jint pid) {
+Java_today_honkai_lgd_PtyBridge_killGroup(JNIEnv *env, jclass cls, jint pid, jboolean reap) {
     (void)env; (void)cls;
-    if (pid > 0) {
-        kill(-pid, SIGTERM);
-        usleep(50000);
-        kill(-pid, SIGKILL);
+    if (pid <= 0) return;
+    kill(-pid, SIGTERM);
+    usleep(50000);
+    kill(-pid, SIGKILL);
+    if (reap == JNI_TRUE) {
         int status = 0;
         while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     }
+}
+
+JNIEXPORT jint JNICALL
+Java_today_honkai_lgd_PtyBridge_waitPid(JNIEnv *env, jclass cls, jint pid) {
+    (void)env; (void)cls;
+    if (pid <= 0) return -1;
+    int status = 0;
+    pid_t r;
+    do {
+        r = waitpid(pid, &status, 0);
+    } while (r < 0 && errno == EINTR);
+    if (r < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
 }

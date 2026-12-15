@@ -1,0 +1,86 @@
+package today.honkai.lgd;
+
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
+public final class DesktopLogicTest {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAIL: " + msg);
+    }
+
+    public static void main(String[] args) {
+        /* 1. Multi-section .desktop must stop at [Desktop Action ...] and prefer zh_CN */
+        String ff = "[Desktop Entry]\n"
+            + "Type=Application\n"
+            + "Name=Firefox\n"
+            + "Name[zh_CN]=火狐浏览器\n"
+            + "Exec=/usr/lib/firefox/firefox %u\n"
+            + "Icon=firefox\n"
+            + "StartupWMClass=firefox\n"
+            + "Terminal=false\n"
+            + "[Desktop Action new-window]\n"
+            + "Name=New Window\n"
+            + "Exec=/usr/lib/firefox/firefox --new-window %u\n";
+        DesktopLogic.ParsedEntry e = DesktopLogic.parseDesktopEntry(ff, Locale.SIMPLIFIED_CHINESE);
+        check(e != null, "firefox parsed");
+        check("火狐浏览器".equals(e.name), "localized zh_CN name: " + e.name);
+        check("/usr/lib/firefox/firefox".equals(e.execClean), "stripped %u: " + e.execClean);
+        check("firefox".equals(e.execBase), "execBase: " + e.execBase);
+        check(!e.terminal && !e.noDisplay, "flags");
+
+        /* 2. mpv trailing -- and quoted field codes */
+        String mpv = "[Desktop Entry]\nType=Application\nName=mpv\nExec=mpv --player-operation-mode=pseudo-gui -- %U\n";
+        DesktopLogic.ParsedEntry me = DesktopLogic.parseDesktopEntry(mpv, Locale.US);
+        check("mpv --player-operation-mode=pseudo-gui --".equals(me.execClean), "mpv exec: " + me.execClean);
+        String mpvScript = DesktopLogic.buildLaunchScript(
+            me.execClean, me.execBase, "mpv", "mpv.desktop", "", true, true, true, "--fs", "FOO=a'b\n1BAD=x\n");
+        check(mpvScript.contains("export GLYCIN_DISABLE_SANDBOX='i-know-the-risks'"), "glycin set");
+        check(!mpvScript.contains("MOZ_DISABLE"), "mpv has no moz flags");
+        check(mpvScript.contains("export FOO='a'\\''b'"), "quoted env: " + mpvScript);
+        check(!mpvScript.contains("1BAD"), "invalid env key ignored");
+        check(mpvScript.endsWith("exec mpv --player-operation-mode=pseudo-gui --fs --"), "arg before --: " + mpvScript);
+
+        /* 3. Firefox sandbox enabled vs disabled, glycin override off */
+        String ffOn = DesktopLogic.buildLaunchScript(
+            e.execClean, e.execBase, e.wmClass, "firefox.desktop", "", true, false, true, "", "");
+        check(ffOn.contains("unset GLYCIN_DISABLE_SANDBOX"), "glycin unset override");
+        check(ffOn.contains("MOZ_DISABLE_CONTENT_SANDBOX=1"), "moz sandbox disabled");
+        String ffOff = DesktopLogic.buildLaunchScript(
+            e.execClean, e.execBase, e.wmClass, "firefox.desktop", "", true, true, false, "", "");
+        check(!ffOff.contains("MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox kept");
+
+        /* 4. VS Code / Electron recipe + quoted %F + env prefix */
+        String stripped = DesktopLogic.stripFieldCodes("env FOO=1 \"/opt/code/code\" \"%F\" %%");
+        check("env FOO=1 \"/opt/code/code\" %".equals(stripped), "quoted field strip: " + stripped);
+        check("code".equals(DesktopLogic.extractExecBase(stripped)), "env execBase");
+        String vsScript = DesktopLogic.buildLaunchScript(
+            "/usr/bin/code", "code", "Code", "code.desktop", "/root/proj", true, true, true, "", "");
+        check(vsScript.contains("--ozone-platform=wayland"), "electron wayland");
+        check(vsScript.contains("--no-sandbox"), "electron no-sandbox");
+        check(vsScript.contains("--user-data-dir=/root/.config/Code"), "vscode user-data-dir");
+        check(vsScript.contains("cd '/root/proj'"), "workdir");
+
+        /* 5. Symlink resolution clamped inside rootfs & loop protection */
+        Map<String, String> links = new HashMap<>();
+        links.put("/root/.nix-profile", "/nix/var/nix/profiles/per-user/root/profile");
+        links.put("/nix/var/nix/profiles/per-user/root/profile/share/applications/a.desktop",
+            "../../../../../../../../../nix/store/hash-a/share/applications/a.desktop");
+        links.put("/nix/store/hash-a/share/applications/b.desktop",
+            "/nix/store/hash-b/share/applications/b.desktop");
+        links.put("/loop-a", "/loop-b");
+        links.put("/loop-b", "/loop-a");
+        links.put("/escape", "../../../../etc/passwd");
+
+        String r1 = DesktopLogic.resolveVirtualPath("/root/.nix-profile/share/applications/a.desktop", links::get);
+        check("/nix/store/hash-a/share/applications/a.desktop".equals(r1), "nix symlink: " + r1);
+        String r1b = DesktopLogic.resolveVirtualPath("/nix/store/hash-a/share/applications/b.desktop", links::get);
+        check("/nix/store/hash-b/share/applications/b.desktop".equals(r1b), "nix abs symlink: " + r1b);
+        String r2 = DesktopLogic.resolveVirtualPath("/loop-a", links::get);
+        check(r2 == null, "loop detected");
+        String r3 = DesktopLogic.resolveVirtualPath("/escape", links::get);
+        check("/etc/passwd".equals(r3), "clamped to virtual root: " + r3);
+
+        System.out.println("DesktopLogicTest: ALL PASSED");
+    }
+}

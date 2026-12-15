@@ -27,6 +27,12 @@ lkernel: lkernel.c
 
 test: lkernel
 	./test.sh
+	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
+		mkdir -p build/test-classes && \
+		"$(JAVA_HOME)/bin/javac" --release 11 -d build/test-classes \
+			app/java/today/honkai/lgd/DesktopLogic.java app/test/DesktopLogicTest.java && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DesktopLogicTest; \
+	fi
 
 android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c app/jni/wlgpu.c app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
 	@mkdir -p build/jni/arm64-v8a build/jni/x86_64
@@ -53,15 +59,18 @@ android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c app/jni/wlgpu.c a
 	@ls -lh build/jni/*/*.so
 
 apk: android-bins
-	@rm -rf build/pkg/lib && mkdir -p build/classes build/dex build/pkg/lib/arm64-v8a build/pkg/lib/x86_64
+	@rm -rf build/pkg/lib build/classes build/dex build/gen build/res.zip build/base.apk build/aligned.apk
+	@mkdir -p build/classes build/dex build/gen build/pkg/lib/arm64-v8a build/pkg/lib/x86_64
 	cp build/jni/arm64-v8a/*.so build/pkg/lib/arm64-v8a/
 	cp build/jni/x86_64/*.so build/pkg/lib/x86_64/
-	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
-		-classpath "$(ANDROID_JAR)" -d build/classes app/java/dev/archdroid/*.java
-	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 26 \
-		--lib "$(ANDROID_JAR)" --output build/dex build/classes/dev/archdroid/*.class
+	"$(BUILD_TOOLS)/aapt2" compile --dir app/res -o build/res.zip
 	"$(BUILD_TOOLS)/aapt2" link -o build/base.apk -I "$(ANDROID_JAR)" \
-		--manifest app/AndroidManifest.xml -A app/assets
+		--manifest app/AndroidManifest.xml -A app/assets --java build/gen build/res.zip
+	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
+		-classpath "$(ANDROID_JAR)" -d build/classes \
+		app/java/today/honkai/lgd/*.java build/gen/today/honkai/lgd/R.java
+	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 26 \
+		--lib "$(ANDROID_JAR)" --output build/dex build/classes/today/honkai/lgd/*.class
 	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)
 	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)
 	"$(BUILD_TOOLS)/zipalign" -f -p 4 build/base.apk build/aligned.apk
@@ -73,8 +82,8 @@ apk: android-bins
 	fi
 	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/apksigner" sign \
 		--ks "$(KEYSTORE)" --ks-pass pass:android --key-pass pass:android \
-		--out build/archdroid.apk build/aligned.apk
-	@ls -lh build/archdroid.apk
+		--out build/lgd.apk build/aligned.apk
+	@ls -lh build/lgd.apk
 
 clean:
 	rm -rf lkernel build

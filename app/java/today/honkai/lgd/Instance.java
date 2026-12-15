@@ -1,0 +1,224 @@
+package today.honkai.lgd;
+
+import android.content.Context;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+final class Instance {
+    static final class AppOverride {
+        String extraArgs = "";
+        String extraEnv = "";
+        Boolean compatGlycin;   /* null = inherit instance */
+        Boolean compatSandbox;  /* null = inherit instance */
+        boolean hidden;
+
+        boolean isEmpty() {
+            return (extraArgs == null || extraArgs.trim().isEmpty())
+                && (extraEnv == null || extraEnv.trim().isEmpty())
+                && compatGlycin == null && compatSandbox == null && !hidden;
+        }
+
+        JSONObject toJson() throws JSONException {
+            JSONObject o = new JSONObject();
+            if (extraArgs != null && !extraArgs.isEmpty()) o.put("extraArgs", extraArgs);
+            if (extraEnv != null && !extraEnv.isEmpty()) o.put("extraEnv", extraEnv);
+            if (compatGlycin != null) o.put("compatGlycin", compatGlycin.booleanValue());
+            if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
+            if (hidden) o.put("hidden", true);
+            return o;
+        }
+
+        static AppOverride fromJson(JSONObject o) {
+            AppOverride ov = new AppOverride();
+            ov.extraArgs = o.optString("extraArgs", "");
+            ov.extraEnv = o.optString("extraEnv", "");
+            if (o.has("compatGlycin") && !o.isNull("compatGlycin")) ov.compatGlycin = o.optBoolean("compatGlycin");
+            if (o.has("compatSandbox") && !o.isNull("compatSandbox")) ov.compatSandbox = o.optBoolean("compatSandbox");
+            ov.hidden = o.optBoolean("hidden", false);
+            return ov;
+        }
+    }
+
+    static final class CustomApp {
+        String key;
+        String name;
+        String exec;
+        boolean terminal;
+        String workDir = "";
+
+        JSONObject toJson() throws JSONException {
+            JSONObject o = new JSONObject();
+            o.put("key", key);
+            o.put("name", name);
+            o.put("exec", exec);
+            if (terminal) o.put("terminal", true);
+            if (workDir != null && !workDir.isEmpty()) o.put("workDir", workDir);
+            return o;
+        }
+
+        static CustomApp fromJson(JSONObject o) {
+            CustomApp c = new CustomApp();
+            c.key = o.optString("key", "");
+            c.name = o.optString("name", "");
+            c.exec = o.optString("exec", "");
+            c.terminal = o.optBoolean("terminal", false);
+            c.workDir = o.optString("workDir", "");
+            return c;
+        }
+    }
+
+    String id;
+    String name;
+    String distroId;    /* alpine | ubuntu | archarm | nix | custom */
+    String imageId;     /* template id or cached image filename without .tar.gz */
+    String rootfsPath;  /* absolute path inside app files dir */
+    String shell;       /* /bin/bash or /bin/sh */
+
+    /* Nullable overrides: null = inherit global default */
+    String binds;
+    String proxy;
+    String vkIcd;
+    Boolean zink;
+    Boolean compatGlycin;
+    Boolean compatSandbox;
+    boolean fakeRoot = true;
+
+    long cachedSizeBytes = -1L;
+    int cachedAppCount = -1;
+
+    final Map<String, AppOverride> appOverrides = new LinkedHashMap<>();
+    final List<CustomApp> customApps = new ArrayList<>();
+
+    File rootfsDir() {
+        return new File(rootfsPath);
+    }
+
+    String distroLabel() {
+        if ("alpine".equals(distroId)) return "Alpine Linux";
+        if ("ubuntu".equals(distroId)) return "Ubuntu 24.04";
+        if ("archarm".equals(distroId)) return "Arch Linux ARM";
+        if ("nix".equals(distroId)) return "Nix (Alpine)";
+        return "Custom Linux";
+    }
+
+    String[] effectiveBinds(Context ctx) {
+        String raw = binds != null ? binds : Distro.getBindsRaw(ctx);
+        return Distro.parseBinds(raw);
+    }
+
+    String effectiveProxy(Context ctx) {
+        return (proxy != null ? proxy : Distro.getProxy(ctx)).trim();
+    }
+
+    String effectiveVkIcd(Context ctx) {
+        String custom = (vkIcd != null ? vkIcd : Distro.getVkIcd(ctx)).trim();
+        if (!custom.isEmpty()) return custom;
+        File rf = rootfsDir();
+        if (rf.isDirectory() && new File(rf, Distro.DEFAULT_VK_ICD.substring(1)).isFile()) {
+            return Distro.DEFAULT_VK_ICD;
+        }
+        return "";
+    }
+
+    boolean effectiveZink(Context ctx) {
+        return zink != null ? zink : Distro.isZinkEnabled(ctx);
+    }
+
+    boolean effectiveCompatGlycin(Context ctx) {
+        return compatGlycin != null ? compatGlycin : Distro.isCompatGlycin(ctx);
+    }
+
+    boolean effectiveCompatSandbox(Context ctx) {
+        return compatSandbox != null ? compatSandbox : Distro.isCompatSandbox(ctx);
+    }
+
+    boolean effectiveAppGlycin(Context ctx, String appKey) {
+        AppOverride ov = appOverrides.get(appKey);
+        return (ov != null && ov.compatGlycin != null) ? ov.compatGlycin : effectiveCompatGlycin(ctx);
+    }
+
+    boolean effectiveAppSandbox(Context ctx, String appKey) {
+        AppOverride ov = appOverrides.get(appKey);
+        return (ov != null && ov.compatSandbox != null) ? ov.compatSandbox : effectiveCompatSandbox(ctx);
+    }
+
+    JSONObject toJson() throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("id", id);
+        o.put("name", name);
+        o.put("distroId", distroId);
+        o.put("imageId", imageId != null ? imageId : distroId);
+        o.put("rootfsPath", rootfsPath);
+        o.put("shell", shell);
+        if (binds != null) o.put("binds", binds);
+        if (proxy != null) o.put("proxy", proxy);
+        if (vkIcd != null) o.put("vkIcd", vkIcd);
+        if (zink != null) o.put("zink", zink.booleanValue());
+        if (compatGlycin != null) o.put("compatGlycin", compatGlycin.booleanValue());
+        if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
+        o.put("fakeRoot", fakeRoot);
+        if (cachedSizeBytes >= 0) o.put("cachedSizeBytes", cachedSizeBytes);
+        if (cachedAppCount >= 0) o.put("cachedAppCount", cachedAppCount);
+
+        if (!appOverrides.isEmpty()) {
+            JSONObject ovs = new JSONObject();
+            for (Map.Entry<String, AppOverride> e : appOverrides.entrySet()) {
+                if (!e.getValue().isEmpty()) ovs.put(e.getKey(), e.getValue().toJson());
+            }
+            if (ovs.length() > 0) o.put("appOverrides", ovs);
+        }
+        if (!customApps.isEmpty()) {
+            JSONArray ca = new JSONArray();
+            for (CustomApp c : customApps) ca.put(c.toJson());
+            o.put("customApps", ca);
+        }
+        return o;
+    }
+
+    static Instance fromJson(JSONObject o) {
+        Instance inst = new Instance();
+        inst.id = o.optString("id", "");
+        inst.name = o.optString("name", inst.id);
+        inst.distroId = o.optString("distroId", "custom");
+        inst.imageId = o.optString("imageId", inst.distroId);
+        inst.rootfsPath = o.optString("rootfsPath", "");
+        inst.shell = o.optString("shell", "/bin/sh");
+        if (o.has("binds") && !o.isNull("binds")) inst.binds = o.optString("binds");
+        if (o.has("proxy") && !o.isNull("proxy")) inst.proxy = o.optString("proxy");
+        if (o.has("vkIcd") && !o.isNull("vkIcd")) inst.vkIcd = o.optString("vkIcd");
+        if (o.has("zink") && !o.isNull("zink")) inst.zink = o.optBoolean("zink");
+        if (o.has("compatGlycin") && !o.isNull("compatGlycin")) inst.compatGlycin = o.optBoolean("compatGlycin");
+        if (o.has("compatSandbox") && !o.isNull("compatSandbox")) inst.compatSandbox = o.optBoolean("compatSandbox");
+        inst.fakeRoot = o.optBoolean("fakeRoot", true);
+        inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);
+        inst.cachedAppCount = o.optInt("cachedAppCount", -1);
+
+        JSONObject ovs = o.optJSONObject("appOverrides");
+        if (ovs != null) {
+            Iterator<String> it = ovs.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                JSONObject vo = ovs.optJSONObject(k);
+                if (vo != null) inst.appOverrides.put(k, AppOverride.fromJson(vo));
+            }
+        }
+        JSONArray ca = o.optJSONArray("customApps");
+        if (ca != null) {
+            for (int i = 0; i < ca.length(); i++) {
+                JSONObject co = ca.optJSONObject(i);
+                if (co != null) {
+                    CustomApp c = CustomApp.fromJson(co);
+                    if (!c.key.isEmpty() && !c.exec.isEmpty()) inst.customApps.add(c);
+                }
+            }
+        }
+        return inst;
+    }
+}

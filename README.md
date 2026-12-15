@@ -1,13 +1,14 @@
-# ArchDroid (`wmdroid`)
+# LGD — Linux Gui on anDroid (`wmdroid`)
 
-在普通未 Root 的 Android 设备上直接运行未修改的 Linux 用户态程序（支持 `arm64-v8a` / `x86_64`）：
+在普通未 Root 的 Android 设备上直接运行未修改的 Linux 用户态程序与原生 Wayland 图形应用（支持 `arm64-v8a` / `x86_64`）：
 
 - **免 Root、免 Termux、免 `proot`/`ptrace`、免虚拟机**，直接复用宿主机 Linux 内核。
+- **多实例与图形应用启动器**：支持同时创建与运行多个 Linux 实例（Arch Linux ARM / Ubuntu / Alpine / Nix / 自定义 `.tar.gz`），缓存镜像复用；自动扫描实例内 `.desktop` 与 Nix profile 应用（含 rootfs 内软链解析与 PNG/SVG 图标缓存），支持**固定到桌面**、防 Android 14+ BAL 冷启动过渡页、应用启动参数与环境变量定制，以及集中日志查看（应用 / Wayland / 事件）与独立离线终端。
 - **单文件引擎**：[lkernel.c](lkernel.c)（约 2,822 行）编译为零 `libc` 依赖的 freestanding `static-pie`（无重定位、无 `PT_INTERP`），无需外部 tracer 进程。
-- **无根 Wayland GUI + GPU 硬件加速**：内置零第三方依赖的纯 C Wayland 合成器，将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务），支持 `xdg_popup`（非抢焦 `PopupWindow`）、`wl_subcompositor`（子 `ASurfaceControl`）、`wl_data_device_manager`（双向剪贴板）、`zwp_text_input_v3`（中文 IME / 软键盘自动避让）、`wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch`、120/144 Hz 高刷请求，以及免 Root 高通 Adreno KGSL **Mesa Turnip（Vulkan 1.4）+ Zink（OpenGL 4.6 / GLES 3.2）** 零拷贝渲染（`zwp_linux_dmabuf_v1` + UBWC + 异步 `sync_fd` + `ASurfaceControl`）。
-- **超轻量双架构 APK**：免 Gradle 构建，最小 APK 约 **558 KB**（`arm64-v8a/liblkernel.so` 43 KB、`libwlbridge.so` 113 KB、`libzinkkopper.so` 3.9 KB，内置离线 `@xterm/xterm` 5.5.0）；可选通过 `TURNIP_ANDROID_SO` 打包宿主 Turnip 驱动（约 **9.0 MB**，不传则静默降级为纯 `wl_shm` + `ASurfaceControl`）。
+- **无根 Wayland GUI + GPU 硬件加速**：内置零第三方依赖的纯 C Wayland 合成器（多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务并同步应用图标），支持 `xdg_popup`（非抢焦 `PopupWindow`）、`wl_subcompositor`（子 `ASurfaceControl`）、`wl_data_device_manager` 与 `ext_data_control_manager_v1`（双向剪贴板，免 `wl-clipboard` 闪窗）、`zwp_text_input_v3`（中文 IME / 软键盘自动避让）、`wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch`、120/144 Hz 高刷请求，以及免 Root 高通 Adreno KGSL **Mesa Turnip（Vulkan 1.4）+ Zink（OpenGL 4.6 / GLES 3.2）** 零拷贝渲染（`zwp_linux_dmabuf_v1` + UBWC + 异步 `sync_fd` + `ASurfaceControl`）。
+- **超轻量双架构 APK**：免 Gradle 构建（纯 Java 11 + `aapt2` 原生矢量图标，零 AndroidX/Compose 依赖）；可选通过 `TURNIP_ANDROID_SO` 打包宿主 Turnip 驱动（不传则静默降级为纯 `wl_shm` + `ASurfaceControl`）。
 
-> 说明：当前仓库目录名为 `wmdroid`，Android 应用包名为 `dev.archdroid`（显示名 `ArchDroid`）。
+> 说明：当前仓库目录名为 `wmdroid`，Android 应用包名为 **`today.honkai.lgd`**（显示名 **`LGD`**，全称 *Linux Gui on anDroid*）。此前旧包名 `dev.archdroid` 的数据目录相互独立，不会自动覆盖；同目录内旧版 `files/distros/<id>` 结构会在启动时自动无损迁移至 `instances.json`。
 
 ---
 
@@ -55,20 +56,16 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
 | [app/jni/wlgpu.h](app/jni/wlgpu.h) / [wlgpu.c](app/jni/wlgpu.c) | 宿主 GPU 与 `ASurfaceControl` 图层呈现器：无 Turnip 时亦可在 API 29+ 上将 `wl_shm` 与 `wl_subsurface` 通过池化 `AHardwareBuffer` 直出 `ASurfaceControl`；加载 `libvulkan_freedreno.so`（HMI）后导入 `dma-buf`（`LINEAR` / 高通 `UBWC`），通过 4 缓冲 `AHardwareBuffer` 与异步 `sync_fd` 零 CPU 等待呈现 |
 | [app/jni/hwstub.c](app/jni/hwstub.c) | 极简 `libhardware.so` 占位（`hw_get_module` 返回 `-ENOENT`），仅在传入 `TURNIP_ANDROID_SO` 时打包，使宿主 Turnip 可在 `untrusted_app` 命名空间直接 `dlopen` |
 | [app/jni/zinkkopper.c](app/jni/zinkkopper.c) | 3.9 KB 零 `DT_NEEDED` `LD_PRELOAD` 垫片（按需绑定至 `/run/user/0/libzinkkopper.so`）：仅在无 `/dev/dri/renderD128` 且 `libEGL_mesa` 调用 `eglInitialize` 时返回 `LIBGL_ALWAYS_SOFTWARE=1`，避免 Mesa 清除 `Options.Zink` 回退到 `wl_shm` 读回，从而直走 Kopper Vulkan WSI 零拷贝 |
-| [app/java/dev/archdroid/MainActivity.java](app/java/dev/archdroid/MainActivity.java) | 主界面：发行版选择、安装/重置/启停、镜像/代理/自定义 URL/绑定挂载与 GPU（`VK_DRIVER_FILES`/Zink）配置、`WebView` 终端 |
-| [app/java/dev/archdroid/LinuxService.java](app/java/dev/archdroid/LinuxService.java) | 前台服务（当前为 `dataSync`），管理 PTY 会话、Wayland 服务端、`/run/user/0` 绑定挂载与通知栏 |
-| [app/java/dev/archdroid/WaylandServer.java](app/java/dev/archdroid/WaylandServer.java) | Wayland 协调层：管理 `xdg_toplevel` 与 `xdg_popup` 生命周期、Android 14+ BAL 后台弹窗延迟/通知兜底、`ClipboardManager` 双向剪贴板防回环同步、IME 状态分发、分数缩放与最高同分辨率刷新率探测 |
-| [app/java/dev/archdroid/WaylandActivity.java](app/java/dev/archdroid/WaylandActivity.java) | 单窗口宿主 `Activity`（`FLAG_ACTIVITY_NEW_DOCUMENT \| FLAG_ACTIVITY_MULTIPLE_TASK`）：`SurfaceView`、`Choreographer` VSync 节流、高刷模式/帧率请求、非抢焦 `PopupWindow`、`InputConnection` 中文 IME（含 API 30+ `WindowInsets.Type.ime()` 避让与轻触复呼）、触控/鼠标/键盘转发 |
-| [app/java/dev/archdroid/TermServer.java](app/java/dev/archdroid/TermServer.java) | 仅监听 `127.0.0.1` 的 HTTP + WebSocket 服务（带 64 KiB 滚动回放与随机 token 校验） |
-| [app/java/dev/archdroid/Distro.java](app/java/dev/archdroid/Distro.java) | 发行版定义、下载、镜像源切换、`/etc/resolv.conf` 同步、代理与绑定挂载配置、`pacman`/`apt`/`nix.conf` 自动适配 |
-| [app/java/dev/archdroid/TarGzExtractor.java](app/java/dev/archdroid/TarGzExtractor.java) | 纯 Java `.tar.gz` 解包器（保留软/硬链接与可执行位，跳过字符/块设备节点，补齐目录写权限） |
+| [app/java/today/honkai/lgd/](app/java/today/honkai/lgd/) | Android 应用层：`MainActivity`（主页/镜像/设置）、`InstanceDetailActivity`（实例详情与应用列表）、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，仅接受 `instanceId` + `appKey`）、`TerminalActivity`（离线 `xterm.js`）、`LogActivity`、`LinuxService`（多实例前台服务）、`WaylandServer` / `WaylandActivity`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`UiKit`、`TermServer`、`TarGzExtractor` |
+| [app/res/](app/res/) | 免 Gradle 原生资源：自适应启动图标、矢量图标与浅色/深色主题样式 |
+| [app/test/DesktopLogicTest.java](app/test/DesktopLogicTest.java) | `.desktop` 解析、rootfs 软链防越界/防环与启动脚本 wrap 的宿主机自测 |
 | [app/assets/term/](app/assets/term/) | 离线终端前端资源（`@xterm/xterm` 5.5.0、`addon-fit`、`index.html`） |
 
 ---
 
 ## 内置发行版
 
-在 App 顶部 **Cfg** 中可切换镜像源（清华 TUNA / BFSU / 官方）、设置 HTTP 代理、填入自定义 `.tar.gz` 地址，以及编辑绑定挂载（默认 `/storage/emulated/0:/mnt/sdcard`）。
+在 App **设置 → 默认配置**（以及各实例的 **实例设置**）中可切换镜像源（清华 TUNA / BFSU / 官方）、设置 HTTP 代理、以及编辑绑定挂载（默认 `/storage/emulated/0:/mnt/sdcard`）。
 
 | 发行版 | 支持 ABI | 默认 Shell | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -120,8 +117,8 @@ make test
 # 2. 仅编译双架构 Android 原生二进制（build/jni/{arm64-v8a,x86_64}/*.so）
 make android-bins
 
-# 3. 打包并签名双架构 APK（产出 build/archdroid.apk，首次会自动生成 ~/.android/debug.keystore）
-#    可选传入 TURNIP_ANDROID_SO=/path/to/libvulkan_freedreno.so 打包宿主 Turnip 驱动（~9.0 MB；不传约 558 KB）
+# 3. 打包并签名双架构 APK（产出 build/lgd.apk，首次会自动生成 ~/.android/debug.keystore）
+#    可选传入 TURNIP_ANDROID_SO=/path/to/libvulkan_freedreno.so 打包宿主 Turnip 驱动（不传仅含极简 wl_shm 路径）
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
   JAVA_HOME=/path/to/jdk-21 \
@@ -129,7 +126,7 @@ make apk \
 # 可选覆写：BUILD_TOOLS=... ANDROID_JAR=... KEYSTORE=... TURNIP_ANDROID_SO=...
 
 # 4. 安装到设备
-adb install -r build/archdroid.apk
+adb install -r build/lgd.apk
 
 # 5. 清理产物
 make clean
@@ -174,7 +171,7 @@ Android `untrusted_app` 沙盒无法访问 `/dev/dri/renderD128`，但可直接�
 2. **构建含宿主 Turnip 的 APK**：
    ```bash
    make apk TURNIP_ANDROID_SO=/path/to/android/libvulkan_freedreno.so
-   adb install -r build/archdroid.apk
+   adb install -r build/lgd.apk
    ```
 3. **在客体 Linux rootfs 中放入客体 Turnip**（默认自动探测路径 `/opt/turnip/freedreno_icd.aarch64.json`）：
    ```bash
@@ -187,11 +184,11 @@ Android `untrusted_app` 沙盒无法访问 `/dev/dri/renderD128`，但可直接�
 
 ### Zink（OpenGL 4.6 / GLES 3.2 硬件加速）
 
-每次启动或在 App 顶部 **Cfg** 保存设置时，`Distro.syncGuestGpu` 会自动生成 `/etc/profile.d/archdroid-gpu.sh`：
+每次启动或保存设置时，`Distro.syncRuntimeConfig` 会自动生成 `/etc/profile.d/lgd-gpu.sh`：
 
-- `Vulkan ICD JSON` 留空时自动检测 `/opt/turnip/freedreno_icd.aarch64.json`（也可在 **Cfg** 手动指定其他路径）并导出 `VK_DRIVER_FILES`。
-- 勾选 **Enable Zink**（默认开启）时导出 `MESA_LOADER_DRIVER_OVERRIDE=zink`、`GALLIUM_DRIVER=zink`；当宿主 Turnip 就绪且客体为 glibc 发行版时，`LinuxService` 会将 `libzinkkopper.so` 单文件绑定至 `/run/user/0/libzinkkopper.so` 并加入 `LD_PRELOAD`，绕过 Mesa 在无 `/dev/dri` 时退回 `wl_shm` CPU 读回的限制，直走 Kopper Vulkan WSI + `dma-buf`。
-- 若只需测试软件渲染或排查兼容问题，可在 **Cfg** 取消勾选 **Enable Zink**（重启会话生效）。*(注：Alpine/Nix 为 musl，无法加载 glibc 版 Turnip。)*
+- `Vulkan ICD JSON` 留空时自动检测 `/opt/turnip/freedreno_icd.aarch64.json`（也可手动指定其他路径）并导出 `VK_DRIVER_FILES`。
+- 勾选 **启用 Zink**（默认开启）时导出 `MESA_LOADER_DRIVER_OVERRIDE=zink`、`GALLIUM_DRIVER=zink`；当宿主 Turnip 就绪且客体为 glibc 发行版时，`LinuxService` 会将 `libzinkkopper.so` 单文件绑定至 `/run/user/0/libzinkkopper.so` 并加入 `LD_PRELOAD`，绕过 Mesa 在无 `/dev/dri` 时退回 `wl_shm` CPU 读回的限制，直走 Kopper Vulkan WSI + `dma-buf`。
+- 若只需测试软件渲染或排查兼容问题，可在全局或实例设置中关闭 **启用 Zink**（重启实例生效）。*(注：Alpine/Nix 为 musl，无法加载 glibc 版 Turnip。)*
 
 ```bash
 # Arch Linux ARM 示例：安装 Mesa (含 Zink)、工具与基准
@@ -207,6 +204,19 @@ glmark2-wayland --size 1920x1080
 
 > OPD2413（`SM8750P` / Adreno 830 / Android 16 / Turnip `v27.0.0-20261215-A8xx` / Mesa `26.3.1`）真机实测：`vkcube --wsi wayland` 走 UBWC + 异步 `sync_fd`，稳态帧间隔 `8.3 ms`（`120.0 Hz`）；`glmark2-wayland -b terrain --size 1920x1080` 由无垫片 `wl_shm` 读回的 **51 FPS** 提升至线性同步 Kopper **113 FPS**，开启 UBWC + 异步 `sync_fd` 后达 **310 FPS**（`glmark2-es2-wayland` **268 FPS**，`build 800×600` **341 FPS**）；`foot` 通过 `wp_fractional_scale_v1`（`315/120 = 2.625×`）+ `wp_viewporter` 原生输出 `3392×2294`。
 
+### 兼容性开关与沙盒安全说明
+
+在**设置 → 兼容性与安全**中提供两个**显式且默认开启**的独立开关（均支持在「实例设置」与「单个应用 → 编辑启动参数与环境」中单独关闭或覆盖）：
+
+1. **禁用 Glycin 图片沙盒**（写入 `/etc/profile.d/lgd-compat.sh` 与启动脚本：`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）
+   - **原因**：`gdk-pixbuf2 2.44+` 使用 `glycin` 调用 `bwrap` 解码图标与图片；免 Root Android 的 `untrusted_app` SELinux 策略拒绝读取 `/proc/sys/kernel/overflowuid` 且禁止 `CLONE_NEWUSER`，而 `glycin 2.2.6` 未将该报错纳入自动回退白名单，导致 GTK4/Firefox 加载图标失败。
+   - **影响**：跳过 `bwrap` 探测后解码器仍在独立子进程运行（主力 `glycin-image-rs` 为 Rust）。因免 Root 下 `bwrap` 本就不可用，增量风险较低。
+2. **禁用浏览器 / Electron 内置沙盒**（仅在启动器匹配 Firefox 系注入 `MOZ_DISABLE_{CONTENT,RDD,GMP,SOCKET_PROCESS,UTILITY,GPU}_SANDBOX=1`，匹配 VS Code / Chromium / Electron 系追加 `--no-sandbox`，**不全局写入 `/etc/profile.d`**）
+   - **原因**：`lkernel` 与客体进程共享同一套 Linux `seccomp` 与每进程唯一的 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与 `lkernel` 冲突导致子进程崩溃。
+   - **⚠️ 安全风险**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法直接读取其他 App 私有数据或获取 Root），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.lgd` 应用的权限**（可读写所有已装实例的 rootfs、SSH/Git 凭据，以及通过 Wayland 读写剪贴板）。**开启此开关时强烈建议不要授予「全部文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），或在对应实例的绑定挂载中填 `# none`（仅按需挂载单个工作目录）；日常公网上网请优先使用 Android 原生浏览器。**
+
+> 提示：启动器还会为 Electron/VS Code 自动追加 `--ozone-platform=wayland --enable-wayland-ime`（开启 `fake-root` 时为 VS Code 系追加 `--user-data-dir=/root/.config/Code`）。ColorOS / MIUI 等 ROM 若拦截「固定到桌面」，请在系统设置 → 应用权限中允许 LGD「创建桌面快捷方式」。
+
 ---
 
 ## 已知限制与待办
@@ -215,8 +225,8 @@ glmark2-wayland --size 1920x1080
 
 即使已开启「停用子进程限制」，长期后台运行仍存在另外 3 个与幽灵进程无关的被杀来源：
 
-1. **`dataSync` 前台服务配额**：[LinuxService.java](app/java/dev/archdroid/LinuxService.java) 与 [AndroidManifest.xml](app/AndroidManifest.xml) 当前声明为 `foregroundServiceType="dataSync"`。Android 15/16 对其在后台有 6 小时配额，超时会被系统停服；若后续需要长期后台挂机（如常驻 `sshd`），需切换为 `specialUse`。
-2. **电池优化 / OEM 后台冻结（如 ColorOS）**：若未将 `dev.archdroid` 加入电池优化白名单，切后台久了可能被系统 Doze 或 ROM 墓碑机制冻结/杀掉父进程（连带终止子进程）。需要时可执行 `adb shell dumpsys deviceidle whitelist +dev.archdroid`，并在系统电池设置中允许完全后台行为。
+1. **`dataSync` 前台服务配额**：[LinuxService.java](app/java/today/honkai/lgd/LinuxService.java) 与 [AndroidManifest.xml](app/AndroidManifest.xml) 当前声明为 `foregroundServiceType="dataSync"`。Android 15/16 对其在后台有 6 小时配额，超时会被系统停服；若后续需要长期后台挂机（如常驻 `sshd`），需切换为 `specialUse`。
+2. **电池优化 / OEM 后台冻结（如 ColorOS）**：若未将 `today.honkai.lgd` 加入电池优化白名单，切后台久了可能被系统 Doze 或 ROM 墓碑机制冻结/杀掉父进程（连带终止子进程）。需要时可执行 `adb shell dumpsys deviceidle whitelist +today.honkai.lgd`，并在系统电池设置中允许完全后台行为。
 3. **`lmkd` 内存不足**：物理内存吃紧时，系统仍会按进程优先级 `SIGKILL`。
 
 ### 其他限制与后续方向

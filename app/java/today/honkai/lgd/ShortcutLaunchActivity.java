@@ -1,0 +1,219 @@
+package today.honkai.lgd;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * Exported entry point for pinned desktop shortcuts and in-app launches.
+ * Stays in the foreground until WaylandServer opens the first window so Android 14+ BAL allows it.
+ * Accepts only instanceId + appKey identifiers (never arbitrary shell commands).
+ */
+public final class ShortcutLaunchActivity extends Activity {
+    static final String ACTION_LAUNCH = "today.honkai.lgd.LAUNCH_APP";
+    static final String EXTRA_INSTANCE_ID = "instance_id";
+    static final String EXTRA_APP_KEY = "app_key";
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private int launchToken;
+    private String instanceId;
+    private boolean finishedLaunch;
+    private ProgressBar spinner;
+    private TextView statusText;
+    private TextView errorBox;
+    private LinearLayout btnRow;
+    private UiKit.Palette p;
+
+    private final Runnable timeoutTask = () -> {
+        if (finishedLaunch || isFinishing()) return;
+        showFailure("等待应用窗口超时（25 秒）。若应用已在后台运行，可查看日志排查。", "");
+    };
+
+    private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
+        @Override
+        public void onWindowOpened(int winId, String title, String appId, String instId) {
+            if (finishedLaunch) return;
+            finishedLaunch = true;
+            main.removeCallbacks(timeoutTask);
+            finish();
+        }
+        @Override public void onWindowClosed(int winId) {}
+    };
+
+    private final LinuxService.LaunchListener launchListener = new LinuxService.LaunchListener() {
+        @Override
+        public void onAppExited(int token, int exitCode, String tail) {
+            if (token != launchToken || finishedLaunch) return;
+            showFailure("应用在打开窗口前已退出（code=" + exitCode + "）", tail);
+        }
+        @Override
+        public void onLaunchError(int token, String error) {
+            if (token != launchToken || finishedLaunch) return;
+            showFailure(error, "");
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        p = UiKit.applyThemeAndBars(this);
+
+        Intent intent = getIntent();
+        String instId = intent != null ? intent.getStringExtra(EXTRA_INSTANCE_ID) : null;
+        String appKey = intent != null ? intent.getStringExtra(EXTRA_APP_KEY) : null;
+        Uri data = intent != null ? intent.getData() : null;
+        if (data != null && "lgd".equals(data.getScheme())) {
+            if (instId == null) instId = data.getQueryParameter("instance");
+            if (appKey == null) appKey = data.getQueryParameter("app");
+        }
+
+        Instance inst = InstanceStore.find(this, instId);
+        AppCatalog.LinuxApp app = inst != null ? AppCatalog.findApp(inst, appKey) : null;
+        if (inst == null || app == null) {
+            Toast.makeText(this, "找不到对应的实例或应用", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        this.instanceId = inst.id;
+
+        if (app.terminal) {
+            Intent ti = new Intent(this, TerminalActivity.class);
+            ti.putExtra(TerminalActivity.EXTRA_INSTANCE_ID, inst.id);
+            ti.putExtra(TerminalActivity.EXTRA_APP_KEY, app.key);
+            startActivity(ti);
+            finish();
+            return;
+        }
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(p.bg);
+        UiKit.applySystemBarInsets(root, (l, t, r, b) -> root.setPadding(l + dp(24), t + dp(24), r + dp(24), b + dp(24)));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(UiKit.roundRect(this, p.surface, 24f));
+        card.setPadding(dp(28), dp(28), dp(28), dp(24));
+
+        ImageView icon = new ImageView(this);
+        Bitmap bmp = AppCatalog.getCachedIcon(this, inst, app);
+        icon.setImageBitmap(bmp != null ? bmp : AppCatalog.makeMonogram(app.name, 128));
+        UiKit.clipRounded(icon, dp(14));
+        card.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
+
+        TextView title = UiKit.text(this, "正在启动 " + app.name, 18f, p.textPrimary, UiKit.SANS_BOLD);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(16), 0, dp(4));
+        card.addView(title);
+
+        statusText = UiKit.text(this, inst.name + " · " + inst.id, 13f, p.textSecondary, UiKit.SANS);
+        statusText.setGravity(Gravity.CENTER);
+        card.addView(statusText);
+
+        spinner = new ProgressBar(this);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        slp.topMargin = dp(20);
+        slp.bottomMargin = dp(18);
+        card.addView(spinner, slp);
+
+        errorBox = UiKit.text(this, "", 11.5f, p.textSecondary, Typeface.MONOSPACE);
+        errorBox.setBackground(UiKit.roundRect(this, p.bg, 12f));
+        errorBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        errorBox.setMaxLines(10);
+        errorBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elp.topMargin = dp(14);
+        elp.bottomMargin = dp(16);
+        card.addView(errorBox, elp);
+
+        btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER);
+        LinearLayout cancel = UiKit.tonalButton(this, "取消", 0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+        cancel.setOnClickListener(v -> {
+            finishedLaunch = true;
+            LinuxService.cancelLaunch(launchToken);
+            finish();
+        });
+        btnRow.addView(cancel);
+        card.addView(btnRow);
+
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+            Math.min(dp(360), ViewGroup.LayoutParams.MATCH_PARENT), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        clp.width = dp(Math.min(360, Math.max(280, UiKit.screenWidthDp(this) - 48)));
+        root.addView(card, clp);
+        setContentView(root);
+
+        AppCatalog.loadIconAsync(this, inst, app, loaded -> {
+            if (!isDestroyed() && loaded != null) icon.setImageBitmap(loaded);
+        });
+
+        launchToken = LinuxService.nextLaunchToken();
+        WaylandServer.addWindowListener(winListener);
+        LinuxService.addLaunchListener(launchListener);
+        WaylandServer.setForeground(this, true);
+        LinuxService.launchApp(this, inst.id, app.key, launchToken);
+        main.postDelayed(timeoutTask, 25000L);
+    }
+
+    private void showFailure(String msg, String tail) {
+        finishedLaunch = true;
+        main.removeCallbacks(timeoutTask);
+        spinner.setVisibility(View.GONE);
+        statusText.setText(msg);
+        statusText.setTextColor(p.danger);
+        if (tail != null && !tail.isEmpty()) {
+            errorBox.setText(tail);
+            errorBox.setVisibility(View.VISIBLE);
+        }
+        btnRow.removeAllViews();
+        LinearLayout logBtn = UiKit.tonalButton(this, "查看日志", 0, p.accentSoft, p.accentText, p.accentPressed);
+        logBtn.setOnClickListener(v -> {
+            Intent i = new Intent(this, LogActivity.class);
+            i.putExtra(LogActivity.EXTRA_INSTANCE_ID, instanceId);
+            i.putExtra(LogActivity.EXTRA_CATEGORY, AppLogStore.CAT_APP);
+            startActivity(i);
+            finish();
+        });
+        LinearLayout closeBtn = UiKit.tonalButton(this, "关闭", 0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+        closeBtn.setOnClickListener(v -> finish());
+        btnRow.addView(logBtn);
+        btnRow.addView(closeBtn, UiKit.lpWrap(this, 10, 0, 0, 0));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!finishedLaunch) WaylandServer.setForeground(this, true);
+    }
+
+    @Override
+    protected void onPause() {
+        WaylandServer.setForeground(this, false);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        main.removeCallbacks(timeoutTask);
+        WaylandServer.removeWindowListener(winListener);
+        LinuxService.removeLaunchListener(launchListener);
+        super.onDestroy();
+    }
+
+    private int dp(float v) { return UiKit.dp(this, v); }
+}
