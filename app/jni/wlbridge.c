@@ -253,11 +253,6 @@ struct wl_win {
     char title[256];
     char app_id[128];
     struct touch_pt touches[MAX_TOUCH_PTS];
-    /* Single-finger pointer emulation for clients that bind wl_pointer but not wl_touch (e.g. Zed/GPUI) */
-    int emu_ptr_active;
-    int32_t emu_ptr_pid;
-    int emu_ptr_popup;
-    float emu_ptr_x, emu_ptr_y;
 };
 
 struct wl_popup {
@@ -3869,7 +3864,6 @@ Java_today_honkai_lgd_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls,
     if (win) {
         int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
-        win->emu_ptr_active = 0;
         dismiss_win_grabbed_popups(wi, -1, 1);
         if (c->in_use) detach_sub_tree(c, surf_get(c, win->surf_id), 0);
         wlgpu_win_detach(win->gpu);
@@ -4051,17 +4045,38 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             c->focused_ptr_surf = 0;
         }
     } else if (kind == 3) {
+        /* arg & 3: 0=wheel, 1=finger scroll, 2=finger stop (bits 2/3 = vertical/horizontal axes) */
+        int mode = arg & 3;
+        int32_t vx = (int32_t)(x * 256.0), vy = (int32_t)(y * 256.0);
+        if (mode == 2 ? (arg & 12) == 0 : (vx == 0 && vy == 0)) return;
         for (uint32_t i = 1; i < c->objs_hi; i++) {
             if (c->objs[i].type != OBJ_POINTER) continue;
-            if (x != 0.0f) {
-                struct msg_buf m = {.n = 0};
-                mb_u32(&m, timeMs); mb_u32(&m, 0); mb_i32(&m, (int32_t)(x * 256.0));
-                wl_send_raw(c, i, 4, m.b, m.n, -1);
+            if (mode == 1 && c->objs[i].ver >= 5) {
+                uint32_t src = 1U; /* wl_pointer.axis_source.finger */
+                wl_send_raw(c, i, 6, &src, 4, -1);
             }
-            if (y != 0.0f) {
-                struct msg_buf m = {.n = 0};
-                mb_u32(&m, timeMs); mb_u32(&m, 1); mb_i32(&m, (int32_t)(y * 256.0));
-                wl_send_raw(c, i, 4, m.b, m.n, -1);
+            if (mode != 2) {
+                if (vx != 0) {
+                    struct msg_buf m = {.n = 0};
+                    mb_u32(&m, timeMs); mb_u32(&m, 0); mb_i32(&m, vx);
+                    wl_send_raw(c, i, 4, m.b, m.n, -1);
+                }
+                if (vy != 0) {
+                    struct msg_buf m = {.n = 0};
+                    mb_u32(&m, timeMs); mb_u32(&m, 1); mb_i32(&m, vy);
+                    wl_send_raw(c, i, 4, m.b, m.n, -1);
+                }
+            } else if (c->objs[i].ver >= 5) {
+                if (arg & 4) {
+                    struct msg_buf m = {.n = 0};
+                    mb_u32(&m, timeMs); mb_u32(&m, 0);
+                    wl_send_raw(c, i, 7, m.b, m.n, -1); /* wl_pointer.axis_stop */
+                }
+                if (arg & 8) {
+                    struct msg_buf m = {.n = 0};
+                    mb_u32(&m, timeMs); mb_u32(&m, 1);
+                    wl_send_raw(c, i, 7, m.b, m.n, -1);
+                }
             }
         }
         send_pointer_frame(c);
@@ -4107,6 +4122,24 @@ Java_today_honkai_lgd_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint 
     drain_cbs(env);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_lgd_WaylandServer_nativeHasTouch(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    jboolean has = JNI_FALSE;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type == OBJ_TOUCH) { has = JNI_TRUE; break; }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return has;
+}
+
 JNIEXPORT void JNICALL
 Java_today_honkai_lgd_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                              jint kind, jint timeMs, jint pid, jfloat x, jfloat y) {
@@ -4118,31 +4151,6 @@ Java_today_honkai_lgd_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint wi
         int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
-            int has_touch = 0;
-            for (uint32_t i = 1; i < c->objs_hi; i++) {
-                if (c->objs[i].type == OBJ_TOUCH) { has_touch = 1; break; }
-            }
-            if (!has_touch) {
-                /* shortcut: emulate primary left-click/drag only (no touch-scroll axis) when wl_touch is unbound */
-                if (kind == 0 && !win->emu_ptr_active) {
-                    win->emu_ptr_active = 1; win->emu_ptr_pid = pid;
-                    win->emu_ptr_popup = popupId; win->emu_ptr_x = x; win->emu_ptr_y = y;
-                    dispatch_pointer_locked(win, popupId, 0, (uint32_t)timeMs, x, y, 0);
-                    dispatch_pointer_locked(win, popupId, 1, (uint32_t)timeMs, x, y, 0x110);
-                } else if (kind == 1 && win->emu_ptr_active && win->emu_ptr_pid == pid && win->emu_ptr_popup == popupId) {
-                    win->emu_ptr_x = x; win->emu_ptr_y = y;
-                    dispatch_pointer_locked(win, popupId, 0, (uint32_t)timeMs, x, y, 0);
-                } else if ((kind == 2 && win->emu_ptr_active && win->emu_ptr_pid == pid) ||
-                           (kind == 4 && win->emu_ptr_active)) {
-                    int ep = win->emu_ptr_popup;
-                    float ex = win->emu_ptr_x, ey = win->emu_ptr_y;
-                    win->emu_ptr_active = 0;
-                    dispatch_pointer_locked(win, ep, 2, (uint32_t)timeMs, ex, ey, 0x110);
-                }
-                pthread_mutex_unlock(&g_lock);
-                drain_cbs(env);
-                return;
-            }
             uint32_t target = win->surf_id;
             float lx_px = x, ly_px = y;
             if (kind == 0) {

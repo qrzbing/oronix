@@ -15,6 +15,7 @@ import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.view.Choreographer;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -47,6 +48,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private static final int BTN_LEFT = 0x110;
     private static final int BTN_RIGHT = 0x111;
     private static final int BTN_MIDDLE = 0x112;
+    private static final int AXIS_FINGER = 1;
+    private static final int AXIS_STOP = 2;
+    private static final int EMU_NONE = 0;
+    private static final int EMU_PENDING = 1;
+    private static final int EMU_SCROLL = 2;
+    private static final int EMU_DRAG = 3;
+    private static final int EMU_DONE = 4;
 
     private static final SparseIntArray KEYMAP = new SparseIntArray();
     static {
@@ -358,9 +366,31 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private int surrCursor = 0;
     private int surrAnchor = 0;
     private int touchSlopSq = 400;
+    private int doubleTapSlopSq = 6400;
+    private long longPressTimeoutMs = 400L;
+    private long doubleTapTimeoutMs = 300L;
     private float tapDownX, tapDownY;
     private long tapDownTime;
     private boolean tapMoved, tapWasPopupOpen, backConsumed;
+    /* Touch-to-pointer state for clients without wl_touch (e.g. Zed/GPUI); locked per gesture to avoid unmatched up/down. */
+    private boolean emuActive, emuCanDrag;
+    private int emuMode = EMU_NONE, emuPopup, emuScrollAxes, emuLastTapPopup = -1;
+    private float emuDownX, emuDownY, emuLastX, emuLastY, emuLastTapX, emuLastTapY;
+    private long emuLastTapTime;
+
+    private final Runnable emuLongPressTask = () -> {
+        if (!emuActive || emuMode != EMU_PENDING || winId <= 0 || isFinishing() || isDestroyed()) return;
+        if (emuPopup == 0 && !hasWindowFocus()) return;
+        emuMode = EMU_DONE;
+        emuCanDrag = false;
+        emuLastTapTime = 0L;
+        tapMoved = true;
+        if (sv != null) sv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        int t = (int) SystemClock.uptimeMillis();
+        WaylandServer.pointer(winId, emuPopup, 0, t, emuDownX, emuDownY, 0);
+        WaylandServer.pointer(winId, emuPopup, 1, t, emuDownX, emuDownY, BTN_RIGHT);
+        WaylandServer.pointer(winId, emuPopup, 2, t, emuDownX, emuDownY, BTN_RIGHT);
+    };
 
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         vsyncScheduled = false;
@@ -380,8 +410,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         updateTitle(title);
         requestHighRefreshRate();
 
-        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        ViewConfiguration vc = ViewConfiguration.get(this);
+        int slop = vc.getScaledTouchSlop();
+        int dtSlop = vc.getScaledDoubleTapSlop();
         touchSlopSq = slop * slop;
+        doubleTapSlopSq = dtSlop * dtSlop;
+        longPressTimeoutMs = Math.max(250L, ViewConfiguration.getLongPressTimeout());
+        doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout();
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -440,6 +475,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     protected void onPause() {
+        cancelEmuTouch((int) SystemClock.uptimeMillis());
         WaylandServer.setForeground(this, false);
         super.onPause();
     }
@@ -460,6 +496,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     protected void onDestroy() {
+        cancelEmuTouch((int) SystemClock.uptimeMillis());
         for (int i = 0; i < popups.size(); i++) {
             PopupEntry pe = popups.valueAt(i);
             pe.closed = true;
@@ -528,6 +565,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        cancelEmuTouch((int) SystemClock.uptimeMillis());
         if (winId > 0) WaylandServer.detachSurface(winId);
     }
 
@@ -683,6 +721,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     void closePopup(int popupId) {
+        if (emuActive && emuPopup == popupId) cancelEmuTouch((int) SystemClock.uptimeMillis());
         PopupEntry pe = popups.get(popupId);
         if (pe == null) return;
         pe.closed = true;
@@ -705,6 +744,176 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         lastButtonState = state;
     }
 
+    private void cancelEmuTouch(int t) {
+        if (sv != null) sv.removeCallbacks(emuLongPressTask);
+        if (!emuActive) return;
+        if (winId > 0) {
+            if (emuMode == EMU_DRAG) {
+                WaylandServer.pointer(winId, emuPopup, 2, t, emuLastX, emuLastY, BTN_LEFT);
+            } else if (emuMode == EMU_SCROLL && emuScrollAxes != 0) {
+                WaylandServer.pointer(winId, emuPopup, 3, t, 0f, 0f, AXIS_STOP | (emuScrollAxes << 2));
+            }
+        }
+        emuActive = false;
+        emuMode = EMU_NONE;
+        emuCanDrag = false;
+        emuScrollAxes = 0;
+    }
+
+    private void sendEmuScroll(int t, float dxPx, float dyPx) {
+        /* shortcut: 1:1 finger scroll without fling inertia or pinch-zoom; add VelocityTracker if needed */
+        float d = getResources().getDisplayMetrics().density;
+        if (d <= 0f) d = 1f;
+        /* Natural scrolling: moving finger up/left scrolls viewport down/right (+axis in Wayland). */
+        float vs = -dyPx / d;
+        float hs = -dxPx / d;
+        int iv = (int) (vs * 256f), ih = (int) (hs * 256f);
+        if (iv != 0) emuScrollAxes |= 1;
+        if (ih != 0) emuScrollAxes |= 2;
+        if (iv != 0 || ih != 0) WaylandServer.pointer(winId, emuPopup, 3, t, vs, hs, AXIS_FINGER);
+    }
+
+    private static float centroid(MotionEvent ev, boolean isY, int skipIdx) {
+        float sum = 0f;
+        int n = 0;
+        for (int i = 0; i < ev.getPointerCount(); i++) {
+            if (i == skipIdx) continue;
+            sum += isY ? ev.getY(i) : ev.getX(i);
+            n++;
+        }
+        return n > 0 ? sum / n : 0f;
+    }
+
+    private void handleEmulatedTouch(int popupId, int act, int idx, int t, MotionEvent ev) {
+        switch (act) {
+            case MotionEvent.ACTION_DOWN: {
+                float x = ev.getX(0), y = ev.getY(0);
+                long now = ev.getEventTime();
+                float tdx = x - emuLastTapX, tdy = y - emuLastTapY;
+                emuActive = true;
+                emuPopup = popupId;
+                emuMode = EMU_PENDING;
+                emuScrollAxes = 0;
+                emuDownX = emuLastX = x;
+                emuDownY = emuLastY = y;
+                emuCanDrag = popupId == emuLastTapPopup && emuLastTapTime > 0L
+                    && (now - emuLastTapTime) <= doubleTapTimeoutMs
+                    && (tdx * tdx + tdy * tdy) <= doubleTapSlopSq;
+                if (sv != null && !emuCanDrag) sv.postDelayed(emuLongPressTask, longPressTimeoutMs);
+                return;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                if (sv != null) sv.removeCallbacks(emuLongPressTask);
+                tapMoved = true;
+                emuCanDrag = false;
+                emuLastTapTime = 0L;
+                if (emuMode == EMU_DRAG) {
+                    WaylandServer.pointer(winId, emuPopup, 2, t, emuLastX, emuLastY, BTN_LEFT);
+                }
+                if (emuMode != EMU_DONE) {
+                    boolean entering = emuMode != EMU_SCROLL;
+                    emuMode = EMU_SCROLL;
+                    emuLastX = centroid(ev, false, -1);
+                    emuLastY = centroid(ev, true, -1);
+                    if (entering) WaylandServer.pointer(winId, emuPopup, 0, t, emuLastX, emuLastY, 0);
+                }
+                return;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (emuMode == EMU_PENDING) {
+                    float x = ev.getX(0), y = ev.getY(0);
+                    float dx = x - emuDownX, dy = y - emuDownY;
+                    if (dx * dx + dy * dy <= touchSlopSq) return;
+                    if (sv != null) sv.removeCallbacks(emuLongPressTask);
+                    tapMoved = true;
+                    emuLastTapTime = 0L;
+                    WaylandServer.pointer(winId, emuPopup, 0, t, emuDownX, emuDownY, 0);
+                    if (emuCanDrag) {
+                        emuMode = EMU_DRAG;
+                        emuCanDrag = false;
+                        WaylandServer.pointer(winId, emuPopup, 1, t, emuDownX, emuDownY, BTN_LEFT);
+                        WaylandServer.pointer(winId, emuPopup, 0, t, x, y, 0);
+                    } else {
+                        emuMode = EMU_SCROLL;
+                        sendEmuScroll(t, dx, dy);
+                    }
+                    emuLastX = x;
+                    emuLastY = y;
+                } else if (emuMode == EMU_DRAG) {
+                    float x = ev.getX(0), y = ev.getY(0);
+                    WaylandServer.pointer(winId, emuPopup, 0, t, x, y, 0);
+                    emuLastX = x;
+                    emuLastY = y;
+                } else if (emuMode == EMU_SCROLL) {
+                    float cx = centroid(ev, false, -1), cy = centroid(ev, true, -1);
+                    float dx = cx - emuLastX, dy = cy - emuLastY;
+                    emuLastX = cx;
+                    emuLastY = cy;
+                    sendEmuScroll(t, dx, dy);
+                }
+                return;
+            }
+            case MotionEvent.ACTION_POINTER_UP:
+                if (emuMode == EMU_SCROLL && ev.getPointerCount() > 1) {
+                    /* Re-anchor centroid to remaining fingers so lifting one does not jump the scroll offset. */
+                    emuLastX = centroid(ev, false, idx);
+                    emuLastY = centroid(ev, true, idx);
+                }
+                return;
+            case MotionEvent.ACTION_UP:
+                if (sv != null) sv.removeCallbacks(emuLongPressTask);
+                if (emuMode == EMU_PENDING) {
+                    WaylandServer.pointer(winId, emuPopup, 0, t, emuDownX, emuDownY, 0);
+                    WaylandServer.pointer(winId, emuPopup, 1, t, emuDownX, emuDownY, BTN_LEFT);
+                    WaylandServer.pointer(winId, emuPopup, 2, t, emuDownX, emuDownY, BTN_LEFT);
+                    emuLastTapTime = ev.getEventTime();
+                    emuLastTapX = emuDownX;
+                    emuLastTapY = emuDownY;
+                    emuLastTapPopup = popupId;
+                } else if (emuMode == EMU_DRAG) {
+                    WaylandServer.pointer(winId, emuPopup, 2, t, emuLastX, emuLastY, BTN_LEFT);
+                } else if (emuMode == EMU_SCROLL && emuScrollAxes != 0) {
+                    WaylandServer.pointer(winId, emuPopup, 3, t, 0f, 0f, AXIS_STOP | (emuScrollAxes << 2));
+                }
+                emuActive = false;
+                emuMode = EMU_NONE;
+                emuCanDrag = false;
+                emuScrollAxes = 0;
+                maybeReshowImeAfterTap(popupId, ev);
+                return;
+            case MotionEvent.ACTION_CANCEL:
+                tapMoved = true;
+                cancelEmuTouch(t);
+                return;
+            default:
+        }
+    }
+
+    private void maybeReshowImeAfterTap(int popupId, MotionEvent ev) {
+        if (popupId == 0 && !tapMoved && !tapWasPopupOpen
+            && imeEnabled && (ev.getEventTime() - tapDownTime) < longPressTimeoutMs) {
+            if (imePurpose == 13 || (!hasSurr && !hasImeCursor)) {
+                imeWantShow = true;
+                showIme();
+            } else if (sv != null) {
+                /* Wait briefly so GUI taps that blur/open popups do not reopen a dismissed IME. */
+                final float tx = tapDownX, ty = tapDownY;
+                final int seq = tapDownImeSeq, tok = ++imeReshowToken;
+                sv.postDelayed(() -> {
+                    if (tok != imeReshowToken || !imeEnabled || !hasWindowFocus() || popups.size() > 0) return;
+                    float d = getResources().getDisplayMetrics().density;
+                    boolean near = hasImeCursor
+                        && ty >= imeCurY - 24f * d && ty <= imeCurY + imeCurH + 24f * d
+                        && tx >= imeCurX - 120f * d && tx <= imeCurX + imeCurW + 120f * d;
+                    if (imeSeq != seq || near) {
+                        imeWantShow = true;
+                        showIme();
+                    }
+                }, 80L);
+            }
+        }
+    }
+
     private boolean handleTouchOrMouse(int popupId, MotionEvent ev) {
         if (winId <= 0) return false;
         int t = (int) ev.getEventTime();
@@ -720,15 +929,25 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
         int act = ev.getActionMasked();
         int idx = ev.getActionIndex();
+        if (act == MotionEvent.ACTION_DOWN) {
+            if (emuActive) cancelEmuTouch(t);
+            if (popupId == 0) {
+                tapDownX = ev.getX(0); tapDownY = ev.getY(0);
+                tapDownTime = ev.getEventTime();
+                tapMoved = false;
+                tapWasPopupOpen = popups.size() > 0;
+                tapDownImeSeq = imeSeq;
+            }
+            if (!WaylandServer.hasTouch(winId)) {
+                handleEmulatedTouch(popupId, act, idx, t, ev);
+                return true;
+            }
+        } else if (emuActive && popupId == emuPopup) {
+            handleEmulatedTouch(popupId, act, idx, t, ev);
+            return true;
+        }
         switch (act) {
             case MotionEvent.ACTION_DOWN:
-                if (popupId == 0) {
-                    tapDownX = ev.getX(0); tapDownY = ev.getY(0);
-                    tapDownTime = ev.getEventTime();
-                    tapMoved = false;
-                    tapWasPopupOpen = popups.size() > 0;
-                    tapDownImeSeq = imeSeq;
-                }
                 WaylandServer.touch(winId, popupId, 0, t, ev.getPointerId(idx), ev.getX(idx), ev.getY(idx));
                 WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
                 return true;
@@ -751,28 +970,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             case MotionEvent.ACTION_POINTER_UP:
                 WaylandServer.touch(winId, popupId, 2, t, ev.getPointerId(idx), 0f, 0f);
                 WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
-                if (popupId == 0 && act == MotionEvent.ACTION_UP && !tapMoved && !tapWasPopupOpen
-                    && imeEnabled && (ev.getEventTime() - tapDownTime) < 400L) {
-                    if (imePurpose == 13 || (!hasSurr && !hasImeCursor)) {
-                        imeWantShow = true;
-                        showIme();
-                    } else if (sv != null) {
-                        /* Wait briefly so GUI taps that blur/open popups do not reopen a dismissed IME. */
-                        final float tx = tapDownX, ty = tapDownY;
-                        final int seq = tapDownImeSeq, tok = ++imeReshowToken;
-                        sv.postDelayed(() -> {
-                            if (tok != imeReshowToken || !imeEnabled || !hasWindowFocus() || popups.size() > 0) return;
-                            float d = getResources().getDisplayMetrics().density;
-                            boolean near = hasImeCursor
-                                && ty >= imeCurY - 24f * d && ty <= imeCurY + imeCurH + 24f * d
-                                && tx >= imeCurX - 120f * d && tx <= imeCurX + imeCurW + 120f * d;
-                            if (imeSeq != seq || near) {
-                                imeWantShow = true;
-                                showIme();
-                            }
-                        }, 80L);
-                    }
-                }
+                if (act == MotionEvent.ACTION_UP) maybeReshowImeAfterTap(popupId, ev);
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 tapMoved = true;
