@@ -1025,6 +1025,70 @@ static void patch_fake_statx(void *buf) {
 
 /* --- SIGSYS syscall dispatcher --- */
 
+/* Android untrusted_app SELinux denies hard links (linkat -> EACCES/EPERM); fall back to copy. */
+static long host_linkat_or_copy(const char *src, const char *dst, long flags) {
+    long r = sc5(__NR_linkat, AT_FDCWD, (long)src, AT_FDCWD, (long)dst, flags);
+    if (r == 0 || (r != -EACCES && r != -EPERM)) return r;
+
+    struct stat st;
+    long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)src, (long)&st,
+                  (flags & AT_SYMLINK_FOLLOW) ? 0 : AT_SYMLINK_NOFOLLOW);
+    if (sr < 0) return sr;
+    if (S_ISDIR(st.st_mode)) return -EPERM;
+
+    /* Fail with EEXIST if dst already exists, matching linkat semantics */
+    struct stat dst_st;
+    if (sc4(__NR_newfstatat, AT_FDCWD, (long)dst, (long)&dst_st, AT_SYMLINK_NOFOLLOW) == 0) {
+        return -EEXIST;
+    }
+
+    if (S_ISLNK(st.st_mode)) {
+        char target[PATH_MAX_LEN];
+        long tl = sc4(__NR_readlinkat, AT_FDCWD, (long)src, (long)target, sizeof(target) - 1);
+        if (tl < 0) return tl;
+        target[tl] = '\0';
+        return sc3(__NR_symlinkat, (long)target, AT_FDCWD, (long)dst);
+    }
+
+    int in_fd = (int)sc4(__NR_openat, AT_FDCWD, (long)src, O_RDONLY | O_CLOEXEC, 0);
+    if (in_fd < 0) return in_fd;
+    int out_fd = (int)sc4(__NR_openat, AT_FDCWD, (long)dst,
+                          O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (st.st_mode & 0777) | 0600);
+    if (out_fd < 0) {
+        sc1(__NR_close, in_fd);
+        return out_fd;
+    }
+    char cbuf[8192];
+    long err = 0;
+    for (;;) {
+        long nr = sc3(__NR_read, in_fd, (long)cbuf, sizeof(cbuf));
+        if (nr == 0) break;
+        if (nr < 0) {
+            if (nr == -EINTR) continue;
+            err = nr;
+            break;
+        }
+        long off = 0;
+        while (off < nr) {
+            long nw = sc3(__NR_write, out_fd, (long)(cbuf + off), nr - off);
+            if (nw < 0) {
+                if (nw == -EINTR) continue;
+                err = nw;
+                break;
+            }
+            off += nw;
+        }
+        if (err < 0) break;
+    }
+    sc1(__NR_close, in_fd);
+    sc1(__NR_close, out_fd);
+    if (err < 0) {
+        sc3(__NR_unlinkat, AT_FDCWD, (long)dst, 0);
+        return err;
+    }
+    return 0;
+}
+
 static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t bufsiz) {
     char host[PATH_MAX_LEN];
     char vpath[PATH_MAX_LEN];
@@ -1237,7 +1301,8 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_faccessat2: {
         int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
         int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : sc4(__NR_faccessat2, AT_FDCWD, (long)p1, a3, a4);
+        /* Android Zygote seccomp blocks faccessat2 (439); forward via faccessat */
+        ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3);
         break;
     }
 
@@ -1266,7 +1331,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_link: {
         int r1 = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         int r2 = r1 < 0 ? r1 : resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
-        ret = r2 < 0 ? r2 : sc5(__NR_linkat, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, 0);
+        ret = r2 < 0 ? r2 : host_linkat_or_copy(p1, p2, 0);
         break;
     }
 #endif
@@ -1274,7 +1339,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         int follow = (a5 & AT_SYMLINK_FOLLOW) != 0;
         int r1 = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
         int r2 = r1 < 0 ? r1 : resolve_guest_path((int)a3, (const char *)a4, 0, p2, sizeof(p2), NULL, 0);
-        ret = r2 < 0 ? r2 : sc5(__NR_linkat, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, a5);
+        ret = r2 < 0 ? r2 : host_linkat_or_copy(p1, p2, a5);
         break;
     }
 #ifdef __NR_rename
@@ -1563,16 +1628,27 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
             ret = sc4(__NR_rt_sigaction, a1, a2, a3, a4);
         }
         break;
-    case __NR_rt_sigprocmask:
-        /* Never let guest block SIGSYS (e.g. glibc posix_spawn), or SECCOMP_RET_TRAP kills the process */
-        if (a2 && (a1 == SIG_BLOCK || a1 == SIG_SETMASK) && a4 == 8) {
-            uint64_t mask = *(const uint64_t *)a2;
-            mask &= ~(1ULL << (SIGSYS - 1));
-            ret = sc4(__NR_rt_sigprocmask, a1, (long)&mask, a3, a4);
-        } else {
-            ret = sc4(__NR_rt_sigprocmask, a1, a2, a3, a4);
+    case __NR_rt_sigprocmask: {
+        /* rt_sigreturn restores uc->uc_sigmask over current->blocked, so we MUST mutate uc->uc_sigmask
+         * directly instead of calling kernel rt_sigprocmask (whose change would be discarded on return). */
+        if (a4 != 8) { ret = -EINVAL; break; }
+        uint64_t old_mask = 0;
+        memcpy(&old_mask, &uc->uc_sigmask, 8);
+        if (a3) memcpy((void *)a3, &old_mask, 8);
+        if (a2) {
+            uint64_t in_mask = 0;
+            memcpy(&in_mask, (const void *)a2, 8);
+            uint64_t new_mask = old_mask;
+            if (a1 == SIG_BLOCK) new_mask = old_mask | in_mask;
+            else if (a1 == SIG_UNBLOCK) new_mask = old_mask & ~in_mask;
+            else if (a1 == SIG_SETMASK) new_mask = in_mask;
+            else { ret = -EINVAL; break; }
+            new_mask &= ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)) | (1ULL << (SIGSYS - 1)));
+            memcpy(&uc->uc_sigmask, &new_mask, 8);
         }
+        ret = 0;
         break;
+    }
 
     /* --- Fake root identity (optional, default on for apk/pacman) --- */
     case __NR_getuid:
@@ -1600,6 +1676,22 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_setresgid:
     case __NR_setgroups:
         ret = g_fake_root ? 0 : sc3(nr, a1, a2, a3);
+        break;
+#ifdef __NR_setfsuid
+    case __NR_setfsuid:
+    case __NR_setfsgid:
+        ret = g_fake_root ? 0 : -ENOSYS;
+        break;
+#endif
+    /* Harmless syscalls that Android Zygote seccomp may trap with RET_TRAP (higher priority than our RET_ERRNO) */
+    case __NR_rseq:
+    case __NR_clone3:
+    case __NR_openat2:
+    case __NR_fchmodat2:
+#ifdef __NR_set_robust_list
+    case __NR_set_robust_list:
+#endif
+        ret = -ENOSYS;
         break;
 
     /* --- Legacy x86_64 syscalls trapped by Android Zygote seccomp -> modern equivalents --- */

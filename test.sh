@@ -27,6 +27,7 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <assert.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,6 +121,20 @@ int main(int argc, char **argv) {
     assert(acc >= 0);
     close(acc); close(cli); close(srv);
     assert(chroot("/") == 0);
+
+    /* 3c. rt_sigprocmask must persist across SIGSYS/rt_sigreturn, while never blocking SIGSYS */
+    sigset_t sset, sold;
+    sigemptyset(&sset);
+    sigaddset(&sset, SIGTTOU);
+    sigaddset(&sset, SIGSYS);
+    assert(sigprocmask(SIG_BLOCK, &sset, NULL) == 0);
+    sigemptyset(&sold);
+    assert(sigprocmask(SIG_BLOCK, NULL, &sold) == 0);
+    assert(sigismember(&sold, SIGTTOU) == 1);
+    assert(sigismember(&sold, SIGSYS) == 0);
+    assert(sigprocmask(SIG_UNBLOCK, &sset, NULL) == 0);
+    assert(sigprocmask(SIG_BLOCK, NULL, &sold) == 0);
+    assert(sigismember(&sold, SIGTTOU) == 0);
 
     /* 4. posix_spawn (uses clone(CLONE_VM|CLONE_VFORK) in glibc!) + execve */
     char *cargv[] = { "/bin/guest_check", "--child", NULL };

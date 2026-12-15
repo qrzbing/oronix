@@ -60,6 +60,11 @@ Java_dev_archdroid_PtyBridge_spawn(JNIEnv *env, jclass cls,
         if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
         for (int fd = 3; fd < maxfd; fd++) close(fd);
 
+        /* Start guest with a clean unblocked signal mask (don't inherit Zygote/ART blocked signals) */
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+
         setenv("TERM", "xterm-256color", 1);
         char *argv[] = { (char *)lkernel, (char *)rootfs, (char *)shell, "-l", NULL };
         execv(lkernel, argv);

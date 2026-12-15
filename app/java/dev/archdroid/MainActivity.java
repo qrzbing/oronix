@@ -32,6 +32,7 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
     private volatile boolean installing = false;
     private boolean ctrlSticky = false;
     private Button ctrlBtn;
+    private String customTarUrl = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -68,6 +69,10 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
         resetBtn = makeButton("Reset", "#30363d");
         resetBtn.setOnClickListener(v -> confirmReset());
         topBar.addView(resetBtn, marginParams(dp(4), 0, 0, 0));
+
+        Button cfgBtn = makeButton("Src", "#30363d");
+        cfgBtn.setOnClickListener(v -> showMirrorDialog());
+        topBar.addView(cfgBtn, marginParams(dp(4), 0, 0, 0));
 
         Button helpBtn = makeButton("?", "#30363d");
         helpBtn.setOnClickListener(v -> showHelpDialog());
@@ -175,24 +180,27 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
         boolean installed = d.isInstalled(this);
         resetBtn.setEnabled(installed && !running);
         actionBtn.setEnabled(true);
+        String srcTag = Distro.mirrorLabel(Distro.getMirror(this));
+        String proxy = Distro.getProxy(this);
+        if (!proxy.isEmpty()) srcTag += " via " + proxy;
         if (running) {
             actionBtn.setText("Stop");
             actionBtn.setBackgroundColor(Color.parseColor("#da3633"));
-            statusText.setText("Running (" + LinuxService.currentDistroId() + ") • " + Distro.deviceAbi());
+            statusText.setText("Running (" + LinuxService.currentDistroId() + ") • " + Distro.deviceAbi() + " • " + srcTag);
             welcomeBox.setVisibility(View.GONE);
             webView.setVisibility(View.VISIBLE);
             keyBar.setVisibility(View.VISIBLE);
         } else if (installed) {
             actionBtn.setText("Start");
             actionBtn.setBackgroundColor(Color.parseColor("#238636"));
-            statusText.setText("Ready: " + d.label + " • " + Distro.deviceAbi());
+            statusText.setText("Ready: " + d.label + " • " + Distro.deviceAbi() + " • " + srcTag);
             welcomeBox.setVisibility(View.VISIBLE);
             webView.setVisibility(View.GONE);
             keyBar.setVisibility(View.GONE);
         } else {
             actionBtn.setText("Install");
             actionBtn.setBackgroundColor(Color.parseColor("#1f6feb"));
-            statusText.setText("Not installed: " + d.label + " • " + Distro.deviceAbi());
+            statusText.setText("Not installed: " + d.label + " • " + Distro.deviceAbi() + " • " + srcTag);
             welcomeBox.setVisibility(View.VISIBLE);
             webView.setVisibility(View.GONE);
             keyBar.setVisibility(View.GONE);
@@ -231,7 +239,7 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
 
         new Thread(() -> {
             try {
-                d.install(getApplicationContext(), (msg, pct) -> runOnUiThread(() -> {
+                d.install(getApplicationContext(), customTarUrl, (msg, pct) -> runOnUiThread(() -> {
                     statusText.setText(msg);
                     progressBar.setProgress(pct);
                 }));
@@ -268,6 +276,65 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
                         refreshControls();
                     });
                 }).start();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void showMirrorDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int p = dp(16);
+        box.setPadding(p, dp(10), p, dp(4));
+
+        TextView mLabel = new TextView(this);
+        mLabel.setText("Mirror source (download + apk/apt/pacman):");
+        box.addView(mLabel);
+
+        final String[] mirrorKeys = { Distro.MIRROR_TUNA, Distro.MIRROR_BFSU, Distro.MIRROR_OFFICIAL };
+        final String[] mirrorNames = { "Tsinghua TUNA (CN)", "BFSU (CN)", "Official Upstream" };
+        Spinner mSpin = new Spinner(this);
+        ArrayAdapter<String> ma = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, mirrorNames);
+        ma.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        mSpin.setAdapter(ma);
+        String curM = Distro.getMirror(this);
+        for (int i = 0; i < mirrorKeys.length; i++) {
+            if (mirrorKeys[i].equals(curM)) mSpin.setSelection(i);
+        }
+        box.addView(mSpin);
+
+        TextView pLabel = new TextView(this);
+        pLabel.setText("\nHTTP Proxy (optional, e.g. 192.168.31.2:7890):");
+        box.addView(pLabel);
+
+        EditText pEdit = new EditText(this);
+        pEdit.setHint("host:port (blank = direct)");
+        pEdit.setSingleLine(true);
+        pEdit.setText(Distro.getProxy(this));
+        box.addView(pEdit);
+
+        TextView uLabel = new TextView(this);
+        uLabel.setText("\nCustom .tar.gz URL (optional, overrides mirror):");
+        box.addView(uLabel);
+
+        EditText uEdit = new EditText(this);
+        uEdit.setHint("https://.../rootfs.tar.gz");
+        uEdit.setSingleLine(true);
+        uEdit.setText(customTarUrl);
+        box.addView(uEdit);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Mirror & Proxy")
+            .setView(box)
+            .setPositiveButton("Save", (dlg, w) -> {
+                String chosen = mirrorKeys[Math.max(0, mSpin.getSelectedItemPosition())];
+                Distro.saveConfig(this, chosen, pEdit.getText().toString());
+                customTarUrl = uEdit.getText().toString().trim();
+                Distro d = selectedDistro();
+                if (d != null && d.isInstalled(this)) {
+                    Distro.syncRuntimeConfig(this, d.id, d.rootfsDir(this));
+                }
+                refreshControls();
             })
             .setNegativeButton("Cancel", null)
             .show();

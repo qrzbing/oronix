@@ -1,6 +1,7 @@
 package dev.archdroid;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -11,22 +12,29 @@ import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 final class Distro {
+    static final String PREFS = "archdroid_prefs";
+    static final String KEY_MIRROR = "mirror";
+    static final String KEY_PROXY = "proxy";
+    static final String MIRROR_TUNA = "tuna";
+    static final String MIRROR_BFSU = "bfsu";
+    static final String MIRROR_OFFICIAL = "official";
+
     final String id;
     final String label;
-    final String url;
     final String shell;
     final String sizeHint;
 
-    Distro(String id, String label, String url, String shell, String sizeHint) {
+    Distro(String id, String label, String shell, String sizeHint) {
         this.id = id;
         this.label = label;
-        this.url = url;
         this.shell = shell;
         this.sizeHint = sizeHint;
     }
@@ -34,6 +42,31 @@ final class Distro {
     @Override
     public String toString() {
         return label + " (" + sizeHint + ")";
+    }
+
+    static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    static String getMirror(Context ctx) {
+        return prefs(ctx).getString(KEY_MIRROR, MIRROR_TUNA);
+    }
+
+    static String getProxy(Context ctx) {
+        return prefs(ctx).getString(KEY_PROXY, "").trim();
+    }
+
+    static void saveConfig(Context ctx, String mirror, String proxy) {
+        prefs(ctx).edit()
+            .putString(KEY_MIRROR, mirror)
+            .putString(KEY_PROXY, proxy != null ? proxy.trim() : "")
+            .apply();
+    }
+
+    static String mirrorLabel(String m) {
+        if (MIRROR_BFSU.equals(m)) return "BFSU (CN)";
+        if (MIRROR_OFFICIAL.equals(m)) return "Official";
+        return "TUNA (CN)";
     }
 
     static String deviceAbi() {
@@ -47,34 +80,38 @@ final class Distro {
         String abi = deviceAbi();
         List<Distro> list = new ArrayList<>();
         if ("arm64-v8a".equals(abi)) {
-            list.add(new Distro(
-                "alpine", "Alpine Linux 3.21",
-                "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz",
-                "/bin/sh", "~3.8 MB"
-            ));
-            list.add(new Distro(
-                "ubuntu", "Ubuntu 24.04 Base",
-                "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
-                "/bin/bash", "~30 MB"
-            ));
-            list.add(new Distro(
-                "archarm", "Arch Linux ARM",
-                "https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz",
-                "/bin/bash", "~830 MB"
-            ));
+            list.add(new Distro("alpine", "Alpine Linux 3.21", "/bin/sh", "~3.8 MB"));
+            list.add(new Distro("ubuntu", "Ubuntu 24.04 Base", "/bin/bash", "~30 MB"));
+            list.add(new Distro("archarm", "Arch Linux ARM", "/bin/bash", "~830 MB"));
         } else if ("x86_64".equals(abi)) {
-            list.add(new Distro(
-                "alpine", "Alpine Linux 3.21",
-                "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz",
-                "/bin/sh", "~3.5 MB"
-            ));
-            list.add(new Distro(
-                "ubuntu", "Ubuntu 24.04 Base",
-                "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz",
-                "/bin/bash", "~30 MB"
-            ));
+            list.add(new Distro("alpine", "Alpine Linux 3.21", "/bin/sh", "~3.5 MB"));
+            list.add(new Distro("ubuntu", "Ubuntu 24.04 Base", "/bin/bash", "~30 MB"));
         }
         return list;
+    }
+
+    String downloadUrl(Context ctx, String customUrl) {
+        if (customUrl != null && !customUrl.trim().isEmpty()) return customUrl.trim();
+        String abi = deviceAbi();
+        String m = getMirror(ctx);
+        String mirrorHost = MIRROR_BFSU.equals(m) ? "https://mirrors.bfsu.edu.cn" : "https://mirrors.tuna.tsinghua.edu.cn";
+        boolean official = MIRROR_OFFICIAL.equals(m);
+
+        if ("alpine".equals(id)) {
+            String arch = "arm64-v8a".equals(abi) ? "aarch64" : "x86_64";
+            String base = official ? "https://dl-cdn.alpinelinux.org/alpine" : (mirrorHost + "/alpine");
+            return base + "/v3.21/releases/" + arch + "/alpine-minirootfs-3.21.3-" + arch + ".tar.gz";
+        }
+        if ("ubuntu".equals(id)) {
+            String arch = "arm64-v8a".equals(abi) ? "arm64" : "amd64";
+            String base = official ? "https://cdimage.ubuntu.com/ubuntu-base" : (mirrorHost + "/ubuntu-cdimage/ubuntu-base");
+            return base + "/releases/24.04/release/ubuntu-base-24.04.5-base-" + arch + ".tar.gz";
+        }
+        if ("archarm".equals(id)) {
+            String base = official ? "http://os.archlinuxarm.org" : (mirrorHost + "/archlinuxarm");
+            return base + "/os/ArchLinuxARM-aarch64-latest.tar.gz";
+        }
+        throw new IllegalStateException("Unknown distro: " + id);
     }
 
     File rootfsDir(Context ctx) {
@@ -93,12 +130,14 @@ final class Distro {
         void onStage(String text, int percent);
     }
 
-    void install(Context ctx, InstallListener listener) throws IOException {
+    void install(Context ctx, String customUrl, InstallListener listener) throws IOException {
         File cacheTar = new File(ctx.getCacheDir(), id + ".tar.gz.part");
         File rootfs = rootfsDir(ctx);
+        String url = downloadUrl(ctx, customUrl);
+        Proxy proxy = parseProxy(getProxy(ctx));
 
-        listener.onStage("Downloading " + label + "...", 0);
-        downloadWithRedirects(url, cacheTar, (done, total) -> {
+        listener.onStage("Downloading " + label + " [" + mirrorLabel(getMirror(ctx)) + "]...", 0);
+        downloadWithRedirects(url, cacheTar, proxy, (done, total) -> {
             int pct = total > 0 ? (int) ((done * 60L) / total) : 0;
             String msg = total > 0
                 ? String.format("Downloading %.1f / %.1f MB", done / 1048576.0, total / 1048576.0)
@@ -117,22 +156,85 @@ final class Distro {
         });
         cacheTar.delete();
 
-        listener.onStage("Configuring DNS & environment...", 99);
+        listener.onStage("Configuring DNS, mirror & proxy...", 99);
         new File(rootfs, "dev/shm").mkdirs();
         new File(rootfs, "tmp").mkdirs();
         new File(rootfs, "root").mkdirs();
-        syncResolvConf(ctx, rootfs);
-
-        if ("archarm".equals(id)) {
-            File ml = new File(rootfs, "etc/pacman.d/mirrorlist");
-            if (ml.getParentFile() != null) ml.getParentFile().mkdirs();
-            writeText(ml,
-                "Server = https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/$arch/$repo\n" +
-                "Server = http://mirror.archlinuxarm.org/$arch/$repo\n");
-        }
+        syncRuntimeConfig(ctx, id, rootfs);
 
         writeText(readyMarker(ctx), "ok\n");
         listener.onStage("Installed " + label, 100);
+    }
+
+    static void syncRuntimeConfig(Context ctx, String distroId, File rootfs) {
+        syncResolvConf(ctx, rootfs);
+        syncPackageMirrors(ctx, distroId, rootfs);
+        syncGuestProxy(ctx, rootfs);
+    }
+
+    static void syncPackageMirrors(Context ctx, String distroId, File rootfs) {
+        String m = getMirror(ctx);
+        boolean official = MIRROR_OFFICIAL.equals(m);
+        String host = MIRROR_BFSU.equals(m) ? "https://mirrors.bfsu.edu.cn" : "https://mirrors.tuna.tsinghua.edu.cn";
+        try {
+            if ("alpine".equals(distroId)) {
+                String base = official ? "https://dl-cdn.alpinelinux.org/alpine" : (host + "/alpine");
+                File repo = new File(rootfs, "etc/apk/repositories");
+                if (repo.getParentFile() != null) repo.getParentFile().mkdirs();
+                writeText(repo, base + "/v3.21/main\n" + base + "/v3.21/community\n");
+            } else if ("archarm".equals(distroId)) {
+                File ml = new File(rootfs, "etc/pacman.d/mirrorlist");
+                if (ml.getParentFile() != null) ml.getParentFile().mkdirs();
+                if (official) {
+                    writeText(ml, "Server = http://mirror.archlinuxarm.org/$arch/$repo\n");
+                } else {
+                    writeText(ml, "Server = " + host + "/archlinuxarm/$arch/$repo\n"
+                        + "Server = http://mirror.archlinuxarm.org/$arch/$repo\n");
+                }
+            } else if ("ubuntu".equals(distroId)) {
+                boolean arm = "arm64-v8a".equals(deviceAbi());
+                String uri;
+                if (official) {
+                    uri = arm ? "http://ports.ubuntu.com/ubuntu-ports" : "http://archive.ubuntu.com/ubuntu";
+                } else {
+                    uri = arm ? (host + "/ubuntu-ports") : (host + "/ubuntu");
+                }
+                File deb822 = new File(rootfs, "etc/apt/sources.list.d/ubuntu.sources");
+                if (deb822.getParentFile() != null) deb822.getParentFile().mkdirs();
+                /* Ubuntu 24.04 base ships without ca-certificates initially, so use http:// for apt bootstrap */
+                String aptUri = uri.replace("https://", "http://");
+                writeText(deb822,
+                    "Types: deb\n" +
+                    "URIs: " + aptUri + "\n" +
+                    "Suites: noble noble-updates noble-security\n" +
+                    "Components: main universe restricted multiverse\n" +
+                    "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n");
+                /* Disable apt sandbox user drop (_apt) since unrooted fake-root cannot setgroups/setuid cleanly */
+                File aptConf = new File(rootfs, "etc/apt/apt.conf.d/99archdroid");
+                if (aptConf.getParentFile() != null) aptConf.getParentFile().mkdirs();
+                writeText(aptConf, "APT::Sandbox::User \"root\";\n");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static void syncGuestProxy(Context ctx, File rootfs) {
+        String p = getProxy(ctx);
+        File profDir = new File(rootfs, "etc/profile.d");
+        profDir.mkdirs();
+        File pf = new File(profDir, "archdroid-proxy.sh");
+        try {
+            if (p.isEmpty()) {
+                pf.delete();
+            } else {
+                String url = p.contains("://") ? p : ("http://" + p);
+                writeText(pf,
+                    "export http_proxy=\"" + url + "\"\n" +
+                    "export https_proxy=\"" + url + "\"\n" +
+                    "export HTTP_PROXY=\"" + url + "\"\n" +
+                    "export HTTPS_PROXY=\"" + url + "\"\n" +
+                    "export NO_PROXY=\"127.0.0.1,localhost\"\n");
+            }
+        } catch (Throwable ignored) {}
     }
 
     static void syncResolvConf(Context ctx, File rootfs) {
@@ -161,6 +263,24 @@ final class Distro {
         } catch (Throwable ignored) {}
     }
 
+    static Proxy parseProxy(String spec) {
+        if (spec == null || spec.trim().isEmpty()) return Proxy.NO_PROXY;
+        String s = spec.trim();
+        if (s.startsWith("http://")) s = s.substring(7);
+        else if (s.startsWith("https://")) s = s.substring(8);
+        int slash = s.indexOf('/');
+        if (slash >= 0) s = s.substring(0, slash);
+        int colon = s.lastIndexOf(':');
+        if (colon <= 0 || colon >= s.length() - 1) return Proxy.NO_PROXY;
+        try {
+            String host = s.substring(0, colon);
+            int port = Integer.parseInt(s.substring(colon + 1));
+            return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(host, port));
+        } catch (Throwable e) {
+            return Proxy.NO_PROXY;
+        }
+    }
+
     static void deleteRecursive(File f) {
         if (f == null) return;
         try {
@@ -181,10 +301,10 @@ final class Distro {
 
     private interface DlProgress { void onBytes(long done, long total); }
 
-    private static void downloadWithRedirects(String urlStr, File dest, DlProgress cb) throws IOException {
+    private static void downloadWithRedirects(String urlStr, File dest, Proxy proxy, DlProgress cb) throws IOException {
         String cur = urlStr;
         for (int hops = 0; hops < 8; hops++) {
-            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection();
+            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection(proxy);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(false);

@@ -129,7 +129,19 @@ final class TarGzExtractor {
                     deleteIfExists(out);
                     String targetRel = sanitizeRelPath(linkName);
                     File target = new File(destDir, targetRel);
-                    try { Os.link(target.getPath(), out.getPath()); } catch (Throwable ignored) {}
+                    try {
+                        Os.link(target.getPath(), out.getPath());
+                    } catch (Throwable e) {
+                        /* Android untrusted_app SELinux blocks hard links; copy file instead */
+                        if (target.isFile()) {
+                            try (InputStream fis = new FileInputStream(target);
+                                 OutputStream fos = new FileOutputStream(out)) {
+                                int n;
+                                while ((n = fis.read(ioBuf)) > 0) fos.write(ioBuf, 0, n);
+                            } catch (Throwable ignored) {}
+                            try { Os.chmod(out.getPath(), (Os.stat(target.getPath()).st_mode & 0777) | 0600); } catch (Throwable ignored) {}
+                        }
+                    }
                     skipEntry(gis, size, ioBuf);
                 } else if (type == '0' || type == 0) {
                     deleteIfExists(out);
