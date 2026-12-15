@@ -38,6 +38,7 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -158,6 +159,14 @@ int main(int argc, char **argv) {
     assert(sigprocmask(SIG_UNBLOCK, &sset, NULL) == 0);
     assert(sigprocmask(SIG_BLOCK, NULL, &sold) == 0);
     assert(sigismember(&sold, SIGTTOU) == 0);
+
+    /* 3d. Guest sigaltstack + munmap must not clobber lkernel's SA_ONSTACK SIGSYS stack */
+    void *fake_stk = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(fake_stk != MAP_FAILED);
+    stack_t nss = { .ss_sp = fake_stk, .ss_flags = 0, .ss_size = 16384 }, oss = {0};
+    assert(sigaltstack(&nss, &oss) == 0 && (oss.ss_flags & SS_DISABLE));
+    assert(munmap(fake_stk, 16384) == 0);
+    assert(access("/etc/os-release", F_OK) == 0);
 
     /* 4. posix_spawn (uses clone(CLONE_VM|CLONE_VFORK) in glibc!) + execve */
     char *cargv[] = { "/bin/guest_check", "--child", NULL };

@@ -110,9 +110,11 @@ final class Distro {
             list.add(new Distro("alpine", "Alpine Linux 3.21", "/bin/sh", "~3.8 MB"));
             list.add(new Distro("ubuntu", "Ubuntu 24.04 Base", "/bin/bash", "~30 MB"));
             list.add(new Distro("archarm", "Arch Linux ARM", "/bin/bash", "~830 MB"));
+            list.add(new Distro("nix", "Nix (Alpine + Nix)", "/bin/bash", "~25 MB"));
         } else if ("x86_64".equals(abi)) {
             list.add(new Distro("alpine", "Alpine Linux 3.21", "/bin/sh", "~3.5 MB"));
             list.add(new Distro("ubuntu", "Ubuntu 24.04 Base", "/bin/bash", "~30 MB"));
+            list.add(new Distro("nix", "Nix (Alpine + Nix)", "/bin/bash", "~25 MB"));
         }
         return list;
     }
@@ -124,7 +126,7 @@ final class Distro {
         String mirrorHost = MIRROR_BFSU.equals(m) ? "https://mirrors.bfsu.edu.cn" : "https://mirrors.tuna.tsinghua.edu.cn";
         boolean official = MIRROR_OFFICIAL.equals(m);
 
-        if ("alpine".equals(id)) {
+        if ("alpine".equals(id) || "nix".equals(id)) {
             String arch = "arm64-v8a".equals(abi) ? "aarch64" : "x86_64";
             String base = official ? "https://dl-cdn.alpinelinux.org/alpine" : (mirrorHost + "/alpine");
             return base + "/v3.21/releases/" + arch + "/alpine-minirootfs-3.21.3-" + arch + ".tar.gz";
@@ -183,11 +185,20 @@ final class Distro {
         });
         cacheTar.delete();
 
-        listener.onStage("Configuring DNS, mirror & proxy...", 99);
+        listener.onStage("Configuring DNS, mirror & proxy...", 90);
         new File(rootfs, "dev/shm").mkdirs();
         new File(rootfs, "tmp").mkdirs();
         new File(rootfs, "root").mkdirs();
         syncRuntimeConfig(ctx, id, rootfs);
+
+        if ("nix".equals(id)) {
+            new File(rootfs, "nix/store").mkdirs();
+            new File(rootfs, "nix/var/nix").mkdirs();
+            listener.onStage("Installing Nix packages via apk...", 93);
+            runGuestCmd(ctx, rootfs,
+                "apk update && apk add --no-cache nix ca-certificates bash git coreutils xz tar && update-ca-certificates");
+            syncRuntimeConfig(ctx, id, rootfs);
+        }
 
         writeText(readyMarker(ctx), "ok\n");
         listener.onStage("Installed " + label, 100);
@@ -212,11 +223,39 @@ final class Distro {
         boolean official = MIRROR_OFFICIAL.equals(m);
         String host = MIRROR_BFSU.equals(m) ? "https://mirrors.bfsu.edu.cn" : "https://mirrors.tuna.tsinghua.edu.cn";
         try {
-            if ("alpine".equals(distroId)) {
+            if ("alpine".equals(distroId) || "nix".equals(distroId)) {
                 String base = official ? "https://dl-cdn.alpinelinux.org/alpine" : (host + "/alpine");
                 File repo = new File(rootfs, "etc/apk/repositories");
                 if (repo.getParentFile() != null) repo.getParentFile().mkdirs();
                 writeText(repo, base + "/v3.21/main\n" + base + "/v3.21/community\n");
+            }
+            if ("nix".equals(distroId)) {
+                String sub = official
+                    ? "https://cache.nixos.org"
+                    : (host + "/nix-channels/store https://cache.nixos.org");
+                File nixDir = new File(rootfs, "etc/nix");
+                nixDir.mkdirs();
+                /* Unrooted single-user Nix: disable namespaces, seccomp filter-syscalls, and hardlink optimise */
+                writeText(new File(nixDir, "nix.conf"),
+                    "experimental-features = nix-command flakes\n" +
+                    "sandbox = false\n" +
+                    "filter-syscalls = false\n" +
+                    "build-users-group =\n" +
+                    "auto-optimise-store = false\n" +
+                    "connect-timeout = 5\n" +
+                    "substituters = " + sub + "\n" +
+                    "trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=\n");
+                File profDir = new File(rootfs, "etc/profile.d");
+                profDir.mkdirs();
+                writeText(new File(profDir, "zz-archdroid-nix.sh"),
+                    "export NIX_REMOTE=\n" +
+                    "export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n" +
+                    "export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n" +
+                    "export PATH=\"/root/.nix-profile/bin:/nix/var/nix/profiles/default/bin:$PATH\"\n");
+                File bashrc = new File(rootfs, "root/.bashrc");
+                if (!bashrc.exists()) {
+                    writeText(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[nix:\\w]# '\n");
+                }
             } else if ("archarm".equals(distroId)) {
                 File ml = new File(rootfs, "etc/pacman.d/mirrorlist");
                 if (ml.getParentFile() != null) ml.getParentFile().mkdirs();
@@ -382,6 +421,37 @@ final class Distro {
             return;
         }
         throw new IOException("Too many redirects");
+    }
+
+    private static void runGuestCmd(Context ctx, File rootfs, String cmd) throws IOException {
+        String lkernel = ctx.getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+        ProcessBuilder pb = new ProcessBuilder(lkernel, rootfs.getAbsolutePath(), "/bin/sh", "-c", cmd);
+        pb.redirectErrorStream(true);
+        String p = getProxy(ctx);
+        if (!p.isEmpty()) {
+            String url = p.contains("://") ? p : ("http://" + p);
+            pb.environment().put("http_proxy", url);
+            pb.environment().put("https_proxy", url);
+            pb.environment().put("HTTP_PROXY", url);
+            pb.environment().put("HTTPS_PROXY", url);
+        }
+        Process proc = pb.start();
+        StringBuilder tail = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (tail.length() > 1024) tail.delete(0, tail.length() - 512);
+                tail.append(line).append('\n');
+            }
+        }
+        try {
+            int rc = proc.waitFor();
+            if (rc != 0) throw new IOException("bootstrap exit " + rc + ": " + tail.toString().trim());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            proc.destroyForcibly();
+            throw new IOException("bootstrap interrupted");
+        }
     }
 
     private static void patchPacmanConf(File conf) {

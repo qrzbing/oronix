@@ -1277,6 +1277,17 @@ static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long
     return sc3(nr, fd, (long)addr, addrlen);
 }
 
+static long host_open_with_proc_fallback(const char *hpath, long flags, long mode) {
+    long r = sc4(__NR_openat, AT_FDCWD, (long)hpath, flags, mode);
+    /* Android SELinux denies /proc/self/ns entries; Nix saveMountNamespace() throws on any open error */
+    if (r == -EACCES && (flags & O_ACCMODE) == O_RDONLY &&
+        (c_strncmp(hpath, "/proc/self/ns/", 14) == 0 ||
+         c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0)) {
+        r = sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
+    }
+    return r;
+}
+
 static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     (void)sig;
     (void)info;
@@ -1325,7 +1336,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_open: {
         int follow = !((a2 & (O_NOFOLLOW | O_CREAT)) == (O_NOFOLLOW | O_CREAT) || (a2 & O_NOFOLLOW));
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, follow, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : sc4(__NR_openat, AT_FDCWD, (long)p1, a2, a3);
+        ret = rc < 0 ? rc : host_open_with_proc_fallback(p1, a2, a3);
         break;
     }
 #endif
@@ -1339,7 +1350,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_openat: {
         int follow = !(a3 & O_NOFOLLOW);
         int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : sc4(__NR_openat, AT_FDCWD, (long)p1, a3, a4);
+        ret = rc < 0 ? rc : host_open_with_proc_fallback(p1, a3, a4);
         break;
     }
 
@@ -1748,6 +1759,16 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = r;
         break;
     }
+    case __NR_sigaltstack:
+        /* Protect g_host_arena SA_ONSTACK SIGSYS stack from being shrunk, disabled, or unmapped by guest (e.g. Nix) */
+        if (a2) {
+            stack_t old;
+            memset(&old, 0, sizeof(old));
+            old.ss_flags = SS_DISABLE;
+            memcpy((void *)a2, &old, sizeof(old));
+        }
+        ret = 0;
+        break;
     case __NR_rt_sigaction:
         if (a1 == SIGSYS) {
             if (a3) memset((void *)a3, 0, sizeof(struct k_sigaction));
@@ -2068,7 +2089,7 @@ static void install_seccomp_and_sigsys(void) {
 #ifdef __NR_vfork
         __NR_vfork,
 #endif
-        __NR_rt_sigaction, __NR_rt_sigprocmask,
+        __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_sigaltstack,
         __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
         __NR_getresuid, __NR_getresgid,
         __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
@@ -2359,24 +2380,37 @@ void c_main(unsigned long *init_sp) {
     long cr = sc1(__NR_chdir, (long)g_rootfs);
     if (cr < 0) die("chdir(rootfs) failed", cr);
 
-    /* Provide clean default guest env if caller did not override PATH */
+    /* Provide clean default guest env and strip Android/host-path variables (e.g. Zygote TMPDIR) */
     char *guest_env[1024];
     int ge = 0;
     char path_env[] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     char home_env[] = "HOME=/root";
+    char tmp_env[]  = "TMPDIR=/tmp";
     char term_env[] = "TERM=xterm-256color";
-    int has_term = 0;
-    for (int i = 0; envp[i] && ge < 1018; i++) {
+    char user_env[] = "USER=root";
+    int has_term = 0, has_user = 0;
+    for (int i = 0; envp[i] && ge < 1016; i++) {
         if (c_strncmp(envp[i], "PATH=", 5) == 0) continue;
         if (c_strncmp(envp[i], "HOME=", 5) == 0) continue;
+        if (c_strncmp(envp[i], "TMPDIR=", 7) == 0) continue;
+        if (c_strncmp(envp[i], "TMP=", 4) == 0) continue;
+        if (c_strncmp(envp[i], "TEMP=", 5) == 0) continue;
         if (c_strncmp(envp[i], "LD_", 3) == 0) continue;
         if (c_strncmp(envp[i], "NIX_", 4) == 0) continue;
+        if (c_strncmp(envp[i], "ANDROID_", 8) == 0) continue;
+        if (c_strncmp(envp[i], "BOOTCLASSPATH=", 14) == 0) continue;
+        if (c_strncmp(envp[i], "DEX2OATBOOTCLASSPATH=", 21) == 0) continue;
+        if (c_strncmp(envp[i], "SYSTEMSERVERCLASSPATH=", 22) == 0) continue;
+        if (c_strncmp(envp[i], "STANDALONE_SYSTEMSERVER_JARS=", 29) == 0) continue;
         if (c_strncmp(envp[i], "TERM=", 5) == 0) has_term = 1;
+        if (c_strncmp(envp[i], "USER=", 5) == 0) has_user = 1;
         guest_env[ge++] = envp[i];
     }
     guest_env[ge++] = path_env;
     guest_env[ge++] = home_env;
+    guest_env[ge++] = tmp_env;
     if (!has_term) guest_env[ge++] = term_env;
+    if (!has_user && g_fake_root) guest_env[ge++] = user_env;
     guest_env[ge] = NULL;
 
     uintptr_t entry = 0, sp = 0;
