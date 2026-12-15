@@ -8,6 +8,7 @@
  * upgrade once the rootless multi-window lifecycle is verified on device.
  */
 #define _GNU_SOURCE
+#include "wlgpu.h"
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
@@ -61,6 +62,7 @@ enum global_name {
     G_DECO_MGR   = 6,
     G_SUBCOMP    = 7,
     G_DATA_MGR   = 8,
+    G_DMABUF     = 9,
 };
 
 enum obj_type {
@@ -89,6 +91,8 @@ enum obj_type {
     OBJ_DATA_MGR,
     OBJ_DATA_DEV,
     OBJ_DATA_SRC,
+    OBJ_DMABUF,
+    OBJ_DMABUF_PARAMS,
 };
 
 struct shm_pool {
@@ -100,10 +104,19 @@ struct shm_pool {
 
 struct shm_buf {
     int refs;
+    int is_dmabuf;
+    struct wlgpu_buf *gpu;
     struct shm_pool *pool;
     uint32_t offset;
     uint32_t w, h, stride;
     uint32_t format; /* 0 = ARGB8888, 1 = XRGB8888 */
+};
+
+struct dmabuf_params {
+    int fd;
+    uint32_t offset, stride;
+    uint64_t modifier;
+    int bad;
 };
 
 struct wl_surf {
@@ -130,6 +143,7 @@ struct wl_win {
     int configured;  /* first xdg_surface.configure sent */
     int focused;
     ANativeWindow *nw;
+    struct wlgpu_win *gpu;
     int32_t phys_w, phys_h;
     int32_t scale;
     char title[256];
@@ -366,7 +380,8 @@ static void pool_unref(struct shm_pool *p) {
 static void buf_unref(struct shm_buf *b) {
     if (!b) return;
     if (--b->refs > 0) return;
-    pool_unref(b->pool);
+    if (b->is_dmabuf) wlgpu_free_dmabuf(b->gpu);
+    else pool_unref(b->pool);
     free(b);
 }
 
@@ -599,6 +614,7 @@ static void destroy_win(struct wl_win *w, int notify_java) {
     if (!w || !w->in_use) return;
     int wid = w->win_id;
     int was_mapped = w->mapped;
+    wlgpu_win_destroy(&w->gpu);
     if (w->nw) {
         ANativeWindow_release(w->nw);
         w->nw = NULL;
@@ -797,6 +813,11 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 mb_u32(&m, globs[i].id); mb_str(&m, globs[i].name); mb_u32(&m, globs[i].ver);
                 wl_send_raw(c, reg, 0, m.b, m.n, -1);
             }
+            if (wlgpu_available()) {
+                struct msg_buf m = {.n = 0};
+                mb_u32(&m, G_DMABUF); mb_str(&m, "zwp_linux_dmabuf_v1"); mb_u32(&m, 3);
+                wl_send_raw(c, reg, 0, m.b, m.n, -1);
+            }
         }
         break;
 
@@ -836,6 +857,18 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 obj_set(c, nid, OBJ_SUBCOMP, v, NULL, 0);
             } else if (name == G_DATA_MGR) {
                 obj_set(c, nid, OBJ_DATA_MGR, v, NULL, 0);
+            } else if (name == G_DMABUF && wlgpu_available()) {
+                if (obj_set(c, nid, OBJ_DMABUF, v, NULL, 0)) {
+                    static const uint32_t fmts[] = { 0x34325258U, 0x34325241U, 0x34324258U, 0x34324241U };
+                    for (size_t i = 0; i < sizeof(fmts) / sizeof(fmts[0]); i++) {
+                        wl_send_raw(c, nid, 0, &fmts[i], 4, -1); /* format */
+                        if (v >= 3) {
+                            struct msg_buf mm = {.n = 0};
+                            mb_u32(&mm, fmts[i]); mb_u32(&mm, 0); mb_u32(&mm, 0); /* LINEAR modifier */
+                            wl_send_raw(c, nid, 1, mm.b, mm.n, -1); /* modifier */
+                        }
+                    }
+                }
             }
         }
         break;
@@ -965,7 +998,11 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                     if (s->pending_buf && w->nw) {
                         ANativeWindow *nw = w->nw;
                         ANativeWindow_acquire(nw);
-                        blit_shm_to_window(nw, s->pending_buf);
+                        if (s->pending_buf->is_dmabuf) {
+                            wlgpu_present(&w->gpu, nw, w->phys_w, w->phys_h, s->pending_buf->gpu);
+                        } else {
+                            blit_shm_to_window(nw, s->pending_buf);
+                        }
                         ANativeWindow_release(nw);
                     }
                     if (s->pending_buf_id && obj_get(c, s->pending_buf_id)) {
@@ -1173,6 +1210,58 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
     case OBJ_DATA_SRC:
         if (op == 1) obj_del(c, oid, 1); /* destroy */
         break;
+    case OBJ_DMABUF:
+        if (op == 0) {
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* create_params */
+            uint32_t pid = rd_u32(&r);
+            if (!r.ok || !pid) break;
+            struct dmabuf_params *dp = calloc(1, sizeof(*dp));
+            if (!dp) { send_error(c, 1, 2, "oom"); return; }
+            dp->fd = -1;
+            if (!obj_set(c, pid, OBJ_DMABUF_PARAMS, o->ver, dp, 0)) free(dp);
+        }
+        break;
+    case OBJ_DMABUF_PARAMS: {
+        struct dmabuf_params *dp = (struct dmabuf_params *)o->ptr;
+        if (op == 0) { /* destroy */
+            if (dp) { if (dp->fd >= 0) close(dp->fd); free(dp); }
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* add(fd, plane_idx, offset, stride, mod_hi, mod_lo) */
+            int fd = pop_in_fd(c);
+            uint32_t plane = rd_u32(&r), off = rd_u32(&r), st = rd_u32(&r);
+            uint32_t mhi = rd_u32(&r), mlo = rd_u32(&r);
+            if (!r.ok || !dp || fd < 0 || plane != 0 || dp->fd >= 0) {
+                if (fd >= 0) close(fd);
+                if (dp) dp->bad = 1;
+                break;
+            }
+            dp->fd = fd; dp->offset = off; dp->stride = st;
+            dp->modifier = ((uint64_t)mhi << 32) | mlo;
+        } else if (op == 2) { /* create (v1 async server-allocated id) - shortcut: reject, clients on v3 use create_immed */
+            if (dp && dp->fd >= 0) { close(dp->fd); dp->fd = -1; }
+            wl_send_raw(c, oid, 1, NULL, 0, -1); /* failed */
+        } else if (op == 3) { /* create_immed(buffer_id, w, h, format, flags) */
+            uint32_t bid = rd_u32(&r);
+            int32_t w = rd_i32(&r), h = rd_i32(&r);
+            uint32_t fmt = rd_u32(&r);
+            (void)rd_u32(&r); /* flags */
+            if (!r.ok || !dp || dp->bad || dp->fd < 0 || w <= 0 || h <= 0) {
+                if (dp && dp->fd >= 0) { close(dp->fd); dp->fd = -1; }
+                send_error(c, oid, 2, "invalid dmabuf params");
+                return;
+            }
+            int fd = dp->fd; dp->fd = -1;
+            struct wlgpu_buf *gb = wlgpu_import_dmabuf(fd, (uint32_t)w, (uint32_t)h,
+                                                       dp->offset, dp->stride, fmt, dp->modifier);
+            if (!gb) { send_error(c, oid, 3, "dmabuf import failed"); return; }
+            struct shm_buf *b = calloc(1, sizeof(*b));
+            if (!b) { wlgpu_free_dmabuf(gb); send_error(c, 1, 2, "oom"); return; }
+            b->refs = 1; b->is_dmabuf = 1; b->gpu = gb; b->w = (uint32_t)w; b->h = (uint32_t)h;
+            if (!obj_set(c, bid, OBJ_BUFFER, 1, b, 0)) buf_unref(b);
+        }
+        break;
+    }
     default:
         break;
     }
@@ -1192,6 +1281,10 @@ static void client_destroy(int cidx) {
                 struct wl_surf *s = (struct wl_surf *)c->objs[i].ptr;
                 buf_unref(s->pending_buf);
                 free(s);
+            } else if (c->objs[i].type == OBJ_DMABUF_PARAMS && c->objs[i].ptr) {
+                struct dmabuf_params *dp = (struct dmabuf_params *)c->objs[i].ptr;
+                if (dp->fd >= 0) close(dp->fd);
+                free(dp);
             }
         }
         free(c->objs);
@@ -1407,6 +1500,7 @@ Java_dev_archdroid_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jP
     g_disp_refresh_mhz = refreshMhz > 0 ? refreshMhz : 60000;
     g_listen_fd = sfd;
     g_wake_fd = efd;
+    (void)wlgpu_init();
     g_running = 1;
 
     if (pthread_create(&g_thread, NULL, server_loop, NULL) != 0) {
@@ -1435,6 +1529,7 @@ Java_dev_archdroid_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_CLIENTS; i++) client_destroy(i);
     for (int i = 0; i < MAX_WINS; i++) destroy_win(&g_wins[i], 0);
+    wlgpu_shutdown();
     if (g_listen_fd >= 0) { close(g_listen_fd); g_listen_fd = -1; }
     if (g_wake_fd >= 0) { close(g_wake_fd); g_wake_fd = -1; }
     if (g_sock_path[0]) { unlink(g_sock_path); g_sock_path[0] = '\0'; }
@@ -1495,9 +1590,12 @@ Java_dev_archdroid_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls, ji
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
-    if (win && win->nw) {
-        ANativeWindow_release(win->nw);
-        win->nw = NULL;
+    if (win) {
+        wlgpu_win_detach(win->gpu);
+        if (win->nw) {
+            ANativeWindow_release(win->nw);
+            win->nw = NULL;
+        }
     }
     pthread_mutex_unlock(&g_lock);
 }

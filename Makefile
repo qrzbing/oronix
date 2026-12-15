@@ -8,6 +8,7 @@ NDK_BIN ?= $(ANDROID_SDK_ROOT)/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64/
 BUILD_TOOLS ?= $(shell ls -d $(ANDROID_SDK_ROOT)/build-tools/* 2>/dev/null | sort -V | tail -n 1)
 ANDROID_JAR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
 KEYSTORE ?= $(HOME)/.android/debug.keystore
+TURNIP_ANDROID_SO ?=
 
 LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib \
 	-fno-stack-protector -fno-asynchronous-unwind-tables -fPIE -static-pie \
@@ -27,7 +28,7 @@ lkernel: lkernel.c
 test: lkernel
 	./test.sh
 
-android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c
+android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c app/jni/wlgpu.c app/jni/wlgpu.h app/jni/hwstub.c
 	@mkdir -p build/jni/arm64-v8a build/jni/x86_64
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
 		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
@@ -40,12 +41,17 @@ android-bins: lkernel.c app/jni/ptybridge.c app/jni/wlbridge.c
 	@if readelf -l build/jni/x86_64/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: x86_64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/x86_64/libptybridge.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c -landroid -llog -o build/jni/arm64-v8a/libwlbridge.so
-	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c -landroid -llog -o build/jni/x86_64/libwlbridge.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c app/jni/wlgpu.c -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
+	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c app/jni/wlgpu.c -landroid -llog -ldl -o build/jni/x86_64/libwlbridge.so
+	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
+	@if [ -n "$(TURNIP_ANDROID_SO)" ]; then \
+		"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so; \
+		cp "$(TURNIP_ANDROID_SO)" build/jni/arm64-v8a/libvulkan_freedreno.so; \
+	fi
 	@ls -lh build/jni/*/*.so
 
 apk: android-bins
-	@mkdir -p build/classes build/dex build/pkg/lib/arm64-v8a build/pkg/lib/x86_64
+	@rm -rf build/pkg/lib && mkdir -p build/classes build/dex build/pkg/lib/arm64-v8a build/pkg/lib/x86_64
 	cp build/jni/arm64-v8a/*.so build/pkg/lib/arm64-v8a/
 	cp build/jni/x86_64/*.so build/pkg/lib/x86_64/
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
