@@ -140,6 +140,15 @@ public final class DbusCodecTest {
         check("u".equals(inner.sig) && Integer.valueOf(1).equals(inner.value), "Read inner uint32");
         DbusCodec.Variant sv = new DbusCodec.Reader(so.toByteArray(), false).readVariant(1);
         check("u".equals(sv.sig) && Integer.valueOf(2).equals(sv.value), "ReadOne uint32");
+        DbusCodec.Writer eu = new DbusCodec.Writer();
+        eu.writeUint32(1);
+        int[] eua = eu.beginArray(8);
+        eu.align(8); eu.writeString("uris"); eu.writeVariantStringArray(Collections.emptyList());
+        eu.endArray(eua);
+        DbusCodec.Reader eur = new DbusCodec.Reader(eu.toByteArray(), false);
+        check(eur.readUint32() == 1, "cancel response code");
+        Map<String, DbusCodec.Variant> eum = eur.readVarDict();
+        check(eum.containsKey("uris") && "as".equals(eum.get("uris").sig), "empty uris variant present");
 
         /* 5. Request handles, namespace matching, URI allowlist, file:// encoding, path mapping */
         check("/org/freedesktop/portal/desktop/request/1_42/abc_9".equals(

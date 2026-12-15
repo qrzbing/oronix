@@ -277,7 +277,8 @@ final class PortalBridge {
             session.cancelNotif(notifId);
             PortalActivity act = activity;
             if (act != null) MAIN.post(act::finishSafely);
-            if (emitResponse) session.sendResponseAsync(handle, sender, 1, null);
+            /* Always include an empty uris array on FileChooser responses: GTK4 4.24 dereferences uris without checking NULL. */
+            if (emitResponse) session.sendResponseAsync(handle, sender, 1, Collections.emptyList());
         }
 
         void complete(int code, List<String> uris, PortalActivity actToFinish) {
@@ -289,7 +290,7 @@ final class PortalBridge {
             session.activeByHandle.remove(handle, this);
             session.cancelNotif(notifId);
             if (actToFinish != null) MAIN.post(actToFinish::finishSafely);
-            session.sendResponseAsync(handle, sender, code, uris);
+            session.sendResponseAsync(handle, sender, code, uris != null ? uris : Collections.emptyList());
         }
     }
 
@@ -1086,11 +1087,13 @@ final class PortalBridge {
                 String rootCanon = extRoot.getCanonicalPath();
                 String hostCanon = hostFile.getCanonicalPath();
                 if (!hostCanon.equals(rootCanon) && !hostCanon.startsWith(rootCanon + "/")) return null;
+                /* On API 30+, scoped-storage FUSE reports canRead()=true for directories whose entries are hidden. */
+                boolean hasAllFiles = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager();
                 if (directory) {
-                    if (!hostFile.isDirectory() || !hostFile.canRead()) return null;
+                    if (!hasAllFiles || !hostFile.isDirectory() || !hostFile.canRead()) return null;
                 } else if (needWrite) {
                     boolean ok = (hostFile.isFile() && hostFile.canWrite())
-                        || (!hostFile.exists() && hostFile.getParentFile() != null
+                        || (hasAllFiles && !hostFile.exists() && hostFile.getParentFile() != null
                             && hostFile.getParentFile().canWrite());
                     if (!ok) return null;
                 } else {
@@ -1172,7 +1175,7 @@ final class PortalBridge {
                 DbusCodec.Writer w = new DbusCodec.Writer();
                 w.writeUint32(responseCode);
                 int[] arr = w.beginArray(8);
-                if (uris != null && !uris.isEmpty()) {
+                if (uris != null) {
                     w.align(8);
                     w.writeString("uris");
                     w.writeVariantStringArray(uris);
