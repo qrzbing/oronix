@@ -85,6 +85,10 @@ static struct {
     void (*txSetBuffer)(ASurfaceTransaction *, ASurfaceControl *, AHardwareBuffer *, int);
     void (*txSetTransparency)(ASurfaceTransaction *, ASurfaceControl *, int8_t);
     void (*txSetGeometry)(ASurfaceTransaction *, ASurfaceControl *, const ARect *, const ARect *, int32_t);
+    void (*txSetCrop)(ASurfaceTransaction *, ASurfaceControl *, const ARect *);
+    void (*txSetPosition)(ASurfaceTransaction *, ASurfaceControl *, int32_t, int32_t);
+    void (*txSetScale)(ASurfaceTransaction *, ASurfaceControl *, float, float);
+    void (*txSetBufferTransform)(ASurfaceTransaction *, ASurfaceControl *, int32_t);
     void (*txSetOnComplete)(ASurfaceTransaction *, void *, tx_on_complete_fn);
     int (*statsGetPrevRelFence)(ASurfaceTransactionStats *, ASurfaceControl *);
     void (*txSetFrameRate)(ASurfaceTransaction *, ASurfaceControl *, float, int8_t);
@@ -258,6 +262,10 @@ static int load_sc_syms(void) {
     SC_SYM(txSetOnComplete,      "ASurfaceTransaction_setOnComplete");
     SC_SYM(statsGetPrevRelFence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
 #undef SC_SYM
+    *(void **)(&g_sc.txSetCrop) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setCrop");
+    *(void **)(&g_sc.txSetPosition) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setPosition");
+    *(void **)(&g_sc.txSetScale) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setScale");
+    *(void **)(&g_sc.txSetBufferTransform) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setBufferTransform");
     *(void **)(&g_sc.txSetFrameRate) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setFrameRate");
     *(void **)(&g_sc.txSetFrameRateStrategy) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setFrameRateWithChangeStrategy");
     g_sc.ready = 1;
@@ -806,16 +814,35 @@ static int ensure_sc(struct wlgpu_win *gw, ANativeWindow *nw, const char *name) 
     return 1;
 }
 
+static void apply_sc_geometry(ASurfaceTransaction *tx, ASurfaceControl *sc,
+                              const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh) {
+    /* Prefer API 31+ split APIs: deprecated setGeometry ignores destination left/top on modern SurfaceFlinger. */
+    if (g_sc.txSetPosition && g_sc.txSetScale && g_sc.txSetCrop) {
+        int32_t sw = sr->right - sr->left;
+        int32_t sh = sr->bottom - sr->top;
+        float xs = sw > 0 ? (float)dw / (float)sw : 1.0f;
+        float ys = sh > 0 ? (float)dh / (float)sh : 1.0f;
+        int32_t px = dx - (sr->left > 0 ? (int32_t)((float)sr->left * xs + 0.5f) : 0);
+        int32_t py = dy - (sr->top > 0 ? (int32_t)((float)sr->top * ys + 0.5f) : 0);
+        g_sc.txSetCrop(tx, sc, sr);
+        g_sc.txSetScale(tx, sc, xs, ys);
+        g_sc.txSetPosition(tx, sc, px, py);
+        if (g_sc.txSetBufferTransform) g_sc.txSetBufferTransform(tx, sc, 0);
+    } else {
+        ARect dr = { dx, dy, dx + dw, dy + dh };
+        g_sc.txSetGeometry(tx, sc, sr, &dr, 0);
+    }
+}
+
 static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
                            const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                            int32_t z_order, float target_hz) {
     if (dw < 1) dw = 1;
     if (dh < 1) dh = 1;
-    ARect dr = { dx, dy, dx + dw, dy + dh };
     ASurfaceTransaction *tx = g_sc.txCreate();
     g_sc.txSetBuffer(tx, gw->sc, gw->slots[slot_idx].ahb, acq_fd); /* ASurfaceTransaction owns acq_fd */
     g_sc.txSetTransparency(tx, gw->sc, opaque ? 2 : 1);
-    g_sc.txSetGeometry(tx, gw->sc, sr, &dr, 0);
+    apply_sc_geometry(tx, gw->sc, sr, dx, dy, dw, dh);
     g_sc.txSetZOrder(tx, gw->sc, z_order);
     g_sc.txSetVisibility(tx, gw->sc, 1);
     if (target_hz > 0.0f && gw->applied_hz != target_hz) {
@@ -1116,9 +1143,8 @@ void wlgpu_win_set_rect(struct wlgpu_win *gw, ANativeWindow *nw,
     }
     if (gw->visible && gw->last_dx == dx && gw->last_dy == dy &&
         gw->last_dw == dw && gw->last_dh == dh && gw->last_z == z_order) return;
-    ARect dr = { dx, dy, dx + dw, dy + dh };
     ASurfaceTransaction *tx = g_sc.txCreate();
-    g_sc.txSetGeometry(tx, gw->sc, &gw->last_sr, &dr, 0);
+    apply_sc_geometry(tx, gw->sc, &gw->last_sr, dx, dy, dw, dh);
     g_sc.txSetZOrder(tx, gw->sc, z_order);
     g_sc.txSetVisibility(tx, gw->sc, 1);
     g_sc.txApply(tx);
