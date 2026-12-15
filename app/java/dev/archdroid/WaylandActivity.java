@@ -2,22 +2,39 @@ package dev.archdroid;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.text.InputType;
+import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.view.Choreographer;
+import android.view.Gravity;
 import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.SurroundingText;
 import android.widget.FrameLayout;
+import android.widget.PopupWindow;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Hosts a single Linux xdg_toplevel surface as a native Android multi-window Activity.
@@ -74,12 +91,271 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         KEYMAP.put(KeyEvent.KEYCODE_DPAD_DOWN, 108); KEYMAP.put(KeyEvent.KEYCODE_PAGE_DOWN, 109);
         KEYMAP.put(KeyEvent.KEYCODE_INSERT, 110); KEYMAP.put(KeyEvent.KEYCODE_FORWARD_DEL, 111);
         KEYMAP.put(KeyEvent.KEYCODE_META_LEFT, 125); KEYMAP.put(KeyEvent.KEYCODE_META_RIGHT, 126);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_ENTER, 28);
     }
 
+    private static final class PopupEntry {
+        final PopupWindow pw;
+        int x, y, w, h;
+        boolean closed;
+        PopupEntry(PopupWindow pw, int x, int y, int w, int h) {
+            this.pw = pw; this.x = x; this.y = y; this.w = w; this.h = h;
+        }
+    }
+
+    private final class WaylandView extends SurfaceView {
+        WaylandView(Context ctx) { super(ctx); }
+
+        @Override
+        public boolean onCheckIsTextEditor() {
+            return imeEnabled;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            if (!imeEnabled) return null;
+            int type = InputType.TYPE_CLASS_TEXT;
+            if (imePurpose == 8 || (imeHint & 0x40) != 0) {
+                type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            } else if (imePurpose == 9) {
+                type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+            } else if (imePurpose == 2 || imePurpose == 3) {
+                type = InputType.TYPE_CLASS_NUMBER;
+            } else if (imePurpose == 4) {
+                type = InputType.TYPE_CLASS_PHONE;
+            } else if (imePurpose == 5) {
+                type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI;
+            } else if (imePurpose == 6) {
+                type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
+            } else if (imePurpose == 13) {
+                /* Avoid VISIBLE_PASSWORD: fcitx5/Gboard disable CJK composing on password variants */
+                type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            } else {
+                if ((imeHint & 0x4) != 0) type |= InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+                if ((imeHint & 0x200) != 0) type |= InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            }
+            outAttrs.inputType = type;
+            int action = (imePurpose == 5) ? EditorInfo.IME_ACTION_GO : EditorInfo.IME_ACTION_NONE;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI | action;
+            if (hasSurr) {
+                outAttrs.initialSelStart = Math.min(surrCursor, surrAnchor);
+                outAttrs.initialSelEnd = Math.max(surrCursor, surrAnchor);
+            }
+            activeIc = new WaylandInputConnection(this);
+            return activeIc;
+        }
+    }
+
+    private final class WaylandInputConnection extends BaseInputConnection {
+        private final StringBuilder pendCommit = new StringBuilder();
+        private String composing = "";
+        private int composingCursor = 0;
+        private int batchDepth = 0;
+        private int pendDelBeforeBytes = 0;
+        private int pendDelAfterBytes = 0;
+        private boolean dirty = false;
+        private boolean sentPreedit = false;
+
+        WaylandInputConnection(SurfaceView target) { super(target, false); }
+
+        boolean hasComposing() { return !composing.isEmpty() || sentPreedit; }
+
+        void resetLocal() {
+            composing = ""; composingCursor = 0;
+            pendCommit.setLength(0); pendDelBeforeBytes = 0; pendDelAfterBytes = 0;
+            dirty = false; sentPreedit = false; batchDepth = 0;
+        }
+
+        private void flushNow() {
+            if (!dirty || winId <= 0) return;
+            dirty = false;
+            String cs = pendCommit.length() > 0 ? pendCommit.toString() : null;
+            byte[] cb = cs != null ? cs.getBytes(StandardCharsets.UTF_8) : null;
+            byte[] pb = !composing.isEmpty() ? composing.getBytes(StandardCharsets.UTF_8) : null;
+            int pcur = (pb != null && composingCursor > 0)
+                ? utf16RangeByteLen(composing, 0, Math.min(composingCursor, composing.length())) : 0;
+            int db = pendDelBeforeBytes, da = pendDelAfterBytes;
+            pendCommit.setLength(0); pendDelBeforeBytes = 0; pendDelAfterBytes = 0;
+            sentPreedit = (pb != null && pb.length > 0);
+            if (cs != null && hasSurr) {
+                int s = Math.min(surrCursor, surrAnchor), e = Math.max(surrCursor, surrAnchor);
+                surrText = surrText.substring(0, s) + cs + surrText.substring(e);
+                surrCursor = surrAnchor = s + cs.length();
+            }
+            WaylandServer.imeUpdate(winId, db, da, cb, pb, pcur);
+        }
+
+        private void maybeFlush() {
+            if (batchDepth <= 0) flushNow();
+        }
+
+        @Override
+        public boolean beginBatchEdit() {
+            batchDepth++;
+            return true;
+        }
+
+        @Override
+        public boolean endBatchEdit() {
+            if (batchDepth > 0 && --batchDepth == 0) flushNow();
+            return batchDepth > 0;
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            String s = text != null ? text.toString() : "";
+            composing = s;
+            composingCursor = newCursorPosition > 0 ? s.length() : 0;
+            dirty = true;
+            maybeFlush();
+            return true;
+        }
+
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            String s = text != null ? text.toString() : "";
+            boolean hadComp = !composing.isEmpty() || sentPreedit;
+            composing = ""; composingCursor = 0;
+            if ("\n".equals(s)) {
+                if (hadComp || pendCommit.length() > 0 || pendDelBeforeBytes > 0 || pendDelAfterBytes > 0) {
+                    dirty = true; flushNow();
+                }
+                sendSyntheticKey(28);
+                return true;
+            }
+            if (s.endsWith("\n") && s.length() > 1) {
+                pendCommit.append(s, 0, s.length() - 1);
+                dirty = true; flushNow();
+                sendSyntheticKey(28);
+                return true;
+            }
+            if (!s.isEmpty() || hadComp) {
+                pendCommit.append(s);
+                dirty = true;
+                maybeFlush();
+            }
+            return true;
+        }
+
+        @Override
+        public boolean finishComposingText() {
+            if (!composing.isEmpty() || sentPreedit) {
+                if (!composing.isEmpty()) pendCommit.append(composing);
+                composing = ""; composingCursor = 0;
+                dirty = true;
+                maybeFlush();
+            }
+            return true;
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+            if (beforeLength <= 0 && afterLength <= 0) return true;
+            if (!hasSurr) {
+                flushNow();
+                for (int i = 0; i < Math.min(beforeLength, 64); i++) sendSyntheticKey(14);
+                for (int i = 0; i < Math.min(afterLength, 64); i++) sendSyntheticKey(111);
+                return true;
+            }
+            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            int bStart = Math.max(0, selS - Math.max(0, beforeLength));
+            if (bStart > 0 && Character.isLowSurrogate(surrText.charAt(bStart))) bStart--;
+            int aEnd = Math.min(surrText.length(), selE + Math.max(0, afterLength));
+            if (aEnd < surrText.length() && Character.isLowSurrogate(surrText.charAt(aEnd))) aEnd++;
+            pendDelBeforeBytes += utf16RangeByteLen(surrText, bStart, selS);
+            pendDelAfterBytes += utf16RangeByteLen(surrText, selE, aEnd);
+            surrText = surrText.substring(0, bStart) + surrText.substring(aEnd);
+            surrCursor = surrAnchor = bStart;
+            dirty = true;
+            maybeFlush();
+            return true;
+        }
+
+        @Override
+        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+            if (!hasSurr) return deleteSurroundingText(beforeLength, afterLength);
+            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            int bChars = 0, aChars = 0;
+            for (int i = 0; i < beforeLength && selS - bChars > 0; i++) {
+                bChars += Character.charCount(Character.codePointBefore(surrText, selS - bChars));
+            }
+            for (int i = 0; i < afterLength && selE + aChars < surrText.length(); i++) {
+                aChars += Character.charCount(Character.codePointAt(surrText, selE + aChars));
+            }
+            return deleteSurroundingText(bChars, aChars);
+        }
+
+        @Override
+        public CharSequence getTextBeforeCursor(int n, int flags) {
+            if (!hasSurr || n <= 0) return "";
+            int selS = Math.min(surrCursor, surrAnchor);
+            return surrText.substring(Math.max(0, selS - n), selS);
+        }
+
+        @Override
+        public CharSequence getTextAfterCursor(int n, int flags) {
+            if (!hasSurr || n <= 0) return "";
+            int selE = Math.max(surrCursor, surrAnchor);
+            return surrText.substring(selE, Math.min(surrText.length(), selE + n));
+        }
+
+        @Override
+        public CharSequence getSelectedText(int flags) {
+            if (!hasSurr || surrCursor == surrAnchor) return null;
+            return surrText.substring(Math.min(surrCursor, surrAnchor), Math.max(surrCursor, surrAnchor));
+        }
+
+        @Override
+        public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
+            if (Build.VERSION.SDK_INT < 31 || !hasSurr) return null;
+            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            int start = Math.max(0, selS - Math.max(0, beforeLength));
+            int end = Math.min(surrText.length(), selE + Math.max(0, afterLength));
+            return new SurroundingText(surrText.substring(start, end), selS - start, selE - start, start);
+        }
+
+        @Override
+        public boolean performEditorAction(int editorAction) {
+            batchDepth = 0;
+            flushNow();
+            sendSyntheticKey(28);
+            return true;
+        }
+
+        @Override
+        public boolean sendKeyEvent(KeyEvent event) {
+            return event != null && (dispatchKeyEvent(event) || super.sendKeyEvent(event));
+        }
+
+        @Override
+        public void closeConnection() {
+            if (sentPreedit || !composing.isEmpty() || dirty) {
+                composing = ""; composingCursor = 0; batchDepth = 0; dirty = true; flushNow();
+            }
+            if (activeIc == this) activeIc = null;
+            super.closeConnection();
+        }
+    }
+
+    private final SparseArray<PopupEntry> popups = new SparseArray<>();
+    private WaylandView sv;
+    private WaylandInputConnection activeIc;
     private int winId = -1;
     private boolean closedByServer = false;
     private boolean vsyncScheduled = false;
     private int lastButtonState = 0;
+    private boolean imeEnabled = false;
+    private boolean imeWantShow = false;
+    private int imeHint = 0;
+    private int imePurpose = 0;
+    private boolean hasSurr = false;
+    private String surrText = "";
+    private int surrCursor = 0;
+    private int surrAnchor = 0;
+    private int touchSlopSq = 400;
+    private float tapDownX, tapDownY;
+    private long tapDownTime;
+    private boolean tapMoved, tapWasPopupOpen, backConsumed;
 
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         vsyncScheduled = false;
@@ -99,17 +375,31 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         updateTitle(title);
         requestHighRefreshRate();
 
+        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        touchSlopSq = slop * slop;
+
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
-        root.setFitsSystemWindows(true);
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                Insets ins = insets.getInsets(
+                    WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout()
+                    | WindowInsets.Type.ime());
+                v.setPadding(ins.left, ins.top, ins.right, ins.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        } else {
+            root.setFitsSystemWindows(true);
+        }
 
-        SurfaceView sv = new SurfaceView(this);
+        sv = new WaylandView(this);
         sv.setFocusable(true);
         sv.setFocusableInTouchMode(true);
         sv.requestFocus();
         sv.getHolder().addCallback(this);
-        sv.setOnTouchListener((v, ev) -> handleTouchOrMouse(ev));
-        sv.setOnGenericMotionListener((v, ev) -> handleGenericMotion(ev));
+        sv.setOnTouchListener((v, ev) -> handleTouchOrMouse(0, ev));
+        sv.setOnGenericMotionListener((v, ev) -> handleGenericMotion(0, ev));
         root.addView(sv, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
@@ -149,11 +439,25 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) WaylandServer.syncClipboardFromAndroid(this);
         if (winId > 0) WaylandServer.setFocus(winId, hasFocus);
+        if (hasFocus && sv != null) {
+            sv.post(() -> {
+                if (!hasWindowFocus()) return;
+                WaylandServer.syncClipboardFromAndroid(this);
+                if (imeEnabled && imeWantShow) showIme();
+            });
+        }
     }
 
     @Override
     protected void onDestroy() {
+        for (int i = 0; i < popups.size(); i++) {
+            PopupEntry pe = popups.valueAt(i);
+            pe.closed = true;
+            try { if (pe.pw.isShowing()) pe.pw.dismiss(); } catch (Throwable ignored) {}
+        }
+        popups.clear();
         if (vsyncScheduled) {
             Choreographer.getInstance().removeFrameCallback(frameCb);
             vsyncScheduled = false;
@@ -199,6 +503,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                     s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
                 }
             }
+            if (hasWindowFocus()) WaylandServer.syncClipboardFromAndroid(this);
             float density = getResources().getDisplayMetrics().density;
             WaylandServer.attachSurface(winId, s, width, height, density);
         }
@@ -214,81 +519,246 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             || ev.isFromSource(InputDevice.SOURCE_MOUSE);
     }
 
-    private void syncMouseButtons(int t, int state, float x, float y) {
+    private static int utf8ByteToUtf16(byte[] utf8, int byteOff) {
+        int n = Math.max(0, Math.min(byteOff, utf8.length));
+        while (n > 0 && n < utf8.length && (utf8[n] & 0xC0) == 0x80) n--;
+        return new String(utf8, 0, n, StandardCharsets.UTF_8).length();
+    }
+
+    private static int utf16RangeByteLen(String s, int start, int end) {
+        int a = Math.max(0, Math.min(start, s.length()));
+        int b = Math.max(a, Math.min(end, s.length()));
+        if (a == b) return 0;
+        return s.substring(a, b).getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    private InputMethodManager getImm() {
+        return (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+    }
+
+    private void showIme() {
+        if (sv == null || !imeEnabled || isFinishing() || isDestroyed()) return;
+        if (!sv.hasFocus()) sv.requestFocus();
+        InputMethodManager imm = getImm();
+        if (imm != null && imm.showSoftInput(sv, 0)) return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController wic = sv.getWindowInsetsController();
+            if (wic != null) wic.show(WindowInsets.Type.ime());
+        }
+    }
+
+    private void hideIme() {
+        if (sv == null) return;
+        InputMethodManager imm = getImm();
+        if (imm != null && sv.getWindowToken() != null) {
+            imm.hideSoftInputFromWindow(sv.getWindowToken(), 0);
+        }
+    }
+
+    private void sendSyntheticKey(int evdev) {
+        if (winId <= 0) return;
+        int t = (int) SystemClock.uptimeMillis();
+        WaylandServer.key(winId, t, evdev, 1, 0, 0);
+        WaylandServer.key(winId, t, evdev, 0, 0, 0);
+    }
+
+    void onImeState(int state, int hint, int purpose) {
+        if (state == 0) {
+            imeEnabled = false;
+            imeWantShow = false;
+            hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
+            if (activeIc != null) activeIc.resetLocal();
+            hideIme();
+            return;
+        }
+        boolean restart = !imeEnabled || state == 2 || imeHint != hint || imePurpose != purpose;
+        imeEnabled = true;
+        imeWantShow = true;
+        imeHint = hint;
+        imePurpose = purpose;
+        hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
+        if (activeIc != null) activeIc.resetLocal();
+        if (sv != null && restart) {
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(sv);
+        }
+        if (hasWindowFocus()) showIme();
+    }
+
+    void onImeSurrounding(byte[] utf8, int cursorByte, int anchorByte, int cause) {
+        hasSurr = true;
+        if (utf8 != null && utf8.length > 0) {
+            surrText = new String(utf8, StandardCharsets.UTF_8);
+            surrCursor = utf8ByteToUtf16(utf8, cursorByte);
+            surrAnchor = utf8ByteToUtf16(utf8, anchorByte);
+        } else {
+            surrText = "";
+            surrCursor = surrAnchor = 0;
+        }
+        if (cause == 1 && imeEnabled && sv != null) {
+            InputMethodManager imm = getImm();
+            if (imm == null) return;
+            if (activeIc != null && activeIc.hasComposing()) {
+                activeIc.resetLocal();
+                imm.restartInput(sv);
+            } else {
+                imm.updateSelection(sv, surrCursor, surrAnchor, -1, -1);
+            }
+        }
+    }
+
+    void openPopup(int popupId, int x, int y, int w, int h) {
+        closePopup(popupId);
+        if (sv == null || isFinishing() || isDestroyed()) return;
+        SurfaceView psv = new SurfaceView(this);
+        psv.setZOrderOnTop(true);
+        psv.getHolder().setFormat(PixelFormat.TRANSLUCENT);
+        psv.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) {}
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                if (width > 0 && height > 0) {
+                    WaylandServer.attachPopupSurface(popupId, holder.getSurface(), width, height);
+                }
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                WaylandServer.detachPopupSurface(popupId);
+            }
+        });
+        psv.setOnTouchListener((v, ev) -> handleTouchOrMouse(popupId, ev));
+        psv.setOnGenericMotionListener((v, ev) -> handleGenericMotion(popupId, ev));
+        PopupWindow pw = new PopupWindow(psv, Math.max(1, w), Math.max(1, h), false);
+        pw.setBackgroundDrawable(null);
+        pw.setTouchable(true);
+        pw.setOutsideTouchable(false);
+        pw.setClippingEnabled(true);
+        PopupEntry pe = new PopupEntry(pw, x, y, Math.max(1, w), Math.max(1, h));
+        popups.put(popupId, pe);
+        Runnable show = () -> {
+            if (pe.closed || isFinishing() || isDestroyed() || sv == null || sv.getWindowToken() == null) return;
+            int[] loc = new int[2];
+            sv.getLocationInWindow(loc);
+            try {
+                pw.showAtLocation(sv, Gravity.NO_GRAVITY, loc[0] + pe.x, loc[1] + pe.y);
+            } catch (Throwable ignored) {}
+        };
+        if (sv.isAttachedToWindow() && sv.getWindowToken() != null) show.run();
+        else sv.post(show);
+    }
+
+    void updatePopup(int popupId, int x, int y, int w, int h) {
+        PopupEntry pe = popups.get(popupId);
+        if (pe == null || pe.closed || sv == null) return;
+        pe.x = x; pe.y = y; pe.w = Math.max(1, w); pe.h = Math.max(1, h);
+        if (pe.pw.isShowing()) {
+            int[] loc = new int[2];
+            sv.getLocationInWindow(loc);
+            try { pe.pw.update(loc[0] + pe.x, loc[1] + pe.y, pe.w, pe.h); } catch (Throwable ignored) {}
+        }
+    }
+
+    void closePopup(int popupId) {
+        PopupEntry pe = popups.get(popupId);
+        if (pe == null) return;
+        pe.closed = true;
+        popups.remove(popupId);
+        try { if (pe.pw.isShowing()) pe.pw.dismiss(); } catch (Throwable ignored) {}
+    }
+
+    private void syncMouseButtons(int popupId, int t, int state, float x, float y) {
         int diff = state ^ lastButtonState;
         if (diff == 0) return;
         if ((diff & MotionEvent.BUTTON_PRIMARY) != 0) {
-            WaylandServer.pointer(winId, (state & MotionEvent.BUTTON_PRIMARY) != 0 ? 1 : 2, t, x, y, BTN_LEFT);
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_PRIMARY) != 0 ? 1 : 2, t, x, y, BTN_LEFT);
         }
         if ((diff & MotionEvent.BUTTON_SECONDARY) != 0) {
-            WaylandServer.pointer(winId, (state & MotionEvent.BUTTON_SECONDARY) != 0 ? 1 : 2, t, x, y, BTN_RIGHT);
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_SECONDARY) != 0 ? 1 : 2, t, x, y, BTN_RIGHT);
         }
         if ((diff & MotionEvent.BUTTON_TERTIARY) != 0) {
-            WaylandServer.pointer(winId, (state & MotionEvent.BUTTON_TERTIARY) != 0 ? 1 : 2, t, x, y, BTN_MIDDLE);
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_TERTIARY) != 0 ? 1 : 2, t, x, y, BTN_MIDDLE);
         }
         lastButtonState = state;
     }
 
-    private boolean handleTouchOrMouse(MotionEvent ev) {
+    private boolean handleTouchOrMouse(int popupId, MotionEvent ev) {
         if (winId <= 0) return false;
         int t = (int) ev.getEventTime();
         if (isPointerEvent(ev)) {
             float x = ev.getX(), y = ev.getY();
-            WaylandServer.pointer(winId, 0, t, x, y, 0);
+            WaylandServer.pointer(winId, popupId, 0, t, x, y, 0);
             int act = ev.getActionMasked();
             int bs = ev.getButtonState();
             if (bs == 0 && act == MotionEvent.ACTION_DOWN) bs = MotionEvent.BUTTON_PRIMARY;
             if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) bs = 0;
-            syncMouseButtons(t, bs, x, y);
+            syncMouseButtons(popupId, t, bs, x, y);
             return true;
         }
         int act = ev.getActionMasked();
         int idx = ev.getActionIndex();
         switch (act) {
             case MotionEvent.ACTION_DOWN:
+                if (popupId == 0) {
+                    tapDownX = ev.getX(0); tapDownY = ev.getY(0);
+                    tapDownTime = ev.getEventTime();
+                    tapMoved = false;
+                    tapWasPopupOpen = popups.size() > 0;
+                }
+                WaylandServer.touch(winId, popupId, 0, t, ev.getPointerId(idx), ev.getX(idx), ev.getY(idx));
+                WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
+                return true;
             case MotionEvent.ACTION_POINTER_DOWN:
-                WaylandServer.touch(winId, 0, t, ev.getPointerId(idx), ev.getX(idx), ev.getY(idx));
-                WaylandServer.touch(winId, 3, t, 0, 0f, 0f);
+                tapMoved = true;
+                WaylandServer.touch(winId, popupId, 0, t, ev.getPointerId(idx), ev.getX(idx), ev.getY(idx));
+                WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
                 return true;
             case MotionEvent.ACTION_MOVE:
-                for (int i = 0; i < ev.getPointerCount(); i++) {
-                    WaylandServer.touch(winId, 1, t, ev.getPointerId(i), ev.getX(i), ev.getY(i));
+                if (popupId == 0 && !tapMoved && ev.getPointerCount() == 1) {
+                    float dx = ev.getX(0) - tapDownX, dy = ev.getY(0) - tapDownY;
+                    if (dx * dx + dy * dy > touchSlopSq) tapMoved = true;
                 }
-                WaylandServer.touch(winId, 3, t, 0, 0f, 0f);
+                for (int i = 0; i < ev.getPointerCount(); i++) {
+                    WaylandServer.touch(winId, popupId, 1, t, ev.getPointerId(i), ev.getX(i), ev.getY(i));
+                }
+                WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
-                WaylandServer.touch(winId, 2, t, ev.getPointerId(idx), 0f, 0f);
-                WaylandServer.touch(winId, 3, t, 0, 0f, 0f);
+                WaylandServer.touch(winId, popupId, 2, t, ev.getPointerId(idx), 0f, 0f);
+                WaylandServer.touch(winId, popupId, 3, t, 0, 0f, 0f);
+                if (popupId == 0 && act == MotionEvent.ACTION_UP && !tapMoved && !tapWasPopupOpen
+                    && imeEnabled && (ev.getEventTime() - tapDownTime) < 400L) {
+                    imeWantShow = true;
+                    showIme();
+                }
                 return true;
             case MotionEvent.ACTION_CANCEL:
-                WaylandServer.touch(winId, 4, t, 0, 0f, 0f);
+                tapMoved = true;
+                WaylandServer.touch(winId, popupId, 4, t, 0, 0f, 0f);
                 return true;
             default:
                 return false;
         }
     }
 
-    private boolean handleGenericMotion(MotionEvent ev) {
+    private boolean handleGenericMotion(int popupId, MotionEvent ev) {
         if (winId <= 0 || !isPointerEvent(ev)) return false;
         int t = (int) ev.getEventTime();
         float x = ev.getX(), y = ev.getY();
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER:
             case MotionEvent.ACTION_HOVER_MOVE:
-                WaylandServer.pointer(winId, 0, t, x, y, 0);
+                WaylandServer.pointer(winId, popupId, 0, t, x, y, 0);
                 return true;
             case MotionEvent.ACTION_HOVER_EXIT:
-                WaylandServer.pointer(winId, 4, t, 0f, 0f, 0);
+                WaylandServer.pointer(winId, popupId, 4, t, 0f, 0f, 0);
                 return true;
             case MotionEvent.ACTION_BUTTON_PRESS:
             case MotionEvent.ACTION_BUTTON_RELEASE:
-                syncMouseButtons(t, ev.getButtonState(), x, y);
+                syncMouseButtons(popupId, t, ev.getButtonState(), x, y);
                 return true;
             case MotionEvent.ACTION_SCROLL:
                 float vs = -ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * 15f;
                 float hs = ev.getAxisValue(MotionEvent.AXIS_HSCROLL) * 15f;
-                WaylandServer.pointer(winId, 3, t, vs, hs, 0);
+                WaylandServer.pointer(winId, popupId, 3, t, vs, hs, 0);
                 return true;
             default:
                 return false;
@@ -296,15 +766,34 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     public boolean dispatchKeyEvent(KeyEvent ev) {
         int kc = ev.getKeyCode();
+        int action = ev.getAction();
+        if (kc == KeyEvent.KEYCODE_BACK && winId > 0) {
+            if (action == KeyEvent.ACTION_DOWN && popups.size() > 0) {
+                backConsumed = true;
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP && backConsumed) {
+                backConsumed = false;
+                WaylandServer.dismissPopups(winId);
+                return true;
+            }
+        }
         if (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_VOLUME_UP
             || kc == KeyEvent.KEYCODE_VOLUME_DOWN || kc == KeyEvent.KEYCODE_VOLUME_MUTE
             || kc == KeyEvent.KEYCODE_POWER || kc == KeyEvent.KEYCODE_HOME
             || kc == KeyEvent.KEYCODE_APP_SWITCH) {
             return super.dispatchKeyEvent(ev);
         }
-        int action = ev.getAction();
+        if (action == KeyEvent.ACTION_MULTIPLE && winId > 0 && imeEnabled) {
+            String chars = ev.getCharacters();
+            if (chars != null && !chars.isEmpty()) {
+                WaylandServer.imeUpdate(winId, 0, 0, chars.getBytes(StandardCharsets.UTF_8), null, 0);
+                return true;
+            }
+        }
         if ((action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) || winId <= 0) {
             return super.dispatchKeyEvent(ev);
         }
@@ -312,7 +801,17 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
         int scan = ev.getScanCode();
         int evdev = (scan > 0 && scan < 256) ? scan : KEYMAP.get(kc, 0);
-        if (evdev == 0) return super.dispatchKeyEvent(ev);
+        if (evdev == 0) {
+            if (action == KeyEvent.ACTION_DOWN && imeEnabled) {
+                int uni = ev.getUnicodeChar();
+                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0) {
+                    String s = new String(Character.toChars(uni));
+                    WaylandServer.imeUpdate(winId, 0, 0, s.getBytes(StandardCharsets.UTF_8), null, 0);
+                    return true;
+                }
+            }
+            return super.dispatchKeyEvent(ev);
+        }
 
         int meta = ev.getMetaState();
         int dep = 0;

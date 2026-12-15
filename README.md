@@ -4,8 +4,8 @@
 
 - **免 Root、免 Termux、免 `proot`/`ptrace`、免虚拟机**，直接复用宿主机 Linux 内核。
 - **单文件引擎**：[lkernel.c](lkernel.c)（约 2,822 行）编译为零 `libc` 依赖的 freestanding `static-pie`（无重定位、无 `PT_INTERP`），无需外部 tracer 进程。
-- **无根 Wayland GUI + GPU 硬件加速**：内置零第三方依赖的纯 C Wayland 合成器，将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务），支持 `wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch`、120/144 Hz 高刷请求，以及免 Root 高通 Adreno KGSL **Mesa Turnip（Vulkan 1.4）+ Zink（OpenGL 4.6 / GLES 3.2）** 零拷贝渲染（`zwp_linux_dmabuf_v1` + UBWC + 异步 `sync_fd` + `ASurfaceControl`）。
-- **超轻量双架构 APK**：免 Gradle 构建，最小 APK 约 **446 KB**（`arm64-v8a/liblkernel.so` 43 KB、`libwlbridge.so` 69 KB、`libzinkkopper.so` 3.9 KB，内置离线 `@xterm/xterm` 5.5.0）；可选通过 `TURNIP_ANDROID_SO` 打包宿主 Turnip 驱动（约 **8.9 MB**，不传则静默降级为纯 `wl_shm`）。
+- **无根 Wayland GUI + GPU 硬件加速**：内置零第三方依赖的纯 C Wayland 合成器，将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务），支持 `xdg_popup`（非抢焦 `PopupWindow`）、`wl_subcompositor`（子 `ASurfaceControl`）、`wl_data_device_manager`（双向剪贴板）、`zwp_text_input_v3`（中文 IME / 软键盘自动避让）、`wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch`、120/144 Hz 高刷请求，以及免 Root 高通 Adreno KGSL **Mesa Turnip（Vulkan 1.4）+ Zink（OpenGL 4.6 / GLES 3.2）** 零拷贝渲染（`zwp_linux_dmabuf_v1` + UBWC + 异步 `sync_fd` + `ASurfaceControl`）。
+- **超轻量双架构 APK**：免 Gradle 构建，最小 APK 约 **558 KB**（`arm64-v8a/liblkernel.so` 43 KB、`libwlbridge.so` 113 KB、`libzinkkopper.so` 3.9 KB，内置离线 `@xterm/xterm` 5.5.0）；可选通过 `TURNIP_ANDROID_SO` 打包宿主 Turnip 驱动（约 **9.0 MB**，不传则静默降级为纯 `wl_shm` + `ASurfaceControl`）。
 
 > 说明：当前仓库目录名为 `wmdroid`，Android 应用包名为 `dev.archdroid`（显示名 `ArchDroid`）。
 
@@ -51,14 +51,14 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
 | [test.sh](test.sh) | `x86_64` 宿主机 glibc 回归测试（路径/符号链接、`SO_PEERCRED`、虚拟凭据降权、多线程直 `execv`、`-b` 挂载、微基准） |
 | [app/AndroidManifest.xml](app/AndroidManifest.xml) | 清单（`minSdk=26`、`targetSdk=35`、`extractNativeLibs="true"`） |
 | [app/jni/ptybridge.c](app/jni/ptybridge.c) | JNI PTY 桥：创建伪终端、`setsid`、关闭多余 FD、清空 Zygote 信号掩码、注入 `XDG_RUNTIME_DIR`/`WAYLAND_DISPLAY` 并 `execv(liblkernel.so, ...)` |
-| [app/jni/wlbridge.c](app/jni/wlbridge.c) | 零依赖纯 C 无根 Wayland 服务端（`wl_compositor` v4、`wl_shm`、`xdg_wm_base` v2、`wl_seat` v5 含原生 `wl_touch`、`wl_output` v3、`zxdg_decoration_manager_v1` SSD、`zwp_linux_dmabuf_v1` v3、`wp_fractional_scale_v1`、`wp_viewporter`，以及 `wl_subcompositor`/`wl_data_device_manager` 占位） |
-| [app/jni/wlgpu.h](app/jni/wlgpu.h) / [wlgpu.c](app/jni/wlgpu.c) | 宿主 GPU 呈现器：经 Android Vulkan HAL `HMI` 加载 `libvulkan_freedreno.so`，导入 `dma-buf`（`LINEAR` / 高通 `UBWC`），通过 4 缓冲 `AHardwareBuffer` 与异步 `sync_fd`（`DMA_BUF_IOCTL_EXPORT_SYNC_FILE` + `VK_KHR_external_{fence,semaphore}_fd` + `ASurfaceTransaction_setOnComplete`）零 CPU 等待直出 `ASurfaceControl` |
+| [app/jni/wlbridge.c](app/jni/wlbridge.c) | 零依赖纯 C 无根 Wayland 服务端（`wl_compositor` v4、`wl_shm`、`xdg_wm_base` v2 含 `xdg_popup`/`xdg_positioner`、`wl_subcompositor` v1、`wl_data_device_manager` v3 异步剪贴板、`zwp_text_input_manager_v3` v1、`wl_seat` v5 含原生 `wl_touch` 与只读密封 XKB keymap、`wl_output` v3、`zxdg_decoration_manager_v1` SSD、`zwp_linux_dmabuf_v1` v3、`wp_fractional_scale_v1`、`wp_viewporter`） |
+| [app/jni/wlgpu.h](app/jni/wlgpu.h) / [wlgpu.c](app/jni/wlgpu.c) | 宿主 GPU 与 `ASurfaceControl` 图层呈现器：无 Turnip 时亦可在 API 29+ 上将 `wl_shm` 与 `wl_subsurface` 通过池化 `AHardwareBuffer` 直出 `ASurfaceControl`；加载 `libvulkan_freedreno.so`（HMI）后导入 `dma-buf`（`LINEAR` / 高通 `UBWC`），通过 4 缓冲 `AHardwareBuffer` 与异步 `sync_fd` 零 CPU 等待呈现 |
 | [app/jni/hwstub.c](app/jni/hwstub.c) | 极简 `libhardware.so` 占位（`hw_get_module` 返回 `-ENOENT`），仅在传入 `TURNIP_ANDROID_SO` 时打包，使宿主 Turnip 可在 `untrusted_app` 命名空间直接 `dlopen` |
 | [app/jni/zinkkopper.c](app/jni/zinkkopper.c) | 3.9 KB 零 `DT_NEEDED` `LD_PRELOAD` 垫片（按需绑定至 `/run/user/0/libzinkkopper.so`）：仅在无 `/dev/dri/renderD128` 且 `libEGL_mesa` 调用 `eglInitialize` 时返回 `LIBGL_ALWAYS_SOFTWARE=1`，避免 Mesa 清除 `Options.Zink` 回退到 `wl_shm` 读回，从而直走 Kopper Vulkan WSI 零拷贝 |
 | [app/java/dev/archdroid/MainActivity.java](app/java/dev/archdroid/MainActivity.java) | 主界面：发行版选择、安装/重置/启停、镜像/代理/自定义 URL/绑定挂载与 GPU（`VK_DRIVER_FILES`/Zink）配置、`WebView` 终端 |
 | [app/java/dev/archdroid/LinuxService.java](app/java/dev/archdroid/LinuxService.java) | 前台服务（当前为 `dataSync`），管理 PTY 会话、Wayland 服务端、`/run/user/0` 绑定挂载与通知栏 |
-| [app/java/dev/archdroid/WaylandServer.java](app/java/dev/archdroid/WaylandServer.java) | Wayland 协调层：管理 `xdg_toplevel` 生命周期、Android 14+ BAL 后台弹窗延迟/通知兜底、分数缩放与最高同分辨率刷新率探测 |
-| [app/java/dev/archdroid/WaylandActivity.java](app/java/dev/archdroid/WaylandActivity.java) | 单窗口宿主 `Activity`（`FLAG_ACTIVITY_NEW_DOCUMENT | FLAG_ACTIVITY_MULTIPLE_TASK`）：`SurfaceView`、`Choreographer` VSync 节流、高刷模式/帧率请求、触控/鼠标/键盘转发 |
+| [app/java/dev/archdroid/WaylandServer.java](app/java/dev/archdroid/WaylandServer.java) | Wayland 协调层：管理 `xdg_toplevel` 与 `xdg_popup` 生命周期、Android 14+ BAL 后台弹窗延迟/通知兜底、`ClipboardManager` 双向剪贴板防回环同步、IME 状态分发、分数缩放与最高同分辨率刷新率探测 |
+| [app/java/dev/archdroid/WaylandActivity.java](app/java/dev/archdroid/WaylandActivity.java) | 单窗口宿主 `Activity`（`FLAG_ACTIVITY_NEW_DOCUMENT \| FLAG_ACTIVITY_MULTIPLE_TASK`）：`SurfaceView`、`Choreographer` VSync 节流、高刷模式/帧率请求、非抢焦 `PopupWindow`、`InputConnection` 中文 IME（含 API 30+ `WindowInsets.Type.ime()` 避让与轻触复呼）、触控/鼠标/键盘转发 |
 | [app/java/dev/archdroid/TermServer.java](app/java/dev/archdroid/TermServer.java) | 仅监听 `127.0.0.1` 的 HTTP + WebSocket 服务（带 64 KiB 滚动回放与随机 token 校验） |
 | [app/java/dev/archdroid/Distro.java](app/java/dev/archdroid/Distro.java) | 发行版定义、下载、镜像源切换、`/etc/resolv.conf` 同步、代理与绑定挂载配置、`pacman`/`apt`/`nix.conf` 自动适配 |
 | [app/java/dev/archdroid/TarGzExtractor.java](app/java/dev/archdroid/TarGzExtractor.java) | 纯 Java `.tar.gz` 解包器（保留软/硬链接与可执行位，跳过字符/块设备节点，补齐目录写权限） |
@@ -121,7 +121,7 @@ make test
 make android-bins
 
 # 3. 打包并签名双架构 APK（产出 build/archdroid.apk，首次会自动生成 ~/.android/debug.keystore）
-#    可选传入 TURNIP_ANDROID_SO=/path/to/libvulkan_freedreno.so 打包宿主 Turnip 驱动（~8.9 MB；不传约 446 KB）
+#    可选传入 TURNIP_ANDROID_SO=/path/to/libvulkan_freedreno.so 打包宿主 Turnip 驱动（~9.0 MB；不传约 558 KB）
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
   JAVA_HOME=/path/to/jdk-21 \
@@ -161,7 +161,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 启动会话后，`LinuxService` 会自动拉起内置无根 Wayland 服务端并注入 `XDG_RUNTIME_DIR=/run/user/0`、`WAYLAND_DISPLAY=wayland-0`；无需桌面环境即可直接运行原生 Wayland 软件（如 `foot`、`vkcube`、`glmark2-wayland` 等）。每个顶层窗口对应一个独立 Android 任务卡，可直接参与系统最近任务、分屏与浮窗。
 
-- **输入**：手指/触控走原生 `wl_touch`（支持惯性滚动/多指），鼠标/触控板走 `wl_pointer`，键盘内置最小 US XKB keymap。
+- **输入与交互**：手指/触控走原生 `wl_touch`（支持惯性滚动/多指），鼠标/触控板走 `wl_pointer`，键盘内置只读密封的最小 US XKB keymap；支持 `zwp_text_input_v3`（中文 IME 如小企鹅输入法 `fcitx5-android` 自动弹出/隐藏、软键盘避让、`delete_surrounding_text` 字节换算；显示中文需在客体安装中文字体如 `noto-fonts-cjk`）、`wl_data_device_manager` 双向剪贴板（宿主仅桥接纯 UTF-8 文本，客体间支持任意 MIME）以及非抢焦 `xdg_popup`（右键/下拉与嵌套子菜单，返回键/点外关闭）和 `wl_subcompositor`（子 `ASurfaceControl`，含 `sync`/`desync`、`place_above`/`place_below` 与 `wp_viewporter` 缩放）。
 - **显示**：通过 `wp_fractional_scale_v1` + `wp_viewporter` 下发精确 `density × 120` 缩放因子，并自动向窗口/Surface 请求当前分辨率下的最高刷新率（OPD2413 实测由 60 Hz 切至 120.0 Hz，ColorOS 16 将普通应用渲染上限钳制在 120 Hz）。
 
 ### Turnip 驱动下载与加载（高通 Adreno 免 Root KGSL）
@@ -225,4 +225,4 @@ glmark2-wayland --size 1920x1080
 - **会话管理**：停止会话时仅向主进程组发送信号（`kill(-pid, ...)`），已脱离进程组的孤儿守护进程（如 `tmux`/`gpg-agent`）不会自动清理；子进程自行退出后界面暂未自动刷新回 `Start`。
 - **Nix 版本**：内置镜像基于 Alpine 3.21（Nix 2.23.3）；如需更新版本可将镜像源切至 Alpine `v3.23`（2.31.5）或 `edge`（2.36.0）。
 - **测试覆盖**：[test.sh](test.sh) 仅覆盖 `x86_64` glibc 宿主机，尚未配置 GitHub Actions 自动构建。
-- **GUI 待补齐**：`wl_subcompositor` 与 `wl_data_device_manager`（剪贴板）当前仅为占位，`xdg_popup`（右键/下拉菜单）会立即关闭，尚未实现 `zwp_text_input_v3`（中文 IME）与 `Xwayland -rootless`；目标 `AHardwareBuffer` 为兼容占位 `libhardware.so` 下的线性布局仍带 `CPU_READ_OFTEN`（客体渲染缓冲已启用 UBWC），仅支持单平面 `dmabuf` 与 `create_immed`；`vulkaninfo` 会因主动启用 `VK_KHR_display` 被 Turnip KGSL 拒绝；`wl_shm` 未加未 seal 缓冲的 `SIGBUS` 保护；尚未实际在无 Turnip 最小 APK 下复测降级路径，也未安装测试 GTK4/Firefox/mpv。
+- **GUI 待补齐**：尚未实现 `Xwayland -rootless`、拖放（`wl_data_device.start_drag` 立即取消）与 `primary_selection`；`wl_subsurface` 渲染依赖 API 29+ `ASurfaceControl`（API 26–28 仅回退主/弹窗 `wl_shm`）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）且不支持 `set_selection` 清空回写系统；目标 `AHardwareBuffer` 为兼容占位 `libhardware.so` 下的线性布局仍带 `CPU_READ_OFTEN`（客体渲染缓冲已启用 UBWC），仅支持单平面 `dmabuf` 与 `create_immed`；`vulkaninfo` 会因主动启用 `VK_KHR_display` 被 Turnip KGSL 拒绝；`wl_shm` 未加未 seal 缓冲的 `SIGBUS` 保护；尚未安装测试 GTK4/Firefox/mpv、Ubuntu 24.04，也未验证 `Cfg` 关闭 Zink 切换。

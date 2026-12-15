@@ -1,11 +1,11 @@
 /*
  * Minimal zero-dependency rootless Wayland server for ArchDroid.
  * Maps each xdg_toplevel 1:1 to a native Android Activity Surface (ANativeWindow),
- * delegating window layout, stacking, split-screen, and compositing to Android.
+ * xdg_popup to non-focusable PopupWindow, and wl_subsurface to child ASurfaceControl.
  *
- * shortcut: no xdg_popup (immediately closed), real wl_subcompositor, real
- * wl_data_device_manager (clipboard), zwp_text_input_v3 (IME), or SIGBUS guard on
- * unsealed wl_shm pools; upgrade in the daily-GUI interaction pass.
+ * shortcut: no SIGBUS guard on unsealed wl_shm pools; wl_data_device cancels DnD
+ * (clipboard only) and bridges plain UTF-8 with Android ClipboardManager (client-to-client
+ * supports arbitrary MIME types); wl_subsurface rendering requires API 29+ ASurfaceControl.
  */
 #define _GNU_SOURCE
 #include "wlgpu.h"
@@ -39,6 +39,16 @@
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
 #endif
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#define F_SEAL_SEAL 0x0001
+#define F_SEAL_SHRINK 0x0002
+#define F_SEAL_GROW 0x0004
+#define F_SEAL_WRITE 0x0008
+#endif
 #ifndef MSG_CMSG_CLOEXEC
 #define MSG_CMSG_CLOEXEC 0x40000000
 #endif
@@ -48,11 +58,21 @@
 
 #define MAX_CLIENTS      32
 #define MAX_WINS         64
+#define MAX_POPUPS       32
 #define MAX_OBJS         65536
+#define MAX_SRV_OBJS     128
+#define WL_SERVER_ID_START 0xff000000U
 #define MAX_FDS          128
 #define MAX_PENDING_RELS 128
 #define MAX_IN_BUF       (4 * 1024 * 1024)
 #define MAX_OUT_BUF      (4 * 1024 * 1024)
+#define MAX_MIMES        16
+#define MAX_MIME_LEN     96
+#define MAX_CLIP_BYTES   (1024 * 1024)
+#define MAX_CLIP_WRITES  8
+#define MAX_TOUCH_PTS    16
+#define MAX_SUB_DEPTH    32
+#define DMABUF_BASE_Z    1000
 
 enum global_name {
     G_COMPOSITOR = 1,
@@ -66,6 +86,7 @@ enum global_name {
     G_DMABUF     = 9,
     G_FRAC_SCALE = 10,
     G_VIEWPORTER = 11,
+    G_TEXT_INPUT = 12,
 };
 
 enum obj_type {
@@ -82,6 +103,7 @@ enum obj_type {
     OBJ_XDG_POS,
     OBJ_XDG_SURFACE,
     OBJ_XDG_TOPLEVEL,
+    OBJ_XDG_POPUP,
     OBJ_SEAT,
     OBJ_POINTER,
     OBJ_KEYBOARD,
@@ -94,12 +116,15 @@ enum obj_type {
     OBJ_DATA_MGR,
     OBJ_DATA_DEV,
     OBJ_DATA_SRC,
+    OBJ_DATA_OFFER,
     OBJ_DMABUF,
     OBJ_DMABUF_PARAMS,
     OBJ_FRAC_SCALE_MGR,
     OBJ_FRAC_SCALE,
     OBJ_VIEWPORTER,
     OBJ_VIEWPORT,
+    OBJ_TEXT_INPUT_MGR,
+    OBJ_TEXT_INPUT,
 };
 
 struct shm_pool {
@@ -126,9 +151,54 @@ struct dmabuf_params {
     int bad;
 };
 
+struct wl_region {
+    int empty;
+    int32_t x, y, w, h;
+};
+
+struct xdg_pos {
+    int32_t w, h;
+    int32_t ax, ay, aw, ah;
+    int32_t ox, oy;
+    uint32_t anchor, gravity, constraint;
+};
+
+struct wl_sub_list {
+    uint32_t *ids;
+    int n, cap;
+};
+
+struct wl_sub {
+    uint32_t id;
+    uint32_t surf_id;
+    uint32_t parent_id;
+    int sync;
+    int32_t p_x, p_y, c_x, c_y;
+    int has_p_pos;
+    int has_cached;
+    int has_cached_buf;
+    struct shm_buf *cached_buf;
+    uint32_t cached_buf_id;
+    uint32_t cached_frame_cb;
+    int has_cached_src;
+    int32_t ch_sx, ch_sy, ch_sw, ch_sh;
+    int has_cached_dst;
+    int32_t ch_dw, ch_dh;
+    int has_cached_scale;
+    int32_t ch_scale;
+    int has_cached_input;
+    int ch_input_empty;
+    int32_t z_order;
+};
+
 struct wl_surf {
     uint32_t id;
-    int win_idx; /* -1 if no toplevel */
+    int win_idx;   /* -1 if no toplevel */
+    int popup_idx; /* -1 if no popup */
+    struct wl_sub *sub;
+    struct wlgpu_win *sub_layer;
+    int sub_mapped;
+    uint32_t c_bw, c_bh;
     int has_pending_buf;
     struct shm_buf *pending_buf;
     uint32_t pending_buf_id;
@@ -139,8 +209,28 @@ struct wl_surf {
     int has_pending_src;
     int32_t p_sx, p_sy, p_sw, p_sh;
     int32_t c_sx, c_sy, c_sw, c_sh;
+    int has_pending_dst;
+    int32_t p_dw, p_dh;
+    int32_t c_dw, c_dh;
+    int has_pending_geom;
+    int32_t p_gx, p_gy, p_gw, p_gh;
+    int32_t c_gx, c_gy, c_gw, c_gh;
+    int has_pending_input;
+    int p_input_empty, c_input_empty;
     int32_t scale;
+    int has_pending_scale;
+    int32_t p_scale;
+    struct wl_sub_list p_stack, c_stack;
+    int stack_dirty;
     int has_role;
+};
+
+struct touch_pt {
+    int active;
+    int32_t pid;
+    uint32_t surf_id;
+    float ox, oy; /* target surface origin in parent Android View pixels */
+    int popup_id;
 };
 
 struct wl_win {
@@ -160,6 +250,86 @@ struct wl_win {
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
     char title[256];
     char app_id[128];
+    struct touch_pt touches[MAX_TOUCH_PTS];
+};
+
+struct wl_popup {
+    int in_use;
+    int popup_id;
+    int client_idx;
+    int win_idx;
+    int parent_popup_idx;
+    uint32_t surf_id;
+    uint32_t xdg_surf_id;
+    uint32_t popup_obj_id;
+    int mapped;
+    int done_sent;
+    int grabbed;
+    uint32_t order;
+    int32_t rel_x, rel_y;
+    int32_t abs_x, abs_y;
+    int32_t log_w, log_h;
+    int32_t phys_x, phys_y, phys_w, phys_h;
+    ANativeWindow *nw;
+    struct wlgpu_win *gpu;
+    int has_held;
+    struct shm_buf *held_buf;
+    uint32_t held_buf_id;
+    int32_t held_sx, held_sy, held_sw, held_sh;
+};
+
+struct wl_data_src {
+    char mimes[MAX_MIMES][MAX_MIME_LEN];
+    int nmimes;
+};
+
+struct srv_obj {
+    uint32_t id;
+    uint8_t type;
+    uint32_t gen;
+    int is_host;
+    int src_cidx;
+    uint32_t src_id;
+};
+
+struct wl_sel {
+    int kind; /* 0=none, 1=client, 2=host */
+    uint32_t gen;
+    int src_cidx;
+    uint32_t src_id;
+    char mimes[MAX_MIMES][MAX_MIME_LEN];
+    int nmimes;
+    int sync_started;
+};
+
+struct clip_read {
+    int fd;
+    uint32_t gen;
+    int aborted;
+    uint8_t *buf;
+    size_t len, cap;
+};
+
+struct clip_write {
+    int fd;
+    uint8_t *buf;
+    size_t len, off;
+};
+
+struct wl_text_input {
+    uint32_t id;
+    uint32_t focused_surf;
+    uint32_t serial;
+    int p_state; /* 0=none, 1=enable, -1=disable */
+    int enabled;
+    int has_p_content;
+    uint32_t p_hint, p_purpose;
+    uint32_t hint, purpose;
+    int has_p_surr;
+    uint8_t *p_surr;
+    size_t p_surr_len;
+    int32_t p_cursor, p_anchor;
+    uint32_t p_cause;
 };
 
 struct pending_rel {
@@ -198,11 +368,15 @@ struct wl_client {
     struct wl_obj *objs;
     uint32_t objs_cap;
     uint32_t objs_hi;
+    struct srv_obj *srv_objs;
+    uint32_t next_srv_id;
 
     uint32_t focused_kb_surf;
     uint32_t focused_ptr_surf;
     uint32_t mods_depressed;
     uint32_t mods_locked;
+    uint32_t last_sel_gen;
+    int sel_sent_focused;
 };
 
 static const char MIN_XKB_KEYMAP[] =
@@ -288,12 +462,19 @@ static const char MIN_XKB_KEYMAP[] =
 "};\n";
 
 /* Pending callbacks emitted after dropping g_lock */
-enum cb_kind { CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4 };
+enum cb_kind {
+    CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4,
+    CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7,
+    CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10,
+};
 struct java_cb {
     enum cb_kind kind;
     int win_id;
+    int32_t i0, i1, i2, i3, i4;
     char a[256];
     char b[128];
+    uint8_t *bytes;
+    size_t blen;
 };
 #define MAX_CBS 128
 
@@ -301,6 +482,8 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static JavaVM *g_jvm;
 static jclass g_cls;
 static jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_vsync;
+static jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update;
+static jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr;
 
 static int g_running;
 static int g_listen_fd = -1;
@@ -311,14 +494,37 @@ static int32_t g_disp_w = 1920, g_disp_h = 1080, g_disp_mm_w = 240, g_disp_mm_h 
 static int32_t g_disp_scale120 = 240, g_disp_refresh_mhz = 60000;
 static uint32_t g_serial = 1;
 static int g_next_win_id = 1;
+static int g_next_popup_id = 1;
+static uint32_t g_popup_order = 1;
 static int g_keymap_fd = -1;
 
 static struct wl_client g_clients[MAX_CLIENTS];
 static struct wl_win g_wins[MAX_WINS];
+static struct wl_popup g_popups[MAX_POPUPS];
 static struct java_cb g_cbs[MAX_CBS];
 static int g_ncbs;
 static struct pending_rel g_rels[MAX_PENDING_RELS];
 static int g_nrels;
+
+static struct wl_sel g_sel;
+static uint8_t *g_host_clip;
+static size_t g_host_clip_len;
+static uint32_t g_host_clip_gen;
+static struct clip_read g_clip_read = { .fd = -1 };
+static struct clip_write g_clip_writes[MAX_CLIP_WRITES];
+static int g_nclip_writes;
+
+static int32_t log_to_phys(int32_t v, int32_t s120) {
+    if (s120 <= 0) s120 = 120;
+    int64_t p = (int64_t)v * s120;
+    return (int32_t)(p >= 0 ? (p + 60) / 120 : (p - 60) / 120);
+}
+
+static int32_t phys_to_log(int32_t v, int32_t s120) {
+    if (s120 <= 0) s120 = 120;
+    int32_t l = (int32_t)(((int64_t)v * 120 + s120 / 2) / s120);
+    return l > 0 ? l : 1;
+}
 
 static int32_t ceil_int_scale(int32_t s120) {
     return s120 > 0 ? (s120 + 119) / 120 : 1;
@@ -346,15 +552,47 @@ static void wake_server(void) {
     }
 }
 
-static void queue_cb(enum cb_kind kind, int win_id, const char *a, const char *b) {
-    if (g_ncbs >= MAX_CBS) return;
+static struct java_cb *alloc_cb(enum cb_kind kind, int win_id) {
+    if (g_ncbs >= MAX_CBS) return NULL;
     struct java_cb *cb = &g_cbs[g_ncbs++];
+    memset(cb, 0, sizeof(*cb));
     cb->kind = kind;
     cb->win_id = win_id;
-    cb->a[0] = '\0';
-    cb->b[0] = '\0';
+    return cb;
+}
+
+static void queue_cb(enum cb_kind kind, int win_id, const char *a, const char *b) {
+    struct java_cb *cb = alloc_cb(kind, win_id);
+    if (!cb) return;
     if (a) snprintf(cb->a, sizeof(cb->a), "%s", a);
     if (b) snprintf(cb->b, sizeof(cb->b), "%s", b);
+}
+
+static void queue_cb_ints(enum cb_kind kind, int win_id, int32_t i0, int32_t i1, int32_t i2, int32_t i3, int32_t i4) {
+    struct java_cb *cb = alloc_cb(kind, win_id);
+    if (!cb) return;
+    cb->i0 = i0; cb->i1 = i1; cb->i2 = i2; cb->i3 = i3; cb->i4 = i4;
+}
+
+static void queue_cb_bytes(enum cb_kind kind, int win_id, const uint8_t *data, size_t len,
+                           int32_t i0, int32_t i1, int32_t i2) {
+    uint8_t *cp = NULL;
+    if (len > 0 && data) {
+        cp = malloc(len);
+        if (!cp) return;
+        memcpy(cp, data, len);
+    }
+    struct java_cb *cb = alloc_cb(kind, win_id);
+    if (!cb) { free(cp); return; }
+    cb->bytes = cp;
+    cb->blen = len;
+    cb->i0 = i0; cb->i1 = i1; cb->i2 = i2;
+}
+
+static jbyteArray to_jbytes(JNIEnv *env, const uint8_t *data, size_t len) {
+    jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
+    if (arr && len > 0 && data) (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)data);
+    return arr;
 }
 
 static void drain_cbs(JNIEnv *env) {
@@ -368,23 +606,60 @@ static void drain_cbs(JNIEnv *env) {
     }
     pthread_mutex_unlock(&g_lock);
 
-    if (!env || !g_cls) return;
     for (int i = 0; i < n; i++) {
-        if (local[i].kind == CB_OPEN) {
+        if (!env || !g_cls) { free(local[i].bytes); continue; }
+        switch (local[i].kind) {
+        case CB_OPEN: {
             jstring jt = (*env)->NewStringUTF(env, local[i].a);
             jstring ja = (*env)->NewStringUTF(env, local[i].b);
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_open, (jint)local[i].win_id, jt, ja);
             (*env)->DeleteLocalRef(env, jt);
             (*env)->DeleteLocalRef(env, ja);
-        } else if (local[i].kind == CB_CLOSE) {
+            break;
+        }
+        case CB_CLOSE:
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_close, (jint)local[i].win_id);
-        } else if (local[i].kind == CB_TITLE) {
+            break;
+        case CB_TITLE: {
             jstring jt = (*env)->NewStringUTF(env, local[i].a);
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_title, (jint)local[i].win_id, jt);
             (*env)->DeleteLocalRef(env, jt);
-        } else if (local[i].kind == CB_VSYNC) {
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_vsync, (jint)local[i].win_id);
+            break;
         }
+        case CB_VSYNC:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_vsync, (jint)local[i].win_id);
+            break;
+        case CB_POPUP_OPEN:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_open, (jint)local[i].win_id,
+                                         (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2,
+                                         (jint)local[i].i3, (jint)local[i].i4);
+            break;
+        case CB_POPUP_CLOSE:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_close, (jint)local[i].win_id);
+            break;
+        case CB_POPUP_UPDATE:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_update, (jint)local[i].win_id,
+                                         (jint)local[i].i1, (jint)local[i].i2, (jint)local[i].i3, (jint)local[i].i4);
+            break;
+        case CB_CLIP_SET: {
+            jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_clip_set, jb);
+            if (jb) (*env)->DeleteLocalRef(env, jb);
+            break;
+        }
+        case CB_IME_STATE:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_state, (jint)local[i].win_id,
+                                         (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2);
+            break;
+        case CB_IME_SURR: {
+            jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_surr, (jint)local[i].win_id, jb,
+                                         (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2);
+            if (jb) (*env)->DeleteLocalRef(env, jb);
+            break;
+        }
+        }
+        free(local[i].bytes);
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionDescribe(env);
             (*env)->ExceptionClear(env);
@@ -529,6 +804,7 @@ static void mb_arr(struct msg_buf *m, const void *d, uint32_t len) {
 }
 
 static void send_delete_id(struct wl_client *c, uint32_t id) {
+    if (id >= WL_SERVER_ID_START) return; /* server-allocated ids are never delete_id'd */
     struct msg_buf m = {.n = 0};
     mb_u32(&m, id);
     wl_send_raw(c, 1, 1, m.b, m.n, -1); /* wl_display.delete_id */
@@ -590,13 +866,103 @@ static void obj_del(struct wl_client *c, uint32_t id, int notify) {
     }
 }
 
-/* --- Window helpers --- */
+static void flush_or_wake(struct wl_client *c) {
+    if (!c || !c->in_use) return;
+    client_flush(c);
+    if (c->out_len > 0 || c->out_nfds > 0 || c->dead) wake_server();
+}
+
+static struct srv_obj *srv_obj_get(struct wl_client *c, uint32_t id) {
+    if (!c || !c->srv_objs || id < WL_SERVER_ID_START) return NULL;
+    for (int i = 0; i < MAX_SRV_OBJS; i++) {
+        if (c->srv_objs[i].id == id) return &c->srv_objs[i];
+    }
+    return NULL;
+}
+
+static uint32_t srv_offer_new(struct wl_client *c, uint32_t gen, int is_host, int src_cidx, uint32_t src_id) {
+    if (!c->srv_objs) {
+        c->srv_objs = calloc(MAX_SRV_OBJS, sizeof(*c->srv_objs));
+        if (!c->srv_objs) return 0;
+    }
+    int slot = -1;
+    for (int i = 0; i < MAX_SRV_OBJS; i++) {
+        if (c->srv_objs[i].id == 0) { slot = i; break; }
+    }
+    if (slot < 0) return 0;
+    uint32_t id = c->next_srv_id;
+    if (id < WL_SERVER_ID_START || id == 0xffffffffU) id = WL_SERVER_ID_START;
+    c->next_srv_id = (id == 0xfffffffeU) ? WL_SERVER_ID_START : (id + 1U);
+    if (srv_obj_get(c, id)) return 0;
+    c->srv_objs[slot] = (struct srv_obj){
+        .id = id, .type = OBJ_DATA_OFFER, .gen = gen,
+        .is_host = is_host, .src_cidx = src_cidx, .src_id = src_id,
+    };
+    return id;
+}
+
+static struct wl_surf *surf_get(struct wl_client *c, uint32_t id) {
+    struct wl_obj *o = obj_get(c, id);
+    return (o && o->type == OBJ_SURFACE) ? (struct wl_surf *)o->ptr : NULL;
+}
+
+static void release_buf_if_live(struct wl_client *c, uint32_t buf_id, struct shm_buf *buf) {
+    if (!c || !c->in_use || c->dead || !buf_id) return;
+    struct wl_obj *bo = obj_get(c, buf_id);
+    if (bo && bo->type == OBJ_BUFFER && (!buf || bo->ptr == buf)) {
+        wl_send_raw(c, buf_id, 0, NULL, 0, -1); /* wl_buffer.release */
+    }
+}
+
+static void send_pointer_leave(struct wl_client *c, uint32_t surf_id);
+static void blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b,
+                               int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+
+/* Route wl_shm through ASurfaceControl on API 29+ so the host SurfaceView BLAST layer never
+ * gets a buffer-to-display scale transform that would distort child subsurface coordinates. */
+static void present_shm_layer(struct wlgpu_win **layer, ANativeWindow *nw,
+                              int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                              int32_t z_order, float hz, struct shm_buf *b,
+                              int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                              int allow_nw_fallback) {
+    if (!nw || !b || !b->pool || !b->pool->data) return;
+    if ((uint64_t)b->offset + (uint64_t)b->stride * (uint64_t)b->h > (uint64_t)b->pool->size) return;
+    if (wlgpu_has_sc()) {
+        wlgpu_present_shm(layer, nw, dx, dy, dw, dh, z_order, hz, b->format == 1,
+                          b->pool->data + b->offset, b->stride, b->w, b->h, sx, sy, sw, sh);
+    } else if (allow_nw_fallback) {
+        blit_shm_to_window(nw, b, sx, sy, sw, sh);
+    }
+}
+static void dismiss_popup_tree(int pidx);
+static void destroy_popup(struct wl_popup *p, int notify_java);
+static void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
+
+/* --- Window & popup helpers --- */
 
 static struct wl_win *find_win(int win_id) {
     for (int i = 0; i < MAX_WINS; i++) {
         if (g_wins[i].in_use && g_wins[i].win_id == win_id) return &g_wins[i];
     }
     return NULL;
+}
+
+static struct wl_popup *find_popup(int popup_id) {
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        if (g_popups[i].in_use && g_popups[i].popup_id == popup_id) return &g_popups[i];
+    }
+    return NULL;
+}
+
+static int find_win_idx_for_surf(struct wl_client *c, uint32_t sid) {
+    for (int d = 0; d < MAX_SUB_DEPTH && sid; d++) {
+        struct wl_surf *s = surf_get(c, sid);
+        if (!s) return -1;
+        if (s->win_idx >= 0) return s->win_idx;
+        if (s->popup_idx >= 0) return g_popups[s->popup_idx].win_idx;
+        sid = s->sub ? s->sub->parent_id : 0;
+    }
+    return -1;
 }
 
 static int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf) {
@@ -611,11 +977,597 @@ static int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *bu
     return 0;
 }
 
+/* --- Subsurface helpers --- */
+
+static void slist_remove(struct wl_sub_list *l, uint32_t id) {
+    for (int i = 0; i < l->n; i++) {
+        if (l->ids[i] == id) {
+            memmove(&l->ids[i], &l->ids[i + 1], (size_t)(l->n - 1 - i) * sizeof(uint32_t));
+            l->n--;
+            return;
+        }
+    }
+}
+
+static int slist_find(const struct wl_sub_list *l, uint32_t id) {
+    for (int i = 0; i < l->n; i++) if (l->ids[i] == id) return i;
+    return -1;
+}
+
+static int slist_insert(struct wl_sub_list *l, int pos, uint32_t id) {
+    if (l->n >= l->cap) {
+        int nc = l->cap ? l->cap * 2 : 8;
+        uint32_t *ni = realloc(l->ids, (size_t)nc * sizeof(uint32_t));
+        if (!ni) return 0;
+        l->ids = ni; l->cap = nc;
+    }
+    if (pos < 0) pos = 0;
+    if (pos > l->n) pos = l->n;
+    memmove(&l->ids[pos + 1], &l->ids[pos], (size_t)(l->n - pos) * sizeof(uint32_t));
+    l->ids[pos] = id;
+    l->n++;
+    return 1;
+}
+
+static int slist_copy(struct wl_sub_list *dst, const struct wl_sub_list *src) {
+    if (src->n == 0) { dst->n = 0; return 1; }
+    if (src->n > dst->cap) {
+        uint32_t *ni = realloc(dst->ids, (size_t)src->n * sizeof(uint32_t));
+        if (!ni) return 0;
+        dst->ids = ni; dst->cap = src->n;
+    }
+    memcpy(dst->ids, src->ids, (size_t)src->n * sizeof(uint32_t));
+    dst->n = src->n;
+    return 1;
+}
+
+static int sub_is_eff_sync(struct wl_client *c, struct wl_surf *s) {
+    for (int d = 0; d < MAX_SUB_DEPTH && s && s->sub; d++) {
+        if (s->sub->sync) return 1;
+        s = surf_get(c, s->sub->parent_id);
+    }
+    return 0;
+}
+
+struct surf_host {
+    struct wl_surf *root;
+    ANativeWindow *nw;
+    int32_t s120;
+    int win_id;
+    int32_t ox, oy; /* cumulative logical offset from root */
+    int32_t base_z;
+    int mapped;
+};
+
+static int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) {
+    memset(h, 0, sizeof(*h));
+    int32_t ox = 0, oy = 0;
+    struct wl_surf *cur = s;
+    for (int d = 0; d < MAX_SUB_DEPTH && cur; d++) {
+        if (cur->win_idx >= 0) {
+            struct wl_win *w = &g_wins[cur->win_idx];
+            if (!w->in_use) return 0;
+            h->root = cur; h->nw = w->nw; h->s120 = w->scale120 > 0 ? w->scale120 : 120;
+            h->win_id = w->win_id; h->ox = ox; h->oy = oy;
+            h->base_z = wlgpu_has_sc() ? DMABUF_BASE_Z : 0; h->mapped = w->mapped;
+            return 1;
+        }
+        if (cur->popup_idx >= 0) {
+            struct wl_popup *p = &g_popups[cur->popup_idx];
+            if (!p->in_use) return 0;
+            struct wl_win *w = &g_wins[p->win_idx];
+            h->root = cur; h->nw = p->nw; h->s120 = (w->in_use && w->scale120 > 0) ? w->scale120 : g_disp_scale120;
+            h->win_id = w->in_use ? w->win_id : 0; h->ox = ox; h->oy = oy;
+            h->base_z = wlgpu_has_sc() ? DMABUF_BASE_Z : 0; h->mapped = p->mapped && !p->done_sent;
+            return 1;
+        }
+        if (!cur->sub || !cur->sub->parent_id) return 0;
+        ox += cur->sub->c_x;
+        oy += cur->sub->c_y;
+        cur = surf_get(c, cur->sub->parent_id);
+    }
+    return 0;
+}
+
+static int surf_log_size(const struct wl_surf *s, int32_t *lw, int32_t *lh) {
+    if (!s) return 0;
+    if (s->c_dw > 0 && s->c_dh > 0) { *lw = s->c_dw; *lh = s->c_dh; return 1; }
+    int32_t sc = s->scale > 0 ? s->scale : 1;
+    if (s->c_sw > 0 && s->c_sh > 0) {
+        *lw = s->c_sw / sc > 0 ? s->c_sw / sc : 1;
+        *lh = s->c_sh / sc > 0 ? s->c_sh / sc : 1;
+        return 1;
+    }
+    if (s->c_bw > 0 && s->c_bh > 0) {
+        *lw = (int32_t)s->c_bw / sc > 0 ? (int32_t)s->c_bw / sc : 1;
+        *lh = (int32_t)s->c_bh / sc > 0 ? (int32_t)s->c_bh / sc : 1;
+        return 1;
+    }
+    return 0;
+}
+
 static void send_frac_scale(struct wl_client *c, struct wl_surf *s) {
     if (!c || !s || !s->frac_scale_id) return;
-    uint32_t s120 = (uint32_t)(s->win_idx >= 0 && g_wins[s->win_idx].scale120 > 0
-                               ? g_wins[s->win_idx].scale120 : g_disp_scale120);
+    struct surf_host h;
+    uint32_t s120 = (uint32_t)(find_surf_host(c, s, &h) ? h.s120 : g_disp_scale120);
     wl_send_raw(c, s->frac_scale_id, 0, &s120, 4, -1); /* preferred_scale */
+}
+
+static void collect_stack_dfs(struct wl_client *c, struct wl_surf *s, uint32_t *out, int *n, int cap, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH) return;
+    if (s->c_stack.n == 0) {
+        if (*n < cap) out[(*n)++] = s->id;
+        return;
+    }
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t id = s->c_stack.ids[i];
+        if (id == s->id) {
+            if (*n < cap) out[(*n)++] = s->id;
+        } else {
+            collect_stack_dfs(c, surf_get(c, id), out, n, cap, depth + 1);
+        }
+    }
+}
+
+static void sync_sub_geometries_rec(struct wl_client *c, struct wl_surf *s, const struct surf_host *rh,
+                                    int32_t ox, int32_t oy, int parent_vis, int send_scale, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH) return;
+    int vis = parent_vis;
+    if (s->sub) {
+        ox += s->sub->c_x;
+        oy += s->sub->c_y;
+        vis = parent_vis && s->sub_mapped;
+        if (send_scale) send_frac_scale(c, s);
+        int32_t lw = 0, lh = 0;
+        if (vis && rh->nw && surf_log_size(s, &lw, &lh)) {
+            int32_t px = log_to_phys(ox, rh->s120);
+            int32_t py = log_to_phys(oy, rh->s120);
+            int32_t pw = log_to_phys(lw, rh->s120); if (pw < 1) pw = 1;
+            int32_t ph = log_to_phys(lh, rh->s120); if (ph < 1) ph = 1;
+            wlgpu_win_set_rect(s->sub_layer, rh->nw, px, py, pw, ph, s->sub->z_order, 1);
+        } else if (s->sub_layer) {
+            wlgpu_win_set_rect(s->sub_layer, rh->nw, 0, 0, 0, 0, s->sub->z_order, 0);
+        }
+    }
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) continue;
+        sync_sub_geometries_rec(c, surf_get(c, cid), rh, ox, oy, vis, send_scale, depth + 1);
+    }
+}
+
+static void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_scale) {
+    if (!root) return;
+    struct surf_host h;
+    if (!find_surf_host(c, root, &h) || h.root != root) return;
+    uint32_t order[256];
+    int n = 0;
+    collect_stack_dfs(c, root, order, &n, 256, 0);
+    int rpos = 0;
+    for (int i = 0; i < n; i++) if (order[i] == root->id) { rpos = i; break; }
+    for (int i = 0; i < n; i++) {
+        if (order[i] == root->id) continue;
+        struct wl_surf *cs = surf_get(c, order[i]);
+        if (cs && cs->sub) cs->sub->z_order = h.base_z + (i - rpos);
+    }
+    sync_sub_geometries_rec(c, root, &h, 0, 0, h.mapped && h.nw != NULL, send_scale, 0);
+}
+
+static void detach_sub_tree(struct wl_client *c, struct wl_surf *s, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH) return;
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) continue;
+        struct wl_surf *cs = surf_get(c, cid);
+        if (cs) {
+            if (cs->sub_layer) wlgpu_win_detach(cs->sub_layer);
+            detach_sub_tree(c, cs, depth + 1);
+        }
+    }
+}
+
+static void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH) return;
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) continue;
+        struct wl_surf *cs = surf_get(c, cid);
+        if (!cs || !cs->sub) continue;
+        if (cs->sub->has_cached && (!cs->sub->sync || cs->sub->has_cached_buf)) {
+            apply_sub_cached(c, cidx, cs, depth + 1);
+        } else {
+            flush_attached_subs(c, cidx, cs, depth + 1);
+        }
+    }
+}
+
+static void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH) return;
+    if (s->committed_frame_cb) {
+        uint32_t cb = s->committed_frame_cb;
+        s->committed_frame_cb = 0;
+        send_callback_done(c, cb, time_ms);
+    }
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid != s->id) fire_tree_frames(c, surf_get(c, cid), time_ms, depth + 1);
+    }
+}
+
+static void sub_free_cached(struct wl_client *c, struct wl_sub *sub) {
+    if (sub->has_cached_buf) {
+        release_buf_if_live(c, sub->cached_buf_id, sub->cached_buf);
+        buf_unref(sub->cached_buf);
+        sub->cached_buf = NULL;
+        sub->cached_buf_id = 0;
+        sub->has_cached_buf = 0;
+    }
+    if (sub->cached_frame_cb) {
+        if (c && c->in_use && !c->dead) send_callback_done(c, sub->cached_frame_cb, now_ms());
+        sub->cached_frame_cb = 0;
+    }
+    sub->has_cached = sub->has_cached_src = sub->has_cached_dst = sub->has_cached_scale = sub->has_cached_input = 0;
+}
+
+static void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub) {
+    if (!sub) return;
+    struct wl_surf *ps = surf_get(c, sub->parent_id);
+    if (ps) {
+        slist_remove(&ps->p_stack, sub->surf_id);
+        slist_remove(&ps->c_stack, sub->surf_id);
+        if (ps->p_stack.n == 1 && ps->p_stack.ids[0] == ps->id) ps->p_stack.n = 0;
+        if (ps->c_stack.n == 1 && ps->c_stack.ids[0] == ps->id) ps->c_stack.n = 0;
+    }
+    struct wl_surf *s = surf_get(c, sub->surf_id);
+    if (s) {
+        wlgpu_win_destroy(&s->sub_layer);
+        detach_sub_tree(c, s, 0);
+        s->sub = NULL;
+        s->has_role = 0;
+        s->sub_mapped = 0;
+        if (c->focused_ptr_surf == s->id) {
+            send_pointer_leave(c, s->id);
+            c->focused_ptr_surf = 0;
+        }
+    }
+    sub_free_cached(c, sub);
+    free(sub);
+    if (ps) {
+        struct surf_host h;
+        if (find_surf_host(c, ps, &h)) restack_and_sync_tree(c, h.root, 0);
+    }
+}
+
+static void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
+                               struct shm_buf *buf, uint32_t buf_id) {
+    int deferred = 0;
+    if (!buf) {
+        s->sub_mapped = 0;
+        s->c_bw = s->c_bh = 0;
+        if (s->sub_layer) wlgpu_win_set_rect(s->sub_layer, NULL, 0, 0, 0, 0, s->sub->z_order, 0);
+        struct surf_host h;
+        if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
+        return;
+    }
+    s->c_bw = buf->w;
+    s->c_bh = buf->h;
+    s->sub_mapped = 1;
+    struct surf_host h;
+    int32_t lw = 0, lh = 0;
+    if (find_surf_host(c, s, &h) && h.mapped && h.nw && surf_log_size(s, &lw, &lh)) {
+        int32_t px = log_to_phys(h.ox, h.s120);
+        int32_t py = log_to_phys(h.oy, h.s120);
+        int32_t pw = log_to_phys(lw, h.s120); if (pw < 1) pw = 1;
+        int32_t ph = log_to_phys(lh, h.s120); if (ph < 1) ph = 1;
+        ANativeWindow_acquire(h.nw);
+        if (buf->is_dmabuf) {
+            int done_fd = -1;
+            float hz = (float)g_disp_refresh_mhz / 1000.0f;
+            wlgpu_present_rect(&s->sub_layer, h.nw, px, py, pw, ph, s->sub->z_order, hz,
+                               s->c_sx, s->c_sy, s->c_sw, s->c_sh, buf->gpu, &done_fd);
+            if (done_fd >= 0) deferred = add_pending_rel(done_fd, cidx, buf_id, buf);
+        } else {
+            present_shm_layer(&s->sub_layer, h.nw, px, py, pw, ph, s->sub->z_order, 0.0f,
+                              buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 0);
+        }
+        ANativeWindow_release(h.nw);
+    } else if (s->sub) {
+        /* Hold latest buffer until host ANativeWindow attaches (e.g. popup or unattached toplevel) */
+        if (s->sub->has_cached_buf) {
+            release_buf_if_live(c, s->sub->cached_buf_id, s->sub->cached_buf);
+            buf_unref(s->sub->cached_buf);
+        }
+        buf->refs++;
+        s->sub->cached_buf = buf;
+        s->sub->cached_buf_id = buf_id;
+        s->sub->has_cached_buf = 1;
+        s->sub->has_cached = 1;
+        return;
+    }
+    if (!deferred) release_buf_if_live(c, buf_id, buf);
+}
+
+static void commit_child_subsurfaces(struct wl_client *c, int cidx, struct wl_surf *s, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH) return;
+    int need_restack = 0, need_geom = 0;
+    if (s->stack_dirty) {
+        slist_copy(&s->c_stack, &s->p_stack);
+        s->stack_dirty = 0;
+        need_restack = 1;
+    }
+    if (need_restack) {
+        struct surf_host h;
+        if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
+    }
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) continue;
+        struct wl_surf *cs = surf_get(c, cid);
+        if (!cs || !cs->sub) continue;
+        if (cs->sub->has_p_pos) {
+            cs->sub->c_x = cs->sub->p_x;
+            cs->sub->c_y = cs->sub->p_y;
+            cs->sub->has_p_pos = 0;
+            need_geom = 1;
+        }
+        if (cs->sub->sync && cs->sub->has_cached) {
+            apply_sub_cached(c, cidx, cs, depth + 1);
+            need_geom = 1;
+        }
+    }
+    if (need_geom || need_restack) {
+        struct surf_host h;
+        if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
+    }
+}
+
+static void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int depth) {
+    struct wl_sub *sub = s->sub;
+    if (!sub || !sub->has_cached || depth >= MAX_SUB_DEPTH) return;
+    if (sub->has_cached_src) {
+        s->c_sx = sub->ch_sx; s->c_sy = sub->ch_sy; s->c_sw = sub->ch_sw; s->c_sh = sub->ch_sh;
+        sub->has_cached_src = 0;
+    }
+    int dst_changed = 0;
+    if (sub->has_cached_dst) {
+        s->c_dw = sub->ch_dw; s->c_dh = sub->ch_dh;
+        sub->has_cached_dst = 0;
+        dst_changed = 1;
+    }
+    if (sub->has_cached_scale) {
+        s->scale = sub->ch_scale;
+        sub->has_cached_scale = 0;
+        dst_changed = 1;
+    }
+    if (sub->has_cached_input) {
+        s->c_input_empty = sub->ch_input_empty;
+        sub->has_cached_input = 0;
+    }
+    int has_buf = sub->has_cached_buf;
+    struct shm_buf *buf = sub->cached_buf;
+    uint32_t buf_id = sub->cached_buf_id;
+    sub->has_cached_buf = 0;
+    sub->cached_buf = NULL;
+    sub->cached_buf_id = 0;
+    uint32_t fcb = sub->cached_frame_cb;
+    sub->cached_frame_cb = 0;
+    sub->has_cached = 0;
+
+    if (has_buf) {
+        present_sub_buffer(c, cidx, s, buf, buf_id);
+        buf_unref(buf);
+    } else if (dst_changed) {
+        struct surf_host h;
+        if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
+    }
+    if (fcb) {
+        if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
+        s->committed_frame_cb = fcb;
+        struct surf_host h;
+        if (find_surf_host(c, s, &h) && h.nw && h.win_id > 0) queue_cb(CB_VSYNC, h.win_id, NULL, NULL);
+    }
+    commit_child_subsurfaces(c, cidx, s, depth + 1);
+}
+
+/* --- Popup positioning & lifecycle --- */
+
+static uint32_t flip_edge(uint32_t e, int horiz) {
+    if (horiz) {
+        switch (e) {
+        case 3: return 4; case 4: return 3;
+        case 5: return 7; case 7: return 5;
+        case 6: return 8; case 8: return 6;
+        default: return e;
+        }
+    }
+    switch (e) {
+    case 1: return 2; case 2: return 1;
+    case 5: return 6; case 6: return 5;
+    case 7: return 8; case 8: return 7;
+    default: return e;
+    }
+}
+
+static int32_t anchor_pt(int32_t a, int32_t aw, uint32_t anchor, int horiz) {
+    if (horiz) {
+        if (anchor == 3 || anchor == 5 || anchor == 6) return a;
+        if (anchor == 4 || anchor == 7 || anchor == 8) return a + aw;
+    } else {
+        if (anchor == 1 || anchor == 5 || anchor == 7) return a;
+        if (anchor == 2 || anchor == 6 || anchor == 8) return a + aw;
+    }
+    return a + aw / 2;
+}
+
+static int32_t gravity_pt(int32_t pt, int32_t sz, uint32_t gravity, int horiz) {
+    if (horiz) {
+        if (gravity == 3 || gravity == 5 || gravity == 6) return pt - sz;
+        if (gravity == 4 || gravity == 7 || gravity == 8) return pt;
+    } else {
+        if (gravity == 1 || gravity == 5 || gravity == 7) return pt - sz;
+        if (gravity == 2 || gravity == 6 || gravity == 8) return pt;
+    }
+    return pt - sz / 2;
+}
+
+static int32_t axis_overflow(int32_t p, int32_t sz, int32_t lim) {
+    int32_t lo = p < 0 ? -p : 0;
+    int32_t hi = (p + sz > lim) ? (p + sz - lim) : 0;
+    return lo + hi;
+}
+
+static void place_axis(int32_t a, int32_t aw, int32_t sz, int32_t off,
+                       uint32_t anchor, uint32_t gravity, uint32_t ca,
+                       int32_t parent_off, int32_t lim, int horiz,
+                       int32_t *out_abs, int32_t *out_sz) {
+    if (sz < 1) sz = 1;
+    int32_t pos = parent_off + gravity_pt(anchor_pt(a, aw, anchor, horiz), sz, gravity, horiz) + off;
+    uint32_t slide_bit = horiz ? 1U : 2U;
+    uint32_t flip_bit = horiz ? 4U : 8U;
+    uint32_t resize_bit = horiz ? 16U : 32U;
+    if (axis_overflow(pos, sz, lim) > 0 && (ca & flip_bit)) {
+        uint32_t fa = flip_edge(anchor, horiz), fg = flip_edge(gravity, horiz);
+        int32_t fpos = parent_off + gravity_pt(anchor_pt(a, aw, fa, horiz), sz, fg, horiz) - off;
+        if (axis_overflow(fpos, sz, lim) < axis_overflow(pos, sz, lim)) pos = fpos;
+    }
+    if (axis_overflow(pos, sz, lim) > 0 && (ca & slide_bit)) {
+        if (pos + sz > lim) pos = lim - sz;
+        if (pos < 0) pos = 0;
+    }
+    if (axis_overflow(pos, sz, lim) > 0 && (ca & resize_bit)) {
+        if (pos < 0) { sz += pos; pos = 0; }
+        if (pos + sz > lim) sz = lim - pos;
+        if (sz < 1) sz = 1;
+    }
+    *out_abs = pos;
+    *out_sz = sz;
+}
+
+static void popup_release_held(struct wl_client *c, struct wl_popup *p) {
+    if (!p->has_held) return;
+    release_buf_if_live(c, p->held_buf_id, p->held_buf);
+    buf_unref(p->held_buf);
+    p->held_buf = NULL;
+    p->held_buf_id = 0;
+    p->has_held = 0;
+}
+
+static void dismiss_popup_tree(int pidx) {
+    if (pidx < 0 || pidx >= MAX_POPUPS || !g_popups[pidx].in_use) return;
+    /* Dismiss descendant popups topmost-first per xdg-shell spec */
+    for (;;) {
+        int best = -1;
+        for (int i = 0; i < MAX_POPUPS; i++) {
+            if (g_popups[i].in_use && g_popups[i].parent_popup_idx == pidx && !g_popups[i].done_sent) {
+                if (best < 0 || g_popups[i].order > g_popups[best].order) best = i;
+            }
+        }
+        if (best < 0) break;
+        dismiss_popup_tree(best);
+    }
+    struct wl_popup *p = &g_popups[pidx];
+    if (p->done_sent) return;
+    p->done_sent = 1;
+    p->grabbed = 0;
+    struct wl_client *c = &g_clients[p->client_idx];
+    if (c->in_use) {
+        popup_release_held(c, p);
+        struct wl_surf *s = surf_get(c, p->surf_id);
+        if (s) detach_sub_tree(c, s, 0);
+        if (c->focused_ptr_surf == p->surf_id) {
+            send_pointer_leave(c, p->surf_id);
+            c->focused_ptr_surf = 0;
+        }
+        if (!c->dead && p->popup_obj_id) {
+            wl_send_raw(c, p->popup_obj_id, 1, NULL, 0, -1); /* xdg_popup.popup_done */
+        }
+    }
+    if (p->mapped) {
+        p->mapped = 0;
+        queue_cb(CB_POPUP_CLOSE, p->popup_id, NULL, NULL);
+    }
+}
+
+static int popup_is_ancestor_or_self(int pidx, int anc_idx) {
+    for (int d = 0; d < MAX_POPUPS && pidx >= 0; d++) {
+        if (pidx == anc_idx) return 1;
+        pidx = g_popups[pidx].in_use ? g_popups[pidx].parent_popup_idx : -1;
+    }
+    return 0;
+}
+
+static int dismiss_win_grabbed_popups(int win_idx, int keep_pidx, int all) {
+    int count = 0;
+    for (;;) {
+        int best = -1;
+        for (int i = 0; i < MAX_POPUPS; i++) {
+            struct wl_popup *p = &g_popups[i];
+            if (!p->in_use || p->win_idx != win_idx || p->done_sent) continue;
+            if (!all && !p->grabbed) continue;
+            if (keep_pidx >= 0 && popup_is_ancestor_or_self(keep_pidx, i)) continue;
+            if (best < 0 || p->order > g_popups[best].order) best = i;
+        }
+        if (best < 0) break;
+        dismiss_popup_tree(best);
+        count++;
+    }
+    return count;
+}
+
+static void destroy_popup(struct wl_popup *p, int notify_java) {
+    if (!p || !p->in_use) return;
+    int pidx = (int)(p - g_popups);
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        if (g_popups[i].in_use && g_popups[i].parent_popup_idx == pidx) {
+            dismiss_popup_tree(i);
+            g_popups[i].parent_popup_idx = -1;
+        }
+    }
+    int pid = p->popup_id;
+    int was_mapped = p->mapped;
+    struct wl_client *c = &g_clients[p->client_idx];
+    if (c->in_use) {
+        popup_release_held(c, p);
+        struct wl_surf *s = surf_get(c, p->surf_id);
+        if (s) {
+            detach_sub_tree(c, s, 0);
+            s->popup_idx = -1;
+            s->has_role = 0;
+        }
+        if (c->focused_ptr_surf == p->surf_id) {
+            if (!c->dead) send_pointer_leave(c, p->surf_id);
+            c->focused_ptr_surf = 0;
+        }
+    }
+    wlgpu_win_destroy(&p->gpu);
+    if (p->nw) { ANativeWindow_release(p->nw); p->nw = NULL; }
+    memset(p, 0, sizeof(*p));
+    if (notify_java && was_mapped) queue_cb(CB_POPUP_CLOSE, pid, NULL, NULL);
+}
+
+static void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
+                              struct shm_buf *buf, uint32_t buf_id,
+                              int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
+    int deferred = 0;
+    if (buf && p->nw) {
+        int had_gpu = (p->gpu != NULL);
+        ANativeWindow_acquire(p->nw);
+        if (buf->is_dmabuf) {
+            int done_fd = -1;
+            wlgpu_present_rect(&p->gpu, p->nw, 0, 0, p->phys_w, p->phys_h, DMABUF_BASE_Z, 0.0f,
+                               sx, sy, sw, sh, buf->gpu, &done_fd);
+            if (done_fd >= 0) deferred = add_pending_rel(done_fd, cidx, buf_id, buf);
+        } else {
+            present_shm_layer(&p->gpu, p->nw, 0, 0, p->phys_w, p->phys_h, DMABUF_BASE_Z, 0.0f,
+                              buf, sx, sy, sw, sh, 1);
+        }
+        ANativeWindow_release(p->nw);
+        if (!had_gpu && p->gpu) {
+            struct wl_surf *ps = surf_get(c, p->surf_id);
+            if (ps) restack_and_sync_tree(c, ps, 0);
+        }
+    }
+    if (!deferred) release_buf_if_live(c, buf_id, buf);
 }
 
 static void send_win_configure(struct wl_win *w) {
@@ -630,8 +1582,8 @@ static void send_win_configure(struct wl_win *w) {
     }
 
     int32_t s120 = w->scale120 > 0 ? w->scale120 : 120;
-    int32_t lw = (int32_t)(((int64_t)w->phys_w * 120 + s120 / 2) / s120); if (lw < 1) lw = 1;
-    int32_t lh = (int32_t)(((int64_t)w->phys_h * 120 + s120 / 2) / s120); if (lh < 1) lh = 1;
+    int32_t lw = phys_to_log(w->phys_w, s120);
+    int32_t lh = phys_to_log(w->phys_h, s120);
 
     uint32_t states[6];
     uint32_t ns = 0;
@@ -656,6 +1608,10 @@ static void send_win_configure(struct wl_win *w) {
 
 static void destroy_win(struct wl_win *w, int notify_java) {
     if (!w || !w->in_use) return;
+    int wi = (int)(w - g_wins);
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        if (g_popups[i].in_use && g_popups[i].win_idx == wi) destroy_popup(&g_popups[i], notify_java);
+    }
     int wid = w->win_id;
     int was_mapped = w->mapped;
     wlgpu_win_destroy(&w->gpu);
@@ -665,13 +1621,26 @@ static void destroy_win(struct wl_win *w, int notify_java) {
     }
     struct wl_client *c = &g_clients[w->client_idx];
     if (c->in_use) {
-        struct wl_obj *so = obj_get(c, w->surf_id);
-        if (so && so->type == OBJ_SURFACE && so->ptr) {
-            struct wl_surf *s = (struct wl_surf *)so->ptr;
+        struct wl_surf *s = surf_get(c, w->surf_id);
+        if (s) {
+            detach_sub_tree(c, s, 0);
             s->win_idx = -1;
             s->has_role = 0;
         }
-        if (c->focused_kb_surf == w->surf_id) c->focused_kb_surf = 0;
+        if (c->focused_kb_surf == w->surf_id) {
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type == OBJ_TEXT_INPUT && c->objs[i].ptr) {
+                    struct wl_text_input *ti = (struct wl_text_input *)c->objs[i].ptr;
+                    if (ti->focused_surf == w->surf_id) {
+                        if (!c->dead) wl_send_raw(c, i, 1, &w->surf_id, 4, -1);
+                        ti->focused_surf = 0;
+                        ti->enabled = 0;
+                    }
+                }
+            }
+            c->focused_kb_surf = 0;
+            c->sel_sent_focused = 0;
+        }
         if (c->focused_ptr_surf == w->surf_id) c->focused_ptr_surf = 0;
     }
     memset(w, 0, sizeof(*w));
@@ -739,6 +1708,200 @@ static void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
     }
 }
 
+/* --- Clipboard (wl_data_device_manager) helpers --- */
+
+static const char *const HOST_CLIP_MIMES[] = {
+    "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT",
+};
+
+static int is_host_text_mime(const char *m) {
+    if (!m) return 0;
+    for (size_t i = 0; i < sizeof(HOST_CLIP_MIMES) / sizeof(HOST_CLIP_MIMES[0]); i++) {
+        if (strcmp(m, HOST_CLIP_MIMES[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static const char *pick_best_text_mime(const char mimes[MAX_MIMES][MAX_MIME_LEN], int n) {
+    for (size_t p = 0; p < 3; p++) {
+        for (int i = 0; i < n; i++) {
+            if (strcmp(mimes[i], HOST_CLIP_MIMES[p]) == 0) return mimes[i];
+        }
+    }
+    return NULL;
+}
+
+static void clip_read_abort(void) {
+    if (g_clip_read.fd >= 0) { close(g_clip_read.fd); g_clip_read.fd = -1; }
+    free(g_clip_read.buf);
+    memset(&g_clip_read, 0, sizeof(g_clip_read));
+    g_clip_read.fd = -1;
+}
+
+static void cancel_client_selection_source(void) {
+    if (g_sel.kind != 1) return;
+    if (g_sel.src_cidx >= 0 && g_sel.src_cidx < MAX_CLIENTS) {
+        struct wl_client *sc = &g_clients[g_sel.src_cidx];
+        if (sc->in_use && !sc->dead) {
+            struct wl_obj *so = obj_get(sc, g_sel.src_id);
+            if (so && so->type == OBJ_DATA_SRC) {
+                wl_send_raw(sc, g_sel.src_id, 2, NULL, 0, -1); /* wl_data_source.cancelled */
+                flush_or_wake(sc);
+            }
+        }
+    }
+}
+
+static void send_selection_to_client(struct wl_client *c, int force) {
+    if (!c || !c->in_use || c->dead || !c->focused_kb_surf) return;
+    if (!force && c->sel_sent_focused && c->last_sel_gen == g_sel.gen) return;
+    int sent = 0;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type != OBJ_DATA_DEV) continue;
+        if (g_sel.kind == 0 || g_sel.nmimes <= 0) {
+            uint32_t zero = 0;
+            wl_send_raw(c, i, 5, &zero, 4, -1); /* wl_data_device.selection(NULL) */
+        } else {
+            uint32_t oid = srv_offer_new(c, g_sel.gen, g_sel.kind == 2, g_sel.src_cidx, g_sel.src_id);
+            if (!oid) continue;
+            wl_send_raw(c, i, 0, &oid, 4, -1); /* wl_data_device.data_offer */
+            for (int k = 0; k < g_sel.nmimes; k++) {
+                struct msg_buf m = {.n = 0};
+                mb_str(&m, g_sel.mimes[k]);
+                wl_send_raw(c, oid, 0, m.b, m.n, -1); /* wl_data_offer.offer */
+            }
+            wl_send_raw(c, i, 5, &oid, 4, -1); /* wl_data_device.selection */
+        }
+        sent = 1;
+    }
+    if (sent || g_sel.kind == 0) {
+        c->last_sel_gen = g_sel.gen;
+        c->sel_sent_focused = 1;
+    }
+}
+
+static void broadcast_selection_to_focused(void) {
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (g_clients[i].in_use && !g_clients[i].dead && g_clients[i].focused_kb_surf) {
+            send_selection_to_client(&g_clients[i], 1);
+            flush_or_wake(&g_clients[i]);
+        }
+    }
+}
+
+static void maybe_start_clip_sync(void) {
+    if (g_sel.kind != 1 || g_sel.sync_started) return;
+    const char *mime = pick_best_text_mime(g_sel.mimes, g_sel.nmimes);
+    if (!mime) return;
+    struct wl_client *sc = &g_clients[g_sel.src_cidx];
+    if (!sc->in_use || sc->dead) return;
+    int pfd[2];
+    if (pipe2(pfd, O_NONBLOCK | O_CLOEXEC) != 0) return;
+    clip_read_abort();
+    g_clip_read.fd = pfd[0];
+    g_clip_read.gen = g_sel.gen;
+    g_sel.sync_started = 1;
+    struct msg_buf m = {.n = 0};
+    mb_str(&m, mime);
+    wl_send_raw(sc, g_sel.src_id, 1, m.b, m.n, pfd[1]); /* wl_data_source.send */
+    close(pfd[1]);
+}
+
+static void start_clip_write(int fd, const uint8_t *data, size_t len) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n > 0) { off += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        close(fd);
+        return;
+    }
+    if (off >= len || g_nclip_writes >= MAX_CLIP_WRITES) {
+        close(fd);
+        return;
+    }
+    uint8_t *cp = malloc(len - off);
+    if (!cp) { close(fd); return; }
+    memcpy(cp, data + off, len - off);
+    g_clip_writes[g_nclip_writes++] = (struct clip_write){ .fd = fd, .buf = cp, .len = len - off, .off = 0 };
+}
+
+static void on_data_source_gone(int cidx, uint32_t src_id) {
+    if (g_sel.kind != 1 || g_sel.src_cidx != cidx) return;
+    if (src_id != 0 && g_sel.src_id != src_id) return;
+    /* Keep copied UTF-8 alive as host selection if already synced, matching Android clipboard persistence */
+    if (g_host_clip && g_host_clip_len > 0 && g_host_clip_gen == g_sel.gen) {
+        g_sel.kind = 2;
+        g_sel.gen++;
+        g_sel.nmimes = (int)(sizeof(HOST_CLIP_MIMES) / sizeof(HOST_CLIP_MIMES[0]));
+        for (int i = 0; i < g_sel.nmimes; i++) snprintf(g_sel.mimes[i], MAX_MIME_LEN, "%s", HOST_CLIP_MIMES[i]);
+    } else {
+        g_sel.kind = 0;
+        g_sel.gen++;
+        g_sel.nmimes = 0;
+    }
+    broadcast_selection_to_focused();
+}
+
+/* --- Text input (zwp_text_input_v3) helpers --- */
+
+static size_t utf8_clamp(const uint8_t *s, size_t len, size_t max) {
+    if (len <= max) return len;
+    size_t n = max;
+    while (n > 0 && (s[n] & 0xC0) == 0x80) n--;
+    return n > 0 ? n : max;
+}
+
+static void send_ti_str(struct wl_client *c, uint32_t ti_id, uint16_t op,
+                        const uint8_t *s, size_t len, int has_cursor, int32_t cb, int32_t ce) {
+    uint8_t buf[4096];
+    if (len > 4000) len = utf8_clamp(s, len, 4000);
+    uint32_t slen = (uint32_t)len + 1U;
+    size_t pad = align4(slen);
+    size_t pos = 0;
+    memcpy(buf + pos, &slen, 4); pos += 4;
+    for (size_t i = 0; i < len; i++) buf[pos + i] = s[i] ? s[i] : ' ';
+    memset(buf + pos + len, 0, pad - len);
+    pos += pad;
+    if (has_cursor) {
+        memcpy(buf + pos, &cb, 4); pos += 4;
+        memcpy(buf + pos, &ce, 4); pos += 4;
+    }
+    wl_send_raw(c, ti_id, op, buf, pos, -1);
+}
+
+static void send_ti_enter(struct wl_client *c, uint32_t surf_id) {
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type != OBJ_TEXT_INPUT || !c->objs[i].ptr) continue;
+        struct wl_text_input *ti = (struct wl_text_input *)c->objs[i].ptr;
+        if (ti->focused_surf == surf_id) continue;
+        if (ti->focused_surf) wl_send_raw(c, i, 1, &ti->focused_surf, 4, -1); /* leave */
+        ti->focused_surf = surf_id;
+        ti->enabled = 0;
+        ti->p_state = 0;
+        wl_send_raw(c, i, 0, &surf_id, 4, -1); /* enter */
+    }
+}
+
+static void send_ti_leave(struct wl_client *c, uint32_t surf_id) {
+    int wi = find_win_idx_for_surf(c, surf_id);
+    int wid = (wi >= 0 && g_wins[wi].in_use) ? g_wins[wi].win_id : 0;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type != OBJ_TEXT_INPUT || !c->objs[i].ptr) continue;
+        struct wl_text_input *ti = (struct wl_text_input *)c->objs[i].ptr;
+        if (ti->focused_surf != surf_id) continue;
+        wl_send_raw(c, i, 1, &surf_id, 4, -1); /* leave */
+        int was = ti->enabled;
+        ti->focused_surf = 0;
+        ti->enabled = 0;
+        ti->p_state = 0;
+        if (was && wid > 0) queue_cb_ints(CB_IME_STATE, wid, 0, 0, 0, 0, 0);
+    }
+}
+
 static void send_keyboard_enter(struct wl_client *c, uint32_t surf_id) {
     uint32_t ser = next_serial();
     for (uint32_t i = 1; i < c->objs_hi; i++) {
@@ -754,9 +1917,12 @@ static void send_keyboard_enter(struct wl_client *c, uint32_t surf_id) {
         mb_u32(&mm, c->mods_locked); mb_u32(&mm, 0);
         wl_send_raw(c, i, 4, mm.b, mm.n, -1); /* wl_keyboard.modifiers */
     }
+    send_ti_enter(c, surf_id);
+    send_selection_to_client(c, 0);
 }
 
 static void send_keyboard_leave(struct wl_client *c, uint32_t surf_id) {
+    send_ti_leave(c, surf_id);
     uint32_t ser = next_serial();
     for (uint32_t i = 1; i < c->objs_hi; i++) {
         if (c->objs[i].type != OBJ_KEYBOARD) continue;
@@ -764,6 +1930,22 @@ static void send_keyboard_leave(struct wl_client *c, uint32_t surf_id) {
         mb_u32(&m, ser);
         mb_u32(&m, surf_id);
         wl_send_raw(c, i, 2, m.b, m.n, -1); /* wl_keyboard.leave */
+    }
+    c->sel_sent_focused = 0;
+}
+
+static void focus_win_keyboard(struct wl_win *win) {
+    struct wl_client *c = &g_clients[win->client_idx];
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (i == win->client_idx || !g_clients[i].in_use || !g_clients[i].focused_kb_surf) continue;
+        if (!g_clients[i].dead) send_keyboard_leave(&g_clients[i], g_clients[i].focused_kb_surf);
+        g_clients[i].focused_kb_surf = 0;
+        flush_or_wake(&g_clients[i]);
+    }
+    if (c->focused_kb_surf != win->surf_id) {
+        if (c->focused_kb_surf) send_keyboard_leave(c, c->focused_kb_surf);
+        c->focused_kb_surf = win->surf_id;
+        send_keyboard_enter(c, win->surf_id);
     }
 }
 
@@ -797,6 +1979,86 @@ static void ensure_pointer_enter(struct wl_client *c, uint32_t surf_id, int32_t 
         wl_send_raw(c, i, 0, m.b, m.n, -1); /* wl_pointer.enter */
     }
     c->focused_ptr_surf = surf_id;
+}
+
+static int surf_in_root(struct wl_client *c, uint32_t sid, uint32_t root_id) {
+    for (int d = 0; d < MAX_SUB_DEPTH && sid; d++) {
+        if (sid == root_id) return 1;
+        struct wl_surf *s = surf_get(c, sid);
+        sid = (s && s->sub) ? s->sub->parent_id : 0;
+    }
+    return 0;
+}
+
+static int hit_test_sub_rec(struct wl_client *c, struct wl_surf *s, int32_t ox, int32_t oy,
+                            double lx, double ly, uint32_t *out_sid, int32_t *out_ox, int32_t *out_oy, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH) return 0;
+    if (s->sub && !s->sub_mapped) return 0;
+    for (int i = s->c_stack.n - 1; i >= 0; i--) {
+        uint32_t id = s->c_stack.ids[i];
+        if (id == s->id) {
+            if (s->sub && !s->c_input_empty) {
+                int32_t lw = 0, lh = 0;
+                if (surf_log_size(s, &lw, &lh) && lx >= ox && lx < ox + lw && ly >= oy && ly < oy + lh) {
+                    *out_sid = s->id; *out_ox = ox; *out_oy = oy;
+                    return 1;
+                }
+            } else if (!s->sub) {
+                *out_sid = s->id; *out_ox = 0; *out_oy = 0;
+                return 1;
+            }
+        } else {
+            struct wl_surf *cs = surf_get(c, id);
+            if (cs && cs->sub && hit_test_sub_rec(c, cs, ox + cs->sub->c_x, oy + cs->sub->c_y,
+                                                  lx, ly, out_sid, out_ox, out_oy, depth + 1)) {
+                return 1;
+            }
+        }
+    }
+    if (s->c_stack.n == 0) {
+        if (s->sub && !s->c_input_empty) {
+            int32_t lw = 0, lh = 0;
+            if (surf_log_size(s, &lw, &lh) && lx >= ox && lx < ox + lw && ly >= oy && ly < oy + lh) {
+                *out_sid = s->id; *out_ox = ox; *out_oy = oy;
+                return 1;
+            }
+        } else if (!s->sub) {
+            *out_sid = s->id; *out_ox = 0; *out_oy = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static uint32_t hit_test_root(struct wl_client *c, uint32_t root_id, int32_t s120,
+                              float px, float py, float *out_ox_px, float *out_oy_px) {
+    struct wl_surf *root = surf_get(c, root_id);
+    if (!root || root->c_stack.n == 0) { *out_ox_px = 0.0f; *out_oy_px = 0.0f; return root_id; }
+    double sc = s120 > 0 ? (double)s120 : 120.0;
+    double lx = (double)px * 120.0 / sc;
+    double ly = (double)py * 120.0 / sc;
+    uint32_t sid = root_id;
+    int32_t ox = 0, oy = 0;
+    if (hit_test_sub_rec(c, root, 0, 0, lx, ly, &sid, &ox, &oy, 0)) {
+        *out_ox_px = (float)((double)ox * sc / 120.0);
+        *out_oy_px = (float)((double)oy * sc / 120.0);
+        return sid;
+    }
+    *out_ox_px = 0.0f; *out_oy_px = 0.0f;
+    return root_id;
+}
+
+static int find_popup_at(int win_idx, float px, float py) {
+    int best = -1;
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        struct wl_popup *p = &g_popups[i];
+        if (!p->in_use || p->win_idx != win_idx || !p->mapped || p->done_sent) continue;
+        if (px >= (float)p->phys_x && px < (float)(p->phys_x + p->phys_w) &&
+            py >= (float)p->phys_y && py < (float)(p->phys_y + p->phys_h)) {
+            if (best < 0 || p->order > g_popups[best].order) best = i;
+        }
+    }
+    return best;
 }
 
 /* --- Incoming request reader --- */
@@ -836,12 +2098,50 @@ static int pop_in_fd(struct wl_client *c) {
 
 static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, size_t plen) {
     struct wl_client *c = &g_clients[cidx];
+    struct rd r = { payload, 0, plen, 1 };
+
+    if (oid >= WL_SERVER_ID_START) {
+        struct srv_obj *so = srv_obj_get(c, oid);
+        if (!so || so->type != OBJ_DATA_OFFER) {
+            if (op == 1) { int fd = pop_in_fd(c); if (fd >= 0) close(fd); }
+            return;
+        }
+        if (op == 1) { /* wl_data_offer.receive(mime, fd) */
+            const char *mime = rd_str(&r);
+            int fd = pop_in_fd(c);
+            if (!r.ok || fd < 0) { if (fd >= 0) close(fd); return; }
+            if (so->gen != g_sel.gen) { close(fd); return; }
+            if (so->is_host) {
+                if (is_host_text_mime(mime) && g_host_clip && g_host_clip_len > 0) {
+                    start_clip_write(fd, g_host_clip, g_host_clip_len);
+                } else {
+                    close(fd);
+                }
+            } else if (so->src_cidx >= 0 && so->src_cidx < MAX_CLIENTS) {
+                struct wl_client *sc = &g_clients[so->src_cidx];
+                struct wl_obj *src_o = (sc->in_use && !sc->dead) ? obj_get(sc, so->src_id) : NULL;
+                if (src_o && src_o->type == OBJ_DATA_SRC && g_sel.kind == 1 &&
+                    g_sel.src_cidx == so->src_cidx && g_sel.src_id == so->src_id) {
+                    struct msg_buf m = {.n = 0};
+                    mb_str(&m, mime);
+                    wl_send_raw(sc, so->src_id, 1, m.b, m.n, fd); /* wl_data_source.send */
+                    client_flush(sc);
+                }
+                close(fd);
+            } else {
+                close(fd);
+            }
+        } else if (op == 2) { /* wl_data_offer.destroy (no delete_id for server-allocated ids) */
+            so->id = 0;
+        }
+        return;
+    }
+
     struct wl_obj *o = obj_get(c, oid);
     if (!o) {
         send_error(c, 1, 0, "invalid object");
         return;
     }
-    struct rd r = { payload, 0, plen, 1 };
 
     switch (o->type) {
     case OBJ_DISPLAY:
@@ -862,6 +2162,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 { G_DATA_MGR,   "wl_data_device_manager", 3 },
                 { G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1 },
                 { G_VIEWPORTER, "wp_viewporter", 1 },
+                { G_TEXT_INPUT, "zwp_text_input_manager_v3", 1 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
                 struct msg_buf m = {.n = 0};
@@ -936,6 +2237,8 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 obj_set(c, nid, OBJ_FRAC_SCALE_MGR, v, NULL, 0);
             } else if (name == G_VIEWPORTER) {
                 obj_set(c, nid, OBJ_VIEWPORTER, v, NULL, 0);
+            } else if (name == G_TEXT_INPUT) {
+                obj_set(c, nid, OBJ_TEXT_INPUT_MGR, v, NULL, 0);
             }
         }
         break;
@@ -946,17 +2249,45 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             if (!r.ok) return;
             struct wl_surf *s = calloc(1, sizeof(*s));
             if (!s) { send_error(c, 1, 2, "oom"); return; }
-            s->id = sid; s->win_idx = -1; s->scale = 1;
+            s->id = sid; s->win_idx = -1; s->popup_idx = -1; s->scale = 1;
             if (!obj_set(c, sid, OBJ_SURFACE, o->ver, s, 0)) free(s);
         } else if (op == 1) { /* create_region */
             uint32_t rid = rd_u32(&r);
-            if (r.ok) obj_set(c, rid, OBJ_REGION, 1, NULL, 0);
+            if (!r.ok) return;
+            struct wl_region *reg = calloc(1, sizeof(*reg));
+            if (!reg) { send_error(c, 1, 2, "oom"); return; }
+            reg->empty = 1;
+            if (!obj_set(c, rid, OBJ_REGION, 1, reg, 0)) free(reg);
         }
         break;
 
-    case OBJ_REGION:
-        if (op == 0) obj_del(c, oid, 1);
+    case OBJ_REGION: {
+        struct wl_region *reg = (struct wl_region *)o->ptr;
+        if (op == 0) {
+            free(reg);
+            obj_del(c, oid, 1);
+        } else if (op == 1 && reg) { /* add(x,y,w,h) */
+            int32_t x = rd_i32(&r), y = rd_i32(&r), w = rd_i32(&r), h = rd_i32(&r);
+            if (r.ok && w > 0 && h > 0) {
+                if (reg->empty) { reg->x = x; reg->y = y; reg->w = w; reg->h = h; reg->empty = 0; }
+                else {
+                    int32_t x2 = reg->x + reg->w, y2 = reg->y + reg->h;
+                    if (x < reg->x) reg->x = x;
+                    if (y < reg->y) reg->y = y;
+                    if (x + w > x2) x2 = x + w;
+                    if (y + h > y2) y2 = y + h;
+                    reg->w = x2 - reg->x; reg->h = y2 - reg->y;
+                }
+            }
+        } else if (op == 2 && reg && !reg->empty) { /* subtract(x,y,w,h) */
+            int32_t x = rd_i32(&r), y = rd_i32(&r), w = rd_i32(&r), h = rd_i32(&r);
+            if (r.ok && w > 0 && h > 0 &&
+                x <= reg->x && y <= reg->y && x + w >= reg->x + reg->w && y + h >= reg->y + reg->h) {
+                reg->empty = 1;
+            }
+        }
         break;
+    }
 
     case OBJ_SHM:
         if (op == 0) { /* create_pool(id, fd, size) */
@@ -1028,6 +2359,33 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
         struct wl_surf *s = (struct wl_surf *)o->ptr;
         if (op == 0) { /* destroy */
             if (s->win_idx >= 0) destroy_win(&g_wins[s->win_idx], 1);
+            if (s->popup_idx >= 0) destroy_popup(&g_popups[s->popup_idx], 1);
+            if (s->sub) {
+                struct wl_sub *sub = s->sub;
+                struct wl_surf *ps = surf_get(c, sub->parent_id);
+                if (ps) { slist_remove(&ps->p_stack, s->id); slist_remove(&ps->c_stack, s->id); }
+                sub->surf_id = 0;
+                sub->parent_id = 0;
+                s->sub = NULL;
+                wlgpu_win_destroy(&s->sub_layer);
+                if (ps) {
+                    struct surf_host h;
+                    if (find_surf_host(c, ps, &h)) restack_and_sync_tree(c, h.root, 0);
+                }
+            }
+            for (int i = 0; i < s->p_stack.n; i++) {
+                if (s->p_stack.ids[i] == s->id) continue;
+                struct wl_surf *cs = surf_get(c, s->p_stack.ids[i]);
+                if (cs && cs->sub) { cs->sub->parent_id = 0; detach_sub_tree(c, cs, 0); wlgpu_win_detach(cs->sub_layer); }
+            }
+            for (int i = 0; i < s->c_stack.n; i++) {
+                if (s->c_stack.ids[i] == s->id) continue;
+                struct wl_surf *cs = surf_get(c, s->c_stack.ids[i]);
+                if (cs && cs->sub) { cs->sub->parent_id = 0; detach_sub_tree(c, cs, 0); wlgpu_win_detach(cs->sub_layer); }
+            }
+            if (c->focused_ptr_surf == s->id) c->focused_ptr_surf = 0;
+            free(s->p_stack.ids);
+            free(s->c_stack.ids);
             buf_unref(s->pending_buf);
             free(s);
             obj_del(c, oid, 1);
@@ -1050,11 +2408,72 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
         } else if (op == 3) { /* frame(cb) */
             uint32_t cb = rd_u32(&r);
             if (r.ok) s->pending_frame_cb = cb;
+        } else if (op == 5) { /* set_input_region(region?) */
+            uint32_t rid = rd_u32(&r);
+            if (!r.ok) return;
+            s->has_pending_input = 1;
+            if (rid == 0) {
+                s->p_input_empty = 0;
+            } else {
+                struct wl_obj *ro = obj_get(c, rid);
+                s->p_input_empty = (ro && ro->type == OBJ_REGION && ro->ptr &&
+                                    ((struct wl_region *)ro->ptr)->empty) ? 1 : 0;
+            }
         } else if (op == 6) { /* commit */
+            if (s->sub && sub_is_eff_sync(c, s)) {
+                struct wl_sub *sub = s->sub;
+                if (s->has_pending_src) {
+                    sub->ch_sx = s->p_sx; sub->ch_sy = s->p_sy; sub->ch_sw = s->p_sw; sub->ch_sh = s->p_sh;
+                    sub->has_cached_src = 1; s->has_pending_src = 0;
+                }
+                if (s->has_pending_dst) {
+                    sub->ch_dw = s->p_dw; sub->ch_dh = s->p_dh;
+                    sub->has_cached_dst = 1; s->has_pending_dst = 0;
+                }
+                if (s->has_pending_scale) {
+                    sub->ch_scale = s->p_scale; sub->has_cached_scale = 1; s->has_pending_scale = 0;
+                }
+                if (s->has_pending_input) {
+                    sub->ch_input_empty = s->p_input_empty; sub->has_cached_input = 1; s->has_pending_input = 0;
+                }
+                if (s->has_pending_buf) {
+                    if (sub->has_cached_buf) {
+                        release_buf_if_live(c, sub->cached_buf_id, sub->cached_buf);
+                        buf_unref(sub->cached_buf);
+                    }
+                    sub->cached_buf = s->pending_buf;
+                    sub->cached_buf_id = s->pending_buf_id;
+                    sub->has_cached_buf = 1;
+                    s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
+                }
+                if (s->pending_frame_cb) {
+                    if (sub->cached_frame_cb) send_callback_done(c, sub->cached_frame_cb, now_ms());
+                    sub->cached_frame_cb = s->pending_frame_cb;
+                    s->pending_frame_cb = 0;
+                }
+                sub->has_cached = 1;
+                break;
+            }
+
             if (s->has_pending_src) {
                 s->c_sx = s->p_sx; s->c_sy = s->p_sy; s->c_sw = s->p_sw; s->c_sh = s->p_sh;
                 s->has_pending_src = 0;
             }
+            int dst_changed = 0;
+            if (s->has_pending_dst) {
+                s->c_dw = s->p_dw; s->c_dh = s->p_dh; s->has_pending_dst = 0; dst_changed = 1;
+            }
+            if (s->has_pending_scale) {
+                s->scale = s->p_scale; s->has_pending_scale = 0; dst_changed = 1;
+            }
+            if (s->has_pending_input) {
+                s->c_input_empty = s->p_input_empty; s->has_pending_input = 0;
+            }
+            if (s->has_pending_geom) {
+                s->c_gx = s->p_gx; s->c_gy = s->p_gy; s->c_gw = s->p_gw; s->c_gh = s->p_gh;
+                s->has_pending_geom = 0;
+            }
+
             if (s->win_idx >= 0) {
                 struct wl_win *w = &g_wins[s->win_idx];
                 if (!w->mapped) {
@@ -1068,42 +2487,118 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 if (s->has_pending_buf) {
                     int deferred = 0;
                     if (s->pending_buf && w->nw) {
+                        int had_gpu = (w->gpu != NULL);
                         ANativeWindow *nw = w->nw;
                         ANativeWindow_acquire(nw);
                         if (s->pending_buf->is_dmabuf) {
                             int done_fd = -1;
                             float hz = (float)g_disp_refresh_mhz / 1000.0f;
-                            wlgpu_present(&w->gpu, nw, w->phys_w, w->phys_h, hz,
-                                          s->c_sx, s->c_sy, s->c_sw, s->c_sh,
-                                          s->pending_buf->gpu, &done_fd);
+                            wlgpu_present_rect(&w->gpu, nw, 0, 0, w->phys_w, w->phys_h, DMABUF_BASE_Z, hz,
+                                               s->c_sx, s->c_sy, s->c_sw, s->c_sh,
+                                               s->pending_buf->gpu, &done_fd);
                             if (done_fd >= 0) {
                                 deferred = add_pending_rel(done_fd, cidx, s->pending_buf_id, s->pending_buf);
                             }
                         } else {
-                            blit_shm_to_window(nw, s->pending_buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh);
+                            float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                            present_shm_layer(&w->gpu, nw, 0, 0, w->phys_w, w->phys_h, DMABUF_BASE_Z, hz,
+                                              s->pending_buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 1);
                         }
                         ANativeWindow_release(nw);
+                        if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
+                            s->stack_dirty = 1;
+                        }
                     }
-                    if (!deferred && s->pending_buf_id && obj_get(c, s->pending_buf_id)) {
-                        wl_send_raw(c, s->pending_buf_id, 0, NULL, 0, -1); /* wl_buffer.release */
-                    }
+                    if (s->pending_buf) { s->c_bw = s->pending_buf->w; s->c_bh = s->pending_buf->h; }
+                    if (!deferred) release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
                     buf_unref(s->pending_buf);
                     s->pending_buf = NULL;
                     s->pending_buf_id = 0;
                     s->has_pending_buf = 0;
                 }
+                commit_child_subsurfaces(c, cidx, s, 0);
                 if (s->pending_frame_cb) {
                     if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                     s->committed_frame_cb = s->pending_frame_cb;
                     s->pending_frame_cb = 0;
                     if (w->nw) queue_cb(CB_VSYNC, w->win_id, NULL, NULL);
                 }
-            } else {
-                /* Non-toplevel surface (e.g. cursor): release buffer & fire frame immediately */
-                if (s->has_pending_buf) {
-                    if (s->pending_buf_id && obj_get(c, s->pending_buf_id)) {
-                        wl_send_raw(c, s->pending_buf_id, 0, NULL, 0, -1);
+            } else if (s->popup_idx >= 0) {
+                struct wl_popup *p = &g_popups[s->popup_idx];
+                if (!p->done_sent && !p->mapped) {
+                    p->mapped = 1;
+                    for (uint32_t i = 1; i < c->objs_hi; i++) {
+                        if (c->objs[i].type == OBJ_OUTPUT) wl_send_raw(c, s->id, 0, &i, 4, -1);
                     }
+                    send_frac_scale(c, s);
+                    struct msg_buf pm = {.n = 0};
+                    mb_i32(&pm, p->rel_x); mb_i32(&pm, p->rel_y);
+                    mb_i32(&pm, p->log_w); mb_i32(&pm, p->log_h);
+                    wl_send_raw(c, p->popup_obj_id, 0, pm.b, pm.n, -1); /* xdg_popup.configure */
+                    struct msg_buf sm = {.n = 0};
+                    mb_u32(&sm, next_serial());
+                    wl_send_raw(c, p->xdg_surf_id, 0, sm.b, sm.n, -1); /* xdg_surface.configure */
+                    int wid = g_wins[p->win_idx].in_use ? g_wins[p->win_idx].win_id : 0;
+                    if (wid > 0) {
+                        queue_cb_ints(CB_POPUP_OPEN, p->popup_id, wid,
+                                      p->phys_x, p->phys_y, p->phys_w, p->phys_h);
+                    }
+                }
+                if (s->has_pending_buf) {
+                    if (s->pending_buf && !p->done_sent) {
+                        s->c_bw = s->pending_buf->w; s->c_bh = s->pending_buf->h;
+                        if (p->nw) {
+                            present_popup_buf(c, cidx, p, s->pending_buf, s->pending_buf_id,
+                                              s->c_sx, s->c_sy, s->c_sw, s->c_sh);
+                        } else {
+                            /* Hold initial popup frame until Android PopupWindow's SurfaceView attaches */
+                            popup_release_held(c, p);
+                            p->held_buf = s->pending_buf;
+                            p->held_buf->refs++;
+                            p->held_buf_id = s->pending_buf_id;
+                            p->held_sx = s->c_sx; p->held_sy = s->c_sy;
+                            p->held_sw = s->c_sw; p->held_sh = s->c_sh;
+                            p->has_held = 1;
+                        }
+                    } else {
+                        release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
+                    }
+                    buf_unref(s->pending_buf);
+                    s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
+                }
+                commit_child_subsurfaces(c, cidx, s, 0);
+                if (s->pending_frame_cb) {
+                    if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
+                    s->committed_frame_cb = s->pending_frame_cb;
+                    s->pending_frame_cb = 0;
+                    if (p->nw && g_wins[p->win_idx].in_use) {
+                        queue_cb(CB_VSYNC, g_wins[p->win_idx].win_id, NULL, NULL);
+                    }
+                }
+            } else if (s->sub) {
+                /* Desynchronized subsurface: apply immediately */
+                if (s->has_pending_buf) {
+                    present_sub_buffer(c, cidx, s, s->pending_buf, s->pending_buf_id);
+                    buf_unref(s->pending_buf);
+                    s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
+                } else if (dst_changed) {
+                    struct surf_host h;
+                    if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
+                }
+                commit_child_subsurfaces(c, cidx, s, 0);
+                if (s->pending_frame_cb) {
+                    if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
+                    s->committed_frame_cb = s->pending_frame_cb;
+                    s->pending_frame_cb = 0;
+                    struct surf_host h;
+                    if (find_surf_host(c, s, &h) && h.nw && h.win_id > 0) {
+                        queue_cb(CB_VSYNC, h.win_id, NULL, NULL);
+                    }
+                }
+            } else {
+                /* Unassigned surface (e.g. cursor): release buffer & fire frame immediately */
+                if (s->has_pending_buf) {
+                    release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
                     buf_unref(s->pending_buf);
                     s->pending_buf = NULL;
                     s->pending_buf_id = 0;
@@ -1116,7 +2611,7 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             }
         } else if (op == 8) { /* set_buffer_scale */
             int32_t sc = rd_i32(&r);
-            if (r.ok && sc > 0) s->scale = sc;
+            if (r.ok && sc > 0) { s->p_scale = sc; s->has_pending_scale = 1; }
         }
         break;
     }
@@ -1126,7 +2621,10 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             obj_del(c, oid, 1);
         } else if (op == 1) { /* create_positioner */
             uint32_t pid = rd_u32(&r);
-            if (r.ok) obj_set(c, pid, OBJ_XDG_POS, 1, NULL, 0);
+            if (!r.ok) return;
+            struct xdg_pos *pos = calloc(1, sizeof(*pos));
+            if (!pos) { send_error(c, 1, 2, "oom"); return; }
+            if (!obj_set(c, pid, OBJ_XDG_POS, 1, pos, 0)) free(pos);
         } else if (op == 2) { /* get_xdg_surface(id, surface) */
             uint32_t xid = rd_u32(&r), sid = rd_u32(&r);
             struct wl_obj *so = obj_get(c, sid);
@@ -1138,14 +2636,43 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
         }
         break;
 
-    case OBJ_XDG_POS:
-        if (op == 0) obj_del(c, oid, 1);
+    case OBJ_XDG_POS: {
+        struct xdg_pos *pos = (struct xdg_pos *)o->ptr;
+        if (op == 0) {
+            free(pos);
+            obj_del(c, oid, 1);
+        } else if (pos) {
+            if (op == 1) { /* set_size(w, h) */
+                int32_t w = rd_i32(&r), h = rd_i32(&r);
+                if (r.ok) {
+                    if (w <= 0 || h <= 0) { send_error(c, oid, 0, "invalid_input"); return; }
+                    pos->w = w; pos->h = h;
+                }
+            } else if (op == 2) { /* set_anchor_rect(x, y, w, h) */
+                int32_t x = rd_i32(&r), y = rd_i32(&r), w = rd_i32(&r), h = rd_i32(&r);
+                if (r.ok) {
+                    if (w < 0 || h < 0) { send_error(c, oid, 0, "invalid_input"); return; }
+                    pos->ax = x; pos->ay = y; pos->aw = w; pos->ah = h;
+                }
+            } else if (op == 3) {
+                uint32_t a = rd_u32(&r); if (r.ok) pos->anchor = a;
+            } else if (op == 4) {
+                uint32_t g = rd_u32(&r); if (r.ok) pos->gravity = g;
+            } else if (op == 5) {
+                uint32_t ca = rd_u32(&r); if (r.ok) pos->constraint = ca;
+            } else if (op == 6) {
+                int32_t ox = rd_i32(&r), oy = rd_i32(&r);
+                if (r.ok) { pos->ox = ox; pos->oy = oy; }
+            }
+        }
         break;
+    }
 
     case OBJ_XDG_SURFACE: {
         struct wl_surf *s = (struct wl_surf *)o->ptr;
         if (op == 0) { /* destroy */
             if (s && s->win_idx >= 0) destroy_win(&g_wins[s->win_idx], 1);
+            if (s && s->popup_idx >= 0) destroy_popup(&g_popups[s->popup_idx], 1);
             obj_del(c, oid, 1);
         } else if (op == 1) { /* get_toplevel(id) */
             uint32_t tid = rd_u32(&r);
@@ -1166,11 +2693,91 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
             s->win_idx = wi;
             s->has_role = 1;
             obj_set(c, tid, OBJ_XDG_TOPLEVEL, o->ver, w, (uint32_t)wi);
-        } else if (op == 2) { /* get_popup(id, parent, pos) - shortcut: close immediately */
-            uint32_t pid = rd_u32(&r);
-            if (r.ok && pid) {
-                obj_set(c, pid, OBJ_REGION, 1, NULL, 0); /* stub so destroy emits delete_id */
-                wl_send_raw(c, pid, 1, NULL, 0, -1);     /* xdg_popup.popup_done */
+        } else if (op == 2) { /* get_popup(id, parent?, positioner) */
+            uint32_t pid = rd_u32(&r), parent_xid = rd_u32(&r), pos_id = rd_u32(&r);
+            if (!r.ok || !pid || !s || s->has_role) { send_error(c, oid, 2, "already has role"); return; }
+            struct wl_obj *pxo = parent_xid ? obj_get(c, parent_xid) : NULL;
+            struct wl_obj *pso = obj_get(c, pos_id);
+            struct wl_surf *ps = (pxo && pxo->type == OBJ_XDG_SURFACE) ? (struct wl_surf *)pxo->ptr : NULL;
+            struct xdg_pos *pos = (pso && pso->type == OBJ_XDG_POS) ? (struct xdg_pos *)pso->ptr : NULL;
+            int wi = -1, ppi = -1;
+            int32_t p_abs_x = 0, p_abs_y = 0, p_gx = 0, p_gy = 0;
+            if (ps) {
+                p_gx = ps->c_gx; p_gy = ps->c_gy;
+                if (ps->win_idx >= 0 && g_wins[ps->win_idx].in_use) {
+                    wi = ps->win_idx;
+                } else if (ps->popup_idx >= 0 && g_popups[ps->popup_idx].in_use && !g_popups[ps->popup_idx].done_sent) {
+                    ppi = ps->popup_idx;
+                    wi = g_popups[ppi].win_idx;
+                    p_abs_x = g_popups[ppi].abs_x;
+                    p_abs_y = g_popups[ppi].abs_y;
+                }
+            }
+            int pi = -1;
+            if (wi >= 0 && pos && pos->w > 0 && pos->h > 0) {
+                for (int i = 0; i < MAX_POPUPS; i++) if (!g_popups[i].in_use) { pi = i; break; }
+            }
+            if (pi < 0) {
+                obj_set(c, pid, OBJ_XDG_POPUP, o->ver, NULL, MAX_POPUPS);
+                wl_send_raw(c, pid, 1, NULL, 0, -1); /* xdg_popup.popup_done */
+                break;
+            }
+            struct wl_win *w = &g_wins[wi];
+            int32_t s120 = w->scale120 > 0 ? w->scale120 : g_disp_scale120;
+            int32_t lim_w = phys_to_log(w->phys_w > 0 ? w->phys_w : g_disp_w, s120);
+            int32_t lim_h = phys_to_log(w->phys_h > 0 ? w->phys_h : g_disp_h, s120);
+            int32_t abs_x = 0, abs_y = 0, lw = pos->w, lh = pos->h;
+            place_axis(pos->ax, pos->aw, pos->w, pos->ox, pos->anchor, pos->gravity,
+                       pos->constraint, p_abs_x + p_gx, lim_w, 1, &abs_x, &lw);
+            place_axis(pos->ay, pos->ah, pos->h, pos->oy, pos->anchor, pos->gravity,
+                       pos->constraint, p_abs_y + p_gy, lim_h, 0, &abs_y, &lh);
+            struct wl_popup *p = &g_popups[pi];
+            memset(p, 0, sizeof(*p));
+            p->in_use = 1;
+            p->popup_id = g_next_popup_id++;
+            p->client_idx = cidx;
+            p->win_idx = wi;
+            p->parent_popup_idx = ppi;
+            p->surf_id = s->id;
+            p->xdg_surf_id = oid;
+            p->popup_obj_id = pid;
+            p->order = g_popup_order++;
+            p->abs_x = abs_x; p->abs_y = abs_y;
+            p->rel_x = abs_x - (p_abs_x + p_gx);
+            p->rel_y = abs_y - (p_abs_y + p_gy);
+            p->log_w = lw; p->log_h = lh;
+            p->phys_x = log_to_phys(abs_x, s120);
+            p->phys_y = log_to_phys(abs_y, s120);
+            p->phys_w = log_to_phys(lw, s120); if (p->phys_w < 1) p->phys_w = 1;
+            p->phys_h = log_to_phys(lh, s120); if (p->phys_h < 1) p->phys_h = 1;
+            s->popup_idx = pi;
+            s->has_role = 1;
+            obj_set(c, pid, OBJ_XDG_POPUP, o->ver, p, (uint32_t)pi);
+        } else if (op == 3 && s) { /* set_window_geometry(x, y, w, h) */
+            int32_t gx = rd_i32(&r), gy = rd_i32(&r), gw = rd_i32(&r), gh = rd_i32(&r);
+            if (r.ok && gw > 0 && gh > 0) {
+                s->p_gx = gx; s->p_gy = gy; s->p_gw = gw; s->p_gh = gh; s->has_pending_geom = 1;
+            }
+        }
+        break;
+    }
+
+    case OBJ_XDG_POPUP: {
+        uint32_t pi = o->aux;
+        struct wl_popup *p = (pi < MAX_POPUPS && g_popups[pi].in_use &&
+                              g_popups[pi].client_idx == cidx && g_popups[pi].popup_obj_id == oid)
+                             ? &g_popups[pi] : NULL;
+        if (op == 0) { /* destroy */
+            if (p) destroy_popup(p, 1);
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* grab(seat, serial) */
+            (void)rd_u32(&r); (void)rd_u32(&r);
+            if (r.ok && p && !p->done_sent) {
+                if (g_wins[p->win_idx].in_use && g_wins[p->win_idx].focused) {
+                    p->grabbed = 1;
+                } else {
+                    dismiss_popup_tree((int)pi);
+                }
             }
         }
         break;
@@ -1265,30 +2872,160 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
         if (op == 0) obj_del(c, oid, 1);
         break;
     case OBJ_SUBCOMP:
-        /* shortcut: stub wl_subcompositor so clients like foot start; replace with child ASurfaceControl when rendering subsurfaces */
         if (op == 0) {
             obj_del(c, oid, 1);
         } else if (op == 1) { /* get_subsurface(id, surface, parent) */
-            uint32_t id = rd_u32(&r);
-            if (r.ok && id) obj_set(c, id, OBJ_SUBSURFACE, 1, NULL, 0);
+            uint32_t id = rd_u32(&r), sid = rd_u32(&r), pid = rd_u32(&r);
+            if (!r.ok || !id) return;
+            struct wl_surf *s = surf_get(c, sid);
+            struct wl_surf *ps = surf_get(c, pid);
+            if (!s || s->has_role || sid == pid) { send_error(c, oid, 0, "bad_surface"); return; }
+            if (!ps) { send_error(c, oid, 1, "bad_parent"); return; }
+            /* Reject cycles where parent is already a descendant of surface */
+            struct wl_surf *anc = ps;
+            for (int d = 0; d < MAX_SUB_DEPTH && anc && anc->sub; d++) {
+                if (anc->sub->parent_id == sid) { send_error(c, oid, 0, "bad_surface"); return; }
+                anc = surf_get(c, anc->sub->parent_id);
+            }
+            struct wl_sub *sub = calloc(1, sizeof(*sub));
+            if (!sub) { send_error(c, 1, 2, "oom"); return; }
+            sub->id = id; sub->surf_id = sid; sub->parent_id = pid; sub->sync = 1;
+            if (ps->p_stack.n == 0) {
+                if (!slist_insert(&ps->p_stack, 0, pid)) { free(sub); send_error(c, 1, 2, "oom"); return; }
+            }
+            if (!slist_insert(&ps->p_stack, ps->p_stack.n, sid)) { free(sub); send_error(c, 1, 2, "oom"); return; }
+            ps->stack_dirty = 1;
+            s->sub = sub;
+            s->has_role = 1;
+            if (!obj_set(c, id, OBJ_SUBSURFACE, 1, sub, sid)) {
+                sub_detach_and_free(c, sub);
+                return;
+            }
+            send_frac_scale(c, s);
         }
         break;
-    case OBJ_SUBSURFACE:
-        if (op == 0) obj_del(c, oid, 1);
+    case OBJ_SUBSURFACE: {
+        struct wl_sub *sub = (struct wl_sub *)o->ptr;
+        if (op == 0) { /* destroy */
+            sub_detach_and_free(c, sub);
+            obj_del(c, oid, 1);
+        } else if (sub && sub->surf_id) {
+            if (op == 1) { /* set_position(x, y) */
+                int32_t x = rd_i32(&r), y = rd_i32(&r);
+                if (r.ok) { sub->p_x = x; sub->p_y = y; sub->has_p_pos = 1; }
+            } else if (op == 2 || op == 3) { /* place_above / place_below(sibling) */
+                uint32_t sib = rd_u32(&r);
+                if (!r.ok) return;
+                struct wl_surf *ps = surf_get(c, sub->parent_id);
+                if (!ps) break;
+                int si = slist_find(&ps->p_stack, sib);
+                int ci = slist_find(&ps->p_stack, sub->surf_id);
+                if (si < 0 || ci < 0) { send_error(c, oid, 0, "bad_surface"); return; }
+                if (sib != sub->surf_id) {
+                    slist_remove(&ps->p_stack, sub->surf_id);
+                    si = slist_find(&ps->p_stack, sib);
+                    slist_insert(&ps->p_stack, op == 2 ? si + 1 : si, sub->surf_id);
+                    ps->stack_dirty = 1;
+                }
+            } else if (op == 4) { /* set_sync */
+                sub->sync = 1;
+            } else if (op == 5) { /* set_desync */
+                struct wl_surf *s = surf_get(c, sub->surf_id);
+                int was = s ? sub_is_eff_sync(c, s) : 0;
+                sub->sync = 0;
+                if (s && was && !sub_is_eff_sync(c, s) && sub->has_cached) {
+                    apply_sub_cached(c, cidx, s, 0);
+                }
+            }
+        }
         break;
+    }
     case OBJ_DATA_MGR:
-        /* shortcut: stub wl_data_device_manager so clients like foot start; wire ClipboardManager later */
-        if (op == 0 || op == 1) {
+        if (op == 0) { /* create_data_source(id) */
             uint32_t id = rd_u32(&r);
-            if (r.ok && id) obj_set(c, id, op == 0 ? OBJ_DATA_SRC : OBJ_DATA_DEV, o->ver, NULL, 0);
+            if (!r.ok || !id) return;
+            struct wl_data_src *ds = calloc(1, sizeof(*ds));
+            if (!ds) { send_error(c, 1, 2, "oom"); return; }
+            if (!obj_set(c, id, OBJ_DATA_SRC, o->ver, ds, 0)) free(ds);
+        } else if (op == 1) { /* get_data_device(id, seat) */
+            uint32_t id = rd_u32(&r);
+            (void)rd_u32(&r);
+            if (r.ok && id && obj_set(c, id, OBJ_DATA_DEV, o->ver, NULL, 0)) {
+                if (c->focused_kb_surf) send_selection_to_client(c, 1);
+            }
         }
         break;
     case OBJ_DATA_DEV:
-        if (op == 2) obj_del(c, oid, 1); /* release */
+        if (op == 0) { /* start_drag(source?, origin, icon?, serial) - shortcut: cancel DnD immediately */
+            uint32_t src_id = rd_u32(&r);
+            (void)rd_u32(&r); (void)rd_u32(&r); (void)rd_u32(&r);
+            if (r.ok && src_id) {
+                struct wl_obj *so = obj_get(c, src_id);
+                if (so && so->type == OBJ_DATA_SRC) wl_send_raw(c, src_id, 2, NULL, 0, -1);
+            }
+        } else if (op == 1) { /* set_selection(source?, serial) */
+            uint32_t src_id = rd_u32(&r);
+            (void)rd_u32(&r);
+            if (!r.ok) return;
+            if (!c->focused_kb_surf) {
+                if (src_id) {
+                    struct wl_obj *so = obj_get(c, src_id);
+                    if (so && so->type == OBJ_DATA_SRC) wl_send_raw(c, src_id, 2, NULL, 0, -1);
+                }
+                break;
+            }
+            if (src_id == 0) {
+                cancel_client_selection_source();
+                clip_read_abort();
+                free(g_host_clip); g_host_clip = NULL; g_host_clip_len = 0; g_host_clip_gen = 0;
+                memset(&g_sel, 0, sizeof(g_sel));
+                g_sel.gen = next_serial();
+                broadcast_selection_to_focused();
+                break;
+            }
+            struct wl_obj *so = obj_get(c, src_id);
+            struct wl_data_src *ds = (so && so->type == OBJ_DATA_SRC) ? (struct wl_data_src *)so->ptr : NULL;
+            if (!ds) break;
+            if (g_sel.kind == 1 && !(g_sel.src_cidx == cidx && g_sel.src_id == src_id)) {
+                cancel_client_selection_source();
+            }
+            clip_read_abort();
+            g_sel.kind = 1;
+            g_sel.gen = next_serial();
+            g_sel.src_cidx = cidx;
+            g_sel.src_id = src_id;
+            g_sel.nmimes = ds->nmimes;
+            for (int i = 0; i < ds->nmimes; i++) snprintf(g_sel.mimes[i], MAX_MIME_LEN, "%s", ds->mimes[i]);
+            g_sel.sync_started = 0;
+            maybe_start_clip_sync();
+            broadcast_selection_to_focused();
+        } else if (op == 2) {
+            obj_del(c, oid, 1); /* release */
+        }
         break;
-    case OBJ_DATA_SRC:
-        if (op == 1) obj_del(c, oid, 1); /* destroy */
+    case OBJ_DATA_SRC: {
+        struct wl_data_src *ds = (struct wl_data_src *)o->ptr;
+        if (op == 0 && ds) { /* offer(mime_type) */
+            const char *mime = rd_str(&r);
+            if (r.ok && mime[0] && ds->nmimes < MAX_MIMES) {
+                int dup = 0;
+                for (int i = 0; i < ds->nmimes; i++) if (strcmp(ds->mimes[i], mime) == 0) { dup = 1; break; }
+                if (!dup) {
+                    snprintf(ds->mimes[ds->nmimes++], MAX_MIME_LEN, "%s", mime);
+                    if (g_sel.kind == 1 && g_sel.src_cidx == cidx && g_sel.src_id == oid &&
+                        g_sel.nmimes < MAX_MIMES) {
+                        snprintf(g_sel.mimes[g_sel.nmimes++], MAX_MIME_LEN, "%s", mime);
+                        maybe_start_clip_sync();
+                    }
+                }
+            }
+        } else if (op == 1) { /* destroy */
+            on_data_source_gone(cidx, oid);
+            free(ds);
+            obj_del(c, oid, 1);
+        }
         break;
+    }
     case OBJ_DMABUF:
         if (op == 0) {
             obj_del(c, oid, 1);
@@ -1388,6 +3125,8 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
                 s->viewport_id = 0;
                 s->has_pending_src = 1;
                 s->p_sx = s->p_sy = s->p_sw = s->p_sh = 0;
+                s->has_pending_dst = 1;
+                s->p_dw = s->p_dh = 0;
             }
             obj_del(c, oid, 1);
         } else if (!s) {
@@ -1409,9 +3148,105 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
         } else if (op == 2) { /* set_destination(int w, h) */
             int32_t dw = rd_i32(&r), dh = rd_i32(&r);
             if (!r.ok) return;
-            if (!((dw == -1 && dh == -1) || (dw > 0 && dh > 0))) {
+            if (dw == -1 && dh == -1) {
+                s->has_pending_dst = 1; s->p_dw = s->p_dh = 0;
+            } else if (dw > 0 && dh > 0) {
+                s->has_pending_dst = 1; s->p_dw = dw; s->p_dh = dh;
+            } else {
                 send_error(c, oid, 0, "bad_value");
             }
+        }
+        break;
+    }
+    case OBJ_TEXT_INPUT_MGR:
+        if (op == 0) {
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_text_input(id, seat) */
+            uint32_t tid = rd_u32(&r);
+            (void)rd_u32(&r);
+            if (!r.ok || !tid) return;
+            struct wl_text_input *ti = calloc(1, sizeof(*ti));
+            if (!ti) { send_error(c, 1, 2, "oom"); return; }
+            ti->id = tid;
+            if (!obj_set(c, tid, OBJ_TEXT_INPUT, o->ver, ti, 0)) { free(ti); return; }
+            if (c->focused_kb_surf) {
+                ti->focused_surf = c->focused_kb_surf;
+                wl_send_raw(c, tid, 0, &c->focused_kb_surf, 4, -1); /* enter */
+            }
+        }
+        break;
+    case OBJ_TEXT_INPUT: {
+        struct wl_text_input *ti = (struct wl_text_input *)o->ptr;
+        if (op == 0) { /* destroy */
+            if (ti) {
+                if (ti->enabled && ti->focused_surf) {
+                    int wi = find_win_idx_for_surf(c, ti->focused_surf);
+                    if (wi >= 0 && g_wins[wi].in_use) {
+                        queue_cb_ints(CB_IME_STATE, g_wins[wi].win_id, 0, 0, 0, 0, 0);
+                    }
+                }
+                free(ti->p_surr);
+                free(ti);
+            }
+            obj_del(c, oid, 1);
+        } else if (!ti) {
+            break;
+        } else if (op == 1) { /* enable */
+            ti->p_state = 1;
+            ti->has_p_content = 1; ti->p_hint = 0; ti->p_purpose = 0;
+            ti->has_p_surr = 0; free(ti->p_surr); ti->p_surr = NULL; ti->p_surr_len = 0;
+            ti->p_cause = 0;
+        } else if (op == 2) { /* disable */
+            ti->p_state = -1;
+        } else if (op == 3) { /* set_surrounding_text(text, cursor, anchor) */
+            const char *txt = rd_str(&r);
+            int32_t cur = rd_i32(&r), anc = rd_i32(&r);
+            if (!r.ok) return;
+            size_t len = strlen(txt);
+            if (len > 4000) len = utf8_clamp((const uint8_t *)txt, len, 4000);
+            free(ti->p_surr);
+            ti->p_surr = len > 0 ? malloc(len) : NULL;
+            if (ti->p_surr && len > 0) memcpy(ti->p_surr, txt, len);
+            ti->p_surr_len = ti->p_surr ? len : 0;
+            ti->p_cursor = cur; ti->p_anchor = anc;
+            ti->has_p_surr = 1;
+        } else if (op == 4) { /* set_text_change_cause */
+            uint32_t cause = rd_u32(&r);
+            if (r.ok) ti->p_cause = cause;
+        } else if (op == 5) { /* set_content_type(hint, purpose) */
+            uint32_t hint = rd_u32(&r), purpose = rd_u32(&r);
+            if (r.ok) { ti->p_hint = hint; ti->p_purpose = purpose; ti->has_p_content = 1; }
+        } else if (op == 7) { /* commit */
+            /* serial counts every commit issued on this zwp_text_input_v3 object */
+            ti->serial++;
+            if (ti->focused_surf) {
+                int was = ti->enabled;
+                int re_en = 0;
+                if (ti->p_state == 1) {
+                    ti->enabled = 1; re_en = 1;
+                    ti->hint = 0; ti->purpose = 0;
+                } else if (ti->p_state == -1) {
+                    ti->enabled = 0;
+                }
+                if (ti->enabled && ti->has_p_content) {
+                    ti->hint = ti->p_hint; ti->purpose = ti->p_purpose;
+                }
+                int wi = find_win_idx_for_surf(c, ti->focused_surf);
+                int wid = (wi >= 0 && g_wins[wi].in_use) ? g_wins[wi].win_id : 0;
+                if (wid > 0) {
+                    if (re_en) {
+                        queue_cb_ints(CB_IME_STATE, wid, was ? 2 : 1, (int32_t)ti->hint, (int32_t)ti->purpose, 0, 0);
+                    } else if (was && !ti->enabled) {
+                        queue_cb_ints(CB_IME_STATE, wid, 0, 0, 0, 0, 0);
+                    }
+                    if (ti->enabled && ti->has_p_surr) {
+                        queue_cb_bytes(CB_IME_SURR, wid, ti->p_surr, ti->p_surr_len,
+                                       ti->p_cursor, ti->p_anchor, (int32_t)ti->p_cause);
+                    }
+                }
+            }
+            ti->p_state = 0; ti->has_p_content = 0; ti->has_p_surr = 0; ti->p_cause = 0;
+            free(ti->p_surr); ti->p_surr = NULL; ti->p_surr_len = 0;
         }
         break;
     }
@@ -1423,28 +3258,47 @@ static void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *pay
 static void client_destroy(int cidx) {
     struct wl_client *c = &g_clients[cidx];
     if (!c->in_use) return;
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        if (g_popups[i].in_use && g_popups[i].client_idx == cidx) destroy_popup(&g_popups[i], 1);
+    }
     for (int i = 0; i < MAX_WINS; i++) {
         if (g_wins[i].in_use && g_wins[i].client_idx == cidx) destroy_win(&g_wins[i], 1);
     }
+    on_data_source_gone(cidx, 0);
     for (int i = 0; i < g_nrels; i++) {
         if (g_rels[i].cidx == cidx) g_rels[i].cidx = -1;
     }
     if (c->objs) {
         for (uint32_t i = 1; i < c->objs_hi; i++) {
-            if (c->objs[i].type == OBJ_SHM_POOL) pool_unref((struct shm_pool *)c->objs[i].ptr);
-            else if (c->objs[i].type == OBJ_BUFFER) buf_unref((struct shm_buf *)c->objs[i].ptr);
-            else if (c->objs[i].type == OBJ_SURFACE && c->objs[i].ptr) {
-                struct wl_surf *s = (struct wl_surf *)c->objs[i].ptr;
+            uint8_t t = c->objs[i].type;
+            void *p = c->objs[i].ptr;
+            if (t == OBJ_SHM_POOL) pool_unref((struct shm_pool *)p);
+            else if (t == OBJ_BUFFER) buf_unref((struct shm_buf *)p);
+            else if (t == OBJ_REGION || t == OBJ_XDG_POS || t == OBJ_DATA_SRC) free(p);
+            else if (t == OBJ_SUBSURFACE && p) {
+                struct wl_sub *sub = (struct wl_sub *)p;
+                buf_unref(sub->cached_buf);
+                free(sub);
+            } else if (t == OBJ_TEXT_INPUT && p) {
+                struct wl_text_input *ti = (struct wl_text_input *)p;
+                free(ti->p_surr);
+                free(ti);
+            } else if (t == OBJ_SURFACE && p) {
+                struct wl_surf *s = (struct wl_surf *)p;
+                wlgpu_win_destroy(&s->sub_layer);
+                free(s->p_stack.ids);
+                free(s->c_stack.ids);
                 buf_unref(s->pending_buf);
                 free(s);
-            } else if (c->objs[i].type == OBJ_DMABUF_PARAMS && c->objs[i].ptr) {
-                struct dmabuf_params *dp = (struct dmabuf_params *)c->objs[i].ptr;
+            } else if (t == OBJ_DMABUF_PARAMS && p) {
+                struct dmabuf_params *dp = (struct dmabuf_params *)p;
                 if (dp->fd >= 0) close(dp->fd);
                 free(dp);
             }
         }
         free(c->objs);
     }
+    free(c->srv_objs);
     for (int i = 0; i < c->in_nfds; i++) close(c->in_fds[i]);
     for (int i = 0; i < c->out_nfds; i++) close(c->out_fds[i].fd);
     free(c->in_buf);
@@ -1524,10 +3378,11 @@ static void *server_loop(void *arg) {
          (double)g_disp_refresh_mhz / 1000.0);
 
     for (;;) {
-        struct pollfd pfds[2 + MAX_CLIENTS + MAX_PENDING_RELS];
+        struct pollfd pfds[3 + MAX_CLIENTS + MAX_PENDING_RELS + MAX_CLIP_WRITES];
         int map[MAX_CLIENTS];
         int rel_map[MAX_PENDING_RELS];
-        int nfds = 0, ncli = 0, nr = 0;
+        int cw_map[MAX_CLIP_WRITES];
+        int nfds = 0, ncli = 0, nr = 0, ncw = 0, cr_idx = -1;
         pthread_mutex_lock(&g_lock);
         if (!g_running) { pthread_mutex_unlock(&g_lock); break; }
         pfds[nfds++] = (struct pollfd){ .fd = g_listen_fd, .events = POLLIN };
@@ -1544,6 +3399,15 @@ static void *server_loop(void *arg) {
         for (int i = 0; i < g_nrels; i++) {
             rel_map[nr++] = i;
             pfds[nfds++] = (struct pollfd){ .fd = g_rels[i].fd, .events = POLLIN };
+        }
+        if (g_clip_read.fd >= 0) {
+            cr_idx = nfds;
+            pfds[nfds++] = (struct pollfd){ .fd = g_clip_read.fd, .events = POLLIN };
+        }
+        int cw_base = nfds;
+        for (int i = 0; i < g_nclip_writes; i++) {
+            cw_map[ncw++] = i;
+            pfds[nfds++] = (struct pollfd){ .fd = g_clip_writes[i].fd, .events = POLLOUT };
         }
         pthread_mutex_unlock(&g_lock);
         drain_cbs(env);
@@ -1581,6 +3445,70 @@ static void *server_loop(void *arg) {
             close(pr_ent.fd);
             g_rels[ri] = g_rels[--g_nrels];
         }
+        if (cr_idx >= 0 && g_clip_read.fd >= 0 &&
+            (pfds[cr_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+            int done = 0;
+            for (;;) {
+                if (g_clip_read.len >= MAX_CLIP_BYTES) { done = 1; break; }
+                if (g_clip_read.len == g_clip_read.cap) {
+                    size_t nc = g_clip_read.cap ? g_clip_read.cap * 2 : 4096;
+                    if (nc > MAX_CLIP_BYTES) nc = MAX_CLIP_BYTES;
+                    uint8_t *nb = realloc(g_clip_read.buf, nc);
+                    if (!nb) { done = 1; break; }
+                    g_clip_read.buf = nb; g_clip_read.cap = nc;
+                }
+                ssize_t n = read(g_clip_read.fd, g_clip_read.buf + g_clip_read.len,
+                                 g_clip_read.cap - g_clip_read.len);
+                if (n > 0) { g_clip_read.len += (size_t)n; continue; }
+                if (n < 0 && errno == EINTR) continue;
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+                done = 1;
+                break;
+            }
+            if (done || (pfds[cr_idx].revents & (POLLERR | POLLNVAL))) {
+                if (!g_clip_read.aborted && g_clip_read.len > 0 && g_clip_read.buf) {
+                    uint8_t *hc = malloc(g_clip_read.len);
+                    if (hc) {
+                        memcpy(hc, g_clip_read.buf, g_clip_read.len);
+                        free(g_host_clip);
+                        g_host_clip = hc;
+                        g_host_clip_len = g_clip_read.len;
+                        g_host_clip_gen = g_clip_read.gen;
+                    }
+                    if (g_sel.kind == 0 && g_host_clip && g_host_clip_len > 0) {
+                        g_sel.kind = 2;
+                        g_sel.gen = next_serial();
+                        g_sel.nmimes = (int)(sizeof(HOST_CLIP_MIMES) / sizeof(HOST_CLIP_MIMES[0]));
+                        for (int k = 0; k < g_sel.nmimes; k++) {
+                            snprintf(g_sel.mimes[k], MAX_MIME_LEN, "%s", HOST_CLIP_MIMES[k]);
+                        }
+                        broadcast_selection_to_focused();
+                    }
+                    queue_cb_bytes(CB_CLIP_SET, 0, g_clip_read.buf, g_clip_read.len, 0, 0, 0);
+                }
+                clip_read_abort();
+            }
+        }
+        for (int i = ncw - 1; i >= 0; i--) {
+            if (!(pfds[cw_base + i].revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL))) continue;
+            int wi = cw_map[i];
+            if (wi >= g_nclip_writes) continue;
+            struct clip_write *cw = &g_clip_writes[wi];
+            int done = (pfds[cw_base + i].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+            while (!done && cw->off < cw->len) {
+                ssize_t n = write(cw->fd, cw->buf + cw->off, cw->len - cw->off);
+                if (n > 0) { cw->off += (size_t)n; continue; }
+                if (n < 0 && errno == EINTR) continue;
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+                done = 1;
+                break;
+            }
+            if (done || cw->off >= cw->len) {
+                close(cw->fd);
+                free(cw->buf);
+                g_clip_writes[wi] = g_clip_writes[--g_nclip_writes];
+            }
+        }
         if (pfds[0].revents & POLLIN) {
             for (;;) {
                 int cfd = accept4(g_listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -1591,6 +3519,7 @@ static void *server_loop(void *arg) {
                 memset(&g_clients[slot], 0, sizeof(g_clients[slot]));
                 g_clients[slot].in_use = 1;
                 g_clients[slot].fd = cfd;
+                g_clients[slot].next_srv_id = WL_SERVER_ID_START;
                 obj_set(&g_clients[slot], 1, OBJ_DISPLAY, 1, NULL, 0);
             }
         }
@@ -1638,10 +3567,16 @@ Java_dev_archdroid_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jP
     if (!g_jvm) (*env)->GetJavaVM(env, &g_jvm);
     if (!g_cls) {
         g_cls = (*env)->NewGlobalRef(env, cls);
-        g_mid_open  = (*env)->GetStaticMethodID(env, g_cls, "onWindowOpen",  "(ILjava/lang/String;Ljava/lang/String;)V");
-        g_mid_close = (*env)->GetStaticMethodID(env, g_cls, "onWindowClose", "(I)V");
-        g_mid_title = (*env)->GetStaticMethodID(env, g_cls, "onWindowTitle", "(ILjava/lang/String;)V");
-        g_mid_vsync = (*env)->GetStaticMethodID(env, g_cls, "onRequestVsync", "(I)V");
+        g_mid_open         = (*env)->GetStaticMethodID(env, g_cls, "onWindowOpen",     "(ILjava/lang/String;Ljava/lang/String;)V");
+        g_mid_close        = (*env)->GetStaticMethodID(env, g_cls, "onWindowClose",    "(I)V");
+        g_mid_title        = (*env)->GetStaticMethodID(env, g_cls, "onWindowTitle",    "(ILjava/lang/String;)V");
+        g_mid_vsync        = (*env)->GetStaticMethodID(env, g_cls, "onRequestVsync",   "(I)V");
+        g_mid_popup_open   = (*env)->GetStaticMethodID(env, g_cls, "onPopupOpen",      "(IIIIII)V");
+        g_mid_popup_close  = (*env)->GetStaticMethodID(env, g_cls, "onPopupClose",     "(I)V");
+        g_mid_popup_update = (*env)->GetStaticMethodID(env, g_cls, "onPopupUpdate",    "(IIIII)V");
+        g_mid_clip_set     = (*env)->GetStaticMethodID(env, g_cls, "onGuestClipboard", "([B)V");
+        g_mid_ime_state    = (*env)->GetStaticMethodID(env, g_cls, "onImeState",       "(IIII)V");
+        g_mid_ime_surr     = (*env)->GetStaticMethodID(env, g_cls, "onImeSurrounding", "(I[BIII)V");
     }
 
     const char *path = (*env)->GetStringUTFChars(env, jPath, NULL);
@@ -1673,11 +3608,17 @@ Java_dev_archdroid_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jP
     if (efd < 0) { close(sfd); unlink(g_sock_path); pthread_mutex_unlock(&g_lock); return JNI_FALSE; }
 
     if (g_keymap_fd < 0) {
-        int kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC);
+        int kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        if (kfd < 0) kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC);
         if (kfd >= 0) {
             size_t len = sizeof(MIN_XKB_KEYMAP);
             if (write(kfd, MIN_XKB_KEYMAP, len) == (ssize_t)len) {
                 lseek(kfd, 0, SEEK_SET);
+                (void)fcntl(kfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
+                char pfd[32];
+                snprintf(pfd, sizeof(pfd), "/proc/self/fd/%d", kfd);
+                int ro = open(pfd, O_RDONLY | O_CLOEXEC);
+                if (ro >= 0) { close(kfd); kfd = ro; }
                 g_keymap_fd = kfd;
             } else {
                 close(kfd);
@@ -1722,7 +3663,16 @@ Java_dev_archdroid_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
 
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_CLIENTS; i++) client_destroy(i);
+    for (int i = 0; i < MAX_POPUPS; i++) destroy_popup(&g_popups[i], 0);
     for (int i = 0; i < MAX_WINS; i++) destroy_win(&g_wins[i], 0);
+    clip_read_abort();
+    for (int i = 0; i < g_nclip_writes; i++) {
+        close(g_clip_writes[i].fd);
+        free(g_clip_writes[i].buf);
+    }
+    g_nclip_writes = 0;
+    free(g_host_clip); g_host_clip = NULL; g_host_clip_len = 0; g_host_clip_gen = 0;
+    memset(&g_sel, 0, sizeof(g_sel));
     wlgpu_wait_idle();
     for (int i = 0; i < g_nrels; i++) {
         buf_unref(g_rels[i].buf);
@@ -1733,6 +3683,7 @@ Java_dev_archdroid_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     if (g_listen_fd >= 0) { close(g_listen_fd); g_listen_fd = -1; }
     if (g_wake_fd >= 0) { close(g_wake_fd); g_wake_fd = -1; }
     if (g_sock_path[0]) { unlink(g_sock_path); g_sock_path[0] = '\0'; }
+    for (int i = 0; i < g_ncbs; i++) free(g_cbs[i].bytes);
     g_ncbs = 0;
     pthread_mutex_unlock(&g_lock);
     (void)env;
@@ -1749,6 +3700,13 @@ Java_dev_archdroid_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, ji
         pthread_mutex_unlock(&g_lock);
         if (nw) ANativeWindow_release(nw);
         return JNI_FALSE;
+    }
+    int wi = (int)(win - g_wins);
+    int nw_changed = (win->nw != nw);
+    if (nw_changed) {
+        struct wl_client *oc = &g_clients[win->client_idx];
+        if (oc->in_use) detach_sub_tree(oc, surf_get(oc, win->surf_id), 0);
+        wlgpu_win_detach(win->gpu);
     }
     if (win->nw) ANativeWindow_release(win->nw);
     int32_t new_s120 = scale >= 120 ? scale : 120;
@@ -1767,24 +3725,30 @@ Java_dev_archdroid_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, ji
                 }
             }
         }
+        struct wl_surf *root = surf_get(c, win->surf_id);
         if (scale_changed || !win->configured) {
-            struct wl_obj *so = obj_get(c, win->surf_id);
-            if (so && so->type == OBJ_SURFACE && so->ptr) send_frac_scale(c, (struct wl_surf *)so->ptr);
+            if (root) send_frac_scale(c, root);
         }
         send_win_configure(win);
-        if (win->focused && c->focused_kb_surf != win->surf_id) {
-            if (c->focused_kb_surf) send_keyboard_leave(c, c->focused_kb_surf);
-            send_keyboard_enter(c, win->surf_id);
-            c->focused_kb_surf = win->surf_id;
+        if (win->focused) focus_win_keyboard(win);
+        if (nw && root) {
+            flush_attached_subs(c, win->client_idx, root, 0);
+            restack_and_sync_tree(c, root, scale_changed || !win->configured);
+            if (root->committed_frame_cb) queue_cb(CB_VSYNC, win->win_id, NULL, NULL);
         }
-        if (nw) {
-            struct wl_obj *so = obj_get(c, win->surf_id);
-            if (so && so->ptr && ((struct wl_surf *)so->ptr)->committed_frame_cb) {
-                queue_cb(CB_VSYNC, win->win_id, NULL, NULL);
+        if (scale_changed) {
+            for (int i = 0; i < MAX_POPUPS; i++) {
+                struct wl_popup *p = &g_popups[i];
+                if (!p->in_use || p->win_idx != wi || !p->mapped || p->done_sent) continue;
+                p->phys_x = log_to_phys(p->abs_x, new_s120);
+                p->phys_y = log_to_phys(p->abs_y, new_s120);
+                p->phys_w = log_to_phys(p->log_w, new_s120); if (p->phys_w < 1) p->phys_w = 1;
+                p->phys_h = log_to_phys(p->log_h, new_s120); if (p->phys_h < 1) p->phys_h = 1;
+                queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
+                send_frac_scale(c, surf_get(c, p->surf_id));
             }
         }
-        client_flush(c);
-        if (c->out_len > 0 || c->out_nfds > 0 || c->dead) wake_server();
+        flush_or_wake(c);
     }
     pthread_mutex_unlock(&g_lock);
     drain_cbs(env);
@@ -1797,43 +3761,123 @@ Java_dev_archdroid_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls, ji
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win) {
+        int wi = (int)(win - g_wins);
+        struct wl_client *c = &g_clients[win->client_idx];
+        dismiss_win_grabbed_popups(wi, -1, 1);
+        if (c->in_use) detach_sub_tree(c, surf_get(c, win->surf_id), 0);
         wlgpu_win_detach(win->gpu);
         if (win->nw) {
             ANativeWindow_release(win->nw);
             win->nw = NULL;
         }
+        flush_or_wake(c);
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_archdroid_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass cls, jint popupId,
+                                                          jobject jSurface, jint w, jint h) {
+    (void)cls;
+    ANativeWindow *nw = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
+    pthread_mutex_lock(&g_lock);
+    struct wl_popup *p = find_popup(popupId);
+    if (!p || p->done_sent) {
+        pthread_mutex_unlock(&g_lock);
+        if (nw) ANativeWindow_release(nw);
+        return JNI_FALSE;
+    }
+    struct wl_client *c = &g_clients[p->client_idx];
+    if (p->nw != nw) {
+        if (c->in_use) detach_sub_tree(c, surf_get(c, p->surf_id), 0);
+        wlgpu_win_detach(p->gpu);
+    }
+    if (p->nw) ANativeWindow_release(p->nw);
+    p->nw = nw;
+    if (w > 0) p->phys_w = w;
+    if (h > 0) p->phys_h = h;
+    if (nw && c->in_use && !c->dead) {
+        if (p->has_held) {
+            struct shm_buf *hb = p->held_buf;
+            uint32_t hbid = p->held_buf_id;
+            int32_t sx = p->held_sx, sy = p->held_sy, sw = p->held_sw, sh = p->held_sh;
+            p->held_buf = NULL; p->held_buf_id = 0; p->has_held = 0;
+            present_popup_buf(c, p->client_idx, p, hb, hbid, sx, sy, sw, sh);
+            buf_unref(hb);
+        }
+        struct wl_surf *root = surf_get(c, p->surf_id);
+        if (root) {
+            flush_attached_subs(c, p->client_idx, root, 0);
+            restack_and_sync_tree(c, root, 0);
+            if (root->committed_frame_cb && g_wins[p->win_idx].in_use) {
+                queue_cb(CB_VSYNC, g_wins[p->win_idx].win_id, NULL, NULL);
+            }
+        }
+        flush_or_wake(c);
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_archdroid_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jclass cls, jint popupId) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_lock);
+    struct wl_popup *p = find_popup(popupId);
+    if (p) {
+        struct wl_client *c = &g_clients[p->client_idx];
+        if (c->in_use) detach_sub_tree(c, surf_get(c, p->surf_id), 0);
+        wlgpu_win_detach(p->gpu);
+        if (p->nw) { ANativeWindow_release(p->nw); p->nw = NULL; }
     }
     pthread_mutex_unlock(&g_lock);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_dev_archdroid_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls, jint winId) {
+    (void)cls;
+    int dismissed = 0;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win) {
+        dismissed = dismiss_win_grabbed_popups((int)(win - g_wins), -1, 1);
+        if (dismissed > 0) flush_or_wake(&g_clients[win->client_idx]);
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+    return dismissed > 0 ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_dev_archdroid_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, jint winId, jboolean focused) {
-    (void)env; (void)cls;
+    (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use) {
+        int wi = (int)(win - g_wins);
         int f = focused ? 1 : 0;
         if (win->focused != f) {
             win->focused = f;
             struct wl_client *c = &g_clients[win->client_idx];
             if (c->in_use && !c->dead) {
                 if (f) {
-                    if (c->focused_kb_surf && c->focused_kb_surf != win->surf_id) {
-                        send_keyboard_leave(c, c->focused_kb_surf);
+                    focus_win_keyboard(win);
+                } else {
+                    dismiss_win_grabbed_popups(wi, -1, 0);
+                    if (c->focused_kb_surf == win->surf_id) {
+                        send_keyboard_leave(c, win->surf_id);
+                        c->focused_kb_surf = 0;
                     }
-                    send_keyboard_enter(c, win->surf_id);
-                    c->focused_kb_surf = win->surf_id;
-                } else if (c->focused_kb_surf == win->surf_id) {
-                    send_keyboard_leave(c, win->surf_id);
-                    c->focused_kb_surf = 0;
                 }
                 if (win->configured) send_win_configure(win);
-                client_flush(c);
-                if (c->out_len > 0 || c->out_nfds > 0 || c->dead) wake_server();
+                flush_or_wake(c);
             }
         }
     }
     pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
 }
 
 JNIEXPORT void JNICALL
@@ -1858,37 +3902,55 @@ Java_dev_archdroid_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint winId
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use && win->nw) {
+        int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
-            struct wl_obj *so = obj_get(c, win->surf_id);
-            if (so && so->ptr) {
-                struct wl_surf *s = (struct wl_surf *)so->ptr;
-                if (s->committed_frame_cb) {
-                    uint32_t cb = s->committed_frame_cb;
-                    s->committed_frame_cb = 0;
-                    send_callback_done(c, cb, (uint32_t)timeMs);
-                    client_flush(c);
-                    if (c->out_len > 0 || c->out_nfds > 0 || c->dead) wake_server();
+            fire_tree_frames(c, surf_get(c, win->surf_id), (uint32_t)timeMs, 0);
+            for (int i = 0; i < MAX_POPUPS; i++) {
+                if (g_popups[i].in_use && g_popups[i].win_idx == wi && g_popups[i].nw && !g_popups[i].done_sent) {
+                    fire_tree_frames(c, surf_get(c, g_popups[i].surf_id), (uint32_t)timeMs, 0);
                 }
             }
+            flush_or_wake(c);
         }
     }
     pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint winId,
+Java_dev_archdroid_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                                jint kind, jint timeMs, jfloat x, jfloat y, jint arg) {
-    (void)env; (void)cls;
+    (void)cls;
     /* kind: 0=motion, 1=down(arg=btn), 2=up(arg=btn), 3=axis(x=v,y=h), 4=leave */
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use) {
+        int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
+            uint32_t root_sid = win->surf_id;
+            int hit_pi = -1;
+            float rx = x, ry = y;
+            if (popupId > 0) {
+                struct wl_popup *p = find_popup(popupId);
+                if (!p || p->win_idx != wi || !p->mapped || p->done_sent) {
+                    pthread_mutex_unlock(&g_lock);
+                    return;
+                }
+                root_sid = p->surf_id;
+                hit_pi = (int)(p - g_popups);
+            } else if (kind == 0 || kind == 1 || kind == 2) {
+                int pi = find_popup_at(wi, x, y);
+                if (pi >= 0) {
+                    hit_pi = pi;
+                    root_sid = g_popups[pi].surf_id;
+                    rx = x - (float)g_popups[pi].phys_x;
+                    ry = y - (float)g_popups[pi].phys_y;
+                }
+            }
             if (kind == 4) {
-                if (c->focused_ptr_surf == win->surf_id) {
-                    send_pointer_leave(c, win->surf_id);
+                if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, root_sid)) {
+                    send_pointer_leave(c, c->focused_ptr_surf);
                     c->focused_ptr_surf = 0;
                 }
             } else if (kind == 3) {
@@ -1907,8 +3969,11 @@ Java_dev_archdroid_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint win
                 }
                 send_pointer_frame(c);
             } else {
-                int32_t fx = to_fixed(x, win->scale120), fy = to_fixed(y, win->scale120);
-                ensure_pointer_enter(c, win->surf_id, fx, fy);
+                if (kind == 1) dismiss_win_grabbed_popups(wi, hit_pi, 0);
+                float ox = 0.0f, oy = 0.0f;
+                uint32_t target = hit_test_root(c, root_sid, win->scale120, rx, ry, &ox, &oy);
+                int32_t fx = to_fixed(rx - ox, win->scale120), fy = to_fixed(ry - oy, win->scale120);
+                ensure_pointer_enter(c, target, fx, fy);
                 uint32_t ser = (kind == 1 || kind == 2) ? next_serial() : 0;
                 for (uint32_t i = 1; i < c->objs_hi; i++) {
                     if (c->objs[i].type != OBJ_POINTER) continue;
@@ -1925,30 +3990,85 @@ Java_dev_archdroid_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint win
                 }
                 send_pointer_frame(c);
             }
-            client_flush(c);
-            if (c->out_len > 0 || c->out_nfds > 0 || c->dead) wake_server();
+            flush_or_wake(c);
         }
     }
     pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
 }
 
 JNIEXPORT void JNICALL
-Java_dev_archdroid_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId,
+Java_dev_archdroid_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                              jint kind, jint timeMs, jint pid, jfloat x, jfloat y) {
-    (void)env; (void)cls;
+    (void)cls;
     /* kind: 0=down, 1=motion, 2=up, 3=frame, 4=cancel */
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use) {
+        int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
+            uint32_t target = win->surf_id;
+            float lx_px = x, ly_px = y;
+            if (kind == 0) {
+                uint32_t root_sid = win->surf_id;
+                int hit_pi = -1;
+                float base_x = 0.0f, base_y = 0.0f;
+                if (popupId > 0) {
+                    struct wl_popup *p = find_popup(popupId);
+                    if (!p || p->win_idx != wi || !p->mapped || p->done_sent) {
+                        pthread_mutex_unlock(&g_lock);
+                        return;
+                    }
+                    root_sid = p->surf_id;
+                    hit_pi = (int)(p - g_popups);
+                } else {
+                    int pi = find_popup_at(wi, x, y);
+                    if (pi >= 0) {
+                        hit_pi = pi;
+                        root_sid = g_popups[pi].surf_id;
+                        base_x = (float)g_popups[pi].phys_x;
+                        base_y = (float)g_popups[pi].phys_y;
+                    }
+                }
+                dismiss_win_grabbed_popups(wi, hit_pi, 0);
+                float ox = 0.0f, oy = 0.0f;
+                target = hit_test_root(c, root_sid, win->scale120, x - base_x, y - base_y, &ox, &oy);
+                lx_px = x - base_x - ox;
+                ly_px = y - base_y - oy;
+                for (int i = 0; i < MAX_TOUCH_PTS; i++) {
+                    if (!win->touches[i].active || win->touches[i].pid == pid) {
+                        win->touches[i] = (struct touch_pt){
+                            .active = 1, .pid = pid, .surf_id = target,
+                            .ox = base_x + ox, .oy = base_y + oy, .popup_id = popupId,
+                        };
+                        break;
+                    }
+                }
+            } else if (kind == 1) {
+                for (int i = 0; i < MAX_TOUCH_PTS; i++) {
+                    if (win->touches[i].active && win->touches[i].pid == pid && win->touches[i].popup_id == popupId) {
+                        lx_px = x - win->touches[i].ox;
+                        ly_px = y - win->touches[i].oy;
+                        break;
+                    }
+                }
+            } else if (kind == 2) {
+                for (int i = 0; i < MAX_TOUCH_PTS; i++) {
+                    if (win->touches[i].active && win->touches[i].pid == pid && win->touches[i].popup_id == popupId) {
+                        win->touches[i].active = 0;
+                    }
+                }
+            } else if (kind == 4) {
+                memset(win->touches, 0, sizeof(win->touches));
+            }
             uint32_t ser = (kind == 0 || kind == 2) ? next_serial() : 0;
-            int32_t fx = to_fixed(x, win->scale120), fy = to_fixed(y, win->scale120);
+            int32_t fx = to_fixed(lx_px, win->scale120), fy = to_fixed(ly_px, win->scale120);
             for (uint32_t i = 1; i < c->objs_hi; i++) {
                 if (c->objs[i].type != OBJ_TOUCH) continue;
                 struct msg_buf m = {.n = 0};
                 if (kind == 0) {
-                    mb_u32(&m, ser); mb_u32(&m, (uint32_t)timeMs); mb_u32(&m, win->surf_id);
+                    mb_u32(&m, ser); mb_u32(&m, (uint32_t)timeMs); mb_u32(&m, target);
                     mb_i32(&m, pid); mb_i32(&m, fx); mb_i32(&m, fy);
                     wl_send_raw(c, i, 0, m.b, m.n, -1);
                 } else if (kind == 1) {
@@ -1963,28 +4083,24 @@ Java_dev_archdroid_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId
                     wl_send_raw(c, i, 4, NULL, 0, -1);
                 }
             }
-            client_flush(c);
-            if (c->out_len > 0 || c->out_nfds > 0 || c->dead) wake_server();
+            flush_or_wake(c);
         }
     }
     pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
 }
 
 JNIEXPORT void JNICALL
 Java_dev_archdroid_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winId,
                                            jint timeMs, jint evdevKey, jint state,
                                            jint modsDepressed, jint modsLocked) {
-    (void)env; (void)cls;
+    (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use) {
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
-            if (c->focused_kb_surf != win->surf_id) {
-                if (c->focused_kb_surf) send_keyboard_leave(c, c->focused_kb_surf);
-                send_keyboard_enter(c, win->surf_id);
-                c->focused_kb_surf = win->surf_id;
-            }
+            focus_win_keyboard(win);
             uint32_t ser = next_serial();
             if (c->mods_depressed != (uint32_t)modsDepressed || c->mods_locked != (uint32_t)modsLocked) {
                 c->mods_depressed = (uint32_t)modsDepressed;
@@ -2006,9 +4122,105 @@ Java_dev_archdroid_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winId,
                     wl_send_raw(c, i, 3, km.b, km.n, -1);
                 }
             }
-            client_flush(c);
-            if (c->out_len > 0 || c->out_nfds > 0 || c->dead) wake_server();
+            flush_or_wake(c);
         }
     }
     pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_archdroid_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclass cls, jbyteArray jUtf8) {
+    (void)cls;
+    uint8_t *cp = NULL;
+    size_t len = 0;
+    if (jUtf8) {
+        jsize n = (*env)->GetArrayLength(env, jUtf8);
+        if (n > 0) {
+            len = (size_t)n > MAX_CLIP_BYTES ? MAX_CLIP_BYTES : (size_t)n;
+            cp = malloc(len);
+            if (!cp) return;
+            (*env)->GetByteArrayRegion(env, jUtf8, 0, (jsize)len, (jbyte *)cp);
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    if (!g_running) { pthread_mutex_unlock(&g_lock); free(cp); return; }
+    cancel_client_selection_source();
+    clip_read_abort();
+    free(g_host_clip);
+    g_host_clip = cp;
+    g_host_clip_len = len;
+    g_sel.gen = next_serial();
+    g_host_clip_gen = g_sel.gen;
+    if (len > 0) {
+        g_sel.kind = 2;
+        g_sel.nmimes = (int)(sizeof(HOST_CLIP_MIMES) / sizeof(HOST_CLIP_MIMES[0]));
+        for (int i = 0; i < g_sel.nmimes; i++) snprintf(g_sel.mimes[i], MAX_MIME_LEN, "%s", HOST_CLIP_MIMES[i]);
+    } else {
+        g_sel.kind = 0;
+        g_sel.nmimes = 0;
+    }
+    broadcast_selection_to_focused();
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_archdroid_WaylandServer_nativeImeUpdate(JNIEnv *env, jclass cls, jint winId,
+                                                 jint delBefore, jint delAfter,
+                                                 jbyteArray jCommit, jbyteArray jPreedit,
+                                                 jint preeditCursor) {
+    (void)cls;
+    jbyte *cbuf = NULL, *pbuf = NULL;
+    size_t clen = 0, plen = 0;
+    if (jCommit) {
+        jsize n = (*env)->GetArrayLength(env, jCommit);
+        if (n > 0) { cbuf = (*env)->GetByteArrayElements(env, jCommit, NULL); clen = cbuf ? (size_t)n : 0; }
+    }
+    if (jPreedit) {
+        jsize n = (*env)->GetArrayLength(env, jPreedit);
+        if (n > 0) { pbuf = (*env)->GetByteArrayElements(env, jPreedit, NULL); plen = pbuf ? (size_t)n : 0; }
+    }
+
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type != OBJ_TEXT_INPUT || !c->objs[i].ptr) continue;
+                struct wl_text_input *ti = (struct wl_text_input *)c->objs[i].ptr;
+                if (ti->focused_surf != win->surf_id || !ti->enabled) continue;
+                if (delBefore > 0 || delAfter > 0) {
+                    struct msg_buf dm = {.n = 0};
+                    mb_u32(&dm, delBefore > 0 ? (uint32_t)delBefore : 0U);
+                    mb_u32(&dm, delAfter > 0 ? (uint32_t)delAfter : 0U);
+                    wl_send_raw(c, i, 4, dm.b, dm.n, -1); /* delete_surrounding_text */
+                }
+                if (clen > 0) {
+                    size_t off = 0;
+                    while (off < clen) {
+                        size_t chunk = utf8_clamp((const uint8_t *)cbuf + off, clen - off, 4000);
+                        send_ti_str(c, i, 3, (const uint8_t *)cbuf + off, chunk, 0, 0, 0); /* commit_string */
+                        off += chunk;
+                        if (off < clen) wl_send_raw(c, i, 5, &ti->serial, 4, -1); /* done */
+                    }
+                }
+                if (plen > 0) {
+                    size_t pl = utf8_clamp((const uint8_t *)pbuf, plen, 4000);
+                    int32_t cur = preeditCursor;
+                    if (cur < 0) cur = 0;
+                    if ((size_t)cur > pl) cur = (int32_t)pl;
+                    cur = (int32_t)utf8_clamp((const uint8_t *)pbuf, pl, (size_t)cur);
+                    send_ti_str(c, i, 2, (const uint8_t *)pbuf, pl, 1, cur, cur); /* preedit_string */
+                }
+                wl_send_raw(c, i, 5, &ti->serial, 4, -1); /* done */
+                break;
+            }
+            flush_or_wake(c);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    if (cbuf) (*env)->ReleaseByteArrayElements(env, jCommit, cbuf, JNI_ABORT);
+    if (pbuf) (*env)->ReleaseByteArrayElements(env, jPreedit, pbuf, JNI_ABORT);
 }

@@ -72,6 +72,8 @@ typedef struct ASurfaceTransaction ASurfaceTransaction;
 typedef struct ASurfaceTransactionStats ASurfaceTransactionStats;
 typedef void (*tx_on_complete_fn)(void *, ASurfaceTransactionStats *);
 static struct {
+    int ready;
+    void *and_lib;
     ASurfaceControl *(*createFromWindow)(ANativeWindow *, const char *);
     void (*release)(ASurfaceControl *);
     ASurfaceTransaction *(*txCreate)(void);
@@ -96,7 +98,6 @@ static struct {
     int logged_ubwc;
     void *hw_lib;
     void *vk_lib;
-    void *and_lib;
     struct hwvulkan_device_t *hdev;
     VkInstance inst;
     VkPhysicalDevice pd;
@@ -149,6 +150,7 @@ struct gpu_slot {
     VkImage img;
     VkDeviceMemory mem;
     uint32_t w, h;
+    int is_shm;
     VkCommandBuffer cmd;
     VkFence fence;
     VkSemaphore wait_src;
@@ -172,6 +174,11 @@ struct wlgpu_win {
     struct gpu_slot slots[GPU_SLOTS];
     int cur_slot;
     int next_slot;
+    int last_slot;
+    ARect last_sr;
+    int last_opaque;
+    int visible;
+    int32_t last_dx, last_dy, last_dw, last_dh, last_z;
 };
 
 struct tx_ctx {
@@ -230,10 +237,11 @@ static int format_supports_ubwc(PFN_vkGetPhysicalDeviceFormatProperties2 gfp2, V
 }
 
 static int load_sc_syms(void) {
-    g_vk.and_lib = dlopen("libandroid.so", RTLD_NOW);
-    if (!g_vk.and_lib) return 0;
+    if (g_sc.ready) return 1;
+    g_sc.and_lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!g_sc.and_lib) return 0;
 #define SC_SYM(field, name) do { \
-    *(void **)(&g_sc.field) = dlsym(g_vk.and_lib, name); \
+    *(void **)(&g_sc.field) = dlsym(g_sc.and_lib, name); \
     if (!g_sc.field) return 0; \
 } while (0)
     SC_SYM(createFromWindow,     "ASurfaceControl_createFromWindow");
@@ -250,9 +258,23 @@ static int load_sc_syms(void) {
     SC_SYM(txSetOnComplete,      "ASurfaceTransaction_setOnComplete");
     SC_SYM(statsGetPrevRelFence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
 #undef SC_SYM
-    *(void **)(&g_sc.txSetFrameRate) = dlsym(g_vk.and_lib, "ASurfaceTransaction_setFrameRate");
-    *(void **)(&g_sc.txSetFrameRateStrategy) = dlsym(g_vk.and_lib, "ASurfaceTransaction_setFrameRateWithChangeStrategy");
+    *(void **)(&g_sc.txSetFrameRate) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setFrameRate");
+    *(void **)(&g_sc.txSetFrameRateStrategy) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setFrameRateWithChangeStrategy");
+    g_sc.ready = 1;
     return 1;
+}
+
+static void vk_shutdown_only(void) {
+    if (g_vk.dev) {
+        if (g_vk.queue && g_vk.queueWaitIdle) g_vk.queueWaitIdle(g_vk.queue);
+        if (g_vk.pool && g_vk.destroyCommandPool) g_vk.destroyCommandPool(g_vk.dev, g_vk.pool, NULL);
+        if (g_vk.destroyDevice) g_vk.destroyDevice(g_vk.dev, NULL);
+    }
+    if (g_vk.inst && g_vk.destroyInstance) g_vk.destroyInstance(g_vk.inst, NULL);
+    if (g_vk.hdev && g_vk.hdev->common.close) g_vk.hdev->common.close(&g_vk.hdev->common);
+    if (g_vk.vk_lib) dlclose(g_vk.vk_lib);
+    if (g_vk.hw_lib) dlclose(g_vk.hw_lib);
+    memset(&g_vk, 0, sizeof(g_vk));
 }
 
 int wlgpu_init(void) {
@@ -267,7 +289,7 @@ int wlgpu_init(void) {
     g_vk.vk_lib = dlopen("libvulkan_freedreno.so", RTLD_NOW | RTLD_LOCAL);
     if (!g_vk.vk_lib) {
         LOGI("libvulkan_freedreno.so not loaded (%s); dmabuf disabled", dlerror());
-        wlgpu_shutdown();
+        vk_shutdown_only();
         return 0;
     }
 
@@ -278,7 +300,7 @@ int wlgpu_init(void) {
         if (!hmi || !hmi->methods || !hmi->methods->open ||
             hmi->methods->open(hmi, "vk0", (struct hw_device_t **)&g_vk.hdev) != 0 || !g_vk.hdev) {
             LOGW("Failed to open Turnip HAL HMI");
-            wlgpu_shutdown();
+            vk_shutdown_only();
             return 0;
         }
         gipa = g_vk.hdev->GetInstanceProcAddr;
@@ -289,7 +311,7 @@ int wlgpu_init(void) {
     VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai };
     if (!ci || ci(&ici, NULL, &g_vk.inst) != VK_SUCCESS) {
         LOGW("Turnip vkCreateInstance failed");
-        wlgpu_shutdown();
+        vk_shutdown_only();
         return 0;
     }
 
@@ -306,7 +328,7 @@ int wlgpu_init(void) {
     uint32_t nd = 0;
     if (!epd || epd(g_vk.inst, &nd, NULL) != VK_SUCCESS || nd == 0) {
         LOGW("Turnip found no physical devices");
-        wlgpu_shutdown();
+        vk_shutdown_only();
         return 0;
     }
     uint32_t one = 1;
@@ -361,13 +383,13 @@ int wlgpu_init(void) {
     }
     if (r != VK_SUCCESS) {
         LOGW("Turnip vkCreateDevice failed: %d", r);
-        wlgpu_shutdown();
+        vk_shutdown_only();
         return 0;
     }
 
 #define GD(field, name) do { \
     g_vk.field = (PFN_##name)gdpa(g_vk.dev, #name); \
-    if (!g_vk.field) { LOGW("Missing %s", #name); wlgpu_shutdown(); return 0; } \
+    if (!g_vk.field) { LOGW("Missing %s", #name); vk_shutdown_only(); return 0; } \
 } while (0)
     GD(destroyDevice, vkDestroyDevice);
     GD(getDeviceQueue, vkGetDeviceQueue);
@@ -410,7 +432,7 @@ int wlgpu_init(void) {
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
     };
     if (g_vk.createCommandPool(g_vk.dev, &cpci, NULL, &g_vk.pool) != VK_SUCCESS) {
-        wlgpu_shutdown();
+        vk_shutdown_only();
         return 0;
     }
 
@@ -425,6 +447,7 @@ int wlgpu_init(void) {
     return 1;
 }
 
+int wlgpu_has_sc(void) { return g_sc.ready; }
 int wlgpu_available(void) { return g_vk.ready; }
 int wlgpu_has_ubwc(void) { return g_vk.ready && g_vk.has_ubwc; }
 int wlgpu_has_sync_fd(void) { return g_vk.ready && g_vk.has_sync_fd; }
@@ -434,17 +457,8 @@ void wlgpu_wait_idle(void) {
 }
 
 void wlgpu_shutdown(void) {
-    if (g_vk.dev) {
-        if (g_vk.queue && g_vk.queueWaitIdle) g_vk.queueWaitIdle(g_vk.queue);
-        if (g_vk.pool && g_vk.destroyCommandPool) g_vk.destroyCommandPool(g_vk.dev, g_vk.pool, NULL);
-        if (g_vk.destroyDevice) g_vk.destroyDevice(g_vk.dev, NULL);
-    }
-    if (g_vk.inst && g_vk.destroyInstance) g_vk.destroyInstance(g_vk.inst, NULL);
-    if (g_vk.hdev && g_vk.hdev->common.close) g_vk.hdev->common.close(&g_vk.hdev->common);
-    if (g_vk.vk_lib) dlclose(g_vk.vk_lib);
-    if (g_vk.hw_lib) dlclose(g_vk.hw_lib);
-    if (g_vk.and_lib) dlclose(g_vk.and_lib);
-    memset(&g_vk, 0, sizeof(g_vk));
+    vk_shutdown_only();
+    if (g_sc.and_lib) dlclose(g_sc.and_lib);
     memset(&g_sc, 0, sizeof(g_sc));
 }
 
@@ -574,6 +588,7 @@ static void slot_free_ahb(struct gpu_slot *s) {
     }
     if (s->ahb) { AHardwareBuffer_release(s->ahb); s->ahb = NULL; }
     s->w = s->h = 0;
+    s->is_shm = 0;
 }
 
 static void slot_free_all(struct gpu_slot *s) {
@@ -618,7 +633,7 @@ static int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
         if (g_vk.createSemaphore(g_vk.dev, &sci, NULL, &s->wait_src) != VK_SUCCESS ||
             g_vk.createSemaphore(g_vk.dev, &sci, NULL, &s->wait_sf) != VK_SUCCESS) return 0;
     }
-    if (s->ahb && s->w == w && s->h == h) return 1;
+    if (s->ahb && !s->is_shm && s->w == w && s->h == h) return 1;
     slot_free_ahb(s);
     AHardwareBuffer_Desc desc = {
         .width = w, .height = h, .layers = 1,
@@ -663,7 +678,22 @@ static int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
         slot_free_ahb(s);
         return 0;
     }
-    s->w = w; s->h = h;
+    s->w = w; s->h = h; s->is_shm = 0;
+    return 1;
+}
+
+static int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h) {
+    if (s->ahb && s->is_shm && s->w == w && s->h == h) return 1;
+    slot_free_ahb(s);
+    AHardwareBuffer_Desc desc = {
+        .width = w, .height = h, .layers = 1,
+        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+        .usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                 AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                 AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
+    };
+    if (AHardwareBuffer_allocate(&desc, &s->ahb) != 0 || !s->ahb) return 0;
+    s->w = w; s->h = h; s->is_shm = 1;
     return 1;
 }
 
@@ -696,13 +726,13 @@ static void on_tx_complete(void *ctx, ASurfaceTransactionStats *stats) {
     if (rem == 0) win_finish_free(gw);
 }
 
-static int pick_slot(struct wlgpu_win *gw, int *out_sf_rel_fd) {
+static int pick_slot(struct wlgpu_win *gw, int prefer_reuse, int *out_sf_rel_fd) {
     int chosen = -1;
     pthread_mutex_lock(&gw->lock);
     for (int attempt = 0; attempt < 2 && chosen < 0; attempt++) {
         for (int pass = 0; pass < 2 && chosen < 0; pass++) {
             for (int k = 0; k < GPU_SLOTS; k++) {
-                int idx = (gw->next_slot + k) % GPU_SLOTS;
+                int idx = prefer_reuse ? k : ((gw->next_slot + k) % GPU_SLOTS);
                 if (gw->slots[idx].sf_busy) continue;
                 if (pass == 0 && !fd_is_ready(gw->slots[idx].blit_done_fd)) continue;
                 chosen = idx;
@@ -736,6 +766,7 @@ static struct wlgpu_win *win_alloc(void) {
     if (!gw) return NULL;
     gw->refs = 1;
     gw->cur_slot = -1;
+    gw->last_slot = -1;
     pthread_mutex_init(&gw->lock, NULL);
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
@@ -760,38 +791,94 @@ static int import_temp_sync_sem(VkSemaphore sem, int fd) {
     return g_vk.importSemaphoreFd(g_vk.dev, &isf) == VK_SUCCESS;
 }
 
-int wlgpu_present(struct wlgpu_win **winp, ANativeWindow *nw,
-                  int32_t phys_w, int32_t phys_h, float target_hz,
-                  int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                  struct wlgpu_buf *b, int *out_done_fd) {
+static int ensure_sc(struct wlgpu_win *gw, ANativeWindow *nw, const char *name) {
+    if (gw->parent_nw == nw && gw->sc) return 1;
+    wlgpu_win_detach(gw);
+    ASurfaceControl *nsc = g_sc.createFromWindow(nw, name);
+    if (!nsc) return 0;
+    pthread_mutex_lock(&gw->lock);
+    gw->sc = nsc;
+    gw->parent_nw = nw;
+    gw->detached = 0;
+    gw->applied_hz = 0.0f;
+    gw->cur_slot = -1;
+    pthread_mutex_unlock(&gw->lock);
+    return 1;
+}
+
+static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
+                           const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                           int32_t z_order, float target_hz) {
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    ARect dr = { dx, dy, dx + dw, dy + dh };
+    ASurfaceTransaction *tx = g_sc.txCreate();
+    g_sc.txSetBuffer(tx, gw->sc, gw->slots[slot_idx].ahb, acq_fd); /* ASurfaceTransaction owns acq_fd */
+    g_sc.txSetTransparency(tx, gw->sc, opaque ? 2 : 1);
+    g_sc.txSetGeometry(tx, gw->sc, sr, &dr, 0);
+    g_sc.txSetZOrder(tx, gw->sc, z_order);
+    g_sc.txSetVisibility(tx, gw->sc, 1);
+    if (target_hz > 0.0f && gw->applied_hz != target_hz) {
+        if (g_sc.txSetFrameRateStrategy) {
+            g_sc.txSetFrameRateStrategy(tx, gw->sc, target_hz, 0, 0);
+        } else if (g_sc.txSetFrameRate) {
+            g_sc.txSetFrameRate(tx, gw->sc, target_hz, 0);
+        }
+        gw->applied_hz = target_hz;
+    }
+
+    int prev = gw->cur_slot;
+    gw->cur_slot = slot_idx;
+    gw->last_slot = slot_idx;
+    gw->last_sr = *sr;
+    gw->last_opaque = opaque;
+    gw->visible = 1;
+    gw->last_dx = dx; gw->last_dy = dy; gw->last_dw = dw; gw->last_dh = dh; gw->last_z = z_order;
+    if (prev >= 0 && prev != slot_idx) {
+        struct tx_ctx *tc = malloc(sizeof(*tc));
+        if (tc) {
+            pthread_mutex_lock(&gw->lock);
+            gw->refs++;
+            tc->gw = gw;
+            tc->sc = gw->sc;
+            tc->gen = gw->sc_gen;
+            tc->slot_seq = gw->slots[prev].use_seq;
+            tc->prev_slot = prev;
+            pthread_mutex_unlock(&gw->lock);
+            g_sc.txSetOnComplete(tx, tc, on_tx_complete);
+        } else {
+            pthread_mutex_lock(&gw->lock);
+            gw->slots[prev].sf_busy = 0;
+            pthread_mutex_unlock(&gw->lock);
+        }
+    }
+    g_sc.txApply(tx);
+    g_sc.txDelete(tx);
+}
+
+int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z_order, float target_hz,
+                       int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                       struct wlgpu_buf *b, int *out_done_fd) {
     if (out_done_fd) *out_done_fd = -1;
-    if (!g_vk.ready || !winp || !nw || !b || phys_w <= 0 || phys_h <= 0) return 0;
+    if (!g_vk.ready || !g_sc.ready || !winp || !nw || !b || dw <= 0 || dh <= 0) return 0;
     if (!*winp) {
         *winp = win_alloc();
         if (!*winp) return 0;
     }
     struct wlgpu_win *gw = *winp;
-    if (gw->parent_nw != nw || !gw->sc) {
-        wlgpu_win_detach(gw);
-        ASurfaceControl *nsc = g_sc.createFromWindow(nw, "archdroid-wl-gpu");
-        if (!nsc) return 0;
-        pthread_mutex_lock(&gw->lock);
-        gw->sc = nsc;
-        gw->parent_nw = nw;
-        gw->detached = 0;
-        gw->applied_hz = 0.0f;
-        gw->cur_slot = -1;
-        pthread_mutex_unlock(&gw->lock);
-    }
+    if (!ensure_sc(gw, nw, "archdroid-wl-gpu")) return 0;
 
     int sf_rel_fd = -1;
-    int slot_idx = pick_slot(gw, &sf_rel_fd);
+    int slot_idx = pick_slot(gw, 0, &sf_rel_fd);
     struct gpu_slot *s = &gw->slots[slot_idx];
     /* Ensure this slot's previous command buffer / AHB blit finished before recording again */
     if (s->blit_done_fd >= 0) {
         wait_sync_fd(s->blit_done_fd, 200);
         close_fd_p(&s->blit_done_fd);
     }
+    if (gw->last_slot == slot_idx) gw->last_slot = -1;
     if (!slot_ensure(s, b->w, b->h)) {
         close_fd_p(&sf_rel_fd);
         pthread_mutex_lock(&gw->lock);
@@ -929,45 +1016,116 @@ int wlgpu_present(struct wlgpu_win **winp, ANativeWindow *nw,
             sr.left = sx; sr.top = sy; sr.right = rx; sr.bottom = ry;
         }
     }
-    ARect dr = { 0, 0, phys_w, phys_h };
-    ASurfaceTransaction *tx = g_sc.txCreate();
-    g_sc.txSetBuffer(tx, gw->sc, s->ahb, acq_fd); /* ASurfaceTransaction takes ownership of acq_fd */
-    g_sc.txSetTransparency(tx, gw->sc, b->opaque ? 2 : 1);
-    g_sc.txSetGeometry(tx, gw->sc, &sr, &dr, 0);
-    g_sc.txSetZOrder(tx, gw->sc, 1);
-    g_sc.txSetVisibility(tx, gw->sc, 1);
-    if (target_hz > 0.0f && gw->applied_hz != target_hz) {
-        if (g_sc.txSetFrameRateStrategy) {
-            g_sc.txSetFrameRateStrategy(tx, gw->sc, target_hz, 0, 0);
-        } else if (g_sc.txSetFrameRate) {
-            g_sc.txSetFrameRate(tx, gw->sc, target_hz, 0);
-        }
-        gw->applied_hz = target_hz;
-    }
+    commit_sc_slot(gw, slot_idx, acq_fd, b->opaque, &sr, dx, dy, dw, dh, z_order, target_hz);
+    return 1;
+}
 
-    int prev = gw->cur_slot;
-    gw->cur_slot = slot_idx;
-    if (prev >= 0 && prev != slot_idx) {
-        struct tx_ctx *tc = malloc(sizeof(*tc));
-        if (tc) {
-            pthread_mutex_lock(&gw->lock);
-            gw->refs++;
-            tc->gw = gw;
-            tc->sc = gw->sc;
-            tc->gen = gw->sc_gen;
-            tc->slot_seq = gw->slots[prev].use_seq;
-            tc->prev_slot = prev;
-            pthread_mutex_unlock(&gw->lock);
-            g_sc.txSetOnComplete(tx, tc, on_tx_complete);
-        } else {
-            pthread_mutex_lock(&gw->lock);
-            gw->slots[prev].sf_busy = 0;
-            pthread_mutex_unlock(&gw->lock);
+int wlgpu_present_shm(struct wlgpu_win **winp, ANativeWindow *nw,
+                      int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                      int32_t z_order, float target_hz, int opaque,
+                      const uint8_t *src_base, uint32_t src_stride,
+                      uint32_t bw, uint32_t bh,
+                      int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
+    if (!g_sc.ready || !winp || !nw || !src_base || bw == 0 || bh == 0 || dw <= 0 || dh <= 0) return 0;
+    int32_t cx = 0, cy = 0, rw = (int32_t)bw, rh = (int32_t)bh;
+    if (sw > 0 && sh > 0 && sx < (int32_t)bw && sy < (int32_t)bh) {
+        cx = sx > 0 ? sx : 0;
+        cy = sy > 0 ? sy : 0;
+        rw = (sx + sw < (int32_t)bw ? sx + sw : (int32_t)bw) - cx;
+        rh = (sy + sh < (int32_t)bh ? sy + sh : (int32_t)bh) - cy;
+        if (rw <= 0 || rh <= 0) { cx = cy = 0; rw = (int32_t)bw; rh = (int32_t)bh; }
+    }
+    if (!*winp) {
+        *winp = win_alloc();
+        if (!*winp) return 0;
+    }
+    struct wlgpu_win *gw = *winp;
+    if (!ensure_sc(gw, nw, "archdroid-wl-sub")) return 0;
+
+    int sf_rel_fd = -1;
+    int slot_idx = pick_slot(gw, 1, &sf_rel_fd);
+    struct gpu_slot *s = &gw->slots[slot_idx];
+    if (s->blit_done_fd >= 0) {
+        wait_sync_fd(s->blit_done_fd, 200);
+        close_fd_p(&s->blit_done_fd);
+    }
+    if (sf_rel_fd >= 0) {
+        wait_sync_fd(sf_rel_fd, 50);
+        close_fd_p(&sf_rel_fd);
+    }
+    if (gw->last_slot == slot_idx) gw->last_slot = -1;
+    if (!slot_ensure_shm(s, (uint32_t)rw, (uint32_t)rh)) {
+        pthread_mutex_lock(&gw->lock);
+        s->sf_busy = 0;
+        pthread_mutex_unlock(&gw->lock);
+        return 0;
+    }
+    void *bits = NULL;
+    if (AHardwareBuffer_lock(s->ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &bits) != 0 || !bits) {
+        pthread_mutex_lock(&gw->lock);
+        s->sf_busy = 0;
+        pthread_mutex_unlock(&gw->lock);
+        return 0;
+    }
+    AHardwareBuffer_Desc ad;
+    AHardwareBuffer_describe(s->ahb, &ad);
+    uint32_t cw = (uint32_t)rw < ad.width ? (uint32_t)rw : ad.width;
+    uint32_t ch = (uint32_t)rh < ad.height ? (uint32_t)rh : ad.height;
+    const uint8_t *sp = src_base + (size_t)cy * src_stride + (size_t)cx * 4;
+    uint32_t *dp = (uint32_t *)bits;
+    uint32_t alpha_or = opaque ? 0xFF000000U : 0U;
+    for (uint32_t y = 0; y < ch; y++) {
+        const uint32_t * restrict src = (const uint32_t *)(sp + (size_t)y * src_stride);
+        uint32_t * restrict dst = dp + (size_t)y * ad.stride;
+        for (uint32_t x = 0; x < cw; x++) {
+            uint32_t p = src[x];
+            dst[x] = (p & 0xFF00FF00U) | ((p & 0x00FF0000U) >> 16) | ((p & 0x000000FFU) << 16) | alpha_or;
         }
     }
+    AHardwareBuffer_unlock(s->ahb, NULL);
+    ARect sr = { 0, 0, rw, rh };
+    commit_sc_slot(gw, slot_idx, -1, opaque, &sr, dx, dy, dw, dh, z_order, target_hz);
+    return 1;
+}
+
+void wlgpu_win_set_rect(struct wlgpu_win *gw, ANativeWindow *nw,
+                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                        int32_t z_order, int visible) {
+    if (!gw || !g_sc.ready) return;
+    if (!visible || !nw || dw <= 0 || dh <= 0) {
+        if (gw->sc && gw->visible) {
+            ASurfaceTransaction *tx = g_sc.txCreate();
+            g_sc.txSetVisibility(tx, gw->sc, 0);
+            g_sc.txApply(tx);
+            g_sc.txDelete(tx);
+            gw->visible = 0;
+        }
+        return;
+    }
+    if (gw->parent_nw != nw || !gw->sc) {
+        if (gw->last_slot < 0 || !gw->slots[gw->last_slot].ahb) return;
+        if (!ensure_sc(gw, nw, "archdroid-wl-sub")) return;
+        int ls = gw->last_slot;
+        int acq = gw->slots[ls].blit_done_fd >= 0 ? fcntl(gw->slots[ls].blit_done_fd, F_DUPFD_CLOEXEC, 0) : -1;
+        pthread_mutex_lock(&gw->lock);
+        gw->slots[ls].sf_busy = 1;
+        gw->slots[ls].use_seq++;
+        pthread_mutex_unlock(&gw->lock);
+        ARect sr = gw->last_sr;
+        commit_sc_slot(gw, ls, acq, gw->last_opaque, &sr, dx, dy, dw, dh, z_order, 0.0f);
+        return;
+    }
+    if (gw->visible && gw->last_dx == dx && gw->last_dy == dy &&
+        gw->last_dw == dw && gw->last_dh == dh && gw->last_z == z_order) return;
+    ARect dr = { dx, dy, dx + dw, dy + dh };
+    ASurfaceTransaction *tx = g_sc.txCreate();
+    g_sc.txSetGeometry(tx, gw->sc, &gw->last_sr, &dr, 0);
+    g_sc.txSetZOrder(tx, gw->sc, z_order);
+    g_sc.txSetVisibility(tx, gw->sc, 1);
     g_sc.txApply(tx);
     g_sc.txDelete(tx);
-    return 1;
+    gw->visible = 1;
+    gw->last_dx = dx; gw->last_dy = dy; gw->last_dw = dw; gw->last_dh = dh; gw->last_z = z_order;
 }
 
 void wlgpu_win_detach(struct wlgpu_win *gw) {
@@ -979,6 +1137,7 @@ void wlgpu_win_detach(struct wlgpu_win *gw) {
     gw->detached = 1;
     gw->sc_gen++;
     gw->cur_slot = -1;
+    gw->visible = 0;
     gw->applied_hz = 0.0f;
     for (int i = 0; i < GPU_SLOTS; i++) {
         gw->slots[i].sf_busy = 0;
@@ -1004,6 +1163,7 @@ void wlgpu_win_destroy(struct wlgpu_win **winp) {
     pthread_mutex_lock(&gw->lock);
     gw->destroyed = 1;
     pthread_mutex_unlock(&gw->lock);
+    gw->last_slot = -1;
     for (int i = 0; i < GPU_SLOTS; i++) slot_free_all(&gw->slots[i]);
     pthread_mutex_lock(&gw->lock);
     int rem = --gw->refs;

@@ -5,6 +5,9 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -18,6 +21,7 @@ import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Rootless Wayland bridge coordinating libwlbridge.so with one WaylandActivity per xdg_toplevel.
@@ -28,6 +32,7 @@ final class WaylandServer {
     private static final int BAL_NOTIF_BASE = 2000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final SparseArray<WindowEntry> WINDOWS = new SparseArray<>();
+    private static final SparseArray<Integer> POPUP_WIN = new SparseArray<>();
 
     private static Context appCtx;
     private static WeakReference<Activity> foregroundRef = new WeakReference<>(null);
@@ -35,6 +40,13 @@ final class WaylandServer {
     private static volatile float targetRefreshHz = 60f;
     private static volatile int preferredModeId = 0;
     private static volatile boolean started = false;
+
+    private static ClipboardManager.OnPrimaryClipChangedListener clipListener;
+    private static boolean settingClip = false;
+    private static long lastWrittenClipTs = -1L;
+    private static String lastWrittenClipText = null;
+    private static long lastSeenClipTs = -1L;
+    private static String lastSeenClipText = null;
 
     static {
         System.loadLibrary("wlbridge");
@@ -46,6 +58,9 @@ final class WaylandServer {
         WaylandActivity activity;
         boolean vsyncPending;
         boolean pendingBal;
+        int imeState;
+        int imeHint;
+        int imePurpose;
 
         WindowEntry(int winId, String title) {
             this.winId = winId;
@@ -134,6 +149,25 @@ final class WaylandServer {
         targetRefreshHz = bestHz;
         preferredModeId = modeId;
         started = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz);
+        if (started) {
+            MAIN.post(() -> {
+                if (!started || appCtx == null || clipListener != null) return;
+                try {
+                    ClipboardManager cm = (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        clipListener = () -> {
+                            Activity fg = foregroundRef.get();
+                            if (fg instanceof WaylandActivity && fg.hasWindowFocus()) {
+                                syncClipboardFromAndroid(fg);
+                            }
+                        };
+                        cm.addPrimaryClipChangedListener(clipListener);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Clipboard listener registration failed: " + t);
+                }
+            });
+        }
         return started;
     }
 
@@ -142,6 +176,18 @@ final class WaylandServer {
         started = false;
         nativeStop();
         MAIN.post(() -> {
+            if (clipListener != null && appCtx != null) {
+                try {
+                    ClipboardManager cm = (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.removePrimaryClipChangedListener(clipListener);
+                } catch (Throwable ignored) {}
+            }
+            clipListener = null;
+            lastWrittenClipTs = -1L;
+            lastWrittenClipText = null;
+            lastSeenClipTs = -1L;
+            lastSeenClipText = null;
+            POPUP_WIN.clear();
             for (int i = 0; i < WINDOWS.size(); i++) {
                 WindowEntry e = WINDOWS.valueAt(i);
                 cancelBalNotif(e.winId);
@@ -161,6 +207,7 @@ final class WaylandServer {
             e.vsyncPending = false;
             act.scheduleVsync();
         }
+        if (e.imeState != 0) act.onImeState(e.imeState, e.imeHint, e.imePurpose);
         return e.title;
     }
 
@@ -190,16 +237,54 @@ final class WaylandServer {
         nativeVsync(winId, timeMs);
     }
 
-    static void pointer(int winId, int kind, int timeMs, float x, float y, int arg) {
-        nativePointer(winId, kind, timeMs, x, y, arg);
+    static void pointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg) {
+        nativePointer(winId, popupId, kind, timeMs, x, y, arg);
     }
 
-    static void touch(int winId, int kind, int timeMs, int pid, float x, float y) {
-        nativeTouch(winId, kind, timeMs, pid, x, y);
+    static void touch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y) {
+        nativeTouch(winId, popupId, kind, timeMs, pid, x, y);
     }
 
     static void key(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked) {
         nativeKey(winId, timeMs, evdevKey, state, modsDepressed, modsLocked);
+    }
+
+    static void attachPopupSurface(int popupId, Surface surface, int w, int h) {
+        nativeAttachPopupSurface(popupId, surface, w, h);
+    }
+
+    static void detachPopupSurface(int popupId) {
+        nativeDetachPopupSurface(popupId);
+    }
+
+    static boolean dismissPopups(int winId) {
+        return nativeDismissPopups(winId);
+    }
+
+    static void imeUpdate(int winId, int delBefore, int delAfter,
+                          byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor) {
+        nativeImeUpdate(winId, delBefore, delAfter, commitUtf8, preeditUtf8, preeditCursor);
+    }
+
+    static void syncClipboardFromAndroid(Context ctx) {
+        if (!started || ctx == null || settingClip) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return;
+            ClipData cd = cm.getPrimaryClip();
+            if (cd == null || cd.getItemCount() == 0) return; /* Android 10+ returns null when unfocused */
+            ClipDescription desc = cd.getDescription();
+            long ts = desc != null ? desc.getTimestamp() : -1L;
+            CharSequence cs = cd.getItemAt(0).coerceToText(ctx);
+            String text = cs != null ? cs.toString() : "";
+            if (text.equals(lastWrittenClipText) && (ts <= 0L || ts == lastWrittenClipTs)) return;
+            if (text.equals(lastSeenClipText) && (ts <= 0L || ts == lastSeenClipTs)) return;
+            lastSeenClipTs = ts;
+            lastSeenClipText = text;
+            nativeSetHostClipboard(text.isEmpty() ? null : text.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            Log.w(TAG, "getPrimaryClip failed: " + t);
+        }
     }
 
     /* --- Called from native libwlbridge.so --- */
@@ -215,6 +300,8 @@ final class WaylandServer {
     private static void launchWindow(Activity fg, WindowEntry e) {
         Context ctx = appCtx;
         if (ctx == null) return;
+        /* Sync Android clipboard while fg holds focus so one-shot clients (e.g. wl-paste) see fresh text on first selection */
+        syncClipboardFromAndroid(fg);
         Intent intent = buildWindowIntent(ctx, e.winId);
         try {
             fg.startActivity(intent);
@@ -311,15 +398,93 @@ final class WaylandServer {
         });
     }
 
+    static void onPopupOpen(int popupId, int winId, int x, int y, int w, int h) {
+        MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e == null || e.activity == null) return;
+            POPUP_WIN.put(popupId, winId);
+            e.activity.openPopup(popupId, x, y, w, h);
+        });
+    }
+
+    static void onPopupClose(int popupId) {
+        MAIN.post(() -> {
+            Integer wid = POPUP_WIN.get(popupId);
+            POPUP_WIN.remove(popupId);
+            if (wid == null) return;
+            WindowEntry e = WINDOWS.get(wid);
+            if (e != null && e.activity != null) e.activity.closePopup(popupId);
+        });
+    }
+
+    static void onPopupUpdate(int popupId, int x, int y, int w, int h) {
+        MAIN.post(() -> {
+            Integer wid = POPUP_WIN.get(popupId);
+            if (wid == null) return;
+            WindowEntry e = WINDOWS.get(wid);
+            if (e != null && e.activity != null) e.activity.updatePopup(popupId, x, y, w, h);
+        });
+    }
+
+    static void onGuestClipboard(byte[] utf8) {
+        MAIN.post(() -> {
+            if (!started || utf8 == null || utf8.length == 0 || appCtx == null) return;
+            String text = new String(utf8, StandardCharsets.UTF_8);
+            try {
+                ClipboardManager cm = (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null) return;
+                settingClip = true;
+                try {
+                    lastWrittenClipText = text;
+                    cm.setPrimaryClip(ClipData.newPlainText("ArchDroid", text));
+                    ClipDescription desc = cm.getPrimaryClipDescription();
+                    lastWrittenClipTs = desc != null ? desc.getTimestamp() : -1L;
+                    lastSeenClipTs = lastWrittenClipTs;
+                    lastSeenClipText = text;
+                } finally {
+                    settingClip = false;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "setPrimaryClip failed: " + t);
+            }
+        });
+    }
+
+    static void onImeState(int winId, int state, int hint, int purpose) {
+        MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e == null) return;
+            e.imeState = state == 0 ? 0 : 1;
+            e.imeHint = hint;
+            e.imePurpose = purpose;
+            if (e.activity != null) e.activity.onImeState(state, hint, purpose);
+        });
+    }
+
+    static void onImeSurrounding(int winId, byte[] utf8, int cursorByte, int anchorByte, int cause) {
+        MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e != null && e.activity != null) {
+                e.activity.onImeSurrounding(utf8, cursorByte, anchorByte, cause);
+            }
+        });
+    }
+
     private static native int nativeGpuStatus();
     private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native void nativeStop();
     private static native boolean nativeAttachSurface(int winId, Surface surface, int w, int h, int scale120);
     private static native void nativeDetachSurface(int winId);
+    private static native boolean nativeAttachPopupSurface(int popupId, Surface surface, int w, int h);
+    private static native void nativeDetachPopupSurface(int popupId);
+    private static native boolean nativeDismissPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);
     private static native void nativeRequestClose(int winId);
     private static native void nativeVsync(int winId, int timeMs);
-    private static native void nativePointer(int winId, int kind, int timeMs, float x, float y, int arg);
-    private static native void nativeTouch(int winId, int kind, int timeMs, int pid, float x, float y);
+    private static native void nativePointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg);
+    private static native void nativeTouch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y);
     private static native void nativeKey(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked);
+    private static native void nativeSetHostClipboard(byte[] utf8);
+    private static native void nativeImeUpdate(int winId, int delBefore, int delAfter,
+                                               byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor);
 }

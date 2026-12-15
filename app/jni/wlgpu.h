@@ -10,10 +10,11 @@
 struct wlgpu_buf;
 struct wlgpu_win;
 
-/* Try to initialize host Turnip Vulkan ICD + ASurfaceControl (API 29+). Returns 1 if ready. */
+/* Load ASurfaceControl (API 29+) and try to init host Turnip Vulkan ICD. Returns 1 if Vulkan is ready. */
 int wlgpu_init(void);
 void wlgpu_shutdown(void);
 void wlgpu_wait_idle(void);
+int wlgpu_has_sc(void);
 int wlgpu_available(void);
 int wlgpu_has_ubwc(void);
 int wlgpu_has_sync_fd(void);
@@ -25,13 +26,28 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
 void wlgpu_free_dmabuf(struct wlgpu_buf *b);
 
 /* Blit imported dmabuf (optional src crop when sw>0 && sh>0) into a pooled AHardwareBuffer
- * and present via child ASurfaceControl. When async sync_fd is active and the blit is still
- * in flight, *out_done_fd receives a sync_file fd (caller closes) signaling read completion;
- * otherwise *out_done_fd is set to -1. */
-int wlgpu_present(struct wlgpu_win **winp, ANativeWindow *nw,
-                  int32_t phys_w, int32_t phys_h, float target_hz,
-                  int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                  struct wlgpu_buf *b, int *out_done_fd);
+ * and present via child ASurfaceControl at (dx,dy,dw,dh) with relative z_order.
+ * When async sync_fd is active and the blit is still in flight, *out_done_fd receives a
+ * sync_file fd (caller closes) signaling read completion; otherwise *out_done_fd is -1. */
+int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z_order, float target_hz,
+                       int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                       struct wlgpu_buf *b, int *out_done_fd);
+
+/* Upload a wl_shm ARGB8888/XRGB8888 buffer (optional src crop) to a child ASurfaceControl.
+ * Works on API 29+ even when Turnip Vulkan is unavailable (for wl_subsurface layers). */
+int wlgpu_present_shm(struct wlgpu_win **winp, ANativeWindow *nw,
+                      int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                      int32_t z_order, float target_hz, int opaque,
+                      const uint8_t *src_base, uint32_t src_stride,
+                      uint32_t bw, uint32_t bh,
+                      int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+
+/* Update geometry, z-order, and visibility of an existing layer (reattaches last buffer if nw changed). */
+void wlgpu_win_set_rect(struct wlgpu_win *w, ANativeWindow *nw,
+                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                        int32_t z_order, int visible);
 void wlgpu_win_detach(struct wlgpu_win *w);
 void wlgpu_win_destroy(struct wlgpu_win **winp);
 
