@@ -70,6 +70,9 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef __NR_fchmodat2
 #define __NR_fchmodat2 452
 #endif
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
 #ifndef SYS_seccomp
 #define SYS_seccomp __NR_seccomp
 #endif
@@ -83,6 +86,30 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define GUEST_STACK_SIZE (8UL * 1024UL * 1024UL)
 
 static uintptr_t g_page_size = 4096UL;
+
+#define K_TCGETS   0x5401U
+#define K_TCSETS   0x5402U
+#define K_TCSETSW  0x5403U
+#define K_TCSETSF  0x5404U
+#define K_TCGETS2  0x802c542aU
+#define K_TCSETS2  0x402c542bU
+#define K_TCSETSW2 0x402c542cU
+#define K_TCSETSF2 0x402c542dU
+
+struct k_termios {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    uint8_t  c_line;
+    uint8_t  c_cc[19];
+};
+
+struct k_termios2 {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    uint8_t  c_line;
+    uint8_t  c_cc[19];
+    uint32_t c_ispeed, c_ospeed;
+};
+_Static_assert(sizeof(struct k_termios) == 36 && sizeof(struct k_termios2) == 44,
+               "termios/termios2 size mismatch");
 
 struct k_timespec {
     long tv_sec;
@@ -118,10 +145,22 @@ extern char __executable_start[] __attribute__((visibility("hidden")));
 extern char _etext[] __attribute__((visibility("hidden")));
 extern char _end[] __attribute__((visibility("hidden")));
 
+#define MAX_BINDS 16
+
+struct bind_mount {
+    char host[PATH_MAX_LEN];
+    size_t host_len;
+    char guest[PATH_MAX_LEN];
+    size_t guest_len;
+};
+
 static char g_rootfs[PATH_MAX_LEN];
 static size_t g_rootfs_len;
+static struct bind_mount g_binds[MAX_BINDS];
+static int g_nbinds;
 static char g_guest_exe[PATH_MAX_LEN];
 static int g_fake_root = 1;
+static int g_tcgets2_denied;
 static uint32_t g_real_uid;
 static uint32_t g_real_gid;
 static volatile int g_exec_lock;
@@ -359,7 +398,27 @@ static long pread_all(int fd, void *buf, size_t n, uint64_t off) {
 
 /* --- Path virtualization (virtual root + symlink loop + host /proc,/dev,/sys) --- */
 
+static int path_prefix_match(const char *path, const char *pfx, size_t pfx_len) {
+    if (pfx_len == 0) return 0;
+    if (pfx_len == 1 && pfx[0] == '/') return path[0] == '/';
+    return c_strncmp(path, pfx, pfx_len) == 0 && (path[pfx_len] == '\0' || path[pfx_len] == '/');
+}
+
+static int find_bind_by_guest(const char *vpath) {
+    int best = -1;
+    size_t best_len = 0;
+    for (int i = 0; i < g_nbinds; i++) {
+        if (g_binds[i].guest_len > best_len &&
+            path_prefix_match(vpath, g_binds[i].guest, g_binds[i].guest_len)) {
+            best = i;
+            best_len = g_binds[i].guest_len;
+        }
+    }
+    return best;
+}
+
 static int is_host_passthrough(const char *vpath) {
+    if (find_bind_by_guest(vpath) >= 0) return 0;
     if (c_strcmp(vpath, "/proc") == 0 || c_strncmp(vpath, "/proc/", 6) == 0) return 1;
     if (c_strcmp(vpath, "/sys") == 0 || c_strncmp(vpath, "/sys/", 5) == 0) return 1;
     if (c_strcmp(vpath, "/dev/shm") == 0 || c_strncmp(vpath, "/dev/shm/", 9) == 0) return 0;
@@ -368,25 +427,66 @@ static int is_host_passthrough(const char *vpath) {
 }
 
 static int strip_rootfs_prefix(const char *host, char *out, size_t out_sz) {
-    if (c_strncmp(host, g_rootfs, g_rootfs_len) == 0) {
-        const char *rest = host + g_rootfs_len;
+    /* Pick the longest matching host prefix among bind mounts and rootfs */
+    int best_bind = -1;
+    size_t best_len = 0;
+    for (int i = 0; i < g_nbinds; i++) {
+        if (g_binds[i].host_len > best_len &&
+            path_prefix_match(host, g_binds[i].host, g_binds[i].host_len)) {
+            best_bind = i;
+            best_len = g_binds[i].host_len;
+        }
+    }
+    if (best_bind >= 0 && best_len >= g_rootfs_len) {
+        const char *rest = host + g_binds[best_bind].host_len;
+        if (*rest == '/' && g_binds[best_bind].host_len == 1) rest = host;
+        size_t rlen = c_strlen(rest);
+        if (g_binds[best_bind].guest_len + rlen + 1 > out_sz) return -ERANGE;
+        memcpy(out, g_binds[best_bind].guest, g_binds[best_bind].guest_len);
+        memcpy(out + g_binds[best_bind].guest_len, rest, rlen + 1);
+        return 1;
+    }
+    if (path_prefix_match(host, g_rootfs, g_rootfs_len)) {
+        const char *rest = (g_rootfs_len == 1) ? host : (host + g_rootfs_len);
         if (*rest == '\0') {
             if (out_sz < 2) return -ERANGE;
             out[0] = '/';
             out[1] = '\0';
             return 1;
         }
-        if (*rest == '/') {
-            size_t len = c_strlen(rest);
-            if (len + 1 > out_sz) return -ERANGE;
-            memcpy(out, rest, len + 1);
-            return 1;
-        }
+        size_t len = c_strlen(rest);
+        if (len + 1 > out_sz) return -ERANGE;
+        memcpy(out, rest, len + 1);
+        return 1;
+    }
+    if (best_bind >= 0) {
+        const char *rest = host + g_binds[best_bind].host_len;
+        if (g_binds[best_bind].host_len == 1) rest = host;
+        size_t rlen = c_strlen(rest);
+        if (g_binds[best_bind].guest_len + rlen + 1 > out_sz) return -ERANGE;
+        memcpy(out, g_binds[best_bind].guest, g_binds[best_bind].guest_len);
+        memcpy(out + g_binds[best_bind].guest_len, rest, rlen + 1);
+        return 1;
     }
     return 0;
 }
 
 static int build_host_from_vpath(const char *vpath, char *out, size_t out_sz) {
+    int bi = find_bind_by_guest(vpath);
+    if (bi >= 0) {
+        const char *rest = vpath + g_binds[bi].guest_len;
+        size_t hlen = g_binds[bi].host_len;
+        size_t rlen = c_strlen(rest);
+        if (hlen == 1 && g_binds[bi].host[0] == '/' && rlen > 0) {
+            if (rlen + 1 > out_sz) return -ENAMETOOLONG;
+            memcpy(out, rest, rlen + 1);
+            return 0;
+        }
+        if (hlen + rlen + 1 > out_sz) return -ENAMETOOLONG;
+        memcpy(out, g_binds[bi].host, hlen);
+        memcpy(out + hlen, rest, rlen + 1);
+        return 0;
+    }
     size_t vlen = c_strlen(vpath);
     if (is_host_passthrough(vpath)) {
         if (vlen + 1 > out_sz) return -ENAMETOOLONG;
@@ -1566,6 +1666,34 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_bind:
         ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3);
         break;
+    case __NR_ioctl: {
+        uint32_t cmd = (uint32_t)a2;
+        ret = g_tcgets2_denied ? -EACCES : sc3(__NR_ioctl, a1, a2, a3);
+        /* Android SELinux untrusted_app ioctl xperm allows TCGETS/TCSETS* but denies TCGETS2/TCSETS*2 (glibc 2.42+) */
+        if ((ret == -EACCES || ret == -EPERM) && a3 != 0) {
+            g_tcgets2_denied = 1;
+            if (cmd == K_TCGETS2) {
+                struct k_termios2 t2;
+                memset(&t2, 0, sizeof(t2));
+                ret = sc3(__NR_ioctl, a1, K_TCGETS, (long)&t2);
+                if (ret == 0) {
+                    t2.c_ispeed = 38400;
+                    t2.c_ospeed = 38400;
+                    memcpy((void *)a3, &t2, sizeof(t2));
+                }
+            } else if (cmd == K_TCSETS2 || cmd == K_TCSETSW2 || cmd == K_TCSETSF2) {
+                uint32_t legacy = (cmd == K_TCSETS2) ? K_TCSETS :
+                                  (cmd == K_TCSETSW2) ? K_TCSETSW : K_TCSETSF;
+                struct k_termios tio;
+                memcpy(&tio, (const void *)a3, sizeof(tio));
+                if ((tio.c_cflag & 0010017U) == 0010000U) {
+                    tio.c_cflag = (tio.c_cflag & ~0010017U) | 0000017U;
+                }
+                ret = sc3(__NR_ioctl, a1, legacy, (long)&tio);
+            }
+        }
+        break;
+    }
 
     /* --- Process / Exec / Signals --- */
     case __NR_execve:
@@ -1624,6 +1752,11 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         if (a1 == SIGSYS) {
             if (a3) memset((void *)a3, 0, sizeof(struct k_sigaction));
             ret = 0;
+        } else if (a2 && a4 == 8) {
+            struct k_sigaction act;
+            memcpy(&act, (const void *)a2, sizeof(act));
+            act.sa_mask &= ~(1ULL << (SIGSYS - 1));
+            ret = sc4(__NR_rt_sigaction, a1, (long)&act, a3, a4);
         } else {
             ret = sc4(__NR_rt_sigaction, a1, a2, a3, a4);
         }
@@ -1694,7 +1827,12 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = -ENOSYS;
         break;
 
-    /* --- Legacy x86_64 syscalls trapped by Android Zygote seccomp -> modern equivalents --- */
+    /* --- Legacy syscalls trapped by Android Zygote seccomp -> modern equivalents --- */
+#ifdef __NR_accept
+    case __NR_accept:
+        ret = sc4(__NR_accept4, a1, a2, a3, 0);
+        break;
+#endif
 #ifdef __NR_fork
     case __NR_fork:
         ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
@@ -1996,6 +2134,16 @@ static void install_seccomp_and_sigsys(void) {
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
 
+    /* Trap ioctl only for TCGETS2/TCSETS*2 (glibc 2.42+ isatty/tcgetattr blocked by Android SELinux) */
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ioctl, 0, 7);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCGETS2, 4, 0);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETS2, 3, 0);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSW2, 2, 0);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSF2, 1, 0);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+
     /* Re-load nr not needed: falls through only when nr != __NR_clone */
     size_t tcount = sizeof(trapped) / sizeof(trapped[0]);
     for (size_t i = 0; i < tcount; i++) {
@@ -2094,9 +2242,9 @@ static void __attribute__((noreturn)) enter_guest(uintptr_t entry, uintptr_t sp)
     __builtin_unreachable();
 }
 
-static void canonicalize_rootfs(const char *arg) {
-    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)arg, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
-    if (fd < 0) die("cannot open rootfs directory", fd);
+static long canonicalize_path(const char *arg, int open_flags, char *out, size_t out_sz) {
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)arg, open_flags | O_CLOEXEC, 0);
+    if (fd < 0) return fd;
 
     char fd_path[64];
     const char *pfx = "/proc/self/fd/";
@@ -2111,12 +2259,53 @@ static void canonicalize_rootfs(const char *arg) {
     while (ri--) fd_path[pos++] = rev[ri];
     fd_path[pos] = '\0';
 
-    long r = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)g_rootfs, sizeof(g_rootfs) - 1);
+    long r = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)out, (long)(out_sz - 1));
     sc1(__NR_close, fd);
-    if (r <= 0) die("cannot resolve rootfs path", r);
-    while (r > 1 && g_rootfs[r - 1] == '/') r--;
-    g_rootfs[r] = '\0';
-    g_rootfs_len = (size_t)r;
+    if (r <= 0) return r < 0 ? r : -ENOENT;
+    while (r > 1 && out[r - 1] == '/') r--;
+    out[r] = '\0';
+    return r;
+}
+
+static void add_bind_mount(const char *spec) {
+    if (g_nbinds >= MAX_BINDS) die("too many -b bind mounts (max 16)", 0);
+    const char *colon = spec;
+    while (*colon && *colon != ':') colon++;
+    char host_raw[PATH_MAX_LEN];
+    const char *guest_raw;
+    if (*colon == ':') {
+        size_t hl = (size_t)(colon - spec);
+        if (hl == 0 || hl >= sizeof(host_raw)) die("invalid -b host path", 0);
+        memcpy(host_raw, spec, hl);
+        host_raw[hl] = '\0';
+        guest_raw = colon + 1;
+    } else {
+        size_t hl = c_strlen(spec);
+        if (hl == 0 || hl >= sizeof(host_raw)) die("invalid -b path", 0);
+        memcpy(host_raw, spec, hl + 1);
+        guest_raw = spec;
+    }
+    size_t gl = c_strlen(guest_raw);
+    if (gl == 0 || guest_raw[0] != '/' || gl >= PATH_MAX_LEN) die("invalid -b guest path (must be absolute)", 0);
+    while (gl > 1 && guest_raw[gl - 1] == '/') gl--;
+    if (gl == 1) die("invalid -b guest path (cannot bind /)", 0);
+
+    struct bind_mount *bm = &g_binds[g_nbinds];
+    long r = canonicalize_path(host_raw, O_PATH, bm->host, sizeof(bm->host));
+    if (r > 0) {
+        bm->host_len = (size_t)r;
+    } else {
+        /* Host target may not exist or lack permission yet (e.g. /sdcard before grant); keep raw path */
+        size_t hl = c_strlen(host_raw);
+        while (hl > 1 && host_raw[hl - 1] == '/') hl--;
+        memcpy(bm->host, host_raw, hl);
+        bm->host[hl] = '\0';
+        bm->host_len = hl;
+    }
+    memcpy(bm->guest, guest_raw, gl);
+    bm->guest[gl] = '\0';
+    bm->guest_len = gl;
+    g_nbinds++;
 }
 
 void c_main(unsigned long *init_sp) {
@@ -2132,12 +2321,22 @@ void c_main(unsigned long *init_sp) {
     }
 
     int argi = 1;
-    if (argi < argc && c_strcmp(argv[argi], "--no-fake-root") == 0) {
-        g_fake_root = 0;
-        argi++;
+    while (argi < argc && argv[argi][0] == '-') {
+        if (c_strcmp(argv[argi], "--no-fake-root") == 0) {
+            g_fake_root = 0;
+            argi++;
+        } else if (c_strcmp(argv[argi], "-b") == 0 && argi + 1 < argc) {
+            add_bind_mount(argv[argi + 1]);
+            argi += 2;
+        } else if (c_strcmp(argv[argi], "--") == 0) {
+            argi++;
+            break;
+        } else {
+            break;
+        }
     }
     if (argc - argi < 2) {
-        write_str(2, "usage: lkernel [--no-fake-root] <rootfs_dir> <guest_cmd> [args...]\n");
+        write_str(2, "usage: lkernel [--no-fake-root] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]\n");
         sc1(__NR_exit_group, 2);
     }
 
@@ -2154,7 +2353,9 @@ void c_main(unsigned long *init_sp) {
     if (arena < 0 && arena > -4096) die("mmap host arena failed", arena);
     g_host_arena = (uint8_t *)arena;
 
-    canonicalize_rootfs(argv[argi]);
+    long rr = canonicalize_path(argv[argi], O_RDONLY | O_DIRECTORY, g_rootfs, sizeof(g_rootfs));
+    if (rr <= 0) die("cannot open rootfs directory", rr);
+    g_rootfs_len = (size_t)rr;
     long cr = sc1(__NR_chdir, (long)g_rootfs);
     if (cr < 0) die("chdir(rootfs) failed", cr);
 

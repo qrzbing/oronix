@@ -92,7 +92,7 @@ public final class LinuxService extends Service {
         try {
             Distro.syncRuntimeConfig(this, distroId, new File(rootfs));
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
-            int[] res = PtyBridge.spawn(lkernel, rootfs, shell, 80, 24);
+            int[] res = PtyBridge.spawn(lkernel, rootfs, shell, Distro.getBinds(this), 80, 24);
             if (res == null || res.length < 2 || res[0] < 0) {
                 throw new RuntimeException("PtyBridge.spawn failed for " + lkernel);
             }

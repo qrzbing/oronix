@@ -5,8 +5,10 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -70,7 +72,7 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
         resetBtn.setOnClickListener(v -> confirmReset());
         topBar.addView(resetBtn, marginParams(dp(4), 0, 0, 0));
 
-        Button cfgBtn = makeButton("Src", "#30363d");
+        Button cfgBtn = makeButton("Cfg", "#30363d");
         cfgBtn.setOnClickListener(v -> showMirrorDialog());
         topBar.addView(cfgBtn, marginParams(dp(4), 0, 0, 0));
 
@@ -323,12 +325,26 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
         uEdit.setText(customTarUrl);
         box.addView(uEdit);
 
-        new AlertDialog.Builder(this)
-            .setTitle("Mirror & Proxy")
-            .setView(box)
-            .setPositiveButton("Save", (dlg, w) -> {
+        TextView bLabel = new TextView(this);
+        bLabel.setText("\nBind mounts (host:guest, one per line; takes effect on next Start):");
+        box.addView(bLabel);
+
+        EditText bEdit = new EditText(this);
+        bEdit.setHint(Distro.defaultBinds());
+        bEdit.setMinLines(2);
+        bEdit.setMaxLines(5);
+        bEdit.setText(Distro.getBindsRaw(this));
+        box.addView(bEdit);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+
+        AlertDialog.Builder dlg = new AlertDialog.Builder(this)
+            .setTitle("Mirror, Proxy & Bind Mounts")
+            .setView(sv)
+            .setPositiveButton("Save", (d0, w) -> {
                 String chosen = mirrorKeys[Math.max(0, mSpin.getSelectedItemPosition())];
-                Distro.saveConfig(this, chosen, pEdit.getText().toString());
+                Distro.saveConfig(this, chosen, pEdit.getText().toString(), bEdit.getText().toString());
                 customTarUrl = uEdit.getText().toString().trim();
                 Distro d = selectedDistro();
                 if (d != null && d.isInstalled(this)) {
@@ -336,8 +352,16 @@ public final class MainActivity extends Activity implements LinuxService.StateLi
                 }
                 refreshControls();
             })
-            .setNegativeButton("Cancel", null)
-            .show();
+            .setNegativeButton("Cancel", null);
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            dlg.setNeutralButton("Storage Access", (d0, w) -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+                } catch (Throwable ignored) {}
+            });
+        }
+        dlg.show();
     }
 
     private void showHelpDialog() {

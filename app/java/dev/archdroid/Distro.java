@@ -6,6 +6,7 @@ import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Build;
+import android.os.Environment;
 import android.system.Os;
 import android.system.OsConstants;
 import java.io.*;
@@ -23,6 +24,7 @@ final class Distro {
     static final String PREFS = "archdroid_prefs";
     static final String KEY_MIRROR = "mirror";
     static final String KEY_PROXY = "proxy";
+    static final String KEY_BINDS = "binds";
     static final String MIRROR_TUNA = "tuna";
     static final String MIRROR_BFSU = "bfsu";
     static final String MIRROR_OFFICIAL = "official";
@@ -56,10 +58,35 @@ final class Distro {
         return prefs(ctx).getString(KEY_PROXY, "").trim();
     }
 
-    static void saveConfig(Context ctx, String mirror, String proxy) {
+    static String defaultBinds() {
+        return Environment.getExternalStorageDirectory().getAbsolutePath() + ":/mnt/sdcard";
+    }
+
+    static String getBindsRaw(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        if (!sp.contains(KEY_BINDS)) return defaultBinds();
+        return sp.getString(KEY_BINDS, "");
+    }
+
+    static String[] getBinds(Context ctx) {
+        String raw = getBindsRaw(ctx);
+        List<String> out = new ArrayList<>();
+        for (String line : raw.split("\\r?\\n")) {
+            String s = line.trim();
+            if (s.isEmpty() || s.startsWith("#")) continue;
+            int c = s.indexOf(':');
+            if (c <= 0 || c >= s.length() - 1) continue;
+            if (!s.substring(c + 1).startsWith("/")) continue;
+            out.add(s);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    static void saveConfig(Context ctx, String mirror, String proxy, String binds) {
         prefs(ctx).edit()
             .putString(KEY_MIRROR, mirror)
             .putString(KEY_PROXY, proxy != null ? proxy.trim() : "")
+            .putString(KEY_BINDS, binds != null ? binds : "")
             .apply();
     }
 
@@ -170,6 +197,14 @@ final class Distro {
         syncResolvConf(ctx, rootfs);
         syncPackageMirrors(ctx, distroId, rootfs);
         syncGuestProxy(ctx, rootfs);
+        for (String spec : getBinds(ctx)) {
+            String guest = spec.substring(spec.indexOf(':') + 1);
+            if (guest.equals("/proc") || guest.startsWith("/proc/")
+                || guest.equals("/sys") || guest.startsWith("/sys/")
+                || guest.equals("/dev") || guest.startsWith("/dev/")) continue;
+            File mp = new File(rootfs, guest.substring(1));
+            if (!mp.exists()) mp.mkdirs();
+        }
     }
 
     static void syncPackageMirrors(Context ctx, String distroId, File rootfs) {
@@ -191,6 +226,7 @@ final class Distro {
                     writeText(ml, "Server = " + host + "/archlinuxarm/$arch/$repo\n"
                         + "Server = http://mirror.archlinuxarm.org/$arch/$repo\n");
                 }
+                patchPacmanConf(new File(rootfs, "etc/pacman.conf"));
             } else if ("ubuntu".equals(distroId)) {
                 boolean arm = "arm64-v8a".equals(deviceAbi());
                 String uri;
@@ -259,7 +295,10 @@ final class Distro {
         try {
             File etc = new File(rootfs, "etc");
             etc.mkdirs();
-            writeText(new File(etc, "resolv.conf"), sb.toString());
+            File rc = new File(etc, "resolv.conf");
+            /* Arch ships /etc/resolv.conf as a dangling symlink to /run/systemd/resolve/resolv.conf */
+            try { Os.remove(rc.getPath()); } catch (Throwable ignored) {}
+            writeText(rc, sb.toString());
         } catch (Throwable ignored) {}
     }
 
@@ -343,6 +382,35 @@ final class Distro {
             return;
         }
         throw new IOException("Too many redirects");
+    }
+
+    private static void patchPacmanConf(File conf) {
+        if (!conf.isFile()) return;
+        try {
+            byte[] data = java.nio.file.Files.readAllBytes(conf.toPath());
+            String text = new String(data, StandardCharsets.UTF_8);
+            StringBuilder out = new StringBuilder(text.length() + 32);
+            boolean hasDisableSandbox = false;
+            boolean changed = false;
+            for (String line : text.split("\n", -1)) {
+                String t = line.trim();
+                if (t.equals("DisableSandbox")) hasDisableSandbox = true;
+                if (t.startsWith("DownloadUser") || t.equals("CheckSpace")) {
+                    out.append('#').append(line).append('\n');
+                    changed = true;
+                } else {
+                    out.append(line).append('\n');
+                }
+            }
+            if (!text.endsWith("\n") && out.length() > 0) out.setLength(out.length() - 1);
+            String res = out.toString();
+            if (!hasDisableSandbox) {
+                /* Pacman 7 Landlock + alpm user-drop fail under unrooted Android fake-root */
+                res = res.replaceFirst("(?m)^\\[options\\]$", "[options]\nDisableSandbox");
+                changed = true;
+            }
+            if (changed) writeText(conf, res);
+        } catch (Throwable ignored) {}
     }
 
     private static void writeText(File f, String content) throws IOException {

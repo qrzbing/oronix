@@ -2,7 +2,13 @@
 set -euo pipefail
 
 ROOT="$(mktemp -d /tmp/lkernel-test.XXXXXX)"
-trap 'rm -rf "$ROOT"' EXIT
+BIND_HOST="$(mktemp -d /tmp/lkernel-bind.XXXXXX)"
+BIND_SUB="$(mktemp -d /tmp/lkernel-bindsub.XXXXXX)"
+BIND_LINK="${BIND_HOST}-link"
+ln -s "$BIND_HOST" "$BIND_LINK"
+echo "hello-from-host" > "$BIND_HOST/hi.txt"
+echo "hello-from-sub" > "$BIND_SUB/sub.txt"
+trap 'rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK"' EXIT
 
 echo "[1/3] Building synthetic FHS/Arch-style glibc rootfs (with absolute symlinks)..."
 mkdir -p "$ROOT/usr/bin" "$ROOT/usr/lib" "$ROOT/etc" "$ROOT/tmp" "$ROOT/dev/shm"
@@ -53,6 +59,23 @@ static void *worker(void *arg) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--bind") == 0) {
+        char buf[64] = {0}, cwd[256] = {0};
+        FILE *bf = fopen("/mnt/shared/hi.txt", "r");
+        assert(bf && fgets(buf, sizeof(buf), bf) && strncmp(buf, "hello-from-host", 15) == 0);
+        fclose(bf);
+        bf = fopen("/mnt/shared/sub/sub.txt", "r");
+        assert(bf && fgets(buf, sizeof(buf), bf) && strncmp(buf, "hello-from-sub", 14) == 0);
+        fclose(bf);
+        assert(chdir("/mnt/shared") == 0 && getcwd(cwd, sizeof(cwd)) && strcmp(cwd, "/mnt/shared") == 0);
+        assert(chdir("..") == 0 && getcwd(cwd, sizeof(cwd)) && strcmp(cwd, "/mnt") == 0);
+        bf = fopen("/mnt/shared/from_guest.txt", "w");
+        assert(bf && fputs("guest-ok", bf) >= 0);
+        fclose(bf);
+        printf("BIND_OK\n");
+        return 0;
+    }
+
     if (argc >= 2 && strcmp(argv[1], "--uid") == 0) {
         printf("UID=%u\n", (unsigned)geteuid());
         return 0;
@@ -187,8 +210,14 @@ gcc -O2 -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags
 echo "[2/3] Running glibc self-checks inside lkernel..."
 ./lkernel "$ROOT" /bin/guest_check
 
-echo "[3/3] Checking --no-fake-root preserves real UID..."
+echo "[3/4] Checking --no-fake-root preserves real UID..."
 OUT="$(./lkernel --no-fake-root "$ROOT" /bin/guest_check --uid)"
 EXPECTED="UID=$(id -u)"
 [ "$OUT" = "$EXPECTED" ] || { echo "Expected $EXPECTED, got $OUT"; exit 1; }
-echo "TEST_SUITE_OK ($OUT)"
+
+echo "[4/4] Checking -b bind mounts (symlinked host, nested bind, cwd round-trip, .. escape)..."
+mkdir -p "$ROOT/mnt/shared/sub"
+BOUT="$(./lkernel -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/guest_check --bind)"
+[ "$BOUT" = "BIND_OK" ] || { echo "Expected BIND_OK, got $BOUT"; exit 1; }
+[ "$(cat "$BIND_HOST/from_guest.txt")" = "guest-ok" ] || { echo "Bind write missing on host"; exit 1; }
+echo "TEST_SUITE_OK ($OUT, $BOUT)"

@@ -12,16 +12,34 @@
 JNIEXPORT jintArray JNICALL
 Java_dev_archdroid_PtyBridge_spawn(JNIEnv *env, jclass cls,
                                    jstring jLkernel, jstring jRootfs, jstring jShell,
-                                   jint cols, jint rows) {
+                                   jobjectArray jBinds, jint cols, jint rows) {
     (void)cls;
     const char *lkernel = (*env)->GetStringUTFChars(env, jLkernel, NULL);
     const char *rootfs  = (*env)->GetStringUTFChars(env, jRootfs, NULL);
     const char *shell   = (*env)->GetStringUTFChars(env, jShell, NULL);
     if (!lkernel || !rootfs || !shell) return NULL;
 
+    char *binds[16];
+    int nbinds = 0;
+    if (jBinds) {
+        jsize n = (*env)->GetArrayLength(env, jBinds);
+        if (n > 16) n = 16;
+        for (jsize i = 0; i < n; i++) {
+            jstring jb = (jstring)(*env)->GetObjectArrayElement(env, jBinds, i);
+            if (!jb) continue;
+            const char *s = (*env)->GetStringUTFChars(env, jb, NULL);
+            if (s) {
+                if (s[0] != '\0') binds[nbinds++] = strdup(s);
+                (*env)->ReleaseStringUTFChars(env, jb, s);
+            }
+            (*env)->DeleteLocalRef(env, jb);
+        }
+    }
+
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) {
         if (master >= 0) close(master);
+        for (int i = 0; i < nbinds; i++) free(binds[i]);
         (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
         (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
         (*env)->ReleaseStringUTFChars(env, jShell, shell);
@@ -31,6 +49,7 @@ Java_dev_archdroid_PtyBridge_spawn(JNIEnv *env, jclass cls,
     char slave_name[128];
     if (ptsname_r(master, slave_name, sizeof(slave_name)) != 0) {
         close(master);
+        for (int i = 0; i < nbinds; i++) free(binds[i]);
         (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
         (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
         (*env)->ReleaseStringUTFChars(env, jShell, shell);
@@ -66,11 +85,22 @@ Java_dev_archdroid_PtyBridge_spawn(JNIEnv *env, jclass cls,
         sigprocmask(SIG_SETMASK, &empty, NULL);
 
         setenv("TERM", "xterm-256color", 1);
-        char *argv[] = { (char *)lkernel, (char *)rootfs, (char *)shell, "-l", NULL };
+        char *argv[1 + 16 * 2 + 4];
+        int ac = 0;
+        argv[ac++] = (char *)lkernel;
+        for (int i = 0; i < nbinds; i++) {
+            argv[ac++] = "-b";
+            argv[ac++] = binds[i];
+        }
+        argv[ac++] = (char *)rootfs;
+        argv[ac++] = (char *)shell;
+        argv[ac++] = "-l";
+        argv[ac] = NULL;
         execv(lkernel, argv);
         _exit(127);
     }
 
+    for (int i = 0; i < nbinds; i++) free(binds[i]);
     (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
     (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     (*env)->ReleaseStringUTFChars(env, jShell, shell);
