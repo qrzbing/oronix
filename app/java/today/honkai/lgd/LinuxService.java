@@ -466,6 +466,7 @@ public final class LinuxService extends Service {
         boolean wlOk = false, paOk = false;
         PortalBridge.Session portal = null;
         XwaylandSession xwl = null;
+        File rtDir = null;
         try {
             File rootDir = inst.rootfsDir();
             if (!rootDir.isDirectory()) throw new IllegalStateException("实例根目录不存在");
@@ -475,7 +476,6 @@ public final class LinuxService extends Service {
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
             wlOk = WaylandServer.acquire(this, new File(wlDir, "wayland-0").getAbsolutePath());
             paOk = wlOk && PulseServer.acquire(wlDir) > 0;
-            File rtDir = null;
             if (!hasRuntimeBind(inst.effectiveBinds(this))) {
                 String safeId = InstanceStore.sanitizeId(inst.id);
                 if (safeId.isEmpty()) safeId = Integer.toHexString(inst.id.hashCode());
@@ -509,6 +509,10 @@ public final class LinuxService extends Service {
         } catch (Throwable t) {
             if (xwl != null) xwl.close();
             if (portal != null) portal.close();
+            if (xwl != null || portal != null) {
+                PtyBridge.killInstanceProcesses(
+                    inst.rootfsPath, rtDir != null ? rtDir.getAbsolutePath() : null);
+            }
             if (paOk) PulseServer.release();
             if (wlOk) WaylandServer.release();
             Log.e(TAG, "Failed to start instance " + inst.id, t);
@@ -574,6 +578,13 @@ public final class LinuxService extends Service {
         }
         if (xwl != null) xwl.close();
         if (sess.portal != null) sess.portal.close();
+        int orphans = PtyBridge.killInstanceProcesses(
+            sess.rootfs, sess.rtDir != null ? sess.rtDir.getAbsolutePath() : null);
+        if (orphans > 0) {
+            Log.i(TAG, "Killed " + orphans + " orphan process(es) for " + sess.id);
+            AppLogStore.append(sess.id, AppLogStore.CAT_EVENT, "instance",
+                "已清理 " + orphans + " 个残留孤儿进程");
+        }
         if (sess.rtDir != null) {
             new File(sess.rtDir, XWL_DISPLAY_FILE).delete();
             cleanStaleXwlSockets(sess.rtDir);

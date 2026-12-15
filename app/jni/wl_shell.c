@@ -787,6 +787,14 @@ void destroy_win(struct wl_win *w, int notify_java) {
         }
         if (c->focused_ptr_surf == w->surf_id) c->focused_ptr_surf = 0;
     }
+    for (int i = 0; i < MAX_WINS; i++) {
+        if (i != wi && g_wins[i].in_use && g_wins[i].parent_win_id == wid) {
+            g_wins[i].parent_win_id = 0;
+            if (notify_java && g_wins[i].mapped) {
+                queue_cb_ints(CB_PARENT, g_wins[i].win_id, 0, 0, 0, 0, 0);
+            }
+        }
+    }
     memset(w, 0, sizeof(*w));
     if (notify_java && was_mapped) queue_cb(CB_CLOSE, wid, NULL, NULL);
 }

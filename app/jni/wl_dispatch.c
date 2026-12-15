@@ -432,6 +432,9 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                         send_win_configure(w);
                     } else {
                         queue_cb(CB_OPEN, w->win_id, w->title[0] ? w->title : "Linux", w->app_id);
+                        if (w->parent_win_id > 0) {
+                            queue_cb_ints(CB_PARENT, w->win_id, w->parent_win_id, 0, 0, 0, 0);
+                        }
                     }
                 }
                 int presented = 0;
@@ -743,6 +746,33 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         if (op == 0) { /* destroy */
             destroy_win(w, 1);
             obj_del(c, oid, 1);
+        } else if (op == 1) { /* set_parent(parent?) */
+            uint32_t ptid = rd_u32(&r);
+            if (!r.ok || !w || !w->in_use) break;
+            int new_pid = 0;
+            if (ptid) {
+                struct wl_obj *po = obj_get(c, ptid);
+                struct wl_win *pw = (po && po->type == OBJ_XDG_TOPLEVEL) ? (struct wl_win *)po->ptr : NULL;
+                if (!pw || !pw->in_use) {
+                    send_error(c, 1, 0, "invalid parent toplevel");
+                    return;
+                }
+                int cycle = 0;
+                for (int d = 0, cur = pw->win_id; d < MAX_WINS && cur > 0; d++) {
+                    if (cur == w->win_id) { cycle = 1; break; }
+                    struct wl_win *cw = find_win(cur);
+                    cur = cw ? cw->parent_win_id : 0;
+                }
+                if (cycle) {
+                    LOGW("Ignoring cyclic xdg_toplevel.set_parent win=%d parent=%d", w->win_id, pw->win_id);
+                    break;
+                }
+                new_pid = pw->win_id;
+            }
+            if (w->parent_win_id != new_pid) {
+                w->parent_win_id = new_pid;
+                if (w->mapped) queue_cb_ints(CB_PARENT, w->win_id, new_pid, 0, 0, 0, 0);
+            }
         } else if (op == 2) { /* set_title */
             const char *t = rd_str(&r);
             if (r.ok && w && w->in_use) {

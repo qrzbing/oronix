@@ -247,6 +247,7 @@ struct touch_pt {
 struct wl_win {
     int in_use;
     int win_id;
+    int parent_win_id;
     int client_idx;
     uint32_t surf_id;
     uint32_t xdg_surf_id;
@@ -396,6 +397,7 @@ struct wl_client {
 /* Pending callbacks emitted after dropping g_lock */
 enum cb_kind {
     CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4, CB_APP_ID = 13, CB_ACTIVATE = 14,
+    CB_PARENT = 15,
     CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7, CB_POPUP_RAISE = 12,
     CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
 };
@@ -433,7 +435,7 @@ extern const char *const HOST_CLIP_MIMES[4];
 extern pthread_mutex_t g_lock;
 extern JavaVM *g_jvm;
 extern jclass g_cls;
-extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_vsync;
+extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync;
 extern jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
 extern int g_running;

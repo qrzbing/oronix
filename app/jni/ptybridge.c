@@ -1,6 +1,8 @@
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -366,4 +368,202 @@ Java_today_honkai_lgd_PtyBridge_waitPid(JNIEnv *env, jclass cls, jint pid) {
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return -1;
+}
+
+struct path_prefix {
+    char s[PATH_MAX];
+    size_t len;
+    int allow_colon;
+};
+
+static void add_one_prefix(const char *in, int allow_colon, struct path_prefix *pf, int *npf, int cap) {
+    if (*npf >= cap || !in || in[0] != '/') return;
+    size_t len = strlen(in);
+    if (len >= PATH_MAX) return;
+    while (len > 1 && in[len - 1] == '/') len--;
+    if (len <= 1) return; /* never match "/" */
+    for (int i = 0; i < *npf; i++) {
+        if (pf[i].len == len && memcmp(pf[i].s, in, len) == 0) return;
+    }
+    memcpy(pf[*npf].s, in, len);
+    pf[*npf].s[len] = '\0';
+    pf[*npf].len = len;
+    pf[*npf].allow_colon = allow_colon;
+    (*npf)++;
+}
+
+static void add_prefixes(const char *raw, int allow_colon, struct path_prefix *pf, int *npf, int cap) {
+    if (!raw || raw[0] != '/') return;
+    char canon[PATH_MAX];
+    /* Keep both canonical (/data/data under app mount isolation) and raw (/data/user/0 in argv). */
+    if (realpath(raw, canon)) add_one_prefix(canon, allow_colon, pf, npf, cap);
+    add_one_prefix(raw, allow_colon, pf, npf, cap);
+}
+
+static int path_matches_any(const char *s, const struct path_prefix *pf, int npf, int cmdline) {
+    for (int i = 0; i < npf; i++) {
+        size_t plen = pf[i].len;
+        if (strncmp(s, pf[i].s, plen) != 0) continue;
+        char c = s[plen];
+        if (c == '\0' || c == '/') return 1;
+        if (cmdline && pf[i].allow_colon && c == ':') return 1;
+        if (!cmdline && strcmp(s + plen, " (deleted)") == 0) return 1;
+    }
+    return 0;
+}
+
+static int proc_is_live(pid_t pid) {
+    char path[64], buf[512];
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    char *rp = strrchr(buf, ')');
+    if (!rp) return 0;
+    rp++;
+    while (*rp == ' ') rp++;
+    return *rp != '\0' && *rp != 'Z' && *rp != 'X' && *rp != 'x';
+}
+
+/* lkernel unmaps the initial argv/env stack during userspace execve, so match cmdline, cwd, maps, and fds.
+ * shortcut: a static binary on a shared bind mount that chdirs out and closes all instance fds would be missed. */
+static int proc_matches_instance(pid_t pid, const struct path_prefix *pf, int npf) {
+    char path[64], buf[4096];
+
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = '\0';
+            for (ssize_t i = 0; i < n; ) {
+                const char *tok = buf + i;
+                if (path_matches_any(tok, pf, npf, 1)) return 1;
+                i += (ssize_t)strlen(tok) + 1;
+            }
+        }
+    }
+
+    snprintf(path, sizeof(path), "/proc/%d/cwd", (int)pid);
+    ssize_t ln = readlink(path, buf, sizeof(buf) - 1);
+    if (ln > 0) {
+        buf[ln] = '\0';
+        if (path_matches_any(buf, pf, npf, 0)) return 1;
+    }
+
+    snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
+    FILE *fp = fopen(path, "re");
+    if (fp) {
+        int matched = 0, skip = 0;
+        while (fgets(buf, (int)sizeof(buf), fp)) {
+            char *nl = strchr(buf, '\n');
+            if (nl) *nl = '\0';
+            if (skip) { skip = (nl == NULL); continue; }
+            skip = (nl == NULL);
+            char *p = buf;
+            for (int f = 0; f < 5 && *p; f++) {
+                while (*p && *p != ' ' && *p != '\t') p++;
+                while (*p == ' ' || *p == '\t') p++;
+            }
+            if (*p == '/' && path_matches_any(p, pf, npf, 0)) {
+                matched = 1;
+                break;
+            }
+        }
+        fclose(fp);
+        if (matched) return 1;
+    }
+
+    snprintf(path, sizeof(path), "/proc/%d/fd", (int)pid);
+    DIR *dir = opendir(path);
+    if (dir) {
+        int dfd = dirfd(dir), matched = 0;
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL) {
+            if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+            ln = readlinkat(dfd, ent->d_name, buf, sizeof(buf) - 1);
+            if (ln > 0) {
+                buf[ln] = '\0';
+                if (path_matches_any(buf, pf, npf, 0)) {
+                    matched = 1;
+                    break;
+                }
+            }
+        }
+        closedir(dir);
+        if (matched) return 1;
+    }
+    return 0;
+}
+
+static int scan_instance_pids(pid_t self, const struct path_prefix *pf, int npf, pid_t *out, int cap) {
+    DIR *proc = opendir("/proc");
+    if (!proc) return 0;
+    int n = 0;
+    struct dirent *ent;
+    while (n < cap && (ent = readdir(proc)) != NULL) {
+        const char *s = ent->d_name;
+        if (s[0] < '1' || s[0] > '9') continue;
+        char *end = NULL;
+        long v = strtol(s, &end, 10);
+        if (!end || *end != '\0' || v <= 1 || v > INT_MAX) continue;
+        pid_t pid = (pid_t)v;
+        if (pid == self) continue;
+        if (proc_is_live(pid) && proc_matches_instance(pid, pf, npf)) {
+            out[n++] = pid;
+        }
+    }
+    closedir(proc);
+    return n;
+}
+
+static void record_pid(pid_t *seen, int *nseen, int cap, pid_t pid) {
+    for (int i = 0; i < *nseen; i++) if (seen[i] == pid) return;
+    if (*nseen < cap) seen[(*nseen)++] = pid;
+}
+
+JNIEXPORT jint JNICALL
+Java_today_honkai_lgd_PtyBridge_killInstanceProcesses(JNIEnv *env, jclass cls,
+                                                      jstring jRootfs, jstring jRtDir) {
+    (void)cls;
+    const char *raw_root = jRootfs ? (*env)->GetStringUTFChars(env, jRootfs, NULL) : NULL;
+    const char *raw_rt = jRtDir ? (*env)->GetStringUTFChars(env, jRtDir, NULL) : NULL;
+    struct path_prefix pf[4];
+    int npf = 0;
+    add_prefixes(raw_root, 0, pf, &npf, 4);
+    add_prefixes(raw_rt, 1, pf, &npf, 4);
+    if (raw_root) (*env)->ReleaseStringUTFChars(env, jRootfs, raw_root);
+    if (raw_rt) (*env)->ReleaseStringUTFChars(env, jRtDir, raw_rt);
+    if (npf == 0) return 0;
+
+    pid_t self = getpid();
+    pid_t pids[512], seen[512];
+    int nseen = 0;
+    int n = scan_instance_pids(self, pf, npf, pids, 512);
+    if (n == 0) return 0;
+
+    for (int i = 0; i < n; i++) {
+        if (kill(pids[i], SIGTERM) == 0) record_pid(seen, &nseen, 512, pids[i]);
+    }
+    for (int step = 0; step < 10; step++) {
+        int alive = 0;
+        for (int i = 0; i < n; i++) {
+            if (proc_is_live(pids[i])) { alive = 1; break; }
+        }
+        if (!alive) break;
+        usleep(10000);
+    }
+    for (int round = 0; round < 5; round++) {
+        n = scan_instance_pids(self, pf, npf, pids, 512);
+        if (n == 0) break;
+        for (int i = 0; i < n; i++) {
+            if (kill(pids[i], SIGKILL) == 0) record_pid(seen, &nseen, 512, pids[i]);
+        }
+        if (round < 4) usleep(20000);
+    }
+    return (jint)nseen;
 }

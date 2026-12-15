@@ -413,6 +413,28 @@ final class DesktopLogic {
         return joinParts(cur);
     }
 
+    /**
+     * Returns the winId of the topmost descendant of {@code rootId} (picking the child with the
+     * largest {@code seq} at each level), or 0 if none exists. Guards against parent cycles.
+     */
+    static int topmostChildWindow(int rootId, int[] ids, int[] parentIds, long[] seqs, int count) {
+        if (rootId <= 0 || count <= 0) return 0;
+        boolean[] visited = new boolean[count];
+        int cur = rootId;
+        for (int depth = 0; depth < count; depth++) {
+            int best = -1;
+            for (int i = 0; i < count; i++) {
+                if (!visited[i] && parentIds[i] == cur && ids[i] > 0 && ids[i] != cur && ids[i] != rootId) {
+                    if (best < 0 || seqs[i] > seqs[best]) best = i;
+                }
+            }
+            if (best < 0) break;
+            visited[best] = true;
+            cur = ids[best];
+        }
+        return cur == rootId ? 0 : cur;
+    }
+
     private static void pushParts(Deque<String> q, String path, boolean front) {
         String[] parts = path.split("/");
         if (front) {

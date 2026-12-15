@@ -16,12 +16,14 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.SparseArray;
 import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
+import android.widget.Toast;
 import java.io.File;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
@@ -80,6 +82,8 @@ final class WaylandServer {
     private static volatile int lastGpuFlags = -1;
     private static volatile int openWindowCount = 0;
     private static long activeSeq = 0;
+    private static int lastAutoLiftId = 0;
+    private static long lastAutoLiftMs = 0L;
     private static int refCount = 0;
     private static String lastSocketPath;
 
@@ -101,6 +105,7 @@ final class WaylandServer {
         final Bitmap icon;
         String appId;
         String title;
+        int parentWinId;
         long lastActiveSeq;
         WaylandActivity activity;
         boolean vsyncPending;
@@ -240,15 +245,20 @@ final class WaylandServer {
             Activity cur = foregroundRef.get();
             if (resumed) {
                 foregroundRef = new WeakReference<>(a);
+                WindowEntry resumedEntry = null;
+                boolean launchedPending = false;
                 for (int i = 0; i < WINDOWS.size(); i++) {
                     WindowEntry e = WINDOWS.valueAt(i);
                     if (e.activity == a) {
                         e.lastActiveSeq = ++activeSeq;
+                        resumedEntry = e;
                     } else if (e.pendingBal && e.activity == null) {
                         e.pendingBal = false;
+                        launchedPending = true;
                         launchWindow(a, e);
                     }
                 }
+                if (resumedEntry != null && !launchedPending) maybeLiftChild(a, resumedEntry, true);
             } else if (cur == a) {
                 foregroundRef = new WeakReference<>(null);
             }
@@ -340,6 +350,8 @@ final class WaylandServer {
                 if (e.activity != null) e.activity.closeFromServer();
             }
             WINDOWS.clear();
+            lastAutoLiftId = 0;
+            lastAutoLiftMs = 0L;
         });
     }
 
@@ -426,9 +438,63 @@ final class WaylandServer {
         return intent;
     }
 
+    private static boolean isLiftEligible(WindowEntry e) {
+        if (e == null) return false;
+        if (e.pendingBal) return true;
+        return e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed();
+    }
+
+    private static boolean isAncestor(int ancId, WindowEntry node) {
+        int cur = node != null ? node.parentWinId : 0;
+        for (int d = 0; d < WINDOWS.size() && cur > 0; d++) {
+            if (cur == ancId) return true;
+            WindowEntry p = WINDOWS.get(cur);
+            cur = p != null ? p.parentWinId : 0;
+        }
+        return false;
+    }
+
+    private static WindowEntry findTopmostChild(int rootId) {
+        int n = WINDOWS.size();
+        if (rootId <= 0 || n <= 1) return null;
+        int[] ids = new int[n];
+        int[] pids = new int[n];
+        long[] seqs = new long[n];
+        int count = 0;
+        for (int i = 0; i < n; i++) {
+            WindowEntry e = WINDOWS.valueAt(i);
+            if (!isLiftEligible(e)) continue;
+            ids[count] = e.winId;
+            pids[count] = e.parentWinId;
+            seqs[count] = e.lastActiveSeq;
+            count++;
+        }
+        int tid = DesktopLogic.topmostChildWindow(rootId, ids, pids, seqs, count);
+        return tid > 0 ? WINDOWS.get(tid) : null;
+    }
+
+    /* shortcut: xdg-shell v3 has no modal flag, so any set_parent child stays above its parent;
+     * restrict to modal-only if xdg-dialog-v1 is added later. */
+    private static boolean maybeLiftChild(Activity fg, WindowEntry parent, boolean notify) {
+        if (fg == null || fg.isFinishing() || fg.isDestroyed() || parent == null) return false;
+        WindowEntry child = findTopmostChild(parent.winId);
+        if (child == null || child == parent || child.activity == fg) return false;
+        long now = SystemClock.uptimeMillis();
+        if (child.winId == lastAutoLiftId && now - lastAutoLiftMs < 500L) return false;
+        lastAutoLiftId = child.winId;
+        lastAutoLiftMs = now;
+        boolean ok = bringToFront(fg, child);
+        if (ok && notify && appCtx != null && child.title != null && !child.title.isEmpty()) {
+            Toast.makeText(appCtx, "已切换至子窗口：" + child.title, Toast.LENGTH_SHORT).show();
+        }
+        return ok;
+    }
+
     @SuppressWarnings("deprecation")
     private static boolean bringToFront(Activity fg, WindowEntry e) {
         if (fg == null || fg.isFinishing() || fg.isDestroyed() || e == null) return false;
+        WindowEntry top = findTopmostChild(e.winId);
+        if (top != null) e = top;
         e.lastActiveSeq = ++activeSeq;
         WaylandActivity act = e.activity;
         if (act == fg) return true;
@@ -576,6 +642,10 @@ final class WaylandServer {
         MAIN.post(() -> {
             WindowEntry e = WINDOWS.get(winId);
             WINDOWS.remove(winId);
+            for (int i = 0; i < WINDOWS.size(); i++) {
+                WindowEntry c = WINDOWS.valueAt(i);
+                if (c.parentWinId == winId) c.parentWinId = 0;
+            }
             openWindowCount = WINDOWS.size();
             cancelBalNotif(winId);
             if (e != null) {
@@ -611,6 +681,26 @@ final class WaylandServer {
             if (bringToFront(foregroundRef.get(), e)) {
                 for (WindowListener l : WIN_LISTENERS) {
                     try { l.onWindowActivated(winId, e.appKey, e.appId, e.instanceId); } catch (Throwable ignored) {}
+                }
+            }
+        });
+    }
+
+    static void onWindowParent(int winId, int parentWinId) {
+        MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e == null) return;
+            if (parentWinId > 0 && (parentWinId == winId || isAncestor(winId, WINDOWS.get(parentWinId)))) return;
+            e.parentWinId = Math.max(0, parentWinId);
+            if (e.parentWinId <= 0 || !isLiftEligible(e)) return;
+            Activity fg = foregroundRef.get();
+            if (fg instanceof WaylandActivity && e.activity != fg) {
+                for (int i = 0; i < WINDOWS.size(); i++) {
+                    WindowEntry cur = WINDOWS.valueAt(i);
+                    if (cur.activity == fg && isAncestor(cur.winId, e)) {
+                        maybeLiftChild(fg, cur, false);
+                        break;
+                    }
                 }
             }
         });

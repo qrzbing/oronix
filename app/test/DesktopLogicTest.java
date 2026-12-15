@@ -143,6 +143,24 @@ public final class DesktopLogicTest {
         check(DesktopLogic.matchWindowScore("archarm", "wps-office-pdf.desktop", "wpspdf",
             "archarm", "wps-office-wps.desktop", "wps", "wps") == 0, "no substring false match");
 
+        /* 7. Topmost child lookup for xdg_toplevel.set_parent */
+        check(DesktopLogic.topmostChildWindow(1, new int[]{1, 2}, new int[]{0, 1}, new long[]{10, 2}, 2) == 2,
+            "direct child wins even with smaller seq than parent");
+        check(DesktopLogic.topmostChildWindow(1, new int[]{1, 2, 3}, new int[]{0, 1, 2}, new long[]{10, 9, 1}, 3) == 3,
+            "descends full chain");
+        check(DesktopLogic.topmostChildWindow(1, new int[]{1, 2, 3, 4}, new int[]{0, 1, 1, 2}, new long[]{1, 2, 8, 9}, 4) == 3,
+            "picks most recently active direct child");
+        check(DesktopLogic.topmostChildWindow(2, new int[]{1, 2, 3, 4}, new int[]{0, 1, 1, 2}, new long[]{1, 2, 8, 9}, 4) == 4,
+            "descends from sibling without jumping across");
+        check(DesktopLogic.topmostChildWindow(3, new int[]{1, 2, 3}, new int[]{0, 1, 1}, new long[]{1, 2, 8}, 3) == 0,
+            "leaf returns 0");
+        check(DesktopLogic.topmostChildWindow(1, new int[]{1, 2, 3}, new int[]{0, 1, 2}, new long[]{1, 2, 3}, 0) == 0,
+            "empty returns 0");
+        check(DesktopLogic.topmostChildWindow(1, new int[]{1, 2, 3}, new int[]{3, 1, 2}, new long[]{1, 2, 3}, 3) == 3,
+            "cycle terminates safely");
+        check(DesktopLogic.topmostChildWindow(1, new int[]{1, 2, 3}, new int[]{0, 3, 2}, new long[]{1, 2, 3}, 3) == 0,
+            "disconnected cycle ignored");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

@@ -86,7 +86,7 @@ const size_t MIN_XKB_KEYMAP_SIZE = sizeof(MIN_XKB_KEYMAP);
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 JavaVM *g_jvm;
 jclass g_cls;
-jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_vsync;
+jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync;
 jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
 
@@ -242,6 +242,9 @@ void drain_cbs(JNIEnv *env) {
         }
         case CB_ACTIVATE:
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_activate, (jint)local[i].win_id);
+            break;
+        case CB_PARENT:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_parent, (jint)local[i].win_id, (jint)local[i].i0);
             break;
         case CB_VSYNC:
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_vsync, (jint)local[i].win_id);
