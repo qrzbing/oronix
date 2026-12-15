@@ -70,6 +70,15 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef __NR_fchmodat2
 #define __NR_fchmodat2 452
 #endif
+#ifndef __NR_io_uring_setup
+#define __NR_io_uring_setup 425
+#endif
+#ifndef __NR_io_uring_enter
+#define __NR_io_uring_enter 426
+#endif
+#ifndef __NR_io_uring_register
+#define __NR_io_uring_register 427
+#endif
 #ifndef O_PATH
 #define O_PATH 010000000
 #endif
@@ -79,10 +88,12 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 
 #define PATH_MAX_LEN 4096
 #define MAX_SYMLINKS 40
-#define HOST_ARENA_SIZE (1024UL * 1024UL)
+#define HOST_ARENA_SIZE (2UL * 1024UL * 1024UL)
 #define ALTSTACK_SIZE (256UL * 1024UL)
-#define STAGE_OFFSET ALTSTACK_SIZE
-#define STAGE_SIZE (HOST_ARENA_SIZE - ALTSTACK_SIZE)
+#define EXECSTACK_OFFSET ALTSTACK_SIZE
+#define EXECSTACK_SIZE (256UL * 1024UL)
+#define STAGE_OFFSET (ALTSTACK_SIZE + EXECSTACK_SIZE)
+#define STAGE_SIZE (HOST_ARENA_SIZE - STAGE_OFFSET)
 #define GUEST_STACK_SIZE (8UL * 1024UL * 1024UL)
 
 static uintptr_t g_page_size = 4096UL;
@@ -325,6 +336,17 @@ void *memset(void *dst, int c, size_t n) {
     return dst;
 }
 
+static void c_memmove(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    if (d < s) {
+        while (n--) *d++ = *s++;
+    } else if (d > s) {
+        d += n; s += n;
+        while (n--) *--d = *--s;
+    }
+}
+
 static size_t c_strlen(const char *s) {
     size_t n = 0;
     while (s[n]) n++;
@@ -504,10 +526,9 @@ static int build_host_from_vpath(const char *vpath, char *out, size_t out_sz) {
     return 0;
 }
 
-static int get_base_vpath(int dirfd, char *vpath, size_t vpath_sz) {
-    char host_base[PATH_MAX_LEN];
+static int get_base_vpath(int dirfd, char *vpath, size_t vpath_sz, char *host_base, size_t host_base_sz) {
     if (dirfd == AT_FDCWD) {
-        long r = sc2(__NR_getcwd, (long)host_base, sizeof(host_base));
+        long r = sc2(__NR_getcwd, (long)host_base, (long)host_base_sz);
         if (r < 0) return (int)r;
     } else {
         char fd_path[64];
@@ -522,7 +543,7 @@ static int get_base_vpath(int dirfd, char *vpath, size_t vpath_sz) {
         size_t pos = plen;
         while (ri--) fd_path[pos++] = rev[ri];
         fd_path[pos] = '\0';
-        long r = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)host_base, sizeof(host_base) - 1);
+        long r = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)host_base, (long)(host_base_sz - 1));
         if (r < 0) return (int)r;
         host_base[r] = '\0';
     }
@@ -561,7 +582,7 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
         vpath[0] = '/';
         vpath[1] = '\0';
     } else {
-        int rc = get_base_vpath(dirfd, vpath, sizeof(vpath));
+        int rc = get_base_vpath(dirfd, vpath, sizeof(vpath), host_out, host_sz);
         if (rc < 0) return rc;
     }
 
@@ -606,12 +627,12 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
 
         int should_follow = (!is_last) || trailing_slash || follow_last;
         if (should_follow && !is_host_passthrough(vpath)) {
-            char probe[PATH_MAX_LEN];
-            int rc = build_host_from_vpath(vpath, probe, sizeof(probe));
+            /* Reuse host_out as probe buffer and shift rem in-place to keep SIGSYS stack frame <= 16 KiB */
+            int rc = build_host_from_vpath(vpath, host_out, host_sz);
             if (rc < 0) return rc;
 
             char target[PATH_MAX_LEN];
-            long tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)probe, (long)target, sizeof(target) - 1);
+            long tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)host_out, (long)target, sizeof(target) - 1);
             if (tlen >= 0) {
                 if (++symlinks > MAX_SYMLINKS) return -ELOOP;
                 target[tlen] = '\0';
@@ -620,10 +641,8 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
                 size_t tail_len = c_strlen(tail);
                 if ((size_t)tlen + tail_len + 1 >= sizeof(rem)) return -ENAMETOOLONG;
 
-                char next_rem[PATH_MAX_LEN];
-                memcpy(next_rem, target, (size_t)tlen);
-                memcpy(next_rem + tlen, tail, tail_len + 1);
-                memcpy(rem, next_rem, (size_t)tlen + tail_len + 1);
+                c_memmove(rem + tlen, tail, tail_len + 1);
+                memcpy(rem, target, (size_t)tlen);
                 off = 0;
 
                 if (target[0] == '/') {
@@ -957,7 +976,7 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
 
 /* Stage argv/envp into g_host_arena, handle #! shebangs, replace guest memory, return entry+sp. */
 static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_argv,
-                            char *const *u_envp, int unmap_old,
+                            char *const *u_envp, int unmap_old, int *committed,
                             uintptr_t *out_entry, uintptr_t *out_sp) {
     char *stage = (char *)(g_host_arena + STAGE_OFFSET);
     size_t stage_cap = STAGE_SIZE - 32768; /* leave tail for pointer scratch */
@@ -1069,6 +1088,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     }
 
     if (unmap_old) {
+        if (committed) *committed = 1;
         unmap_guest_memory();
         close_cloexec_fds();
         reset_guest_signals();
@@ -1158,7 +1178,7 @@ static long host_linkat_or_copy(const char *src, const char *dst, long flags) {
         sc1(__NR_close, in_fd);
         return out_fd;
     }
-    char cbuf[8192];
+    char cbuf[4096];
     long err = 0;
     for (;;) {
         long nr = sc3(__NR_read, in_fd, (long)cbuf, sizeof(cbuf));
@@ -1189,10 +1209,9 @@ static long host_linkat_or_copy(const char *src, const char *dst, long flags) {
     return 0;
 }
 
-static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t bufsiz) {
-    char host[PATH_MAX_LEN];
-    char vpath[PATH_MAX_LEN];
-    int rc = resolve_guest_path(dirfd, path, 0, host, sizeof(host), vpath, sizeof(vpath));
+static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t bufsiz,
+                              char *host, char *vpath) {
+    int rc = resolve_guest_path(dirfd, path, 0, host, PATH_MAX_LEN, vpath, PATH_MAX_LEN);
     if (rc < 0) return rc;
 
     if (c_strcmp(vpath, "/proc/self/exe") == 0 || c_strcmp(vpath, "/proc/thread-self/exe") == 0) {
@@ -1204,22 +1223,21 @@ static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t buf
 
     long r = sc4(__NR_readlinkat, AT_FDCWD, (long)host, (long)buf, (long)bufsiz);
     if (r > 0 && c_strncmp(vpath, "/proc/", 6) == 0) {
-        char tmp[PATH_MAX_LEN];
-        size_t n = (size_t)r < sizeof(tmp) - 1 ? (size_t)r : sizeof(tmp) - 1;
-        memcpy(tmp, buf, n);
-        tmp[n] = '\0';
-        char stripped[PATH_MAX_LEN];
-        if (strip_rootfs_prefix(tmp, stripped, sizeof(stripped)) == 1) {
-            size_t sl = c_strlen(stripped);
+        /* Reuse host/vpath scratch buffers to stay well inside Go's 32 KiB gsignal stack */
+        size_t n = (size_t)r < PATH_MAX_LEN - 1 ? (size_t)r : PATH_MAX_LEN - 1;
+        memcpy(host, buf, n);
+        host[n] = '\0';
+        if (strip_rootfs_prefix(host, vpath, PATH_MAX_LEN) == 1) {
+            size_t sl = c_strlen(vpath);
             size_t copy = sl < bufsiz ? sl : bufsiz;
-            memcpy(buf, stripped, copy);
+            memcpy(buf, vpath, copy);
             return (long)copy;
         }
     }
     return r;
 }
 
-static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long addrlen) {
+static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long addrlen, char *hpath) {
     if (addr && addrlen > (long)sizeof(sa_family_t) && addr->sa_family == AF_UNIX) {
         const struct sockaddr_un *un = (const struct sockaddr_un *)addr;
         size_t path_cap = (size_t)addrlen - offsetof(struct sockaddr_un, sun_path);
@@ -1229,8 +1247,7 @@ static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long
             memcpy(gpath, un->sun_path, n);
             gpath[n] = '\0';
 
-            char hpath[PATH_MAX_LEN];
-            int rc = resolve_guest_path(AT_FDCWD, gpath, 0, hpath, sizeof(hpath), NULL, 0);
+            int rc = resolve_guest_path(AT_FDCWD, gpath, 0, hpath, PATH_MAX_LEN, NULL, 0);
             if (rc < 0) return rc;
             size_t hlen = c_strlen(hpath);
             struct sockaddr_un nun;
@@ -1275,6 +1292,91 @@ static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long
         }
     }
     return sc3(nr, fd, (long)addr, addrlen);
+}
+
+static void __attribute__((noreturn)) enter_guest(uintptr_t entry, uintptr_t sp);
+
+struct exec_on_host_args {
+    int dfd;
+    const char *epath;
+    char *const *eargv;
+    char *const *eenvp;
+    int committed;
+    uintptr_t entry;
+    uintptr_t sp;
+};
+
+static int __attribute__((noinline)) exec_on_host_thunk(void *p) {
+    struct exec_on_host_args *a = (struct exec_on_host_args *)p;
+    return exec_guest_image(a->dfd, a->epath, a->eargv, a->eenvp, 1, &a->committed, &a->entry, &a->sp);
+}
+
+static int __attribute__((noinline)) call_with_stack(uintptr_t new_sp, int (*fn)(void *), void *arg) {
+    new_sp &= ~15UL;
+    int ret;
+#if defined(__x86_64__)
+    __asm__ volatile(
+        "mov %%rsp, %%rbx\n"
+        "mov %1, %%rsp\n"
+        "mov %3, %%rdi\n"
+        "call *%2\n"
+        "mov %%rbx, %%rsp\n"
+        : "=a"(ret)
+        : "r"(new_sp), "r"(fn), "r"(arg)
+        : "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "memory", "cc"
+    );
+#elif defined(__aarch64__)
+    register uintptr_t r_sp __asm__("x9") = new_sp;
+    register void *r_fn __asm__("x10") = (void *)fn;
+    register void *r_arg __asm__("x0") = arg;
+    __asm__ volatile(
+        "mov x19, sp\n"
+        "mov sp, %1\n"
+        "blr %2\n"
+        "mov sp, x19\n"
+        : "+r"(r_arg), "+r"(r_sp), "+r"(r_fn)
+        :
+        : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8",
+          "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x30",
+          "memory", "cc"
+    );
+    ret = (int)(long)r_arg;
+#endif
+    return ret;
+}
+
+static void __attribute__((noinline, noreturn)) finish_exec_on_host(void *p, uint64_t saved_mask) {
+    struct exec_on_host_args *a = (struct exec_on_host_args *)p;
+    uintptr_t entry = a->entry, sp = a->sp;
+    __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+    /* Restore main-thread SIGSYS altstack (clone(CLONE_VM) cleared it in worker-thread parents) */
+    stack_t ss;
+    ss.ss_sp = g_host_arena;
+    ss.ss_flags = 0;
+    ss.ss_size = ALTSTACK_SIZE;
+    (void)sc2(__NR_sigaltstack, (long)&ss, 0);
+    saved_mask &= ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)) | (1ULL << (SIGSYS - 1)));
+    (void)sc4(__NR_rt_sigprocmask, SIG_SETMASK, (long)&saved_mask, 0, 8);
+    enter_guest(entry, sp);
+}
+
+static int exec_host_and_enter(void *p) {
+    struct exec_on_host_args *a = (struct exec_on_host_args *)p;
+    uint64_t saved_mask = 0;
+    memcpy(&saved_mask, &a->entry, sizeof(saved_mask)); /* stashed by caller before exec */
+    a->entry = 0;
+    int rc = exec_on_host_thunk(a);
+    if (rc < 0) {
+        int committed = a->committed;
+        __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+        if (committed) sc1(__NR_exit_group, 127);
+        return rc;
+    }
+    finish_exec_on_host(a, saved_mask);
+}
+
+static int __attribute__((noinline)) do_sigaltstack_thunk(void *p) {
+    return (int)sc2(__NR_sigaltstack, (long)p, 0);
 }
 
 static long host_open_with_proc_fallback(const char *hpath, long flags, long mode) {
@@ -1420,11 +1522,11 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     /* --- Readlink / Symlink / Link / Rename / Unlink / Dir --- */
 #ifdef __NR_readlink
     case __NR_readlink:
-        ret = handle_readlinkat(AT_FDCWD, (const char *)a1, (char *)a2, (size_t)a3);
+        ret = handle_readlinkat(AT_FDCWD, (const char *)a1, (char *)a2, (size_t)a3, p1, p2);
         break;
 #endif
     case __NR_readlinkat:
-        ret = handle_readlinkat((int)a1, (const char *)a2, (char *)a3, (size_t)a4);
+        ret = handle_readlinkat((int)a1, (const char *)a2, (char *)a3, (size_t)a4, p1, p2);
         break;
 #ifdef __NR_symlink
     case __NR_symlink: {
@@ -1675,7 +1777,7 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     }
     case __NR_connect:
     case __NR_bind:
-        ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3);
+        ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1);
         break;
     case __NR_ioctl: {
         uint32_t cmd = (uint32_t)a2;
@@ -1709,34 +1811,24 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     /* --- Process / Exec / Signals --- */
     case __NR_execve:
     case __NR_execveat: {
-        int dfd = (nr == __NR_execve) ? AT_FDCWD : (int)a1;
-        const char *epath = (nr == __NR_execve) ? (const char *)a1 : (const char *)a2;
-        char *const *eargv = (nr == __NR_execve) ? (char *const *)a2 : (char *const *)a3;
-        char *const *eenvp = (nr == __NR_execve) ? (char *const *)a3 : (char *const *)a4;
-        uintptr_t entry = 0, sp = 0;
+        /* Always pivot exec onto g_host_arena's dedicated exec stack so fork()+execve() from
+         * a worker thread (whose sigaltstack was cleared by clone(CLONE_VM)) never unmaps its own stack. */
         while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) {
             cpu_relax();
         }
-        int rc = exec_guest_image(dfd, epath, eargv, eenvp, 1, &entry, &sp);
-        __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
-        if (rc < 0) {
-            ret = rc;
-            break;
-        }
-        /* Atomically enter newly loaded ELF on rt_sigreturn */
-#if defined(__x86_64__)
-        g[REG_RAX] = 0; g[REG_RBX] = 0; g[REG_RCX] = 0; g[REG_RDX] = 0;
-        g[REG_RSI] = 0; g[REG_RDI] = 0; g[REG_RBP] = 0;
-        g[REG_R8]  = 0; g[REG_R9]  = 0; g[REG_R10] = 0; g[REG_R11] = 0;
-        g[REG_R12] = 0; g[REG_R13] = 0; g[REG_R14] = 0; g[REG_R15] = 0;
-        g[REG_RSP] = (greg_t)sp;
-        g[REG_RIP] = (greg_t)entry;
-#elif defined(__aarch64__)
-        for (int i = 0; i < 31; i++) uc->uc_mcontext.regs[i] = 0;
-        uc->uc_mcontext.sp = (uint64_t)sp;
-        uc->uc_mcontext.pc = (uint64_t)entry;
-#endif
-        return;
+        static struct exec_on_host_args ea;
+        ea.dfd = (nr == __NR_execve) ? AT_FDCWD : (int)a1;
+        ea.epath = (nr == __NR_execve) ? (const char *)a1 : (const char *)a2;
+        ea.eargv = (nr == __NR_execve) ? (char *const *)a2 : (char *const *)a3;
+        ea.eenvp = (nr == __NR_execve) ? (char *const *)a3 : (char *const *)a4;
+        ea.committed = 0;
+        uint64_t saved_mask = 0;
+        memcpy(&saved_mask, &uc->uc_sigmask, 8);
+        ea.entry = saved_mask;
+        ea.sp = 0;
+        uintptr_t estk = (uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE;
+        ret = call_with_stack(estk, exec_host_and_enter, &ea);
+        break;
     }
 #ifdef __NR_vfork
     case __NR_vfork:
@@ -1759,16 +1851,62 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         ret = r;
         break;
     }
-    case __NR_sigaltstack:
-        /* Protect g_host_arena SA_ONSTACK SIGSYS stack from being shrunk, disabled, or unmapped by guest (e.g. Nix) */
-        if (a2) {
-            stack_t old;
+    case __NR_sigaltstack: {
+        /* rt_sigreturn runs restore_altstack(&uc->uc_stack), overwriting any kernel sigaltstack
+         * called inside the handler — so mutate uc->uc_stack directly (just like uc->uc_sigmask).
+         * Hide g_host_arena and ignore undersized stacks (<32 KiB, e.g. Nix's 22 KiB heap stack),
+         * while letting Go's 32 KiB gsignal stack through cleanly. */
+        _Static_assert(offsetof(ucontext_t, uc_stack) == 16 && sizeof(stack_t) == 24,
+                       "ucontext_t.uc_stack layout mismatch");
+        int is_host = (uc->uc_stack.ss_sp == g_host_arena);
+#if defined(__x86_64__)
+        uintptr_t gsp = (uintptr_t)g[REG_RSP];
+#elif defined(__aarch64__)
+        uintptr_t gsp = (uintptr_t)uc->uc_mcontext.sp;
+#endif
+        uintptr_t slo = (uintptr_t)uc->uc_stack.ss_sp;
+        int guest_on_stack = (!is_host && !(uc->uc_stack.ss_flags & SS_DISABLE) &&
+                              gsp > slo && gsp - slo <= uc->uc_stack.ss_size);
+        stack_t old = uc->uc_stack;
+        if (is_host) {
             memset(&old, 0, sizeof(old));
             old.ss_flags = SS_DISABLE;
-            memcpy((void *)a2, &old, sizeof(old));
+        } else if (guest_on_stack) {
+            old.ss_flags |= SS_ONSTACK;
+        } else {
+            old.ss_flags &= ~SS_ONSTACK;
         }
         ret = 0;
+        if (a1) {
+            stack_t req;
+            memcpy(&req, (const void *)a1, sizeof(req));
+            int bad_flags = req.ss_flags & ~(SS_DISABLE | SS_ONSTACK | (int)0x80000000U);
+            if (bad_flags) {
+                ret = -EINVAL;
+            } else if (guest_on_stack) {
+                ret = -EPERM;
+            } else if (req.ss_flags & SS_DISABLE) {
+                if (!is_host) {
+                    stack_t dis = { .ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0 };
+                    while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+                    ret = call_with_stack((uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE,
+                                          do_sigaltstack_thunk, &dis);
+                    __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+                    if (ret == 0) uc->uc_stack = dis;
+                }
+            } else if (req.ss_size >= 32768) {
+                req.ss_flags &= ~SS_ONSTACK;
+                /* Update both kernel sas_ss (off-altstack to avoid EPERM) and uc->uc_stack (so rt_sigreturn won't revert it) */
+                while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+                ret = call_with_stack((uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE,
+                                      do_sigaltstack_thunk, &req);
+                __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+                if (ret == 0) uc->uc_stack = req;
+            }
+        }
+        if (ret == 0 && a2) memcpy((void *)a2, &old, sizeof(old));
         break;
+    }
     case __NR_rt_sigaction:
         if (a1 == SIGSYS) {
             if (a3) memset((void *)a3, 0, sizeof(struct k_sigaction));
@@ -1842,6 +1980,9 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
     case __NR_clone3:
     case __NR_openat2:
     case __NR_fchmodat2:
+    case __NR_io_uring_setup:
+    case __NR_io_uring_enter:
+    case __NR_io_uring_register:
 #ifdef __NR_set_robust_list
     case __NR_set_robust_list:
 #endif
@@ -1990,6 +2131,8 @@ static void install_seccomp_and_sigsys(void) {
     struct k_sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler_fn = (void (*)(int))(void *)sigsys_handler;
+    /* Block other guest signals (e.g. Go SIGURG, GC SIGUSR1) while inside sigsys_handler; keep SIGSYS open */
+    sa.sa_mask = ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)) | (1ULL << (SIGSYS - 1)));
 #if defined(__x86_64__)
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTORER | SA_NODEFER;
     sa.sa_restorer = sigsys_restorer;
@@ -2414,7 +2557,7 @@ void c_main(unsigned long *init_sp) {
     guest_env[ge] = NULL;
 
     uintptr_t entry = 0, sp = 0;
-    int rc = exec_guest_image(AT_FDCWD, argv[argi + 1], &argv[argi + 1], guest_env, 0, &entry, &sp);
+    int rc = exec_guest_image(AT_FDCWD, argv[argi + 1], &argv[argi + 1], guest_env, 0, NULL, &entry, &sp);
     if (rc < 0) die("failed to load initial guest ELF", rc);
 
     install_seccomp_and_sigsys();

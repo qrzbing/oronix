@@ -59,6 +59,20 @@ static void *worker(void *arg) {
     return (void *)(long)(id + 100);
 }
 
+static void *spawn_worker(void *arg) {
+    (void)arg;
+    pid_t cp = fork();
+    if (cp == 0) {
+        char *a[] = { "/bin/guest_check", "--child", NULL };
+        execv("/bin/guest_check", a);
+        _exit(127);
+    }
+    int st2 = 0;
+    assert(cp > 0 && waitpid(cp, &st2, 0) == cp);
+    assert(WIFEXITED(st2) && WEXITSTATUS(st2) == 42);
+    return (void *)1L;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--bind") == 0) {
         char buf[64] = {0}, cwd[256] = {0};
@@ -160,13 +174,22 @@ int main(int argc, char **argv) {
     assert(sigprocmask(SIG_BLOCK, NULL, &sold) == 0);
     assert(sigismember(&sold, SIGTTOU) == 0);
 
-    /* 3d. Guest sigaltstack + munmap must not clobber lkernel's SA_ONSTACK SIGSYS stack */
+    /* 3d. Guest undersized sigaltstack (<32 KiB) is ignored (Nix safety), >=32 KiB persists via uc_stack (Go) */
     void *fake_stk = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(fake_stk != MAP_FAILED);
     stack_t nss = { .ss_sp = fake_stk, .ss_flags = 0, .ss_size = 16384 }, oss = {0};
     assert(sigaltstack(&nss, &oss) == 0 && (oss.ss_flags & SS_DISABLE));
     assert(munmap(fake_stk, 16384) == 0);
     assert(access("/etc/os-release", F_OK) == 0);
+    void *big_stk = mmap(NULL, 32768, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(big_stk != MAP_FAILED);
+    stack_t bss = { .ss_sp = big_stk, .ss_flags = 0, .ss_size = 32768 };
+    assert(sigaltstack(&bss, NULL) == 0);
+    assert(sigaltstack(NULL, &oss) == 0 && oss.ss_sp == big_stk && oss.ss_size == 32768 && !(oss.ss_flags & SS_DISABLE));
+    stack_t dss = { .ss_flags = SS_DISABLE };
+    assert(sigaltstack(&dss, NULL) == 0);
+    assert(munmap(big_stk, 32768) == 0);
+    assert(strcmp(getenv("TMPDIR"), "/tmp") == 0);
 
     /* 4. posix_spawn (uses clone(CLONE_VM|CLONE_VFORK) in glibc!) + execve */
     char *cargv[] = { "/bin/guest_check", "--child", NULL };
@@ -175,6 +198,12 @@ int main(int argc, char **argv) {
     int status = 0;
     assert(waitpid(pid, &status, 0) == pid);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+    /* 4b. fork()+execve() from inside a worker pthread (regression for rustc/go altstack reset) */
+    pthread_t sp_th;
+    void *sp_res = NULL;
+    assert(pthread_create(&sp_th, NULL, spawn_worker, NULL) == 0);
+    assert(pthread_join(sp_th, &sp_res) == 0 && (long)sp_res == 1L);
 
     /* 5. Real pthread_create (untrapped hot clone!) + concurrent trapped openat */
     pthread_t th[4];
