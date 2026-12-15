@@ -51,7 +51,14 @@ public final class DesktopLogicTest {
         String ffOff = DesktopLogic.buildLaunchScript(
             e.execClean, e.execBase, e.wmClass, "firefox.desktop", "", true, true, false, "", "");
         check(ffOff.contains("LGD_EGL_HIDE_SW_DEVICE"), "firefox hides sw EGLDevice even with sandbox");
-        check(!ffOff.contains("MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox kept");
+        check(!ffOff.contains("export MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox not exported");
+        check(ffOff.contains("unset MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox unset override");
+        String profBoth = DesktopLogic.buildCompatProfile(true, true);
+        check(profBoth.contains("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks"), "profile glycin");
+        check(profBoth.contains("export MOZ_DISABLE_CONTENT_SANDBOX=1"), "profile moz content");
+        check(profBoth.contains("export MOZ_DISABLE_GPU_SANDBOX=1"), "profile moz gpu");
+        check(DesktopLogic.buildCompatProfile(false, false).isEmpty(), "profile empty when both off");
+        check(!DesktopLogic.buildCompatProfile(true, false).contains("MOZ_DISABLE"), "profile glycin only");
 
         /* 4. VS Code / Electron recipe + quoted %F + env prefix */
         String stripped = DesktopLogic.stripFieldCodes("env FOO=1 \"/opt/code/code\" \"%F\" %%");

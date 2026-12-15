@@ -350,7 +350,7 @@ final class Distro {
         syncPackageMirrors(ctx, inst.distroId, rootfs);
         syncGuestProxy(inst.effectiveProxy(ctx), rootfs);
         syncGuestGpu(inst.effectiveVkIcd(ctx), inst.effectiveZink(ctx), rootfs);
-        syncGuestCompat(inst.effectiveCompatGlycin(ctx), rootfs);
+        syncGuestCompat(inst.effectiveCompatGlycin(ctx), inst.effectiveCompatSandbox(ctx), rootfs);
         for (String spec : inst.effectiveBinds(ctx)) {
             String guest = spec.substring(spec.indexOf(':') + 1);
             if (guest.equals("/proc") || guest.startsWith("/proc/")
@@ -388,14 +388,14 @@ final class Distro {
         } catch (Throwable ignored) {}
     }
 
-    private static void syncGuestCompat(boolean disableGlycinSandbox, File rootfs) {
+    private static void syncGuestCompat(boolean disableGlycinSandbox, boolean disableAppSandbox, File rootfs) {
         try {
             File profDir = new File(rootfs, "etc/profile.d");
             profDir.mkdirs();
             File pf = new File(profDir, "lgd-compat.sh");
-            if (disableGlycinSandbox) {
-                /* Unrooted Android SELinux blocks /proc/sys/kernel/overflowuid, breaking glycin's bwrap probe fallback */
-                writeText(pf, "export GLYCIN_DISABLE_SANDBOX=i-know-the-risks\n");
+            String body = DesktopLogic.buildCompatProfile(disableGlycinSandbox, disableAppSandbox);
+            if (!body.isEmpty()) {
+                writeText(pf, body);
             } else {
                 pf.delete();
             }

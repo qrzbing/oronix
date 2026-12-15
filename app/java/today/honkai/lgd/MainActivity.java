@@ -522,7 +522,10 @@ public final class MainActivity extends Activity {
 
         Switch sbSw = new Switch(this);
         sbSw.setChecked(Distro.isCompatSandbox(this));
-        sbSw.setOnCheckedChangeListener((b, on) -> Distro.setCompatSandbox(this, on));
+        sbSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setCompatSandbox(this, on);
+            Distro.syncAllInstalled(this);
+        });
         compatCard.addView(UiKit.settingsRow(this, p, "禁用浏览器 / Electron 内置沙盒",
             "默认开启（有安全风险）。Firefox / VS Code 的嵌套 seccomp 与 lkernel 冲突，关闭后渲染进程将共享本应用权限；请勿同时授予全部文件访问，日常上网建议用原生浏览器。",
             sbSw, v -> sbSw.toggle()));

@@ -18,6 +18,15 @@ final class DesktopLogic {
     static final int RECIPE_ELECTRON = 2;
     static final int RECIPE_ZED = 3;
 
+    static final String[] MOZ_SANDBOX_VARS = {
+        "MOZ_DISABLE_CONTENT_SANDBOX",
+        "MOZ_DISABLE_RDD_SANDBOX",
+        "MOZ_DISABLE_GMP_SANDBOX",
+        "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX",
+        "MOZ_DISABLE_UTILITY_SANDBOX",
+        "MOZ_DISABLE_GPU_SANDBOX",
+    };
+
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
     private static final Set<String> FIREFOX_APPS = new HashSet<>(Arrays.asList(
         "firefox", "firefox-esr", "firefox-developer-edition", "firefox-nightly",
@@ -197,6 +206,19 @@ final class DesktopLogic {
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
+    static String buildCompatProfile(boolean disableGlycinSandbox, boolean disableAppSandbox) {
+        StringBuilder sb = new StringBuilder();
+        if (disableGlycinSandbox) {
+            /* Unrooted Android SELinux blocks /proc/sys/kernel/overflowuid, breaking glycin's bwrap probe fallback */
+            sb.append("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks\n");
+        }
+        if (disableAppSandbox) {
+            /* Also cover Firefox launched from Thunar/terminal/D-Bus, which bypass buildLaunchScript */
+            for (String v : MOZ_SANDBOX_VARS) sb.append("export ").append(v).append("=1\n");
+        }
+        return sb.toString();
+    }
+
     static String buildLaunchScript(String execClean, String execBase, String wmClass,
                                     String key, String workDir, boolean fakeRoot,
                                     boolean compatGlycin, boolean compatSandbox,
@@ -223,12 +245,11 @@ final class DesktopLogic {
             sb.append("export LGD_EGL_HIDE_SW_DEVICE=\"${LGD_EGL_HIDE_SW_DEVICE:-1}\"\n");
             sb.append("if [ \"${MESA_LOADER_DRIVER_OVERRIDE:-}\" = zink ]; then export MOZ_WEBRENDER=\"${MOZ_WEBRENDER:-1}\"; fi\n");
             if (compatSandbox) {
-                sb.append("export MOZ_DISABLE_CONTENT_SANDBOX=1\n");
-                sb.append("export MOZ_DISABLE_RDD_SANDBOX=1\n");
-                sb.append("export MOZ_DISABLE_GMP_SANDBOX=1\n");
-                sb.append("export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1\n");
-                sb.append("export MOZ_DISABLE_UTILITY_SANDBOX=1\n");
-                sb.append("export MOZ_DISABLE_GPU_SANDBOX=1\n");
+                for (String v : MOZ_SANDBOX_VARS) sb.append("export ").append(v).append("=1\n");
+            } else {
+                sb.append("unset");
+                for (String v : MOZ_SANDBOX_VARS) sb.append(' ').append(v);
+                sb.append('\n');
             }
         } else if (recipe == RECIPE_ELECTRON) {
             recipeArgs.append(" --ozone-platform=wayland --enable-wayland-ime");
