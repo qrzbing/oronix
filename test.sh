@@ -195,6 +195,37 @@ int main(int argc, char **argv) {
     socklen_t clen = sizeof(cred);
     assert(getsockopt(acc, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0);
     assert(cred.pid == getpid() && cred.uid == 0 && cred.gid == 0);
+    int one = 1;
+    assert(setsockopt(acc, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) == 0);
+    char z = '\0';
+    struct iovec siov = { .iov_base = &z, .iov_len = 1 };
+    union { char buf[CMSG_SPACE(sizeof(struct ucred))]; struct cmsghdr align; } cu;
+    memset(&cu, 0, sizeof(cu));
+    struct msghdr sm = { .msg_iov = &siov, .msg_iovlen = 1, .msg_control = cu.buf, .msg_controllen = sizeof(cu.buf) };
+    struct cmsghdr *cm = CMSG_FIRSTHDR(&sm);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_CREDENTIALS;
+    cm->cmsg_len = CMSG_LEN(sizeof(struct ucred));
+    struct ucred sc = { .pid = getpid(), .uid = 0, .gid = 0 };
+    memcpy(CMSG_DATA(cm), &sc, sizeof(sc));
+    assert(sendmsg(cli, &sm, 0) == 1);
+    memcpy(&sc, CMSG_DATA(cm), sizeof(sc));
+    assert(sc.uid == 0 && sc.gid == 0);
+    char rz = 'x';
+    struct iovec riov = { .iov_base = &rz, .iov_len = 1 };
+    memset(&cu, 0, sizeof(cu));
+    struct msghdr rm = { .msg_iov = &riov, .msg_iovlen = 1, .msg_control = cu.buf, .msg_controllen = sizeof(cu.buf) };
+    assert(recvmsg(acc, &rm, 0) == 1 && rz == '\0');
+    int got_cred = 0;
+    for (struct cmsghdr *rcm = CMSG_FIRSTHDR(&rm); rcm; rcm = CMSG_NXTHDR(&rm, rcm)) {
+        if (rcm->cmsg_level == SOL_SOCKET && rcm->cmsg_type == SCM_CREDENTIALS) {
+            struct ucred rc;
+            memcpy(&rc, CMSG_DATA(rcm), sizeof(rc));
+            assert(rc.pid == getpid() && rc.uid == 0 && rc.gid == 0);
+            got_cred = 1;
+        }
+    }
+    assert(got_cred == 1);
     close(acc); close(cli); close(srv);
     assert(chroot("/") == 0);
 

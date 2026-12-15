@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Handler;
@@ -71,12 +72,14 @@ public final class LinuxService extends Service {
         final String[] binds;
         final boolean waylandAcquired;
         final boolean pulseAcquired;
+        final PortalBridge.Session portal;
         int ptyFd = -1;
         int ptyPid = -1;
         TermServer termServer;
         final List<RunningApp> apps = new ArrayList<>();
 
-        InstanceSession(Instance inst, String[] binds, boolean waylandAcquired, boolean pulseAcquired) {
+        InstanceSession(Instance inst, String[] binds, boolean waylandAcquired, boolean pulseAcquired,
+                        PortalBridge.Session portal) {
             this.id = inst.id;
             this.label = inst.name;
             this.rootfs = inst.rootfsPath;
@@ -85,6 +88,7 @@ public final class LinuxService extends Service {
             this.binds = binds;
             this.waylandAcquired = waylandAcquired;
             this.pulseAcquired = pulseAcquired;
+            this.portal = portal;
         }
     }
 
@@ -256,16 +260,24 @@ public final class LinuxService extends Service {
         return START_NOT_STICKY;
     }
 
-    private String[] buildSessionBinds(Instance inst, boolean wlReady) {
+    private static boolean hasRuntimeBind(String[] binds) {
+        for (String b : binds) {
+            if (b.endsWith(":/run/user/0")) return true;
+        }
+        return false;
+    }
+
+    private String[] buildSessionBinds(Instance inst, File wlDir, File rtDir, boolean wlOk, boolean paOk) {
         List<String> binds = new ArrayList<>(Arrays.asList(inst.effectiveBinds(this)));
-        if (wlReady) {
-            File wlDir = new File(getCacheDir(), "wl");
+        if (rtDir != null) {
             new File(inst.rootfsDir(), "run/user/0").mkdirs();
-            boolean hasRuntime = false;
-            for (String b : binds) {
-                if (b.endsWith(":/run/user/0")) { hasRuntime = true; break; }
+            if (binds.size() < 16) binds.add(rtDir.getPath() + ":/run/user/0");
+            if (wlOk && binds.size() < 16) binds.add(new File(wlDir, "wayland-0").getPath() + ":/run/user/0/wayland-0");
+            if (paOk && binds.size() < 16) {
+                binds.add(new File(wlDir, PulseServer.COOKIE_NAME).getPath() + ":/run/user/0/" + PulseServer.COOKIE_NAME);
             }
-            if (!hasRuntime && binds.size() < 16) binds.add(wlDir.getPath() + ":/run/user/0");
+        }
+        if (wlOk) {
             File shim = new File(getApplicationInfo().nativeLibraryDir, "libzinkkopper.so");
             if (WaylandServer.isGpuAvailable() && inst.effectiveZink(this)
                 && shim.isFile() && binds.size() < 16) {
@@ -289,15 +301,27 @@ public final class LinuxService extends Service {
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
             boolean wlOk = WaylandServer.acquire(this, new File(wlDir, "wayland-0").getAbsolutePath());
             boolean paOk = wlOk && PulseServer.acquire(wlDir) > 0;
-            String[] binds = buildSessionBinds(inst, wlOk);
-            InstanceSession sess = new InstanceSession(inst, binds, wlOk, paOk);
+            File rtDir = null;
+            if (!hasRuntimeBind(inst.effectiveBinds(this))) {
+                String safeId = InstanceStore.sanitizeId(inst.id);
+                if (safeId.isEmpty()) safeId = Integer.toHexString(inst.id.hashCode());
+                rtDir = new File(new File(getCacheDir(), "rt"), safeId);
+                rtDir.mkdirs();
+                try { Os.chmod(rtDir.getPath(), 0700); } catch (Throwable ignored) {}
+            }
+            String[] binds = buildSessionBinds(inst, wlDir, rtDir, wlOk, paOk);
+            String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+            PortalBridge.Session portal = (rtDir != null && hasRuntimeBind(binds))
+                ? PortalBridge.start(this, inst, lkernel, rtDir, binds) : null;
+            boolean portalOk = portal != null && portal.awaitReady(1000);
+            InstanceSession sess = new InstanceSession(inst, binds, wlOk, paOk, portal);
             synchronized (SESSIONS) {
                 SESSIONS.put(inst.id, sess);
             }
-            Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk);
+            Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk + " portal=" + portalOk);
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
                 "实例已启动 · " + inst.name + " (" + (wlOk ? "Wayland 就绪" : "无 Wayland")
-                + (paOk ? " · 音频就绪" : "") + ")");
+                + (paOk ? " · 音频就绪" : "") + (portalOk ? " · Portal 就绪" : "") + ")");
             notifyStateChanged();
             return sess;
         } catch (Throwable t) {
@@ -356,6 +380,7 @@ public final class LinuxService extends Service {
             boolean reapHere = ra.reaped.compareAndSet(false, true);
             PtyBridge.killGroup(ra.pid, reapHere);
         }
+        if (sess.portal != null) sess.portal.close();
         if (sess.pulseAcquired) PulseServer.release();
         if (sess.waylandAcquired) WaylandServer.release();
     }
@@ -556,6 +581,12 @@ public final class LinuxService extends Service {
         } else {
             startForeground(NOTIF_ID, notif);
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        PortalBridge.notifyThemeChanged(this, newConfig);
     }
 
     @Override

@@ -68,7 +68,7 @@ final class WaylandServer {
     }
 
     private static Context appCtx;
-    private static WeakReference<Activity> foregroundRef = new WeakReference<>(null);
+    private static volatile WeakReference<Activity> foregroundRef = new WeakReference<>(null);
     private static volatile int dispScale120 = 120;
     private static volatile float targetRefreshHz = 60f;
     private static volatile int preferredModeId = 0;
@@ -221,6 +221,8 @@ final class WaylandServer {
             ok ? "Wayland 合成器已重启" : "Wayland 合成器重启失败");
         return ok;
     }
+
+    static Activity foregroundActivity() { return foregroundRef.get(); }
 
     static void setForeground(Activity a, boolean resumed) {
         MAIN.post(() -> {

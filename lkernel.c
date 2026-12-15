@@ -106,14 +106,35 @@ static uintptr_t g_page_size = 4096UL;
 #define K_TCSETS2  0x402c542bU
 #define K_TCSETSW2 0x402c542cU
 #define K_TCSETSF2 0x402c542dU
-#define K_SOL_SOCKET  1
-#define K_SO_PEERCRED 17
+#define K_SOL_SOCKET      1
+#define K_SO_PEERCRED     17
+#define K_SCM_CREDENTIALS 2
 
 struct k_ucred {
     int32_t  pid;
     uint32_t uid;
     uint32_t gid;
 };
+
+struct k_msghdr {
+    void    *msg_name;
+    uint32_t msg_namelen;
+    uint32_t _pad0;
+    void    *msg_iov;
+    uint64_t msg_iovlen;
+    void    *msg_control;
+    uint64_t msg_controllen;
+    uint32_t msg_flags;
+    uint32_t _pad1;
+};
+
+struct k_cmsghdr {
+    uint64_t cmsg_len;
+    int32_t  cmsg_level;
+    int32_t  cmsg_type;
+};
+_Static_assert(sizeof(struct k_msghdr) == 56 && sizeof(struct k_cmsghdr) == 16,
+               "kernel msghdr/cmsghdr layout mismatch");
 
 struct k_termios {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
@@ -1431,6 +1452,84 @@ static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long
     return sc3(nr, fd, (long)addr, addrlen);
 }
 
+/* Translate SCM_CREDENTIALS uid/gid under fake-root so GDBus EXTERNAL auth avoids EPERM. */
+static long handle_sendmsg(long fd, const struct k_msghdr *msg, long flags) {
+    if (!g_fake_root || !msg || !msg->msg_control ||
+        msg->msg_controllen < sizeof(struct k_cmsghdr) + sizeof(struct k_ucred) ||
+        msg->msg_controllen > 1024) {
+        return sc3(__NR_sendmsg, fd, (long)msg, flags);
+    }
+    size_t clen = (size_t)msg->msg_controllen;
+    const uint8_t *src = (const uint8_t *)msg->msg_control;
+    int need = 0;
+    size_t off = 0;
+    while (off + sizeof(struct k_cmsghdr) <= clen) {
+        struct k_cmsghdr ch;
+        memcpy(&ch, src + off, sizeof(ch));
+        if (ch.cmsg_len < sizeof(struct k_cmsghdr) || ch.cmsg_len > clen - off) break;
+        if (ch.cmsg_level == K_SOL_SOCKET && ch.cmsg_type == K_SCM_CREDENTIALS &&
+            ch.cmsg_len >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+            need = 1;
+            break;
+        }
+        size_t step = (size_t)((ch.cmsg_len + 7UL) & ~7UL);
+        if (step == 0 || step > clen - off) break;
+        off += step;
+    }
+    if (!need) return sc3(__NR_sendmsg, fd, (long)msg, flags);
+
+    uint8_t cbuf[1024] __attribute__((aligned(8)));
+    memcpy(cbuf, src, clen);
+    off = 0;
+    while (off + sizeof(struct k_cmsghdr) <= clen) {
+        struct k_cmsghdr ch;
+        memcpy(&ch, cbuf + off, sizeof(ch));
+        if (ch.cmsg_len < sizeof(struct k_cmsghdr) || ch.cmsg_len > clen - off) break;
+        if (ch.cmsg_level == K_SOL_SOCKET && ch.cmsg_type == K_SCM_CREDENTIALS &&
+            ch.cmsg_len >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+            struct k_ucred cr;
+            memcpy(&cr, cbuf + off + sizeof(struct k_cmsghdr), sizeof(cr));
+            if (cr.uid == g_euid || cr.uid == g_ruid) cr.uid = g_real_uid;
+            if (cr.gid == g_egid || cr.gid == g_rgid) cr.gid = g_real_gid;
+            memcpy(cbuf + off + sizeof(struct k_cmsghdr), &cr, sizeof(cr));
+        }
+        size_t step = (size_t)((ch.cmsg_len + 7UL) & ~7UL);
+        if (step == 0 || step > clen - off) break;
+        off += step;
+    }
+    struct k_msghdr nm = *msg;
+    nm.msg_control = cbuf;
+    return sc3(__NR_sendmsg, fd, (long)&nm, flags);
+}
+
+static long handle_recvmsg(long fd, struct k_msghdr *msg, long flags) {
+    long ret = sc3(__NR_recvmsg, fd, (long)msg, flags);
+    if (ret < 0 || !g_fake_root || !msg || !msg->msg_control ||
+        msg->msg_controllen < sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+        return ret;
+    }
+    size_t clen = (size_t)msg->msg_controllen;
+    uint8_t *buf = (uint8_t *)msg->msg_control;
+    size_t off = 0;
+    while (off + sizeof(struct k_cmsghdr) <= clen) {
+        struct k_cmsghdr ch;
+        memcpy(&ch, buf + off, sizeof(ch));
+        if (ch.cmsg_len < sizeof(struct k_cmsghdr) || ch.cmsg_len > clen - off) break;
+        if (ch.cmsg_level == K_SOL_SOCKET && ch.cmsg_type == K_SCM_CREDENTIALS &&
+            ch.cmsg_len >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+            struct k_ucred cr;
+            memcpy(&cr, buf + off + sizeof(struct k_cmsghdr), sizeof(cr));
+            if (cr.uid == g_real_uid) cr.uid = 0;
+            if (cr.gid == g_real_gid) cr.gid = 0;
+            memcpy(buf + off + sizeof(struct k_cmsghdr), &cr, sizeof(cr));
+        }
+        size_t step = (size_t)((ch.cmsg_len + 7UL) & ~7UL);
+        if (step == 0 || step > clen - off) break;
+        off += step;
+    }
+    return ret;
+}
+
 static void __attribute__((noreturn)) enter_guest(uintptr_t entry, uintptr_t sp);
 
 struct exec_on_host_args {
@@ -1935,6 +2034,12 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
     case __NR_connect:
     case __NR_bind:
         ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1);
+        break;
+    case __NR_sendmsg:
+        ret = handle_sendmsg(a1, (const struct k_msghdr *)a2, a3);
+        break;
+    case __NR_recvmsg:
+        ret = handle_recvmsg(a1, (struct k_msghdr *)a2, a3);
         break;
     case __NR_getsockopt:
         ret = sc5(__NR_getsockopt, a1, a2, a3, a4, a5);
@@ -2555,6 +2660,12 @@ static void install_seccomp_and_sigsys(void) {
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat2, 1, 0);
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_fchmodat2, 0, 1);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
+
+    if (g_fake_root) {
+        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendmsg, 1, 0);
+        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_recvmsg, 0, 1);
+        f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+    }
 
     /* Trap clone only when CLONE_VFORK is set */
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4);

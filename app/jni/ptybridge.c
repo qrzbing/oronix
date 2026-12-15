@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -50,9 +51,27 @@ static void format_pulse_server(char out[32], char *binds[16], int nbinds) {
     }
 }
 
+static int has_session_bus(char *binds[16], int nbinds) {
+    const char *suf = ":/run/user/0";
+    size_t slen = strlen(suf);
+    for (int i = 0; i < nbinds; i++) {
+        size_t blen = strlen(binds[i]);
+        if (blen > slen && strcmp(binds[i] + blen - slen, suf) == 0) {
+            size_t hlen = blen - slen;
+            char path[4096];
+            if (hlen + 5 > sizeof(path)) return 0;
+            memcpy(path, binds[i], hlen);
+            memcpy(path + hlen, "/bus", 5);
+            struct stat st;
+            return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode);
+        }
+    }
+    return 0;
+}
+
 static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
                        const char *cmd, char *binds[16], int nbinds, int fake_root,
-                       const char *pulse_server) {
+                       const char *pulse_server, int has_bus) {
     int maxfd = (int)sysconf(_SC_OPEN_MAX);
     if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
     for (int fd = 3; fd < maxfd; fd++) close(fd);
@@ -69,6 +88,8 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
         setenv("PULSE_SERVER", pulse_server, 1);
         setenv("PULSE_COOKIE", "/run/user/0/pulse-cookie", 1);
     }
+    if (has_bus) setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1);
+    else unsetenv("DBUS_SESSION_BUS_ADDRESS");
 
     char *argv[1 + 1 + 16 * 2 + 5];
     int ac = 0;
@@ -137,6 +158,7 @@ Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
 
     char pulse_srv[32];
     format_pulse_server(pulse_srv, binds, nbinds);
+    int has_bus = has_session_bus(binds, nbinds);
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -149,7 +171,7 @@ Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
         dup2(slave, 1);
         dup2(slave, 2);
         if (slave > 2) close(slave);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv, has_bus);
     }
 
     free_binds(binds, nbinds);
@@ -194,6 +216,7 @@ Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
 
     char pulse_srv[32];
     format_pulse_server(pulse_srv, binds, nbinds);
+    int has_bus = has_session_bus(binds, nbinds);
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -207,7 +230,7 @@ Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
         dup2(pfd[1], 1);
         dup2(pfd[1], 2);
         if (pfd[1] > 2) close(pfd[1]);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv, has_bus);
     }
 
     close(pfd[1]);

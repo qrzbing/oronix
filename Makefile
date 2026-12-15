@@ -30,8 +30,10 @@ test: lkernel
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
 		mkdir -p build/test-classes && \
 		"$(JAVA_HOME)/bin/javac" --release 11 -d build/test-classes \
-			app/java/today/honkai/lgd/DesktopLogic.java app/test/DesktopLogicTest.java && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DesktopLogicTest; \
+			app/java/today/honkai/lgd/DesktopLogic.java app/java/today/honkai/lgd/DbusCodec.java \
+			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DesktopLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DbusCodecTest; \
 	fi
 
 android-bins: lkernel.c app/jni/ptybridge.c app/jni/pabridge.c app/jni/wlbridge.c app/jni/wlgpu.c app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c

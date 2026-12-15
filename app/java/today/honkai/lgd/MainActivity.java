@@ -681,6 +681,7 @@ public final class MainActivity extends Activity {
             .setTitle("选择主题")
             .setSingleChoiceItems(names, sel, (d, which) -> {
                 Distro.setTheme(this, keys[which]);
+                PortalBridge.notifyThemeChanged(this, null);
                 d.dismiss();
                 recreate();
             })

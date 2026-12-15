@@ -399,6 +399,16 @@ final class Distro {
             } else {
                 pf.delete();
             }
+            /* Only activates when PortalBridge placed /run/user/0/bin/xdg-open for an instance with dbus-daemon. */
+            writeText(new File(profDir, "lgd-portal.sh"),
+                "if [ -x /run/user/0/bin/xdg-open ]; then\n"
+                + "  case \":${PATH:-}:\" in\n"
+                + "    *:/run/user/0/bin:*) ;;\n"
+                + "    *) export PATH=\"/run/user/0/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
+                + "  esac\n"
+                + "  export BROWSER=\"${BROWSER:-/run/user/0/bin/xdg-open}\"\n"
+                + "  export GTK_USE_PORTAL=\"${GTK_USE_PORTAL:-1}\"\n"
+                + "fi\n");
         } catch (Throwable ignored) {}
     }
 
