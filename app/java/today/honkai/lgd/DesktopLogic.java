@@ -435,6 +435,37 @@ final class DesktopLogic {
         return cur == rootId ? 0 : cur;
     }
 
+    private static final short[] ASCII_EVDEV = new short[128];
+    static {
+        mapKeyRow(2, "1234567890-=", "!@#$%^&*()_+");
+        mapKeyRow(16, "qwertyuiop[]", "QWERTYUIOP{}");
+        mapKeyRow(30, "asdfghjkl;'", "ASDFGHJKL:\"");
+        mapKeyRow(41, "`", "~");
+        mapKeyRow(43, "\\", "|");
+        mapKeyRow(44, "zxcvbnm,./", "ZXCVBNM<>?");
+        ASCII_EVDEV['\b'] = 14;
+        ASCII_EVDEV['\t'] = 15;
+        ASCII_EVDEV['\n'] = 28;
+        ASCII_EVDEV['\r'] = 28;
+        ASCII_EVDEV[' '] = 57;
+        ASCII_EVDEV[0x7f] = 111;
+    }
+
+    private static void mapKeyRow(int baseEvdev, String normal, String shifted) {
+        for (int i = 0; i < normal.length(); i++) {
+            ASCII_EVDEV[normal.charAt(i)] = (short) (baseEvdev + i);
+            ASCII_EVDEV[shifted.charAt(i)] = (short) ((baseEvdev + i) | 0x100);
+        }
+    }
+
+    /**
+     * Maps US-ASCII characters matching wlbridge's MIN_XKB_KEYMAP to {@code evdev | (shift ? 0x100 : 0)},
+     * or 0 when unmapped (e.g. non-ASCII or unsupported control characters).
+     */
+    static int asciiToEvdev(char ch) {
+        return ch < 128 ? ASCII_EVDEV[ch] : 0;
+    }
+
     private static void pushParts(Deque<String> q, String path, boolean front) {
         String[] parts = path.split("/");
         if (front) {

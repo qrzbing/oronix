@@ -515,9 +515,7 @@ Java_today_honkai_lgd_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint 
     drain_cbs(env);
 }
 
-JNIEXPORT jboolean JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeHasTouch(JNIEnv *env, jclass cls, jint winId) {
-    (void)env; (void)cls;
+static jboolean client_has_obj(jint winId, uint8_t type) {
     jboolean has = JNI_FALSE;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -525,12 +523,24 @@ Java_today_honkai_lgd_WaylandServer_nativeHasTouch(JNIEnv *env, jclass cls, jint
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
             for (uint32_t i = 1; i < c->objs_hi; i++) {
-                if (c->objs[i].type == OBJ_TOUCH) { has = JNI_TRUE; break; }
+                if (c->objs[i].type == type) { has = JNI_TRUE; break; }
             }
         }
     }
     pthread_mutex_unlock(&g_lock);
     return has;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_lgd_WaylandServer_nativeHasTouch(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    return client_has_obj(winId, OBJ_TOUCH);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_lgd_WaylandServer_nativeHasTextInput(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    return client_has_obj(winId, OBJ_TEXT_INPUT);
 }
 
 JNIEXPORT void JNICALL

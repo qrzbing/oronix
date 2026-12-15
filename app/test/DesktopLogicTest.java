@@ -161,6 +161,24 @@ public final class DesktopLogicTest {
         check(DesktopLogic.topmostChildWindow(1, new int[]{1, 2, 3}, new int[]{0, 3, 2}, new long[]{1, 2, 3}, 3) == 0,
             "disconnected cycle ignored");
 
+        /* 8. US-ASCII to evdev mapping matching MIN_XKB_KEYMAP */
+        java.util.HashSet<Integer> seenKeys = new java.util.HashSet<>();
+        for (char ch = 0x20; ch <= 0x7E; ch++) {
+            int code = DesktopLogic.asciiToEvdev(ch);
+            check(code != 0 && (code & 0xFF) > 0, "printable ASCII mapped: " + ch);
+            check(seenKeys.add(code), "unique (evdev, shift) for: " + ch);
+        }
+        check(seenKeys.size() == 95, "all 95 printable ASCII chars mapped");
+        check(DesktopLogic.asciiToEvdev('a') == 30, "a -> 30");
+        check(DesktopLogic.asciiToEvdev('A') == (30 | 0x100), "A -> shift+30");
+        check(DesktopLogic.asciiToEvdev('!') == (2 | 0x100), "! -> shift+2");
+        check(DesktopLogic.asciiToEvdev('~') == (41 | 0x100), "~ -> shift+41");
+        check(DesktopLogic.asciiToEvdev('|') == (43 | 0x100), "| -> shift+43");
+        check(DesktopLogic.asciiToEvdev('\n') == 28 && DesktopLogic.asciiToEvdev('\r') == 28, "enter -> 28");
+        check(DesktopLogic.asciiToEvdev('\t') == 15 && DesktopLogic.asciiToEvdev('\b') == 14, "tab/bs");
+        check(DesktopLogic.asciiToEvdev((char) 0x7f) == 111, "del -> 111");
+        check(DesktopLogic.asciiToEvdev('\0') == 0 && DesktopLogic.asciiToEvdev('中') == 0, "unmapped -> 0");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

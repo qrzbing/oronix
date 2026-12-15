@@ -392,6 +392,7 @@ final class WaylandServer {
         nativePointer(winId, popupId, kind, timeMs, x, y, arg);
     }
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
+    static boolean hasTextInput(int winId) { return started && winId > 0 && nativeHasTextInput(winId); }
     static void touch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y) {
         nativeTouch(winId, popupId, kind, timeMs, pid, x, y);
     }
@@ -821,6 +822,7 @@ final class WaylandServer {
     private static native void nativeVsync(int winId, int timeMs);
     private static native void nativePointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg);
     private static native boolean nativeHasTouch(int winId);
+    private static native boolean nativeHasTextInput(int winId);
     private static native void nativeTouch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y);
     private static native void nativeKey(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked);
     private static native void nativeSetHostClipboard(byte[] utf8);

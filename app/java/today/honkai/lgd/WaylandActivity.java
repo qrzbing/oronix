@@ -3,10 +3,13 @@ package today.honkai.lgd;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -23,6 +26,7 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -35,11 +39,15 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.SurroundingText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.PopupWindow;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 
 /**
  * Hosts a single Linux xdg_toplevel surface as a native Android multi-window Activity.
@@ -120,12 +128,22 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
         @Override
         public boolean onCheckIsTextEditor() {
-            return imeEnabled;
+            return imeEnabled || imeManual;
         }
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-            if (!imeEnabled) return null;
+            if (!imeEnabled && !imeManual) return null;
+            if (!imeEnabled) {
+                /* Manual fallback (e.g. Xwayland): request raw ASCII input without client preedit. */
+                outAttrs.inputType = InputType.TYPE_NULL;
+                outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_FLAG_NO_ENTER_ACTION
+                    | EditorInfo.IME_FLAG_FORCE_ASCII;
+                activeIc = new WaylandInputConnection(this);
+                return activeIc;
+            }
             int type = InputType.TYPE_CLASS_TEXT;
             if (imePurpose == 8 || (imeHint & 0x40) != 0) {
                 type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
@@ -179,7 +197,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
 
         private void flushNow() {
-            if (!dirty || winId <= 0) return;
+            if (!dirty || !imeEnabled || winId <= 0) return;
             dirty = false;
             String cs = pendCommit.length() > 0 ? pendCommit.toString() : null;
             byte[] cb = cs != null ? cs.getBytes(StandardCharsets.UTF_8) : null;
@@ -218,6 +236,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             String s = text != null ? text.toString() : "";
             composing = s;
             composingCursor = newCursorPosition > 0 ? s.length() : 0;
+            if (!imeEnabled) return true;
             dirty = true;
             maybeFlush();
             return true;
@@ -228,6 +247,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             String s = text != null ? text.toString() : "";
             boolean hadComp = !composing.isEmpty() || sentPreedit;
             composing = ""; composingCursor = 0;
+            if (!imeEnabled) {
+                sendManualText(s);
+                return true;
+            }
             if ("\n".equals(s)) {
                 if (hadComp || pendCommit.length() > 0 || pendDelBeforeBytes > 0 || pendDelAfterBytes > 0) {
                     dirty = true; flushNow();
@@ -251,6 +274,14 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
         @Override
         public boolean finishComposingText() {
+            if (!imeEnabled) {
+                if (!composing.isEmpty()) {
+                    String s = composing;
+                    composing = ""; composingCursor = 0;
+                    sendManualText(s);
+                }
+                return true;
+            }
             if (!composing.isEmpty() || sentPreedit) {
                 if (!composing.isEmpty()) pendCommit.append(composing);
                 composing = ""; composingCursor = 0;
@@ -341,8 +372,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
         @Override
         public void closeConnection() {
-            if (sentPreedit || !composing.isEmpty() || dirty) {
+            if (imeEnabled && (sentPreedit || !composing.isEmpty() || dirty)) {
                 composing = ""; composingCursor = 0; batchDepth = 0; dirty = true; flushNow();
+            } else {
+                resetLocal();
             }
             if (activeIc == this) activeIc = null;
             super.closeConnection();
@@ -352,13 +385,17 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private final SparseArray<PopupEntry> popups = new SparseArray<>();
     private final ArrayList<Integer> pendingPopupRaises = new ArrayList<>();
     private int activePopupGesture = 0;
+    private FrameLayout root;
     private WaylandView sv;
+    private ImageButton kbdBtn;
     private WaylandInputConnection activeIc;
     private int winId = -1;
     private boolean closedByServer = false;
     private boolean vsyncScheduled = false;
     private int lastButtonState = 0;
     private boolean imeEnabled = false;
+    private boolean imeManual = false;
+    private boolean manualNonAsciiWarned = false;
     private boolean imeWantShow = false;
     private boolean imeWasVisible = false;
     private int imeHint = 0;
@@ -378,6 +415,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private long tapDownTime;
     private boolean tapMoved, tapWasPopupOpen, backConsumed, backCbRegistered;
     private Object backCb;
+    private float kbdDownRawX, kbdDownRawY, kbdStartTx, kbdStartTy;
+    private boolean kbdDragging;
     /* Touch-to-pointer state for clients without wl_touch (e.g. Zed/GPUI); locked per gesture to avoid unmatched up/down. */
     private boolean emuActive, emuCanDrag;
     private int emuMode = EMU_NONE, emuPopup, emuScrollAxes, emuLastTapPopup = -1;
@@ -426,7 +465,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         longPressTimeoutMs = Math.max(250L, ViewConfiguration.getLongPressTimeout());
         doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout();
 
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -435,9 +474,18 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                     | WindowInsets.Type.displayCutout()
                     | WindowInsets.Type.ime());
                 boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
-                if (imeWasVisible && !imeVis) imeWantShow = false;
+                if (imeWasVisible && !imeVis) {
+                    imeWantShow = false;
+                    if (imeManual && !imeEnabled) {
+                        imeManual = false;
+                        if (activeIc != null) activeIc.resetLocal();
+                        InputMethodManager imm = getImm();
+                        if (imm != null && sv != null) imm.restartInput(sv);
+                    }
+                }
                 imeWasVisible = imeVis;
                 v.setPadding(ins.left, ins.top, ins.right, ins.bottom);
+                syncManualImeButton();
                 return WindowInsets.CONSUMED;
             });
         } else {
@@ -453,6 +501,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         sv.setOnGenericMotionListener((v, ev) -> handleGenericMotion(0, ev));
         root.addView(sv, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        kbdBtn = buildManualImeButton();
+        int sz = dp(40);
+        FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(sz, sz, Gravity.BOTTOM | Gravity.END);
+        klp.setMargins(dp(10), dp(10), dp(10), dp(72));
+        root.addView(kbdBtn, klp);
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> clampKbdButton(false));
+        syncManualImeButton();
         setContentView(root);
     }
 
@@ -460,7 +515,14 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     protected void onResume() {
         super.onResume();
         requestHighRefreshRate();
+        syncManualImeButton();
         WaylandServer.setForeground(this, true);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        syncManualImeButton();
     }
 
     private void requestHighRefreshRate() {
@@ -486,6 +548,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         cancelEmuTouch((int) SystemClock.uptimeMillis());
         clearPendingPopupRaises();
         activePopupGesture = 0;
+        if (imeManual) setManualIme(false);
         WaylandServer.setForeground(this, false);
         super.onPause();
     }
@@ -499,7 +562,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             sv.post(() -> {
                 if (!hasWindowFocus()) return;
                 WaylandServer.syncClipboardFromAndroid(this);
-                if (imeEnabled && imeWantShow) showIme();
+                syncManualImeButton();
+                if ((imeEnabled || imeManual) && imeWantShow) showIme();
             });
         }
     }
@@ -605,7 +669,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     private void showIme() {
-        if (sv == null || !imeEnabled || isFinishing() || isDestroyed()) return;
+        if (sv == null || (!imeEnabled && !imeManual) || isFinishing() || isDestroyed()) return;
         if (!sv.hasFocus()) sv.requestFocus();
         InputMethodManager imm = getImm();
         if (imm != null && imm.showSoftInput(sv, 0)) return;
@@ -623,26 +687,176 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
     }
 
+    private int dp(int v) {
+        return Math.max(1, Math.round(v * getResources().getDisplayMetrics().density));
+    }
+
+    private ImageButton buildManualImeButton() {
+        ImageButton btn = new ImageButton(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0x991C1F26);
+        bg.setStroke(dp(1), 0x4DFFFFFF);
+        btn.setBackground(bg);
+        btn.setImageResource(R.drawable.ic_keyboard);
+        btn.setColorFilter(Color.WHITE);
+        btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int pad = dp(10);
+        btn.setPadding(pad, pad, pad, pad);
+        btn.setElevation(dp(4));
+        btn.setFocusable(false);
+        btn.setFocusableInTouchMode(false);
+        btn.setOnClickListener(v -> setManualIme(!imeManual));
+        btn.setOnTouchListener((v, ev) -> {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    kbdDownRawX = ev.getRawX();
+                    kbdDownRawY = ev.getRawY();
+                    kbdStartTx = v.getTranslationX();
+                    kbdStartTy = v.getTranslationY();
+                    kbdDragging = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = ev.getRawX() - kbdDownRawX, dy = ev.getRawY() - kbdDownRawY;
+                    if (!kbdDragging && dx * dx + dy * dy > touchSlopSq) kbdDragging = true;
+                    if (kbdDragging) {
+                        v.setTranslationX(kbdStartTx + dx);
+                        v.setTranslationY(kbdStartTy + dy);
+                        clampKbdButton(false);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    if (kbdDragging) clampKbdButton(true);
+                    else v.performClick();
+                    kbdDragging = false;
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    if (kbdDragging) clampKbdButton(true);
+                    kbdDragging = false;
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        return btn;
+    }
+
+    private void clampKbdButton(boolean snapEdge) {
+        if (root == null || kbdBtn == null || kbdBtn.getVisibility() != View.VISIBLE) return;
+        int bw = kbdBtn.getWidth(), bh = kbdBtn.getHeight();
+        int rw = root.getWidth(), rh = root.getHeight();
+        if (bw <= 0 || bh <= 0 || rw <= 0 || rh <= 0) return;
+        int m = dp(10);
+        float minTx = (root.getPaddingLeft() + m) - kbdBtn.getLeft();
+        float maxTx = (rw - root.getPaddingRight() - m) - kbdBtn.getRight();
+        float minTy = (root.getPaddingTop() + m) - kbdBtn.getTop();
+        float maxTy = (rh - root.getPaddingBottom() - m) - kbdBtn.getBottom();
+        float tx = maxTx < minTx ? (minTx + maxTx) * 0.5f : Math.max(minTx, Math.min(maxTx, kbdBtn.getTranslationX()));
+        float ty = maxTy < minTy ? (minTy + maxTy) * 0.5f : Math.max(minTy, Math.min(maxTy, kbdBtn.getTranslationY()));
+        if (snapEdge && maxTx > minTx) {
+            tx = (tx - minTx < maxTx - tx) ? minTx : maxTx;
+        }
+        kbdBtn.setTranslationX(tx);
+        kbdBtn.setTranslationY(ty);
+        if (Build.VERSION.SDK_INT >= 29) {
+            int l = Math.round(kbdBtn.getLeft() + tx);
+            int t = Math.round(kbdBtn.getTop() + ty);
+            root.setSystemGestureExclusionRects(Collections.singletonList(new Rect(l, t, l + bw, t + bh)));
+        }
+    }
+
+    private void syncManualImeButton() {
+        if (kbdBtn == null) return;
+        Configuration cfg = getResources().getConfiguration();
+        boolean hwKbd = cfg.keyboard != Configuration.KEYBOARD_NOKEYS
+            && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
+        boolean show = winId > 0 && !imeEnabled && !hwKbd
+            && (imeManual || !WaylandServer.hasTextInput(winId));
+        kbdBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) {
+            if (Build.VERSION.SDK_INT >= 29 && root != null) {
+                root.setSystemGestureExclusionRects(Collections.emptyList());
+            }
+            return;
+        }
+        GradientDrawable bg = (GradientDrawable) kbdBtn.getBackground();
+        bg.setColor(imeManual ? 0xE62563EB : 0x991C1F26);
+        bg.setStroke(dp(1), imeManual ? 0x80FFFFFF : 0x4DFFFFFF);
+        kbdBtn.setAlpha(imeManual ? 0.96f : 0.72f);
+        kbdBtn.setContentDescription(imeManual ? "隐藏软键盘" : "打开软键盘");
+        if (root != null) root.post(() -> clampKbdButton(false));
+    }
+
+    private void setManualIme(boolean on) {
+        if (on && (imeEnabled || isFinishing() || isDestroyed())) return;
+        if (imeManual == on) {
+            if (on) showIme();
+            return;
+        }
+        imeManual = on;
+        imeWantShow = on;
+        if (activeIc != null) activeIc.resetLocal();
+        if (sv != null) {
+            if (on && !sv.hasFocus()) sv.requestFocus();
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(sv);
+        }
+        if (on) showIme();
+        else hideIme();
+        syncManualImeButton();
+    }
+
     private void sendSyntheticKey(int evdev) {
+        sendSyntheticKey(evdev, false);
+    }
+
+    private void sendSyntheticKey(int evdev, boolean shift) {
         if (winId <= 0) return;
         int t = (int) SystemClock.uptimeMillis();
-        WaylandServer.key(winId, t, evdev, 1, 0, 0);
-        WaylandServer.key(winId, t, evdev, 0, 0, 0);
+        if (shift) WaylandServer.key(winId, t, 42, 1, 1, 0);
+        WaylandServer.key(winId, t, evdev, 1, shift ? 1 : 0, 0);
+        WaylandServer.key(winId, t, evdev, 0, shift ? 1 : 0, 0);
+        if (shift) WaylandServer.key(winId, t, 42, 0, 0, 0);
+    }
+
+    /* shortcut: manual soft keyboard emits US-ASCII wl_key events only (no guest IME bridge);
+     * add an in-container fcitx5/IBus bridge if direct CJK input into Xwayland is needed. */
+    private void sendManualText(String s) {
+        if (winId <= 0 || s == null || s.isEmpty()) return;
+        boolean skippedNonAscii = false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '\r' && i + 1 < s.length() && s.charAt(i + 1) == '\n') continue;
+            int code = DesktopLogic.asciiToEvdev(ch);
+            if (code != 0) {
+                sendSyntheticKey(code & 0xFF, (code & 0x100) != 0);
+            } else if (ch >= 0x20) {
+                skippedNonAscii = true;
+            }
+        }
+        if (skippedNonAscii && !manualNonAsciiWarned) {
+            manualNonAsciiWarned = true;
+            Toast.makeText(this, "暂仅支持英文/符号键入，中文请复制后粘贴", Toast.LENGTH_SHORT).show();
+        }
     }
 
     void onImeState(int state, int hint, int purpose) {
         if (state == 0) {
             imeEnabled = false;
+            imeManual = false;
             imeWantShow = false;
             hasImeCursor = false;
             hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
             if (activeIc != null) activeIc.resetLocal();
             hideIme();
+            syncManualImeButton();
             return;
         }
-        boolean restart = !imeEnabled || state == 2 || imeHint != hint || imePurpose != purpose;
+        boolean restart = !imeEnabled || imeManual || state == 2 || imeHint != hint || imePurpose != purpose;
         imeSeq++;
         imeEnabled = true;
+        imeManual = false;
         imeWantShow = true;
         hasImeCursor = false;
         imeHint = hint;
@@ -653,6 +867,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             InputMethodManager imm = getImm();
             if (imm != null) imm.restartInput(sv);
         }
+        syncManualImeButton();
         if (hasWindowFocus()) showIme();
     }
 
@@ -1138,10 +1353,11 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             || kc == KeyEvent.KEYCODE_APP_SWITCH) {
             return super.dispatchKeyEvent(ev);
         }
-        if (action == KeyEvent.ACTION_MULTIPLE && winId > 0 && imeEnabled) {
+        if (action == KeyEvent.ACTION_MULTIPLE && winId > 0 && (imeEnabled || imeManual)) {
             String chars = ev.getCharacters();
             if (chars != null && !chars.isEmpty()) {
-                WaylandServer.imeUpdate(winId, 0, 0, chars.getBytes(StandardCharsets.UTF_8), null, 0);
+                if (imeEnabled) WaylandServer.imeUpdate(winId, 0, 0, chars.getBytes(StandardCharsets.UTF_8), null, 0);
+                else sendManualText(chars);
                 return true;
             }
         }
@@ -1153,11 +1369,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         int scan = ev.getScanCode();
         int evdev = (scan > 0 && scan < 256) ? scan : KEYMAP.get(kc, 0);
         if (evdev == 0) {
-            if (action == KeyEvent.ACTION_DOWN && imeEnabled) {
+            if (action == KeyEvent.ACTION_DOWN && (imeEnabled || imeManual)) {
                 int uni = ev.getUnicodeChar();
                 if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0) {
                     String s = new String(Character.toChars(uni));
-                    WaylandServer.imeUpdate(winId, 0, 0, s.getBytes(StandardCharsets.UTF_8), null, 0);
+                    if (imeEnabled) WaylandServer.imeUpdate(winId, 0, 0, s.getBytes(StandardCharsets.UTF_8), null, 0);
+                    else sendManualText(s);
                     return true;
                 }
             }
