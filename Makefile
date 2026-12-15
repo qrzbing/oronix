@@ -15,12 +15,16 @@ LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -no
 	-Wl,--no-dynamic-linker -Wl,-z,max-page-size=16384
 JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
 
+LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_dispatch.c
+WLBRIDGE_SRCS = app/jni/wlbridge.c app/jni/wl_shell.c app/jni/wl_seat.c \
+	app/jni/wl_dispatch.c app/jni/wl_jni.c app/jni/wlgpu.c
+
 .PHONY: all test android-bins apk clean
 
 all: lkernel
 
-lkernel: lkernel.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+lkernel: $(LKERNEL_SRCS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ lkernel.c
 	@if readelf -r $@ | grep -qE 'R_(X86_64|AARCH64)_'; then echo "ERROR: relocations in $@"; exit 1; fi
 	@if readelf -l $@ | grep -q 'INTERP'; then echo "ERROR: PT_INTERP in $@"; exit 1; fi
 	@ls -lh $@
@@ -36,7 +40,7 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DbusCodecTest; \
 	fi
 
-android-bins: lkernel.c app/jni/ptybridge.c app/jni/pabridge.c app/jni/wlbridge.c app/jni/wlgpu.c app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
+android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_SRCS) app/jni/wlbridge_priv.h app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
 	@mkdir -p build/jni/arm64-v8a build/jni/x86_64
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
 		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
@@ -51,8 +55,8 @@ android-bins: lkernel.c app/jni/ptybridge.c app/jni/pabridge.c app/jni/wlbridge.
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/x86_64/libptybridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -o build/jni/arm64-v8a/libpabridge.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -o build/jni/x86_64/libpabridge.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c app/jni/wlgpu.c -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
-	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/wlbridge.c app/jni/wlgpu.c -landroid -llog -ldl -o build/jni/x86_64/libwlbridge.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
+	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/x86_64/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/x86_64/libzinkkopper.so
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so

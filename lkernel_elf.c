@@ -1,0 +1,568 @@
+/* Included by lkernel.c (single TU for -static-pie zero-relocation BPF layout). */
+
+/* --- Userspace ELF64 loader --- */
+
+struct loaded_elf {
+    uintptr_t entry;
+    uintptr_t load_bias;
+    uintptr_t phdr_addr;
+    uint16_t  phent;
+    uint16_t  phnum;
+    int       has_interp;
+    char      interp[PATH_MAX_LEN];
+};
+
+static int pf_to_prot(uint32_t f) {
+    int p = 0;
+    if (f & PF_R) p |= PROT_READ;
+    if (f & PF_W) p |= PROT_WRITE;
+    if (f & PF_X) p |= PROT_EXEC;
+    return p;
+}
+
+static int load_elf_file(int fd, struct loaded_elf *out) {
+    Elf64_Ehdr eh;
+    if (pread_all(fd, &eh, sizeof(eh), 0) != (long)sizeof(eh)) return -ENOEXEC;
+    if (eh.e_ident[EI_MAG0] != ELFMAG0 || eh.e_ident[EI_MAG1] != ELFMAG1 ||
+        eh.e_ident[EI_MAG2] != ELFMAG2 || eh.e_ident[EI_MAG3] != ELFMAG3 ||
+        eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_machine != TARGET_ELF_MACHINE)
+        return -ENOEXEC;
+    if (eh.e_type != ET_EXEC && eh.e_type != ET_DYN) return -ENOEXEC;
+    if (eh.e_phnum == 0 || eh.e_phnum > 64 || eh.e_phentsize != sizeof(Elf64_Phdr))
+        return -ENOEXEC;
+
+    Elf64_Phdr phdrs[64];
+    size_t ph_bytes = (size_t)eh.e_phnum * sizeof(Elf64_Phdr);
+    if (pread_all(fd, phdrs, ph_bytes, eh.e_phoff) != (long)ph_bytes) return -ENOEXEC;
+
+    uintptr_t min_va = ~(uintptr_t)0;
+    uintptr_t max_va = 0;
+    out->has_interp = 0;
+    out->phdr_addr = 0;
+
+    for (uint16_t i = 0; i < eh.e_phnum; i++) {
+        if (phdrs[i].p_type == PT_LOAD) {
+            uintptr_t s = page_down(phdrs[i].p_vaddr);
+            uintptr_t e = page_up(phdrs[i].p_vaddr + phdrs[i].p_memsz);
+            if (s < min_va) min_va = s;
+            if (e > max_va) max_va = e;
+        } else if (phdrs[i].p_type == PT_INTERP) {
+            if (phdrs[i].p_filesz == 0 || phdrs[i].p_filesz >= sizeof(out->interp)) return -ENOEXEC;
+            if (pread_all(fd, out->interp, phdrs[i].p_filesz, phdrs[i].p_offset) != (long)phdrs[i].p_filesz)
+                return -ENOEXEC;
+            out->interp[phdrs[i].p_filesz] = '\0';
+            out->has_interp = 1;
+        }
+    }
+    if (min_va >= max_va) return -ENOEXEC;
+
+    uintptr_t bias = 0;
+    if (eh.e_type == ET_DYN) {
+        size_t span = max_va - min_va;
+        long base = sc6(__NR_mmap, 0, (long)span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (base < 0 && base > -4096) return (int)base;
+        bias = (uintptr_t)base - min_va;
+    }
+
+    for (uint16_t i = 0; i < eh.e_phnum; i++) {
+        Elf64_Phdr *ph = &phdrs[i];
+        if (ph->p_type == PT_PHDR) {
+            out->phdr_addr = bias + ph->p_vaddr;
+            continue;
+        }
+        if (ph->p_type != PT_LOAD) continue;
+
+        if (out->phdr_addr == 0 && eh.e_phoff >= ph->p_offset &&
+            eh.e_phoff < ph->p_offset + ph->p_filesz) {
+            out->phdr_addr = bias + ph->p_vaddr + (eh.e_phoff - ph->p_offset);
+        }
+
+        uintptr_t seg_start = page_down(bias + ph->p_vaddr);
+        uintptr_t seg_file_end = bias + ph->p_vaddr + ph->p_filesz;
+        uintptr_t seg_file_page_end = page_up(seg_file_end);
+        uintptr_t seg_mem_end = page_up(bias + ph->p_vaddr + ph->p_memsz);
+        uint64_t file_off = page_down(ph->p_offset);
+        int final_prot = pf_to_prot(ph->p_flags);
+        int need_zero_tail = (ph->p_memsz > ph->p_filesz) && (seg_file_end < seg_file_page_end);
+
+        if (seg_file_page_end > seg_start) {
+            size_t flen = seg_file_page_end - seg_start;
+            int map_prot = need_zero_tail ? (final_prot | PROT_WRITE) : final_prot;
+            long r = sc6(__NR_mmap, (long)seg_start, (long)flen, map_prot,
+                         MAP_PRIVATE | MAP_FIXED, fd, (long)file_off);
+            if (r < 0 && r > -4096) {
+                /* Fallback for strict SELinux policies that deny file-backed PROT_EXEC */
+                long a = sc6(__NR_mmap, (long)seg_start, (long)flen, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+                if (a < 0 && a > -4096) return (int)a;
+                if (ph->p_filesz > 0) {
+                    long rd = pread_all(fd, (void *)(bias + ph->p_vaddr), ph->p_filesz, ph->p_offset);
+                    if (rd < 0) return (int)rd;
+                }
+                long mp = sc3(__NR_mprotect, (long)seg_start, (long)flen, final_prot);
+                if (mp < 0) return (int)mp;
+                if (final_prot & PROT_EXEC) flush_icache(seg_start, seg_start + flen);
+                need_zero_tail = 0;
+            }
+            if (need_zero_tail) {
+                memset((void *)seg_file_end, 0, seg_file_page_end - seg_file_end);
+                if (map_prot != final_prot) {
+                    long mp = sc3(__NR_mprotect, (long)seg_start, (long)flen, final_prot);
+                    if (mp < 0) return (int)mp;
+                }
+            }
+        }
+
+        if (seg_mem_end > seg_file_page_end) {
+            long r = sc6(__NR_mmap, (long)seg_file_page_end, (long)(seg_mem_end - seg_file_page_end),
+                         final_prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+            if (r < 0 && r > -4096) return (int)r;
+        }
+    }
+
+    out->entry = bias + eh.e_entry;
+    out->load_bias = bias;
+    out->phent = eh.e_phentsize;
+    out->phnum = eh.e_phnum;
+    return 0;
+}
+
+static uintptr_t parse_hex(const char *s, const char **endp) {
+    uintptr_t v = 0;
+    while (*s) {
+        char c = *s;
+        if (c >= '0' && c <= '9') v = (v << 4) | (uintptr_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') v = (v << 4) | (uintptr_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v = (v << 4) | (uintptr_t)(c - 'A' + 10);
+        else break;
+        s++;
+    }
+    if (endp) *endp = s;
+    return v;
+}
+
+static int is_zombie_task(int task_dfd, const char *name) {
+    char spath[32];
+    size_t nl = c_strlen(name);
+    if (nl + 6 > sizeof(spath)) return 0;
+    memcpy(spath, name, nl);
+    memcpy(spath + nl, "/stat", 6);
+    int fd = (int)sc4(__NR_openat, task_dfd, (long)spath, O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 1;
+    char buf[256];
+    long n = sc3(__NR_read, fd, (long)buf, sizeof(buf) - 1);
+    sc1(__NR_close, fd);
+    if (n <= 0) return 1;
+    buf[n] = '\0';
+    for (long i = n - 1; i >= 0; i--) {
+        if (buf[i] == ')') return (i + 2 < n && (buf[i + 2] == 'Z' || buf[i + 2] == 'X'));
+    }
+    return 0;
+}
+
+/* proc_task_readdir truncates via next_tid() when a sibling exits mid-scan; check exact nr_threads. */
+static int proc_nr_threads(void) {
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/status", O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    char buf[2048];
+    long n = sc3(__NR_read, fd, (long)buf, sizeof(buf) - 1);
+    sc1(__NR_close, fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    for (long i = 0; i + 9 < n; i++) {
+        if ((i == 0 || buf[i - 1] == '\n') && c_strncmp(buf + i, "Threads:", 8) == 0) {
+            long j = i + 8;
+            while (j < n && (buf[j] == ' ' || buf[j] == '\t')) j++;
+            int cnt = 0;
+            while (j < n && buf[j] >= '0' && buf[j] <= '9') cnt = cnt * 10 + (buf[j++] - '0');
+            return cnt;
+        }
+    }
+    return 0;
+}
+
+/* Kernel execve() terminates sibling threads before replacing VM; userspace execve() must do the same.
+ * SIGSYS stays unmasked everywhere (SA_NODEFER), so tgkill(SIGSYS) wakes even blocked siblings cleanly. */
+static void dethread_siblings(void) {
+    long pid = sc0(__NR_getpid);
+    long self = sc0(__NR_gettid);
+    uint64_t owner = ((uint64_t)(uint32_t)pid << 32) | (uint32_t)self;
+    __atomic_store_n(&g_dethread_owner, owner, __ATOMIC_RELEASE);
+    struct k_timespec ts = { 0, 1000000L };
+    for (int round = 0; round < 500; round++) {
+        int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+        if (dfd < 0) break;
+        int alive = 0, leader_zombie = 0, send = (round == 0 || (round & 3) == 0);
+        char dbuf[4096];
+        for (;;) {
+            long n = sc3(__NR_getdents64, dfd, (long)dbuf, sizeof(dbuf));
+            if (n <= 0) break;
+            for (long pos = 0; pos < n; ) {
+                struct linux_dirent64 *d = (struct linux_dirent64 *)(dbuf + pos);
+                if (d->d_name[0] >= '1' && d->d_name[0] <= '9') {
+                    long tid = 0;
+                    for (const char *s = d->d_name; *s >= '0' && *s <= '9'; s++) tid = tid * 10 + (*s - '0');
+                    if (tid == self) {
+                        /* current thread */
+                    } else if (tid == pid && is_zombie_task(dfd, d->d_name)) {
+                        leader_zombie = 1;
+                    } else {
+                        /* Count even -ESRCH entries since a dying sibling can truncate proc_task_readdir */
+                        if (send) (void)sc3(__NR_tgkill, pid, tid, SIGSYS);
+                        alive++;
+                    }
+                }
+                pos += d->d_reclen;
+            }
+        }
+        sc1(__NR_close, dfd);
+        int expect = (self == pid || !leader_zombie) ? 1 : 2;
+        if (alive == 0 && proc_nr_threads() <= expect) break;
+        if (round < 4) (void)sc0(__NR_sched_yield);
+        else (void)sc2(__NR_nanosleep, (long)&ts, 0);
+    }
+}
+
+static void unmap_guest_memory(void) {
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return;
+
+    struct { uintptr_t lo, hi; } to_unmap[512];
+    int count = 0;
+    char buf[4096];
+    char line[512];
+    size_t lpos = 0;
+    uintptr_t arena_lo = (uintptr_t)g_host_arena;
+    uintptr_t arena_hi = arena_lo + HOST_ARENA_SIZE;
+
+    for (;;) {
+        long n = sc3(__NR_read, fd, (long)buf, sizeof(buf));
+        if (n <= 0) break;
+        for (long i = 0; i < n; i++) {
+            if (buf[i] == '\n') {
+                line[lpos] = '\0';
+                const char *p = line;
+                uintptr_t lo = parse_hex(p, &p);
+                if (*p == '-') {
+                    uintptr_t hi = parse_hex(p + 1, &p);
+                    int keep = 0;
+                    if (lo < g_host_img_hi && hi > g_host_img_lo) keep = 1;
+                    if (lo < arena_hi && hi > arena_lo) keep = 1;
+                    /* Keep kernel special mappings: [vdso], [vvar], [vvar_vclock], [vsyscall] */
+                    for (const char *q = p; *q; q++) {
+                        if (q[0] == '[' && q[1] == 'v') { keep = 1; break; }
+                    }
+                    if (!keep && count < 512) {
+                        to_unmap[count].lo = lo;
+                        to_unmap[count].hi = hi;
+                        count++;
+                    }
+                }
+                lpos = 0;
+            } else if (lpos + 1 < sizeof(line)) {
+                line[lpos++] = buf[i];
+            }
+        }
+    }
+    sc1(__NR_close, fd);
+
+    for (int i = 0; i < count; i++) {
+        (void)sc2(__NR_munmap, (long)to_unmap[i].lo, (long)(to_unmap[i].hi - to_unmap[i].lo));
+    }
+    if (g_orig_brk) (void)sc1(__NR_brk, (long)g_orig_brk);
+}
+
+static void close_cloexec_fds(void) {
+    int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    if (dfd < 0) return;
+
+    char dbuf[4096];
+    for (;;) {
+        long n = sc3(__NR_getdents64, dfd, (long)dbuf, sizeof(dbuf));
+        if (n <= 0) break;
+        long pos = 0;
+        while (pos < n) {
+            struct linux_dirent64 *d = (struct linux_dirent64 *)(dbuf + pos);
+            if (d->d_name[0] >= '0' && d->d_name[0] <= '9') {
+                int fd = 0;
+                for (const char *s = d->d_name; *s >= '0' && *s <= '9'; s++) fd = fd * 10 + (*s - '0');
+                if (fd != dfd) {
+                    long fl = sc3(__NR_fcntl, fd, F_GETFD, 0);
+                    if (fl >= 0 && (fl & FD_CLOEXEC)) (void)sc1(__NR_close, fd);
+                }
+            }
+            pos += d->d_reclen;
+        }
+    }
+    sc1(__NR_close, dfd);
+}
+
+static void reset_guest_signals(void) {
+    for (int sig = 1; sig <= 64; sig++) {
+        if (sig == SIGKILL || sig == SIGSTOP || sig == SIGSYS) continue;
+        struct k_sigaction old;
+        if (sc4(__NR_rt_sigaction, sig, 0, (long)&old, 8) == 0) {
+            if (old.sa_handler_fn != SIG_DFL && old.sa_handler_fn != SIG_IGN) {
+                struct k_sigaction dfl;
+                memset(&dfl, 0, sizeof(dfl));
+                dfl.sa_handler_fn = SIG_DFL;
+                (void)sc4(__NR_rt_sigaction, sig, (long)&dfl, 0, 8);
+            }
+        }
+    }
+}
+
+static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
+                                   const struct loaded_elf *main_elf, uintptr_t interp_bias,
+                                   const char *execfn) {
+    long stk = sc6(__NR_mmap, 0, (long)GUEST_STACK_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stk < 0 && stk > -4096) return 0;
+
+    uintptr_t sp = (uintptr_t)stk + GUEST_STACK_SIZE;
+
+    uint8_t rand16[16];
+    if (sc3(__NR_getrandom, (long)rand16, sizeof(rand16), 0) != 16) {
+        for (int i = 0; i < 16; i++) rand16[i] = (uint8_t)(0xA5 ^ (i * 17));
+    }
+    sp -= 16;
+    uintptr_t rand_addr = sp;
+    memcpy((void *)rand_addr, rand16, 16);
+
+    size_t fn_len = c_strlen(execfn) + 1;
+    sp -= fn_len;
+    uintptr_t execfn_addr = sp;
+    memcpy((void *)execfn_addr, execfn, fn_len);
+
+    uintptr_t *argv_ptrs = (uintptr_t *)(g_host_arena + STAGE_OFFSET + STAGE_SIZE - 16384);
+    uintptr_t *envp_ptrs = argv_ptrs + 1024;
+    if (argc > 1020) argc = 1020;
+    if (envc > 1020) envc = 1020;
+
+    for (int i = envc - 1; i >= 0; i--) {
+        size_t l = c_strlen(envp[i]) + 1;
+        sp -= l;
+        memcpy((void *)sp, envp[i], l);
+        envp_ptrs[i] = sp;
+    }
+    for (int i = argc - 1; i >= 0; i--) {
+        size_t l = c_strlen(argv[i]) + 1;
+        sp -= l;
+        memcpy((void *)sp, argv[i], l);
+        argv_ptrs[i] = sp;
+    }
+
+    uint64_t ruid = g_fake_root ? g_ruid : (uint64_t)sc0(__NR_getuid);
+    uint64_t euid = g_fake_root ? g_euid : ruid;
+    uint64_t rgid = g_fake_root ? g_rgid : (uint64_t)sc0(__NR_getgid);
+    uint64_t egid = g_fake_root ? g_egid : rgid;
+
+    uint64_t auxv[36];
+    int ai = 0;
+#define PUSH_AUX(k, v) do { auxv[ai++] = (uint64_t)(k); auxv[ai++] = (uint64_t)(v); } while (0)
+    PUSH_AUX(AT_PHDR, main_elf->phdr_addr);
+    PUSH_AUX(AT_PHENT, main_elf->phent);
+    PUSH_AUX(AT_PHNUM, main_elf->phnum);
+    PUSH_AUX(AT_PAGESZ, g_page_size);
+    PUSH_AUX(AT_BASE, interp_bias);
+    PUSH_AUX(AT_FLAGS, 0);
+    PUSH_AUX(AT_ENTRY, main_elf->entry);
+    PUSH_AUX(AT_UID, ruid);
+    PUSH_AUX(AT_EUID, euid);
+    PUSH_AUX(AT_GID, rgid);
+    PUSH_AUX(AT_EGID, egid);
+    PUSH_AUX(AT_SECURE, 0);
+    PUSH_AUX(AT_RANDOM, rand_addr);
+    PUSH_AUX(AT_EXECFN, execfn_addr);
+    if (g_vdso_ehdr) PUSH_AUX(AT_SYSINFO_EHDR, g_vdso_ehdr);
+    PUSH_AUX(AT_NULL, 0);
+#undef PUSH_AUX
+
+    size_t words = 1 + (size_t)argc + 1 + (size_t)envc + 1 + (size_t)ai;
+    sp &= ~15UL;
+    if ((words & 1UL) != 0) sp -= 8; /* Keep final RSP 16-byte aligned at _start */
+
+    sp -= words * sizeof(uint64_t);
+    uint64_t *p = (uint64_t *)sp;
+    *p++ = (uint64_t)argc;
+    for (int i = 0; i < argc; i++) *p++ = argv_ptrs[i];
+    *p++ = 0;
+    for (int i = 0; i < envc; i++) *p++ = envp_ptrs[i];
+    *p++ = 0;
+    for (int i = 0; i < ai; i++) *p++ = auxv[i];
+
+    return sp;
+}
+
+/* Stage argv/envp into g_host_arena, handle #! shebangs, replace guest memory, return entry+sp. */
+static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_argv,
+                            char *const *u_envp, int unmap_old, int *committed,
+                            uintptr_t *out_entry, uintptr_t *out_sp) {
+    char *stage = (char *)(g_host_arena + STAGE_OFFSET);
+    size_t stage_cap = STAGE_SIZE - 32768; /* leave tail for pointer scratch */
+    size_t spos = 0;
+
+    char *s_argv[1024];
+    char *s_envp[1024];
+    int argc = 0, envc = 0;
+
+    if (u_argv) {
+        while (u_argv[argc] && argc < 1016) {
+            size_t l = c_strlen(u_argv[argc]) + 1;
+            if (spos + l > stage_cap) return -E2BIG;
+            memcpy(stage + spos, u_argv[argc], l);
+            s_argv[argc++] = stage + spos;
+            spos += l;
+        }
+    }
+    if (u_envp) {
+        while (u_envp[envc] && envc < 1016) {
+            size_t l = c_strlen(u_envp[envc]) + 1;
+            if (spos + l > stage_cap) return -E2BIG;
+            memcpy(stage + spos, u_envp[envc], l);
+            s_envp[envc++] = stage + spos;
+            spos += l;
+        }
+    }
+
+    char cur_vpath[PATH_MAX_LEN];
+    char host_path[PATH_MAX_LEN];
+    int rc = resolve_guest_path(dirfd, guest_path, 1, host_path, sizeof(host_path),
+                                cur_vpath, sizeof(cur_vpath));
+    if (rc < 0) return rc;
+
+    int fd = -1;
+    for (int depth = 0; depth < 5; depth++) {
+        /* Opened without O_CLOEXEC so close_cloexec_fds() does not close it before load_elf_file */
+        fd = (int)sc4(__NR_openat, AT_FDCWD, (long)host_path, O_RDONLY, 0);
+        if (fd < 0) return fd;
+
+        char hdr[256];
+        long n = pread_all(fd, hdr, sizeof(hdr) - 1, 0);
+        if (n < 2) { sc1(__NR_close, fd); return -ENOEXEC; }
+        hdr[n] = '\0';
+
+        if (hdr[0] == '#' && hdr[1] == '!') {
+            sc1(__NR_close, fd);
+            fd = -1;
+            char *p = hdr + 2;
+            while (*p == ' ' || *p == '\t') p++;
+            char *interp = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+            char *opt = NULL;
+            if (*p == ' ' || *p == '\t') {
+                *p++ = '\0';
+                while (*p == ' ' || *p == '\t') p++;
+                if (*p && *p != '\n' && *p != '\r') {
+                    opt = p;
+                    while (*p && *p != '\n' && *p != '\r') p++;
+                    while (p > opt && (p[-1] == ' ' || p[-1] == '\t')) p--;
+                    *p = '\0';
+                }
+            } else {
+                *p = '\0';
+            }
+            if (!*interp) return -ENOEXEC;
+
+            /* Build new argv: [interp, opt?, cur_vpath, old_argv[1:]...] */
+            int add = opt ? 2 : 1;
+            int tail_cnt = (argc > 0) ? (argc - 1) : 0;
+            if (add + 1 + tail_cnt >= 1020) return -E2BIG;
+            for (int i = tail_cnt - 1; i >= 0; i--) s_argv[add + 1 + i] = s_argv[1 + i];
+
+            size_t il = c_strlen(interp) + 1;
+            size_t vl = c_strlen(cur_vpath) + 1;
+            size_t ol = opt ? (c_strlen(opt) + 1) : 0;
+            if (spos + il + vl + ol > stage_cap) return -E2BIG;
+
+            memcpy(stage + spos, interp, il);
+            s_argv[0] = stage + spos;
+            spos += il;
+            if (opt) {
+                memcpy(stage + spos, opt, ol);
+                s_argv[1] = stage + spos;
+                spos += ol;
+            }
+            memcpy(stage + spos, cur_vpath, vl);
+            s_argv[add] = stage + spos;
+            spos += vl;
+            argc = add + 1 + tail_cnt;
+
+            rc = resolve_guest_path(AT_FDCWD, interp, 1, host_path, sizeof(host_path),
+                                    cur_vpath, sizeof(cur_vpath));
+            if (rc < 0) return rc;
+            continue;
+        }
+        break;
+    }
+    if (fd < 0) return -ELOOP;
+
+    /* Validate ELF header + interpreter before tearing down old guest address space */
+    Elf64_Ehdr probe_eh;
+    if (pread_all(fd, &probe_eh, sizeof(probe_eh), 0) != (long)sizeof(probe_eh) ||
+        probe_eh.e_ident[EI_MAG0] != ELFMAG0 || probe_eh.e_ident[EI_MAG1] != ELFMAG1 ||
+        probe_eh.e_ident[EI_MAG2] != ELFMAG2 || probe_eh.e_ident[EI_MAG3] != ELFMAG3 ||
+        probe_eh.e_ident[EI_CLASS] != ELFCLASS64 || probe_eh.e_machine != TARGET_ELF_MACHINE) {
+        sc1(__NR_close, fd);
+        return -ENOEXEC;
+    }
+
+    if (unmap_old) {
+        if (committed) *committed = 1;
+        dethread_siblings();
+        sysv_on_exec();
+        nl_pending_reset();
+        unmap_guest_memory();
+        close_cloexec_fds();
+        reset_guest_signals();
+        reset_guest_tls();
+    }
+
+    struct loaded_elf main_elf;
+    rc = load_elf_file(fd, &main_elf);
+    sc1(__NR_close, fd);
+    if (rc < 0) return rc;
+
+    uintptr_t entry = main_elf.entry;
+    uintptr_t interp_bias = 0;
+
+    if (main_elf.has_interp) {
+        char interp_host[PATH_MAX_LEN];
+        rc = resolve_guest_path(AT_FDCWD, main_elf.interp, 1, interp_host, sizeof(interp_host),
+                                NULL, 0);
+        if (rc < 0) return rc;
+        int ifd = (int)sc4(__NR_openat, AT_FDCWD, (long)interp_host, O_RDONLY | O_CLOEXEC, 0);
+        if (ifd < 0) return ifd;
+        struct loaded_elf interp_elf;
+        rc = load_elf_file(ifd, &interp_elf);
+        sc1(__NR_close, ifd);
+        if (rc < 0) return rc;
+        entry = interp_elf.entry;
+        interp_bias = interp_elf.load_bias;
+    }
+
+    size_t vlen = c_strlen(cur_vpath) + 1;
+    memcpy(g_guest_exe, cur_vpath, vlen);
+
+    uintptr_t sp = build_guest_stack(argc, s_argv, envc, s_envp, &main_elf, interp_bias, g_guest_exe);
+    if (!sp) return -ENOMEM;
+
+    *out_entry = entry;
+    *out_sp = sp;
+    return 0;
+}
+
+static void patch_fake_stat(void *buf) {
+    if (!g_fake_root || !buf) return;
+    struct stat *st = (struct stat *)buf;
+    if (st->st_uid == g_real_uid) st->st_uid = 0;
+    if (st->st_gid == g_real_gid) st->st_gid = 0;
+}
+
+static void patch_fake_statx(void *buf) {
+    if (!g_fake_root || !buf) return;
+    struct statx *stx = (struct statx *)buf;
+    if (stx->stx_uid == g_real_uid) stx->stx_uid = 0;
+    if (stx->stx_gid == g_real_gid) stx->stx_gid = 0;
+}
+

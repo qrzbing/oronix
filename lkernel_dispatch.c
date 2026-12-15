@@ -1,0 +1,1481 @@
+/* Included by lkernel.c (single TU for -static-pie zero-relocation BPF layout). */
+
+/* --- AF_NETLINK RTM_GETLINK fallback --- */
+
+/* Android 11+ SELinux denies AF_NETLINK RTM_GETLINK dumps (EACCES) to hide MAC addresses,
+ * causing glibc if_nameindex() to return NULL (crashing callers like WPS libkccservice.so) and
+ * getifaddrs() to spin retrying if RTM_GETADDR returns an ifindex absent from RTM_GETLINK.
+ * Mirror Bionic's ifaddrs approach: collect ifindexes from RTM_GETADDR + SIOCGIFNAME/SIOCGIFFLAGS
+ * (no IFLA_ADDRESS / MAC) and synthesize RTM_NEWLINK + NLMSG_DONE when the kernel denies it.
+ * shortcut: covers sendto(addrlen=12)+recvmsg dumps (glibc); extend to sendmsg/recvfrom if needed. */
+#define NL_PENDING_MAX 8
+static struct { uint64_t key; uint32_t seq; uint32_t nl_pid; } g_nl_pending[NL_PENDING_MAX];
+static int g_nl_pending_cnt;
+
+static void nl_pending_put(uint32_t pid, int fd, uint32_t seq, uint32_t nl_pid) {
+    if (fd < 0) return;
+    uint64_t want = ((uint64_t)pid << 32) | (uint32_t)fd;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < NL_PENDING_MAX; i++) {
+            uint64_t cur = __atomic_load_n(&g_nl_pending[i].key, __ATOMIC_ACQUIRE);
+            int ok = (pass == 0) ? (cur == want || cur == 0) : (cur != 1 && (uint32_t)(cur >> 32) != pid);
+            if (!ok) continue;
+            if (__atomic_compare_exchange_n(&g_nl_pending[i].key, &cur, 1ULL, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                g_nl_pending[i].seq = seq;
+                g_nl_pending[i].nl_pid = nl_pid;
+                __atomic_store_n(&g_nl_pending[i].key, want, __ATOMIC_RELEASE);
+                if (cur == 0) __atomic_add_fetch(&g_nl_pending_cnt, 1, __ATOMIC_RELEASE);
+                return;
+            }
+        }
+    }
+}
+
+static int nl_pending_take(uint32_t pid, int fd, int peek, uint32_t *seq, uint32_t *nl_pid) {
+    if (fd < 0 || __atomic_load_n(&g_nl_pending_cnt, __ATOMIC_ACQUIRE) <= 0) return 0;
+    uint64_t want = ((uint64_t)pid << 32) | (uint32_t)fd;
+    for (int i = 0; i < NL_PENDING_MAX; i++) {
+        uint64_t cur = __atomic_load_n(&g_nl_pending[i].key, __ATOMIC_ACQUIRE);
+        if (cur != want) continue;
+        if (__atomic_compare_exchange_n(&g_nl_pending[i].key, &cur, 1ULL, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            *seq = g_nl_pending[i].seq;
+            *nl_pid = g_nl_pending[i].nl_pid;
+            __atomic_store_n(&g_nl_pending[i].key, peek ? want : 0ULL, __ATOMIC_RELEASE);
+            if (!peek) __atomic_sub_fetch(&g_nl_pending_cnt, 1, __ATOMIC_RELEASE);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void nl_pending_reset(void) {
+    memset(g_nl_pending, 0, sizeof(g_nl_pending));
+    __atomic_store_n(&g_nl_pending_cnt, 0, __ATOMIC_RELEASE);
+}
+
+static long __attribute__((noinline)) handle_sendto_nl(long fd, const void *buf, size_t len,
+                                                       long flags, const void *addr, long addrlen) {
+    long ret = sc6(__NR_sendto, fd, (long)buf, (long)len, flags, (long)addr, addrlen);
+    if (ret == -EACCES && buf && len >= sizeof(struct k_nlmsghdr) && addr && addrlen == 12) {
+        struct k_sockaddr_nl dst;
+        struct k_nlmsghdr nh;
+        memcpy(&dst, addr, sizeof(dst));
+        memcpy(&nh, buf, sizeof(nh));
+        if (dst.nl_family == K_AF_NETLINK && nh.nlmsg_type == K_RTM_GETLINK &&
+            (nh.nlmsg_flags & K_NLM_F_REQUEST) && (nh.nlmsg_flags & 0x300U) == 0x300U) {
+            struct k_sockaddr_nl local;
+            uint32_t llen = sizeof(local);
+            memset(&local, 0, sizeof(local));
+            if (sc3(__NR_getsockname, fd, (long)&local, (long)&llen) == 0 &&
+                llen >= 12 && local.nl_family == K_AF_NETLINK) {
+                uint32_t pid = (uint32_t)sc0(__NR_getpid);
+                uint32_t npid = local.nl_pid;
+                if (npid == 0 && __atomic_load_n(&g_nl_bind_denied, __ATOMIC_ACQUIRE)) npid = pid;
+                nl_pending_put(pid, (int)fd, nh.nlmsg_seq, npid);
+                return (long)len;
+            }
+        }
+    }
+    return ret;
+}
+
+static int nl_add_idx(int32_t *idxs, int n, int cap, int32_t v) {
+    if (v <= 0) return n;
+    for (int i = 0; i < n; i++) if (idxs[i] == v) return n;
+    if (n < cap) idxs[n++] = v;
+    return n;
+}
+
+static size_t nl_build_links(uint8_t *out, size_t cap, uint32_t seq, uint32_t nl_pid) {
+    int32_t idxs[64];
+    int nidx = 0;
+    nidx = nl_add_idx(idxs, nidx, 64, 1); /* always include loopback */
+
+    int nfd = (int)sc3(__NR_socket, K_AF_NETLINK, 3 /* SOCK_RAW */ | 02000000 /* SOCK_CLOEXEC */, 0);
+    if (nfd >= 0) {
+        struct { struct k_nlmsghdr nh; uint8_t family, pad[3]; } req;
+        memset(&req, 0, sizeof(req));
+        req.nh.nlmsg_len = sizeof(req);
+        req.nh.nlmsg_type = K_RTM_GETADDR;
+        req.nh.nlmsg_flags = K_NLM_F_REQUEST | 0x300U;
+        req.nh.nlmsg_seq = 1;
+        struct k_sockaddr_nl dst = { K_AF_NETLINK, 0, 0, 0 };
+        if (sc6(__NR_sendto, nfd, (long)&req, (long)sizeof(req), 0, (long)&dst, (long)sizeof(dst)) > 0) {
+            uint8_t rbuf[4096];
+            for (int iter = 0; iter < 32; iter++) {
+                long nr = sc6(__NR_recvfrom, nfd, (long)rbuf, (long)sizeof(rbuf), 0, 0, 0);
+                if (nr <= 0) break;
+                size_t off = 0;
+                int done = 0;
+                while (off + sizeof(struct k_nlmsghdr) <= (size_t)nr) {
+                    struct k_nlmsghdr h;
+                    memcpy(&h, rbuf + off, sizeof(h));
+                    if (h.nlmsg_len < sizeof(h) || h.nlmsg_len > (size_t)nr - off) break;
+                    if (h.nlmsg_type == K_RTM_NEWADDR && h.nlmsg_len >= sizeof(h) + 8) {
+                        int32_t ifi = 0;
+                        memcpy(&ifi, rbuf + off + sizeof(h) + 4, 4); /* ifaddrmsg.ifa_index */
+                        nidx = nl_add_idx(idxs, nidx, 64, ifi);
+                    } else if (h.nlmsg_type == K_NLMSG_DONE || h.nlmsg_type == K_NLMSG_ERROR) {
+                        done = 1;
+                        break;
+                    }
+                    size_t step = (h.nlmsg_len + 3U) & ~3U;
+                    if (step == 0 || step > (size_t)nr - off) break;
+                    off += step;
+                }
+                if (done) break;
+            }
+        }
+        sc1(__NR_close, nfd);
+    }
+
+    int sfd = (int)sc3(__NR_socket, 2 /* AF_INET */, 2 /* SOCK_DGRAM */ | 02000000 /* SOCK_CLOEXEC */, 0);
+    size_t pos = 0;
+    for (int i = 0; i < nidx; i++) {
+        char ifname[16];
+        uint32_t ifflags = (idxs[i] == 1) ? 0x49U : 0U;
+        ifname[0] = '\0';
+        if (sfd >= 0) {
+            uint8_t ifr[40];
+            memset(ifr, 0, sizeof(ifr));
+            memcpy(ifr + 16, &idxs[i], 4);
+            if (sc3(__NR_ioctl, sfd, K_SIOCGIFNAME, (long)ifr) == 0) {
+                memcpy(ifname, ifr, 15);
+                ifname[15] = '\0';
+                if (sc3(__NR_ioctl, sfd, K_SIOCGIFFLAGS, (long)ifr) == 0) {
+                    uint16_t fl16 = 0;
+                    memcpy(&fl16, ifr + 16, 2);
+                    ifflags = fl16;
+                }
+            }
+        }
+        if (ifname[0] == '\0') {
+            if (idxs[i] != 1) continue;
+            ifname[0] = 'l'; ifname[1] = 'o'; ifname[2] = '\0';
+        }
+        size_t nlen = c_strlen(ifname) + 1;
+        size_t rta_len = sizeof(struct k_rtattr) + nlen;
+        size_t rta_pad = (rta_len + 3U) & ~3U;
+        size_t msg_len = sizeof(struct k_nlmsghdr) + sizeof(struct k_ifinfomsg) + rta_pad;
+        if (pos + msg_len + sizeof(struct k_nlmsghdr) + 4 > cap) break;
+        memset(out + pos, 0, msg_len);
+        struct k_nlmsghdr nh = { (uint32_t)msg_len, K_RTM_NEWLINK, K_NLM_F_MULTI, seq, nl_pid };
+        struct k_ifinfomsg ifi = { 0, 0, (uint16_t)((ifflags & 0x8U) ? K_ARPHRD_LOOPBACK : 1),
+                                   idxs[i], ifflags, 0 };
+        struct k_rtattr rta = { (uint16_t)rta_len, K_IFLA_IFNAME };
+        memcpy(out + pos, &nh, sizeof(nh));
+        memcpy(out + pos + sizeof(nh), &ifi, sizeof(ifi));
+        memcpy(out + pos + sizeof(nh) + sizeof(ifi), &rta, sizeof(rta));
+        memcpy(out + pos + sizeof(nh) + sizeof(ifi) + sizeof(rta), ifname, nlen);
+        pos += msg_len;
+    }
+    if (sfd >= 0) sc1(__NR_close, sfd);
+
+    size_t done_len = sizeof(struct k_nlmsghdr) + 4;
+    if (pos + done_len <= cap) {
+        struct k_nlmsghdr nh2 = { (uint32_t)done_len, K_NLMSG_DONE, K_NLM_F_MULTI, seq, nl_pid };
+        int32_t z = 0;
+        memcpy(out + pos, &nh2, sizeof(nh2));
+        memcpy(out + pos + sizeof(nh2), &z, 4);
+        pos += done_len;
+    }
+    return pos;
+}
+
+static long __attribute__((noinline)) try_recvmsg_nl(long fd, struct k_msghdr *msg, long flags, char *pbuf) {
+    if (__atomic_load_n(&g_nl_pending_cnt, __ATOMIC_ACQUIRE) <= 0) return -1;
+    uint32_t seq = 0, nl_pid = 0;
+    uint32_t pid = (uint32_t)sc0(__NR_getpid);
+    int peek = ((int)flags & K_MSG_PEEK) != 0;
+    if (!nl_pending_take(pid, (int)fd, peek, &seq, &nl_pid)) return -1;
+    struct k_sockaddr_nl local;
+    uint32_t llen = sizeof(local);
+    memset(&local, 0, sizeof(local));
+    if (sc3(__NR_getsockname, fd, (long)&local, (long)&llen) != 0 ||
+        llen < 12 || local.nl_family != K_AF_NETLINK) {
+        if (peek) (void)nl_pending_take(pid, (int)fd, 0, &seq, &nl_pid);
+        return -1;
+    }
+    const uint8_t *src = (const uint8_t *)pbuf;
+    size_t total = nl_build_links((uint8_t *)pbuf, PATH_MAX_LEN, seq, nl_pid);
+    size_t rem = total, copied = 0;
+    if (msg && msg->msg_iov && msg->msg_iovlen > 0) {
+        const struct k_iovec *iov = (const struct k_iovec *)msg->msg_iov;
+        for (uint64_t i = 0; i < msg->msg_iovlen && rem > 0; i++) {
+            size_t n = iov[i].iov_len < rem ? iov[i].iov_len : rem;
+            if (n > 0 && iov[i].iov_base) memcpy(iov[i].iov_base, src + copied, n);
+            copied += n;
+            rem -= n;
+        }
+    }
+    if (msg) {
+        if (msg->msg_name && msg->msg_namelen >= 12) {
+            struct k_sockaddr_nl from;
+            memset(&from, 0, sizeof(from));
+            from.nl_family = K_AF_NETLINK;
+            memcpy(msg->msg_name, &from, sizeof(from));
+            msg->msg_namelen = sizeof(from);
+        }
+        msg->msg_controllen = 0;
+        msg->msg_flags = rem > 0 ? K_MSG_TRUNC : 0;
+    }
+    return (((uint32_t)flags & K_MSG_TRUNC) != 0) ? (long)total : (long)copied;
+}
+
+/* --- SIGSYS syscall dispatcher --- */
+
+/* Android untrusted_app SELinux denies hard links (linkat -> EACCES/EPERM); fall back to copy. */
+static long host_linkat_or_copy(const char *src, const char *dst, long flags) {
+    long r = sc5(__NR_linkat, AT_FDCWD, (long)src, AT_FDCWD, (long)dst, flags);
+    if (r == 0 || (r != -EACCES && r != -EPERM)) return r;
+
+    struct stat st;
+    long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)src, (long)&st,
+                  (flags & AT_SYMLINK_FOLLOW) ? 0 : AT_SYMLINK_NOFOLLOW);
+    if (sr < 0) return sr;
+    if (S_ISDIR(st.st_mode)) return -EPERM;
+
+    /* Fail with EEXIST if dst already exists, matching linkat semantics */
+    struct stat dst_st;
+    if (sc4(__NR_newfstatat, AT_FDCWD, (long)dst, (long)&dst_st, AT_SYMLINK_NOFOLLOW) == 0) {
+        return -EEXIST;
+    }
+
+    if (S_ISLNK(st.st_mode)) {
+        char target[PATH_MAX_LEN];
+        long tl = sc4(__NR_readlinkat, AT_FDCWD, (long)src, (long)target, sizeof(target) - 1);
+        if (tl < 0) return tl;
+        target[tl] = '\0';
+        return sc3(__NR_symlinkat, (long)target, AT_FDCWD, (long)dst);
+    }
+
+    int in_fd = (int)sc4(__NR_openat, AT_FDCWD, (long)src, O_RDONLY | O_CLOEXEC, 0);
+    if (in_fd < 0) return in_fd;
+    int out_fd = (int)sc4(__NR_openat, AT_FDCWD, (long)dst,
+                          O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (st.st_mode & 0777) | 0600);
+    if (out_fd < 0) {
+        sc1(__NR_close, in_fd);
+        return out_fd;
+    }
+    char cbuf[4096];
+    long err = 0;
+    for (;;) {
+        long nr = sc3(__NR_read, in_fd, (long)cbuf, sizeof(cbuf));
+        if (nr == 0) break;
+        if (nr < 0) {
+            if (nr == -EINTR) continue;
+            err = nr;
+            break;
+        }
+        long off = 0;
+        while (off < nr) {
+            long nw = sc3(__NR_write, out_fd, (long)(cbuf + off), nr - off);
+            if (nw < 0) {
+                if (nw == -EINTR) continue;
+                err = nw;
+                break;
+            }
+            off += nw;
+        }
+        if (err < 0) break;
+    }
+    sc1(__NR_close, in_fd);
+    sc1(__NR_close, out_fd);
+    if (err < 0) {
+        sc3(__NR_unlinkat, AT_FDCWD, (long)dst, 0);
+        return err;
+    }
+    return 0;
+}
+
+static long handle_readlinkat(int dirfd, const char *path, char *buf, size_t bufsiz,
+                              char *host, char *vpath) {
+    /* Linux allows readlinkat(O_PATH|O_NOFOLLOW fd, "", ...) since 2.6.39 (used by systemd-tmpfiles) */
+    if (path && path[0] == '\0') {
+        return sc4(__NR_readlinkat, dirfd, (long)"", (long)buf, (long)bufsiz);
+    }
+    int rc = resolve_guest_path(dirfd, path, 0, host, PATH_MAX_LEN, vpath, PATH_MAX_LEN);
+    if (rc < 0) return rc;
+
+    if (g_guest_exe[0] && is_proc_self_exe(vpath)) {
+        size_t len = c_strlen(g_guest_exe);
+        size_t n = len < bufsiz ? len : bufsiz;
+        memcpy(buf, g_guest_exe, n);
+        return (long)n;
+    }
+
+    long r = sc4(__NR_readlinkat, AT_FDCWD, (long)host, (long)buf, (long)bufsiz);
+    if (r > 0 && c_strncmp(vpath, "/proc/", 6) == 0) {
+        /* Reuse host/vpath scratch buffers to stay well inside Go's 32 KiB gsignal stack */
+        size_t n = (size_t)r < PATH_MAX_LEN - 1 ? (size_t)r : PATH_MAX_LEN - 1;
+        memcpy(host, buf, n);
+        host[n] = '\0';
+        if (strip_rootfs_prefix(host, vpath, PATH_MAX_LEN) == 1) {
+            size_t sl = c_strlen(vpath);
+            size_t copy = sl < bufsiz ? sl : bufsiz;
+            memcpy(buf, vpath, copy);
+            return (long)copy;
+        }
+    }
+    return r;
+}
+
+static long handle_sock_unix(long nr, long fd, const struct sockaddr *addr, long addrlen, char *hpath) {
+    if (nr == __NR_bind && addr && addrlen == 12 && addr->sa_family == K_AF_NETLINK) {
+        long r = sc3(__NR_bind, fd, (long)addr, addrlen);
+        if (r == -EACCES) {
+            struct k_sockaddr_nl sa;
+            memcpy(&sa, addr, sizeof(sa));
+            /* Android 11+ SELinux denies anonymous netlink_route bind (Bionic skips bind and relies on sendto auto-bind) */
+            if (sa.nl_pid == 0 && sa.nl_groups == 0) {
+                __atomic_store_n(&g_nl_bind_denied, 1, __ATOMIC_RELEASE);
+                return 0;
+            }
+        }
+        return r;
+    }
+    if (addr && addrlen > (long)sizeof(sa_family_t) && addr->sa_family == AF_UNIX) {
+        const struct sockaddr_un *un = (const struct sockaddr_un *)addr;
+        size_t path_cap = (size_t)addrlen - offsetof(struct sockaddr_un, sun_path);
+        if (path_cap > 0 && un->sun_path[0] == '/') {
+            char gpath[sizeof(un->sun_path) + 1];
+            size_t n = path_cap < sizeof(un->sun_path) ? path_cap : sizeof(un->sun_path);
+            memcpy(gpath, un->sun_path, n);
+            gpath[n] = '\0';
+
+            int rc = resolve_guest_path(AT_FDCWD, gpath, 0, hpath, PATH_MAX_LEN, NULL, 0);
+            if (rc < 0) return rc;
+            size_t hlen = c_strlen(hpath);
+            struct sockaddr_un nun;
+            memset(&nun, 0, sizeof(nun));
+            nun.sun_family = AF_UNIX;
+
+            if (hlen < sizeof(un->sun_path)) {
+                memcpy(nun.sun_path, hpath, hlen + 1);
+                return sc3(nr, fd, (long)&nun, (long)(offsetof(struct sockaddr_un, sun_path) + hlen + 1));
+            }
+
+            /* Work around AF_UNIX sun_path[108] limit via /proc/self/fd/<parent_dfd>/<basename> */
+            size_t slash = hlen;
+            while (slash > 0 && hpath[slash - 1] != '/') slash--;
+            if (slash > 0 && slash < hlen) {
+                const char *base = hpath + slash;
+                size_t blen = hlen - slash;
+                hpath[slash - 1] = '\0';
+                int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)(slash == 1 ? "/" : hpath),
+                                   O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+                if (dfd >= 0) {
+                    const char *pfx = "/proc/self/fd/";
+                    size_t pos = c_strlen(pfx);
+                    memcpy(nun.sun_path, pfx, pos);
+                    int tmp = dfd;
+                    char rev[16];
+                    int ri = 0;
+                    if (tmp == 0) rev[ri++] = '0';
+                    while (tmp > 0 && ri < 15) { rev[ri++] = (char)('0' + (tmp % 10)); tmp /= 10; }
+                    while (ri--) nun.sun_path[pos++] = rev[ri];
+                    nun.sun_path[pos++] = '/';
+                    if (pos + blen < sizeof(nun.sun_path)) {
+                        memcpy(nun.sun_path + pos, base, blen + 1);
+                        long r = sc3(nr, fd, (long)&nun,
+                                     (long)(offsetof(struct sockaddr_un, sun_path) + pos + blen + 1));
+                        sc1(__NR_close, dfd);
+                        return r;
+                    }
+                    sc1(__NR_close, dfd);
+                }
+            }
+        }
+    }
+    return sc3(nr, fd, (long)addr, addrlen);
+}
+
+/* Translate SCM_CREDENTIALS uid/gid under fake-root so GDBus EXTERNAL auth avoids EPERM. */
+static long handle_sendmsg(long fd, const struct k_msghdr *msg, long flags) {
+    if (!g_fake_root || !msg || !msg->msg_control ||
+        msg->msg_controllen < sizeof(struct k_cmsghdr) + sizeof(struct k_ucred) ||
+        msg->msg_controllen > 1024) {
+        return sc3(__NR_sendmsg, fd, (long)msg, flags);
+    }
+    size_t clen = (size_t)msg->msg_controllen;
+    const uint8_t *src = (const uint8_t *)msg->msg_control;
+    int need = 0;
+    size_t off = 0;
+    while (off + sizeof(struct k_cmsghdr) <= clen) {
+        struct k_cmsghdr ch;
+        memcpy(&ch, src + off, sizeof(ch));
+        if (ch.cmsg_len < sizeof(struct k_cmsghdr) || ch.cmsg_len > clen - off) break;
+        if (ch.cmsg_level == K_SOL_SOCKET && ch.cmsg_type == K_SCM_CREDENTIALS &&
+            ch.cmsg_len >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+            need = 1;
+            break;
+        }
+        size_t step = (size_t)((ch.cmsg_len + 7UL) & ~7UL);
+        if (step == 0 || step > clen - off) break;
+        off += step;
+    }
+    if (!need) return sc3(__NR_sendmsg, fd, (long)msg, flags);
+
+    uint8_t cbuf[1024] __attribute__((aligned(8)));
+    memcpy(cbuf, src, clen);
+    off = 0;
+    while (off + sizeof(struct k_cmsghdr) <= clen) {
+        struct k_cmsghdr ch;
+        memcpy(&ch, cbuf + off, sizeof(ch));
+        if (ch.cmsg_len < sizeof(struct k_cmsghdr) || ch.cmsg_len > clen - off) break;
+        if (ch.cmsg_level == K_SOL_SOCKET && ch.cmsg_type == K_SCM_CREDENTIALS &&
+            ch.cmsg_len >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+            struct k_ucred cr;
+            memcpy(&cr, cbuf + off + sizeof(struct k_cmsghdr), sizeof(cr));
+            if (cr.uid == g_euid || cr.uid == g_ruid) cr.uid = g_real_uid;
+            if (cr.gid == g_egid || cr.gid == g_rgid) cr.gid = g_real_gid;
+            memcpy(cbuf + off + sizeof(struct k_cmsghdr), &cr, sizeof(cr));
+        }
+        size_t step = (size_t)((ch.cmsg_len + 7UL) & ~7UL);
+        if (step == 0 || step > clen - off) break;
+        off += step;
+    }
+    struct k_msghdr nm = *msg;
+    nm.msg_control = cbuf;
+    return sc3(__NR_sendmsg, fd, (long)&nm, flags);
+}
+
+static long handle_recvmsg(long fd, struct k_msghdr *msg, long flags, char *pbuf) {
+    long nl_ret = try_recvmsg_nl(fd, msg, flags, pbuf);
+    if (nl_ret >= 0) return nl_ret;
+    long ret = sc3(__NR_recvmsg, fd, (long)msg, flags);
+    if (ret < 0 || !g_fake_root || !msg || !msg->msg_control ||
+        msg->msg_controllen < sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+        return ret;
+    }
+    size_t clen = (size_t)msg->msg_controllen;
+    uint8_t *buf = (uint8_t *)msg->msg_control;
+    size_t off = 0;
+    while (off + sizeof(struct k_cmsghdr) <= clen) {
+        struct k_cmsghdr ch;
+        memcpy(&ch, buf + off, sizeof(ch));
+        if (ch.cmsg_len < sizeof(struct k_cmsghdr) || ch.cmsg_len > clen - off) break;
+        if (ch.cmsg_level == K_SOL_SOCKET && ch.cmsg_type == K_SCM_CREDENTIALS &&
+            ch.cmsg_len >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+            struct k_ucred cr;
+            memcpy(&cr, buf + off + sizeof(struct k_cmsghdr), sizeof(cr));
+            if (cr.uid == g_real_uid) cr.uid = 0;
+            if (cr.gid == g_real_gid) cr.gid = 0;
+            memcpy(buf + off + sizeof(struct k_cmsghdr), &cr, sizeof(cr));
+        }
+        size_t step = (size_t)((ch.cmsg_len + 7UL) & ~7UL);
+        if (step == 0 || step > clen - off) break;
+        off += step;
+    }
+    return ret;
+}
+
+static void __attribute__((noreturn)) enter_guest(uintptr_t entry, uintptr_t sp);
+
+struct exec_on_host_args {
+    int dfd;
+    const char *epath;
+    char *const *eargv;
+    char *const *eenvp;
+    int committed;
+    uintptr_t entry;
+    uintptr_t sp;
+};
+
+static int __attribute__((noinline)) exec_on_host_thunk(void *p) {
+    struct exec_on_host_args *a = (struct exec_on_host_args *)p;
+    return exec_guest_image(a->dfd, a->epath, a->eargv, a->eenvp, 1, &a->committed, &a->entry, &a->sp);
+}
+
+static int __attribute__((noinline)) call_with_stack(uintptr_t new_sp, int (*fn)(void *), void *arg) {
+    new_sp &= ~15UL;
+    int ret;
+#if defined(__x86_64__)
+    __asm__ volatile(
+        "mov %%rsp, %%rbx\n"
+        "mov %1, %%rsp\n"
+        "mov %3, %%rdi\n"
+        "call *%2\n"
+        "mov %%rbx, %%rsp\n"
+        : "=a"(ret)
+        : "r"(new_sp), "r"(fn), "r"(arg)
+        : "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "memory", "cc"
+    );
+#elif defined(__aarch64__)
+    register uintptr_t r_sp __asm__("x9") = new_sp;
+    register void *r_fn __asm__("x10") = (void *)fn;
+    register void *r_arg __asm__("x0") = arg;
+    __asm__ volatile(
+        "mov x19, sp\n"
+        "mov sp, %1\n"
+        "blr %2\n"
+        "mov sp, x19\n"
+        : "+r"(r_arg), "+r"(r_sp), "+r"(r_fn)
+        :
+        : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8",
+          "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x30",
+          "memory", "cc"
+    );
+    ret = (int)(long)r_arg;
+#endif
+    return ret;
+}
+
+static void __attribute__((noinline, noreturn)) finish_exec_on_host(void *p, uint64_t saved_mask) {
+    struct exec_on_host_args *a = (struct exec_on_host_args *)p;
+    uintptr_t entry = a->entry, sp = a->sp;
+    __atomic_store_n(&g_dethread_owner, 0, __ATOMIC_RELEASE);
+    __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+    /* Restore main-thread SIGSYS altstack (clone(CLONE_VM) cleared it in worker-thread parents) */
+    stack_t ss;
+    ss.ss_sp = g_host_arena;
+    ss.ss_flags = 0;
+    ss.ss_size = ALTSTACK_SIZE;
+    (void)sc2(__NR_sigaltstack, (long)&ss, 0);
+    saved_mask &= ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)) | (1ULL << (SIGSYS - 1)));
+    (void)sc4(__NR_rt_sigprocmask, SIG_SETMASK, (long)&saved_mask, 0, 8);
+    enter_guest(entry, sp);
+}
+
+static int exec_host_and_enter(void *p) {
+    struct exec_on_host_args *a = (struct exec_on_host_args *)p;
+    uint64_t saved_mask = 0;
+    memcpy(&saved_mask, &a->entry, sizeof(saved_mask)); /* stashed by caller before exec */
+    a->entry = 0;
+    int rc = exec_on_host_thunk(a);
+    if (rc < 0) {
+        int committed = a->committed;
+        __atomic_store_n(&g_dethread_owner, 0, __ATOMIC_RELEASE);
+        __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+        if (committed) sc1(__NR_exit_group, 127);
+        return rc;
+    }
+    finish_exec_on_host(a, saved_mask);
+}
+
+static int __attribute__((noinline)) do_sigaltstack_thunk(void *p) {
+    return (int)sc2(__NR_sigaltstack, (long)p, 0);
+}
+
+static long host_open_with_proc_fallback(const char *hpath, long flags, long mode) {
+    long r = sc4(__NR_openat, AT_FDCWD, (long)hpath, flags, mode);
+    /* Android SELinux denies /proc/self/ns (Nix saveMountNamespace throws) and /proc/bus/pci/devices (libpci exits 1 in Chromium GPU process) */
+    if (r == -EACCES && (flags & O_ACCMODE) == O_RDONLY &&
+        (c_strncmp(hpath, "/proc/self/ns/", 14) == 0 ||
+         c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0 ||
+         c_strcmp(hpath, "/proc/bus/pci/devices") == 0)) {
+        r = sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
+    }
+    return r;
+}
+
+static long vcred_setres(int priv, uint32_t *r, uint32_t *e, uint32_t *s, uint32_t *fs,
+                         uint32_t nr, uint32_t ne, uint32_t ns) {
+    const uint32_t NO = (uint32_t)-1;
+    if (!priv) {
+        if (nr != NO && nr != *r && nr != *e && nr != *s) return -EPERM;
+        if (ne != NO && ne != *r && ne != *e && ne != *s) return -EPERM;
+        if (ns != NO && ns != *r && ns != *e && ns != *s) return -EPERM;
+    }
+    if (nr != NO) *r = nr;
+    if (ne != NO) *e = ne;
+    if (ns != NO) *s = ns;
+    *fs = *e;
+    return 0;
+}
+
+static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, void *ucontext) {
+    (void)sig;
+    (void)info;
+    ucontext_t *uc = (ucontext_t *)ucontext;
+#if defined(__x86_64__)
+    greg_t *g = uc->uc_mcontext.gregs;
+    long nr = g[REG_RAX];
+    long a1 = g[REG_RDI];
+    long a2 = g[REG_RSI];
+    long a3 = g[REG_RDX];
+    long a4 = g[REG_R10];
+    long a5 = g[REG_R8];
+    long a6 = g[REG_R9];
+    uintptr_t pc = (uintptr_t)g[REG_RIP];
+#elif defined(__aarch64__)
+    long nr = (long)uc->uc_mcontext.regs[8];
+    long a1 = (long)uc->uc_mcontext.regs[0];
+    long a2 = (long)uc->uc_mcontext.regs[1];
+    long a3 = (long)uc->uc_mcontext.regs[2];
+    long a4 = (long)uc->uc_mcontext.regs[3];
+    long a5 = (long)uc->uc_mcontext.regs[4];
+    long a6 = (long)uc->uc_mcontext.regs[5];
+    uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+#endif
+    (void)a6;
+    long ret = -ENOSYS;
+    char p1[PATH_MAX_LEN];
+    char p2[PATH_MAX_LEN];
+
+    /* Guard against infinite recursion if Android's own Zygote seccomp traps a host syscall */
+    if (pc >= g_host_text_lo && pc < g_host_text_hi) {
+        write_str(2, "lkernel: host syscall blocked by parent seccomp nr=");
+        write_num(2, nr);
+        write_str(2, "\n");
+#if defined(__x86_64__)
+        g[REG_RAX] = -ENOSYS;
+#elif defined(__aarch64__)
+        uc->uc_mcontext.regs[0] = (uint64_t)-ENOSYS;
+#endif
+        return;
+    }
+
+    switch (nr) {
+    /* --- Open / Create --- */
+#ifdef __NR_open
+    case __NR_open: {
+        int follow = !((a2 & (O_NOFOLLOW | O_CREAT)) == (O_NOFOLLOW | O_CREAT) || (a2 & O_NOFOLLOW));
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, follow, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : host_open_with_proc_fallback(p1, a2, a3);
+        break;
+    }
+#endif
+#ifdef __NR_creat
+    case __NR_creat: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc4(__NR_openat, AT_FDCWD, (long)p1, O_CREAT | O_WRONLY | O_TRUNC, a2);
+        break;
+    }
+#endif
+    case __NR_openat: {
+        int follow = !(a3 & O_NOFOLLOW);
+        int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : host_open_with_proc_fallback(p1, a3, a4);
+        break;
+    }
+
+    /* --- Stat / Access (always forward via modern *at syscalls allowed by Android Zygote seccomp) --- */
+#ifdef __NR_stat
+    case __NR_stat: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0);
+        if (ret == 0) patch_fake_stat((void *)a2);
+        break;
+    }
+#endif
+#ifdef __NR_lstat
+    case __NR_lstat: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW);
+        if (ret == 0) patch_fake_stat((void *)a2);
+        break;
+    }
+#endif
+    case __NR_fstat:
+        ret = sc2(__NR_fstat, a1, a2);
+        if (ret == 0) patch_fake_stat((void *)a2);
+        break;
+    case __NR_newfstatat: {
+        if ((a4 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
+            ret = sc4(__NR_newfstatat, a1, a2, a3, a4);
+        } else {
+            int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
+            int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+            ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a3, a4);
+        }
+        if (ret == 0) patch_fake_stat((void *)a3);
+        break;
+    }
+    case __NR_statx: {
+        if ((a3 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
+            ret = sc5(__NR_statx, a1, a2, a3, a4, a5);
+        } else {
+            int follow = !(a3 & AT_SYMLINK_NOFOLLOW);
+            int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+            ret = rc < 0 ? rc : sc5(__NR_statx, AT_FDCWD, (long)p1, a3, a4, a5);
+        }
+        if (ret == 0) patch_fake_statx((void *)a5);
+        break;
+    }
+#ifdef __NR_access
+    case __NR_access: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a2);
+        break;
+    }
+#endif
+    case __NR_faccessat: {
+        int rc = resolve_guest_path((int)a1, (const char *)a2, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3);
+        break;
+    }
+    case __NR_faccessat2: {
+        int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
+        int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+        /* Android Zygote seccomp blocks faccessat2 (439); forward via faccessat */
+        ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3);
+        break;
+    }
+
+    /* --- Readlink / Symlink / Link / Rename / Unlink / Dir --- */
+#ifdef __NR_readlink
+    case __NR_readlink:
+        ret = handle_readlinkat(AT_FDCWD, (const char *)a1, (char *)a2, (size_t)a3, p1, p2);
+        break;
+#endif
+    case __NR_readlinkat:
+        ret = handle_readlinkat((int)a1, (const char *)a2, (char *)a3, (size_t)a4, p1, p2);
+        break;
+#ifdef __NR_symlink
+    case __NR_symlink: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_symlinkat, a1, AT_FDCWD, (long)p2);
+        break;
+    }
+#endif
+    case __NR_symlinkat: {
+        int rc = resolve_guest_path((int)a2, (const char *)a3, 0, p2, sizeof(p2), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_symlinkat, a1, AT_FDCWD, (long)p2);
+        break;
+    }
+#ifdef __NR_link
+    case __NR_link: {
+        int r1 = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
+        ret = r2 < 0 ? r2 : host_linkat_or_copy(p1, p2, 0);
+        break;
+    }
+#endif
+    case __NR_linkat: {
+        int follow = (a5 & AT_SYMLINK_FOLLOW) != 0;
+        int r1 = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path((int)a3, (const char *)a4, 0, p2, sizeof(p2), NULL, 0);
+        ret = r2 < 0 ? r2 : host_linkat_or_copy(p1, p2, a5);
+        break;
+    }
+#ifdef __NR_rename
+    case __NR_rename: {
+        int r1 = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
+        ret = r2 < 0 ? r2 : sc5(__NR_renameat2, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, 0);
+        break;
+    }
+#endif
+#ifdef __NR_renameat
+    case __NR_renameat:
+#endif
+    case __NR_renameat2: {
+        int r1 = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path((int)a3, (const char *)a4, 0, p2, sizeof(p2), NULL, 0);
+        if (r2 < 0) ret = r2;
+        else ret = sc5(__NR_renameat2, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2,
+                       nr == __NR_renameat2 ? a5 : 0);
+        break;
+    }
+#ifdef __NR_unlink
+    case __NR_unlink: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, 0);
+        break;
+    }
+#endif
+    case __NR_unlinkat: {
+        int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, a3);
+        break;
+    }
+#ifdef __NR_rmdir
+    case __NR_rmdir: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, AT_REMOVEDIR);
+        break;
+    }
+#endif
+#ifdef __NR_mkdir
+    case __NR_mkdir: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a2);
+        break;
+    }
+#endif
+    case __NR_mkdirat: {
+        int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a3);
+        break;
+    }
+#ifdef __NR_mknod
+    case __NR_mknod: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a2, a3);
+        break;
+    }
+#endif
+    case __NR_mknodat: {
+        int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a3, a4);
+        break;
+    }
+
+    /* --- Metadata / Cwd / Statfs / Xattr --- */
+#ifdef __NR_chmod
+    case __NR_chmod: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a2);
+        if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
+        break;
+    }
+#endif
+    case __NR_fchmodat: {
+        int rc = resolve_guest_path((int)a1, (const char *)a2, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a3);
+        if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
+        break;
+    }
+#if defined(__NR_chown) || defined(__NR_lchown)
+    case __NR_chown:
+    case __NR_lchown: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, nr == __NR_chown, p1, sizeof(p1), NULL, 0);
+        if (rc < 0) ret = rc;
+        else if (g_fake_root) {
+            /* Use AT_SYMLINK_NOFOLLOW for lchown so dangling symlinks during pacman extract succeed */
+            struct stat st;
+            ret = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st,
+                      nr == __NR_lchown ? AT_SYMLINK_NOFOLLOW : 0);
+        } else {
+            ret = sc5(__NR_fchownat, AT_FDCWD, (long)p1, a2, a3,
+                      nr == __NR_lchown ? AT_SYMLINK_NOFOLLOW : 0);
+        }
+        break;
+    }
+#endif
+    case __NR_fchownat: {
+        if ((a5 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
+            ret = g_fake_root ? 0 : sc5(__NR_fchownat, a1, a2, a3, a4, a5);
+        } else {
+            int follow = !(a5 & AT_SYMLINK_NOFOLLOW);
+            int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+            if (rc < 0) ret = rc;
+            else if (g_fake_root) ret = 0;
+            else ret = sc5(__NR_fchownat, AT_FDCWD, (long)p1, a3, a4, a5);
+        }
+        break;
+    }
+    case __NR_fchown:
+        ret = g_fake_root ? 0 : sc3(__NR_fchown, a1, a2, a3);
+        break;
+    case __NR_truncate: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc2(__NR_truncate, (long)p1, a2);
+        break;
+    }
+#ifdef __NR_utime
+    case __NR_utime: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        if (rc < 0) { ret = rc; break; }
+        struct k_timespec ts[2];
+        if (a2) {
+            const struct k_utimbuf *ub = (const struct k_utimbuf *)a2;
+            ts[0].tv_sec = ub->actime; ts[0].tv_nsec = 0;
+            ts[1].tv_sec = ub->modtime; ts[1].tv_nsec = 0;
+        }
+        ret = sc4(__NR_utimensat, AT_FDCWD, (long)p1, a2 ? (long)ts : 0, 0);
+        break;
+    }
+#endif
+#if defined(__NR_utimes) || defined(__NR_futimesat)
+    case __NR_utimes:
+    case __NR_futimesat: {
+        int dfd = (nr == __NR_utimes) ? AT_FDCWD : (int)a1;
+        const char *upath = (nr == __NR_utimes) ? (const char *)a1 : (const char *)a2;
+        const struct k_timeval *tv = (const struct k_timeval *)((nr == __NR_utimes) ? a2 : a3);
+        int rc = resolve_guest_path(dfd, upath, 1, p1, sizeof(p1), NULL, 0);
+        if (rc < 0) { ret = rc; break; }
+        struct k_timespec ts[2];
+        if (tv) {
+            ts[0].tv_sec = tv[0].tv_sec; ts[0].tv_nsec = tv[0].tv_usec * 1000L;
+            ts[1].tv_sec = tv[1].tv_sec; ts[1].tv_nsec = tv[1].tv_usec * 1000L;
+        }
+        ret = sc4(__NR_utimensat, AT_FDCWD, (long)p1, tv ? (long)ts : 0, 0);
+        break;
+    }
+#endif
+    case __NR_utimensat: {
+        if (!a2) {
+            ret = sc4(__NR_utimensat, a1, 0, a3, a4);
+        } else {
+            int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
+            int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+            ret = rc < 0 ? rc : sc4(__NR_utimensat, AT_FDCWD, (long)p1, a3, a4);
+        }
+        break;
+    }
+    case __NR_chdir: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc1(__NR_chdir, (long)p1);
+        break;
+    }
+    case __NR_chroot: {
+        if (!g_fake_root || g_euid != 0) { ret = -EPERM; break; }
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        if (rc < 0) { ret = rc; break; }
+        struct stat st;
+        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st, 0);
+        if (sr < 0) { ret = sr; break; }
+        if (!S_ISDIR(st.st_mode)) { ret = -ENOTDIR; break; }
+        size_t nl = c_strlen(p1);
+        while (nl > 1 && p1[nl - 1] == '/') nl--;
+        memcpy(g_rootfs, p1, nl);
+        g_rootfs[nl] = '\0';
+        g_rootfs_len = nl;
+        ret = 0;
+        break;
+    }
+    case __NR_getcwd: {
+        long r = sc2(__NR_getcwd, (long)p1, sizeof(p1));
+        if (r < 0) {
+            ret = r;
+        } else {
+            char vcwd[PATH_MAX_LEN];
+            if (strip_rootfs_prefix(p1, vcwd, sizeof(vcwd)) != 1) {
+                size_t l = c_strlen(p1);
+                memcpy(vcwd, p1, l + 1);
+            }
+            size_t need = c_strlen(vcwd) + 1;
+            if (need > (size_t)a2) ret = -ERANGE;
+            else { memcpy((void *)a1, vcwd, need); ret = (long)need; }
+        }
+        break;
+    }
+    case __NR_statfs: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc2(__NR_statfs, (long)p1, a2);
+        break;
+    }
+    case __NR_getxattr:
+    case __NR_lgetxattr: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, nr == __NR_getxattr, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc4(nr, (long)p1, a2, a3, a4);
+        break;
+    }
+    case __NR_listxattr:
+    case __NR_llistxattr: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, nr == __NR_listxattr, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(nr, (long)p1, a2, a3);
+        break;
+    }
+    case __NR_setxattr:
+    case __NR_lsetxattr: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, nr == __NR_setxattr, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc5(nr, (long)p1, a2, a3, a4, a5);
+        break;
+    }
+    case __NR_removexattr:
+    case __NR_lremovexattr: {
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, nr == __NR_removexattr, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc2(nr, (long)p1, a2);
+        break;
+    }
+    case __NR_connect:
+    case __NR_bind:
+        ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1);
+        break;
+    case __NR_sendto:
+        ret = handle_sendto_nl(a1, (const void *)a2, (size_t)a3, a4, (const void *)a5, a6);
+        break;
+    case __NR_sendmsg:
+        ret = handle_sendmsg(a1, (const struct k_msghdr *)a2, a3);
+        break;
+    case __NR_recvmsg:
+        ret = handle_recvmsg(a1, (struct k_msghdr *)a2, a3, p1);
+        break;
+    case __NR_getsockname:
+        ret = sc3(__NR_getsockname, a1, a2, a3);
+        if (ret == 0 && a2 && a3 && __atomic_load_n(&g_nl_bind_denied, __ATOMIC_ACQUIRE)) {
+            uint32_t alen = *(uint32_t *)a3;
+            if (alen >= 12) {
+                struct k_sockaddr_nl sa;
+                memcpy(&sa, (const void *)a2, sizeof(sa));
+                if (sa.nl_family == K_AF_NETLINK && sa.nl_pid == 0) {
+                    /* Match kernel's auto-bind nl_pid assigned on the first sendto() */
+                    sa.nl_pid = (uint32_t)sc0(__NR_getpid);
+                    memcpy((void *)a2, &sa, sizeof(sa));
+                }
+            }
+        }
+        break;
+    case __NR_getsockopt:
+        ret = sc5(__NR_getsockopt, a1, a2, a3, a4, a5);
+        if (ret == 0 && g_fake_root && a2 == K_SOL_SOCKET && a3 == K_SO_PEERCRED &&
+            a4 && a5 && *(uint32_t *)a5 >= sizeof(struct k_ucred)) {
+            struct k_ucred *cr = (struct k_ucred *)a4;
+            if (cr->uid == g_real_uid) cr->uid = 0;
+            if (cr->gid == g_real_gid) cr->gid = 0;
+        }
+        break;
+    case __NR_ioctl: {
+        uint32_t cmd = (uint32_t)a2;
+        ret = g_tcgets2_denied ? -EACCES : sc3(__NR_ioctl, a1, a2, a3);
+        /* Android SELinux untrusted_app ioctl xperm allows TCGETS/TCSETS* but denies TCGETS2/TCSETS*2 (glibc 2.42+) */
+        if ((ret == -EACCES || ret == -EPERM) && a3 != 0) {
+            g_tcgets2_denied = 1;
+            if (cmd == K_TCGETS2) {
+                struct k_termios2 t2;
+                memset(&t2, 0, sizeof(t2));
+                ret = sc3(__NR_ioctl, a1, K_TCGETS, (long)&t2);
+                if (ret == 0) {
+                    t2.c_ispeed = 38400;
+                    t2.c_ospeed = 38400;
+                    memcpy((void *)a3, &t2, sizeof(t2));
+                }
+            } else if (cmd == K_TCSETS2 || cmd == K_TCSETSW2 || cmd == K_TCSETSF2) {
+                uint32_t legacy = (cmd == K_TCSETS2) ? K_TCSETS :
+                                  (cmd == K_TCSETSW2) ? K_TCSETSW : K_TCSETSF;
+                struct k_termios tio;
+                memcpy(&tio, (const void *)a3, sizeof(tio));
+                if ((tio.c_cflag & 0010017U) == 0010000U) {
+                    tio.c_cflag = (tio.c_cflag & ~0010017U) | 0000017U;
+                }
+                ret = sc3(__NR_ioctl, a1, legacy, (long)&tio);
+            }
+        }
+        break;
+    }
+
+    /* --- Process / Exec / Signals --- */
+    case __NR_execve:
+    case __NR_execveat: {
+        /* Always pivot exec onto g_host_arena's dedicated exec stack so fork()+execve() from
+         * a worker thread (whose sigaltstack was cleared by clone(CLONE_VM)) never unmaps its own stack. */
+        while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) {
+            cpu_relax();
+        }
+        static struct exec_on_host_args ea;
+        ea.dfd = (nr == __NR_execve) ? AT_FDCWD : (int)a1;
+        ea.epath = (nr == __NR_execve) ? (const char *)a1 : (const char *)a2;
+        ea.eargv = (nr == __NR_execve) ? (char *const *)a2 : (char *const *)a3;
+        ea.eenvp = (nr == __NR_execve) ? (char *const *)a3 : (char *const *)a4;
+        ea.committed = 0;
+        uint64_t saved_mask = 0;
+        memcpy(&saved_mask, &uc->uc_sigmask, 8);
+        ea.entry = saved_mask;
+        ea.sp = 0;
+        uintptr_t estk = (uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE;
+        ret = call_with_stack(estk, exec_host_and_enter, &ea);
+        break;
+    }
+#ifdef __NR_vfork
+    case __NR_vfork:
+        /* Avoid shared VM across userspace execve */
+        ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
+        break;
+#endif
+    case __NR_clone: {
+        /* Only trapped when CLONE_VFORK is set (e.g. glibc posix_spawn).
+         * Strip CLONE_VM|CLONE_VFORK so userspace execve won't tear down parent VM or deadlock. */
+        long flags = a1 & ~(long)(CLONE_VM | CLONE_VFORK);
+        long r = sc5(__NR_clone, flags, 0, a3, a4, a5);
+        if (r == 0 && a2 != 0) {
+#if defined(__x86_64__)
+            g[REG_RSP] = a2;
+#elif defined(__aarch64__)
+            uc->uc_mcontext.sp = (uint64_t)a2;
+#endif
+        }
+        ret = r;
+        break;
+    }
+    case __NR_sigaltstack: {
+        /* rt_sigreturn runs restore_altstack(&uc->uc_stack), overwriting any kernel sigaltstack
+         * called inside the handler — so mutate uc->uc_stack directly (just like uc->uc_sigmask).
+         * Hide g_host_arena and ignore undersized stacks (<32 KiB, e.g. Nix's 22 KiB heap stack),
+         * while letting Go's 32 KiB gsignal stack through cleanly. */
+        _Static_assert(offsetof(ucontext_t, uc_stack) == 16 && sizeof(stack_t) == 24,
+                       "ucontext_t.uc_stack layout mismatch");
+        int is_host = (uc->uc_stack.ss_sp == g_host_arena);
+#if defined(__x86_64__)
+        uintptr_t gsp = (uintptr_t)g[REG_RSP];
+#elif defined(__aarch64__)
+        uintptr_t gsp = (uintptr_t)uc->uc_mcontext.sp;
+#endif
+        uintptr_t slo = (uintptr_t)uc->uc_stack.ss_sp;
+        int guest_on_stack = (!is_host && !(uc->uc_stack.ss_flags & SS_DISABLE) &&
+                              gsp > slo && gsp - slo <= uc->uc_stack.ss_size);
+        stack_t old = uc->uc_stack;
+        if (is_host) {
+            memset(&old, 0, sizeof(old));
+            old.ss_flags = SS_DISABLE;
+        } else if (guest_on_stack) {
+            old.ss_flags |= SS_ONSTACK;
+        } else {
+            old.ss_flags &= ~SS_ONSTACK;
+        }
+        ret = 0;
+        if (a1) {
+            stack_t req;
+            memcpy(&req, (const void *)a1, sizeof(req));
+            int bad_flags = req.ss_flags & ~(SS_DISABLE | SS_ONSTACK | (int)0x80000000U);
+            if (bad_flags) {
+                ret = -EINVAL;
+            } else if (guest_on_stack) {
+                ret = -EPERM;
+            } else if (req.ss_flags & SS_DISABLE) {
+                if (!is_host) {
+                    stack_t dis = { .ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0 };
+                    while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+                    ret = call_with_stack((uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE,
+                                          do_sigaltstack_thunk, &dis);
+                    __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+                    if (ret == 0) uc->uc_stack = dis;
+                }
+            } else if (req.ss_size >= 32768) {
+                req.ss_flags &= ~SS_ONSTACK;
+                /* Update both kernel sas_ss (off-altstack to avoid EPERM) and uc->uc_stack (so rt_sigreturn won't revert it) */
+                while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+                ret = call_with_stack((uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE,
+                                      do_sigaltstack_thunk, &req);
+                __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+                if (ret == 0) uc->uc_stack = req;
+            }
+        }
+        if (ret == 0 && a2) memcpy((void *)a2, &old, sizeof(old));
+        break;
+    }
+    case __NR_rt_sigaction:
+        if (a1 == SIGSYS) {
+            if (a3) memset((void *)a3, 0, sizeof(struct k_sigaction));
+            ret = 0;
+        } else if (a2 && a4 == 8) {
+            struct k_sigaction act;
+            memcpy(&act, (const void *)a2, sizeof(act));
+            act.sa_mask &= ~(1ULL << (SIGSYS - 1));
+            ret = sc4(__NR_rt_sigaction, a1, (long)&act, a3, a4);
+        } else {
+            ret = sc4(__NR_rt_sigaction, a1, a2, a3, a4);
+        }
+        break;
+    case __NR_rt_sigprocmask: {
+        /* rt_sigreturn restores uc->uc_sigmask over current->blocked, so we MUST mutate uc->uc_sigmask
+         * directly instead of calling kernel rt_sigprocmask (whose change would be discarded on return). */
+        if (a4 != 8) { ret = -EINVAL; break; }
+        uint64_t old_mask = 0;
+        memcpy(&old_mask, &uc->uc_sigmask, 8);
+        if (a3) memcpy((void *)a3, &old_mask, 8);
+        if (a2) {
+            uint64_t in_mask = 0;
+            memcpy(&in_mask, (const void *)a2, 8);
+            uint64_t new_mask = old_mask;
+            if (a1 == SIG_BLOCK) new_mask = old_mask | in_mask;
+            else if (a1 == SIG_UNBLOCK) new_mask = old_mask & ~in_mask;
+            else if (a1 == SIG_SETMASK) new_mask = in_mask;
+            else { ret = -EINVAL; break; }
+            new_mask &= ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)) | (1ULL << (SIGSYS - 1)));
+            memcpy(&uc->uc_sigmask, &new_mask, 8);
+        }
+        ret = 0;
+        break;
+    }
+
+    /* --- Fake root identity with virtual cred tracking (needed by sshd permanently_set_uid) --- */
+    case __NR_getuid:  ret = g_fake_root ? (long)g_ruid : sc0(nr); break;
+    case __NR_geteuid: ret = g_fake_root ? (long)g_euid : sc0(nr); break;
+    case __NR_getgid:  ret = g_fake_root ? (long)g_rgid : sc0(nr); break;
+    case __NR_getegid: ret = g_fake_root ? (long)g_egid : sc0(nr); break;
+    case __NR_getresuid:
+    case __NR_getresgid:
+        if (g_fake_root) {
+            int u = (nr == __NR_getresuid);
+            if (a1) *(uint32_t *)a1 = u ? g_ruid : g_rgid;
+            if (a2) *(uint32_t *)a2 = u ? g_euid : g_egid;
+            if (a3) *(uint32_t *)a3 = u ? g_suid : g_sgid;
+            ret = 0;
+        } else {
+            ret = sc3(nr, a1, a2, a3);
+        }
+        break;
+    case __NR_setuid:
+    case __NR_setgid: {
+        if (!g_fake_root) { ret = sc1(nr, a1); break; }
+        uint32_t v = (uint32_t)a1;
+        if (v == (uint32_t)-1) { ret = -EINVAL; break; }
+        int priv = (g_euid == 0);
+        uint32_t *r = (nr == __NR_setuid) ? &g_ruid : &g_rgid;
+        uint32_t *e = (nr == __NR_setuid) ? &g_euid : &g_egid;
+        uint32_t *s = (nr == __NR_setuid) ? &g_suid : &g_sgid;
+        uint32_t *fs = (nr == __NR_setuid) ? &g_fsuid : &g_fsgid;
+        if (priv) { *r = *e = *s = *fs = v; ret = 0; }
+        else if (v == *r || v == *s) { *e = *fs = v; ret = 0; }
+        else ret = -EPERM;
+        break;
+    }
+    case __NR_setreuid:
+    case __NR_setregid: {
+        if (!g_fake_root) { ret = sc2(nr, a1, a2); break; }
+        const uint32_t NO = (uint32_t)-1;
+        uint32_t rv = (uint32_t)a1, ev = (uint32_t)a2;
+        uint32_t *r = (nr == __NR_setreuid) ? &g_ruid : &g_rgid;
+        uint32_t *e = (nr == __NR_setreuid) ? &g_euid : &g_egid;
+        uint32_t *s = (nr == __NR_setreuid) ? &g_suid : &g_sgid;
+        uint32_t *fs = (nr == __NR_setreuid) ? &g_fsuid : &g_fsgid;
+        if (g_euid != 0 && ((rv != NO && rv != *r && rv != *e) || (ev != NO && ev != *r && ev != *e && ev != *s))) {
+            ret = -EPERM;
+        } else {
+            uint32_t old_r = *r;
+            if (rv != NO) *r = rv;
+            if (ev != NO) *e = ev;
+            if (rv != NO || (ev != NO && ev != old_r)) *s = *e;
+            *fs = *e;
+            ret = 0;
+        }
+        break;
+    }
+    case __NR_setresuid:
+        ret = g_fake_root
+            ? vcred_setres(g_euid == 0, &g_ruid, &g_euid, &g_suid, &g_fsuid, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3)
+            : sc3(nr, a1, a2, a3);
+        break;
+    case __NR_setresgid:
+        ret = g_fake_root
+            ? vcred_setres(g_euid == 0, &g_rgid, &g_egid, &g_sgid, &g_fsgid, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3)
+            : sc3(nr, a1, a2, a3);
+        break;
+    case __NR_getgroups:
+        if (!g_fake_root) {
+            ret = sc2(nr, a1, a2);
+        } else if ((int)a1 == 0) {
+            ret = g_nvgroups;
+        } else if ((int)a1 < 0 || (int)a1 < g_nvgroups) {
+            ret = -EINVAL;
+        } else {
+            if (g_nvgroups > 0) memcpy((void *)a2, g_vgroups, (size_t)g_nvgroups * sizeof(uint32_t));
+            ret = g_nvgroups;
+        }
+        break;
+    case __NR_setgroups:
+        if (!g_fake_root) {
+            ret = sc2(nr, a1, a2);
+        } else if (g_euid != 0) {
+            ret = -EPERM;
+        } else if ((size_t)a1 > MAX_VGROUPS) {
+            ret = -EINVAL;
+        } else {
+            if (a1 > 0) memcpy(g_vgroups, (const void *)a2, (size_t)a1 * sizeof(uint32_t));
+            g_nvgroups = (int)a1;
+            ret = 0;
+        }
+        break;
+#ifdef __NR_setfsuid
+    case __NR_setfsuid:
+    case __NR_setfsgid:
+        if (!g_fake_root) { ret = -ENOSYS; break; }
+        {
+            uint32_t v = (uint32_t)a1;
+            uint32_t *fs = (nr == __NR_setfsuid) ? &g_fsuid : &g_fsgid;
+            uint32_t *r = (nr == __NR_setfsuid) ? &g_ruid : &g_rgid;
+            uint32_t *e = (nr == __NR_setfsuid) ? &g_euid : &g_egid;
+            uint32_t *s = (nr == __NR_setfsuid) ? &g_suid : &g_sgid;
+            ret = (long)*fs;
+            if (v != (uint32_t)-1 && (g_euid == 0 || v == *r || v == *e || v == *s || v == *fs)) *fs = v;
+        }
+        break;
+#endif
+    case __NR_shmget:
+        ret = handle_shmget((int32_t)a1, (size_t)a2, (int)a3, p1);
+        break;
+    case __NR_shmat:
+        ret = handle_shmat((int32_t)a1, (uintptr_t)a2, (int)a3, p1);
+        break;
+    case __NR_shmdt:
+        ret = handle_shmdt((uintptr_t)a1, p1);
+        break;
+    case __NR_shmctl:
+        ret = handle_shmctl((int32_t)a1, (int)a2, (void *)a3, p1);
+        break;
+    case __NR_semget:
+        ret = handle_semget((int32_t)a1, (int)a2, (int)a3, p1);
+        break;
+    case __NR_semctl:
+        ret = handle_semctl((int32_t)a1, (int)a2, (int)a3, (unsigned long)a4, p1);
+        break;
+    case __NR_semop:
+        ret = handle_semtimedop((int32_t)a1, (const struct sembuf *)a2, (size_t)a3, NULL, p1);
+        break;
+    case __NR_semtimedop:
+        ret = handle_semtimedop((int32_t)a1, (const struct sembuf *)a2, (size_t)a3,
+                                (const struct k_timespec *)a4, p1);
+        break;
+
+    /* Harmless syscalls that Android Zygote seccomp may trap with RET_TRAP (higher priority than our RET_ERRNO) */
+    case __NR_rseq:
+    case __NR_clone3:
+    case __NR_openat2:
+    case __NR_fchmodat2:
+    case __NR_io_uring_setup:
+    case __NR_io_uring_enter:
+    case __NR_io_uring_register:
+#ifdef __NR_fanotify_init
+    case __NR_fanotify_init:
+#endif
+#ifdef __NR_fanotify_mark
+    case __NR_fanotify_mark:
+#endif
+#ifdef __NR_set_robust_list
+    case __NR_set_robust_list:
+#endif
+        ret = -ENOSYS;
+        break;
+
+    /* --- Legacy syscalls trapped by Android Zygote seccomp -> modern equivalents --- */
+#ifdef __NR_accept
+    case __NR_accept:
+        ret = sc4(__NR_accept4, a1, a2, a3, 0);
+        break;
+#endif
+#ifdef __NR_fork
+    case __NR_fork:
+        ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
+        break;
+#endif
+#ifdef __NR_pipe
+    case __NR_pipe:
+        ret = sc2(__NR_pipe2, a1, 0);
+        break;
+#endif
+#ifdef __NR_dup2
+    case __NR_dup2:
+        if (a1 == a2) {
+            long fl = sc3(__NR_fcntl, a1, F_GETFL, 0);
+            ret = fl < 0 ? fl : a2;
+        } else {
+            ret = sc3(__NR_dup3, a1, a2, 0);
+        }
+        break;
+#endif
+#ifdef __NR_pause
+    case __NR_pause:
+        ret = sc5(__NR_ppoll, 0, 0, 0, 0, 8);
+        break;
+#endif
+#ifdef __NR_poll
+    case __NR_poll: {
+        struct k_timespec ts;
+        const struct k_timespec *tsp = NULL;
+        if ((int)a3 >= 0) {
+            ts.tv_sec = (int)a3 / 1000;
+            ts.tv_nsec = ((int)a3 % 1000) * 1000000L;
+            tsp = &ts;
+        }
+        ret = sc5(__NR_ppoll, a1, a2, (long)tsp, 0, 8);
+        break;
+    }
+#endif
+#ifdef __NR_select
+    case __NR_select: {
+        struct k_timespec ts;
+        struct k_timespec *tsp = NULL;
+        struct k_timeval *tv = (struct k_timeval *)a5;
+        if (tv) {
+            ts.tv_sec = tv->tv_sec;
+            ts.tv_nsec = tv->tv_usec * 1000L;
+            tsp = &ts;
+        }
+        ret = sc6(__NR_pselect6, a1, a2, a3, a4, (long)tsp, 0);
+        if (tv && ret >= 0) {
+            tv->tv_sec = ts.tv_sec;
+            tv->tv_usec = ts.tv_nsec / 1000L;
+        }
+        break;
+    }
+#endif
+#ifdef __NR_epoll_create
+    case __NR_epoll_create:
+        ret = sc1(__NR_epoll_create1, 0);
+        break;
+#endif
+#ifdef __NR_epoll_wait
+    case __NR_epoll_wait:
+        ret = sc6(__NR_epoll_pwait, a1, a2, a3, a4, 0, 8);
+        break;
+#endif
+#ifdef __NR_inotify_init
+    case __NR_inotify_init:
+        ret = sc1(__NR_inotify_init1, 0);
+        break;
+#endif
+    case __NR_inotify_add_watch: {
+        int follow = !(((uint32_t)a3) & 0x02000000U); /* IN_DONT_FOLLOW */
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+        ret = rc < 0 ? rc : sc3(__NR_inotify_add_watch, a1, (long)p1, a3);
+        break;
+    }
+#ifdef __NR_eventfd
+    case __NR_eventfd:
+        ret = sc2(__NR_eventfd2, a1, 0);
+        break;
+#endif
+#ifdef __NR_signalfd
+    case __NR_signalfd:
+        ret = sc4(__NR_signalfd4, a1, a2, a3, 0);
+        break;
+#endif
+#ifdef __NR_getpgrp
+    case __NR_getpgrp:
+        ret = sc1(__NR_getpgid, 0);
+        break;
+#endif
+#ifdef __NR_time
+    case __NR_time: {
+        struct k_timespec ts;
+        long r = sc2(__NR_clock_gettime, CLOCK_REALTIME, (long)&ts);
+        if (r < 0) ret = r;
+        else {
+            if (a1) *(long *)a1 = ts.tv_sec;
+            ret = ts.tv_sec;
+        }
+        break;
+    }
+#endif
+
+    default:
+        /* Reached only when Android's parent Zygote seccomp trapped an unlisted syscall */
+        write_str(2, "lkernel: blocked by parent seccomp nr=");
+        write_num(2, nr);
+        write_str(2, "\n");
+        ret = -ENOSYS;
+        break;
+    }
+
+#if defined(__x86_64__)
+    g[REG_RAX] = ret;
+#elif defined(__aarch64__)
+    uc->uc_mcontext.regs[0] = (uint64_t)ret;
+#endif
+}
+
+/* Tiny wrapper so sibling threads killed during execve() exit using minimal stack space */
+static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
+    uint64_t owner = __atomic_load_n(&g_dethread_owner, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(owner != 0, 0)) {
+        uint32_t cur_pid = (uint32_t)sc0(__NR_getpid);
+        uint32_t cur_tid = (uint32_t)sc0(__NR_gettid);
+        if (cur_pid == (uint32_t)(owner >> 32) && cur_tid != (uint32_t)owner) {
+            uint64_t self_id = ((uint64_t)cur_pid << 32) | cur_tid;
+            /* Let a sibling finish its brief IPC metadata lock before exiting */
+            if (__atomic_load_n(&g_ipc_owner, __ATOMIC_ACQUIRE) == self_id) return;
+            sc1(__NR_exit, 0);
+        }
+    }
+    if (__builtin_expect(info && info->si_code != SYS_SECCOMP, 0)) return;
+    sigsys_dispatch(sig, info, ucontext);
+}
+
+#if defined(__x86_64__)
+/* Kernel rt_sigreturn trampoline (inside host text range -> BPF allows) */
+void sigsys_restorer(void);
+__asm__(
+    ".text\n"
+    ".globl sigsys_restorer\n"
+    ".type sigsys_restorer, @function\n"
+    "sigsys_restorer:\n"
+    "  mov $15, %rax\n"
+    "  syscall\n"
+);
+#endif
+
