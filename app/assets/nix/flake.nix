@@ -87,13 +87,19 @@
                   <family>Noto Serif CJK SC</family>
                 </prefer>
               </alias>
+              <!-- Strong-bind monospace families so LANG=zh_CN does not promote proportional Noto Sans CJK SC ahead of them. -->
+              <match target="pattern">
+                <test qual="any" name="family"><string>monospace</string></test>
+                <edit name="family" mode="prepend" binding="strong">
+                  <string>JetBrains Mono</string>
+                  <string>Droid Sans Mono</string>
+                  <string>Noto Sans Mono</string>
+                  <string>Noto Sans Mono CJK SC</string>
+                </edit>
+              </match>
               <alias>
                 <family>monospace</family>
                 <prefer>
-                  <family>JetBrains Mono</family>
-                  <family>Droid Sans Mono</family>
-                  <family>Noto Sans Mono</family>
-                  <family>Noto Sans Mono CJK SC</family>
                   <family>Noto Sans CJK SC</family>
                 </prefer>
               </alias>
