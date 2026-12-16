@@ -21,6 +21,7 @@ import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -93,8 +94,13 @@ final class Distro {
         + "  <cachedir>/root/.cache/fontconfig</cachedir>\n"
         + "  <include ignore_missing=\"yes\">/root/.nix-profile/etc/fonts/conf.d</include>\n"
         + "  <include ignore_missing=\"yes\">" + RUNTIME_STATE + "/etc/fonts/conf.d</include>\n"
-        + "  <alias><family>sans-serif</family><prefer><family>Noto Sans</family><family>Noto Sans CJK SC</family><family>Roboto</family></prefer></alias>\n"
-        + "  <alias><family>serif</family><prefer><family>Noto Serif</family><family>Noto Serif CJK SC</family></prefer></alias>\n"
+        /* Strong-bind generic families so fontconfig picks Latin + SC instead of defaulting to CJK KR. */
+        + "  <match target=\"pattern\"><test qual=\"any\" name=\"family\"><string>sans-serif</string></test>"
+        + "<edit name=\"family\" mode=\"prepend\" binding=\"strong\">"
+        + "<string>Noto Sans</string><string>Roboto</string><string>Noto Sans CJK SC</string></edit></match>\n"
+        + "  <match target=\"pattern\"><test qual=\"any\" name=\"family\"><string>serif</string></test>"
+        + "<edit name=\"family\" mode=\"prepend\" binding=\"strong\">"
+        + "<string>Noto Serif</string><string>Noto Serif CJK SC</string></edit></match>\n"
         /* Strong-bind monospace families so LANG=zh_CN does not promote proportional Noto Sans CJK SC ahead of them. */
         + "  <match target=\"pattern\"><test qual=\"any\" name=\"family\"><string>monospace</string></test>"
         + "<edit name=\"family\" mode=\"prepend\" binding=\"strong\">"
@@ -361,7 +367,7 @@ final class Distro {
             File legacyTurnip = new File(app.getFilesDir(), "distros/nix/opt/turnip/libvulkan_freedreno.so");
             File dstTurnip = sharedTurnipFile(app);
             if (legacyTurnip.isFile() && !isSymlink(legacyTurnip) && !dstTurnip.isFile()) {
-                copyFileIfSizeDiff(legacyTurnip, dstTurnip);
+                copyFileIfDiff(legacyTurnip, dstTurnip);
             }
         }
     }
@@ -503,21 +509,98 @@ final class Distro {
         }
     }
 
-    private static void syncInstanceFlake(Context ctx, File rootfs) {
+    private static final String FLAKE_TEMPLATE_MARKER = ".template-sha256";
+    private static final String FLAKE_APPLIED_MARKER = ".applied-flake-sha256";
+    private static final String FLAKE_DISMISSED_MARKER = ".dismissed-template-sha256";
+
+    private static String readAssetFlakeShaAndSync(Context ctx, File flakeDir, boolean hasRuntime) {
+        byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
+        if (assetBytes == null) return "";
+        String assetSha = sha256Hex(assetBytes);
+        File flakeFile = new File(flakeDir, "flake.nix");
+        File marker = new File(flakeDir, FLAKE_TEMPLATE_MARKER);
+        File applied = new File(flakeDir, FLAKE_APPLIED_MARKER);
+        try {
+            if (!flakeFile.exists()) {
+                flakeDir.mkdirs();
+                try (FileOutputStream out = new FileOutputStream(flakeFile)) { out.write(assetBytes); }
+                writeTextIfChanged(marker, assetSha + "\n");
+                return assetSha;
+            }
+            String curSha = fileSha256(flakeFile);
+            String markerSha = readTrimmed(marker);
+            if (curSha.equals(assetSha)) {
+                writeTextIfChanged(marker, assetSha + "\n");
+            } else if (MirrorLogic.isKnownFlakeTemplateSha(curSha, markerSha)) {
+                if (hasRuntime && !applied.exists()) writeTextIfChanged(applied, curSha + "\n");
+                try (FileOutputStream out = new FileOutputStream(flakeFile)) { out.write(assetBytes); }
+                writeTextIfChanged(marker, assetSha + "\n");
+            }
+        } catch (Throwable ignored) {}
+        return assetSha;
+    }
+
+    static boolean hasRuntimeGcRoot(Context ctx, String instanceId) {
+        File f = new File(sharedNixDir(ctx), "var/nix/gcroots/lgd/" + safeNixId(instanceId) + "/runtime");
+        return isSymlink(f) || f.exists();
+    }
+
+    static int checkFlakeTemplateStatus(Context ctx, Instance inst) {
+        if (inst == null) return MirrorLogic.FLAKE_OK;
+        File rootfs = inst.rootfsDir();
+        if (!new File(rootfs, "usr/bin/nix").exists()) return MirrorLogic.FLAKE_OK;
+        File flakeDir = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1));
+        boolean hasRuntime = hasRuntimeGcRoot(ctx, inst.id);
+        String assetSha = readAssetFlakeShaAndSync(ctx, flakeDir, hasRuntime);
+        String curSha = fileSha256(new File(flakeDir, "flake.nix"));
+        String markerSha = readTrimmed(new File(flakeDir, FLAKE_TEMPLATE_MARKER));
+        String appliedSha = readTrimmed(new File(flakeDir, FLAKE_APPLIED_MARKER));
+        String dismissedSha = readTrimmed(new File(flakeDir, FLAKE_DISMISSED_MARKER));
+        return MirrorLogic.classifyFlakeTemplate(curSha, assetSha, markerSha, appliedSha, dismissedSha, hasRuntime);
+    }
+
+    static void applyBundledFlakeTemplate(Context ctx, Instance inst) throws IOException {
+        byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
+        if (assetBytes == null) throw new IOException("无法读取内置 flake.nix 模板");
+        String assetSha = sha256Hex(assetBytes);
+        File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
+        flakeDir.mkdirs();
+        File flakeFile = new File(flakeDir, "flake.nix");
+        File applied = new File(flakeDir, FLAKE_APPLIED_MARKER);
+        if (hasRuntimeGcRoot(ctx, inst.id) && !applied.exists() && flakeFile.isFile()) {
+            String curSha = fileSha256(flakeFile);
+            if (!curSha.isEmpty()) writeTextIfChanged(applied, curSha + "\n");
+        }
+        try (FileOutputStream out = new FileOutputStream(flakeFile)) { out.write(assetBytes); }
+        writeTextIfChanged(new File(flakeDir, FLAKE_TEMPLATE_MARKER), assetSha + "\n");
+        new File(flakeDir, FLAKE_DISMISSED_MARKER).delete();
+    }
+
+    static void dismissFlakeTemplateUpdate(Context ctx, Instance inst) {
+        byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
+        if (assetBytes == null) return;
+        File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
+        try {
+            flakeDir.mkdirs();
+            writeTextIfChanged(new File(flakeDir, FLAKE_DISMISSED_MARKER), sha256Hex(assetBytes) + "\n");
+        } catch (Throwable ignored) {}
+    }
+
+    private static void syncInstanceFlake(Context ctx, File rootfs, boolean hasRuntime) {
         File flakeDir = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1));
         flakeDir.mkdirs();
-        copyAssetIfAbsent(ctx, "nix/flake.nix", new File(flakeDir, "flake.nix"));
+        readAssetFlakeShaAndSync(ctx, flakeDir, hasRuntime);
         copyAssetIfAbsent(ctx, "nix/flake.lock", new File(flakeDir, "flake.lock"));
 
         File instTurnip = new File(rootfs, "opt/turnip/libvulkan_freedreno.so");
         File sharedTurnip = sharedTurnipFile(ctx);
         if (instTurnip.isFile() && !isSymlink(instTurnip) && !sharedTurnip.isFile()) {
-            copyFileIfSizeDiff(instTurnip, sharedTurnip);
+            copyFileIfDiff(instTurnip, sharedTurnip);
         }
         File srcTurnip = (instTurnip.isFile() && !isSymlink(instTurnip)) ? instTurnip
             : (sharedTurnip.isFile() && !isSymlink(sharedTurnip) ? sharedTurnip : null);
         if (srcTurnip != null) {
-            copyFileIfSizeDiff(srcTurnip, new File(flakeDir, "turnip/libvulkan_freedreno.so"));
+            copyFileIfDiff(srcTurnip, new File(flakeDir, "turnip/libvulkan_freedreno.so"));
         }
     }
 
@@ -544,6 +627,11 @@ final class Distro {
             if (listener != null) listener.onStage("正在安装 Nix 图形底座...", 96);
             runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
                 MirrorLogic.buildRuntimeInstallCmd(safeNixId(inst.id)), listener, 96);
+            File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
+            String appliedSha = fileSha256(new File(flakeDir, "flake.nix"));
+            if (!appliedSha.isEmpty()) {
+                writeTextIfChanged(new File(flakeDir, FLAKE_APPLIED_MARKER), appliedSha + "\n");
+            }
             syncRuntimeConfig(ctx, inst);
         }
     }
@@ -677,7 +765,7 @@ final class Distro {
         if (!rootfs.isDirectory()) return;
         ensureSharedNix(ctx);
         syncInstanceNixLinks(ctx, inst);
-        syncInstanceFlake(ctx, rootfs);
+        syncInstanceFlake(ctx, rootfs, hasRuntimeGcRoot(ctx, inst.id));
         syncResolvConf(ctx, rootfs);
         syncOpenGlDriverLink(rootfs);
         syncGuestBaseFiles(rootfs);
@@ -1278,9 +1366,65 @@ final class Distro {
         } catch (Throwable ignored) {}
     }
 
-    /* shortcut: compares file length only; switch to digest if same-size Turnip swaps matter. */
-    private static void copyFileIfSizeDiff(File src, File dst) {
-        if (dst.isFile() && !isSymlink(dst) && dst.length() == src.length()) return;
+    private static byte[] readAssetBytes(Context ctx, String assetPath) {
+        try (InputStream in = ctx.getApplicationContext().getAssets().open(assetPath);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static String readTrimmed(File f) {
+        if (!f.isFile()) return "";
+        try {
+            return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    static String sha256Hex(byte[] data) {
+        try {
+            byte[] dig = MessageDigest.getInstance("SHA-256").digest(data);
+            return hexLower(dig);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    static String fileSha256(File f) {
+        if (f == null || !f.isFile() || isSymlink(f)) return "";
+        try (InputStream in = new BufferedInputStream(new FileInputStream(f), 65536)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            return hexLower(md.digest());
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static String hexLower(byte[] bytes) {
+        final char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xff;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0x0f];
+        }
+        return new String(out);
+    }
+
+    private static void copyFileIfDiff(File src, File dst) {
+        if (dst.isFile() && !isSymlink(dst) && dst.length() == src.length()) {
+            String s = fileSha256(src);
+            if (!s.isEmpty() && s.equals(fileSha256(dst))) return;
+        }
         try {
             if (dst.getParentFile() != null) dst.getParentFile().mkdirs();
             File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");

@@ -72,21 +72,22 @@
               <dir>/root/.local/share/fonts</dir>
               <cachedir>/root/.cache/fontconfig</cachedir>
               <include ignore_missing="yes">${pkgs.fontconfig.out}/etc/fonts/conf.d</include>
-              <alias>
-                <family>sans-serif</family>
-                <prefer>
-                  <family>Noto Sans</family>
-                  <family>Noto Sans CJK SC</family>
-                  <family>Roboto</family>
-                </prefer>
-              </alias>
-              <alias>
-                <family>serif</family>
-                <prefer>
-                  <family>Noto Serif</family>
-                  <family>Noto Serif CJK SC</family>
-                </prefer>
-              </alias>
+              <!-- Strong-bind generic families so fontconfig picks Latin + SC instead of defaulting to CJK KR. -->
+              <match target="pattern">
+                <test qual="any" name="family"><string>sans-serif</string></test>
+                <edit name="family" mode="prepend" binding="strong">
+                  <string>Noto Sans</string>
+                  <string>Roboto</string>
+                  <string>Noto Sans CJK SC</string>
+                </edit>
+              </match>
+              <match target="pattern">
+                <test qual="any" name="family"><string>serif</string></test>
+                <edit name="family" mode="prepend" binding="strong">
+                  <string>Noto Serif</string>
+                  <string>Noto Serif CJK SC</string>
+                </edit>
+              </match>
               <!-- Strong-bind monospace families so LANG=zh_CN does not promote proportional Noto Sans CJK SC ahead of them. -->
               <match target="pattern">
                 <test qual="any" name="family"><string>monospace</string></test>

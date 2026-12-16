@@ -3,7 +3,7 @@
 在普通未 Root 的 Android 设备上直接运行未修改的 Linux 用户态程序、原生 Wayland 图形应用与可选无根 X11 应用（支持 `arm64-v8a` / `x86_64`）：
 
 - **免 Root、免 Termux、免 `proot`/`ptrace`、免虚拟机**，直接复用宿主机 Linux 内核。
-- **多实例 Nix 图形应用启动器**：以冻结的 Alpine 3.21 为 Stage-0 引导，多个实例共享同一套 `/nix` 存储、按实例隔离 `profile` / 直接 GC root 与独立 `flake.nix`；内置图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、Mesa/Zink 与可选 Turnip）、镜像源管理（支持 `nix.conf` / `nix.local.conf` / `flake.nix` 文本编辑）与 GZIP 校验的引导缓存；自动扫描实例内 `.desktop` 与 Nix profile 应用（含共享 `/nix` 软链解析与 PNG/SVG 图标缓存），支持**固定到桌面**、防 Android 14+ BAL 冷启动过渡页、单实例重复启动唤起已有窗口、按应用缩放与启动参数/环境变量定制，以及集中日志查看（应用 / Wayland / 事件）与独立离线终端。
+- **多实例 Nix 图形应用启动器与软件商店**：以冻结的 Alpine 3.21 为 Stage-0 引导，多个实例共享同一套 `/nix` 存储、按实例隔离 `profile` / 直接 GC root 与独立 `flake.nix`；内置图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、Mesa/Zink 与可选 Turnip）、图形化 Nix 软件商店（`nixos-unstable` 单 `rev` 锁定、流式索引搜索、缓存校验与默认零编译装卸）、镜像源管理（支持 `nix.conf` / `nix.local.conf` / `flake.nix` 文本编辑）与 GZIP 校验的引导缓存；自动扫描实例内 `.desktop` 与 Nix profile 应用（含共享 `/nix` 软链解析与 PNG/SVG 图标缓存），支持**固定到桌面**、防 Android 14+ BAL 冷启动过渡页、单实例重复启动唤起已有窗口、按应用缩放与启动参数/环境变量定制，以及集中日志查看（应用 / Wayland / 事件）与独立离线终端。
 - **零 `libc` 单翻译单元引擎**：[lkernel.c](lkernel.c) 通过 `#include` 汇总 [lkernel_sysv.c](lkernel_sysv.c)、[lkernel_elf.c](lkernel_elf.c)、[lkernel_dispatch.c](lkernel_dispatch.c)（合计约 4,389 行），编译为零 `libc` 依赖的 freestanding `static-pie`（无重定位、无 `PT_INTERP`），无需外部 tracer 进程。
 - **无根 Wayland / Xwayland GUI + 音频 + Portal + GPU 硬件加速**：
   - 内置零第三方依赖的纯 C Wayland 合成器（多实例共享，支持 `wl_shm` 未 seal 缓冲 `SIGBUS` 防护），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务并同步应用图标）；支持 `xdg_wm_base` v3（`xdg_popup` 重定位、非抢焦 `PopupWindow`，切后台保留未 grab 对话框且点击遮挡弹窗可置顶，Android 13+ 为 grabbed 弹窗动态注册 `OnBackInvokedCallback`）、`xdg_activation_v1`、`wl_subcompositor`（子 `ASurfaceControl`）、`wl_data_device_manager` 与 `ext_data_control_manager_v1`（双向剪贴板）、`zwp_text_input_manager_v3`（中文 IME / 软键盘自动避让）、`wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch` 与无 `wl_touch` 客户端的触控转指针模拟、120/144 Hz 高刷请求。
@@ -12,14 +12,14 @@
   - **音频与桌面 Portal**：内置 PulseAudio 原生 TCP（v21）→ AAudio 播放桥（[pabridge.c](app/jni/pabridge.c)），以及按实例按需启动的 `dbus-daemon` + 极简 `xdg-desktop-portal`（`OpenURI` / `FileChooser` / `Settings` 浅深色跟随，[PortalBridge.java](app/java/today/honkai/lgd/PortalBridge.java)）。
 - **超轻量双架构 APK**：免 Gradle 构建（纯 Java 11 + `aapt2` 原生矢量图标，零 AndroidX/Compose 依赖）；可选通过 `TURNIP_ANDROID_SO` 打包宿主 Turnip 驱动（不传则静默降级为纯 `wl_shm` + `ASurfaceControl`）。
 
-> 说明：当前仓库目录名为 `wmdroid`，Android 应用包名为 **`today.honkai.lgd`**（显示名 **`LGD`**，全称 *Linux Gui on anDroid*）。此前旧包名 `dev.archdroid` 的数据目录相互独立，不会自动覆盖。当前 `nix-ui` 分支仅展示与创建 Nix 实例，原有 `instances.json` 中的非 Nix 条目及磁盘 rootfs 会保留不动；旧版 `files/distros/nix/nix` 会在启动时自动无损迁移至共享目录 `files/nix`。
+> 说明：当前仓库目录名为 `wmdroid`，Android 应用包名为 **`today.honkai.lgd`**（显示名 **`LGD`**，全称 *Linux Gui on anDroid*）。此前旧包名 `dev.archdroid` 的数据目录相互独立，不会自动覆盖。当前仅展示与创建 Nix 实例，原有 `instances.json` 中的非 Nix 条目及磁盘 rootfs 会保留不动；旧版 `files/distros/nix/nix` 会在启动时自动无损迁移至共享目录 `files/nix`。
 
 ---
 
 ## 架构
 
 ```text
-MainActivity / InstanceDetailActivity / MirrorsActivity / ConfigEditorActivity / ShortcutLaunchActivity / TerminalActivity (离线 xterm.js 5.5.0)
+MainActivity / InstanceDetailActivity / StoreActivity / MirrorsActivity / ConfigEditorActivity / ShortcutLaunchActivity / TerminalActivity (离线 xterm.js 5.5.0)
         │  http://127.0.0.1:<随机端口> + WebSocket (随机 128-bit token)
         ▼
 LinuxService (specialUse 前台服务)
@@ -70,9 +70,9 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
 | [app/jni/wlgpu.h](app/jni/wlgpu.h) / [wlgpu.c](app/jni/wlgpu.c) | 宿主 GPU 与 `ASurfaceControl` 图层呈现器：无 Turnip 时亦可在 API 29+ 上将 `wl_shm` 与 `wl_subsurface` 通过池化 `AHardwareBuffer` 直出 `ASurfaceControl`；加载 `libvulkan_freedreno.so`（HMI）后导入 `dma-buf`（`LINEAR` / 高通 `UBWC`），通过 4 缓冲 `AHardwareBuffer` 与异步 `sync_fd` 零 CPU 等待呈现 |
 | [app/jni/hwstub.c](app/jni/hwstub.c) | 极简 `libhardware.so` 占位（`hw_get_module` 返回 `-ENOENT`），仅在传入 `TURNIP_ANDROID_SO` 时打包，使宿主 Turnip 可在 `untrusted_app` 命名空间直接 `dlopen` |
 | [app/jni/zinkkopper.c](app/jni/zinkkopper.c) | ~13–14 KB 零 `DT_NEEDED` `LD_PRELOAD` 垫片（按需绑定至 `/run/user/0/libzinkkopper.so`）：在 `glibc` 客体无 `/dev/dri/renderD128` 且 `libEGL_mesa` 调用 `eglInitialize` 时返回 `LIBGL_ALWAYS_SOFTWARE=1`，避免 Mesa 清除 `Options.Zink` 回退到 `wl_shm` 读回；在 `musl` 客体（弱符号 `dlvsym == NULL`）通过 `dl_iterate_phdr` 透明透传 `dlsym`/`getenv`，可安全全局导出 |
-| [app/java/today/honkai/lgd/](app/java/today/honkai/lgd/) | Android 应用层：`MainActivity`、`InstanceDetailActivity`、`MirrorsActivity` / `MirrorLogic`、`ConfigEditorActivity`、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，支持单实例唤起已有窗口，仅接受 `instanceId` + `appKey`）、`TerminalActivity`、`LogActivity`、`LinuxService`（多实例 `specialUse` 前台服务与 `XwaylandSession`）、`WaylandServer` / `WaylandActivity`、`PulseServer`、`PortalBridge` / `PortalActivity` / `DbusCodec`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`PtyBridge`、`UiKit`、`TermServer`、`TarGzExtractor` |
+| [app/java/today/honkai/lgd/](app/java/today/honkai/lgd/) | Android 应用层：`MainActivity`、`InstanceDetailActivity`、`StoreActivity` / `NixStoreRepo` / `NixStoreLogic`（图形化 Nix 软件商店：单 `rev` 锁定、`brotli -dc` 流式索引裁剪与本地搜索、两段 `dry-run` 缓存校验、`--max-jobs 0` 默认零编译装卸、`unfree` 与本地构建白名单及 GC）、`MirrorsActivity` / `MirrorLogic`、`ConfigEditorActivity`、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，支持单实例唤起已有窗口，仅接受 `instanceId` + `appKey`）、`TerminalActivity`、`LogActivity`、`LinuxService`（多实例 `specialUse` 前台服务与 `XwaylandSession`）、`WaylandServer` / `WaylandActivity`、`PulseServer`、`PortalBridge` / `PortalActivity` / `DbusCodec`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`PtyBridge`、`UiKit`、`TermServer`、`TarGzExtractor` |
 | [app/res/](app/res/) | 免 Gradle 原生资源：自适应启动图标、矢量图标与浅色/深色主题样式 |
-| [app/test/](app/test/) | 宿主机纯 Java 自测：[DesktopLogicTest.java](app/test/DesktopLogicTest.java)（`.desktop` 解析、软链防越界/防环、启动脚本/窗口匹配）、[DbusCodecTest.java](app/test/DbusCodecTest.java)（D-Bus 编解码）、[MirrorLogicTest.java](app/test/MirrorLogicTest.java)（Nix 镜像优先级、`nix.conf`、D-Bus 去自引用、GZIP 魔数、共享 `/nix` 路径映射与底座安装命令） |
+| [app/test/](app/test/) | 宿主机纯 Java 自测：[DesktopLogicTest.java](app/test/DesktopLogicTest.java)（`.desktop` 解析、软链防越界/防环、启动脚本/窗口匹配）、[DbusCodecTest.java](app/test/DbusCodecTest.java)（D-Bus 编解码）、[MirrorLogicTest.java](app/test/MirrorLogicTest.java)（Nix 镜像优先级与频道 URL、`nix.conf`、D-Bus 去自引用、GZIP 魔数、共享 `/nix` 路径映射、底座安装命令与 `flake.nix` 模板状态判定）、[NixStoreLogicTest.java](app/test/NixStoreLogicTest.java)（单 `rev` 锁定与 `narHash` 编码、流式 `packages.json` 裁剪与结构化 `meta.platforms` 匹配、TSV 5 级搜索、`dry-run` 与命令构建、`sources`/`manifest`/`installed` JSON 往返与合并） |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `nixos-unstable` `39b5f66b` 的 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线终端前端资源（`@xterm/xterm` 5.5.0、`addon-fit`、`index.html`） |
 
@@ -84,7 +84,7 @@ LGD 采用**三层结构**，避免在 Android 上维护完整 Linux 发行版�
 
 | 层级 | 载体 | 职责 |
 | :--- | :--- | :--- |
-| **1. 宿主壳（APK / Bionic）** | Java + JNI + `liblkernel.so` | syscall 拦截、Wayland 合成器、宿主 GPU 呈现、音频、Portal、Xwayland 生命周期、启动期包装、配置与实例管理 UI |
+| **1. 宿主壳（APK / Bionic）** | Java + JNI + `liblkernel.so` | syscall 拦截、Wayland 合成器、宿主 GPU 呈现、音频、Portal、Xwayland 生命周期、启动期包装、配置/商店与实例管理 UI |
 | **2. 冻结底座（Stage-0 + 图形运行时）** | Alpine 3.21.3（~3.6 MB）+ 实例 `/etc/lgd/flake/` | Alpine 仅提供 `sh`/证书/`nix`（2.23.3）/`bash`/`git`/`coreutils`/`xz`/`tar`/`brotli`；`glibc` 侧桌面与图形胶水（`bashInteractive`、`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`xdg-utils`、`gsettings-desktop-schemas`、图标主题、`mesa` + 可选 Turnip、`fonts.conf`）由 LGD 通过 `nix build --max-jobs 1` 自动安装并独立于用户 profile |
 | **3. 应用层（Nix Store）** | 共享 `/nix` + 每实例 `profile` | 仅存放用户安装的软件；新建实例默认复制同一份 `flake.lock`（共享同一 `nixpkgs` `rev` 闭包），同时允许按实例单独修改 `/etc/lgd/flake/flake.nix` 并在实例菜单点击「更新/修复图形底座」 |
 
@@ -243,8 +243,8 @@ nix profile install nixpkgs#foot
 
 - **引擎功能**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)` 与 `/proc/stat` 伪造；用户态 SysV `shm*`/`sem*`（固定 128 容量等）与 `AF_NETLINK` `RTM_GETLINK` 回退的边缘限制见 [lkernel_sysv.c](lkernel_sysv.c) / [lkernel_dispatch.c](lkernel_dispatch.c) 的 `shortcut:` 注释。
 - **会话管理**：停止实例时会通过 `PtyBridge.killInstanceProcesses` 匹配该实例 `rootfs` 与 `rtDir` 清理孤儿进程，不影响其他运行中实例（见 `ptybridge.c` 中 `shortcut:` 注释）；子进程自行退出后界面暂未自动刷新。
-- **Nix 版本与 GC 边界**：Stage-0 基于 Alpine 3.21（Nix 2.23.3）；如需更新版本可将镜像源切至 Alpine `v3.23` 或 `edge`。共享 `/nix` 仅保护由 LGD 钉在 `/nix/var/nix/{profiles,gcroots}/lgd/<id>/` 下的路径，用户在终端手动 `nix build -o /root/result` 产生的间接 root 无法跨实例保护。当前 Turnip 同步按文件长度判断是否更新（见 [Distro.java](app/java/today/honkai/lgd/Distro.java) `shortcut:` 注释）。
-- **软件商店（下一步）**：尚未提供图形化 Nix 软件商店，当前需在终端通过 `nix profile install` 安装应用；下一步将实现基于 `nixos-unstable` `packages.json.br` 的单 `rev` 锁定搜索、`--dry-run` 缓存全命中校验、`--max-jobs 0` 默认零编译安装、按包允许本地构建/修补白名单，以及已安装列表/卸载 UI。
+- **Nix 版本、模板与 GC 边界**：Stage-0 基于 Alpine 3.21（Nix 2.23.3）；如需更新版本可将镜像源切至 Alpine `v3.23` 或 `edge`。共享 `/nix` 仅保护由 LGD 钉在 `/nix/var/nix/{profiles,gcroots}/lgd/<id>/` 下的路径，用户在终端手动 `nix build -o /root/result` 产生的间接 root 无法跨实例保护。APK 更新内嵌 `flake.nix` 时，未修改过的旧实例会自动同步模板并在详情页提示重建图形底座，已自定义的 `flake.nix` 会保留并弹出更新提示；Turnip `.so` 同步按 SHA-256 摘要比对。
+- **软件商店（已提供 MVP）**：可在实例详情页打开内置图形化 Nix 软件商店（[StoreActivity.java](app/java/today/honkai/lgd/StoreActivity.java)），基于 `nixos-unstable` 单 `rev` 锁定（初始复用 `flake.lock`，仅手动「刷新源」时推进）、客体 `brotli -dc` 流式裁剪 `packages.json.br` 为本地 TSV 索引（支持结构化 `meta.platforms` 匹配与 5 级排序搜索）、两段 `nix build --dry-run` 缓存校验、`--max-jobs 0` 默认零编译装卸、`unfree` 放行与本地构建白名单（弹窗列出待构建 `.drv` 清单确认后 `--max-jobs 1`）、`installed.json` + `manifest.json` 合并展示及一键 GC。待扩展：自定义软件源（NUR 等）、自定义二进制缓存（Attic / Cachix）UI、客体 Turnip `.so` 导入 UI 与按需 CI 预索引。
 - **硬件加速覆盖**：GPU 硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；天玑（Mali）/ 麒麟等设备当前走 `wl_shm` CPU 软渲染。
 - **测试覆盖**：[test.sh](test.sh) 仅覆盖 `x86_64` glibc 宿主机，尚未配置 GitHub Actions 自动构建。
 - **Portal / 音频**：`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`），不支持本地文件/目录 Unix FD 传递；SAF `OpenFile` 为只读快照、`SaveFile` 在 `CLOSE_WRITE`/`MOVED_TO` 写回；[pabridge.c](app/jni/pabridge.c) 仅支持播放（不支持录音）。

@@ -331,6 +331,7 @@ final class NixStoreLogic {
                                 IntConsumer onProgress) throws IOException {
         if (targetSystem == null || targetSystem.isEmpty()) throw new IOException("missing targetSystem");
         byte[] targetBytes = utf8(targetSystem);
+        TargetPlatform target = TargetPlatform.forSystem(targetSystem);
         JsonStream js = new JsonStream(in);
         BufferedOutputStream bos = new BufferedOutputStream(out, 65536);
         byte[] tab = { '\t' };
@@ -355,7 +356,7 @@ final class NixStoreLogic {
                     if (js.readStringBytes() < 0) throw new EOFException("unexpected EOF in packages");
                     String attr = js.bufString();
                     js.expect(':');
-                    written += parseAndWritePackage(js, attr, targetBytes, bos, tab, nl, zero, one);
+                    written += parseAndWritePackage(js, attr, targetBytes, target, bos, tab, nl, zero, one);
                     seen++;
                     if (onProgress != null && (seen & 0x3fff) == 0) onProgress.accept(written);
                     if (!js.tryConsume(',')) {
@@ -376,8 +377,8 @@ final class NixStoreLogic {
     }
 
     private static int parseAndWritePackage(JsonStream js, String attr, byte[] targetBytes,
-                                            BufferedOutputStream bos, byte[] tab, byte[] nl,
-                                            byte[] zero, byte[] one) throws IOException {
+                                            TargetPlatform target, BufferedOutputStream bos,
+                                            byte[] tab, byte[] nl, byte[] zero, byte[] one) throws IOException {
         if (js.peekNonWs() != '{') {
             js.skipValue(0);
             return 0;
@@ -421,7 +422,7 @@ final class NixStoreLogic {
                         broken = js.readBooleanOrSkip();
                     } else if (isPlat && js.peekNonWs() == '[') {
                         hasPlatforms = true;
-                        platformMatch = readPlatformsMatch(js, targetBytes);
+                        platformMatch = readPlatformsMatch(js, targetBytes, target);
                     } else {
                         js.skipValue(0);
                     }
@@ -457,14 +458,41 @@ final class NixStoreLogic {
         return 1;
     }
 
-    /* shortcut: ignores structured meta.platforms objects (97/152k entries); match cpu/kernel if needed. */
-    private static boolean readPlatformsMatch(JsonStream js, byte[] targetBytes) throws IOException {
+    private static final class TargetPlatform {
+        final String cpuName, cpuFamily, kernelName, execFormat, abiName;
+        final int cpuBits;
+
+        private TargetPlatform(String cpuName, String cpuFamily, int cpuBits,
+                               String kernelName, String execFormat, String abiName) {
+            this.cpuName = cpuName;
+            this.cpuFamily = cpuFamily;
+            this.cpuBits = cpuBits;
+            this.kernelName = kernelName;
+            this.execFormat = execFormat;
+            this.abiName = abiName;
+        }
+
+        static TargetPlatform forSystem(String system) {
+            if ("aarch64-linux".equals(system)) return new TargetPlatform("aarch64", "arm", 64, "linux", "elf", "gnu");
+            if ("x86_64-linux".equals(system)) return new TargetPlatform("x86_64", "x86", 64, "linux", "elf", "gnu");
+            int dash = system.indexOf('-');
+            String cpu = dash > 0 ? system.substring(0, dash) : system;
+            String kernel = dash > 0 ? system.substring(dash + 1) : "";
+            return new TargetPlatform(cpu, "", 0, kernel, "", "");
+        }
+    }
+
+    private static boolean readPlatformsMatch(JsonStream js, byte[] targetBytes,
+                                              TargetPlatform target) throws IOException {
         js.expect('[');
         boolean matched = false;
         while (!js.tryConsume(']')) {
-            if (!matched && js.peekNonWs() == '"') {
+            int c = js.peekNonWs();
+            if (!matched && c == '"') {
                 js.readStringBytes();
                 if (js.bufEquals(targetBytes)) matched = true;
+            } else if (!matched && c == '{') {
+                if (matchPlatformObject(js, target)) matched = true;
             } else {
                 js.skipValue(0);
             }
@@ -474,6 +502,112 @@ final class NixStoreLogic {
             }
         }
         return matched;
+    }
+
+    /* Matches Nix lib.systems.inspect attrset patterns; every present constraint must match. */
+    private static boolean matchPlatformObject(JsonStream js, TargetPlatform t) throws IOException {
+        js.expect('{');
+        boolean ok = true;
+        while (!js.tryConsume('}')) {
+            String key = js.readString();
+            js.expect(':');
+            if ("cpu".equals(key) && js.peekNonWs() == '{') {
+                if (!matchCpu(js, t)) ok = false;
+            } else if ("kernel".equals(key) && js.peekNonWs() == '{') {
+                if (!matchKernel(js, t)) ok = false;
+            } else if ("abi".equals(key) && js.peekNonWs() == '{') {
+                if (!matchAbi(js, t)) ok = false;
+            } else {
+                ok = false;
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) {
+                js.expect('}');
+                break;
+            }
+        }
+        return ok;
+    }
+
+    private static boolean matchCpu(JsonStream js, TargetPlatform t) throws IOException {
+        js.expect('{');
+        boolean ok = true;
+        while (!js.tryConsume('}')) {
+            String k = js.readString();
+            js.expect(':');
+            if ("name".equals(k) && js.peekNonWs() == '"') {
+                if (!t.cpuName.equals(js.readString())) ok = false;
+            } else if ("family".equals(k) && js.peekNonWs() == '"') {
+                if (t.cpuFamily.isEmpty() || !t.cpuFamily.equals(js.readString())) ok = false;
+            } else if ("bits".equals(k) && js.peekNonWs() >= '0' && js.peekNonWs() <= '9') {
+                if (t.cpuBits == 0 || js.readLongOrSkip() != t.cpuBits) ok = false;
+            } else {
+                ok = false;
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) {
+                js.expect('}');
+                break;
+            }
+        }
+        return ok;
+    }
+
+    private static boolean matchKernel(JsonStream js, TargetPlatform t) throws IOException {
+        js.expect('{');
+        boolean ok = true;
+        while (!js.tryConsume('}')) {
+            String k = js.readString();
+            js.expect(':');
+            if ("name".equals(k) && js.peekNonWs() == '"') {
+                if (!t.kernelName.equals(js.readString())) ok = false;
+            } else if ("execFormat".equals(k) && js.peekNonWs() == '{') {
+                if (!matchSingleName(js, t.execFormat)) ok = false;
+            } else if ("families".equals(k) && js.peekNonWs() == '{') {
+                js.expect('{');
+                if (!js.tryConsume('}')) {
+                    ok = false;
+                    while (true) {
+                        js.readString();
+                        js.expect(':');
+                        js.skipValue(0);
+                        if (!js.tryConsume(',')) { js.expect('}'); break; }
+                    }
+                }
+            } else {
+                ok = false;
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) {
+                js.expect('}');
+                break;
+            }
+        }
+        return ok;
+    }
+
+    private static boolean matchAbi(JsonStream js, TargetPlatform t) throws IOException {
+        return matchSingleName(js, t.abiName);
+    }
+
+    private static boolean matchSingleName(JsonStream js, String expected) throws IOException {
+        js.expect('{');
+        boolean ok = true;
+        while (!js.tryConsume('}')) {
+            String k = js.readString();
+            js.expect(':');
+            if ("name".equals(k) && js.peekNonWs() == '"') {
+                if (expected.isEmpty() || !expected.equals(js.readString())) ok = false;
+            } else {
+                ok = false;
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) {
+                js.expect('}');
+                break;
+            }
+        }
+        return ok;
     }
 
     /* ======================== TSV INDEX SEARCH ======================== */

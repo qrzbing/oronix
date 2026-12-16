@@ -296,6 +296,35 @@ final class MirrorLogic {
         return (norm == null || "/".equals(norm)) ? "" : norm;
     }
 
+    static final int FLAKE_OK = 0;
+    static final int FLAKE_NEED_REFRESH = 1;
+    static final int FLAKE_CUSTOM_AVAILABLE = 2;
+    /* SHA-256 digests of previously shipped app/assets/nix/flake.nix templates (for untouched-file detection). */
+    private static final List<String> LEGACY_FLAKE_TEMPLATE_SHAS = Collections.unmodifiableList(Arrays.asList(
+        "9810bf9dfd92a9f9af4364be1f41cde70f902ca5570cd8461efd3bf072f22793",
+        "7d01361ba10407e8d467cfde641780adbb221d24c635ea083609f1c4f58d2e32"
+    ));
+
+    static boolean isKnownFlakeTemplateSha(String sha, String markerSha) {
+        if (sha == null || sha.isEmpty()) return false;
+        return sha.equals(markerSha) || LEGACY_FLAKE_TEMPLATE_SHAS.contains(sha);
+    }
+
+    static int classifyFlakeTemplate(String curSha, String assetSha, String markerSha,
+                                     String appliedSha, String dismissedSha, boolean hasRuntime) {
+        if (curSha == null || curSha.isEmpty() || assetSha == null || assetSha.isEmpty()) return FLAKE_OK;
+        if (curSha.equals(assetSha)) {
+            if (hasRuntime && appliedSha != null && !appliedSha.isEmpty() && !appliedSha.equals(assetSha)) {
+                return FLAKE_NEED_REFRESH;
+            }
+            return FLAKE_OK;
+        }
+        if (!assetSha.equals(markerSha) && !assetSha.equals(dismissedSha)) {
+            return FLAKE_CUSTOM_AVAILABLE;
+        }
+        return FLAKE_OK;
+    }
+
     static String baseName(String vpath) {
         if (vpath == null || vpath.isEmpty()) return "";
         int slash = vpath.lastIndexOf('/');

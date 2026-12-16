@@ -148,6 +148,30 @@ public final class MirrorLogicTest {
         check("x86_64-linux".equals(MirrorLogic.nixSystemForAbi("x86_64")), "x86_64 abi");
         check(MirrorLogic.nixSystemForAbi("armeabi-v7a") == null, "32-bit abi rejected");
 
+        /* 9. Flake template classification */
+        String leg1 = "9810bf9dfd92a9f9af4364be1f41cde70f902ca5570cd8461efd3bf072f22793";
+        String leg2 = "7d01361ba10407e8d467cfde641780adbb221d24c635ea083609f1c4f58d2e32";
+        String curNew = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        String customSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        check(MirrorLogic.isKnownFlakeTemplateSha(leg1, "") && MirrorLogic.isKnownFlakeTemplateSha(leg2, ""),
+            "recognizes legacy shipped flake templates");
+        check(MirrorLogic.isKnownFlakeTemplateSha(curNew, curNew), "recognizes marker-matched flake template");
+        check(!MirrorLogic.isKnownFlakeTemplateSha(customSha, curNew), "does not treat custom flake as untouched");
+        check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, curNew, "", true) == MirrorLogic.FLAKE_OK,
+            "matching applied flake is ok");
+        check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, "", "", true) == MirrorLogic.FLAKE_OK,
+            "matching flake without applied marker avoids false positive");
+        check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, leg2, "", true) == MirrorLogic.FLAKE_NEED_REFRESH,
+            "auto-updated flake with older applied marker prompts refresh");
+        check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, leg2, "", false) == MirrorLogic.FLAKE_OK,
+            "no refresh prompt before runtime is installed");
+        check(MirrorLogic.classifyFlakeTemplate(customSha, curNew, leg2, leg2, "", true) == MirrorLogic.FLAKE_CUSTOM_AVAILABLE,
+            "custom flake with newer bundled template shows notice");
+        check(MirrorLogic.classifyFlakeTemplate(customSha, curNew, curNew, leg2, "", true) == MirrorLogic.FLAKE_OK,
+            "custom flake edited on current template does not nag");
+        check(MirrorLogic.classifyFlakeTemplate(customSha, curNew, leg2, leg2, curNew, true) == MirrorLogic.FLAKE_OK,
+            "dismissed custom template notice stays quiet");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }

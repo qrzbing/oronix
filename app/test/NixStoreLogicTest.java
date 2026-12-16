@@ -74,6 +74,12 @@ public final class NixStoreLogicTest {
             + "    \"noplat\": {\"pname\":\"noplat\",\"version\":\"1.0\",\"meta\":{\"description\":\"No platforms\"}},\n"
             + "    \"emptyplat\": {\"pname\":\"emptyplat\",\"version\":\"1.0\",\"meta\":{\"platforms\":[]}},\n"
             + "    \"objplat\": {\"pname\":\"objplat\",\"version\":\"1.0\",\"meta\":{\"platforms\":[{\"kernel\":{\"name\":\"linux\"}}]}},\n"
+            + "    \"qemu\": {\"pname\":\"qemu\",\"version\":\"9\",\"meta\":{\"platforms\":[{\"cpu\":{\"bits\":64},\"kernel\":{\"execFormat\":{\"name\":\"elf\"},\"families\":{},\"name\":\"linux\"}}]}},\n"
+            + "    \"x86obj\": {\"pname\":\"x86obj\",\"version\":\"1\",\"meta\":{\"platforms\":[{\"cpu\":{\"family\":\"x86\"},\"kernel\":{\"name\":\"linux\"}}]}},\n"
+            + "    \"armobj\": {\"pname\":\"armobj\",\"version\":\"1\",\"meta\":{\"platforms\":[{\"cpu\":{\"family\":\"arm\"},\"kernel\":{\"name\":\"linux\"}}]}},\n"
+            + "    \"bsdobj\": {\"pname\":\"bsdobj\",\"version\":\"1\",\"meta\":{\"platforms\":[{\"cpu\":{\"bits\":64},\"kernel\":{\"families\":{\"bsd\":{\"name\":\"bsd\"}}}}]}},\n"
+            + "    \"gnuabi\": {\"pname\":\"gnuabi\",\"version\":\"1\",\"meta\":{\"platforms\":[{\"abi\":{\"name\":\"gnueabihf\"}},{\"abi\":{\"name\":\"gnu\"}}]}},\n"
+            + "    \"unknownobj\": {\"pname\":\"unknownobj\",\"version\":\"1\",\"meta\":{\"platforms\":[{\"vendor\":{\"name\":\"unknown\"}}]}},\n"
             + "    \"brokenpkg\": {\"pname\":\"brokenpkg\",\"version\":\"1.0\",\"meta\":{\"broken\":true,\"platforms\":[\"aarch64-linux\"]}},\n"
             + "    \"aroccPackages.\\\"0-dev\\\"\": {\"pname\":\"arocc\",\"version\":\"0\",\"meta\":{\"platforms\":[\"aarch64-linux\"]}}\n"
             + "  }\n"
@@ -82,15 +88,23 @@ public final class NixStoreLogicTest {
         int[] lastProg = { -1 };
         int written = NixStoreLogic.trimPackagesJson(bytes(sampleJson), tsvOut, "aarch64-linux", n -> lastProg[0] = n);
         String tsv = tsvOut.toString(StandardCharsets.UTF_8);
-        check(written == 4 && lastProg[0] == 4, "writes 4 matching aarch64 packages, got " + written + ":\n" + tsv);
+        check(written == 8 && lastProg[0] == 8, "writes 8 matching aarch64 packages, got " + written + ":\n" + tsv);
         check(tsv.contains("foot\tfoot\t1.28.0\t0\tFast Wayland terminal \u2014 \uD83D\uDE80\n"),
             "escapes, surrogate pair, and TSV sanitization");
         check(tsv.contains("vscode\tvscode\t1.150.0\t1\tCode editor 中文\n"),
             "keeps unfree even when available=false/unsupported=true");
         check(tsv.contains("noplat\tnoplat\t1.0\t0\tNo platforms\n"), "keeps missing platforms");
         check(tsv.contains("aroccPackages.\"0-dev\"\tarocc\t0\t0\t\n"), "keeps quoted attr");
-        check(!tsv.contains("wpsoffice") && !tsv.contains("emptyplat") && !tsv.contains("objplat") && !tsv.contains("brokenpkg"),
-            "filters x86-only, empty/object platforms, and broken");
+        check(tsv.contains("objplat\t") && tsv.contains("qemu\t") && tsv.contains("armobj\t") && tsv.contains("gnuabi\t"),
+            "matches compatible structured meta.platforms objects on aarch64-linux");
+        check(!tsv.contains("wpsoffice") && !tsv.contains("emptyplat") && !tsv.contains("x86obj")
+            && !tsv.contains("bsdobj") && !tsv.contains("unknownobj") && !tsv.contains("brokenpkg"),
+            "filters x86-only, empty, incompatible object platforms, and broken");
+        ByteArrayOutputStream x86Out = new ByteArrayOutputStream();
+        NixStoreLogic.trimPackagesJson(bytes(sampleJson), x86Out, "x86_64-linux", null);
+        String x86Tsv = x86Out.toString(StandardCharsets.UTF_8);
+        check(x86Tsv.contains("x86obj\t") && x86Tsv.contains("qemu\t") && !x86Tsv.contains("armobj\t"),
+            "matches x86 structured object platforms on x86_64-linux");
 
         boolean failed = false;
         try {

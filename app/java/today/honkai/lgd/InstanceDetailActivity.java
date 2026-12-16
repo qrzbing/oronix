@@ -31,6 +31,7 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -54,7 +55,7 @@ public final class InstanceDetailActivity extends Activity {
     private TextView collapsedTitle;
     private TextView bigTitle;
     private TextView bigSub;
-    private FrameLayout heroHost;
+    private LinearLayout heroHost;
     private TextView appsHeader;
     private LinearLayout appsContainer;
     private ImageView clearSearchBtn;
@@ -138,7 +139,8 @@ public final class InstanceDetailActivity extends Activity {
         bigSub.setPadding(dp(2), 0, dp(2), dp(16));
         col.addView(bigSub);
 
-        heroHost = new FrameLayout(this);
+        heroHost = new LinearLayout(this);
+        heroHost.setOrientation(LinearLayout.VERTICAL);
         col.addView(heroHost, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -336,6 +338,55 @@ public final class InstanceDetailActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         heroHost.addView(card, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int flakeSt = Distro.checkFlakeTemplateStatus(this, inst);
+        if (flakeSt != MirrorLogic.FLAKE_OK) {
+            boolean custom = flakeSt == MirrorLogic.FLAKE_CUSTOM_AVAILABLE;
+            LinearLayout banner = new LinearLayout(this);
+            banner.setOrientation(LinearLayout.VERTICAL);
+            banner.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 16f));
+            banner.setPadding(dp(16), dp(12), dp(16), dp(12));
+            banner.setClickable(true);
+            banner.setFocusable(true);
+            banner.addView(UiKit.text(this,
+                custom ? "内置图形底座模板有新版本" : "图形底座模板已更新",
+                14f, p.accentText, UiKit.SANS_BOLD));
+            TextView sub = UiKit.text(this,
+                custom ? "已保留你的自定义 flake.nix，点此查看或切换为新版模板。"
+                    : "已自动同步最新 flake.nix，点此重建图形底座以生效。",
+                12.5f, p.textSecondary, UiKit.SANS);
+            sub.setPadding(0, dp(2), 0, 0);
+            banner.addView(sub);
+            banner.setOnClickListener(v -> {
+                if (custom) showCustomFlakeUpdateDialog(inst);
+                else installRuntimeBase(inst);
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(10);
+            heroHost.addView(banner, blp);
+        }
+    }
+
+    private void showCustomFlakeUpdateDialog(Instance inst) {
+        new AlertDialog.Builder(this)
+            .setTitle("内置 flake.nix 模板已更新")
+            .setMessage("当前实例的 flake.nix 包含自定义修改，未自动覆盖。你可以替换为新版模板并重建图形底座，或打开编辑器自行合并。")
+            .setPositiveButton("替换并重建", (d, w) -> {
+                try {
+                    Distro.applyBundledFlakeTemplate(this, inst);
+                    installRuntimeBase(inst);
+                } catch (IOException e) {
+                    Toast.makeText(this, "更新模板失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            })
+            .setNeutralButton("编辑 flake.nix", (d, w) ->
+                ConfigEditorActivity.open(this, inst.id, MirrorLogic.FLAKE_NIX_PATH))
+            .setNegativeButton("忽略此版本", (d, w) -> {
+                Distro.dismissFlakeTemplateUpdate(this, inst);
+                refreshHero();
+            })
+            .show();
     }
 
     private void scanApps(boolean force) {
