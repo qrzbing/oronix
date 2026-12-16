@@ -172,6 +172,28 @@ public final class MirrorLogicTest {
         check(MirrorLogic.classifyFlakeTemplate(customSha, curNew, leg2, leg2, curNew, true) == MirrorLogic.FLAKE_OK,
             "dismissed custom template notice stays quiet");
 
+        /* 10. Extra binary caches (Attic / Cachix) */
+        check(MirrorLogic.isValidPublicKey("nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="),
+            "accepts valid cachix key");
+        check(!MirrorLogic.isValidPublicKey("no-colon-key") && !MirrorLogic.isValidPublicKey("a:short")
+            && !MirrorLogic.isValidPublicKey(":mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=")
+            && !MirrorLogic.isValidPublicKey("bad name:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="),
+            "rejects malformed public keys");
+        List<MirrorLogic.ExtraCacheSpec> extras = java.util.Arrays.asList(
+            new MirrorLogic.ExtraCacheSpec("c1", "NC", "https://nix-community.cachix.org/",
+                "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=", 41, true),
+            new MirrorLogic.ExtraCacheSpec("c2", "Off", "https://attic.example.org/main",
+                "main:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=", 50, false)
+        );
+        String ncExtra = MirrorLogic.buildNixConf(nju, extras);
+        check(ncExtra.contains("extra-substituters = https://nix-community.cachix.org?priority=41\n"),
+            "emits enabled extra-substituters with priority");
+        check(ncExtra.contains("extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=\n"),
+            "emits enabled extra-trusted-public-keys");
+        check(!ncExtra.contains("attic.example.org"), "omits disabled extra cache");
+        check(ncExtra.indexOf("extra-substituters") < ncExtra.indexOf("!include /etc/nix/nix.local.conf"),
+            "extra caches appear before nix.local.conf include");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }

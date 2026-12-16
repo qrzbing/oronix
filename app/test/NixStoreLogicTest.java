@@ -233,6 +233,52 @@ public final class NixStoreLogicTest {
         check(!merged.get(1).isManaged() && merged.get(1).profileKey.equals("kitty"),
             "appends external manifest entry");
 
+        /* 8. Custom flake / NUR sources, flat/search index trimming, flake metadata & extra-substituters */
+        check(dryCmd.contains("--option extra-substituters ''"), "stage-1 dry-run isolates primary mirror from extra-substituters");
+        check(!dryUnfree.contains("extra-substituters"), "stage-2 dry-run preserves extra-substituters");
+        check(inst0.contains("--option extra-substituters ''"), "primary-only install isolates extra-substituters");
+        check(!inst1.contains("extra-substituters"), "fallback install preserves extra-substituters");
+
+        check(NixStoreLogic.normalizeFlakeUrl("github:nix-community/NUR").equals("github:nix-community/NUR"), "github flake url");
+        check(NixStoreLogic.normalizeFlakeUrl("path:/root/lgd-nix").equals("path:/root/lgd-nix"), "path flake url");
+        check(NixStoreLogic.normalizeFlakeUrl("github:a/b#foo").isEmpty()
+            && NixStoreLogic.normalizeFlakeUrl("file:///etc/passwd").isEmpty()
+            && NixStoreLogic.normalizeFlakeUrl("github:a/b;id").isEmpty(), "rejects unsafe flake urls");
+        List<NixStoreLogic.SourceSpec> cs = Arrays.asList(
+            NixStoreLogic.SourceSpec.nurPreset(),
+            new NixStoreLogic.SourceSpec("local", "Local", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/lgd-nix", "", "", false));
+        List<NixStoreLogic.SourceSpec> cs2 = NixStoreLogic.parseCustomSourcesJson(NixStoreLogic.serializeCustomSourcesJson(cs));
+        check(cs2.size() == 2 && "nur".equals(cs2.get(0).id) && "nur.".equals(cs2.get(0).attrStripPrefix)
+            && "path:/root/lgd-nix".equals(cs2.get(1).flakeUrl), "custom sources JSON round-trip");
+
+        String nurJson = "{\"nur.repos.foo.bar\":{\"pname\":\"bar\",\"version\":\"1.0\","
+            + "\"meta\":{\"description\":\"NUR tool\",\"unfree\":false,\"broken\":false,\"platforms\":[\"aarch64-linux\"]}},"
+            + "\"nur.repos.foo.x86only\":{\"pname\":\"x\",\"version\":\"1\",\"meta\":{\"platforms\":[\"x86_64-linux\"]}}}";
+        ByteArrayOutputStream nurOut = new ByteArrayOutputStream();
+        int nurN = NixStoreLogic.trimPackagesJson(bytes(nurJson), nurOut, "aarch64-linux", "nur.", true, null);
+        String nurTsv = nurOut.toString(StandardCharsets.UTF_8);
+        check(nurN == 1 && nurTsv.equals("repos.foo.bar\tbar\t1.0\t0\tNUR tool\n"),
+            "trims flat NUR packages.json and strips nur. prefix, got: " + nurTsv);
+
+        String searchJson = "{\"packages.aarch64-linux.wps\":{\"description\":\"WPS Office\",\"pname\":\"wps\",\"version\":\"12.1\"},"
+            + "\"packages.x86_64-linux.other\":{\"description\":\"Other\",\"pname\":\"other\",\"version\":\"1\"}}";
+        ByteArrayOutputStream sOut = new ByteArrayOutputStream();
+        int sN = NixStoreLogic.trimPackagesJson(bytes(searchJson), sOut, "aarch64-linux", "", true, null);
+        String sTsv = sOut.toString(StandardCharsets.UTF_8);
+        check(sN == 1 && sTsv.equals("wps\twps\t12.1\t0\tWPS Office\n"),
+            "trims nix search --json output and filters by system, got: " + sTsv);
+
+        NixStoreLogic.FlakeMeta fm = NixStoreLogic.parseFlakeMetadataJson(
+            "warning: Git tree is dirty\n"
+            + "{\"path\":\"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source\",\"revision\":\"1234567890abcdef1234567890abcdef12345678\","
+            + "\"locked\":{\"narHash\":\"sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=\",\"lastModified\":1700000000}}\n");
+        check(fm.rev.equals("1234567890abcdef1234567890abcdef12345678") && fm.storePath.endsWith("-source")
+            && fm.narHash.startsWith("sha256-"), "parses flake metadata JSON with rev");
+        NixStoreLogic.FlakeMeta fmLocal = NixStoreLogic.parseFlakeMetadataJson(
+            "{\"path\":\"/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-source\","
+            + "\"locked\":{\"narHash\":\"sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=\",\"lastModified\":1797402201}}\n");
+        check(fmLocal.rev.equals("lm1797402201"), "derives lastModified rev for local path flake");
+
         System.out.println("NixStoreLogicTest: ALL PASSED");
     }
 }

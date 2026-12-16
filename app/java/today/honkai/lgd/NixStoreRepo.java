@@ -42,6 +42,45 @@ final class NixStoreRepo {
         return MirrorLogic.nixSystemForAbi(Distro.deviceAbi());
     }
 
+    static List<NixStoreLogic.SourceSpec> allSources(Context ctx) {
+        List<NixStoreLogic.SourceSpec> out = new ArrayList<>();
+        out.add(NixStoreLogic.SourceSpec.nixosUnstable());
+        out.addAll(Distro.getCustomSources(ctx));
+        return out;
+    }
+
+    static NixStoreLogic.SourceSpec findSource(Context ctx, String sourceId) {
+        if (sourceId != null && !sourceId.isEmpty()) {
+            for (NixStoreLogic.SourceSpec s : allSources(ctx)) {
+                if (s.id.equals(sourceId)) return s;
+            }
+        }
+        return NixStoreLogic.SourceSpec.nixosUnstable();
+    }
+
+    static String resolveFlakeRef(Context ctx, NixStoreLogic.SourceSpec spec, NixStoreLogic.SourceState st) {
+        if (spec == null || spec.isChannel()) {
+            return st != null ? st.flakeRef(isSourceStorePresent(ctx, st)) : "";
+        }
+        if (st != null && isSourceStorePresent(ctx, st) && NixStoreLogic.isValidNarHash(st.narHash)) {
+            return st.flakeRef(true);
+        }
+        return spec.flakeUrl;
+    }
+
+    static void deleteCustomSourceState(Context ctx, String sourceId) {
+        if (!NixStoreLogic.isValidSourceId(sourceId) || NixStoreLogic.DEFAULT_SOURCE_ID.equals(sourceId)) return;
+        synchronized (STATE_LOCK) {
+            File f = sourcesFile(ctx);
+            Map<String, NixStoreLogic.SourceState> map = NixStoreLogic.parseSourcesJson(readTextOrEmpty(f));
+            if (map.remove(sourceId) != null) {
+                try { Distro.writeTextIfChanged(f, NixStoreLogic.serializeSourcesJson(map)); } catch (IOException ignored) {}
+            }
+        }
+        pruneOldIndexes(storeDir(ctx), sourceId, "");
+        Distro.unpinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + sourceId);
+    }
+
     static NixStoreLogic.SourceState loadSource(Context ctx, String sourceId) {
         String sid = NixStoreLogic.isValidSourceId(sourceId) ? sourceId : NixStoreLogic.DEFAULT_SOURCE_ID;
         synchronized (STATE_LOCK) {
@@ -115,11 +154,16 @@ final class NixStoreRepo {
      */
     static RefreshResult refreshSource(Context ctx, Instance inst, String sourceId,
                                        Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
-        String sid = NixStoreLogic.isValidSourceId(sourceId) ? sourceId : NixStoreLogic.DEFAULT_SOURCE_ID;
+        NixStoreLogic.SourceSpec spec = findSource(ctx, sourceId);
+        String sid = spec.id;
         String system = currentSystem();
         if (system == null) throw new IOException("当前 CPU 架构不受支持: " + Distro.deviceAbi());
         Distro.ensureSharedNix(ctx);
         Distro.syncRuntimeConfig(ctx, inst);
+
+        if (spec.isFlake()) {
+            return refreshFlakeSource(ctx, inst, spec, system, cancel, onStatus);
+        }
 
         MirrorLogic.MirrorSpec mirror = Distro.effectiveMirror(ctx, inst);
         String chanUrl = MirrorLogic.nixChannelUrl(mirror, sid);
@@ -224,6 +268,103 @@ final class NixStoreRepo {
         return new RefreshResult(next, count, reused);
     }
 
+    private static RefreshResult refreshFlakeSource(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
+                                                    String system, Distro.CancelToken cancel,
+                                                    Consumer<String> onStatus) throws IOException {
+        Proxy proxy = Distro.parseProxy(inst.effectiveProxy(ctx));
+        String guestProxy = inst.effectiveProxy(ctx);
+        File rootfs = inst.rootfsDir();
+        File tmpDir = new File(rootfs, "tmp");
+        tmpDir.mkdirs();
+
+        NixStoreLogic.SourceState cur = loadSource(ctx, spec.id);
+        NixStoreLogic.FlakeMeta meta;
+        synchronized (Distro.NIX_LOCK) {
+            if (cancel != null) cancel.check();
+            status(onStatus, "正在获取 " + spec.name + " 元数据...");
+            Distro.CmdResult mr = Distro.runGuestCmdFull(ctx, rootfs, guestProxy,
+                NixStoreLogic.buildFlakeMetadataCmd(spec.flakeUrl), MAX_CMD_BYTES, cancel, onStatus);
+            if (mr.exitCode != 0) {
+                throw new IOException("获取 Flake 失败: " + NixStoreLogic.extractError(mr.exitCode, mr.output));
+            }
+            meta = NixStoreLogic.parseFlakeMetadataJson(mr.output);
+        }
+        boolean reused = !meta.storePath.isEmpty() && meta.storePath.equals(cur.storePath);
+        if (NixStoreLogic.isValidStorePath(meta.storePath)) {
+            Distro.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id, meta.storePath);
+        }
+        NixStoreLogic.SourceState next = new NixStoreLogic.SourceState(
+            spec.id, meta.rev, meta.narHash, meta.storePath, System.currentTimeMillis());
+
+        File dir = storeDir(ctx);
+        dir.mkdirs();
+        File idxFile = indexFile(ctx, spec.id, meta.rev, system);
+        File tmpTsv = new File(dir, idxFile.getName() + ".part");
+        File tmpBr = new File(tmpDir, "lgd-src-" + System.nanoTime() + ".json.br");
+        int[] written = { 0 };
+        try {
+            if (!spec.indexUrl.isEmpty()) {
+                if (spec.indexUrl.toLowerCase(Locale.ROOT).endsWith(".br")) {
+                    status(onStatus, "正在下载 " + spec.name + " 索引...");
+                    Distro.downloadWithRedirects(ctx, spec.indexUrl, tmpBr, proxy, cancel,
+                        (done, total) -> status(onStatus, formatDl("下载索引", done, total)));
+                    if (!new File(rootfs, "usr/bin/brotli").exists()) {
+                        synchronized (Distro.NIX_LOCK) { Distro.ensureBrotli(ctx, inst, cancel); }
+                    }
+                    status(onStatus, "正在流式裁剪索引...");
+                    String brCmd = "brotli -dc " + DesktopLogic.shQuote("/tmp/" + tmpBr.getName()) + " 2>/dev/null";
+                    int rc;
+                    try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
+                        rc = Distro.runGuestCmdStream(ctx, rootfs, "", brCmd, cancel, in -> {
+                            written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
+                                n -> status(onStatus, "已索引 " + n + " 个软件包..."));
+                            byte[] drain = new byte[4096];
+                            while (in.read(drain, 0, drain.length) > 0) {}
+                        });
+                    }
+                    if (rc != 0) throw new IOException("索引解压失败 (exit " + rc + ")");
+                } else {
+                    status(onStatus, "正在流式拉取 " + spec.name + " 索引...");
+                    try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
+                        Distro.streamUrl(ctx, spec.indexUrl, proxy, cancel, in ->
+                            written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
+                                n -> status(onStatus, "已索引 " + n + " 个软件包...")));
+                    }
+                }
+            } else {
+                String flakeRef = resolveFlakeRef(ctx, spec, next);
+                synchronized (Distro.NIX_LOCK) {
+                    if (cancel != null) cancel.check();
+                    status(onStatus, "正在扫描 " + spec.name + " 软件包...");
+                    int rc;
+                    try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
+                        rc = Distro.runGuestCmdStream(ctx, rootfs, guestProxy,
+                            NixStoreLogic.buildFlakeSearchCmd(flakeRef), cancel, in -> {
+                                written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
+                                    n -> status(onStatus, "已索引 " + n + " 个软件包..."));
+                                byte[] drain = new byte[4096];
+                                while (in.read(drain, 0, drain.length) > 0) {}
+                            });
+                    }
+                    if (rc != 0) {
+                        throw new IOException("扫描 Flake 软件包失败 (exit " + rc + ")");
+                    }
+                }
+            }
+            if (written[0] <= 0) {
+                throw new IOException("未在 " + spec.name + " 中找到适用于 " + system + " 的软件包");
+            }
+            idxFile.delete();
+            if (!tmpTsv.renameTo(idxFile)) throw new IOException("无法保存索引文件");
+            pruneOldIndexes(dir, spec.id, idxFile.getName());
+        } finally {
+            tmpBr.delete();
+            tmpTsv.delete();
+        }
+        saveSource(ctx, next);
+        return new RefreshResult(next, written[0], reused);
+    }
+
     private static void pruneOldIndexes(File dir, String sourceId, String keepName) {
         String prefix = NixStoreLogic.indexFilePrefix(sourceId);
         File[] files = dir.listFiles();
@@ -244,8 +385,9 @@ final class NixStoreRepo {
                                                  String attr, boolean allowUnfree,
                                                  Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         Distro.ensureSharedNix(ctx);
-        String flakeRef = src.flakeRef(isSourceStorePresent(ctx, src));
-        if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入 nixpkgs，请先点击「刷新源」");
+        NixStoreLogic.SourceSpec spec = findSource(ctx, src.sourceId);
+        String flakeRef = resolveFlakeRef(ctx, spec, src);
+        if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入，请先点击「刷新源」");
         String primary = primarySubstituterIfFastPath(ctx, inst);
         String proxy = inst.effectiveProxy(ctx);
         File rootfs = inst.rootfsDir();
@@ -276,8 +418,9 @@ final class NixStoreRepo {
                                                      boolean primaryOnly, boolean allowFallback, Distro.CancelToken cancel,
                                                      Consumer<String> onStatus) throws IOException {
         Distro.ensureSharedNix(ctx);
-        String flakeRef = src.flakeRef(isSourceStorePresent(ctx, src));
-        if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入 nixpkgs，请先点击「刷新源」");
+        NixStoreLogic.SourceSpec spec = findSource(ctx, src.sourceId);
+        String flakeRef = resolveFlakeRef(ctx, spec, src);
+        if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入，请先点击「刷新源」");
         String safeId = Distro.safeNixId(inst.id);
         String subs = primaryOnly ? primarySubstituterIfFastPath(ctx, inst) : "";
         File rootfs = inst.rootfsDir();

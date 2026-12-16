@@ -110,6 +110,26 @@ public final class MirrorsActivity extends Activity {
         col.addView(custCard, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        /* Extra binary caches (Attic / Cachix) */
+        col.addView(UiKit.sectionHeader(this, p, "额外二进制缓存（Attic / Cachix）"));
+        LinearLayout extraCard = groupedCard();
+        List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
+        if (extras.isEmpty()) {
+            extraCard.addView(UiKit.settingsRow(this, p, "添加额外二进制缓存",
+                "配置 extra-substituters 与签名公钥（自动同步到非手动实例的 nix.conf）",
+                UiKit.chevron(this, p), v -> showExtraCacheDialog(null)));
+        } else {
+            for (int i = 0; i < extras.size(); i++) {
+                if (i > 0) extraCard.addView(UiKit.hairline(this, p, 18));
+                extraCard.addView(buildExtraCacheRow(extras.get(i)));
+            }
+            extraCard.addView(UiKit.hairline(this, p, 18));
+            extraCard.addView(UiKit.settingsRow(this, p, "添加额外二进制缓存", null,
+                UiKit.chevron(this, p), v -> showExtraCacheDialog(null)));
+        }
+        col.addView(extraCard, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         /* Sync & HTTP headers */
         col.addView(UiKit.sectionHeader(this, p, "同步与请求头"));
         LinearLayout optCard = groupedCard();
@@ -256,6 +276,121 @@ public final class MirrorsActivity extends Activity {
             if (editing == null || editing.id.equals(Distro.getMirror(this))) {
                 Distro.setMirror(this, spec.id);
                 if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
+            }
+            dlg.dismiss();
+            render();
+        }));
+        dlg.show();
+    }
+
+    private View buildExtraCacheRow(MirrorLogic.ExtraCacheSpec c) {
+        LinearLayout trailing = new LinearLayout(this);
+        trailing.setOrientation(LinearLayout.HORIZONTAL);
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        Switch sw = new Switch(this);
+        sw.setChecked(c.enabled);
+        sw.setOnCheckedChangeListener((b, on) -> {
+            List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(this);
+            for (int i = 0; i < list.size(); i++) {
+                if (list.get(i).id.equals(c.id)) {
+                    MirrorLogic.ExtraCacheSpec o = list.get(i);
+                    list.set(i, new MirrorLogic.ExtraCacheSpec(o.id, o.name, o.url, o.publicKey, o.priority, on));
+                    break;
+                }
+            }
+            Distro.saveExtraCaches(this, list);
+            if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
+        });
+        trailing.addView(sw);
+        ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, "操作");
+        dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        dots.setPadding(dp(7), dp(7), dp(7), dp(7));
+        dots.setOnClickListener(v -> showExtraCacheMenu(v, c));
+        trailing.addView(dots, UiKit.lpWrap(this, 4, 0, 0, 0));
+
+        String keyShort = c.publicKey.length() > 30 ? (c.publicKey.substring(0, 30) + "…") : c.publicKey;
+        String sub = c.effectiveUrl() + (keyShort.isEmpty() ? "" : ("\n" + keyShort));
+        return UiKit.settingsRow(this, p, c.displayName(), sub, trailing, v -> showExtraCacheDialog(c));
+    }
+
+    private void showExtraCacheMenu(View anchor, MirrorLogic.ExtraCacheSpec c) {
+        PopupMenu pm = new PopupMenu(this, anchor);
+        pm.getMenu().add(0, 1, 0, "编辑");
+        pm.getMenu().add(0, 2, 1, "删除");
+        pm.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 1) {
+                showExtraCacheDialog(c);
+            } else if (item.getItemId() == 2) {
+                List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(this);
+                list.removeIf(x -> x.id.equals(c.id));
+                Distro.saveExtraCaches(this, list);
+                if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
+                render();
+            }
+            return true;
+        });
+        pm.show();
+    }
+
+    private void showExtraCacheDialog(MirrorLogic.ExtraCacheSpec editing) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        EditText nameEt = addField(box, "名称（可选）", "例如：nix-community 或我的 Attic",
+            editing != null ? editing.name : "", false);
+        EditText urlEt = addField(box, "缓存地址 (substituter URL)", "https://xxx.cachix.org",
+            editing != null ? editing.url : "", true);
+        EditText keyEt = addField(box, "签名公钥 (trusted-public-key)", "name-1:base64...",
+            editing != null ? editing.publicKey : "", false);
+        EditText prioEt = addField(box, "优先级（可选，数字越小越优先，例如 41）", "留空使用默认",
+            editing != null && editing.priority > 0 ? String.valueOf(editing.priority) : "", false);
+        prioEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+            .setTitle(editing != null ? "编辑额外二进制缓存" : "添加额外二进制缓存")
+            .setView(sv)
+            .setPositiveButton("保存", null)
+            .setNegativeButton("取消", null)
+            .create();
+        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String url = MirrorLogic.normalizeUrl(urlEt.getText().toString());
+            if (url.isEmpty()) {
+                Toast.makeText(this, "缓存地址无效（仅支持 http:// 或 https://）", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String key = keyEt.getText().toString().trim();
+            if (!MirrorLogic.isValidPublicKey(key)) {
+                Toast.makeText(this, "签名公钥格式无效（应为 名称:base64）", Toast.LENGTH_LONG).show();
+                return;
+            }
+            int prio = 0;
+            String pRaw = prioEt.getText().toString().trim();
+            if (!pRaw.isEmpty()) {
+                try { prio = Integer.parseInt(pRaw); } catch (NumberFormatException ignored) {}
+                if (prio < 1 || prio > 1000) {
+                    Toast.makeText(this, "优先级需在 1–1000 之间", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            String name = nameEt.getText().toString().trim();
+            List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(this);
+            String id = editing != null ? editing.id : ("cache-" + System.currentTimeMillis());
+            boolean enabled = editing == null || editing.enabled;
+            MirrorLogic.ExtraCacheSpec spec = new MirrorLogic.ExtraCacheSpec(id, name, url, key, prio, enabled);
+            if (editing != null) {
+                for (int i = 0; i < list.size(); i++) {
+                    if (list.get(i).id.equals(editing.id)) { list.set(i, spec); break; }
+                }
+            } else {
+                list.add(spec);
+            }
+            Distro.saveExtraCaches(this, list);
+            if (Distro.isSyncMirrorsEnabled(this)) {
+                syncAllAsync();
+                Toast.makeText(this, "已保存并同步到非手动实例的 nix.conf", Toast.LENGTH_SHORT).show();
             }
             dlg.dismiss();
             render();

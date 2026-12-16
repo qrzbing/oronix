@@ -47,6 +47,8 @@ final class Distro {
     static final String KEY_COMPAT_GLYCIN = "compat_glycin";
     static final String KEY_COMPAT_SANDBOX = "compat_sandbox";
     static final String KEY_CUSTOM_MIRRORS = "custom_mirrors";
+    static final String KEY_EXTRA_CACHES = "nix_extra_caches";
+    static final String KEY_CUSTOM_SOURCES = "nix_custom_sources";
     static final String KEY_SYNC_MIRRORS = "sync_mirrors";
     static final String KEY_USER_AGENT = "user_agent";
     static final String KEY_BUILD_WHITELIST = "nix_build_whitelist";
@@ -251,6 +253,52 @@ final class Distro {
             }
         }
         prefs(ctx).edit().putString(KEY_CUSTOM_MIRRORS, arr.toString()).apply();
+    }
+
+    static List<MirrorLogic.ExtraCacheSpec> getExtraCaches(Context ctx) {
+        List<MirrorLogic.ExtraCacheSpec> out = new ArrayList<>();
+        String raw = prefs(ctx).getString(KEY_EXTRA_CACHES, "");
+        if (raw == null || raw.isEmpty()) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                MirrorLogic.ExtraCacheSpec c = new MirrorLogic.ExtraCacheSpec(
+                    o.optString("id", ""), o.optString("name", ""), o.optString("url", ""),
+                    o.optString("publicKey", ""), o.optInt("priority", 0), o.optBoolean("enabled", true));
+                if (!c.id.isEmpty() && !c.url.isEmpty()) out.add(c);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    static void saveExtraCaches(Context ctx, List<MirrorLogic.ExtraCacheSpec> list) {
+        JSONArray arr = new JSONArray();
+        if (list != null) {
+            for (MirrorLogic.ExtraCacheSpec c : list) {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("id", c.id);
+                    if (!c.name.isEmpty()) o.put("name", c.name);
+                    o.put("url", c.url);
+                    if (!c.publicKey.isEmpty()) o.put("publicKey", c.publicKey);
+                    if (c.priority > 0) o.put("priority", c.priority);
+                    o.put("enabled", c.enabled);
+                    arr.put(o);
+                } catch (Throwable ignored) {}
+            }
+        }
+        prefs(ctx).edit().putString(KEY_EXTRA_CACHES, arr.toString()).apply();
+    }
+
+    static List<NixStoreLogic.SourceSpec> getCustomSources(Context ctx) {
+        String raw = prefs(ctx).getString(KEY_CUSTOM_SOURCES, "");
+        return NixStoreLogic.parseCustomSourcesJson(raw);
+    }
+
+    static void saveCustomSources(Context ctx, List<NixStoreLogic.SourceSpec> list) {
+        prefs(ctx).edit().putString(KEY_CUSTOM_SOURCES, NixStoreLogic.serializeCustomSourcesJson(list)).apply();
     }
 
     static MirrorLogic.MirrorSpec activeMirror(Context ctx) {
@@ -473,6 +521,14 @@ final class Distro {
         File shared = sharedNixDir(ctx);
         synchronized (NIX_LOCK) {
             replaceSymlink(new File(shared, "var/nix/gcroots/lgd/" + name), storePath);
+        }
+    }
+
+    static void unpinSharedGcRoot(Context ctx, String name) {
+        if (name == null || name.isEmpty() || name.indexOf('/') >= 0) return;
+        File shared = sharedNixDir(ctx);
+        synchronized (NIX_LOCK) {
+            new File(shared, "var/nix/gcroots/lgd/" + name).delete();
         }
     }
 
@@ -878,7 +934,7 @@ final class Distro {
             if (!manual) {
                 File nixDir = new File(rootfs, "etc/nix");
                 nixDir.mkdirs();
-                writeTextIfChanged(new File(nixDir, "nix.conf"), MirrorLogic.buildNixConf(m));
+                writeTextIfChanged(new File(nixDir, "nix.conf"), MirrorLogic.buildNixConf(m, getExtraCaches(ctx)));
             }
             File profDir = new File(rootfs, "etc/profile.d");
             profDir.mkdirs();
@@ -1159,6 +1215,22 @@ final class Distro {
             }
             if (cancel != null) cancel.check();
             if (cb != null) cb.onBytes(done, total);
+        } catch (IOException e) {
+            if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+            throw e;
+        } finally {
+            if (cancel != null) cancel.conn.compareAndSet(conn, null);
+            conn.disconnect();
+        }
+    }
+
+    static void streamUrl(Context ctx, String urlStr, Proxy proxy, CancelToken cancel,
+                          StreamConsumer consumer) throws IOException {
+        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY, cancel);
+        try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536)) {
+            if (cancel != null) cancel.check();
+            consumer.accept(in);
+            if (cancel != null) cancel.check();
         } catch (IOException e) {
             if (cancel != null && cancel.isCancelled()) throw new CancelledException();
             throw e;

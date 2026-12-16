@@ -23,6 +23,11 @@ import java.util.function.IntConsumer;
 /** Pure Java Nix store logic: source locks, streaming packages.json trimmer, TSV search, and CLI parsers. */
 final class NixStoreLogic {
     static final String DEFAULT_SOURCE_ID = MirrorLogic.DEFAULT_SOURCE_ID;
+    static final String SOURCE_TYPE_CHANNEL = "channel";
+    static final String SOURCE_TYPE_FLAKE = "flake";
+    static final String PRESET_NUR_ID = "nur";
+    static final String PRESET_NUR_FLAKE = "github:nix-community/NUR";
+    static final String PRESET_NUR_INDEX = "https://raw.githubusercontent.com/nix-community/nur-search/main/data/packages.json";
     /* Keep in sync with app/assets/nix/flake.lock (verified by NixStoreLogicTest). */
     static final String DEFAULT_REV = "39b5f66b5e5b20ccd09f8bb68dfb44126068fe94";
     static final String DEFAULT_NAR_HASH = "sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=";
@@ -44,6 +49,51 @@ final class NixStoreLogic {
     private static final byte[] K_PLATFORMS = utf8("platforms");
 
     private static final int JSON_MAX_DEPTH = 64;
+
+    static final class SourceSpec {
+        final String id;
+        final String name;
+        final String type;
+        final String flakeUrl;
+        final String indexUrl;
+        final String attrStripPrefix;
+        final boolean builtin;
+
+        SourceSpec(String id, String name, String type, String flakeUrl,
+                   String indexUrl, String attrStripPrefix, boolean builtin) {
+            this.id = id != null ? id.trim() : "";
+            this.name = (name != null && !name.trim().isEmpty()) ? name.trim() : this.id;
+            this.type = SOURCE_TYPE_CHANNEL.equals(type) ? SOURCE_TYPE_CHANNEL : SOURCE_TYPE_FLAKE;
+            this.flakeUrl = this.type.equals(SOURCE_TYPE_FLAKE) ? normalizeFlakeUrl(flakeUrl) : "";
+            this.indexUrl = MirrorLogic.normalizeUrl(indexUrl);
+            this.attrStripPrefix = attrStripPrefix != null ? attrStripPrefix.trim() : "";
+            this.builtin = builtin;
+        }
+
+        boolean isChannel() { return SOURCE_TYPE_CHANNEL.equals(type); }
+        boolean isFlake() { return SOURCE_TYPE_FLAKE.equals(type); }
+
+        static SourceSpec nixosUnstable() {
+            return new SourceSpec(DEFAULT_SOURCE_ID, DEFAULT_SOURCE_ID, SOURCE_TYPE_CHANNEL, "", "", "", true);
+        }
+
+        static SourceSpec nurPreset() {
+            return new SourceSpec(PRESET_NUR_ID, "NUR", SOURCE_TYPE_FLAKE,
+                PRESET_NUR_FLAKE, PRESET_NUR_INDEX, "nur.", false);
+        }
+    }
+
+    static final class FlakeMeta {
+        final String rev;
+        final String narHash;
+        final String storePath;
+
+        FlakeMeta(String rev, String narHash, String storePath) {
+            this.rev = rev != null ? rev : "";
+            this.narHash = narHash != null ? narHash : "";
+            this.storePath = storePath != null ? storePath : "";
+        }
+    }
 
     static final class SourceState {
         final String sourceId;
@@ -274,9 +324,58 @@ final class NixStoreLogic {
         return sb.toString();
     }
 
+    static String normalizeFlakeUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 512) return "";
+        boolean okPrefix = s.startsWith("github:") || s.startsWith("gitlab:") || s.startsWith("sourcehut:")
+            || s.startsWith("git+https://") || s.startsWith("git+http://")
+            || s.startsWith("https://") || s.startsWith("http://") || s.startsWith("path:/");
+        if (!okPrefix) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '#' || c == '"' || c == '\''
+                || c == '$' || c == '`' || c == ';' || c == '|' || c == '<' || c == '>') {
+                return "";
+            }
+        }
+        return s;
+    }
+
+    static String sanitizeSourceId(String raw) {
+        if (raw == null) return "";
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lower.length() && sb.length() < 48; i++) {
+            char c = lower.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || (sb.length() > 0 && (c == '-' || c == '_' || c == '.'))) {
+                sb.append(c);
+            } else if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '-') {
+                sb.append('-');
+            }
+        }
+        while (sb.length() > 0 && sb.charAt(sb.length() - 1) == '-') sb.setLength(sb.length() - 1);
+        return sb.toString();
+    }
+
+    static String sanitizeRevTag(String rev) {
+        String s = shortRev(rev);
+        if (s.isEmpty() || "未锁定".equals(s)) return "latest";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+                sb.append(c);
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : "latest";
+    }
+
     static String indexFileName(String sourceId, String rev, String system) {
         String sid = isValidSourceId(sourceId) ? sourceId : DEFAULT_SOURCE_ID;
-        return "index-" + sid + "-" + shortRev(rev) + "-" + system + ".tsv";
+        return "index-" + sid + "-" + sanitizeRevTag(rev) + "-" + system + ".tsv";
     }
 
     static String indexFilePrefix(String sourceId) {
@@ -329,9 +428,22 @@ final class NixStoreLogic {
      */
     static int trimPackagesJson(InputStream in, OutputStream out, String targetSystem,
                                 IntConsumer onProgress) throws IOException {
+        return trimPackagesJson(in, out, targetSystem, "", false, onProgress);
+    }
+
+    /**
+     * Streams nixpkgs's packages.json ({"packages":{...}}), NUR's flat packages.json ({"nur.repos...":{...}}),
+     * or `nix search --json` output ({"packages.<sys>.<attr>":{...}}) into a compact TSV using constant memory.
+     */
+    static int trimPackagesJson(InputStream in, OutputStream out, String targetSystem,
+                                String attrStripPrefix, boolean allowFlatRoot,
+                                IntConsumer onProgress) throws IOException {
         if (targetSystem == null || targetSystem.isEmpty()) throw new IOException("missing targetSystem");
         byte[] targetBytes = utf8(targetSystem);
         TargetPlatform target = TargetPlatform.forSystem(targetSystem);
+        String strip = attrStripPrefix != null ? attrStripPrefix : "";
+        String pkgSysPrefix = "packages." + targetSystem + ".";
+        String legSysPrefix = "legacyPackages." + targetSystem + ".";
         JsonStream js = new JsonStream(in);
         BufferedOutputStream bos = new BufferedOutputStream(out, 65536);
         byte[] tab = { '\t' };
@@ -346,17 +458,17 @@ final class NixStoreLogic {
         while (!js.tryConsume('}')) {
             if (js.readStringBytes() < 0) throw new EOFException("unexpected EOF in root");
             boolean isPkgs = js.bufEquals(K_PACKAGES);
+            String rootKey = isPkgs ? null : (allowFlatRoot ? js.bufString() : null);
             js.expect(':');
-            if (!isPkgs) {
-                js.skipValue(0);
-            } else {
+            if (isPkgs && js.peekNonWs() == '{') {
                 foundPackages = true;
                 js.expect('{');
                 while (!js.tryConsume('}')) {
                     if (js.readStringBytes() < 0) throw new EOFException("unexpected EOF in packages");
-                    String attr = js.bufString();
+                    String attr = normalizeIndexAttr(js.bufString(), pkgSysPrefix, legSysPrefix, strip);
                     js.expect(':');
-                    written += parseAndWritePackage(js, attr, targetBytes, target, bos, tab, nl, zero, one);
+                    if (attr == null) js.skipValue(0);
+                    else written += parseAndWritePackage(js, attr, targetBytes, target, bos, tab, nl, zero, one);
                     seen++;
                     if (onProgress != null && (seen & 0x3fff) == 0) onProgress.accept(written);
                     if (!js.tryConsume(',')) {
@@ -364,16 +476,38 @@ final class NixStoreLogic {
                         break;
                     }
                 }
+            } else if (allowFlatRoot && js.peekNonWs() == '{') {
+                String attr = normalizeIndexAttr(rootKey, pkgSysPrefix, legSysPrefix, strip);
+                if (attr == null) js.skipValue(0);
+                else written += parseAndWritePackage(js, attr, targetBytes, target, bos, tab, nl, zero, one);
+                seen++;
+                if (onProgress != null && (seen & 0x3fff) == 0) onProgress.accept(written);
+            } else {
+                js.skipValue(0);
             }
             if (!js.tryConsume(',')) {
                 js.expect('}');
                 break;
             }
         }
-        if (!foundPackages) throw new IOException("packages.json 缺少 packages 字段");
+        if (!foundPackages && !allowFlatRoot) throw new IOException("packages.json 缺少 packages 字段");
         bos.flush();
         if (onProgress != null) onProgress.accept(written);
         return written;
+    }
+
+    private static String normalizeIndexAttr(String raw, String pkgSysPrefix, String legSysPrefix, String strip) {
+        if (raw == null || raw.isEmpty()) return null;
+        String s = raw;
+        if (s.startsWith(pkgSysPrefix)) s = s.substring(pkgSysPrefix.length());
+        else if (s.startsWith(legSysPrefix)) s = s.substring(legSysPrefix.length());
+        else if (s.startsWith("packages.") || s.startsWith("legacyPackages.")) {
+            int d1 = s.indexOf('.');
+            int d2 = s.indexOf('.', d1 + 1);
+            if (d2 > d1 + 1 && s.substring(d1 + 1, d2).contains("-")) return null;
+        }
+        if (!strip.isEmpty() && s.startsWith(strip)) s = s.substring(strip.length());
+        return s.isEmpty() ? null : s;
     }
 
     private static int parseAndWritePackage(JsonStream js, String attr, byte[] targetBytes,
@@ -396,7 +530,8 @@ final class NixStoreLogic {
             js.readStringBytes();
             boolean isPname = js.bufEquals(K_PNAME);
             boolean isVersion = !isPname && js.bufEquals(K_VERSION);
-            boolean isMeta = !isPname && !isVersion && js.bufEquals(K_META);
+            boolean isTopDesc = !isPname && !isVersion && js.bufEquals(K_DESC);
+            boolean isMeta = !isPname && !isVersion && !isTopDesc && js.bufEquals(K_META);
             js.expect(':');
             if (isPname && js.peekNonWs() == '"') {
                 js.readStringBytes();
@@ -404,6 +539,9 @@ final class NixStoreLogic {
             } else if (isVersion && js.peekNonWs() == '"') {
                 js.readStringBytes();
                 version = js.bufString();
+            } else if (isTopDesc && js.peekNonWs() == '"') {
+                js.readStringBytes();
+                if (desc.isEmpty()) desc = js.bufString();
             } else if (isMeta && js.peekNonWs() == '{') {
                 js.expect('{');
                 while (!js.tryConsume('}')) {
@@ -724,6 +862,22 @@ final class NixStoreLogic {
             + " " + DesktopLogic.shQuote("file://" + guestTarPath) + "\n";
     }
 
+    static String buildFlakeMetadataCmd(String flakeUrl) {
+        if (flakeUrl == null || flakeUrl.isEmpty()) throw new IllegalArgumentException("empty flakeUrl");
+        return "set -eu\n"
+            + NIX_ENV_PREFIX + "\n"
+            + "nix flake metadata --json --no-write-lock-file --option flake-registry '' "
+            + DesktopLogic.shQuote(flakeUrl) + "\n";
+    }
+
+    static String buildFlakeSearchCmd(String flakeRef) {
+        if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
+        return "set -eu\n"
+            + NIX_ENV_PREFIX + "\n"
+            + "NIXPKGS_ALLOW_UNFREE=1 nix search --json --no-write-lock-file --option flake-registry '' "
+            + DesktopLogic.shQuote(flakeRef) + " '^' 2>/dev/null\n";
+    }
+
     static String buildDryRunCmd(String flakeRef, String attr, String substitutersOrNull, boolean allowUnfree) {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
@@ -735,7 +889,8 @@ final class NixStoreLogic {
             + " --option fallback true --option connect-timeout 3 --option download-attempts 1");
         if (allowUnfree) sb.append(" --impure");
         if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull));
+            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+                .append(" --option extra-substituters ''");
         }
         sb.append(' ').append(DesktopLogic.shQuote(flakeRef + "#" + attr)).append('\n');
         return sb.toString();
@@ -767,7 +922,8 @@ final class NixStoreLogic {
             sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
         }
         if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull));
+            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+                .append(" --option extra-substituters ''");
         }
         sb.append(' ').append(DesktopLogic.shQuote(flakeRef + "#" + attr)).append(")\n");
         sb.append("set -- $OUT\n");
@@ -920,6 +1076,99 @@ final class NixStoreLogic {
             } catch (IOException ignored) {}
         }
         throw new IOException("无法解析 nixpkgs 导入结果：" + tailNonEmpty(clean, 200));
+    }
+
+    /** Parses nix flake metadata --json (ignoring stderr warning lines before the JSON object). */
+    static FlakeMeta parseFlakeMetadataJson(String rawOutput) throws IOException {
+        String clean = stripAnsi(rawOutput);
+        int start = clean.startsWith("{") ? 0 : clean.indexOf("\n{");
+        if (start >= 0 && clean.charAt(start) == '\n') start++;
+        int end = clean.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            throw new IOException("无法解析 Flake 元数据：" + tailNonEmpty(clean, 200));
+        }
+        String sub = clean.substring(start, end + 1);
+        JsonStream js = new JsonStream(new ByteArrayInputStream(utf8(sub)));
+        js.expect('{');
+        String path = "", rev = "", lockedRev = "", narHash = "";
+        long lastModified = 0L;
+        while (!js.tryConsume('}')) {
+            String k = js.readString();
+            js.expect(':');
+            if ("path".equals(k) && js.peekNonWs() == '"') path = js.readString();
+            else if ("revision".equals(k) && js.peekNonWs() == '"') rev = js.readString();
+            else if ("locked".equals(k) && js.peekNonWs() == '{') {
+                js.expect('{');
+                while (!js.tryConsume('}')) {
+                    String lk = js.readString();
+                    js.expect(':');
+                    if ("rev".equals(lk) && js.peekNonWs() == '"') lockedRev = js.readString();
+                    else if ("narHash".equals(lk) && js.peekNonWs() == '"') narHash = js.readString();
+                    else if ("lastModified".equals(lk)) lastModified = js.readLongOrSkip();
+                    else js.skipValue(0);
+                    if (!js.tryConsume(',')) { js.expect('}'); break; }
+                }
+            } else {
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) { js.expect('}'); break; }
+        }
+        String finalRev = !rev.isEmpty() ? rev : (!lockedRev.isEmpty() ? lockedRev
+            : (lastModified > 0 ? ("lm" + lastModified) : "local"));
+        return new FlakeMeta(finalRev, isValidNarHash(narHash) ? narHash : "", isValidStorePath(path) ? path : "");
+    }
+
+    static List<SourceSpec> parseCustomSourcesJson(String json) {
+        List<SourceSpec> out = new ArrayList<>();
+        if (json == null || json.trim().isEmpty()) return out;
+        try {
+            JsonStream js = new JsonStream(new ByteArrayInputStream(utf8(json)));
+            js.expect('[');
+            while (!js.tryConsume(']')) {
+                if (js.peekNonWs() == '{') {
+                    js.expect('{');
+                    String id = "", name = "", flakeUrl = "", indexUrl = "", strip = "";
+                    while (!js.tryConsume('}')) {
+                        String k = js.readString();
+                        js.expect(':');
+                        if ("id".equals(k) && js.peekNonWs() == '"') id = js.readString();
+                        else if ("name".equals(k) && js.peekNonWs() == '"') name = js.readString();
+                        else if ("flakeUrl".equals(k) && js.peekNonWs() == '"') flakeUrl = js.readString();
+                        else if ("indexUrl".equals(k) && js.peekNonWs() == '"') indexUrl = js.readString();
+                        else if ("attrStripPrefix".equals(k) && js.peekNonWs() == '"') strip = js.readString();
+                        else js.skipValue(0);
+                        if (!js.tryConsume(',')) { js.expect('}'); break; }
+                    }
+                    if (isValidSourceId(id) && !DEFAULT_SOURCE_ID.equals(id)) {
+                        SourceSpec sp = new SourceSpec(id, name, SOURCE_TYPE_FLAKE, flakeUrl, indexUrl, strip, false);
+                        if (!sp.flakeUrl.isEmpty()) out.add(sp);
+                    }
+                } else {
+                    js.skipValue(0);
+                }
+                if (!js.tryConsume(',')) { js.expect(']'); break; }
+            }
+        } catch (IOException ignored) {}
+        return out;
+    }
+
+    static String serializeCustomSourcesJson(List<SourceSpec> list) {
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        if (list != null) {
+            for (SourceSpec s : list) {
+                if (s == null || s.builtin || !isValidSourceId(s.id) || s.flakeUrl.isEmpty()) continue;
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"id\":").append(jsonStr(s.id))
+                    .append(",\"name\":").append(jsonStr(s.name))
+                    .append(",\"flakeUrl\":").append(jsonStr(s.flakeUrl));
+                if (!s.indexUrl.isEmpty()) sb.append(",\"indexUrl\":").append(jsonStr(s.indexUrl));
+                if (!s.attrStripPrefix.isEmpty()) sb.append(",\"attrStripPrefix\":").append(jsonStr(s.attrStripPrefix));
+                sb.append('}');
+            }
+        }
+        return sb.append(']').toString();
     }
 
     /* ======================== JSON STATE (SOURCES / MANIFEST / INSTALLED) ======================== */

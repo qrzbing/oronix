@@ -168,19 +168,88 @@ final class MirrorLogic {
         return null;
     }
 
+    static final class ExtraCacheSpec {
+        final String id;
+        final String name;
+        final String url;
+        final String publicKey;
+        final int priority;
+        final boolean enabled;
+
+        ExtraCacheSpec(String id, String name, String url, String publicKey, int priority, boolean enabled) {
+            this.id = id != null ? id.trim() : "";
+            this.name = name != null ? name.trim() : "";
+            this.url = normalizeUrl(url);
+            this.publicKey = publicKey != null ? publicKey.trim() : "";
+            this.priority = priority > 0 && priority <= 1000 ? priority : 0;
+            this.enabled = enabled;
+        }
+
+        String displayName() {
+            if (!name.isEmpty()) return name;
+            if (url.isEmpty()) return id;
+            int s = url.indexOf("://");
+            return s >= 0 ? url.substring(s + 3) : url;
+        }
+
+        String effectiveUrl() {
+            return priority > 0 ? withPriority(url, priority) : url;
+        }
+    }
+
+    static boolean isValidPublicKey(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        int colon = s.indexOf(':');
+        if (colon <= 0 || colon != s.lastIndexOf(':')) return false;
+        if (s.length() - colon - 1 < 16 || s.length() > 256) return false;
+        for (int i = 0; i < colon; i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '#' || c == '"' || c == '\'' || c == '\\') return false;
+        }
+        for (int i = colon + 1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     static String buildNixConf(MirrorSpec m) {
-        return "experimental-features = nix-command flakes\n"
-            + "sandbox = false\n"
-            + "filter-syscalls = false\n"
-            + "build-users-group =\n"
-            + "auto-optimise-store = false\n"
-            + "connect-timeout = 5\n"
-            + "stalled-download-timeout = 20\n"
-            + "download-attempts = 3\n"
-            + "narinfo-cache-negative-ttl = 60\n"
-            + "substituters = " + nixSubstituters(m) + "\n"
-            + "trusted-public-keys = " + OFFICIAL_NIX_KEY + "\n"
-            + "!include " + NIX_LOCAL_CONF_PATH + "\n";
+        return buildNixConf(m, null);
+    }
+
+    static String buildNixConf(MirrorSpec m, List<ExtraCacheSpec> extraCaches) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("experimental-features = nix-command flakes\n")
+            .append("sandbox = false\n")
+            .append("filter-syscalls = false\n")
+            .append("build-users-group =\n")
+            .append("auto-optimise-store = false\n")
+            .append("connect-timeout = 5\n")
+            .append("stalled-download-timeout = 20\n")
+            .append("download-attempts = 3\n")
+            .append("narinfo-cache-negative-ttl = 60\n")
+            .append("substituters = ").append(nixSubstituters(m)).append('\n')
+            .append("trusted-public-keys = ").append(OFFICIAL_NIX_KEY).append('\n');
+        if (extraCaches != null && !extraCaches.isEmpty()) {
+            StringBuilder subs = new StringBuilder();
+            StringBuilder keys = new StringBuilder();
+            for (ExtraCacheSpec c : extraCaches) {
+                if (c == null || !c.enabled || c.url.isEmpty()) continue;
+                if (subs.length() > 0) subs.append(' ');
+                subs.append(c.effectiveUrl());
+                if (isValidPublicKey(c.publicKey)) {
+                    if (keys.length() > 0) keys.append(' ');
+                    keys.append(c.publicKey);
+                }
+            }
+            if (subs.length() > 0) sb.append("extra-substituters = ").append(subs).append('\n');
+            if (keys.length() > 0) sb.append("extra-trusted-public-keys = ").append(keys).append('\n');
+        }
+        sb.append("!include ").append(NIX_LOCAL_CONF_PATH).append('\n');
+        return sb.toString();
     }
 
     /** Strips self-include lines so nixpkgs's share/dbus-1/session.conf does not loop when copied to /etc. */
