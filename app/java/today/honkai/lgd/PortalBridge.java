@@ -86,6 +86,7 @@ final class PortalBridge {
         "/usr/bin/dbus-daemon",
         "/bin/dbus-daemon",
         "/root/.nix-profile/bin/dbus-daemon",
+        Distro.RUNTIME_STATE + "/bin/dbus-daemon",
         "/nix/var/nix/profiles/default/bin/dbus-daemon"
     };
 

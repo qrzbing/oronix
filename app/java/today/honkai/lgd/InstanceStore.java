@@ -133,6 +133,7 @@ final class InstanceStore {
     }
 
     private static List<Instance> loadAndMigrate(Context ctx) {
+        Distro.ensureSharedNix(ctx);
         List<Instance> list = new ArrayList<>();
         PRESERVED_OTHER.clear();
         Set<String> knownPaths = new HashSet<>();
@@ -203,6 +204,7 @@ final class InstanceStore {
             cache = list;
             saveLocked(ctx);
         }
+        for (Instance inst : list) Distro.syncInstanceNixLinks(ctx, inst);
         return list;
     }
 

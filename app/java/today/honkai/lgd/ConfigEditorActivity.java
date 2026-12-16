@@ -451,6 +451,8 @@ public final class ConfigEditorActivity extends Activity {
             note = "当前由「镜像源」自动管理；保存后此实例将自动切换为「手动维护」。如需保留自动同步并追加配置，请编辑 nix.local.conf。";
         } else if (MirrorLogic.NIX_LOCAL_CONF_PATH.equals(currentPath)) {
             note = "此文件由 nix.conf 通过 !include 自动加载，不会被镜像源同步覆盖；适合写入 extra-substituters、extra-trusted-public-keys 等。";
+        } else if (MirrorLogic.FLAKE_NIX_PATH.equals(currentPath)) {
+            note = "此实例的独立 Nix 图形底座声明（所有实例共享 /nix/store）；修改后在实例菜单点击「更新/修复图形底座」生效。";
         }
         if (note.isEmpty()) {
             noteTv.setVisibility(View.GONE);

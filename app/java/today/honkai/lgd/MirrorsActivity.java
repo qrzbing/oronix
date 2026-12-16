@@ -127,7 +127,7 @@ public final class MirrorsActivity extends Activity {
 
         String customUa = Distro.getCustomUserAgent(this);
         String uaSub = customUa.isEmpty()
-            ? ("浏览器默认：" + Distro.defaultBrowserUserAgent(this))
+            ? ("默认：" + Distro.defaultUserAgent())
             : ("自定义：" + customUa);
         optCard.addView(UiKit.settingsRow(this, p, "User-Agent", uaSub,
             UiKit.chevron(this, p), v -> showUserAgentDialog()));
@@ -135,9 +135,7 @@ public final class MirrorsActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView note = UiKit.text(this,
-            "下载请求会附带浏览器 User-Agent、Accept 与 Accept-Language（"
-                + MirrorLogic.buildAcceptLanguage(Locale.getDefault())
-                + "）请求头；若「设置 → HTTP 代理」留空，将自动跟随系统网络代理。",
+            "下载请求默认发送 " + Distro.defaultUserAgent() + " 与 Accept: */*（避免部分镜像站将其误判为浏览器并返回校验页）；若「设置 → HTTP 代理」留空，将自动跟随系统网络代理。",
             12f, p.textTertiary, UiKit.SANS);
         note.setPadding(dp(4), dp(12), dp(4), dp(8));
         col.addView(note);
@@ -273,11 +271,11 @@ public final class MirrorsActivity extends Activity {
         EditText et = new EditText(this);
         et.setMinLines(2);
         et.setMaxLines(4);
-        et.setHint("留空使用本机浏览器默认 User-Agent");
+        et.setHint("留空使用默认 " + Distro.defaultUserAgent());
         et.setText(Distro.getCustomUserAgent(this));
         et.setTextSize(13f);
         box.addView(et);
-        TextView def = UiKit.text(this, "当前默认：\n" + Distro.defaultBrowserUserAgent(this), 11.5f, p.textTertiary, UiKit.SANS);
+        TextView def = UiKit.text(this, "当前默认：" + Distro.defaultUserAgent(), 11.5f, p.textTertiary, UiKit.SANS);
         def.setPadding(0, dp(8), 0, 0);
         box.addView(def);
         new AlertDialog.Builder(this)

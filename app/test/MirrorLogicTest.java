@@ -102,8 +102,30 @@ public final class MirrorLogicTest {
         check(MirrorLogic.isManagedMirrorPath("/etc/nix/nix.conf"), "nix.conf managed");
         check(!MirrorLogic.isManagedMirrorPath("/etc/nix/nix.local.conf"), "nix.local.conf not managed");
         List<MirrorLogic.ConfigFileSpec> presets = MirrorLogic.defaultConfigFiles();
-        check(presets.size() == 2 && presets.get(0).path.equals("/etc/nix/nix.conf")
-            && presets.get(1).path.equals("/etc/nix/nix.local.conf"), "nix config presets");
+        check(presets.size() == 3 && presets.get(0).path.equals("/etc/nix/nix.conf")
+            && presets.get(1).path.equals("/etc/nix/nix.local.conf")
+            && presets.get(2).path.equals("/etc/lgd/flake/flake.nix"), "nix config presets");
+
+        /* 7. GZIP magic check, default UA, shared /nix mapping, and runtime install command */
+        check(MirrorLogic.isGzipHeader(new byte[]{ 0x1f, (byte) 0x8b, 0x08 }, 3), "accepts gzip magic");
+        check(!MirrorLogic.isGzipHeader("<!DOCTYPE html>".getBytes(), 15), "rejects html");
+        check(!MirrorLogic.isGzipHeader(new byte[]{ 0x1f }, 1), "rejects short header");
+        check(!MirrorLogic.isGzipHeader(null, 0), "rejects null header");
+        check(!MirrorLogic.DEFAULT_USER_AGENT.contains("Chrome") && !MirrorLogic.DEFAULT_USER_AGENT.contains("Mozilla"),
+            "default UA is non-browser");
+        check("".equals(MirrorLogic.mapGuestNixSubpath("/nix")), "maps /nix root");
+        check("store/abc".equals(MirrorLogic.mapGuestNixSubpath("/nix/store/abc")), "maps /nix subpath");
+        check(MirrorLogic.mapGuestNixSubpath("/nix2/abc") == null, "does not match /nix2");
+        check(MirrorLogic.mapGuestNixSubpath("/etc/nix/nix.conf") == null, "does not match /etc/nix");
+        check(MirrorLogic.nixInstanceProfilePath("nix-2").equals("/nix/var/nix/profiles/lgd/nix-2/profile"),
+            "instance profile path");
+        check(MirrorLogic.nixInstanceGcRootPath("nix-2", "runtime").equals("/nix/var/nix/gcroots/lgd/nix-2/runtime"),
+            "instance gcroot path");
+        String rtCmd = MirrorLogic.buildRuntimeInstallCmd("nix-2");
+        check(rtCmd.contains("--max-jobs 1") && rtCmd.contains("path:/etc/lgd/flake#runtime")
+            && rtCmd.contains("path:/etc/lgd/flake#opengl-driver")
+            && rtCmd.contains("path:/etc/lgd/flake#fonts-conf")
+            && rtCmd.contains("/nix/var/nix/gcroots/lgd/nix-2"), "runtime install command");
 
         System.out.println("MirrorLogicTest: ALL PASSED");
     }

@@ -509,14 +509,16 @@ public final class InstanceDetailActivity extends Activity {
         if (inst == null) return;
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, "打开终端");
-        pm.getMenu().add(0, 8, 1, "编辑配置文件");
-        pm.getMenu().add(0, 2, 2, "查看日志");
-        pm.getMenu().add(0, 3, 3, "快捷方式权限设置");
-        pm.getMenu().add(0, 4, 4, "重置实例");
-        pm.getMenu().add(0, 5, 5, "删除实例");
+        pm.getMenu().add(0, 9, 1, "更新/修复图形底座");
+        pm.getMenu().add(0, 8, 2, "编辑配置文件");
+        pm.getMenu().add(0, 2, 3, "查看日志");
+        pm.getMenu().add(0, 3, 4, "快捷方式权限设置");
+        pm.getMenu().add(0, 4, 5, "重置实例");
+        pm.getMenu().add(0, 5, 6, "删除实例");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
+            else if (id == 9) installRuntimeBase(inst);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
             else if (id == 2) {
                 Intent i = new Intent(this, LogActivity.class);
@@ -931,10 +933,20 @@ public final class InstanceDetailActivity extends Activity {
             .show();
     }
 
+    private void installRuntimeBase(Instance inst) {
+        runProgress("正在更新图形底座", l -> Distro.installRuntimeBase(getApplicationContext(), inst, l), () -> {
+            AppCatalog.invalidate(inst.id);
+            iconMap.clear();
+            refreshHero();
+            scanApps(true);
+            Toast.makeText(this, "图形底座已更新（若实例正在运行，重启后生效）", Toast.LENGTH_SHORT).show();
+        });
+    }
+
     private void confirmReset(Instance inst) {
         new AlertDialog.Builder(this)
             .setTitle("重置 " + inst.name + "？")
-            .setMessage("这将清空该实例的 rootfs 并从镜像重新解压，实例配置与自定义应用会保留。")
+            .setMessage("这将清空该实例的 rootfs、profile 与 GC root 并重新初始化，共享 /nix 中的缓存可复用。")
             .setPositiveButton("重置", (d, w) -> {
                 LinuxService.stopInstance(this, inst.id);
                 runProgress("正在重置实例", l -> {
@@ -954,12 +966,13 @@ public final class InstanceDetailActivity extends Activity {
     private void confirmDelete(Instance inst) {
         new AlertDialog.Builder(this)
             .setTitle("删除 " + inst.name + "？")
-            .setMessage("这将永久删除该实例的 rootfs 目录，不会影响已缓存的系统镜像。")
+            .setMessage("这将永久删除该实例的 rootfs 及专属 GC root，不会影响其他实例；释放共享 /nix 空间请在设置中执行垃圾回收。")
             .setPositiveButton("删除", (d, w) -> {
                 LinuxService.stopInstance(this, inst.id);
                 runProgress("正在删除实例", l -> {
                     l.onStage("正在停止并删除文件...", 30);
                     waitStopped(inst.id);
+                    Distro.removeInstanceNixRoots(getApplicationContext(), inst.id);
                     Distro.deleteRecursive(inst.rootfsDir());
                     InstanceStore.remove(getApplicationContext(), inst.id);
                     AppCatalog.invalidate(inst.id);

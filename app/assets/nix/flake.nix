@@ -1,0 +1,126 @@
+{
+  description = "LGD per-instance Nix GUI runtime base";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  };
+
+  outputs =
+    { nixpkgs, ... }:
+    let
+      lib = nixpkgs.lib;
+      systems = [
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+      forAllSystems =
+        f: lib.genAttrs systems (system: f system (import nixpkgs { inherit system; }));
+    in
+    {
+      packages = forAllSystems (
+        system: pkgs:
+        let
+          hasTurnip = system == "aarch64-linux" && builtins.pathExists ./turnip/libvulkan_freedreno.so;
+
+          # Patch the local glibc Turnip ICD against nixpkgs libraries (no C compilation).
+          turnip = pkgs.stdenvNoCC.mkDerivation {
+            pname = "turnip-lgd";
+            version = "local";
+            src = ./turnip;
+            nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+            buildInputs = with pkgs; [
+              zlib
+              zstd
+              libdrm
+              wayland
+              libxcb
+              libx11
+              libxshmfence
+              stdenv.cc.cc.lib
+            ];
+            dontStrip = true;
+            installPhase = ''
+              runHook preInstall
+              mkdir -p "$out/lib" "$out/share/vulkan/icd.d"
+              cp libvulkan_freedreno.so "$out/lib/libvulkan_freedreno.so"
+              cat > "$out/share/vulkan/icd.d/freedreno_icd.aarch64.json" <<EOF
+              {"file_format_version":"1.0.0","ICD":{"library_path":"$out/lib/libvulkan_freedreno.so","api_version":"1.4.370"}}
+              EOF
+              runHook postInstall
+            '';
+          };
+
+          opengl-driver = pkgs.buildEnv {
+            name = "lgd-opengl-driver";
+            paths = lib.optionals hasTurnip [ (lib.hiPrio turnip) ] ++ [ (lib.lowPrio pkgs.mesa) ];
+            pathsToLink = [
+              "/lib"
+              "/share/glvnd"
+              "/share/vulkan"
+              "/share/drirc.d"
+            ];
+          };
+
+          fonts-conf = pkgs.writeText "lgd-fonts.conf" ''
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <dir>/usr/share/fonts/android</dir>
+              <dir>/root/.nix-profile/share/fonts</dir>
+              <dir>/root/.local/state/lgd/runtime/share/fonts</dir>
+              <dir>/usr/share/fonts</dir>
+              <dir>/root/.local/share/fonts</dir>
+              <cachedir>/root/.cache/fontconfig</cachedir>
+              <include ignore_missing="yes">${pkgs.fontconfig.out}/etc/fonts/conf.d</include>
+              <alias>
+                <family>sans-serif</family>
+                <prefer>
+                  <family>Noto Sans</family>
+                  <family>Noto Sans CJK SC</family>
+                  <family>Roboto</family>
+                </prefer>
+              </alias>
+              <alias>
+                <family>serif</family>
+                <prefer>
+                  <family>Noto Serif</family>
+                  <family>Noto Serif CJK SC</family>
+                </prefer>
+              </alias>
+              <alias>
+                <family>monospace</family>
+                <prefer>
+                  <family>JetBrains Mono</family>
+                  <family>Droid Sans Mono</family>
+                  <family>Noto Sans Mono</family>
+                  <family>Noto Sans Mono CJK SC</family>
+                  <family>Noto Sans CJK SC</family>
+                </prefer>
+              </alias>
+            </fontconfig>
+          '';
+
+          runtime = pkgs.buildEnv {
+            name = "lgd-runtime";
+            paths = with pkgs; [
+              bashInteractive
+              dbus
+              xwayland
+              xwayland-satellite
+              fontconfig
+              glibcLocales
+              xdg-utils
+              gsettings-desktop-schemas
+              hicolor-icon-theme
+              adwaita-icon-theme
+            ];
+          };
+        in
+        {
+          inherit runtime opengl-driver fonts-conf;
+          default = runtime;
+        }
+        // lib.optionalAttrs hasTurnip { inherit turnip; }
+      );
+    };
+}

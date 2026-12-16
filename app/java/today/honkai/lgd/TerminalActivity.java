@@ -156,7 +156,7 @@ public final class TerminalActivity extends Activity {
             }
             try {
                 String[] binds = LinuxService.sessionBinds(inst.id);
-                if (binds == null) binds = inst.effectiveBinds(this);
+                if (binds == null) binds = Distro.withSharedNixBind(this, inst.rootfsDir(), inst.effectiveBinds(this));
                 String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
                 int[] res = PtyBridge.spawn(lkernel, inst.rootfsPath, inst.shell, script, binds, inst.fakeRoot, 80, 24);
                 if (res == null || res.length < 2 || res[0] < 0) {

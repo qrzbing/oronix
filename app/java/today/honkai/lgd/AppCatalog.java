@@ -68,6 +68,7 @@ final class AppCatalog {
     private static final String[] ICON_ROOTS = {
         "/root/.local/share/icons",
         "/root/.nix-profile/share/icons",
+        Distro.RUNTIME_STATE + "/share/icons",
         "/nix/var/nix/profiles/default/share/icons",
         "/usr/local/share/icons",
         "/usr/share/icons"
@@ -78,6 +79,7 @@ final class AppCatalog {
     private static final String[] PNG_SIZES_LO = { "48x48", "32x32" };
     private static final String[] PIXMAP_DIRS = {
         "/root/.nix-profile/share/pixmaps",
+        Distro.RUNTIME_STATE + "/share/pixmaps",
         "/nix/var/nix/profiles/default/share/pixmaps",
         "/usr/share/pixmaps"
     };
@@ -90,18 +92,37 @@ final class AppCatalog {
     private static final LruCache<String, Bitmap> MEM_ICONS = new LruCache<>(128);
     private static final Map<String, List<LinuxApp>> SCAN_CACHE = new HashMap<>();
 
+    private static volatile File sharedNixDir;
+
+    static void setSharedNixDir(File dir) {
+        sharedNixDir = dir;
+    }
+
+    private static File mapGuestPath(File rootfs, File nixDir, String vp) {
+        if ("/".equals(vp)) return rootfs;
+        if (nixDir != null) {
+            String sub = MirrorLogic.mapGuestNixSubpath(vp);
+            if (sub != null) return sub.isEmpty() ? nixDir : new File(nixDir, sub);
+        }
+        return new File(rootfs, vp.substring(1));
+    }
+
     static File resolveGuestPath(File rootfs, String vpath) {
+        File nixDir = (rootfs != null && new File(rootfs, "nix/var/nix/db").isDirectory()) ? null : sharedNixDir;
+        return resolveGuestPath(rootfs, nixDir, vpath);
+    }
+
+    static File resolveGuestPath(File rootfs, File nixDir, String vpath) {
         if (rootfs == null || vpath == null || vpath.isEmpty()) return null;
         String norm = DesktopLogic.resolveVirtualPath(vpath, vp -> {
-            File f = "/".equals(vp) ? rootfs : new File(rootfs, vp.substring(1));
+            File f = mapGuestPath(rootfs, nixDir, vp);
             try {
                 int mode = Os.lstat(f.getPath()).st_mode;
                 if (OsConstants.S_ISLNK(mode)) return Os.readlink(f.getPath());
             } catch (Throwable ignored) {}
             return null;
         });
-        if (norm == null) return null;
-        return "/".equals(norm) ? rootfs : new File(rootfs, norm.substring(1));
+        return norm == null ? null : mapGuestPath(rootfs, nixDir, norm);
     }
 
     static List<LinuxApp> scan(Instance inst, boolean forceRefresh) {

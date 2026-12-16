@@ -468,6 +468,10 @@ public final class MainActivity extends Activity {
         defCard.addView(UiKit.settingsRow(this, p, "引导环境缓存",
             bsCached ? ("已缓存 · " + InstanceStore.formatBytes(Distro.cachedBootstrapTar(this).length())) : "未下载（创建实例时自动获取）",
             UiKit.chevron(this, p), v -> showBootstrapCacheDialog(bsCached)));
+        defCard.addView(UiKit.hairline(this, p, 18));
+        defCard.addView(UiKit.settingsRow(this, p, "共享 Nix 存储",
+            sharedNixSizeBytes >= 0 ? ("上次统计 · " + InstanceStore.formatBytes(sharedNixSizeBytes)) : "点击查看大小或清理闲置依赖",
+            UiKit.chevron(this, p), v -> showSharedNixDialog()));
         col.addView(defCard, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -591,9 +595,15 @@ public final class MainActivity extends Activity {
             .show();
     }
 
+    private long sharedNixSizeBytes = -1L;
+
     private interface TextConsumer { void accept(String val); }
 
     private void editSingleText(String title, String hint, String current, TextConsumer onSave) {
+        editSingleText(title, hint, current, "保存", onSave);
+    }
+
+    private void editSingleText(String title, String hint, String current, String okLabel, TextConsumer onSave) {
         LinearLayout box = dialogBox();
         EditText et = new EditText(this);
         et.setSingleLine(true);
@@ -603,7 +613,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
             .setTitle(title)
             .setView(box)
-            .setPositiveButton("保存", (d, w) -> onSave.accept(et.getText().toString().trim()))
+            .setPositiveButton(okLabel, (d, w) -> onSave.accept(et.getText().toString().trim()))
             .setNegativeButton("取消", null)
             .show();
     }
@@ -629,11 +639,37 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "当前 CPU 架构不受支持: " + Distro.deviceAbi(), Toast.LENGTH_LONG).show();
             return;
         }
-        editSingleText("创建 Nix 实例", "Nix", "", name -> {
+        editSingleText("创建 Nix 实例", "Nix", "", "创建", name -> {
             runWithProgress("正在创建实例", listener -> {
                 Distro.createInstance(getApplicationContext(), name, listener);
             });
         });
+    }
+
+    private void showSharedNixDialog() {
+        String[] opts = { "计算占用大小", "清理闲置依赖（GC）" };
+        new AlertDialog.Builder(this)
+            .setTitle("共享 Nix 存储")
+            .setItems(opts, (d, which) -> {
+                if (which == 0) {
+                    runWithProgress("统计共享 Nix 存储", l -> {
+                        l.onStage("正在扫描 /nix ...", 0);
+                        sharedNixSizeBytes = Distro.sharedNixSizeBytes(getApplicationContext());
+                        l.onStage("完成", 100);
+                    });
+                } else {
+                    new AlertDialog.Builder(this)
+                        .setTitle("清理闲置依赖？")
+                        .setMessage("将执行 nix-collect-garbage -d，删除旧的 profile 代次以及未被任何实例 profile / GC root 引用的共享包（手动在 /root 下创建的 result 间接链接无法跨实例保护）。")
+                        .setPositiveButton("开始清理", (d2, w2) -> runWithProgress("清理闲置依赖", l -> {
+                            Distro.collectGarbage(getApplicationContext(), l);
+                            sharedNixSizeBytes = -1L;
+                        }))
+                        .setNegativeButton("取消", null)
+                        .show();
+                }
+            })
+            .show();
     }
 
     private void showBootstrapCacheDialog(boolean cached) {
@@ -698,6 +734,7 @@ public final class MainActivity extends Activity {
             } catch (Throwable t) {
                 runOnUiThread(() -> {
                     if (dlg.isShowing()) dlg.dismiss();
+                    renderCurrentTab();
                     new AlertDialog.Builder(this)
                         .setTitle("操作失败")
                         .setMessage(t.getMessage() != null ? t.getMessage() : t.toString())

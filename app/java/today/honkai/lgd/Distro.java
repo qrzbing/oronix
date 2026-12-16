@@ -10,7 +10,7 @@ import android.os.Environment;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
-import android.webkit.WebSettings;
+import android.system.StructStat;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
@@ -50,6 +50,7 @@ final class Distro {
 
     static final String OPENGL_DRIVER_LINK = "/run/opengl-driver";
     static final String OPENGL_DRIVER_STATE = "/root/.local/state/lgd/opengl-driver";
+    static final String RUNTIME_STATE = "/root/.local/state/lgd/runtime";
     static final String DEFAULT_VK_ICD = OPENGL_DRIVER_LINK + "/share/vulkan/icd.d/freedreno_icd.aarch64.json";
     static final String FALLBACK_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
     static final String EGL_MESA_VENDOR = OPENGL_DRIVER_LINK + "/share/glvnd/egl_vendor.d/50_mesa.json";
@@ -58,10 +59,18 @@ final class Distro {
     static final String DEFAULT_FONTS_CONF = "/etc/fonts/lgd-fonts.conf";
     static final String STATE_FONTS_CONF = "/root/.local/state/lgd/fonts.conf";
     static final String MIRROR_TUNA = MirrorLogic.ID_TUNA;
-    static final String ACCEPT_BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+    private static final int MAX_BINDS = 16;
+    private static final Object NIX_LOCK = new Object();
+    private static final String[][] STATE_GC_LINKS = {
+        { "runtime", "runtime" },
+        { "opengl-driver", "opengl-driver" },
+        { "fonts.conf", "fonts-conf" }
+    };
 
     private static final String[] DBUS_CONF_CANDIDATES = {
         "/root/.nix-profile/share/dbus-1/session.conf",
+        RUNTIME_STATE + "/share/dbus-1/session.conf",
         "/nix/var/nix/profiles/default/share/dbus-1/session.conf"
     };
 
@@ -71,10 +80,12 @@ final class Distro {
         + "<fontconfig>\n"
         + "  <dir>/usr/share/fonts/android</dir>\n"
         + "  <dir>/root/.nix-profile/share/fonts</dir>\n"
+        + "  <dir>" + RUNTIME_STATE + "/share/fonts</dir>\n"
         + "  <dir>/usr/share/fonts</dir>\n"
         + "  <dir>/root/.local/share/fonts</dir>\n"
         + "  <cachedir>/root/.cache/fontconfig</cachedir>\n"
         + "  <include ignore_missing=\"yes\">/root/.nix-profile/etc/fonts/conf.d</include>\n"
+        + "  <include ignore_missing=\"yes\">" + RUNTIME_STATE + "/etc/fonts/conf.d</include>\n"
         + "  <alias><family>sans-serif</family><prefer><family>Noto Sans</family><family>Noto Sans CJK SC</family><family>Roboto</family></prefer></alias>\n"
         + "  <alias><family>serif</family><prefer><family>Noto Serif</family><family>Noto Serif CJK SC</family></prefer></alias>\n"
         + "  <alias><family>monospace</family><prefer><family>JetBrains Mono</family><family>Droid Sans Mono</family><family>Noto Sans Mono</family><family>Noto Sans Mono CJK SC</family><family>Noto Sans CJK SC</family></prefer></alias>\n"
@@ -86,14 +97,18 @@ final class Distro {
         + "export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
         + "export GC_NPROCS=\"${GC_NPROCS:-$(nproc 2>/dev/null || echo 1)}\"\n"
         + "case \":${PATH:-}:\" in\n"
+        + "  *:" + RUNTIME_STATE + "/bin:*) ;;\n"
+        + "  *) export PATH=\"" + RUNTIME_STATE + "/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
+        + "esac\n"
+        + "case \":${PATH:-}:\" in\n"
         + "  *:/root/.nix-profile/bin:*) ;;\n"
         + "  *) export PATH=\"/root/.nix-profile/bin:/nix/var/nix/profiles/default/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
         + "esac\n"
         + "case \":${XDG_DATA_DIRS:-}:\" in\n"
         + "  *:/root/.local/share:*) ;;\n"
-        + "  *) export XDG_DATA_DIRS=\"/root/.local/share:/root/.nix-profile/share:/nix/var/nix/profiles/default/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}\" ;;\n"
+        + "  *) export XDG_DATA_DIRS=\"/root/.local/share:/root/.nix-profile/share:" + RUNTIME_STATE + "/share:/nix/var/nix/profiles/default/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}\" ;;\n"
         + "esac\n"
-        + "for _lgd_gs in /root/.nix-profile/share/gsettings-schemas/*/glib-2.0/schemas; do\n"
+        + "for _lgd_gs in /root/.nix-profile/share/gsettings-schemas/*/glib-2.0/schemas " + RUNTIME_STATE + "/share/gsettings-schemas/*/glib-2.0/schemas; do\n"
         + "  if [ -d \"$_lgd_gs\" ]; then\n"
         + "    _lgd_gd=\"${_lgd_gs%/glib-2.0/schemas}\"\n"
         + "    case \":${XDG_DATA_DIRS}:\" in\n"
@@ -110,14 +125,18 @@ final class Distro {
         + "    export FONTCONFIG_FILE=" + DEFAULT_FONTS_CONF + "\n"
         + "  fi\n"
         + "fi\n"
-        + "if [ -z \"${LOCALE_ARCHIVE:-}\" ] && [ -r /root/.nix-profile/lib/locale/locale-archive ]; then\n"
-        + "  export LOCALE_ARCHIVE=/root/.nix-profile/lib/locale/locale-archive\n"
+        + "if [ -z \"${LOCALE_ARCHIVE:-}\" ]; then\n"
+        + "  if [ -r /root/.nix-profile/lib/locale/locale-archive ]; then\n"
+        + "    export LOCALE_ARCHIVE=/root/.nix-profile/lib/locale/locale-archive\n"
+        + "  elif [ -r " + RUNTIME_STATE + "/lib/locale/locale-archive ]; then\n"
+        + "    export LOCALE_ARCHIVE=" + RUNTIME_STATE + "/lib/locale/locale-archive\n"
+        + "  fi\n"
         + "fi\n"
         + "if [ -x /root/.nix-profile/bin/bash ]; then\n"
         + "  export SHELL=/root/.nix-profile/bin/bash\n"
+        + "elif [ -x " + RUNTIME_STATE + "/bin/bash ]; then\n"
+        + "  export SHELL=" + RUNTIME_STATE + "/bin/bash\n"
         + "fi\n";
-
-    private static volatile String cachedDefaultUa;
 
     static SharedPreferences prefs(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -150,24 +169,13 @@ final class Distro {
         prefs(ctx).edit().putString(KEY_USER_AGENT, MirrorLogic.sanitizeHeaderValue(v)).apply();
     }
 
-    static String defaultBrowserUserAgent(Context ctx) {
-        String cached = cachedDefaultUa;
-        if (cached != null) return cached;
-        String ua = "";
-        try {
-            if (ctx != null) ua = MirrorLogic.sanitizeHeaderValue(WebSettings.getDefaultUserAgent(ctx.getApplicationContext()));
-        } catch (Throwable ignored) {}
-        if (ua.isEmpty()) {
-            ua = "Mozilla/5.0 (Linux; Android " + Build.VERSION.RELEASE
-                + "; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
-        }
-        cachedDefaultUa = ua;
-        return ua;
+    static String defaultUserAgent() {
+        return MirrorLogic.DEFAULT_USER_AGENT;
     }
 
     static String effectiveUserAgent(Context ctx) {
         String custom = ctx != null ? getCustomUserAgent(ctx) : "";
-        return !custom.isEmpty() ? custom : defaultBrowserUserAgent(ctx);
+        return !custom.isEmpty() ? custom : defaultUserAgent();
     }
 
     static List<MirrorLogic.MirrorSpec> getCustomMirrors(Context ctx) {
@@ -279,9 +287,223 @@ final class Distro {
         return new File(imagesDir(ctx), "alpine.tar.gz");
     }
 
+    static File sharedNixDir(Context ctx) {
+        File dir = new File(ctx.getApplicationContext().getFilesDir(), "nix");
+        AppCatalog.setSharedNixDir(dir);
+        return dir;
+    }
+
+    static File sharedTurnipFile(Context ctx) {
+        return new File(new File(ctx.getApplicationContext().getFilesDir(), "turnip"), "libvulkan_freedreno.so");
+    }
+
+    static boolean usesSharedNix(File rootfs) {
+        return rootfs == null || !new File(rootfs, "nix/var/nix/db").isDirectory();
+    }
+
+    static String safeNixId(String id) {
+        String s = InstanceStore.sanitizeId(id);
+        return s.isEmpty() ? Integer.toHexString(id != null ? id.hashCode() : 0) : s;
+    }
+
+    static void ensureSharedNix(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        File shared = sharedNixDir(app);
+        synchronized (NIX_LOCK) {
+            if (!new File(shared, "var/nix/db").isDirectory()) {
+                File legacy = findLegacyPrivateNix(app);
+                if (legacy != null) {
+                    try {
+                        if (shared.exists() && isDirEmpty(shared)) shared.delete();
+                        if (!shared.exists()) {
+                            Os.rename(legacy.getPath(), shared.getPath());
+                            legacy.mkdirs();
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+            new File(shared, "store").mkdirs();
+            new File(shared, "var/nix/profiles/lgd").mkdirs();
+            new File(shared, "var/nix/gcroots/lgd").mkdirs();
+            File legacyTurnip = new File(app.getFilesDir(), "distros/nix/opt/turnip/libvulkan_freedreno.so");
+            File dstTurnip = sharedTurnipFile(app);
+            if (legacyTurnip.isFile() && !isSymlink(legacyTurnip) && !dstTurnip.isFile()) {
+                copyFileIfSizeDiff(legacyTurnip, dstTurnip);
+            }
+        }
+    }
+
+    private static File findLegacyPrivateNix(Context app) {
+        File legacy = new File(app.getFilesDir(), "distros/nix/nix");
+        if (new File(legacy, "var/nix/db").isDirectory()) return legacy;
+        File[] children = InstanceStore.instancesRoot(app).listFiles();
+        if (children != null) {
+            for (File dir : children) {
+                File cand = new File(dir, "nix");
+                if (new File(cand, "var/nix/db").isDirectory()) return cand;
+            }
+        }
+        return null;
+    }
+
+    static String[] withSharedNixBind(Context ctx, File rootfs, String[] base) {
+        if (!usesSharedNix(rootfs)) return base != null ? base : new String[0];
+        File shared = sharedNixDir(ctx);
+        if (rootfs != null) new File(rootfs, "nix").mkdirs();
+        List<String> out = new ArrayList<>();
+        out.add(shared.getAbsolutePath() + ":/nix");
+        if (base != null) {
+            for (String b : base) {
+                if (out.size() >= MAX_BINDS) break;
+                if (b != null && !b.endsWith(":/nix")) out.add(b);
+            }
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** Pins per-instance profile and runtime GC roots directly inside shared /nix so cross-instance GC cannot drop them. */
+    static void syncInstanceNixLinks(Context ctx, Instance inst) {
+        if (inst == null) return;
+        File rootfs = inst.rootfsDir();
+        if (!rootfs.isDirectory() || !usesSharedNix(rootfs)) return;
+        File shared = sharedNixDir(ctx);
+        String safeId = safeNixId(inst.id);
+        synchronized (NIX_LOCK) {
+            File profDirHost = new File(shared, "var/nix/profiles/lgd/" + safeId);
+            File gcDirHost = new File(shared, "var/nix/gcroots/lgd/" + safeId);
+            profDirHost.mkdirs();
+            gcDirHost.mkdirs();
+
+            boolean prunedLegacyAuto = false;
+            String profGuest = MirrorLogic.nixInstanceProfilePath(safeId);
+            File rootProf = new File(rootfs, "root/.nix-profile");
+            String curProf = readlinkOrNull(rootProf);
+            if (MirrorLogic.LEGACY_NIX_PROFILE.equals(curProf)
+                    && !existsLstat(new File(profDirHost, "profile"))) {
+                File oldDir = new File(shared, "var/nix/profiles/per-user/root");
+                File[] entries = oldDir.listFiles();
+                if (entries != null) {
+                    for (File e : entries) {
+                        String n = e.getName();
+                        if ("profile".equals(n) || n.startsWith("profile-")) {
+                            e.renameTo(new File(profDirHost, n));
+                        }
+                    }
+                    prunedLegacyAuto = true;
+                }
+            }
+            if (!existsLstat(rootProf)
+                    || MirrorLogic.LEGACY_NIX_PROFILE.equals(curProf)
+                    || (curProf != null && curProf.startsWith(MirrorLogic.NIX_PROFILES_ROOT + "/") && !profGuest.equals(curProf))) {
+                replaceSymlink(rootProf, profGuest);
+            }
+
+            File stateDir = new File(rootfs, "root/.local/state/lgd");
+            for (String[] pair : STATE_GC_LINKS) {
+                File stateLink = new File(stateDir, pair[0]);
+                File gcLink = new File(gcDirHost, pair[1]);
+                String gcGuest = MirrorLogic.nixInstanceGcRootPath(safeId, pair[1]);
+                String cur = readlinkOrNull(stateLink);
+                if (cur != null && cur.startsWith("/nix/store/")) {
+                    if (!existsLstat(gcLink)) replaceSymlink(gcLink, cur);
+                    replaceSymlink(stateLink, gcGuest);
+                    prunedLegacyAuto = true;
+                } else if (existsLstat(gcLink) && !gcGuest.equals(cur)) {
+                    replaceSymlink(stateLink, gcGuest);
+                }
+            }
+            if (prunedLegacyAuto) pruneLegacyAutoGcRoots(shared);
+        }
+    }
+
+    private static void pruneLegacyAutoGcRoots(File shared) {
+        File autoDir = new File(shared, "var/nix/gcroots/auto");
+        File[] entries = autoDir.listFiles();
+        if (entries == null) return;
+        for (File e : entries) {
+            String t = readlinkOrNull(e);
+            if (t != null && (t.startsWith("/root/.local/state/lgd/")
+                    || t.startsWith("/nix/var/nix/profiles/per-user/root/"))) {
+                e.delete();
+            }
+        }
+    }
+
+    static void removeInstanceNixRoots(Context ctx, String instId) {
+        if (instId == null || instId.isEmpty()) return;
+        File shared = sharedNixDir(ctx);
+        String safeId = safeNixId(instId);
+        synchronized (NIX_LOCK) {
+            deleteRecursive(new File(shared, "var/nix/profiles/lgd/" + safeId));
+            deleteRecursive(new File(shared, "var/nix/gcroots/lgd/" + safeId));
+        }
+    }
+
+    static long sharedNixSizeBytes(Context ctx) {
+        return dirSizeNoFollow(sharedNixDir(ctx));
+    }
+
+    static void collectGarbage(Context ctx, InstallListener listener) throws IOException {
+        List<Instance> all = InstanceStore.list(ctx);
+        synchronized (NIX_LOCK) {
+            ensureSharedNix(ctx);
+            Instance runner = null;
+            for (Instance i : all) {
+                syncInstanceNixLinks(ctx, i);
+                File rf = i.rootfsDir();
+                if (runner == null && usesSharedNix(rf) && new File(rf, "usr/bin/nix").exists()) {
+                    runner = i;
+                }
+            }
+            if (runner == null) throw new IOException("未找到可用的 Nix 实例来执行垃圾回收");
+            if (listener != null) listener.onStage("正在清理闲置依赖...", 50);
+            runGuestCmd(ctx, runner.rootfsDir(), "", "nix-collect-garbage -d", listener, 50);
+            if (listener != null) listener.onStage("清理完成", 100);
+        }
+    }
+
+    private static void syncInstanceFlake(Context ctx, File rootfs) {
+        File flakeDir = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1));
+        flakeDir.mkdirs();
+        copyAssetIfAbsent(ctx, "nix/flake.nix", new File(flakeDir, "flake.nix"));
+        copyAssetIfAbsent(ctx, "nix/flake.lock", new File(flakeDir, "flake.lock"));
+
+        File instTurnip = new File(rootfs, "opt/turnip/libvulkan_freedreno.so");
+        File sharedTurnip = sharedTurnipFile(ctx);
+        if (instTurnip.isFile() && !isSymlink(instTurnip) && !sharedTurnip.isFile()) {
+            copyFileIfSizeDiff(instTurnip, sharedTurnip);
+        }
+        File srcTurnip = (instTurnip.isFile() && !isSymlink(instTurnip)) ? instTurnip
+            : (sharedTurnip.isFile() && !isSymlink(sharedTurnip) ? sharedTurnip : null);
+        if (srcTurnip != null) {
+            copyFileIfSizeDiff(srcTurnip, new File(flakeDir, "turnip/libvulkan_freedreno.so"));
+        }
+    }
+
+    static void ensureBrotli(Context ctx, Instance inst) throws IOException {
+        File rootfs = inst.rootfsDir();
+        if (new File(rootfs, "usr/bin/brotli").exists()) return;
+        runGuestCmd(ctx, rootfs, inst.effectiveProxy(ctx),
+            "apk update && apk add --no-cache brotli", null, 0);
+    }
+
+    static void installRuntimeBase(Context ctx, Instance inst, InstallListener listener) throws IOException {
+        synchronized (NIX_LOCK) {
+            ensureSharedNix(ctx);
+            syncRuntimeConfig(ctx, inst);
+            if (!new File(inst.rootfsDir(), "usr/bin/brotli").exists()) {
+                if (listener != null) listener.onStage("正在补装 brotli...", 95);
+                ensureBrotli(ctx, inst);
+            }
+            if (listener != null) listener.onStage("正在安装 Nix 图形底座...", 96);
+            runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
+                MirrorLogic.buildRuntimeInstallCmd(safeNixId(inst.id)), listener, 96);
+            syncRuntimeConfig(ctx, inst);
+        }
+    }
+
     static boolean isBootstrapCached(Context ctx) {
-        File f = cachedBootstrapTar(ctx);
-        return f.isFile() && f.length() > 1024;
+        return isValidGzipFile(cachedBootstrapTar(ctx));
     }
 
     static void deleteBootstrapCache(Context ctx) {
@@ -294,7 +516,8 @@ final class Distro {
 
     static File ensureBootstrapTar(Context ctx, boolean forceDownload, InstallListener listener) throws IOException {
         File dest = cachedBootstrapTar(ctx);
-        if (!forceDownload && dest.isFile() && dest.length() > 1024) return dest;
+        if (!forceDownload && isValidGzipFile(dest)) return dest;
+        if (!forceDownload && dest.exists()) dest.delete();
         String url = MirrorLogic.bootstrapDownloadUrl(activeMirror(ctx), deviceAbi());
         if (url == null) throw new IOException("当前 CPU 架构不受支持: " + deviceAbi());
         imagesDir(ctx).mkdirs();
@@ -309,6 +532,9 @@ final class Distro {
                     : String.format(Locale.US, "下载中 %.1f MB", done / 1048576.0);
                 listener.onStage(msg, Math.min(58, pct));
             });
+            if (!isValidGzipFile(part)) {
+                throw new IOException("下载的文件不是有效的 GZIP 压缩包（镜像站可能返回了错误页或校验页，请在「镜像源」切换其他镜像）");
+            }
             dest.delete();
             if (!part.renameTo(dest)) throw new IOException("无法保存引导镜像缓存");
             return dest;
@@ -319,6 +545,7 @@ final class Distro {
     }
 
     static Instance createInstance(Context ctx, String customName, InstallListener listener) throws IOException {
+        ensureSharedNix(ctx);
         File tar = ensureBootstrapTar(ctx, false, listener);
         String name = (customName != null && !customName.trim().isEmpty()) ? customName.trim() : "Nix";
         String id = InstanceStore.uniqueId(ctx, name);
@@ -337,24 +564,33 @@ final class Distro {
         try {
             extractInto(ctx, tar, inst, listener);
         } catch (IOException e) {
+            removeInstanceNixRoots(ctx, inst.id);
             deleteRecursive(rootfs);
             throw e;
         }
         InstanceStore.upsert(ctx, inst);
+        try {
+            installRuntimeBase(ctx, inst, listener);
+        } catch (IOException e) {
+            throw new IOException("实例已创建，但图形底座安装失败，可在实例菜单点击「更新/修复图形底座」重试：\n" + e.getMessage(), e);
+        }
         listener.onStage("创建完成", 100);
         return inst;
     }
 
     static void reinstallInstance(Context ctx, Instance inst, InstallListener listener) throws IOException {
+        ensureSharedNix(ctx);
         File tar = ensureBootstrapTar(ctx, false, listener);
         File rootfs = inst.rootfsDir();
         listener.onStage("正在清理旧文件...", 60);
+        removeInstanceNixRoots(ctx, inst.id);
         deleteRecursive(rootfs);
         rootfs.mkdirs();
         extractInto(ctx, tar, inst, listener);
         inst.cachedAppCount = -1;
         inst.cachedSizeBytes = -1;
         InstanceStore.upsert(ctx, inst);
+        installRuntimeBase(ctx, inst, listener);
         listener.onStage("重置完成", 100);
     }
 
@@ -371,8 +607,7 @@ final class Distro {
         new File(rootfs, "dev/shm").mkdirs();
         new File(rootfs, "tmp").mkdirs();
         new File(rootfs, "root").mkdirs();
-        new File(rootfs, "nix/store").mkdirs();
-        new File(rootfs, "nix/var/nix").mkdirs();
+        new File(rootfs, "nix").mkdirs();
 
         /* Configure Alpine apk repositories once for the frozen Stage-0 bootstrap. */
         File repo = new File(rootfs, "etc/apk/repositories");
@@ -385,7 +620,8 @@ final class Distro {
 
         listener.onStage("正在安装 Nix 引导环境...", 94);
         runGuestCmd(ctx, rootfs, inst.effectiveProxy(ctx),
-            "apk update && apk add --no-cache nix ca-certificates bash git coreutils xz tar && update-ca-certificates");
+            "apk update && apk add --no-cache nix ca-certificates bash git coreutils xz tar brotli && update-ca-certificates",
+            listener, 94);
         inst.shell = InstanceStore.detectShell(rootfs, "/bin/bash");
         syncRuntimeConfig(ctx, inst);
     }
@@ -393,6 +629,9 @@ final class Distro {
     static void syncRuntimeConfig(Context ctx, Instance inst) {
         File rootfs = inst.rootfsDir();
         if (!rootfs.isDirectory()) return;
+        ensureSharedNix(ctx);
+        syncInstanceNixLinks(ctx, inst);
+        syncInstanceFlake(ctx, rootfs);
         syncResolvConf(ctx, rootfs);
         syncOpenGlDriverLink(rootfs);
         syncGuestBaseFiles(rootfs);
@@ -706,7 +945,7 @@ final class Distro {
 
     private static void downloadWithRedirects(Context ctx, String urlStr, File dest,
                                               Proxy proxy, DlProgress cb) throws IOException {
-        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, ACCEPT_BROWSER);
+        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY);
         long total = conn.getContentLengthLong();
         try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
              OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), 65536)) {
@@ -727,28 +966,140 @@ final class Distro {
         }
     }
 
-    private static void runGuestCmd(Context ctx, File rootfs, String proxy, String cmd) throws IOException {
+    private static void runGuestCmd(Context ctx, File rootfs, String proxy, String cmd,
+                                    InstallListener listener, int pct) throws IOException {
         String lkernel = ctx.getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
         String full = (proxy != null && !proxy.isEmpty())
             ? ("export http_proxy=" + DesktopLogic.shQuote(proxy.contains("://") ? proxy : ("http://" + proxy))
                 + " https_proxy=\"$http_proxy\" HTTP_PROXY=\"$http_proxy\" HTTPS_PROXY=\"$http_proxy\"; " + cmd)
             : cmd;
-        int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), "/bin/sh", full, new String[0], true);
+        String[] binds = withSharedNixBind(ctx, rootfs, new String[0]);
+        int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true);
         if (pair == null || pair.length < 2 || pair[0] < 0) throw new IOException("无法启动引导进程");
         int fd = pair[0], pid = pair[1];
         StringBuilder tail = new StringBuilder();
         byte[] buf = new byte[4096];
+        long lastUi = 0;
         try {
             int n;
             while ((n = PtyBridge.readFd(fd, buf)) > 0) {
                 tail.append(new String(buf, 0, n, StandardCharsets.UTF_8));
                 if (tail.length() > 1536) tail.delete(0, tail.length() - 768);
+                long now = System.currentTimeMillis();
+                if (listener != null && now - lastUi >= 250) {
+                    String line = lastStatusLine(tail);
+                    if (!line.isEmpty()) {
+                        listener.onStage(line, pct);
+                        lastUi = now;
+                    }
+                }
             }
         } finally {
             PtyBridge.closeFd(fd);
         }
         int rc = PtyBridge.waitPid(pid);
-        if (rc != 0) throw new IOException("bootstrap exit " + rc + ": " + tail.toString().trim());
+        if (rc != 0) throw new IOException("command exit " + rc + ": " + tail.toString().trim());
+    }
+
+    private static String lastStatusLine(CharSequence s) {
+        String raw = s.toString().replaceAll("\u001b\\[[0-9;?]*[A-Za-z]", "");
+        String[] parts = raw.split("[\\r\\n]+");
+        for (int i = parts.length - 1; i >= 0; i--) {
+            String t = parts[i].trim();
+            if (!t.isEmpty()) return t.length() > 96 ? t.substring(0, 96) + "..." : t;
+        }
+        return "";
+    }
+
+    private static boolean isValidGzipFile(File f) {
+        if (f == null || !f.isFile() || f.length() < 18) return false;
+        byte[] head = new byte[2];
+        try (FileInputStream in = new FileInputStream(f)) {
+            return MirrorLogic.isGzipHeader(head, in.read(head));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean existsLstat(File f) {
+        try {
+            Os.lstat(f.getPath());
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private static String readlinkOrNull(File f) {
+        try {
+            return Os.readlink(f.getPath());
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static void replaceSymlink(File link, String target) {
+        try {
+            if (link.getParentFile() != null) link.getParentFile().mkdirs();
+            if (existsLstat(link)) {
+                if (!isSymlink(link)) return;
+                Os.remove(link.getPath());
+            }
+            Os.symlink(target, link.getPath());
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean isDirEmpty(File dir) {
+        String[] list = dir.list();
+        return list == null || list.length == 0;
+    }
+
+    private static void copyAssetIfAbsent(Context ctx, String assetPath, File dst) {
+        if (dst.exists()) return;
+        try {
+            if (dst.getParentFile() != null) dst.getParentFile().mkdirs();
+            try (InputStream in = ctx.getApplicationContext().getAssets().open(assetPath);
+                 OutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /* shortcut: compares file length only; switch to digest if same-size Turnip swaps matter. */
+    private static void copyFileIfSizeDiff(File src, File dst) {
+        if (dst.isFile() && !isSymlink(dst) && dst.length() == src.length()) return;
+        try {
+            if (dst.getParentFile() != null) dst.getParentFile().mkdirs();
+            File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+            try (InputStream in = new BufferedInputStream(new FileInputStream(src), 65536);
+                 OutputStream out = new BufferedOutputStream(new FileOutputStream(tmp), 65536)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            dst.delete();
+            if (!tmp.renameTo(dst)) tmp.delete();
+        } catch (Throwable ignored) {}
+    }
+
+    private static long dirSizeNoFollow(File f) {
+        if (f == null) return 0L;
+        StructStat st;
+        try {
+            st = Os.lstat(f.getPath());
+        } catch (Throwable e) {
+            return 0L;
+        }
+        if (OsConstants.S_ISLNK(st.st_mode)) return 0L;
+        if (!OsConstants.S_ISDIR(st.st_mode)) return st.st_size;
+        long total = 0L;
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File c : children) total += dirSizeNoFollow(c);
+        }
+        return total;
     }
 
     private static boolean isSymlink(File f) {

@@ -24,7 +24,15 @@ final class MirrorLogic {
 
     static final String NIX_CONF_PATH = "/etc/nix/nix.conf";
     static final String NIX_LOCAL_CONF_PATH = "/etc/nix/nix.local.conf";
+    static final String FLAKE_DIR_PATH = "/etc/lgd/flake";
+    static final String FLAKE_NIX_PATH = FLAKE_DIR_PATH + "/flake.nix";
     static final String DBUS_SESSION_CONF_PATH = "/etc/dbus-1/session.conf";
+    static final String NIX_PROFILES_ROOT = "/nix/var/nix/profiles/lgd";
+    static final String NIX_GCROOTS_ROOT = "/nix/var/nix/gcroots/lgd";
+    static final String LEGACY_NIX_PROFILE = "/nix/var/nix/profiles/per-user/root/profile";
+    /* Identify as a non-browser downloader so mirrors do not serve HTML browser-verification pages. */
+    static final String DEFAULT_USER_AGENT = "LGD/0.2.0";
+    static final String ACCEPT_ANY = "*/*";
 
     static final class ConfigFileSpec {
         final String label;
@@ -201,10 +209,48 @@ final class MirrorLogic {
         return !m.alpine.isEmpty() ? m.alpine : "自定义镜像地址";
     }
 
+    static boolean isGzipHeader(byte[] head, int len) {
+        return head != null && len >= 2 && (head[0] & 0xff) == 0x1f && (head[1] & 0xff) == 0x8b;
+    }
+
+    static String mapGuestNixSubpath(String vpath) {
+        if ("/nix".equals(vpath)) return "";
+        if (vpath != null && vpath.startsWith("/nix/")) return vpath.substring(5);
+        return null;
+    }
+
+    static String nixInstanceProfilePath(String safeId) {
+        return NIX_PROFILES_ROOT + "/" + safeId + "/profile";
+    }
+
+    static String nixInstanceGcRootPath(String safeId, String name) {
+        return NIX_GCROOTS_ROOT + "/" + safeId + "/" + name;
+    }
+
+    /** Evaluates the instance flake once and pins runtime outputs directly under the shared /nix GC roots. */
+    static String buildRuntimeInstallCmd(String safeId) {
+        String gcDir = DesktopLogic.shQuote(NIX_GCROOTS_ROOT + "/" + safeId);
+        return "set -eu\n"
+            + "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+            + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
+            + "GC=" + gcDir + "\n"
+            + "mkdir -p \"$GC\"\n"
+            + "OUT=$(nix build --max-jobs 1 --no-link --print-out-paths"
+            + " path:" + FLAKE_DIR_PATH + "#runtime"
+            + " path:" + FLAKE_DIR_PATH + "#opengl-driver"
+            + " path:" + FLAKE_DIR_PATH + "#fonts-conf)\n"
+            + "set -- $OUT\n"
+            + "[ \"$#\" -eq 3 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
+            + "ln -sfn \"$1\" \"$GC/runtime\"\n"
+            + "ln -sfn \"$2\" \"$GC/opengl-driver\"\n"
+            + "ln -sfn \"$3\" \"$GC/fonts-conf\"\n";
+    }
+
     static List<ConfigFileSpec> defaultConfigFiles() {
         List<ConfigFileSpec> out = new ArrayList<>();
         out.add(new ConfigFileSpec("nix.conf", NIX_CONF_PATH));
         out.add(new ConfigFileSpec("nix.local.conf", NIX_LOCAL_CONF_PATH));
+        out.add(new ConfigFileSpec("flake.nix", FLAKE_NIX_PATH));
         return out;
     }
 

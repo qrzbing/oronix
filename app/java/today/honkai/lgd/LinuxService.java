@@ -67,7 +67,8 @@ public final class LinuxService extends Service {
     }
 
     private static final String[] BIN_DIRS = {
-        "/usr/bin", "/bin", "/usr/local/bin", "/root/.nix-profile/bin", "/nix/var/nix/profiles/default/bin"
+        "/usr/bin", "/bin", "/usr/local/bin", "/root/.nix-profile/bin",
+        Distro.RUNTIME_STATE + "/bin", "/nix/var/nix/profiles/default/bin"
     };
     private static final String XWL_READY_PREFIX = "Connected to Xwayland on ";
     private static final String XWL_DISPLAY_FILE = "xwayland-display";
@@ -439,7 +440,8 @@ public final class LinuxService extends Service {
     }
 
     private String[] buildSessionBinds(Instance inst, File wlDir, File rtDir, boolean wlOk, boolean paOk) {
-        List<String> binds = new ArrayList<>(Arrays.asList(inst.effectiveBinds(this)));
+        List<String> binds = new ArrayList<>(Arrays.asList(
+            Distro.withSharedNixBind(this, inst.rootfsDir(), inst.effectiveBinds(this))));
         if (rtDir != null) {
             new File(inst.rootfsDir(), "run/user/0").mkdirs();
             if (binds.size() < 16) binds.add(rtDir.getPath() + ":/run/user/0");
