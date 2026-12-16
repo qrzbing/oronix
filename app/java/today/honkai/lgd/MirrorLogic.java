@@ -399,4 +399,49 @@ final class MirrorLogic {
         int slash = vpath.lastIndexOf('/');
         return slash >= 0 ? vpath.substring(slash + 1) : vpath;
     }
+
+    static final int TURNIP_PROBE_BYTES = 1024 * 1024;
+
+    /* shortcut: scans up to 1 MiB for NUL-delimited .dynstr names instead of parsing PT_DYNAMIC,
+       and requires EM_AARCH64 since app/assets/nix/flake.nix only packages Turnip on aarch64-linux. */
+    static String validateGuestTurnipElf(byte[] head, int len) {
+        int n = head == null ? 0 : Math.min(len, head.length);
+        if (n < 64 || head[0] != 0x7f || head[1] != 'E' || head[2] != 'L' || head[3] != 'F') {
+            return "不是有效的 ELF 共享库（请先从 .zip 解压出 .so 文件）";
+        }
+        if (head[4] != 2 || head[5] != 1) {
+            return "仅支持 64 位小端 ELF 共享库（aarch64-linux）";
+        }
+        int eType = (head[16] & 0xff) | ((head[17] & 0xff) << 8);
+        int eMachine = (head[18] & 0xff) | ((head[19] & 0xff) << 8);
+        if (eType != 3) {
+            return "所选 ELF 不是动态共享库（ET_DYN .so）";
+        }
+        if (eMachine != 183) {
+            return "客体 Turnip 仅支持 ARM64（aarch64-linux），所选文件架构不匹配";
+        }
+        boolean hasBionic = containsDynstr(head, n, "liblog.so")
+            || containsDynstr(head, n, "libandroid.so")
+            || containsDynstr(head, n, "libnativewindow.so")
+            || (containsDynstr(head, n, "libc.so") && !containsDynstr(head, n, "libc.so.6"));
+        if (hasBionic) {
+            return "检测到这可能是 Android 宿主版 Turnip 驱动，客体请导入 Linux glibc 版（*-Linux.zip）";
+        }
+        return null;
+    }
+
+    private static boolean containsDynstr(byte[] buf, int len, String name) {
+        int m = name.length();
+        int limit = len - m - 1;
+        for (int i = 0; i <= limit; i++) {
+            if (i > 0 && buf[i - 1] != 0) continue;
+            if ((buf[i] & 0xff) != name.charAt(0) || buf[i + m] != 0) continue;
+            boolean ok = true;
+            for (int j = 1; j < m; j++) {
+                if ((buf[i + j] & 0xff) != name.charAt(j)) { ok = false; break; }
+            }
+            if (ok) return true;
+        }
+        return false;
+    }
 }

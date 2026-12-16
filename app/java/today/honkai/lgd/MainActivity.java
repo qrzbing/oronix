@@ -28,11 +28,13 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
 public final class MainActivity extends Activity {
     private static final int REQ_NOTIF = 302;
+    private static final int REQ_IMPORT_TURNIP = 303;
     private static final String STATE_TAB = "active_tab";
 
     private UiKit.Palette p;
@@ -454,6 +456,11 @@ public final class MainActivity extends Activity {
                 renderCurrentTab();
             })));
         defCard.addView(UiKit.hairline(this, p, 18));
+        String turnipInfo = Distro.turnipSummary(Distro.sharedTurnipFile(this));
+        defCard.addView(UiKit.settingsRow(this, p, "客体 Turnip 驱动（共享）",
+            turnipInfo.isEmpty() ? "未导入（高通 Adreno 选 *-Linux.zip 解压的 .so）" : ("已导入 · " + turnipInfo),
+            UiKit.chevron(this, p), v -> showSharedTurnipDialog(turnipInfo)));
+        defCard.addView(UiKit.hairline(this, p, 18));
         Switch zinkSw = new Switch(this);
         zinkSw.setChecked(Distro.isZinkEnabled(this));
         zinkSw.setOnCheckedChangeListener((b, on) -> {
@@ -693,6 +700,52 @@ public final class MainActivity extends Activity {
             .show();
     }
 
+    private void showSharedTurnipDialog(String info) {
+        String msg = (info.isEmpty() ? "当前未导入共享客体 Turnip 驱动。\n\n" : ("当前已导入：" + info + "\n\n"))
+            + "高通 Adreno（aarch64-linux）请从 Turnip-*-Linux.zip 解压出 libvulkan_freedreno.so；"
+            + "导入或移除后，需在各实例菜单点击「更新/修复图形底座」才会生效。宿主 Android 驱动仍需在构建 APK 时通过 TURNIP_ANDROID_SO 打包。";
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+            .setTitle("客体 Turnip 驱动（共享）")
+            .setMessage(msg)
+            .setPositiveButton("选择 .so 文件导入", (d, w) -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    startActivityForResult(i, REQ_IMPORT_TURNIP);
+                } catch (Throwable t) {
+                    Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_LONG).show();
+                }
+            })
+            .setNegativeButton("取消", null);
+        if (!info.isEmpty()) {
+            b.setNeutralButton("移除共享驱动", (d, w) -> runWithProgress("移除共享 Turnip", l -> {
+                l.onStage("正在移除并同步实例配置...", 50);
+                Distro.removeGuestTurnip(getApplicationContext(), null);
+            }, () -> Toast.makeText(this, "已移除共享驱动，请在各实例重建图形底座", Toast.LENGTH_LONG).show()));
+        }
+        b.show();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_IMPORT_TURNIP || res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        runWithProgress("导入客体 Turnip", l -> {
+            l.onStage("正在校验并复制 .so ...", 40);
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                Distro.importGuestTurnip(getApplicationContext(), null, in);
+            }
+            l.onStage("已同步", 100);
+        }, () -> new AlertDialog.Builder(this)
+            .setTitle("已导入共享 Turnip")
+            .setMessage("已保存到共享目录并同步到未单独配置驱动的实例。请在对应实例详情页菜单点击「更新/修复图形底座」以生效。")
+            .setPositiveButton("确定", null)
+            .show());
+    }
+
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
@@ -702,6 +755,10 @@ public final class MainActivity extends Activity {
     private interface ProgressTask { void run(Distro.InstallListener listener) throws Exception; }
 
     private void runWithProgress(String title, ProgressTask task) {
+        runWithProgress(title, task, null);
+    }
+
+    private void runWithProgress(String title, ProgressTask task, Runnable onDone) {
         LinearLayout box = dialogBox();
         TextView msg = UiKit.text(this, "准备中...", 13.5f, p.textSecondary, UiKit.SANS);
         box.addView(msg);
@@ -730,6 +787,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (dlg.isShowing()) dlg.dismiss();
                     renderCurrentTab();
+                    if (onDone != null) onDone.run();
                 });
             } catch (Throwable t) {
                 runOnUiThread(() -> {

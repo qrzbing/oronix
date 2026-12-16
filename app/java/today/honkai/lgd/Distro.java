@@ -384,6 +384,79 @@ final class Distro {
         return new File(new File(ctx.getApplicationContext().getFilesDir(), "turnip"), "libvulkan_freedreno.so");
     }
 
+    static File instanceTurnipFile(Instance inst) {
+        return new File(inst.rootfsDir(), "opt/turnip/libvulkan_freedreno.so");
+    }
+
+    static String turnipSummary(File f) {
+        if (f == null || !f.isFile() || isSymlink(f)) return "";
+        String sha = fileSha256(f);
+        return InstanceStore.formatBytes(f.length())
+            + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
+    }
+
+    static void importGuestTurnip(Context ctx, Instance instOrNull, InputStream in) throws IOException {
+        if (in == null) throw new IOException("无法打开所选文件");
+        Context app = ctx.getApplicationContext();
+        ensureSharedNix(app);
+        File dst = instOrNull != null ? instanceTurnipFile(instOrNull) : sharedTurnipFile(app);
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("无法创建目标目录: " + parent.getPath());
+        }
+        final long maxBytes = 64L * 1024 * 1024;
+        File tmp = new File(parent, dst.getName() + ".tmp");
+        byte[] head = new byte[MirrorLogic.TURNIP_PROBE_BYTES];
+        int headLen = 0;
+        long total = 0;
+        boolean committed = false;
+        try {
+            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmp), 65536)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > maxBytes) throw new IOException("文件超过 64 MiB 上限，请确认选择的是单个 .so 文件");
+                    if (headLen < head.length) {
+                        int take = Math.min(n, head.length - headLen);
+                        System.arraycopy(buf, 0, head, headLen, take);
+                        headLen += take;
+                    }
+                    out.write(buf, 0, n);
+                }
+            }
+            if (total == 0) throw new IOException("所选文件为空");
+            String err = MirrorLogic.validateGuestTurnipElf(head, headLen);
+            if (err != null) throw new IOException(err);
+            try {
+                Os.rename(tmp.getPath(), dst.getPath());
+            } catch (ErrnoException e) {
+                throw new IOException("写入驱动失败: " + e.getMessage(), e);
+            }
+            committed = true;
+        } finally {
+            if (!committed) tmp.delete();
+        }
+        if (instOrNull != null) syncRuntimeConfig(app, instOrNull);
+        else syncAllInstalled(app);
+    }
+
+    static void removeGuestTurnip(Context ctx, Instance instOrNull) {
+        Context app = ctx.getApplicationContext();
+        if (instOrNull != null) {
+            instanceTurnipFile(instOrNull).delete();
+            new File(instOrNull.rootfsDir(),
+                MirrorLogic.FLAKE_DIR_PATH.substring(1) + "/turnip/libvulkan_freedreno.so").delete();
+            syncRuntimeConfig(app, instOrNull);
+        } else {
+            File shared = sharedTurnipFile(app);
+            File dir = shared.getParentFile();
+            if (dir != null) dir.mkdirs();
+            shared.delete();
+            syncAllInstalled(app);
+        }
+    }
+
     static boolean usesSharedNix(File rootfs) {
         return rootfs == null || !new File(rootfs, "nix/var/nix/db").isDirectory();
     }
@@ -412,10 +485,15 @@ final class Distro {
             new File(shared, "store").mkdirs();
             new File(shared, "var/nix/profiles/lgd").mkdirs();
             new File(shared, "var/nix/gcroots/lgd").mkdirs();
-            File legacyTurnip = new File(app.getFilesDir(), "distros/nix/opt/turnip/libvulkan_freedreno.so");
             File dstTurnip = sharedTurnipFile(app);
-            if (legacyTurnip.isFile() && !isSymlink(legacyTurnip) && !dstTurnip.isFile()) {
-                copyFileIfDiff(legacyTurnip, dstTurnip);
+            File turnipDir = dstTurnip.getParentFile();
+            if (turnipDir != null && !turnipDir.exists()) {
+                File legacyTurnip = new File(app.getFilesDir(), "distros/nix/opt/turnip/libvulkan_freedreno.so");
+                if (legacyTurnip.isFile() && !isSymlink(legacyTurnip)) {
+                    copyFileIfDiff(legacyTurnip, dstTurnip);
+                } else {
+                    turnipDir.mkdirs();
+                }
             }
         }
     }
@@ -650,13 +728,13 @@ final class Distro {
 
         File instTurnip = new File(rootfs, "opt/turnip/libvulkan_freedreno.so");
         File sharedTurnip = sharedTurnipFile(ctx);
-        if (instTurnip.isFile() && !isSymlink(instTurnip) && !sharedTurnip.isFile()) {
-            copyFileIfDiff(instTurnip, sharedTurnip);
-        }
         File srcTurnip = (instTurnip.isFile() && !isSymlink(instTurnip)) ? instTurnip
             : (sharedTurnip.isFile() && !isSymlink(sharedTurnip) ? sharedTurnip : null);
+        File flakeTurnip = new File(flakeDir, "turnip/libvulkan_freedreno.so");
         if (srcTurnip != null) {
-            copyFileIfDiff(srcTurnip, new File(flakeDir, "turnip/libvulkan_freedreno.so"));
+            copyFileIfDiff(srcTurnip, flakeTurnip);
+        } else if (flakeTurnip.exists() || isSymlink(flakeTurnip)) {
+            flakeTurnip.delete();
         }
     }
 

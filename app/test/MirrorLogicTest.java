@@ -194,6 +194,32 @@ public final class MirrorLogicTest {
         check(ncExtra.indexOf("extra-substituters") < ncExtra.indexOf("!include /etc/nix/nix.local.conf"),
             "extra caches appear before nix.local.conf include");
 
+        /* 11. Guest Turnip ELF validation */
+        check(MirrorLogic.validateGuestTurnipElf(new byte[]{ 'P', 'K', 3, 4 }, 4) != null,
+            "rejects zip/short file");
+        byte[] elf = new byte[128];
+        elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2; elf[5] = 1; elf[16] = 3; elf[18] = (byte) 183;
+        byte[] glibcTag = "libc.so.6\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(glibcTag, 0, elf, 80, glibcTag.length);
+        check(MirrorLogic.validateGuestTurnipElf(elf, elf.length) == null,
+            "accepts aarch64 ET_DYN glibc .so");
+        byte[] x86 = elf.clone(); x86[18] = 62;
+        check(MirrorLogic.validateGuestTurnipElf(x86, x86.length) != null, "rejects x86_64 ELF");
+        byte[] exec = elf.clone(); exec[16] = 2;
+        check(MirrorLogic.validateGuestTurnipElf(exec, exec.length) != null, "rejects ET_EXEC ELF");
+        byte[] bionic = new byte[128];
+        System.arraycopy(elf, 0, bionic, 0, 64);
+        byte[] libcTag = "libc.so\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(libcTag, 0, bionic, 70, libcTag.length);
+        String bErr = MirrorLogic.validateGuestTurnipElf(bionic, bionic.length);
+        check(bErr != null && bErr.contains("Android"), "rejects Android bionic libc.so");
+        byte[] liblog = new byte[128];
+        System.arraycopy(elf, 0, liblog, 0, 100);
+        byte[] logTag = "liblog.so\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(logTag, 0, liblog, 102, logTag.length);
+        check(MirrorLogic.validateGuestTurnipElf(liblog, liblog.length) != null, "rejects liblog.so");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }
