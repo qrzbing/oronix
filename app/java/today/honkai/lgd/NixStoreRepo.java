@@ -447,12 +447,15 @@ final class NixStoreRepo {
             if (r.exitCode != 0) {
                 throw new IOException(NixStoreLogic.extractError(r.exitCode, r.output));
             }
-            String storePath = NixStoreLogic.extractStorePathMarker(r.output);
-            if (storePath.isEmpty()) throw new IOException("安装完成但未能读取 storePath");
+            List<String> builtPaths = NixStoreLogic.extractStorePathMarkers(r.output);
+            if (builtPaths.isEmpty()) throw new IOException("安装完成但未能读取 storePath");
+            String storePath = NixStoreLogic.pickPrimaryStorePath(builtPaths);
 
             Map<String, NixStoreLogic.ProfileElem> after = readManifest(rootfs, safeId);
-            String profileKey = findProfileKey(before.keySet(), after, storePath, replaceKey);
-            List<String> desktopKeys = scanDesktopKeys(rootfs, storePath);
+            String profileKey = findProfileKey(before.keySet(), after, builtPaths, replaceKey);
+            NixStoreLogic.ProfileElem elem = after.get(profileKey);
+            List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : builtPaths;
+            List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
             NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
                 src.sourceId, attr, src.rev, storePath, desktopKeys, profileKey);
 
@@ -534,29 +537,38 @@ final class NixStoreRepo {
     }
 
     private static String findProfileKey(Set<String> beforeKeys, Map<String, NixStoreLogic.ProfileElem> after,
-                                         String storePath, String fallbackKey) {
+                                         List<String> builtPaths, String fallbackKey) {
         for (NixStoreLogic.ProfileElem e : after.values()) {
-            if (!beforeKeys.contains(e.key) && e.storePaths.contains(storePath)) return e.key;
+            if (!beforeKeys.contains(e.key) && sharesAny(e.storePaths, builtPaths)) return e.key;
         }
         for (NixStoreLogic.ProfileElem e : after.values()) {
-            if (e.storePaths.contains(storePath)) return e.key;
+            if (sharesAny(e.storePaths, builtPaths)) return e.key;
         }
+        String primary = NixStoreLogic.pickPrimaryStorePath(builtPaths);
         return (fallbackKey != null && after.containsKey(fallbackKey))
-            ? fallbackKey : NixStoreLogic.storePathDisplayName(storePath);
+            ? fallbackKey : NixStoreLogic.storePathDisplayName(primary);
     }
 
-    private static List<String> scanDesktopKeys(File rootfs, String storePath) {
-        File dir = AppCatalog.resolveGuestPath(rootfs, storePath + "/share/applications");
-        if (dir == null || !dir.isDirectory()) return Collections.emptyList();
-        File[] files = dir.listFiles();
-        if (files == null) return Collections.emptyList();
-        List<String> keys = new ArrayList<>();
-        for (File f : files) {
-            String n = f.getName();
-            if (n.endsWith(".desktop")) keys.add(n);
+    private static boolean sharesAny(List<String> a, List<String> b) {
+        for (String s : b) {
+            if (a.contains(s)) return true;
         }
-        Collections.sort(keys);
-        return keys;
+        return false;
+    }
+
+    private static List<String> scanDesktopKeys(File rootfs, List<String> storePaths) {
+        java.util.TreeSet<String> keys = new java.util.TreeSet<>();
+        for (String storePath : storePaths) {
+            File dir = AppCatalog.resolveGuestPath(rootfs, storePath + "/share/applications");
+            if (dir == null || !dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                String n = f.getName();
+                if (n.endsWith(".desktop")) keys.add(n);
+            }
+        }
+        return new ArrayList<>(keys);
     }
 
     private static String readTextOrEmpty(File f) {

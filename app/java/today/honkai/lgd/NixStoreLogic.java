@@ -897,8 +897,8 @@ final class NixStoreLogic {
     }
 
     /**
-     * Builds/fetches first (so a failed fetch never drops the old version), then adds to the instance profile.
-     * Passing store paths to nix profile install avoids evaluating nixpkgs twice.
+     * Builds/fetches first (so a failed fetch never drops the old version), then installs the flake target
+     * offline so multi-output packages (e.g. out + man) stay grouped in a single manifest element.
      */
     static String buildInstallCmd(String safeId, String flakeRef, String attr,
                                   boolean allowLocalBuild, boolean allowUnfree,
@@ -907,6 +907,7 @@ final class NixStoreLogic {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
+        String target = DesktopLogic.shQuote(flakeRef + "#" + attr);
         StringBuilder sb = new StringBuilder();
         sb.append("set -eu\n");
         sb.append(NIX_ENV_PREFIX).append('\n');
@@ -925,18 +926,25 @@ final class NixStoreLogic {
             sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
                 .append(" --option extra-substituters ''");
         }
-        sb.append(' ').append(DesktopLogic.shQuote(flakeRef + "#" + attr)).append(")\n");
+        sb.append(' ').append(target).append(")\n");
         sb.append("set -- $OUT\n");
         sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build 未返回有效 store 路径\" >&2; exit 1; }\n");
+        sb.append("PRIMARY=\"$1\"\n");
+        sb.append("for p in \"$@\"; do case \"$p\" in *-man|*-doc|*-dev|*-info|*-debug) ;; *) PRIMARY=\"$p\"; break ;; esac; done\n");
+        StringBuilder inst = new StringBuilder();
+        if (allowUnfree) inst.append("NIXPKGS_ALLOW_UNFREE=1 ");
+        inst.append("nix profile install --max-jobs 0 --offline --option flake-registry ''");
+        if (allowUnfree) inst.append(" --impure");
+        inst.append(" --profile \"$PROF\" ").append(target);
         if (replaceProfileKey != null && !replaceProfileKey.isEmpty() && isValidStorePath(existingStorePath)) {
-            sb.append("if [ \"$1\" != ").append(DesktopLogic.shQuote(existingStorePath)).append(" ]; then\n");
+            sb.append("if [ \"$PRIMARY\" != ").append(DesktopLogic.shQuote(existingStorePath)).append(" ]; then\n");
             sb.append("  nix profile remove --profile \"$PROF\" ").append(DesktopLogic.shQuote(replaceProfileKey)).append(" || true\n");
-            sb.append("  nix profile install --max-jobs 0 --profile \"$PROF\" \"$@\"\n");
+            sb.append("  ").append(inst).append('\n');
             sb.append("fi\n");
         } else {
-            sb.append("nix profile install --max-jobs 0 --profile \"$PROF\" \"$@\"\n");
+            sb.append(inst).append('\n');
         }
-        sb.append("printf '").append(STORE_PATH_MARKER).append("%s\\n' \"$1\"\n");
+        sb.append("for p in \"$@\"; do printf '").append(STORE_PATH_MARKER).append("%s\\n' \"$p\"; done\n");
         return sb.toString();
     }
 
@@ -1017,17 +1025,36 @@ final class NixStoreLogic {
         return new DryRunPlan(toBuild, toFetch, skipped, fetchSummary, false, "", usedFallback);
     }
 
-    static String extractStorePathMarker(String rawOutput) {
+    static List<String> extractStorePathMarkers(String rawOutput) {
         String clean = stripAnsi(rawOutput);
-        String found = "";
+        List<String> out = new ArrayList<>();
         for (String line : clean.split("\n", -1)) {
             String t = line.trim();
             if (t.startsWith(STORE_PATH_MARKER)) {
                 String cand = t.substring(STORE_PATH_MARKER.length()).trim();
-                if (isValidStorePath(cand)) found = cand;
+                if (isValidStorePath(cand) && !out.contains(cand)) out.add(cand);
             }
         }
-        return found;
+        return out;
+    }
+
+    static String pickPrimaryStorePath(List<String> paths) {
+        if (paths == null || paths.isEmpty()) return "";
+        for (String p : paths) {
+            if (!isValidStorePath(p)) continue;
+            if (!p.endsWith("-man") && !p.endsWith("-doc") && !p.endsWith("-dev")
+                    && !p.endsWith("-info") && !p.endsWith("-debug")) {
+                return p;
+            }
+        }
+        for (String p : paths) {
+            if (isValidStorePath(p)) return p;
+        }
+        return "";
+    }
+
+    static String extractStorePathMarker(String rawOutput) {
+        return pickPrimaryStorePath(extractStorePathMarkers(rawOutput));
     }
 
     static String extractError(int exitCode, String rawOutput) {

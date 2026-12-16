@@ -153,7 +153,8 @@ public final class NixStoreLogicTest {
 
         String inst0 = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "hello", false, false,
             "https://m.local/store?priority=10", false, "", "");
-        check(inst0.contains("nix build --max-jobs 0") && inst0.contains("nix profile install --max-jobs 0")
+        check(inst0.contains("nix build --max-jobs 0")
+            && inst0.contains("nix profile install --max-jobs 0 --offline --option flake-registry '' --profile \"$PROF\" '" + def.flakeRef(true) + "#hello'")
             && !inst0.contains("--option fallback true")
             && inst0.contains("/nix/var/nix/profiles/lgd/nix/profile")
             && inst0.contains("LGD_STORE_PATH="), "zero-build install cmd");
@@ -161,6 +162,7 @@ public final class NixStoreLogicTest {
             null, true, "unrar", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-unrar-7.0");
         check(inst1.contains("nix build --max-jobs 1") && inst1.contains("NIXPKGS_ALLOW_UNFREE=1")
             && inst1.contains("--option fallback true")
+            && inst1.contains("NIXPKGS_ALLOW_UNFREE=1 nix profile install --max-jobs 0 --offline --option flake-registry '' --impure")
             && inst1.contains("nix profile remove --profile \"$PROF\" 'unrar'"), "local-build upgrade cmd");
 
         String pluralOut = "these 4 paths will be fetched (0.46 MiB download, 1.52 MiB unpacked):\n"
@@ -201,6 +203,14 @@ public final class NixStoreLogicTest {
             && pr.storePath.endsWith("-nixpkgs-0bb82723"), "parses prefetch JSON after warnings");
         check(NixStoreLogic.extractStorePathMarker("copying...\nLGD_STORE_PATH=/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3\n")
             .equals("/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3"), "extracts storePath marker");
+        String multiOut = "LGD_STORE_PATH=/nix/store/yilkgskvd9kqzpqjr4664l2bi29i1sdh-fastfetch-2.72.0-man\n"
+            + "LGD_STORE_PATH=/nix/store/ha6cv9625py6wyhvdg9yrkzs4bqpi5jw-fastfetch-2.72.0\n";
+        check(NixStoreLogic.extractStorePathMarkers(multiOut).size() == 2
+            && NixStoreLogic.extractStorePathMarker(multiOut).endsWith("-fastfetch-2.72.0"),
+            "picks primary non-man output from multi-output build");
+        check(NixStoreLogic.pickPrimaryStorePath(java.util.Collections.singletonList(
+            "/nix/store/yilkgskvd9kqzpqjr4664l2bi29i1sdh-fastfetch-2.72.0-man")).endsWith("-man"),
+            "falls back to first output when only -man exists");
 
         /* 7. Sources, manifest v3, installed.json & merge */
         Map<String, NixStoreLogic.SourceState> sm = new LinkedHashMap<>();
