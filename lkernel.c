@@ -116,6 +116,19 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef __NR_io_uring_register
 #define __NR_io_uring_register 427
 #endif
+#ifndef __NR_memfd_create
+#if defined(__aarch64__)
+#define __NR_memfd_create 279
+#else
+#define __NR_memfd_create 319
+#endif
+#endif
+#ifndef K_MFD_CLOEXEC
+#define K_MFD_CLOEXEC 1U
+#endif
+#ifndef CLOCK_BOOTTIME
+#define CLOCK_BOOTTIME 7
+#endif
 #ifndef O_PATH
 #define O_PATH 010000000
 #endif

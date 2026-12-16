@@ -559,14 +559,169 @@ static int __attribute__((noinline)) do_sigaltstack_thunk(void *p) {
     return (int)sc2(__NR_sigaltstack, (long)p, 0);
 }
 
+struct proc_buf { int fd; char b[512]; int n; };
+
+static void pb_flush(struct proc_buf *p) {
+    if (p->n > 0) {
+        (void)sc3(__NR_write, p->fd, (long)p->b, p->n);
+        p->n = 0;
+    }
+}
+
+static void pb_str(struct proc_buf *p, const char *s) {
+    while (*s) {
+        if (p->n == (int)sizeof(p->b)) pb_flush(p);
+        p->b[p->n++] = *s++;
+    }
+}
+
+static void pb_u64(struct proc_buf *p, unsigned long long v) {
+    char d[24];
+    int i = 0;
+    do { d[i++] = (char)('0' + (v % 10)); v /= 10; } while (v);
+    while (i > 0) {
+        if (p->n == (int)sizeof(p->b)) pb_flush(p);
+        p->b[p->n++] = d[--i];
+    }
+}
+
+static int proc_cpu_count(void) {
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/sys/devices/system/cpu/present", O_RDONLY | O_CLOEXEC, 0);
+    if (fd >= 0) {
+        char b[64];
+        long n = sc3(__NR_read, fd, (long)b, sizeof(b) - 1);
+        (void)sc1(__NR_close, fd);
+        if (n > 0) {
+            int total = 0;
+            long i = 0;
+            while (i < n) {
+                while (i < n && (b[i] == ' ' || b[i] == ',' || b[i] == '\n')) i++;
+                if (i >= n || b[i] < '0' || b[i] > '9') break;
+                int a = 0;
+                while (i < n && b[i] >= '0' && b[i] <= '9') { a = a * 10 + (b[i++] - '0'); if (a > 1024) a = 1024; }
+                int z = a;
+                if (i < n && b[i] == '-') {
+                    i++; z = 0;
+                    while (i < n && b[i] >= '0' && b[i] <= '9') { z = z * 10 + (b[i++] - '0'); if (z > 1024) z = 1024; }
+                }
+                if (z >= a) total += (z - a + 1);
+            }
+            if (total >= 1) return total > 256 ? 256 : total;
+        }
+    }
+    unsigned long mask[8];
+    memset(mask, 0, sizeof(mask));
+    long r = sc3(__NR_sched_getaffinity, 0, sizeof(mask), (long)mask);
+    if (r > 0) {
+        int total = 0;
+        for (long i = 0; i < r && i < (long)sizeof(mask); i++) {
+            unsigned char v = ((unsigned char *)mask)[i];
+            while (v) { total += v & 1; v >>= 1; }
+        }
+        if (total >= 1) return total > 256 ? 256 : total;
+    }
+    return 1;
+}
+
+static struct k_timespec proc_boottime(void) {
+    struct k_timespec ts = { 1, 0 };
+    if (sc2(__NR_clock_gettime, CLOCK_BOOTTIME, (long)&ts) < 0) {
+        (void)sc2(__NR_clock_gettime, CLOCK_MONOTONIC, (long)&ts);
+    }
+    if (ts.tv_sec < 0) ts.tv_sec = 0;
+    if (ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L) ts.tv_nsec = 0;
+    return ts;
+}
+
+/* shortcut: triggered only on -EACCES (e.g. Android SELinux untrusted_app); fills /proc/stat idle ticks
+   from CLOCK_BOOTTIME (USER_HZ=100) since real system-wide CPU jiffies are unavailable without root. */
+static long synth_proc_fd(const char *hpath, long flags) {
+    int kind = 0;
+    if (c_strcmp(hpath, "/proc/stat") == 0) kind = 1;
+    else if (c_strcmp(hpath, "/proc/uptime") == 0) kind = 2;
+    else if (c_strcmp(hpath, "/proc/loadavg") == 0) kind = 3;
+    else if (c_strcmp(hpath, "/proc/vmstat") == 0) kind = 4;
+    else if (c_strcmp(hpath, "/proc/net/dev") == 0) kind = 5;
+    else return -EACCES;
+
+    int fd = (int)sc2(__NR_memfd_create, (long)"lgd-proc", (flags & O_CLOEXEC) ? K_MFD_CLOEXEC : 0);
+    if (fd < 0) return -EACCES;
+    struct proc_buf pb;
+    pb.fd = fd;
+    pb.n = 0;
+    if (kind == 1) {
+        struct k_timespec bt = proc_boottime(), rt = { 0, 0 };
+        (void)sc2(__NR_clock_gettime, CLOCK_REALTIME, (long)&rt);
+        unsigned long long btime = (rt.tv_sec > bt.tv_sec) ? (unsigned long long)(rt.tv_sec - bt.tv_sec) : 0ULL;
+        unsigned long long idle = (unsigned long long)bt.tv_sec * 100ULL + (unsigned long long)(bt.tv_nsec / 10000000L);
+        if (idle < 100ULL) idle = 100ULL;
+        int ncpu = proc_cpu_count();
+        pb_str(&pb, "cpu  0 0 0 "); pb_u64(&pb, idle * (unsigned long long)ncpu); pb_str(&pb, " 0 0 0 0 0 0\n");
+        for (int i = 0; i < ncpu; i++) {
+            pb_str(&pb, "cpu"); pb_u64(&pb, (unsigned long long)i);
+            pb_str(&pb, " 0 0 0 "); pb_u64(&pb, idle); pb_str(&pb, " 0 0 0 0 0 0\n");
+        }
+        pb_str(&pb, "intr 0\nctxt 0\nbtime "); pb_u64(&pb, btime);
+        pb_str(&pb, "\nprocesses 1\nprocs_running 1\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n");
+    } else if (kind == 2) {
+        struct k_timespec bt = proc_boottime();
+        unsigned long long sec = (unsigned long long)bt.tv_sec;
+        unsigned long long cs = (unsigned long long)(bt.tv_nsec / 10000000L);
+        unsigned long long tot = (sec * 100ULL + cs) * (unsigned long long)proc_cpu_count();
+        pb_u64(&pb, sec); pb_str(&pb, cs < 10 ? ".0" : "."); pb_u64(&pb, cs);
+        pb_str(&pb, " ");
+        pb_u64(&pb, tot / 100ULL); pb_str(&pb, (tot % 100ULL) < 10 ? ".0" : "."); pb_u64(&pb, tot % 100ULL);
+        pb_str(&pb, "\n");
+    } else if (kind == 3) {
+        pb_str(&pb, "0.00 0.00 0.00 1/1 1\n");
+    } else if (kind == 4) {
+        pb_str(&pb, "nr_free_pages 0\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\npgfault 0\npgmajfault 0\n");
+    } else if (kind == 5) {
+        pb_str(&pb, "Inter-|   Receive                                                |  Transmit\n"
+                    " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n");
+    }
+    pb_flush(&pb);
+    (void)sc3(__NR_lseek, fd, 0, 0);
+    return fd;
+}
+
+static long open_empty_sys_dir(long flags) {
+    int rfd = (int)sc4(__NR_openat, AT_FDCWD, (long)g_rootfs, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+    if (rfd < 0) return -EACCES;
+    long dflags = (flags & (O_CLOEXEC | O_NONBLOCK)) | O_RDONLY | O_DIRECTORY;
+    long fd = sc4(__NR_openat, rfd, (long)"sys", dflags, 0);
+    if (fd == -ENOENT) {
+        (void)sc3(__NR_mkdirat, rfd, (long)"sys", 0755);
+        fd = sc4(__NR_openat, rfd, (long)"sys", dflags, 0);
+    }
+    (void)sc1(__NR_close, rfd);
+    return fd >= 0 ? fd : -EACCES;
+}
+
+static inline long mask_sys_eacces(const char *hpath, long ret) {
+    /* shortcut: map -EACCES on /sys/... stat to -ENOENT so std::filesystem::exists() returns false instead of throwing (btop Net::). */
+    return (ret == -EACCES && c_strncmp(hpath, "/sys/", 5) == 0) ? -ENOENT : ret;
+}
+
 static long host_open_with_proc_fallback(const char *hpath, long flags, long mode) {
     long r = sc4(__NR_openat, AT_FDCWD, (long)hpath, flags, mode);
-    /* Android SELinux denies /proc/self/ns (Nix saveMountNamespace throws) and /proc/bus/pci/devices (libpci exits 1 in Chromium GPU process) */
-    if (r == -EACCES && (flags & O_ACCMODE) == O_RDONLY &&
-        (c_strncmp(hpath, "/proc/self/ns/", 14) == 0 ||
-         c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0 ||
-         c_strcmp(hpath, "/proc/bus/pci/devices") == 0)) {
-        r = sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
+    if (r == -EACCES && (flags & O_ACCMODE) == O_RDONLY) {
+        if (flags & O_DIRECTORY) {
+            /* Android SELinux denies listing /sys dirs (e.g. btop scanning /sys/devices); return empty rootfs/sys. */
+            if (c_strcmp(hpath, "/sys") == 0 || c_strncmp(hpath, "/sys/", 5) == 0) {
+                return open_empty_sys_dir(flags);
+            }
+            return r;
+        }
+        /* Android SELinux denies /proc/self/ns (Nix saveMountNamespace), /proc/bus/pci/devices (libpci),
+           and /proc/diskstats, as well as global /proc/{stat,uptime,loadavg,vmstat,net/dev} (htop/btop). */
+        if (c_strncmp(hpath, "/proc/self/ns/", 14) == 0 ||
+            c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0 ||
+            c_strcmp(hpath, "/proc/bus/pci/devices") == 0 ||
+            c_strcmp(hpath, "/proc/diskstats") == 0) {
+            return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
+        }
+        return synth_proc_fd(hpath, flags);
     }
     return r;
 }
@@ -656,7 +811,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 #ifdef __NR_stat
     case __NR_stat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0);
+        ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0));
         if (ret == 0) patch_fake_stat((void *)a2);
         break;
     }
@@ -664,7 +819,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 #ifdef __NR_lstat
     case __NR_lstat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW);
+        ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW));
         if (ret == 0) patch_fake_stat((void *)a2);
         break;
     }
@@ -679,7 +834,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         } else {
             int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
             int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
-            ret = rc < 0 ? rc : sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a3, a4);
+            ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a3, a4));
         }
         if (ret == 0) patch_fake_stat((void *)a3);
         break;
@@ -690,7 +845,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         } else {
             int follow = !(a3 & AT_SYMLINK_NOFOLLOW);
             int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
-            ret = rc < 0 ? rc : sc5(__NR_statx, AT_FDCWD, (long)p1, a3, a4, a5);
+            ret = rc < 0 ? rc : mask_sys_eacces(p1, sc5(__NR_statx, AT_FDCWD, (long)p1, a3, a4, a5));
         }
         if (ret == 0) patch_fake_statx((void *)a5);
         break;
