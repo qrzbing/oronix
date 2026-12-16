@@ -35,12 +35,11 @@ test: lkernel
 		mkdir -p build/test-classes && \
 		"$(JAVA_HOME)/bin/javac" --release 11 -d build/test-classes \
 			app/java/today/honkai/lgd/DesktopLogic.java app/java/today/honkai/lgd/DbusCodec.java \
-			app/java/today/honkai/lgd/PackageLogic.java app/java/today/honkai/lgd/MirrorLogic.java \
+			app/java/today/honkai/lgd/MirrorLogic.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
-			app/test/PackageLogicTest.java app/test/MirrorLogicTest.java && \
+			app/test/MirrorLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DbusCodecTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.PackageLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.MirrorLogicTest; \
 	fi
 

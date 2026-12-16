@@ -38,7 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Direct text editor for an instance's real config files (pacman.conf, mirrorlist, apt, apk, nix, etc.). */
+/** Direct text editor for an instance's Nix config files (nix.conf, nix.local.conf, flake.nix, etc.). */
 public final class ConfigEditorActivity extends Activity {
     static final String EXTRA_INSTANCE_ID = "instance_id";
     static final String EXTRA_PATH = "path";
@@ -46,7 +46,6 @@ public final class ConfigEditorActivity extends Activity {
 
     private UiKit.Palette p;
     private String instanceId;
-    private String syncKey = "";
     private final List<MirrorLogic.ConfigFileSpec> tabs = new ArrayList<>();
     private String currentPath;
     private String loadedText = "";
@@ -62,7 +61,6 @@ public final class ConfigEditorActivity extends Activity {
     private TextView noteTv;
     private EditText editor;
     private TextView saveBtn;
-    private TextView syncBtn;
 
     static void open(Activity act, String instId, String path) {
         Intent i = new Intent(act, ConfigEditorActivity.class);
@@ -84,12 +82,7 @@ public final class ConfigEditorActivity extends Activity {
             return;
         }
 
-        File rootfs = inst.rootfsDir();
-        boolean hasPacman = isGuestFile(rootfs, "/usr/bin/pacman") || isGuestFile(rootfs, "/etc/pacman.conf");
-        boolean hasApt = isGuestDir(rootfs, "/etc/apt");
-        boolean hasApk = isGuestFile(rootfs, "/etc/apk/repositories");
-        syncKey = PackagesActivity.syncKeyFor(inst);
-        tabs.addAll(MirrorLogic.defaultConfigFiles(inst.distroId, hasPacman, hasApt, hasApk));
+        tabs.addAll(MirrorLogic.defaultConfigFiles());
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -198,10 +191,10 @@ public final class ConfigEditorActivity extends Activity {
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomBar.setPadding(dp(14), dp(8), dp(14), dp(10));
 
-        saveBtn = UiKit.text(this, "保存", 14f, p.textPrimary, UiKit.SANS_MED);
+        saveBtn = UiKit.text(this, "保存", 14f, Color.WHITE, UiKit.SANS_MED);
         saveBtn.setGravity(Gravity.CENTER);
         saveBtn.setMinimumHeight(dp(42));
-        saveBtn.setBackground(UiKit.rippleRound(this, p.surfaceMuted, p.surfacePressed, 14f));
+        saveBtn.setBackground(UiKit.rippleRound(this, p.accent, p.accentPressed, 14f));
         saveBtn.setClickable(true);
         saveBtn.setFocusable(true);
         saveBtn.setOnClickListener(v -> {
@@ -212,20 +205,7 @@ public final class ConfigEditorActivity extends Activity {
             }
             saveCurrent(true);
         });
-        bottomBar.addView(saveBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        if (!syncKey.isEmpty()) {
-            syncBtn = UiKit.text(this, "同步更新源", 14f, Color.WHITE, UiKit.SANS_MED);
-            syncBtn.setGravity(Gravity.CENTER);
-            syncBtn.setMinimumHeight(dp(42));
-            syncBtn.setBackground(UiKit.rippleRound(this, p.accent, p.accentPressed, 14f));
-            syncBtn.setClickable(true);
-            syncBtn.setFocusable(true);
-            syncBtn.setOnClickListener(v -> saveAndSync());
-            LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            sblp.setMarginStart(dp(10));
-            bottomBar.addView(syncBtn, sblp);
-        }
+        bottomBar.addView(saveBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(bottomBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -240,7 +220,7 @@ public final class ConfigEditorActivity extends Activity {
         } else {
             renderChips();
             editor.setEnabled(false);
-            editor.setHint("点击上方「+ 其他」输入实例内文件路径（如 /etc/pacman.conf）");
+            editor.setHint("点击上方「+ 其他」输入实例内文件路径（如 /root/lgd-nix/flake.nix）");
             updateMeta();
         }
     }
@@ -358,13 +338,13 @@ public final class ConfigEditorActivity extends Activity {
         et.setSingleLine(true);
         et.setTypeface(Typeface.MONOSPACE);
         et.setTextSize(13.5f);
-        et.setHint("/etc/pacman.d/mirrorlist");
+        et.setHint("/etc/nix/nix.local.conf");
         if (currentPath != null) {
             et.setText(currentPath);
             et.setSelection(currentPath.length());
         }
         box.addView(et);
-        TextView tip = UiKit.text(this, "请输入实例内的绝对路径（如 /etc/locale.gen、/root/.bashrc）；仅允许编辑文本文件（≤ 512 KB）。",
+        TextView tip = UiKit.text(this, "请输入实例内的绝对路径（如 /root/lgd-nix/flake.nix、/root/.bashrc）；仅允许编辑文本文件（≤ 512 KB）。",
             11.5f, p.textTertiary, UiKit.SANS);
         tip.setPadding(0, dp(8), 0, 0);
         box.addView(tip);
@@ -423,67 +403,36 @@ public final class ConfigEditorActivity extends Activity {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return false;
         String cur = normalizeLf(editor.getText() != null ? editor.getText().toString() : "");
-        String toWrite = cur;
-        boolean turnedOffArchCn = false;
-        if ("/etc/pacman.conf".equals(currentPath) && inst.archlinuxcn) {
-            String expected = MirrorLogic.buildPacmanManagedBlock(Distro.effectiveMirror(this, inst), true);
-            if (!MirrorLogic.hasExactManagedBlock(cur, expected)) {
-                toWrite = MirrorLogic.stripManagedMarkers(cur);
-                turnedOffArchCn = true;
-            }
-        }
         try {
             File target = resolveSafeForWrite(inst.rootfsDir(), currentPath);
-            writeAtomicUtf8(target, toWrite);
+            writeAtomicUtf8(target, cur);
         } catch (Throwable t) {
             Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
             return false;
         }
 
-        boolean instChanged = false;
         boolean switchedManual = false;
-        if (turnedOffArchCn) {
-            inst.archlinuxcn = false;
-            instChanged = true;
-        }
-        if (MirrorLogic.isManagedMirrorPath(inst.distroId, currentPath) && !Distro.isManualMirror(this, inst)) {
+        if (MirrorLogic.isManagedMirrorPath(currentPath) && !Distro.isManualMirror(this, inst)) {
             inst.mirrorId = MirrorLogic.MIRROR_MANUAL;
-            instChanged = true;
+            InstanceStore.save(this);
             switchedManual = true;
         }
-        if (instChanged) InstanceStore.save(this);
 
         fileExists = true;
-        loadedText = toWrite;
-        if (!toWrite.equals(cur)) {
-            int pos = Math.min(Math.max(0, editor.getSelectionStart()), toWrite.length());
-            loading = true;
-            editor.setText(toWrite);
-            editor.setSelection(pos);
-            loading = false;
-        }
+        loadedText = cur;
         setDirty(false);
         updateMeta();
         if (showToast) {
             String msg = "已保存 " + MirrorLogic.baseName(currentPath);
             if (switchedManual) msg += "（已将此实例镜像源切为「手动维护」）";
-            else if (turnedOffArchCn) msg += "（已关闭 [archlinuxcn] 托管开关以保留你的修改）";
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
         }
         return true;
     }
 
-    private void saveAndSync() {
-        Instance inst = InstanceStore.find(this, instanceId);
-        if (inst == null || syncKey.isEmpty()) return;
-        if (currentPath != null && dirty && !saveCurrent(false)) return;
-        PackagesActivity.launchSyncSources(this, InstanceStore.find(this, instanceId), syncKey, null);
-    }
-
     private void setDirty(boolean d) {
         dirty = d;
         if (dirtyBadge != null) dirtyBadge.setVisibility(d ? View.VISIBLE : View.GONE);
-        if (syncBtn != null) syncBtn.setText(d ? "保存并更新源" : "同步更新源");
         if (d) registerBackCallback();
         else unregisterBackCallback();
     }
@@ -497,13 +446,11 @@ public final class ConfigEditorActivity extends Activity {
         }
         pathTv.setText(fileExists ? currentPath : (currentPath + "  ·  新建"));
         String note = "";
-        if (inst != null && MirrorLogic.isManagedMirrorPath(inst.distroId, currentPath)
+        if (inst != null && MirrorLogic.isManagedMirrorPath(currentPath)
                 && !Distro.isManualMirror(this, inst)) {
-            note = "当前由「镜像源」自动管理；保存后此实例将自动切换为「手动维护」，避免下次启动被覆盖。";
-        } else if (inst != null && "/etc/pacman.conf".equals(currentPath)) {
-            note = inst.archlinuxcn
-                ? "编辑或删除 # LGD-REPOS-BEGIN/END 区块时会自动关闭 [archlinuxcn] 托管开关以保留你的修改。启动时会保留 DisableSandbox 并注释 DownloadUser / CheckSpace。"
-                : "启动时会保留 DisableSandbox 并注释 DownloadUser / CheckSpace（lkernel 兼容所需），其余内容均可自由编辑。";
+            note = "当前由「镜像源」自动管理；保存后此实例将自动切换为「手动维护」。如需保留自动同步并追加配置，请编辑 nix.local.conf。";
+        } else if (MirrorLogic.NIX_LOCAL_CONF_PATH.equals(currentPath)) {
+            note = "此文件由 nix.conf 通过 !include 自动加载，不会被镜像源同步覆盖；适合写入 extra-substituters、extra-trusted-public-keys 等。";
         }
         if (note.isEmpty()) {
             noteTv.setVisibility(View.GONE);
@@ -608,16 +555,6 @@ public final class ConfigEditorActivity extends Activity {
 
     private static String normalizeLf(String s) {
         return s.indexOf('\r') >= 0 ? s.replace("\r\n", "\n").replace("\r", "\n") : s;
-    }
-
-    private static boolean isGuestFile(File rootfs, String vp) {
-        File f = AppCatalog.resolveGuestPath(rootfs, vp);
-        return f != null && f.isFile();
-    }
-
-    private static boolean isGuestDir(File rootfs, String vp) {
-        File f = AppCatalog.resolveGuestPath(rootfs, vp);
-        return f != null && f.isDirectory();
     }
 
     private int dp(float v) { return UiKit.dp(this, v); }

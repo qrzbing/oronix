@@ -8,7 +8,7 @@ import java.util.zip.GZIPInputStream;
 /**
  * Minimal pure-Java .tar.gz extractor for Android app sandboxes:
  * - Preserves symlinks (Os.symlink), hardlinks (Os.link), and executable bits.
- * - Ensures owner u+rw (and u+rwx on dirs) so 0555 dirs in Arch/Ubuntu never fail extraction.
+ * - Ensures owner u+rw (and u+rwx on dirs) so read-only 0555 dirs in rootfs tarballs never fail extraction.
  * - Skips char/block device nodes cleanly (mknod is disallowed in unrooted Android apps).
  */
 final class TarGzExtractor {
@@ -166,7 +166,7 @@ final class TarGzExtractor {
                     }
                     skipPadding(gis, size);
                     try { Os.chmod(out.getPath(), (mode & 0777) | 0600); } catch (Throwable ignored) {}
-                    /* Preserve archive mtime so pacman -Sy If-Modified-Since won't skip stale .db files */
+                    /* Preserve archive mtime so extracted files keep their original timestamps */
                     if (mtime > 0) out.setLastModified(mtime * 1000L);
                 } else {
                     /* Device nodes ('3','4'), FIFOs ('6'), etc. skipped cleanly */

@@ -5,9 +5,9 @@ import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.webkit.WebSettings;
@@ -25,7 +25,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -43,33 +42,82 @@ final class Distro {
     static final String KEY_CUSTOM_MIRRORS = "custom_mirrors";
     static final String KEY_SYNC_MIRRORS = "sync_mirrors";
     static final String KEY_USER_AGENT = "user_agent";
-    static final String KEY_AUR_URL = "aur_url";
 
+    static final String ID_NIX = "nix";
     static final String THEME_SYSTEM = "system";
     static final String THEME_LIGHT = "light";
     static final String THEME_DARK = "dark";
 
-    static final String DEFAULT_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
+    static final String OPENGL_DRIVER_LINK = "/run/opengl-driver";
+    static final String OPENGL_DRIVER_STATE = "/root/.local/state/lgd/opengl-driver";
+    static final String DEFAULT_VK_ICD = OPENGL_DRIVER_LINK + "/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+    static final String FALLBACK_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
+    static final String EGL_MESA_VENDOR = OPENGL_DRIVER_LINK + "/share/glvnd/egl_vendor.d/50_mesa.json";
+    static final String DRI_DRIVERS_DIR = OPENGL_DRIVER_LINK + "/lib/dri";
     static final String DEFAULT_FONTS_BIND = "/system/fonts:/usr/share/fonts/android";
+    static final String DEFAULT_FONTS_CONF = "/etc/fonts/lgd-fonts.conf";
+    static final String STATE_FONTS_CONF = "/root/.local/state/lgd/fonts.conf";
     static final String MIRROR_TUNA = MirrorLogic.ID_TUNA;
     static final String ACCEPT_BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
-    static final String ACCEPT_JSON = "application/json,text/plain,*/*";
+
+    private static final String[] DBUS_CONF_CANDIDATES = {
+        "/root/.nix-profile/share/dbus-1/session.conf",
+        "/nix/var/nix/profiles/default/share/dbus-1/session.conf"
+    };
+
+    private static final String DEFAULT_FONTS_CONF_XML =
+        "<?xml version=\"1.0\"?>\n"
+        + "<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n"
+        + "<fontconfig>\n"
+        + "  <dir>/usr/share/fonts/android</dir>\n"
+        + "  <dir>/root/.nix-profile/share/fonts</dir>\n"
+        + "  <dir>/usr/share/fonts</dir>\n"
+        + "  <dir>/root/.local/share/fonts</dir>\n"
+        + "  <cachedir>/root/.cache/fontconfig</cachedir>\n"
+        + "  <include ignore_missing=\"yes\">/root/.nix-profile/etc/fonts/conf.d</include>\n"
+        + "  <alias><family>sans-serif</family><prefer><family>Noto Sans</family><family>Noto Sans CJK SC</family><family>Roboto</family></prefer></alias>\n"
+        + "  <alias><family>serif</family><prefer><family>Noto Serif</family><family>Noto Serif CJK SC</family></prefer></alias>\n"
+        + "  <alias><family>monospace</family><prefer><family>JetBrains Mono</family><family>Droid Sans Mono</family><family>Noto Sans Mono</family><family>Noto Sans Mono CJK SC</family><family>Noto Sans CJK SC</family></prefer></alias>\n"
+        + "</fontconfig>\n";
+
+    private static final String NIX_PROFILE_SH =
+        "export NIX_REMOTE=\n"
+        + "export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
+        + "export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
+        + "export GC_NPROCS=\"${GC_NPROCS:-$(nproc 2>/dev/null || echo 1)}\"\n"
+        + "case \":${PATH:-}:\" in\n"
+        + "  *:/root/.nix-profile/bin:*) ;;\n"
+        + "  *) export PATH=\"/root/.nix-profile/bin:/nix/var/nix/profiles/default/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
+        + "esac\n"
+        + "case \":${XDG_DATA_DIRS:-}:\" in\n"
+        + "  *:/root/.local/share:*) ;;\n"
+        + "  *) export XDG_DATA_DIRS=\"/root/.local/share:/root/.nix-profile/share:/nix/var/nix/profiles/default/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}\" ;;\n"
+        + "esac\n"
+        + "for _lgd_gs in /root/.nix-profile/share/gsettings-schemas/*/glib-2.0/schemas; do\n"
+        + "  if [ -d \"$_lgd_gs\" ]; then\n"
+        + "    _lgd_gd=\"${_lgd_gs%/glib-2.0/schemas}\"\n"
+        + "    case \":${XDG_DATA_DIRS}:\" in\n"
+        + "      *:\"$_lgd_gd\":*) ;;\n"
+        + "      *) export XDG_DATA_DIRS=\"$_lgd_gd:$XDG_DATA_DIRS\" ;;\n"
+        + "    esac\n"
+        + "  fi\n"
+        + "done\n"
+        + "unset _lgd_gs _lgd_gd\n"
+        + "if [ -z \"${FONTCONFIG_FILE:-}\" ]; then\n"
+        + "  if [ -r " + STATE_FONTS_CONF + " ]; then\n"
+        + "    export FONTCONFIG_FILE=" + STATE_FONTS_CONF + "\n"
+        + "  elif [ -r " + DEFAULT_FONTS_CONF + " ]; then\n"
+        + "    export FONTCONFIG_FILE=" + DEFAULT_FONTS_CONF + "\n"
+        + "  fi\n"
+        + "fi\n"
+        + "if [ -z \"${LOCALE_ARCHIVE:-}\" ] && [ -r /root/.nix-profile/lib/locale/locale-archive ]; then\n"
+        + "  export LOCALE_ARCHIVE=/root/.nix-profile/lib/locale/locale-archive\n"
+        + "fi\n"
+        + "if [ -x /root/.nix-profile/bin/bash ]; then\n"
+        + "  export SHELL=/root/.nix-profile/bin/bash\n"
+        + "fi\n";
 
     private static volatile String cachedDefaultUa;
-
-    final String id;
-    final String label;
-    final String shell;
-    final String sizeHint;
-    final boolean builtin;
-
-    Distro(String id, String label, String shell, String sizeHint, boolean builtin) {
-        this.id = id;
-        this.label = label;
-        this.shell = shell;
-        this.sizeHint = sizeHint;
-        this.builtin = builtin;
-    }
 
     static SharedPreferences prefs(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -87,13 +135,6 @@ final class Distro {
     static String getCustomUserAgent(Context ctx) {
         return MirrorLogic.sanitizeHeaderValue(prefs(ctx).getString(KEY_USER_AGENT, ""));
     }
-    static String getCustomAurUrl(Context ctx) {
-        String u = MirrorLogic.normalizeUrl(prefs(ctx).getString(KEY_AUR_URL, ""));
-        return MirrorLogic.DEFAULT_AUR_URL.equals(u) ? "" : u;
-    }
-    static String getAurUrl(Context ctx) {
-        return ctx != null ? MirrorLogic.normalizeAurUrl(prefs(ctx).getString(KEY_AUR_URL, "")) : MirrorLogic.DEFAULT_AUR_URL;
-    }
 
     static void setMirror(Context ctx, String v) { prefs(ctx).edit().putString(KEY_MIRROR, v).apply(); }
     static void setProxy(Context ctx, String v) { prefs(ctx).edit().putString(KEY_PROXY, v != null ? v.trim() : "").apply(); }
@@ -107,9 +148,6 @@ final class Distro {
     static void setSyncMirrorsEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_SYNC_MIRRORS, v).apply(); }
     static void setCustomUserAgent(Context ctx, String v) {
         prefs(ctx).edit().putString(KEY_USER_AGENT, MirrorLogic.sanitizeHeaderValue(v)).apply();
-    }
-    static void setAurUrl(Context ctx, String v) {
-        prefs(ctx).edit().putString(KEY_AUR_URL, MirrorLogic.normalizeUrl(v)).apply();
     }
 
     static String defaultBrowserUserAgent(Context ctx) {
@@ -143,9 +181,7 @@ final class Distro {
                 if (o == null) continue;
                 MirrorLogic.MirrorSpec m = new MirrorLogic.MirrorSpec(
                     o.optString("id", ""), o.optString("name", ""), o.optString("baseUrl", ""),
-                    o.optString("archarm", ""), o.optString("ubuntuCd", ""),
-                    o.optString("ubuntuPkg", ""), o.optString("alpine", ""), o.optString("nix", ""),
-                    o.optBoolean("noNix", false), false);
+                    o.optString("alpine", ""), o.optString("nix", ""), false);
                 if (!m.id.isEmpty() && !MirrorLogic.isBuiltinId(m.id) && m.hasAnyUrl()) out.add(m);
             }
         } catch (Throwable ignored) {}
@@ -161,12 +197,8 @@ final class Distro {
                     o.put("id", m.id);
                     o.put("name", m.name);
                     if (!m.baseUrl.isEmpty()) o.put("baseUrl", m.baseUrl);
-                    if (!m.archarm.isEmpty()) o.put("archarm", m.archarm);
-                    if (!m.ubuntuCd.isEmpty()) o.put("ubuntuCd", m.ubuntuCd);
-                    if (!m.ubuntuPkg.isEmpty()) o.put("ubuntuPkg", m.ubuntuPkg);
                     if (!m.alpine.isEmpty()) o.put("alpine", m.alpine);
                     if (!m.nix.isEmpty()) o.put("nix", m.nix);
-                    if (m.noNix) o.put("noNix", true);
                     arr.put(o);
                 } catch (Throwable ignored) {}
             }
@@ -233,89 +265,42 @@ final class Distro {
         return Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown";
     }
 
-    static List<Distro> availableForDevice() {
+    static boolean isSupportedAbi() {
         String abi = deviceAbi();
-        List<Distro> list = new ArrayList<>();
-        if ("arm64-v8a".equals(abi)) {
-            list.add(new Distro("archarm", "Arch Linux ARM", "/bin/bash", "~830 MB", true));
-            list.add(new Distro("ubuntu", "Ubuntu 24.04", "/bin/bash", "~30 MB", true));
-            list.add(new Distro("alpine", "Alpine Linux 3.21", "/bin/sh", "~3.8 MB", true));
-            list.add(new Distro("nix", "Nix (Alpine + Nix)", "/bin/bash", "~25 MB", true));
-        } else if ("x86_64".equals(abi)) {
-            list.add(new Distro("ubuntu", "Ubuntu 24.04", "/bin/bash", "~30 MB", true));
-            list.add(new Distro("alpine", "Alpine Linux 3.21", "/bin/sh", "~3.5 MB", true));
-            list.add(new Distro("nix", "Nix (Alpine + Nix)", "/bin/bash", "~25 MB", true));
-        }
-        return list;
-    }
-
-    static List<Distro> allImages(Context ctx) {
-        List<Distro> list = availableForDevice();
-        File dir = imagesDir(ctx);
-        File[] files = dir.isDirectory() ? dir.listFiles() : null;
-        if (files != null) {
-            for (File f : files) {
-                if (!f.isFile() || !f.getName().endsWith(".tar.gz")) continue;
-                String base = f.getName().substring(0, f.getName().length() - 7);
-                if (findTemplate(base) != null) continue;
-                list.add(new Distro(base, base, "/bin/sh", InstanceStore.formatBytes(f.length()), false));
-            }
-        }
-        return list;
-    }
-
-    static Distro findTemplate(String id) {
-        for (Distro d : availableForDevice()) {
-            if (d.id.equals(id)) return d;
-        }
-        return null;
+        return "arm64-v8a".equals(abi) || "x86_64".equals(abi);
     }
 
     static File imagesDir(Context ctx) {
         return new File(ctx.getApplicationContext().getFilesDir(), "images");
     }
 
-    static File cachedTar(Context ctx, String imageId) {
-        /* Alpine and Nix share the exact same Alpine minirootfs tarball */
-        String key = "nix".equals(imageId) ? "alpine" : imageId;
-        return new File(imagesDir(ctx), key + ".tar.gz");
+    /* Stage-0 bootstrap uses the frozen Alpine minirootfs tarball (kept under alpine.tar.gz for cache reuse). */
+    static File cachedBootstrapTar(Context ctx) {
+        return new File(imagesDir(ctx), "alpine.tar.gz");
     }
 
-    static boolean isCached(Context ctx, String imageId) {
-        File f = cachedTar(ctx, imageId);
+    static boolean isBootstrapCached(Context ctx) {
+        File f = cachedBootstrapTar(ctx);
         return f.isFile() && f.length() > 1024;
     }
 
-    static void deleteCached(Context ctx, String imageId) {
-        cachedTar(ctx, imageId).delete();
-    }
-
-    String downloadUrl(Context ctx, String customUrl) {
-        if (customUrl != null && !customUrl.trim().isEmpty()) {
-            String u = MirrorLogic.normalizeUrl(customUrl);
-            if (u.isEmpty()) throw new IllegalArgumentException("自定义下载地址无效（仅支持 http:// 或 https://）");
-            return u;
-        }
-        String url = MirrorLogic.imageDownloadUrl(activeMirror(ctx), id, deviceAbi());
-        if (url != null) return url;
-        throw new IllegalStateException("该自定义镜像无内置下载地址");
+    static void deleteBootstrapCache(Context ctx) {
+        cachedBootstrapTar(ctx).delete();
     }
 
     interface InstallListener {
         void onStage(String text, int percent);
     }
 
-    static File ensureImageTar(Context ctx, Distro image, String customUrl,
-                               boolean forceDownload, InstallListener listener) throws IOException {
-        File dest = cachedTar(ctx, image.id);
-        if (!forceDownload && dest.isFile() && dest.length() > 1024 && (customUrl == null || customUrl.isEmpty())) {
-            return dest;
-        }
+    static File ensureBootstrapTar(Context ctx, boolean forceDownload, InstallListener listener) throws IOException {
+        File dest = cachedBootstrapTar(ctx);
+        if (!forceDownload && dest.isFile() && dest.length() > 1024) return dest;
+        String url = MirrorLogic.bootstrapDownloadUrl(activeMirror(ctx), deviceAbi());
+        if (url == null) throw new IOException("当前 CPU 架构不受支持: " + deviceAbi());
         imagesDir(ctx).mkdirs();
         File part = new File(imagesDir(ctx), dest.getName() + ".part");
-        String url = image.downloadUrl(ctx, customUrl);
         Proxy proxy = parseProxy(getProxy(ctx));
-        listener.onStage("正在下载 " + image.label + " [" + mirrorLabel(ctx) + "]...", 0);
+        listener.onStage("正在下载引导环境 [" + mirrorLabel(ctx) + "]...", 0);
         try {
             downloadWithRedirects(ctx, url, part, proxy, (done, total) -> {
                 int pct = total > 0 ? (int) ((done * 58L) / total) : 0;
@@ -325,9 +310,7 @@ final class Distro {
                 listener.onStage(msg, Math.min(58, pct));
             });
             dest.delete();
-            if (!part.renameTo(dest)) {
-                throw new IOException("无法保存镜像缓存: " + dest.getName());
-            }
+            if (!part.renameTo(dest)) throw new IOException("无法保存引导镜像缓存");
             return dest;
         } catch (IOException e) {
             part.delete();
@@ -335,41 +318,9 @@ final class Distro {
         }
     }
 
-    static File importImageUri(Context ctx, Uri uri, String imageId, InstallListener listener) throws IOException {
-        imagesDir(ctx).mkdirs();
-        String safe = InstanceStore.sanitizeId(imageId);
-        if (safe.isEmpty()) safe = "custom-" + (System.currentTimeMillis() % 10000);
-        if (findTemplate(safe) != null) safe = "custom-" + safe;
-        File dest = new File(imagesDir(ctx), safe + ".tar.gz");
-        File part = new File(imagesDir(ctx), safe + ".tar.gz.part");
-        listener.onStage("正在导入 " + safe + ".tar.gz...", 5);
-        try (InputStream in = ctx.getContentResolver().openInputStream(uri);
-             OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 65536)) {
-            if (in == null) throw new IOException("无法读取所选文件");
-            byte[] buf = new byte[65536];
-            long done = 0;
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-                done += n;
-                if ((done & 0x3ffff) == 0) {
-                    listener.onStage(String.format(Locale.US, "已复制 %.1f MB...", done / 1048576.0), 50);
-                }
-            }
-        } catch (IOException e) {
-            part.delete();
-            throw e;
-        }
-        dest.delete();
-        if (!part.renameTo(dest)) throw new IOException("无法重命名导入镜像");
-        listener.onStage("导入完成", 100);
-        return dest;
-    }
-
-    static Instance createInstance(Context ctx, Distro image, String customName, String customUrl,
-                                   InstallListener listener) throws IOException {
-        File tar = ensureImageTar(ctx, image, customUrl, false, listener);
-        String name = (customName != null && !customName.trim().isEmpty()) ? customName.trim() : image.label;
+    static Instance createInstance(Context ctx, String customName, InstallListener listener) throws IOException {
+        File tar = ensureBootstrapTar(ctx, false, listener);
+        String name = (customName != null && !customName.trim().isEmpty()) ? customName.trim() : "Nix";
         String id = InstanceStore.uniqueId(ctx, name);
         File rootfs = new File(InstanceStore.instancesRoot(ctx), id);
         if (rootfs.exists()) deleteRecursive(rootfs);
@@ -378,10 +329,10 @@ final class Distro {
         Instance inst = new Instance();
         inst.id = id;
         inst.name = name;
-        inst.distroId = image.builtin ? image.id : "custom";
-        inst.imageId = image.id;
+        inst.distroId = ID_NIX;
+        inst.imageId = ID_NIX;
         inst.rootfsPath = rootfs.getAbsolutePath();
-        inst.shell = image.shell;
+        inst.shell = "/bin/bash";
 
         try {
             extractInto(ctx, tar, inst, listener);
@@ -395,12 +346,7 @@ final class Distro {
     }
 
     static void reinstallInstance(Context ctx, Instance inst, InstallListener listener) throws IOException {
-        Distro img = findTemplate(inst.imageId);
-        if (img == null) img = findTemplate(inst.distroId);
-        if (img == null) {
-            img = new Distro(inst.imageId, inst.imageId, inst.shell, "", false);
-        }
-        File tar = ensureImageTar(ctx, img, "", false, listener);
+        File tar = ensureBootstrapTar(ctx, false, listener);
         File rootfs = inst.rootfsDir();
         listener.onStage("正在清理旧文件...", 60);
         deleteRecursive(rootfs);
@@ -416,45 +362,40 @@ final class Distro {
         File rootfs = inst.rootfsDir();
         listener.onStage("正在解压 " + inst.name + "...", 62);
         TarGzExtractor.extract(tar, rootfs, (done, total, files) -> {
-            int pct = total > 0 ? 62 + (int) ((done * 32L) / total) : 78;
-            listener.onStage("解压中 (" + files + " 个文件)...", Math.min(94, pct));
+            int pct = total > 0 ? 62 + (int) ((done * 28L) / total) : 76;
+            listener.onStage("解压中 (" + files + " 个文件)...", Math.min(90, pct));
         });
         try { Os.chmod(rootfs.getPath(), 0755); } catch (Throwable ignored) {}
 
-        listener.onStage("正在写入基础配置...", 95);
+        listener.onStage("正在写入基础配置...", 91);
         new File(rootfs, "dev/shm").mkdirs();
         new File(rootfs, "tmp").mkdirs();
         new File(rootfs, "root").mkdirs();
-        if ("archarm".equals(inst.distroId)) {
-            /* Drop stale tarball sync DBs so fresh instances prompt to sync instead of hitting 404s */
-            File syncDir = new File(rootfs, "var/lib/pacman/sync");
-            File[] dbs = syncDir.isDirectory() ? syncDir.listFiles() : null;
-            if (dbs != null) {
-                for (File f : dbs) {
-                    String fn = f.getName();
-                    if (f.isFile() && (fn.endsWith(".db") || fn.endsWith(".db.sig") || fn.endsWith(".files"))) f.delete();
-                }
-            }
-        }
-        inst.shell = InstanceStore.detectShell(rootfs, inst.shell);
+        new File(rootfs, "nix/store").mkdirs();
+        new File(rootfs, "nix/var/nix").mkdirs();
+
+        /* Configure Alpine apk repositories once for the frozen Stage-0 bootstrap. */
+        File repo = new File(rootfs, "etc/apk/repositories");
+        if (repo.getParentFile() != null) repo.getParentFile().mkdirs();
+        String base = MirrorLogic.alpineBase(effectiveMirror(ctx, inst));
+        writeTextIfChanged(repo, base + "/v3.21/main\n" + base + "/v3.21/community\n");
+
+        inst.shell = InstanceStore.detectShell(rootfs, "/bin/sh");
         syncRuntimeConfig(ctx, inst);
 
-        if ("nix".equals(inst.distroId)) {
-            new File(rootfs, "nix/store").mkdirs();
-            new File(rootfs, "nix/var/nix").mkdirs();
-            listener.onStage("正在通过 apk 安装 Nix...", 96);
-            runGuestCmd(ctx, rootfs, inst.effectiveProxy(ctx),
-                "apk update && apk add --no-cache nix ca-certificates bash git coreutils xz tar && update-ca-certificates");
-            inst.shell = InstanceStore.detectShell(rootfs, "/bin/bash");
-            syncRuntimeConfig(ctx, inst);
-        }
+        listener.onStage("正在安装 Nix 引导环境...", 94);
+        runGuestCmd(ctx, rootfs, inst.effectiveProxy(ctx),
+            "apk update && apk add --no-cache nix ca-certificates bash git coreutils xz tar && update-ca-certificates");
+        inst.shell = InstanceStore.detectShell(rootfs, "/bin/bash");
+        syncRuntimeConfig(ctx, inst);
     }
 
     static void syncRuntimeConfig(Context ctx, Instance inst) {
         File rootfs = inst.rootfsDir();
         if (!rootfs.isDirectory()) return;
         syncResolvConf(ctx, rootfs);
-        syncGuestBaseFiles(inst.distroId, rootfs);
+        syncOpenGlDriverLink(rootfs);
+        syncGuestBaseFiles(rootfs);
         syncPackageMirrors(ctx, inst);
         syncGuestProxy(inst.effectiveProxy(ctx), rootfs);
         syncGuestLocale(inst.effectiveLang(ctx), rootfs);
@@ -476,25 +417,62 @@ final class Distro {
         }
     }
 
-    private static void syncGuestBaseFiles(String distroId, File rootfs) {
+    private static void syncOpenGlDriverLink(File rootfs) {
+        try {
+            File target = AppCatalog.resolveGuestPath(rootfs, OPENGL_DRIVER_STATE);
+            if (target == null || !target.exists()) return;
+            File link = new File(rootfs, OPENGL_DRIVER_LINK.substring(1));
+            try {
+                Os.lstat(link.getPath());
+                return;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.ENOENT) return;
+            }
+            if (link.getParentFile() != null) link.getParentFile().mkdirs();
+            Os.symlink(OPENGL_DRIVER_STATE, link.getPath());
+        } catch (Throwable ignored) {}
+    }
+
+    private static void syncGuestBaseFiles(File rootfs) {
         try {
             File etc = new File(rootfs, "etc");
             etc.mkdirs();
             File mid = new File(etc, "machine-id");
             String curMid = mid.isFile() ? new String(Files.readAllBytes(mid.toPath()), StandardCharsets.UTF_8).trim() : "";
             if (curMid.length() != 32) {
-                writeText(mid, UUID.randomUUID().toString().replace("-", "") + "\n");
+                writeTextIfChanged(mid, UUID.randomUUID().toString().replace("-", "") + "\n");
                 try { Os.chmod(mid.getPath(), 0644); } catch (Throwable ignored) {}
             }
-            if ("archarm".equals(distroId)) {
-                File lc = new File(etc, "locale.conf");
-                String curLc = lc.isFile() ? new String(Files.readAllBytes(lc.toPath()), StandardCharsets.UTF_8).trim() : "";
-                if (curLc.isEmpty() || "LANG=C".equals(curLc)) {
-                    writeText(lc, "LANG=" + DesktopLogic.DEFAULT_LANG + "\n");
-                    try { Os.chmod(lc.getPath(), 0644); } catch (Throwable ignored) {}
-                }
+            File fontsDir = new File(etc, "fonts");
+            if (!isSymlink(fontsDir)) {
+                fontsDir.mkdirs();
+                writeTextIfChanged(new File(fontsDir, "lgd-fonts.conf"), DEFAULT_FONTS_CONF_XML);
             }
+            syncDbusSessionConf(rootfs, etc);
         } catch (Throwable ignored) {}
+    }
+
+    private static void syncDbusSessionConf(File rootfs, File etc) throws IOException {
+        File src = null;
+        for (String cand : DBUS_CONF_CANDIDATES) {
+            File f = AppCatalog.resolveGuestPath(rootfs, cand);
+            if (f != null && f.isFile()) { src = f; break; }
+        }
+        if (src == null) return;
+        String raw = new String(Files.readAllBytes(src.toPath()), StandardCharsets.UTF_8);
+        String stripped = MirrorLogic.stripDbusSelfInclude(raw);
+        if (stripped.isEmpty()) return;
+        File dbusDir = new File(etc, "dbus-1");
+        if (isSymlink(dbusDir)) {
+            try { Os.remove(dbusDir.getPath()); } catch (Throwable ignored) {}
+        }
+        dbusDir.mkdirs();
+        File dst = new File(dbusDir, "session.conf");
+        if (isSymlink(dst)) {
+            try { Os.remove(dst.getPath()); } catch (Throwable ignored) {}
+        }
+        writeTextIfChanged(dst, stripped);
+        try { Os.chmod(dst.getPath(), 0644); } catch (Throwable ignored) {}
     }
 
     private static void syncGuestCompat(boolean disableGlycinSandbox, boolean disableAppSandbox, File rootfs) {
@@ -503,13 +481,10 @@ final class Distro {
             profDir.mkdirs();
             File pf = new File(profDir, "lgd-compat.sh");
             String body = DesktopLogic.buildCompatProfile(disableGlycinSandbox, disableAppSandbox);
-            if (!body.isEmpty()) {
-                writeText(pf, body);
-            } else {
-                pf.delete();
-            }
+            if (!body.isEmpty()) writeTextIfChanged(pf, body);
+            else pf.delete();
             /* Only activates when PortalBridge placed /run/user/0/bin/xdg-open for an instance with dbus-daemon. */
-            writeText(new File(profDir, "lgd-portal.sh"),
+            writeTextIfChanged(new File(profDir, "lgd-portal.sh"),
                 "if [ -x /run/user/0/bin/xdg-open ]; then\n"
                 + "  case \":${PATH:-}:\" in\n"
                 + "    *:/run/user/0/bin:*) ;;\n"
@@ -524,71 +499,20 @@ final class Distro {
     static void syncPackageMirrors(Context ctx, Instance inst) {
         if (inst == null) return;
         File rootfs = inst.rootfsDir();
-        String distroId = inst.distroId;
         boolean manual = isManualMirror(ctx, inst);
         MirrorLogic.MirrorSpec m = effectiveMirror(ctx, inst);
         try {
-            if ("alpine".equals(distroId) || "nix".equals(distroId)) {
-                if (!manual) {
-                    File repo = new File(rootfs, "etc/apk/repositories");
-                    String base = MirrorLogic.alpineBase(m);
-                    if (repo.getParentFile() != null) repo.getParentFile().mkdirs();
-                    writeText(repo, base + "/v3.21/main\n" + base + "/v3.21/community\n");
-                }
+            if (!manual) {
+                File nixDir = new File(rootfs, "etc/nix");
+                nixDir.mkdirs();
+                writeTextIfChanged(new File(nixDir, "nix.conf"), MirrorLogic.buildNixConf(m));
             }
-            if ("nix".equals(distroId)) {
-                if (!manual) {
-                    String sub = MirrorLogic.nixSubstituters(m);
-                    File nixDir = new File(rootfs, "etc/nix");
-                    nixDir.mkdirs();
-                    writeText(new File(nixDir, "nix.conf"),
-                        "experimental-features = nix-command flakes\n" +
-                        "sandbox = false\n" +
-                        "filter-syscalls = false\n" +
-                        "build-users-group =\n" +
-                        "auto-optimise-store = false\n" +
-                        "connect-timeout = 5\n" +
-                        "substituters = " + sub + "\n" +
-                        "trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=\n");
-                }
-                File profDir = new File(rootfs, "etc/profile.d");
-                profDir.mkdirs();
-                new File(profDir, "zz-archdroid-nix.sh").delete();
-                writeText(new File(profDir, "zz-lgd-nix.sh"),
-                    "export NIX_REMOTE=\n" +
-                    "export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n" +
-                    "export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n" +
-                    "export GC_NPROCS=\"${GC_NPROCS:-$(nproc 2>/dev/null || echo 1)}\"\n" +
-                    "export PATH=\"/root/.nix-profile/bin:/nix/var/nix/profiles/default/bin:$PATH\"\n");
-                File bashrc = new File(rootfs, "root/.bashrc");
-                if (!bashrc.exists()) {
-                    writeText(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[nix:\\w]# '\n");
-                }
-            } else if ("archarm".equals(distroId) || new File(rootfs, "etc/pacman.conf").isFile()) {
-                if ("archarm".equals(distroId) && !manual) {
-                    File ml = new File(rootfs, "etc/pacman.d/mirrorlist");
-                    if (ml.getParentFile() != null) ml.getParentFile().mkdirs();
-                    writeText(ml, MirrorLogic.archarmMirrorlist(m));
-                }
-                String block = MirrorLogic.buildPacmanManagedBlock(m, inst.archlinuxcn);
-                patchPacmanConf(new File(rootfs, "etc/pacman.conf"), block);
-            } else if ("ubuntu".equals(distroId)) {
-                if (!manual) {
-                    boolean arm = "arm64-v8a".equals(deviceAbi());
-                    String uri = MirrorLogic.ubuntuPkgBase(m, arm);
-                    File deb822 = new File(rootfs, "etc/apt/sources.list.d/ubuntu.sources");
-                    if (deb822.getParentFile() != null) deb822.getParentFile().mkdirs();
-                    String aptUri = uri.replace("https://", "http://");
-                    writeText(deb822,
-                        "Types: deb\n" +
-                        "URIs: " + aptUri + "\n" +
-                        "Suites: noble noble-updates noble-security\n" +
-                        "Components: main universe restricted multiverse\n" +
-                        "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n");
-                    File aptConf = new File(rootfs, "etc/apt/apt.conf.d/99lgd");
-                    if (aptConf.getParentFile() != null) aptConf.getParentFile().mkdirs();
-                    writeText(aptConf, "APT::Sandbox::User \"root\";\n");
-                }
+            File profDir = new File(rootfs, "etc/profile.d");
+            profDir.mkdirs();
+            writeTextIfChanged(new File(profDir, "zz-lgd-nix.sh"), NIX_PROFILE_SH);
+            File bashrc = new File(rootfs, "root/.bashrc");
+            if (!bashrc.exists()) {
+                writeTextIfChanged(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[nix:\\w]# '\n");
             }
         } catch (Throwable ignored) {}
     }
@@ -596,19 +520,18 @@ final class Distro {
     private static void syncGuestProxy(String p, File rootfs) {
         File profDir = new File(rootfs, "etc/profile.d");
         profDir.mkdirs();
-        new File(profDir, "archdroid-proxy.sh").delete();
         File pf = new File(profDir, "lgd-proxy.sh");
         try {
             if (p == null || p.isEmpty()) {
                 pf.delete();
             } else {
                 String url = DesktopLogic.shQuote(p.contains("://") ? p : ("http://" + p));
-                writeText(pf,
-                    "export http_proxy=" + url + "\n" +
-                    "export https_proxy=" + url + "\n" +
-                    "export HTTP_PROXY=" + url + "\n" +
-                    "export HTTPS_PROXY=" + url + "\n" +
-                    "export NO_PROXY='127.0.0.1,localhost'\n");
+                writeTextIfChanged(pf,
+                    "export http_proxy=" + url + "\n"
+                    + "export https_proxy=" + url + "\n"
+                    + "export HTTP_PROXY=" + url + "\n"
+                    + "export HTTPS_PROXY=" + url + "\n"
+                    + "export NO_PROXY='127.0.0.1,localhost'\n");
             }
         } catch (Throwable ignored) {}
     }
@@ -617,11 +540,11 @@ final class Distro {
         try {
             File profDir = new File(rootfs, "etc/profile.d");
             profDir.mkdirs();
-            /* Sorts before Arch's locale.sh so LANG is set ahead of locale.sh's [ -z "$LANG" ] fallback. */
+            /* Sorts after Alpine's 20locale.sh so LANG overrides the default C.UTF-8. */
             File pf = new File(profDir, "lgd-locale.sh");
             String body = DesktopLogic.buildLocaleProfile(lang);
             if (!body.isEmpty()) {
-                writeText(pf, body);
+                writeTextIfChanged(pf, body);
                 try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
             } else {
                 pf.delete();
@@ -632,28 +555,36 @@ final class Distro {
     private static void syncGuestGpu(String icd, boolean zink, File rootfs) {
         File profDir = new File(rootfs, "etc/profile.d");
         profDir.mkdirs();
-        new File(profDir, "archdroid-gpu.sh").delete();
         File pf = new File(profDir, "lgd-gpu.sh");
         try {
             if (icd == null || icd.isEmpty()) {
                 pf.delete();
                 return;
             }
-            String q = DesktopLogic.shQuote(icd);
             StringBuilder sb = new StringBuilder();
-            sb.append("export VK_DRIVER_FILES=").append(q).append('\n');
+            sb.append("export VK_DRIVER_FILES=").append(DesktopLogic.shQuote(icd)).append('\n');
             if (zink) {
+                File eglVendor = AppCatalog.resolveGuestPath(rootfs, EGL_MESA_VENDOR);
+                if (eglVendor != null && eglVendor.isFile()) {
+                    sb.append("export __EGL_VENDOR_LIBRARY_FILENAMES=\"${__EGL_VENDOR_LIBRARY_FILENAMES:-")
+                        .append(EGL_MESA_VENDOR).append("}\"\n");
+                }
+                File driDir = AppCatalog.resolveGuestPath(rootfs, DRI_DRIVERS_DIR);
+                if (driDir != null && driDir.isDirectory()) {
+                    sb.append("export LIBGL_DRIVERS_PATH=\"${LIBGL_DRIVERS_PATH:-")
+                        .append(DRI_DRIVERS_DIR).append("}\"\n");
+                }
                 sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
                 sb.append("export GALLIUM_DRIVER=zink\n");
-                sb.append("if [ -r ").append(DesktopLogic.ZINK_SHIM_GUEST)
-                    .append(" ] && { [ -e /lib/ld-linux-aarch64.so.1 ] || [ -e /lib64/ld-linux-x86-64.so.2 ]; }; then\n")
+                /* libzinkkopper.so passes through transparently on musl, so it is safe to export globally. */
+                sb.append("if [ -r ").append(DesktopLogic.ZINK_SHIM_GUEST).append(" ]; then\n")
                     .append("  case \":${LD_PRELOAD:-}:\" in\n")
                     .append("    *:").append(DesktopLogic.ZINK_SHIM_GUEST).append(":*) ;;\n")
                     .append("    *) export LD_PRELOAD=\"").append(DesktopLogic.ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
                     .append("  esac\n")
                     .append("fi\n");
             }
-            writeText(pf, sb.toString());
+            writeTextIfChanged(pf, sb.toString());
         } catch (Throwable ignored) {}
     }
 
@@ -678,8 +609,10 @@ final class Distro {
             File etc = new File(rootfs, "etc");
             etc.mkdirs();
             File rc = new File(etc, "resolv.conf");
-            try { Os.remove(rc.getPath()); } catch (Throwable ignored) {}
-            writeText(rc, sb.toString());
+            if (isSymlink(rc)) {
+                try { Os.remove(rc.getPath()); } catch (Throwable ignored) {}
+            }
+            writeTextIfChanged(rc, sb.toString());
         } catch (Throwable ignored) {}
     }
 
@@ -725,7 +658,7 @@ final class Distro {
     private interface DlProgress { void onBytes(long done, long total); }
 
     private static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
-                                                            String accept, Consumer<HttpURLConnection> onConn) throws IOException {
+                                                            String accept) throws IOException {
         String cur = MirrorLogic.normalizeUrl(urlStr);
         if (cur.isEmpty()) throw new IOException("不支持的 URL（仅支持 http/https）");
         String ua = effectiveUserAgent(ctx);
@@ -739,7 +672,6 @@ final class Distro {
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", accept);
             conn.setRequestProperty("Accept-Language", lang);
-            if (onConn != null) onConn.accept(conn);
             int code;
             try {
                 code = conn.getResponseCode();
@@ -772,27 +704,9 @@ final class Distro {
         throw new IOException("Too many redirects");
     }
 
-    static String httpGetString(Context ctx, String urlStr, Proxy proxy, int maxBytes,
-                                Consumer<HttpURLConnection> onConn) throws IOException {
-        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, ACCEPT_JSON, onConn);
-        try (InputStream in = new BufferedInputStream(conn.getInputStream(), 16384)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                int keep = Math.min(n, maxBytes - out.size());
-                if (keep > 0) out.write(buf, 0, keep);
-                if (out.size() >= maxBytes) break;
-            }
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
-        } finally {
-            conn.disconnect();
-        }
-    }
-
     private static void downloadWithRedirects(Context ctx, String urlStr, File dest,
                                               Proxy proxy, DlProgress cb) throws IOException {
-        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, ACCEPT_BROWSER, null);
+        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, ACCEPT_BROWSER);
         long total = conn.getContentLengthLong();
         try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
              OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), 65536)) {
@@ -837,34 +751,22 @@ final class Distro {
         if (rc != 0) throw new IOException("bootstrap exit " + rc + ": " + tail.toString().trim());
     }
 
-    private static void patchPacmanConf(File conf, String managedBlock) {
-        if (!conf.isFile()) return;
+    private static boolean isSymlink(File f) {
         try {
-            String text = new String(Files.readAllBytes(conf.toPath()), StandardCharsets.UTF_8);
-            StringBuilder out = new StringBuilder(text.length() + 32);
-            boolean hasDisableSandbox = false;
-            for (String line : text.split("\n", -1)) {
-                String t = line.trim();
-                if (t.equals("DisableSandbox")) hasDisableSandbox = true;
-                if (t.startsWith("DownloadUser") || t.equals("CheckSpace")) {
-                    out.append('#').append(line).append('\n');
-                } else {
-                    out.append(line).append('\n');
-                }
-            }
-            if (!text.endsWith("\n") && out.length() > 0) out.setLength(out.length() - 1);
-            String res = out.toString();
-            if (!hasDisableSandbox) {
-                res = res.replaceFirst("(?m)^\\[options\\]$", "[options]\nDisableSandbox");
-            }
-            res = MirrorLogic.applyManagedBlock(res, managedBlock);
-            if (!res.equals(text)) writeText(conf, res);
-        } catch (Throwable ignored) {}
+            return OsConstants.S_ISLNK(Os.lstat(f.getPath()).st_mode);
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
-    private static void writeText(File f, String content) throws IOException {
+    private static void writeTextIfChanged(File f, String content) throws IOException {
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        if (f.isFile() && f.length() == bytes.length) {
+            byte[] cur = Files.readAllBytes(f.toPath());
+            if (java.util.Arrays.equals(cur, bytes)) return;
+        }
         try (FileOutputStream fos = new FileOutputStream(f)) {
-            fos.write(content.getBytes(StandardCharsets.UTF_8));
+            fos.write(bytes);
         }
     }
 }

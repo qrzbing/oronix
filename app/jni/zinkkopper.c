@@ -1,6 +1,8 @@
 /*
- * Minimal zero-DT_NEEDED LD_PRELOAD shim for glibc Linux guests running Mesa Zink
+ * Minimal zero-DT_NEEDED LD_PRELOAD shim for Linux guests running Mesa Zink
  * on unrooted Android (where /dev/dri/renderD128 is blocked by SELinux).
+ * On musl guests (where dlvsym is absent), acts as a transparent passthrough
+ * by resolving dlsym/getenv directly from libc.musl via dl_iterate_phdr.
  *
  * 1. Mesa's eglInitialize() clears disp->Options.Zink after DRM init fails, dropping
  *    back to wl_shm CPU readback instead of Kopper Vulkan WSI. Returning "1" for
@@ -52,12 +54,15 @@ struct dl_phdr_info {
     uint16_t dlpi_phnum;
 };
 
-extern void *dlvsym(void *handle, const char *symbol, const char *version);
+__attribute__((weak)) extern void *dlvsym(void *handle, const char *symbol, const char *version);
 extern int dladdr(const void *addr, Dl_info *info);
 extern int dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *), void *data);
 extern int mprotect(void *addr, size_t len, int prot);
 extern unsigned long getauxval(unsigned long type);
 extern int access(const char *path, int mode);
+
+void *dlsym(void *handle, const char *symbol);
+char *getenv(const char *name);
 
 #define RTLD_DEFAULT ((void *)0)
 #define RTLD_NEXT    ((void *)-1)
@@ -68,6 +73,7 @@ extern int access(const char *path, int mode);
 #define PT_GNU_RELRO 0x6474e552U
 #define DT_NULL      0
 #define DT_PLTRELSZ  2
+#define DT_HASH      4
 #define DT_STRTAB    5
 #define DT_SYMTAB    6
 #define DT_RELA      7
@@ -75,6 +81,7 @@ extern int access(const char *path, int mode);
 #define DT_SONAME    14
 #define DT_PLTREL    20
 #define DT_JMPREL    23
+#define DT_GNU_HASH  0x6ffffef5L
 #define EGL_EXTENSIONS 0x3055
 
 static char *(*g_real_getenv)(const char *);
@@ -112,16 +119,139 @@ static int is_ptr_reloc(uint32_t rtype) {
 #endif
 }
 
+static uintptr_t dyn_ptr(uint64_t base, uint64_t val) {
+    if (!val) return 0;
+    return (uintptr_t)(val < base ? base + val : val);
+}
+
+static uint32_t elf_hash(const char *s) {
+    uint32_t h = 0, g;
+    for (; *s; s++) {
+        h = (h << 4) + (unsigned char)*s;
+        g = h & 0xf0000000U;
+        if (g) h ^= g >> 24;
+        h &= ~g;
+    }
+    return h;
+}
+
+static uint32_t gnu_hash(const char *s) {
+    uint32_t h = 5381U;
+    for (; *s; s++) h = (h << 5) + h + (unsigned char)*s;
+    return h;
+}
+
+static void *lookup_dyn_sym(uint64_t base, const Elf64_Dyn *dyn, const char *name) {
+    const Elf64_Sym *symtab = NULL;
+    const char *strtab = NULL;
+    const uint32_t *sysv = NULL, *gnu = NULL;
+    for (; dyn->d_tag != DT_NULL; dyn++) {
+        if (dyn->d_tag == DT_SYMTAB) symtab = (const Elf64_Sym *)dyn_ptr(base, dyn->d_val);
+        else if (dyn->d_tag == DT_STRTAB) strtab = (const char *)dyn_ptr(base, dyn->d_val);
+        else if (dyn->d_tag == DT_HASH) sysv = (const uint32_t *)dyn_ptr(base, dyn->d_val);
+        else if (dyn->d_tag == DT_GNU_HASH) gnu = (const uint32_t *)dyn_ptr(base, dyn->d_val);
+    }
+    if (!symtab || !strtab) return NULL;
+    if (sysv && sysv[0] > 0 && sysv[1] > 0) {
+        const uint32_t *buckets = sysv + 2, *chains = buckets + sysv[0];
+        for (uint32_t i = buckets[elf_hash(name) % sysv[0]]; i && i < sysv[1]; i = chains[i]) {
+            if (symtab[i].st_shndx != 0 && streq(strtab + symtab[i].st_name, name)) {
+                return (void *)(uintptr_t)(base + symtab[i].st_value);
+            }
+        }
+    } else if (gnu && gnu[0] > 0 && gnu[2] > 0) {
+        const uint64_t *bloom = (const uint64_t *)(gnu + 4);
+        const uint32_t *buckets = (const uint32_t *)(bloom + gnu[2]);
+        const uint32_t *chains = buckets + gnu[0];
+        uint32_t h = gnu_hash(name), symoff = gnu[1], i = buckets[h % gnu[0]];
+        if (i < symoff) return NULL;
+        for (;; i++) {
+            uint32_t c = chains[i - symoff];
+            if ((c | 1U) == (h | 1U) && symtab[i].st_shndx != 0 && streq(strtab + symtab[i].st_name, name)) {
+                return (void *)(uintptr_t)(base + symtab[i].st_value);
+            }
+            if (c & 1U) break;
+        }
+    }
+    return NULL;
+}
+
+struct libc_syms {
+    uint64_t self_base;
+    void *dlsym_fn, *getenv_fn, *fb_dlsym, *fb_getenv;
+};
+
+static int resolve_nonglibc_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    struct libc_syms *st = (struct libc_syms *)data;
+    if (st->self_base && info->dlpi_addr == st->self_base) return 0;
+    const Elf64_Dyn *dyn = NULL;
+    for (uint16_t i = 0; i < info->dlpi_phnum; i++) {
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+            dyn = (const Elf64_Dyn *)(uintptr_t)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+            break;
+        }
+    }
+    if (!dyn) return 0;
+    const char *strtab = NULL, *soname = NULL;
+    uint64_t soname_off = (uint64_t)-1;
+    for (const Elf64_Dyn *d = dyn; d->d_tag != DT_NULL; d++) {
+        if (d->d_tag == DT_STRTAB) strtab = (const char *)dyn_ptr(info->dlpi_addr, d->d_val);
+        else if (d->d_tag == DT_SONAME) soname_off = d->d_val;
+    }
+    if (strtab && soname_off != (uint64_t)-1) soname = strtab + soname_off;
+    void *ds = lookup_dyn_sym(info->dlpi_addr, dyn, "dlsym");
+    void *ge = lookup_dyn_sym(info->dlpi_addr, dyn, "getenv");
+    if (ds == (void *)dlsym) ds = NULL;
+    if (ge == (void *)getenv) ge = NULL;
+    if (has_sub(soname, "libc.musl-") || has_sub(info->dlpi_name, "ld-musl-")) {
+        if (ds) st->dlsym_fn = ds;
+        if (ge) st->getenv_fn = ge;
+        return (st->dlsym_fn && st->getenv_fn) ? 1 : 0;
+    }
+    if (!st->fb_dlsym && ds) st->fb_dlsym = ds;
+    if (!st->fb_getenv && ge) st->fb_getenv = ge;
+    return 0;
+}
+
+static void resolve_nonglibc_syms(void) {
+    if (dlvsym) return;
+    if (__atomic_load_n(&g_real_dlsym, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_real_getenv, __ATOMIC_ACQUIRE)) return;
+    Dl_info self_di = {0};
+    struct libc_syms st = {0};
+    if (dladdr((void *)resolve_nonglibc_cb, &self_di)) {
+        st.self_base = (uint64_t)(uintptr_t)self_di.dli_fbase;
+    }
+    dl_iterate_phdr(resolve_nonglibc_cb, &st);
+    void *ds = st.dlsym_fn ? st.dlsym_fn : st.fb_dlsym;
+    void *ge = st.getenv_fn ? st.getenv_fn : st.fb_getenv;
+    if (ds) __atomic_store_n(&g_real_dlsym, (void *(*)(void *, const char *))ds, __ATOMIC_RELEASE);
+    if (ge) __atomic_store_n(&g_real_getenv, (char *(*)(const char *))ge, __ATOMIC_RELEASE);
+}
+
+__attribute__((constructor))
+static void zinkkopper_init(void) {
+    /* Resolve musl symbols eagerly before getenv/dlsym can be called from other constructors. */
+    resolve_nonglibc_syms();
+}
+
 static void *(*get_real_dlsym(void))(void *, const char *) {
     void *(*fn)(void *, const char *) = __atomic_load_n(&g_real_dlsym, __ATOMIC_ACQUIRE);
     if (!fn) {
-        fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.34");
+        void *(*dvs)(void *, const char *, const char *) = dlvsym;
+        if (dvs) {
+            fn = (void *(*)(void *, const char *))dvs(RTLD_NEXT, "dlsym", "GLIBC_2.34");
 #if defined(__aarch64__)
-        if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.17");
+            if (!fn) fn = (void *(*)(void *, const char *))dvs(RTLD_NEXT, "dlsym", "GLIBC_2.17");
 #elif defined(__x86_64__)
-        if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
+            if (!fn) fn = (void *(*)(void *, const char *))dvs(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
 #endif
-        if (fn) __atomic_store_n(&g_real_dlsym, fn, __ATOMIC_RELEASE);
+            if (fn) __atomic_store_n(&g_real_dlsym, fn, __ATOMIC_RELEASE);
+        } else {
+            resolve_nonglibc_syms();
+            fn = __atomic_load_n(&g_real_dlsym, __ATOMIC_ACQUIRE);
+        }
     }
     return fn;
 }
@@ -129,6 +259,10 @@ static void *(*get_real_dlsym(void))(void *, const char *) {
 static char *(*get_real_getenv(void))(const char *) {
     char *(*fn)(const char *) = __atomic_load_n(&g_real_getenv, __ATOMIC_ACQUIRE);
     if (!fn) {
+        if (!dlvsym) {
+            resolve_nonglibc_syms();
+            return __atomic_load_n(&g_real_getenv, __ATOMIC_ACQUIRE);
+        }
         void *(*ds)(void *, const char *) = get_real_dlsym();
         if (!ds) return NULL;
         fn = (char *(*)(const char *))ds(RTLD_NEXT, "getenv");
@@ -152,16 +286,12 @@ static char *egl_getenv(const char *name) {
     char *(*fn)(const char *) = __atomic_load_n(&g_def_getenv, __ATOMIC_ACQUIRE);
     if (!fn) fn = get_real_getenv();
     if (!fn) return NULL;
+    if (!dlvsym) return fn(name);
     char *val = fn(name);
     if (!val && name && name[0] == 'L' && streq(name, "LIBGL_ALWAYS_SOFTWARE") && zink_active(fn)) {
         return "1";
     }
     return val;
-}
-
-static uintptr_t dyn_ptr(uint64_t base, uint64_t val) {
-    if (!val) return 0;
-    return (uintptr_t)(val < base ? base + val : val);
 }
 
 struct soname_match {
@@ -359,7 +489,7 @@ __attribute__((visibility("default")))
 void *dlsym(void *handle, const char *symbol) {
     void *(*fn)(void *, const char *) = get_real_dlsym();
     if (!fn) return NULL;
-    if (handle == RTLD_NEXT || !symbol || symbol[0] != 'e') return fn(handle, symbol);
+    if (!dlvsym || handle == RTLD_NEXT || !symbol || symbol[0] != 'e') return fn(handle, symbol);
     void *p = fn(handle, symbol);
     if (!p) return NULL;
     if (streq(symbol, "eglGetProcAddress") && p != (void *)my_egl_gpa && need_egl_wrap() && is_sys_egl(p)) {
@@ -384,6 +514,7 @@ __attribute__((visibility("default")))
 char *getenv(const char *name) {
     char *(*fn)(const char *) = get_real_getenv();
     if (!fn) return NULL;
+    if (!dlvsym) return fn(name);
     char *val = fn(name);
     if (!val && name && name[0] == 'L' && streq(name, "LIBGL_ALWAYS_SOFTWARE") && zink_active(fn)) {
         Dl_info di = {0};

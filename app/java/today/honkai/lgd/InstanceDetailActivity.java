@@ -154,17 +154,13 @@ public final class InstanceDetailActivity extends Activity {
         appsHeader.setPadding(dp(4), 0, 0, 0);
         appHdr.addView(appsHeader, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        ImageView pkgBtn = UiKit.iconButton(this, p, R.drawable.ic_box, p.textPrimary, "软件包");
-        pkgBtn.setOnClickListener(v -> openPackages(inst.id));
-        if (PackagesActivity.detectBackend(inst.rootfsDir()) == null) pkgBtn.setVisibility(View.GONE);
         ImageView tuneBtn = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, "筛选");
         tuneBtn.setOnClickListener(this::showFilterMenu);
         ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, "刷新应用列表");
         refBtn.setOnClickListener(v -> scanApps(true));
         ImageView addAppBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "添加自定义应用");
         addAppBtn.setOnClickListener(v -> showAddCustomAppDialog(null));
-        appHdr.addView(pkgBtn);
-        appHdr.addView(tuneBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
+        appHdr.addView(tuneBtn);
         appHdr.addView(refBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         appHdr.addView(addAppBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         col.addView(appHdr, ahlp);
@@ -506,34 +502,22 @@ public final class InstanceDetailActivity extends Activity {
         startActivity(i);
     }
 
-    private void openPackages(String instId) {
-        Intent i = new Intent(this, PackagesActivity.class);
-        i.putExtra(PackagesActivity.EXTRA_INSTANCE_ID, instId);
-        startActivity(i);
-    }
-
     /* ======================== MENUS & DIALOGS ======================== */
 
     private void showOverflowMenu(View anchor) {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;
-        boolean hasPkg = PackagesActivity.detectBackend(inst.rootfsDir()) != null;
-        String syncKey = PackagesActivity.syncKeyFor(inst);
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, "打开终端");
-        if (hasPkg) pm.getMenu().add(0, 6, 1, "软件包管理");
-        pm.getMenu().add(0, 8, 2, "编辑配置文件");
-        if (!syncKey.isEmpty()) pm.getMenu().add(0, 7, 3, "同步更新软件源");
-        pm.getMenu().add(0, 2, 4, "查看日志");
-        pm.getMenu().add(0, 3, 5, "快捷方式权限设置");
-        pm.getMenu().add(0, 4, 6, "重置实例");
-        pm.getMenu().add(0, 5, 7, "删除实例");
+        pm.getMenu().add(0, 8, 1, "编辑配置文件");
+        pm.getMenu().add(0, 2, 2, "查看日志");
+        pm.getMenu().add(0, 3, 3, "快捷方式权限设置");
+        pm.getMenu().add(0, 4, 4, "重置实例");
+        pm.getMenu().add(0, 5, 5, "删除实例");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
-            else if (id == 6) openPackages(inst.id);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
-            else if (id == 7) PackagesActivity.launchSyncSources(this, inst, syncKey, null);
             else if (id == 2) {
                 Intent i = new Intent(this, LogActivity.class);
                 i.putExtra(LogActivity.EXTRA_INSTANCE_ID, inst.id);
@@ -812,12 +796,10 @@ public final class InstanceDetailActivity extends Activity {
         box.addView(fieldLabel("语言环境 LANG（留空则跟随全局：" + globalLangLbl + "）"));
         EditText langEt = new EditText(this);
         langEt.setSingleLine(true);
-        langEt.setHint("例如 zh_CN.UTF-8（Arch 需先执行 locale-gen）");
+        langEt.setHint("例如 zh_CN.UTF-8（中文需安装 glibcLocales）");
         if (inst.lang != null) langEt.setText(inst.lang);
         box.addView(langEt);
 
-        String syncKey = PackagesActivity.syncKeyFor(inst);
-        boolean isArch = "archarm".equals(syncKey);
         box.addView(fieldLabel("镜像源（此实例覆盖）"));
         List<String> mirrorIds = new ArrayList<>();
         List<String> mirrorLabels = new ArrayList<>();
@@ -841,18 +823,8 @@ public final class InstanceDetailActivity extends Activity {
         Spinner mirrorSpin = makeSpinner(mirrorLabels.toArray(new String[0]), mSel);
         box.addView(mirrorSpin);
 
-        CheckBox archCnCb = null;
-        if (isArch) {
-            archCnCb = new CheckBox(this);
-            archCnCb.setText("启用 [archlinuxcn] 中文社区源（跟随上方所选镜像）");
-            archCnCb.setChecked(inst.archlinuxcn);
-            LinearLayout.LayoutParams aclp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            aclp.topMargin = dp(6);
-            box.addView(archCnCb, aclp);
-        }
         AlertDialog[] dlgRef = new AlertDialog[1];
-        TextView cfgBtn = UiKit.text(this, "编辑配置文件 / 软件源（文本）", 13.5f, p.accentText, UiKit.SANS_MED);
+        TextView cfgBtn = UiKit.text(this, "编辑 Nix 配置文件（文本）", 13.5f, p.accentText, UiKit.SANS_MED);
         cfgBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
         cfgBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
         cfgBtn.setClickable(true);
@@ -913,15 +885,12 @@ public final class InstanceDetailActivity extends Activity {
         box.addView(sSpin);
 
         CheckBox frCb = new CheckBox(this);
-        frCb.setText("伪装 root 凭据（fake-root，apt/pacman 需要）");
+        frCb.setText("伪装 root 凭据（fake-root）");
         frCb.setChecked(inst.fakeRoot);
         box.addView(frCb);
 
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
-        CheckBox finalArchCnCb = archCnCb;
-        String oldMirror = inst.mirrorId != null ? inst.mirrorId : "";
-        boolean oldArchCn = inst.archlinuxcn;
         dlgRef[0] = new AlertDialog.Builder(this)
             .setTitle("实例设置")
             .setView(sv)
@@ -938,7 +907,6 @@ public final class InstanceDetailActivity extends Activity {
                 if (!langInvalid) inst.lang = lg.isEmpty() ? null : lg;
                 String selMirror = mirrorIds.get(mirrorSpin.getSelectedItemPosition());
                 inst.mirrorId = selMirror.isEmpty() ? null : selMirror;
-                if (finalArchCnCb != null) inst.archlinuxcn = finalArchCnCb.isChecked();
                 String bd = bindsEt.getText().toString();
                 inst.binds = bd.trim().isEmpty() ? null : bd;
                 String vk = vkEt.getText().toString().trim();
@@ -953,28 +921,13 @@ public final class InstanceDetailActivity extends Activity {
                 WaylandServer.refreshAppOverrides(inst);
                 refreshHero();
 
-                boolean srcChanged = !oldMirror.equals(selMirror) || oldArchCn != inst.archlinuxcn;
-                if (srcChanged && !syncKey.isEmpty()) {
-                    promptSyncSources(inst, syncKey, !oldArchCn && inst.archlinuxcn);
-                } else if (langInvalid) {
+                if (langInvalid) {
                     Toast.makeText(this, "已保存（语言环境格式无效，已保留原值）", Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(this, "已保存（挂载、shell 与语言变更需重启/重开会话生效）", Toast.LENGTH_SHORT).show();
                 }
             })
             .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void promptSyncSources(Instance inst, String syncKey, boolean justEnabledArchCn) {
-        String msg = justEnabledArchCn
-            ? "软件源配置已写入。是否立即在终端强制刷新索引并更新（同时按需初始化密钥环、安装 archlinuxcn-keyring）？\n\n若此前手动在 /etc/pacman.conf 追加过 [archlinuxcn]，建议删除重复项。"
-            : "软件源配置已写入。是否立即在终端强制刷新索引并更新软件源？";
-        new AlertDialog.Builder(this)
-            .setTitle("已保存软件源")
-            .setMessage(msg)
-            .setPositiveButton("立即更新", (d, w) -> PackagesActivity.launchSyncSources(this, inst, syncKey, null))
-            .setNegativeButton("稍后", null)
             .show();
     }
 

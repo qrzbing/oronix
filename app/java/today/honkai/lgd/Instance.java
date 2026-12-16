@@ -84,22 +84,21 @@ final class Instance {
 
     String id;
     String name;
-    String distroId;    /* alpine | ubuntu | archarm | nix | custom */
-    String imageId;     /* template id or cached image filename without .tar.gz */
+    String distroId = Distro.ID_NIX;
+    String imageId = Distro.ID_NIX;
     String rootfsPath;  /* absolute path inside app files dir */
-    String shell;       /* /bin/bash or /bin/sh */
+    String shell = "/bin/bash";
 
     /* Nullable overrides: null = inherit global default */
     String binds;
     String proxy;
     String lang;
     String vkIcd;
-    String mirrorId;    /* null = inherit global; "manual" = do not overwrite guest mirrors */
+    String mirrorId;    /* null = inherit global; "manual" = do not overwrite /etc/nix/nix.conf */
     Boolean zink;
     Boolean compatGlycin;
     Boolean compatSandbox;
     int scale120;       /* 0 = inherit system density */
-    boolean archlinuxcn;
     boolean fakeRoot = true;
 
     long cachedSizeBytes = -1L;
@@ -113,11 +112,7 @@ final class Instance {
     }
 
     String distroLabel() {
-        if ("alpine".equals(distroId)) return "Alpine Linux";
-        if ("ubuntu".equals(distroId)) return "Ubuntu 24.04";
-        if ("archarm".equals(distroId)) return "Arch Linux ARM";
-        if ("nix".equals(distroId)) return "Nix (Alpine)";
-        return "Custom Linux";
+        return "Nix";
     }
 
     String[] effectiveBinds(Context ctx) {
@@ -139,8 +134,10 @@ final class Instance {
         String custom = (vkIcd != null ? vkIcd : Distro.getVkIcd(ctx)).trim();
         if (!custom.isEmpty()) return custom;
         File rf = rootfsDir();
-        if (rf.isDirectory() && new File(rf, Distro.DEFAULT_VK_ICD.substring(1)).isFile()) {
-            return Distro.DEFAULT_VK_ICD;
+        if (!rf.isDirectory()) return "";
+        for (String cand : new String[]{ Distro.DEFAULT_VK_ICD, Distro.FALLBACK_VK_ICD }) {
+            File f = AppCatalog.resolveGuestPath(rf, cand);
+            if (f != null && f.isFile()) return cand;
         }
         return "";
     }
@@ -194,7 +191,6 @@ final class Instance {
         if (compatGlycin != null) o.put("compatGlycin", compatGlycin.booleanValue());
         if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
         if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
-        if (archlinuxcn) o.put("archlinuxcn", true);
         o.put("fakeRoot", fakeRoot);
         if (cachedSizeBytes >= 0) o.put("cachedSizeBytes", cachedSizeBytes);
         if (cachedAppCount >= 0) o.put("cachedAppCount", cachedAppCount);
@@ -237,7 +233,6 @@ final class Instance {
         if (o.has("compatGlycin") && !o.isNull("compatGlycin")) inst.compatGlycin = o.optBoolean("compatGlycin");
         if (o.has("compatSandbox") && !o.isNull("compatSandbox")) inst.compatSandbox = o.optBoolean("compatSandbox");
         inst.scale120 = DesktopLogic.clampScale120(o.optInt("scale120", 0));
-        inst.archlinuxcn = o.optBoolean("archlinuxcn", false);
         inst.fakeRoot = o.optBoolean("fakeRoot", true);
         inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);
         inst.cachedAppCount = o.optInt("cachedAppCount", -1);

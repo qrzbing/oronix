@@ -10,7 +10,6 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -79,7 +78,7 @@ public final class MirrorsActivity extends Activity {
         title.setPadding(dp(2), dp(8), 0, dp(2));
         col.addView(title);
 
-        TextView sub = UiKit.text(this, "用于系统镜像下载与 apk / apt / pacman / nix", 13.5f, p.textSecondary, UiKit.SANS);
+        TextView sub = UiKit.text(this, "用于 Nix 二进制缓存与引导环境下载", 13.5f, p.textSecondary, UiKit.SANS);
         sub.setPadding(dp(2), 0, 0, dp(8));
         col.addView(sub);
 
@@ -98,7 +97,7 @@ public final class MirrorsActivity extends Activity {
         LinearLayout custCard = groupedCard();
         if (custom.isEmpty()) {
             custCard.addView(UiKit.settingsRow(this, p, "添加自定义镜像源",
-                "支持统一根地址或按 Arch ARM / Ubuntu / Alpine / Nix 分别指定",
+                "支持统一根地址或单独指定 Nix 二进制缓存地址",
                 UiKit.chevron(this, p), v -> showMirrorDialog(null)));
         } else {
             for (int i = 0; i < custom.size(); i++) {
@@ -122,7 +121,7 @@ public final class MirrorsActivity extends Activity {
             if (on) syncAllAsync();
         });
         optCard.addView(UiKit.settingsRow(this, p, "启动时同步镜像源到实例",
-            "关闭后将保留你在容器内手动修改的 mirrorlist / sources / repositories / nix.conf",
+            "关闭后将保留你在容器内手动修改的 /etc/nix/nix.conf（额外配置建议写入 nix.local.conf）",
             syncSw, v -> syncSw.toggle()));
         optCard.addView(UiKit.hairline(this, p, 18));
 
@@ -132,19 +131,11 @@ public final class MirrorsActivity extends Activity {
             : ("自定义：" + customUa);
         optCard.addView(UiKit.settingsRow(this, p, "User-Agent", uaSub,
             UiKit.chevron(this, p), v -> showUserAgentDialog()));
-        optCard.addView(UiKit.hairline(this, p, 18));
-
-        String customAur = Distro.getCustomAurUrl(this);
-        String aurSub = customAur.isEmpty()
-            ? ("默认：" + MirrorLogic.DEFAULT_AUR_URL + "（国内高校无 AUR 镜像，预编译包请在实例设置开启 [archlinuxcn]）")
-            : ("自定义：" + customAur);
-        optCard.addView(UiKit.settingsRow(this, p, "AUR 根地址", aurSub,
-            UiKit.chevron(this, p), v -> showAurUrlDialog()));
         col.addView(optCard, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView note = UiKit.text(this,
-            "下载镜像与查询 AUR 会附带浏览器 User-Agent、Accept 与 Accept-Language（"
+            "下载请求会附带浏览器 User-Agent、Accept 与 Accept-Language（"
                 + MirrorLogic.buildAcceptLanguage(Locale.getDefault())
                 + "）请求头；若「设置 → HTTP 代理」留空，将自动跟随系统网络代理。",
             12f, p.textTertiary, UiKit.SANS);
@@ -180,7 +171,7 @@ public final class MirrorsActivity extends Activity {
         render();
         if (Distro.isSyncMirrorsEnabled(this)) {
             syncAllAsync();
-            Toast.makeText(this, "已切换为 " + m.name + "（请在实例中同步更新软件源）", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "已切换为 " + m.name + "（已同步到非手动实例的 nix.conf）", Toast.LENGTH_SHORT).show();
         } else {
             Toast.makeText(this, "已切换为 " + m.name + "（仅用于新下载）", Toast.LENGTH_SHORT).show();
         }
@@ -203,7 +194,7 @@ public final class MirrorsActivity extends Activity {
                 }
                 if (instChanged) InstanceStore.save(this);
                 if (m.id.equals(Distro.getMirror(this))) {
-                    Distro.setMirror(this, MirrorLogic.ID_NJU);
+                    Distro.setMirror(this, MirrorLogic.ID_TUNA);
                     if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
                 } else if (instChanged) {
                     syncAllAsync();
@@ -222,19 +213,7 @@ public final class MirrorsActivity extends Activity {
 
         EditText nameEt = addField(box, "名称", "例如：公司内网镜像", editing != null ? editing.name : "", false);
         EditText baseEt = addField(box, "通用镜像根地址（可选）", "https://mirrors.example.com", editing != null ? editing.baseUrl : "", true);
-        EditText archEt = addField(box, "Arch ARM 地址覆盖（留空用根地址/archlinuxarm）", "https://.../archlinuxarm", editing != null ? editing.archarm : "", true);
-        EditText uCdEt = addField(box, "Ubuntu 镜像地址覆盖（留空用根地址/ubuntu-cdimage/ubuntu-base）", "https://.../ubuntu-cdimage/ubuntu-base", editing != null ? editing.ubuntuCd : "", true);
-        EditText uPkgEt = addField(box, "Ubuntu 软件包地址覆盖（留空用根地址/ubuntu-ports 或 /ubuntu）", "https://.../ubuntu-ports", editing != null ? editing.ubuntuPkg : "", true);
-        EditText alpEt = addField(box, "Alpine 地址覆盖（留空用根地址/alpine）", "https://.../alpine", editing != null ? editing.alpine : "", true);
         EditText nixEt = addField(box, "Nix 缓存地址覆盖（留空用根地址/nix-channels/store）", "https://.../nix-channels/store", editing != null ? editing.nix : "", true);
-
-        CheckBox noNixCb = new CheckBox(this);
-        noNixCb.setText("该镜像不含 Nix 缓存（自动回退 cache.nixos.org）");
-        noNixCb.setChecked(editing != null && editing.noNix);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.topMargin = dp(8);
-        box.addView(noNixCb, clp);
 
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
@@ -250,11 +229,7 @@ public final class MirrorsActivity extends Activity {
                 Toast.makeText(this, "请输入镜像源名称", Toast.LENGTH_SHORT).show();
                 return;
             }
-            String[] raws = {
-                baseEt.getText().toString(), archEt.getText().toString(),
-                uCdEt.getText().toString(), uPkgEt.getText().toString(),
-                alpEt.getText().toString(), nixEt.getText().toString()
-            };
+            String[] raws = { baseEt.getText().toString(), nixEt.getText().toString() };
             String[] norms = new String[raws.length];
             for (int i = 0; i < raws.length; i++) {
                 String t = raws[i].trim();
@@ -267,10 +242,10 @@ public final class MirrorsActivity extends Activity {
             }
             List<MirrorLogic.MirrorSpec> list = Distro.getCustomMirrors(this);
             String id = editing != null ? editing.id : uniqueCustomId(list, name);
-            MirrorLogic.MirrorSpec spec = new MirrorLogic.MirrorSpec(
-                id, name, norms[0], norms[1], norms[2], norms[3], norms[4], norms[5], noNixCb.isChecked(), false);
+            String alpine = editing != null ? editing.alpine : "";
+            MirrorLogic.MirrorSpec spec = new MirrorLogic.MirrorSpec(id, name, norms[0], alpine, norms[1], false);
             if (!spec.hasAnyUrl()) {
-                Toast.makeText(this, "请至少填写通用根地址或任一发行版地址", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "请至少填写通用根地址或 Nix 缓存地址", Toast.LENGTH_SHORT).show();
                 return;
             }
             if (editing != null) {
@@ -285,44 +260,6 @@ public final class MirrorsActivity extends Activity {
                 Distro.setMirror(this, spec.id);
                 if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
             }
-            dlg.dismiss();
-            render();
-        }));
-        dlg.show();
-    }
-
-    private void showAurUrlDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
-        EditText et = addField(box, "AUR 根地址（用于 RPC 搜索与 git clone）",
-            MirrorLogic.DEFAULT_AUR_URL, Distro.getCustomAurUrl(this), true);
-        TextView tip = UiKit.text(this,
-            "提示：国内高校镜像站目前不提供 AUR 官方 RPC 镜像；此处仅适合填写自建反代地址。如需免编译常用包，请到 Arch 实例设置中开启 [archlinuxcn]。",
-            12f, p.textTertiary, UiKit.SANS);
-        tip.setPadding(0, dp(8), 0, 0);
-        box.addView(tip);
-        AlertDialog dlg = new AlertDialog.Builder(this)
-            .setTitle("AUR 根地址")
-            .setView(box)
-            .setPositiveButton("保存", null)
-            .setNeutralButton("恢复默认", (d, w) -> { Distro.setAurUrl(this, ""); render(); })
-            .setNegativeButton("取消", null)
-            .create();
-        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String raw = et.getText().toString().trim();
-            if (raw.isEmpty()) {
-                Distro.setAurUrl(this, "");
-                dlg.dismiss();
-                render();
-                return;
-            }
-            String norm = MirrorLogic.normalizeUrl(raw);
-            if (norm.isEmpty()) {
-                Toast.makeText(this, "地址无效（仅支持 http:// 或 https://，且不能含空格/引号/#）", Toast.LENGTH_LONG).show();
-                return;
-            }
-            Distro.setAurUrl(this, norm);
             dlg.dismiss();
             render();
         }));

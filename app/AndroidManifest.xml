@@ -53,12 +53,6 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".PackagesActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize|stateHidden"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
-
-        <activity
             android:name=".MirrorsActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden"

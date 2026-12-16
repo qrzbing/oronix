@@ -19,23 +19,19 @@ import android.system.StructUtsname;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
 public final class MainActivity extends Activity {
-    private static final int REQ_IMPORT_TAR = 301;
     private static final int REQ_NOTIF = 302;
     private static final String STATE_TAB = "active_tab";
 
@@ -46,15 +42,15 @@ public final class MainActivity extends Activity {
     private ImageView topAddBtn;
     private ScrollView scrollView;
     private FrameLayout scrollHost;
-    private final LinearLayout[] navItems = new LinearLayout[3];
-    private final ImageView[] navIcons = new ImageView[3];
-    private final TextView[] navLabels = new TextView[3];
+    private final LinearLayout[] navItems = new LinearLayout[2];
+    private final ImageView[] navIcons = new ImageView[2];
+    private final TextView[] navLabels = new TextView[2];
     private final Runnable stateListener = this::renderCurrentTab;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (savedInstanceState != null) activeTab = savedInstanceState.getInt(STATE_TAB, 0);
+        if (savedInstanceState != null) activeTab = Math.min(1, Math.max(0, savedInstanceState.getInt(STATE_TAB, 0)));
         p = UiKit.applyThemeAndBars(this);
         lastCols = UiKit.gridColumns(this);
 
@@ -74,10 +70,7 @@ public final class MainActivity extends Activity {
         topAddBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "新建");
         FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END | Gravity.CENTER_VERTICAL);
         alp.setMarginEnd(dp(10));
-        topAddBtn.setOnClickListener(v -> {
-            if (activeTab == 0) showCreateInstanceDialog(null);
-            else if (activeTab == 1) showImportImageDialog();
-        });
+        topAddBtn.setOnClickListener(v -> showCreateInstanceDialog());
         topBar.addView(topAddBtn, alp);
 
         root.addView(topBar, new LinearLayout.LayoutParams(
@@ -103,8 +96,8 @@ public final class MainActivity extends Activity {
         navRow.setOrientation(LinearLayout.HORIZONTAL);
         navRow.setGravity(Gravity.CENTER_VERTICAL);
         navRow.setMinimumHeight(dp(58));
-        String[] labels = { "主页", "镜像", "设置" };
-        for (int i = 0; i < 3; i++) {
+        String[] labels = { "主页", "设置" };
+        for (int i = 0; i < 2; i++) {
             int idx = i;
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
@@ -183,9 +176,9 @@ public final class MainActivity extends Activity {
 
     private void selectTab(int idx) {
         activeTab = idx;
-        int[] offIcons = { R.drawable.ic_home, R.drawable.ic_layers, R.drawable.ic_settings };
-        int[] onIcons = { R.drawable.ic_home_filled, R.drawable.ic_layers_filled, R.drawable.ic_settings_filled };
-        for (int i = 0; i < 3; i++) {
+        int[] offIcons = { R.drawable.ic_home, R.drawable.ic_settings };
+        int[] onIcons = { R.drawable.ic_home_filled, R.drawable.ic_settings_filled };
+        for (int i = 0; i < 2; i++) {
             boolean sel = i == idx;
             navIcons[i].setImageResource(sel ? onIcons[i] : offIcons[i]);
             navIcons[i].setImageTintList(ColorStateList.valueOf(sel ? p.textPrimary : p.textTertiary));
@@ -194,9 +187,6 @@ public final class MainActivity extends Activity {
         }
         if (idx == 0) {
             topTitle.setText("LGD");
-            topAddBtn.setVisibility(View.VISIBLE);
-        } else if (idx == 1) {
-            topTitle.setText("镜像");
             topAddBtn.setVisibility(View.VISIBLE);
         } else {
             topTitle.setText("设置");
@@ -209,7 +199,6 @@ public final class MainActivity extends Activity {
     private void renderCurrentTab() {
         scrollHost.removeAllViews();
         if (activeTab == 0) scrollHost.addView(buildHomeTab());
-        else if (activeTab == 1) scrollHost.addView(buildImagesTab());
         else scrollHost.addView(buildSettingsTab());
     }
 
@@ -238,7 +227,7 @@ public final class MainActivity extends Activity {
         banner.addView(bannerInner, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
         banner.setClickable(true);
-        banner.setOnClickListener(v -> selectTab(2));
+        banner.setOnClickListener(v -> selectTab(1));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = dp(4);
@@ -259,19 +248,19 @@ public final class MainActivity extends Activity {
             iv.setImageTintList(ColorStateList.valueOf(p.textTertiary));
             empty.addView(iv, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
-            TextView et = UiKit.text(this, "暂无 Linux 实例", 16f, p.textPrimary, UiKit.SANS_BOLD);
+            TextView et = UiKit.text(this, "暂无 Nix 实例", 16f, p.textPrimary, UiKit.SANS_BOLD);
             et.setGravity(Gravity.CENTER);
             et.setPadding(0, dp(12), 0, dp(4));
             empty.addView(et);
 
-            TextView es = UiKit.text(this, "支持 Arch Linux ARM、Ubuntu、Alpine、Nix 及自定义 rootfs，支持多实例并存。",
+            TextView es = UiKit.text(this, "基于 Nix 的免 Root Linux GUI 运行环境，支持多实例并存。",
                 13f, p.textSecondary, UiKit.SANS);
             es.setGravity(Gravity.CENTER);
             es.setPadding(0, 0, 0, dp(18));
             empty.addView(es);
 
             LinearLayout add = UiKit.tonalButton(this, "创建实例", R.drawable.ic_add, p.accentSoft, p.accentText, p.accentPressed);
-            add.setOnClickListener(v -> showCreateInstanceDialog(null));
+            add.setOnClickListener(v -> showCreateInstanceDialog());
             empty.addView(add);
 
             col.addView(empty, new LinearLayout.LayoutParams(
@@ -299,7 +288,7 @@ public final class MainActivity extends Activity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
-        FrameLayout badge = UiKit.distroBadge(this, p, inst.distroId, 48);
+        FrameLayout badge = UiKit.nixBadge(this, p, 48);
         top.addView(badge, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout info = new LinearLayout(this);
@@ -371,132 +360,7 @@ public final class MainActivity extends Activity {
         startActivity(i);
     }
 
-    /* ======================== TAB 1: IMAGES ======================== */
-
-    private View buildImagesTab() {
-        LinearLayout col = UiKit.centeredColumn(this, false);
-
-        /* Runtime Card */
-        LinearLayout rtCard = new LinearLayout(this);
-        rtCard.setOrientation(LinearLayout.VERTICAL);
-        rtCard.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        UiKit.clipRounded(rtCard, dp(20));
-
-        rtCard.addView(imageRow(R.drawable.ic_box, 0xFF22A055, "lkernel 运行时",
-            "免 Root ELF64 加载器 · seccomp · " + Distro.deviceAbi(),
-            UiKit.pill(this, "已内置", p.surfaceMuted, p.textSecondary, 0, 28, 12f, 999f), null));
-        rtCard.addView(UiKit.hairline(this, p, 56));
-        boolean wlOn = WaylandServer.isRunning();
-        rtCard.addView(imageRow(R.drawable.ic_gpu, p.accent, "Wayland 合成器",
-            WaylandServer.gpuStatusLabel(this),
-            UiKit.pill(this, wlOn ? "运行中" : "空闲",
-                wlOn ? p.greenPill : p.surfaceMuted, wlOn ? p.greenPillText : p.textSecondary, 0, 28, 12f, 999f),
-            null));
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.topMargin = dp(4);
-        col.addView(rtCard, rlp);
-
-        /* Host Kernel */
-        col.addView(UiKit.sectionHeader(this, p, "宿主内核"));
-        StructUtsname uts = Os.uname();
-        int totalInst = InstanceStore.list(this).size();
-        LinearLayout kCard = new LinearLayout(this);
-        kCard.setOrientation(LinearLayout.VERTICAL);
-        kCard.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        kCard.addView(imageRow(R.drawable.ic_chip, p.textSecondary,
-            uts.sysname + " " + shortKernel(uts.release),
-            uts.release + " · " + uts.machine + " · API " + Build.VERSION.SDK_INT,
-            UiKit.pill(this, totalInst + " 个实例使用", p.accentSoft, p.accentText, 0, 26, 11.5f, 999f),
-            null));
-        col.addView(kCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* Mirror Source */
-        col.addView(UiKit.sectionHeader(this, p, "镜像源"));
-        MirrorLogic.MirrorSpec curMirror = Distro.activeMirror(this);
-        LinearLayout mCard = groupedCard();
-        mCard.addView(UiKit.settingsRow(this, p, curMirror.name, MirrorLogic.subtitle(curMirror),
-            UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
-        col.addView(mCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* System Images */
-        col.addView(UiKit.sectionHeader(this, p, "系统镜像"));
-        LinearLayout imgCard = new LinearLayout(this);
-        imgCard.setOrientation(LinearLayout.VERTICAL);
-        imgCard.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        UiKit.clipRounded(imgCard, dp(20));
-
-        List<Distro> images = Distro.allImages(this);
-        for (int i = 0; i < images.size(); i++) {
-            Distro d = images.get(i);
-            if (i > 0) imgCard.addView(UiKit.hairline(this, p, 56));
-            boolean cached = Distro.isCached(this, d.id);
-            int used = InstanceStore.countUsingImage(this, d.id);
-            String sizeStr = cached
-                ? ("已缓存 · " + InstanceStore.formatBytes(Distro.cachedTar(this, d.id).length()))
-                : ("在线模板 · " + d.sizeHint);
-            String sub = d.label + " · " + Distro.deviceAbi() + " · " + sizeStr;
-
-            LinearLayout trailing = new LinearLayout(this);
-            trailing.setOrientation(LinearLayout.HORIZONTAL);
-            trailing.setGravity(Gravity.CENTER_VERTICAL);
-            if (used > 0) {
-                trailing.addView(UiKit.pill(this, used + " 个实例使用", p.accentSoft, p.accentText, 0, 26, 11.5f, 999f));
-            }
-            ImageView plus = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "创建实例");
-            plus.setOnClickListener(v -> showCreateInstanceDialog(d));
-            trailing.addView(plus, UiKit.lpWrap(this, 4, 0, 0, 0));
-
-            imgCard.addView(imageRow(R.drawable.ic_stack, p.textSecondary, d.id, sub, trailing,
-                v -> showImageActionsDialog(d, cached)));
-        }
-        col.addView(imgCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return col;
-    }
-
-    private View imageRow(int iconRes, int iconTint, String title, String subtitle,
-                          View trailing, View.OnClickListener onClick) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(16), dp(14), dp(12), dp(14));
-        if (onClick != null) {
-            row.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 0));
-            row.setClickable(true);
-            row.setFocusable(true);
-            row.setOnClickListener(onClick);
-        }
-        ImageView iv = new ImageView(this);
-        iv.setImageResource(iconRes);
-        iv.setImageTintList(ColorStateList.valueOf(iconTint));
-        row.addView(iv, new LinearLayout.LayoutParams(dp(24), dp(24)));
-
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        TextView t = UiKit.text(this, title, 15.5f, p.textPrimary, UiKit.SANS_BOLD);
-        texts.addView(t);
-        TextView s = UiKit.text(this, subtitle, 12.5f, p.textSecondary, UiKit.SANS);
-        s.setPadding(0, dp(2), 0, 0);
-        texts.addView(s);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.setMarginStart(dp(16));
-        tlp.setMarginEnd(dp(8));
-        row.addView(texts, tlp);
-
-        if (trailing != null) row.addView(trailing);
-        return row;
-    }
-
-    private static String shortKernel(String rel) {
-        if (rel == null) return "";
-        int dash = rel.indexOf('-');
-        return dash > 0 ? rel.substring(0, dash) : rel;
-    }
-
-    /* ======================== TAB 2: SETTINGS ======================== */
+    /* ======================== TAB 1: SETTINGS ======================== */
 
     private View buildSettingsTab() {
         LinearLayout col = UiKit.centeredColumn(this, false);
@@ -545,13 +409,13 @@ public final class MainActivity extends Activity {
         col.addView(UiKit.sectionHeader(this, p, "默认配置"));
         LinearLayout defCard = groupedCard();
         defCard.addView(UiKit.settingsRow(this, p, "镜像源",
-            Distro.mirrorLabel(this) + "（下载与 apk/apt/pacman/nix）",
+            Distro.mirrorLabel(this) + "（Nix 二进制缓存与引导源）",
             UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
         defCard.addView(UiKit.hairline(this, p, 18));
         String proxy = Distro.getProxy(this);
         defCard.addView(UiKit.settingsRow(this, p, "HTTP 代理",
             proxy.isEmpty() ? "跟随系统代理（留空）" : proxy,
-            UiKit.chevron(this, p), v -> editSingleText("HTTP 代理", "例如 192.168.31.2:7890（留空直连）", proxy, val -> {
+            UiKit.chevron(this, p), v -> editSingleText("HTTP 代理", "例如 127.0.0.1:7890（留空跟随系统）", proxy, val -> {
                 Distro.setProxy(this, val);
                 Distro.syncAllInstalled(this);
                 renderCurrentTab();
@@ -559,8 +423,7 @@ public final class MainActivity extends Activity {
         defCard.addView(UiKit.hairline(this, p, 18));
         String lang = Distro.getLang(this);
         defCard.addView(UiKit.settingsRow(this, p, "语言环境 (LANG)",
-            lang.isEmpty() ? ("默认 " + DesktopLogic.DEFAULT_LANG + "（留空保留实例 /etc/locale.conf）")
-                : (lang + "（Arch 非 C.UTF-8 需先执行 locale-gen）"),
+            lang.isEmpty() ? ("默认 " + DesktopLogic.DEFAULT_LANG + "（中文需安装 glibcLocales）") : lang,
             UiKit.chevron(this, p), v -> editSingleText("语言环境 (LANG)",
                 "例如 zh_CN.UTF-8（留空默认 C.UTF-8）", lang, val -> {
                     String clean = DesktopLogic.sanitizeLang(val);
@@ -600,6 +463,11 @@ public final class MainActivity extends Activity {
         defCard.addView(UiKit.settingsRow(this, p, "启用 Zink (OpenGL / GLES)",
             "通过 Vulkan Turnip + Kopper 垫片硬件加速 OpenGL 应用",
             zinkSw, v -> zinkSw.toggle()));
+        defCard.addView(UiKit.hairline(this, p, 18));
+        boolean bsCached = Distro.isBootstrapCached(this);
+        defCard.addView(UiKit.settingsRow(this, p, "引导环境缓存",
+            bsCached ? ("已缓存 · " + InstanceStore.formatBytes(Distro.cachedBootstrapTar(this).length())) : "未下载（创建实例时自动获取）",
+            UiKit.chevron(this, p), v -> showBootstrapCacheDialog(bsCached)));
         col.addView(defCard, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -616,6 +484,12 @@ public final class MainActivity extends Activity {
         svcCard.addView(UiKit.settingsRow(this, p, "图形与运行时",
             WaylandServer.gpuStatusLabel(this),
             UiKit.text(this, "lkernel", 13.5f, p.textSecondary, UiKit.SANS_MED),
+            null));
+        svcCard.addView(UiKit.hairline(this, p, 18));
+        StructUtsname uts = Os.uname();
+        svcCard.addView(UiKit.settingsRow(this, p, "宿主内核",
+            uts.release + " · " + uts.machine + " · API " + Build.VERSION.SDK_INT,
+            UiKit.text(this, uts.sysname, 13.5f, p.textSecondary, UiKit.SANS_MED),
             null));
         svcCard.addView(UiKit.hairline(this, p, 18));
         svcCard.addView(UiKit.settingsRow(this, p, "重启 Wayland 服务",
@@ -750,153 +624,37 @@ public final class MainActivity extends Activity {
             .show();
     }
 
-    private void showCreateInstanceDialog(Distro preselected) {
-        List<Distro> images = Distro.allImages(this);
-        if (images.isEmpty()) {
+    private void showCreateInstanceDialog() {
+        if (!Distro.isSupportedAbi()) {
             Toast.makeText(this, "当前 CPU 架构不受支持: " + Distro.deviceAbi(), Toast.LENGTH_LONG).show();
             return;
         }
-        LinearLayout box = dialogBox();
-
-        TextView l1 = UiKit.text(this, "系统镜像", 13f, p.textSecondary, UiKit.SANS_MED);
-        box.addView(l1);
-        Spinner spin = new Spinner(this);
-        List<String> labels = new ArrayList<>();
-        int selIdx = 0;
-        for (int i = 0; i < images.size(); i++) {
-            Distro d = images.get(i);
-            boolean cached = Distro.isCached(this, d.id);
-            labels.add(d.label + (cached ? "（已缓存）" : "（" + d.sizeHint + "）"));
-            if (preselected != null && preselected.id.equals(d.id)) selIdx = i;
-        }
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spin.setAdapter(adapter);
-        spin.setSelection(selIdx);
-        box.addView(spin);
-
-        TextView l2 = UiKit.text(this, "实例名称", 13f, p.textSecondary, UiKit.SANS_MED);
-        l2.setPadding(0, dp(12), 0, 0);
-        box.addView(l2);
-        EditText nameEt = new EditText(this);
-        nameEt.setSingleLine(true);
-        nameEt.setHint(images.get(selIdx).label);
-        box.addView(nameEt);
-
-        TextView l3 = UiKit.text(this, "自定义 .tar.gz URL（可选，覆盖内置镜像源）", 13f, p.textSecondary, UiKit.SANS_MED);
-        l3.setPadding(0, dp(12), 0, 0);
-        box.addView(l3);
-        EditText urlEt = new EditText(this);
-        urlEt.setSingleLine(true);
-        urlEt.setHint("https://.../rootfs.tar.gz");
-        box.addView(urlEt);
-
-        new AlertDialog.Builder(this)
-            .setTitle("创建实例")
-            .setView(box)
-            .setPositiveButton("创建", (d, w) -> {
-                Distro chosen = images.get(Math.max(0, spin.getSelectedItemPosition()));
-                String name = nameEt.getText().toString().trim();
-                String url = urlEt.getText().toString().trim();
-                runWithProgress("正在创建实例", listener -> {
-                    Distro.createInstance(getApplicationContext(), chosen, name, url, listener);
-                });
-            })
-            .setNegativeButton("取消", null)
-            .show();
+        editSingleText("创建 Nix 实例", "Nix", "", name -> {
+            runWithProgress("正在创建实例", listener -> {
+                Distro.createInstance(getApplicationContext(), name, listener);
+            });
+        });
     }
 
-    private void showImageActionsDialog(Distro d, boolean cached) {
+    private void showBootstrapCacheDialog(boolean cached) {
         List<String> opts = new ArrayList<>();
-        opts.add("从此镜像创建实例");
-        if (d.builtin) opts.add(cached ? "重新下载镜像缓存" : "仅下载镜像缓存");
-        if (cached && !"nix".equals(d.id)) opts.add("删除缓存包");
+        opts.add(cached ? "重新下载引导环境缓存" : "下载引导环境缓存");
+        if (cached) opts.add("删除缓存");
         new AlertDialog.Builder(this)
-            .setTitle(d.label)
-            .setItems(opts.toArray(new String[0]), (dlg, which) -> {
-                String choice = opts.get(which);
-                if (choice.startsWith("从此镜像")) {
-                    showCreateInstanceDialog(d);
-                } else if (choice.contains("下载")) {
-                    runWithProgress("下载 " + d.label, l -> {
-                        Distro.ensureImageTar(getApplicationContext(), d, "", true, l);
+            .setTitle("引导环境缓存")
+            .setItems(opts.toArray(new String[0]), (d, which) -> {
+                if (which == 0) {
+                    runWithProgress("下载引导环境", l -> {
+                        Distro.ensureBootstrapTar(getApplicationContext(), true, l);
                         l.onStage("下载完成", 100);
                     });
-                } else if (choice.contains("删除")) {
-                    Distro.deleteCached(this, d.id);
+                } else {
+                    Distro.deleteBootstrapCache(this);
                     renderCurrentTab();
                     Toast.makeText(this, "已删除缓存", Toast.LENGTH_SHORT).show();
                 }
             })
             .show();
-    }
-
-    @SuppressWarnings("deprecation")
-    private void showImportImageDialog() {
-        String[] opts = { "从本地选择 .tar.gz 文件", "通过 URL 下载自定义镜像" };
-        new AlertDialog.Builder(this)
-            .setTitle("添加镜像")
-            .setItems(opts, (d, which) -> {
-                if (which == 0) {
-                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    i.addCategory(Intent.CATEGORY_OPENABLE);
-                    i.setType("*/*");
-                    try { startActivityForResult(i, REQ_IMPORT_TAR); }
-                    catch (Throwable t) { Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show(); }
-                } else {
-                    LinearLayout box = dialogBox();
-                    EditText idEt = new EditText(this);
-                    idEt.setSingleLine(true);
-                    idEt.setHint("镜像名称（例如 debian-sid）");
-                    box.addView(idEt);
-                    EditText urlEt = new EditText(this);
-                    urlEt.setSingleLine(true);
-                    urlEt.setHint("https://.../rootfs.tar.gz");
-                    box.addView(urlEt);
-                    new AlertDialog.Builder(this)
-                        .setTitle("下载自定义镜像")
-                        .setView(box)
-                        .setPositiveButton("下载", (d2, w) -> {
-                            String slug = InstanceStore.sanitizeId(idEt.getText().toString());
-                            if (slug.isEmpty() || Distro.findTemplate(slug) != null) {
-                                slug = "custom-" + (slug.isEmpty() ? (System.currentTimeMillis() % 10000) : slug);
-                            }
-                            String url = urlEt.getText().toString().trim();
-                            if (url.isEmpty()) return;
-                            Distro custom = new Distro(slug, slug, "/bin/sh", "", false);
-                            runWithProgress("下载 " + slug, l -> {
-                                Distro.ensureImageTar(getApplicationContext(), custom, url, true, l);
-                                l.onStage("下载完成", 100);
-                            });
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
-                }
-            })
-            .show();
-    }
-
-    @Override
-    protected void onActivityResult(int req, int res, Intent data) {
-        super.onActivityResult(req, res, data);
-        if (req == REQ_IMPORT_TAR && res == RESULT_OK && data != null && data.getData() != null) {
-            Uri uri = data.getData();
-            String last = uri.getLastPathSegment();
-            String guess = "custom";
-            if (last != null) {
-                int sl = last.lastIndexOf('/');
-                if (sl >= 0) last = last.substring(sl + 1);
-                if (last.endsWith(".tar.gz")) last = last.substring(0, last.length() - 7);
-                else if (last.endsWith(".tgz")) last = last.substring(0, last.length() - 4);
-                String s = InstanceStore.sanitizeId(last);
-                if (!s.isEmpty()) guess = s;
-            }
-            String finalGuess = guess;
-            editSingleText("为导入的镜像命名", "例如 debian", finalGuess, name -> {
-                String id = name.isEmpty() ? finalGuess : name;
-                runWithProgress("导入镜像", l -> Distro.importImageUri(getApplicationContext(), uri, id, l));
-            });
-        }
     }
 
     @Override

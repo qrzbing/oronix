@@ -326,33 +326,12 @@ final class UiKit {
         return v;
     }
 
-    static FrameLayout distroBadge(Context ctx, Palette p, String distroId, int sizeDp) {
-        int bg, fg;
-        String glyph;
-        if ("archarm".equals(distroId)) {
-            bg = p.dark ? 0xFF132D3F : 0xFFE0F2FE;
-            fg = p.dark ? 0xFF38BDF8 : 0xFF0284C7;
-            glyph = "A";
-        } else if ("ubuntu".equals(distroId)) {
-            bg = p.dark ? 0xFF3B2214 : 0xFFFFEDD5;
-            fg = p.dark ? 0xFFFB923C : 0xFFEA580C;
-            glyph = "U";
-        } else if ("alpine".equals(distroId)) {
-            bg = p.dark ? 0xFF1D2448 : 0xFFE0E7FF;
-            fg = p.dark ? 0xFF818CF8 : 0xFF4338CA;
-            glyph = "Al";
-        } else if ("nix".equals(distroId)) {
-            bg = p.dark ? 0xFF2B1F48 : 0xFFEDE9FE;
-            fg = p.dark ? 0xFFA78BFA : 0xFF7C3AED;
-            glyph = "λ";
-        } else {
-            bg = p.surfaceMuted;
-            fg = p.textSecondary;
-            glyph = "L";
-        }
+    static FrameLayout nixBadge(Context ctx, Palette p, int sizeDp) {
+        int bg = p.dark ? 0xFF2B1F48 : 0xFFEDE9FE;
+        int fg = p.dark ? 0xFFA78BFA : 0xFF7C3AED;
         FrameLayout box = new FrameLayout(ctx);
         box.setBackground(roundRect(ctx, bg, sizeDp * 0.28f));
-        TextView tv = text(ctx, glyph, glyph.length() == 1 ? sizeDp * 0.42f : sizeDp * 0.34f, fg, SANS_BOLD);
+        TextView tv = text(ctx, "λ", sizeDp * 0.42f, fg, SANS_BOLD);
         tv.setGravity(Gravity.CENTER);
         box.addView(tv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return box;

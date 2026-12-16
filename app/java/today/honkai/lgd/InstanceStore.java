@@ -16,6 +16,8 @@ import org.json.JSONObject;
 final class InstanceStore {
     private static final Object LOCK = new Object();
     private static List<Instance> cache;
+    /* Keep non-Nix entries intact in instances.json so switching back or retaining legacy data never loses them. */
+    private static final List<JSONObject> PRESERVED_OTHER = new ArrayList<>();
 
     private static File storeFile(Context ctx) {
         return new File(ctx.getApplicationContext().getFilesDir(), "instances.json");
@@ -80,19 +82,18 @@ final class InstanceStore {
         }
     }
 
-    static int countUsingImage(Context ctx, String imageId) {
-        int n = 0;
-        for (Instance i : list(ctx)) {
-            if (imageId.equals(i.imageId) || imageId.equals(i.distroId)) n++;
-        }
-        return n;
-    }
-
     static String uniqueId(Context ctx, String desired) {
         String base = sanitizeId(desired);
-        if (base.isEmpty()) base = "linux";
+        if (base.isEmpty()) base = "nix";
         Set<String> used = new HashSet<>();
-        for (Instance i : list(ctx)) used.add(i.id);
+        synchronized (LOCK) {
+            if (cache == null) cache = loadAndMigrate(ctx.getApplicationContext());
+            for (Instance i : cache) used.add(i.id);
+            for (JSONObject o : PRESERVED_OTHER) {
+                String oid = o.optString("id", "");
+                if (!oid.isEmpty()) used.add(oid);
+            }
+        }
         if (!used.contains(base)) return base;
         for (int n = 2; n < 1000; n++) {
             String cand = base + "-" + n;
@@ -133,6 +134,7 @@ final class InstanceStore {
 
     private static List<Instance> loadAndMigrate(Context ctx) {
         List<Instance> list = new ArrayList<>();
+        PRESERVED_OTHER.clear();
         Set<String> knownPaths = new HashSet<>();
         Set<String> knownIds = new HashSet<>();
         boolean dirty = false;
@@ -145,6 +147,15 @@ final class InstanceStore {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue;
+                    String did = o.optString("distroId", "");
+                    if (!Distro.ID_NIX.equals(did)) {
+                        PRESERVED_OTHER.add(o);
+                        String oid = o.optString("id", "");
+                        String op = o.optString("rootfsPath", "");
+                        if (!oid.isEmpty()) knownIds.add(oid);
+                        if (!op.isEmpty()) knownPaths.add(op);
+                        continue;
+                    }
                     Instance inst = Instance.fromJson(o);
                     if (inst.id.isEmpty() || inst.rootfsPath.isEmpty()) continue;
                     if (!inst.rootfsDir().isDirectory()) { dirty = true; continue; }
@@ -155,35 +166,32 @@ final class InstanceStore {
             } catch (Throwable ignored) {}
         }
 
-        /* Non-destructive migration of legacy files/distros/<id> directories */
+        /* Non-destructive migration of legacy files/distros/nix directory */
         File legacyDir = new File(ctx.getFilesDir(), "distros");
         File[] children = legacyDir.isDirectory() ? legacyDir.listFiles() : null;
         if (children != null) {
             for (File dir : children) {
                 if (!dir.isDirectory()) continue;
+                String dirName = dir.getName();
+                boolean isNix = Distro.ID_NIX.equals(dirName) || new File(dir, "nix/var/nix").isDirectory();
+                if (!isNix) continue;
                 String abs = dir.getAbsolutePath();
                 if (knownPaths.contains(abs)) continue;
-                boolean looksValid = new File(dir, ".archdroid_ready").isFile()
-                    || new File(dir, "etc").isDirectory()
-                    || new File(dir, "usr").isDirectory()
-                    || new File(dir, "bin").isDirectory();
-                if (!looksValid) continue;
+                if (!new File(dir, "etc").isDirectory() && !new File(dir, "bin").isDirectory()) continue;
 
-                String dirName = dir.getName();
                 String id = sanitizeId(dirName);
-                if (id.isEmpty()) id = "linux";
+                if (id.isEmpty()) id = "nix";
                 String finalId = id;
                 int suffix = 2;
                 while (knownIds.contains(finalId)) finalId = id + "-" + (suffix++);
 
-                Distro tpl = Distro.findTemplate(dirName);
                 Instance inst = new Instance();
                 inst.id = finalId;
-                inst.distroId = tpl != null ? tpl.id : "custom";
-                inst.imageId = inst.distroId;
-                inst.name = tpl != null ? tpl.label : dirName;
+                inst.distroId = Distro.ID_NIX;
+                inst.imageId = Distro.ID_NIX;
+                inst.name = Distro.ID_NIX.equals(dirName) ? "Nix" : dirName;
                 inst.rootfsPath = abs;
-                inst.shell = detectShell(dir, tpl != null ? tpl.shell : "/bin/sh");
+                inst.shell = detectShell(dir, "/bin/bash");
                 list.add(inst);
                 knownIds.add(finalId);
                 knownPaths.add(abs);
@@ -202,6 +210,7 @@ final class InstanceStore {
         try {
             JSONArray arr = new JSONArray();
             for (Instance i : cache) arr.put(i.toJson());
+            for (JSONObject o : PRESERVED_OTHER) arr.put(o);
             File f = storeFile(ctx);
             File tmp = new File(f.getParentFile(), "instances.json.tmp");
             if (f.getParentFile() != null) f.getParentFile().mkdirs();
