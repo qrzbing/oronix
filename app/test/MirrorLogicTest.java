@@ -127,6 +127,27 @@ public final class MirrorLogicTest {
             && rtCmd.contains("path:/etc/lgd/flake#fonts-conf")
             && rtCmd.contains("/nix/var/nix/gcroots/lgd/nix-2"), "runtime install command");
 
+        /* 8. Nix channel URL, primary substituter, and ABI->system mapping */
+        check(MirrorLogic.nixChannelUrl(nju, "nixos-unstable")
+            .equals("https://mirrors.nju.edu.cn/nix-channels/nixos-unstable"), "nju channel url");
+        check(MirrorLogic.nixChannelUrl(off, "nixos-unstable")
+            .equals("https://channels.nixos.org/nixos-unstable"), "official channel url");
+        MirrorLogic.MirrorSpec storeOnly = new MirrorLogic.MirrorSpec(
+            "custom-s", "S", "", "", "https://mirror.example.org/nix-channels/store?priority=7", false);
+        check(MirrorLogic.nixChannelUrl(storeOnly, "nixos-unstable")
+            .equals("https://mirror.example.org/nix-channels/nixos-unstable"), "derives channel from /store");
+        MirrorLogic.MirrorSpec cacheOnly = new MirrorLogic.MirrorSpec(
+            "custom-c", "C", "", "", "https://attic.example.org/main", false);
+        check(MirrorLogic.nixChannelUrl(cacheOnly, "nixos-unstable")
+            .equals("https://channels.nixos.org/nixos-unstable"), "falls back to official channel");
+        check(MirrorLogic.nixPrimarySubstituter(nju)
+            .equals("https://mirrors.nju.edu.cn/nix-channels/store?priority=10"), "nju primary substituter");
+        check(MirrorLogic.nixPrimarySubstituter(off).isEmpty(), "official has no separate primary");
+        check(MirrorLogic.nixPrimarySubstituter(offDup).isEmpty(), "official custom has no separate primary");
+        check("aarch64-linux".equals(MirrorLogic.nixSystemForAbi("arm64-v8a")), "arm64 abi");
+        check("x86_64-linux".equals(MirrorLogic.nixSystemForAbi("x86_64")), "x86_64 abi");
+        check(MirrorLogic.nixSystemForAbi("armeabi-v7a") == null, "32-bit abi rejected");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }

@@ -1,0 +1,224 @@
+package today.honkai.lgd;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Standalone host unit test for NixStoreLogic (no Android/JUnit dependencies). */
+public final class NixStoreLogicTest {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAIL: " + msg);
+    }
+
+    private static ByteArrayInputStream bytes(String s) {
+        return new ByteArrayInputStream(s.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static void main(String[] args) throws Exception {
+        /* 1. Default rev/narHash match bundled app/assets/nix/flake.lock */
+        Path lockPath = Path.of("app/assets/nix/flake.lock");
+        if (Files.isRegularFile(lockPath)) {
+            String lock = Files.readString(lockPath, StandardCharsets.UTF_8);
+            check(lock.contains("\"" + NixStoreLogic.DEFAULT_REV + "\""), "DEFAULT_REV matches flake.lock");
+            check(lock.contains("\"" + NixStoreLogic.DEFAULT_NAR_HASH + "\""), "DEFAULT_NAR_HASH matches flake.lock");
+        }
+
+        /* 2. Validation & SourceState flakeRef encoding */
+        check(NixStoreLogic.isValidSourceId("nixos-unstable"), "valid sourceId");
+        check(!NixStoreLogic.isValidSourceId("../bad"), "rejects traversal sourceId");
+        check(!NixStoreLogic.isValidSourceId("Bad"), "rejects uppercase sourceId");
+        check(NixStoreLogic.parseGitRevision("  39B5F66B5E5B20CCD09F8BB68DFB44126068FE94\n")
+            .equals(NixStoreLogic.DEFAULT_REV), "normalizes git-revision");
+        check(NixStoreLogic.parseGitRevision("<html>error</html>").isEmpty(), "rejects html rev");
+        check(NixStoreLogic.isValidNarHash(NixStoreLogic.DEFAULT_NAR_HASH), "valid narHash");
+        check(NixStoreLogic.isValidNarHash("sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc="), "valid narHash with +");
+        check(!NixStoreLogic.isValidNarHash("md5-abc"), "rejects non-sha256");
+        check(NixStoreLogic.isValidStorePath(NixStoreLogic.DEFAULT_STORE_PATH), "valid storePath");
+        check(!NixStoreLogic.isValidStorePath("/nix/store/abc/sub"), "rejects nested storePath");
+        check(NixStoreLogic.isValidAttr("aroccPackages.\"0-unstable-2026-04-02\""), "allows quoted attr segment");
+        check(!NixStoreLogic.isValidAttr("foo#bar"), "rejects # in attr");
+        check(!NixStoreLogic.isValidAttr("foo bar"), "rejects space in attr");
+        check(!NixStoreLogic.isValidAttr("foo\nbar"), "rejects newline in attr");
+
+        NixStoreLogic.SourceState def = NixStoreLogic.SourceState.defaultFor("nixos-unstable");
+        check(def.flakeRef(true).equals(
+            "path:/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source?narHash=sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A%3D"),
+            "default flakeRef prefers local path when present");
+        check(def.flakeRef(false).equals(
+            "github:NixOS/nixpkgs/39b5f66b5e5b20ccd09f8bb68dfb44126068fe94?narHash=sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A%3D"),
+            "default flakeRef falls back to github when absent");
+        NixStoreLogic.SourceState unpacked = new NixStoreLogic.SourceState(
+            "nixos-unstable", "0bb827230bb827230bb827230bb827230bb82723",
+            "sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=",
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixpkgs-0bb82723", 1234L);
+        check(unpacked.flakeRef(true).contains("narHash=sha256-HdEanAha7Eka0V3X9gimwgH%2BrRwNQfgO/2MKego1Xoc%3D"),
+            "encodes + and = in narHash");
+        check(unpacked.flakeRef(false).isEmpty(), "non-default missing storePath requires refresh");
+
+        /* 3. Streaming packages.json trimmer */
+        String sampleJson = "{\n"
+            + "  \"version\": 2,\n"
+            + "  \"ignored\": [1, {\"nested\": \"a\\\"b\\\\c\"}, true, null],\n"
+            + "  \"packages\": {\n"
+            + "    \"foot\": {\"pname\":\"foot\",\"version\":\"1.28.0\",\"meta\":{\"description\":\"Fast\\tWayland\\nterminal \\u2014 \\ud83d\\ude80\",\"unfree\":false,\"broken\":false,\"platforms\":[\"x86_64-linux\",\"aarch64-linux\"]}},\n"
+            + "    \"vscode\": {\"pname\":\"vscode\",\"version\":\"1.150.0\",\"meta\":{\"description\":\"Code editor 中文\",\"unfree\":true,\"available\":false,\"unsupported\":true,\"platforms\":[\"aarch64-linux\"]}},\n"
+            + "    \"wpsoffice\": {\"pname\":\"wpsoffice\",\"version\":\"11.1\",\"meta\":{\"description\":\"Office\",\"unfree\":true,\"platforms\":[\"x86_64-linux\"]}},\n"
+            + "    \"noplat\": {\"pname\":\"noplat\",\"version\":\"1.0\",\"meta\":{\"description\":\"No platforms\"}},\n"
+            + "    \"emptyplat\": {\"pname\":\"emptyplat\",\"version\":\"1.0\",\"meta\":{\"platforms\":[]}},\n"
+            + "    \"objplat\": {\"pname\":\"objplat\",\"version\":\"1.0\",\"meta\":{\"platforms\":[{\"kernel\":{\"name\":\"linux\"}}]}},\n"
+            + "    \"brokenpkg\": {\"pname\":\"brokenpkg\",\"version\":\"1.0\",\"meta\":{\"broken\":true,\"platforms\":[\"aarch64-linux\"]}},\n"
+            + "    \"aroccPackages.\\\"0-dev\\\"\": {\"pname\":\"arocc\",\"version\":\"0\",\"meta\":{\"platforms\":[\"aarch64-linux\"]}}\n"
+            + "  }\n"
+            + "}\n";
+        ByteArrayOutputStream tsvOut = new ByteArrayOutputStream();
+        int[] lastProg = { -1 };
+        int written = NixStoreLogic.trimPackagesJson(bytes(sampleJson), tsvOut, "aarch64-linux", n -> lastProg[0] = n);
+        String tsv = tsvOut.toString(StandardCharsets.UTF_8);
+        check(written == 4 && lastProg[0] == 4, "writes 4 matching aarch64 packages, got " + written + ":\n" + tsv);
+        check(tsv.contains("foot\tfoot\t1.28.0\t0\tFast Wayland terminal \u2014 \uD83D\uDE80\n"),
+            "escapes, surrogate pair, and TSV sanitization");
+        check(tsv.contains("vscode\tvscode\t1.150.0\t1\tCode editor 中文\n"),
+            "keeps unfree even when available=false/unsupported=true");
+        check(tsv.contains("noplat\tnoplat\t1.0\t0\tNo platforms\n"), "keeps missing platforms");
+        check(tsv.contains("aroccPackages.\"0-dev\"\tarocc\t0\t0\t\n"), "keeps quoted attr");
+        check(!tsv.contains("wpsoffice") && !tsv.contains("emptyplat") && !tsv.contains("objplat") && !tsv.contains("brokenpkg"),
+            "filters x86-only, empty/object platforms, and broken");
+
+        boolean failed = false;
+        try {
+            NixStoreLogic.trimPackagesJson(bytes("{\"version\":2}"), new ByteArrayOutputStream(), "aarch64-linux", null);
+        } catch (IOException e) { failed = true; }
+        check(failed, "rejects JSON without packages");
+        failed = false;
+        try {
+            NixStoreLogic.trimPackagesJson(bytes("{\"packages\":{\"a\":{\"pname\":\"a"), new ByteArrayOutputStream(), "aarch64-linux", null);
+        } catch (IOException e) { failed = true; }
+        check(failed, "rejects truncated JSON");
+
+        /* 4. TSV search & ranking */
+        String idx = ""
+            + "desc-hit\tdesc-hit\t1\t0\tA super foot terminal helper\n"
+            + "libfoot\tlibfoot\t1\t0\tLibrary\n"
+            + "foot-themes\tfoot-themes\t1\t0\tThemes\n"
+            + "python3Packages.foot\tfoot\t0.1\t0\tPython wrapper\n"
+            + "foot\tfoot\t1.28.0\t0\tFast Wayland terminal\n"
+            + "kitty\tkitty\t0.51\t0\tGPU terminal emulator\n";
+        check(NixStoreLogic.countLines(bytes(idx)) == 6, "countLines");
+        NixStoreLogic.SearchResult sr = NixStoreLogic.searchIndex(bytes(idx), "FOOT", 20);
+        check(sr.totalMatches == 5 && sr.rows.size() == 5, "matches 5");
+        check(sr.rows.get(0).attr.equals("foot"), "tier 0 exact attr first");
+        check(sr.rows.get(1).attr.equals("python3Packages.foot"), "tier 1 exact pname second");
+        check(sr.rows.get(2).attr.equals("foot-themes"), "tier 2 prefix third");
+        check(sr.rows.get(3).attr.equals("libfoot"), "tier 3 substring fourth");
+        check(sr.rows.get(4).attr.equals("desc-hit"), "tier 4 desc fifth");
+
+        NixStoreLogic.SearchResult capped = NixStoreLogic.searchIndex(bytes(idx), "foot", 2);
+        check(capped.totalMatches == 5 && capped.rows.size() == 2 && capped.rows.get(0).attr.equals("foot"),
+            "cap preserves highest tiers and totalMatches");
+        NixStoreLogic.SearchResult multi = NixStoreLogic.searchIndex(bytes(idx), "wayland terminal", 10);
+        check(multi.rows.size() == 1 && multi.rows.get(0).attr.equals("foot"), "multi-token search");
+        check(NixStoreLogic.searchIndex(bytes(idx), "   ", 10).rows.isEmpty(), "empty query returns empty");
+
+        /* 5. CLI builders & dry-run parser */
+        String dryCmd = NixStoreLogic.buildDryRunCmd(def.flakeRef(true), "foot",
+            "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10", false);
+        check(dryCmd.contains("--dry-run --no-link --option flake-registry ''")
+            && dryCmd.contains("--option substituters 'https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10'")
+            && !dryCmd.contains("ALLOW_UNFREE"), "primary dry-run cmd");
+        String dryUnfree = NixStoreLogic.buildDryRunCmd(def.flakeRef(true), "unrar", null, true);
+        check(dryUnfree.contains("NIXPKGS_ALLOW_UNFREE=1") && dryUnfree.contains("--impure")
+            && !dryUnfree.contains("--option substituters"), "unfree fallback dry-run cmd");
+
+        String inst0 = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "hello", false, false,
+            "https://m.local/store?priority=10", false, "", "");
+        check(inst0.contains("nix build --max-jobs 0") && inst0.contains("nix profile install --max-jobs 0")
+            && !inst0.contains("--option fallback true")
+            && inst0.contains("/nix/var/nix/profiles/lgd/nix/profile")
+            && inst0.contains("LGD_STORE_PATH="), "zero-build install cmd");
+        String inst1 = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "unrar", true, true,
+            null, true, "unrar", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-unrar-7.0");
+        check(inst1.contains("nix build --max-jobs 1") && inst1.contains("NIXPKGS_ALLOW_UNFREE=1")
+            && inst1.contains("--option fallback true")
+            && inst1.contains("nix profile remove --profile \"$PROF\" 'unrar'"), "local-build upgrade cmd");
+
+        String pluralOut = "these 4 paths will be fetched (0.46 MiB download, 1.52 MiB unpacked):\n"
+            + "  /nix/store/7sqwgvr7lqp57k9nq6jkzynvydhdxrjp-fcft-3.3.3\n"
+            + "  /nix/store/n1145q4ch7vz5g6s1s8wgkz2b0r8z231-foot-1.28.0\n";
+        NixStoreLogic.DryRunPlan pPlural = NixStoreLogic.parseDryRun(0, pluralOut, false);
+        check(pPlural.isCacheHit() && !pPlural.isAlreadyInStore() && pPlural.toFetch.size() == 2
+            && pPlural.fetchSummary.equals("0.46 MiB download, 1.52 MiB unpacked"), "plural fetch parse");
+
+        String mixedOut = "disabling binary cache 'https://cache.nixos.org' for 60 seconds\n"
+            + "error: unable to download 'https://cache.nixos.org/x.narinfo': Timeout was reached (28)\n"
+            + "this derivation will be built:\n"
+            + "  /nix/store/y337g6cfjdm2sdzy84qhhb9664hlkyzs-unrar-7.3.2.drv\n"
+            + "this path will be fetched (0.06 MiB download, 0.28 MiB unpacked):\n"
+            + "  /nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3\n";
+        NixStoreLogic.DryRunPlan pMixed = NixStoreLogic.parseDryRun(0, mixedOut, true);
+        check(!pMixed.isCacheHit() && pMixed.toBuild.size() == 1 && pMixed.toFetch.size() == 1
+            && pMixed.skippedCaches.size() == 1 && pMixed.skippedCaches.get(0).equals("cache.nixos.org")
+            && pMixed.usedFallback && NixStoreLogic.drvDisplayName(pMixed.toBuild.get(0)).equals("unrar-7.3.2"),
+            "singular mixed parse, skipped cache & drvDisplayName");
+
+        NixStoreLogic.DryRunPlan pCached = NixStoreLogic.parseDryRun(0, "\n", false);
+        check(pCached.isCacheHit() && pCached.isAlreadyInStore(), "empty dry-run means already in store");
+
+        NixStoreLogic.DryRunPlan pUnfree = NixStoreLogic.parseDryRun(1,
+            "error:\n  error: Refusing to evaluate package 'discord' because it has an unfree license (‘unfree’)\n", false);
+        check(pUnfree.unfreeBlocked && !pUnfree.isCacheHit(), "detects unfree refusal");
+
+        NixStoreLogic.DryRunPlan pErr = NixStoreLogic.parseDryRun(1,
+            "\u001b[31;1merror:\u001b[0m flake does not provide attribute 'nope'\n", false);
+        check(!pErr.unfreeBlocked && pErr.error.contains("does not provide attribute"), "extracts error stripping ANSI");
+
+        /* 6. Prefetch JSON & marker */
+        NixStoreLogic.PrefetchResult pr = NixStoreLogic.parsePrefetchJson(
+            "warning: Missing type keyword in mtree specification\n"
+            + "{\"hash\":\"sha256-hTJPMh9Bwky2TlaWmLrkBHdUBmpxSCPRK+bmnFNpNQE=\",\"storePath\":\"/nix/store/qgfhldaiv3991n5cfswcvchrjgdsv1yi-nixpkgs-0bb82723\"}\n");
+        check(pr.narHash.equals("sha256-hTJPMh9Bwky2TlaWmLrkBHdUBmpxSCPRK+bmnFNpNQE=")
+            && pr.storePath.endsWith("-nixpkgs-0bb82723"), "parses prefetch JSON after warnings");
+        check(NixStoreLogic.extractStorePathMarker("copying...\nLGD_STORE_PATH=/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3\n")
+            .equals("/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3"), "extracts storePath marker");
+
+        /* 7. Sources, manifest v3, installed.json & merge */
+        Map<String, NixStoreLogic.SourceState> sm = new LinkedHashMap<>();
+        sm.put(unpacked.sourceId, unpacked);
+        Map<String, NixStoreLogic.SourceState> sm2 = NixStoreLogic.parseSourcesJson(NixStoreLogic.serializeSourcesJson(sm));
+        check(sm2.size() == 1 && sm2.get("nixos-unstable").narHash.equals(unpacked.narHash)
+            && sm2.get("nixos-unstable").updatedAtMs == 1234L, "sources JSON round-trip");
+
+        String manifestJson = "{\"elements\":{"
+            + "\"kitty\":{\"active\":true,\"attrPath\":\"packages.aarch64-linux.kitty\",\"storePaths\":[\"/nix/store/yypipq3pxpl72pnw5mcnvqw1l8a6fybr-kitty-0.51.1-lgd\"]},"
+            + "\"hello-1\":{\"active\":true,\"storePaths\":[\"/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3\"]},"
+            + "\"inactive\":{\"active\":false,\"storePaths\":[\"/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-old\"]}"
+            + "},\"version\":3}";
+        Map<String, NixStoreLogic.ProfileElem> mf = NixStoreLogic.parseManifestJson(manifestJson);
+        check(mf.size() == 2 && mf.containsKey("kitty") && mf.containsKey("hello-1"), "parses active manifest v3 elements");
+
+        List<NixStoreLogic.InstalledPkg> saved = Arrays.asList(
+            new NixStoreLogic.InstalledPkg("nixos-unstable", "hello", NixStoreLogic.DEFAULT_REV,
+                "/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3", Collections.singletonList("hello.desktop"), "hello"),
+            new NixStoreLogic.InstalledPkg("nixos-unstable", "gone", NixStoreLogic.DEFAULT_REV,
+                "/nix/store/00000000000000000000000000000000-gone-1.0", Collections.emptyList(), "gone"));
+        List<NixStoreLogic.InstalledPkg> round = NixStoreLogic.parseInstalledJson(NixStoreLogic.serializeInstalledJson(saved));
+        check(round.size() == 2 && round.get(0).desktopKeys.equals(Collections.singletonList("hello.desktop")),
+            "installed JSON round-trip");
+
+        List<NixStoreLogic.InstalledPkg> merged = NixStoreLogic.mergeInstalled(round, mf);
+        check(merged.size() == 2, "merged drops gone and keeps external");
+        check(merged.get(0).isManaged() && merged.get(0).attr.equals("hello") && merged.get(0).profileKey.equals("hello-1"),
+            "reconciles managed entry by storePath when profileKey differs");
+        check(!merged.get(1).isManaged() && merged.get(1).profileKey.equals("kitty"),
+            "appends external manifest entry");
+
+        System.out.println("NixStoreLogicTest: ALL PASSED");
+    }
+}

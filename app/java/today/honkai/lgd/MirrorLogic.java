@@ -17,8 +17,10 @@ final class MirrorLogic {
     static final String MIRROR_MANUAL = "manual";
 
     static final String OFFICIAL_NIX = "https://cache.nixos.org";
+    static final String OFFICIAL_NIX_CHANNELS = "https://channels.nixos.org";
     static final String OFFICIAL_NIX_KEY = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
     static final String OFFICIAL_ALPINE = "https://dl-cdn.alpinelinux.org/alpine";
+    static final String DEFAULT_SOURCE_ID = "nixos-unstable";
     static final int PRIO_MIRROR = 10;
     static final int PRIO_OFFICIAL = 40;
 
@@ -127,17 +129,43 @@ final class MirrorLogic {
         return url + (url.indexOf('?') >= 0 ? "&priority=" : "?priority=") + priority;
     }
 
-    static String nixSubstituters(MirrorSpec m) {
+    /** Returns the mirror's own priority-tagged substituter, or "" when using only cache.nixos.org. */
+    static String nixPrimarySubstituter(MirrorSpec m) {
         String primary = "";
         if (m != null && !m.nix.isEmpty()) primary = m.nix;
         else if (m != null && !m.baseUrl.isEmpty()) primary = m.baseUrl + "/nix-channels/store";
-        String off = withPriority(OFFICIAL_NIX, PRIO_OFFICIAL);
-        if (primary.isEmpty()) return off;
-        if (primary.equals(OFFICIAL_NIX) || primary.startsWith(OFFICIAL_NIX + "?")) {
-            return withPriority(primary, PRIO_OFFICIAL);
+        if (primary.isEmpty() || primary.equals(OFFICIAL_NIX) || primary.startsWith(OFFICIAL_NIX + "?")) {
+            return "";
         }
         /* Mirrors report Priority: 40 like cache.nixos.org; ?priority=10 keeps Nix on the chosen mirror first. */
-        return withPriority(primary, PRIO_MIRROR) + " " + off;
+        return withPriority(primary, PRIO_MIRROR);
+    }
+
+    static String nixSubstituters(MirrorSpec m) {
+        String primary = nixPrimarySubstituter(m);
+        String off = withPriority(OFFICIAL_NIX, PRIO_OFFICIAL);
+        if (primary.isEmpty()) {
+            if (m != null && m.nix.startsWith(OFFICIAL_NIX + "?")) return withPriority(m.nix, PRIO_OFFICIAL);
+            return off;
+        }
+        return primary + " " + off;
+    }
+
+    static String nixChannelUrl(MirrorSpec m, String channel) {
+        String ch = (channel != null && !channel.trim().isEmpty()) ? channel.trim() : DEFAULT_SOURCE_ID;
+        if (m != null && !m.baseUrl.isEmpty()) return m.baseUrl + "/nix-channels/" + ch;
+        if (m != null && !m.nix.isEmpty()) {
+            int q = m.nix.indexOf('?');
+            String bare = q >= 0 ? m.nix.substring(0, q) : m.nix;
+            if (bare.endsWith("/store")) return bare.substring(0, bare.length() - 6) + "/" + ch;
+        }
+        return OFFICIAL_NIX_CHANNELS + "/" + ch;
+    }
+
+    static String nixSystemForAbi(String abi) {
+        if ("arm64-v8a".equals(abi)) return "aarch64-linux";
+        if ("x86_64".equals(abi)) return "x86_64-linux";
+        return null;
     }
 
     static String buildNixConf(MirrorSpec m) {

@@ -24,7 +24,13 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -42,6 +48,7 @@ final class Distro {
     static final String KEY_CUSTOM_MIRRORS = "custom_mirrors";
     static final String KEY_SYNC_MIRRORS = "sync_mirrors";
     static final String KEY_USER_AGENT = "user_agent";
+    static final String KEY_BUILD_WHITELIST = "nix_build_whitelist";
 
     static final String ID_NIX = "nix";
     static final String THEME_SYSTEM = "system";
@@ -61,7 +68,7 @@ final class Distro {
     static final String MIRROR_TUNA = MirrorLogic.ID_TUNA;
 
     private static final int MAX_BINDS = 16;
-    private static final Object NIX_LOCK = new Object();
+    static final Object NIX_LOCK = new Object();
     private static final String[][] STATE_GC_LINKS = {
         { "runtime", "runtime" },
         { "opengl-driver", "opengl-driver" },
@@ -167,6 +174,27 @@ final class Distro {
     static void setSyncMirrorsEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_SYNC_MIRRORS, v).apply(); }
     static void setCustomUserAgent(Context ctx, String v) {
         prefs(ctx).edit().putString(KEY_USER_AGENT, MirrorLogic.sanitizeHeaderValue(v)).apply();
+    }
+
+    static Set<String> getBuildWhitelist(Context ctx) {
+        Set<String> raw = prefs(ctx).getStringSet(KEY_BUILD_WHITELIST, null);
+        Set<String> out = new TreeSet<>();
+        if (raw != null) {
+            for (String s : raw) {
+                if (NixStoreLogic.isValidAttr(s)) out.add(s);
+            }
+        }
+        return out;
+    }
+
+    static void setBuildWhitelist(Context ctx, Set<String> items) {
+        Set<String> clean = new TreeSet<>();
+        if (items != null) {
+            for (String s : items) {
+                if (NixStoreLogic.isValidAttr(s)) clean.add(s);
+            }
+        }
+        prefs(ctx).edit().putStringSet(KEY_BUILD_WHITELIST, clean).apply();
     }
 
     static String defaultUserAgent() {
@@ -429,6 +457,14 @@ final class Distro {
         }
     }
 
+    static void pinSharedGcRoot(Context ctx, String name, String storePath) {
+        if (name == null || name.isEmpty() || !NixStoreLogic.isValidStorePath(storePath)) return;
+        File shared = sharedNixDir(ctx);
+        synchronized (NIX_LOCK) {
+            replaceSymlink(new File(shared, "var/nix/gcroots/lgd/" + name), storePath);
+        }
+    }
+
     static void removeInstanceNixRoots(Context ctx, String instId) {
         if (instId == null || instId.isEmpty()) return;
         File shared = sharedNixDir(ctx);
@@ -481,10 +517,15 @@ final class Distro {
     }
 
     static void ensureBrotli(Context ctx, Instance inst) throws IOException {
+        ensureBrotli(ctx, inst, null);
+    }
+
+    static void ensureBrotli(Context ctx, Instance inst, CancelToken cancel) throws IOException {
         File rootfs = inst.rootfsDir();
         if (new File(rootfs, "usr/bin/brotli").exists()) return;
-        runGuestCmd(ctx, rootfs, inst.effectiveProxy(ctx),
-            "apk update && apk add --no-cache brotli", null, 0);
+        CmdResult r = runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
+            "apk update && apk add --no-cache brotli", 64 * 1024, cancel, null);
+        if (r.exitCode != 0) throw new IOException("安装 brotli 失败: " + NixStoreLogic.extractError(r.exitCode, r.output));
     }
 
     static void installRuntimeBase(Context ctx, Instance inst, InstallListener listener) throws IOException {
@@ -525,7 +566,7 @@ final class Distro {
         Proxy proxy = parseProxy(getProxy(ctx));
         listener.onStage("正在下载引导环境 [" + mirrorLabel(ctx) + "]...", 0);
         try {
-            downloadWithRedirects(ctx, url, part, proxy, (done, total) -> {
+            downloadWithRedirects(ctx, url, part, proxy, null, (done, total) -> {
                 int pct = total > 0 ? (int) ((done * 58L) / total) : 0;
                 String msg = total > 0
                     ? String.format(Locale.US, "下载中 %.1f / %.1f MB", done / 1048576.0, total / 1048576.0)
@@ -894,15 +935,59 @@ final class Distro {
         f.delete();
     }
 
-    private interface DlProgress { void onBytes(long done, long total); }
+    static final class CancelledException extends IOException {
+        CancelledException() { super("操作已取消"); }
+    }
+
+    static final class CancelToken {
+        final AtomicBoolean cancelled = new AtomicBoolean();
+        final AtomicInteger pid = new AtomicInteger(-1);
+        final AtomicReference<HttpURLConnection> conn = new AtomicReference<>();
+
+        boolean isCancelled() { return cancelled.get(); }
+
+        void check() throws CancelledException {
+            if (cancelled.get()) throw new CancelledException();
+        }
+
+        void cancel() {
+            if (!cancelled.compareAndSet(false, true)) return;
+            int p = pid.getAndSet(-1);
+            HttpURLConnection c = conn.getAndSet(null);
+            if (p <= 0 && c == null) return;
+            Thread t = new Thread(() -> {
+                if (p > 0) PtyBridge.killGroup(p, false);
+                if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+            }, "CancelLgdOp");
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    static final class CmdResult {
+        final int exitCode;
+        final String output;
+        final boolean truncated;
+
+        CmdResult(int exitCode, String output, boolean truncated) {
+            this.exitCode = exitCode;
+            this.output = output;
+            this.truncated = truncated;
+        }
+    }
+
+    interface DlProgress { void onBytes(long done, long total); }
+    interface StreamConsumer { void accept(InputStream in) throws IOException; }
 
     private static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
-                                                            String accept) throws IOException {
+                                                            String accept, CancelToken cancel) throws IOException {
+        if (cancel != null) cancel.check();
         String cur = MirrorLogic.normalizeUrl(urlStr);
         if (cur.isEmpty()) throw new IOException("不支持的 URL（仅支持 http/https）");
         String ua = effectiveUserAgent(ctx);
         String lang = MirrorLogic.buildAcceptLanguage(Locale.getDefault());
         for (int hops = 0; hops < 8; hops++) {
+            if (cancel != null) cancel.check();
             URL u = new URL(cur);
             HttpURLConnection conn = (HttpURLConnection) (proxy != null ? u.openConnection(proxy) : u.openConnection());
             conn.setConnectTimeout(15000);
@@ -911,18 +996,35 @@ final class Distro {
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", accept);
             conn.setRequestProperty("Accept-Language", lang);
+            if (cancel != null) {
+                cancel.conn.set(conn);
+                if (cancel.isCancelled()) {
+                    cancel.conn.compareAndSet(conn, null);
+                    conn.disconnect();
+                    throw new CancelledException();
+                }
+            }
             int code;
             try {
                 code = conn.getResponseCode();
             } catch (UnknownHostException e) {
                 conn.disconnect();
+                if (cancel != null) cancel.conn.compareAndSet(conn, null);
                 String hostMsg = (e.getMessage() != null && !e.getMessage().isEmpty()) ? e.getMessage() : u.getHost();
                 throw new IOException("DNS 解析失败：" + hostMsg
                     + "（请检查应用联网权限、私人 DNS，或在「设置 → HTTP 代理」填入代理）", e);
+            } catch (IOException e) {
+                conn.disconnect();
+                if (cancel != null) {
+                    cancel.conn.compareAndSet(conn, null);
+                    if (cancel.isCancelled()) throw new CancelledException();
+                }
+                throw e;
             }
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = conn.getHeaderField("Location");
                 conn.disconnect();
+                if (cancel != null) cancel.conn.compareAndSet(conn, null);
                 if (loc == null) throw new IOException("Redirect without Location");
                 String next = new URL(u, loc).toString();
                 if (!next.startsWith("http://") && !next.startsWith("https://")) {
@@ -933,6 +1035,7 @@ final class Distro {
             }
             if (code != 200) {
                 conn.disconnect();
+                if (cancel != null) cancel.conn.compareAndSet(conn, null);
                 if (code == 403) {
                     throw new IOException("HTTP 403（镜像站拒绝访问或当前网段受限，请在「镜像源」切换其他镜像）: " + cur);
                 }
@@ -943,9 +1046,9 @@ final class Distro {
         throw new IOException("Too many redirects");
     }
 
-    private static void downloadWithRedirects(Context ctx, String urlStr, File dest,
-                                              Proxy proxy, DlProgress cb) throws IOException {
-        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY);
+    static void downloadWithRedirects(Context ctx, String urlStr, File dest, Proxy proxy,
+                                      CancelToken cancel, DlProgress cb) throws IOException {
+        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY, cancel);
         long total = conn.getContentLengthLong();
         try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
              OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), 65536)) {
@@ -953,21 +1056,49 @@ final class Distro {
             long done = 0, lastCb = 0;
             int n;
             while ((n = in.read(buf)) > 0) {
+                if (cancel != null) cancel.check();
                 out.write(buf, 0, n);
                 done += n;
-                if (done - lastCb >= 65536) {
+                if (cb != null && done - lastCb >= 65536) {
                     cb.onBytes(done, total);
                     lastCb = done;
                 }
             }
-            cb.onBytes(done, total);
+            if (cancel != null) cancel.check();
+            if (cb != null) cb.onBytes(done, total);
+        } catch (IOException e) {
+            if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+            throw e;
         } finally {
+            if (cancel != null) cancel.conn.compareAndSet(conn, null);
             conn.disconnect();
         }
     }
 
-    private static void runGuestCmd(Context ctx, File rootfs, String proxy, String cmd,
-                                    InstallListener listener, int pct) throws IOException {
+    static String fetchSmallText(Context ctx, String urlStr, Proxy proxy, int maxBytes,
+                                 CancelToken cancel) throws IOException {
+        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY, cancel);
+        try (InputStream in = conn.getInputStream()) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 1024));
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (cancel != null) cancel.check();
+                if (bos.size() + n > maxBytes) throw new IOException("响应内容过大: " + urlStr);
+                bos.write(buf, 0, n);
+            }
+            if (cancel != null) cancel.check();
+            return bos.toString(StandardCharsets.UTF_8.name());
+        } catch (IOException e) {
+            if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+            throw e;
+        } finally {
+            if (cancel != null) cancel.conn.compareAndSet(conn, null);
+            conn.disconnect();
+        }
+    }
+
+    private static int[] spawnGuestPipe(Context ctx, File rootfs, String proxy, String cmd) throws IOException {
         String lkernel = ctx.getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
         String full = (proxy != null && !proxy.isEmpty())
             ? ("export http_proxy=" + DesktopLogic.shQuote(proxy.contains("://") ? proxy : ("http://" + proxy))
@@ -975,30 +1106,105 @@ final class Distro {
             : cmd;
         String[] binds = withSharedNixBind(ctx, rootfs, new String[0]);
         int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true);
-        if (pair == null || pair.length < 2 || pair[0] < 0) throw new IOException("无法启动引导进程");
-        int fd = pair[0], pid = pair[1];
-        StringBuilder tail = new StringBuilder();
-        byte[] buf = new byte[4096];
-        long lastUi = 0;
-        try {
+        if (pair == null || pair.length < 2 || pair[0] < 0) throw new IOException("无法启动客体进程");
+        return pair;
+    }
+
+    static CmdResult runGuestCmdFull(Context ctx, File rootfs, String proxy, String cmd, int maxBytes,
+                                     CancelToken cancel, Consumer<String> onLine) throws IOException {
+        if (cancel != null) cancel.check();
+        int cap = Math.max(4096, maxBytes);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(cap, 16384));
+        boolean[] truncated = { false };
+        int rc = runGuestCmdStream(ctx, rootfs, proxy, cmd, cancel, in -> {
+            byte[] buf = new byte[8192];
+            StringBuilder tail = onLine != null ? new StringBuilder() : null;
+            long lastUi = 0;
             int n;
-            while ((n = PtyBridge.readFd(fd, buf)) > 0) {
-                tail.append(new String(buf, 0, n, StandardCharsets.UTF_8));
-                if (tail.length() > 1536) tail.delete(0, tail.length() - 768);
-                long now = System.currentTimeMillis();
-                if (listener != null && now - lastUi >= 250) {
-                    String line = lastStatusLine(tail);
-                    if (!line.isEmpty()) {
-                        listener.onStage(line, pct);
-                        lastUi = now;
+            while ((n = in.read(buf, 0, buf.length)) > 0) {
+                int remain = cap - out.size();
+                if (remain > 0) out.write(buf, 0, Math.min(n, remain));
+                if (n > remain) truncated[0] = true;
+                if (tail != null) {
+                    tail.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                    if (tail.length() > 1536) tail.delete(0, tail.length() - 768);
+                    long now = System.currentTimeMillis();
+                    if (now - lastUi >= 200) {
+                        String line = lastStatusLine(tail);
+                        if (!line.isEmpty()) {
+                            onLine.accept(line);
+                            lastUi = now;
+                        }
                     }
                 }
             }
+        });
+        return new CmdResult(rc, out.toString(StandardCharsets.UTF_8.name()), truncated[0]);
+    }
+
+    static int runGuestCmdStream(Context ctx, File rootfs, String proxy, String cmd,
+                                 CancelToken cancel, StreamConsumer consumer) throws IOException {
+        if (cancel != null) cancel.check();
+        int[] pair = spawnGuestPipe(ctx, rootfs, proxy, cmd);
+        int fd = pair[0], pid = pair[1];
+        if (cancel != null) {
+            cancel.pid.set(pid);
+            if (cancel.isCancelled()) PtyBridge.killGroup(pid, false);
+        }
+        boolean aborted = false;
+        InputStream pipeIn = new InputStream() {
+            private byte[] scratch;
+            @Override public int read() throws IOException {
+                byte[] one = new byte[1];
+                int n = read(one, 0, 1);
+                return n <= 0 ? -1 : (one[0] & 0xff);
+            }
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                if (len <= 0) return 0;
+                if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+                int n;
+                if (off == 0 && len == b.length) {
+                    n = PtyBridge.readFd(fd, b);
+                } else {
+                    int want = Math.min(len, 65536);
+                    if (scratch == null || scratch.length != want) scratch = new byte[want];
+                    n = PtyBridge.readFd(fd, scratch);
+                    if (n > 0) System.arraycopy(scratch, 0, b, off, n);
+                }
+                if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+                return n <= 0 ? -1 : n;
+            }
+        };
+        try {
+            consumer.accept(pipeIn);
+        } catch (Throwable t) {
+            aborted = true;
+            PtyBridge.killGroup(pid, false);
+            if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+            if (t instanceof IOException) throw (IOException) t;
+            if (t instanceof RuntimeException) throw (RuntimeException) t;
+            throw new IOException(t);
         } finally {
             PtyBridge.closeFd(fd);
+            if (cancel != null) {
+                cancel.pid.compareAndSet(pid, -1);
+                if (!aborted && cancel.isCancelled()) PtyBridge.killGroup(pid, false);
+            }
+            if (aborted) PtyBridge.waitPid(pid);
         }
         int rc = PtyBridge.waitPid(pid);
-        if (rc != 0) throw new IOException("command exit " + rc + ": " + tail.toString().trim());
+        if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+        return rc;
+    }
+
+    private static void runGuestCmd(Context ctx, File rootfs, String proxy, String cmd,
+                                    InstallListener listener, int pct) throws IOException {
+        Consumer<String> onLine = listener != null ? (line -> listener.onStage(line, pct)) : null;
+        CmdResult r = runGuestCmdFull(ctx, rootfs, proxy, cmd, 64 * 1024, null, onLine);
+        if (r.exitCode != 0) {
+            String tail = r.output.length() > 768 ? r.output.substring(r.output.length() - 768) : r.output;
+            throw new IOException("command exit " + r.exitCode + ": " + tail.trim());
+        }
     }
 
     private static String lastStatusLine(CharSequence s) {
@@ -1110,7 +1316,7 @@ final class Distro {
         }
     }
 
-    private static void writeTextIfChanged(File f, String content) throws IOException {
+    static void writeTextIfChanged(File f, String content) throws IOException {
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
         if (f.isFile() && f.length() == bytes.length) {
             byte[] cur = Files.readAllBytes(f.toPath());

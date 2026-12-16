@@ -30,6 +30,7 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -154,13 +155,17 @@ public final class InstanceDetailActivity extends Activity {
         appsHeader.setPadding(dp(4), 0, 0, 0);
         appHdr.addView(appsHeader, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        ImageView storeBtn = UiKit.iconButton(this, p, R.drawable.ic_box, p.textPrimary, "软件包商店");
+        storeBtn.setOnClickListener(v -> StoreActivity.open(this, inst.id));
+        if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) storeBtn.setVisibility(View.GONE);
         ImageView tuneBtn = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, "筛选");
         tuneBtn.setOnClickListener(this::showFilterMenu);
         ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, "刷新应用列表");
         refBtn.setOnClickListener(v -> scanApps(true));
         ImageView addAppBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "添加自定义应用");
         addAppBtn.setOnClickListener(v -> showAddCustomAppDialog(null));
-        appHdr.addView(tuneBtn);
+        appHdr.addView(storeBtn);
+        appHdr.addView(tuneBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         appHdr.addView(refBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         appHdr.addView(addAppBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         col.addView(appHdr, ahlp);
@@ -509,15 +514,17 @@ public final class InstanceDetailActivity extends Activity {
         if (inst == null) return;
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, "打开终端");
-        pm.getMenu().add(0, 9, 1, "更新/修复图形底座");
-        pm.getMenu().add(0, 8, 2, "编辑配置文件");
-        pm.getMenu().add(0, 2, 3, "查看日志");
-        pm.getMenu().add(0, 3, 4, "快捷方式权限设置");
-        pm.getMenu().add(0, 4, 5, "重置实例");
-        pm.getMenu().add(0, 5, 6, "删除实例");
+        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) pm.getMenu().add(0, 6, 1, "软件包商店");
+        pm.getMenu().add(0, 9, 2, "更新/修复图形底座");
+        pm.getMenu().add(0, 8, 3, "编辑配置文件");
+        pm.getMenu().add(0, 2, 4, "查看日志");
+        pm.getMenu().add(0, 3, 5, "快捷方式权限设置");
+        pm.getMenu().add(0, 4, 6, "重置实例");
+        pm.getMenu().add(0, 5, 7, "删除实例");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
+            else if (id == 6) StoreActivity.open(this, inst.id);
             else if (id == 9) installRuntimeBase(inst);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
             else if (id == 2) {

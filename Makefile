@@ -35,12 +35,13 @@ test: lkernel
 		mkdir -p build/test-classes && \
 		"$(JAVA_HOME)/bin/javac" --release 11 -d build/test-classes \
 			app/java/today/honkai/lgd/DesktopLogic.java app/java/today/honkai/lgd/DbusCodec.java \
-			app/java/today/honkai/lgd/MirrorLogic.java \
+			app/java/today/honkai/lgd/MirrorLogic.java app/java/today/honkai/lgd/NixStoreLogic.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
-			app/test/MirrorLogicTest.java && \
+			app/test/MirrorLogicTest.java app/test/NixStoreLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DbusCodecTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.MirrorLogicTest; \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.MirrorLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.NixStoreLogicTest; \
 	fi
 
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_SRCS) app/jni/wlbridge_priv.h app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c

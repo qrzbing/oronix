@@ -1,0 +1,1275 @@
+package today.honkai.lgd;
+
+import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.IntConsumer;
+
+/** Pure Java Nix store logic: source locks, streaming packages.json trimmer, TSV search, and CLI parsers. */
+final class NixStoreLogic {
+    static final String DEFAULT_SOURCE_ID = MirrorLogic.DEFAULT_SOURCE_ID;
+    /* Keep in sync with app/assets/nix/flake.lock (verified by NixStoreLogicTest). */
+    static final String DEFAULT_REV = "39b5f66b5e5b20ccd09f8bb68dfb44126068fe94";
+    static final String DEFAULT_NAR_HASH = "sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=";
+    static final String DEFAULT_STORE_PATH = "/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source";
+
+    static final String NIXPKGS_GCROOT_PREFIX = "nixpkgs-";
+    static final String STORE_PATH_MARKER = "LGD_STORE_PATH=";
+    static final String NIX_ENV_PREFIX =
+        "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+        + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt";
+
+    private static final byte[] K_PACKAGES = utf8("packages");
+    private static final byte[] K_PNAME = utf8("pname");
+    private static final byte[] K_VERSION = utf8("version");
+    private static final byte[] K_META = utf8("meta");
+    private static final byte[] K_DESC = utf8("description");
+    private static final byte[] K_UNFREE = utf8("unfree");
+    private static final byte[] K_BROKEN = utf8("broken");
+    private static final byte[] K_PLATFORMS = utf8("platforms");
+
+    private static final int JSON_MAX_DEPTH = 64;
+
+    static final class SourceState {
+        final String sourceId;
+        final String rev;
+        final String narHash;
+        final String storePath;
+        final long updatedAtMs;
+
+        SourceState(String sourceId, String rev, String narHash, String storePath, long updatedAtMs) {
+            this.sourceId = sourceId != null ? sourceId : "";
+            this.rev = rev != null ? rev : "";
+            this.narHash = narHash != null ? narHash : "";
+            this.storePath = storePath != null ? storePath : "";
+            this.updatedAtMs = updatedAtMs;
+        }
+
+        static SourceState defaultFor(String sourceId) {
+            String sid = isValidSourceId(sourceId) ? sourceId : DEFAULT_SOURCE_ID;
+            if (DEFAULT_SOURCE_ID.equals(sid)) {
+                return new SourceState(sid, DEFAULT_REV, DEFAULT_NAR_HASH, DEFAULT_STORE_PATH, 0L);
+            }
+            return new SourceState(sid, "", "", "", 0L);
+        }
+
+        String shortRev() {
+            return NixStoreLogic.shortRev(rev);
+        }
+
+        /** Prefer local path+narHash so Nix never queries GitHub or re-hashes the whole nixpkgs tree. */
+        String flakeRef(boolean storePathExists) {
+            if (!isValidNarHash(narHash)) return "";
+            String encHash = encodeQueryValue(narHash);
+            if (storePathExists && isValidStorePath(storePath)) {
+                return "path:" + storePath + "?narHash=" + encHash;
+            }
+            if (DEFAULT_SOURCE_ID.equals(sourceId) && DEFAULT_REV.equals(rev) && DEFAULT_NAR_HASH.equals(narHash)) {
+                return "github:NixOS/nixpkgs/" + rev + "?narHash=" + encHash;
+            }
+            return "";
+        }
+    }
+
+    static final class PkgRow {
+        final String attr;
+        final String pname;
+        final String version;
+        final boolean unfree;
+        final String description;
+
+        PkgRow(String attr, String pname, String version, boolean unfree, String description) {
+            this.attr = attr;
+            this.pname = pname;
+            this.version = version;
+            this.unfree = unfree;
+            this.description = description;
+        }
+    }
+
+    static final class SearchResult {
+        final List<PkgRow> rows;
+        final int totalMatches;
+
+        SearchResult(List<PkgRow> rows, int totalMatches) {
+            this.rows = rows;
+            this.totalMatches = totalMatches;
+        }
+    }
+
+    static final class DryRunPlan {
+        final List<String> toBuild;
+        final List<String> toFetch;
+        final List<String> skippedCaches;
+        final String fetchSummary;
+        final boolean unfreeBlocked;
+        final String error;
+        final boolean usedFallback;
+
+        DryRunPlan(List<String> toBuild, List<String> toFetch, List<String> skippedCaches,
+                   String fetchSummary, boolean unfreeBlocked, String error, boolean usedFallback) {
+            this.toBuild = toBuild;
+            this.toFetch = toFetch;
+            this.skippedCaches = skippedCaches != null ? skippedCaches : Collections.emptyList();
+            this.fetchSummary = fetchSummary != null ? fetchSummary : "";
+            this.unfreeBlocked = unfreeBlocked;
+            this.error = error != null ? error : "";
+            this.usedFallback = usedFallback;
+        }
+
+        boolean isCacheHit() {
+            return error.isEmpty() && !unfreeBlocked && toBuild.isEmpty();
+        }
+
+        boolean isAlreadyInStore() {
+            return isCacheHit() && toFetch.isEmpty();
+        }
+    }
+
+    static final class PrefetchResult {
+        final String storePath;
+        final String narHash;
+
+        PrefetchResult(String storePath, String narHash) {
+            this.storePath = storePath;
+            this.narHash = narHash;
+        }
+    }
+
+    static final class ProfileElem {
+        final String key;
+        final String attrPath;
+        final List<String> storePaths;
+
+        ProfileElem(String key, String attrPath, List<String> storePaths) {
+            this.key = key;
+            this.attrPath = attrPath != null ? attrPath : "";
+            this.storePaths = storePaths != null ? storePaths : Collections.emptyList();
+        }
+
+        String firstStorePath() {
+            return storePaths.isEmpty() ? "" : storePaths.get(0);
+        }
+    }
+
+    static final class InstalledPkg {
+        final String sourceId;
+        final String attr;
+        final String rev;
+        final String storePath;
+        final List<String> desktopKeys;
+        final String profileKey;
+
+        InstalledPkg(String sourceId, String attr, String rev, String storePath,
+                     List<String> desktopKeys, String profileKey) {
+            this.sourceId = sourceId != null ? sourceId : "";
+            this.attr = attr != null ? attr : "";
+            this.rev = rev != null ? rev : "";
+            this.storePath = storePath != null ? storePath : "";
+            this.desktopKeys = desktopKeys != null ? desktopKeys : Collections.emptyList();
+            this.profileKey = profileKey != null ? profileKey : "";
+        }
+
+        boolean isManaged() {
+            return !sourceId.isEmpty();
+        }
+
+        String displayTitle() {
+            return !attr.isEmpty() ? attr : profileKey;
+        }
+    }
+
+    /* ======================== VALIDATION & FORMATTING ======================== */
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    static boolean isValidSourceId(String s) {
+        if (s == null || s.isEmpty() || s.length() > 64) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || (i > 0 && (c == '-' || c == '_' || c == '.'));
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    static boolean isValidRev(String s) {
+        if (s == null || s.length() != 40) return false;
+        for (int i = 0; i < 40; i++) {
+            char c = s.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    }
+
+    static String parseGitRevision(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        return isValidRev(s) ? s : "";
+    }
+
+    static boolean isValidNarHash(String s) {
+        if (s == null || !s.startsWith("sha256-") || s.length() != 51) return false;
+        for (int i = 7; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    static boolean isValidStorePath(String s) {
+        if (s == null || !s.startsWith("/nix/store/") || s.length() <= 44 || s.length() > 512) return false;
+        if (s.charAt(43) != '-') return false;
+        for (int i = 11; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '/') return false;
+        }
+        return true;
+    }
+
+    static boolean isValidAttr(String s) {
+        if (s == null || s.isEmpty() || s.length() > 256) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '#' || c == '^') return false;
+        }
+        return true;
+    }
+
+    static String shortRev(String rev) {
+        if (rev == null || rev.isEmpty()) return "未锁定";
+        return rev.length() > 8 ? rev.substring(0, 8) : rev;
+    }
+
+    static String encodeQueryValue(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '+') sb.append("%2B");
+            else if (c == '=') sb.append("%3D");
+            else if (c == '&') sb.append("%26");
+            else if (c == '#') sb.append("%23");
+            else sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    static String indexFileName(String sourceId, String rev, String system) {
+        String sid = isValidSourceId(sourceId) ? sourceId : DEFAULT_SOURCE_ID;
+        return "index-" + sid + "-" + shortRev(rev) + "-" + system + ".tsv";
+    }
+
+    static String indexFilePrefix(String sourceId) {
+        String sid = isValidSourceId(sourceId) ? sourceId : DEFAULT_SOURCE_ID;
+        return "index-" + sid + "-";
+    }
+
+    static String storePathDisplayName(String path) {
+        if (path == null) return "";
+        String s = path.startsWith("/nix/store/") ? path.substring(11) : path;
+        if (s.length() > 33 && s.charAt(32) == '-') s = s.substring(33);
+        return s;
+    }
+
+    static String drvDisplayName(String drvPath) {
+        String s = storePathDisplayName(drvPath);
+        return s.endsWith(".drv") ? s.substring(0, s.length() - 4) : s;
+    }
+
+    static String stripAnsi(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String s = raw.replaceAll("\u001b\\][^\u0007\u001b]*(?:\u0007|\u001b\\\\)", "");
+        s = s.replaceAll("\u001b\\[[0-9;?]*[A-Za-z]", "");
+        return s.replace("\r", "");
+    }
+
+    static String sanitizeTsv(String s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder sb = null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\t' || c == '\n' || c == '\r' || c == '\0') {
+                if (sb == null) {
+                    sb = new StringBuilder(s.length());
+                    sb.append(s, 0, i);
+                }
+                sb.append(' ');
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return (sb != null ? sb.toString() : s).trim();
+    }
+
+    /* ======================== STREAMING PACKAGES.JSON TRIMMER ======================== */
+
+    /**
+     * Streams nixpkgs's ~400 MB packages.json directly into a compact TSV (attr, pname, version, unfree, description)
+     * using constant memory.
+     */
+    static int trimPackagesJson(InputStream in, OutputStream out, String targetSystem,
+                                IntConsumer onProgress) throws IOException {
+        if (targetSystem == null || targetSystem.isEmpty()) throw new IOException("missing targetSystem");
+        byte[] targetBytes = utf8(targetSystem);
+        JsonStream js = new JsonStream(in);
+        BufferedOutputStream bos = new BufferedOutputStream(out, 65536);
+        byte[] tab = { '\t' };
+        byte[] nl = { '\n' };
+        byte[] zero = { '0' };
+        byte[] one = { '1' };
+
+        js.expect('{');
+        boolean foundPackages = false;
+        int written = 0;
+        int seen = 0;
+        while (!js.tryConsume('}')) {
+            if (js.readStringBytes() < 0) throw new EOFException("unexpected EOF in root");
+            boolean isPkgs = js.bufEquals(K_PACKAGES);
+            js.expect(':');
+            if (!isPkgs) {
+                js.skipValue(0);
+            } else {
+                foundPackages = true;
+                js.expect('{');
+                while (!js.tryConsume('}')) {
+                    if (js.readStringBytes() < 0) throw new EOFException("unexpected EOF in packages");
+                    String attr = js.bufString();
+                    js.expect(':');
+                    written += parseAndWritePackage(js, attr, targetBytes, bos, tab, nl, zero, one);
+                    seen++;
+                    if (onProgress != null && (seen & 0x3fff) == 0) onProgress.accept(written);
+                    if (!js.tryConsume(',')) {
+                        js.expect('}');
+                        break;
+                    }
+                }
+            }
+            if (!js.tryConsume(',')) {
+                js.expect('}');
+                break;
+            }
+        }
+        if (!foundPackages) throw new IOException("packages.json 缺少 packages 字段");
+        bos.flush();
+        if (onProgress != null) onProgress.accept(written);
+        return written;
+    }
+
+    private static int parseAndWritePackage(JsonStream js, String attr, byte[] targetBytes,
+                                            BufferedOutputStream bos, byte[] tab, byte[] nl,
+                                            byte[] zero, byte[] one) throws IOException {
+        if (js.peekNonWs() != '{') {
+            js.skipValue(0);
+            return 0;
+        }
+        js.expect('{');
+        String pname = "";
+        String version = "";
+        String desc = "";
+        boolean unfree = false;
+        boolean broken = false;
+        boolean hasPlatforms = false;
+        boolean platformMatch = false;
+
+        while (!js.tryConsume('}')) {
+            js.readStringBytes();
+            boolean isPname = js.bufEquals(K_PNAME);
+            boolean isVersion = !isPname && js.bufEquals(K_VERSION);
+            boolean isMeta = !isPname && !isVersion && js.bufEquals(K_META);
+            js.expect(':');
+            if (isPname && js.peekNonWs() == '"') {
+                js.readStringBytes();
+                pname = js.bufString();
+            } else if (isVersion && js.peekNonWs() == '"') {
+                js.readStringBytes();
+                version = js.bufString();
+            } else if (isMeta && js.peekNonWs() == '{') {
+                js.expect('{');
+                while (!js.tryConsume('}')) {
+                    js.readStringBytes();
+                    boolean isDesc = js.bufEquals(K_DESC);
+                    boolean isUnfree = !isDesc && js.bufEquals(K_UNFREE);
+                    boolean isBroken = !isDesc && !isUnfree && js.bufEquals(K_BROKEN);
+                    boolean isPlat = !isDesc && !isUnfree && !isBroken && js.bufEquals(K_PLATFORMS);
+                    js.expect(':');
+                    if (isDesc && js.peekNonWs() == '"') {
+                        js.readStringBytes();
+                        desc = js.bufString();
+                    } else if (isUnfree) {
+                        unfree = js.readBooleanOrSkip();
+                    } else if (isBroken) {
+                        broken = js.readBooleanOrSkip();
+                    } else if (isPlat && js.peekNonWs() == '[') {
+                        hasPlatforms = true;
+                        platformMatch = readPlatformsMatch(js, targetBytes);
+                    } else {
+                        js.skipValue(0);
+                    }
+                    if (!js.tryConsume(',')) {
+                        js.expect('}');
+                        break;
+                    }
+                }
+            } else {
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) {
+                js.expect('}');
+                break;
+            }
+        }
+        /* Do not filter on meta.available/unsupported: Hydra evaluates packages.json on x86_64-linux only. */
+        if (broken || (hasPlatforms && !platformMatch) || !isValidAttr(attr)) return 0;
+        String cleanAttr = sanitizeTsv(attr);
+        if (cleanAttr.isEmpty()) return 0;
+        String cleanPname = sanitizeTsv(pname);
+        if (cleanPname.isEmpty()) cleanPname = cleanAttr;
+        bos.write(utf8(cleanAttr));
+        bos.write(tab);
+        bos.write(utf8(cleanPname));
+        bos.write(tab);
+        bos.write(utf8(sanitizeTsv(version)));
+        bos.write(tab);
+        bos.write(unfree ? one : zero);
+        bos.write(tab);
+        bos.write(utf8(sanitizeTsv(desc)));
+        bos.write(nl);
+        return 1;
+    }
+
+    /* shortcut: ignores structured meta.platforms objects (97/152k entries); match cpu/kernel if needed. */
+    private static boolean readPlatformsMatch(JsonStream js, byte[] targetBytes) throws IOException {
+        js.expect('[');
+        boolean matched = false;
+        while (!js.tryConsume(']')) {
+            if (!matched && js.peekNonWs() == '"') {
+                js.readStringBytes();
+                if (js.bufEquals(targetBytes)) matched = true;
+            } else {
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) {
+                js.expect(']');
+                break;
+            }
+        }
+        return matched;
+    }
+
+    /* ======================== TSV INDEX SEARCH ======================== */
+
+    static PkgRow parseTsvLine(String line) {
+        if (line == null || line.isEmpty()) return null;
+        int t1 = line.indexOf('\t');
+        if (t1 <= 0) return null;
+        int t2 = line.indexOf('\t', t1 + 1);
+        if (t2 < 0) return null;
+        int t3 = line.indexOf('\t', t2 + 1);
+        if (t3 < 0) return null;
+        int t4 = line.indexOf('\t', t3 + 1);
+        if (t4 < 0) return null;
+        String attr = line.substring(0, t1);
+        String pname = line.substring(t1 + 1, t2);
+        String version = line.substring(t2 + 1, t3);
+        boolean unfree = (t4 - t3 == 2 && line.charAt(t3 + 1) == '1');
+        String desc = line.substring(t4 + 1);
+        return new PkgRow(attr, pname, version, unfree, desc);
+    }
+
+    static int countLines(InputStream in) throws IOException {
+        byte[] buf = new byte[65536];
+        int count = 0;
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            for (int i = 0; i < n; i++) if (buf[i] == '\n') count++;
+        }
+        return count;
+    }
+
+    static SearchResult searchIndex(InputStream in, String rawQuery, int limit) throws IOException {
+        int cap = Math.max(1, limit);
+        String q = rawQuery != null ? rawQuery.trim().toLowerCase(Locale.ROOT) : "";
+        if (q.isEmpty()) return new SearchResult(Collections.emptyList(), 0);
+        String[] tokens = q.split("\\s+");
+        String first = tokens[0];
+        @SuppressWarnings("unchecked")
+        List<PkgRow>[] tiers = new List[]{
+            new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>()
+        };
+        int total = 0;
+
+        BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 65536);
+        String line;
+        while ((line = br.readLine()) != null) {
+            if (!containsIgnoreCase(line, first)) continue;
+            PkgRow row = parseTsvLine(line);
+            if (row == null) continue;
+            int tier = matchTier(row, q, tokens);
+            if (tier < 0) continue;
+            total++;
+            if (tiers[tier].size() < cap) tiers[tier].add(row);
+        }
+
+        List<PkgRow> out = new ArrayList<>(Math.min(cap, total));
+        for (int t = 0; t < tiers.length && out.size() < cap; t++) {
+            for (PkgRow r : tiers[t]) {
+                out.add(r);
+                if (out.size() >= cap) break;
+            }
+        }
+        return new SearchResult(out, total);
+    }
+
+    private static int matchTier(PkgRow row, String q, String[] tokens) {
+        String a = row.attr.toLowerCase(Locale.ROOT);
+        String p = row.pname.toLowerCase(Locale.ROOT);
+        if (a.equals(q)) return 0;
+        if (p.equals(q)) return 1;
+        if (a.startsWith(q) || p.startsWith(q)) return 2;
+        boolean allInName = true;
+        for (String tok : tokens) {
+            if (!a.contains(tok) && !p.contains(tok)) {
+                allInName = false;
+                break;
+            }
+        }
+        if (allInName) return 3;
+        String d = row.description.toLowerCase(Locale.ROOT);
+        for (String tok : tokens) {
+            if (!a.contains(tok) && !p.contains(tok) && !d.contains(tok)) return -1;
+        }
+        return 4;
+    }
+
+    private static boolean containsIgnoreCase(String hay, String lowerNeedle) {
+        int nlen = lowerNeedle.length();
+        int max = hay.length() - nlen;
+        if (nlen == 0) return true;
+        if (max < 0) return false;
+        char c0 = lowerNeedle.charAt(0);
+        for (int i = 0; i <= max; i++) {
+            if (toLowerFast(hay.charAt(i)) != c0) continue;
+            int j = 1;
+            while (j < nlen && toLowerFast(hay.charAt(i + j)) == lowerNeedle.charAt(j)) j++;
+            if (j == nlen) return true;
+        }
+        return false;
+    }
+
+    private static char toLowerFast(char c) {
+        if (c >= 'A' && c <= 'Z') return (char) (c + 32);
+        return c < 128 ? c : Character.toLowerCase(c);
+    }
+
+    /* ======================== COMMAND BUILDERS & OUTPUT PARSERS ======================== */
+
+    static String buildPrefetchTarballCmd(String guestTarPath, String name) {
+        return "set -eu\n"
+            + NIX_ENV_PREFIX + "\n"
+            + "nix store prefetch-file --unpack --json --name " + DesktopLogic.shQuote(name)
+            + " " + DesktopLogic.shQuote("file://" + guestTarPath) + "\n";
+    }
+
+    static String buildDryRunCmd(String flakeRef, String attr, String substitutersOrNull, boolean allowUnfree) {
+        if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
+        if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
+        StringBuilder sb = new StringBuilder();
+        sb.append(NIX_ENV_PREFIX).append('\n');
+        if (allowUnfree) sb.append("NIXPKGS_ALLOW_UNFREE=1 ");
+        /* fallback=true on --dry-run skips unreachable caches (e.g. cache.nixos.org without proxy) instead of aborting. */
+        sb.append("nix build --dry-run --no-link --option flake-registry ''"
+            + " --option fallback true --option connect-timeout 3 --option download-attempts 1");
+        if (allowUnfree) sb.append(" --impure");
+        if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
+            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull));
+        }
+        sb.append(' ').append(DesktopLogic.shQuote(flakeRef + "#" + attr)).append('\n');
+        return sb.toString();
+    }
+
+    /**
+     * Builds/fetches first (so a failed fetch never drops the old version), then adds to the instance profile.
+     * Passing store paths to nix profile install avoids evaluating nixpkgs twice.
+     */
+    static String buildInstallCmd(String safeId, String flakeRef, String attr,
+                                  boolean allowLocalBuild, boolean allowUnfree,
+                                  String substitutersOrNull, boolean allowFallback,
+                                  String replaceProfileKey, String existingStorePath) {
+        if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
+        if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
+        String profile = MirrorLogic.nixInstanceProfilePath(safeId);
+        StringBuilder sb = new StringBuilder();
+        sb.append("set -eu\n");
+        sb.append(NIX_ENV_PREFIX).append('\n');
+        sb.append("PROF=").append(DesktopLogic.shQuote(profile)).append('\n');
+        sb.append("mkdir -p \"$(dirname \"$PROF\")\"\n");
+        sb.append("OUT=$(");
+        if (allowUnfree) sb.append("NIXPKGS_ALLOW_UNFREE=1 ");
+        sb.append("nix build --max-jobs ").append(allowLocalBuild ? '1' : '0')
+            .append(" --no-link --print-out-paths --option flake-registry ''");
+        if (allowUnfree) sb.append(" --impure");
+        if (allowFallback) {
+            /* Still strictly bounded by --max-jobs 0 when !allowLocalBuild; skips caches already marked unreachable. */
+            sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
+        }
+        if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
+            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull));
+        }
+        sb.append(' ').append(DesktopLogic.shQuote(flakeRef + "#" + attr)).append(")\n");
+        sb.append("set -- $OUT\n");
+        sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build 未返回有效 store 路径\" >&2; exit 1; }\n");
+        if (replaceProfileKey != null && !replaceProfileKey.isEmpty() && isValidStorePath(existingStorePath)) {
+            sb.append("if [ \"$1\" != ").append(DesktopLogic.shQuote(existingStorePath)).append(" ]; then\n");
+            sb.append("  nix profile remove --profile \"$PROF\" ").append(DesktopLogic.shQuote(replaceProfileKey)).append(" || true\n");
+            sb.append("  nix profile install --max-jobs 0 --profile \"$PROF\" \"$@\"\n");
+            sb.append("fi\n");
+        } else {
+            sb.append("nix profile install --max-jobs 0 --profile \"$PROF\" \"$@\"\n");
+        }
+        sb.append("printf '").append(STORE_PATH_MARKER).append("%s\\n' \"$1\"\n");
+        return sb.toString();
+    }
+
+    static String buildRemoveCmd(String safeId, String profileKey) {
+        if (profileKey == null || profileKey.isEmpty() || profileKey.indexOf('\n') >= 0 || profileKey.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("invalid profileKey");
+        }
+        String profile = MirrorLogic.nixInstanceProfilePath(safeId);
+        return "set -eu\n"
+            + NIX_ENV_PREFIX + "\n"
+            + "nix profile remove --profile " + DesktopLogic.shQuote(profile)
+            + " " + DesktopLogic.shQuote(profileKey) + "\n";
+    }
+
+    static DryRunPlan parseDryRun(int exitCode, String rawOutput, boolean usedFallback) {
+        String clean = stripAnsi(rawOutput);
+        List<String> toBuild = new ArrayList<>();
+        List<String> toFetch = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        String fetchSummary = "";
+        int mode = 0; /* 0 = none, 1 = build, 2 = fetch */
+        String lastError = "";
+        final String disablePrefix = "disabling binary cache '";
+
+        for (String line : clean.split("\n", -1)) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                mode = 0;
+                continue;
+            }
+            if (trimmed.startsWith(disablePrefix)) {
+                int end = trimmed.indexOf('\'', disablePrefix.length());
+                if (end > disablePrefix.length()) {
+                    String host = trimmed.substring(disablePrefix.length(), end)
+                        .replaceFirst("^https?://", "");
+                    int q = host.indexOf('?');
+                    if (q >= 0) host = host.substring(0, q);
+                    if (!host.isEmpty() && !skipped.contains(host)) skipped.add(host);
+                }
+                mode = 0;
+                continue;
+            }
+            if (trimmed.equals("this derivation will be built:")
+                    || (trimmed.startsWith("these ") && trimmed.endsWith(" derivations will be built:"))) {
+                mode = 1;
+                continue;
+            }
+            if ((trimmed.startsWith("this path will be fetched")
+                    || (trimmed.startsWith("these ") && trimmed.contains(" paths will be fetched")))
+                    && trimmed.endsWith(":")) {
+                mode = 2;
+                int lp = trimmed.indexOf('(');
+                int rp = trimmed.lastIndexOf(')');
+                if (lp >= 0 && rp > lp) fetchSummary = trimmed.substring(lp + 1, rp).trim();
+                continue;
+            }
+            if (mode != 0 && (line.startsWith("  ") || line.startsWith("\t")) && trimmed.startsWith("/nix/store/")) {
+                if (mode == 1) toBuild.add(trimmed);
+                else toFetch.add(trimmed);
+                continue;
+            }
+            mode = 0;
+            if (trimmed.startsWith("error:")) {
+                String msg = trimmed.substring(6).trim();
+                if (!msg.isEmpty()) lastError = msg;
+            }
+        }
+
+        if (exitCode != 0) {
+            boolean unfree = clean.contains("because it has an unfree license");
+            if (unfree) {
+                return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", true, "", usedFallback);
+            }
+            String err = !lastError.isEmpty() ? lastError : tailNonEmpty(clean, 300);
+            if (err.isEmpty()) err = "nix 退出码 " + exitCode;
+            return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", false, err, usedFallback);
+        }
+        return new DryRunPlan(toBuild, toFetch, skipped, fetchSummary, false, "", usedFallback);
+    }
+
+    static String extractStorePathMarker(String rawOutput) {
+        String clean = stripAnsi(rawOutput);
+        String found = "";
+        for (String line : clean.split("\n", -1)) {
+            String t = line.trim();
+            if (t.startsWith(STORE_PATH_MARKER)) {
+                String cand = t.substring(STORE_PATH_MARKER.length()).trim();
+                if (isValidStorePath(cand)) found = cand;
+            }
+        }
+        return found;
+    }
+
+    static String extractError(int exitCode, String rawOutput) {
+        String clean = stripAnsi(rawOutput);
+        String lastErr = "";
+        for (String line : clean.split("\n", -1)) {
+            String t = line.trim();
+            if (t.startsWith("error:")) {
+                String m = t.substring(6).trim();
+                if (!m.isEmpty()) lastErr = m;
+            }
+        }
+        if (!lastErr.isEmpty()) return lastErr;
+        String tail = tailNonEmpty(clean, 320);
+        return !tail.isEmpty() ? tail : ("命令失败 (exit " + exitCode + ")");
+    }
+
+    private static String tailNonEmpty(String s, int maxLen) {
+        String t = s != null ? s.trim() : "";
+        return t.length() <= maxLen ? t : t.substring(t.length() - maxLen);
+    }
+
+    /** Extracts hash and storePath from nix store prefetch-file --json (ignoring stderr warning lines). */
+    static PrefetchResult parsePrefetchJson(String rawOutput) throws IOException {
+        String clean = stripAnsi(rawOutput);
+        String[] lines = clean.split("\n", -1);
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String t = lines[i].trim();
+            if (!t.startsWith("{") || !t.endsWith("}")) continue;
+            try {
+                JsonStream js = new JsonStream(new ByteArrayInputStream(utf8(t)));
+                js.expect('{');
+                String hash = "", sp = "";
+                while (!js.tryConsume('}')) {
+                    String k = js.readString();
+                    js.expect(':');
+                    if ("hash".equals(k) && js.peekNonWs() == '"') hash = js.readString();
+                    else if ("storePath".equals(k) && js.peekNonWs() == '"') sp = js.readString();
+                    else js.skipValue(0);
+                    if (!js.tryConsume(',')) {
+                        js.expect('}');
+                        break;
+                    }
+                }
+                if (isValidNarHash(hash) && isValidStorePath(sp)) return new PrefetchResult(sp, hash);
+            } catch (IOException ignored) {}
+        }
+        throw new IOException("无法解析 nixpkgs 导入结果：" + tailNonEmpty(clean, 200));
+    }
+
+    /* ======================== JSON STATE (SOURCES / MANIFEST / INSTALLED) ======================== */
+
+    static Map<String, SourceState> parseSourcesJson(String json) {
+        Map<String, SourceState> out = new LinkedHashMap<>();
+        if (json == null || json.trim().isEmpty()) return out;
+        try {
+            JsonStream js = new JsonStream(new ByteArrayInputStream(utf8(json)));
+            js.expect('{');
+            while (!js.tryConsume('}')) {
+                String sid = js.readString();
+                js.expect(':');
+                if (js.peekNonWs() == '{' && isValidSourceId(sid)) {
+                    js.expect('{');
+                    String rev = "", hash = "", sp = "";
+                    long ts = 0L;
+                    while (!js.tryConsume('}')) {
+                        String k = js.readString();
+                        js.expect(':');
+                        if ("rev".equals(k) && js.peekNonWs() == '"') rev = js.readString();
+                        else if ("narHash".equals(k) && js.peekNonWs() == '"') hash = js.readString();
+                        else if ("storePath".equals(k) && js.peekNonWs() == '"') sp = js.readString();
+                        else if ("updatedAtMs".equals(k)) ts = js.readLongOrSkip();
+                        else js.skipValue(0);
+                        if (!js.tryConsume(',')) { js.expect('}'); break; }
+                    }
+                    out.put(sid, new SourceState(sid, rev, hash, sp, ts));
+                } else {
+                    js.skipValue(0);
+                }
+                if (!js.tryConsume(',')) { js.expect('}'); break; }
+            }
+        } catch (IOException ignored) {}
+        return out;
+    }
+
+    static String serializeSourcesJson(Map<String, SourceState> map) {
+        StringBuilder sb = new StringBuilder("{\n");
+        boolean first = true;
+        if (map != null) {
+            for (SourceState s : map.values()) {
+                if (!isValidSourceId(s.sourceId)) continue;
+                if (!first) sb.append(",\n");
+                first = false;
+                sb.append("  ").append(jsonStr(s.sourceId)).append(": {")
+                    .append("\"rev\":").append(jsonStr(s.rev))
+                    .append(",\"narHash\":").append(jsonStr(s.narHash))
+                    .append(",\"storePath\":").append(jsonStr(s.storePath))
+                    .append(",\"updatedAtMs\":").append(s.updatedAtMs)
+                    .append('}');
+            }
+        }
+        sb.append("\n}\n");
+        return sb.toString();
+    }
+
+    /** Parses Nix 2.23 profile manifest.json (version 3) elements map without spawning nix. */
+    static Map<String, ProfileElem> parseManifestJson(String json) {
+        Map<String, ProfileElem> out = new LinkedHashMap<>();
+        if (json == null || json.trim().isEmpty()) return out;
+        try {
+            JsonStream js = new JsonStream(new ByteArrayInputStream(utf8(json)));
+            js.expect('{');
+            while (!js.tryConsume('}')) {
+                String k = js.readString();
+                js.expect(':');
+                if ("elements".equals(k) && js.peekNonWs() == '{') {
+                    js.expect('{');
+                    while (!js.tryConsume('}')) {
+                        String ek = js.readString();
+                        js.expect(':');
+                        if (js.peekNonWs() == '{') {
+                            js.expect('{');
+                            String attrPath = "";
+                            List<String> sps = new ArrayList<>();
+                            boolean active = true;
+                            while (!js.tryConsume('}')) {
+                                String fk = js.readString();
+                                js.expect(':');
+                                if ("attrPath".equals(fk) && js.peekNonWs() == '"') attrPath = js.readString();
+                                else if ("active".equals(fk)) active = js.readBooleanOrSkip();
+                                else if ("storePaths".equals(fk) && js.peekNonWs() == '[') {
+                                    js.expect('[');
+                                    while (!js.tryConsume(']')) {
+                                        if (js.peekNonWs() == '"') sps.add(js.readString());
+                                        else js.skipValue(0);
+                                        if (!js.tryConsume(',')) { js.expect(']'); break; }
+                                    }
+                                } else js.skipValue(0);
+                                if (!js.tryConsume(',')) { js.expect('}'); break; }
+                            }
+                            if (active && !ek.isEmpty()) out.put(ek, new ProfileElem(ek, attrPath, sps));
+                        } else {
+                            js.skipValue(0);
+                        }
+                        if (!js.tryConsume(',')) { js.expect('}'); break; }
+                    }
+                } else {
+                    js.skipValue(0);
+                }
+                if (!js.tryConsume(',')) { js.expect('}'); break; }
+            }
+        } catch (IOException ignored) {}
+        return out;
+    }
+
+    static List<InstalledPkg> parseInstalledJson(String json) {
+        List<InstalledPkg> out = new ArrayList<>();
+        if (json == null || json.trim().isEmpty()) return out;
+        try {
+            JsonStream js = new JsonStream(new ByteArrayInputStream(utf8(json)));
+            js.expect('[');
+            while (!js.tryConsume(']')) {
+                if (js.peekNonWs() == '{') {
+                    js.expect('{');
+                    String sid = "", attr = "", rev = "", sp = "", pk = "";
+                    List<String> dks = new ArrayList<>();
+                    while (!js.tryConsume('}')) {
+                        String k = js.readString();
+                        js.expect(':');
+                        if ("sourceId".equals(k) && js.peekNonWs() == '"') sid = js.readString();
+                        else if ("attr".equals(k) && js.peekNonWs() == '"') attr = js.readString();
+                        else if ("rev".equals(k) && js.peekNonWs() == '"') rev = js.readString();
+                        else if ("storePath".equals(k) && js.peekNonWs() == '"') sp = js.readString();
+                        else if ("profileKey".equals(k) && js.peekNonWs() == '"') pk = js.readString();
+                        else if ("desktopKeys".equals(k) && js.peekNonWs() == '[') {
+                            js.expect('[');
+                            while (!js.tryConsume(']')) {
+                                if (js.peekNonWs() == '"') dks.add(js.readString());
+                                else js.skipValue(0);
+                                if (!js.tryConsume(',')) { js.expect(']'); break; }
+                            }
+                        } else js.skipValue(0);
+                        if (!js.tryConsume(',')) { js.expect('}'); break; }
+                    }
+                    if (!attr.isEmpty() || !sp.isEmpty() || !pk.isEmpty()) {
+                        out.add(new InstalledPkg(sid, attr, rev, sp, dks, pk));
+                    }
+                } else {
+                    js.skipValue(0);
+                }
+                if (!js.tryConsume(',')) { js.expect(']'); break; }
+            }
+        } catch (IOException ignored) {}
+        return out;
+    }
+
+    static String serializeInstalledJson(List<InstalledPkg> list) {
+        StringBuilder sb = new StringBuilder("[\n");
+        boolean first = true;
+        if (list != null) {
+            for (InstalledPkg p : list) {
+                if (!first) sb.append(",\n");
+                first = false;
+                sb.append("  {\"sourceId\":").append(jsonStr(p.sourceId))
+                    .append(",\"attr\":").append(jsonStr(p.attr))
+                    .append(",\"rev\":").append(jsonStr(p.rev))
+                    .append(",\"storePath\":").append(jsonStr(p.storePath))
+                    .append(",\"profileKey\":").append(jsonStr(p.profileKey))
+                    .append(",\"desktopKeys\":[");
+                for (int i = 0; i < p.desktopKeys.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(jsonStr(p.desktopKeys.get(i)));
+                }
+                sb.append("]}");
+            }
+        }
+        sb.append("\n]\n");
+        return sb.toString();
+    }
+
+    /** Reconciles installed.json against the live profile manifest so CLI additions/removals stay accurate. */
+    static List<InstalledPkg> mergeInstalled(List<InstalledPkg> saved, Map<String, ProfileElem> manifest) {
+        Map<String, ProfileElem> live = manifest != null ? manifest : Collections.emptyMap();
+        Map<String, String> byStorePath = new HashMap<>();
+        for (ProfileElem e : live.values()) {
+            for (String sp : e.storePaths) byStorePath.putIfAbsent(sp, e.key);
+        }
+        List<InstalledPkg> out = new ArrayList<>();
+        Map<String, Boolean> claimed = new HashMap<>();
+        if (saved != null) {
+            for (InstalledPkg p : saved) {
+                String liveKey = null;
+                if (!p.profileKey.isEmpty() && live.containsKey(p.profileKey)) liveKey = p.profileKey;
+                else if (!p.storePath.isEmpty()) liveKey = byStorePath.get(p.storePath);
+                if (liveKey == null || claimed.containsKey(liveKey)) continue;
+                claimed.put(liveKey, Boolean.TRUE);
+                out.add(new InstalledPkg(p.sourceId, p.attr, p.rev, p.storePath, p.desktopKeys, liveKey));
+            }
+        }
+        for (ProfileElem e : live.values()) {
+            if (claimed.containsKey(e.key)) continue;
+            out.add(new InstalledPkg("", e.key, "", e.firstStorePath(), Collections.emptyList(), e.key));
+        }
+        out.sort(Comparator.comparing((InstalledPkg p) -> !p.isManaged())
+            .thenComparing(p -> p.displayTitle().toLowerCase(Locale.ROOT)));
+        return out;
+    }
+
+    private static String jsonStr(String s) {
+        if (s == null) return "\"\"";
+        StringBuilder sb = new StringBuilder(s.length() + 4);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') sb.append("\\\"");
+            else if (c == '\\') sb.append("\\\\");
+            else if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else if (c < 0x20) sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+            else sb.append(c);
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
+    /* ======================== MINIMAL BYTE-BUFFERED JSON STREAM ======================== */
+
+    private static final class JsonStream {
+        private final InputStream in;
+        private final byte[] io = new byte[65536];
+        private int pos, len;
+        private byte[] str = new byte[4096];
+        private int strLen;
+
+        JsonStream(InputStream in) {
+            this.in = in;
+        }
+
+        private int nextByte() throws IOException {
+            if (pos >= len) {
+                len = in.read(io, 0, io.length);
+                pos = 0;
+                if (len <= 0) {
+                    len = 0;
+                    return -1;
+                }
+            }
+            return io[pos++] & 0xff;
+        }
+
+        int peekNonWs() throws IOException {
+            while (true) {
+                while (pos < len) {
+                    int b = io[pos] & 0xff;
+                    if (b > ' ' || (b != ' ' && b != '\n' && b != '\r' && b != '\t')) return b;
+                    pos++;
+                }
+                len = in.read(io, 0, io.length);
+                pos = 0;
+                if (len <= 0) {
+                    len = 0;
+                    return -1;
+                }
+            }
+        }
+
+        boolean tryConsume(char expected) throws IOException {
+            if (peekNonWs() == expected) {
+                pos++;
+                return true;
+            }
+            return false;
+        }
+
+        void expect(char expected) throws IOException {
+            int b = peekNonWs();
+            if (b != expected) {
+                throw new IOException("expected '" + expected + "' got " + (b < 0 ? "EOF" : ("'" + (char) b + "'")));
+            }
+            pos++;
+        }
+
+        private void appendByte(int b) {
+            if (strLen >= str.length) str = Arrays.copyOf(str, str.length * 2);
+            str[strLen++] = (byte) b;
+        }
+
+        private void appendUtf8CodePoint(int cp) {
+            if (cp < 0x80) {
+                appendByte(cp);
+            } else if (cp < 0x800) {
+                appendByte(0xc0 | (cp >> 6));
+                appendByte(0x80 | (cp & 0x3f));
+            } else if (cp < 0x10000) {
+                appendByte(0xe0 | (cp >> 12));
+                appendByte(0x80 | ((cp >> 6) & 0x3f));
+                appendByte(0x80 | (cp & 0x3f));
+            } else {
+                appendByte(0xf0 | (cp >> 18));
+                appendByte(0x80 | ((cp >> 12) & 0x3f));
+                appendByte(0x80 | ((cp >> 6) & 0x3f));
+                appendByte(0x80 | (cp & 0x3f));
+            }
+        }
+
+        private int readHex4() throws IOException {
+            int v = 0;
+            for (int i = 0; i < 4; i++) {
+                int c = nextByte();
+                if (c < 0) throw new EOFException("truncated \\u escape");
+                int d = (c >= '0' && c <= '9') ? (c - '0')
+                    : (c >= 'a' && c <= 'f') ? (c - 'a' + 10)
+                    : (c >= 'A' && c <= 'F') ? (c - 'A' + 10) : -1;
+                if (d < 0) throw new IOException("invalid hex in \\u escape");
+                v = (v << 4) | d;
+            }
+            return v;
+        }
+
+        int readStringBytes() throws IOException {
+            expect('"');
+            strLen = 0;
+            while (true) {
+                int start = pos;
+                while (pos < len) {
+                    int b = io[pos] & 0xff;
+                    if (b == '"' || b == '\\') break;
+                    pos++;
+                }
+                int chunk = pos - start;
+                if (chunk > 0) {
+                    if (strLen + chunk > str.length) {
+                        int cap = str.length;
+                        while (cap < strLen + chunk) cap *= 2;
+                        str = Arrays.copyOf(str, cap);
+                    }
+                    System.arraycopy(io, start, str, strLen, chunk);
+                    strLen += chunk;
+                }
+                if (pos >= len) {
+                    if (nextByte() < 0) throw new EOFException("unterminated string");
+                    pos--;
+                    continue;
+                }
+                int b = io[pos++] & 0xff;
+                if (b == '"') return strLen;
+                int esc = nextByte();
+                if (esc < 0) throw new EOFException("unterminated escape");
+                switch (esc) {
+                    case '"': case '\\': case '/': appendByte(esc); break;
+                    case 'b': appendByte('\b'); break;
+                    case 'f': appendByte('\f'); break;
+                    case 'n': appendByte('\n'); break;
+                    case 'r': appendByte('\r'); break;
+                    case 't': appendByte('\t'); break;
+                    case 'u': {
+                        int u1 = readHex4();
+                        if (u1 >= 0xd800 && u1 <= 0xdbff) {
+                            if (nextByte() == '\\' && nextByte() == 'u') {
+                                int u2 = readHex4();
+                                if (u2 >= 0xdc00 && u2 <= 0xdfff) {
+                                    appendUtf8CodePoint(0x10000 + ((u1 - 0xd800) << 10) + (u2 - 0xdc00));
+                                } else {
+                                    appendUtf8CodePoint(0xfffd);
+                                }
+                            } else {
+                                throw new IOException("invalid surrogate pair");
+                            }
+                        } else {
+                            appendUtf8CodePoint(u1);
+                        }
+                        break;
+                    }
+                    default: throw new IOException("invalid escape \\" + (char) esc);
+                }
+            }
+        }
+
+        String readString() throws IOException {
+            readStringBytes();
+            return bufString();
+        }
+
+        boolean bufEquals(byte[] expected) {
+            if (strLen != expected.length) return false;
+            for (int i = 0; i < strLen; i++) if (str[i] != expected[i]) return false;
+            return true;
+        }
+
+        String bufString() {
+            return strLen == 0 ? "" : new String(str, 0, strLen, StandardCharsets.UTF_8);
+        }
+
+        boolean readBooleanOrSkip() throws IOException {
+            int b = peekNonWs();
+            if (b == 't') {
+                expectLiteral("true");
+                return true;
+            }
+            if (b == 'f') {
+                expectLiteral("false");
+                return false;
+            }
+            skipValue(0);
+            return false;
+        }
+
+        long readLongOrSkip() throws IOException {
+            int b = peekNonWs();
+            if ((b >= '0' && b <= '9') || b == '-') {
+                StringBuilder sb = new StringBuilder(20);
+                while (true) {
+                    int c = peekNonWsRaw();
+                    if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+                        sb.append((char) c);
+                        pos++;
+                    } else break;
+                }
+                try { return Long.parseLong(sb.toString()); } catch (NumberFormatException e) { return 0L; }
+            }
+            skipValue(0);
+            return 0L;
+        }
+
+        private int peekNonWsRaw() throws IOException {
+            if (pos >= len) {
+                len = in.read(io, 0, io.length);
+                pos = 0;
+                if (len <= 0) { len = 0; return -1; }
+            }
+            return io[pos] & 0xff;
+        }
+
+        private void expectLiteral(String lit) throws IOException {
+            for (int i = 0; i < lit.length(); i++) {
+                if (nextByte() != lit.charAt(i)) throw new IOException("expected " + lit);
+            }
+        }
+
+        private void skipString() throws IOException {
+            pos++; /* consume opening quote */
+            while (true) {
+                while (pos < len) {
+                    int b = io[pos++] & 0xff;
+                    if (b == '"') return;
+                    if (b == '\\') {
+                        if (nextByte() < 0) throw new EOFException("unterminated escape");
+                    }
+                }
+                if (nextByte() < 0) throw new EOFException("unterminated string");
+                pos--;
+            }
+        }
+
+        void skipValue(int depth) throws IOException {
+            if (depth > JSON_MAX_DEPTH) throw new IOException("JSON nesting too deep");
+            int b = peekNonWs();
+            if (b < 0) throw new EOFException("unexpected EOF");
+            if (b == '"') {
+                skipString();
+            } else if (b == '{') {
+                pos++;
+                while (!tryConsume('}')) {
+                    if (peekNonWs() != '"') throw new IOException("expected object key");
+                    skipString();
+                    expect(':');
+                    skipValue(depth + 1);
+                    if (!tryConsume(',')) { expect('}'); break; }
+                }
+            } else if (b == '[') {
+                pos++;
+                while (!tryConsume(']')) {
+                    skipValue(depth + 1);
+                    if (!tryConsume(',')) { expect(']'); break; }
+                }
+            } else if (b == 't') {
+                expectLiteral("true");
+            } else if (b == 'f') {
+                expectLiteral("false");
+            } else if (b == 'n') {
+                expectLiteral("null");
+            } else if (b == '-' || (b >= '0' && b <= '9')) {
+                while (true) {
+                    int c = peekNonWsRaw();
+                    if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+                        pos++;
+                    } else break;
+                }
+            } else {
+                throw new IOException("unexpected JSON byte: " + (char) b);
+            }
+        }
+    }
+}

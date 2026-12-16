@@ -19,7 +19,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.List;
-import java.util.Locale;
 
 /** Dedicated page for choosing built-in mirrors, defining custom mirrors, and configuring HTTP headers. */
 public final class MirrorsActivity extends Activity {
