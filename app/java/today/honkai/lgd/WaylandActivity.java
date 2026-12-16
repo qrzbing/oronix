@@ -135,12 +135,15 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
             if (!imeEnabled && !imeManual) return null;
             if (!imeEnabled) {
-                /* Manual fallback (e.g. Xwayland): request raw ASCII input without client preedit. */
-                outAttrs.inputType = InputType.TYPE_NULL;
+                /* Manual fallback (e.g. Xwayland): enable CJK composing when an X11 bridge socket is available. */
+                boolean x11 = !candidateX11Sockets().isEmpty();
+                outAttrs.inputType = x11
+                    ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+                    : InputType.TYPE_NULL;
                 outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
                     | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                     | EditorInfo.IME_FLAG_NO_ENTER_ACTION
-                    | EditorInfo.IME_FLAG_FORCE_ASCII;
+                    | (x11 ? 0 : EditorInfo.IME_FLAG_FORCE_ASCII);
                 activeIc = new WaylandInputConnection(this);
                 return activeIc;
             }
@@ -825,9 +828,27 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (shift) WaylandServer.key(winId, t, 42, 0, 0, 0);
     }
 
-    /* shortcut: manual soft keyboard emits US-ASCII wl_key events only (no guest IME bridge);
-     * add an in-container fcitx5/IBus bridge if direct CJK input into Xwayland is needed. */
+    private java.util.List<String> candidateX11Sockets() {
+        String instId = winId > 0 ? WaylandServer.instanceIdForWindow(winId) : "";
+        return LinuxService.xwaylandSocketPaths(instId);
+    }
+
     private void sendManualText(String s) {
+        if (winId <= 0 || s == null || s.isEmpty()) return;
+        boolean hasNonAscii = DesktopLogic.containsNonAscii(s);
+        if (hasNonAscii || X11ImeBridge.isBusy()) {
+            java.util.List<String> socks = candidateX11Sockets();
+            if (!socks.isEmpty()) {
+                X11ImeBridge.submit(socks, s, () -> runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) sendAsciiManualText(s);
+                }));
+                return;
+            }
+        }
+        sendAsciiManualText(s);
+    }
+
+    private void sendAsciiManualText(String s) {
         if (winId <= 0 || s == null || s.isEmpty()) return;
         boolean skippedNonAscii = false;
         for (int i = 0; i < s.length(); i++) {
@@ -842,7 +863,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
         if (skippedNonAscii && !manualNonAsciiWarned) {
             manualNonAsciiWarned = true;
-            Toast.makeText(this, "暂仅支持英文/符号键入，中文请复制后粘贴", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "当前窗口不支持中文输入，请复制后粘贴", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1358,9 +1379,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             || kc == KeyEvent.KEYCODE_APP_SWITCH) {
             return super.dispatchKeyEvent(ev);
         }
-        if (action == KeyEvent.ACTION_MULTIPLE && winId > 0 && (imeEnabled || imeManual)) {
+        if (action == KeyEvent.ACTION_MULTIPLE && winId > 0) {
             String chars = ev.getCharacters();
-            if (chars != null && !chars.isEmpty()) {
+            if (chars != null && !chars.isEmpty() && (imeEnabled || imeManual || DesktopLogic.containsNonAscii(chars))) {
                 if (imeEnabled) WaylandServer.imeUpdate(winId, 0, 0, chars.getBytes(StandardCharsets.UTF_8), null, 0);
                 else sendManualText(chars);
                 return true;
@@ -1374,9 +1395,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         int scan = ev.getScanCode();
         int evdev = (scan > 0 && scan < 256) ? scan : KEYMAP.get(kc, 0);
         if (evdev == 0) {
-            if (action == KeyEvent.ACTION_DOWN && (imeEnabled || imeManual)) {
+            if (action == KeyEvent.ACTION_DOWN) {
                 int uni = ev.getUnicodeChar();
-                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0) {
+                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0 && (imeEnabled || imeManual || uni > 0x7f)) {
                     String s = new String(Character.toChars(uni));
                     if (imeEnabled) WaylandServer.imeUpdate(winId, 0, 0, s.getBytes(StandardCharsets.UTF_8), null, 0);
                     else sendManualText(s);

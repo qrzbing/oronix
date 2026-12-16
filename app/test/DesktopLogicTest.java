@@ -215,6 +215,29 @@ public final class DesktopLogicTest {
         check(msScript.contains("MU_QT_QPA_PLATFORM=\"${MU_QT_QPA_PLATFORM:-wayland;xcb}\""),
             "exports MU_QT_QPA_PLATFORM for MuseScore");
 
+        /* 11. X11 Unicode/CJK IME wire helpers */
+        check(!DesktopLogic.containsNonAscii("hello 123!~") && !DesktopLogic.containsNonAscii(""), "ascii only");
+        check(DesktopLogic.containsNonAscii("你好") && DesktopLogic.containsNonAscii("a，b"), "detects non-ascii");
+        check(DesktopLogic.x11KeysymForCodePoint('A') == 0x41, "latin1 ascii keysym");
+        check(DesktopLogic.x11KeysymForCodePoint(0x00e9) == 0x00e9, "latin1 accented keysym");
+        check(DesktopLogic.x11KeysymForCodePoint('你') == 0x01004f60, "cjk unicode keysym");
+        check(DesktopLogic.x11KeysymForCodePoint(0x1f600) == 0x0101f600, "supplementary emoji keysym");
+        check(DesktopLogic.x11KeysymForCodePoint('\n') == 0 && DesktopLogic.x11KeysymForCodePoint(0x7f) == 0, "control chars return 0");
+        byte[] qx = DesktopLogic.x11QueryExtension("XTEST");
+        check(qx.length == 16 && qx[0] == 98 && qx[2] == 4 && qx[4] == 5 && qx[8] == 'X' && qx[12] == 'T' && qx[15] == 0,
+            "QueryExtension 4-byte padded packet");
+        byte[] ckm = DesktopLogic.x11ChangeKeyboardMapping(200, new int[]{ 0x01004f60, 0x0100597d }, 0, 2);
+        check(ckm.length == 16 && ckm[0] == 100 && ckm[1] == 2 && ckm[2] == 4 && (ckm[4] & 0xff) == 200 && ckm[5] == 1
+            && (ckm[8] & 0xff) == 0x60 && (ckm[9] & 0xff) == 0x4f && ckm[10] == 0 && ckm[11] == 1,
+            "ChangeKeyboardMapping little-endian packet");
+        byte[] xt = DesktopLogic.x11TestKeyEvent(132, true, 200);
+        check(xt.length == 36 && (xt[0] & 0xff) == 132 && xt[1] == 2 && xt[2] == 9 && xt[4] == 2 && (xt[5] & 0xff) == 200,
+            "XTestFakeInput KeyPress packet");
+        byte[] nkn = DesktopLogic.x11SendXkbNewKeyboardNotify(0x01400004, 85, 3, 8, 255);
+        check(nkn.length == 44 && nkn[0] == 25 && nkn[2] == 11 && nkn[4] == 4 && nkn[7] == 1
+            && (nkn[12] & 0xff) == 85 && nkn[13] == 0 && nkn[20] == 3 && (nkn[23] & 0xff) == 255 && nkn[28] == 7,
+            "SendEvent XkbNewKeyboardNotify packet");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

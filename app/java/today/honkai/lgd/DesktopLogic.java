@@ -521,6 +521,78 @@ final class DesktopLogic {
         return "≈ 竖屏 " + shortSide + "×" + longSide + " / 横屏 " + longSide + "×" + shortSide + "（未扣系统栏）";
     }
 
+    static boolean containsNonAscii(CharSequence s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 0x7f) return true;
+        }
+        return false;
+    }
+
+    /** Maps a printable Unicode scalar value to its X11 keysym (Latin-1 direct, else 0x01000000 | cp). */
+    static int x11KeysymForCodePoint(int cp) {
+        if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff)) return cp;
+        if (cp >= 0x100 && cp <= 0x10ffff) return 0x01000000 | cp;
+        return 0;
+    }
+
+    static byte[] x11QueryExtension(String name) {
+        int nl = name.length();
+        int pad = (4 - (nl & 3)) & 3;
+        int words = 2 + (nl + pad) / 4;
+        byte[] b = new byte[words * 4];
+        b[0] = 98; /* QueryExtension */
+        b[2] = (byte) words; b[3] = (byte) (words >>> 8);
+        b[4] = (byte) nl; b[5] = (byte) (nl >>> 8);
+        for (int i = 0; i < nl; i++) b[8 + i] = (byte) name.charAt(i);
+        return b;
+    }
+
+    static byte[] x11ChangeKeyboardMapping(int firstKeycode, int[] keysyms, int offset, int count) {
+        int words = 2 + count;
+        byte[] b = new byte[words * 4];
+        b[0] = 100; /* ChangeKeyboardMapping */
+        b[1] = (byte) count;
+        b[2] = (byte) words; b[3] = (byte) (words >>> 8);
+        b[4] = (byte) firstKeycode;
+        b[5] = 1; /* keysyms_per_keycode */
+        for (int i = 0; i < count; i++) {
+            int s = keysyms[offset + i];
+            int p = 8 + i * 4;
+            b[p] = (byte) s; b[p + 1] = (byte) (s >>> 8);
+            b[p + 2] = (byte) (s >>> 16); b[p + 3] = (byte) (s >>> 24);
+        }
+        return b;
+    }
+
+    static byte[] x11TestKeyEvent(int xtestMajor, boolean press, int keycode) {
+        byte[] b = new byte[36];
+        b[0] = (byte) xtestMajor;
+        b[1] = 2; /* X_XTestFakeInput */
+        b[2] = 9; /* 9 * 4 = 36 bytes */
+        b[4] = (byte) (press ? 2 : 3); /* KeyPress / KeyRelease */
+        b[5] = (byte) keycode;
+        return b;
+    }
+
+    static byte[] x11SendXkbNewKeyboardNotify(int window, int xkbEventBase, int deviceId, int minKc, int maxKc) {
+        byte[] b = new byte[44];
+        b[0] = 25; /* SendEvent */
+        b[2] = 11; /* 11 * 4 = 44 bytes */
+        b[4] = (byte) window; b[5] = (byte) (window >>> 8);
+        b[6] = (byte) (window >>> 16); b[7] = (byte) (window >>> 24);
+        /* event-mask = 0 delivers directly to the client that created destination window. */
+        int e = 12;
+        b[e] = (byte) xkbEventBase;
+        b[e + 1] = 0; /* XkbNewKeyboardNotify */
+        b[e + 8] = (byte) deviceId;
+        b[e + 9] = (byte) deviceId;
+        b[e + 10] = (byte) minKc; b[e + 11] = (byte) maxKc;
+        b[e + 12] = (byte) minKc; b[e + 13] = (byte) maxKc;
+        b[e + 16] = 7; /* XkbNKN_KeycodesMask | GeometryMask | DeviceIDMask */
+        return b;
+    }
+
     private static void pushParts(Deque<String> q, String path, boolean front) {
         String[] parts = path.split("/");
         if (front) {

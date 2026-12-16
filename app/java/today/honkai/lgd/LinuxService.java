@@ -209,13 +209,21 @@ public final class LinuxService extends Service {
             if (!tmp.renameTo(displayFile)) tmp.delete();
         }
 
+        String socketPath() {
+            String disp = display;
+            if (isDead() || disp == null || !disp.startsWith(":")) return null;
+            return new File(rootfs, "tmp/.X11-unix/X" + disp.substring(1)).getAbsolutePath();
+        }
+
         private void cleanupFiles() {
             displayFile.delete();
             String disp = display;
             if (disp != null && disp.startsWith(":")) {
                 String num = disp.substring(1);
+                File sock = new File(rootfs, "tmp/.X11-unix/X" + num);
+                X11ImeBridge.closeSocket(sock.getAbsolutePath());
                 new File(rootfs, "tmp/.X" + num + "-lock").delete();
-                new File(rootfs, "tmp/.X11-unix/X" + num).delete();
+                sock.delete();
             }
             cleanStaleXwlSockets(rtDir);
         }
@@ -680,6 +688,22 @@ public final class LinuxService extends Service {
             InstanceSession s = SESSIONS.get(instanceId);
             return s != null ? s.binds.clone() : null;
         }
+    }
+
+    static List<String> xwaylandSocketPaths(String preferredInstanceId) {
+        List<String> out = new ArrayList<>();
+        synchronized (SESSIONS) {
+            if (preferredInstanceId != null && !preferredInstanceId.isEmpty()) {
+                InstanceSession pref = SESSIONS.get(preferredInstanceId);
+                String sp = pref != null && pref.xwayland != null ? pref.xwayland.socketPath() : null;
+                if (sp != null) out.add(sp);
+            }
+            for (InstanceSession s : SESSIONS.values()) {
+                String sp = s.xwayland != null ? s.xwayland.socketPath() : null;
+                if (sp != null && !out.contains(sp)) out.add(sp);
+            }
+        }
+        return out;
     }
 
     static String soleRunningInstanceId() {

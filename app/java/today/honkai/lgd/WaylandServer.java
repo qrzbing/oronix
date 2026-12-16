@@ -523,6 +523,16 @@ final class WaylandServer {
     }
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
     static boolean hasTextInput(int winId) { return started && winId > 0 && nativeHasTextInput(winId); }
+    static String instanceIdForWindow(int winId) {
+        int cur = winId;
+        for (int depth = 0; depth < 8 && cur > 0; depth++) {
+            WindowEntry e = WINDOWS.get(cur);
+            if (e == null) break;
+            if (!e.instanceId.isEmpty()) return e.instanceId;
+            cur = e.parentWinId;
+        }
+        return "";
+    }
     static void touch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y) {
         nativeTouch(winId, popupId, kind, timeMs, pid, x, y);
     }
