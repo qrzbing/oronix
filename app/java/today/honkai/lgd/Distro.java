@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.system.Os;
 import android.system.OsConstants;
+import android.webkit.WebSettings;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
@@ -17,32 +18,44 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 final class Distro {
     static final String PREFS = "lgd_prefs";
     static final String KEY_MIRROR = "mirror";
     static final String KEY_PROXY = "proxy";
     static final String KEY_BINDS = "binds";
+    static final String KEY_LANG = "lang";
     static final String KEY_VK_ICD = "vk_icd";
     static final String KEY_ZINK = "zink";
     static final String KEY_THEME = "theme";
     static final String KEY_COMPAT_GLYCIN = "compat_glycin";
     static final String KEY_COMPAT_SANDBOX = "compat_sandbox";
+    static final String KEY_CUSTOM_MIRRORS = "custom_mirrors";
+    static final String KEY_SYNC_MIRRORS = "sync_mirrors";
+    static final String KEY_USER_AGENT = "user_agent";
+    static final String KEY_AUR_URL = "aur_url";
 
     static final String THEME_SYSTEM = "system";
     static final String THEME_LIGHT = "light";
     static final String THEME_DARK = "dark";
 
     static final String DEFAULT_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
-    static final String MIRROR_TUNA = "tuna";
-    static final String MIRROR_BFSU = "bfsu";
-    static final String MIRROR_OFFICIAL = "official";
+    static final String DEFAULT_FONTS_BIND = "/system/fonts:/usr/share/fonts/android";
+    static final String MIRROR_TUNA = MirrorLogic.ID_TUNA;
+    static final String ACCEPT_BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+    static final String ACCEPT_JSON = "application/json,text/plain,*/*";
+
+    private static volatile String cachedDefaultUa;
 
     final String id;
     final String label;
@@ -64,23 +77,124 @@ final class Distro {
 
     static String getMirror(Context ctx) { return prefs(ctx).getString(KEY_MIRROR, MIRROR_TUNA); }
     static String getProxy(Context ctx) { return prefs(ctx).getString(KEY_PROXY, "").trim(); }
+    static String getLang(Context ctx) { return DesktopLogic.sanitizeLang(prefs(ctx).getString(KEY_LANG, "")); }
     static String getVkIcd(Context ctx) { return prefs(ctx).getString(KEY_VK_ICD, "").trim(); }
     static boolean isZinkEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_ZINK, true); }
     static String getTheme(Context ctx) { return prefs(ctx).getString(KEY_THEME, THEME_SYSTEM); }
     static boolean isCompatGlycin(Context ctx) { return prefs(ctx).getBoolean(KEY_COMPAT_GLYCIN, true); }
     static boolean isCompatSandbox(Context ctx) { return prefs(ctx).getBoolean(KEY_COMPAT_SANDBOX, true); }
+    static boolean isSyncMirrorsEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_SYNC_MIRRORS, true); }
+    static String getCustomUserAgent(Context ctx) {
+        return MirrorLogic.sanitizeHeaderValue(prefs(ctx).getString(KEY_USER_AGENT, ""));
+    }
+    static String getCustomAurUrl(Context ctx) {
+        String u = MirrorLogic.normalizeUrl(prefs(ctx).getString(KEY_AUR_URL, ""));
+        return MirrorLogic.DEFAULT_AUR_URL.equals(u) ? "" : u;
+    }
+    static String getAurUrl(Context ctx) {
+        return ctx != null ? MirrorLogic.normalizeAurUrl(prefs(ctx).getString(KEY_AUR_URL, "")) : MirrorLogic.DEFAULT_AUR_URL;
+    }
 
     static void setMirror(Context ctx, String v) { prefs(ctx).edit().putString(KEY_MIRROR, v).apply(); }
     static void setProxy(Context ctx, String v) { prefs(ctx).edit().putString(KEY_PROXY, v != null ? v.trim() : "").apply(); }
     static void setBindsRaw(Context ctx, String v) { prefs(ctx).edit().putString(KEY_BINDS, v != null ? v : "").apply(); }
+    static void setLang(Context ctx, String v) { prefs(ctx).edit().putString(KEY_LANG, DesktopLogic.sanitizeLang(v)).apply(); }
     static void setVkIcd(Context ctx, String v) { prefs(ctx).edit().putString(KEY_VK_ICD, v != null ? v.trim() : "").apply(); }
     static void setZinkEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_ZINK, v).apply(); }
     static void setTheme(Context ctx, String v) { prefs(ctx).edit().putString(KEY_THEME, v).apply(); }
     static void setCompatGlycin(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_COMPAT_GLYCIN, v).apply(); }
     static void setCompatSandbox(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_COMPAT_SANDBOX, v).apply(); }
+    static void setSyncMirrorsEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_SYNC_MIRRORS, v).apply(); }
+    static void setCustomUserAgent(Context ctx, String v) {
+        prefs(ctx).edit().putString(KEY_USER_AGENT, MirrorLogic.sanitizeHeaderValue(v)).apply();
+    }
+    static void setAurUrl(Context ctx, String v) {
+        prefs(ctx).edit().putString(KEY_AUR_URL, MirrorLogic.normalizeUrl(v)).apply();
+    }
+
+    static String defaultBrowserUserAgent(Context ctx) {
+        String cached = cachedDefaultUa;
+        if (cached != null) return cached;
+        String ua = "";
+        try {
+            if (ctx != null) ua = MirrorLogic.sanitizeHeaderValue(WebSettings.getDefaultUserAgent(ctx.getApplicationContext()));
+        } catch (Throwable ignored) {}
+        if (ua.isEmpty()) {
+            ua = "Mozilla/5.0 (Linux; Android " + Build.VERSION.RELEASE
+                + "; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+        }
+        cachedDefaultUa = ua;
+        return ua;
+    }
+
+    static String effectiveUserAgent(Context ctx) {
+        String custom = ctx != null ? getCustomUserAgent(ctx) : "";
+        return !custom.isEmpty() ? custom : defaultBrowserUserAgent(ctx);
+    }
+
+    static List<MirrorLogic.MirrorSpec> getCustomMirrors(Context ctx) {
+        List<MirrorLogic.MirrorSpec> out = new ArrayList<>();
+        String raw = prefs(ctx).getString(KEY_CUSTOM_MIRRORS, "");
+        if (raw == null || raw.isEmpty()) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                MirrorLogic.MirrorSpec m = new MirrorLogic.MirrorSpec(
+                    o.optString("id", ""), o.optString("name", ""), o.optString("baseUrl", ""),
+                    o.optString("archarm", ""), o.optString("ubuntuCd", ""),
+                    o.optString("ubuntuPkg", ""), o.optString("alpine", ""), o.optString("nix", ""),
+                    o.optBoolean("noNix", false), false);
+                if (!m.id.isEmpty() && !MirrorLogic.isBuiltinId(m.id) && m.hasAnyUrl()) out.add(m);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    static void saveCustomMirrors(Context ctx, List<MirrorLogic.MirrorSpec> list) {
+        JSONArray arr = new JSONArray();
+        if (list != null) {
+            for (MirrorLogic.MirrorSpec m : list) {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("id", m.id);
+                    o.put("name", m.name);
+                    if (!m.baseUrl.isEmpty()) o.put("baseUrl", m.baseUrl);
+                    if (!m.archarm.isEmpty()) o.put("archarm", m.archarm);
+                    if (!m.ubuntuCd.isEmpty()) o.put("ubuntuCd", m.ubuntuCd);
+                    if (!m.ubuntuPkg.isEmpty()) o.put("ubuntuPkg", m.ubuntuPkg);
+                    if (!m.alpine.isEmpty()) o.put("alpine", m.alpine);
+                    if (!m.nix.isEmpty()) o.put("nix", m.nix);
+                    if (m.noNix) o.put("noNix", true);
+                    arr.put(o);
+                } catch (Throwable ignored) {}
+            }
+        }
+        prefs(ctx).edit().putString(KEY_CUSTOM_MIRRORS, arr.toString()).apply();
+    }
+
+    static MirrorLogic.MirrorSpec activeMirror(Context ctx) {
+        return MirrorLogic.find(getCustomMirrors(ctx), getMirror(ctx));
+    }
+
+    static MirrorLogic.MirrorSpec effectiveMirror(Context ctx, Instance inst) {
+        if (inst != null && inst.mirrorId != null && !inst.mirrorId.isEmpty()
+                && !MirrorLogic.MIRROR_MANUAL.equals(inst.mirrorId)) {
+            return MirrorLogic.find(getCustomMirrors(ctx), inst.mirrorId);
+        }
+        return activeMirror(ctx);
+    }
+
+    static boolean isManualMirror(Context ctx, Instance inst) {
+        if (inst != null && MirrorLogic.MIRROR_MANUAL.equals(inst.mirrorId)) return true;
+        if (inst != null && inst.mirrorId != null && !inst.mirrorId.isEmpty()) return false;
+        return !isSyncMirrorsEnabled(ctx);
+    }
 
     static String defaultBinds() {
-        return Environment.getExternalStorageDirectory().getAbsolutePath() + ":/mnt/sdcard";
+        return Environment.getExternalStorageDirectory().getAbsolutePath() + ":/mnt/sdcard\n"
+            + DEFAULT_FONTS_BIND;
     }
 
     static String getBindsRaw(Context ctx) {
@@ -102,10 +216,8 @@ final class Distro {
         return out.toArray(new String[0]);
     }
 
-    static String mirrorLabel(String m) {
-        if (MIRROR_BFSU.equals(m)) return "BFSU (CN)";
-        if (MIRROR_OFFICIAL.equals(m)) return "Official";
-        return "TUNA (CN)";
+    static String mirrorLabel(Context ctx) {
+        return activeMirror(ctx).name;
     }
 
     static String themeLabel(String t) {
@@ -179,27 +291,13 @@ final class Distro {
     }
 
     String downloadUrl(Context ctx, String customUrl) {
-        if (customUrl != null && !customUrl.trim().isEmpty()) return customUrl.trim();
-        String abi = deviceAbi();
-        String m = getMirror(ctx);
-        String mirrorHost = MIRROR_BFSU.equals(m)
-            ? "https://mirrors.bfsu.edu.cn" : "https://mirrors.tuna.tsinghua.edu.cn";
-        boolean official = MIRROR_OFFICIAL.equals(m);
-
-        if ("alpine".equals(id) || "nix".equals(id)) {
-            String arch = "arm64-v8a".equals(abi) ? "aarch64" : "x86_64";
-            String base = official ? "https://dl-cdn.alpinelinux.org/alpine" : (mirrorHost + "/alpine");
-            return base + "/v3.21/releases/" + arch + "/alpine-minirootfs-3.21.3-" + arch + ".tar.gz";
+        if (customUrl != null && !customUrl.trim().isEmpty()) {
+            String u = MirrorLogic.normalizeUrl(customUrl);
+            if (u.isEmpty()) throw new IllegalArgumentException("自定义下载地址无效（仅支持 http:// 或 https://）");
+            return u;
         }
-        if ("ubuntu".equals(id)) {
-            String arch = "arm64-v8a".equals(abi) ? "arm64" : "amd64";
-            String base = official ? "https://cdimage.ubuntu.com/ubuntu-base" : (mirrorHost + "/ubuntu-cdimage/ubuntu-base");
-            return base + "/releases/24.04/release/ubuntu-base-24.04.5-base-" + arch + ".tar.gz";
-        }
-        if ("archarm".equals(id)) {
-            String base = official ? "http://os.archlinuxarm.org" : (mirrorHost + "/archlinuxarm");
-            return base + "/os/ArchLinuxARM-aarch64-latest.tar.gz";
-        }
+        String url = MirrorLogic.imageDownloadUrl(activeMirror(ctx), id, deviceAbi());
+        if (url != null) return url;
         throw new IllegalStateException("该自定义镜像无内置下载地址");
     }
 
@@ -217,9 +315,9 @@ final class Distro {
         File part = new File(imagesDir(ctx), dest.getName() + ".part");
         String url = image.downloadUrl(ctx, customUrl);
         Proxy proxy = parseProxy(getProxy(ctx));
-        listener.onStage("正在下载 " + image.label + " [" + mirrorLabel(getMirror(ctx)) + "]...", 0);
+        listener.onStage("正在下载 " + image.label + " [" + mirrorLabel(ctx) + "]...", 0);
         try {
-            downloadWithRedirects(url, part, proxy, (done, total) -> {
+            downloadWithRedirects(ctx, url, part, proxy, (done, total) -> {
                 int pct = total > 0 ? (int) ((done * 58L) / total) : 0;
                 String msg = total > 0
                     ? String.format(Locale.US, "下载中 %.1f / %.1f MB", done / 1048576.0, total / 1048576.0)
@@ -327,6 +425,17 @@ final class Distro {
         new File(rootfs, "dev/shm").mkdirs();
         new File(rootfs, "tmp").mkdirs();
         new File(rootfs, "root").mkdirs();
+        if ("archarm".equals(inst.distroId)) {
+            /* Drop stale tarball sync DBs so fresh instances prompt to sync instead of hitting 404s */
+            File syncDir = new File(rootfs, "var/lib/pacman/sync");
+            File[] dbs = syncDir.isDirectory() ? syncDir.listFiles() : null;
+            if (dbs != null) {
+                for (File f : dbs) {
+                    String fn = f.getName();
+                    if (f.isFile() && (fn.endsWith(".db") || fn.endsWith(".db.sig") || fn.endsWith(".files"))) f.delete();
+                }
+            }
+        }
         inst.shell = InstanceStore.detectShell(rootfs, inst.shell);
         syncRuntimeConfig(ctx, inst);
 
@@ -346,8 +455,9 @@ final class Distro {
         if (!rootfs.isDirectory()) return;
         syncResolvConf(ctx, rootfs);
         syncGuestBaseFiles(inst.distroId, rootfs);
-        syncPackageMirrors(ctx, inst.distroId, rootfs);
+        syncPackageMirrors(ctx, inst);
         syncGuestProxy(inst.effectiveProxy(ctx), rootfs);
+        syncGuestLocale(inst.effectiveLang(ctx), rootfs);
         syncGuestGpu(inst.effectiveVkIcd(ctx), inst.effectiveZink(ctx), rootfs);
         syncGuestCompat(inst.effectiveCompatGlycin(ctx), inst.effectiveCompatSandbox(ctx), rootfs);
         for (String spec : inst.effectiveBinds(ctx)) {
@@ -380,7 +490,7 @@ final class Distro {
                 File lc = new File(etc, "locale.conf");
                 String curLc = lc.isFile() ? new String(Files.readAllBytes(lc.toPath()), StandardCharsets.UTF_8).trim() : "";
                 if (curLc.isEmpty() || "LANG=C".equals(curLc)) {
-                    writeText(lc, "LANG=C.UTF-8\n");
+                    writeText(lc, "LANG=" + DesktopLogic.DEFAULT_LANG + "\n");
                     try { Os.chmod(lc.getPath(), 0644); } catch (Throwable ignored) {}
                 }
             }
@@ -411,31 +521,36 @@ final class Distro {
         } catch (Throwable ignored) {}
     }
 
-    static void syncPackageMirrors(Context ctx, String distroId, File rootfs) {
-        String m = getMirror(ctx);
-        boolean official = MIRROR_OFFICIAL.equals(m);
-        String host = MIRROR_BFSU.equals(m) ? "https://mirrors.bfsu.edu.cn" : "https://mirrors.tuna.tsinghua.edu.cn";
+    static void syncPackageMirrors(Context ctx, Instance inst) {
+        if (inst == null) return;
+        File rootfs = inst.rootfsDir();
+        String distroId = inst.distroId;
+        boolean manual = isManualMirror(ctx, inst);
+        MirrorLogic.MirrorSpec m = effectiveMirror(ctx, inst);
         try {
             if ("alpine".equals(distroId) || "nix".equals(distroId)) {
-                String base = official ? "https://dl-cdn.alpinelinux.org/alpine" : (host + "/alpine");
-                File repo = new File(rootfs, "etc/apk/repositories");
-                if (repo.getParentFile() != null) repo.getParentFile().mkdirs();
-                writeText(repo, base + "/v3.21/main\n" + base + "/v3.21/community\n");
+                if (!manual) {
+                    File repo = new File(rootfs, "etc/apk/repositories");
+                    String base = MirrorLogic.alpineBase(m);
+                    if (repo.getParentFile() != null) repo.getParentFile().mkdirs();
+                    writeText(repo, base + "/v3.21/main\n" + base + "/v3.21/community\n");
+                }
             }
             if ("nix".equals(distroId)) {
-                String sub = official ? "https://cache.nixos.org"
-                    : (host + "/nix-channels/store https://cache.nixos.org");
-                File nixDir = new File(rootfs, "etc/nix");
-                nixDir.mkdirs();
-                writeText(new File(nixDir, "nix.conf"),
-                    "experimental-features = nix-command flakes\n" +
-                    "sandbox = false\n" +
-                    "filter-syscalls = false\n" +
-                    "build-users-group =\n" +
-                    "auto-optimise-store = false\n" +
-                    "connect-timeout = 5\n" +
-                    "substituters = " + sub + "\n" +
-                    "trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=\n");
+                if (!manual) {
+                    String sub = MirrorLogic.nixSubstituters(m);
+                    File nixDir = new File(rootfs, "etc/nix");
+                    nixDir.mkdirs();
+                    writeText(new File(nixDir, "nix.conf"),
+                        "experimental-features = nix-command flakes\n" +
+                        "sandbox = false\n" +
+                        "filter-syscalls = false\n" +
+                        "build-users-group =\n" +
+                        "auto-optimise-store = false\n" +
+                        "connect-timeout = 5\n" +
+                        "substituters = " + sub + "\n" +
+                        "trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=\n");
+                }
                 File profDir = new File(rootfs, "etc/profile.d");
                 profDir.mkdirs();
                 new File(profDir, "zz-archdroid-nix.sh").delete();
@@ -449,33 +564,31 @@ final class Distro {
                 if (!bashrc.exists()) {
                     writeText(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[nix:\\w]# '\n");
                 }
-            } else if ("archarm".equals(distroId)) {
-                File ml = new File(rootfs, "etc/pacman.d/mirrorlist");
-                if (ml.getParentFile() != null) ml.getParentFile().mkdirs();
-                if (official) {
-                    writeText(ml, "Server = http://mirror.archlinuxarm.org/$arch/$repo\n");
-                } else {
-                    writeText(ml, "Server = " + host + "/archlinuxarm/$arch/$repo\n"
-                        + "Server = http://mirror.archlinuxarm.org/$arch/$repo\n");
+            } else if ("archarm".equals(distroId) || new File(rootfs, "etc/pacman.conf").isFile()) {
+                if ("archarm".equals(distroId) && !manual) {
+                    File ml = new File(rootfs, "etc/pacman.d/mirrorlist");
+                    if (ml.getParentFile() != null) ml.getParentFile().mkdirs();
+                    writeText(ml, MirrorLogic.archarmMirrorlist(m));
                 }
-                patchPacmanConf(new File(rootfs, "etc/pacman.conf"));
+                String block = MirrorLogic.buildPacmanManagedBlock(m, inst.archlinuxcn);
+                patchPacmanConf(new File(rootfs, "etc/pacman.conf"), block);
             } else if ("ubuntu".equals(distroId)) {
-                boolean arm = "arm64-v8a".equals(deviceAbi());
-                String uri = official
-                    ? (arm ? "http://ports.ubuntu.com/ubuntu-ports" : "http://archive.ubuntu.com/ubuntu")
-                    : (arm ? (host + "/ubuntu-ports") : (host + "/ubuntu"));
-                File deb822 = new File(rootfs, "etc/apt/sources.list.d/ubuntu.sources");
-                if (deb822.getParentFile() != null) deb822.getParentFile().mkdirs();
-                String aptUri = uri.replace("https://", "http://");
-                writeText(deb822,
-                    "Types: deb\n" +
-                    "URIs: " + aptUri + "\n" +
-                    "Suites: noble noble-updates noble-security\n" +
-                    "Components: main universe restricted multiverse\n" +
-                    "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n");
-                File aptConf = new File(rootfs, "etc/apt/apt.conf.d/99lgd");
-                if (aptConf.getParentFile() != null) aptConf.getParentFile().mkdirs();
-                writeText(aptConf, "APT::Sandbox::User \"root\";\n");
+                if (!manual) {
+                    boolean arm = "arm64-v8a".equals(deviceAbi());
+                    String uri = MirrorLogic.ubuntuPkgBase(m, arm);
+                    File deb822 = new File(rootfs, "etc/apt/sources.list.d/ubuntu.sources");
+                    if (deb822.getParentFile() != null) deb822.getParentFile().mkdirs();
+                    String aptUri = uri.replace("https://", "http://");
+                    writeText(deb822,
+                        "Types: deb\n" +
+                        "URIs: " + aptUri + "\n" +
+                        "Suites: noble noble-updates noble-security\n" +
+                        "Components: main universe restricted multiverse\n" +
+                        "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n");
+                    File aptConf = new File(rootfs, "etc/apt/apt.conf.d/99lgd");
+                    if (aptConf.getParentFile() != null) aptConf.getParentFile().mkdirs();
+                    writeText(aptConf, "APT::Sandbox::User \"root\";\n");
+                }
             }
         } catch (Throwable ignored) {}
     }
@@ -496,6 +609,22 @@ final class Distro {
                     "export HTTP_PROXY=" + url + "\n" +
                     "export HTTPS_PROXY=" + url + "\n" +
                     "export NO_PROXY='127.0.0.1,localhost'\n");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void syncGuestLocale(String lang, File rootfs) {
+        try {
+            File profDir = new File(rootfs, "etc/profile.d");
+            profDir.mkdirs();
+            /* Sorts before Arch's locale.sh so LANG is set ahead of locale.sh's [ -z "$LANG" ] fallback. */
+            File pf = new File(profDir, "lgd-locale.sh");
+            String body = DesktopLogic.buildLocaleProfile(lang);
+            if (!body.isEmpty()) {
+                writeText(pf, body);
+                try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
+            } else {
+                pf.delete();
             }
         } catch (Throwable ignored) {}
     }
@@ -554,20 +683,21 @@ final class Distro {
         } catch (Throwable ignored) {}
     }
 
+    /** Returns null when unset so URL.openConnection() honors Android's system/Wi-Fi proxy. */
     static Proxy parseProxy(String spec) {
-        if (spec == null || spec.trim().isEmpty()) return Proxy.NO_PROXY;
+        if (spec == null || spec.trim().isEmpty()) return null;
         String s = spec.trim();
         if (s.startsWith("http://")) s = s.substring(7);
         else if (s.startsWith("https://")) s = s.substring(8);
         int slash = s.indexOf('/');
         if (slash >= 0) s = s.substring(0, slash);
         int colon = s.lastIndexOf(':');
-        if (colon <= 0 || colon >= s.length() - 1) return Proxy.NO_PROXY;
+        if (colon <= 0 || colon >= s.length() - 1) return null;
         try {
             return new Proxy(Proxy.Type.HTTP,
-                new InetSocketAddress(s.substring(0, colon), Integer.parseInt(s.substring(colon + 1))));
+                InetSocketAddress.createUnresolved(s.substring(0, colon), Integer.parseInt(s.substring(colon + 1))));
         } catch (Throwable e) {
-            return Proxy.NO_PROXY;
+            return null;
         }
     }
 
@@ -594,47 +724,93 @@ final class Distro {
 
     private interface DlProgress { void onBytes(long done, long total); }
 
-    private static void downloadWithRedirects(String urlStr, File dest, Proxy proxy, DlProgress cb) throws IOException {
-        String cur = urlStr;
+    private static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
+                                                            String accept, Consumer<HttpURLConnection> onConn) throws IOException {
+        String cur = MirrorLogic.normalizeUrl(urlStr);
+        if (cur.isEmpty()) throw new IOException("不支持的 URL（仅支持 http/https）");
+        String ua = effectiveUserAgent(ctx);
+        String lang = MirrorLogic.buildAcceptLanguage(Locale.getDefault());
         for (int hops = 0; hops < 8; hops++) {
-            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection(proxy);
+            URL u = new URL(cur);
+            HttpURLConnection conn = (HttpURLConnection) (proxy != null ? u.openConnection(proxy) : u.openConnection());
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(false);
-            conn.setRequestProperty("User-Agent", "LGD/0.2");
-            int code = conn.getResponseCode();
+            conn.setRequestProperty("User-Agent", ua);
+            conn.setRequestProperty("Accept", accept);
+            conn.setRequestProperty("Accept-Language", lang);
+            if (onConn != null) onConn.accept(conn);
+            int code;
+            try {
+                code = conn.getResponseCode();
+            } catch (UnknownHostException e) {
+                conn.disconnect();
+                String hostMsg = (e.getMessage() != null && !e.getMessage().isEmpty()) ? e.getMessage() : u.getHost();
+                throw new IOException("DNS 解析失败：" + hostMsg
+                    + "（请检查应用联网权限、私人 DNS，或在「设置 → HTTP 代理」填入代理）", e);
+            }
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = conn.getHeaderField("Location");
                 conn.disconnect();
                 if (loc == null) throw new IOException("Redirect without Location");
-                cur = new URL(new URL(cur), loc).toString();
+                String next = new URL(u, loc).toString();
+                if (!next.startsWith("http://") && !next.startsWith("https://")) {
+                    throw new IOException("Unsafe redirect scheme");
+                }
+                cur = next;
                 continue;
             }
             if (code != 200) {
                 conn.disconnect();
+                if (code == 403) {
+                    throw new IOException("HTTP 403（镜像站拒绝访问或当前网段受限，请在「镜像源」切换其他镜像）: " + cur);
+                }
                 throw new IOException("HTTP " + code + " for " + cur);
             }
-            long total = conn.getContentLengthLong();
-            try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
-                 OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), 65536)) {
-                byte[] buf = new byte[65536];
-                long done = 0, lastCb = 0;
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                    done += n;
-                    if (done - lastCb >= 65536) {
-                        lastCb = done;
-                        cb.onBytes(done, total);
-                    }
-                }
-                cb.onBytes(done, total);
-            } finally {
-                conn.disconnect();
-            }
-            return;
+            return conn;
         }
         throw new IOException("Too many redirects");
+    }
+
+    static String httpGetString(Context ctx, String urlStr, Proxy proxy, int maxBytes,
+                                Consumer<HttpURLConnection> onConn) throws IOException {
+        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, ACCEPT_JSON, onConn);
+        try (InputStream in = new BufferedInputStream(conn.getInputStream(), 16384)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                int keep = Math.min(n, maxBytes - out.size());
+                if (keep > 0) out.write(buf, 0, keep);
+                if (out.size() >= maxBytes) break;
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static void downloadWithRedirects(Context ctx, String urlStr, File dest,
+                                              Proxy proxy, DlProgress cb) throws IOException {
+        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, ACCEPT_BROWSER, null);
+        long total = conn.getContentLengthLong();
+        try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
+             OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), 65536)) {
+            byte[] buf = new byte[65536];
+            long done = 0, lastCb = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                done += n;
+                if (done - lastCb >= 65536) {
+                    cb.onBytes(done, total);
+                    lastCb = done;
+                }
+            }
+            cb.onBytes(done, total);
+        } finally {
+            conn.disconnect();
+        }
     }
 
     private static void runGuestCmd(Context ctx, File rootfs, String proxy, String cmd) throws IOException {
@@ -661,18 +837,17 @@ final class Distro {
         if (rc != 0) throw new IOException("bootstrap exit " + rc + ": " + tail.toString().trim());
     }
 
-    private static void patchPacmanConf(File conf) {
+    private static void patchPacmanConf(File conf, String managedBlock) {
         if (!conf.isFile()) return;
         try {
             String text = new String(Files.readAllBytes(conf.toPath()), StandardCharsets.UTF_8);
             StringBuilder out = new StringBuilder(text.length() + 32);
-            boolean hasDisableSandbox = false, changed = false;
+            boolean hasDisableSandbox = false;
             for (String line : text.split("\n", -1)) {
                 String t = line.trim();
                 if (t.equals("DisableSandbox")) hasDisableSandbox = true;
                 if (t.startsWith("DownloadUser") || t.equals("CheckSpace")) {
                     out.append('#').append(line).append('\n');
-                    changed = true;
                 } else {
                     out.append(line).append('\n');
                 }
@@ -681,9 +856,9 @@ final class Distro {
             String res = out.toString();
             if (!hasDisableSandbox) {
                 res = res.replaceFirst("(?m)^\\[options\\]$", "[options]\nDisableSandbox");
-                changed = true;
             }
-            if (changed) writeText(conf, res);
+            res = MirrorLogic.applyManagedBlock(res, managedBlock);
+            if (!res.equals(text)) writeText(conf, res);
         } catch (Throwable ignored) {}
     }
 

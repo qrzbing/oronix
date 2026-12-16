@@ -30,7 +30,9 @@ final class DesktopLogic {
         "MOZ_DISABLE_GPU_SANDBOX",
     };
 
+    static final String DEFAULT_LANG = "C.UTF-8";
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+    private static final Pattern LANG_VALUE = Pattern.compile("^[A-Za-z][A-Za-z0-9._@-]{0,63}$");
     private static final Set<String> FIREFOX_APPS = new HashSet<>(Arrays.asList(
         "firefox", "firefox-esr", "firefox-developer-edition", "firefox-nightly",
         "librewolf", "waterfox", "thunderbird", "zen", "zen-bin", "floorp"
@@ -251,6 +253,18 @@ final class DesktopLogic {
         return sb.toString();
     }
 
+    static String sanitizeLang(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("LANG=")) s = s.substring(5).trim();
+        return LANG_VALUE.matcher(s).matches() ? s : "";
+    }
+
+    static String buildLocaleProfile(String lang) {
+        String clean = sanitizeLang(lang);
+        return clean.isEmpty() ? "" : ("export LANG=" + shQuote(clean) + "\n");
+    }
+
     static String buildLaunchScript(String execClean, String execBase, String wmClass,
                                     String key, String workDir, boolean fakeRoot,
                                     boolean compatGlycin, boolean compatSandbox,
@@ -260,6 +274,8 @@ final class DesktopLogic {
         sb.append("export XDG_CURRENT_DESKTOP=\"${XDG_CURRENT_DESKTOP:-LGD}\"\n");
         sb.append("export GDK_BACKEND=\"${GDK_BACKEND:-wayland}\"\n");
         sb.append("export QT_QPA_PLATFORM=\"${QT_QPA_PLATFORM:-wayland;xcb}\"\n");
+        /* MuseScore / Muse Framework ignores QT_QPA_PLATFORM unless MU_QT_QPA_PLATFORM is set. */
+        sb.append("export MU_QT_QPA_PLATFORM=\"${MU_QT_QPA_PLATFORM:-wayland;xcb}\"\n");
         sb.append("export SDL_VIDEODRIVER=\"${SDL_VIDEODRIVER:-wayland}\"\n");
         sb.append("export MOZ_ENABLE_WAYLAND=\"${MOZ_ENABLE_WAYLAND:-1}\"\n");
         sb.append("export ELECTRON_OZONE_PLATFORM_HINT=\"${ELECTRON_OZONE_PLATFORM_HINT:-auto}\"\n");
@@ -464,6 +480,45 @@ final class DesktopLogic {
      */
     static int asciiToEvdev(char ch) {
         return ch < 128 ? ASCII_EVDEV[ch] : 0;
+    }
+
+    static final int[] SCALE_PRESETS_120 = { 120, 150, 180, 210, 240, 300, 360, 420, 480 };
+    static final String ORIENT_LANDSCAPE = "landscape";
+    static final String ORIENT_PORTRAIT = "portrait";
+
+    /** Returns 0 for unset/inherit, otherwise clamps wp_fractional_scale_v1 units to [1.0x, 6.0x]. */
+    static int clampScale120(int s120) {
+        if (s120 <= 0) return 0;
+        return Math.max(120, Math.min(720, s120));
+    }
+
+    static String normalizeOrientation(String v) {
+        if (ORIENT_LANDSCAPE.equals(v)) return ORIENT_LANDSCAPE;
+        if (ORIENT_PORTRAIT.equals(v)) return ORIENT_PORTRAIT;
+        return "";
+    }
+
+    static String formatScale(int s120) {
+        int s = s120 > 0 ? s120 : 120;
+        double v = s / 120.0;
+        String t = String.format(Locale.US, "%.2f", v);
+        if (t.endsWith("0")) t = t.substring(0, t.length() - 1);
+        return t + "×";
+    }
+
+    static String formatLogicalPreview(int physW, int physH, int s120, String orient) {
+        if (physW <= 0 || physH <= 0) return "";
+        int s = s120 > 0 ? s120 : 120;
+        int lw = Math.max(1, (int) (((long) physW * 120L + s / 2) / s));
+        int lh = Math.max(1, (int) (((long) physH * 120L + s / 2) / s));
+        if (ORIENT_LANDSCAPE.equals(orient)) {
+            return "≈ " + Math.max(lw, lh) + "×" + Math.min(lw, lh) + "（横屏，未扣系统栏）";
+        }
+        if (ORIENT_PORTRAIT.equals(orient)) {
+            return "≈ " + Math.min(lw, lh) + "×" + Math.max(lw, lh) + "（竖屏，未扣系统栏）";
+        }
+        int shortSide = Math.min(lw, lh), longSide = Math.max(lw, lh);
+        return "≈ 竖屏 " + shortSide + "×" + longSide + " / 横屏 " + longSide + "×" + shortSide + "（未扣系统栏）";
     }
 
     private static void pushParts(Deque<String> q, String path, boolean front) {

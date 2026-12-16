@@ -11,6 +11,7 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -105,6 +107,8 @@ final class WaylandServer {
         final Bitmap icon;
         String appId;
         String title;
+        int scale120;           /* 0 = system density */
+        String orientation = "";
         int parentWinId;
         long lastActiveSeq;
         WaylandActivity activity;
@@ -365,6 +369,7 @@ final class WaylandServer {
         if (e == null) return null;
         e.activity = act;
         e.pendingBal = false;
+        applyOrientation(act, e.orientation, false);
         cancelBalNotif(winId);
         if (e.vsyncPending) {
             e.vsyncPending = false;
@@ -380,8 +385,133 @@ final class WaylandServer {
     }
 
     static void attachSurface(int winId, Surface surface, int w, int h, float density) {
-        int s120 = density > 0f ? scale120FromDensity(density) : dispScale120;
+        WindowEntry e = WINDOWS.get(winId);
+        /* shortcut: wl_output.scale stays at g_disp_scale120; non-fractional clients (e.g. GTK3) may render at device scale and downscale, add per-client output scale if needed. */
+        int s120 = (e != null && e.scale120 > 0) ? e.scale120
+            : (density > 0f ? scale120FromDensity(density) : dispScale120);
         nativeAttachSurface(winId, surface, w, h, s120);
+    }
+
+    static void applyOrientation(Activity act, String orient, boolean allowReset) {
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        int want;
+        if (DesktopLogic.ORIENT_LANDSCAPE.equals(orient)) want = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        else if (DesktopLogic.ORIENT_PORTRAIT.equals(orient)) want = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+        else if (allowReset) want = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        else return;
+        if (act.getRequestedOrientation() != want) act.setRequestedOrientation(want);
+    }
+
+    private static void applyWindowDisplay(WindowEntry e) {
+        WaylandActivity act = e != null ? e.activity : null;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        applyOrientation(act, e.orientation, true);
+        act.reattachSurface();
+    }
+
+    private static WindowEntry findRootParent(WindowEntry e) {
+        WindowEntry cur = e;
+        for (int i = 0; i < WINDOWS.size() && cur != null && cur.parentWinId > 0; i++) {
+            WindowEntry p = WINDOWS.get(cur.parentWinId);
+            if (p == null || p == e) break;
+            cur = p;
+        }
+        return cur != e ? cur : null;
+    }
+
+    private static boolean resolveWindowDisplay(WindowEntry e) {
+        Context ctx = appCtx;
+        int oldS = e.scale120;
+        String oldO = e.orientation;
+        if (ctx != null && !e.instanceId.isEmpty() && !e.appKey.isEmpty()) {
+            Instance inst = InstanceStore.find(ctx, e.instanceId);
+            if (inst != null) {
+                e.scale120 = inst.effectiveAppScale120(e.appKey);
+                e.orientation = inst.effectiveAppOrientation(e.appKey);
+                return e.scale120 != oldS || !e.orientation.equals(oldO);
+            }
+        }
+        int s = oldS;
+        String o = oldO;
+        if (e.parentWinId > 0 && (s == 0 || o.isEmpty())) {
+            WindowEntry p = WINDOWS.get(e.parentWinId);
+            if (p != null) {
+                if (s == 0) s = p.scale120;
+                if (o.isEmpty()) o = p.orientation;
+            }
+        }
+        if (!e.appId.isEmpty() && (s == 0 || o.isEmpty())) {
+            for (int i = 0; i < WINDOWS.size(); i++) {
+                WindowEntry other = WINDOWS.valueAt(i);
+                if (other == e || other.appId.isEmpty() || !other.appId.equalsIgnoreCase(e.appId)) continue;
+                if (!e.instanceId.isEmpty() && !other.instanceId.isEmpty() && !e.instanceId.equals(other.instanceId)) continue;
+                if (s == 0 && other.scale120 > 0) s = other.scale120;
+                if (o.isEmpty() && !other.orientation.isEmpty()) o = other.orientation;
+            }
+        }
+        if (ctx != null && (s == 0 || o.isEmpty())) {
+            String targetInst = !e.instanceId.isEmpty() ? e.instanceId : LinuxService.soleRunningInstanceId();
+            Instance inst = !targetInst.isEmpty() ? InstanceStore.find(ctx, targetInst) : null;
+            if (inst != null) {
+                if (!e.appId.isEmpty()) {
+                    String bestKey = null;
+                    int bestScore = 0;
+                    for (Map.Entry<String, Instance.AppOverride> ov : inst.appOverrides.entrySet()) {
+                        int sc = DesktopLogic.matchWindowScore(e.instanceId, "", e.appId, inst.id, ov.getKey(), "", "");
+                        if (sc > bestScore) { bestScore = sc; bestKey = ov.getKey(); }
+                    }
+                    if (bestKey != null) {
+                        Instance.AppOverride ov = inst.appOverrides.get(bestKey);
+                        if (ov != null) {
+                            if (s == 0 && ov.scale120 > 0) s = ov.scale120;
+                            if (o.isEmpty() && !ov.orientation.isEmpty()) o = ov.orientation;
+                        }
+                    }
+                }
+                if (s == 0 && inst.scale120 > 0) s = inst.scale120;
+            }
+        }
+        e.scale120 = s;
+        e.orientation = o;
+        return e.scale120 != oldS || !e.orientation.equals(oldO);
+    }
+
+    static void refreshAppOverrides(Instance inst) {
+        if (inst == null) return;
+        MAIN.post(() -> {
+            String sole = LinuxService.soleRunningInstanceId();
+            int n = WINDOWS.size();
+            WindowEntry[] targets = new WindowEntry[n];
+            int[] prevS = new int[n];
+            String[] prevO = new String[n];
+            int count = 0;
+            for (int i = 0; i < n; i++) {
+                WindowEntry e = WINDOWS.valueAt(i);
+                WindowEntry root = (e.appKey.isEmpty() && e.parentWinId > 0) ? findRootParent(e) : null;
+                String ownerInst = !e.instanceId.isEmpty() ? e.instanceId : (root != null ? root.instanceId : "");
+                if (!inst.id.equals(ownerInst) && !(ownerInst.isEmpty() && inst.id.equals(sole))) continue;
+                targets[count] = e;
+                prevS[count] = e.scale120;
+                prevO[count] = e.orientation;
+                e.scale120 = 0;
+                e.orientation = "";
+                count++;
+            }
+            for (int pass = 0; pass < 3; pass++) {
+                for (int i = 0; i < count; i++) {
+                    WindowEntry e = targets[i];
+                    boolean isChild = e.appKey.isEmpty() && e.parentWinId > 0;
+                    if (pass == 0 && e.appKey.isEmpty()) continue;
+                    if (pass == 1 && (!e.appKey.isEmpty() || isChild)) continue;
+                    if (pass == 2 && !isChild) continue;
+                    resolveWindowDisplay(e);
+                }
+            }
+            for (int i = 0; i < count; i++) {
+                WindowEntry e = targets[i];
+                if (e.scale120 != prevS[i] || !e.orientation.equals(prevO[i])) applyWindowDisplay(e);
+            }
+        });
     }
 
     static void detachSurface(int winId) { nativeDetachSurface(winId); }
@@ -616,6 +746,7 @@ final class WaylandServer {
             Bitmap icon = pl != null ? pl.icon : null;
             WindowEntry e = new WindowEntry(winId, label, instId, appKey, appId, icon);
             e.lastActiveSeq = ++activeSeq;
+            resolveWindowDisplay(e);
             WINDOWS.put(winId, e);
             openWindowCount = WINDOWS.size();
             AppLogStore.append(instId, AppLogStore.CAT_EVENT, "wayland",
@@ -671,7 +802,16 @@ final class WaylandServer {
     static void onWindowAppId(int winId, String appId) {
         MAIN.post(() -> {
             WindowEntry e = WINDOWS.get(winId);
-            if (e != null) e.appId = appId != null ? appId : "";
+            if (e == null) return;
+            e.appId = appId != null ? appId : "";
+            if (e.appKey.isEmpty() && e.parentWinId <= 0) {
+                int prevS = e.scale120;
+                String prevO = e.orientation;
+                e.scale120 = 0;
+                e.orientation = "";
+                resolveWindowDisplay(e);
+                if (e.scale120 != prevS || !e.orientation.equals(prevO)) applyWindowDisplay(e);
+            }
         });
     }
 
@@ -693,6 +833,18 @@ final class WaylandServer {
             if (e == null) return;
             if (parentWinId > 0 && (parentWinId == winId || isAncestor(winId, WINDOWS.get(parentWinId)))) return;
             e.parentWinId = Math.max(0, parentWinId);
+            if (e.appKey.isEmpty() && e.parentWinId > 0) {
+                WindowEntry p = WINDOWS.get(e.parentWinId);
+                if (p != null) {
+                    int ns = p.scale120 > 0 ? p.scale120 : e.scale120;
+                    String no = !p.orientation.isEmpty() ? p.orientation : e.orientation;
+                    if (ns != e.scale120 || !no.equals(e.orientation)) {
+                        e.scale120 = ns;
+                        e.orientation = no;
+                        applyWindowDisplay(e);
+                    }
+                }
+            }
             if (e.parentWinId <= 0 || !isLiftEligible(e)) return;
             Activity fg = foregroundRef.get();
             if (fg instanceof WaylandActivity && e.activity != fg) {

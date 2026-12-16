@@ -25,6 +25,9 @@ import android.widget.Toast;
 public final class TerminalActivity extends Activity {
     static final String EXTRA_INSTANCE_ID = "instance_id";
     static final String EXTRA_APP_KEY = "app_key";
+    static final String EXTRA_CMD = "cmd";
+    static final String EXTRA_TITLE = "title";
+    static final String EXTRA_INVALIDATE_APPS = "invalidate_apps";
 
     private WebView webView;
     private TextView titleView;
@@ -38,6 +41,7 @@ public final class TerminalActivity extends Activity {
     private TermServer dedicatedServer;
     private String instanceId;
     private String appKey;
+    private boolean invalidateAppsOnExit;
 
     @SuppressWarnings("deprecation")
     @Override
@@ -62,6 +66,9 @@ public final class TerminalActivity extends Activity {
 
         instanceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : null;
         appKey = getIntent() != null ? getIntent().getStringExtra(EXTRA_APP_KEY) : null;
+        String extraCmd = getIntent() != null ? getIntent().getStringExtra(EXTRA_CMD) : null;
+        String extraTitle = getIntent() != null ? getIntent().getStringExtra(EXTRA_TITLE) : null;
+        invalidateAppsOnExit = getIntent() != null && getIntent().getBooleanExtra(EXTRA_INVALIDATE_APPS, false);
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) {
             Toast.makeText(this, "实例不存在", Toast.LENGTH_SHORT).show();
@@ -69,6 +76,7 @@ public final class TerminalActivity extends Activity {
             return;
         }
         AppCatalog.LinuxApp app = (appKey != null && !appKey.isEmpty()) ? AppCatalog.findApp(inst, appKey) : null;
+        if (app != null) WaylandServer.applyOrientation(this, inst.effectiveAppOrientation(app.key), false);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -99,7 +107,8 @@ public final class TerminalActivity extends Activity {
         back.setFocusable(false);
         bar.addView(back, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
-        titleView = UiKit.text(this, app != null ? app.name : inst.name, 15.5f, 0xFFE6EDF3, UiKit.SANS_MED);
+        String hdr = (extraTitle != null && !extraTitle.isEmpty()) ? extraTitle : (app != null ? app.name : inst.name);
+        titleView = UiKit.text(this, hdr, 15.5f, 0xFFE6EDF3, UiKit.SANS_MED);
         UiKit.ellipsizeSingle(titleView);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tlp.setMarginStart(dp(6));
@@ -130,7 +139,9 @@ public final class TerminalActivity extends Activity {
         setContentView(root);
 
         if (app != null) {
-            startDedicatedApp(inst, app);
+            startDedicatedScript(inst, AppCatalog.buildLaunchScript(this, inst, app));
+        } else if (extraCmd != null && !extraCmd.isEmpty()) {
+            startDedicatedScript(inst, extraCmd);
         } else {
             LinuxService.ensureTerminal(this, inst.id, url -> {
                 if (isFinishing() || isDestroyed()) return;
@@ -145,13 +156,17 @@ public final class TerminalActivity extends Activity {
         }
     }
 
-    private void startDedicatedApp(Instance inst, AppCatalog.LinuxApp app) {
-        LinuxService.ensureTerminal(this, inst.id, ignored -> {
+    private void startDedicatedScript(Instance inst, String script) {
+        LinuxService.ensureTerminal(this, inst.id, url -> {
             if (isFinishing() || isDestroyed()) return;
+            if (url == null && !LinuxService.isRunning(inst.id)) {
+                statusView.setText("启动失败");
+                Toast.makeText(this, "无法启动实例会话", Toast.LENGTH_SHORT).show();
+                return;
+            }
             try {
                 String[] binds = LinuxService.sessionBinds(inst.id);
                 if (binds == null) binds = inst.effectiveBinds(this);
-                String script = AppCatalog.buildLaunchScript(this, inst, app);
                 String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
                 int[] res = PtyBridge.spawn(lkernel, inst.rootfsPath, inst.shell, script, binds, inst.fakeRoot, 80, 24);
                 if (res == null || res.length < 2 || res[0] < 0) {
@@ -161,9 +176,10 @@ public final class TerminalActivity extends Activity {
                 dedicatedFd = res[0];
                 dedicatedPid = res[1];
                 dedicatedServer = new TermServer(getAssets(), dedicatedFd);
-                dedicatedServer.setOnExit(() -> runOnUiThread(() -> {
-                    statusView.setText("已退出");
-                }));
+                dedicatedServer.setOnExit(() -> {
+                    if (invalidateAppsOnExit) AppCatalog.invalidate(inst.id);
+                    runOnUiThread(() -> statusView.setText("已退出"));
+                });
                 statusView.setText(inst.id);
                 webView.loadUrl(dedicatedServer.pageUrl());
             } catch (Throwable t) {
@@ -186,6 +202,7 @@ public final class TerminalActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (invalidateAppsOnExit) AppCatalog.invalidate(instanceId);
         if (dedicatedServer != null) { dedicatedServer.close(); dedicatedServer = null; }
         if (dedicatedPid > 0) { PtyBridge.killGroup(dedicatedPid, true); dedicatedPid = -1; }
         if (dedicatedFd >= 0) { PtyBridge.closeFd(dedicatedFd); dedicatedFd = -1; }

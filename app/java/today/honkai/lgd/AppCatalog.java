@@ -176,6 +176,11 @@ final class AppCatalog {
         }
     }
 
+    static boolean isCached(String instanceId) {
+        if (instanceId == null) return false;
+        synchronized (SCAN_CACHE) { return SCAN_CACHE.containsKey(instanceId); }
+    }
+
     static LinuxApp findApp(Instance inst, String appKey) {
         if (inst == null || appKey == null || appKey.isEmpty()) return null;
         for (LinuxApp a : scan(inst, false)) {

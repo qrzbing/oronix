@@ -412,6 +412,15 @@ public final class MainActivity extends Activity {
         col.addView(kCard, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        /* Mirror Source */
+        col.addView(UiKit.sectionHeader(this, p, "镜像源"));
+        MirrorLogic.MirrorSpec curMirror = Distro.activeMirror(this);
+        LinearLayout mCard = groupedCard();
+        mCard.addView(UiKit.settingsRow(this, p, curMirror.name, MirrorLogic.subtitle(curMirror),
+            UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
+        col.addView(mCard, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         /* System Images */
         col.addView(UiKit.sectionHeader(this, p, "系统镜像"));
         LinearLayout imgCard = new LinearLayout(this);
@@ -536,17 +545,33 @@ public final class MainActivity extends Activity {
         col.addView(UiKit.sectionHeader(this, p, "默认配置"));
         LinearLayout defCard = groupedCard();
         defCard.addView(UiKit.settingsRow(this, p, "镜像源",
-            Distro.mirrorLabel(Distro.getMirror(this)) + "（下载与 apk/apt/pacman/nix）",
-            UiKit.chevron(this, p), v -> pickMirror()));
+            Distro.mirrorLabel(this) + "（下载与 apk/apt/pacman/nix）",
+            UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
         defCard.addView(UiKit.hairline(this, p, 18));
         String proxy = Distro.getProxy(this);
         defCard.addView(UiKit.settingsRow(this, p, "HTTP 代理",
-            proxy.isEmpty() ? "直连（未配置）" : proxy,
+            proxy.isEmpty() ? "跟随系统代理（留空）" : proxy,
             UiKit.chevron(this, p), v -> editSingleText("HTTP 代理", "例如 192.168.31.2:7890（留空直连）", proxy, val -> {
                 Distro.setProxy(this, val);
                 Distro.syncAllInstalled(this);
                 renderCurrentTab();
             })));
+        defCard.addView(UiKit.hairline(this, p, 18));
+        String lang = Distro.getLang(this);
+        defCard.addView(UiKit.settingsRow(this, p, "语言环境 (LANG)",
+            lang.isEmpty() ? ("默认 " + DesktopLogic.DEFAULT_LANG + "（留空保留实例 /etc/locale.conf）")
+                : (lang + "（Arch 非 C.UTF-8 需先执行 locale-gen）"),
+            UiKit.chevron(this, p), v -> editSingleText("语言环境 (LANG)",
+                "例如 zh_CN.UTF-8（留空默认 C.UTF-8）", lang, val -> {
+                    String clean = DesktopLogic.sanitizeLang(val);
+                    if (!val.isEmpty() && clean.isEmpty()) {
+                        Toast.makeText(this, "语言环境格式无效，例如 zh_CN.UTF-8 或 C.UTF-8", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Distro.setLang(this, clean);
+                    Distro.syncAllInstalled(this);
+                    renderCurrentTab();
+                })));
         defCard.addView(UiKit.hairline(this, p, 18));
         int bindCount = Distro.parseBinds(Distro.getBindsRaw(this)).length;
         defCard.addView(UiKit.settingsRow(this, p, "默认绑定挂载",
@@ -687,24 +712,6 @@ public final class MainActivity extends Activity {
                 PortalBridge.notifyThemeChanged(this, null);
                 d.dismiss();
                 recreate();
-            })
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void pickMirror() {
-        String[] keys = { Distro.MIRROR_TUNA, Distro.MIRROR_BFSU, Distro.MIRROR_OFFICIAL };
-        String[] names = { "清华 TUNA (CN)", "北外 BFSU (CN)", "官方上游 (Official)" };
-        String cur = Distro.getMirror(this);
-        int sel = 0;
-        for (int i = 0; i < keys.length; i++) if (keys[i].equals(cur)) sel = i;
-        new AlertDialog.Builder(this)
-            .setTitle("选择镜像源")
-            .setSingleChoiceItems(names, sel, (d, which) -> {
-                Distro.setMirror(this, keys[which]);
-                Distro.syncAllInstalled(this);
-                d.dismiss();
-                renderCurrentTab();
             })
             .setNegativeButton("取消", null)
             .show();

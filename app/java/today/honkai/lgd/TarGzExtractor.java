@@ -45,12 +45,14 @@ final class TarGzExtractor {
             String paxPath = null;
             String paxLink = null;
             long paxSize = -1;
+            long paxMtime = -1;
 
             while (readFully(gis, hdr, 512)) {
                 if (isZeroBlock(hdr)) break;
 
                 byte type = hdr[156];
                 long size = parseOctal(hdr, 124, 12);
+                long mtime = parseOctal(hdr, 136, 12);
                 int mode = (int) parseOctal(hdr, 100, 8);
                 String name = parseString(hdr, 0, 100);
                 String prefix = parseString(hdr, 345, 155);
@@ -85,6 +87,11 @@ final class TarGzExtractor {
                                 else if ("linkpath".equals(k)) paxLink = v;
                                 else if ("size".equals(k)) {
                                     try { paxSize = Long.parseLong(v); } catch (NumberFormatException ignored) {}
+                                } else if ("mtime".equals(k)) {
+                                    try {
+                                        int dot = v.indexOf('.');
+                                        paxMtime = Long.parseLong(dot >= 0 ? v.substring(0, dot) : v);
+                                    } catch (NumberFormatException ignored) {}
                                 }
                             }
                             i += recLen;
@@ -98,6 +105,7 @@ final class TarGzExtractor {
                 if (paxPath != null) { name = paxPath; paxPath = null; }
                 if (paxLink != null) { linkName = paxLink; paxLink = null; }
                 if (paxSize >= 0) { size = paxSize; paxSize = -1; }
+                if (paxMtime >= 0) { mtime = paxMtime; paxMtime = -1; }
 
                 name = sanitizeRelPath(name);
                 if (name.isEmpty()) {
@@ -140,6 +148,7 @@ final class TarGzExtractor {
                                 while ((n = fis.read(ioBuf)) > 0) fos.write(ioBuf, 0, n);
                             } catch (Throwable ignored) {}
                             try { Os.chmod(out.getPath(), (Os.stat(target.getPath()).st_mode & 0777) | 0600); } catch (Throwable ignored) {}
+                            if (mtime > 0) out.setLastModified(mtime * 1000L);
                         }
                     }
                     skipEntry(gis, size, ioBuf);
@@ -157,6 +166,8 @@ final class TarGzExtractor {
                     }
                     skipPadding(gis, size);
                     try { Os.chmod(out.getPath(), (mode & 0777) | 0600); } catch (Throwable ignored) {}
+                    /* Preserve archive mtime so pacman -Sy If-Modified-Since won't skip stale .db files */
+                    if (mtime > 0) out.setLastModified(mtime * 1000L);
                 } else {
                     /* Device nodes ('3','4'), FIFOs ('6'), etc. skipped cleanly */
                     skipEntry(gis, size, ioBuf);

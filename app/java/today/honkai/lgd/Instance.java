@@ -17,12 +17,16 @@ final class Instance {
         String extraEnv = "";
         Boolean compatGlycin;   /* null = inherit instance */
         Boolean compatSandbox;  /* null = inherit instance */
+        int scale120;           /* 0 = inherit instance/system */
+        String orientation = ""; /* "" | landscape | portrait */
         boolean hidden;
 
         boolean isEmpty() {
             return (extraArgs == null || extraArgs.trim().isEmpty())
                 && (extraEnv == null || extraEnv.trim().isEmpty())
-                && compatGlycin == null && compatSandbox == null && !hidden;
+                && compatGlycin == null && compatSandbox == null
+                && scale120 <= 0 && (orientation == null || orientation.isEmpty())
+                && !hidden;
         }
 
         JSONObject toJson() throws JSONException {
@@ -31,6 +35,8 @@ final class Instance {
             if (extraEnv != null && !extraEnv.isEmpty()) o.put("extraEnv", extraEnv);
             if (compatGlycin != null) o.put("compatGlycin", compatGlycin.booleanValue());
             if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
+            if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
+            if (orientation != null && !orientation.isEmpty()) o.put("orientation", orientation);
             if (hidden) o.put("hidden", true);
             return o;
         }
@@ -41,6 +47,8 @@ final class Instance {
             ov.extraEnv = o.optString("extraEnv", "");
             if (o.has("compatGlycin") && !o.isNull("compatGlycin")) ov.compatGlycin = o.optBoolean("compatGlycin");
             if (o.has("compatSandbox") && !o.isNull("compatSandbox")) ov.compatSandbox = o.optBoolean("compatSandbox");
+            ov.scale120 = DesktopLogic.clampScale120(o.optInt("scale120", 0));
+            ov.orientation = DesktopLogic.normalizeOrientation(o.optString("orientation", ""));
             ov.hidden = o.optBoolean("hidden", false);
             return ov;
         }
@@ -84,10 +92,14 @@ final class Instance {
     /* Nullable overrides: null = inherit global default */
     String binds;
     String proxy;
+    String lang;
     String vkIcd;
+    String mirrorId;    /* null = inherit global; "manual" = do not overwrite guest mirrors */
     Boolean zink;
     Boolean compatGlycin;
     Boolean compatSandbox;
+    int scale120;       /* 0 = inherit system density */
+    boolean archlinuxcn;
     boolean fakeRoot = true;
 
     long cachedSizeBytes = -1L;
@@ -115,6 +127,12 @@ final class Instance {
 
     String effectiveProxy(Context ctx) {
         return (proxy != null ? proxy : Distro.getProxy(ctx)).trim();
+    }
+
+    /** Returns the configured LANG override, or "" when left at distro/default (C.UTF-8). */
+    String effectiveLang(Context ctx) {
+        String raw = (lang != null && !lang.isEmpty()) ? lang : Distro.getLang(ctx);
+        return DesktopLogic.sanitizeLang(raw);
     }
 
     String effectiveVkIcd(Context ctx) {
@@ -149,6 +167,16 @@ final class Instance {
         return (ov != null && ov.compatSandbox != null) ? ov.compatSandbox : effectiveCompatSandbox(ctx);
     }
 
+    int effectiveAppScale120(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return (ov != null && ov.scale120 > 0) ? ov.scale120 : scale120;
+    }
+
+    String effectiveAppOrientation(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return (ov != null && ov.orientation != null) ? ov.orientation : "";
+    }
+
     JSONObject toJson() throws JSONException {
         JSONObject o = new JSONObject();
         o.put("id", id);
@@ -159,10 +187,14 @@ final class Instance {
         o.put("shell", shell);
         if (binds != null) o.put("binds", binds);
         if (proxy != null) o.put("proxy", proxy);
+        if (lang != null && !lang.isEmpty()) o.put("lang", lang);
         if (vkIcd != null) o.put("vkIcd", vkIcd);
+        if (mirrorId != null && !mirrorId.isEmpty()) o.put("mirrorId", mirrorId);
         if (zink != null) o.put("zink", zink.booleanValue());
         if (compatGlycin != null) o.put("compatGlycin", compatGlycin.booleanValue());
         if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
+        if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
+        if (archlinuxcn) o.put("archlinuxcn", true);
         o.put("fakeRoot", fakeRoot);
         if (cachedSizeBytes >= 0) o.put("cachedSizeBytes", cachedSizeBytes);
         if (cachedAppCount >= 0) o.put("cachedAppCount", cachedAppCount);
@@ -192,10 +224,20 @@ final class Instance {
         inst.shell = o.optString("shell", "/bin/sh");
         if (o.has("binds") && !o.isNull("binds")) inst.binds = o.optString("binds");
         if (o.has("proxy") && !o.isNull("proxy")) inst.proxy = o.optString("proxy");
+        if (o.has("lang") && !o.isNull("lang")) {
+            String lg = DesktopLogic.sanitizeLang(o.optString("lang", ""));
+            if (!lg.isEmpty()) inst.lang = lg;
+        }
         if (o.has("vkIcd") && !o.isNull("vkIcd")) inst.vkIcd = o.optString("vkIcd");
+        if (o.has("mirrorId") && !o.isNull("mirrorId")) {
+            String mid = o.optString("mirrorId", "").trim();
+            if (!mid.isEmpty()) inst.mirrorId = mid;
+        }
         if (o.has("zink") && !o.isNull("zink")) inst.zink = o.optBoolean("zink");
         if (o.has("compatGlycin") && !o.isNull("compatGlycin")) inst.compatGlycin = o.optBoolean("compatGlycin");
         if (o.has("compatSandbox") && !o.isNull("compatSandbox")) inst.compatSandbox = o.optBoolean("compatSandbox");
+        inst.scale120 = DesktopLogic.clampScale120(o.optInt("scale120", 0));
+        inst.archlinuxcn = o.optBoolean("archlinuxcn", false);
         inst.fakeRoot = o.optBoolean("fakeRoot", true);
         inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);
         inst.cachedAppCount = o.optInt("cachedAppCount", -1);

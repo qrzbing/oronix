@@ -680,6 +680,12 @@ public final class LinuxService extends Service {
         }
     }
 
+    static String soleRunningInstanceId() {
+        synchronized (SESSIONS) {
+            return SESSIONS.size() == 1 ? SESSIONS.keySet().iterator().next() : "";
+        }
+    }
+
     private void handleLaunchApp(String instId, String appKey, int token) {
         Instance inst = InstanceStore.find(this, instId);
         if (inst == null) {

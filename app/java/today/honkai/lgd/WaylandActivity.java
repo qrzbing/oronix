@@ -640,6 +640,11 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
     }
 
+    void reattachSurface() {
+        Surface s = sv != null ? sv.getHolder().getSurface() : null;
+        if (winId > 0 && s != null && s.isValid() && sv.getWidth() > 0 && sv.getHeight() > 0) WaylandServer.attachSurface(winId, s, sv.getWidth(), sv.getHeight(), getResources().getDisplayMetrics().density);
+    }
+
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         cancelEmuTouch((int) SystemClock.uptimeMillis());

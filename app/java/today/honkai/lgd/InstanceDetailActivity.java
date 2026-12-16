@@ -6,8 +6,10 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.Editable;
@@ -15,6 +17,7 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -151,13 +154,17 @@ public final class InstanceDetailActivity extends Activity {
         appsHeader.setPadding(dp(4), 0, 0, 0);
         appHdr.addView(appsHeader, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        ImageView pkgBtn = UiKit.iconButton(this, p, R.drawable.ic_box, p.textPrimary, "软件包");
+        pkgBtn.setOnClickListener(v -> openPackages(inst.id));
+        if (PackagesActivity.detectBackend(inst.rootfsDir()) == null) pkgBtn.setVisibility(View.GONE);
         ImageView tuneBtn = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, "筛选");
         tuneBtn.setOnClickListener(this::showFilterMenu);
         ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, "刷新应用列表");
         refBtn.setOnClickListener(v -> scanApps(true));
         ImageView addAppBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "添加自定义应用");
         addAppBtn.setOnClickListener(v -> showAddCustomAppDialog(null));
-        appHdr.addView(tuneBtn);
+        appHdr.addView(pkgBtn);
+        appHdr.addView(tuneBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         appHdr.addView(refBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         appHdr.addView(addAppBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         col.addView(appHdr, ahlp);
@@ -237,6 +244,7 @@ public final class InstanceDetailActivity extends Activity {
         WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
         refreshHero();
+        if (!AppCatalog.isCached(instanceId)) scanApps(false);
     }
 
     @Override
@@ -259,7 +267,8 @@ public final class InstanceDetailActivity extends Activity {
         if (inst == null) { finish(); return; }
         bigTitle.setText(inst.name);
         collapsedTitle.setText(inst.name);
-        bigSub.setText(inst.distroLabel() + "  ·  " + inst.id);
+        String scaleSub = inst.scale120 > 0 ? ("  ·  " + DesktopLogic.formatScale(inst.scale120)) : "";
+        bigSub.setText(inst.distroLabel() + "  ·  " + inst.id + scaleSub);
 
         boolean running = LinuxService.isRunning(inst.id);
         heroHost.removeAllViews();
@@ -458,7 +467,14 @@ public final class InstanceDetailActivity extends Activity {
         if (!AppCatalog.isVisible(inst, app)) {
             tag = "已隐藏";
         } else if (hasOv) {
-            tag = "已定制"; tagBg = p.accentSoft; tagFg = p.accentText;
+            boolean hasSc = ov.scale120 > 0;
+            String oLbl = DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? "横屏"
+                : (DesktopLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? "竖屏" : "");
+            if (hasSc && !oLbl.isEmpty()) tag = DesktopLogic.formatScale(ov.scale120) + " " + oLbl.charAt(0);
+            else if (hasSc) tag = DesktopLogic.formatScale(ov.scale120);
+            else if (!oLbl.isEmpty()) tag = oLbl;
+            else tag = "已定制";
+            tagBg = p.accentSoft; tagFg = p.accentText;
         } else if (app.custom) {
             tag = "自定义";
         } else if (app.terminal) {
@@ -490,20 +506,34 @@ public final class InstanceDetailActivity extends Activity {
         startActivity(i);
     }
 
+    private void openPackages(String instId) {
+        Intent i = new Intent(this, PackagesActivity.class);
+        i.putExtra(PackagesActivity.EXTRA_INSTANCE_ID, instId);
+        startActivity(i);
+    }
+
     /* ======================== MENUS & DIALOGS ======================== */
 
     private void showOverflowMenu(View anchor) {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;
+        boolean hasPkg = PackagesActivity.detectBackend(inst.rootfsDir()) != null;
+        String syncKey = PackagesActivity.syncKeyFor(inst);
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, "打开终端");
-        pm.getMenu().add(0, 2, 1, "查看日志");
-        pm.getMenu().add(0, 3, 2, "快捷方式权限设置");
-        pm.getMenu().add(0, 4, 3, "重置实例");
-        pm.getMenu().add(0, 5, 4, "删除实例");
+        if (hasPkg) pm.getMenu().add(0, 6, 1, "软件包管理");
+        pm.getMenu().add(0, 8, 2, "编辑配置文件");
+        if (!syncKey.isEmpty()) pm.getMenu().add(0, 7, 3, "同步更新软件源");
+        pm.getMenu().add(0, 2, 4, "查看日志");
+        pm.getMenu().add(0, 3, 5, "快捷方式权限设置");
+        pm.getMenu().add(0, 4, 6, "重置实例");
+        pm.getMenu().add(0, 5, 7, "删除实例");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
+            else if (id == 6) openPackages(inst.id);
+            else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
+            else if (id == 7) PackagesActivity.launchSyncSources(this, inst, syncKey, null);
             else if (id == 2) {
                 Intent i = new Intent(this, LogActivity.class);
                 i.putExtra(LogActivity.EXTRA_INSTANCE_ID, inst.id);
@@ -542,7 +572,7 @@ public final class InstanceDetailActivity extends Activity {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, "启动");
         pm.getMenu().add(0, 2, 1, "固定到桌面");
-        pm.getMenu().add(0, 3, 2, "编辑启动参数与环境");
+        pm.getMenu().add(0, 3, 2, "编辑显示与启动设置");
         boolean hidden = !AppCatalog.isVisible(inst, app);
         if (!app.hiddenByDefault) pm.getMenu().add(0, 4, 3, hidden ? "取消隐藏" : "隐藏");
         if (app.custom) pm.getMenu().add(0, 5, 4, "删除自定义应用");
@@ -600,6 +630,44 @@ public final class InstanceDetailActivity extends Activity {
         note.setPadding(dp(10), dp(8), dp(10), dp(8));
         box.addView(note);
 
+        int sysS120 = WaylandServer.scale120FromDensity(getResources().getDisplayMetrics().density);
+        int inheritedS120 = inst.scale120 > 0 ? inst.scale120 : sysS120;
+        String inhLabel = inst.scale120 > 0
+            ? ("跟随实例（当前 " + DesktopLogic.formatScale(inst.scale120) + "）")
+            : ("跟随系统（当前 " + DesktopLogic.formatScale(sysS120) + "）");
+        int[] scaleVals = buildScaleValues(cur.scale120);
+        Spinner scaleSpin = null;
+        if (!app.terminal) {
+            box.addView(fieldLabel("显示缩放（Wayland 窗口）"));
+            scaleSpin = scaleSpinner(scaleVals, cur.scale120, inhLabel);
+            box.addView(scaleSpin);
+        }
+
+        box.addView(fieldLabel("启动方向"));
+        Spinner orientSpin = orientationSpinner(cur.orientation);
+        box.addView(orientSpin);
+
+        if (scaleSpin != null) {
+            TextView previewTv = UiKit.text(this, "", 12f, p.textTertiary, UiKit.SANS);
+            previewTv.setPadding(dp(2), dp(2), dp(2), dp(4));
+            box.addView(previewTv);
+            Spinner scRef = scaleSpin;
+            Runnable updatePreview = () -> {
+                int selS = scaleVals[scRef.getSelectedItemPosition()];
+                int effS = selS > 0 ? selS : inheritedS120;
+                String selO = orientationValue(orientSpin.getSelectedItemPosition());
+                int[] wh = physicalScreenSize();
+                previewTv.setText(DesktopLogic.formatLogicalPreview(wh[0], wh[1], effS, selO));
+            };
+            AdapterView.OnItemSelectedListener l = new AdapterView.OnItemSelectedListener() {
+                @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { updatePreview.run(); }
+                @Override public void onNothingSelected(AdapterView<?> parent) {}
+            };
+            scaleSpin.setOnItemSelectedListener(l);
+            orientSpin.setOnItemSelectedListener(l);
+            updatePreview.run();
+        }
+
         box.addView(fieldLabel("附加启动参数"));
         EditText argsEt = new EditText(this);
         argsEt.setSingleLine(true);
@@ -628,10 +696,13 @@ public final class InstanceDetailActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         Instance.AppOverride base = cur;
+        Spinner finalScaleSpin = scaleSpin;
         new AlertDialog.Builder(this)
             .setTitle(app.name)
             .setView(sv)
             .setPositiveButton("保存", (d, w) -> {
+                if (finalScaleSpin != null) base.scale120 = scaleVals[finalScaleSpin.getSelectedItemPosition()];
+                base.orientation = orientationValue(orientSpin.getSelectedItemPosition());
                 base.extraArgs = argsEt.getText().toString().trim();
                 base.extraEnv = envEt.getText().toString();
                 base.compatGlycin = triValue(gSpin.getSelectedItemPosition());
@@ -639,6 +710,7 @@ public final class InstanceDetailActivity extends Activity {
                 if (base.isEmpty()) inst.appOverrides.remove(app.key);
                 else inst.appOverrides.put(app.key, base);
                 InstanceStore.save(this);
+                WaylandServer.refreshAppOverrides(inst);
                 renderApps();
             })
             .setNeutralButton("预览脚本", (d, w) -> {
@@ -735,6 +807,65 @@ public final class InstanceDetailActivity extends Activity {
         if (inst.proxy != null) proxyEt.setText(inst.proxy);
         box.addView(proxyEt);
 
+        String globalLang = Distro.getLang(this);
+        String globalLangLbl = globalLang.isEmpty() ? ("默认 " + DesktopLogic.DEFAULT_LANG) : globalLang;
+        box.addView(fieldLabel("语言环境 LANG（留空则跟随全局：" + globalLangLbl + "）"));
+        EditText langEt = new EditText(this);
+        langEt.setSingleLine(true);
+        langEt.setHint("例如 zh_CN.UTF-8（Arch 需先执行 locale-gen）");
+        if (inst.lang != null) langEt.setText(inst.lang);
+        box.addView(langEt);
+
+        String syncKey = PackagesActivity.syncKeyFor(inst);
+        boolean isArch = "archarm".equals(syncKey);
+        box.addView(fieldLabel("镜像源（此实例覆盖）"));
+        List<String> mirrorIds = new ArrayList<>();
+        List<String> mirrorLabels = new ArrayList<>();
+        mirrorIds.add("");
+        mirrorLabels.add("跟随全局（当前 " + Distro.activeMirror(this).name + "）");
+        mirrorIds.add(MirrorLogic.MIRROR_MANUAL);
+        mirrorLabels.add("手动维护（不覆盖容器内主源）");
+        for (MirrorLogic.MirrorSpec ms : MirrorLogic.BUILTIN) {
+            mirrorIds.add(ms.id);
+            mirrorLabels.add(ms.name);
+        }
+        for (MirrorLogic.MirrorSpec ms : Distro.getCustomMirrors(this)) {
+            mirrorIds.add(ms.id);
+            mirrorLabels.add(ms.name + "（自定义）");
+        }
+        int mSel = 0;
+        if (inst.mirrorId != null) {
+            int idx = mirrorIds.indexOf(inst.mirrorId);
+            if (idx >= 0) mSel = idx;
+        }
+        Spinner mirrorSpin = makeSpinner(mirrorLabels.toArray(new String[0]), mSel);
+        box.addView(mirrorSpin);
+
+        CheckBox archCnCb = null;
+        if (isArch) {
+            archCnCb = new CheckBox(this);
+            archCnCb.setText("启用 [archlinuxcn] 中文社区源（跟随上方所选镜像）");
+            archCnCb.setChecked(inst.archlinuxcn);
+            LinearLayout.LayoutParams aclp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            aclp.topMargin = dp(6);
+            box.addView(archCnCb, aclp);
+        }
+        AlertDialog[] dlgRef = new AlertDialog[1];
+        TextView cfgBtn = UiKit.text(this, "编辑配置文件 / 软件源（文本）", 13.5f, p.accentText, UiKit.SANS_MED);
+        cfgBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
+        cfgBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        cfgBtn.setClickable(true);
+        cfgBtn.setFocusable(true);
+        cfgBtn.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            ConfigEditorActivity.open(this, inst.id, null);
+        });
+        LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cblp.topMargin = dp(8);
+        box.addView(cfgBtn, cblp);
+
         box.addView(fieldLabel("绑定挂载（留空则跟随全局；填 # none 禁用全部挂载；每行 host:guest）"));
         EditText bindsEt = new EditText(this);
         bindsEt.setMinLines(2);
@@ -748,6 +879,26 @@ public final class InstanceDetailActivity extends Activity {
         vkEt.setSingleLine(true);
         if (inst.vkIcd != null) vkEt.setText(inst.vkIcd);
         box.addView(vkEt);
+
+        box.addView(fieldLabel("默认显示缩放（可被单个应用覆盖）"));
+        int sysS120 = WaylandServer.scale120FromDensity(getResources().getDisplayMetrics().density);
+        int[] scaleVals = buildScaleValues(inst.scale120);
+        Spinner scaleSpin = scaleSpinner(scaleVals, inst.scale120,
+            "跟随系统（当前 " + DesktopLogic.formatScale(sysS120) + "）");
+        box.addView(scaleSpin);
+        TextView scalePreview = UiKit.text(this, "", 12f, p.textTertiary, UiKit.SANS);
+        scalePreview.setPadding(dp(2), dp(2), dp(2), dp(4));
+        box.addView(scalePreview);
+        Runnable updateInstPreview = () -> {
+            int sel = scaleVals[scaleSpin.getSelectedItemPosition()];
+            int[] wh = physicalScreenSize();
+            scalePreview.setText(DesktopLogic.formatLogicalPreview(wh[0], wh[1], sel > 0 ? sel : sysS120, ""));
+        };
+        scaleSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { updateInstPreview.run(); }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        updateInstPreview.run();
 
         box.addView(fieldLabel("启用 Zink"));
         Spinner zSpin = triSpinner(inst.zink, Distro.isZinkEnabled(this));
@@ -768,7 +919,10 @@ public final class InstanceDetailActivity extends Activity {
 
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
-        new AlertDialog.Builder(this)
+        CheckBox finalArchCnCb = archCnCb;
+        String oldMirror = inst.mirrorId != null ? inst.mirrorId : "";
+        boolean oldArchCn = inst.archlinuxcn;
+        dlgRef[0] = new AlertDialog.Builder(this)
             .setTitle("实例设置")
             .setView(sv)
             .setPositiveButton("保存", (d, w) -> {
@@ -778,20 +932,49 @@ public final class InstanceDetailActivity extends Activity {
                 if (!sh.isEmpty()) inst.shell = sh;
                 String pr = proxyEt.getText().toString().trim();
                 inst.proxy = pr.isEmpty() ? null : pr;
+                String lgRaw = langEt.getText().toString().trim();
+                String lg = DesktopLogic.sanitizeLang(lgRaw);
+                boolean langInvalid = !lgRaw.isEmpty() && lg.isEmpty();
+                if (!langInvalid) inst.lang = lg.isEmpty() ? null : lg;
+                String selMirror = mirrorIds.get(mirrorSpin.getSelectedItemPosition());
+                inst.mirrorId = selMirror.isEmpty() ? null : selMirror;
+                if (finalArchCnCb != null) inst.archlinuxcn = finalArchCnCb.isChecked();
                 String bd = bindsEt.getText().toString();
                 inst.binds = bd.trim().isEmpty() ? null : bd;
                 String vk = vkEt.getText().toString().trim();
                 inst.vkIcd = vk.isEmpty() ? null : vk;
+                inst.scale120 = scaleVals[scaleSpin.getSelectedItemPosition()];
                 inst.zink = triValue(zSpin.getSelectedItemPosition());
                 inst.compatGlycin = triValue(gSpin.getSelectedItemPosition());
                 inst.compatSandbox = triValue(sSpin.getSelectedItemPosition());
                 inst.fakeRoot = frCb.isChecked();
                 InstanceStore.save(this);
                 Distro.syncRuntimeConfig(this, inst);
+                WaylandServer.refreshAppOverrides(inst);
                 refreshHero();
-                Toast.makeText(this, "已保存（挂载与 shell 变更重启后生效）", Toast.LENGTH_SHORT).show();
+
+                boolean srcChanged = !oldMirror.equals(selMirror) || oldArchCn != inst.archlinuxcn;
+                if (srcChanged && !syncKey.isEmpty()) {
+                    promptSyncSources(inst, syncKey, !oldArchCn && inst.archlinuxcn);
+                } else if (langInvalid) {
+                    Toast.makeText(this, "已保存（语言环境格式无效，已保留原值）", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, "已保存（挂载、shell 与语言变更需重启/重开会话生效）", Toast.LENGTH_SHORT).show();
+                }
             })
             .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void promptSyncSources(Instance inst, String syncKey, boolean justEnabledArchCn) {
+        String msg = justEnabledArchCn
+            ? "软件源配置已写入。是否立即在终端强制刷新索引并更新（同时按需初始化密钥环、安装 archlinuxcn-keyring）？\n\n若此前手动在 /etc/pacman.conf 追加过 [archlinuxcn]，建议删除重复项。"
+            : "软件源配置已写入。是否立即在终端强制刷新索引并更新软件源？";
+        new AlertDialog.Builder(this)
+            .setTitle("已保存软件源")
+            .setMessage(msg)
+            .setPositiveButton("立即更新", (d, w) -> PackagesActivity.launchSyncSources(this, inst, syncKey, null))
+            .setNegativeButton("稍后", null)
             .show();
     }
 
@@ -888,14 +1071,63 @@ public final class InstanceDetailActivity extends Activity {
         return tv;
     }
 
-    private Spinner triSpinner(Boolean cur, boolean inherited) {
-        String[] opts = { "跟随上级（当前" + (inherited ? "开启" : "关闭") + "）", "开启", "关闭" };
+    private static int[] buildScaleValues(int cur) {
+        int[] base = DesktopLogic.SCALE_PRESETS_120;
+        boolean extra = cur > 0;
+        if (extra) {
+            for (int v : base) { if (v == cur) { extra = false; break; } }
+        }
+        int[] out = new int[1 + base.length + (extra ? 1 : 0)];
+        out[0] = 0;
+        System.arraycopy(base, 0, out, 1, base.length);
+        if (extra) out[out.length - 1] = cur;
+        return out;
+    }
+
+    private Spinner scaleSpinner(int[] values, int cur, String inheritLabel) {
+        String[] opts = new String[values.length];
+        int sel = 0;
+        for (int i = 0; i < values.length; i++) {
+            opts[i] = values[i] == 0 ? inheritLabel : DesktopLogic.formatScale(values[i]);
+            if (values[i] == cur) sel = i;
+        }
+        return makeSpinner(opts, sel);
+    }
+
+    private Spinner orientationSpinner(String cur) {
+        String[] opts = { "跟随系统", "横屏（自动旋转）", "竖屏（自动旋转）" };
+        int sel = DesktopLogic.ORIENT_LANDSCAPE.equals(cur) ? 1
+            : (DesktopLogic.ORIENT_PORTRAIT.equals(cur) ? 2 : 0);
+        return makeSpinner(opts, sel);
+    }
+
+    private static String orientationValue(int pos) {
+        if (pos == 1) return DesktopLogic.ORIENT_LANDSCAPE;
+        if (pos == 2) return DesktopLogic.ORIENT_PORTRAIT;
+        return "";
+    }
+
+    private int[] physicalScreenSize() {
+        if (Build.VERSION.SDK_INT >= 30 && getWindowManager() != null) {
+            Rect b = getWindowManager().getMaximumWindowMetrics().getBounds();
+            if (b.width() > 0 && b.height() > 0) return new int[]{ b.width(), b.height() };
+        }
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        return new int[]{ dm.widthPixels, dm.heightPixels };
+    }
+
+    private Spinner makeSpinner(String[] opts, int sel) {
         Spinner sp = new Spinner(this);
         ArrayAdapter<String> a = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, opts);
         a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sp.setAdapter(a);
-        sp.setSelection(cur == null ? 0 : (cur ? 1 : 2));
+        sp.setSelection(sel);
         return sp;
+    }
+
+    private Spinner triSpinner(Boolean cur, boolean inherited) {
+        String[] opts = { "跟随上级（当前" + (inherited ? "开启" : "关闭") + "）", "开启", "关闭" };
+        return makeSpinner(opts, cur == null ? 0 : (cur ? 1 : 2));
     }
 
     private static Boolean triValue(int pos) {

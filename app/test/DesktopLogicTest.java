@@ -179,6 +179,42 @@ public final class DesktopLogicTest {
         check(DesktopLogic.asciiToEvdev((char) 0x7f) == 111, "del -> 111");
         check(DesktopLogic.asciiToEvdev('\0') == 0 && DesktopLogic.asciiToEvdev('中') == 0, "unmapped -> 0");
 
+        /* 9. Scale and orientation override helpers */
+        check(DesktopLogic.clampScale120(0) == 0 && DesktopLogic.clampScale120(-50) == 0, "unset scale stays 0");
+        check(DesktopLogic.clampScale120(60) == 120, "scale floor 1.0x");
+        check(DesktopLogic.clampScale120(240) == 240 && DesktopLogic.clampScale120(480) == 480, "valid scale preserved");
+        check(DesktopLogic.clampScale120(999) == 720, "scale ceiling 6.0x");
+        check(DesktopLogic.formatScale(120).equals("1.0×"), "format 1.0x");
+        check(DesktopLogic.formatScale(150).equals("1.25×"), "format 1.25x");
+        check(DesktopLogic.formatScale(210).equals("1.75×"), "format 1.75x");
+        check(DesktopLogic.formatScale(300).equals("2.5×"), "format 2.5x");
+        check(DesktopLogic.normalizeOrientation("landscape").equals("landscape"), "orient landscape");
+        check(DesktopLogic.normalizeOrientation("portrait").equals("portrait"), "orient portrait");
+        check(DesktopLogic.normalizeOrientation("auto").isEmpty() && DesktopLogic.normalizeOrientation(null).isEmpty(),
+            "orient unknown -> empty");
+        check(DesktopLogic.formatLogicalPreview(1440, 3168, 240, "landscape").contains("1584×720"),
+            "preview 2.0x landscape on OnePlus 12");
+        check(DesktopLogic.formatLogicalPreview(1440, 3168, 480, "portrait").contains("360×792"),
+            "preview 4.0x portrait on OnePlus 12");
+        check(DesktopLogic.formatLogicalPreview(1440, 3168, 300, "").contains("576×1267")
+            && DesktopLogic.formatLogicalPreview(1440, 3168, 300, "").contains("1267×576"),
+            "preview 2.5x both orientations");
+
+        /* 10. Locale (LANG) sanitization and profile builder */
+        check(DesktopLogic.sanitizeLang("zh_CN.UTF-8").equals("zh_CN.UTF-8"), "valid zh_CN.UTF-8");
+        check(DesktopLogic.sanitizeLang("  LANG=C.UTF-8 ").equals("C.UTF-8"), "strips LANG= prefix");
+        check(DesktopLogic.sanitizeLang("sr_RS@latin").equals("sr_RS@latin"), "allows @modifier");
+        check(DesktopLogic.sanitizeLang("").isEmpty() && DesktopLogic.sanitizeLang(null).isEmpty(), "empty lang");
+        check(DesktopLogic.sanitizeLang("zh_CN;id").isEmpty() && DesktopLogic.sanitizeLang("a b").isEmpty()
+            && DesktopLogic.sanitizeLang("1bad").isEmpty() && DesktopLogic.sanitizeLang("a'b").isEmpty(),
+            "rejects unsafe lang values");
+        check(DesktopLogic.buildLocaleProfile("zh_CN.UTF-8").equals("export LANG='zh_CN.UTF-8'\n"), "locale profile");
+        check(DesktopLogic.buildLocaleProfile("bad;cmd").isEmpty(), "invalid locale profile empty");
+        String msScript = DesktopLogic.buildLaunchScript("mscore", "mscore", "MuseScore4",
+            "org.musescore.MuseScore.desktop", "", true, true, true, "", "");
+        check(msScript.contains("MU_QT_QPA_PLATFORM=\"${MU_QT_QPA_PLATFORM:-wayland;xcb}\""),
+            "exports MU_QT_QPA_PLATFORM for MuseScore");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }
