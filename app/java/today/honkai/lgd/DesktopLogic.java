@@ -29,6 +29,12 @@ final class DesktopLogic {
         "MOZ_DISABLE_UTILITY_SANDBOX",
         "MOZ_DISABLE_GPU_SANDBOX",
     };
+    static final String[] APP_SANDBOX_VARS = {
+        "ELECTRON_DISABLE_SANDBOX",
+        "QTWEBENGINE_DISABLE_SANDBOX",
+        "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",
+        "LGD_NO_SANDBOX",
+    };
 
     static final String DEFAULT_LANG = "C.UTF-8";
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
@@ -300,9 +306,9 @@ final class DesktopLogic {
             sb.append("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks\n");
         }
         if (disableAppSandbox) {
-            /* Also cover Firefox/Electron launched from Thunar/terminal/D-Bus, which bypass buildLaunchScript */
+            /* Also cover Firefox/Electron/Chromium/QtWebEngine/WebKitGTK launched outside buildLaunchScript */
             for (String v : MOZ_SANDBOX_VARS) sb.append("export ").append(v).append("=1\n");
-            sb.append("export ELECTRON_DISABLE_SANDBOX=1\n");
+            for (String v : APP_SANDBOX_VARS) sb.append("export ").append(v).append("=1\n");
         }
         return sb.toString();
     }
@@ -347,11 +353,13 @@ final class DesktopLogic {
         } else {
             sb.append("unset GLYCIN_DISABLE_SANDBOX\n");
         }
-        /* Electron checks env->HasVar("ELECTRON_DISABLE_SANDBOX"), so per-app disable must unset it. */
+        /* Electron checks env->HasVar("ELECTRON_DISABLE_SANDBOX"), so per-app disable must unset all vars. */
         if (compatSandbox) {
-            sb.append("export ELECTRON_DISABLE_SANDBOX=1\n");
+            for (String v : APP_SANDBOX_VARS) sb.append("export ").append(v).append("=1\n");
         } else {
-            sb.append("unset ELECTRON_DISABLE_SANDBOX\n");
+            sb.append("unset");
+            for (String v : APP_SANDBOX_VARS) sb.append(' ').append(v);
+            sb.append('\n');
         }
 
         boolean electronX11 = false;

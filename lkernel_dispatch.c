@@ -224,6 +224,297 @@ static long __attribute__((noinline)) try_recvmsg_nl(long fd, struct k_msghdr *m
     return (((uint32_t)flags & K_MSG_TRUNC) != 0) ? (long)total : (long)copied;
 }
 
+/* --- Guest SIGSYS forwarding and nested seccomp BPF --- */
+
+struct guest_bpf {
+    struct guest_bpf *prev;
+    size_t map_sz;
+    uint16_t len;
+    uint16_t _pad[3];
+    struct sock_filter insns[];
+};
+
+static struct k_sigaction g_guest_sigsys;
+static volatile int g_sigsys_lock;
+/* shortcut: process-wide filter list (no TLS in freestanding lkernel); single-threaded sandbox init
+   and TSYNC are exact, while per-thread non-TSYNC filters also apply to dry-runs of lkernel-trapped
+   syscalls in sibling threads until per-tid tracking is added. */
+static struct guest_bpf *g_guest_bpf;
+static volatile int g_bpf_lock;
+
+static inline uintptr_t uc_get_pc(const ucontext_t *uc) {
+#if defined(__x86_64__)
+    return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+#elif defined(__aarch64__)
+    return (uintptr_t)uc->uc_mcontext.pc;
+#endif
+}
+
+static inline void uc_set_ret(ucontext_t *uc, long ret) {
+#if defined(__x86_64__)
+    uc->uc_mcontext.gregs[REG_RAX] = ret;
+#elif defined(__aarch64__)
+    uc->uc_mcontext.regs[0] = (uint64_t)ret;
+#endif
+}
+
+static void reset_guest_sigsys(void) {
+    __atomic_clear(&g_sigsys_lock, __ATOMIC_RELEASE);
+    __atomic_clear(&g_bpf_lock, __ATOMIC_RELEASE);
+    if (g_guest_sigsys.sa_handler_fn != SIG_IGN) {
+        memset(&g_guest_sigsys, 0, sizeof(g_guest_sigsys));
+    }
+}
+
+static int is_guest_bpf_range(uintptr_t lo, uintptr_t hi) {
+    for (struct guest_bpf *gb = __atomic_load_n(&g_guest_bpf, __ATOMIC_ACQUIRE); gb; gb = gb->prev) {
+        uintptr_t glo = (uintptr_t)gb;
+        if (lo < glo + gb->map_sz && hi > glo) return 1;
+    }
+    return 0;
+}
+
+static void __attribute__((noreturn)) terminate_sigsys(int whole_process) {
+    if (!whole_process) {
+        sc1(__NR_exit, 128 + SIGSYS);
+        __builtin_unreachable();
+    }
+    struct k_sigaction dfl;
+    memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler_fn = SIG_DFL;
+    (void)sc4(__NR_rt_sigaction, SIGSYS, (long)&dfl, 0, 8);
+    (void)sc3(__NR_tgkill, sc0(__NR_getpid), sc0(__NR_gettid), SIGSYS);
+    sc1(__NR_exit_group, 128 + SIGSYS);
+    __builtin_unreachable();
+}
+
+static void __attribute__((noinline)) deliver_guest_sigsys(int sig, siginfo_t *info, void *ucontext, int forced) {
+    while (__atomic_test_and_set(&g_sigsys_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+    struct k_sigaction act = g_guest_sigsys;
+    if ((act.sa_flags & SA_RESETHAND) && act.sa_handler_fn != SIG_DFL && act.sa_handler_fn != SIG_IGN) {
+        memset(&g_guest_sigsys, 0, sizeof(g_guest_sigsys));
+    }
+    __atomic_clear(&g_sigsys_lock, __ATOMIC_RELEASE);
+
+    if (act.sa_handler_fn == SIG_IGN && !forced) return;
+    if (act.sa_handler_fn == SIG_DFL || act.sa_handler_fn == SIG_IGN) terminate_sigsys(1);
+
+    ucontext_t *uc = (ucontext_t *)ucontext;
+    uint64_t gmask = 0;
+    if (uc) memcpy(&gmask, &uc->uc_sigmask, 8);
+    gmask |= act.sa_mask;
+    gmask &= ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)) | (1ULL << (SIGSYS - 1)));
+    (void)sc4(__NR_rt_sigprocmask, SIG_SETMASK, (long)&gmask, 0, 8);
+
+    if (act.sa_flags & SA_SIGINFO) {
+        void (*fn)(int, siginfo_t *, void *) = (void (*)(int, siginfo_t *, void *))(void *)act.sa_handler_fn;
+        fn(sig, info, ucontext);
+    } else {
+        act.sa_handler_fn(sig);
+    }
+}
+
+static uint32_t eval_cbpf(const struct sock_filter *insns, uint16_t len, const struct seccomp_data *sd) {
+    uint32_t A = 0, X = 0, M[16];
+    memset(M, 0, sizeof(M));
+    const uint8_t *raw = (const uint8_t *)sd;
+    for (uint32_t pc = 0; pc < len; ) {
+        const struct sock_filter *in = &insns[pc++];
+        uint32_t k = in->k;
+        uint16_t code = in->code;
+        switch (BPF_CLASS(code)) {
+        case BPF_LD:
+            if (code == (BPF_LD | BPF_W | BPF_ABS)) {
+                if (k + 4U > sizeof(*sd) || (k & 3U)) return SECCOMP_RET_KILL_PROCESS;
+                memcpy(&A, raw + k, 4);
+            } else if (code == (BPF_LD | BPF_W | BPF_LEN)) {
+                A = (uint32_t)sizeof(*sd);
+            } else if (code == (BPF_LD | BPF_IMM)) {
+                A = k;
+            } else if (code == (BPF_LD | BPF_MEM)) {
+                A = M[k & 15U];
+            } else {
+                return SECCOMP_RET_KILL_PROCESS;
+            }
+            break;
+        case BPF_LDX:
+            if (code == (BPF_LDX | BPF_W | BPF_LEN)) X = (uint32_t)sizeof(*sd);
+            else if (code == (BPF_LDX | BPF_IMM)) X = k;
+            else if (code == (BPF_LDX | BPF_MEM)) X = M[k & 15U];
+            else return SECCOMP_RET_KILL_PROCESS;
+            break;
+        case BPF_ST:  M[k & 15U] = A; break;
+        case BPF_STX: M[k & 15U] = X; break;
+        case BPF_ALU: {
+            uint32_t rhs = (BPF_SRC(code) == BPF_X) ? X : k;
+            switch (BPF_OP(code)) {
+            case BPF_ADD: A += rhs; break;
+            case BPF_SUB: A -= rhs; break;
+            case BPF_MUL: A *= rhs; break;
+            case BPF_DIV: if (rhs == 0) return SECCOMP_RET_KILL_THREAD; A /= rhs; break;
+            case BPF_MOD: if (rhs == 0) return SECCOMP_RET_KILL_THREAD; A %= rhs; break;
+            case BPF_OR:  A |= rhs; break;
+            case BPF_AND: A &= rhs; break;
+            case BPF_XOR: A ^= rhs; break;
+            case BPF_LSH: A = (rhs >= 32U) ? 0U : (A << rhs); break;
+            case BPF_RSH: A = (rhs >= 32U) ? 0U : (A >> rhs); break;
+            case BPF_NEG: A = 0U - A; break;
+            default: return SECCOMP_RET_KILL_PROCESS;
+            }
+            break;
+        }
+        case BPF_JMP: {
+            if (BPF_OP(code) == BPF_JA) {
+                if (k >= (uint32_t)len - pc) return SECCOMP_RET_KILL_PROCESS;
+                pc += k;
+                break;
+            }
+            uint32_t rhs = (BPF_SRC(code) == BPF_X) ? X : k;
+            int cond = 0;
+            switch (BPF_OP(code)) {
+            case BPF_JEQ:  cond = (A == rhs); break;
+            case BPF_JGT:  cond = (A > rhs); break;
+            case BPF_JGE:  cond = (A >= rhs); break;
+            case BPF_JSET: cond = ((A & rhs) != 0); break;
+            default: return SECCOMP_RET_KILL_PROCESS;
+            }
+            pc += cond ? in->jt : in->jf;
+            break;
+        }
+        case BPF_RET:
+            return (BPF_RVAL(code) == BPF_A) ? A : k;
+        case BPF_MISC:
+            if (code == (BPF_MISC | BPF_TAX)) X = A;
+            else if (code == (BPF_MISC | BPF_TXA)) A = X;
+            else return SECCOMP_RET_KILL_PROCESS;
+            break;
+        default:
+            return SECCOMP_RET_KILL_PROCESS;
+        }
+    }
+    return SECCOMP_RET_KILL_PROCESS;
+}
+
+static uint32_t seccomp_action_prio(uint32_t ret) {
+    switch (ret & SECCOMP_RET_ACTION_FULL) {
+    case SECCOMP_RET_KILL_PROCESS: return 0;
+    case SECCOMP_RET_KILL_THREAD:  return 1;
+    case SECCOMP_RET_TRAP:         return 2;
+    case SECCOMP_RET_ERRNO:        return 3;
+    case SECCOMP_RET_USER_NOTIF:   return 4;
+    case SECCOMP_RET_TRACE:        return 5;
+    case SECCOMP_RET_LOG:          return 6;
+    case SECCOMP_RET_ALLOW:        return 7;
+    default:                       return 0;
+    }
+}
+
+static int __attribute__((noinline)) check_guest_bpf_trap(int sig, siginfo_t *info, ucontext_t *uc) {
+    struct guest_bpf *head = __atomic_load_n(&g_guest_bpf, __ATOMIC_ACQUIRE);
+    if (!head) return 0;
+    struct seccomp_data sd;
+#if defined(__x86_64__)
+    const greg_t *g = uc->uc_mcontext.gregs;
+    sd.nr = (int)g[REG_RAX];
+    sd.instruction_pointer = (uint64_t)g[REG_RIP];
+    sd.args[0] = (uint64_t)g[REG_RDI]; sd.args[1] = (uint64_t)g[REG_RSI];
+    sd.args[2] = (uint64_t)g[REG_RDX]; sd.args[3] = (uint64_t)g[REG_R10];
+    sd.args[4] = (uint64_t)g[REG_R8];  sd.args[5] = (uint64_t)g[REG_R9];
+#elif defined(__aarch64__)
+    sd.nr = (int)uc->uc_mcontext.regs[8];
+    sd.instruction_pointer = (uint64_t)uc->uc_mcontext.pc;
+    for (int i = 0; i < 6; i++) sd.args[i] = (uint64_t)uc->uc_mcontext.regs[i];
+#endif
+    sd.arch = TARGET_AUDIT_ARCH;
+
+    uint32_t best = SECCOMP_RET_ALLOW, best_prio = 7;
+    for (const struct guest_bpf *gb = head; gb; gb = gb->prev) {
+        uint32_t cur = eval_cbpf(gb->insns, gb->len, &sd);
+        uint32_t cp = seccomp_action_prio(cur);
+        if (cp < best_prio) { best_prio = cp; best = cur; }
+    }
+
+    switch (best & SECCOMP_RET_ACTION_FULL) {
+    case SECCOMP_RET_ALLOW:
+    case SECCOMP_RET_LOG:
+    case SECCOMP_RET_TRACE:
+    case SECCOMP_RET_USER_NOTIF:
+        return 0;
+    case SECCOMP_RET_ERRNO: {
+        uint32_t err = best & SECCOMP_RET_DATA;
+        if (err > 4095U) err = 4095U;
+        uc_set_ret(uc, -(long)err);
+        return 1;
+    }
+    case SECCOMP_RET_TRAP:
+        if (info) {
+            info->si_code = SYS_SECCOMP;
+            info->si_errno = (int)(best & SECCOMP_RET_DATA);
+        }
+        deliver_guest_sigsys(sig, info, uc, 1);
+        return 1;
+    case SECCOMP_RET_KILL_THREAD:
+        terminate_sigsys(0);
+    default:
+        terminate_sigsys(1);
+    }
+}
+
+static long __attribute__((noinline)) handle_install_guest_bpf(int is_prctl, unsigned long flags,
+                                                               const struct sock_fprog *uprog) {
+    if (!uprog) {
+        return is_prctl
+            ? sc5(__NR_prctl, PR_SET_SECCOMP, SECCOMP_MODE_FILTER, 0, 0, 0)
+            : sc3(SYS_seccomp, SECCOMP_SET_MODE_FILTER, (long)flags, 0);
+    }
+    struct sock_fprog prog;
+    memcpy(&prog, uprog, sizeof(prog));
+    if (prog.len == 0 || prog.len > BPF_MAXINSNS) return -EINVAL;
+    if (!prog.filter) return -EFAULT;
+
+    struct sock_filter prefix[12];
+    int plen = emit_pc_allow(prefix, 0);
+    if ((int)prog.len > BPF_MAXINSNS - plen) return -EINVAL;
+
+    size_t orig_bytes = (size_t)prog.len * sizeof(struct sock_filter);
+    size_t wrap_sz = page_up(((size_t)plen + (size_t)prog.len) * sizeof(struct sock_filter));
+    size_t save_sz = page_up(sizeof(struct guest_bpf) + orig_bytes);
+
+    long wm = sc6(__NR_mmap, 0, (long)wrap_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (wm < 0 && wm > -4096) return wm;
+    long sm = sc6(__NR_mmap, 0, (long)save_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (sm < 0 && sm > -4096) {
+        (void)sc2(__NR_munmap, wm, (long)wrap_sz);
+        return sm;
+    }
+
+    struct sock_filter *wbuf = (struct sock_filter *)wm;
+    struct guest_bpf *gb = (struct guest_bpf *)sm;
+    /* Prepend host-text ALLOW at offset 0 so all relative jumps in the guest BPF stay unchanged. */
+    memcpy(wbuf, prefix, (size_t)plen * sizeof(struct sock_filter));
+    memcpy(wbuf + plen, prog.filter, orig_bytes);
+    memcpy(gb->insns, prog.filter, orig_bytes);
+    gb->map_sz = save_sz;
+    gb->len = prog.len;
+
+    struct sock_fprog wprog = { .len = (unsigned short)(plen + prog.len), .filter = wbuf };
+    while (__atomic_test_and_set(&g_bpf_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+    gb->prev = g_guest_bpf;
+    long r = is_prctl
+        ? sc5(__NR_prctl, PR_SET_SECCOMP, SECCOMP_MODE_FILTER, (long)&wprog, 0, 0)
+        : sc3(SYS_seccomp, SECCOMP_SET_MODE_FILTER, (long)flags, (long)&wprog);
+    int ok = (r == 0) || (!is_prctl && (flags & (1UL << 3)) /* SECCOMP_FILTER_FLAG_NEW_LISTENER */ && r > 0);
+    if (ok) {
+        (void)sc3(__NR_mprotect, sm, (long)save_sz, PROT_READ);
+        __atomic_store_n(&g_guest_bpf, gb, __ATOMIC_RELEASE);
+    }
+    __atomic_clear(&g_bpf_lock, __ATOMIC_RELEASE);
+
+    (void)sc2(__NR_munmap, wm, (long)wrap_sz);
+    if (!ok) (void)sc2(__NR_munmap, sm, (long)save_sz);
+    return r;
+}
+
 /* --- SIGSYS syscall dispatcher --- */
 
 /* Android untrusted_app SELinux denies hard links (linkat -> EACCES/EPERM); fall back to copy. */
@@ -1068,9 +1359,20 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         break;
     }
     case __NR_chroot: {
-        if (!g_fake_root || g_euid != 0) { ret = -EPERM; break; }
+        if (g_fake_root && g_euid != 0) { ret = -EPERM; break; }
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
         if (rc < 0) { ret = rc; break; }
+        if (!g_fake_root) {
+            /* Forward real chroot (e.g. CAP_SYS_CHROOT inside CLONE_NEWUSER); kernel owns the new root. */
+            ret = sc1(__NR_chroot, (long)p1);
+            if (ret == 0) {
+                g_rootfs[0] = '/';
+                g_rootfs[1] = '\0';
+                g_rootfs_len = 1;
+                g_nbinds = 0;
+            }
+            break;
+        }
         struct stat st;
         long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st, 0);
         if (sr < 0) { ret = sr; break; }
@@ -1293,9 +1595,24 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         if (ret == 0 && a2) memcpy((void *)a2, &old, sizeof(old));
         break;
     }
+    case SYS_seccomp:
+        ret = (a1 == SECCOMP_SET_MODE_FILTER)
+            ? handle_install_guest_bpf(0, (unsigned long)a2, (const struct sock_fprog *)a3)
+            : sc3(SYS_seccomp, a1, a2, a3);
+        break;
+    case __NR_prctl:
+        ret = (a1 == PR_SET_SECCOMP && a2 == SECCOMP_MODE_FILTER)
+            ? handle_install_guest_bpf(1, 0, (const struct sock_fprog *)a3)
+            : sc5(__NR_prctl, a1, a2, a3, a4, a5);
+        break;
     case __NR_rt_sigaction:
         if (a1 == SIGSYS) {
-            if (a3) memset((void *)a3, 0, sizeof(struct k_sigaction));
+            if (a4 != 8) { ret = -EINVAL; break; }
+            while (__atomic_test_and_set(&g_sigsys_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+            struct k_sigaction old = g_guest_sigsys;
+            if (a2) memcpy(&g_guest_sigsys, (const void *)a2, sizeof(g_guest_sigsys));
+            __atomic_clear(&g_sigsys_lock, __ATOMIC_RELEASE);
+            if (a3) memcpy((void *)a3, &old, sizeof(old));
             ret = 0;
         } else if (a2 && a4 == 8) {
             struct k_sigaction act;
@@ -1617,7 +1934,23 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
             sc1(__NR_exit, 0);
         }
     }
-    if (__builtin_expect(info && info->si_code != SYS_SECCOMP, 0)) return;
+    if (__builtin_expect(info && info->si_code != SYS_SECCOMP, 0)) {
+        deliver_guest_sigsys(sig, info, ucontext, 0);
+        return;
+    }
+    if (ucontext) {
+        uintptr_t pc = uc_get_pc((const ucontext_t *)ucontext);
+        if (__builtin_expect(pc < g_host_text_lo || pc >= g_host_text_hi, 1)) {
+            int tag = info ? info->si_errno : 0;
+            if (__builtin_expect(tag != 0 && tag != (int)LKERNEL_TRAP_DATA, 0)) {
+                deliver_guest_sigsys(sig, info, ucontext, 1);
+                return;
+            }
+            if (__builtin_expect(__atomic_load_n(&g_guest_bpf, __ATOMIC_ACQUIRE) != NULL, 0)) {
+                if (check_guest_bpf_trap(sig, info, (ucontext_t *)ucontext)) return;
+            }
+        }
+    }
     sigsys_dispatch(sig, info, ucontext);
 }
 

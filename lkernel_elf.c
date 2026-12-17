@@ -224,50 +224,60 @@ static void dethread_siblings(void) {
 }
 
 static void unmap_guest_memory(void) {
-    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
-    if (fd < 0) return;
-
     struct { uintptr_t lo, hi; } to_unmap[512];
-    int count = 0;
     char buf[4096];
     char line[512];
-    size_t lpos = 0;
     uintptr_t arena_lo = (uintptr_t)g_host_arena;
     uintptr_t arena_hi = arena_lo + HOST_ARENA_SIZE;
 
-    for (;;) {
-        long n = sc3(__NR_read, fd, (long)buf, sizeof(buf));
-        if (n <= 0) break;
-        for (long i = 0; i < n; i++) {
-            if (buf[i] == '\n') {
-                line[lpos] = '\0';
-                const char *p = line;
-                uintptr_t lo = parse_hex(p, &p);
-                if (*p == '-') {
-                    uintptr_t hi = parse_hex(p + 1, &p);
-                    int keep = 0;
-                    if (lo < g_host_img_hi && hi > g_host_img_lo) keep = 1;
-                    if (lo < arena_hi && hi > arena_lo) keep = 1;
-                    /* Keep kernel special mappings: [vdso], [vvar], [vvar_vclock], [vsyscall] */
-                    for (const char *q = p; *q; q++) {
-                        if (q[0] == '[' && q[1] == 'v') { keep = 1; break; }
+    for (int pass = 0; pass < 128; pass++) {
+        int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
+        if (fd < 0) break;
+        int count = 0, truncated = 0;
+        size_t lpos = 0;
+
+        for (;;) {
+            long n = sc3(__NR_read, fd, (long)buf, sizeof(buf));
+            if (n <= 0) break;
+            for (long i = 0; i < n; i++) {
+                if (buf[i] == '\n') {
+                    line[lpos] = '\0';
+                    const char *p = line;
+                    uintptr_t lo = parse_hex(p, &p);
+                    if (*p == '-') {
+                        uintptr_t hi = parse_hex(p + 1, &p);
+                        int keep = 0;
+                        if (lo < g_host_img_hi && hi > g_host_img_lo) keep = 1;
+                        if (lo < arena_hi && hi > arena_lo) keep = 1;
+                        if (is_guest_bpf_range(lo, hi)) keep = 1;
+                        /* Keep kernel special mappings: [vdso], [vvar], [vvar_vclock], [vsyscall] */
+                        for (const char *q = p; *q; q++) {
+                            if (q[0] == '[' && q[1] == 'v') { keep = 1; break; }
+                        }
+                        if (!keep) {
+                            if (count < 512) {
+                                to_unmap[count].lo = lo;
+                                to_unmap[count].hi = hi;
+                                count++;
+                            } else {
+                                truncated = 1;
+                            }
+                        }
                     }
-                    if (!keep && count < 512) {
-                        to_unmap[count].lo = lo;
-                        to_unmap[count].hi = hi;
-                        count++;
-                    }
+                    lpos = 0;
+                } else if (lpos + 1 < sizeof(line)) {
+                    line[lpos++] = buf[i];
                 }
-                lpos = 0;
-            } else if (lpos + 1 < sizeof(line)) {
-                line[lpos++] = buf[i];
             }
         }
-    }
-    sc1(__NR_close, fd);
+        sc1(__NR_close, fd);
 
-    for (int i = 0; i < count; i++) {
-        (void)sc2(__NR_munmap, (long)to_unmap[i].lo, (long)(to_unmap[i].hi - to_unmap[i].lo));
+        int unmapped = 0;
+        for (int i = 0; i < count; i++) {
+            if (sc2(__NR_munmap, (long)to_unmap[i].lo, (long)(to_unmap[i].hi - to_unmap[i].lo)) == 0)
+                unmapped = 1;
+        }
+        if (!truncated || !unmapped) break;
     }
     if (g_orig_brk) (void)sc1(__NR_brk, (long)g_orig_brk);
 }
@@ -298,6 +308,7 @@ static void close_cloexec_fds(void) {
 }
 
 static void reset_guest_signals(void) {
+    reset_guest_sigsys();
     for (int sig = 1; sig <= 64; sig++) {
         if (sig == SIGKILL || sig == SIGSTOP || sig == SIGSYS) continue;
         struct k_sigaction old;
@@ -392,6 +403,55 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
     for (int i = 0; i < ai; i++) *p++ = auxv[i];
 
     return sp;
+}
+
+static int has_entry_nofollow(int dfd, const char *name) {
+    struct stat st;
+    return sc4(__NR_newfstatat, dfd, (long)name, (long)&st, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
+static int ends_with(const char *s, const char *sfx) {
+    size_t sl = c_strlen(s), fl = c_strlen(sfx);
+    return sl >= fl && c_strcmp(s + sl - fl, sfx) == 0;
+}
+
+/* Match AppCatalog's Chromium/Electron directory markers so terminal/wrapper launches need no whitelist. */
+static int should_inject_no_sandbox(char *host_path, int argc, char **argv, int envc, char **envp) {
+    int enabled = 0;
+    for (int i = 0; i < envc; i++) {
+        if (c_strcmp(envp[i], "LGD_NO_SANDBOX=1") == 0) enabled = 1;
+        else if (c_strncmp(envp[i], "ELECTRON_RUN_AS_NODE=", 21) == 0 &&
+                 envp[i][21] != '\0' && c_strcmp(envp[i] + 21, "0") != 0) return 0;
+    }
+    if (!enabled || argc <= 0 || argc >= 1020) return 0;
+
+    size_t hlen = c_strlen(host_path), slash = hlen;
+    while (slash > 0 && host_path[slash - 1] != '/') slash--;
+    const char *base = host_path + slash;
+    if (c_strcmp(base, "chrome-sandbox") == 0 || ends_with(base, "crashpad_handler")) return 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (c_strcmp(argv[i], "--") == 0) break;
+        if (c_strcmp(argv[i], "--no-sandbox") == 0 || c_strncmp(argv[i], "--type=", 7) == 0) return 0;
+    }
+
+    char saved = '\0';
+    const char *dir = "/";
+    if (slash > 1) {
+        saved = host_path[slash - 1];
+        host_path[slash - 1] = '\0';
+        dir = host_path;
+    }
+    int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)dir, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+    if (slash > 1) host_path[slash - 1] = saved;
+    if (dfd < 0) return 0;
+
+    int hit = has_entry_nofollow(dfd, "icudtl.dat")
+        && has_entry_nofollow(dfd, "resources.pak")
+        && has_entry_nofollow(dfd, "chrome_100_percent.pak")
+        && !has_entry_nofollow(dfd, "libcef.so");
+    sc1(__NR_close, dfd);
+    return hit;
 }
 
 /* Stage argv/envp into g_host_arena, handle #! shebangs, replace guest memory, return entry+sp. */
@@ -505,6 +565,17 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         probe_eh.e_ident[EI_CLASS] != ELFCLASS64 || probe_eh.e_machine != TARGET_ELF_MACHINE) {
         sc1(__NR_close, fd);
         return -ENOEXEC;
+    }
+
+    if (should_inject_no_sandbox(host_path, argc, s_argv, envc, s_envp)) {
+        const char flag[] = "--no-sandbox";
+        if (spos + sizeof(flag) <= stage_cap) {
+            for (int i = argc; i > 1; i--) s_argv[i] = s_argv[i - 1];
+            memcpy(stage + spos, flag, sizeof(flag));
+            s_argv[1] = stage + spos;
+            spos += sizeof(flag);
+            argc++;
+        }
     }
 
     if (unmap_old) {

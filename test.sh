@@ -35,23 +35,33 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <fcntl.h>
 #include <grp.h>
 #include <ifaddrs.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <net/if.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -93,6 +103,55 @@ static void *exec_from_worker(void *arg) {
     _exit(127);
 }
 
+static volatile sig_atomic_t g_got_sigsys;
+static volatile int g_last_si_code;
+static volatile int g_last_si_errno;
+static volatile int g_last_si_syscall;
+static char g_last_trap_path[128];
+
+static void guest_sigsys_fn(int sig, siginfo_t *info, void *uctx) {
+    assert(sig == SIGSYS && info != NULL && uctx != NULL);
+    g_got_sigsys++;
+    g_last_si_code = info->si_code;
+    g_last_si_errno = info->si_errno;
+    g_last_si_syscall = info->si_syscall;
+    /* Exercise re-entrant lkernel-trapped syscall inside guest SIGSYS (Chromium Trap::SigSys pattern) */
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, SIGBUS);
+    assert(syscall(SYS_rt_sigprocmask, SIG_BLOCK, &m, NULL, 8) == 0);
+    if (info->si_code == 1 /* SYS_SECCOMP */) {
+        ucontext_t *uc = (ucontext_t *)uctx;
+        long nr = uc->uc_mcontext.gregs[REG_RAX];
+        if (nr == SYS_openat) {
+            const char *p = (const char *)uc->uc_mcontext.gregs[REG_RSI];
+            strncpy(g_last_trap_path, p ? p : "", sizeof(g_last_trap_path) - 1);
+            g_last_trap_path[sizeof(g_last_trap_path) - 1] = '\0';
+            uc->uc_mcontext.gregs[REG_RAX] = 1234;
+        } else if (nr == SYS_unlinkat) {
+            uc->uc_mcontext.gregs[REG_RAX] = -EACCES;
+        } else if (nr == SYS_mkdirat) {
+            uc->uc_mcontext.gregs[REG_RAX] = -100 - (info->si_errno & 0xFF);
+        }
+    }
+}
+
+static int count_vmas(void) {
+    FILE *mf = fopen("/proc/self/maps", "r");
+    assert(mf != NULL);
+    int lines = 0, ch;
+    while ((ch = fgetc(mf)) != EOF) if (ch == '\n') lines++;
+    fclose(mf);
+    return lines;
+}
+
+static void write_file_str(const char *path, const char *s) {
+    int fd = open(path, O_WRONLY);
+    assert(fd >= 0);
+    assert(write(fd, s, strlen(s)) == (ssize_t)strlen(s));
+    close(fd);
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--bind") == 0) {
         char buf[64] = {0}, cwd[256] = {0};
@@ -112,7 +171,59 @@ int main(int argc, char **argv) {
     }
 
     if (argc >= 2 && strcmp(argv[1], "--uid") == 0) {
+        if (argc >= 3 && strcmp(argv[2], "--check") == 0) {
+            struct stat ust;
+            int ufd = open("/etc/os-release", O_RDONLY);
+            assert(ufd >= 0 && fstat(ufd, &ust) == 0 && ust.st_uid == geteuid());
+            close(ufd);
+            assert(chroot("/") == -1 && errno == EPERM);
+            /* Verify real chroot inside CLONE_NEWUSER resets virtual root when userns is available */
+            pid_t up = fork();
+            if (up == 0) {
+                uid_t uid = getuid();
+                gid_t gid = getgid();
+                (void)mkdir("/tmp/empty_jail", 0755);
+                if (unshare(CLONE_NEWUSER) == 0) {
+                    char map[64];
+                    write_file_str("/proc/self/setgroups", "deny");
+                    snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)uid, (unsigned)uid);
+                    write_file_str("/proc/self/uid_map", map);
+                    snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)gid, (unsigned)gid);
+                    write_file_str("/proc/self/gid_map", map);
+                    assert(chroot("/tmp/empty_jail") == 0);
+                    assert(chdir("/") == 0);
+                    assert(open("/etc/os-release", O_RDONLY) == -1 && errno == ENOENT);
+                    assert(open("/proc/self/status", O_RDONLY) == -1 && errno == ENOENT);
+                }
+                _exit(0);
+            }
+            int ust2 = 0;
+            assert(up > 0 && waitpid(up, &ust2, 0) == up && WIFEXITED(ust2) && WEXITSTATUS(ust2) == 0);
+        }
         printf("UID=%u\n", (unsigned)geteuid());
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--post-exec-seccomp") == 0) {
+        struct sigaction cur;
+        assert(sigaction(SIGSYS, NULL, &cur) == 0 && cur.sa_handler == SIG_DFL);
+        assert(syscall(SYS_mkdirat, AT_FDCWD, "/tmp/should_fail", 0755) == -1 && errno == EACCES);
+        assert(syscall(SYS_fchmod, -1, 0600) == -1 && errno == EPERM);
+        printf("POST_EXEC_SECCOMP_OK\n");
+        return 0;
+    }
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--print-args") == 0) {
+            for (int j = 1; j < argc; j++) printf("%s%s", j == 1 ? "" : "|", argv[j]);
+            printf("\n");
+            return 0;
+        }
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--vma-count") == 0) {
+        int vc = count_vmas();
+        assert(vc < 100);
         return 0;
     }
 
@@ -450,6 +561,177 @@ int main(int argc, char **argv) {
         if (ifa) freeifaddrs(ifa);
     }
 
+    /* 6c. Guest SIGSYS forwarding, nested seccomp wrapping + dry-run, execve survival, >512 VMAs */
+    {
+        /* NULL prog probes (Chromium SupportsSeccompSandbox) + oversized filter */
+        assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, NULL) == -1 && errno == EFAULT);
+        assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, NULL) == -1 && errno == EFAULT);
+        struct sock_filter big[4096];
+        memset(big, 0, sizeof(big));
+        struct sock_fprog bigp = { .len = 4096, .filter = big };
+        assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &bigp) == -1 && errno == EINVAL);
+
+        /* sigaction(SIGSYS) save/query, non-seccomp raise(SIGSYS), SA_RESETHAND */
+        struct sigaction sa, old;
+        memset(&sa, 0, sizeof(sa));
+        memset(&old, 0, sizeof(old));
+        sa.sa_sigaction = guest_sigsys_fn;
+        sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+        assert(sigaction(SIGSYS, &sa, &old) == 0 && old.sa_handler == SIG_DFL && !(old.sa_flags & SA_SIGINFO));
+        g_got_sigsys = 0;
+        assert(raise(SIGSYS) == 0 && g_got_sigsys == 1 && g_last_si_code != 1);
+        assert(access("/etc/os-release", F_OK) == 0);
+        sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+        assert(sigaction(SIGSYS, &sa, &old) == 0 && old.sa_sigaction == guest_sigsys_fn);
+        assert(raise(SIGSYS) == 0 && g_got_sigsys == 2);
+        assert(sigaction(SIGSYS, NULL, &old) == 0 && old.sa_handler == SIG_DFL);
+
+        /* ERRNO on lkernel-trapped (openat, getcwd, readlinkat) and untrapped (fchmod); host helpers still run */
+        pid_t p = fork();
+        if (p == 0) {
+            struct sock_filter flt[] = {
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_fchmod, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_readlinkat, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getcwd, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            };
+            struct sock_fprog pr = { .len = sizeof(flt) / sizeof(flt[0]), .filter = flt };
+            assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr) == 0);
+            assert(syscall(SYS_openat, AT_FDCWD, "/etc/os-release", O_RDONLY, 0) == -1 && errno == EACCES);
+            assert(syscall(SYS_openat, AT_FDCWD, "/nonexistent-xyz", O_RDONLY, 0) == -1 && errno == EACCES);
+            assert(syscall(SYS_fchmod, -1, 0600) == -1 && errno == EPERM);
+            char gb[64];
+            assert(syscall(SYS_getcwd, gb, sizeof(gb)) == -1 && errno == EPERM);
+            /* access() on symlink triggers lkernel internal readlinkat() — must succeed via PC-allow prefix */
+            assert(access("/tmp/abs_link", F_OK) == 0);
+            /* Second layer via prctl(PR_SET_SECCOMP) with looser ALLOW must not weaken earlier EPERM */
+            struct sock_filter flt2[] = {
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_statfs, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            };
+            struct sock_fprog pr2 = { .len = sizeof(flt2) / sizeof(flt2[0]), .filter = flt2 };
+            assert(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &pr2) == 0);
+            struct statfs sfs;
+            assert(syscall(SYS_statfs, "/", &sfs) == -1 && errno == EPERM);
+            assert(syscall(SYS_openat, AT_FDCWD, "/etc/os-release", O_RDONLY, 0) == -1 && errno == EACCES);
+            _exit(0);
+        }
+        int st = 0;
+        assert(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* TRAP forwarding: tagged (7), zero-tagged (0), 0xFFFF collision, newest-wins stacking, original path */
+        p = fork();
+        if (p == 0) {
+            memset(&sa, 0, sizeof(sa));
+            sa.sa_sigaction = guest_sigsys_fn;
+            sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+            assert(sigaction(SIGSYS, &sa, NULL) == 0);
+            struct sock_filter flt1[] = {
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | 7),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_unlinkat, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | 0),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mkdirat, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | 2),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            };
+            struct sock_fprog pr1 = { .len = sizeof(flt1) / sizeof(flt1[0]), .filter = flt1 };
+            assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr1) == 0);
+            assert(syscall(SYS_mkdirat, AT_FDCWD, "/tmp/x", 0755) == -1 && errno == 102);
+
+            struct sock_filter flt2[] = {
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mkdirat, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | 0xFFFF),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            };
+            struct sock_fprog pr2 = { .len = sizeof(flt2) / sizeof(flt2[0]), .filter = flt2 };
+            assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr2) == 0);
+
+            g_last_trap_path[0] = '\0';
+            assert(syscall(SYS_openat, AT_FDCWD, "/etc/os-release", O_RDONLY, 0) == 1234);
+            assert(g_last_si_errno == 7 && strcmp(g_last_trap_path, "/etc/os-release") == 0);
+            assert(syscall(SYS_unlinkat, AT_FDCWD, "/tmp/nope", 0) == -1 && errno == EACCES);
+            assert(g_last_si_errno == 0);
+            /* 0xFFFF matches LKERNEL_TRAP_DATA; dry-run must still hand it to guest handler */
+            assert(syscall(SYS_mkdirat, AT_FDCWD, "/tmp/x", 0755) == -1 && errno == 355);
+            assert(g_last_si_errno == 0xFFFF);
+            /* SIGBUS blocked inside guest_sigsys_fn must be unblocked after rt_sigreturn */
+            sigset_t cm;
+            assert(sigprocmask(SIG_BLOCK, NULL, &cm) == 0 && sigismember(&cm, SIGBUS) == 0);
+            _exit(0);
+        }
+        assert(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* Unhandled SECCOMP_RET_TRAP (SIG_DFL and SIG_IGN) must kill with SIGSYS */
+        for (int ign = 0; ign < 2; ign++) {
+            p = fork();
+            if (p == 0) {
+                memset(&sa, 0, sizeof(sa));
+                sa.sa_handler = ign ? SIG_IGN : SIG_DFL;
+                assert(sigaction(SIGSYS, &sa, NULL) == 0);
+                struct sock_filter flt[] = {
+                    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mkdirat, 0, 1),
+                    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | 9),
+                    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+                };
+                struct sock_fprog pr = { .len = sizeof(flt) / sizeof(flt[0]), .filter = flt };
+                assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr) == 0);
+                (void)syscall(SYS_mkdirat, AT_FDCWD, "/tmp/die", 0755);
+                _exit(99);
+            }
+            assert(p > 0 && waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS);
+        }
+
+        /* Guest BPF survives execve() while custom SIGSYS handler resets to SIG_DFL */
+        p = fork();
+        if (p == 0) {
+            memset(&sa, 0, sizeof(sa));
+            sa.sa_sigaction = guest_sigsys_fn;
+            sa.sa_flags = SA_SIGINFO;
+            assert(sigaction(SIGSYS, &sa, NULL) == 0);
+            struct sock_filter flt[] = {
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mkdirat, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_fchmod, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            };
+            struct sock_fprog pr = { .len = sizeof(flt) / sizeof(flt[0]), .filter = flt };
+            assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr) == 0);
+            char *ea[] = { "/bin/guest_check", "--post-exec-seccomp", NULL };
+            execv("/bin/guest_check", ea);
+            _exit(127);
+        }
+        assert(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* unmap_guest_memory() handles >512 VMAs across execve() */
+        p = fork();
+        if (p == 0) {
+            for (int i = 0; i < 600; i++) {
+                void *m = mmap(NULL, 4096, (i & 1) ? PROT_READ : (PROT_READ | PROT_WRITE),
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                assert(m != MAP_FAILED);
+            }
+            assert(count_vmas() > 600);
+            char *ea[] = { "/bin/guest_check", "--vma-count", NULL };
+            execv("/bin/guest_check", ea);
+            _exit(127);
+        }
+        assert(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
     /* 7. Syscall micro-benchmark: untrapped hot path (getpid) vs trapped path (access) */
     struct timespec t0, t1, t2;
     const int N = 100000;
@@ -473,7 +755,7 @@ echo "[2/3] Running glibc self-checks inside lkernel..."
 ./lkernel "$ROOT" /bin/guest_check
 
 echo "[3/4] Checking --no-fake-root preserves real UID..."
-OUT="$(./lkernel --no-fake-root "$ROOT" /bin/guest_check --uid)"
+OUT="$(./lkernel --no-fake-root "$ROOT" /bin/guest_check --uid --check)"
 EXPECTED="UID=$(id -u)"
 [ "$OUT" = "$EXPECTED" ] || { echo "Expected $EXPECTED, got $OUT"; exit 1; }
 
@@ -482,4 +764,27 @@ mkdir -p "$ROOT/mnt/shared/sub"
 BOUT="$(./lkernel -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/guest_check --bind)"
 [ "$BOUT" = "BIND_OK" ] || { echo "Expected BIND_OK, got $BOUT"; exit 1; }
 [ "$(cat "$BIND_HOST/from_guest.txt")" = "guest-ok" ] || { echo "Bind write missing on host"; exit 1; }
+
+echo "[5/5] Checking LGD_NO_SANDBOX auto --no-sandbox injection..."
+mkdir -p "$ROOT/opt/fake-chr"
+cp "$ROOT/usr/bin/guest_check" "$ROOT/opt/fake-chr/chromium"
+cp "$ROOT/usr/bin/guest_check" "$ROOT/opt/fake-chr/chrome-sandbox"
+cp "$ROOT/usr/bin/guest_check" "$ROOT/opt/fake-chr/chrome_crashpad_handler"
+ln -s /nix/store/fake-dangling-icudtl "$ROOT/opt/fake-chr/icudtl.dat"
+touch "$ROOT/opt/fake-chr/resources.pak" "$ROOT/opt/fake-chr/chrome_100_percent.pak"
+assert_args() {
+    local want="$1" got="$2" label="$3"
+    [ "$got" = "$want" ] || { echo "FAIL ($label): want '$want', got '$got'"; exit 1; }
+}
+assert_args "--print-args|https://a" "$(env -u LGD_NO_SANDBOX ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args https://a)" "disabled without env"
+assert_args "--no-sandbox|--print-args|https://a" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args https://a)" "injected on chromium + symlink icudtl"
+assert_args "--print-args|--no-sandbox" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args --no-sandbox)" "no duplicate"
+assert_args "--type=renderer|--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --type=renderer --print-args)" "skip --type="
+assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ELECTRON_RUN_AS_NODE=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip ELECTRON_RUN_AS_NODE"
+assert_args "--no-sandbox|--print-args" "$(LGD_NO_SANDBOX=1 ELECTRON_RUN_AS_NODE=0 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "inject when RUN_AS_NODE=0"
+assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chrome-sandbox --print-args)" "skip chrome-sandbox"
+assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chrome_crashpad_handler --print-args)" "skip crashpad_handler"
+assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /bin/guest_check --print-args)" "skip non-chromium binary"
+touch "$ROOT/opt/fake-chr/libcef.so"
+assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
 echo "TEST_SUITE_OK ($OUT, $BOUT)"

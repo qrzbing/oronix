@@ -37,6 +37,9 @@ public final class DesktopLogicTest {
             me.execClean, me.execBase, "mpv", "mpv.desktop", "", true, true, true, "--fs", "FOO=a'b\n1BAD=x\n");
         check(mpvScript.contains("export GLYCIN_DISABLE_SANDBOX='i-know-the-risks'"), "glycin set");
         check(mpvScript.contains("export ELECTRON_DISABLE_SANDBOX=1"), "electron sandbox env set when compatSandbox on");
+        check(mpvScript.contains("export QTWEBENGINE_DISABLE_SANDBOX=1"), "qtwebengine sandbox env set when compatSandbox on");
+        check(mpvScript.contains("export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1"), "webkit sandbox env set when compatSandbox on");
+        check(mpvScript.contains("export LGD_NO_SANDBOX=1"), "lgd no-sandbox env set when compatSandbox on");
         check(!mpvScript.contains("MOZ_DISABLE"), "mpv has no moz flags");
         check(mpvScript.contains("export FOO='a'\\''b'"), "quoted env: " + mpvScript);
         check(!mpvScript.contains("1BAD"), "invalid env key ignored");
@@ -56,14 +59,21 @@ public final class DesktopLogicTest {
         check(ffOff.contains("unset MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox unset override");
         check(!ffOff.contains("export ELECTRON_DISABLE_SANDBOX"), "electron sandbox env not exported when off");
         check(ffOff.contains("unset ELECTRON_DISABLE_SANDBOX"), "electron sandbox env unset override");
+        check(ffOff.contains("QTWEBENGINE_DISABLE_SANDBOX") && !ffOff.contains("export QTWEBENGINE_DISABLE_SANDBOX"), "qtwebengine unset override");
+        check(ffOff.contains("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS") && !ffOff.contains("export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"), "webkit unset override");
+        check(ffOff.contains("LGD_NO_SANDBOX") && !ffOff.contains("export LGD_NO_SANDBOX"), "lgd no-sandbox unset override");
         String profBoth = DesktopLogic.buildCompatProfile(true, true);
         check(profBoth.contains("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks"), "profile glycin");
         check(profBoth.contains("export MOZ_DISABLE_CONTENT_SANDBOX=1"), "profile moz content");
         check(profBoth.contains("export MOZ_DISABLE_GPU_SANDBOX=1"), "profile moz gpu");
         check(profBoth.contains("export ELECTRON_DISABLE_SANDBOX=1"), "profile electron sandbox");
+        check(profBoth.contains("export QTWEBENGINE_DISABLE_SANDBOX=1"), "profile qtwebengine sandbox");
+        check(profBoth.contains("export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1"), "profile webkit sandbox");
+        check(profBoth.contains("export LGD_NO_SANDBOX=1"), "profile lgd no-sandbox");
         check(DesktopLogic.buildCompatProfile(false, false).isEmpty(), "profile empty when both off");
         check(!DesktopLogic.buildCompatProfile(true, false).contains("MOZ_DISABLE"), "profile glycin only");
         check(!DesktopLogic.buildCompatProfile(true, false).contains("ELECTRON_DISABLE_SANDBOX"), "profile no electron when off");
+        check(!DesktopLogic.buildCompatProfile(true, false).contains("LGD_NO_SANDBOX"), "profile no lgd no-sandbox when off");
 
         /* 4. VS Code / Electron recipe + quoted %F + env prefix */
         String stripped = DesktopLogic.stripFieldCodes("env FOO=1 \"/opt/code/code\" \"%F\" %%");
