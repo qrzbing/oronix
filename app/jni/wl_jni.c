@@ -8,7 +8,7 @@ static int32_t to_fixed(jfloat px, int32_t scale120) {
 }
 
 JNIEXPORT jint JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
+Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     jint flags = (wlgpu_available() ? 1 : 0) | (wlgpu_has_ubwc() ? 2 : 0)
@@ -18,7 +18,7 @@ Java_today_honkai_lgd_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeGpuError(JNIEnv *env, jclass cls) {
+Java_today_honkai_oronix_WaylandServer_nativeGpuError(JNIEnv *env, jclass cls) {
     (void)cls;
     char buf[256];
     pthread_mutex_lock(&g_lock);
@@ -28,7 +28,7 @@ Java_today_honkai_lgd_WaylandServer_nativeGpuError(JNIEnv *env, jclass cls) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jPath,
+Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jPath,
                                              jint w, jint h, jint mmW, jint mmH,
                                              jint scale, jint refreshMhz, jstring jTurnipPath) {
     pthread_mutex_lock(&g_lock);
@@ -127,7 +127,7 @@ Java_today_honkai_lgd_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
+Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     (void)cls;
     pthread_mutex_lock(&g_lock);
     if (!g_running) { pthread_mutex_unlock(&g_lock); return; }
@@ -169,7 +169,7 @@ Java_today_honkai_lgd_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, jint winId,
+Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, jint winId,
                                                      jobject jSurface, jint w, jint h, jint scale) {
     (void)cls;
     ANativeWindow *nw = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
@@ -235,7 +235,7 @@ Java_today_honkai_lgd_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls,
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -258,7 +258,7 @@ Java_today_honkai_lgd_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass cls,
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass cls, jint popupId,
+Java_today_honkai_oronix_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass cls, jint popupId,
                                                           jobject jSurface, jint w, jint h) {
     (void)cls;
     ANativeWindow *nw = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
@@ -306,7 +306,7 @@ Java_today_honkai_lgd_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jclass cls, jint popupId) {
+Java_today_honkai_oronix_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jclass cls, jint popupId) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_popup *p = find_popup(popupId);
@@ -320,7 +320,7 @@ Java_today_honkai_lgd_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jclass
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeHasGrabbedPopup(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_oronix_WaylandServer_nativeHasGrabbedPopup(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     int found = 0;
     pthread_mutex_lock(&g_lock);
@@ -340,7 +340,7 @@ Java_today_honkai_lgd_WaylandServer_nativeHasGrabbedPopup(JNIEnv *env, jclass cl
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls, jint winId) {
     (void)cls;
     int dismissed = 0;
     pthread_mutex_lock(&g_lock);
@@ -355,7 +355,7 @@ Java_today_honkai_lgd_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls,
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, jint winId, jboolean focused) {
+Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, jint winId, jboolean focused) {
     (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -385,7 +385,7 @@ Java_today_honkai_lgd_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, jint
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeRequestClose(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_oronix_WaylandServer_nativeRequestClose(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -401,7 +401,7 @@ Java_today_honkai_lgd_WaylandServer_nativeRequestClose(JNIEnv *env, jclass cls, 
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint winId, jint timeMs) {
+Java_today_honkai_oronix_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint winId, jint timeMs) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
@@ -512,7 +512,7 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint winId, jint popupId,
+Java_today_honkai_oronix_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                                jint kind, jint timeMs, jfloat x, jfloat y, jint arg) {
     (void)cls;
     /* kind: 0=motion, 1=down(arg=btn), 2=up(arg=btn), 3=axis(x=v,y=h), 4=leave */
@@ -545,19 +545,19 @@ static jboolean client_has_obj(jint winId, uint8_t type) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeHasTouch(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_oronix_WaylandServer_nativeHasTouch(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     return client_has_obj(winId, OBJ_TOUCH);
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeHasTextInput(JNIEnv *env, jclass cls, jint winId) {
+Java_today_honkai_oronix_WaylandServer_nativeHasTextInput(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     return client_has_obj(winId, OBJ_TEXT_INPUT);
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId, jint popupId,
+Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                              jint kind, jint timeMs, jint pid, jfloat x, jfloat y) {
     (void)cls;
     /* kind: 0=down, 1=motion, 2=up, 3=frame, 4=cancel */
@@ -651,7 +651,7 @@ Java_today_honkai_lgd_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint wi
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winId,
+Java_today_honkai_oronix_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winId,
                                            jint timeMs, jint evdevKey, jint state,
                                            jint modsDepressed, jint modsLocked) {
     (void)cls;
@@ -690,7 +690,7 @@ Java_today_honkai_lgd_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winI
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclass cls, jbyteArray jUtf8) {
+Java_today_honkai_oronix_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclass cls, jbyteArray jUtf8) {
     (void)cls;
     uint8_t *cp = NULL;
     size_t len = 0;
@@ -725,7 +725,7 @@ Java_today_honkai_lgd_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclass c
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_WaylandServer_nativeImeUpdate(JNIEnv *env, jclass cls, jint winId,
+Java_today_honkai_oronix_WaylandServer_nativeImeUpdate(JNIEnv *env, jclass cls, jint winId,
                                                  jint delBefore, jint delAfter,
                                                  jbyteArray jCommit, jbyteArray jPreedit,
                                                  jint preeditCursor) {

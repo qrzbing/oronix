@@ -113,7 +113,7 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
     if (pulse_server && pulse_server[0] != '\0') {
         setenv("PULSE_SERVER", pulse_server, 1);
         setenv("PULSE_COOKIE", "/run/user/0/pulse-cookie", 1);
-        /* LGD only bridges PulseAudio; skip PipeWire probing in OpenAL Soft. */
+        /* Oronix only bridges PulseAudio; skip PipeWire probing in OpenAL Soft. */
         setenv("ALSOFT_DRIVERS", "pulse,null", 0);
     }
     if (has_bus) {
@@ -167,13 +167,13 @@ static jintArray make_pair(JNIEnv *env, int fd, pid_t pid) {
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_PtyBridge_setPulsePort(JNIEnv *env, jclass cls, jint port) {
+Java_today_honkai_oronix_PtyBridge_setPulsePort(JNIEnv *env, jclass cls, jint port) {
     (void)env; (void)cls;
     __atomic_store_n(&g_pulse_port, (port > 0 && port <= 65535) ? (int)port : 0, __ATOMIC_RELEASE);
 }
 
 JNIEXPORT jintArray JNICALL
-Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
+Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
                                       jstring jLkernel, jstring jRootfs, jstring jShell,
                                       jstring jCmd, jobjectArray jBinds, jboolean fakeRoot,
                                       jstring jUser, jint cols, jint rows) {
@@ -246,7 +246,7 @@ fail_str:
 }
 
 JNIEXPORT jintArray JNICALL
-Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
+Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
                                           jstring jLkernel, jstring jRootfs, jstring jShell,
                                           jstring jCmd, jobjectArray jBinds, jboolean fakeRoot,
                                           jstring jUser) {
@@ -312,7 +312,7 @@ fail_str:
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_PtyBridge_setWinsize(JNIEnv *env, jclass cls, jint fd, jint cols, jint rows) {
+Java_today_honkai_oronix_PtyBridge_setWinsize(JNIEnv *env, jclass cls, jint fd, jint cols, jint rows) {
     (void)env; (void)cls;
     if (fd < 0 || cols <= 0 || rows <= 0) return;
     struct winsize ws;
@@ -323,7 +323,7 @@ Java_today_honkai_lgd_PtyBridge_setWinsize(JNIEnv *env, jclass cls, jint fd, jin
 }
 
 JNIEXPORT jint JNICALL
-Java_today_honkai_lgd_PtyBridge_readFd(JNIEnv *env, jclass cls, jint fd, jbyteArray jbuf) {
+Java_today_honkai_oronix_PtyBridge_readFd(JNIEnv *env, jclass cls, jint fd, jbyteArray jbuf) {
     (void)cls;
     jsize len = (*env)->GetArrayLength(env, jbuf);
     jbyte *buf = (*env)->GetByteArrayElements(env, jbuf, NULL);
@@ -337,7 +337,7 @@ Java_today_honkai_lgd_PtyBridge_readFd(JNIEnv *env, jclass cls, jint fd, jbyteAr
 }
 
 JNIEXPORT jint JNICALL
-Java_today_honkai_lgd_PtyBridge_writeFd(JNIEnv *env, jclass cls, jint fd, jbyteArray jbuf, jint len) {
+Java_today_honkai_oronix_PtyBridge_writeFd(JNIEnv *env, jclass cls, jint fd, jbyteArray jbuf, jint len) {
     (void)cls;
     if (len <= 0) return 0;
     jbyte *buf = (*env)->GetByteArrayElements(env, jbuf, NULL);
@@ -357,13 +357,13 @@ Java_today_honkai_lgd_PtyBridge_writeFd(JNIEnv *env, jclass cls, jint fd, jbyteA
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_PtyBridge_closeFd(JNIEnv *env, jclass cls, jint fd) {
+Java_today_honkai_oronix_PtyBridge_closeFd(JNIEnv *env, jclass cls, jint fd) {
     (void)env; (void)cls;
     if (fd >= 0) close(fd);
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_PtyBridge_killGroup(JNIEnv *env, jclass cls, jint pid, jboolean reap) {
+Java_today_honkai_oronix_PtyBridge_killGroup(JNIEnv *env, jclass cls, jint pid, jboolean reap) {
     (void)env; (void)cls;
     if (pid <= 0) return;
     kill(-pid, SIGTERM);
@@ -376,7 +376,7 @@ Java_today_honkai_lgd_PtyBridge_killGroup(JNIEnv *env, jclass cls, jint pid, jbo
 }
 
 JNIEXPORT jint JNICALL
-Java_today_honkai_lgd_PtyBridge_waitPid(JNIEnv *env, jclass cls, jint pid) {
+Java_today_honkai_oronix_PtyBridge_waitPid(JNIEnv *env, jclass cls, jint pid) {
     (void)env; (void)cls;
     if (pid <= 0) return -1;
     int status = 0;
@@ -547,7 +547,7 @@ static void record_pid(pid_t *seen, int *nseen, int cap, pid_t pid) {
 }
 
 JNIEXPORT jint JNICALL
-Java_today_honkai_lgd_PtyBridge_killInstanceProcesses(JNIEnv *env, jclass cls,
+Java_today_honkai_oronix_PtyBridge_killInstanceProcesses(JNIEnv *env, jclass cls,
                                                       jstring jRootfs, jstring jRtDir) {
     (void)cls;
     const char *raw_root = jRootfs ? (*env)->GetStringUTFChars(env, jRootfs, NULL) : NULL;

@@ -1,4 +1,4 @@
-package today.honkai.lgd;
+package today.honkai.oronix;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -105,7 +105,7 @@ public final class MirrorLogicTest {
         List<MirrorLogic.ConfigFileSpec> presets = MirrorLogic.defaultConfigFiles();
         check(presets.size() == 3 && presets.get(0).path.equals("/etc/nix/nix.conf")
             && presets.get(1).path.equals("/etc/nix/nix.local.conf")
-            && presets.get(2).path.equals("/etc/lgd/flake/flake.nix"), "nix config presets");
+            && presets.get(2).path.equals("/etc/oronix/flake/flake.nix"), "nix config presets");
 
         /* 7. GZIP magic check, default UA, shared /nix mapping, and runtime install command */
         check(MirrorLogic.isGzipHeader(new byte[]{ 0x1f, (byte) 0x8b, 0x08 }, 3), "accepts gzip magic");
@@ -118,15 +118,15 @@ public final class MirrorLogicTest {
         check("store/abc".equals(MirrorLogic.mapGuestNixSubpath("/nix/store/abc")), "maps /nix subpath");
         check(MirrorLogic.mapGuestNixSubpath("/nix2/abc") == null, "does not match /nix2");
         check(MirrorLogic.mapGuestNixSubpath("/etc/nix/nix.conf") == null, "does not match /etc/nix");
-        check(MirrorLogic.nixInstanceProfilePath("nix-2").equals("/nix/var/nix/profiles/lgd/nix-2/profile"),
+        check(MirrorLogic.nixInstanceProfilePath("nix-2").equals("/nix/var/nix/profiles/oronix/nix-2/profile"),
             "instance profile path");
-        check(MirrorLogic.nixInstanceGcRootPath("nix-2", "runtime").equals("/nix/var/nix/gcroots/lgd/nix-2/runtime"),
+        check(MirrorLogic.nixInstanceGcRootPath("nix-2", "runtime").equals("/nix/var/nix/gcroots/oronix/nix-2/runtime"),
             "instance gcroot path");
         String rtCmd = MirrorLogic.buildRuntimeInstallCmd("nix-2");
-        check(rtCmd.contains("--max-jobs 1") && rtCmd.contains("path:/etc/lgd/flake#runtime")
-            && rtCmd.contains("path:/etc/lgd/flake#opengl-driver")
-            && rtCmd.contains("path:/etc/lgd/flake#fonts-conf")
-            && rtCmd.contains("/nix/var/nix/gcroots/lgd/nix-2"), "runtime install command");
+        check(rtCmd.contains("--max-jobs 1") && rtCmd.contains("path:/etc/oronix/flake#runtime")
+            && rtCmd.contains("path:/etc/oronix/flake#opengl-driver")
+            && rtCmd.contains("path:/etc/oronix/flake#fonts-conf")
+            && rtCmd.contains("/nix/var/nix/gcroots/oronix/nix-2"), "runtime install command");
 
         /* 8. Nix channel URL, primary substituter, and ABI->system mapping */
         check(MirrorLogic.nixChannelUrl(nju, "nixos-unstable")

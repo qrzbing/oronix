@@ -834,7 +834,7 @@ void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
     mb_i32(&gm, 0); mb_i32(&gm, 0);
     mb_i32(&gm, g_disp_mm_w); mb_i32(&gm, g_disp_mm_h);
     mb_i32(&gm, 0); /* subpixel unknown */
-    mb_str(&gm, "LGD"); mb_str(&gm, "AndroidDisplay");
+    mb_str(&gm, "Oronix"); mb_str(&gm, "AndroidDisplay");
     mb_i32(&gm, 0); /* transform normal */
     wl_send_raw(c, oid, 0, gm.b, gm.n, -1); /* geometry */
 
@@ -846,10 +846,10 @@ void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
 
     if (ver >= 4) {
         struct msg_buf nm = {.n = 0};
-        mb_str(&nm, "LGD-0");
+        mb_str(&nm, "Oronix-0");
         wl_send_raw(c, oid, 4, nm.b, nm.n, -1); /* name */
         struct msg_buf dm = {.n = 0};
-        mb_str(&dm, "LGD Android Display");
+        mb_str(&dm, "Oronix Android Display");
         wl_send_raw(c, oid, 5, dm.b, dm.n, -1); /* description */
     }
     if (ver >= 2) {

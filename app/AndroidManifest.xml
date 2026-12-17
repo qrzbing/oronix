@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="today.honkai.lgd"
+    package="today.honkai.oronix"
     android:versionCode="2"
     android:versionName="0.2.0">
 
@@ -15,14 +15,14 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
-        android:label="LGD"
+        android:label="Oronix"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="true"
-        android:theme="@style/Theme.Lgd">
+        android:theme="@style/Theme.Oronix">
 
         <activity
             android:name=".MainActivity"
@@ -89,9 +89,9 @@
             android:taskAffinity=""
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode">
             <intent-filter>
-                <action android:name="today.honkai.lgd.LAUNCH_APP" />
+                <action android:name="today.honkai.oronix.LAUNCH_APP" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="lgd" android:host="launch" />
+                <data android:scheme="oronix" android:host="launch" />
             </intent-filter>
         </activity>
 
@@ -99,7 +99,7 @@
             android:name=".WaylandActivity"
             android:exported="false"
             android:resizeableActivity="true"
-            android:theme="@style/Theme.Lgd.Wayland"
+            android:theme="@style/Theme.Oronix.Wayland"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode" />
 

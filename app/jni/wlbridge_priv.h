@@ -1,5 +1,5 @@
 /*
- * Minimal zero-dependency rootless Wayland server for LGD.
+ * Minimal zero-dependency rootless Wayland server for Oronix.
  * Maps each xdg_toplevel 1:1 to a native Android Activity Surface (ANativeWindow),
  * xdg_popup to non-focusable PopupWindow, and wl_subsurface to child ASurfaceControl.
  *
@@ -7,8 +7,8 @@
  * (clipboard only) and bridges plain UTF-8 with Android ClipboardManager (client-to-client
  * supports arbitrary MIME types); wl_subsurface rendering requires API 29+ ASurfaceControl.
  */
-#ifndef LGD_WLBRIDGE_PRIV_H
-#define LGD_WLBRIDGE_PRIV_H
+#ifndef ORONIX_WLBRIDGE_PRIV_H
+#define ORONIX_WLBRIDGE_PRIV_H
 
 #define _GNU_SOURCE
 #include "wlgpu.h"
@@ -58,8 +58,8 @@
 #define MSG_CMSG_CLOEXEC 0x40000000
 #endif
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "LGDWL", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "LGDWL", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixWL", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "OronixWL", __VA_ARGS__)
 
 #define MAX_CLIENTS      32
 #define MAX_WINS         64

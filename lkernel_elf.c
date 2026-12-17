@@ -425,7 +425,7 @@ static int ends_with(const char *s, const char *sfx) {
 static int should_inject_no_sandbox(char *host_path, int argc, char **argv, int envc, char **envp) {
     int enabled = 0;
     for (int i = 0; i < envc; i++) {
-        if (c_strcmp(envp[i], "LGD_NO_SANDBOX=1") == 0) enabled = 1;
+        if (c_strcmp(envp[i], "ORONIX_NO_SANDBOX=1") == 0) enabled = 1;
         else if (c_strncmp(envp[i], "ELECTRON_RUN_AS_NODE=", 21) == 0 &&
                  envp[i][21] != '\0' && c_strcmp(envp[i] + 21, "0") != 0) return 0;
     }

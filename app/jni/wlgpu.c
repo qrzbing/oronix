@@ -32,8 +32,8 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "LGDWL", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "LGDWL", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixWL", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "OronixWL", __VA_ARGS__)
 
 #define DRM_FORMAT_XRGB8888 0x34325258U
 #define DRM_FORMAT_ARGB8888 0x34325241U
@@ -930,7 +930,7 @@ int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
         if (!*winp) return 0;
     }
     struct wlgpu_win *gw = *winp;
-    if (!ensure_sc(gw, nw, "archdroid-wl-gpu")) return 0;
+    if (!ensure_sc(gw, nw, "oronix-wl-gpu")) return 0;
 
     int sf_rel_fd = -1;
     int slot_idx = pick_slot(gw, 0, &sf_rel_fd);
@@ -1102,7 +1102,7 @@ int wlgpu_present_shm(struct wlgpu_win **winp, ANativeWindow *nw,
         if (!*winp) return 0;
     }
     struct wlgpu_win *gw = *winp;
-    if (!ensure_sc(gw, nw, "archdroid-wl-sub")) return 0;
+    if (!ensure_sc(gw, nw, "oronix-wl-sub")) return 0;
 
     int sf_rel_fd = -1;
     int slot_idx = pick_slot(gw, 1, &sf_rel_fd);
@@ -1165,7 +1165,7 @@ void wlgpu_win_set_rect(struct wlgpu_win *gw, ANativeWindow *nw,
     }
     if (gw->parent_nw != nw || !gw->sc) {
         if (gw->last_slot < 0 || !gw->slots[gw->last_slot].ahb) return;
-        if (!ensure_sc(gw, nw, "archdroid-wl-sub")) return;
+        if (!ensure_sc(gw, nw, "oronix-wl-sub")) return;
         int ls = gw->last_slot;
         int acq = gw->slots[ls].blit_done_fd >= 0 ? fcntl(gw->slots[ls].blit_done_fd, F_DUPFD_CLOEXEC, 0) : -1;
         pthread_mutex_lock(&gw->lock);

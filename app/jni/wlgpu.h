@@ -1,5 +1,5 @@
-#ifndef ARCHDROID_WLGPU_H
-#define ARCHDROID_WLGPU_H
+#ifndef ORONIX_WLGPU_H
+#define ORONIX_WLGPU_H
 
 #include <android/native_window.h>
 #include <stdint.h>

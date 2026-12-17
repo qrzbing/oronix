@@ -1,4 +1,4 @@
-package today.honkai.lgd;
+package today.honkai.oronix;
 
 import java.util.HashMap;
 import java.util.Locale;
@@ -39,7 +39,7 @@ public final class DesktopLogicTest {
         check(mpvScript.contains("export ELECTRON_DISABLE_SANDBOX=1"), "electron sandbox env set when compatSandbox on");
         check(mpvScript.contains("export QTWEBENGINE_DISABLE_SANDBOX=1"), "qtwebengine sandbox env set when compatSandbox on");
         check(mpvScript.contains("export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1"), "webkit sandbox env set when compatSandbox on");
-        check(mpvScript.contains("export LGD_NO_SANDBOX=1"), "lgd no-sandbox env set when compatSandbox on");
+        check(mpvScript.contains("export ORONIX_NO_SANDBOX=1"), "oronix no-sandbox env set when compatSandbox on");
         check(!mpvScript.contains("MOZ_DISABLE"), "mpv has no moz flags");
         check(mpvScript.contains("export FOO='a'\\''b'"), "quoted env: " + mpvScript);
         check(!mpvScript.contains("1BAD"), "invalid env key ignored");
@@ -49,19 +49,19 @@ public final class DesktopLogicTest {
         String ffOn = DesktopLogic.buildLaunchScript(
             e.execClean, e.execBase, e.wmClass, "firefox.desktop", "", true, false, true, "", "");
         check(ffOn.contains("unset GLYCIN_DISABLE_SANDBOX"), "glycin unset override");
-        check(ffOn.contains("LGD_EGL_HIDE_SW_DEVICE"), "firefox hides sw EGLDevice");
+        check(ffOn.contains("ORONIX_EGL_HIDE_SW_DEVICE"), "firefox hides sw EGLDevice");
         check(ffOn.contains("MOZ_WEBRENDER"), "firefox enables webrender under zink");
         check(ffOn.contains("MOZ_DISABLE_CONTENT_SANDBOX=1"), "moz sandbox disabled");
         String ffOff = DesktopLogic.buildLaunchScript(
             e.execClean, e.execBase, e.wmClass, "firefox.desktop", "", true, true, false, "", "");
-        check(ffOff.contains("LGD_EGL_HIDE_SW_DEVICE"), "firefox hides sw EGLDevice even with sandbox");
+        check(ffOff.contains("ORONIX_EGL_HIDE_SW_DEVICE"), "firefox hides sw EGLDevice even with sandbox");
         check(!ffOff.contains("export MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox not exported");
         check(ffOff.contains("unset MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox unset override");
         check(!ffOff.contains("export ELECTRON_DISABLE_SANDBOX"), "electron sandbox env not exported when off");
         check(ffOff.contains("unset ELECTRON_DISABLE_SANDBOX"), "electron sandbox env unset override");
         check(ffOff.contains("QTWEBENGINE_DISABLE_SANDBOX") && !ffOff.contains("export QTWEBENGINE_DISABLE_SANDBOX"), "qtwebengine unset override");
         check(ffOff.contains("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS") && !ffOff.contains("export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"), "webkit unset override");
-        check(ffOff.contains("LGD_NO_SANDBOX") && !ffOff.contains("export LGD_NO_SANDBOX"), "lgd no-sandbox unset override");
+        check(ffOff.contains("ORONIX_NO_SANDBOX") && !ffOff.contains("export ORONIX_NO_SANDBOX"), "oronix no-sandbox unset override");
         String profBoth = DesktopLogic.buildCompatProfile(true, true);
         check(profBoth.contains("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks"), "profile glycin");
         check(profBoth.contains("export MOZ_DISABLE_CONTENT_SANDBOX=1"), "profile moz content");
@@ -69,11 +69,11 @@ public final class DesktopLogicTest {
         check(profBoth.contains("export ELECTRON_DISABLE_SANDBOX=1"), "profile electron sandbox");
         check(profBoth.contains("export QTWEBENGINE_DISABLE_SANDBOX=1"), "profile qtwebengine sandbox");
         check(profBoth.contains("export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1"), "profile webkit sandbox");
-        check(profBoth.contains("export LGD_NO_SANDBOX=1"), "profile lgd no-sandbox");
+        check(profBoth.contains("export ORONIX_NO_SANDBOX=1"), "profile oronix no-sandbox");
         check(DesktopLogic.buildCompatProfile(false, false).isEmpty(), "profile empty when both off");
         check(!DesktopLogic.buildCompatProfile(true, false).contains("MOZ_DISABLE"), "profile glycin only");
         check(!DesktopLogic.buildCompatProfile(true, false).contains("ELECTRON_DISABLE_SANDBOX"), "profile no electron when off");
-        check(!DesktopLogic.buildCompatProfile(true, false).contains("LGD_NO_SANDBOX"), "profile no lgd no-sandbox when off");
+        check(!DesktopLogic.buildCompatProfile(true, false).contains("ORONIX_NO_SANDBOX"), "profile no oronix no-sandbox when off");
 
         /* 4. VS Code / Electron recipe + quoted %F + env prefix */
         String stripped = DesktopLogic.stripFieldCodes("env FOO=1 \"/opt/code/code\" \"%F\" %%");
@@ -84,7 +84,7 @@ public final class DesktopLogicTest {
         check(vsScript.contains("--ozone-platform=wayland"), "electron wayland");
         check(vsScript.contains("--wayland-text-input-version=3"), "electron text-input v3");
         check(vsScript.contains("--use-gl=angle --use-angle=vulkan"), "electron angle vulkan");
-        check(!vsScript.contains("LGD_EGL_HIDE_SW_DEVICE"), "electron keeps EGLDevice for ANGLE");
+        check(!vsScript.contains("ORONIX_EGL_HIDE_SW_DEVICE"), "electron keeps EGLDevice for ANGLE");
         String vsSw = DesktopLogic.buildLaunchScript(
             "/usr/bin/code", "code", "Code", "code.desktop", "", true, true, true, "--disable-gpu", "");
         check(!vsSw.contains("--use-angle=vulkan"), "electron respects --disable-gpu");
@@ -144,7 +144,7 @@ public final class DesktopLogicTest {
         String paseoExec = DesktopLogic.extractExecLine(paseoScript, "");
         check("paseo-desktop --no-sandbox".equals(paseoExec),
             "paseo keeps only --no-sandbox on argv: " + paseoExec);
-        check(paseoScript.contains("export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$LGD_PASEO_FLAGS}\"")
+        check(paseoScript.contains("export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$ORONIX_PASEO_FLAGS}\"")
             && paseoScript.contains("--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3")
             && paseoScript.contains("--use-gl=angle --use-angle=vulkan"),
             "paseo exports Wayland/IME/ANGLE flags via PASEO_ELECTRON_FLAGS");
@@ -155,7 +155,7 @@ public final class DesktopLogicTest {
         String paseoX11 = DesktopLogic.buildLaunchScript(
             "paseo-desktop", "paseo-desktop", "Paseo", "Paseo.desktop", "", false, true, true, "",
             "PASEO_ELECTRON_FLAGS=--ozone-platform=x11\n");
-        check(!paseoX11.contains("LGD_PASEO_FLAGS")
+        check(!paseoX11.contains("ORONIX_PASEO_FLAGS")
             && paseoX11.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"),
             "paseo x11 env skips wayland/angle and strips zink");
 

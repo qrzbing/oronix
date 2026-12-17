@@ -2,7 +2,7 @@
  * Minimal pure-C PulseAudio native protocol (v21) TCP server -> Android AAudio (API 26+).
  *
  * Binds 127.0.0.1:0 (ephemeral loopback port) and requires a 256-byte random cookie
- * (PULSE_COOKIE=/run/user/0/pulse-cookie, 0600 inside LGD's 0700 cache dir) so other
+ * (PULSE_COOKIE=/run/user/0/pulse-cookie, 0600 inside Oronix's 0700 cache dir) so other
  * local Android apps cannot inject audio. Using TCP avoids AF_UNIX SCM_CREDENTIALS
  * UID mismatch under lkernel fake-root and disables SHM/memfd/srbchannel transport.
  *
@@ -30,8 +30,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "LGDPA", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "LGDPA", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixPA", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "OronixPA", __VA_ARGS__)
 
 #define PA_PROTO_VER       21U
 #define PA_VER_MASK        0x0000FFFFU
@@ -50,7 +50,7 @@
 #define MAX_GLOBAL_STREAMS 12
 #define MAX_RING_BYTES     (2U * 1024U * 1024U)
 #define AUTH_TIMEOUT_MS    5000
-#define SINK_NAME          "lgd-sink"
+#define SINK_NAME          "oronix-sink"
 #define DEFAULT_RATE       48000U
 
 enum {
@@ -851,7 +851,7 @@ static void fill_sink_input_info(struct pa_client *c, struct pa_wr *w, struct pa
     int muted = s->muted, corked = s->corked;
     pthread_mutex_unlock(&s->lock);
     tw_u32(w, s->si_idx);
-    tw_str(w, "lgd-stream");
+    tw_str(w, "oronix-stream");
     tw_u32(w, PA_INVALID_IDX);
     tw_u32(w, c->idx);
     tw_u32(w, 0);
@@ -922,7 +922,7 @@ static int handle_cmd(struct pa_client *c) {
         struct pa_cmap cm = { .ch = 2, .map = { 1, 2 } };
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
         tw_str(&w, "pulseaudio");
-        tw_str(&w, "17.0.0-lgd");
+        tw_str(&w, "17.0.0-oronix");
         tw_str(&w, "root");
         tw_str(&w, "localhost");
         tw_spec(&w, FMT_S16LE, 2, DEFAULT_RATE);
@@ -1639,7 +1639,7 @@ static int init_cookie(const char *path) {
 }
 
 JNIEXPORT jint JNICALL
-Java_today_honkai_lgd_PulseServer_nativeStart(JNIEnv *env, jclass cls, jstring jCookiePath) {
+Java_today_honkai_oronix_PulseServer_nativeStart(JNIEnv *env, jclass cls, jstring jCookiePath) {
     (void)cls;
     if (!jCookiePath) return 0;
     const char *path = (*env)->GetStringUTFChars(env, jCookiePath, NULL);
@@ -1704,7 +1704,7 @@ Java_today_honkai_lgd_PulseServer_nativeStart(JNIEnv *env, jclass cls, jstring j
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_lgd_PulseServer_nativeStop(JNIEnv *env, jclass cls) {
+Java_today_honkai_oronix_PulseServer_nativeStop(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_srv_lock);
     if (!g_running) { pthread_mutex_unlock(&g_srv_lock); return; }

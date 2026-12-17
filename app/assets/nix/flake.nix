@@ -1,5 +1,5 @@
 {
-  description = "LGD per-instance Nix GUI runtime base";
+  description = "Oronix per-instance Nix GUI runtime base";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -24,7 +24,7 @@
 
           # Patch the local glibc Turnip ICD against nixpkgs libraries (no C compilation).
           turnip = pkgs.stdenvNoCC.mkDerivation {
-            pname = "turnip-lgd";
+            pname = "turnip-oronix";
             version = "local";
             src = ./turnip;
             nativeBuildInputs = [ pkgs.autoPatchelfHook ];
@@ -51,7 +51,7 @@
           };
 
           opengl-driver = pkgs.buildEnv {
-            name = "lgd-opengl-driver";
+            name = "oronix-opengl-driver";
             paths = lib.optionals hasTurnip [ (lib.hiPrio turnip) ] ++ [ (lib.lowPrio pkgs.mesa) ];
             pathsToLink = [
               "/lib"
@@ -61,13 +61,13 @@
             ];
           };
 
-          fonts-conf = pkgs.writeText "lgd-fonts.conf" ''
+          fonts-conf = pkgs.writeText "oronix-fonts.conf" ''
             <?xml version="1.0"?>
             <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
             <fontconfig>
               <dir>/usr/share/fonts/android</dir>
               <dir>/root/.nix-profile/share/fonts</dir>
-              <dir>/root/.local/state/lgd/runtime/share/fonts</dir>
+              <dir>/root/.local/state/oronix/runtime/share/fonts</dir>
               <dir>/usr/share/fonts</dir>
               <dir>/root/.local/share/fonts</dir>
               <dir prefix="xdg">fonts</dir>
@@ -111,7 +111,7 @@
 
           # Common shared libs exposed via nix-ld for unpatched ELFs (IDE extensions, uv/bun, wheels).
           nix-ld-libraries = pkgs.buildEnv {
-            name = "lgd-nix-ld-libraries";
+            name = "oronix-nix-ld-libraries";
             pathsToLink = [ "/lib" ];
             extraPrefix = "/share/nix-ld";
             ignoreCollisions = true;
@@ -145,7 +145,7 @@
           };
 
           runtime = pkgs.buildEnv {
-            name = "lgd-runtime";
+            name = "oronix-runtime";
             paths = with pkgs; [
               bashInteractive
               dbus

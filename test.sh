@@ -23,8 +23,8 @@ cp -L "$LD_HOST" "$ROOT/usr/lib/ld-linux-x86-64.so.2"
 cp -L "$LIBC_HOST" "$ROOT/usr/lib/libc.so.6"
 
 cat > "$ROOT/etc/os-release" <<'EOF'
-NAME="Synthetic ArchDroid Test RootFS"
-ID=archdroid-test
+NAME="Synthetic Oronix Test RootFS"
+ID=oronix-test
 EOF
 
 # Build a guest helper binary linked against standard /lib64/ld-linux-x86-64.so.2 (NOT /nix/store)
@@ -311,7 +311,7 @@ int main(int argc, char **argv) {
     char line[256] = {0};
     assert(fgets(line, sizeof(line), f) != NULL);
     fclose(f);
-    assert(strstr(line, "Synthetic ArchDroid Test RootFS") != NULL);
+    assert(strstr(line, "Synthetic Oronix Test RootFS") != NULL);
 
     char exe[256] = {0};
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
@@ -833,7 +833,7 @@ BOUT="$(./lkernel -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$R
 [ "$BOUT" = "BIND_OK" ] || { echo "Expected BIND_OK, got $BOUT"; exit 1; }
 [ "$(cat "$BIND_HOST/from_guest.txt")" = "guest-ok" ] || { echo "Bind write missing on host"; exit 1; }
 
-echo "[5/5] Checking LGD_NO_SANDBOX auto --no-sandbox injection..."
+echo "[5/5] Checking ORONIX_NO_SANDBOX auto --no-sandbox injection..."
 mkdir -p "$ROOT/opt/fake-chr"
 cp "$ROOT/usr/bin/guest_check" "$ROOT/opt/fake-chr/chromium"
 cp "$ROOT/usr/bin/guest_check" "$ROOT/opt/fake-chr/chrome-sandbox"
@@ -844,17 +844,17 @@ assert_args() {
     local want="$1" got="$2" label="$3"
     [ "$got" = "$want" ] || { echo "FAIL ($label): want '$want', got '$got'"; exit 1; }
 }
-assert_args "--print-args|https://a" "$(env -u LGD_NO_SANDBOX ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args https://a)" "disabled without env"
-assert_args "--no-sandbox|--print-args|https://a" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args https://a)" "injected on chromium + symlink icudtl"
-assert_args "--print-args|--no-sandbox" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args --no-sandbox)" "no duplicate"
-assert_args "--type=renderer|--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --type=renderer --print-args)" "skip --type="
-assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ELECTRON_RUN_AS_NODE=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip ELECTRON_RUN_AS_NODE"
-assert_args "--no-sandbox|--print-args" "$(LGD_NO_SANDBOX=1 ELECTRON_RUN_AS_NODE=0 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "inject when RUN_AS_NODE=0"
-assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chrome-sandbox --print-args)" "skip chrome-sandbox"
-assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chrome_crashpad_handler --print-args)" "skip crashpad_handler"
-assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /bin/guest_check --print-args)" "skip non-chromium binary"
+assert_args "--print-args|https://a" "$(env -u ORONIX_NO_SANDBOX ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args https://a)" "disabled without env"
+assert_args "--no-sandbox|--print-args|https://a" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args https://a)" "injected on chromium + symlink icudtl"
+assert_args "--print-args|--no-sandbox" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args --no-sandbox)" "no duplicate"
+assert_args "--type=renderer|--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --type=renderer --print-args)" "skip --type="
+assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ELECTRON_RUN_AS_NODE=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip ELECTRON_RUN_AS_NODE"
+assert_args "--no-sandbox|--print-args" "$(ORONIX_NO_SANDBOX=1 ELECTRON_RUN_AS_NODE=0 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "inject when RUN_AS_NODE=0"
+assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chrome-sandbox --print-args)" "skip chrome-sandbox"
+assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chrome_crashpad_handler --print-args)" "skip crashpad_handler"
+assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /bin/guest_check --print-args)" "skip non-chromium binary"
 touch "$ROOT/opt/fake-chr/libcef.so"
-assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
+assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
 assert_args "BAD_INTERP_ENOENT_OK" "$(./lkernel "$ROOT" /bin/guest_check --bad-interp)" "missing PT_INTERP returns ENOENT"
 assert_args "$("$ROOT/usr/bin/guest_check" --auxv)" "$(./lkernel "$ROOT" /bin/guest_check --auxv)" "forwards AT_HWCAP/AT_HWCAP2/AT_CLKTCK"
 echo "TEST_SUITE_OK ($OUT, $BOUT)"

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Lgd" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Theme.Oronix" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#F4F5F7</item>
         <item name="android:statusBarColor">#00000000</item>
         <item name="android:navigationBarColor">#00000000</item>
@@ -9,10 +9,10 @@
         <item name="android:colorAccent">#2563EB</item>
         <item name="android:colorPrimary">#2563EB</item>
         <item name="android:colorControlHighlight">#18000000</item>
-        <item name="android:alertDialogTheme">@style/Theme.Lgd.Dialog.Light</item>
+        <item name="android:alertDialogTheme">@style/Theme.Oronix.Dialog.Light</item>
     </style>
 
-    <style name="Theme.Lgd.Dark" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Oronix.Dark" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0E1013</item>
         <item name="android:statusBarColor">#00000000</item>
         <item name="android:navigationBarColor">#00000000</item>
@@ -21,20 +21,20 @@
         <item name="android:colorAccent">#60A5FA</item>
         <item name="android:colorPrimary">#60A5FA</item>
         <item name="android:colorControlHighlight">#22FFFFFF</item>
-        <item name="android:alertDialogTheme">@style/Theme.Lgd.Dialog.Dark</item>
+        <item name="android:alertDialogTheme">@style/Theme.Oronix.Dialog.Dark</item>
     </style>
 
-    <style name="Theme.Lgd.Dialog.Light" parent="android:Theme.Material.Light.Dialog.Alert">
+    <style name="Theme.Oronix.Dialog.Light" parent="android:Theme.Material.Light.Dialog.Alert">
         <item name="android:colorAccent">#2563EB</item>
         <item name="android:colorPrimary">#2563EB</item>
     </style>
 
-    <style name="Theme.Lgd.Dialog.Dark" parent="android:Theme.Material.Dialog.Alert">
+    <style name="Theme.Oronix.Dialog.Dark" parent="android:Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">#60A5FA</item>
         <item name="android:colorPrimary">#60A5FA</item>
     </style>
 
-    <style name="Theme.Lgd.Wayland" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Oronix.Wayland" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#000000</item>
         <item name="android:statusBarColor">#000000</item>
         <item name="android:navigationBarColor">#000000</item>

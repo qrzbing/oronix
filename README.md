@@ -1,4 +1,4 @@
-# LGD — Linux Gui on anDroid (`wmdroid`)
+# Oronix
 
 在普通未 Root 的 Android 设备上直接运行未修改的 Linux 用户态程序、原生 Wayland 图形应用与可选无根 X11 应用（支持 `arm64-v8a` / `x86_64`）：
 
@@ -7,12 +7,12 @@
 - **零 `libc` 单翻译单元引擎**：[lkernel.c](lkernel.c) 通过 `#include` 汇总 [lkernel_sysv.c](lkernel_sysv.c)、[lkernel_elf.c](lkernel_elf.c)、[lkernel_dispatch.c](lkernel_dispatch.c)（合计约 4,389 行），编译为零 `libc` 依赖的 freestanding `static-pie`（无重定位、无 `PT_INTERP`），无需外部 tracer 进程。
 - **无根 Wayland / Xwayland GUI + 音频 + Portal + GPU 硬件加速**：
   - 内置零第三方依赖的纯 C Wayland 合成器（多实例共享，支持 `wl_shm` 未 seal 缓冲 `SIGBUS` 防护），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务并同步应用图标）；支持 `xdg_wm_base` v3（`xdg_popup` 重定位、非抢焦 `PopupWindow`，切后台保留未 grab 对话框且点击遮挡弹窗可置顶，Android 13+ 为 grabbed 弹窗动态注册 `OnBackInvokedCallback`）、`xdg_activation_v1`、`wl_subcompositor`（子 `ASurfaceControl`）、`wl_data_device_manager` 与 `ext_data_control_manager_v1`（双向剪贴板）、`zwp_text_input_manager_v3`（中文 IME / 软键盘自动避让）、`wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch` 与无 `wl_touch` 客户端的触控转指针模拟、120/144 Hz 高刷请求。
-  - **内置无根 Xwayland 与 X11 中文输入桥**：图形运行底座自动安装 `xwayland-satellite` 与 `Xwayland`，启动实例时自动拉起（`-glamor none -nolisten tcp`）并注入 `DISPLAY`（同时设置 `_JAVA_AWT_WM_NONREPARENTING=1`）；宿主侧 [X11ImeBridge.java](app/java/today/honkai/lgd/X11ImeBridge.java) 通过 Xwayland Unix socket 动态映射空闲非修饰 keycode 为 Unicode keysym（附带 `XkbNewKeyboardNotify` 与 `XTEST` 按键注入），使 WPS / Ghidra 等 X11 应用也可在手动弹出软键盘时输入中文与 Unicode 文本。
+  - **内置无根 Xwayland 与 X11 中文输入桥**：图形运行底座自动安装 `xwayland-satellite` 与 `Xwayland`，启动实例时自动拉起（`-glamor none -nolisten tcp`）并注入 `DISPLAY`（同时设置 `_JAVA_AWT_WM_NONREPARENTING=1`）；宿主侧 [X11ImeBridge.java](app/java/today/honkai/oronix/X11ImeBridge.java) 通过 Xwayland Unix socket 动态映射空闲非修饰 keycode 为 Unicode keysym（附带 `XkbNewKeyboardNotify` 与 `XTEST` 按键注入），使 WPS / Ghidra 等 X11 应用也可在手动弹出软键盘时输入中文与 Unicode 文本。
   - **免 Root GPU 加速**：高通 Adreno KGSL **Mesa Turnip（Vulkan 1.4）+ Zink（OpenGL 4.6 / GLES 3.2）** 零拷贝渲染（`zwp_linux_dmabuf_v1` + UBWC + 异步 `sync_fd` + `ASurfaceControl`）。
-  - **音频与桌面 Portal**：内置 PulseAudio 原生 TCP（v21）→ AAudio 播放桥（[pabridge.c](app/jni/pabridge.c)），以及按实例按需启动的 `dbus-daemon` + 极简 `xdg-desktop-portal`（`OpenURI` / `FileChooser` / `Settings` 浅深色跟随，[PortalBridge.java](app/java/today/honkai/lgd/PortalBridge.java)）。
+  - **音频与桌面 Portal**：内置 PulseAudio 原生 TCP（v21）→ AAudio 播放桥（[pabridge.c](app/jni/pabridge.c)），以及按实例按需启动的 `dbus-daemon` + 极简 `xdg-desktop-portal`（`OpenURI` / `FileChooser` / `Settings` 浅深色跟随，[PortalBridge.java](app/java/today/honkai/oronix/PortalBridge.java)）。
 - **超轻量双架构 APK**：免 Gradle 构建（纯 Java 11 + `aapt2` 原生矢量图标，零 AndroidX/Compose 依赖）；`arm64-v8a` 固定打包 ~5.5 KB `libhardware.so` 占位，支持运行时动态下载/导入宿主 Turnip（可选通过 `TURNIP_ANDROID_SO` 预置内置兜底；未配置时静默降级为纯 `wl_shm` + `ASurfaceControl`）。
 
-> 说明：当前仓库目录名为 `wmdroid`，Android 应用包名为 **`today.honkai.lgd`**（显示名 **`LGD`**，全称 *Linux Gui on anDroid*）。此前旧包名 `dev.archdroid` 的数据目录相互独立，不会自动覆盖。当前仅展示与创建 Nix 实例，原有 `instances.json` 中的非 Nix 条目及磁盘 rootfs 会保留不动；旧版 `files/distros/nix/nix` 会在启动时自动无损迁移至共享目录 `files/nix`。
+> 说明：Android 应用包名为 **`today.honkai.oronix`**（显示名 **`Oronix`**，当前仓库目录名为 `wmdroid`）。此前旧包名 `today.honkai.lgd` / `dev.archdroid` 的数据目录相互独立，不会自动覆盖。当前仅展示与创建 Nix 实例，原有 `instances.json` 中的非 Nix 条目及磁盘 rootfs 会保留不动；旧版 `files/distros/nix/nix` 会在启动时自动无损迁移至共享目录 `files/nix`。
 
 ---
 
@@ -70,7 +70,7 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
 | [app/jni/wlgpu.h](app/jni/wlgpu.h) / [wlgpu.c](app/jni/wlgpu.c) | 宿主 GPU 与 `ASurfaceControl` 图层呈现器：无 Turnip 时亦可在 API 29+ 上将 `wl_shm` 与 `wl_subsurface` 通过池化 `AHardwareBuffer` 直出 `ASurfaceControl`；`wlgpu_init` 优先加载运行时导入的宿主 Turnip（失败回退 APK 内置 `libvulkan_freedreno.so`），导入 `dma-buf`（`LINEAR` / 高通 `UBWC`），通过 4 缓冲 `AHardwareBuffer` 与异步 `sync_fd` 零 CPU 等待呈现 |
 | [app/jni/hwstub.c](app/jni/hwstub.c) | 极简 `libhardware.so` 占位（`hw_get_module` 返回 `-ENOENT`），`arm64-v8a` 固定打包（约 5.5 KB），使内置或运行时导入的宿主 Turnip 均可在 `untrusted_app` 命名空间直接 `dlopen` |
 | [app/jni/zinkkopper.c](app/jni/zinkkopper.c) | ~13–14 KB 零 `DT_NEEDED` `LD_PRELOAD` 垫片（按需绑定至 `/run/user/0/libzinkkopper.so`）：在 `glibc` 客体无 `/dev/dri/renderD128` 且 `libEGL_mesa` 调用 `eglInitialize` 时返回 `LIBGL_ALWAYS_SOFTWARE=1`，避免 Mesa 清除 `Options.Zink` 回退到 `wl_shm` 读回；在 `musl` 客体（弱符号 `dlvsym == NULL`）通过 `dl_iterate_phdr` 透明透传 `dlsym`/`getenv`，可安全全局导出 |
-| [app/java/today/honkai/lgd/](app/java/today/honkai/lgd/) | Android 应用层：`MainActivity`、`InstanceDetailActivity`、`StoreActivity` / `SourcesActivity` / `NixStoreRepo` / `NixStoreLogic`（图形化 Nix 软件商店与独立软件源管理页：单 `rev` 锁定、统一自定义 Flake 源与可选关联全局额外二进制缓存、`brotli -dc` / HTTP JSON 流式索引裁剪与 `nix search --json` 去重、缓存校验、`--max-jobs 0` 默认零编译装卸、`unfree` 与本地构建白名单及 GC）、`MirrorsActivity` / `MirrorLogic`（镜像源、额外二进制缓存、`flake.nix` 模板状态、双侧 Turnip ELF 校验与发布包分类）、`TurnipActivity`（宿主/客体 Turnip 在线下载更新、`.so`/`.zip` 导入与熔断管理）、`ConfigEditorActivity`、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，支持单实例唤起已有窗口、失败日志滚动定位末尾，仅接受 `instanceId` + `appKey`）、`TerminalActivity`、`LogActivity`、`LinuxService`（多实例 `specialUse` 前台服务与 `XwaylandSession`）、`WaylandServer` / `WaylandActivity` / `X11ImeBridge`（Xwayland X11 Unicode/中文输入桥）、`PulseServer`、`PortalBridge` / `PortalActivity` / `DbusCodec`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`PtyBridge`、`UiKit`、`TermServer`、`TarGzExtractor` |
+| [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层：`MainActivity`、`InstanceDetailActivity`、`StoreActivity` / `SourcesActivity` / `NixStoreRepo` / `NixStoreLogic`（图形化 Nix 软件商店与独立软件源管理页：单 `rev` 锁定、统一自定义 Flake 源与可选关联全局额外二进制缓存、`brotli -dc` / HTTP JSON 流式索引裁剪与 `nix search --json` 去重、缓存校验、`--max-jobs 0` 默认零编译装卸、`unfree` 与本地构建白名单及 GC）、`MirrorsActivity` / `MirrorLogic`（镜像源、额外二进制缓存、`flake.nix` 模板状态、双侧 Turnip ELF 校验与发布包分类）、`TurnipActivity`（宿主/客体 Turnip 在线下载更新、`.so`/`.zip` 导入与熔断管理）、`ConfigEditorActivity`、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，支持单实例唤起已有窗口、失败日志滚动定位末尾，仅接受 `instanceId` + `appKey`）、`TerminalActivity`、`LogActivity`、`LinuxService`（多实例 `specialUse` 前台服务与 `XwaylandSession`）、`WaylandServer` / `WaylandActivity` / `X11ImeBridge`（Xwayland X11 Unicode/中文输入桥）、`PulseServer`、`PortalBridge` / `PortalActivity` / `DbusCodec`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`PtyBridge`、`UiKit`、`TermServer`、`TarGzExtractor` |
 | [app/res/](app/res/) | 免 Gradle 原生资源：自适应启动图标、矢量图标与浅色/深色主题样式 |
 | [app/test/](app/test/) | 宿主机纯 Java 自测：[DesktopLogicTest.java](app/test/DesktopLogicTest.java)（`.desktop` 解析、软链防越界/防环、启动脚本/窗口匹配、X11 keysym 与 wire 报文编码）、[DbusCodecTest.java](app/test/DbusCodecTest.java)（D-Bus 编解码）、[MirrorLogicTest.java](app/test/MirrorLogicTest.java)（Nix 镜像优先级与频道 URL、`nix.conf`、额外二进制缓存、D-Bus 去自引用、GZIP 魔数、共享 `/nix` 路径映射、底座安装命令、`flake.nix` 模板状态判定与客体 Turnip ELF 校验）、[NixStoreLogicTest.java](app/test/NixStoreLogicTest.java)（单 `rev` 锁定与 `narHash` 编码、流式 `packages.json`/NUR/`nix search` 裁剪与结构化 `meta.platforms` 匹配、TSV 5 级搜索、`dry-run` 与命令构建、自定义源与 `sources`/`manifest`/`installed` JSON 往返与合并） |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `nixos-unstable` `39b5f66b` 的 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
@@ -80,19 +80,19 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
 
 ## 运行环境与共享 Nix 存储
 
-LGD 采用**三层结构**，避免在 Android 上维护完整 Linux 发行版，同时解决 `musl` / `glibc` 驱动隔离问题：
+Oronix 采用**三层结构**，避免在 Android 上维护完整 Linux 发行版，同时解决 `musl` / `glibc` 驱动隔离问题：
 
 | 层级 | 载体 | 职责 |
 | :--- | :--- | :--- |
 | **1. 宿主壳（APK / Bionic）** | Java + JNI + `liblkernel.so` | syscall 拦截、Wayland 合成器、宿主 GPU 呈现、音频、Portal、Xwayland 生命周期、启动期包装、配置/商店与实例管理 UI |
-| **2. 冻结底座（Stage-0 + 图形运行时）** | Alpine 3.21.3（~3.6 MB）+ 实例 `/etc/lgd/flake/` | Alpine 仅提供 `sh`/证书/`nix`（2.23.3）/`bash`/`git`/`coreutils`/`xz`/`tar`/`brotli`；`glibc` 侧桌面与图形胶水（`bashInteractive`、`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`xdg-utils`、`gsettings-desktop-schemas`、图标主题、`nix-ld` 与常用基础库、`mesa` + 可选 Turnip、`fonts.conf`）由 LGD 通过 `nix build --max-jobs 1` 自动安装并独立于用户 profile；就绪后自动将 `/lib/ld-linux-aarch64.so.1`（或 `/lib64/ld-linux-x86-64.so.2`）链至 `nix-ld` 并导出 `NIX_LD`/`NIX_LD_LIBRARY_PATH`（附 `/run/current-system/sw/share/nix-ld` 兜底，供 IDE 扩展等未 patch 二进制使用；旧实例重建底座前继续回退直链 glibc `ld.so`） |
-| **3. 应用层（Nix Store）** | 共享 `/nix` + 每实例 `profile` | 仅存放用户安装的软件；新建实例默认复制同一份 `flake.lock`（共享同一 `nixpkgs` `rev` 闭包），同时允许按实例单独修改 `/etc/lgd/flake/flake.nix` 并在实例菜单点击「更新/修复图形底座」 |
+| **2. 冻结底座（Stage-0 + 图形运行时）** | Alpine 3.21.3（~3.6 MB）+ 实例 `/etc/oronix/flake/` | Alpine 仅提供 `sh`/证书/`nix`（2.23.3）/`bash`/`git`/`coreutils`/`xz`/`tar`/`brotli`；`glibc` 侧桌面与图形胶水（`bashInteractive`、`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`xdg-utils`、`gsettings-desktop-schemas`、图标主题、`nix-ld` 与常用基础库、`mesa` + 可选 Turnip、`fonts.conf`）由 Oronix 通过 `nix build --max-jobs 1` 自动安装并独立于用户 profile；就绪后自动将 `/lib/ld-linux-aarch64.so.1`（或 `/lib64/ld-linux-x86-64.so.2`）链至 `nix-ld` 并导出 `NIX_LD`/`NIX_LD_LIBRARY_PATH`（附 `/run/current-system/sw/share/nix-ld` 兜底，供 IDE 扩展等未 patch 二进制使用；旧实例重建底座前继续回退直链 glibc `ld.so`） |
+| **3. 应用层（Nix Store）** | 共享 `/nix` + 每实例 `profile` | 仅存放用户安装的软件；新建实例默认复制同一份 `flake.lock`（共享同一 `nixpkgs` `rev` 闭包），同时允许按实例单独修改 `/etc/oronix/flake/flake.nix` 并在实例菜单点击「更新/修复图形底座」 |
 
 - **共享存储与防误删隔离**：所有 Nix 实例将宿主 `files/nix` 绑定至 `:/nix`（并由 `NIX_LOCK` 串行保护迁移、底座安装与 GC）。各实例的 `profile` 与直接 GC root 直接放在共享 `/nix` 内（不经过各实例 `/root` 的间接软链，防止跨实例 GC 误删）：
-  - 应用 profile：`/nix/var/nix/profiles/lgd/<id>/profile`（实例内 `/root/.nix-profile` 指向此处）
-  - 底座 GC root：`/nix/var/nix/gcroots/lgd/<id>/{runtime,opengl-driver,fonts-conf}`（实例内 `/root/.local/state/lgd/*` 指向此处）
-  - 删除/重置实例时自动移除对应 `lgd/<id>` 目录；在 **设置 → 默认配置 → 共享 Nix 存储** 中可按需统计 `/nix` 占用大小或统一执行 `nix-collect-garbage -d`。
-- **镜像源、额外二进制缓存与配置**：在 **设置 → 默认配置 → 镜像源**（以及各实例 **实例设置**）中可切换 5 个内置国内镜像（NJU / CERNET / TUNA / BFSU / USTC）、官方上游或自定义镜像，并可在同页添加/启停/编辑 **额外二进制缓存（Attic / Cachix）**（自动写入 `extra-substituters` 与 `extra-trusted-public-keys`，位于末尾 `!include /etc/nix/nix.local.conf` 之前）；自动生成 `/etc/nix/nix.conf`（所选镜像 `?priority=10`、`cache.nixos.org?priority=40`、`stalled-download-timeout = 20`、`download-attempts = 3`、`narinfo-cache-negative-ttl = 60`）；下载请求默认发送非浏览器 `User-Agent: LGD/0.2.0` 与 `Accept: */*`（可自定义），引导包缓存校验 GZIP 魔数。启动/同步时还会自动生成去自引用的 `/etc/dbus-1/session.conf`、回退 `/etc/fonts/lgd-fonts.conf` 与 `/etc/profile.d/zz-lgd-nix.sh`。默认绑定挂载为 `/storage/emulated/0:/mnt/sdcard` 与 `/system/fonts:/usr/share/fonts/android`。
+  - 应用 profile：`/nix/var/nix/profiles/oronix/<id>/profile`（实例内 `/root/.nix-profile` 指向此处）
+  - 底座 GC root：`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver,fonts-conf}`（实例内 `/root/.local/state/oronix/*` 指向此处）
+  - 删除/重置实例时自动移除对应 `oronix/<id>` 目录；在 **设置 → 默认配置 → 共享 Nix 存储** 中可按需统计 `/nix` 占用大小或统一执行 `nix-collect-garbage -d`。
+- **镜像源、额外二进制缓存与配置**：在 **设置 → 默认配置 → 镜像源**（以及各实例 **实例设置**）中可切换 5 个内置国内镜像（NJU / CERNET / TUNA / BFSU / USTC）、官方上游或自定义镜像，并可在同页添加/启停/编辑 **额外二进制缓存（Attic / Cachix）**（自动写入 `extra-substituters` 与 `extra-trusted-public-keys`，位于末尾 `!include /etc/nix/nix.local.conf` 之前）；自动生成 `/etc/nix/nix.conf`（所选镜像 `?priority=10`、`cache.nixos.org?priority=40`、`stalled-download-timeout = 20`、`download-attempts = 3`、`narinfo-cache-negative-ttl = 60`）；下载请求默认发送非浏览器 `User-Agent: Oronix/0.2.0` 与 `Accept: */*`（可自定义），引导包缓存校验 GZIP 魔数。启动/同步时还会自动生成去自引用的 `/etc/dbus-1/session.conf`、回退 `/etc/fonts/oronix-fonts.conf` 与 `/etc/profile.d/zz-oronix-nix.sh`。默认绑定挂载为 `/storage/emulated/0:/mnt/sdcard` 与 `/system/fonts:/usr/share/fonts/android`。
 
 > 已在 OPD2413（`SM8750P` / Android 16 / `untrusted_app`）真机验证：双 Nix 实例同时运行（`DISPLAY=:0` / `:1`，`wl=true pa=true portal=true xwl=true`）、共享同一份 `mesa-26.3.2` store path、各自 `profile` 与 GC root 隔离；`kitty`、`vscode`、`zed`、`ghidra`、`musescore`、`wps` 等桌面应用及 `gcc`/`git`/`python`/`nodejs`/`go`/`rust`/`tmux`/`neovim`/`openssh` 与 Nix flake/`nix shell`/`nix develop` 均已验证。
 
@@ -137,7 +137,7 @@ make test
 # 2. 仅编译双架构 Android 原生二进制（build/jni/{arm64-v8a,x86_64}/*.so）
 make android-bins
 
-# 3. 打包并签名双架构 APK（产出 build/lgd.apk，首次会自动生成 ~/.android/debug.keystore）
+# 3. 打包并签名双架构 APK（产出 build/oronix.apk，首次会自动生成 ~/.android/debug.keystore）
 #    可选传入 TURNIP_ANDROID_SO=/path/to/libvulkan_freedreno.so 预置内置宿主 Turnip（不传约 1.1 MB，可在应用内下载或导入）
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
@@ -146,7 +146,7 @@ make apk \
 # 可选覆写：BUILD_TOOLS=... ANDROID_JAR=... KEYSTORE=... TURNIP_ANDROID_SO=...
 
 # 4. 安装到设备
-adb install -r build/lgd.apk
+adb install -r build/oronix.apk
 
 # 5. 清理产物
 make clean
@@ -178,14 +178,14 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 启动会话后，`LinuxService` 会自动拉起内置无根 Wayland 服务端并注入 `XDG_RUNTIME_DIR=/run/user/0`、`WAYLAND_DISPLAY=wayland-0`；无需桌面环境即可直接运行原生 Wayland 软件（如 `foot`、`vkcube`、`glmark2-wayland` 等）。每个顶层窗口对应一个独立 Android 任务卡，可直接参与系统最近任务、分屏与浮窗。
 
-- **输入与交互**：手指/触控默认走原生 `wl_touch`，对未绑定 `wl_touch` 的客户端（如 Zed/GPUI）自动模拟 `wl_pointer`（单击/长按右键/双击拖动/滑屏滚轮）；鼠标/触控板走 `wl_pointer`，键盘内置只读密封的最小 US XKB keymap；Wayland 客户端支持 `zwp_text_input_v3`（中文 IME 自动弹出/隐藏、软键盘避让、`delete_surrounding_text` 字节换算；默认已挂载系统 `/system/fonts` 并写入 `fonts.conf`，`sans-serif`/`serif`/`monospace` 强绑定避免 `zh_CN` 误选韩文或非等宽字体，也可按需安装 `noto-fonts-cjk-sans` 等字体）；Xwayland 客户端可在手动弹出软键盘时经 [X11ImeBridge.java](app/java/today/honkai/lgd/X11ImeBridge.java) 提交中文/Unicode 文本；支持 `wl_data_device_manager` 与 `ext_data_control_manager_v1` 双向剪贴板（宿主仅桥接纯 UTF-8 文本，客体间支持任意 MIME）、非抢焦 `xdg_popup`（grabbed 菜单支持返回键/Android 13+ 手势返回与点外关闭；未 grab 对话框切后台保留、点击被遮挡弹窗可置顶）以及 `wl_subcompositor`（子 `ASurfaceControl`，含 `sync`/`desync`、`place_above`/`place_below` 与 `wp_viewporter` 缩放）。
+- **输入与交互**：手指/触控默认走原生 `wl_touch`，对未绑定 `wl_touch` 的客户端（如 Zed/GPUI）自动模拟 `wl_pointer`（单击/长按右键/双击拖动/滑屏滚轮）；鼠标/触控板走 `wl_pointer`，键盘内置只读密封的最小 US XKB keymap；Wayland 客户端支持 `zwp_text_input_v3`（中文 IME 自动弹出/隐藏、软键盘避让、`delete_surrounding_text` 字节换算；默认已挂载系统 `/system/fonts` 并写入 `fonts.conf`，`sans-serif`/`serif`/`monospace` 强绑定避免 `zh_CN` 误选韩文或非等宽字体，也可按需安装 `noto-fonts-cjk-sans` 等字体）；Xwayland 客户端可在手动弹出软键盘时经 [X11ImeBridge.java](app/java/today/honkai/oronix/X11ImeBridge.java) 提交中文/Unicode 文本；支持 `wl_data_device_manager` 与 `ext_data_control_manager_v1` 双向剪贴板（宿主仅桥接纯 UTF-8 文本，客体间支持任意 MIME）、非抢焦 `xdg_popup`（grabbed 菜单支持返回键/Android 13+ 手势返回与点外关闭；未 grab 对话框切后台保留、点击被遮挡弹窗可置顶）以及 `wl_subcompositor`（子 `ASurfaceControl`，含 `sync`/`desync`、`place_above`/`place_below` 与 `wp_viewporter` 缩放）。
 - **显示**：通过 `wp_fractional_scale_v1` + `wp_viewporter` 下发精确 `density × 120` 缩放因子，自动向窗口/Surface 请求当前分辨率下的最高刷新率（OPD2413 实测由 60 Hz 切至 120.0 Hz，ColorOS 16 将普通应用渲染上限钳制在 120 Hz）；可在 **设置** 中调节 **窗口状态栏**（仅横屏隐藏 / 始终隐藏 / 始终显示，下拉临时显示，分屏时保持显示）与 **屏幕挖孔避让**（始终避让 / 按单边深度 `dp` 阈值忽略 / 始终铺满，并提示当前方向检测到的挖孔深度，API 30+ 支持精确按边 `dp` 阈值，修改立即生效于已打开窗口）。
 
 ### Turnip 驱动下载与加载（高通 Adreno 免 Root KGSL）
 
 Android `untrusted_app` 沙盒无法访问 `/dev/dri/renderD128`，但可直接读写 `/dev/kgsl-3d0`。因为 Android 16 系统 `vulkan.adreno.so` 运行时未暴露 `VK_EXT_external_memory_dma_buf`，本仓库采用**双侧 Mesa Turnip** 方案（仓库不提交第三方驱动二进制）：
 
-1. **应用内在线下载 / 更新或自定义导入（推荐）**：在 **设置 → 默认配置 → 宿主 Turnip 驱动（Android） / 客体 Turnip 驱动（共享）** 或单实例 **实例设置 → 客体 Turnip 驱动（此实例）** 进入独立驱动管理页（[TurnipActivity.java](app/java/today/honkai/lgd/TurnipActivity.java)）：
+1. **应用内在线下载 / 更新或自定义导入（推荐）**：在 **设置 → 默认配置 → 宿主 Turnip 驱动（Android） / 客体 Turnip 驱动（共享）** 或单实例 **实例设置 → 客体 Turnip 驱动（此实例）** 进入独立驱动管理页（[TurnipActivity.java](app/java/today/honkai/oronix/TurnipActivity.java)）：
    - **在线源**：直接拉取 [The412Banner/Banners-Turnip](https://github.com/The412Banner/Banners-Turnip/releases)（Mesa `main` 自动构建，未经真机逐一测试），按当前侧自动过滤匹配包（宿主为 Android Bionic `Turnip-*.zip`，客体为 Linux glibc `Turnip-*-Linux.zip`，已排除 `*-Wayland.zip` 与调试符号），按设备 GPU（`GL_RENDERER`）与 SoC 自动高亮/默认推荐匹配变体（如 `Standard` 对应 Adreno 6xx/7xx、`A8xx` 对应 Adreno 8xx / 骁龙 8 Elite、`710-720-Test` 对应 Adreno 710/720/722 等），支持 10 分钟双侧共享缓存、同变体更新检测、宿主/客体 **一键同步对齐**、右上角及失败页快捷配置 **HTTP 代理与 GitHub 镜像前缀**（`<前缀>/https://...`，发布列表失败自动回退直连）、可取消下载及 SHA-256 校验。
    - **自定义导入**：通过系统文件选择器直接选择本地 **`.so` 或 `.zip`**（自动按魔数识别并读取 `meta.json` 解压），统一校验 `aarch64` `ET_DYN` 并拦截 Bionic / glibc 互选误导入。
    - **宿主加载与熔断**：写入 `files/turnip-host/libvulkan_freedreno.so`（`0444`），优先于 APK 内置驱动；每次 `dlopen` / 初始化前同步落盘 `pending` 标记，若加载失败或原生崩溃，下次启动自动熔断并回退（可在驱动管理页重置熔断或移除）。
@@ -193,12 +193,12 @@ Android `untrusted_app` 沙盒无法访问 `/dev/dri/renderD128`，但可直接�
 2. **可选预置内置宿主 Turnip 构建 APK**（作为无导入驱动或熔断时的兜底）：
    ```bash
    make apk TURNIP_ANDROID_SO=/path/to/android/libvulkan_freedreno.so
-   adb install -r build/lgd.apk
+   adb install -r build/oronix.apk
    ```
 
 ### Zink（OpenGL 4.6 / GLES 3.2 硬件加速）
 
-每次启动或保存设置时，`Distro.syncRuntimeConfig` 会恢复 `/run/opengl-driver -> /root/.local/state/lgd/opengl-driver` 并自动生成 `/etc/profile.d/lgd-gpu.sh`：
+每次启动或保存设置时，`Distro.syncRuntimeConfig` 会恢复 `/run/opengl-driver -> /root/.local/state/oronix/opengl-driver` 并自动生成 `/etc/profile.d/oronix-gpu.sh`：
 
 - `Vulkan ICD JSON` 留空时优先探测 `/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json`（回退 `/opt/turnip/freedreno_icd.aarch64.json`，也可手动指定）并导出 `VK_DRIVER_FILES`。
 - 勾选 **启用 Zink**（默认开启）时按需导出 `__EGL_VENDOR_LIBRARY_FILENAMES`、`LIBGL_DRIVERS_PATH`、`MESA_LOADER_DRIVER_OVERRIDE=zink` 与 `GALLIUM_DRIVER=zink`；当宿主 Turnip 就绪时，`LinuxService` 会将 `libzinkkopper.so` 绑定至 `/run/user/0/libzinkkopper.so` 并全局加入 `LD_PRELOAD`（Alpine `musl` 进程透明透传，`glibc` `nixpkgs` 应用直走 Kopper Vulkan WSI + `dma-buf`）。
@@ -218,14 +218,14 @@ nix profile install nixpkgs#foot
 
 在**设置 → 兼容性与安全**中提供两个**显式且默认开启**的独立开关（均支持在「实例设置」与「单个应用 → 编辑启动参数与环境」中单独关闭或覆盖）：
 
-1. **禁用 Glycin 图片沙盒**（写入 `/etc/profile.d/lgd-compat.sh` 与启动脚本：`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）
+1. **禁用 Glycin 图片沙盒**（写入 `/etc/profile.d/oronix-compat.sh` 与启动脚本：`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）
    - **原因**：`gdk-pixbuf2 2.44+` 使用 `glycin` 调用 `bwrap` 解码图标与图片；免 Root Android 的 `untrusted_app` SELinux 策略拒绝读取 `/proc/sys/kernel/overflowuid` 且禁止 `CLONE_NEWUSER`，而 `glycin 2.2.6` 未将该报错纳入自动回退白名单，导致 GTK4/Firefox 加载图标失败。
    - **影响**：跳过 `bwrap` 探测后解码器仍在独立子进程运行（主力 `glycin-image-rs` 为 Rust）。因免 Root 下 `bwrap` 本就不可用，增量风险较低。
-2. **禁用浏览器 / Electron 内置沙盒**（Firefox 系 `MOZ_DISABLE_{CONTENT,RDD,GMP,SOCKET_PROCESS,UTILITY,GPU}_SANDBOX=1` 与 Electron 系 `ELECTRON_DISABLE_SANDBOX=1` 会同步写入 `/etc/profile.d/lgd-compat.sh` 与启动脚本，覆盖从终端/Thunar/D-Bus 拉起的应用，按应用关闭时会显式 `unset`；命中白名单或自动探测到的 Electron / Chromium 系还会在启动器追加 `--no-sandbox`）
+2. **禁用浏览器 / Electron 内置沙盒**（Firefox 系 `MOZ_DISABLE_{CONTENT,RDD,GMP,SOCKET_PROCESS,UTILITY,GPU}_SANDBOX=1` 与 Electron 系 `ELECTRON_DISABLE_SANDBOX=1` 会同步写入 `/etc/profile.d/oronix-compat.sh` 与启动脚本，覆盖从终端/Thunar/D-Bus 拉起的应用，按应用关闭时会显式 `unset`；命中白名单或自动探测到的 Electron / Chromium 系还会在启动器追加 `--no-sandbox`）
    - **原因**：`lkernel` 与客体进程共享同一套 Linux `seccomp` 与每进程唯一的 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与 `lkernel` 冲突导致子进程崩溃。
-   - **⚠️ 安全风险**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法直接读取其他 App 私有数据或获取 Root），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.lgd` 应用的权限**（可读写所有已装实例的 rootfs、SSH/Git 凭据，以及通过 Wayland 读写剪贴板）。**开启此开关时强烈建议不要授予「全部文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），或在对应实例的绑定挂载中填 `# none`（仅按需挂载单个工作目录）；日常公网上网请优先使用 Android 原生浏览器。**
+   - **⚠️ 安全风险**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法直接读取其他 App 私有数据或获取 Root），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.oronix` 应用的权限**（可读写所有已装实例的 rootfs、SSH/Git 凭据，以及通过 Wayland 读写剪贴板）。**开启此开关时强烈建议不要授予「全部文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），或在对应实例的绑定挂载中填 `# none`（仅按需挂载单个工作目录）；日常公网上网请优先使用 Android 原生浏览器。**
 
-> 提示：启动器还会为内置白名单及自动探测到的 Electron/Chromium 应用（扫描 `#!` 包装脚本与同目录特征文件，跳过 `makeBinaryWrapper` ELF 包装器；可在单个应用 **编辑显示与启动设置 → 启动配方** 中手动切换 `自动 / 禁用 / Electron / Firefox / Zed / X11`，即时预览最终脚本）追加 `--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3`（配置 Vulkan ICD 时附加 `--use-gl=angle --use-angle=vulkan`，若显式指定 `--ozone-platform=x11` 或 `ELECTRON_OZONE_PLATFORM_HINT=x11` 则跳过并移除 Zink 覆写；开启 `fake-root` 时为 VS Code 系追加 `--user-data-dir=/root/.config/Code`；Paseo 桌面端会将其余参数透传给 CLI 解析器，因此命令行仅保留 `--no-sandbox`，Wayland/IME/ANGLE 开关改经 `PASEO_ELECTRON_FLAGS` 传递）、为 Zed 追加 `--foreground` 与 `ZED_ALLOW_ROOT=true`、为 X11 配方（WPS 系列或手动指定 `X11`）强制导出 `GDK_BACKEND=x11`/`QT_QPA_PLATFORM=xcb`/`MU_QT_QPA_PLATFORM=xcb`/`SDL_VIDEODRIVER=x11`/`MOZ_ENABLE_WAYLAND=0`/`ELECTRON_OZONE_PLATFORM_HINT=x11` 并移除 Zink 与 `libzinkkopper.so` 覆写（显式设置 X11 环境变量时同样移除 Zink 覆写）。启动失败过渡页的错误框支持滚动并自动定位到底部以显示末尾报错。ColorOS / MIUI 等 ROM 若拦截「固定到桌面」，请在系统设置 → 应用权限中允许 LGD「创建桌面快捷方式」。
+> 提示：启动器还会为内置白名单及自动探测到的 Electron/Chromium 应用（扫描 `#!` 包装脚本与同目录特征文件，跳过 `makeBinaryWrapper` ELF 包装器；可在单个应用 **编辑显示与启动设置 → 启动配方** 中手动切换 `自动 / 禁用 / Electron / Firefox / Zed / X11`，即时预览最终脚本）追加 `--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3`（配置 Vulkan ICD 时附加 `--use-gl=angle --use-angle=vulkan`，若显式指定 `--ozone-platform=x11` 或 `ELECTRON_OZONE_PLATFORM_HINT=x11` 则跳过并移除 Zink 覆写；开启 `fake-root` 时为 VS Code 系追加 `--user-data-dir=/root/.config/Code`；Paseo 桌面端会将其余参数透传给 CLI 解析器，因此命令行仅保留 `--no-sandbox`，Wayland/IME/ANGLE 开关改经 `PASEO_ELECTRON_FLAGS` 传递）、为 Zed 追加 `--foreground` 与 `ZED_ALLOW_ROOT=true`、为 X11 配方（WPS 系列或手动指定 `X11`）强制导出 `GDK_BACKEND=x11`/`QT_QPA_PLATFORM=xcb`/`MU_QT_QPA_PLATFORM=xcb`/`SDL_VIDEODRIVER=x11`/`MOZ_ENABLE_WAYLAND=0`/`ELECTRON_OZONE_PLATFORM_HINT=x11` 并移除 Zink 与 `libzinkkopper.so` 覆写（显式设置 X11 环境变量时同样移除 Zink 覆写）。启动失败过渡页的错误框支持滚动并自动定位到底部以显示末尾报错。ColorOS / MIUI 等 ROM 若拦截「固定到桌面」，请在系统设置 → 应用权限中允许 Oronix「创建桌面快捷方式」。
 
 ---
 
@@ -233,17 +233,17 @@ nix profile install nixpkgs#foot
 
 ### 后台保活（暂缓，按需再做）
 
-即使已开启「停用子进程限制」，长期后台运行仍存在 2 个与幽灵进程无关的被杀来源（[LinuxService.java](app/java/today/honkai/lgd/LinuxService.java) 与 [AndroidManifest.xml](app/AndroidManifest.xml) 已切换为 `foregroundServiceType="specialUse"`，不再受 `dataSync` 6 小时配额限制）：
+即使已开启「停用子进程限制」，长期后台运行仍存在 2 个与幽灵进程无关的被杀来源（[LinuxService.java](app/java/today/honkai/oronix/LinuxService.java) 与 [AndroidManifest.xml](app/AndroidManifest.xml) 已切换为 `foregroundServiceType="specialUse"`，不再受 `dataSync` 6 小时配额限制）：
 
-1. **电池优化 / OEM 后台冻结（如 ColorOS）**：若未将 `today.honkai.lgd` 加入电池优化白名单，切后台久了可能被系统 Doze 或 ROM 墓碑机制冻结/杀掉父进程（连带终止子进程）。需要时可执行 `adb shell dumpsys deviceidle whitelist +today.honkai.lgd`，并在系统电池设置中允许完全后台行为。
+1. **电池优化 / OEM 后台冻结（如 ColorOS）**：若未将 `today.honkai.oronix` 加入电池优化白名单，切后台久了可能被系统 Doze 或 ROM 墓碑机制冻结/杀掉父进程（连带终止子进程）。需要时可执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`，并在系统电池设置中允许完全后台行为。
 2. **`lmkd` 内存不足**：物理内存吃紧时，系统仍会按进程优先级 `SIGKILL`。
 
 ### 其他限制与后续方向
 
 - **引擎功能**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)`；当 Android SELinux 对 `/proc/{stat,uptime,loadavg,vmstat,net/dev,diskstats}` 返回 `EACCES` 时，`lkernel` 会回退为按真实核数与 `CLOCK_BOOTTIME` 合成的内存只读 fd，对只读枚举被拒的 `/sys` 目录回退为空 `rootfs/sys` 目录、对 `stat` 被拒的 `/sys/*` 映射为 `ENOENT`（使 `htop`/`btop` 等可正常启动，但免 Root 下整机 CPU 占用/负载/I/O 与温度传感器仍不可读，且 `hidepid=invisible` 仅展示同 UID 进程）；用户态 SysV `shm*`/`sem*`（固定 128 容量等）与 `AF_NETLINK` `RTM_GETLINK` 回退的边缘限制见 [lkernel.c](lkernel.c) / [lkernel_sysv.c](lkernel_sysv.c) / [lkernel_dispatch.c](lkernel_dispatch.c) 的 `shortcut:` 注释。
 - **会话管理**：停止实例时会通过 `PtyBridge.killInstanceProcesses` 匹配该实例 `rootfs` 与 `rtDir` 清理孤儿进程，不影响其他运行中实例（见 `ptybridge.c` 中 `shortcut:` 注释）；子进程自行退出后界面暂未自动刷新。
-- **Nix 版本、模板与 GC 边界**：Stage-0 基于 Alpine 3.21（Nix 2.23.3）；如需更新版本可将镜像源切至 Alpine `v3.23` 或 `edge`。共享 `/nix` 仅保护由 LGD 钉在 `/nix/var/nix/{profiles,gcroots}/lgd/<id>/` 下的路径，用户在终端手动 `nix build -o /root/result` 产生的间接 root 无法跨实例保护。APK 更新内嵌 `flake.nix` 时，未修改过的旧实例会自动同步模板并在详情页提示重建图形底座，已自定义的 `flake.nix` 会保留并弹出更新提示；Turnip `.so` 同步按 SHA-256 摘要比对。
-- **软件商店**：可在实例详情页打开内置图形化 Nix 软件商店（[StoreActivity.java](app/java/today/honkai/lgd/StoreActivity.java)，记住上次选中的源），并在 **设置 → 默认配置 → 软件源**（[SourcesActivity.java](app/java/today/honkai/lgd/SourcesActivity.java)，与 **镜像源** 并列；商店内可快捷跳转）统一管理内置 `nixos-unstable`（单 `rev` 锁定，初始复用 `flake.lock`，仅手动更新时推进）与任意自定义 Flake 源（如各类个人/社区 NUR 仓库；源表单支持可选关联或新建全局 **额外二进制缓存**，折叠高级的 `indexUrl` / `attrStripPrefix` 项，变更源地址时自动清空旧索引，删除源时默认保留缓存并在无其他源引用时提供可勾选清理，且严格不覆写 `manual` 实例的 `nix.conf`）。支持 `--refresh` 强制拉取最新 Flake `rev`、每源保留最近 10 条历史版本（仅钉住当前激活 `rev` 的 GC root，未 GC 前离线秒回滚，已 GC 的远端 Flake 支持按 `lockedUrl` 联网重拉，已 GC 的 `nixos-unstable` 置灰；GC 后自动清理孤立 TSV 索引）、客体 `brotli -dc` / HTTP JSON 流式裁剪与 `nix search --json` 回退（按标准化属性名去重且 `packages.<sys>` 优先于 `legacyPackages.<sys>`；注意 `nix search --json` 不含 `meta`，Flake 扫描源在点击检测时校验架构与 `unfree`）、结构化 `meta.platforms` 匹配与 5 级排序搜索、`nix build --dry-run` 缓存校验（`nixos-unstable` 走两段探测屏蔽 `extra-substituters` 避免不可达缓存拖慢主镜像；已启用额外缓存的自定义 Flake 源直接跳过第一段）、`--max-jobs 0` 默认零编译装卸、`unfree` 放行与本地构建白名单（弹窗列出待构建 `.drv` 清单确认后 `--max-jobs 1`）、「已安装」页离线版本比对（版本号变化高亮 `更新/切换 → 版本`，同版本不同 `rev` 标记 `源已变`，点详情手动单包升级）与单包历史版本降级（`installed.json` 记录最近 5 次历史并与 `profile-*-link` 旧代次合并，兼容外部/手动包，未 GC 前离线秒回退，已 GC 的远端 Flake 可经 `dry-run` 从缓存重拉）、多输出包合并为单条 profile 记录并扫描全部输出 `.desktop`，以及一键 GC；对 `*-fhs` / `*-fhsenv` 包显示 `FHS` 徽标与 `bubblewrap`/`CLONE_NEWUSER` 不可用提示，并在本地索引存在对应普通版时提供一键改选。待扩展：按需 CI 预索引与直连 NAR 拉取。
+- **Nix 版本、模板与 GC 边界**：Stage-0 基于 Alpine 3.21（Nix 2.23.3）；如需更新版本可将镜像源切至 Alpine `v3.23` 或 `edge`。共享 `/nix` 仅保护由 Oronix 钉在 `/nix/var/nix/{profiles,gcroots}/oronix/<id>/` 下的路径，用户在终端手动 `nix build -o /root/result` 产生的间接 root 无法跨实例保护。APK 更新内嵌 `flake.nix` 时，未修改过的旧实例会自动同步模板并在详情页提示重建图形底座，已自定义的 `flake.nix` 会保留并弹出更新提示；Turnip `.so` 同步按 SHA-256 摘要比对。
+- **软件商店**：可在实例详情页打开内置图形化 Nix 软件商店（[StoreActivity.java](app/java/today/honkai/oronix/StoreActivity.java)，记住上次选中的源），并在 **设置 → 默认配置 → 软件源**（[SourcesActivity.java](app/java/today/honkai/oronix/SourcesActivity.java)，与 **镜像源** 并列；商店内可快捷跳转）统一管理内置 `nixos-unstable`（单 `rev` 锁定，初始复用 `flake.lock`，仅手动更新时推进）与任意自定义 Flake 源（如各类个人/社区 NUR 仓库；源表单支持可选关联或新建全局 **额外二进制缓存**，折叠高级的 `indexUrl` / `attrStripPrefix` 项，变更源地址时自动清空旧索引，删除源时默认保留缓存并在无其他源引用时提供可勾选清理，且严格不覆写 `manual` 实例的 `nix.conf`）。支持 `--refresh` 强制拉取最新 Flake `rev`、每源保留最近 10 条历史版本（仅钉住当前激活 `rev` 的 GC root，未 GC 前离线秒回滚，已 GC 的远端 Flake 支持按 `lockedUrl` 联网重拉，已 GC 的 `nixos-unstable` 置灰；GC 后自动清理孤立 TSV 索引）、客体 `brotli -dc` / HTTP JSON 流式裁剪与 `nix search --json` 回退（按标准化属性名去重且 `packages.<sys>` 优先于 `legacyPackages.<sys>`；注意 `nix search --json` 不含 `meta`，Flake 扫描源在点击检测时校验架构与 `unfree`）、结构化 `meta.platforms` 匹配与 5 级排序搜索、`nix build --dry-run` 缓存校验（`nixos-unstable` 走两段探测屏蔽 `extra-substituters` 避免不可达缓存拖慢主镜像；已启用额外缓存的自定义 Flake 源直接跳过第一段）、`--max-jobs 0` 默认零编译装卸、`unfree` 放行与本地构建白名单（弹窗列出待构建 `.drv` 清单确认后 `--max-jobs 1`）、「已安装」页离线版本比对（版本号变化高亮 `更新/切换 → 版本`，同版本不同 `rev` 标记 `源已变`，点详情手动单包升级）与单包历史版本降级（`installed.json` 记录最近 5 次历史并与 `profile-*-link` 旧代次合并，兼容外部/手动包，未 GC 前离线秒回退，已 GC 的远端 Flake 可经 `dry-run` 从缓存重拉）、多输出包合并为单条 profile 记录并扫描全部输出 `.desktop`，以及一键 GC；对 `*-fhs` / `*-fhsenv` 包显示 `FHS` 徽标与 `bubblewrap`/`CLONE_NEWUSER` 不可用提示，并在本地索引存在对应普通版时提供一键改选。待扩展：按需 CI 预索引与直连 NAR 拉取。
 - **硬件加速覆盖**：GPU 硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；天玑（Mali）/ 麒麟等设备当前走 `wl_shm` CPU 软渲染。
 - **测试覆盖**：[test.sh](test.sh) 仅覆盖 `x86_64` glibc 宿主机，尚未配置 GitHub Actions 自动构建。
 - **Portal / 音频**：`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`），不支持本地文件/目录 Unix FD 传递；SAF `OpenFile` 为只读快照、`SaveFile` 在 `CLOSE_WRITE`/`MOVED_TO` 写回；[pabridge.c](app/jni/pabridge.c) 仅支持播放（不支持录音）。

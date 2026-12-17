@@ -11,7 +11,7 @@
  * 2. When the main binary exports its own getenv (e.g. Firefox mozglue), it shadows
  *    LD_PRELOAD in libEGL_mesa's R_*_GLOB_DAT slot; rebind that slot before
  *    eglInitialize() while keeping the binary's getenv as the underlying lookup.
- * 3. When LGD_EGL_HIDE_SW_DEVICE=1 (set by the Firefox recipe, not Electron/ANGLE),
+ * 3. When ORONIX_EGL_HIDE_SW_DEVICE=1 (set by the Firefox recipe, not Electron/ANGLE),
  *    hide EGL_MESA_device_software from eglQueryDevicesEXT() so Firefox skips the
  *    pbuffer-only software EGLDevice (which lacks EGL_WINDOW_BIT) and picks Wayland.
  */
@@ -278,7 +278,7 @@ static int zink_active(char *(*fn)(const char *)) {
 }
 
 static int hide_sw_enabled(char *(*fn)(const char *)) {
-    const char *hide = fn("LGD_EGL_HIDE_SW_DEVICE");
+    const char *hide = fn("ORONIX_EGL_HIDE_SW_DEVICE");
     return hide && streq(hide, "1");
 }
 

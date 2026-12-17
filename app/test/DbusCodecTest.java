@@ -1,4 +1,4 @@
-package today.honkai.lgd;
+package today.honkai.oronix;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -153,7 +153,7 @@ public final class DbusCodecTest {
         /* 5. Request handles, namespace matching, URI allowlist, file:// encoding, path mapping */
         check("/org/freedesktop/portal/desktop/request/1_42/abc_9".equals(
             DbusCodec.makeRequestHandle(":1.42", "abc_9", 1)), "valid handle");
-        check("/org/freedesktop/portal/desktop/request/1_42/lgd_5".equals(
+        check("/org/freedesktop/portal/desktop/request/1_42/oronix_5".equals(
             DbusCodec.makeRequestHandle(":1.42", "../bad", 5)), "invalid token fallback");
         check(DbusCodec.matchesNamespace("org.freedesktop.appearance", Collections.emptyList()), "empty ns");
         check(DbusCodec.matchesNamespace("org.freedesktop.appearance", Collections.singletonList("")), "blank ns");
@@ -165,7 +165,7 @@ public final class DbusCodecTest {
         check(DbusCodec.isAllowedOpenUri("mailto:a@b.com"), "mailto allowed");
         check(DbusCodec.isAllowedOpenUri("tel:+8613800"), "tel allowed");
         check(!DbusCodec.isAllowedOpenUri("file:///etc/passwd"), "file rejected");
-        check(!DbusCodec.isAllowedOpenUri("content://today.honkai.lgd/x"), "content rejected");
+        check(!DbusCodec.isAllowedOpenUri("content://today.honkai.oronix/x"), "content rejected");
         check(!DbusCodec.isAllowedOpenUri("intent:#Intent;end"), "intent rejected");
         check(!DbusCodec.isAllowedOpenUri("javascript:alert(1)"), "javascript rejected");
         check(!DbusCodec.isAllowedOpenUri("https://"), "empty host rejected");

@@ -935,7 +935,7 @@ static long synth_proc_fd(const char *hpath, long flags) {
     else if (c_strcmp(hpath, "/proc/net/dev") == 0) kind = 5;
     else return -EACCES;
 
-    int fd = (int)sc2(__NR_memfd_create, (long)"lgd-proc", (flags & O_CLOEXEC) ? K_MFD_CLOEXEC : 0);
+    int fd = (int)sc2(__NR_memfd_create, (long)"oronix-proc", (flags & O_CLOEXEC) ? K_MFD_CLOEXEC : 0);
     if (fd < 0) return -EACCES;
     struct proc_buf pb;
     pb.fd = fd;

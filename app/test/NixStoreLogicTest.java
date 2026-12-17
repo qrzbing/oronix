@@ -1,4 +1,4 @@
-package today.honkai.lgd;
+package today.honkai.oronix;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -156,8 +156,8 @@ public final class NixStoreLogicTest {
         check(inst0.contains("nix build --max-jobs 0")
             && inst0.contains("nix profile install --max-jobs 0 --offline --option flake-registry '' --profile \"$PROF\" '" + def.flakeRef(true) + "#hello'")
             && !inst0.contains("--option fallback true")
-            && inst0.contains("/nix/var/nix/profiles/lgd/nix/profile")
-            && inst0.contains("LGD_STORE_PATH="), "zero-build install cmd");
+            && inst0.contains("/nix/var/nix/profiles/oronix/nix/profile")
+            && inst0.contains("ORONIX_STORE_PATH="), "zero-build install cmd");
         String inst1 = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "unrar", true, true,
             null, true, "unrar", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-unrar-7.0");
         check(inst1.contains("nix build --max-jobs 1") && inst1.contains("NIXPKGS_ALLOW_UNFREE=1")
@@ -201,10 +201,10 @@ public final class NixStoreLogicTest {
             + "{\"hash\":\"sha256-hTJPMh9Bwky2TlaWmLrkBHdUBmpxSCPRK+bmnFNpNQE=\",\"storePath\":\"/nix/store/qgfhldaiv3991n5cfswcvchrjgdsv1yi-nixpkgs-0bb82723\"}\n");
         check(pr.narHash.equals("sha256-hTJPMh9Bwky2TlaWmLrkBHdUBmpxSCPRK+bmnFNpNQE=")
             && pr.storePath.endsWith("-nixpkgs-0bb82723"), "parses prefetch JSON after warnings");
-        check(NixStoreLogic.extractStorePathMarker("copying...\nLGD_STORE_PATH=/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3\n")
+        check(NixStoreLogic.extractStorePathMarker("copying...\nORONIX_STORE_PATH=/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3\n")
             .equals("/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3"), "extracts storePath marker");
-        String multiOut = "LGD_STORE_PATH=/nix/store/yilkgskvd9kqzpqjr4664l2bi29i1sdh-fastfetch-2.72.0-man\n"
-            + "LGD_STORE_PATH=/nix/store/ha6cv9625py6wyhvdg9yrkzs4bqpi5jw-fastfetch-2.72.0\n";
+        String multiOut = "ORONIX_STORE_PATH=/nix/store/yilkgskvd9kqzpqjr4664l2bi29i1sdh-fastfetch-2.72.0-man\n"
+            + "ORONIX_STORE_PATH=/nix/store/ha6cv9625py6wyhvdg9yrkzs4bqpi5jw-fastfetch-2.72.0\n";
         check(NixStoreLogic.extractStorePathMarkers(multiOut).size() == 2
             && NixStoreLogic.extractStorePathMarker(multiOut).endsWith("-fastfetch-2.72.0"),
             "picks primary non-man output from multi-output build");
@@ -220,7 +220,7 @@ public final class NixStoreLogicTest {
             && sm2.get("nixos-unstable").updatedAtMs == 1234L, "sources JSON round-trip");
 
         String manifestJson = "{\"elements\":{"
-            + "\"kitty\":{\"active\":true,\"attrPath\":\"packages.aarch64-linux.kitty\",\"storePaths\":[\"/nix/store/yypipq3pxpl72pnw5mcnvqw1l8a6fybr-kitty-0.51.1-lgd\"]},"
+            + "\"kitty\":{\"active\":true,\"attrPath\":\"packages.aarch64-linux.kitty\",\"storePaths\":[\"/nix/store/yypipq3pxpl72pnw5mcnvqw1l8a6fybr-kitty-0.51.1-oronix\"]},"
             + "\"hello-1\":{\"active\":true,\"storePaths\":[\"/nix/store/b318wvblm7d6g1w0srl85di4jx9w2an3-hello-2.12.3\"]},"
             + "\"inactive\":{\"active\":false,\"storePaths\":[\"/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-old\"]}"
             + "},\"version\":3}";
@@ -250,7 +250,7 @@ public final class NixStoreLogicTest {
         check(!inst1.contains("extra-substituters"), "fallback install preserves extra-substituters");
 
         check(NixStoreLogic.normalizeFlakeUrl("github:nix-community/NUR").equals("github:nix-community/NUR"), "github flake url");
-        check(NixStoreLogic.normalizeFlakeUrl("path:/root/lgd-nix").equals("path:/root/lgd-nix"), "path flake url");
+        check(NixStoreLogic.normalizeFlakeUrl("path:/root/oronix-nix").equals("path:/root/oronix-nix"), "path flake url");
         check(NixStoreLogic.normalizeFlakeUrl("github:a/b#foo").isEmpty()
             && NixStoreLogic.normalizeFlakeUrl("file:///etc/passwd").isEmpty()
             && NixStoreLogic.normalizeFlakeUrl("github:a/b;id").isEmpty(), "rejects unsafe flake urls");
@@ -258,9 +258,9 @@ public final class NixStoreLogicTest {
             "nur", "NUR", NixStoreLogic.SOURCE_TYPE_FLAKE,
             "github:nix-community/NUR", "https://example.com/packages.json", "nur.", "cache-1", false);
         NixStoreLogic.SourceSpec local = new NixStoreLogic.SourceSpec(
-            "local", "Local", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/lgd-nix", "", "", "cache-1", false);
+            "local", "Local", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/oronix-nix", "", "", "cache-1", false);
         NixStoreLogic.SourceSpec localRenamed = new NixStoreLogic.SourceSpec(
-            "local", "Local 2", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/lgd-nix", "", "", "cache-2", false);
+            "local", "Local 2", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/oronix-nix", "", "", "cache-2", false);
         NixStoreLogic.SourceSpec localMoved = new NixStoreLogic.SourceSpec(
             "local", "Local", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/other", "", "", "cache-1", false);
         check(!local.indexConfigChanged(localRenamed), "rename/relink cache keeps index state");
@@ -271,7 +271,7 @@ public final class NixStoreLogicTest {
             && NixStoreLogic.countSourcesUsingCache(cs, "missing", "") == 0, "countSourcesUsingCache");
         List<NixStoreLogic.SourceSpec> cs2 = NixStoreLogic.parseCustomSourcesJson(NixStoreLogic.serializeCustomSourcesJson(cs));
         check(cs2.size() == 2 && "nur".equals(cs2.get(0).id) && "nur.".equals(cs2.get(0).attrStripPrefix)
-            && "cache-1".equals(cs2.get(0).cacheId) && "path:/root/lgd-nix".equals(cs2.get(1).flakeUrl),
+            && "cache-1".equals(cs2.get(0).cacheId) && "path:/root/oronix-nix".equals(cs2.get(1).flakeUrl),
             "custom sources JSON round-trip with cacheId");
         List<NixStoreLogic.SourceSpec> csOld = NixStoreLogic.parseCustomSourcesJson(
             "[{\"id\":\"legacy\",\"name\":\"Old\",\"flakeUrl\":\"github:a/b\"}]");

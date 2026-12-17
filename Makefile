@@ -32,16 +32,16 @@ lkernel: $(LKERNEL_SRCS)
 test: lkernel
 	./test.sh
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
-		mkdir -p build/test-classes && \
+		rm -rf build/test-classes && mkdir -p build/test-classes && \
 		"$(JAVA_HOME)/bin/javac" --release 11 -d build/test-classes \
-			app/java/today/honkai/lgd/DesktopLogic.java app/java/today/honkai/lgd/DbusCodec.java \
-			app/java/today/honkai/lgd/MirrorLogic.java app/java/today/honkai/lgd/NixStoreLogic.java \
+			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
+			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/NixStoreLogic.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
 			app/test/MirrorLogicTest.java app/test/NixStoreLogicTest.java && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DesktopLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.DbusCodecTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.MirrorLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.lgd.NixStoreLogicTest; \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest; \
 	fi
 
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_SRCS) app/jni/wlbridge_priv.h app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
@@ -80,9 +80,9 @@ apk: android-bins
 		--manifest app/AndroidManifest.xml -A app/assets --java build/gen build/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/classes \
-		app/java/today/honkai/lgd/*.java build/gen/today/honkai/lgd/R.java
+		app/java/today/honkai/oronix/*.java build/gen/today/honkai/oronix/R.java
 	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 26 \
-		--lib "$(ANDROID_JAR)" --output build/dex build/classes/today/honkai/lgd/*.class
+		--lib "$(ANDROID_JAR)" --output build/dex build/classes/today/honkai/oronix/*.class
 	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)
 	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)
 	"$(BUILD_TOOLS)/zipalign" -f -p 4 build/base.apk build/aligned.apk
@@ -94,8 +94,8 @@ apk: android-bins
 	fi
 	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/apksigner" sign \
 		--ks "$(KEYSTORE)" --ks-pass pass:android --key-pass pass:android \
-		--out build/lgd.apk build/aligned.apk
-	@ls -lh build/lgd.apk
+		--out build/oronix.apk build/aligned.apk
+	@ls -lh build/oronix.apk
 
 clean:
 	rm -rf lkernel build

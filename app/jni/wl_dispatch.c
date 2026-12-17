@@ -1298,10 +1298,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 o->aux = 1;
                 /* shortcut: issues tokens without requiring a focused requesting surface because
                  * ShortcutLaunchActivity holds focus during single-instance relaunches; Java still
-                 * requires a foreground LGD Activity before raising any window. */
+                 * requires a foreground Oronix Activity before raising any window. */
                 char *slot = g_act_tokens[g_act_tok_next];
                 g_act_tok_next = (g_act_tok_next + 1) % MAX_ACT_TOKENS;
-                snprintf(slot, sizeof(g_act_tokens[0]), "lgd-%x-%x", ++g_act_tok_seq, arc4random());
+                snprintf(slot, sizeof(g_act_tokens[0]), "oronix-%x-%x", ++g_act_tok_seq, arc4random());
                 struct msg_buf m = {.n = 0};
                 mb_str(&m, slot);
                 wl_send_raw(c, oid, 0, m.b, m.n, -1); /* done */
