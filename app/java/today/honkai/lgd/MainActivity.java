@@ -171,6 +171,10 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if (UiKit.isDark(this) != p.dark || UiKit.gridColumns(this) != lastCols) {
             recreate();
+        } else if (activeTab == 1 && getWindow() != null) {
+            getWindow().getDecorView().post(() -> {
+                if (!isFinishing() && !isDestroyed() && activeTab == 1) renderCurrentTab();
+            });
         }
     }
 
@@ -365,14 +369,20 @@ public final class MainActivity extends Activity {
     private View buildSettingsTab() {
         LinearLayout col = UiKit.centeredColumn(this, false);
 
-        /* Appearance */
+        /* Appearance & Window Display */
         LinearLayout appCard = groupedCard();
-        TextView themeVal = UiKit.text(this, Distro.themeLabel(Distro.getTheme(this)), 14f, p.textSecondary, UiKit.SANS);
-        LinearLayout themeTrail = new LinearLayout(this);
-        themeTrail.setGravity(Gravity.CENTER_VERTICAL);
-        themeTrail.addView(themeVal);
-        themeTrail.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 4, 0, 0, 0));
-        appCard.addView(UiKit.settingsRow(this, p, "主题", null, themeTrail, v -> pickTheme()));
+        appCard.addView(UiKit.settingsRow(this, p, "主题", null,
+            valueChevron(Distro.themeLabel(Distro.getTheme(this))), v -> pickTheme()));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        appCard.addView(UiKit.settingsRow(this, p, "窗口状态栏",
+            "Linux 图形窗口中隐藏顶部状态栏（下拉可临时显示，分屏时保持显示）",
+            valueChevron(Distro.statusBarModeLabel(Distro.getStatusBarMode(this))), v -> pickStatusBarMode()));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        String cutHint = detectCutoutHint();
+        String cutSub = "挖孔/刘海深度不超过阈值时允许画面完整铺入"
+            + (cutHint.isEmpty() ? "" : ("（当前：" + cutHint + "）"));
+        appCard.addView(UiKit.settingsRow(this, p, "屏幕挖孔避让", cutSub,
+            valueChevron(Distro.cutoutMaxDpLabel(Distro.getCutoutMaxDp(this))), v -> pickCutoutMaxDp()));
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         alp.topMargin = dp(4);
@@ -603,6 +613,31 @@ public final class MainActivity extends Activity {
 
     /* ======================== DIALOGS ======================== */
 
+    private LinearLayout valueChevron(String text) {
+        LinearLayout trail = new LinearLayout(this);
+        trail.setGravity(Gravity.CENTER_VERTICAL);
+        trail.addView(UiKit.text(this, text, 14f, p.textSecondary, UiKit.SANS));
+        trail.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 4, 0, 0, 0));
+        return trail;
+    }
+
+    private String detectCutoutHint() {
+        if (Build.VERSION.SDK_INT < 28 || getWindow() == null) return "";
+        android.view.WindowInsets wi = getWindow().getDecorView().getRootWindowInsets();
+        android.view.DisplayCutout dc = wi != null ? wi.getDisplayCutout() : null;
+        if (dc == null) return "";
+        float d = Math.max(0.5f, getResources().getDisplayMetrics().density);
+        String[] dirs = { "左", "上", "右", "下" };
+        int[] px = { dc.getSafeInsetLeft(), dc.getSafeInsetTop(), dc.getSafeInsetRight(), dc.getSafeInsetBottom() };
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 4; i++) {
+            if (px[i] <= 0) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(dirs[i]).append(' ').append((int) Math.ceil(px[i] / d)).append(" dp");
+        }
+        return sb.toString();
+    }
+
     private void pickTheme() {
         String[] keys = { Distro.THEME_SYSTEM, Distro.THEME_LIGHT, Distro.THEME_DARK };
         String[] names = { "跟随系统", "浅色", "深色" };
@@ -616,6 +651,89 @@ public final class MainActivity extends Activity {
                 PortalBridge.notifyThemeChanged(this, null);
                 d.dismiss();
                 recreate();
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void pickStatusBarMode() {
+        String[] keys = {
+            DesktopLogic.STATUS_BAR_LANDSCAPE,
+            DesktopLogic.STATUS_BAR_HIDE,
+            DesktopLogic.STATUS_BAR_SHOW
+        };
+        String[] names = { "仅横屏隐藏", "始终隐藏（横竖屏）", "始终显示" };
+        String cur = Distro.getStatusBarMode(this);
+        int sel = 0;
+        for (int i = 0; i < keys.length; i++) if (keys[i].equals(cur)) sel = i;
+        new AlertDialog.Builder(this)
+            .setTitle("窗口状态栏")
+            .setSingleChoiceItems(names, sel, (d, which) -> {
+                Distro.setStatusBarMode(this, keys[which]);
+                WaylandServer.refreshDisplaySettings();
+                d.dismiss();
+                renderCurrentTab();
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void pickCutoutMaxDp() {
+        int[] vals = { 0, 36, 48, 64, DesktopLogic.CUTOUT_IGNORE_ALL };
+        int cur = Distro.getCutoutMaxDp(this);
+        int sel = vals.length;
+        for (int i = 0; i < vals.length; i++) if (vals[i] == cur) { sel = i; break; }
+        String customLbl = sel == vals.length ? ("自定义阈值（当前 " + cur + " dp）…") : "自定义阈值 (dp)…";
+        String[] names = {
+            "始终避让（不铺入挖孔区）",
+            "挖孔 ≤ 36 dp 时铺满",
+            "挖孔 ≤ 48 dp 时铺满",
+            "挖孔 ≤ 64 dp 时铺满",
+            "始终铺满（忽略全部挖孔）",
+            customLbl
+        };
+        String hint = detectCutoutHint();
+        String title = hint.isEmpty() ? "屏幕挖孔避让" : ("屏幕挖孔避让（" + hint + "）");
+        new AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(names, sel, (d, which) -> {
+                d.dismiss();
+                if (which == vals.length) {
+                    editCutoutCustomDp(cur > 0 ? cur : 48, hint);
+                } else {
+                    Distro.setCutoutMaxDp(this, vals[which]);
+                    WaylandServer.refreshDisplaySettings();
+                    renderCurrentTab();
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void editCutoutCustomDp(int initial, String hint) {
+        LinearLayout box = dialogBox();
+        EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        et.setHint("0–" + DesktopLogic.CUTOUT_MAX_DP_LIMIT + "（0 表示始终避让）");
+        et.setText(Integer.toString(initial));
+        box.addView(et);
+        String msg = "单边挖孔/刘海深度 ≤ 此值（dp）时忽略避让，允许画面完整铺入。"
+            + (hint.isEmpty() ? "" : ("\n当前方向检测到：" + hint));
+        new AlertDialog.Builder(this)
+            .setTitle("自定义挖孔阈值 (dp)")
+            .setMessage(msg)
+            .setView(box)
+            .setPositiveButton("保存", (d, w) -> {
+                String raw = et.getText().toString().trim();
+                int v;
+                try { v = Integer.parseInt(raw); } catch (NumberFormatException e) {
+                    Toast.makeText(this, "请输入 0 到 " + DesktopLogic.CUTOUT_MAX_DP_LIMIT + " 之间的整数", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Distro.setCutoutMaxDp(this, v);
+                WaylandServer.refreshDisplaySettings();
+                renderCurrentTab();
             })
             .setNegativeButton("取消", null)
             .show();

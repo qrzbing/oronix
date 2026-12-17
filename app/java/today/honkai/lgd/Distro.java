@@ -62,6 +62,8 @@ final class Distro {
     static final String KEY_HOST_TURNIP_ERR = "host_turnip_err";
     static final String KEY_TURNIP_META_PREFIX = "turnip_meta_";
     static final String KEY_GITHUB_MIRROR = "github_mirror";
+    static final String KEY_STATUS_BAR_MODE = "wayland_status_bar";
+    static final String KEY_CUTOUT_MAX_DP = "wayland_cutout_max_dp";
 
     static final String ID_NIX = "nix";
     static final String THEME_SYSTEM = "system";
@@ -206,6 +208,12 @@ final class Distro {
     static String getGithubMirror(Context ctx) {
         return MirrorLogic.normalizeUrl(prefs(ctx).getString(KEY_GITHUB_MIRROR, ""));
     }
+    static String getStatusBarMode(Context ctx) {
+        return DesktopLogic.normalizeStatusBarMode(prefs(ctx).getString(KEY_STATUS_BAR_MODE, DesktopLogic.STATUS_BAR_LANDSCAPE));
+    }
+    static int getCutoutMaxDp(Context ctx) {
+        return DesktopLogic.normalizeCutoutMaxDp(prefs(ctx).getInt(KEY_CUTOUT_MAX_DP, 0));
+    }
 
     static void setMirror(Context ctx, String v) { prefs(ctx).edit().putString(KEY_MIRROR, v).apply(); }
     static void setProxy(Context ctx, String v) { prefs(ctx).edit().putString(KEY_PROXY, v != null ? v.trim() : "").apply(); }
@@ -222,6 +230,12 @@ final class Distro {
     }
     static void setGithubMirror(Context ctx, String v) {
         prefs(ctx).edit().putString(KEY_GITHUB_MIRROR, MirrorLogic.normalizeUrl(v)).apply();
+    }
+    static void setStatusBarMode(Context ctx, String v) {
+        prefs(ctx).edit().putString(KEY_STATUS_BAR_MODE, DesktopLogic.normalizeStatusBarMode(v)).apply();
+    }
+    static void setCutoutMaxDp(Context ctx, int dp) {
+        prefs(ctx).edit().putInt(KEY_CUTOUT_MAX_DP, DesktopLogic.normalizeCutoutMaxDp(dp)).apply();
     }
 
     static Set<String> getBuildWhitelist(Context ctx) {
@@ -431,6 +445,20 @@ final class Distro {
         if (THEME_LIGHT.equals(t)) return "浅色";
         if (THEME_DARK.equals(t)) return "深色";
         return "跟随系统";
+    }
+
+    static String statusBarModeLabel(String mode) {
+        String m = DesktopLogic.normalizeStatusBarMode(mode);
+        if (DesktopLogic.STATUS_BAR_SHOW.equals(m)) return "始终显示";
+        if (DesktopLogic.STATUS_BAR_HIDE.equals(m)) return "始终隐藏";
+        return "仅横屏隐藏";
+    }
+
+    static String cutoutMaxDpLabel(int dp) {
+        int v = DesktopLogic.normalizeCutoutMaxDp(dp);
+        if (v == DesktopLogic.CUTOUT_IGNORE_ALL) return "始终铺满";
+        if (v == 0) return "始终避让";
+        return "≤ " + v + " dp 铺满";
     }
 
     static String deviceAbi() {

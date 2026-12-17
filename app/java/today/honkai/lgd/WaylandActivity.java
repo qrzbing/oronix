@@ -470,12 +470,17 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
+        applyWindowChrome(getResources().getConfiguration(), false);
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                Insets ins = insets.getInsets(
-                    WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.displayCutout()
-                    | WindowInsets.Type.ime());
+                Insets sys = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
+                int maxCutDp = Distro.getCutoutMaxDp(this);
+                float density = getResources().getDisplayMetrics().density;
+                int left = Math.max(sys.left, DesktopLogic.effectiveCutoutInset(cut.left, maxCutDp, density));
+                int top = Math.max(sys.top, DesktopLogic.effectiveCutoutInset(cut.top, maxCutDp, density));
+                int right = Math.max(sys.right, DesktopLogic.effectiveCutoutInset(cut.right, maxCutDp, density));
+                int bottom = Math.max(sys.bottom, DesktopLogic.effectiveCutoutInset(cut.bottom, maxCutDp, density));
                 boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
                 if (imeWasVisible && !imeVis) {
                     imeWantShow = false;
@@ -487,7 +492,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                     }
                 }
                 imeWasVisible = imeVis;
-                v.setPadding(ins.left, ins.top, ins.right, ins.bottom);
+                v.setPadding(left, top, right, bottom);
                 syncManualImeButton();
                 return WindowInsets.CONSUMED;
             });
@@ -512,11 +517,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> clampKbdButton(false));
         syncManualImeButton();
         setContentView(root);
+        applyDisplaySettings();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        applyDisplaySettings();
         requestHighRefreshRate();
         syncManualImeButton();
         WaylandServer.setForeground(this, true);
@@ -525,7 +532,66 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        applyWindowChrome(newConfig, true);
+        if (root != null) root.requestApplyInsets();
         syncManualImeButton();
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean isInMultiWindowMode, Configuration newConfig) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig);
+        applyWindowChrome(newConfig, true);
+        if (root != null) root.requestApplyInsets();
+    }
+
+    void applyDisplaySettings() {
+        if (isFinishing() || isDestroyed()) return;
+        applyWindowChrome(getResources().getConfiguration(), true);
+        if (root != null) root.requestApplyInsets();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyWindowChrome(Configuration cfg, boolean canTouchController) {
+        Window win = getWindow();
+        if (win == null) return;
+        boolean landscape = cfg != null && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean hideStatus = DesktopLogic.shouldHideStatusBar(
+            Distro.getStatusBarMode(this), landscape, isInMultiWindowMode());
+        if (Build.VERSION.SDK_INT >= 30) {
+            win.setDecorFitsSystemWindows(false);
+            WindowManager.LayoutParams lp = win.getAttributes();
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                win.setAttributes(lp);
+            }
+            if (canTouchController) {
+                WindowInsetsController c = win.getInsetsController();
+                if (c != null) {
+                    c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    if (hideStatus) c.hide(WindowInsets.Type.statusBars());
+                    else c.show(WindowInsets.Type.statusBars());
+                }
+            }
+        } else {
+            /* shortcut: API 26-29 lacks separate WindowInsets.Type.displayCutout; dp threshold toggles SHORT_EDGES vs DEFAULT. */
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams lp = win.getAttributes();
+                int want = Distro.getCutoutMaxDp(this) != 0
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                if (lp.layoutInDisplayCutoutMode != want) {
+                    lp.layoutInDisplayCutoutMode = want;
+                    win.setAttributes(lp);
+                }
+            }
+            if (canTouchController) {
+                int vis = hideStatus
+                    ? (View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+                    : View.SYSTEM_UI_FLAG_VISIBLE;
+                win.getDecorView().setSystemUiVisibility(vis);
+            }
+        }
     }
 
     private void requestHighRefreshRate() {
@@ -559,7 +625,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) WaylandServer.syncClipboardFromAndroid(this);
+        if (hasFocus) {
+            applyDisplaySettings();
+            WaylandServer.syncClipboardFromAndroid(this);
+        }
         if (winId > 0) WaylandServer.setFocus(winId, hasFocus);
         if (hasFocus && sv != null) {
             sv.post(() -> {

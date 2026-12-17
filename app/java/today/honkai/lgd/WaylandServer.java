@@ -556,6 +556,15 @@ final class WaylandServer {
         });
     }
 
+    static void refreshDisplaySettings() {
+        MAIN.post(() -> {
+            for (int i = 0; i < WINDOWS.size(); i++) {
+                WaylandActivity act = WINDOWS.valueAt(i).activity;
+                if (act != null && !act.isFinishing() && !act.isDestroyed()) act.applyDisplaySettings();
+            }
+        });
+    }
+
     static void detachSurface(int winId) { nativeDetachSurface(winId); }
     static void setFocus(int winId, boolean focused) { nativeSetFocus(winId, focused); }
     static void requestClose(int winId) { nativeRequestClose(winId); }

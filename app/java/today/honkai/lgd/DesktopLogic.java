@@ -762,6 +762,38 @@ final class DesktopLogic {
         return "";
     }
 
+    static final String STATUS_BAR_SHOW = "show";
+    static final String STATUS_BAR_LANDSCAPE = "landscape";
+    static final String STATUS_BAR_HIDE = "hide";
+    static final int CUTOUT_IGNORE_ALL = -1;
+    static final int CUTOUT_MAX_DP_LIMIT = 200;
+
+    static String normalizeStatusBarMode(String v) {
+        if (STATUS_BAR_SHOW.equals(v)) return STATUS_BAR_SHOW;
+        if (STATUS_BAR_HIDE.equals(v)) return STATUS_BAR_HIDE;
+        return STATUS_BAR_LANDSCAPE;
+    }
+
+    static boolean shouldHideStatusBar(String mode, boolean landscape, boolean multiWindow) {
+        if (multiWindow) return false;
+        String m = normalizeStatusBarMode(mode);
+        return STATUS_BAR_HIDE.equals(m) || (STATUS_BAR_LANDSCAPE.equals(m) && landscape);
+    }
+
+    /** -1 = ignore all cutouts, 0 = always avoid, >0 = ignore edges with inset <= dp (clamped to 200). */
+    static int normalizeCutoutMaxDp(int dp) {
+        if (dp < 0) return CUTOUT_IGNORE_ALL;
+        return Math.min(CUTOUT_MAX_DP_LIMIT, dp);
+    }
+
+    static int effectiveCutoutInset(int insetPx, int maxIgnoreDp, float density) {
+        if (insetPx <= 0) return 0;
+        int limit = normalizeCutoutMaxDp(maxIgnoreDp);
+        if (limit == CUTOUT_IGNORE_ALL) return 0;
+        if (limit == 0 || density <= 0f) return insetPx;
+        return insetPx <= Math.round(limit * density) ? 0 : insetPx;
+    }
+
     static String formatScale(int s120) {
         int s = s120 > 0 ? s120 : 120;
         double v = s / 120.0;

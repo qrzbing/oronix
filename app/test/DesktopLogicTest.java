@@ -381,6 +381,27 @@ public final class DesktopLogicTest {
             && forcedX11.indexOf("export GDK_BACKEND='x11'") < forcedX11.indexOf("export GDK_BACKEND='wayland'"),
             "forced X11 exports toolkit vars before extraEnv and strips zink");
 
+        check("landscape".equals(DesktopLogic.normalizeStatusBarMode(null))
+            && "landscape".equals(DesktopLogic.normalizeStatusBarMode("weird"))
+            && "show".equals(DesktopLogic.normalizeStatusBarMode("show"))
+            && "hide".equals(DesktopLogic.normalizeStatusBarMode("hide")), "normalizeStatusBarMode");
+        check(DesktopLogic.shouldHideStatusBar("landscape", true, false)
+            && !DesktopLogic.shouldHideStatusBar("landscape", false, false)
+            && !DesktopLogic.shouldHideStatusBar("landscape", true, true)
+            && DesktopLogic.shouldHideStatusBar("hide", false, false)
+            && !DesktopLogic.shouldHideStatusBar("hide", false, true)
+            && !DesktopLogic.shouldHideStatusBar("show", true, false), "shouldHideStatusBar");
+        check(DesktopLogic.normalizeCutoutMaxDp(-5) == -1
+            && DesktopLogic.normalizeCutoutMaxDp(0) == 0
+            && DesktopLogic.normalizeCutoutMaxDp(48) == 48
+            && DesktopLogic.normalizeCutoutMaxDp(999) == DesktopLogic.CUTOUT_MAX_DP_LIMIT, "normalizeCutoutMaxDp");
+        check(DesktopLogic.effectiveCutoutInset(110, 0, 2.625f) == 110
+            && DesktopLogic.effectiveCutoutInset(110, -1, 2.625f) == 0
+            && DesktopLogic.effectiveCutoutInset(110, 42, 2.625f) == 0
+            && DesktopLogic.effectiveCutoutInset(111, 42, 2.625f) == 111
+            && DesktopLogic.effectiveCutoutInset(111, 43, 2.625f) == 0
+            && DesktopLogic.effectiveCutoutInset(0, 0, 2.625f) == 0, "effectiveCutoutInset");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

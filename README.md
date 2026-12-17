@@ -179,7 +179,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 启动会话后，`LinuxService` 会自动拉起内置无根 Wayland 服务端并注入 `XDG_RUNTIME_DIR=/run/user/0`、`WAYLAND_DISPLAY=wayland-0`；无需桌面环境即可直接运行原生 Wayland 软件（如 `foot`、`vkcube`、`glmark2-wayland` 等）。每个顶层窗口对应一个独立 Android 任务卡，可直接参与系统最近任务、分屏与浮窗。
 
 - **输入与交互**：手指/触控默认走原生 `wl_touch`，对未绑定 `wl_touch` 的客户端（如 Zed/GPUI）自动模拟 `wl_pointer`（单击/长按右键/双击拖动/滑屏滚轮）；鼠标/触控板走 `wl_pointer`，键盘内置只读密封的最小 US XKB keymap；Wayland 客户端支持 `zwp_text_input_v3`（中文 IME 自动弹出/隐藏、软键盘避让、`delete_surrounding_text` 字节换算；默认已挂载系统 `/system/fonts` 并写入 `fonts.conf`，`sans-serif`/`serif`/`monospace` 强绑定避免 `zh_CN` 误选韩文或非等宽字体，也可按需安装 `noto-fonts-cjk-sans` 等字体）；Xwayland 客户端可在手动弹出软键盘时经 [X11ImeBridge.java](app/java/today/honkai/lgd/X11ImeBridge.java) 提交中文/Unicode 文本；支持 `wl_data_device_manager` 与 `ext_data_control_manager_v1` 双向剪贴板（宿主仅桥接纯 UTF-8 文本，客体间支持任意 MIME）、非抢焦 `xdg_popup`（grabbed 菜单支持返回键/Android 13+ 手势返回与点外关闭；未 grab 对话框切后台保留、点击被遮挡弹窗可置顶）以及 `wl_subcompositor`（子 `ASurfaceControl`，含 `sync`/`desync`、`place_above`/`place_below` 与 `wp_viewporter` 缩放）。
-- **显示**：通过 `wp_fractional_scale_v1` + `wp_viewporter` 下发精确 `density × 120` 缩放因子，并自动向窗口/Surface 请求当前分辨率下的最高刷新率（OPD2413 实测由 60 Hz 切至 120.0 Hz，ColorOS 16 将普通应用渲染上限钳制在 120 Hz）。
+- **显示**：通过 `wp_fractional_scale_v1` + `wp_viewporter` 下发精确 `density × 120` 缩放因子，自动向窗口/Surface 请求当前分辨率下的最高刷新率（OPD2413 实测由 60 Hz 切至 120.0 Hz，ColorOS 16 将普通应用渲染上限钳制在 120 Hz）；可在 **设置** 中调节 **窗口状态栏**（仅横屏隐藏 / 始终隐藏 / 始终显示，下拉临时显示，分屏时保持显示）与 **屏幕挖孔避让**（始终避让 / 按单边深度 `dp` 阈值忽略 / 始终铺满，并提示当前方向检测到的挖孔深度，API 30+ 支持精确按边 `dp` 阈值，修改立即生效于已打开窗口）。
 
 ### Turnip 驱动下载与加载（高通 Adreno 免 Root KGSL）
 
