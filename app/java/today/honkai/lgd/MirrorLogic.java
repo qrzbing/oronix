@@ -6,6 +6,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Pure Java Nix mirror presets, config builders, and URL/path helpers (no Android deps). */
 final class MirrorLogic {
@@ -434,6 +436,52 @@ final class MirrorLogic {
 
     private static final List<String> TURNIP_VARIANT_ORDER = Arrays.asList(
         "Standard", "A8xx", "Banners-AIO", "8G2-OneUI", "710-720-Test");
+
+    /** Rewrites a GitHub HTTPS URL through an optional ghproxy-style prefix ({@code <prefix>/https://...}). */
+    static String applyGithubMirror(String url, String mirrorPrefix) {
+        String cleanUrl = normalizeUrl(url);
+        if (cleanUrl.isEmpty()) return "";
+        String prefix = normalizeUrl(mirrorPrefix);
+        if (prefix.isEmpty()) return cleanUrl;
+        if (!cleanUrl.startsWith("https://github.com/") && !cleanUrl.startsWith("https://api.github.com/")) {
+            return cleanUrl;
+        }
+        return prefix + "/" + cleanUrl;
+    }
+
+    /* shortcut: parses GL_RENDERER Adreno model first and falls back to a compact Snapdragon SoC table;
+       extend when new Adreno generations ship. */
+    private static final Pattern ADRENO_NUM = Pattern.compile("adreno[^0-9]*([6-9][0-9]{2})", Pattern.CASE_INSENSITIVE);
+    private static final List<String> SOC_A8XX = Arrays.asList("SM8750", "SM8735", "SM8850", "SM8845", "QCS8750");
+    private static final List<String> SOC_710_720 = Arrays.asList("SM6450", "SM7435", "SM7550", "SM7635", "SM7750");
+    private static final List<String> SOC_STD = Arrays.asList(
+        "SM8650", "SM8635", "SM8550", "SM8475", "SM8450", "SM8350", "SM8250", "SM8150",
+        "SM7675", "SM7475", "SM7450", "SM7325", "SM7250", "SM7150", "SM7125", "QCS8550", "QCM8550");
+
+    static String recommendTurnipVariant(String gpuRenderer, String socModel) {
+        if (gpuRenderer != null && !gpuRenderer.isEmpty()) {
+            Matcher m = ADRENO_NUM.matcher(gpuRenderer);
+            if (m.find()) {
+                int num = Integer.parseInt(m.group(1));
+                if (num >= 800) return "A8xx";
+                if (num == 710 || num == 720 || num == 722) return "710-720-Test";
+                return "Standard";
+            }
+            String gl = gpuRenderer.toLowerCase(Locale.US);
+            if (gl.contains("mali") || gl.contains("immortalis") || gl.contains("xclipse")
+                || gl.contains("powervr") || gl.contains("maleoon") || gl.contains("vivante")
+                || gl.contains("swiftshader")) {
+                return "";
+            }
+        }
+        if (socModel != null && !socModel.isEmpty()) {
+            String s = socModel.trim().toUpperCase(Locale.US);
+            for (String p : SOC_A8XX) if (s.startsWith(p)) return "A8xx";
+            for (String p : SOC_710_720) if (s.startsWith(p)) return "710-720-Test";
+            for (String p : SOC_STD) if (s.startsWith(p)) return "Standard";
+        }
+        return "";
+    }
 
     /**
      * Classifies a Banners-Turnip GitHub release asset for the requested side (host Android Bionic vs

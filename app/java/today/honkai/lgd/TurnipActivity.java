@@ -8,6 +8,13 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,6 +22,7 @@ import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -32,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
@@ -94,6 +103,9 @@ public final class TurnipActivity extends Activity {
         }
     }
 
+    private static volatile boolean gpuProbed;
+    private static volatile String cachedGpuRenderer = "";
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger fetchGen = new AtomicInteger();
 
@@ -104,6 +116,9 @@ public final class TurnipActivity extends Activity {
     private boolean isArm64;
 
     private List<Release> releases = new ArrayList<>();
+    private List<Release> otherReleases = new ArrayList<>();
+    private String gpuRenderer = "";
+    private String recommendedVariant = "";
     private boolean loading;
     private boolean fromCache;
     private String loadError = "";
@@ -127,6 +142,10 @@ public final class TurnipActivity extends Activity {
             return;
         }
         isArm64 = "arm64-v8a".equals(Distro.deviceAbi());
+        if (isArm64) {
+            gpuRenderer = cachedGpuRenderer;
+            recommendedVariant = MirrorLogic.recommendTurnipVariant(gpuRenderer, deviceSocModel());
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -140,6 +159,9 @@ public final class TurnipActivity extends Activity {
         topBar.addView(back);
         topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         if (isArm64) {
+            ImageView net = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, "代理与 GitHub 镜像");
+            net.setOnClickListener(v -> showNetworkDialog());
+            topBar.addView(net);
             ImageView refresh = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, "刷新版本列表");
             refresh.setOnClickListener(v -> fetchReleases(true));
             topBar.addView(refresh);
@@ -221,6 +243,14 @@ public final class TurnipActivity extends Activity {
             : (inst != null
                 ? ("Linux glibc 版 · 仅覆写实例「" + inst.name + "」（aarch64-linux）")
                 : "Linux glibc 版 · 所有未独享配置的实例共享（aarch64-linux）");
+        if (isArm64) {
+            String hw = !gpuRenderer.isEmpty() ? gpuRenderer : deviceSocModel();
+            if (!recommendedVariant.isEmpty() && !hw.isEmpty()) {
+                subtitle += "\n当前设备：" + hw + " · 推荐 " + recommendedVariant;
+            } else if (!gpuRenderer.isEmpty() && !gpuRenderer.toLowerCase(Locale.US).contains("adreno")) {
+                subtitle += "\n当前设备：" + gpuRenderer + "（Turnip 仅支持高通 Adreno）";
+            }
+        }
         TextView sub = UiKit.text(this, subtitle, 13.5f, p.textSecondary, UiKit.SANS);
         sub.setPadding(dp(2), 0, 0, dp(8));
         col.addView(sub);
@@ -246,8 +276,9 @@ public final class TurnipActivity extends Activity {
                 R.drawable.ic_download, 28, 12f, 999f);
             statusCard.addView(UiKit.settingsRow(this, p, "发现新版本 " + latest.tag,
                 "当前：" + meta.tag + " · " + chosen.variant + " · " + formatSize(chosen.size),
-                updBtn, v -> confirmDownload(latest, chosen)));
+                updBtn, v -> confirmDownload(latest, chosen, isHost, inst)));
         }
+        addSyncOtherRow(statusCard, inst, meta, updateAsset != null);
 
         statusCard.addView(UiKit.hairline(this, p, 18));
         statusCard.addView(UiKit.settingsRow(this, p, "导入自定义驱动",
@@ -284,9 +315,9 @@ public final class TurnipActivity extends Activity {
         StringBuilder note = new StringBuilder();
         note.append("在线列表来自 GitHub 仓库 ").append(MirrorLogic.TURNIP_DEFAULT_REPO)
             .append("（Mesa main 自动构建，发布前未经真机逐一测试），仅展示与当前侧匹配的构建（已自动过滤 Wayland 专用包与调试符号）。")
-            .append("列表本地缓存 10 分钟，点右上角可强制刷新；下载自动遵循")
-            .append(inst != null ? "此实例或全局代理" : "「设置 → HTTP 代理」")
-            .append("与系统代理，并核验 GitHub 提供的 SHA-256 摘要。");
+            .append("列表本地缓存 10 分钟，点右上角可配置代理 / GitHub 镜像或强制刷新；下载自动遵循")
+            .append(inst != null ? "此实例或全局代理" : "全局或系统代理")
+            .append("，并核验 GitHub 提供的 SHA-256 摘要。");
         if (isHost) {
             note.append("\n宿主驱动加载失败或崩溃时，LGD 会在下次启动自动熔断并回退，避免闪退循环。");
         } else {
@@ -368,8 +399,15 @@ public final class TurnipActivity extends Activity {
         hlp.setMargins(dp(4), dp(18), dp(4), dp(8));
         TextView hTitle = UiKit.text(this, "在线下载与更新", 13f, p.textSecondary, UiKit.SANS_MED);
         hdr.addView(hTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        String tag = loading ? "正在获取..." : (fromCache ? "Banners-Turnip · 缓存" : "Banners-Turnip");
-        hdr.addView(UiKit.text(this, tag, 11.5f, p.textTertiary, UiKit.SANS));
+        StringBuilder tagSb = new StringBuilder("Banners-Turnip");
+        Instance inst = currentInstance();
+        String effProxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
+        String mirror = Distro.getGithubMirror(this);
+        if (!effProxy.isEmpty()) tagSb.append(" · 代理");
+        if (!mirror.isEmpty()) tagSb.append(" · 镜像");
+        if (loading) tagSb.append(" · 获取中");
+        else if (fromCache) tagSb.append(" · 缓存");
+        hdr.addView(UiKit.text(this, tagSb.toString(), 11.5f, p.textTertiary, UiKit.SANS));
         col.addView(hdr, hlp);
 
         if (!isArm64) {
@@ -402,6 +440,9 @@ public final class TurnipActivity extends Activity {
                     UiKit.chevron(this, p), v -> fetchReleases(true));
                 ((TextView) ((LinearLayout) retry.getChildAt(0)).getChildAt(0)).setTextColor(p.accentText);
                 card.addView(retry);
+                card.addView(UiKit.hairline(this, p, 18));
+                card.addView(UiKit.settingsRow(this, p, "代理与 GitHub 镜像", networkSummary(inst),
+                    UiKit.chevron(this, p), v -> showNetworkDialog()));
             }
             col.addView(card, matchWrap());
             return;
@@ -412,6 +453,8 @@ public final class TurnipActivity extends Activity {
             variantInitialized = true;
             if (meta != null && !meta.variant.isEmpty() && variants.contains(meta.variant)) {
                 selectedVariant = meta.variant;
+            } else if (!recommendedVariant.isEmpty() && variants.contains(recommendedVariant)) {
+                selectedVariant = recommendedVariant;
             }
         }
         if (!selectedVariant.isEmpty() && !variants.contains(selectedVariant)) {
@@ -425,7 +468,8 @@ public final class TurnipActivity extends Activity {
         chips.setPadding(dp(2), 0, dp(2), dp(10));
         chips.addView(variantChip("全部", ""));
         for (String v : variants) {
-            LinearLayout chip = variantChip(v, v);
+            String lbl = v.equals(recommendedVariant) ? (v + " · 推荐") : v;
+            LinearLayout chip = variantChip(lbl, v);
             chips.addView(chip, UiKit.lpWrap(this, 8, 0, 0, 0));
         }
         hsv.addView(chips);
@@ -439,8 +483,10 @@ public final class TurnipActivity extends Activity {
             for (int i = 0; i < latest.assets.size(); i++) {
                 if (i > 0) latestCard.addView(UiKit.hairline(this, p, 18));
                 Asset a = latest.assets.get(i);
-                latestCard.addView(buildAssetRow(latest, a, a.variant,
-                    MirrorLogic.turnipVariantDesc(a.variant) + " · " + formatSize(a.size), meta));
+                String desc = MirrorLogic.turnipVariantDesc(a.variant)
+                    + (a.variant.equals(recommendedVariant) ? " · 推荐" : "")
+                    + " · " + formatSize(a.size);
+                latestCard.addView(buildAssetRow(latest, a, a.variant, desc, meta));
             }
             col.addView(latestCard, matchWrap());
 
@@ -493,7 +539,8 @@ public final class TurnipActivity extends Activity {
             dl.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
             trailing = dl;
         }
-        return UiKit.settingsRow(this, p, title, subtitle, trailing, v -> confirmDownload(rel, asset));
+        return UiKit.settingsRow(this, p, title, subtitle, trailing,
+            v -> confirmDownload(rel, asset, isHost, currentInstance()));
     }
 
     private LinearLayout variantChip(String label, String value) {
@@ -538,11 +585,12 @@ public final class TurnipActivity extends Activity {
         String[] items = new String[rel.assets.size()];
         for (int i = 0; i < rel.assets.size(); i++) {
             Asset a = rel.assets.get(i);
-            items[i] = a.variant + " — " + MirrorLogic.turnipVariantDesc(a.variant) + " (" + formatSize(a.size) + ")";
+            items[i] = a.variant + (a.variant.equals(recommendedVariant) ? " [推荐]" : "")
+                + " — " + MirrorLogic.turnipVariantDesc(a.variant) + " (" + formatSize(a.size) + ")";
         }
         new AlertDialog.Builder(this)
             .setTitle(rel.tag + (rel.date.isEmpty() ? "" : ("（" + rel.date + "）")))
-            .setItems(items, (d, which) -> confirmDownload(rel, rel.assets.get(which)))
+            .setItems(items, (d, which) -> confirmDownload(rel, rel.assets.get(which), isHost, currentInstance()))
             .setNegativeButton("取消", null)
             .show();
     }
@@ -559,23 +607,32 @@ public final class TurnipActivity extends Activity {
         Context app = getApplicationContext();
         Instance inst = currentInstance();
         Proxy proxy = Distro.parseProxy(inst != null ? inst.effectiveProxy(app) : Distro.getProxy(app));
+        String mirror = Distro.getGithubMirror(app);
         boolean hostSide = isHost;
 
         Thread t = new Thread(() -> {
+            String gpu = probeGpuRenderer();
+            String rec = MirrorLogic.recommendTurnipVariant(gpu, deviceSocModel());
             File cache = new File(app.getCacheDir(), CACHE_FILE);
             List<Release> cached = null;
+            List<Release> cachedOther = null;
             if (cache.isFile() && cache.length() <= MAX_RELEASES_JSON) {
                 try {
                     String raw = new String(Files.readAllBytes(cache.toPath()), StandardCharsets.UTF_8);
                     cached = parseReleases(raw, hostSide);
+                    cachedOther = parseReleases(raw, !hostSide);
                 } catch (Throwable ignored) {}
             }
             if (!force && cached != null && !cached.isEmpty()
                 && (System.currentTimeMillis() - cache.lastModified()) < CACHE_TTL_MS) {
                 List<Release> hit = cached;
+                List<Release> hitOther = cachedOther != null ? cachedOther : new ArrayList<>();
                 main.post(() -> {
                     if (isFinishing() || isDestroyed() || gen != fetchGen.get()) return;
+                    gpuRenderer = gpu;
+                    recommendedVariant = rec;
                     releases = hit;
+                    otherReleases = hitOther;
                     fromCache = true;
                     loading = false;
                     loadError = "";
@@ -585,17 +642,42 @@ public final class TurnipActivity extends Activity {
             }
             if (cached != null && !cached.isEmpty()) {
                 List<Release> stale = cached;
+                List<Release> staleOther = cachedOther != null ? cachedOther : new ArrayList<>();
                 main.post(() -> {
                     if (isFinishing() || isDestroyed() || gen != fetchGen.get()) return;
+                    gpuRenderer = gpu;
+                    recommendedVariant = rec;
                     releases = stale;
+                    otherReleases = staleOther;
                     fromCache = true;
                     render();
                 });
             }
             try {
-                String body = Distro.fetchSmallText(app, MirrorLogic.TURNIP_RELEASES_URL, proxy,
-                    "application/vnd.github+json", MAX_RELEASES_JSON, cancel);
-                List<Release> parsed = parseReleases(body, hostSide);
+                String body = null;
+                List<Release> parsed = null;
+                List<Release> parsedOther = null;
+                if (!mirror.isEmpty()) {
+                    try {
+                        String mUrl = MirrorLogic.applyGithubMirror(MirrorLogic.TURNIP_RELEASES_URL, mirror);
+                        String mBody = Distro.fetchSmallText(app, mUrl, proxy,
+                            "application/vnd.github+json", MAX_RELEASES_JSON, cancel);
+                        List<Release> mp = parseReleases(mBody, hostSide);
+                        if (!mp.isEmpty()) {
+                            body = mBody;
+                            parsed = mp;
+                            parsedOther = parseReleases(mBody, !hostSide);
+                        }
+                    } catch (Throwable me) {
+                        if (me instanceof Distro.CancelledException || cancel.isCancelled()) throw me;
+                    }
+                }
+                if (body == null) {
+                    body = Distro.fetchSmallText(app, MirrorLogic.TURNIP_RELEASES_URL, proxy,
+                        "application/vnd.github+json", MAX_RELEASES_JSON, cancel);
+                    parsed = parseReleases(body, hostSide);
+                    parsedOther = parseReleases(body, !hostSide);
+                }
                 File tmp = new File(app.getCacheDir(), CACHE_FILE + ".tmp");
                 try {
                     Files.write(tmp.toPath(), body.getBytes(StandardCharsets.UTF_8));
@@ -603,9 +685,14 @@ public final class TurnipActivity extends Activity {
                 } catch (Throwable ignored) {
                     tmp.delete();
                 }
+                List<Release> finalParsed = parsed;
+                List<Release> finalOther = parsedOther;
                 main.post(() -> {
                     if (isFinishing() || isDestroyed() || gen != fetchGen.get()) return;
-                    releases = parsed;
+                    gpuRenderer = gpu;
+                    recommendedVariant = rec;
+                    releases = finalParsed;
+                    otherReleases = finalOther;
                     fromCache = false;
                     loading = false;
                     loadError = "";
@@ -616,6 +703,8 @@ public final class TurnipActivity extends Activity {
                 String msg = e.getMessage() != null ? e.getMessage() : e.toString();
                 main.post(() -> {
                     if (isFinishing() || isDestroyed() || gen != fetchGen.get()) return;
+                    gpuRenderer = gpu;
+                    recommendedVariant = rec;
                     loading = false;
                     if (!releases.isEmpty()) {
                         Toast.makeText(this, "刷新失败（已显示缓存）：" + msg, Toast.LENGTH_LONG).show();
@@ -663,40 +752,49 @@ public final class TurnipActivity extends Activity {
         return out;
     }
 
-    private void confirmDownload(Release rel, Asset asset) {
+    private void confirmDownload(Release rel, Asset asset, boolean targetIsHost, Instance targetInst) {
+        String sideLabel = targetIsHost ? "宿主（Android）"
+            : (targetInst != null ? ("客体（实例「" + targetInst.name + "」）") : "客体（共享）");
+        String mirror = Distro.getGithubMirror(this);
         StringBuilder msg = new StringBuilder();
-        msg.append("版本：").append(rel.tag).append('\n')
+        msg.append("目标：").append(sideLabel).append('\n')
+            .append("版本：").append(rel.tag).append('\n')
             .append("变体：").append(asset.variant).append("（").append(MirrorLogic.turnipVariantDesc(asset.variant)).append("）\n")
             .append("文件：").append(asset.name).append("（").append(formatSize(asset.size)).append("）\n");
         if (!asset.sha256.isEmpty()) {
             msg.append("SHA-256：").append(asset.sha256.substring(0, 12)).append("…\n");
         }
+        if (!mirror.isEmpty()) {
+            msg.append("镜像：").append(mirror).append('\n');
+        }
         msg.append("\n来自 ").append(MirrorLogic.TURNIP_DEFAULT_REPO)
             .append(" 的 Mesa main 自动构建（未经真机逐一测试）。下载完成后将自动校验并替换当前")
-            .append(isHost ? "宿主" : "客体").append("驱动。");
+            .append(targetIsHost ? "宿主" : "客体").append("驱动。");
         new AlertDialog.Builder(this)
-            .setTitle("下载并安装 Turnip")
+            .setTitle(targetIsHost == isHost ? "下载并安装 Turnip" : ("同步安装" + sideLabel))
             .setMessage(msg.toString())
-            .setPositiveButton("下载并安装", (d, w) -> downloadAndInstall(rel, asset))
+            .setPositiveButton("下载并安装", (d, w) -> downloadAndInstall(rel, asset, targetIsHost, targetInst))
             .setNegativeButton("取消", null)
             .show();
     }
 
-    private void downloadAndInstall(Release rel, Asset asset) {
+    private void downloadAndInstall(Release rel, Asset asset, boolean targetIsHost, Instance targetInst) {
         Context app = getApplicationContext();
-        Instance inst = currentInstance();
-        Proxy proxy = Distro.parseProxy(inst != null ? inst.effectiveProxy(app) : Distro.getProxy(app));
+        Instance curInst = currentInstance();
+        Proxy proxy = Distro.parseProxy(curInst != null ? curInst.effectiveProxy(app) : Distro.getProxy(app));
+        String mirror = Distro.getGithubMirror(app);
+        String dlUrl = MirrorLogic.applyGithubMirror(asset.downloadUrl, mirror);
         Distro.CancelToken cancel = new Distro.CancelToken();
-        runOp("下载 Turnip 驱动", cancel, progress -> {
+        runOp(targetIsHost ? "下载宿主 Turnip 驱动" : "下载客体 Turnip 驱动", cancel, progress -> {
             File tmpZip = new File(app.getCacheDir(), "turnip-dl-" + System.currentTimeMillis() + ".zip");
             try {
-                progress.onStage("正在连接 GitHub...", 0);
+                progress.onStage(mirror.isEmpty() ? "正在连接 GitHub..." : "正在连接 GitHub 镜像...", 0);
                 if (asset.size > MirrorLogic.TURNIP_MAX_BYTES) {
                     throw new IOException("下载文件超过 64 MiB 上限");
                 }
                 final boolean[] tooLarge = { false };
                 try {
-                    Distro.downloadWithRedirects(app, asset.downloadUrl, tmpZip, proxy, cancel, (done, total) -> {
+                    Distro.downloadWithRedirects(app, dlUrl, tmpZip, proxy, cancel, (done, total) -> {
                         if (done > MirrorLogic.TURNIP_MAX_BYTES) {
                             tooLarge[0] = true;
                             cancel.cancel();
@@ -725,15 +823,15 @@ public final class TurnipActivity extends Activity {
                 progress.onStage("正在解压并校验 ELF...", 94);
                 Distro.TurnipMeta meta = new Distro.TurnipMeta(
                     MirrorLogic.TURNIP_DEFAULT_REPO, rel.tag, asset.name, asset.variant, "", "");
-                Distro.importTurnipZip(app, isHost, inst, tmpZip, meta);
-                if (isHost) WaylandServer.clearCachedGpuFlags();
+                Distro.importTurnipZip(app, targetIsHost, targetInst, tmpZip, meta);
+                if (targetIsHost) WaylandServer.clearCachedGpuFlags();
                 progress.onStage("已完成", 100);
             } finally {
                 tmpZip.delete();
             }
         }, () -> {
-            selectedVariant = asset.variant;
-            onDriverInstalled(inst, "已安装 " + rel.tag + " · " + asset.variant);
+            if (targetIsHost == isHost) selectedVariant = asset.variant;
+            onDriverInstalled(targetIsHost, targetInst, "已安装 " + rel.tag + " · " + asset.variant);
         });
     }
 
@@ -765,7 +863,7 @@ public final class TurnipActivity extends Activity {
             }
             if (isHost) WaylandServer.clearCachedGpuFlags();
             progress.onStage("已完成", 100);
-        }, () -> onDriverInstalled(inst, isHost ? "已导入宿主 Turnip" : "已导入客体 Turnip"));
+        }, () -> onDriverInstalled(isHost, inst, isHost ? "已导入宿主 Turnip" : "已导入客体 Turnip"));
     }
 
     private String queryDisplayName(Uri uri) {
@@ -778,17 +876,17 @@ public final class TurnipActivity extends Activity {
         return "";
     }
 
-    private void onDriverInstalled(Instance inst, String toast) {
-        setResult(RESULT_OK);
+    private void onDriverInstalled(boolean targetIsHost, Instance targetInst, String toast) {
+        if (targetIsHost == isHost) setResult(RESULT_OK);
         render();
-        if (isHost) {
+        if (targetIsHost) {
             if (WaylandServer.isRunning()) {
                 promptRestartWayland("已更新宿主 Turnip",
                     "已保存到宿主驱动目录并清除熔断记录。是否立即重启 Wayland 服务以生效？（若系统链接器仍缓存旧版，重启 LGD 即可）");
             } else {
                 Toast.makeText(this, toast + "，将在下次启动图形窗口时加载", Toast.LENGTH_LONG).show();
             }
-        } else if (inst != null) {
+        } else if (targetInst != null) {
             Toast.makeText(this, toast + "，返回后可立即重建图形底座", Toast.LENGTH_LONG).show();
         } else {
             new AlertDialog.Builder(this)
@@ -919,6 +1017,154 @@ public final class TurnipActivity extends Activity {
         }, "TurnipOp");
         t.setDaemon(true);
         t.start();
+    }
+
+    private void addSyncOtherRow(LinearLayout card, Instance inst, Distro.TurnipMeta meta, boolean hasUpdate) {
+        if (!isArm64 || meta == null || !MirrorLogic.TURNIP_DEFAULT_REPO.equals(meta.repo)
+            || meta.tag.isEmpty() || meta.variant.isEmpty() || otherReleases.isEmpty()) {
+            return;
+        }
+        Release otherRel = null;
+        Asset otherAsset = null;
+        for (Release r : otherReleases) {
+            if (meta.tag.equals(r.tag)) {
+                otherRel = r;
+                otherAsset = r.findVariant(meta.variant);
+                break;
+            }
+        }
+        if (otherRel == null || otherAsset == null) return;
+        boolean otherIsHost = !isHost;
+        File otherFile = otherIsHost ? Distro.hostTurnipFile(this) : Distro.sharedTurnipFile(this);
+        Distro.TurnipMeta otherMeta = Distro.getTurnipMeta(this, otherFile, Distro.turnipSlot(otherIsHost, null));
+        if (otherMeta != null && MirrorLogic.TURNIP_DEFAULT_REPO.equals(otherMeta.repo)
+            && meta.tag.equals(otherMeta.tag) && meta.variant.equals(otherMeta.variant)) {
+            return;
+        }
+        String otherCur = (otherMeta != null && !otherMeta.displayName().isEmpty()) ? otherMeta.displayName()
+            : (otherFile.isFile() ? "自定义版" : "未安装");
+        String title = otherIsHost ? (inst != null ? "同步更新宿主驱动（全局）" : "同步更新宿主驱动")
+            : "同步更新客体驱动（共享）";
+        String sub = "对齐到 " + meta.tag + " · " + meta.variant + " · " + formatSize(otherAsset.size)
+            + "（当前：" + otherCur + "）";
+        LinearLayout btn = UiKit.pill(this, "同步",
+            hasUpdate ? p.surfaceMuted : p.accentSoft,
+            hasUpdate ? p.textPrimary : p.accentText, 0, 28, 12f, 999f);
+        Release finalRel = otherRel;
+        Asset finalAsset = otherAsset;
+        card.addView(UiKit.hairline(this, p, 18));
+        card.addView(UiKit.settingsRow(this, p, title, sub, btn,
+            v -> confirmDownload(finalRel, finalAsset, otherIsHost, null)));
+    }
+
+    private String networkSummary(Instance inst) {
+        String proxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
+        String mirror = Distro.getGithubMirror(this);
+        String pTxt = proxy.isEmpty() ? "代理：默认" : ("代理：" + proxy);
+        String mTxt = mirror.isEmpty() ? "镜像：直连" : ("镜像：" + mirror);
+        return pTxt + " · " + mTxt;
+    }
+
+    private void showNetworkDialog() {
+        Instance inst = currentInstance();
+        String globalProxy = Distro.getProxy(this);
+        String oldProxy = inst != null ? (inst.proxy != null ? inst.proxy : "") : globalProxy;
+        String oldMirror = Distro.getGithubMirror(this);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        String proxyLbl = inst != null
+            ? ("此实例 HTTP 代理（留空跟随全局：" + (globalProxy.isEmpty() ? "系统默认" : globalProxy) + "）")
+            : "全局 HTTP 代理（留空跟随系统）";
+        EditText proxyEt = MirrorsActivity.addField(this, p, box, proxyLbl,
+            "例如 127.0.0.1:7890", oldProxy, false);
+        EditText mirrorEt = MirrorsActivity.addField(this, p, box, "GitHub 镜像前缀（全局，留空直连）",
+            "例如 https://gh.example.com", oldMirror, true);
+        TextView hint = UiKit.text(this,
+            "镜像会将下载链接改写为 <前缀>/https://... 并仍核验 SHA-256；获取发布列表时优先尝试镜像，失败自动回退直连。请仅填写可信镜像。",
+            11.5f, p.textTertiary, UiKit.SANS);
+        hint.setPadding(0, dp(8), 0, 0);
+        box.addView(hint);
+
+        new AlertDialog.Builder(this)
+            .setTitle("代理与 GitHub 镜像")
+            .setView(box)
+            .setPositiveButton("保存", (d, w) -> {
+                String newProxy = proxyEt.getText().toString().trim();
+                String rawMirror = mirrorEt.getText().toString().trim();
+                String newMirror = MirrorLogic.normalizeUrl(rawMirror);
+                if (!rawMirror.isEmpty() && newMirror.isEmpty()) {
+                    Toast.makeText(this, "镜像前缀无效，请以 http:// 或 https:// 开头", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (!newProxy.equals(oldProxy)) {
+                    if (inst != null) {
+                        inst.proxy = newProxy.isEmpty() ? null : newProxy;
+                        InstanceStore.save(this);
+                        Distro.syncRuntimeConfig(this, inst);
+                    } else {
+                        Distro.setProxy(this, newProxy);
+                        Distro.syncAllInstalled(this);
+                    }
+                }
+                Distro.setGithubMirror(this, newMirror);
+                if (releases.isEmpty() || !newProxy.equals(oldProxy) || !newMirror.equals(oldMirror)) {
+                    fetchReleases(true);
+                } else {
+                    render();
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private static String deviceSocModel() {
+        return Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null ? Build.SOC_MODEL.trim() : "";
+    }
+
+    private static String probeGpuRenderer() {
+        if (gpuProbed) return cachedGpuRenderer;
+        String r = "";
+        EGLDisplay dpy = EGL14.EGL_NO_DISPLAY;
+        EGLSurface surf = EGL14.EGL_NO_SURFACE;
+        EGLContext ctx = EGL14.EGL_NO_CONTEXT;
+        try {
+            dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            int[] ver = new int[2];
+            if (dpy != EGL14.EGL_NO_DISPLAY && EGL14.eglInitialize(dpy, ver, 0, ver, 1)) {
+                int[] cfgAttr = {
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_NONE
+                };
+                EGLConfig[] cfgs = new EGLConfig[1];
+                int[] n = new int[1];
+                if (EGL14.eglChooseConfig(dpy, cfgAttr, 0, cfgs, 0, 1, n, 0) && n[0] > 0) {
+                    ctx = EGL14.eglCreateContext(dpy, cfgs[0], EGL14.EGL_NO_CONTEXT,
+                        new int[]{ EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE }, 0);
+                    surf = EGL14.eglCreatePbufferSurface(dpy, cfgs[0],
+                        new int[]{ EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE }, 0);
+                    if (ctx != EGL14.EGL_NO_CONTEXT && surf != EGL14.EGL_NO_SURFACE
+                        && EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
+                        String s = GLES20.glGetString(GLES20.GL_RENDERER);
+                        if (s != null) r = s.trim();
+                        EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (dpy != EGL14.EGL_NO_DISPLAY) {
+                if (surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, surf);
+                if (ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(dpy, ctx);
+                EGL14.eglTerminate(dpy);
+            }
+        }
+        cachedGpuRenderer = r;
+        gpuProbed = true;
+        return r;
     }
 
     private static String formatSize(long bytes) {

@@ -61,6 +61,7 @@ final class Distro {
     static final String KEY_HOST_TURNIP_BLOCKED = "host_turnip_blocked_sha";
     static final String KEY_HOST_TURNIP_ERR = "host_turnip_err";
     static final String KEY_TURNIP_META_PREFIX = "turnip_meta_";
+    static final String KEY_GITHUB_MIRROR = "github_mirror";
 
     static final String ID_NIX = "nix";
     static final String THEME_SYSTEM = "system";
@@ -202,6 +203,9 @@ final class Distro {
     static String getCustomUserAgent(Context ctx) {
         return MirrorLogic.sanitizeHeaderValue(prefs(ctx).getString(KEY_USER_AGENT, ""));
     }
+    static String getGithubMirror(Context ctx) {
+        return MirrorLogic.normalizeUrl(prefs(ctx).getString(KEY_GITHUB_MIRROR, ""));
+    }
 
     static void setMirror(Context ctx, String v) { prefs(ctx).edit().putString(KEY_MIRROR, v).apply(); }
     static void setProxy(Context ctx, String v) { prefs(ctx).edit().putString(KEY_PROXY, v != null ? v.trim() : "").apply(); }
@@ -215,6 +219,9 @@ final class Distro {
     static void setSyncMirrorsEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_SYNC_MIRRORS, v).apply(); }
     static void setCustomUserAgent(Context ctx, String v) {
         prefs(ctx).edit().putString(KEY_USER_AGENT, MirrorLogic.sanitizeHeaderValue(v)).apply();
+    }
+    static void setGithubMirror(Context ctx, String v) {
+        prefs(ctx).edit().putString(KEY_GITHUB_MIRROR, MirrorLogic.normalizeUrl(v)).apply();
     }
 
     static Set<String> getBuildWhitelist(Context ctx) {

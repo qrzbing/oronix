@@ -300,6 +300,30 @@ public final class MirrorLogicTest {
             "", "v27.0.0-20261216", "A8xx", "v27.0.0-20261217", Arrays.asList("A8xx")).isEmpty(),
             "custom import does not auto-flag update");
 
+        /* 14. GitHub mirror rewriting and Turnip variant recommendation */
+        String ghDl = "https://github.com/The412Banner/Banners-Turnip/releases/download/v1/Turnip-v1.zip";
+        check(ghDl.equals(MirrorLogic.applyGithubMirror(ghDl, "")), "empty mirror keeps url");
+        check(ghDl.equals(MirrorLogic.applyGithubMirror(ghDl, "not-a-url")), "invalid mirror keeps url");
+        check(("https://gh.example.com/" + ghDl).equals(MirrorLogic.applyGithubMirror(ghDl, "https://gh.example.com/")),
+            "ghproxy mirror strips trailing slash");
+        check(("https://gh.example.com/p/" + MirrorLogic.TURNIP_RELEASES_URL).equals(
+            MirrorLogic.applyGithubMirror(MirrorLogic.TURNIP_RELEASES_URL, "https://gh.example.com/p/")),
+            "ghproxy applies to api.github.com");
+        check("https://example.org/a.zip".equals(MirrorLogic.applyGithubMirror("https://example.org/a.zip", "https://gh.example.com")),
+            "mirror ignores non-github hosts");
+        check("A8xx".equals(MirrorLogic.recommendTurnipVariant("Adreno (TM) 830", "")), "adreno 830 -> A8xx");
+        check("A8xx".equals(MirrorLogic.recommendTurnipVariant("Adreno830v2", "")), "kgsl adreno 830 -> A8xx");
+        check("Standard".equals(MirrorLogic.recommendTurnipVariant("Adreno (TM) 750", "")), "adreno 750 -> Standard");
+        check("Standard".equals(MirrorLogic.recommendTurnipVariant("ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)", "")),
+            "angle-wrapped adreno -> Standard");
+        check("710-720-Test".equals(MirrorLogic.recommendTurnipVariant("Adreno (TM) 720", "")), "adreno 720 -> 710-720-Test");
+        check(MirrorLogic.recommendTurnipVariant("Mali-G720-Immortalis MC12", "SM8750").isEmpty(), "mali overrides soc to empty");
+        check(MirrorLogic.recommendTurnipVariant("Adreno (TM) 540", "").isEmpty(), "adreno 5xx unsupported");
+        check("A8xx".equals(MirrorLogic.recommendTurnipVariant("", "SM8750P")), "soc SM8750P -> A8xx");
+        check("Standard".equals(MirrorLogic.recommendTurnipVariant("", "SM8650-AB")), "soc SM8650 -> Standard");
+        check("710-720-Test".equals(MirrorLogic.recommendTurnipVariant("", "SM7550")), "soc SM7550 -> 710-720-Test");
+        check(MirrorLogic.recommendTurnipVariant("", "MT6991").isEmpty(), "mediatek soc -> empty");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }
