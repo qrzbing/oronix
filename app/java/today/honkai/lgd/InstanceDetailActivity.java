@@ -32,7 +32,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -910,10 +909,12 @@ public final class InstanceDetailActivity extends Activity {
         if (inst.vkIcd != null) vkEt.setText(inst.vkIcd);
         box.addView(vkEt);
 
-        String instTurnip = Distro.turnipSummary(Distro.instanceTurnipFile(inst));
-        String sharedTurnip = Distro.turnipSummary(Distro.sharedTurnipFile(this));
+        String instTurnip = Distro.turnipSummaryWithMeta(this, Distro.instanceTurnipFile(inst),
+            Distro.turnipSlot(false, inst));
+        String sharedTurnip = Distro.turnipSummaryWithMeta(this, Distro.sharedTurnipFile(this),
+            Distro.turnipSlot(false, null));
         String turnipSub = !instTurnip.isEmpty() ? ("使用实例独享 · " + instTurnip)
-            : (!sharedTurnip.isEmpty() ? ("继承全局共享 · " + sharedTurnip) : "未导入");
+            : (!sharedTurnip.isEmpty() ? ("继承全局共享 · " + sharedTurnip) : "未安装 · 在线下载或导入 Linux 版");
         TextView turnipBtn = UiKit.text(this, "客体 Turnip 驱动（此实例）\n" + turnipSub, 13f, p.accentText, UiKit.SANS_MED);
         turnipBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
         turnipBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
@@ -921,7 +922,7 @@ public final class InstanceDetailActivity extends Activity {
         turnipBtn.setFocusable(true);
         turnipBtn.setOnClickListener(v -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
-            showInstanceTurnipDialog(inst);
+            openInstanceTurnip(inst);
         });
         LinearLayout.LayoutParams tblp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1128,62 +1129,24 @@ public final class InstanceDetailActivity extends Activity {
         }, "InstOp").start();
     }
 
-    private void showInstanceTurnipDialog(Instance inst) {
-        String instInfo = Distro.turnipSummary(Distro.instanceTurnipFile(inst));
-        String sharedInfo = Distro.turnipSummary(Distro.sharedTurnipFile(this));
-        String status = !instInfo.isEmpty() ? ("当前使用实例独享：" + instInfo)
-            : (!sharedInfo.isEmpty() ? ("当前继承全局共享：" + sharedInfo) : "当前未导入驱动");
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-            .setTitle("客体 Turnip 驱动（此实例）")
-            .setMessage(status + "\n\n仅覆写此实例的 /opt/turnip/libvulkan_freedreno.so（请选 Turnip-*-Linux.zip 解压的 .so），不影响全局共享驱动。变更后需重建图形底座生效。")
-            .setPositiveButton("选择 .so 文件导入（仅此实例）", (d, w) -> {
-                try {
-                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    i.addCategory(Intent.CATEGORY_OPENABLE);
-                    i.setType("*/*");
-                    startActivityForResult(i, REQ_IMPORT_TURNIP);
-                } catch (Throwable t) {
-                    Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_LONG).show();
-                }
-            })
-            .setNegativeButton("取消", null);
-        if (!instInfo.isEmpty()) {
-            b.setNeutralButton("移除实例独享驱动", (d, w) -> runProgress("移除实例 Turnip", l -> {
-                l.onStage("正在移除并同步配置...", 50);
-                Distro.removeGuestTurnip(getApplicationContext(), inst);
-            }, () -> {
-                boolean hasShared = !Distro.turnipSummary(Distro.sharedTurnipFile(this)).isEmpty();
-                new AlertDialog.Builder(this)
-                    .setTitle("已移除实例独享驱动")
-                    .setMessage(hasShared ? "已回退到全局共享驱动。是否立即重建图形底座？" : "已回退到纯 Mesa。是否立即重建图形底座？")
-                    .setPositiveButton("立即重建图形底座", (d2, w2) -> installRuntimeBase(inst))
-                    .setNegativeButton("稍后", null)
-                    .show();
-            }));
-        }
-        b.show();
+    @SuppressWarnings("deprecation")
+    private void openInstanceTurnip(Instance inst) {
+        startActivityForResult(TurnipActivity.intent(this, false, inst.id), REQ_IMPORT_TURNIP);
     }
 
     @SuppressWarnings("deprecation")
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != REQ_IMPORT_TURNIP || res != RESULT_OK || data == null || data.getData() == null) return;
+        if (req != REQ_IMPORT_TURNIP || res != RESULT_OK) return;
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;
-        Uri uri = data.getData();
-        runProgress("导入客体 Turnip", l -> {
-            l.onStage("正在校验并复制 .so ...", 40);
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                Distro.importGuestTurnip(getApplicationContext(), inst, in);
-            }
-            l.onStage("已同步", 100);
-        }, () -> new AlertDialog.Builder(this)
-            .setTitle("已导入客体 Turnip")
-            .setMessage("已保存到此实例的 /opt/turnip/libvulkan_freedreno.so 并同步到 flake 目录。是否立即重建图形底座以生效？")
+        new AlertDialog.Builder(this)
+            .setTitle("客体 Turnip 已变更")
+            .setMessage("已同步到实例 flake 目录。是否立即重建图形底座以生效？")
             .setPositiveButton("立即重建图形底座", (d, w) -> installRuntimeBase(inst))
             .setNegativeButton("稍后", (d, w) -> refreshHero())
-            .show());
+            .show();
     }
 
     private void openAppDetailsSettings() {

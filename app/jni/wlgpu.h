@@ -10,14 +10,16 @@
 struct wlgpu_buf;
 struct wlgpu_win;
 
-/* Load ASurfaceControl (API 29+) and try to init host Turnip Vulkan ICD. Returns 1 if Vulkan is ready. */
-int wlgpu_init(void);
+/* Load ASurfaceControl (API 29+) and try to init host Turnip Vulkan ICD (custom_path first, then bundled). Returns 1 if ready. */
+int wlgpu_init(const char *custom_path);
 void wlgpu_shutdown(void);
 void wlgpu_wait_idle(void);
 int wlgpu_has_sc(void);
 int wlgpu_available(void);
 int wlgpu_has_ubwc(void);
 int wlgpu_has_sync_fd(void);
+int wlgpu_is_custom(void);
+const char *wlgpu_last_error(void);
 
 /* Takes ownership of dmabuf fd on both success and failure (closes on failure). */
 struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,

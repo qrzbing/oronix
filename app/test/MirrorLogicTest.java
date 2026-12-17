@@ -1,5 +1,6 @@
 package today.honkai.lgd;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -226,6 +227,23 @@ public final class MirrorLogicTest {
         System.arraycopy(logTag, 0, liblog, 102, logTag.length);
         check(MirrorLogic.validateGuestTurnipElf(liblog, liblog.length) != null, "rejects liblog.so");
 
+        /* 11b. Host Android Turnip ELF validation */
+        check(MirrorLogic.validateHostTurnipElf(elf, elf.length) != null, "host rejects glibc .so");
+        check(MirrorLogic.validateHostTurnipElf(bionic, bionic.length) != null,
+            "host rejects bionic .so without Vulkan entry symbol");
+        byte[] hostOk = bionic.clone();
+        byte[] hmiTag = "HMI\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(hmiTag, 0, hostOk, 90, hmiTag.length);
+        check(MirrorLogic.validateHostTurnipElf(hostOk, hostOk.length) == null,
+            "host accepts bionic aarch64 .so with HMI");
+        byte[] hostIcd = bionic.clone();
+        byte[] icdTag = "vk_icdGetInstanceProcAddr\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(icdTag, 0, hostIcd, 90, icdTag.length);
+        check(MirrorLogic.validateHostTurnipElf(hostIcd, hostIcd.length) == null,
+            "host accepts bionic aarch64 .so with vk_icdGetInstanceProcAddr");
+        byte[] hostX86 = hostOk.clone(); hostX86[18] = 62;
+        check(MirrorLogic.validateHostTurnipElf(hostX86, hostX86.length) != null, "host rejects x86_64 .so");
+
         /* 12. ELF64 PT_INTERP extraction */
         byte[] ie = new byte[256];
         ie[0] = 0x7f; ie[1] = 'E'; ie[2] = 'L'; ie[3] = 'F';
@@ -243,6 +261,44 @@ public final class MirrorLogicTest {
         byte[] rel = ie.clone();
         rel[176] = 'r';
         check(MirrorLogic.readElf64Interp(rel, rel.length).isEmpty(), "rejects non-absolute PT_INTERP");
+
+        check(MirrorLogic.readElf64Interp(rel, rel.length).isEmpty(), "rejects non-absolute PT_INTERP");
+
+        /* 13. Turnip release asset classification, zip entry selection, digest & update checks */
+        check(MirrorLogic.isZipHeader(new byte[]{ 'P', 'K', 3, 4, 0 }, 5), "zip magic");
+        check(!MirrorLogic.isZipHeader(new byte[]{ 0x7f, 'E', 'L', 'F' }, 4), "elf is not zip");
+        String tag = "v27.0.0-20261217";
+        check("Standard".equals(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + ".zip", tag, true)), "host standard");
+        check("A8xx".equals(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-A8xx.zip", tag, true)), "host A8xx");
+        check(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-A8xx-Linux.zip", tag, true) == null, "host ignores linux");
+        check(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-A8xx-Wayland.zip", tag, true) == null, "host ignores wayland");
+        check(MirrorLogic.classifyTurnipVariant("symbols-abc.tsv.gz", tag, true) == null, "ignores symbols");
+        check("Standard".equals(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-Linux.zip", tag, false)), "guest standard");
+        check("8G2-OneUI".equals(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-8G2-OneUI-Linux.zip", tag, false)), "guest 8G2");
+        check(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-A8xx.zip", tag, false) == null, "guest ignores host");
+        check(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-Wayland.zip", tag, false) == null, "guest ignores wayland");
+        check("vulkan.ad07xx.so".equals(MirrorLogic.chooseTurnipZipEntry(
+            Arrays.asList("meta.json", "vulkan.ad07xx.so", "other.so"), "vulkan.ad07xx.so")), "prefers meta.json libraryName");
+        check("libvulkan_freedreno.so".equals(MirrorLogic.chooseTurnipZipEntry(
+            Arrays.asList("meta.json", "freedreno_icd.aarch64.json", "libvulkan_freedreno.so"), "")), "picks freedreno so");
+        check(MirrorLogic.chooseTurnipZipEntry(Arrays.asList("../libvulkan_freedreno.so", "meta.json"), "") == null,
+            "rejects zip traversal");
+        check(MirrorLogic.chooseTurnipZipEntry(Arrays.asList("a.so", "b.so"), "") == null,
+            "rejects ambiguous non-vulkan so pair");
+        check("a".repeat(64).equals(MirrorLogic.normalizeSha256Digest("sha256:" + "A".repeat(64))), "normalizes sha256 digest");
+        check(MirrorLogic.normalizeSha256Digest("sha256:short").isEmpty(), "rejects short digest");
+        check("v27.0.0-20261217".equals(MirrorLogic.pickTurnipUpdateTag(
+            MirrorLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261216", "A8xx", "v27.0.0-20261217", Arrays.asList("Standard", "A8xx"))),
+            "detects matching variant update");
+        check(MirrorLogic.pickTurnipUpdateTag(
+            MirrorLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261217", "A8xx", "v27.0.0-20261217", Arrays.asList("A8xx")).isEmpty(),
+            "same tag has no update");
+        check(MirrorLogic.pickTurnipUpdateTag(
+            MirrorLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261216", "Missing", "v27.0.0-20261217", Arrays.asList("A8xx")).isEmpty(),
+            "missing variant suppresses update");
+        check(MirrorLogic.pickTurnipUpdateTag(
+            "", "v27.0.0-20261216", "A8xx", "v27.0.0-20261217", Arrays.asList("A8xx")).isEmpty(),
+            "custom import does not auto-flag update");
 
         System.out.println("MirrorLogicTest: ALL PASSED");
     }

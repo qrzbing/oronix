@@ -65,6 +65,11 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
+            android:name=".TurnipActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
+
+        <activity
             android:name=".ConfigEditorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"

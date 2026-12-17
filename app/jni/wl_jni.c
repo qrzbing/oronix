@@ -11,15 +11,26 @@ JNIEXPORT jint JNICALL
 Java_today_honkai_lgd_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
-    jint flags = (wlgpu_available() ? 1 : 0) | (wlgpu_has_ubwc() ? 2 : 0) | (wlgpu_has_sync_fd() ? 4 : 0);
+    jint flags = (wlgpu_available() ? 1 : 0) | (wlgpu_has_ubwc() ? 2 : 0)
+               | (wlgpu_has_sync_fd() ? 4 : 0) | (wlgpu_is_custom() ? 8 : 0);
     pthread_mutex_unlock(&g_lock);
     return flags;
+}
+
+JNIEXPORT jstring JNICALL
+Java_today_honkai_lgd_WaylandServer_nativeGpuError(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char buf[256];
+    pthread_mutex_lock(&g_lock);
+    snprintf(buf, sizeof(buf), "%s", wlgpu_last_error());
+    pthread_mutex_unlock(&g_lock);
+    return (*env)->NewStringUTF(env, buf);
 }
 
 JNIEXPORT jboolean JNICALL
 Java_today_honkai_lgd_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jPath,
                                              jint w, jint h, jint mmW, jint mmH,
-                                             jint scale, jint refreshMhz) {
+                                             jint scale, jint refreshMhz, jstring jTurnipPath) {
     pthread_mutex_lock(&g_lock);
     if (g_running) { pthread_mutex_unlock(&g_lock); return JNI_TRUE; }
 
@@ -98,7 +109,9 @@ Java_today_honkai_lgd_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring
     g_disp_refresh_mhz = refreshMhz > 0 ? refreshMhz : 60000;
     g_listen_fd = sfd;
     g_wake_fd = efd;
-    (void)wlgpu_init();
+    const char *turnip_path = jTurnipPath ? (*env)->GetStringUTFChars(env, jTurnipPath, NULL) : NULL;
+    (void)wlgpu_init(turnip_path);
+    if (turnip_path) (*env)->ReleaseStringUTFChars(env, jTurnipPath, turnip_path);
     g_running = 1;
 
     if (pthread_create(&g_thread, NULL, server_loop, NULL) != 0) {

@@ -22,6 +22,8 @@
 #include <linux/dma-buf.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -95,10 +97,13 @@ static struct {
     void (*txSetFrameRateStrategy)(ASurfaceTransaction *, ASurfaceControl *, float, int8_t, int8_t);
 } g_sc;
 
+static char g_vk_err[256];
+
 static struct {
     int ready;
     int has_ubwc;
     int has_sync_fd;
+    int is_custom;
     int logged_ubwc;
     void *hw_lib;
     void *vk_lib;
@@ -285,18 +290,23 @@ static void vk_shutdown_only(void) {
     memset(&g_vk, 0, sizeof(g_vk));
 }
 
-int wlgpu_init(void) {
-    if (g_vk.ready) return 1;
-    if (!load_sc_syms()) {
-        LOGI("ASurfaceControl unavailable (API < 29); dmabuf disabled");
-        wlgpu_shutdown();
-        return 0;
-    }
+static void set_vk_err(int record, const char *fmt, ...) {
+    if (!record) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_vk_err, sizeof(g_vk_err), fmt, ap);
+    va_end(ap);
+}
+
+static int vk_init_driver(const char *path, int is_custom) {
     /* Preload bundled libhardware.so stub so libvulkan_freedreno.so resolves hw_get_module in app namespace */
     g_vk.hw_lib = dlopen("libhardware.so", RTLD_NOW | RTLD_LOCAL);
-    g_vk.vk_lib = dlopen("libvulkan_freedreno.so", RTLD_NOW | RTLD_LOCAL);
+    g_vk.vk_lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!g_vk.vk_lib) {
-        LOGI("libvulkan_freedreno.so not loaded (%s); dmabuf disabled", dlerror());
+        const char *err = dlerror();
+        if (is_custom) LOGW("Host Turnip %s not loaded (%s)", path, err ? err : "unknown");
+        else LOGI("libvulkan_freedreno.so not loaded (%s); dmabuf disabled", err ? err : "unknown");
+        set_vk_err(is_custom, "dlopen: %s", err ? err : "unknown");
         vk_shutdown_only();
         return 0;
     }
@@ -307,7 +317,8 @@ int wlgpu_init(void) {
         struct hw_module_t *hmi = (struct hw_module_t *)dlsym(g_vk.vk_lib, "HMI");
         if (!hmi || !hmi->methods || !hmi->methods->open ||
             hmi->methods->open(hmi, "vk0", (struct hw_device_t **)&g_vk.hdev) != 0 || !g_vk.hdev) {
-            LOGW("Failed to open Turnip HAL HMI");
+            LOGW("Failed to open Turnip HAL HMI (%s)", path);
+            set_vk_err(is_custom, "failed to open Vulkan HAL HMI");
             vk_shutdown_only();
             return 0;
         }
@@ -317,8 +328,10 @@ int wlgpu_init(void) {
 
     VkApplicationInfo ai = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1 };
     VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai };
-    if (!ci || ci(&ici, NULL, &g_vk.inst) != VK_SUCCESS) {
-        LOGW("Turnip vkCreateInstance failed");
+    VkResult ir = (gipa && ci) ? ci(&ici, NULL, &g_vk.inst) : VK_ERROR_INITIALIZATION_FAILED;
+    if (ir != VK_SUCCESS) {
+        LOGW("Turnip vkCreateInstance failed: %d (%s)", ir, path);
+        set_vk_err(is_custom, "vkCreateInstance failed (%d)", ir);
         vk_shutdown_only();
         return 0;
     }
@@ -334,8 +347,9 @@ int wlgpu_init(void) {
     PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(g_vk.inst, "vkGetDeviceProcAddr");
 
     uint32_t nd = 0;
-    if (!epd || epd(g_vk.inst, &nd, NULL) != VK_SUCCESS || nd == 0) {
-        LOGW("Turnip found no physical devices");
+    if (!epd || !gpdp || !gpdmp || !cd || !gdpa || epd(g_vk.inst, &nd, NULL) != VK_SUCCESS || nd == 0) {
+        LOGW("Turnip found no physical devices (%s)", path);
+        set_vk_err(is_custom, "no compatible physical GPU device");
         vk_shutdown_only();
         return 0;
     }
@@ -390,14 +404,15 @@ int wlgpu_init(void) {
         r = cd(g_vk.pd, &dci, NULL, &g_vk.dev);
     }
     if (r != VK_SUCCESS) {
-        LOGW("Turnip vkCreateDevice failed: %d", r);
+        LOGW("Turnip vkCreateDevice failed: %d (%s)", r, path);
+        set_vk_err(is_custom, "vkCreateDevice failed (%d)", r);
         vk_shutdown_only();
         return 0;
     }
 
 #define GD(field, name) do { \
     g_vk.field = (PFN_##name)gdpa(g_vk.dev, #name); \
-    if (!g_vk.field) { LOGW("Missing %s", #name); vk_shutdown_only(); return 0; } \
+    if (!g_vk.field) { LOGW("Missing %s", #name); set_vk_err(is_custom, "missing symbol %s", #name); vk_shutdown_only(); return 0; } \
 } while (0)
     GD(destroyDevice, vkDestroyDevice);
     GD(getDeviceQueue, vkGetDeviceQueue);
@@ -440,25 +455,45 @@ int wlgpu_init(void) {
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
     };
     if (g_vk.createCommandPool(g_vk.dev, &cpci, NULL, &g_vk.pool) != VK_SUCCESS) {
+        set_vk_err(is_custom, "vkCreateCommandPool failed");
         vk_shutdown_only();
         return 0;
     }
 
     VkPhysicalDeviceProperties props;
     gpdp(g_vk.pd, &props);
-    LOGI("GPU presenter ready: %s (Vulkan %u.%u.%u, ubwc=%d, sync_fd=%d)", props.deviceName,
+    LOGI("GPU presenter ready: %s (Vulkan %u.%u.%u, ubwc=%d, sync_fd=%d, source=%s)", props.deviceName,
          VK_API_VERSION_MAJOR(props.apiVersion),
          VK_API_VERSION_MINOR(props.apiVersion),
          VK_API_VERSION_PATCH(props.apiVersion),
-         g_vk.has_ubwc, g_vk.has_sync_fd);
+         g_vk.has_ubwc, g_vk.has_sync_fd, is_custom ? "imported" : "bundled");
+    g_vk.is_custom = is_custom;
     g_vk.ready = 1;
+    if (is_custom) g_vk_err[0] = '\0';
     return 1;
+}
+
+int wlgpu_init(const char *custom_path) {
+    if (g_vk.ready) return 1;
+    g_vk_err[0] = '\0';
+    if (!load_sc_syms()) {
+        LOGI("ASurfaceControl unavailable (API < 29); dmabuf disabled");
+        if (custom_path && custom_path[0]) set_vk_err(1, "ASurfaceControl unavailable (API < 29)");
+        wlgpu_shutdown();
+        return 0;
+    }
+    if (custom_path && custom_path[0]) {
+        if (vk_init_driver(custom_path, 1)) return 1;
+    }
+    return vk_init_driver("libvulkan_freedreno.so", 0);
 }
 
 int wlgpu_has_sc(void) { return g_sc.ready; }
 int wlgpu_available(void) { return g_vk.ready; }
 int wlgpu_has_ubwc(void) { return g_vk.ready && g_vk.has_ubwc; }
 int wlgpu_has_sync_fd(void) { return g_vk.ready && g_vk.has_sync_fd; }
+int wlgpu_is_custom(void) { return g_vk.ready && g_vk.is_custom; }
+const char *wlgpu_last_error(void) { return g_vk_err; }
 
 void wlgpu_wait_idle(void) {
     if (g_vk.ready && g_vk.queue && g_vk.queueWaitIdle) g_vk.queueWaitIdle(g_vk.queue);

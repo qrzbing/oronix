@@ -186,6 +186,15 @@ final class WaylandServer {
         return new File(ctx.getApplicationInfo().nativeLibraryDir, "libvulkan_freedreno.so").isFile();
     }
 
+    static boolean hasImportedTurnip(Context ctx) {
+        File f = Distro.hostTurnipFile(ctx);
+        return f.isFile() && !Distro.turnipSummary(f).isEmpty();
+    }
+
+    static synchronized void clearCachedGpuFlags() {
+        if (!started) lastGpuFlags = -1;
+    }
+
     static boolean isGpuAvailable() {
         return started && (nativeGpuStatus() & 1) != 0;
     }
@@ -196,17 +205,29 @@ final class WaylandServer {
             if ((f & 1) == 0) return "wl_shm";
             return (f & 2) != 0 ? "Turnip UBWC" : "Turnip 线性";
         }
-        return hasBundledTurnip(ctx) ? "Turnip 就绪" : "wl_shm";
+        boolean activeImported = hasImportedTurnip(ctx) && Distro.hostTurnipBlockedError(ctx).isEmpty();
+        return (activeImported || hasBundledTurnip(ctx)) ? "Turnip 就绪" : "wl_shm";
     }
 
     static String gpuStatusLabel(Context ctx) {
         if (!started) {
-            return hasBundledTurnip(ctx) ? "空闲（已内置 Turnip，启动后探测）" : "空闲（未内置 Turnip，将使用 wl_shm）";
+            String err = Distro.hostTurnipBlockedError(ctx);
+            if (!err.isEmpty()) {
+                return hasBundledTurnip(ctx)
+                    ? "空闲（已导入宿主 Turnip 已熔断，将回退内置驱动）"
+                    : "空闲（已导入宿主 Turnip 已熔断：" + err + "）";
+            }
+            if (hasImportedTurnip(ctx)) return "空闲（已导入宿主 Turnip，启动后探测）";
+            return hasBundledTurnip(ctx) ? "空闲（已内置 Turnip，启动后探测）" : "空闲（未配置宿主 Turnip，将使用 wl_shm）";
         }
         int f = nativeGpuStatus();
         lastGpuFlags = f;
-        if ((f & 1) == 0) return "仅 wl_shm（未检测到可用 Turnip）";
-        return "Turnip dmabuf (" + ((f & 2) != 0 ? "UBWC" : "linear")
+        if ((f & 1) == 0) {
+            String err = Distro.hostTurnipBlockedError(ctx);
+            return err.isEmpty() ? "仅 wl_shm（未检测到可用 Turnip）" : "仅 wl_shm（已导入驱动失败：" + err + "）";
+        }
+        String src = (f & 8) != 0 ? "已导入" : "内置";
+        return "Turnip dmabuf · " + src + " (" + ((f & 2) != 0 ? "UBWC" : "linear")
             + ", " + ((f & 4) != 0 ? "async sync_fd" : "sync fence") + ")";
     }
 
@@ -306,7 +327,28 @@ final class WaylandServer {
         dispScale120 = s120;
         targetRefreshHz = bestHz;
         preferredModeId = modeId;
-        started = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz);
+        Distro.HostTurnipAttempt attempt = Distro.beginHostTurnipLoad(appCtx);
+        if (attempt != null && attempt.justTripped) {
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                "已导入的宿主 Turnip 上次加载时崩溃，已自动熔断并回退");
+        }
+        String customPath = attempt != null ? attempt.path : null;
+        boolean ok = false;
+        try {
+            ok = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz, customPath);
+        } finally {
+            if (customPath != null) {
+                int f = nativeGpuStatus();
+                boolean customLoaded = ok && (f & 8) != 0;
+                String err = customLoaded ? "" : nativeGpuError();
+                Distro.finishHostTurnipLoad(appCtx, attempt.sha, customLoaded, err);
+                if (!customLoaded) {
+                    AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                        "已导入的宿主 Turnip 加载失败，已熔断：" + (err != null && !err.isEmpty() ? err : "unknown"));
+                }
+            }
+        }
+        started = ok;
         if (started) {
             lastGpuFlags = nativeGpuStatus();
             MAIN.post(() -> {
@@ -971,7 +1013,9 @@ final class WaylandServer {
     }
 
     private static native int nativeGpuStatus();
-    private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
+    private static native String nativeGpuError();
+    private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH,
+                                              int scale120, int refreshMhz, String customTurnipPath);
     private static native void nativeStop();
     private static native boolean nativeAttachSurface(int winId, Surface surface, int w, int h, int scale120);
     private static native void nativeDetachSurface(int winId);

@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -32,6 +33,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -53,6 +57,10 @@ final class Distro {
     static final String KEY_SYNC_MIRRORS = "sync_mirrors";
     static final String KEY_USER_AGENT = "user_agent";
     static final String KEY_BUILD_WHITELIST = "nix_build_whitelist";
+    static final String KEY_HOST_TURNIP_PENDING = "host_turnip_pending_sha";
+    static final String KEY_HOST_TURNIP_BLOCKED = "host_turnip_blocked_sha";
+    static final String KEY_HOST_TURNIP_ERR = "host_turnip_err";
+    static final String KEY_TURNIP_META_PREFIX = "turnip_meta_";
 
     static final String ID_NIX = "nix";
     static final String THEME_SYSTEM = "system";
@@ -449,8 +457,77 @@ final class Distro {
         return new File(new File(ctx.getApplicationContext().getFilesDir(), "turnip"), "libvulkan_freedreno.so");
     }
 
+    static File hostTurnipFile(Context ctx) {
+        return new File(new File(ctx.getApplicationContext().getFilesDir(), "turnip-host"), "libvulkan_freedreno.so");
+    }
+
     static File instanceTurnipFile(Instance inst) {
         return new File(inst.rootfsDir(), "opt/turnip/libvulkan_freedreno.so");
+    }
+
+    static final class TurnipMeta {
+        final String repo;
+        final String tag;
+        final String asset;
+        final String variant;
+        final String label;
+        final String sha;
+
+        TurnipMeta(String repo, String tag, String asset, String variant, String label, String sha) {
+            this.repo = repo != null ? repo : "";
+            this.tag = tag != null ? tag : "";
+            this.asset = asset != null ? asset : "";
+            this.variant = variant != null ? variant : "";
+            this.label = label != null ? label : "";
+            this.sha = sha != null ? sha : "";
+        }
+
+        String displayName() {
+            if (!tag.isEmpty()) return variant.isEmpty() ? tag : (tag + " · " + variant);
+            return label;
+        }
+
+        TurnipMeta withSha(String newSha) {
+            return new TurnipMeta(repo, tag, asset, variant, label, newSha);
+        }
+    }
+
+    static String turnipSlot(boolean host, Instance instOrNull) {
+        if (host) return "host";
+        return instOrNull != null ? ("guest_" + safeNixId(instOrNull.id)) : "guest_shared";
+    }
+
+    static TurnipMeta getTurnipMeta(Context ctx, File f, String slot) {
+        if (f == null || !f.isFile() || isSymlink(f)) return null;
+        return getTurnipMetaForSha(ctx, fileSha256(f), slot);
+    }
+
+    private static TurnipMeta getTurnipMetaForSha(Context ctx, String fileSha, String slot) {
+        if (fileSha == null || fileSha.isEmpty()) return null;
+        String raw = prefs(ctx).getString(KEY_TURNIP_META_PREFIX + slot, "");
+        if (raw.isEmpty()) return null;
+        try {
+            JSONObject o = new JSONObject(raw);
+            if (!fileSha.equals(o.optString("sha", ""))) return null;
+            return new TurnipMeta(o.optString("repo", ""), o.optString("tag", ""),
+                o.optString("asset", ""), o.optString("variant", ""), o.optString("label", ""), fileSha);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void saveTurnipMeta(Context ctx, String slot, TurnipMeta meta) {
+        if (meta == null || meta.sha.isEmpty()) return;
+        try {
+            JSONObject o = new JSONObject()
+                .put("repo", meta.repo).put("tag", meta.tag).put("asset", meta.asset)
+                .put("variant", meta.variant).put("label", meta.label).put("sha", meta.sha);
+            prefs(ctx).edit().putString(KEY_TURNIP_META_PREFIX + slot, o.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void clearTurnipMeta(Context ctx, String slot) {
+        prefs(ctx).edit().remove(KEY_TURNIP_META_PREFIX + slot).apply();
     }
 
     static String turnipSummary(File f) {
@@ -460,16 +537,22 @@ final class Distro {
             + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
     }
 
-    static void importGuestTurnip(Context ctx, Instance instOrNull, InputStream in) throws IOException {
+    static String turnipSummaryWithMeta(Context ctx, File f, String slot) {
+        if (f == null || !f.isFile() || isSymlink(f)) return "";
+        String sha = fileSha256(f);
+        String base = InstanceStore.formatBytes(f.length())
+            + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
+        TurnipMeta meta = getTurnipMetaForSha(ctx, sha, slot);
+        String name = meta != null ? meta.displayName() : "";
+        return name.isEmpty() ? base : (name + " · " + base);
+    }
+
+    private static void importTurnipFile(InputStream in, File dst, boolean host) throws IOException {
         if (in == null) throw new IOException("无法打开所选文件");
-        Context app = ctx.getApplicationContext();
-        ensureSharedNix(app);
-        File dst = instOrNull != null ? instanceTurnipFile(instOrNull) : sharedTurnipFile(app);
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException("无法创建目标目录: " + parent.getPath());
         }
-        final long maxBytes = 64L * 1024 * 1024;
         File tmp = new File(parent, dst.getName() + ".tmp");
         byte[] head = new byte[MirrorLogic.TURNIP_PROBE_BYTES];
         int headLen = 0;
@@ -481,7 +564,9 @@ final class Distro {
                 int n;
                 while ((n = in.read(buf)) > 0) {
                     total += n;
-                    if (total > maxBytes) throw new IOException("文件超过 64 MiB 上限，请确认选择的是单个 .so 文件");
+                    if (total > MirrorLogic.TURNIP_MAX_BYTES) {
+                        throw new IOException("文件超过 64 MiB 上限，请确认选择的是 Turnip .so 或 .zip");
+                    }
                     if (headLen < head.length) {
                         int take = Math.min(n, head.length - headLen);
                         System.arraycopy(buf, 0, head, headLen, take);
@@ -491,8 +576,13 @@ final class Distro {
                 }
             }
             if (total == 0) throw new IOException("所选文件为空");
-            String err = MirrorLogic.validateGuestTurnipElf(head, headLen);
+            String err = host
+                ? MirrorLogic.validateHostTurnipElf(head, headLen)
+                : MirrorLogic.validateGuestTurnipElf(head, headLen);
             if (err != null) throw new IOException(err);
+            if (host) {
+                try { Os.chmod(tmp.getPath(), 0444); } catch (Throwable ignored) {}
+            }
             try {
                 Os.rename(tmp.getPath(), dst.getPath());
             } catch (ErrnoException e) {
@@ -502,12 +592,219 @@ final class Distro {
         } finally {
             if (!committed) tmp.delete();
         }
-        if (instOrNull != null) syncRuntimeConfig(app, instOrNull);
+    }
+
+    private static String readZipEntryTextCapped(ZipFile zf, ZipEntry entry, int maxBytes) throws IOException {
+        try (InputStream in = zf.getInputStream(entry)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 1024));
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (bos.size() + n > maxBytes) return "";
+                bos.write(buf, 0, n);
+            }
+            return bos.toString(StandardCharsets.UTF_8.name());
+        }
+    }
+
+    private static String importTurnipZipFile(File zipFile, File dst, boolean host) throws IOException {
+        try (ZipFile zf = new ZipFile(zipFile)) {
+            List<String> names = new ArrayList<>();
+            ZipEntry metaEntry = null;
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                String name = e.getName();
+                names.add(name);
+                if (!e.isDirectory() && metaEntry == null && "meta.json".equalsIgnoreCase(MirrorLogic.baseName(name.replace('\\', '/')))) {
+                    metaEntry = e;
+                }
+            }
+            String metaLib = "";
+            String metaName = "";
+            if (metaEntry != null) {
+                try {
+                    String txt = readZipEntryTextCapped(zf, metaEntry, 64 * 1024);
+                    if (!txt.isEmpty()) {
+                        JSONObject o = new JSONObject(txt);
+                        metaLib = o.optString("libraryName", "").trim();
+                        metaName = o.optString("name", "").trim();
+                    }
+                } catch (Throwable ignored) {}
+            }
+            String chosen = MirrorLogic.chooseTurnipZipEntry(names, metaLib);
+            ZipEntry soEntry = chosen != null ? zf.getEntry(chosen) : null;
+            if (soEntry == null || soEntry.isDirectory()) {
+                throw new IOException("压缩包中未找到可用的 Vulkan 驱动 .so 文件");
+            }
+            try (InputStream in = zf.getInputStream(soEntry)) {
+                importTurnipFile(in, dst, host);
+            }
+            return metaName;
+        } catch (ZipException e) {
+            throw new IOException("无效或损坏的 .zip 压缩包", e);
+        }
+    }
+
+    private static File prepareTurnipDest(Context app, boolean host, Instance instOrNull) throws IOException {
+        if (host && !"arm64-v8a".equals(deviceAbi())) {
+            throw new IOException("宿主 Turnip 仅支持 arm64-v8a 设备（当前：" + deviceAbi() + "）");
+        }
+        if (!host) ensureSharedNix(app);
+        File dst = host ? hostTurnipFile(app) : (instOrNull != null ? instanceTurnipFile(instOrNull) : sharedTurnipFile(app));
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("无法创建目标目录: " + parent.getPath());
+        }
+        return dst;
+    }
+
+    private static void finalizeTurnipInstall(Context app, boolean host, Instance instOrNull, File dst, TurnipMeta meta) {
+        String slot = turnipSlot(host, instOrNull);
+        String sha = fileSha256(dst);
+        if (meta != null && !sha.isEmpty()) saveTurnipMeta(app, slot, meta.withSha(sha));
+        else clearTurnipMeta(app, slot);
+        if (host) resetHostTurnipBreaker(app);
+        else if (instOrNull != null) syncRuntimeConfig(app, instOrNull);
         else syncAllInstalled(app);
+    }
+
+    /** Imports either a raw .so or a Turnip .zip archive (auto-detected by magic bytes). */
+    static void importTurnipStream(Context ctx, boolean host, Instance instOrNull,
+                                   InputStream in, String fallbackLabel) throws IOException {
+        if (in == null) throw new IOException("无法打开所选文件");
+        Context app = ctx.getApplicationContext();
+        File dst = prepareTurnipDest(app, host, instOrNull);
+        PushbackInputStream pb = new PushbackInputStream(in, 4);
+        byte[] magic = new byte[4];
+        int got = 0;
+        while (got < 4) {
+            int r = pb.read(magic, got, 4 - got);
+            if (r <= 0) break;
+            got += r;
+        }
+        if (got == 0) throw new IOException("所选文件为空");
+        pb.unread(magic, 0, got);
+        String label = fallbackLabel != null ? fallbackLabel.trim() : "";
+        if (MirrorLogic.isZipHeader(magic, got)) {
+            File tmpZip = new File(dst.getParentFile(), dst.getName() + ".zip.tmp");
+            try {
+                try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmpZip), 65536)) {
+                    byte[] buf = new byte[65536];
+                    long total = 0;
+                    int n;
+                    while ((n = pb.read(buf)) > 0) {
+                        total += n;
+                        if (total > MirrorLogic.TURNIP_MAX_BYTES) {
+                            throw new IOException("压缩包超过 64 MiB 上限");
+                        }
+                        out.write(buf, 0, n);
+                    }
+                }
+                String metaName = importTurnipZipFile(tmpZip, dst, host);
+                if (!metaName.isEmpty()) label = metaName;
+            } finally {
+                tmpZip.delete();
+            }
+        } else {
+            importTurnipFile(pb, dst, host);
+        }
+        TurnipMeta meta = label.isEmpty() ? null : new TurnipMeta("", "", "", "", label, "");
+        finalizeTurnipInstall(app, host, instOrNull, dst, meta);
+    }
+
+    static void importTurnipZip(Context ctx, boolean host, Instance instOrNull,
+                                File zipFile, TurnipMeta meta) throws IOException {
+        Context app = ctx.getApplicationContext();
+        File dst = prepareTurnipDest(app, host, instOrNull);
+        importTurnipZipFile(zipFile, dst, host);
+        finalizeTurnipInstall(app, host, instOrNull, dst, meta);
+    }
+
+    static void removeHostTurnip(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        hostTurnipFile(app).delete();
+        clearTurnipMeta(app, turnipSlot(true, null));
+        resetHostTurnipBreaker(app);
+    }
+
+    static void resetHostTurnipBreaker(Context ctx) {
+        prefs(ctx).edit()
+            .remove(KEY_HOST_TURNIP_PENDING)
+            .remove(KEY_HOST_TURNIP_BLOCKED)
+            .remove(KEY_HOST_TURNIP_ERR)
+            .commit();
+    }
+
+    static String hostTurnipBlockedError(Context ctx) {
+        File f = hostTurnipFile(ctx);
+        if (!f.isFile() || isSymlink(f)) return "";
+        String sha = fileSha256(f);
+        if (sha.isEmpty()) return "";
+        SharedPreferences sp = prefs(ctx);
+        if (sha.equals(sp.getString(KEY_HOST_TURNIP_BLOCKED, ""))) {
+            return sp.getString(KEY_HOST_TURNIP_ERR, "加载失败，已熔断");
+        }
+        if (sha.equals(sp.getString(KEY_HOST_TURNIP_PENDING, ""))) {
+            return "上次加载时发生崩溃，已自动熔断并回退";
+        }
+        return "";
+    }
+
+    static final class HostTurnipAttempt {
+        final String path;
+        final String sha;
+        final boolean justTripped;
+
+        HostTurnipAttempt(String path, String sha, boolean justTripped) {
+            this.path = path;
+            this.sha = sha;
+            this.justTripped = justTripped;
+        }
+    }
+
+    /** Persists a synchronous pending marker before dlopen so a native crash trips the circuit breaker next launch. */
+    static HostTurnipAttempt beginHostTurnipLoad(Context ctx) {
+        File f = hostTurnipFile(ctx);
+        if (!f.isFile() || isSymlink(f)) {
+            if (prefs(ctx).contains(KEY_HOST_TURNIP_PENDING)) {
+                prefs(ctx).edit().remove(KEY_HOST_TURNIP_PENDING).commit();
+            }
+            return null;
+        }
+        String sha = fileSha256(f);
+        if (sha.isEmpty()) return null;
+        SharedPreferences sp = prefs(ctx);
+        if (sha.equals(sp.getString(KEY_HOST_TURNIP_PENDING, ""))) {
+            sp.edit()
+                .remove(KEY_HOST_TURNIP_PENDING)
+                .putString(KEY_HOST_TURNIP_BLOCKED, sha)
+                .putString(KEY_HOST_TURNIP_ERR, "上次加载时发生崩溃，已自动熔断并回退")
+                .commit();
+            return new HostTurnipAttempt(null, sha, true);
+        }
+        if (sha.equals(sp.getString(KEY_HOST_TURNIP_BLOCKED, ""))) {
+            return new HostTurnipAttempt(null, sha, false);
+        }
+        sp.edit().putString(KEY_HOST_TURNIP_PENDING, sha).commit();
+        return new HostTurnipAttempt(f.getAbsolutePath(), sha, false);
+    }
+
+    static void finishHostTurnipLoad(Context ctx, String sha, boolean loaded, String err) {
+        if (sha == null || sha.isEmpty()) return;
+        SharedPreferences.Editor ed = prefs(ctx).edit().remove(KEY_HOST_TURNIP_PENDING);
+        if (loaded) {
+            ed.remove(KEY_HOST_TURNIP_BLOCKED).remove(KEY_HOST_TURNIP_ERR);
+        } else {
+            String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "加载或初始化失败";
+            ed.putString(KEY_HOST_TURNIP_BLOCKED, sha).putString(KEY_HOST_TURNIP_ERR, msg);
+        }
+        ed.commit();
     }
 
     static void removeGuestTurnip(Context ctx, Instance instOrNull) {
         Context app = ctx.getApplicationContext();
+        clearTurnipMeta(app, turnipSlot(false, instOrNull));
         if (instOrNull != null) {
             instanceTurnipFile(instOrNull).delete();
             new File(instOrNull.rootfsDir(),
@@ -1451,8 +1748,12 @@ final class Distro {
                 continue;
             }
             if (code != 200) {
+                String rateRem = code == 403 ? conn.getHeaderField("X-RateLimit-Remaining") : null;
                 conn.disconnect();
                 if (cancel != null) cancel.conn.compareAndSet(conn, null);
+                if ("0".equals(rateRem)) {
+                    throw new IOException("HTTP 403（GitHub API 请求频率受限，请稍后重试或在「设置 → HTTP 代理」切换代理）");
+                }
                 if (code == 403) {
                     throw new IOException("HTTP 403（镜像站拒绝访问或当前网段受限，请在「镜像源」切换其他镜像）: " + cur);
                 }
@@ -1510,7 +1811,12 @@ final class Distro {
 
     static String fetchSmallText(Context ctx, String urlStr, Proxy proxy, int maxBytes,
                                  CancelToken cancel) throws IOException {
-        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY, cancel);
+        return fetchSmallText(ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY, maxBytes, cancel);
+    }
+
+    static String fetchSmallText(Context ctx, String urlStr, Proxy proxy, String accept, int maxBytes,
+                                 CancelToken cancel) throws IOException {
+        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, accept, cancel);
         try (InputStream in = conn.getInputStream()) {
             ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 1024));
             byte[] buf = new byte[4096];

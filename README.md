@@ -3,14 +3,14 @@
 在普通未 Root 的 Android 设备上直接运行未修改的 Linux 用户态程序、原生 Wayland 图形应用与可选无根 X11 应用（支持 `arm64-v8a` / `x86_64`）：
 
 - **免 Root、免 Termux、免 `proot`/`ptrace`、免虚拟机**，直接复用宿主机 Linux 内核。
-- **多实例 Nix 图形应用启动器与软件商店**：以冻结的 Alpine 3.21 为 Stage-0 引导，多个实例共享同一套 `/nix` 存储、按实例隔离 `profile` / 直接 GC root 与独立 `flake.nix`；内置图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、Mesa/Zink 与支持 SAF `.so` 导入的可选 Turnip）、图形化 Nix 软件商店（`nixos-unstable` 单 `rev` 锁定、自定义 Flake/NUR 源、流式索引搜索、缓存校验与默认零编译装卸）、镜像源与额外二进制缓存（Attic / Cachix）管理（支持 `nix.conf` / `nix.local.conf` / `flake.nix` 文本编辑）与 GZIP 校验的引导缓存；自动扫描实例内 `.desktop` 与 Nix profile 应用（含共享 `/nix` 软链解析与 PNG/SVG 图标缓存），支持**固定到桌面**、防 Android 14+ BAL 冷启动过渡页、单实例重复启动唤起已有窗口、按应用缩放与启动参数/环境变量定制，以及集中日志查看（应用 / Wayland / 事件）与独立离线终端。
+- **多实例 Nix 图形应用启动器与软件商店**：以冻结的 Alpine 3.21 为 Stage-0 引导，多个实例共享同一套 `/nix` 存储、按实例隔离 `profile` / 直接 GC root 与独立 `flake.nix`；内置图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`nix-ld` 与常用基础库、Mesa/Zink 与支持在线下载及 SAF `.so`/`.zip` 导入的双侧 Turnip）、图形化 Nix 软件商店（`nixos-unstable` 单 `rev` 锁定、自定义 Flake/NUR 源、流式索引搜索、`*-fhs` 提示与普通版跳转、缓存校验与默认零编译装卸）、镜像源与额外二进制缓存（Attic / Cachix）管理（支持 `nix.conf` / `nix.local.conf` / `flake.nix` 文本编辑）与 GZIP 校验的引导缓存；自动扫描实例内 `.desktop` 与 Nix profile 应用（含共享 `/nix` 软链解析与 PNG/SVG 图标缓存），支持**固定到桌面**、防 Android 14+ BAL 冷启动过渡页、单实例重复启动唤起已有窗口、按应用缩放与启动参数/环境变量定制，以及集中日志查看（应用 / Wayland / 事件）与独立离线终端。
 - **零 `libc` 单翻译单元引擎**：[lkernel.c](lkernel.c) 通过 `#include` 汇总 [lkernel_sysv.c](lkernel_sysv.c)、[lkernel_elf.c](lkernel_elf.c)、[lkernel_dispatch.c](lkernel_dispatch.c)（合计约 4,389 行），编译为零 `libc` 依赖的 freestanding `static-pie`（无重定位、无 `PT_INTERP`），无需外部 tracer 进程。
 - **无根 Wayland / Xwayland GUI + 音频 + Portal + GPU 硬件加速**：
   - 内置零第三方依赖的纯 C Wayland 合成器（多实例共享，支持 `wl_shm` 未 seal 缓冲 `SIGBUS` 防护），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务 `WaylandActivity`（遵循系统分屏/浮窗/最近任务并同步应用图标）；支持 `xdg_wm_base` v3（`xdg_popup` 重定位、非抢焦 `PopupWindow`，切后台保留未 grab 对话框且点击遮挡弹窗可置顶，Android 13+ 为 grabbed 弹窗动态注册 `OnBackInvokedCallback`）、`xdg_activation_v1`、`wl_subcompositor`（子 `ASurfaceControl`）、`wl_data_device_manager` 与 `ext_data_control_manager_v1`（双向剪贴板）、`zwp_text_input_manager_v3`（中文 IME / 软键盘自动避让）、`wp_fractional_scale_v1`、`wp_viewporter`、原生 `wl_touch` 与无 `wl_touch` 客户端的触控转指针模拟、120/144 Hz 高刷请求。
   - **内置无根 Xwayland 与 X11 中文输入桥**：图形运行底座自动安装 `xwayland-satellite` 与 `Xwayland`，启动实例时自动拉起（`-glamor none -nolisten tcp`）并注入 `DISPLAY`（同时设置 `_JAVA_AWT_WM_NONREPARENTING=1`）；宿主侧 [X11ImeBridge.java](app/java/today/honkai/lgd/X11ImeBridge.java) 通过 Xwayland Unix socket 动态映射空闲非修饰 keycode 为 Unicode keysym（附带 `XkbNewKeyboardNotify` 与 `XTEST` 按键注入），使 WPS / Ghidra 等 X11 应用也可在手动弹出软键盘时输入中文与 Unicode 文本。
   - **免 Root GPU 加速**：高通 Adreno KGSL **Mesa Turnip（Vulkan 1.4）+ Zink（OpenGL 4.6 / GLES 3.2）** 零拷贝渲染（`zwp_linux_dmabuf_v1` + UBWC + 异步 `sync_fd` + `ASurfaceControl`）。
   - **音频与桌面 Portal**：内置 PulseAudio 原生 TCP（v21）→ AAudio 播放桥（[pabridge.c](app/jni/pabridge.c)），以及按实例按需启动的 `dbus-daemon` + 极简 `xdg-desktop-portal`（`OpenURI` / `FileChooser` / `Settings` 浅深色跟随，[PortalBridge.java](app/java/today/honkai/lgd/PortalBridge.java)）。
-- **超轻量双架构 APK**：免 Gradle 构建（纯 Java 11 + `aapt2` 原生矢量图标，零 AndroidX/Compose 依赖）；可选通过 `TURNIP_ANDROID_SO` 打包宿主 Turnip 驱动（不传则静默降级为纯 `wl_shm` + `ASurfaceControl`）。
+- **超轻量双架构 APK**：免 Gradle 构建（纯 Java 11 + `aapt2` 原生矢量图标，零 AndroidX/Compose 依赖）；`arm64-v8a` 固定打包 ~5.5 KB `libhardware.so` 占位，支持运行时动态下载/导入宿主 Turnip（可选通过 `TURNIP_ANDROID_SO` 预置内置兜底；未配置时静默降级为纯 `wl_shm` + `ASurfaceControl`）。
 
 > 说明：当前仓库目录名为 `wmdroid`，Android 应用包名为 **`today.honkai.lgd`**（显示名 **`LGD`**，全称 *Linux Gui on anDroid*）。此前旧包名 `dev.archdroid` 的数据目录相互独立，不会自动覆盖。当前仅展示与创建 Nix 实例，原有 `instances.json` 中的非 Nix 条目及磁盘 rootfs 会保留不动；旧版 `files/distros/nix/nix` 会在启动时自动无损迁移至共享目录 `files/nix`。
 
@@ -19,7 +19,7 @@
 ## 架构
 
 ```text
-MainActivity / InstanceDetailActivity / StoreActivity / SourcesActivity / MirrorsActivity / ConfigEditorActivity / ShortcutLaunchActivity / TerminalActivity (离线 xterm.js 5.5.0)
+MainActivity / InstanceDetailActivity / StoreActivity / SourcesActivity / MirrorsActivity / TurnipActivity / ConfigEditorActivity / ShortcutLaunchActivity / TerminalActivity (离线 xterm.js 5.5.0)
         │  http://127.0.0.1:<随机端口> + WebSocket (随机 128-bit token)
         ▼
 LinuxService (specialUse 前台服务)
@@ -67,10 +67,10 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
 | [app/jni/pabridge.c](app/jni/pabridge.c) | PulseAudio 原生 TCP（v21）到 Android AAudio 音频播放桥 |
 | [app/jni/wlbridge_priv.h](app/jni/wlbridge_priv.h) / [wlbridge.c](app/jni/wlbridge.c) | Wayland 服务端公共结构体、全局状态、事件循环、SHM/wire 辅助（含 `wl_shm` `SIGBUS` 防护）与最小密封 XKB keymap |
 | [app/jni/wl_shell.c](app/jni/wl_shell.c) / [wl_seat.c](app/jni/wl_seat.c) / [wl_dispatch.c](app/jni/wl_dispatch.c) / [wl_jni.c](app/jni/wl_jni.c) | 窗口/popup/subsurface 布局、剪贴板/`text-input-v3`/键鼠焦点、协议分发与 JNI 导出（支持 `wl_compositor` v4、`wl_shm`、`xdg_wm_base` v3、`xdg_activation_v1` v1、`wl_subcompositor` v1、`wl_data_device_manager` v3、`ext_data_control_manager_v1` v1、`zwp_text_input_manager_v3` v1、`wl_seat` v5、`wl_output` v4、`zxdg_decoration_manager_v1` v1、`zwp_linux_dmabuf_v1` v3、`wp_fractional_scale_v1` v1、`wp_viewporter` v1） |
-| [app/jni/wlgpu.h](app/jni/wlgpu.h) / [wlgpu.c](app/jni/wlgpu.c) | 宿主 GPU 与 `ASurfaceControl` 图层呈现器：无 Turnip 时亦可在 API 29+ 上将 `wl_shm` 与 `wl_subsurface` 通过池化 `AHardwareBuffer` 直出 `ASurfaceControl`；加载 `libvulkan_freedreno.so`（HMI）后导入 `dma-buf`（`LINEAR` / 高通 `UBWC`），通过 4 缓冲 `AHardwareBuffer` 与异步 `sync_fd` 零 CPU 等待呈现 |
-| [app/jni/hwstub.c](app/jni/hwstub.c) | 极简 `libhardware.so` 占位（`hw_get_module` 返回 `-ENOENT`），仅在传入 `TURNIP_ANDROID_SO` 时打包，使宿主 Turnip 可在 `untrusted_app` 命名空间直接 `dlopen` |
+| [app/jni/wlgpu.h](app/jni/wlgpu.h) / [wlgpu.c](app/jni/wlgpu.c) | 宿主 GPU 与 `ASurfaceControl` 图层呈现器：无 Turnip 时亦可在 API 29+ 上将 `wl_shm` 与 `wl_subsurface` 通过池化 `AHardwareBuffer` 直出 `ASurfaceControl`；`wlgpu_init` 优先加载运行时导入的宿主 Turnip（失败回退 APK 内置 `libvulkan_freedreno.so`），导入 `dma-buf`（`LINEAR` / 高通 `UBWC`），通过 4 缓冲 `AHardwareBuffer` 与异步 `sync_fd` 零 CPU 等待呈现 |
+| [app/jni/hwstub.c](app/jni/hwstub.c) | 极简 `libhardware.so` 占位（`hw_get_module` 返回 `-ENOENT`），`arm64-v8a` 固定打包（约 5.5 KB），使内置或运行时导入的宿主 Turnip 均可在 `untrusted_app` 命名空间直接 `dlopen` |
 | [app/jni/zinkkopper.c](app/jni/zinkkopper.c) | ~13–14 KB 零 `DT_NEEDED` `LD_PRELOAD` 垫片（按需绑定至 `/run/user/0/libzinkkopper.so`）：在 `glibc` 客体无 `/dev/dri/renderD128` 且 `libEGL_mesa` 调用 `eglInitialize` 时返回 `LIBGL_ALWAYS_SOFTWARE=1`，避免 Mesa 清除 `Options.Zink` 回退到 `wl_shm` 读回；在 `musl` 客体（弱符号 `dlvsym == NULL`）通过 `dl_iterate_phdr` 透明透传 `dlsym`/`getenv`，可安全全局导出 |
-| [app/java/today/honkai/lgd/](app/java/today/honkai/lgd/) | Android 应用层：`MainActivity`、`InstanceDetailActivity`、`StoreActivity` / `SourcesActivity` / `NixStoreRepo` / `NixStoreLogic`（图形化 Nix 软件商店与独立软件源管理页：单 `rev` 锁定、统一自定义 Flake 源与可选关联全局额外二进制缓存、`brotli -dc` / HTTP JSON 流式索引裁剪与 `nix search --json` 去重、缓存校验、`--max-jobs 0` 默认零编译装卸、`unfree` 与本地构建白名单及 GC）、`MirrorsActivity` / `MirrorLogic`（镜像源、额外二进制缓存、`flake.nix` 模板状态与 Turnip ELF 校验）、`ConfigEditorActivity`、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，支持单实例唤起已有窗口，仅接受 `instanceId` + `appKey`）、`TerminalActivity`、`LogActivity`、`LinuxService`（多实例 `specialUse` 前台服务与 `XwaylandSession`）、`WaylandServer` / `WaylandActivity` / `X11ImeBridge`（Xwayland X11 Unicode/中文输入桥）、`PulseServer`、`PortalBridge` / `PortalActivity` / `DbusCodec`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`PtyBridge`、`UiKit`、`TermServer`、`TarGzExtractor` |
+| [app/java/today/honkai/lgd/](app/java/today/honkai/lgd/) | Android 应用层：`MainActivity`、`InstanceDetailActivity`、`StoreActivity` / `SourcesActivity` / `NixStoreRepo` / `NixStoreLogic`（图形化 Nix 软件商店与独立软件源管理页：单 `rev` 锁定、统一自定义 Flake 源与可选关联全局额外二进制缓存、`brotli -dc` / HTTP JSON 流式索引裁剪与 `nix search --json` 去重、缓存校验、`--max-jobs 0` 默认零编译装卸、`unfree` 与本地构建白名单及 GC）、`MirrorsActivity` / `MirrorLogic`（镜像源、额外二进制缓存、`flake.nix` 模板状态、双侧 Turnip ELF 校验与发布包分类）、`TurnipActivity`（宿主/客体 Turnip 在线下载更新、`.so`/`.zip` 导入与熔断管理）、`ConfigEditorActivity`、`ShortcutLaunchActivity`（防 BAL 冷启动与桌面快捷方式入口，支持单实例唤起已有窗口、失败日志滚动定位末尾，仅接受 `instanceId` + `appKey`）、`TerminalActivity`、`LogActivity`、`LinuxService`（多实例 `specialUse` 前台服务与 `XwaylandSession`）、`WaylandServer` / `WaylandActivity` / `X11ImeBridge`（Xwayland X11 Unicode/中文输入桥）、`PulseServer`、`PortalBridge` / `PortalActivity` / `DbusCodec`、`Instance` / `InstanceStore`、`Distro`、`AppCatalog` / `DesktopLogic`、`AppLogStore`、`PtyBridge`、`UiKit`、`TermServer`、`TarGzExtractor` |
 | [app/res/](app/res/) | 免 Gradle 原生资源：自适应启动图标、矢量图标与浅色/深色主题样式 |
 | [app/test/](app/test/) | 宿主机纯 Java 自测：[DesktopLogicTest.java](app/test/DesktopLogicTest.java)（`.desktop` 解析、软链防越界/防环、启动脚本/窗口匹配、X11 keysym 与 wire 报文编码）、[DbusCodecTest.java](app/test/DbusCodecTest.java)（D-Bus 编解码）、[MirrorLogicTest.java](app/test/MirrorLogicTest.java)（Nix 镜像优先级与频道 URL、`nix.conf`、额外二进制缓存、D-Bus 去自引用、GZIP 魔数、共享 `/nix` 路径映射、底座安装命令、`flake.nix` 模板状态判定与客体 Turnip ELF 校验）、[NixStoreLogicTest.java](app/test/NixStoreLogicTest.java)（单 `rev` 锁定与 `narHash` 编码、流式 `packages.json`/NUR/`nix search` 裁剪与结构化 `meta.platforms` 匹配、TSV 5 级搜索、`dry-run` 与命令构建、自定义源与 `sources`/`manifest`/`installed` JSON 往返与合并） |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `nixos-unstable` `39b5f66b` 的 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
@@ -138,7 +138,7 @@ make test
 make android-bins
 
 # 3. 打包并签名双架构 APK（产出 build/lgd.apk，首次会自动生成 ~/.android/debug.keystore）
-#    可选传入 TURNIP_ANDROID_SO=/path/to/libvulkan_freedreno.so 打包宿主 Turnip 驱动（不传仅含极简 wl_shm 路径）
+#    可选传入 TURNIP_ANDROID_SO=/path/to/libvulkan_freedreno.so 预置内置宿主 Turnip（不传约 1.1 MB，可在应用内下载或导入）
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
   JAVA_HOME=/path/to/jdk-21 \
@@ -185,17 +185,16 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 Android `untrusted_app` 沙盒无法访问 `/dev/dri/renderD128`，但可直接读写 `/dev/kgsl-3d0`。因为 Android 16 系统 `vulkan.adreno.so` 运行时未暴露 `VK_EXT_external_memory_dma_buf`，本仓库采用**双侧 Mesa Turnip** 方案（仓库不提交第三方驱动二进制）：
 
-1. **下载驱动**（以 [The412Banner/Banners-Turnip](https://github.com/The412Banner/Banners-Turnip/releases) 为例；Adreno 830 / 骁龙 8 Elite 选 `A8xx`，Adreno 6xx/7xx 选对应构建）：
-   - **宿主 Android（Bionic）**：`Turnip-*-A8xx.zip` → 解压出 `libvulkan_freedreno.so`（不选 `*-Wayland.zip`）。
-   - **客体 Linux（glibc ≥ 2.38，供 `nixpkgs` 图形底座自动 `autoPatchelf` 修补）**：`Turnip-*-A8xx-Linux.zip` → 解压出 `libvulkan_freedreno.so`。
-2. **构建含宿主 Turnip 的 APK**：
+1. **应用内在线下载 / 更新或自定义导入（推荐）**：在 **设置 → 默认配置 → 宿主 Turnip 驱动（Android） / 客体 Turnip 驱动（共享）** 或单实例 **实例设置 → 客体 Turnip 驱动（此实例）** 进入独立驱动管理页（[TurnipActivity.java](app/java/today/honkai/lgd/TurnipActivity.java)）：
+   - **在线源**：直接拉取 [The412Banner/Banners-Turnip](https://github.com/The412Banner/Banners-Turnip/releases)（Mesa `main` 自动构建，未经真机逐一测试），按当前侧自动过滤匹配包（宿主为 Android Bionic `Turnip-*.zip`，客体为 Linux glibc `Turnip-*-Linux.zip`，已排除 `*-Wayland.zip` 与调试符号），支持按变体筛选（如 `Standard` 对应 Adreno 6xx/7xx、`A8xx` 对应 Adreno 8xx / 骁龙 8 Elite、`Banners-AIO` 等）、10 分钟双侧共享缓存、同变体更新检测、可取消下载（遵循实例/全局代理与系统代理）及 SHA-256 校验。
+   - **自定义导入**：通过系统文件选择器直接选择本地 **`.so` 或 `.zip`**（自动按魔数识别并读取 `meta.json` 解压），统一校验 `aarch64` `ET_DYN` 并拦截 Bionic / glibc 互选误导入。
+   - **宿主加载与熔断**：写入 `files/turnip-host/libvulkan_freedreno.so`（`0444`），优先于 APK 内置驱动；每次 `dlopen` / 初始化前同步落盘 `pending` 标记，若加载失败或原生崩溃，下次启动自动熔断并回退（可在驱动管理页重置熔断或移除）。
+   - **客体生效**：共享写入 `files/turnip/libvulkan_freedreno.so`，单实例写入 `/opt/turnip/libvulkan_freedreno.so`（亦支持手动放置 `/opt/turnip/freedreno_icd.aarch64.json`）。导入、更新或移除后在实例菜单点击 **「更新/修复图形底座」**（或新建实例），`flake.nix` 会自动以 `stdenvNoCC` + `autoPatchelfHook` 修补依赖并生成 `/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json`（与 `mesa` 合并）。
+2. **可选预置内置宿主 Turnip 构建 APK**（作为无导入驱动或熔断时的兜底）：
    ```bash
    make apk TURNIP_ANDROID_SO=/path/to/android/libvulkan_freedreno.so
    adb install -r build/lgd.apk
    ```
-3. **导入客体 Turnip 驱动**（可选；`aarch64-linux` 未放置时底座仅含 `mesa`）：
-   - **免 Root UI 导入**：在 **设置 → 默认配置 → 客体 Turnip 驱动（共享）**（写入 `files/turnip/libvulkan_freedreno.so`，所有未独享配置的实例共享）或单实例 **实例设置 → 客体 Turnip 驱动（此实例）**（写入 `/opt/turnip/libvulkan_freedreno.so`）通过系统文件选择器选择解压出的 `.so`（自动校验 `aarch64` `ET_DYN` 并拦截误选的 Android Bionic 宿主版）；亦支持手动在实例内放 `/opt/turnip/freedreno_icd.aarch64.json`。
-   - 导入或移除后按提示（或在实例菜单）点击 **「更新/修复图形底座」**（或新建实例），`flake.nix` 会自动以 `stdenvNoCC` + `autoPatchelfHook` 修补依赖并生成 `/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json`（与 `mesa` 合并）。
 
 ### Zink（OpenGL 4.6 / GLES 3.2 硬件加速）
 

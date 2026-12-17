@@ -328,6 +328,12 @@ final class MirrorLogic {
         return head != null && len >= 2 && (head[0] & 0xff) == 0x1f && (head[1] & 0xff) == 0x8b;
     }
 
+    static boolean isZipHeader(byte[] head, int len) {
+        return head != null && len >= 4 && head[0] == 'P' && head[1] == 'K'
+            && (head[2] == 3 || head[2] == 5 || head[2] == 7)
+            && (head[3] == 4 || head[3] == 6 || head[3] == 8);
+    }
+
     static String mapGuestNixSubpath(String vpath) {
         if ("/nix".equals(vpath)) return "";
         if (vpath != null && vpath.startsWith("/nix/")) return vpath.substring(5);
@@ -420,32 +426,160 @@ final class MirrorLogic {
         return slash >= 0 ? vpath.substring(slash + 1) : vpath;
     }
 
+    static final String TURNIP_DEFAULT_REPO = "The412Banner/Banners-Turnip";
+    static final String TURNIP_RELEASES_URL =
+        "https://api.github.com/repos/" + TURNIP_DEFAULT_REPO + "/releases?per_page=12";
     static final int TURNIP_PROBE_BYTES = 1024 * 1024;
+    static final long TURNIP_MAX_BYTES = 64L * 1024 * 1024;
+
+    private static final List<String> TURNIP_VARIANT_ORDER = Arrays.asList(
+        "Standard", "A8xx", "Banners-AIO", "8G2-OneUI", "710-720-Test");
+
+    /**
+     * Classifies a Banners-Turnip GitHub release asset for the requested side (host Android Bionic vs
+     * guest Linux glibc). Returns the variant name (e.g. "Standard", "A8xx"), or null if unrelated.
+     */
+    static String classifyTurnipVariant(String assetName, String tagName, boolean host) {
+        if (assetName == null || assetName.isEmpty()) return null;
+        String lower = assetName.toLowerCase(Locale.US);
+        if (!lower.startsWith("turnip") || !lower.endsWith(".zip")) return null;
+        if (lower.endsWith("-wayland.zip")) return null;
+        boolean isLinux = lower.endsWith("-linux.zip");
+        if (host == isLinux) return null;
+        String stem = assetName.substring(0, assetName.length() - (isLinux ? 10 : 4));
+        String stemLower = stem.toLowerCase(Locale.US);
+        String prefix = (tagName != null && !tagName.isEmpty()) ? ("turnip-" + tagName.toLowerCase(Locale.US)) : "";
+        String rest;
+        if (!prefix.isEmpty() && stemLower.startsWith(prefix)
+            && (stem.length() == prefix.length() || stem.charAt(prefix.length()) == '-' || stem.charAt(prefix.length()) == '_')) {
+            rest = stem.substring(prefix.length());
+        } else if (stemLower.startsWith("turnip-") || stemLower.startsWith("turnip_")) {
+            rest = stem.substring(7);
+        } else {
+            rest = stem;
+        }
+        while (rest.startsWith("-") || rest.startsWith("_")) rest = rest.substring(1);
+        return rest.isEmpty() ? "Standard" : rest;
+    }
+
+    static int turnipVariantRank(String variant) {
+        int idx = TURNIP_VARIANT_ORDER.indexOf(variant);
+        return idx >= 0 ? idx : TURNIP_VARIANT_ORDER.size();
+    }
+
+    static String turnipVariantDesc(String variant) {
+        if ("Standard".equals(variant)) return "Adreno 6xx / 7xx（骁龙 8 Gen 3 及更早）";
+        if ("A8xx".equals(variant)) return "Adreno 8xx（骁龙 8 Elite 等，实验性）";
+        if ("Banners-AIO".equals(variant)) return "全系 Adreno 合并版";
+        if ("8G2-OneUI".equals(variant)) return "骁龙 8 Gen 2 One UI 闪烁修复";
+        if ("710-720-Test".equals(variant)) return "Adreno 710 / 720 / 722（实验性）";
+        return "其他变体";
+    }
+
+    static String normalizeSha256Digest(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (s.startsWith("sha256:")) s = s.substring(7);
+        if (s.length() != 64) return "";
+        for (int i = 0; i < 64; i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!hex) return "";
+        }
+        return s;
+    }
+
+    /** Picks the Vulkan driver .so entry from a Turnip zip archive, rejecting unsafe paths. */
+    static String chooseTurnipZipEntry(List<String> entries, String metaLibraryName) {
+        if (entries == null || entries.isEmpty()) return null;
+        String wantBase = (metaLibraryName != null && metaLibraryName.toLowerCase(Locale.US).endsWith(".so"))
+            ? baseName(metaLibraryName.replace('\\', '/')) : "";
+        String byMeta = null, byExact = null, byHint = null, onlySo = null;
+        int soCount = 0;
+        for (String raw : entries) {
+            if (raw == null || raw.isEmpty() || raw.endsWith("/") || raw.indexOf('\0') >= 0) continue;
+            String norm = raw.replace('\\', '/');
+            if (norm.startsWith("/") || norm.equals("..") || norm.startsWith("../")
+                || norm.endsWith("/..") || norm.contains("/../")) continue;
+            String base = baseName(norm);
+            String bl = base.toLowerCase(Locale.US);
+            if (!bl.endsWith(".so")) continue;
+            soCount++;
+            if (onlySo == null) onlySo = raw;
+            if (!wantBase.isEmpty() && base.equals(wantBase) && byMeta == null) byMeta = raw;
+            if ("libvulkan_freedreno.so".equals(bl) && byExact == null) byExact = raw;
+            if ((bl.contains("freedreno") || bl.contains("turnip") || bl.contains("vulkan")) && byHint == null) {
+                byHint = raw;
+            }
+        }
+        if (byMeta != null) return byMeta;
+        if (byExact != null) return byExact;
+        if (byHint != null) return byHint;
+        return soCount == 1 ? onlySo : null;
+    }
+
+    static String pickTurnipUpdateTag(String installedRepo, String installedTag, String installedVariant,
+                                      String latestTag, List<String> latestVariants) {
+        if (!TURNIP_DEFAULT_REPO.equals(installedRepo)) return "";
+        if (installedTag == null || installedTag.isEmpty() || latestTag == null || latestTag.isEmpty()) return "";
+        if (installedTag.equals(latestTag)) return "";
+        if (installedVariant != null && !installedVariant.isEmpty()
+            && (latestVariants == null || !latestVariants.contains(installedVariant))) {
+            return "";
+        }
+        return latestTag;
+    }
 
     /* shortcut: scans up to 1 MiB for NUL-delimited .dynstr names instead of parsing PT_DYNAMIC,
-       and requires EM_AARCH64 since app/assets/nix/flake.nix only packages Turnip on aarch64-linux. */
-    static String validateGuestTurnipElf(byte[] head, int len) {
-        int n = head == null ? 0 : Math.min(len, head.length);
+       and requires EM_AARCH64 since LGD only supports Turnip on ARM64 Adreno. */
+    private static String validateAarch64SoHeader(byte[] head, int n, String archHint) {
         if (n < 64 || head[0] != 0x7f || head[1] != 'E' || head[2] != 'L' || head[3] != 'F') {
-            return "不是有效的 ELF 共享库（请先从 .zip 解压出 .so 文件）";
+            return "不是有效的 ELF 共享库（支持 .so 或 Turnip .zip 驱动包）";
         }
         if (head[4] != 2 || head[5] != 1) {
-            return "仅支持 64 位小端 ELF 共享库（aarch64-linux）";
+            return "仅支持 64 位小端 ELF 共享库（" + archHint + "）";
         }
-        int eType = (head[16] & 0xff) | ((head[17] & 0xff) << 8);
-        int eMachine = (head[18] & 0xff) | ((head[19] & 0xff) << 8);
+        int eType = readLe16(head, 16);
+        int eMachine = readLe16(head, 18);
         if (eType != 3) {
             return "所选 ELF 不是动态共享库（ET_DYN .so）";
         }
         if (eMachine != 183) {
-            return "客体 Turnip 仅支持 ARM64（aarch64-linux），所选文件架构不匹配";
+            return "Turnip 仅支持 ARM64（" + archHint + "），所选文件架构不匹配";
         }
-        boolean hasBionic = containsDynstr(head, n, "liblog.so")
+        return null;
+    }
+
+    private static boolean hasBionicDynstr(byte[] head, int n) {
+        return containsDynstr(head, n, "liblog.so")
             || containsDynstr(head, n, "libandroid.so")
             || containsDynstr(head, n, "libnativewindow.so")
             || (containsDynstr(head, n, "libc.so") && !containsDynstr(head, n, "libc.so.6"));
-        if (hasBionic) {
+    }
+
+    static String validateGuestTurnipElf(byte[] head, int len) {
+        int n = head == null ? 0 : Math.min(len, head.length);
+        String hdrErr = validateAarch64SoHeader(head, n, "aarch64-linux");
+        if (hdrErr != null) return hdrErr;
+        if (hasBionicDynstr(head, n)) {
             return "检测到这可能是 Android 宿主版 Turnip 驱动，客体请导入 Linux glibc 版（*-Linux.zip）";
+        }
+        return null;
+    }
+
+    static String validateHostTurnipElf(byte[] head, int len) {
+        int n = head == null ? 0 : Math.min(len, head.length);
+        String hdrErr = validateAarch64SoHeader(head, n, "arm64-v8a Android");
+        if (hdrErr != null) return hdrErr;
+        if (containsDynstr(head, n, "libc.so.6") && !containsDynstr(head, n, "liblog.so")
+                && !containsDynstr(head, n, "libnativewindow.so")) {
+            return "检测到这可能是 Linux glibc 版 Turnip 驱动，宿主请导入 Android Bionic 版（*-Android.zip / AdrenoTools .zip 解压的 .so）";
+        }
+        if (!hasBionicDynstr(head, n)) {
+            return "未检测到 Android Bionic 依赖（libc.so / liblog.so），请确认选择的是 Android 宿主版 Turnip .so";
+        }
+        if (!containsDynstr(head, n, "HMI") && !containsDynstr(head, n, "vk_icdGetInstanceProcAddr")) {
+            return "未检测到 Vulkan 驱动入口符号（HMI / vk_icdGetInstanceProcAddr），请确认选择的是 libvulkan_freedreno.so";
         }
         return null;
     }

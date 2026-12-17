@@ -64,8 +64,8 @@ android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/x86_64/libzinkkopper.so
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so
 	@if [ -n "$(TURNIP_ANDROID_SO)" ]; then \
-		"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so; \
 		cp "$(TURNIP_ANDROID_SO)" build/jni/arm64-v8a/libvulkan_freedreno.so; \
 	fi
 	@ls -lh build/jni/*/*.so
