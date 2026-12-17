@@ -1069,13 +1069,14 @@ static void install_seccomp_and_sigsys(void) {
         __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_sigaltstack,
         __NR_shmget, __NR_shmat, __NR_shmdt, __NR_shmctl,
         __NR_semget, __NR_semop, __NR_semtimedop, __NR_semctl,
+        /* Trap cold cred setters even without --fake-root so Android Zygote seccomp cannot reject no-op setgid(getgid()). */
+        __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
+        __NR_setresuid, __NR_setresgid, __NR_setgroups,
     };
     static const uint32_t fake_root_trapped[] = {
         __NR_fstat, __NR_fchown, __NR_sendmsg,
         __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
-        __NR_getresuid, __NR_getresgid,
-        __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
-        __NR_setresuid, __NR_setresgid, __NR_getgroups, __NR_setgroups,
+        __NR_getresuid, __NR_getresgid, __NR_getgroups,
     };
 
     uint32_t list[128];
@@ -1382,6 +1383,10 @@ void c_main(unsigned long *init_sp) {
 
     g_real_uid = (uint32_t)sc0(__NR_getuid);
     g_real_gid = (uint32_t)sc0(__NR_getgid);
+    if (!g_fake_root) {
+        g_ruid = g_euid = g_suid = g_fsuid = g_real_uid;
+        g_rgid = g_egid = g_sgid = g_fsgid = g_real_gid;
+    }
     g_host_img_lo = page_down((uintptr_t)__executable_start);
     g_host_img_hi = page_up((uintptr_t)_end);
     g_host_text_lo = page_down((uintptr_t)__executable_start);

@@ -1664,10 +1664,9 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         break;
     case __NR_setuid:
     case __NR_setgid: {
-        if (!g_fake_root) { ret = sc1(nr, a1); break; }
         uint32_t v = (uint32_t)a1;
         if (v == (uint32_t)-1) { ret = -EINVAL; break; }
-        int priv = (g_euid == 0);
+        int priv = g_fake_root && (g_euid == 0);
         uint32_t *r = (nr == __NR_setuid) ? &g_ruid : &g_rgid;
         uint32_t *e = (nr == __NR_setuid) ? &g_euid : &g_egid;
         uint32_t *s = (nr == __NR_setuid) ? &g_suid : &g_sgid;
@@ -1679,14 +1678,14 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
     }
     case __NR_setreuid:
     case __NR_setregid: {
-        if (!g_fake_root) { ret = sc2(nr, a1, a2); break; }
         const uint32_t NO = (uint32_t)-1;
         uint32_t rv = (uint32_t)a1, ev = (uint32_t)a2;
         uint32_t *r = (nr == __NR_setreuid) ? &g_ruid : &g_rgid;
         uint32_t *e = (nr == __NR_setreuid) ? &g_euid : &g_egid;
         uint32_t *s = (nr == __NR_setreuid) ? &g_suid : &g_sgid;
         uint32_t *fs = (nr == __NR_setreuid) ? &g_fsuid : &g_fsgid;
-        if (g_euid != 0 && ((rv != NO && rv != *r && rv != *e) || (ev != NO && ev != *r && ev != *e && ev != *s))) {
+        int priv = g_fake_root && (g_euid == 0);
+        if (!priv && ((rv != NO && rv != *r && rv != *e) || (ev != NO && ev != *r && ev != *e && ev != *s))) {
             ret = -EPERM;
         } else {
             uint32_t old_r = *r;
@@ -1699,14 +1698,12 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         break;
     }
     case __NR_setresuid:
-        ret = g_fake_root
-            ? vcred_setres(g_euid == 0, &g_ruid, &g_euid, &g_suid, &g_fsuid, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3)
-            : sc3(nr, a1, a2, a3);
+        ret = vcred_setres(g_fake_root && g_euid == 0, &g_ruid, &g_euid, &g_suid, &g_fsuid,
+                           (uint32_t)a1, (uint32_t)a2, (uint32_t)a3);
         break;
     case __NR_setresgid:
-        ret = g_fake_root
-            ? vcred_setres(g_euid == 0, &g_rgid, &g_egid, &g_sgid, &g_fsgid, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3)
-            : sc3(nr, a1, a2, a3);
+        ret = vcred_setres(g_fake_root && g_euid == 0, &g_rgid, &g_egid, &g_sgid, &g_fsgid,
+                           (uint32_t)a1, (uint32_t)a2, (uint32_t)a3);
         break;
     case __NR_getgroups:
         if (!g_fake_root) {
@@ -1721,9 +1718,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         }
         break;
     case __NR_setgroups:
-        if (!g_fake_root) {
-            ret = sc2(nr, a1, a2);
-        } else if (g_euid != 0) {
+        if (!g_fake_root || g_euid != 0) {
             ret = -EPERM;
         } else if ((size_t)a1 > MAX_VGROUPS) {
             ret = -EINVAL;
@@ -1736,15 +1731,15 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 #ifdef __NR_setfsuid
     case __NR_setfsuid:
     case __NR_setfsgid:
-        if (!g_fake_root) { ret = -ENOSYS; break; }
         {
             uint32_t v = (uint32_t)a1;
             uint32_t *fs = (nr == __NR_setfsuid) ? &g_fsuid : &g_fsgid;
             uint32_t *r = (nr == __NR_setfsuid) ? &g_ruid : &g_rgid;
             uint32_t *e = (nr == __NR_setfsuid) ? &g_euid : &g_egid;
             uint32_t *s = (nr == __NR_setfsuid) ? &g_suid : &g_sgid;
+            int priv = g_fake_root && (g_euid == 0);
             ret = (long)*fs;
-            if (v != (uint32_t)-1 && (g_euid == 0 || v == *r || v == *e || v == *s || v == *fs)) *fs = v;
+            if (v != (uint32_t)-1 && (priv || v == *r || v == *e || v == *s || v == *fs)) *fs = v;
         }
         break;
 #endif

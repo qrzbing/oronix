@@ -34,7 +34,7 @@ LinuxService (specialUse 前台服务)
         └─► JNI (libptybridge.so) + PTY/管道 + -b <files>/nix:/nix + -b <cache>/rt/<id>:/run/user/0 (+ wayland-0/pulse-cookie)
         ▼
 liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执行文件)
-  ├─ 用户态 ELF64 加载器：映射主程序与 PT_INTERP、解析 #! shebang、同进程替换镜像
+  ├─ 用户态 ELF64 加载器：映射主程序（PIE 4 GiB 低地址 hint）与 PT_INTERP、解析 #! shebang、同进程替换镜像
   ├─ 2 MiB 宿主保留区 (g_host_arena)：256 KiB SIGSYS altstack + 256 KiB EXECSTACK + 1.5 MiB staging
   ├─ 反向 PC 区间 seccomp-bpf (SECCOMP_RET_TRAP → SIGSYS)
   │    ├─ 引擎自身 .text 区间内发出的 syscall 全部直通
@@ -45,7 +45,7 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
   ├─ 虚拟根与绑定挂载：符号链接环检测 (上限 40)、-b host[:guest] (最多 16 条)、
   │    /proc /sys /dev 透传（/dev/shm 落在 rootfs 内）、AF_UNIX sun_path[108] 超长路径经 /proc/self/fd 绕过
   ├─ 虚拟凭据 (默认 fake-root=0，可用 --no-fake-root 关闭)：跟踪 r/e/s/fs UID/GID 与附加组、
-  │    更新 auxv AT_*ID、SO_PEERCRED 伪装为 0
+  │    更新 auxv AT_*ID、SO_PEERCRED 伪装为 0；非 root 下仍在进程内按 POSIX 校验凭据设置 syscall，避免撞 Zygote seccomp
   └─ Android 沙盒兼容：多线程 execve 清理同组线程 (dethread_siblings)、TCGETS2 → TCGETS 回退、
        linkat 被拒回退复制、/proc/self/ns 遇 EACCES 回退 /dev/null、/dev/pts/* chmod 遇 EACCES 返回 0、
        Zygote seccomp 拦截转发 (accept → accept4、x86_64 pause → ppoll，静默 io_uring / fanotify)、

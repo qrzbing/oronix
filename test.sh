@@ -177,6 +177,17 @@ int main(int argc, char **argv) {
             assert(ufd >= 0 && fstat(ufd, &ust) == 0 && ust.st_uid == geteuid());
             close(ufd);
             assert(chroot("/") == -1 && errno == EPERM);
+            /* No-op cred setters must succeed (Android Zygote seccomp traps setgid/setuid); escalation stays EPERM. */
+            assert(setgid(getgid()) == 0 && setuid(getuid()) == 0);
+            assert(setresgid((gid_t)-1, getgid(), (gid_t)-1) == 0 && setresuid((uid_t)-1, getuid(), (uid_t)-1) == 0);
+            if (getuid() != 0) {
+                assert(setgid(0) == -1 && errno == EPERM);
+                assert(setuid(0) == -1 && errno == EPERM);
+            }
+            /* Main PIE image stays below top-down mmap/shared libraries in /proc/self/maps. */
+            void *probe = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            assert(probe != MAP_FAILED && (uintptr_t)&main < (uintptr_t)probe);
+            munmap(probe, 4096);
             /* Verify real chroot inside CLONE_NEWUSER resets virtual root when userns is available */
             pid_t up = fork();
             if (up == 0) {

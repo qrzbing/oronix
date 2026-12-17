@@ -20,7 +20,7 @@ static int pf_to_prot(uint32_t f) {
     return p;
 }
 
-static int load_elf_file(int fd, struct loaded_elf *out) {
+static int load_elf_file(int fd, struct loaded_elf *out, int is_main) {
     Elf64_Ehdr eh;
     if (pread_all(fd, &eh, sizeof(eh), 0) != (long)sizeof(eh)) return -ENOEXEC;
     if (eh.e_ident[EI_MAG0] != ELFMAG0 || eh.e_ident[EI_MAG1] != ELFMAG1 ||
@@ -59,7 +59,10 @@ static int load_elf_file(int fd, struct loaded_elf *out) {
     uintptr_t bias = 0;
     if (eh.e_type == ET_DYN) {
         size_t span = max_va - min_va;
-        long base = sc6(__NR_mmap, 0, (long)span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        /* Hint a low PIE base above the 4 GiB range so the main executable precedes top-down
+         * mmap/dlopen libraries in /proc/self/maps (even on 39-bit ARM64 with Chromium VA). */
+        uintptr_t hint = is_main ? (uintptr_t)0x100000000ULL : 0;
+        long base = sc6(__NR_mmap, (long)hint, (long)span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (base < 0 && base > -4096) return (int)base;
         bias = (uintptr_t)base - min_va;
     }
@@ -622,7 +625,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     }
 
     struct loaded_elf main_elf;
-    rc = load_elf_file(fd, &main_elf);
+    rc = load_elf_file(fd, &main_elf, 1);
     sc1(__NR_close, fd);
     if (rc < 0) {
         if (ifd >= 0) sc1(__NR_close, ifd);
@@ -634,7 +637,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
 
     if (ifd >= 0) {
         struct loaded_elf interp_elf;
-        rc = load_elf_file(ifd, &interp_elf);
+        rc = load_elf_file(ifd, &interp_elf, 0);
         sc1(__NR_close, ifd);
         if (rc < 0) return rc;
         entry = interp_elf.entry;
