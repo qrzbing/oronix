@@ -8,6 +8,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Layout;
+import android.text.method.ScrollingMovementMethod;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -168,6 +170,8 @@ public final class ShortcutLaunchActivity extends Activity {
         errorBox.setBackground(UiKit.roundRect(this, p.bg, 12f));
         errorBox.setPadding(dp(12), dp(10), dp(12), dp(10));
         errorBox.setMaxLines(10);
+        errorBox.setVerticalScrollBarEnabled(true);
+        errorBox.setMovementMethod(new ScrollingMovementMethod());
         errorBox.setVisibility(View.GONE);
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         elp.topMargin = dp(14);
@@ -214,6 +218,13 @@ public final class ShortcutLaunchActivity extends Activity {
         if (tail != null && !tail.isEmpty()) {
             errorBox.setText(tail);
             errorBox.setVisibility(View.VISIBLE);
+            errorBox.post(() -> {
+                Layout lay = errorBox.getLayout();
+                if (lay == null) return;
+                int over = lay.getLineTop(errorBox.getLineCount())
+                    - (errorBox.getHeight() - errorBox.getTotalPaddingTop() - errorBox.getTotalPaddingBottom());
+                if (over > 0) errorBox.scrollTo(0, over);
+            });
         }
         btnRow.removeAllViews();
         LinearLayout logBtn = UiKit.tonalButton(this, "查看日志", 0, p.accentSoft, p.accentText, p.accentPressed);

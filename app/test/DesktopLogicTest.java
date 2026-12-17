@@ -134,6 +134,31 @@ public final class DesktopLogicTest {
             && qqX11Env.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"),
             "electron x11 env skips wayland and honors compatSandbox=false");
 
+        /* 4a2. Paseo desktop routes Chromium flags via PASEO_ELECTRON_FLAGS instead of CLI argv */
+        check(DesktopLogic.matchRecipe("paseo-desktop", "Paseo", "Paseo.desktop") == DesktopLogic.RECIPE_ELECTRON,
+            "paseo-desktop matches electron recipe");
+        check(DesktopLogic.matchRecipe("paseo", "", "paseo") == DesktopLogic.RECIPE_NONE,
+            "bare paseo CLI does not match electron recipe");
+        String paseoScript = DesktopLogic.buildLaunchScript(
+            "paseo-desktop", "paseo-desktop", "Paseo", "Paseo.desktop", "", false, true, true, "", "");
+        String paseoExec = DesktopLogic.extractExecLine(paseoScript, "");
+        check("paseo-desktop --no-sandbox".equals(paseoExec),
+            "paseo keeps only --no-sandbox on argv: " + paseoExec);
+        check(paseoScript.contains("export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$LGD_PASEO_FLAGS}\"")
+            && paseoScript.contains("--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3")
+            && paseoScript.contains("--use-gl=angle --use-angle=vulkan"),
+            "paseo exports Wayland/IME/ANGLE flags via PASEO_ELECTRON_FLAGS");
+        String paseoNoSb = DesktopLogic.buildLaunchScript(
+            "paseo", "paseo", "Paseo", "Paseo.desktop", DesktopLogic.RECIPE_ELECTRON, "", false, true, false, "", "");
+        check("paseo".equals(DesktopLogic.extractExecLine(paseoNoSb, "")),
+            "paseo without compatSandbox appends no argv");
+        String paseoX11 = DesktopLogic.buildLaunchScript(
+            "paseo-desktop", "paseo-desktop", "Paseo", "Paseo.desktop", "", false, true, true, "",
+            "PASEO_ELECTRON_FLAGS=--ozone-platform=x11\n");
+        check(!paseoX11.contains("LGD_PASEO_FLAGS")
+            && paseoX11.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"),
+            "paseo x11 env skips wayland/angle and strips zink");
+
         /* 4b. Zed recipe: ZED_ALLOW_ROOT only when fakeRoot, --foreground without duplication */
         String zedRoot = DesktopLogic.buildLaunchScript(
             "/opt/zed/bin/zed", "zed", "dev.zed.Zed", "dev.zed.Zed.desktop", "", true, true, true, "", "");

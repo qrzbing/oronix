@@ -668,7 +668,9 @@ public final class InstanceDetailActivity extends Activity {
 
         String recipeNote = app.recipe == DesktopLogic.RECIPE_FIREFOX ? "已匹配内置配方：Firefox（Wayland 与 Zink 硬件 WebRender；开启沙盒兼容时关闭 MOZ 内置沙盒）"
             : (app.recipe == DesktopLogic.RECIPE_ELECTRON ? ((app.recipeAutoDetected ? "已自动探测配方" : "已匹配内置配方")
-                + "：Electron/Chromium（Wayland/IME v3 与 ANGLE Vulkan；开启沙盒兼容时追加 --no-sandbox）")
+                + (DesktopLogic.isPaseoApp(app.execBase, app.wmClass, app.key)
+                    ? "：Paseo / Electron（经 PASEO_ELECTRON_FLAGS 传递 Wayland/ANGLE，避免触发 CLI 解析；开启沙盒兼容时追加 --no-sandbox）"
+                    : "：Electron/Chromium（Wayland/IME v3 与 ANGLE Vulkan；开启沙盒兼容时追加 --no-sandbox）"))
                 : (app.recipe == DesktopLogic.RECIPE_ZED ? "已匹配内置配方：Zed（伪 root 时注入 ZED_ALLOW_ROOT 并追加 --foreground）"
                     : (app.recipe == DesktopLogic.RECIPE_X11 ? "已匹配内置配方：纯 X11（走 Xwayland 并移除 Zink 与 libzinkkopper.so 预加载）"
                         : "原始命令：" + app.execClean)));

@@ -58,7 +58,7 @@ final class DesktopLogic {
         "code", "code-oss", "code-insiders", "codium", "vscodium", "cursor", "windsurf",
         "electron", "chromium", "google-chrome", "google-chrome-stable", "brave",
         "brave-browser", "obsidian", "discord", "slack", "element-desktop",
-        "signal-desktop", "spotify", "vesktop"
+        "signal-desktop", "spotify", "vesktop", "paseo-desktop"
     ));
     private static final Set<String> VSCODE_APPS = new HashSet<>(Arrays.asList(
         "code", "code-oss", "code-insiders", "codium", "vscodium", "cursor", "windsurf"
@@ -264,6 +264,19 @@ final class DesktopLogic {
         return last.startsWith("exec ") ? last.substring(5) : (fallback != null ? fallback : "");
     }
 
+    /** Paseo forwards unknown argv flags to its CLI parser; pass Chromium flags via PASEO_ELECTRON_FLAGS instead. */
+    static boolean isPaseoApp(String execBase, String wmClass, String key) {
+        String[] cands = {
+            execBase != null ? execBase.toLowerCase(Locale.US) : "",
+            wmClass != null ? wmClass.toLowerCase(Locale.US) : "",
+            key != null ? key.toLowerCase(Locale.US).replace(".desktop", "") : ""
+        };
+        for (String c : cands) {
+            if ("paseo".equals(c) || "paseo-desktop".equals(c)) return true;
+        }
+        return false;
+    }
+
     static int matchRecipe(String execBase, String wmClass, String key) {
         String[] cands = {
             execBase != null ? execBase.toLowerCase(Locale.US) : "",
@@ -427,22 +440,39 @@ final class DesktopLogic {
                 sb.append('\n');
             }
         } else if (recipe == RECIPE_ELECTRON) {
+            boolean paseo = isPaseoApp(execBase, wmClass, key);
+            String paseoEnv = paseo ? findEnvValue(extraEnv, "PASEO_ELECTRON_FLAGS") : null;
             boolean hasOzone = containsFlagOption(execClean, "--ozone-platform")
-                || containsFlagOption(extraArgs, "--ozone-platform");
+                || containsFlagOption(extraArgs, "--ozone-platform")
+                || containsFlagOption(paseoEnv, "--ozone-platform");
             electronX11 = hasFlagValue(execClean, "--ozone-platform", "x11")
                 || hasFlagValue(extraArgs, "--ozone-platform", "x11")
+                || hasFlagValue(paseoEnv, "--ozone-platform", "x11")
                 || "x11".equals(findEnvValue(extraEnv, "ELECTRON_OZONE_PLATFORM_HINT"));
+            boolean wantAngle = !electronX11
+                && !containsFlag(execClean, "--use-gl") && !containsFlag(extraArgs, "--use-gl") && !containsFlag(paseoEnv, "--use-gl")
+                && !containsFlag(execClean, "--use-angle") && !containsFlag(extraArgs, "--use-angle") && !containsFlag(paseoEnv, "--use-angle")
+                && !containsFlag(execClean, "--disable-gpu") && !containsFlag(extraArgs, "--disable-gpu") && !containsFlag(paseoEnv, "--disable-gpu");
+            StringBuilder flagDst = paseo ? new StringBuilder() : recipeArgs;
             if (!hasOzone && !electronX11) {
-                recipeArgs.append(" --ozone-platform=wayland --enable-wayland-ime");
-                if (!containsFlag(execClean, "--wayland-text-input-version") && !containsFlag(extraArgs, "--wayland-text-input-version")) {
-                    recipeArgs.append(" --wayland-text-input-version=3");
+                flagDst.append(" --ozone-platform=wayland --enable-wayland-ime");
+                if (!containsFlag(execClean, "--wayland-text-input-version")
+                    && !containsFlag(extraArgs, "--wayland-text-input-version")
+                    && !containsFlag(paseoEnv, "--wayland-text-input-version")) {
+                    flagDst.append(" --wayland-text-input-version=3");
                 }
             }
             /* Route ANGLE straight to Vulkan (Turnip) when an ICD is configured, skipping Mesa GLES->Zink */
-            if (!electronX11
-                && !containsFlag(execClean, "--use-gl") && !containsFlag(extraArgs, "--use-gl")
-                && !containsFlag(execClean, "--use-angle") && !containsFlag(extraArgs, "--use-angle")
-                && !containsFlag(execClean, "--disable-gpu") && !containsFlag(extraArgs, "--disable-gpu")) {
+            if (paseo) {
+                String baseFlags = flagDst.toString().trim();
+                if (!baseFlags.isEmpty() || wantAngle) {
+                    sb.append("LGD_PASEO_FLAGS=").append(shQuote(baseFlags)).append('\n');
+                    if (wantAngle) {
+                        sb.append("if [ -n \"${VK_DRIVER_FILES:-}\" ]; then LGD_PASEO_FLAGS=\"${LGD_PASEO_FLAGS:+$LGD_PASEO_FLAGS }--use-gl=angle --use-angle=vulkan\"; fi\n");
+                    }
+                    sb.append("if [ -n \"$LGD_PASEO_FLAGS\" ]; then export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$LGD_PASEO_FLAGS}\"; fi\n");
+                }
+            } else if (wantAngle) {
                 sb.append("LGD_GPU_ARGS=''\n");
                 sb.append("if [ -n \"${VK_DRIVER_FILES:-}\" ]; then LGD_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
                 recipeArgs.append(" $LGD_GPU_ARGS");
