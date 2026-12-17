@@ -19,6 +19,12 @@ final class DesktopLogic {
     static final int RECIPE_ZED = 3;
     static final int RECIPE_X11 = 4;
 
+    static final String RECIPE_KEY_NONE = "none";
+    static final String RECIPE_KEY_FIREFOX = "firefox";
+    static final String RECIPE_KEY_ELECTRON = "electron";
+    static final String RECIPE_KEY_ZED = "zed";
+    static final String RECIPE_KEY_X11 = "x11";
+
     static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
 
     static final String[] MOZ_SANDBOX_VARS = {
@@ -292,6 +298,24 @@ final class DesktopLogic {
         return RECIPE_NONE;
     }
 
+    static String normalizeRecipeOverride(String v) {
+        if (RECIPE_KEY_NONE.equals(v)) return RECIPE_KEY_NONE;
+        if (RECIPE_KEY_FIREFOX.equals(v)) return RECIPE_KEY_FIREFOX;
+        if (RECIPE_KEY_ELECTRON.equals(v)) return RECIPE_KEY_ELECTRON;
+        if (RECIPE_KEY_ZED.equals(v)) return RECIPE_KEY_ZED;
+        if (RECIPE_KEY_X11.equals(v)) return RECIPE_KEY_X11;
+        return "";
+    }
+
+    static int resolveRecipe(int detectedRecipe, String overrideKey) {
+        if (RECIPE_KEY_NONE.equals(overrideKey)) return RECIPE_NONE;
+        if (RECIPE_KEY_FIREFOX.equals(overrideKey)) return RECIPE_FIREFOX;
+        if (RECIPE_KEY_ELECTRON.equals(overrideKey)) return RECIPE_ELECTRON;
+        if (RECIPE_KEY_ZED.equals(overrideKey)) return RECIPE_ZED;
+        if (RECIPE_KEY_X11.equals(overrideKey)) return RECIPE_X11;
+        return detectedRecipe;
+    }
+
     /** Returns >0 (higher is better) when an existing window matches a launched app in the same instance. */
     static int matchWindowScore(String winInstId, String winAppKey, String winAppId,
                                 String instId, String appKey, String wmClass, String execBase) {
@@ -492,6 +516,14 @@ final class DesktopLogic {
             }
         }
 
+        if (recipe == RECIPE_X11) {
+            sb.append("export GDK_BACKEND='x11'\n");
+            sb.append("export QT_QPA_PLATFORM='xcb'\n");
+            sb.append("export MU_QT_QPA_PLATFORM='xcb'\n");
+            sb.append("export SDL_VIDEODRIVER='x11'\n");
+            sb.append("export MOZ_ENABLE_WAYLAND='0'\n");
+            sb.append("export ELECTRON_OZONE_PLATFORM_HINT='x11'\n");
+        }
         if (recipe == RECIPE_X11 || electronX11 || isForcedX11Env(extraEnv)) {
             /* Strip Wayland-only Zink/Kopper overrides before X11-only apps run on shm Xwayland */
             sb.append("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");

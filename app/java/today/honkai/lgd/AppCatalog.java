@@ -152,8 +152,8 @@ final class AppCatalog {
         return out;
     }
 
-    /* shortcut: skips makeBinaryWrapper ELF wrappers (still covered by ELECTRON_DISABLE_SANDBOX=1);
-     * add ELF inspection or a manual recipe picker only if needed. */
+    /* shortcut: skips makeBinaryWrapper ELF wrappers (still covered by ELECTRON_DISABLE_SANDBOX=1
+     * and the per-app manual recipe override); add ELF inspection only if needed. */
     private static boolean isElectronExecutable(File rootfs, String home, String execClean) {
         String cmd = DesktopLogic.extractExecCmd(execClean);
         if (rootfs == null || cmd.isEmpty()) return false;
@@ -313,8 +313,8 @@ final class AppCatalog {
         String extraArgs = ov != null ? ov.extraArgs : "";
         String extraEnv = ov != null ? ov.extraEnv : "";
         return DesktopLogic.buildLaunchScript(
-            app.execClean, app.execBase, app.wmClass, app.key, app.recipe, app.workDir,
-            inst.fakeRoot, glycin, sandbox, extraArgs, extraEnv);
+            app.execClean, app.execBase, app.wmClass, app.key, inst.effectiveAppRecipe(app.key, app.recipe),
+            app.workDir, inst.fakeRoot, glycin, sandbox, extraArgs, extraEnv);
     }
 
     static boolean pinShortcut(Context ctx, Instance inst, LinuxApp app, Bitmap iconBmp) {

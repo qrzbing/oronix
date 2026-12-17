@@ -350,6 +350,37 @@ public final class DesktopLogicTest {
         check(DesktopLogic.upsertIdEntry("", "user", 0, "user:x:0:0::/home/user:/bin/sh") == null, "rejects uid 0");
         check("user:x:10234:\n".equals(DesktopLogic.upsertIdEntry("", "user", 10234, "user:x:10234:")), "append on empty group");
 
+        /* 13. Per-app recipe override, forced X11 env, status bar mode, and cutout threshold */
+        check("none".equals(DesktopLogic.normalizeRecipeOverride("none"))
+            && "electron".equals(DesktopLogic.normalizeRecipeOverride("electron"))
+            && "firefox".equals(DesktopLogic.normalizeRecipeOverride("firefox"))
+            && "zed".equals(DesktopLogic.normalizeRecipeOverride("zed"))
+            && "x11".equals(DesktopLogic.normalizeRecipeOverride("x11"))
+            && DesktopLogic.normalizeRecipeOverride("bogus").isEmpty()
+            && DesktopLogic.normalizeRecipeOverride(null).isEmpty(), "normalizeRecipeOverride");
+        check(DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_ELECTRON, "") == DesktopLogic.RECIPE_ELECTRON
+            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_ELECTRON, "none") == DesktopLogic.RECIPE_NONE
+            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_NONE, "electron") == DesktopLogic.RECIPE_ELECTRON
+            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_NONE, "firefox") == DesktopLogic.RECIPE_FIREFOX
+            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_NONE, "zed") == DesktopLogic.RECIPE_ZED
+            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_ELECTRON, "x11") == DesktopLogic.RECIPE_X11,
+            "resolveRecipe overrides");
+        String disabledPaseo = DesktopLogic.buildLaunchScript(
+            "paseo-desktop", "paseo-desktop", "Paseo", "Paseo.desktop",
+            DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_ELECTRON, "none"), "", false, true, true, "", "");
+        check("paseo-desktop".equals(DesktopLogic.extractExecLine(disabledPaseo, ""))
+            && !disabledPaseo.contains("PASEO_ELECTRON_FLAGS"), "disabled recipe strips paseo flags");
+        String forcedX11 = DesktopLogic.buildLaunchScript(
+            "code", "code", "Code", "code.desktop",
+            DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_ELECTRON, "x11"), "", false, true, true, "", "GDK_BACKEND=wayland\n");
+        check(forcedX11.contains("export GDK_BACKEND='x11'")
+            && forcedX11.contains("export QT_QPA_PLATFORM='xcb'")
+            && forcedX11.contains("export ELECTRON_OZONE_PLATFORM_HINT='x11'")
+            && forcedX11.contains("export MOZ_ENABLE_WAYLAND='0'")
+            && forcedX11.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER")
+            && forcedX11.indexOf("export GDK_BACKEND='x11'") < forcedX11.indexOf("export GDK_BACKEND='wayland'"),
+            "forced X11 exports toolkit vars before extraEnv and strips zink");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

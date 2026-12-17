@@ -666,18 +666,23 @@ public final class InstanceDetailActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
-        String recipeNote = app.recipe == DesktopLogic.RECIPE_FIREFOX ? "已匹配内置配方：Firefox（Wayland 与 Zink 硬件 WebRender；开启沙盒兼容时关闭 MOZ 内置沙盒）"
-            : (app.recipe == DesktopLogic.RECIPE_ELECTRON ? ((app.recipeAutoDetected ? "已自动探测配方" : "已匹配内置配方")
-                + (DesktopLogic.isPaseoApp(app.execBase, app.wmClass, app.key)
-                    ? "：Paseo / Electron（经 PASEO_ELECTRON_FLAGS 传递 Wayland/ANGLE，避免触发 CLI 解析；开启沙盒兼容时追加 --no-sandbox）"
-                    : "：Electron/Chromium（Wayland/IME v3 与 ANGLE Vulkan；开启沙盒兼容时追加 --no-sandbox）"))
-                : (app.recipe == DesktopLogic.RECIPE_ZED ? "已匹配内置配方：Zed（伪 root 时注入 ZED_ALLOW_ROOT 并追加 --foreground）"
-                    : (app.recipe == DesktopLogic.RECIPE_X11 ? "已匹配内置配方：纯 X11（走 Xwayland 并移除 Zink 与 libzinkkopper.so 预加载）"
-                        : "原始命令：" + app.execClean)));
-        TextView note = UiKit.text(this, recipeNote, 12f, p.textSecondary, UiKit.SANS);
+        TextView note = UiKit.text(this, recipeDescription(app, cur.recipe), 12f, p.textSecondary, UiKit.SANS);
         note.setBackground(UiKit.roundRect(this, p.bg, 10f));
         note.setPadding(dp(10), dp(8), dp(10), dp(8));
         box.addView(note);
+
+        Spinner recipeSpin = null;
+        if (!app.terminal || app.recipe != DesktopLogic.RECIPE_NONE || !cur.recipe.isEmpty()) {
+            box.addView(fieldLabel("启动配方"));
+            recipeSpin = recipeSpinner(cur.recipe, app);
+            recipeSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
+                    note.setText(recipeDescription(app, recipeValue(pos)));
+                }
+                @Override public void onNothingSelected(AdapterView<?> parent) {}
+            });
+            box.addView(recipeSpin);
+        }
 
         int sysS120 = WaylandServer.scale120FromDensity(getResources().getDisplayMetrics().density);
         int inheritedS120 = inst.scale120 > 0 ? inst.scale120 : sysS120;
@@ -746,11 +751,13 @@ public final class InstanceDetailActivity extends Activity {
         sv.addView(box);
         Instance.AppOverride base = cur;
         Spinner finalScaleSpin = scaleSpin;
+        Spinner finalRecipeSpin = recipeSpin;
         new AlertDialog.Builder(this)
             .setTitle(app.name)
             .setView(sv)
             .setPositiveButton("保存", (d, w) -> {
                 if (finalScaleSpin != null) base.scale120 = scaleVals[finalScaleSpin.getSelectedItemPosition()];
+                if (finalRecipeSpin != null) base.recipe = recipeValue(finalRecipeSpin.getSelectedItemPosition());
                 base.orientation = orientationValue(orientSpin.getSelectedItemPosition());
                 base.extraArgs = argsEt.getText().toString().trim();
                 base.extraEnv = envEt.getText().toString();
@@ -763,8 +770,10 @@ public final class InstanceDetailActivity extends Activity {
                 renderApps();
             })
             .setNeutralButton("预览脚本", (d, w) -> {
+                String rKey = finalRecipeSpin != null ? recipeValue(finalRecipeSpin.getSelectedItemPosition()) : base.recipe;
+                int effRecipe = DesktopLogic.resolveRecipe(app.recipe, rKey);
                 String preview = DesktopLogic.buildLaunchScript(
-                    app.execClean, app.execBase, app.wmClass, app.key, app.recipe, app.workDir, inst.fakeRoot,
+                    app.execClean, app.execBase, app.wmClass, app.key, effRecipe, app.workDir, inst.fakeRoot,
                     triValue(gSpin.getSelectedItemPosition()) != null ? triValue(gSpin.getSelectedItemPosition()) : inst.effectiveCompatGlycin(this),
                     triValue(sSpin.getSelectedItemPosition()) != null ? triValue(sSpin.getSelectedItemPosition()) : inst.effectiveCompatSandbox(this),
                     argsEt.getText().toString().trim(), envEt.getText().toString());
@@ -1198,6 +1207,55 @@ public final class InstanceDetailActivity extends Activity {
         if (pos == 1) return DesktopLogic.ORIENT_LANDSCAPE;
         if (pos == 2) return DesktopLogic.ORIENT_PORTRAIT;
         return "";
+    }
+
+    private static final String[] RECIPE_KEYS = {
+        "", DesktopLogic.RECIPE_KEY_NONE, DesktopLogic.RECIPE_KEY_ELECTRON,
+        DesktopLogic.RECIPE_KEY_FIREFOX, DesktopLogic.RECIPE_KEY_ZED, DesktopLogic.RECIPE_KEY_X11
+    };
+
+    private static String recipeShortName(int recipe) {
+        if (recipe == DesktopLogic.RECIPE_ELECTRON) return "Electron";
+        if (recipe == DesktopLogic.RECIPE_FIREFOX) return "Firefox";
+        if (recipe == DesktopLogic.RECIPE_ZED) return "Zed";
+        if (recipe == DesktopLogic.RECIPE_X11) return "X11";
+        return "无";
+    }
+
+    private static String recipeDescription(AppCatalog.LinuxApp app, String overrideKey) {
+        boolean manual = overrideKey != null && !overrideKey.isEmpty();
+        int r = DesktopLogic.resolveRecipe(app.recipe, overrideKey);
+        if (r == DesktopLogic.RECIPE_NONE) {
+            return (manual ? "已禁用配方，仅运行原始命令：" : "原始命令：") + app.execClean;
+        }
+        String src = manual ? "已手动指定配方" : (app.recipeAutoDetected ? "已自动探测配方" : "已匹配内置配方");
+        if (r == DesktopLogic.RECIPE_FIREFOX) {
+            return src + "：Firefox（Wayland 与 Zink 硬件 WebRender；开启沙盒兼容时关闭 MOZ 内置沙盒）";
+        }
+        if (r == DesktopLogic.RECIPE_ELECTRON) {
+            return src + (DesktopLogic.isPaseoApp(app.execBase, app.wmClass, app.key)
+                ? "：Paseo / Electron（经 PASEO_ELECTRON_FLAGS 传递 Wayland/ANGLE，避免触发 CLI 解析；开启沙盒兼容时追加 --no-sandbox）"
+                : "：Electron/Chromium（Wayland/IME v3 与 ANGLE Vulkan；开启沙盒兼容时追加 --no-sandbox）");
+        }
+        if (r == DesktopLogic.RECIPE_ZED) {
+            return src + "：Zed（伪 root 时注入 ZED_ALLOW_ROOT 并追加 --foreground）";
+        }
+        return src + "：X11（强制 GDK/Qt/SDL/Firefox/Electron 走 Xwayland 并移除 Zink 与 libzinkkopper.so 预加载）";
+    }
+
+    private Spinner recipeSpinner(String cur, AppCatalog.LinuxApp app) {
+        String auto = "自动（当前：" + recipeShortName(app.recipe)
+            + (app.recipe != DesktopLogic.RECIPE_NONE && app.recipeAutoDetected ? "，探测" : "") + "）";
+        String[] opts = { auto, "禁用（不套用配方）", "Electron / Chromium", "Firefox", "Zed", "X11（Xwayland / 无 Zink）" };
+        int sel = 0;
+        for (int i = 1; i < RECIPE_KEYS.length; i++) {
+            if (RECIPE_KEYS[i].equals(cur)) { sel = i; break; }
+        }
+        return makeSpinner(opts, sel);
+    }
+
+    private static String recipeValue(int pos) {
+        return (pos >= 0 && pos < RECIPE_KEYS.length) ? RECIPE_KEYS[pos] : "";
     }
 
     private int[] physicalScreenSize() {

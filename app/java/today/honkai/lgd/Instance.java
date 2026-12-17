@@ -19,6 +19,7 @@ final class Instance {
         Boolean compatSandbox;  /* null = inherit instance */
         int scale120;           /* 0 = inherit instance/system */
         String orientation = ""; /* "" | landscape | portrait */
+        String recipe = "";      /* "" = auto | none | electron | firefox | zed | x11 */
         boolean hidden;
 
         boolean isEmpty() {
@@ -26,6 +27,7 @@ final class Instance {
                 && (extraEnv == null || extraEnv.trim().isEmpty())
                 && compatGlycin == null && compatSandbox == null
                 && scale120 <= 0 && (orientation == null || orientation.isEmpty())
+                && (recipe == null || recipe.isEmpty())
                 && !hidden;
         }
 
@@ -37,6 +39,7 @@ final class Instance {
             if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
             if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
             if (orientation != null && !orientation.isEmpty()) o.put("orientation", orientation);
+            if (recipe != null && !recipe.isEmpty()) o.put("recipe", recipe);
             if (hidden) o.put("hidden", true);
             return o;
         }
@@ -49,6 +52,7 @@ final class Instance {
             if (o.has("compatSandbox") && !o.isNull("compatSandbox")) ov.compatSandbox = o.optBoolean("compatSandbox");
             ov.scale120 = DesktopLogic.clampScale120(o.optInt("scale120", 0));
             ov.orientation = DesktopLogic.normalizeOrientation(o.optString("orientation", ""));
+            ov.recipe = DesktopLogic.normalizeRecipeOverride(o.optString("recipe", ""));
             ov.hidden = o.optBoolean("hidden", false);
             return ov;
         }
@@ -173,6 +177,11 @@ final class Instance {
     String effectiveAppOrientation(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
         return (ov != null && ov.orientation != null) ? ov.orientation : "";
+    }
+
+    int effectiveAppRecipe(String appKey, int detectedRecipe) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return DesktopLogic.resolveRecipe(detectedRecipe, ov != null ? ov.recipe : "");
     }
 
     String effectiveUsername() {
