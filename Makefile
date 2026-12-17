@@ -8,7 +8,6 @@ NDK_BIN ?= $(ANDROID_SDK_ROOT)/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64/
 BUILD_TOOLS ?= $(shell ls -d $(ANDROID_SDK_ROOT)/build-tools/* 2>/dev/null | sort -V | tail -n 1)
 ANDROID_JAR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
 KEYSTORE ?= $(HOME)/.android/debug.keystore
-TURNIP_ANDROID_SO ?=
 
 LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib \
 	-fno-stack-protector -fno-asynchronous-unwind-tables -fPIE -static-pie \
@@ -65,9 +64,6 @@ android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/x86_64/libzinkkopper.so
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so
-	@if [ -n "$(TURNIP_ANDROID_SO)" ]; then \
-		cp "$(TURNIP_ANDROID_SO)" build/jni/arm64-v8a/libvulkan_freedreno.so; \
-	fi
 	@ls -lh build/jni/*/*.so
 
 apk: android-bins

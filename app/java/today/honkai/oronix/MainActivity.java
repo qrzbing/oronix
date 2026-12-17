@@ -139,6 +139,44 @@ public final class MainActivity extends Activity {
         });
 
         selectTab(activeTab);
+        syncRecommendedTurnip(true);
+    }
+
+    private String recommendedTurnip = "";
+    private boolean gpuProbeStarted;
+
+    private boolean isArm64() {
+        return "arm64-v8a".equals(Distro.deviceAbi());
+    }
+
+    private boolean needsTurnipGuide() {
+        return isArm64() && !recommendedTurnip.isEmpty() && !Distro.isTurnipHintDismissed(this)
+            && (!Distro.hostTurnipFile(this).isFile() || !Distro.sharedTurnipFile(this).isFile());
+    }
+
+    private void syncRecommendedTurnip(boolean allowAsyncProbe) {
+        if (!isArm64()) { recommendedTurnip = ""; return; }
+        recommendedTurnip = MirrorLogic.recommendTurnipVariant(
+            TurnipActivity.cachedGpuRenderer(), TurnipActivity.deviceSocModel());
+        if (!allowAsyncProbe || gpuProbeStarted || TurnipActivity.isGpuProbed()
+            || Distro.isTurnipHintDismissed(this)
+            || (Distro.hostTurnipFile(this).isFile() && Distro.sharedTurnipFile(this).isFile())) {
+            return;
+        }
+        gpuProbeStarted = true;
+        Thread t = new Thread(() -> {
+            String gpu = TurnipActivity.probeGpuRenderer();
+            String rec = MirrorLogic.recommendTurnipVariant(gpu, TurnipActivity.deviceSocModel());
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!rec.equals(recommendedTurnip)) {
+                    recommendedTurnip = rec;
+                    if (activeTab == 0) renderCurrentTab();
+                }
+            });
+        }, "OronixGpuProbe");
+        t.setDaemon(true);
+        t.start();
     }
 
     @Override
@@ -156,6 +194,7 @@ public final class MainActivity extends Activity {
         }
         WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
+        syncRecommendedTurnip(false);
         renderCurrentTab();
     }
 
@@ -238,6 +277,7 @@ public final class MainActivity extends Activity {
         col.addView(banner, blp);
 
         List<Instance> instances = InstanceStore.list(this);
+        maybeAddTurnipGuide(col, instances.isEmpty());
         col.addView(UiKit.sectionHeader(this, p, instances.isEmpty() ? "实例" : "实例 · " + instances.size()));
 
         if (instances.isEmpty()) {
@@ -356,6 +396,54 @@ public final class MainActivity extends Activity {
         bottom.addView(cta, UiKit.lpWrap(this, 8, 0, 0, 0));
         card.addView(bottom, blp);
         return card;
+    }
+
+    private void maybeAddTurnipGuide(LinearLayout col, boolean noInstances) {
+        if (!needsTurnipGuide()) return;
+        boolean hasHost = Distro.hostTurnipFile(this).isFile();
+        boolean hasGuest = Distro.sharedTurnipFile(this).isFile();
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.roundRect(this, p.surface, 20f));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = UiKit.text(this, "开启 Adreno GPU 硬件加速", 15f, p.textPrimary, UiKit.SANS_BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(UiKit.pill(this, "推荐 " + recommendedTurnip, p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+        card.addView(head);
+
+        String msg = "宿主（Android）：" + (hasHost ? "已安装" : "未安装")
+            + " · 客体（共享 Linux）：" + (hasGuest ? "已安装" : "未安装") + "\n"
+            + (noInstances && !hasGuest
+                ? "建议在创建首个实例前装好双侧 Turnip（免得稍后重建图形底座）；装完一侧后可在驱动页一键同步另一侧。"
+                : "安装双侧 Turnip 可启用 Vulkan 1.4 / OpenGL 4.6（否则回退 wl_shm 软渲染）；装完一侧后可在驱动页一键同步另一侧。");
+        TextView sub = UiKit.text(this, msg, 12.5f, p.textSecondary, UiKit.SANS);
+        sub.setPadding(0, dp(6), 0, dp(12));
+        card.addView(sub);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.CENTER_VERTICAL);
+        boolean openHost = !hasHost;
+        LinearLayout go = UiKit.tonalButton(this, openHost ? "下载宿主驱动" : "下载客体驱动",
+            R.drawable.ic_download, p.accentSoft, p.accentText, p.accentPressed);
+        go.setOnClickListener(v -> startActivity(TurnipActivity.intent(this, openHost, null)));
+        btns.addView(go);
+        LinearLayout skip = UiKit.tonalButton(this, "暂不", 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+        skip.setOnClickListener(v -> {
+            Distro.setTurnipHintDismissed(this, true);
+            renderCurrentTab();
+        });
+        btns.addView(skip, UiKit.lpWrap(this, 8, 0, 0, 0));
+        card.addView(btns);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        col.addView(card, lp);
     }
 
     private void openInstanceDetail(String instId) {
@@ -482,8 +570,6 @@ public final class MainActivity extends Activity {
             hostTurnipSub = "已熔断 · " + hostTurnipErr;
         } else if (!hostTurnipInfo.isEmpty()) {
             hostTurnipSub = "已安装 · " + hostTurnipInfo;
-        } else if (WaylandServer.hasBundledTurnip(this)) {
-            hostTurnipSub = "使用 APK 内置驱动（可下载或导入新版覆盖）";
         } else {
             hostTurnipSub = "未安装 · 在线下载或导入 Android 版";
         }
@@ -799,7 +885,20 @@ public final class MainActivity extends Activity {
         userEt.setHint(DesktopLogic.DEFAULT_USERNAME);
         userEt.setText(DesktopLogic.DEFAULT_USERNAME);
         box.addView(userEt);
-        new AlertDialog.Builder(this)
+        boolean suggestTurnip = isArm64() && !recommendedTurnip.isEmpty()
+            && !Distro.sharedTurnipFile(this).isFile();
+        if (suggestTurnip) {
+            TextView tip = UiKit.text(this,
+                "提示：尚未安装共享客体 Turnip（推荐 " + recommendedTurnip + "）。创建前安装可一次构建完图形底座，否则默认使用软件渲染，稍后需重建底座。",
+                12f, p.textSecondary, UiKit.SANS);
+            tip.setBackground(UiKit.roundRect(this, p.bg, 10f));
+            tip.setPadding(dp(10), dp(8), dp(10), dp(8));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(12);
+            box.addView(tip, tlp);
+        }
+        AlertDialog.Builder dlg = new AlertDialog.Builder(this)
             .setTitle("创建 Nix 实例")
             .setView(box)
             .setPositiveButton("创建", (d, w) -> {
@@ -814,8 +913,12 @@ public final class MainActivity extends Activity {
                     Distro.createInstance(getApplicationContext(), name, user, listener);
                 });
             })
-            .setNegativeButton("取消", null)
-            .show();
+            .setNegativeButton("取消", null);
+        if (suggestTurnip) {
+            boolean openHost = !Distro.hostTurnipFile(this).isFile();
+            dlg.setNeutralButton("先装 Turnip", (d, w) -> startActivity(TurnipActivity.intent(this, openHost, null)));
+        }
+        dlg.show();
     }
 
     private void showSharedNixDialog() {

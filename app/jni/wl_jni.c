@@ -12,7 +12,7 @@ Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) 
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     jint flags = (wlgpu_available() ? 1 : 0) | (wlgpu_has_ubwc() ? 2 : 0)
-               | (wlgpu_has_sync_fd() ? 4 : 0) | (wlgpu_is_custom() ? 8 : 0);
+               | (wlgpu_has_sync_fd() ? 4 : 0);
     pthread_mutex_unlock(&g_lock);
     return flags;
 }

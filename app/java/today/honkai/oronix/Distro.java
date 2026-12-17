@@ -64,6 +64,7 @@ final class Distro {
     static final String KEY_GITHUB_MIRROR = "github_mirror";
     static final String KEY_STATUS_BAR_MODE = "wayland_status_bar";
     static final String KEY_CUTOUT_MAX_DP = "wayland_cutout_max_dp";
+    static final String KEY_TURNIP_HINT_DISMISSED = "turnip_hint_dismissed";
 
     static final String ID_NIX = "nix";
     static final String THEME_SYSTEM = "system";
@@ -214,6 +215,9 @@ final class Distro {
     static int getCutoutMaxDp(Context ctx) {
         return DesktopLogic.normalizeCutoutMaxDp(prefs(ctx).getInt(KEY_CUTOUT_MAX_DP, 0));
     }
+    static boolean isTurnipHintDismissed(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_TURNIP_HINT_DISMISSED, false);
+    }
 
     static void setMirror(Context ctx, String v) { prefs(ctx).edit().putString(KEY_MIRROR, v).apply(); }
     static void setProxy(Context ctx, String v) { prefs(ctx).edit().putString(KEY_PROXY, v != null ? v.trim() : "").apply(); }
@@ -236,6 +240,9 @@ final class Distro {
     }
     static void setCutoutMaxDp(Context ctx, int dp) {
         prefs(ctx).edit().putInt(KEY_CUTOUT_MAX_DP, DesktopLogic.normalizeCutoutMaxDp(dp)).apply();
+    }
+    static void setTurnipHintDismissed(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_TURNIP_HINT_DISMISSED, v).apply();
     }
 
     static Set<String> getBuildWhitelist(Context ctx) {

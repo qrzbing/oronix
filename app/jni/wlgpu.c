@@ -103,7 +103,6 @@ static struct {
     int ready;
     int has_ubwc;
     int has_sync_fd;
-    int is_custom;
     int logged_ubwc;
     void *hw_lib;
     void *vk_lib;
@@ -290,23 +289,21 @@ static void vk_shutdown_only(void) {
     memset(&g_vk, 0, sizeof(g_vk));
 }
 
-static void set_vk_err(int record, const char *fmt, ...) {
-    if (!record) return;
+static void set_vk_err(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(g_vk_err, sizeof(g_vk_err), fmt, ap);
     va_end(ap);
 }
 
-static int vk_init_driver(const char *path, int is_custom) {
-    /* Preload bundled libhardware.so stub so libvulkan_freedreno.so resolves hw_get_module in app namespace */
+static int vk_init_driver(const char *path) {
+    /* Preload bundled libhardware.so stub so host Turnip resolves hw_get_module in app namespace */
     g_vk.hw_lib = dlopen("libhardware.so", RTLD_NOW | RTLD_LOCAL);
     g_vk.vk_lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!g_vk.vk_lib) {
         const char *err = dlerror();
-        if (is_custom) LOGW("Host Turnip %s not loaded (%s)", path, err ? err : "unknown");
-        else LOGI("libvulkan_freedreno.so not loaded (%s); dmabuf disabled", err ? err : "unknown");
-        set_vk_err(is_custom, "dlopen: %s", err ? err : "unknown");
+        LOGW("Host Turnip %s not loaded (%s)", path, err ? err : "unknown");
+        set_vk_err("dlopen: %s", err ? err : "unknown");
         vk_shutdown_only();
         return 0;
     }
@@ -318,7 +315,7 @@ static int vk_init_driver(const char *path, int is_custom) {
         if (!hmi || !hmi->methods || !hmi->methods->open ||
             hmi->methods->open(hmi, "vk0", (struct hw_device_t **)&g_vk.hdev) != 0 || !g_vk.hdev) {
             LOGW("Failed to open Turnip HAL HMI (%s)", path);
-            set_vk_err(is_custom, "failed to open Vulkan HAL HMI");
+            set_vk_err("failed to open Vulkan HAL HMI");
             vk_shutdown_only();
             return 0;
         }
@@ -331,7 +328,7 @@ static int vk_init_driver(const char *path, int is_custom) {
     VkResult ir = (gipa && ci) ? ci(&ici, NULL, &g_vk.inst) : VK_ERROR_INITIALIZATION_FAILED;
     if (ir != VK_SUCCESS) {
         LOGW("Turnip vkCreateInstance failed: %d (%s)", ir, path);
-        set_vk_err(is_custom, "vkCreateInstance failed (%d)", ir);
+        set_vk_err("vkCreateInstance failed (%d)", ir);
         vk_shutdown_only();
         return 0;
     }
@@ -349,7 +346,7 @@ static int vk_init_driver(const char *path, int is_custom) {
     uint32_t nd = 0;
     if (!epd || !gpdp || !gpdmp || !cd || !gdpa || epd(g_vk.inst, &nd, NULL) != VK_SUCCESS || nd == 0) {
         LOGW("Turnip found no physical devices (%s)", path);
-        set_vk_err(is_custom, "no compatible physical GPU device");
+        set_vk_err("no compatible physical GPU device");
         vk_shutdown_only();
         return 0;
     }
@@ -405,14 +402,14 @@ static int vk_init_driver(const char *path, int is_custom) {
     }
     if (r != VK_SUCCESS) {
         LOGW("Turnip vkCreateDevice failed: %d (%s)", r, path);
-        set_vk_err(is_custom, "vkCreateDevice failed (%d)", r);
+        set_vk_err("vkCreateDevice failed (%d)", r);
         vk_shutdown_only();
         return 0;
     }
 
 #define GD(field, name) do { \
     g_vk.field = (PFN_##name)gdpa(g_vk.dev, #name); \
-    if (!g_vk.field) { LOGW("Missing %s", #name); set_vk_err(is_custom, "missing symbol %s", #name); vk_shutdown_only(); return 0; } \
+    if (!g_vk.field) { LOGW("Missing %s", #name); set_vk_err("missing symbol %s", #name); vk_shutdown_only(); return 0; } \
 } while (0)
     GD(destroyDevice, vkDestroyDevice);
     GD(getDeviceQueue, vkGetDeviceQueue);
@@ -455,44 +452,43 @@ static int vk_init_driver(const char *path, int is_custom) {
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
     };
     if (g_vk.createCommandPool(g_vk.dev, &cpci, NULL, &g_vk.pool) != VK_SUCCESS) {
-        set_vk_err(is_custom, "vkCreateCommandPool failed");
+        set_vk_err("vkCreateCommandPool failed");
         vk_shutdown_only();
         return 0;
     }
 
     VkPhysicalDeviceProperties props;
     gpdp(g_vk.pd, &props);
-    LOGI("GPU presenter ready: %s (Vulkan %u.%u.%u, ubwc=%d, sync_fd=%d, source=%s)", props.deviceName,
+    LOGI("GPU presenter ready: %s (Vulkan %u.%u.%u, ubwc=%d, sync_fd=%d)", props.deviceName,
          VK_API_VERSION_MAJOR(props.apiVersion),
          VK_API_VERSION_MINOR(props.apiVersion),
          VK_API_VERSION_PATCH(props.apiVersion),
-         g_vk.has_ubwc, g_vk.has_sync_fd, is_custom ? "imported" : "bundled");
-    g_vk.is_custom = is_custom;
+         g_vk.has_ubwc, g_vk.has_sync_fd);
     g_vk.ready = 1;
-    if (is_custom) g_vk_err[0] = '\0';
+    g_vk_err[0] = '\0';
     return 1;
 }
 
-int wlgpu_init(const char *custom_path) {
+int wlgpu_init(const char *driver_path) {
     if (g_vk.ready) return 1;
     g_vk_err[0] = '\0';
     if (!load_sc_syms()) {
         LOGI("ASurfaceControl unavailable (API < 29); dmabuf disabled");
-        if (custom_path && custom_path[0]) set_vk_err(1, "ASurfaceControl unavailable (API < 29)");
+        if (driver_path && driver_path[0]) set_vk_err("ASurfaceControl unavailable (API < 29)");
         wlgpu_shutdown();
         return 0;
     }
-    if (custom_path && custom_path[0]) {
-        if (vk_init_driver(custom_path, 1)) return 1;
+    if (!driver_path || !driver_path[0]) {
+        LOGI("No host Turnip configured; dmabuf disabled");
+        return 0;
     }
-    return vk_init_driver("libvulkan_freedreno.so", 0);
+    return vk_init_driver(driver_path);
 }
 
 int wlgpu_has_sc(void) { return g_sc.ready; }
 int wlgpu_available(void) { return g_vk.ready; }
 int wlgpu_has_ubwc(void) { return g_vk.ready && g_vk.has_ubwc; }
 int wlgpu_has_sync_fd(void) { return g_vk.ready && g_vk.has_sync_fd; }
-int wlgpu_is_custom(void) { return g_vk.ready && g_vk.is_custom; }
 const char *wlgpu_last_error(void) { return g_vk_err; }
 
 void wlgpu_wait_idle(void) {

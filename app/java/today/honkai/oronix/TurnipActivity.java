@@ -299,9 +299,9 @@ public final class TurnipActivity extends Activity {
 
         if (hasFile) {
             statusCard.addView(UiKit.hairline(this, p, 18));
-            String rmTitle = isHost ? "移除已导入驱动" : (inst != null ? "移除实例独享驱动" : "移除共享驱动");
+            String rmTitle = isHost ? "移除宿主驱动" : (inst != null ? "移除实例独享驱动" : "移除共享驱动");
             String rmSub = isHost
-                ? (WaylandServer.hasBundledTurnip(this) ? "移除后将回退到 APK 内置驱动" : "移除后将回退到 wl_shm 软件呈现")
+                ? "移除后将回退到 wl_shm 软件呈现"
                 : (inst != null ? "移除后将回退到全局共享驱动或纯 Mesa" : "移除后未独享的实例将回退到纯 Mesa");
             LinearLayout rmRow = UiKit.settingsRow(this, p, rmTitle, rmSub, null, v -> confirmRemove(inst));
             ((TextView) ((LinearLayout) rmRow.getChildAt(0)).getChildAt(0)).setTextColor(p.danger);
@@ -343,15 +343,10 @@ public final class TurnipActivity extends Activity {
                 rowSub = "已自动熔断并回退：" + blockedErr + "\n" + summary;
                 pillText = "已熔断"; pillBg = p.dangerSoft; pillFg = p.danger;
             } else if (hasFile) {
-                rowTitle = label.isEmpty() ? "已导入自定义驱动" : label;
-                rowSub = "优先于内置 · " + summary
+                rowTitle = label.isEmpty() ? "已安装自定义驱动" : label;
+                rowSub = summary
                     + (WaylandServer.isRunning() ? ("\n" + WaylandServer.gpuStatusLabel(this)) : "");
                 pillText = "已安装"; pillBg = p.greenPill; pillFg = p.greenPillText;
-            } else if (WaylandServer.hasBundledTurnip(this)) {
-                rowTitle = "APK 内置驱动";
-                rowSub = "可直接下载或导入新版覆盖"
-                    + (WaylandServer.isRunning() ? ("\n" + WaylandServer.gpuStatusLabel(this)) : "");
-                pillText = "内置"; pillBg = p.surfaceMuted; pillFg = p.textSecondary;
             } else {
                 rowTitle = "未配置";
                 rowSub = "当前将使用 wl_shm 软件呈现";
@@ -1119,11 +1114,14 @@ public final class TurnipActivity extends Activity {
             .show();
     }
 
-    private static String deviceSocModel() {
+    static boolean isGpuProbed() { return gpuProbed; }
+    static String cachedGpuRenderer() { return cachedGpuRenderer; }
+
+    static String deviceSocModel() {
         return Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null ? Build.SOC_MODEL.trim() : "";
     }
 
-    private static String probeGpuRenderer() {
+    static String probeGpuRenderer() {
         if (gpuProbed) return cachedGpuRenderer;
         String r = "";
         EGLDisplay dpy = EGL14.EGL_NO_DISPLAY;
