@@ -63,7 +63,7 @@ liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执
 | [Makefile](Makefile) | 免 Gradle 构建：宿主 `lkernel`、`test`（`test.sh` + Java 宿主机单测）、双架构 `android-bins`（含 16 KiB 页对齐与零重定位校验）、`apk` 打包签名 |
 | [test.sh](test.sh) | `x86_64` 宿主机 glibc 回归测试（路径/符号链接、`SO_PEERCRED`、虚拟凭据降权、SysV IPC、多线程直 `execv`、`-b` 挂载、微基准） |
 | [app/AndroidManifest.xml](app/AndroidManifest.xml) | 清单（`minSdk=26`、`targetSdk=35`、`extractNativeLibs="true"`、`specialUse` 前台服务） |
-| [app/jni/ptybridge.c](app/jni/ptybridge.c) | JNI PTY/管道桥：创建伪终端或管道、`setsid`、关闭多余 FD、清空 Zygote 信号掩码、注入 `XDG_RUNTIME_DIR`/`WAYLAND_DISPLAY`/`PULSE_SERVER`/`DBUS_SESSION_BUS_ADDRESS`/`DISPLAY`/`_JAVA_AWT_WM_NONREPARENTING` 并 `execv(liblkernel.so, ...)` |
+| [app/jni/ptybridge.c](app/jni/ptybridge.c) | JNI PTY/管道桥：创建伪终端或管道、`setsid`、关闭多余 FD、清空 Zygote 信号掩码、注入 `XDG_RUNTIME_DIR`/`WAYLAND_DISPLAY`/`PULSE_SERVER`（附默认 `ALSOFT_DRIVERS=pulse,null`）/`DBUS_SESSION_BUS_ADDRESS`（附默认 `NO_AT_BRIDGE=1`）/`DISPLAY`/`_JAVA_AWT_WM_NONREPARENTING` 并 `execv(liblkernel.so, ...)` |
 | [app/jni/pabridge.c](app/jni/pabridge.c) | PulseAudio 原生 TCP（v21）到 Android AAudio 音频播放桥 |
 | [app/jni/wlbridge_priv.h](app/jni/wlbridge_priv.h) / [wlbridge.c](app/jni/wlbridge.c) | Wayland 服务端公共结构体、全局状态、事件循环、SHM/wire 辅助（含 `wl_shm` `SIGBUS` 防护）与最小密封 XKB keymap |
 | [app/jni/wl_shell.c](app/jni/wl_shell.c) / [wl_seat.c](app/jni/wl_seat.c) / [wl_dispatch.c](app/jni/wl_dispatch.c) / [wl_jni.c](app/jni/wl_jni.c) | 窗口/popup/subsurface 布局、剪贴板/`text-input-v3`/键鼠焦点、协议分发与 JNI 导出（支持 `wl_compositor` v4、`wl_shm`、`xdg_wm_base` v3、`xdg_activation_v1` v1、`wl_subcompositor` v1、`wl_data_device_manager` v3、`ext_data_control_manager_v1` v1、`zwp_text_input_manager_v3` v1、`wl_seat` v5、`wl_output` v4、`zxdg_decoration_manager_v1` v1、`zwp_linux_dmabuf_v1` v3、`wp_fractional_scale_v1` v1、`wp_viewporter` v1） |
@@ -222,11 +222,11 @@ nix profile install nixpkgs#foot
 1. **禁用 Glycin 图片沙盒**（写入 `/etc/profile.d/lgd-compat.sh` 与启动脚本：`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）
    - **原因**：`gdk-pixbuf2 2.44+` 使用 `glycin` 调用 `bwrap` 解码图标与图片；免 Root Android 的 `untrusted_app` SELinux 策略拒绝读取 `/proc/sys/kernel/overflowuid` 且禁止 `CLONE_NEWUSER`，而 `glycin 2.2.6` 未将该报错纳入自动回退白名单，导致 GTK4/Firefox 加载图标失败。
    - **影响**：跳过 `bwrap` 探测后解码器仍在独立子进程运行（主力 `glycin-image-rs` 为 Rust）。因免 Root 下 `bwrap` 本就不可用，增量风险较低。
-2. **禁用浏览器 / Electron 内置沙盒**（Firefox 系环境变量 `MOZ_DISABLE_{CONTENT,RDD,GMP,SOCKET_PROCESS,UTILITY,GPU}_SANDBOX=1` 会同步写入 `/etc/profile.d/lgd-compat.sh` 与启动脚本，覆盖从终端/Thunar/D-Bus 拉起的 Firefox；VS Code / Chromium / Electron 系仅在启动器追加 `--no-sandbox`）
+2. **禁用浏览器 / Electron 内置沙盒**（Firefox 系 `MOZ_DISABLE_{CONTENT,RDD,GMP,SOCKET_PROCESS,UTILITY,GPU}_SANDBOX=1` 与 Electron 系 `ELECTRON_DISABLE_SANDBOX=1` 会同步写入 `/etc/profile.d/lgd-compat.sh` 与启动脚本，覆盖从终端/Thunar/D-Bus 拉起的应用，按应用关闭时会显式 `unset`；命中白名单或自动探测到的 Electron / Chromium 系还会在启动器追加 `--no-sandbox`）
    - **原因**：`lkernel` 与客体进程共享同一套 Linux `seccomp` 与每进程唯一的 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与 `lkernel` 冲突导致子进程崩溃。
    - **⚠️ 安全风险**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法直接读取其他 App 私有数据或获取 Root），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.lgd` 应用的权限**（可读写所有已装实例的 rootfs、SSH/Git 凭据，以及通过 Wayland 读写剪贴板）。**开启此开关时强烈建议不要授予「全部文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），或在对应实例的绑定挂载中填 `# none`（仅按需挂载单个工作目录）；日常公网上网请优先使用 Android 原生浏览器。**
 
-> 提示：启动器还会为 Electron/VS Code 自动追加 `--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3`（配置 Vulkan ICD 时附加 `--use-gl=angle --use-angle=vulkan`，开启 `fake-root` 时为 VS Code 系追加 `--user-data-dir=/root/.config/Code`）、为 Zed 追加 `--foreground` 与 `ZED_ALLOW_ROOT=true`、为纯 X11 应用（WPS 系列及显式设置 `GDK_BACKEND=x11`/`QT_QPA_PLATFORM=xcb`/`SDL_VIDEODRIVER=x11` 的应用）移除 Zink 与 `libzinkkopper.so` 覆写。ColorOS / MIUI 等 ROM 若拦截「固定到桌面」，请在系统设置 → 应用权限中允许 LGD「创建桌面快捷方式」。
+> 提示：启动器还会为内置白名单及自动探测到的 Electron/Chromium 应用（扫描 `#!` 包装脚本与同目录特征文件，跳过 `makeBinaryWrapper` ELF 包装器）追加 `--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3`（配置 Vulkan ICD 时附加 `--use-gl=angle --use-angle=vulkan`，若显式指定 `--ozone-platform=x11` 或 `ELECTRON_OZONE_PLATFORM_HINT=x11` 则跳过并移除 Zink 覆写；开启 `fake-root` 时为 VS Code 系追加 `--user-data-dir=/root/.config/Code`）、为 Zed 追加 `--foreground` 与 `ZED_ALLOW_ROOT=true`、为纯 X11 应用（WPS 系列及显式设置 `GDK_BACKEND=x11`/`QT_QPA_PLATFORM=xcb`/`SDL_VIDEODRIVER=x11` 的应用）移除 Zink 与 `libzinkkopper.so` 覆写。ColorOS / MIUI 等 ROM 若拦截「固定到桌面」，请在系统设置 → 应用权限中允许 LGD「创建桌面快捷方式」。
 
 ---
 

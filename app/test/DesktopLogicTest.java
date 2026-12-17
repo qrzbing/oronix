@@ -36,6 +36,7 @@ public final class DesktopLogicTest {
         String mpvScript = DesktopLogic.buildLaunchScript(
             me.execClean, me.execBase, "mpv", "mpv.desktop", "", true, true, true, "--fs", "FOO=a'b\n1BAD=x\n");
         check(mpvScript.contains("export GLYCIN_DISABLE_SANDBOX='i-know-the-risks'"), "glycin set");
+        check(mpvScript.contains("export ELECTRON_DISABLE_SANDBOX=1"), "electron sandbox env set when compatSandbox on");
         check(!mpvScript.contains("MOZ_DISABLE"), "mpv has no moz flags");
         check(mpvScript.contains("export FOO='a'\\''b'"), "quoted env: " + mpvScript);
         check(!mpvScript.contains("1BAD"), "invalid env key ignored");
@@ -53,12 +54,16 @@ public final class DesktopLogicTest {
         check(ffOff.contains("LGD_EGL_HIDE_SW_DEVICE"), "firefox hides sw EGLDevice even with sandbox");
         check(!ffOff.contains("export MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox not exported");
         check(ffOff.contains("unset MOZ_DISABLE_CONTENT_SANDBOX"), "moz sandbox unset override");
+        check(!ffOff.contains("export ELECTRON_DISABLE_SANDBOX"), "electron sandbox env not exported when off");
+        check(ffOff.contains("unset ELECTRON_DISABLE_SANDBOX"), "electron sandbox env unset override");
         String profBoth = DesktopLogic.buildCompatProfile(true, true);
         check(profBoth.contains("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks"), "profile glycin");
         check(profBoth.contains("export MOZ_DISABLE_CONTENT_SANDBOX=1"), "profile moz content");
         check(profBoth.contains("export MOZ_DISABLE_GPU_SANDBOX=1"), "profile moz gpu");
+        check(profBoth.contains("export ELECTRON_DISABLE_SANDBOX=1"), "profile electron sandbox");
         check(DesktopLogic.buildCompatProfile(false, false).isEmpty(), "profile empty when both off");
         check(!DesktopLogic.buildCompatProfile(true, false).contains("MOZ_DISABLE"), "profile glycin only");
+        check(!DesktopLogic.buildCompatProfile(true, false).contains("ELECTRON_DISABLE_SANDBOX"), "profile no electron when off");
 
         /* 4. VS Code / Electron recipe + quoted %F + env prefix */
         String stripped = DesktopLogic.stripFieldCodes("env FOO=1 \"/opt/code/code\" \"%F\" %%");
@@ -76,6 +81,48 @@ public final class DesktopLogicTest {
         check(vsScript.contains("--no-sandbox"), "electron no-sandbox");
         check(vsScript.contains("--user-data-dir=/root/.config/Code"), "vscode user-data-dir");
         check(vsScript.contains("cd '/root/proj'"), "workdir");
+        String vsExec = DesktopLogic.extractExecLine(vsScript, "fallback");
+        check(vsExec.startsWith("/usr/bin/code ") && vsExec.contains("--no-sandbox") && !vsExec.contains("export "),
+            "extractExecLine returns command without env: " + vsExec);
+        check("fallback".equals(DesktopLogic.extractExecLine("echo hi", "fallback")), "extractExecLine fallback");
+
+        /* 4a. Auto-detected Electron helpers, recipe overload, and X11/ozone escape hatch */
+        check("/opt/My App/app".equals(DesktopLogic.extractExecCmd("env -u FOO BAR=1 \"/opt/My App/app\" --flag")),
+            "extractExecCmd quoted path with spaces");
+        check("app".equals(DesktopLogic.extractExecBase("env BAR=1 \"/opt/My App/app\" --flag")),
+            "extractExecBase quoted path");
+        check(DesktopLogic.isElectronBinaryName("electron") && DesktopLogic.isElectronBinaryName("Chromium")
+            && !DesktopLogic.isElectronBinaryName("winc"), "electron binary names");
+        String qqWrap = "#! /nix/store/bash/bin/bash -e\n"
+            + "exec -a \"$0\" \"/nix/store/h-qq/opt/QQ/qq\" ${NIXOS_OZONE_WL:+--ozone-platform=wayland} \"$@\"\n";
+        check(DesktopLogic.hasElectronWrapperHint(qqWrap), "qq wrapper NIXOS_OZONE_WL hint");
+        check("/nix/store/h-qq/opt/QQ/qq".equals(DesktopLogic.extractWrapperExecTarget(qqWrap)), "qq exec target");
+        String paseoWrap = "#!/bin/sh\nexec \"/nix/store/h-electron-35/bin/electron\" /nix/store/h-paseo/app \"$@\"\n";
+        check(DesktopLogic.hasElectronWrapperHint(paseoWrap), "electron bin hint");
+        check("/nix/store/h-electron-35/bin/electron".equals(DesktopLogic.extractWrapperExecTarget(paseoWrap)), "paseo exec target");
+        check(!DesktopLogic.hasElectronWrapperHint("#!/bin/sh\nexec /usr/bin/electronics \"$@\"\n"), "no partial bin/electron match");
+        check(!DesktopLogic.hasElectronWrapperHint("#!/bin/sh\nexport MY_NIXOS_OZONE_WL_X=1\n"), "no partial env hint match");
+        check("".equals(DesktopLogic.extractWrapperExecTarget("#!/bin/sh\nexec \"$VAR/bin/app\"\n")), "rejects var exec target");
+        check("".equals(DesktopLogic.extractWrapperExecTarget("not a script\nexec /bin/electron\n")), "requires shebang");
+        String qqScript = DesktopLogic.buildLaunchScript(
+            "qq", "qq", "QQ", "qq.desktop", DesktopLogic.RECIPE_ELECTRON, "", true, true, true, "", "");
+        check(qqScript.contains("--ozone-platform=wayland") && qqScript.contains("--no-sandbox"),
+            "explicit recipe overload applies electron args");
+        check(!qqScript.contains("--user-data-dir"), "non-vscode electron has no vscode user-data-dir");
+        String qqHintOnly = DesktopLogic.buildLaunchScript(
+            "qq", "qq", "QQ", "qq.desktop", DesktopLogic.RECIPE_ELECTRON, "", true, true, true, "--ozone-platform-hint=auto", "");
+        check(qqHintOnly.contains("--ozone-platform=wayland"), "ozone-platform-hint does not mask --ozone-platform");
+        String qqX11Arg = DesktopLogic.buildLaunchScript(
+            "qq", "qq", "QQ", "qq.desktop", DesktopLogic.RECIPE_ELECTRON, "", true, true, true, "--ozone-platform=x11", "");
+        check(!qqX11Arg.contains("--ozone-platform=wayland") && !qqX11Arg.contains("--use-angle=vulkan")
+            && qqX11Arg.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER") && qqX11Arg.contains("--no-sandbox"),
+            "electron --ozone-platform=x11 skips wayland/angle and strips zink");
+        String qqX11Env = DesktopLogic.buildLaunchScript(
+            "qq", "qq", "QQ", "qq.desktop", DesktopLogic.RECIPE_ELECTRON, "", true, true, false, "", "ELECTRON_OZONE_PLATFORM_HINT=x11\n");
+        check(!qqX11Env.contains("--ozone-platform=wayland") && !qqX11Env.contains("--no-sandbox")
+            && qqX11Env.contains("unset ELECTRON_DISABLE_SANDBOX")
+            && qqX11Env.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"),
+            "electron x11 env skips wayland and honors compatSandbox=false");
 
         /* 4b. Zed recipe: ZED_ALLOW_ROOT only when fakeRoot, --foreground without duplication */
         String zedRoot = DesktopLogic.buildLaunchScript(

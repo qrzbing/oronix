@@ -738,7 +738,7 @@ public final class LinuxService extends Service {
         String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
         String tag = !app.execBase.isEmpty() ? app.execBase : app.name;
         AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, tag, "启动应用: " + app.name + " (" + app.execClean + ")");
-        AppLogStore.append(inst.id, AppLogStore.CAT_APP, tag, "$ " + app.execClean);
+        AppLogStore.append(inst.id, AppLogStore.CAT_APP, tag, "$ " + DesktopLogic.extractExecLine(script, app.execClean));
 
         int[] pair = PtyBridge.spawnPipe(lkernel, sess.rootfs, sess.shell, script, sess.binds, sess.fakeRoot);
         if (pair == null || pair.length < 2 || pair[0] < 0) {

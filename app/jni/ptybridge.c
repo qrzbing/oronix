@@ -113,9 +113,16 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
     if (pulse_server && pulse_server[0] != '\0') {
         setenv("PULSE_SERVER", pulse_server, 1);
         setenv("PULSE_COOKIE", "/run/user/0/pulse-cookie", 1);
+        /* LGD only bridges PulseAudio; skip PipeWire probing in OpenAL Soft. */
+        setenv("ALSOFT_DRIVERS", "pulse,null", 0);
     }
-    if (has_bus) setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1);
-    else unsetenv("DBUS_SESSION_BUS_ADDRESS");
+    if (has_bus) {
+        setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1);
+        /* PortalBridge does not run org.a11y.Bus / at-spi-bus-launcher. */
+        setenv("NO_AT_BRIDGE", "1", 0);
+    } else {
+        unsetenv("DBUS_SESSION_BUS_ADDRESS");
+    }
     if (xdisplay && xdisplay[0] != '\0') {
         setenv("DISPLAY", xdisplay, 1);
         /* xwayland-satellite is non-reparenting; without this OpenJDK AWT ignores WM resizes. */

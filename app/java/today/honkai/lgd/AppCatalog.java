@@ -55,7 +55,17 @@ final class AppCatalog {
         boolean custom;
         boolean hiddenByDefault;
         int recipe;
+        boolean recipeAutoDetected;
     }
+
+    private static final String[] EXEC_SEARCH_DIRS = {
+        "/root/.nix-profile/bin",
+        Distro.RUNTIME_STATE + "/bin",
+        "/nix/var/nix/profiles/default/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin"
+    };
 
     private static final String[] APP_DIRS = {
         "/root/.local/share/applications",
@@ -112,9 +122,9 @@ final class AppCatalog {
         return resolveGuestPath(rootfs, nixDir, vpath);
     }
 
-    static File resolveGuestPath(File rootfs, File nixDir, String vpath) {
+    private static String resolveVirtualGuestPath(File rootfs, File nixDir, String vpath) {
         if (rootfs == null || vpath == null || vpath.isEmpty()) return null;
-        String norm = DesktopLogic.resolveVirtualPath(vpath, vp -> {
+        return DesktopLogic.resolveVirtualPath(vpath, vp -> {
             File f = mapGuestPath(rootfs, nixDir, vp);
             try {
                 int mode = Os.lstat(f.getPath()).st_mode;
@@ -122,7 +132,71 @@ final class AppCatalog {
             } catch (Throwable ignored) {}
             return null;
         });
+    }
+
+    static File resolveGuestPath(File rootfs, File nixDir, String vpath) {
+        String norm = resolveVirtualGuestPath(rootfs, nixDir, vpath);
         return norm == null ? null : mapGuestPath(rootfs, nixDir, norm);
+    }
+
+    private static boolean guestIsFile(File rootfs, File nixDir, String vpath) {
+        File f = resolveGuestPath(rootfs, nixDir, vpath);
+        return f != null && f.isFile();
+    }
+
+    /* shortcut: skips makeBinaryWrapper ELF wrappers (still covered by ELECTRON_DISABLE_SANDBOX=1);
+     * add ELF inspection or a manual recipe picker only if needed. */
+    private static boolean isElectronExecutable(File rootfs, String execClean) {
+        String cmd = DesktopLogic.extractExecCmd(execClean);
+        if (rootfs == null || cmd.isEmpty()) return false;
+        File nixDir = new File(rootfs, "nix/var/nix/db").isDirectory() ? null : sharedNixDir;
+        String vpath = null;
+        if (cmd.startsWith("/")) {
+            vpath = cmd;
+        } else {
+            for (String dir : EXEC_SEARCH_DIRS) {
+                String cand = dir + "/" + cmd;
+                if (guestIsFile(rootfs, nixDir, cand)) { vpath = cand; break; }
+            }
+        }
+        if (vpath == null) return false;
+        for (int hop = 0; hop < 4; hop++) {
+            String norm = resolveVirtualGuestPath(rootfs, nixDir, vpath);
+            if (norm == null) return false;
+            File f = mapGuestPath(rootfs, nixDir, norm);
+            if (f == null || !f.isFile()) return false;
+            if (DesktopLogic.isElectronBinaryName(f.getName())) return true;
+            long len = f.length();
+            if (len >= 2 && len <= 64 * 1024) {
+                try {
+                    byte[] raw = Files.readAllBytes(f.toPath());
+                    if (raw.length >= 2 && raw[0] == '#' && raw[1] == '!') {
+                        String text = new String(raw, StandardCharsets.UTF_8);
+                        if (DesktopLogic.hasElectronWrapperHint(text)) return true;
+                        String next = DesktopLogic.extractWrapperExecTarget(text);
+                        if (next.isEmpty() || next.equals(norm)) return false;
+                        vpath = next;
+                        continue;
+                    }
+                } catch (Throwable ignored) {
+                    return false;
+                }
+            }
+            int sl = norm.lastIndexOf('/');
+            String dir = sl > 0 ? norm.substring(0, sl) : "";
+            return guestIsFile(rootfs, nixDir, dir + "/icudtl.dat")
+                && guestIsFile(rootfs, nixDir, dir + "/resources.pak")
+                && guestIsFile(rootfs, nixDir, dir + "/chrome_100_percent.pak")
+                && !guestIsFile(rootfs, nixDir, dir + "/libcef.so");
+        }
+        return false;
+    }
+
+    private static void applyDetectedRecipe(File rootfs, LinuxApp app) {
+        if (app.recipe == DesktopLogic.RECIPE_NONE && !app.terminal && isElectronExecutable(rootfs, app.execClean)) {
+            app.recipe = DesktopLogic.RECIPE_ELECTRON;
+            app.recipeAutoDetected = true;
+        }
     }
 
     static List<LinuxApp> scan(Instance inst, boolean forceRefresh) {
@@ -163,6 +237,7 @@ final class AppCatalog {
                         app.terminal = pe.terminal;
                         app.hiddenByDefault = pe.noDisplay || pe.hidden;
                         app.recipe = DesktopLogic.matchRecipe(pe.execBase, pe.wmClass, fn);
+                        applyDetectedRecipe(rootfs, app);
                         found.put(fn, app);
                     } catch (Throwable ignored) {}
                 }
@@ -179,6 +254,7 @@ final class AppCatalog {
             app.terminal = ca.terminal;
             app.custom = true;
             app.recipe = DesktopLogic.matchRecipe(app.execBase, "", ca.key);
+            applyDetectedRecipe(rootfs, app);
             found.put(ca.key, app);
         }
 
@@ -226,7 +302,7 @@ final class AppCatalog {
         String extraArgs = ov != null ? ov.extraArgs : "";
         String extraEnv = ov != null ? ov.extraEnv : "";
         return DesktopLogic.buildLaunchScript(
-            app.execClean, app.execBase, app.wmClass, app.key, app.workDir,
+            app.execClean, app.execBase, app.wmClass, app.key, app.recipe, app.workDir,
             inst.fakeRoot, glycin, sandbox, extraArgs, extraEnv);
     }
 

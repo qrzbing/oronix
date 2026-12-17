@@ -33,6 +33,8 @@ final class DesktopLogic {
     static final String DEFAULT_LANG = "C.UTF-8";
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
     private static final Pattern LANG_VALUE = Pattern.compile("^[A-Za-z][A-Za-z0-9._@-]{0,63}$");
+    private static final Pattern ELECTRON_WRAPPER_HINT = Pattern.compile(
+        "(?<![A-Za-z0-9_])NIXOS_OZONE_WL(?![A-Za-z0-9_])|/libexec/electron(?:/|[\\s\"';|&]|$)|/bin/electron(?:[\\s\"';|&]|$)");
     private static final Set<String> FIREFOX_APPS = new HashSet<>(Arrays.asList(
         "firefox", "firefox-esr", "firefox-developer-edition", "firefox-nightly",
         "librewolf", "waterfox", "thunderbird", "zen", "zen-bin", "floorp"
@@ -182,18 +184,69 @@ final class DesktopLogic {
         return out.toString().replaceAll("\\s+", " ").trim();
     }
 
-    static String extractExecBase(String execClean) {
+    static String extractExecCmd(String execClean) {
         if (execClean == null || execClean.isEmpty()) return "";
-        String[] toks = execClean.trim().split("\\s+");
+        String[] toks = splitHeadTokens(execClean, 16);
         int idx = 0;
         if (idx < toks.length && ("env".equals(toks[idx]) || toks[idx].endsWith("/env"))) {
             idx++;
-            while (idx < toks.length && (toks[idx].contains("=") || toks[idx].startsWith("-"))) idx++;
+            while (idx < toks.length) {
+                String t = toks[idx];
+                if ("-u".equals(t) || "-C".equals(t) || "--unset".equals(t) || "--chdir".equals(t)) idx += 2;
+                else if (t.contains("=") || t.startsWith("-")) idx++;
+                else break;
+            }
         }
-        if (idx >= toks.length) return "";
-        String cmd = toks[idx].replace("\"", "").replace("'", "");
+        return idx < toks.length ? toks[idx] : "";
+    }
+
+    static String extractExecBase(String execClean) {
+        String cmd = extractExecCmd(execClean);
+        if (cmd.isEmpty()) return "";
         int sl = cmd.lastIndexOf('/');
         return (sl >= 0 ? cmd.substring(sl + 1) : cmd).toLowerCase(Locale.US);
+    }
+
+    static boolean isElectronBinaryName(String name) {
+        if (name == null || name.isEmpty()) return false;
+        String b = name.toLowerCase(Locale.US);
+        return "electron".equals(b) || "chromium".equals(b) || "chrome".equals(b);
+    }
+
+    static boolean hasElectronWrapperHint(String script) {
+        return script != null && !script.isEmpty() && ELECTRON_WRAPPER_HINT.matcher(script).find();
+    }
+
+    /** Extracts the absolute target path from the final {@code exec} line of a {@code #!} wrapper script. */
+    static String extractWrapperExecTarget(String script) {
+        if (script == null || !script.startsWith("#!")) return "";
+        String[] lines = script.split("\\r?\\n");
+        for (int li = lines.length - 1; li >= 1; li--) {
+            String line = lines[li].trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String[] toks = splitHeadTokens(line, 8);
+            if (toks.length < 2 || !"exec".equals(toks[0])) continue;
+            int i = 1;
+            while (i < toks.length) {
+                String t = toks[i];
+                if ("-a".equals(t)) i += 2;
+                else if ("-c".equals(t) || "-l".equals(t)) i++;
+                else if ("--".equals(t)) { i++; break; }
+                else break;
+            }
+            if (i < toks.length) {
+                String target = toks[i];
+                if (target.startsWith("/") && target.indexOf('$') < 0 && target.indexOf('`') < 0) return target;
+            }
+        }
+        return "";
+    }
+
+    static String extractExecLine(String script, String fallback) {
+        if (script == null || script.isEmpty()) return fallback != null ? fallback : "";
+        int nl = script.lastIndexOf('\n');
+        String last = nl >= 0 ? script.substring(nl + 1) : script;
+        return last.startsWith("exec ") ? last.substring(5) : (fallback != null ? fallback : "");
     }
 
     static int matchRecipe(String execBase, String wmClass, String key) {
@@ -247,8 +300,9 @@ final class DesktopLogic {
             sb.append("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks\n");
         }
         if (disableAppSandbox) {
-            /* Also cover Firefox launched from Thunar/terminal/D-Bus, which bypass buildLaunchScript */
+            /* Also cover Firefox/Electron launched from Thunar/terminal/D-Bus, which bypass buildLaunchScript */
             for (String v : MOZ_SANDBOX_VARS) sb.append("export ").append(v).append("=1\n");
+            sb.append("export ELECTRON_DISABLE_SANDBOX=1\n");
         }
         return sb.toString();
     }
@@ -269,6 +323,14 @@ final class DesktopLogic {
                                     String key, String workDir, boolean fakeRoot,
                                     boolean compatGlycin, boolean compatSandbox,
                                     String extraArgs, String extraEnv) {
+        return buildLaunchScript(execClean, execBase, wmClass, key, matchRecipe(execBase, wmClass, key),
+            workDir, fakeRoot, compatGlycin, compatSandbox, extraArgs, extraEnv);
+    }
+
+    static String buildLaunchScript(String execClean, String execBase, String wmClass,
+                                    String key, int recipe, String workDir, boolean fakeRoot,
+                                    boolean compatGlycin, boolean compatSandbox,
+                                    String extraArgs, String extraEnv) {
         StringBuilder sb = new StringBuilder();
         sb.append("export XDG_SESSION_TYPE=\"${XDG_SESSION_TYPE:-wayland}\"\n");
         sb.append("export XDG_CURRENT_DESKTOP=\"${XDG_CURRENT_DESKTOP:-LGD}\"\n");
@@ -285,8 +347,14 @@ final class DesktopLogic {
         } else {
             sb.append("unset GLYCIN_DISABLE_SANDBOX\n");
         }
+        /* Electron checks env->HasVar("ELECTRON_DISABLE_SANDBOX"), so per-app disable must unset it. */
+        if (compatSandbox) {
+            sb.append("export ELECTRON_DISABLE_SANDBOX=1\n");
+        } else {
+            sb.append("unset ELECTRON_DISABLE_SANDBOX\n");
+        }
 
-        int recipe = matchRecipe(execBase, wmClass, key);
+        boolean electronX11 = false;
         StringBuilder recipeArgs = new StringBuilder();
         if (recipe == RECIPE_FIREFOX) {
             /* Skip Mesa's pbuffer-only EGL_MESA_device_software and enable HW WebRender over Zink */
@@ -300,12 +368,20 @@ final class DesktopLogic {
                 sb.append('\n');
             }
         } else if (recipe == RECIPE_ELECTRON) {
-            recipeArgs.append(" --ozone-platform=wayland --enable-wayland-ime");
-            if (!containsFlag(execClean, "--wayland-text-input-version") && !containsFlag(extraArgs, "--wayland-text-input-version")) {
-                recipeArgs.append(" --wayland-text-input-version=3");
+            boolean hasOzone = containsFlagOption(execClean, "--ozone-platform")
+                || containsFlagOption(extraArgs, "--ozone-platform");
+            electronX11 = hasFlagValue(execClean, "--ozone-platform", "x11")
+                || hasFlagValue(extraArgs, "--ozone-platform", "x11")
+                || "x11".equals(findEnvValue(extraEnv, "ELECTRON_OZONE_PLATFORM_HINT"));
+            if (!hasOzone && !electronX11) {
+                recipeArgs.append(" --ozone-platform=wayland --enable-wayland-ime");
+                if (!containsFlag(execClean, "--wayland-text-input-version") && !containsFlag(extraArgs, "--wayland-text-input-version")) {
+                    recipeArgs.append(" --wayland-text-input-version=3");
+                }
             }
             /* Route ANGLE straight to Vulkan (Turnip) when an ICD is configured, skipping Mesa GLES->Zink */
-            if (!containsFlag(execClean, "--use-gl") && !containsFlag(extraArgs, "--use-gl")
+            if (!electronX11
+                && !containsFlag(execClean, "--use-gl") && !containsFlag(extraArgs, "--use-gl")
                 && !containsFlag(execClean, "--use-angle") && !containsFlag(extraArgs, "--use-angle")
                 && !containsFlag(execClean, "--disable-gpu") && !containsFlag(extraArgs, "--disable-gpu")) {
                 sb.append("LGD_GPU_ARGS=''\n");
@@ -327,7 +403,7 @@ final class DesktopLogic {
             }
         }
 
-        if (recipe == RECIPE_X11 || isForcedX11Env(extraEnv)) {
+        if (recipe == RECIPE_X11 || electronX11 || isForcedX11Env(extraEnv)) {
             /* Strip Wayland-only Zink/Kopper overrides before X11-only apps run on shm Xwayland */
             sb.append("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");
             sb.append("case \":${LD_PRELOAD:-}:\" in\n");
@@ -378,6 +454,73 @@ final class DesktopLogic {
     private static boolean containsFlag(String s, String flag) {
         if (s == null || s.isEmpty()) return false;
         return s.contains(flag);
+    }
+
+    private static boolean containsFlagOption(String s, String flag) {
+        if (s == null || s.isEmpty()) return false;
+        int from = 0;
+        while ((from = s.indexOf(flag, from)) >= 0) {
+            boolean leftOk = from == 0 || Character.isWhitespace(s.charAt(from - 1));
+            int end = from + flag.length();
+            boolean rightOk = end == s.length() || Character.isWhitespace(s.charAt(end)) || s.charAt(end) == '=';
+            if (leftOk && rightOk) return true;
+            from = end;
+        }
+        return false;
+    }
+
+    private static boolean hasFlagValue(String s, String flag, String value) {
+        if (s == null || s.isEmpty()) return false;
+        String[] toks = splitHeadTokens(s, 64);
+        String prefix = flag + "=";
+        for (int i = 0; i < toks.length; i++) {
+            if (toks[i].startsWith(prefix) && value.equals(toks[i].substring(prefix.length()))) return true;
+            if (flag.equals(toks[i]) && i + 1 < toks.length && value.equals(toks[i + 1])) return true;
+        }
+        return false;
+    }
+
+    private static String findEnvValue(String extraEnv, String key) {
+        if (extraEnv == null || extraEnv.isEmpty()) return null;
+        String found = null;
+        for (String line : extraEnv.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            int eq = t.indexOf('=');
+            if (eq > 0 && key.equals(t.substring(0, eq).trim())) found = t.substring(eq + 1).trim();
+        }
+        return found;
+    }
+
+    private static String[] splitHeadTokens(String s, int limit) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        int i = 0, n = s.length();
+        while (i < n && out.size() < limit) {
+            while (i < n && Character.isWhitespace(s.charAt(i))) i++;
+            if (i >= n) break;
+            StringBuilder tok = new StringBuilder();
+            char quote = 0;
+            while (i < n) {
+                char c = s.charAt(i);
+                if (quote == 0) {
+                    if (Character.isWhitespace(c)) break;
+                    if (c == '"' || c == '\'') { quote = c; i++; continue; }
+                    if (c == '\\' && i + 1 < n) { tok.append(s.charAt(i + 1)); i += 2; continue; }
+                    tok.append(c);
+                    i++;
+                } else {
+                    if (c == quote) { quote = 0; i++; continue; }
+                    if (quote == '"' && c == '\\' && i + 1 < n) {
+                        char nx = s.charAt(i + 1);
+                        if (nx == '"' || nx == '\\' || nx == '$' || nx == '`') { tok.append(nx); i += 2; continue; }
+                    }
+                    tok.append(c);
+                    i++;
+                }
+            }
+            out.add(tok.toString());
+        }
+        return out.toArray(new String[0]);
     }
 
     private static boolean isForcedX11Env(String extraEnv) {

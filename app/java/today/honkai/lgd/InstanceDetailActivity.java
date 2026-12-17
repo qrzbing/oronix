@@ -667,7 +667,8 @@ public final class InstanceDetailActivity extends Activity {
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
         String recipeNote = app.recipe == DesktopLogic.RECIPE_FIREFOX ? "已匹配内置配方：Firefox（Wayland 与 Zink 硬件 WebRender；开启沙盒兼容时关闭 MOZ 内置沙盒）"
-            : (app.recipe == DesktopLogic.RECIPE_ELECTRON ? "已匹配内置配方：Electron/Chromium（Wayland/IME v3 与 ANGLE Vulkan；开启沙盒兼容时追加 --no-sandbox）"
+            : (app.recipe == DesktopLogic.RECIPE_ELECTRON ? ((app.recipeAutoDetected ? "已自动探测配方" : "已匹配内置配方")
+                + "：Electron/Chromium（Wayland/IME v3 与 ANGLE Vulkan；开启沙盒兼容时追加 --no-sandbox）")
                 : (app.recipe == DesktopLogic.RECIPE_ZED ? "已匹配内置配方：Zed（伪 root 时注入 ZED_ALLOW_ROOT 并追加 --foreground）"
                     : (app.recipe == DesktopLogic.RECIPE_X11 ? "已匹配内置配方：纯 X11（走 Xwayland 并移除 Zink 与 libzinkkopper.so 预加载）"
                         : "原始命令：" + app.execClean)));
@@ -761,7 +762,7 @@ public final class InstanceDetailActivity extends Activity {
             })
             .setNeutralButton("预览脚本", (d, w) -> {
                 String preview = DesktopLogic.buildLaunchScript(
-                    app.execClean, app.execBase, app.wmClass, app.key, app.workDir, inst.fakeRoot,
+                    app.execClean, app.execBase, app.wmClass, app.key, app.recipe, app.workDir, inst.fakeRoot,
                     triValue(gSpin.getSelectedItemPosition()) != null ? triValue(gSpin.getSelectedItemPosition()) : inst.effectiveCompatGlycin(this),
                     triValue(sSpin.getSelectedItemPosition()) != null ? triValue(sSpin.getSelectedItemPosition()) : inst.effectiveCompatSandbox(this),
                     argsEt.getText().toString().trim(), envEt.getText().toString());

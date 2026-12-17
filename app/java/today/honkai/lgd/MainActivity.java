@@ -402,7 +402,7 @@ public final class MainActivity extends Activity {
             Distro.syncAllInstalled(this);
         });
         compatCard.addView(UiKit.settingsRow(this, p, "禁用浏览器 / Electron 内置沙盒",
-            "默认开启（有安全风险）。Firefox / VS Code 的嵌套 seccomp 与 lkernel 冲突，关闭后渲染进程将共享本应用权限；请勿同时授予全部文件访问，日常上网建议用原生浏览器。",
+            "默认开启（有安全风险）。Firefox / Electron / Chromium 的嵌套 seccomp 与 lkernel 冲突，关闭后渲染进程将共享本应用权限；请勿同时授予全部文件访问，日常上网建议用原生浏览器。",
             sbSw, v -> sbSw.toggle()));
         col.addView(compatCard, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
