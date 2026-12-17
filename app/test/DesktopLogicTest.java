@@ -295,6 +295,36 @@ public final class DesktopLogicTest {
             && (nkn[12] & 0xff) == 85 && nkn[13] == 0 && nkn[20] == 3 && (nkn[23] & 0xff) == 255 && nkn[28] == 7,
             "SendEvent XkbNewKeyboardNotify packet");
 
+        /* 12. Username sanitization and passwd/group entry upsert */
+        check("user".equals(DesktopLogic.sanitizeUsername("user")), "default user valid");
+        check("alice_1-2".equals(DesktopLogic.sanitizeUsername("  alice_1-2 ")), "trims valid username");
+        check("_dev".equals(DesktopLogic.sanitizeUsername("_dev")), "leading underscore valid");
+        check(DesktopLogic.sanitizeUsername("root").isEmpty()
+            && DesktopLogic.sanitizeUsername("nobody").isEmpty()
+            && DesktopLogic.sanitizeUsername("users").isEmpty()
+            && DesktopLogic.sanitizeUsername("1bad").isEmpty()
+            && DesktopLogic.sanitizeUsername("Alice").isEmpty()
+            && DesktopLogic.sanitizeUsername("a/b").isEmpty()
+            && DesktopLogic.sanitizeUsername("a:b").isEmpty()
+            && DesktopLogic.sanitizeUsername("").isEmpty()
+            && DesktopLogic.sanitizeUsername(null).isEmpty()
+            && DesktopLogic.sanitizeUsername("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").isEmpty(),
+            "rejects reserved, empty, malformed, and >32-char usernames");
+        String pw0 = "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/sbin/nologin\n";
+        String pw1 = DesktopLogic.upsertIdEntry(pw0, "user", 10234, "user:x:10234:10234::/home/user:/bin/bash");
+        check(pw1 != null && pw1.equals(pw0 + "user:x:10234:10234::/home/user:/bin/bash\n"), "append new user");
+        String pw2 = DesktopLogic.upsertIdEntry(pw1, "alice", 10234, "alice:x:10234:10234::/home/alice:/bin/bash");
+        check(pw2 != null && pw2.equals(pw0 + "alice:x:10234:10234::/home/alice:/bin/bash\n"), "rename replaces matching UID");
+        String pw3 = DesktopLogic.upsertIdEntry(pw2, "alice", 10287, "alice:x:10287:10287::/home/alice:/bin/zsh");
+        check(pw3 != null && pw3.equals(pw0 + "alice:x:10287:10287::/home/alice:/bin/zsh\n"), "updates app-UID after reinstall");
+        check(DesktopLogic.upsertIdEntry(pw3, "nobody", 10287, "nobody:x:10287:10287::/home/nobody:/bin/sh") == null,
+            "rejects conflict with system UID even after replacing UID line");
+        String pwCustom = "user:x:10234:10234::/home/user:/bin/sh\nmyservice:x:500:500::/:/sbin/nologin\n";
+        check(DesktopLogic.upsertIdEntry(pwCustom, "myservice", 10234, "myservice:x:10234:10234::/home/myservice:/bin/sh") == null,
+            "rejects conflict with custom low-UID entry");
+        check(DesktopLogic.upsertIdEntry("", "user", 0, "user:x:0:0::/home/user:/bin/sh") == null, "rejects uid 0");
+        check("user:x:10234:\n".equals(DesktopLogic.upsertIdEntry("", "user", 10234, "user:x:10234:")), "append on empty group");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

@@ -297,8 +297,9 @@ public final class InstanceDetailActivity extends Activity {
         chips.addView(UiKit.metaChip(this, p,
             hasVk ? (inst.effectiveZink(this) ? "Turnip + Zink" : "Turnip") : "wl_shm",
             R.drawable.ic_gpu, running));
+        String effUser = inst.effectiveUsername();
         chips.addView(UiKit.metaChip(this, p,
-            inst.fakeRoot ? "fake-root" : "普通用户", R.drawable.ic_shield, running),
+            inst.fakeRoot ? "fake-root" : (effUser.isEmpty() ? "普通用户" : effUser), R.drawable.ic_shield, running),
             UiKit.lpWrap(this, 8, 0, 0, 0));
         if (running) {
             int ac = LinuxService.runningAppCount(inst.id);
@@ -965,10 +966,15 @@ public final class InstanceDetailActivity extends Activity {
         Spinner sSpin = triSpinner(inst.compatSandbox, Distro.isCompatSandbox(this));
         box.addView(sSpin);
 
-        CheckBox frCb = new CheckBox(this);
-        frCb.setText("伪装 root 凭据（fake-root）");
-        frCb.setChecked(inst.fakeRoot);
-        box.addView(frCb);
+        boolean running = LinuxService.isRunning(inst.id);
+        String initUser = inst.effectiveUsername();
+        box.addView(fieldLabel(running ? "运行用户（关机后可修改）" : "运行用户（留空或 root 则以 fake-root 运行）"));
+        EditText userEt = new EditText(this);
+        userEt.setSingleLine(true);
+        userEt.setHint(DesktopLogic.DEFAULT_USERNAME);
+        userEt.setText(initUser);
+        userEt.setEnabled(!running);
+        box.addView(userEt);
 
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
@@ -996,13 +1002,40 @@ public final class InstanceDetailActivity extends Activity {
                 inst.zink = triValue(zSpin.getSelectedItemPosition());
                 inst.compatGlycin = triValue(gSpin.getSelectedItemPosition());
                 inst.compatSandbox = triValue(sSpin.getSelectedItemPosition());
-                inst.fakeRoot = frCb.isChecked();
+                String userRaw = userEt.getText().toString().trim();
+                String user = DesktopLogic.sanitizeUsername(userRaw);
+                String oldUser = inst.effectiveUsername();
+                String userErr = null;
+                boolean userChanged = false;
+                if (LinuxService.isRunning(inst.id)) {
+                    if (!userRaw.equals(initUser)) userErr = "实例正在运行，请关机后再修改用户";
+                } else if (!userRaw.isEmpty() && !"root".equals(userRaw) && user.isEmpty()) {
+                    userErr = "用户名格式无效或为系统保留名，已保留原值";
+                } else if (!user.isEmpty() && !user.equals(oldUser)
+                        && !Distro.syncGuestUser(inst.rootfsDir(), user, inst.shell, false)) {
+                    userErr = "用户名与系统内置账号冲突，已保留原值";
+                } else if (!user.equals(oldUser) || ("root".equals(userRaw) && !inst.fakeRoot)) {
+                    if (!oldUser.isEmpty() && !user.isEmpty()) {
+                        File oldHome = new File(inst.rootfsDir(), "home/" + oldUser);
+                        File newHome = new File(inst.rootfsDir(), "home/" + user);
+                        if (oldHome.isDirectory() && !newHome.exists()) oldHome.renameTo(newHome);
+                    }
+                    inst.username = user;
+                    inst.fakeRoot = user.isEmpty();
+                    userChanged = true;
+                }
                 InstanceStore.save(this);
                 Distro.syncRuntimeConfig(this, inst);
+                if (userChanged) {
+                    AppCatalog.invalidate(inst.id);
+                    scanApps(true);
+                }
                 WaylandServer.refreshAppOverrides(inst);
                 refreshHero();
 
-                if (langInvalid) {
+                if (userErr != null) {
+                    Toast.makeText(this, "已保存（" + userErr + "）", Toast.LENGTH_LONG).show();
+                } else if (langInvalid) {
                     Toast.makeText(this, "已保存（语言环境格式无效，已保留原值）", Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(this, "已保存（挂载、shell 与语言变更需重启/重开会话生效）", Toast.LENGTH_SHORT).show();

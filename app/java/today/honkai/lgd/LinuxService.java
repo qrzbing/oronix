@@ -113,7 +113,7 @@ public final class LinuxService extends Service {
         }
 
         static XwaylandSession start(String instanceId, File rootfs, String shell, boolean fakeRoot,
-                                     String lkernel, File rtDir, String[] binds) {
+                                     String username, String lkernel, File rtDir, String[] binds) {
             String sat = findGuestBin(rootfs, "xwayland-satellite");
             String xwl = sat != null ? findGuestBin(rootfs, "Xwayland") : null;
             if (sat == null || xwl == null) return null;
@@ -131,7 +131,7 @@ public final class LinuxService extends Service {
             String cmd = "unset LD_PRELOAD MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER DISPLAY; "
                 + pathPrefix + "export RUST_LOG=\"${RUST_LOG:-info}\"; "
                 + "exec " + DesktopLogic.shQuote(sat) + " -glamor none -nolisten tcp";
-            int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), shell, cmd, binds, fakeRoot);
+            int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), shell, cmd, binds, fakeRoot, username);
             if (pair == null || pair.length < 2 || pair[0] < 0) {
                 Log.w(TAG, "Failed to spawn xwayland-satellite for " + instanceId);
                 return null;
@@ -243,6 +243,7 @@ public final class LinuxService extends Service {
         final String rootfs;
         final String shell;
         final boolean fakeRoot;
+        final String username;
         final String[] binds;
         final File rtDir;
         final boolean waylandAcquired;
@@ -263,6 +264,7 @@ public final class LinuxService extends Service {
             this.rootfs = inst.rootfsPath;
             this.shell = inst.shell;
             this.fakeRoot = inst.fakeRoot;
+            this.username = inst.effectiveUsername();
             this.binds = binds;
             this.rtDir = rtDir;
             this.waylandAcquired = waylandAcquired;
@@ -501,7 +503,8 @@ public final class LinuxService extends Service {
             boolean hasRt = rtDir != null && hasRuntimeBind(binds);
             portal = hasRt ? PortalBridge.start(this, inst, lkernel, rtDir, binds) : null;
             xwl = (wlOk && hasRt)
-                ? XwaylandSession.start(inst.id, rootDir, inst.shell, inst.fakeRoot, lkernel, rtDir, binds) : null;
+                ? XwaylandSession.start(inst.id, rootDir, inst.shell, inst.fakeRoot,
+                    inst.effectiveUsername(), lkernel, rtDir, binds) : null;
             boolean portalOk = portal != null && portal.awaitReady(1000);
             boolean xwlOk = xwl != null && xwl.awaitReady(1500);
             InstanceSession sess = new InstanceSession(inst, binds, rtDir, wlOk, paOk, portal, xwl);
@@ -619,7 +622,7 @@ public final class LinuxService extends Service {
                 started = sess.xwayland;
             } else {
                 started = XwaylandSession.start(sess.id, new File(sess.rootfs), sess.shell,
-                    sess.fakeRoot, lkernel, sess.rtDir, sess.binds);
+                    sess.fakeRoot, sess.username, lkernel, sess.rtDir, sess.binds);
                 sess.xwayland = started;
             }
         }
@@ -655,7 +658,7 @@ public final class LinuxService extends Service {
             if (sess.ptyFd >= 0) { PtyBridge.closeFd(sess.ptyFd); sess.ptyFd = -1; }
 
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
-            int[] res = PtyBridge.spawn(lkernel, sess.rootfs, sess.shell, null, sess.binds, sess.fakeRoot, 80, 24);
+            int[] res = PtyBridge.spawn(lkernel, sess.rootfs, sess.shell, null, sess.binds, sess.fakeRoot, sess.username, 80, 24);
             if (res == null || res.length < 2 || res[0] < 0) return null;
             sess.ptyFd = res[0];
             sess.ptyPid = res[1];
@@ -740,7 +743,7 @@ public final class LinuxService extends Service {
         AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, tag, "启动应用: " + app.name + " (" + app.execClean + ")");
         AppLogStore.append(inst.id, AppLogStore.CAT_APP, tag, "$ " + DesktopLogic.extractExecLine(script, app.execClean));
 
-        int[] pair = PtyBridge.spawnPipe(lkernel, sess.rootfs, sess.shell, script, sess.binds, sess.fakeRoot);
+        int[] pair = PtyBridge.spawnPipe(lkernel, sess.rootfs, sess.shell, script, sess.binds, sess.fakeRoot, sess.username);
         if (pair == null || pair.length < 2 || pair[0] < 0) {
             notifyLaunchError(token, "创建客体进程失败");
             return;

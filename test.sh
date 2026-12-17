@@ -204,6 +204,17 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (argc >= 2 && strcmp(argv[1], "--user-env") == 0) {
+        char cwd[256] = "";
+        assert(getcwd(cwd, sizeof(cwd)) != NULL);
+        const char *h = getenv("HOME");
+        const char *u = getenv("USER");
+        const char *l = getenv("LOGNAME");
+        printf("HOME=%s USER=%s LOGNAME=%s CWD=%s UID=%u\n",
+               h ? h : "", u ? u : "", l ? l : "", cwd, (unsigned)geteuid());
+        return 0;
+    }
+
     if (argc >= 2 && strcmp(argv[1], "--post-exec-seccomp") == 0) {
         struct sigaction cur;
         assert(sigaction(SIGSYS, NULL, &cur) == 0 && cur.sa_handler == SIG_DFL);
@@ -758,6 +769,16 @@ echo "[3/4] Checking --no-fake-root preserves real UID..."
 OUT="$(./lkernel --no-fake-root "$ROOT" /bin/guest_check --uid --check)"
 EXPECTED="UID=$(id -u)"
 [ "$OUT" = "$EXPECTED" ] || { echo "Expected $EXPECTED, got $OUT"; exit 1; }
+
+mkdir -p "$ROOT/home/alice"
+UOUT="$(USER=host LOGNAME=host HOME=/host ./lkernel --no-fake-root --user alice "$ROOT" /bin/guest_check --user-env)"
+UEXP="HOME=/home/alice USER=alice LOGNAME=alice CWD=/home/alice UID=$(id -u)"
+[ "$UOUT" = "$UEXP" ] || { echo "Expected $UEXP, got $UOUT"; exit 1; }
+for bad in ../bad root 1bad "a:b" Alice; do
+    rc=0
+    ./lkernel --no-fake-root --user "$bad" "$ROOT" /bin/guest_check --user-env >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || { echo "Expected exit 2 for --user '$bad', got $rc"; exit 1; }
+done
 
 echo "[4/4] Checking -b bind mounts (symlinked host, nested bind, cwd round-trip, .. escape)..."
 mkdir -p "$ROOT/mnt/shared/sub"

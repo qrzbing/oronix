@@ -94,6 +94,8 @@ final class Distro {
         + "  <dir>" + RUNTIME_STATE + "/share/fonts</dir>\n"
         + "  <dir>/usr/share/fonts</dir>\n"
         + "  <dir>/root/.local/share/fonts</dir>\n"
+        + "  <dir prefix=\"xdg\">fonts</dir>\n"
+        + "  <cachedir prefix=\"xdg\">fontconfig</cachedir>\n"
         + "  <cachedir>/root/.cache/fontconfig</cachedir>\n"
         + "  <include ignore_missing=\"yes\">/root/.nix-profile/etc/fonts/conf.d</include>\n"
         + "  <include ignore_missing=\"yes\">" + RUNTIME_STATE + "/etc/fonts/conf.d</include>\n"
@@ -129,6 +131,16 @@ final class Distro {
         + "  *:/root/.local/share:*) ;;\n"
         + "  *) export XDG_DATA_DIRS=\"/root/.local/share:/root/.nix-profile/share:" + RUNTIME_STATE + "/share:/nix/var/nix/profiles/default/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}\" ;;\n"
         + "esac\n"
+        + "if [ -n \"${HOME:-}\" ] && [ \"$HOME\" != /root ]; then\n"
+        + "  case \":${PATH:-}:\" in\n"
+        + "    *:\"$HOME/.local/bin\":*) ;;\n"
+        + "    *) export PATH=\"$HOME/.local/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
+        + "  esac\n"
+        + "  case \":${XDG_DATA_DIRS:-}:\" in\n"
+        + "    *:\"$HOME/.local/share\":*) ;;\n"
+        + "    *) export XDG_DATA_DIRS=\"$HOME/.local/share:$XDG_DATA_DIRS\" ;;\n"
+        + "  esac\n"
+        + "fi\n"
         + "for _lgd_gs in /root/.nix-profile/share/gsettings-schemas/*/glib-2.0/schemas " + RUNTIME_STATE + "/share/gsettings-schemas/*/glib-2.0/schemas; do\n"
         + "  if [ -d \"$_lgd_gs\" ]; then\n"
         + "    _lgd_gd=\"${_lgd_gs%/glib-2.0/schemas}\"\n"
@@ -603,10 +615,18 @@ final class Distro {
                     prunedLegacyAuto = true;
                 }
             }
-            if (!existsLstat(rootProf)
-                    || MirrorLogic.LEGACY_NIX_PROFILE.equals(curProf)
-                    || (curProf != null && curProf.startsWith(MirrorLogic.NIX_PROFILES_ROOT + "/") && !profGuest.equals(curProf))) {
+            if (needsProfileLink(rootProf, curProf, profGuest)) {
                 replaceSymlink(rootProf, profGuest);
+            }
+            String user = inst.effectiveUsername();
+            if (!user.isEmpty()) {
+                File userHome = new File(rootfs, "home/" + user);
+                if (userHome.isDirectory()) {
+                    File userProf = new File(userHome, ".nix-profile");
+                    if (needsProfileLink(userProf, readlinkOrNull(userProf), profGuest)) {
+                        replaceSymlink(userProf, profGuest);
+                    }
+                }
             }
 
             File stateDir = new File(rootfs, "root/.local/state/lgd");
@@ -625,6 +645,12 @@ final class Distro {
             }
             if (prunedLegacyAuto) pruneLegacyAutoGcRoots(shared);
         }
+    }
+
+    private static boolean needsProfileLink(File link, String cur, String target) {
+        return !existsLstat(link)
+            || MirrorLogic.LEGACY_NIX_PROFILE.equals(cur)
+            || (cur != null && cur.startsWith(MirrorLogic.NIX_PROFILES_ROOT + "/") && !target.equals(cur));
     }
 
     private static void pruneLegacyAutoGcRoots(File shared) {
@@ -859,10 +885,11 @@ final class Distro {
         }
     }
 
-    static Instance createInstance(Context ctx, String customName, InstallListener listener) throws IOException {
+    static Instance createInstance(Context ctx, String customName, String customUsername, InstallListener listener) throws IOException {
         ensureSharedNix(ctx);
         File tar = ensureBootstrapTar(ctx, false, listener);
         String name = (customName != null && !customName.trim().isEmpty()) ? customName.trim() : "Nix";
+        String user = DesktopLogic.sanitizeUsername(customUsername);
         String id = InstanceStore.uniqueId(ctx, name);
         File rootfs = new File(InstanceStore.instancesRoot(ctx), id);
         if (rootfs.exists()) deleteRecursive(rootfs);
@@ -875,6 +902,8 @@ final class Distro {
         inst.imageId = ID_NIX;
         inst.rootfsPath = rootfs.getAbsolutePath();
         inst.shell = "/bin/bash";
+        inst.username = user;
+        inst.fakeRoot = user.isEmpty();
 
         try {
             extractInto(ctx, tar, inst, listener);
@@ -882,6 +911,11 @@ final class Distro {
             removeInstanceNixRoots(ctx, inst.id);
             deleteRecursive(rootfs);
             throw e;
+        }
+        if (!inst.username.isEmpty() && !syncGuestUser(rootfs, inst.username, inst.shell, false)) {
+            android.util.Log.w("LGD.Distro", "Username conflicts with system account, falling back to root: " + inst.username);
+            inst.username = "";
+            inst.fakeRoot = true;
         }
         InstanceStore.upsert(ctx, inst);
         try {
@@ -945,6 +979,7 @@ final class Distro {
         File rootfs = inst.rootfsDir();
         if (!rootfs.isDirectory()) return;
         ensureSharedNix(ctx);
+        syncGuestUser(rootfs, inst.effectiveUsername(), inst.shell, true);
         syncInstanceNixLinks(ctx, inst);
         syncInstanceFlake(ctx, rootfs, hasRuntimeGcRoot(ctx, inst.id));
         syncResolvConf(ctx, rootfs);
@@ -985,6 +1020,61 @@ final class Distro {
             if (link.getParentFile() != null) link.getParentFile().mkdirs();
             Os.symlink(OPENGL_DRIVER_STATE, link.getPath());
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Validates or creates the single non-root user entry mapped to the host Android UID/GID
+     * (no password; returns {@code false} if {@code username} is invalid or collides in passwd/group).
+     */
+    static boolean syncGuestUser(File rootfs, String username, String shell, boolean write) {
+        if (username == null || username.isEmpty()) return true;
+        String clean = DesktopLogic.sanitizeUsername(username);
+        if (clean.isEmpty()) return false;
+        try {
+            File etc = new File(rootfs, "etc");
+            File passwdFile = new File(etc, "passwd");
+            File groupFile = new File(etc, "group");
+            String curPasswd = passwdFile.isFile()
+                ? new String(Files.readAllBytes(passwdFile.toPath()), StandardCharsets.UTF_8) : "";
+            String curGroup = groupFile.isFile()
+                ? new String(Files.readAllBytes(groupFile.toPath()), StandardCharsets.UTF_8) : "";
+            int uid = Os.getuid();
+            int gid = Os.getgid();
+            String safeShell = (shell != null && shell.startsWith("/") && shell.indexOf(':') < 0
+                && shell.indexOf('\n') < 0 && shell.indexOf('\r') < 0) ? shell : "/bin/sh";
+            String newPasswd = DesktopLogic.upsertIdEntry(curPasswd, clean, uid,
+                clean + ":x:" + uid + ":" + gid + "::/home/" + clean + ":" + safeShell);
+            String newGroup = DesktopLogic.upsertIdEntry(curGroup, clean, gid,
+                clean + ":x:" + gid + ":");
+            if (newPasswd == null || newGroup == null) return false;
+            if (!write) return true;
+            etc.mkdirs();
+            writeTextIfChanged(passwdFile, newPasswd);
+            writeTextIfChanged(groupFile, newGroup);
+            try {
+                Os.chmod(passwdFile.getPath(), 0644);
+                Os.chmod(groupFile.getPath(), 0644);
+            } catch (Throwable ignored) {}
+            /* Keep /root traversable so non-root tools reading /root/.local/state/lgd ignore Alpine's 0700 mode. */
+            File rootDir = new File(rootfs, "root");
+            if (rootDir.isDirectory()) {
+                try { Os.chmod(rootDir.getPath(), 0755); } catch (Throwable ignored) {}
+            }
+            File homeBase = new File(rootfs, "home");
+            File home = new File(homeBase, clean);
+            home.mkdirs();
+            try {
+                Os.chmod(homeBase.getPath(), 0755);
+                Os.chmod(home.getPath(), 0755);
+            } catch (Throwable ignored) {}
+            File bashrc = new File(home, ".bashrc");
+            if (!bashrc.exists()) {
+                writeTextIfChanged(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[\\u@nix \\w]$ '\n");
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void syncGuestBaseFiles(File rootfs) {
@@ -1396,7 +1486,7 @@ final class Distro {
                 + " https_proxy=\"$http_proxy\" HTTP_PROXY=\"$http_proxy\" HTTPS_PROXY=\"$http_proxy\"; " + cmd)
             : cmd;
         String[] binds = withSharedNixBind(ctx, rootfs, new String[0]);
-        int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true);
+        int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true, null);
         if (pair == null || pair.length < 2 || pair[0] < 0) throw new IOException("无法启动客体进程");
         return pair;
     }

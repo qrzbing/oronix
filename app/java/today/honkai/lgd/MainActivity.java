@@ -650,11 +650,39 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "当前 CPU 架构不受支持: " + Distro.deviceAbi(), Toast.LENGTH_LONG).show();
             return;
         }
-        editSingleText("创建 Nix 实例", "Nix", "", "创建", name -> {
-            runWithProgress("正在创建实例", listener -> {
-                Distro.createInstance(getApplicationContext(), name, listener);
-            });
-        });
+        LinearLayout box = dialogBox();
+        box.addView(UiKit.text(this, "实例名称", 12.5f, p.textSecondary, UiKit.SANS_MED));
+        EditText nameEt = new EditText(this);
+        nameEt.setSingleLine(true);
+        nameEt.setHint("Nix");
+        box.addView(nameEt);
+        TextView userLbl = UiKit.text(this, "用户名（留空或 root 则以 root 运行）", 12.5f, p.textSecondary, UiKit.SANS_MED);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.topMargin = dp(10);
+        box.addView(userLbl, ulp);
+        EditText userEt = new EditText(this);
+        userEt.setSingleLine(true);
+        userEt.setHint(DesktopLogic.DEFAULT_USERNAME);
+        userEt.setText(DesktopLogic.DEFAULT_USERNAME);
+        box.addView(userEt);
+        new AlertDialog.Builder(this)
+            .setTitle("创建 Nix 实例")
+            .setView(box)
+            .setPositiveButton("创建", (d, w) -> {
+                String name = nameEt.getText().toString().trim();
+                String userRaw = userEt.getText().toString().trim();
+                String user = DesktopLogic.sanitizeUsername(userRaw);
+                if (!userRaw.isEmpty() && !"root".equals(userRaw) && user.isEmpty()) {
+                    Toast.makeText(this, "用户名格式无效或为系统保留名（仅支持小写字母、数字、_、-）", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                runWithProgress("正在创建实例", listener -> {
+                    Distro.createInstance(getApplicationContext(), name, user, listener);
+                });
+            })
+            .setNegativeButton("取消", null)
+            .show();
     }
 
     private void showSharedNixDialog() {

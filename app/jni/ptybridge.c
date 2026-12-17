@@ -97,7 +97,7 @@ static void read_xwayland_display(char out[16], char *binds[16], int nbinds) {
 
 static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
                        const char *cmd, char *binds[16], int nbinds, int fake_root,
-                       const char *pulse_server, int has_bus, const char *xdisplay) {
+                       const char *user, const char *pulse_server, int has_bus, const char *xdisplay) {
     int maxfd = (int)sysconf(_SC_OPEN_MAX);
     if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
     for (int fd = 3; fd < maxfd; fd++) close(fd);
@@ -131,10 +131,16 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
         unsetenv("DISPLAY");
     }
 
-    char *argv[1 + 1 + 16 * 2 + 5];
+    char *argv[1 + 1 + 2 + 16 * 2 + 5 + 1];
     int ac = 0;
     argv[ac++] = (char *)lkernel;
-    if (!fake_root) argv[ac++] = "--no-fake-root";
+    if (!fake_root) {
+        argv[ac++] = "--no-fake-root";
+        if (user && user[0] != '\0') {
+            argv[ac++] = "--user";
+            argv[ac++] = (char *)user;
+        }
+    }
     for (int i = 0; i < nbinds; i++) {
         argv[ac++] = "-b";
         argv[ac++] = binds[i];
@@ -170,12 +176,13 @@ JNIEXPORT jintArray JNICALL
 Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
                                       jstring jLkernel, jstring jRootfs, jstring jShell,
                                       jstring jCmd, jobjectArray jBinds, jboolean fakeRoot,
-                                      jint cols, jint rows) {
+                                      jstring jUser, jint cols, jint rows) {
     (void)cls;
     const char *lkernel = (*env)->GetStringUTFChars(env, jLkernel, NULL);
     const char *rootfs  = (*env)->GetStringUTFChars(env, jRootfs, NULL);
     const char *shell   = (*env)->GetStringUTFChars(env, jShell, NULL);
     const char *cmd     = jCmd ? (*env)->GetStringUTFChars(env, jCmd, NULL) : NULL;
+    const char *user    = jUser ? (*env)->GetStringUTFChars(env, jUser, NULL) : NULL;
     if (!lkernel || !rootfs || !shell) goto fail_str;
 
     char *binds[16];
@@ -213,7 +220,7 @@ Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
         dup2(slave, 1);
         dup2(slave, 2);
         if (slave > 2) close(slave);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv, has_bus, xdisplay);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user, pulse_srv, has_bus, xdisplay);
     }
 
     free_binds(binds, nbinds);
@@ -221,6 +228,7 @@ Java_today_honkai_lgd_PtyBridge_spawn(JNIEnv *env, jclass cls,
     (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     (*env)->ReleaseStringUTFChars(env, jShell, shell);
     if (jCmd && cmd) (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
+    if (jUser && user) (*env)->ReleaseStringUTFChars(env, jUser, user);
 
     if (pid < 0) {
         close(master);
@@ -233,18 +241,21 @@ fail_str:
     if (rootfs)  (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     if (shell)   (*env)->ReleaseStringUTFChars(env, jShell, shell);
     if (jCmd && cmd) (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
+    if (jUser && user) (*env)->ReleaseStringUTFChars(env, jUser, user);
     return NULL;
 }
 
 JNIEXPORT jintArray JNICALL
 Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
                                           jstring jLkernel, jstring jRootfs, jstring jShell,
-                                          jstring jCmd, jobjectArray jBinds, jboolean fakeRoot) {
+                                          jstring jCmd, jobjectArray jBinds, jboolean fakeRoot,
+                                          jstring jUser) {
     (void)cls;
     const char *lkernel = (*env)->GetStringUTFChars(env, jLkernel, NULL);
     const char *rootfs  = (*env)->GetStringUTFChars(env, jRootfs, NULL);
     const char *shell   = (*env)->GetStringUTFChars(env, jShell, NULL);
     const char *cmd     = (*env)->GetStringUTFChars(env, jCmd, NULL);
+    const char *user    = jUser ? (*env)->GetStringUTFChars(env, jUser, NULL) : NULL;
     if (!lkernel || !rootfs || !shell || !cmd) goto fail_str;
 
     char *binds[16];
@@ -274,7 +285,7 @@ Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
         dup2(pfd[1], 1);
         dup2(pfd[1], 2);
         if (pfd[1] > 2) close(pfd[1]);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, pulse_srv, has_bus, xdisplay);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user, pulse_srv, has_bus, xdisplay);
     }
 
     close(pfd[1]);
@@ -283,6 +294,7 @@ Java_today_honkai_lgd_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
     (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     (*env)->ReleaseStringUTFChars(env, jShell, shell);
     (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
+    if (jUser && user) (*env)->ReleaseStringUTFChars(env, jUser, user);
 
     if (pid < 0) {
         close(pfd[0]);
@@ -295,6 +307,7 @@ fail_str:
     if (rootfs)  (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     if (shell)   (*env)->ReleaseStringUTFChars(env, jShell, shell);
     if (cmd)     (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
+    if (jUser && user) (*env)->ReleaseStringUTFChars(env, jUser, user);
     return NULL;
 }
 

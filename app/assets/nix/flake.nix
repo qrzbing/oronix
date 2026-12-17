@@ -70,6 +70,8 @@
               <dir>/root/.local/state/lgd/runtime/share/fonts</dir>
               <dir>/usr/share/fonts</dir>
               <dir>/root/.local/share/fonts</dir>
+              <dir prefix="xdg">fonts</dir>
+              <cachedir prefix="xdg">fontconfig</cachedir>
               <cachedir>/root/.cache/fontconfig</cachedir>
               <include ignore_missing="yes">${pkgs.fontconfig.out}/etc/fonts/conf.d</include>
               <!-- Strong-bind generic families so fontconfig picks Latin + SC instead of defaulting to CJK KR. -->

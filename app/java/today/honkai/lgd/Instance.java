@@ -100,6 +100,7 @@ final class Instance {
     Boolean compatSandbox;
     int scale120;       /* 0 = inherit system density */
     boolean fakeRoot = true;
+    String username = ""; /* empty = root; kept empty on legacy JSON load so /root stays intact */
 
     long cachedSizeBytes = -1L;
     int cachedAppCount = -1;
@@ -174,6 +175,15 @@ final class Instance {
         return (ov != null && ov.orientation != null) ? ov.orientation : "";
     }
 
+    String effectiveUsername() {
+        return fakeRoot ? "" : DesktopLogic.sanitizeUsername(username);
+    }
+
+    String effectiveHome() {
+        String u = effectiveUsername();
+        return u.isEmpty() ? "/root" : ("/home/" + u);
+    }
+
     JSONObject toJson() throws JSONException {
         JSONObject o = new JSONObject();
         o.put("id", id);
@@ -192,6 +202,7 @@ final class Instance {
         if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
         if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
         o.put("fakeRoot", fakeRoot);
+        if (username != null && !username.isEmpty()) o.put("username", username);
         if (cachedSizeBytes >= 0) o.put("cachedSizeBytes", cachedSizeBytes);
         if (cachedAppCount >= 0) o.put("cachedAppCount", cachedAppCount);
 
@@ -234,6 +245,9 @@ final class Instance {
         if (o.has("compatSandbox") && !o.isNull("compatSandbox")) inst.compatSandbox = o.optBoolean("compatSandbox");
         inst.scale120 = DesktopLogic.clampScale120(o.optInt("scale120", 0));
         inst.fakeRoot = o.optBoolean("fakeRoot", true);
+        if (o.has("username") && !o.isNull("username")) {
+            inst.username = DesktopLogic.sanitizeUsername(o.optString("username", ""));
+        }
         inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);
         inst.cachedAppCount = o.optInt("cachedAppCount", -1);
 

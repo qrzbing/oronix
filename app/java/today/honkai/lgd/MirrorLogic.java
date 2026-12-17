@@ -388,7 +388,8 @@ final class MirrorLogic {
     /* SHA-256 digests of previously shipped app/assets/nix/flake.nix templates (for untouched-file detection). */
     private static final List<String> LEGACY_FLAKE_TEMPLATE_SHAS = Collections.unmodifiableList(Arrays.asList(
         "9810bf9dfd92a9f9af4364be1f41cde70f902ca5570cd8461efd3bf072f22793",
-        "7d01361ba10407e8d467cfde641780adbb221d24c635ea083609f1c4f58d2e32"
+        "7d01361ba10407e8d467cfde641780adbb221d24c635ea083609f1c4f58d2e32",
+        "904bc257e0f983490f20493ca3af15b1172d0c936080e5bbd791707a153b09f3"
     ));
 
     static boolean isKnownFlakeTemplateSha(String sha, String markerSha) {

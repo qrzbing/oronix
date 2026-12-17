@@ -1329,6 +1329,17 @@ static void add_bind_mount(const char *spec) {
     g_nbinds++;
 }
 
+static int is_valid_guest_user(const char *s) {
+    if (!s || !s[0] || c_strcmp(s, "root") == 0) return 0;
+    for (size_t n = 0; s[n]; n++) {
+        char c = s[n];
+        int ok = (c >= 'a' && c <= 'z') || c == '_' ||
+                 (n > 0 && ((c >= '0' && c <= '9') || c == '-'));
+        if (!ok || n >= 32) return 0;
+    }
+    return 1;
+}
+
 void c_main(unsigned long *init_sp) {
     int argc = (int)init_sp[0];
     char **argv = (char **)(init_sp + 1);
@@ -1341,11 +1352,19 @@ void c_main(unsigned long *init_sp) {
         if (auxv[i] == AT_PAGESZ && auxv[i + 1] >= 4096) g_page_size = auxv[i + 1];
     }
 
+    const char *guest_user = NULL;
     int argi = 1;
     while (argi < argc && argv[argi][0] == '-') {
         if (c_strcmp(argv[argi], "--no-fake-root") == 0) {
             g_fake_root = 0;
             argi++;
+        } else if (c_strcmp(argv[argi], "--user") == 0 && argi + 1 < argc) {
+            guest_user = argv[argi + 1];
+            if (!is_valid_guest_user(guest_user)) {
+                write_str(2, "lkernel: invalid --user\n");
+                sc1(__NR_exit_group, 2);
+            }
+            argi += 2;
         } else if (c_strcmp(argv[argi], "-b") == 0 && argi + 1 < argc) {
             add_bind_mount(argv[argi + 1]);
             argi += 2;
@@ -1357,7 +1376,7 @@ void c_main(unsigned long *init_sp) {
         }
     }
     if (argc - argi < 2) {
-        write_str(2, "usage: lkernel [--no-fake-root] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]\n");
+        write_str(2, "usage: lkernel [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]\n");
         sc1(__NR_exit_group, 2);
     }
 
@@ -1385,12 +1404,29 @@ void c_main(unsigned long *init_sp) {
     char *guest_env[1024];
     int ge = 0;
     char path_env[] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-    char home_env[] = "HOME=/root";
+    char home_env[64];
     char tmp_env[]  = "TMPDIR=/tmp";
     char term_env[] = "TERM=xterm-256color";
-    char user_env[] = "USER=root";
+    char user_env[64];
+    char logname_env[64];
+    if (guest_user) {
+        size_t ul = c_strlen(guest_user);
+        memcpy(home_env, "HOME=/home/", 11);
+        memcpy(home_env + 11, guest_user, ul + 1);
+        memcpy(user_env, "USER=", 5);
+        memcpy(user_env + 5, guest_user, ul + 1);
+        memcpy(logname_env, "LOGNAME=", 8);
+        memcpy(logname_env + 8, guest_user, ul + 1);
+        char host_home[PATH_MAX_LEN];
+        if (resolve_guest_path(AT_FDCWD, home_env + 5, 1, host_home, sizeof(host_home), NULL, 0) == 0) {
+            (void)sc1(__NR_chdir, (long)host_home);
+        }
+    } else {
+        memcpy(home_env, "HOME=/root", 11);
+        memcpy(user_env, "USER=root", 10);
+    }
     int has_term = 0, has_user = 0;
-    for (int i = 0; envp[i] && ge < 1016; i++) {
+    for (int i = 0; envp[i] && ge < 1014; i++) {
         if (c_strncmp(envp[i], "PATH=", 5) == 0) continue;
         if (c_strncmp(envp[i], "HOME=", 5) == 0) continue;
         if (c_strncmp(envp[i], "TMPDIR=", 7) == 0) continue;
@@ -1403,6 +1439,7 @@ void c_main(unsigned long *init_sp) {
         if (c_strncmp(envp[i], "DEX2OATBOOTCLASSPATH=", 21) == 0) continue;
         if (c_strncmp(envp[i], "SYSTEMSERVERCLASSPATH=", 22) == 0) continue;
         if (c_strncmp(envp[i], "STANDALONE_SYSTEMSERVER_JARS=", 29) == 0) continue;
+        if (guest_user && (c_strncmp(envp[i], "USER=", 5) == 0 || c_strncmp(envp[i], "LOGNAME=", 8) == 0)) continue;
         if (c_strncmp(envp[i], "TERM=", 5) == 0) has_term = 1;
         if (c_strncmp(envp[i], "USER=", 5) == 0) has_user = 1;
         guest_env[ge++] = envp[i];
@@ -1411,7 +1448,12 @@ void c_main(unsigned long *init_sp) {
     guest_env[ge++] = home_env;
     guest_env[ge++] = tmp_env;
     if (!has_term) guest_env[ge++] = term_env;
-    if (!has_user && g_fake_root) guest_env[ge++] = user_env;
+    if (guest_user) {
+        guest_env[ge++] = user_env;
+        guest_env[ge++] = logname_env;
+    } else if (!has_user && g_fake_root) {
+        guest_env[ge++] = user_env;
+    }
     guest_env[ge] = NULL;
 
     uintptr_t entry = 0, sp = 0;

@@ -144,9 +144,17 @@ final class AppCatalog {
         return f != null && f.isFile();
     }
 
+    private static String[] withUserDir(String[] base, String userDir) {
+        if (userDir == null) return base;
+        String[] out = new String[base.length + 1];
+        out[0] = userDir;
+        System.arraycopy(base, 0, out, 1, base.length);
+        return out;
+    }
+
     /* shortcut: skips makeBinaryWrapper ELF wrappers (still covered by ELECTRON_DISABLE_SANDBOX=1);
      * add ELF inspection or a manual recipe picker only if needed. */
-    private static boolean isElectronExecutable(File rootfs, String execClean) {
+    private static boolean isElectronExecutable(File rootfs, String home, String execClean) {
         String cmd = DesktopLogic.extractExecCmd(execClean);
         if (rootfs == null || cmd.isEmpty()) return false;
         File nixDir = new File(rootfs, "nix/var/nix/db").isDirectory() ? null : sharedNixDir;
@@ -154,7 +162,8 @@ final class AppCatalog {
         if (cmd.startsWith("/")) {
             vpath = cmd;
         } else {
-            for (String dir : EXEC_SEARCH_DIRS) {
+            String userBin = "/root".equals(home) ? null : (home + "/.local/bin");
+            for (String dir : withUserDir(EXEC_SEARCH_DIRS, userBin)) {
                 String cand = dir + "/" + cmd;
                 if (guestIsFile(rootfs, nixDir, cand)) { vpath = cand; break; }
             }
@@ -192,8 +201,8 @@ final class AppCatalog {
         return false;
     }
 
-    private static void applyDetectedRecipe(File rootfs, LinuxApp app) {
-        if (app.recipe == DesktopLogic.RECIPE_NONE && !app.terminal && isElectronExecutable(rootfs, app.execClean)) {
+    private static void applyDetectedRecipe(File rootfs, String home, LinuxApp app) {
+        if (app.recipe == DesktopLogic.RECIPE_NONE && !app.terminal && isElectronExecutable(rootfs, home, app.execClean)) {
             app.recipe = DesktopLogic.RECIPE_ELECTRON;
             app.recipeAutoDetected = true;
         }
@@ -207,11 +216,13 @@ final class AppCatalog {
             }
         }
         File rootfs = inst.rootfsDir();
+        String home = inst.effectiveHome();
         Locale locale = Locale.getDefault();
         Map<String, LinuxApp> found = new LinkedHashMap<>();
 
         if (rootfs.isDirectory()) {
-            for (String vdir : APP_DIRS) {
+            String userApps = "/root".equals(home) ? null : (home + "/.local/share/applications");
+            for (String vdir : withUserDir(APP_DIRS, userApps)) {
                 File dir = resolveGuestPath(rootfs, vdir);
                 if (dir == null || !dir.isDirectory()) continue;
                 File[] files = dir.listFiles();
@@ -237,7 +248,7 @@ final class AppCatalog {
                         app.terminal = pe.terminal;
                         app.hiddenByDefault = pe.noDisplay || pe.hidden;
                         app.recipe = DesktopLogic.matchRecipe(pe.execBase, pe.wmClass, fn);
-                        applyDetectedRecipe(rootfs, app);
+                        applyDetectedRecipe(rootfs, home, app);
                         found.put(fn, app);
                     } catch (Throwable ignored) {}
                 }
@@ -254,7 +265,7 @@ final class AppCatalog {
             app.terminal = ca.terminal;
             app.custom = true;
             app.recipe = DesktopLogic.matchRecipe(app.execBase, "", ca.key);
-            applyDetectedRecipe(rootfs, app);
+            applyDetectedRecipe(rootfs, home, app);
             found.put(ca.key, app);
         }
 
@@ -396,7 +407,7 @@ final class AppCatalog {
         }
         String ck = inst.id + "|" + app.iconName;
         new Thread(() -> {
-            IconMatch match = findIconFile(inst.rootfsDir(), app.iconName);
+            IconMatch match = findIconFile(inst.rootfsDir(), inst.effectiveHome(), app.iconName);
             Bitmap raster = null;
             if (match.rasterFile != null) {
                 raster = decodeScaled(match.rasterFile, 128);
@@ -452,7 +463,7 @@ final class AppCatalog {
         boolean preferSvg;
     }
 
-    private static IconMatch findIconFile(File rootfs, String name) {
+    private static IconMatch findIconFile(File rootfs, String home, String name) {
         IconMatch m = new IconMatch();
         if (name.startsWith("/")) {
             File f = resolveGuestPath(rootfs, name);
@@ -462,8 +473,9 @@ final class AppCatalog {
             }
             return m;
         }
+        String[] iconRoots = withUserDir(ICON_ROOTS, "/root".equals(home) ? null : (home + "/.local/share/icons"));
         String[] rasterExts = { ".png", ".webp", ".jpg" };
-        for (String root : ICON_ROOTS) {
+        for (String root : iconRoots) {
             for (String theme : ICON_THEMES) {
                 for (String sz : PNG_SIZES_HI) {
                     for (String ext : rasterExts) {
@@ -473,7 +485,7 @@ final class AppCatalog {
                 }
             }
         }
-        for (String root : ICON_ROOTS) {
+        for (String root : iconRoots) {
             for (String theme : ICON_THEMES) {
                 File f = resolveGuestPath(rootfs, root + "/" + theme + "/scalable/apps/" + name + ".svg");
                 if (f != null && f.isFile()) { m.svgFile = f; break; }
@@ -482,7 +494,7 @@ final class AppCatalog {
             }
             if (m.svgFile != null) break;
         }
-        for (String root : ICON_ROOTS) {
+        for (String root : iconRoots) {
             for (String theme : ICON_THEMES) {
                 for (String sz : PNG_SIZES_LO) {
                     File f = resolveGuestPath(rootfs, root + "/" + theme + "/" + sz + "/apps/" + name + ".png");

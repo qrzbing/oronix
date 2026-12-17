@@ -37,8 +37,17 @@ final class DesktopLogic {
     };
 
     static final String DEFAULT_LANG = "C.UTF-8";
+    static final String DEFAULT_USERNAME = "user";
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
     private static final Pattern LANG_VALUE = Pattern.compile("^[A-Za-z][A-Za-z0-9._@-]{0,63}$");
+    private static final Pattern USERNAME = Pattern.compile("^[a-z_][a-z0-9_-]{0,31}$");
+    private static final Set<String> RESERVED_USERS = new HashSet<>(Arrays.asList(
+        "root", "bin", "daemon", "adm", "lp", "sync", "shutdown", "halt", "mail", "news",
+        "uucp", "operator", "man", "postmaster", "cron", "ftp", "sshd", "at", "squid", "xfs",
+        "games", "postgres", "cyrus", "vpopmail", "ntp", "smmsp", "guest", "nobody", "nogroup",
+        "users", "wheel", "tty", "disk", "kmem", "floppy", "audio", "cdrom", "dialout", "video",
+        "input", "kvm", "render", "shadow", "utmp", "www-data", "messagebus", "dbus"
+    ));
     private static final Pattern ELECTRON_WRAPPER_HINT = Pattern.compile(
         "(?<![A-Za-z0-9_])NIXOS_OZONE_WL(?![A-Za-z0-9_])|/libexec/electron(?:/|[\\s\"';|&]|$)|/bin/electron(?:[\\s\"';|&]|$)");
     private static final Set<String> FIREFOX_APPS = new HashSet<>(Arrays.asList(
@@ -323,6 +332,48 @@ final class DesktopLogic {
     static String buildLocaleProfile(String lang) {
         String clean = sanitizeLang(lang);
         return clean.isEmpty() ? "" : ("export LANG=" + shQuote(clean) + "\n");
+    }
+
+    static String sanitizeUsername(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        return USERNAME.matcher(s).matches() && !RESERVED_USERS.contains(s) ? s : "";
+    }
+
+    /**
+     * Upserts a single passwd/group entry for {@code id}, replacing prior entries with the same ID
+     * or same name in Android's app-UID range (after APK reinstall). Returns {@code null} on conflict.
+     */
+    static String upsertIdEntry(String content, String name, int id, String newLine) {
+        if (name == null || name.isEmpty() || id <= 0 || newLine == null || newLine.isEmpty()) return null;
+        String idStr = Integer.toString(id);
+        StringBuilder out = new StringBuilder();
+        boolean replaced = false;
+        if (content != null && !content.isEmpty()) {
+            for (String line : content.split("\\r?\\n")) {
+                if (line.isEmpty()) continue;
+                String[] f = line.split(":", -1);
+                if (f.length >= 3) {
+                    boolean sameName = name.equals(f[0]);
+                    boolean sameId = idStr.equals(f[2]);
+                    if (sameName && !sameId) {
+                        int existingId = -1;
+                        try { existingId = Integer.parseInt(f[2]); } catch (NumberFormatException ignored) {}
+                        if (existingId < 10000 || existingId == 65533 || existingId == 65534) return null;
+                    }
+                    if (sameName || sameId) {
+                        if (!replaced) {
+                            out.append(newLine).append('\n');
+                            replaced = true;
+                        }
+                        continue;
+                    }
+                }
+                out.append(line).append('\n');
+            }
+        }
+        if (!replaced) out.append(newLine).append('\n');
+        return out.toString();
     }
 
     static String buildLaunchScript(String execClean, String execBase, String wmClass,

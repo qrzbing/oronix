@@ -167,7 +167,7 @@ final class PortalBridge {
 
         String cmd = "unset LD_PRELOAD; exec " + DesktopLogic.shQuote(dbusBin)
             + " --session --address=unix:path=/run/user/0/bus --nofork --nopidfile --print-address=1";
-        int[] pair = PtyBridge.spawnPipe(lkernel, inst.rootfsPath, inst.shell, cmd, binds, inst.fakeRoot);
+        int[] pair = PtyBridge.spawnPipe(lkernel, inst.rootfsPath, inst.shell, cmd, binds, inst.fakeRoot, inst.effectiveUsername());
         if (pair == null || pair.length < 2 || pair[0] < 0) {
             Log.w(TAG, "Failed to spawn dbus-daemon for " + inst.id);
             return null;
