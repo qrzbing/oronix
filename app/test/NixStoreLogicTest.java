@@ -254,12 +254,28 @@ public final class NixStoreLogicTest {
         check(NixStoreLogic.normalizeFlakeUrl("github:a/b#foo").isEmpty()
             && NixStoreLogic.normalizeFlakeUrl("file:///etc/passwd").isEmpty()
             && NixStoreLogic.normalizeFlakeUrl("github:a/b;id").isEmpty(), "rejects unsafe flake urls");
-        List<NixStoreLogic.SourceSpec> cs = Arrays.asList(
-            NixStoreLogic.SourceSpec.nurPreset(),
-            new NixStoreLogic.SourceSpec("local", "Local", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/lgd-nix", "", "", false));
+        NixStoreLogic.SourceSpec nurLegacy = new NixStoreLogic.SourceSpec(
+            "nur", "NUR", NixStoreLogic.SOURCE_TYPE_FLAKE,
+            "github:nix-community/NUR", "https://example.com/packages.json", "nur.", "cache-1", false);
+        NixStoreLogic.SourceSpec local = new NixStoreLogic.SourceSpec(
+            "local", "Local", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/lgd-nix", "", "", "cache-1", false);
+        NixStoreLogic.SourceSpec localRenamed = new NixStoreLogic.SourceSpec(
+            "local", "Local 2", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/lgd-nix", "", "", "cache-2", false);
+        NixStoreLogic.SourceSpec localMoved = new NixStoreLogic.SourceSpec(
+            "local", "Local", NixStoreLogic.SOURCE_TYPE_FLAKE, "path:/root/other", "", "", "cache-1", false);
+        check(!local.indexConfigChanged(localRenamed), "rename/relink cache keeps index state");
+        check(local.indexConfigChanged(localMoved), "flakeUrl change invalidates index state");
+        List<NixStoreLogic.SourceSpec> cs = Arrays.asList(nurLegacy, local);
+        check(NixStoreLogic.countSourcesUsingCache(cs, "cache-1", "") == 2
+            && NixStoreLogic.countSourcesUsingCache(cs, "cache-1", "local") == 1
+            && NixStoreLogic.countSourcesUsingCache(cs, "missing", "") == 0, "countSourcesUsingCache");
         List<NixStoreLogic.SourceSpec> cs2 = NixStoreLogic.parseCustomSourcesJson(NixStoreLogic.serializeCustomSourcesJson(cs));
         check(cs2.size() == 2 && "nur".equals(cs2.get(0).id) && "nur.".equals(cs2.get(0).attrStripPrefix)
-            && "path:/root/lgd-nix".equals(cs2.get(1).flakeUrl), "custom sources JSON round-trip");
+            && "cache-1".equals(cs2.get(0).cacheId) && "path:/root/lgd-nix".equals(cs2.get(1).flakeUrl),
+            "custom sources JSON round-trip with cacheId");
+        List<NixStoreLogic.SourceSpec> csOld = NixStoreLogic.parseCustomSourcesJson(
+            "[{\"id\":\"legacy\",\"name\":\"Old\",\"flakeUrl\":\"github:a/b\"}]");
+        check(csOld.size() == 1 && csOld.get(0).cacheId.isEmpty(), "parses legacy custom source without cacheId");
 
         String nurJson = "{\"nur.repos.foo.bar\":{\"pname\":\"bar\",\"version\":\"1.0\","
             + "\"meta\":{\"description\":\"NUR tool\",\"unfree\":false,\"broken\":false,\"platforms\":[\"aarch64-linux\"]}},"
@@ -270,13 +286,23 @@ public final class NixStoreLogicTest {
         check(nurN == 1 && nurTsv.equals("repos.foo.bar\tbar\t1.0\t0\tNUR tool\n"),
             "trims flat NUR packages.json and strips nur. prefix, got: " + nurTsv);
 
-        String searchJson = "{\"packages.aarch64-linux.wps\":{\"description\":\"WPS Office\",\"pname\":\"wps\",\"version\":\"12.1\"},"
-            + "\"packages.x86_64-linux.other\":{\"description\":\"Other\",\"pname\":\"other\",\"version\":\"1\"}}";
+        String searchJson = "{\"legacyPackages.aarch64-linux.winc\":{\"description\":\"from legacy\",\"pname\":\"winc\",\"version\":\"0.1\"},"
+            + "\"legacyPackages.aarch64-linux.qrzAi.tool\":{\"description\":\"Nested\",\"pname\":\"tool\",\"version\":\"1.0\"},"
+            + "\"packages.aarch64-linux.winc\":{\"description\":\"from packages\",\"pname\":\"winc\",\"version\":\"0.3\"},"
+            + "\"packages.aarch64-linux.wps\":{\"description\":\"WPS Office\",\"pname\":\"wps\",\"version\":\"12.1\"},"
+            + "\"legacyPackages.aarch64-linux.wps\":{\"description\":\"WPS legacy\",\"pname\":\"wps\",\"version\":\"11.0\"},"
+            + "\"packages.x86_64-linux.other\":{\"description\":\"Other\",\"pname\":\"other\",\"version\":\"1\"},"
+            + "\"legacyPackages.x86_64-linux.other2\":{\"description\":\"Other2\",\"pname\":\"other2\",\"version\":\"1\"}}";
         ByteArrayOutputStream sOut = new ByteArrayOutputStream();
         int sN = NixStoreLogic.trimPackagesJson(bytes(searchJson), sOut, "aarch64-linux", "", true, null);
         String sTsv = sOut.toString(StandardCharsets.UTF_8);
-        check(sN == 1 && sTsv.equals("wps\twps\t12.1\t0\tWPS Office\n"),
-            "trims nix search --json output and filters by system, got: " + sTsv);
+        check(sN == 3
+            && sTsv.contains("winc\twinc\t0.3\t0\tfrom packages\n")
+            && !sTsv.contains("from legacy")
+            && sTsv.contains("wps\twps\t12.1\t0\tWPS Office\n")
+            && !sTsv.contains("WPS legacy")
+            && sTsv.contains("qrzAi.tool\ttool\t1.0\t0\tNested\n"),
+            "deduplicates nix search output preferring packages over legacyPackages and keeps nested attrs, got: " + sTsv);
 
         NixStoreLogic.FlakeMeta fm = NixStoreLogic.parseFlakeMetadataJson(
             "warning: Git tree is dirty\n"

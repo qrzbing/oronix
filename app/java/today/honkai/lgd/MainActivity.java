@@ -414,6 +414,10 @@ public final class MainActivity extends Activity {
             Distro.mirrorLabel(this) + "（Nix 二进制缓存与引导源）",
             UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
         defCard.addView(UiKit.hairline(this, p, 18));
+        defCard.addView(UiKit.settingsRow(this, p, "软件源",
+            Distro.sourcesSummary(this) + "（软件包商店索引与 Flake 源）",
+            UiKit.chevron(this, p), v -> startActivity(new Intent(this, SourcesActivity.class))));
+        defCard.addView(UiKit.hairline(this, p, 18));
         String proxy = Distro.getProxy(this);
         defCard.addView(UiKit.settingsRow(this, p, "HTTP 代理",
             proxy.isEmpty() ? "跟随系统代理（留空）" : proxy,

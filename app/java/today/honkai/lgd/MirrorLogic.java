@@ -197,6 +197,23 @@ final class MirrorLogic {
         }
     }
 
+    static ExtraCacheSpec findExtraCacheById(List<ExtraCacheSpec> list, String id) {
+        if (list == null || id == null || id.isEmpty()) return null;
+        for (ExtraCacheSpec c : list) {
+            if (c != null && id.equals(c.id)) return c;
+        }
+        return null;
+    }
+
+    static ExtraCacheSpec findExtraCacheByUrl(List<ExtraCacheSpec> list, String rawUrl, String excludeId) {
+        String norm = normalizeUrl(rawUrl);
+        if (list == null || norm.isEmpty()) return null;
+        for (ExtraCacheSpec c : list) {
+            if (c != null && norm.equals(c.url) && !c.id.equals(excludeId)) return c;
+        }
+        return null;
+    }
+
     static boolean isValidPublicKey(String raw) {
         if (raw == null) return false;
         String s = raw.trim();

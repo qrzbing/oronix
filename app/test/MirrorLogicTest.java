@@ -193,6 +193,12 @@ public final class MirrorLogicTest {
         check(!ncExtra.contains("attic.example.org"), "omits disabled extra cache");
         check(ncExtra.indexOf("extra-substituters") < ncExtra.indexOf("!include /etc/nix/nix.local.conf"),
             "extra caches appear before nix.local.conf include");
+        check(MirrorLogic.findExtraCacheById(extras, "c1") != null
+            && MirrorLogic.findExtraCacheById(extras, "none") == null, "findExtraCacheById");
+        check(MirrorLogic.findExtraCacheByUrl(extras, "https://nix-community.cachix.org", null) != null
+            && MirrorLogic.findExtraCacheByUrl(extras, "https://nix-community.cachix.org///", "c2") != null
+            && MirrorLogic.findExtraCacheByUrl(extras, "https://nix-community.cachix.org", "c1") == null,
+            "findExtraCacheByUrl normalizes trailing slash and honors excludeId");
 
         /* 11. Guest Turnip ELF validation */
         check(MirrorLogic.validateGuestTurnipElf(new byte[]{ 'P', 'K', 3, 4 }, 4) != null,

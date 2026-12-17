@@ -61,6 +61,7 @@ public final class StoreActivity extends Activity {
     private String sourceId = NixStoreLogic.DEFAULT_SOURCE_ID;
     private NixStoreLogic.SourceSpec sourceSpec = NixStoreLogic.SourceSpec.nixosUnstable();
     private NixStoreLogic.SourceState sourceState;
+    private boolean firstResume = true;
     private int indexedCount = -1;
     private int activeTab = TAB_BROWSE;
     private String searchQuery = "";
@@ -103,7 +104,8 @@ public final class StoreActivity extends Activity {
             return;
         }
         Distro.sharedNixDir(this);
-        sourceSpec = NixStoreRepo.findSource(this, sourceId);
+        sourceSpec = NixStoreRepo.findSource(this, Distro.getLastStoreSource(this));
+        sourceId = sourceSpec.id;
         sourceState = NixStoreRepo.loadSource(this, sourceId);
         whitelist.addAll(Distro.getBuildWhitelist(this));
         p = UiKit.applyThemeAndBars(this);
@@ -298,7 +300,11 @@ public final class StoreActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (sourceState != null) updateHeaderMeta();
+        if (firstResume) {
+            firstResume = false;
+            return;
+        }
+        if (activeOp.get() == null) reloadStateAsync();
     }
 
     @Override
@@ -321,6 +327,7 @@ public final class StoreActivity extends Activity {
         String sid = this.sourceId;
         runBg("LoadStore", () -> {
             NixStoreLogic.SourceSpec spec = NixStoreRepo.findSource(app, sid);
+            if (!spec.id.equals(sid)) Distro.setLastStoreSource(app, spec.id);
             NixStoreLogic.SourceState st = NixStoreRepo.loadSource(app, spec.id);
             NixStoreRepo.ensureDefaultSourcePinned(app, st);
             int cnt = NixStoreRepo.countIndexedPackages(app, st);
@@ -480,8 +487,11 @@ public final class StoreActivity extends Activity {
                 btn.setOnClickListener(v -> startRefreshSource());
                 emptyBox.addView(btn, UiKit.lpWrap(this, 0, 14, 0, 0));
             } else if (searchQuery.isEmpty()) {
-                TextView tv = UiKit.text(this,
-                    String.format(Locale.US, "输入关键词搜索 %,d 个软件包（仅显示兼容当前架构且非 broken 的包）", indexedCount),
+                boolean flakeScan = sourceSpec != null && sourceSpec.isFlake() && sourceSpec.indexUrl.isEmpty();
+                String fmt = flakeScan
+                    ? "输入关键词搜索 %,d 个软件包（Flake 扫描索引，点击包时校验架构、broken 与 unfree）"
+                    : "输入关键词搜索 %,d 个软件包（仅显示兼容当前架构且非 broken 的包）";
+                TextView tv = UiKit.text(this, String.format(Locale.US, fmt, indexedCount),
                     13.5f, p.textSecondary, UiKit.SANS);
                 tv.setGravity(Gravity.CENTER);
                 emptyBox.addView(tv);
@@ -532,14 +542,15 @@ public final class StoreActivity extends Activity {
             pm.getMenu().add(0, i + 1, i, (s.id.equals(sourceId) ? "✓ " : "") + s.name);
         }
         int manageId = all.size() + 1;
-        pm.getMenu().add(0, manageId, all.size(), "+ 管理 / 添加软件源...");
+        pm.getMenu().add(0, manageId, all.size(), "管理软件源…");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == manageId) {
-                showManageSourcesDialog();
+                startActivity(new Intent(this, SourcesActivity.class));
             } else if (id >= 1 && id <= all.size()) {
                 sourceSpec = all.get(id - 1);
                 sourceId = sourceSpec.id;
+                Distro.setLastStoreSource(this, sourceId);
                 reloadStateAsync();
             }
             return true;
@@ -547,161 +558,17 @@ public final class StoreActivity extends Activity {
         pm.show();
     }
 
-    private void showManageSourcesDialog() {
-        List<NixStoreLogic.SourceSpec> custom = Distro.getCustomSources(this);
-        boolean hasNur = false;
-        for (NixStoreLogic.SourceSpec s : custom) {
-            if (NixStoreLogic.PRESET_NUR_ID.equals(s.id)) { hasNur = true; break; }
-        }
-        String[] labels = new String[custom.size()];
-        for (int i = 0; i < custom.size(); i++) {
-            NixStoreLogic.SourceSpec s = custom.get(i);
-            labels[i] = s.name + " (" + s.flakeUrl + ")";
-        }
-        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("管理自定义软件源");
-        if (custom.isEmpty()) {
-            b.setMessage("当前仅有内置 nixos-unstable。可一键添加 NUR 官方源，或添加任意自定义 Flake 源（如 github:owner/repo 或 path:/root/my-flake）。");
-        } else {
-            b.setItems(labels, (d, which) -> showCustomSourceActions(custom.get(which)));
-        }
-        b.setPositiveButton("添加 Flake 源", (d, w) -> showSourceDialog(null));
-        if (!hasNur) {
-            b.setNeutralButton("添加 NUR", (d, w) -> {
-                List<NixStoreLogic.SourceSpec> next = new ArrayList<>(custom);
-                NixStoreLogic.SourceSpec nur = NixStoreLogic.SourceSpec.nurPreset();
-                next.add(nur);
-                Distro.saveCustomSources(this, next);
-                sourceSpec = nur;
-                sourceId = nur.id;
-                reloadStateAsync();
-                Toast.makeText(this, "已添加 NUR 源，请点击「拉取索引」（需可访问 GitHub 或配置代理）", Toast.LENGTH_LONG).show();
-            });
-        }
-        b.setNegativeButton("关闭", null);
-        b.show();
-    }
-
-    private void showCustomSourceActions(NixStoreLogic.SourceSpec spec) {
-        String[] opts = { "切换到此源", "编辑", "删除" };
-        new AlertDialog.Builder(this)
-            .setTitle(spec.name)
-            .setItems(opts, (d, which) -> {
-                if (which == 0) {
-                    sourceSpec = spec;
-                    sourceId = spec.id;
-                    reloadStateAsync();
-                } else if (which == 1) {
-                    showSourceDialog(spec);
-                } else {
-                    List<NixStoreLogic.SourceSpec> list = Distro.getCustomSources(this);
-                    list.removeIf(x -> x.id.equals(spec.id));
-                    Distro.saveCustomSources(this, list);
-                    NixStoreRepo.deleteCustomSourceState(getApplicationContext(), spec.id);
-                    if (spec.id.equals(sourceId)) {
-                        sourceSpec = NixStoreLogic.SourceSpec.nixosUnstable();
-                        sourceId = sourceSpec.id;
-                    }
-                    reloadStateAsync();
-                    Toast.makeText(this, "已删除软件源 " + spec.name, Toast.LENGTH_SHORT).show();
-                }
-            })
-            .show();
-    }
-
-    private void showSourceDialog(NixStoreLogic.SourceSpec editing) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
-
-        EditText nameEt = addDialogField(box, "名称", "例如：NUR 或我的软件源", editing != null ? editing.name : "");
-        EditText flakeEt = addDialogField(box, "Flake 地址", "github:owner/repo 或 path:/root/lgd-nix",
-            editing != null ? editing.flakeUrl : "");
-        EditText idxEt = addDialogField(box, "索引 JSON 地址（可选，留空用 nix search 扫描）",
-            "https://.../packages.json 或 .json.br", editing != null ? editing.indexUrl : "");
-        EditText stripEt = addDialogField(box, "属性前缀剥离（可选，NUR 填 nur.）",
-            "留空不剥离", editing != null ? editing.attrStripPrefix : "");
-
-        ScrollView sv = new ScrollView(this);
-        sv.addView(box);
-        AlertDialog dlg = new AlertDialog.Builder(this)
-            .setTitle(editing != null ? "编辑软件源" : "添加自定义 Flake 源")
-            .setView(sv)
-            .setPositiveButton("保存", null)
-            .setNegativeButton("取消", null)
-            .create();
-        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String name = nameEt.getText().toString().trim();
-            if (name.isEmpty()) {
-                Toast.makeText(this, "请输入软件源名称", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            String flakeUrl = NixStoreLogic.normalizeFlakeUrl(flakeEt.getText().toString());
-            if (flakeUrl.isEmpty()) {
-                Toast.makeText(this, "Flake 地址无效（支持 github:/gitlab:/https:/path:/...，不能含空格或 #）", Toast.LENGTH_LONG).show();
-                return;
-            }
-            String idxRaw = idxEt.getText().toString().trim();
-            String idxUrl = idxRaw.isEmpty() ? "" : MirrorLogic.normalizeUrl(idxRaw);
-            if (!idxRaw.isEmpty() && idxUrl.isEmpty()) {
-                Toast.makeText(this, "索引地址无效（仅支持 http:// 或 https://）", Toast.LENGTH_LONG).show();
-                return;
-            }
-            String strip = stripEt.getText().toString().trim();
-            List<NixStoreLogic.SourceSpec> list = Distro.getCustomSources(this);
-            String id = editing != null ? editing.id : uniqueSourceId(list, name);
-            NixStoreLogic.SourceSpec spec = new NixStoreLogic.SourceSpec(
-                id, name, NixStoreLogic.SOURCE_TYPE_FLAKE, flakeUrl, idxUrl, strip, false);
-            if (editing != null) {
-                for (int i = 0; i < list.size(); i++) {
-                    if (list.get(i).id.equals(editing.id)) { list.set(i, spec); break; }
-                }
-            } else {
-                list.add(spec);
-            }
-            Distro.saveCustomSources(this, list);
-            sourceSpec = spec;
-            sourceId = spec.id;
-            dlg.dismiss();
-            reloadStateAsync();
-        }));
-        dlg.show();
-    }
-
-    private EditText addDialogField(LinearLayout box, String label, String hint, String value) {
-        TextView tv = UiKit.text(this, label, 12f, p.textSecondary, UiKit.SANS_MED);
-        tv.setPadding(0, dp(10), 0, dp(2));
-        box.addView(tv);
-        EditText et = new EditText(this);
-        et.setSingleLine(true);
-        et.setHint(hint);
-        et.setText(value);
-        et.setTextSize(13.5f);
-        box.addView(et);
-        return et;
-    }
-
-    private static String uniqueSourceId(List<NixStoreLogic.SourceSpec> list, String name) {
-        String base = NixStoreLogic.sanitizeSourceId(name);
-        if (base.isEmpty() || NixStoreLogic.DEFAULT_SOURCE_ID.equals(base)) base = "src";
-        String cand = base;
-        int n = 2;
-        while (true) {
-            boolean used = NixStoreLogic.DEFAULT_SOURCE_ID.equals(cand);
-            for (NixStoreLogic.SourceSpec s : list) if (s.id.equals(cand)) { used = true; break; }
-            if (!used) return cand;
-            cand = base + "-" + (n++);
-        }
-    }
-
     private void showMoreMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, "刷新源并更新锁定版本");
-        pm.getMenu().add(0, 3, 1, "镜像源与二进制缓存");
-        pm.getMenu().add(0, 2, 2, "清理闲置依赖 (GC)");
+        pm.getMenu().add(0, 4, 1, "管理软件源");
+        pm.getMenu().add(0, 3, 2, "镜像源与二进制缓存");
+        pm.getMenu().add(0, 2, 3, "清理闲置依赖 (GC)");
         pm.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 1) startRefreshSource();
             else if (item.getItemId() == 2) confirmGc();
             else if (item.getItemId() == 3) startActivity(new Intent(this, MirrorsActivity.class));
+            else if (item.getItemId() == 4) startActivity(new Intent(this, SourcesActivity.class));
             return true;
         });
         pm.show();

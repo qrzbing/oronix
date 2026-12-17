@@ -49,6 +49,7 @@ final class Distro {
     static final String KEY_CUSTOM_MIRRORS = "custom_mirrors";
     static final String KEY_EXTRA_CACHES = "nix_extra_caches";
     static final String KEY_CUSTOM_SOURCES = "nix_custom_sources";
+    static final String KEY_LAST_STORE_SOURCE = "store_last_source";
     static final String KEY_SYNC_MIRRORS = "sync_mirrors";
     static final String KEY_USER_AGENT = "user_agent";
     static final String KEY_BUILD_WHITELIST = "nix_build_whitelist";
@@ -299,6 +300,51 @@ final class Distro {
 
     static void saveCustomSources(Context ctx, List<NixStoreLogic.SourceSpec> list) {
         prefs(ctx).edit().putString(KEY_CUSTOM_SOURCES, NixStoreLogic.serializeCustomSourcesJson(list)).apply();
+    }
+
+    static void clearSourceCacheRefs(Context ctx, String cacheId) {
+        if (cacheId == null || cacheId.isEmpty()) return;
+        List<NixStoreLogic.SourceSpec> list = getCustomSources(ctx);
+        boolean changed = false;
+        for (int i = 0; i < list.size(); i++) {
+            NixStoreLogic.SourceSpec s = list.get(i);
+            if (cacheId.equals(s.cacheId)) {
+                list.set(i, new NixStoreLogic.SourceSpec(
+                    s.id, s.name, s.type, s.flakeUrl, s.indexUrl, s.attrStripPrefix, "", s.builtin));
+                changed = true;
+            }
+        }
+        if (changed) saveCustomSources(ctx, list);
+    }
+
+    static String getLastStoreSource(Context ctx) {
+        return prefs(ctx).getString(KEY_LAST_STORE_SOURCE, NixStoreLogic.DEFAULT_SOURCE_ID);
+    }
+
+    static void setLastStoreSource(Context ctx, String sourceId) {
+        String sid = NixStoreLogic.isValidSourceId(sourceId) ? sourceId : NixStoreLogic.DEFAULT_SOURCE_ID;
+        prefs(ctx).edit().putString(KEY_LAST_STORE_SOURCE, sid).apply();
+    }
+
+    static String sourcesSummary(Context ctx) {
+        int n = getCustomSources(ctx).size();
+        return n == 0 ? NixStoreLogic.DEFAULT_SOURCE_ID
+            : (NixStoreLogic.DEFAULT_SOURCE_ID + " · " + n + " 个自定义源");
+    }
+
+    static boolean hasEnabledExtraCache(Context ctx) {
+        for (MirrorLogic.ExtraCacheSpec c : getExtraCaches(ctx)) {
+            if (c.enabled && !c.url.isEmpty()) return true;
+        }
+        return false;
+    }
+
+    static int countManualMirrorInstances(Context ctx) {
+        int n = 0;
+        for (Instance inst : InstanceStore.list(ctx)) {
+            if (MirrorLogic.MIRROR_MANUAL.equals(inst.mirrorId)) n++;
+        }
+        return n;
     }
 
     static MirrorLogic.MirrorSpec activeMirror(Context ctx) {

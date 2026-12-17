@@ -19,6 +19,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.List;
+import java.util.function.Consumer;
 
 /** Dedicated page for choosing built-in mirrors, defining custom mirrors, and configuring HTTP headers. */
 public final class MirrorsActivity extends Activity {
@@ -299,7 +300,7 @@ public final class MirrorsActivity extends Activity {
                 }
             }
             Distro.saveExtraCaches(this, list);
-            if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
+            syncCachesWithNotice(this, null);
         });
         trailing.addView(sw);
         ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, "操作");
@@ -324,7 +325,8 @@ public final class MirrorsActivity extends Activity {
                 List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(this);
                 list.removeIf(x -> x.id.equals(c.id));
                 Distro.saveExtraCaches(this, list);
-                if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
+                Distro.clearSourceCacheRefs(this, c.id);
+                syncCachesWithNotice(this, "已删除额外二进制缓存");
                 render();
             }
             return true;
@@ -333,23 +335,33 @@ public final class MirrorsActivity extends Activity {
     }
 
     private void showExtraCacheDialog(MirrorLogic.ExtraCacheSpec editing) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        showExtraCacheDialog(this, p, editing, null, spec -> render());
+    }
 
-        EditText nameEt = addField(box, "名称（可选）", "例如：nix-community 或我的 Attic",
+    static void showExtraCacheDialog(Activity act, UiKit.Palette p, MirrorLogic.ExtraCacheSpec editing,
+                                     String extraNote, Consumer<MirrorLogic.ExtraCacheSpec> onSaved) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiKit.dp(act, 20), UiKit.dp(act, 12), UiKit.dp(act, 20), UiKit.dp(act, 4));
+        if (extraNote != null && !extraNote.isEmpty()) {
+            TextView nv = UiKit.text(act, extraNote, 12f, p.textSecondary, UiKit.SANS);
+            nv.setPadding(0, 0, 0, UiKit.dp(act, 4));
+            box.addView(nv);
+        }
+
+        EditText nameEt = addField(act, p, box, "名称（可选）", "例如：nix-community 或我的 Attic",
             editing != null ? editing.name : "", false);
-        EditText urlEt = addField(box, "缓存地址 (substituter URL)", "https://xxx.cachix.org",
+        EditText urlEt = addField(act, p, box, "缓存地址 (substituter URL)", "https://xxx.cachix.org",
             editing != null ? editing.url : "", true);
-        EditText keyEt = addField(box, "签名公钥 (trusted-public-key)", "name-1:base64...",
+        EditText keyEt = addField(act, p, box, "签名公钥 (trusted-public-key)", "name-1:base64...",
             editing != null ? editing.publicKey : "", false);
-        EditText prioEt = addField(box, "优先级（可选，数字越小越优先，例如 41）", "留空使用默认",
+        EditText prioEt = addField(act, p, box, "优先级（可选，数字越小越优先，例如 41）", "留空使用默认",
             editing != null && editing.priority > 0 ? String.valueOf(editing.priority) : "", false);
         prioEt.setInputType(InputType.TYPE_CLASS_NUMBER);
 
-        ScrollView sv = new ScrollView(this);
+        ScrollView sv = new ScrollView(act);
         sv.addView(box);
-        AlertDialog dlg = new AlertDialog.Builder(this)
+        AlertDialog dlg = new AlertDialog.Builder(act)
             .setTitle(editing != null ? "编辑额外二进制缓存" : "添加额外二进制缓存")
             .setView(sv)
             .setPositiveButton("保存", null)
@@ -358,12 +370,12 @@ public final class MirrorsActivity extends Activity {
         dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String url = MirrorLogic.normalizeUrl(urlEt.getText().toString());
             if (url.isEmpty()) {
-                Toast.makeText(this, "缓存地址无效（仅支持 http:// 或 https://）", Toast.LENGTH_LONG).show();
+                Toast.makeText(act, "缓存地址无效（仅支持 http:// 或 https://）", Toast.LENGTH_LONG).show();
                 return;
             }
             String key = keyEt.getText().toString().trim();
             if (!MirrorLogic.isValidPublicKey(key)) {
-                Toast.makeText(this, "签名公钥格式无效（应为 名称:base64）", Toast.LENGTH_LONG).show();
+                Toast.makeText(act, "签名公钥格式无效（应为 名称:base64）", Toast.LENGTH_LONG).show();
                 return;
             }
             int prio = 0;
@@ -371,12 +383,17 @@ public final class MirrorsActivity extends Activity {
             if (!pRaw.isEmpty()) {
                 try { prio = Integer.parseInt(pRaw); } catch (NumberFormatException ignored) {}
                 if (prio < 1 || prio > 1000) {
-                    Toast.makeText(this, "优先级需在 1–1000 之间", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(act, "优先级需在 1–1000 之间", Toast.LENGTH_SHORT).show();
                     return;
                 }
             }
+            List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(act);
+            String excludeId = editing != null ? editing.id : null;
+            if (MirrorLogic.findExtraCacheByUrl(list, url, excludeId) != null) {
+                Toast.makeText(act, "已存在相同地址的额外缓存，请直接从列表中选择并编辑", Toast.LENGTH_LONG).show();
+                return;
+            }
             String name = nameEt.getText().toString().trim();
-            List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(this);
             String id = editing != null ? editing.id : ("cache-" + System.currentTimeMillis());
             boolean enabled = editing == null || editing.enabled;
             MirrorLogic.ExtraCacheSpec spec = new MirrorLogic.ExtraCacheSpec(id, name, url, key, prio, enabled);
@@ -387,13 +404,10 @@ public final class MirrorsActivity extends Activity {
             } else {
                 list.add(spec);
             }
-            Distro.saveExtraCaches(this, list);
-            if (Distro.isSyncMirrorsEnabled(this)) {
-                syncAllAsync();
-                Toast.makeText(this, "已保存并同步到非手动实例的 nix.conf", Toast.LENGTH_SHORT).show();
-            }
+            Distro.saveExtraCaches(act, list);
+            syncCachesWithNotice(act, "已保存");
             dlg.dismiss();
-            render();
+            if (onSaved != null) onSaved.accept(spec);
         }));
         dlg.show();
     }
@@ -428,10 +442,15 @@ public final class MirrorsActivity extends Activity {
     }
 
     private EditText addField(LinearLayout box, String label, String hint, String value, boolean isUrl) {
-        TextView tv = UiKit.text(this, label, 12f, p.textSecondary, UiKit.SANS_MED);
-        tv.setPadding(0, dp(10), 0, dp(2));
+        return addField(this, p, box, label, hint, value, isUrl);
+    }
+
+    static EditText addField(Context ctx, UiKit.Palette p, LinearLayout box,
+                             String label, String hint, String value, boolean isUrl) {
+        TextView tv = UiKit.text(ctx, label, 12f, p.textSecondary, UiKit.SANS_MED);
+        tv.setPadding(0, UiKit.dp(ctx, 10), 0, UiKit.dp(ctx, 2));
         box.addView(tv);
-        EditText et = new EditText(this);
+        EditText et = new EditText(ctx);
         et.setSingleLine(true);
         et.setHint(hint);
         et.setText(value);
@@ -457,6 +476,27 @@ public final class MirrorsActivity extends Activity {
         return false;
     }
 
+    static void syncCachesWithNotice(Context ctx, String actionLabel) {
+        Context app = ctx.getApplicationContext();
+        String prefix = (actionLabel != null && !actionLabel.isEmpty()) ? actionLabel : "已更新";
+        if (!Distro.isSyncMirrorsEnabled(app)) {
+            if (actionLabel != null) {
+                Toast.makeText(ctx, prefix + "（已关闭自动同步，未修改实例 nix.conf）", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        Thread t = new Thread(() -> Distro.syncAllInstalled(app), "SyncMirrors");
+        t.setDaemon(true);
+        t.start();
+        int manual = Distro.countManualMirrorInstances(app);
+        if (manual > 0) {
+            Toast.makeText(ctx, prefix + "；有 " + manual
+                + " 个手动维护实例未自动同步，请在实例配置编辑器中更新 nix.conf / nix.local.conf", Toast.LENGTH_LONG).show();
+        } else if (actionLabel != null) {
+            Toast.makeText(ctx, prefix + "并同步到非手动实例的 nix.conf", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void syncAllAsync() {
         Context app = getApplicationContext();
         Thread t = new Thread(() -> Distro.syncAllInstalled(app), "SyncMirrors");
@@ -465,10 +505,14 @@ public final class MirrorsActivity extends Activity {
     }
 
     private LinearLayout groupedCard() {
-        LinearLayout card = new LinearLayout(this);
+        return groupedCard(this, p);
+    }
+
+    static LinearLayout groupedCard(Context ctx, UiKit.Palette p) {
+        LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        UiKit.clipRounded(card, dp(20));
+        card.setBackground(UiKit.roundRect(ctx, p.surface, 20f));
+        UiKit.clipRounded(card, UiKit.dp(ctx, 20));
         return card;
     }
 

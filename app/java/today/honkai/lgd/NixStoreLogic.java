@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,9 +26,6 @@ final class NixStoreLogic {
     static final String DEFAULT_SOURCE_ID = MirrorLogic.DEFAULT_SOURCE_ID;
     static final String SOURCE_TYPE_CHANNEL = "channel";
     static final String SOURCE_TYPE_FLAKE = "flake";
-    static final String PRESET_NUR_ID = "nur";
-    static final String PRESET_NUR_FLAKE = "github:nix-community/NUR";
-    static final String PRESET_NUR_INDEX = "https://raw.githubusercontent.com/nix-community/nur-search/main/data/packages.json";
     /* Keep in sync with app/assets/nix/flake.lock (verified by NixStoreLogicTest). */
     static final String DEFAULT_REV = "39b5f66b5e5b20ccd09f8bb68dfb44126068fe94";
     static final String DEFAULT_NAR_HASH = "sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=";
@@ -57,30 +55,44 @@ final class NixStoreLogic {
         final String flakeUrl;
         final String indexUrl;
         final String attrStripPrefix;
+        final String cacheId;
         final boolean builtin;
 
         SourceSpec(String id, String name, String type, String flakeUrl,
-                   String indexUrl, String attrStripPrefix, boolean builtin) {
+                   String indexUrl, String attrStripPrefix, String cacheId, boolean builtin) {
             this.id = id != null ? id.trim() : "";
             this.name = (name != null && !name.trim().isEmpty()) ? name.trim() : this.id;
             this.type = SOURCE_TYPE_CHANNEL.equals(type) ? SOURCE_TYPE_CHANNEL : SOURCE_TYPE_FLAKE;
-            this.flakeUrl = this.type.equals(SOURCE_TYPE_FLAKE) ? normalizeFlakeUrl(flakeUrl) : "";
+            boolean flake = SOURCE_TYPE_FLAKE.equals(this.type);
+            this.flakeUrl = flake ? normalizeFlakeUrl(flakeUrl) : "";
             this.indexUrl = MirrorLogic.normalizeUrl(indexUrl);
             this.attrStripPrefix = attrStripPrefix != null ? attrStripPrefix.trim() : "";
+            this.cacheId = (flake && cacheId != null) ? cacheId.trim() : "";
             this.builtin = builtin;
         }
 
         boolean isChannel() { return SOURCE_TYPE_CHANNEL.equals(type); }
         boolean isFlake() { return SOURCE_TYPE_FLAKE.equals(type); }
 
-        static SourceSpec nixosUnstable() {
-            return new SourceSpec(DEFAULT_SOURCE_ID, DEFAULT_SOURCE_ID, SOURCE_TYPE_CHANNEL, "", "", "", true);
+        boolean indexConfigChanged(SourceSpec other) {
+            if (other == null) return true;
+            return !flakeUrl.equals(other.flakeUrl)
+                || !indexUrl.equals(other.indexUrl)
+                || !attrStripPrefix.equals(other.attrStripPrefix);
         }
 
-        static SourceSpec nurPreset() {
-            return new SourceSpec(PRESET_NUR_ID, "NUR", SOURCE_TYPE_FLAKE,
-                PRESET_NUR_FLAKE, PRESET_NUR_INDEX, "nur.", false);
+        static SourceSpec nixosUnstable() {
+            return new SourceSpec(DEFAULT_SOURCE_ID, DEFAULT_SOURCE_ID, SOURCE_TYPE_CHANNEL, "", "", "", "", true);
         }
+    }
+
+    static int countSourcesUsingCache(List<SourceSpec> sources, String cacheId, String excludeSourceId) {
+        if (sources == null || cacheId == null || cacheId.isEmpty()) return 0;
+        int n = 0;
+        for (SourceSpec s : sources) {
+            if (s != null && cacheId.equals(s.cacheId) && !s.id.equals(excludeSourceId)) n++;
+        }
+        return n;
     }
 
     static final class FlakeMeta {
@@ -446,10 +458,11 @@ final class NixStoreLogic {
         String legSysPrefix = "legacyPackages." + targetSystem + ".";
         JsonStream js = new JsonStream(in);
         BufferedOutputStream bos = new BufferedOutputStream(out, 65536);
-        byte[] tab = { '\t' };
         byte[] nl = { '\n' };
-        byte[] zero = { '0' };
-        byte[] one = { '1' };
+        /* Stage packages.<sys> / legacyPackages.<sys> rows so packages wins over legacyPackages (matching `nix build flake#attr`),
+         * while keeping nixpkgs (~400 MB) and unprefixed flat JSON streaming with zero buffering. */
+        LinkedHashMap<String, String> staged = null;
+        HashSet<String> stagedFromPkg = null;
 
         js.expect('{');
         boolean foundPackages = false;
@@ -465,23 +478,60 @@ final class NixStoreLogic {
                 js.expect('{');
                 while (!js.tryConsume('}')) {
                     if (js.readStringBytes() < 0) throw new EOFException("unexpected EOF in packages");
-                    String attr = normalizeIndexAttr(js.bufString(), pkgSysPrefix, legSysPrefix, strip);
+                    String rawKey = js.bufString();
+                    boolean fromPkg = allowFlatRoot && rawKey.startsWith(pkgSysPrefix);
+                    boolean fromLeg = allowFlatRoot && !fromPkg && rawKey.startsWith(legSysPrefix);
+                    String attr = normalizeIndexAttr(rawKey, pkgSysPrefix, legSysPrefix, strip);
                     js.expect(':');
-                    if (attr == null) js.skipValue(0);
-                    else written += parseAndWritePackage(js, attr, targetBytes, target, bos, tab, nl, zero, one);
+                    if (attr == null || (fromLeg && stagedFromPkg != null && stagedFromPkg.contains(attr))) {
+                        js.skipValue(0);
+                    } else if (fromPkg || fromLeg) {
+                        if (staged == null) { staged = new LinkedHashMap<>(); stagedFromPkg = new HashSet<>(); }
+                        String line = parsePackageLine(js, attr, targetBytes, target);
+                        if (fromPkg) {
+                            stagedFromPkg.add(attr);
+                            if (line != null) staged.put(attr, line);
+                            else staged.remove(attr);
+                        } else if (line != null) {
+                            staged.putIfAbsent(attr, line);
+                        }
+                    } else {
+                        String line = parsePackageLine(js, attr, targetBytes, target);
+                        if (line != null) { bos.write(utf8(line)); bos.write(nl); written++; }
+                    }
                     seen++;
-                    if (onProgress != null && (seen & 0x3fff) == 0) onProgress.accept(written);
+                    if (onProgress != null && (seen & 0x3fff) == 0) {
+                        onProgress.accept(written + (staged != null ? staged.size() : 0));
+                    }
                     if (!js.tryConsume(',')) {
                         js.expect('}');
                         break;
                     }
                 }
             } else if (allowFlatRoot && js.peekNonWs() == '{') {
+                boolean fromPkg = rootKey != null && rootKey.startsWith(pkgSysPrefix);
+                boolean fromLeg = !fromPkg && rootKey != null && rootKey.startsWith(legSysPrefix);
                 String attr = normalizeIndexAttr(rootKey, pkgSysPrefix, legSysPrefix, strip);
-                if (attr == null) js.skipValue(0);
-                else written += parseAndWritePackage(js, attr, targetBytes, target, bos, tab, nl, zero, one);
+                if (attr == null || (fromLeg && stagedFromPkg != null && stagedFromPkg.contains(attr))) {
+                    js.skipValue(0);
+                } else if (fromPkg || fromLeg) {
+                    if (staged == null) { staged = new LinkedHashMap<>(); stagedFromPkg = new HashSet<>(); }
+                    String line = parsePackageLine(js, attr, targetBytes, target);
+                    if (fromPkg) {
+                        stagedFromPkg.add(attr);
+                        if (line != null) staged.put(attr, line);
+                        else staged.remove(attr);
+                    } else if (line != null) {
+                        staged.putIfAbsent(attr, line);
+                    }
+                } else {
+                    String line = parsePackageLine(js, attr, targetBytes, target);
+                    if (line != null) { bos.write(utf8(line)); bos.write(nl); written++; }
+                }
                 seen++;
-                if (onProgress != null && (seen & 0x3fff) == 0) onProgress.accept(written);
+                if (onProgress != null && (seen & 0x3fff) == 0) {
+                    onProgress.accept(written + (staged != null ? staged.size() : 0));
+                }
             } else {
                 js.skipValue(0);
             }
@@ -491,6 +541,13 @@ final class NixStoreLogic {
             }
         }
         if (!foundPackages && !allowFlatRoot) throw new IOException("packages.json 缺少 packages 字段");
+        if (staged != null) {
+            for (String line : staged.values()) {
+                bos.write(utf8(line));
+                bos.write(nl);
+                written++;
+            }
+        }
         bos.flush();
         if (onProgress != null) onProgress.accept(written);
         return written;
@@ -510,12 +567,11 @@ final class NixStoreLogic {
         return s.isEmpty() ? null : s;
     }
 
-    private static int parseAndWritePackage(JsonStream js, String attr, byte[] targetBytes,
-                                            TargetPlatform target, BufferedOutputStream bos,
-                                            byte[] tab, byte[] nl, byte[] zero, byte[] one) throws IOException {
+    private static String parsePackageLine(JsonStream js, String attr, byte[] targetBytes,
+                                           TargetPlatform target) throws IOException {
         if (js.peekNonWs() != '{') {
             js.skipValue(0);
-            return 0;
+            return null;
         }
         js.expect('{');
         String pname = "";
@@ -578,22 +634,13 @@ final class NixStoreLogic {
             }
         }
         /* Do not filter on meta.available/unsupported: Hydra evaluates packages.json on x86_64-linux only. */
-        if (broken || (hasPlatforms && !platformMatch) || !isValidAttr(attr)) return 0;
+        if (broken || (hasPlatforms && !platformMatch) || !isValidAttr(attr)) return null;
         String cleanAttr = sanitizeTsv(attr);
-        if (cleanAttr.isEmpty()) return 0;
+        if (cleanAttr.isEmpty()) return null;
         String cleanPname = sanitizeTsv(pname);
         if (cleanPname.isEmpty()) cleanPname = cleanAttr;
-        bos.write(utf8(cleanAttr));
-        bos.write(tab);
-        bos.write(utf8(cleanPname));
-        bos.write(tab);
-        bos.write(utf8(sanitizeTsv(version)));
-        bos.write(tab);
-        bos.write(unfree ? one : zero);
-        bos.write(tab);
-        bos.write(utf8(sanitizeTsv(desc)));
-        bos.write(nl);
-        return 1;
+        return cleanAttr + '\t' + cleanPname + '\t' + sanitizeTsv(version) + '\t'
+            + (unfree ? '1' : '0') + '\t' + sanitizeTsv(desc);
     }
 
     private static final class TargetPlatform {
@@ -1154,7 +1201,7 @@ final class NixStoreLogic {
             while (!js.tryConsume(']')) {
                 if (js.peekNonWs() == '{') {
                     js.expect('{');
-                    String id = "", name = "", flakeUrl = "", indexUrl = "", strip = "";
+                    String id = "", name = "", flakeUrl = "", indexUrl = "", strip = "", cacheId = "";
                     while (!js.tryConsume('}')) {
                         String k = js.readString();
                         js.expect(':');
@@ -1163,11 +1210,12 @@ final class NixStoreLogic {
                         else if ("flakeUrl".equals(k) && js.peekNonWs() == '"') flakeUrl = js.readString();
                         else if ("indexUrl".equals(k) && js.peekNonWs() == '"') indexUrl = js.readString();
                         else if ("attrStripPrefix".equals(k) && js.peekNonWs() == '"') strip = js.readString();
+                        else if ("cacheId".equals(k) && js.peekNonWs() == '"') cacheId = js.readString();
                         else js.skipValue(0);
                         if (!js.tryConsume(',')) { js.expect('}'); break; }
                     }
                     if (isValidSourceId(id) && !DEFAULT_SOURCE_ID.equals(id)) {
-                        SourceSpec sp = new SourceSpec(id, name, SOURCE_TYPE_FLAKE, flakeUrl, indexUrl, strip, false);
+                        SourceSpec sp = new SourceSpec(id, name, SOURCE_TYPE_FLAKE, flakeUrl, indexUrl, strip, cacheId, false);
                         if (!sp.flakeUrl.isEmpty()) out.add(sp);
                     }
                 } else {
@@ -1192,6 +1240,7 @@ final class NixStoreLogic {
                     .append(",\"flakeUrl\":").append(jsonStr(s.flakeUrl));
                 if (!s.indexUrl.isEmpty()) sb.append(",\"indexUrl\":").append(jsonStr(s.indexUrl));
                 if (!s.attrStripPrefix.isEmpty()) sb.append(",\"attrStripPrefix\":").append(jsonStr(s.attrStripPrefix));
+                if (!s.cacheId.isEmpty()) sb.append(",\"cacheId\":").append(jsonStr(s.cacheId));
                 sb.append('}');
             }
         }

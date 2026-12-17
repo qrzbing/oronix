@@ -375,8 +375,9 @@ final class NixStoreRepo {
         }
     }
 
-    private static String primarySubstituterIfFastPath(Context ctx, Instance inst) {
+    private static String primarySubstituterIfFastPath(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec) {
         if (Distro.isManualMirror(ctx, inst)) return "";
+        if (spec != null && spec.isFlake() && Distro.hasEnabledExtraCache(ctx)) return "";
         return MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
     }
 
@@ -388,7 +389,7 @@ final class NixStoreRepo {
         NixStoreLogic.SourceSpec spec = findSource(ctx, src.sourceId);
         String flakeRef = resolveFlakeRef(ctx, spec, src);
         if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入，请先点击「刷新源」");
-        String primary = primarySubstituterIfFastPath(ctx, inst);
+        String primary = primarySubstituterIfFastPath(ctx, inst, spec);
         String proxy = inst.effectiveProxy(ctx);
         File rootfs = inst.rootfsDir();
 
@@ -422,7 +423,7 @@ final class NixStoreRepo {
         String flakeRef = resolveFlakeRef(ctx, spec, src);
         if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入，请先点击「刷新源」");
         String safeId = Distro.safeNixId(inst.id);
-        String subs = primaryOnly ? primarySubstituterIfFastPath(ctx, inst) : "";
+        String subs = primaryOnly ? primarySubstituterIfFastPath(ctx, inst, spec) : "";
         File rootfs = inst.rootfsDir();
 
         synchronized (Distro.NIX_LOCK) {
