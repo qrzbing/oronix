@@ -390,7 +390,8 @@ final class MirrorLogic {
     private static final List<String> LEGACY_FLAKE_TEMPLATE_SHAS = Collections.unmodifiableList(Arrays.asList(
         "9810bf9dfd92a9f9af4364be1f41cde70f902ca5570cd8461efd3bf072f22793",
         "7d01361ba10407e8d467cfde641780adbb221d24c635ea083609f1c4f58d2e32",
-        "904bc257e0f983490f20493ca3af15b1172d0c936080e5bbd791707a153b09f3"
+        "904bc257e0f983490f20493ca3af15b1172d0c936080e5bbd791707a153b09f3",
+        "cada2090b6fc66042d3089fbcda8d09a630b9642f496307ce97133666fabafd1"
     ));
 
     static boolean isKnownFlakeTemplateSha(String sha, String markerSha) {

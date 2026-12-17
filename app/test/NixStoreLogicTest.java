@@ -403,6 +403,13 @@ public final class NixStoreLogicTest {
             "/nix/store/ffffffffffffffffffffffffffffffff-htop-3.5.3", "htop");
         check(spCmd.contains("--offline") && spCmd.contains("htop-3.5.3"), "buildInstallStorePathCmd offline");
 
+        check("vscode".equals(NixStoreLogic.fhsBaseAttr("vscode-fhs")), "fhsBaseAttr strips -fhs");
+        check("antigravity-ide".equals(NixStoreLogic.fhsBaseAttr("antigravity-ide-fhs")), "fhsBaseAttr antigravity");
+        check("steam".equals(NixStoreLogic.fhsBaseAttr("steam-fhsenv")), "fhsBaseAttr strips -fhsenv");
+        check(NixStoreLogic.fhsBaseAttr("typstPackages.unofficial-fhs-thesis").isEmpty(), "fhsBaseAttr ignores mid-name");
+        check(NixStoreLogic.fhsBaseAttr("-fhs").isEmpty() && NixStoreLogic.fhsBaseAttr("").isEmpty(),
+            "fhsBaseAttr ignores empty base");
+
         System.out.println("NixStoreLogicTest: ALL PASSED");
     }
 }

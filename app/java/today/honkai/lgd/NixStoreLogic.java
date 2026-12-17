@@ -88,6 +88,14 @@ final class NixStoreLogic {
         }
     }
 
+    /** Returns the non-FHS base attr for nixpkgs *-fhs / *-fhsenv wrappers, or "" otherwise. */
+    static String fhsBaseAttr(String attr) {
+        if (attr == null) return "";
+        if (attr.endsWith("-fhs") && attr.length() > 4) return attr.substring(0, attr.length() - 4);
+        if (attr.endsWith("-fhsenv") && attr.length() > 7) return attr.substring(0, attr.length() - 7);
+        return "";
+    }
+
     static int countSourcesUsingCache(List<SourceSpec> sources, String cacheId, String excludeSourceId) {
         if (sources == null || cacheId == null || cacheId.isEmpty()) return 0;
         int n = 0;

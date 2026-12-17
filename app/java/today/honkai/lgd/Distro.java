@@ -62,6 +62,9 @@ final class Distro {
     static final String OPENGL_DRIVER_LINK = "/run/opengl-driver";
     static final String OPENGL_DRIVER_STATE = "/root/.local/state/lgd/opengl-driver";
     static final String RUNTIME_STATE = "/root/.local/state/lgd/runtime";
+    static final String NIX_LD_BIN = RUNTIME_STATE + "/libexec/nix-ld";
+    static final String NIX_LD_DIR = RUNTIME_STATE + "/share/nix-ld";
+    static final String NIX_LD_LINK = "/run/current-system/sw/share/nix-ld";
     static final String DEFAULT_VK_ICD = OPENGL_DRIVER_LINK + "/share/vulkan/icd.d/freedreno_icd.aarch64.json";
     static final String FALLBACK_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
     static final String EGL_MESA_VENDOR = OPENGL_DRIVER_LINK + "/share/glvnd/egl_vendor.d/50_mesa.json";
@@ -169,6 +172,10 @@ final class Distro {
         + "  export SHELL=/root/.nix-profile/bin/bash\n"
         + "elif [ -x " + RUNTIME_STATE + "/bin/bash ]; then\n"
         + "  export SHELL=" + RUNTIME_STATE + "/bin/bash\n"
+        + "fi\n"
+        + "if [ -r " + NIX_LD_DIR + "/lib/ld.so ]; then\n"
+        + "  export NIX_LD=\"${NIX_LD:-" + NIX_LD_DIR + "/lib/ld.so}\"\n"
+        + "  export NIX_LD_LIBRARY_PATH=\"${NIX_LD_LIBRARY_PATH:-" + NIX_LD_DIR + "/lib}\"\n"
         + "fi\n";
 
     static SharedPreferences prefs(Context ctx) {
@@ -1014,14 +1021,21 @@ final class Distro {
         "/nix/var/nix/profiles/default/bin/bash"
     };
 
-    /* shortcut: symlinks the FHS glibc loader directly to Nix's glibc ld.so (covers glibc-only
-     * unpatched binaries like Antigravity's ~/.gemini/bin/agy without requiring a flake rebuild);
-     * add nix-ld + NIX_LD_LIBRARY_PATH in flake.nix if unpatched binaries also need libstdc++/zlib. */
+    /** Points the FHS glibc loader at runtime's nix-ld (plus /run/current-system fallback), or glibc ld.so before flake rebuild. */
     static void syncGlibcLoaderLink(File rootfs) {
         String abi = deviceAbi();
         String linkGuest = "arm64-v8a".equals(abi) ? "/lib/ld-linux-aarch64.so.1"
             : ("x86_64".equals(abi) ? "/lib64/ld-linux-x86-64.so.2" : null);
         if (linkGuest == null) return;
+        File link = new File(rootfs, linkGuest.substring(1));
+        File nixLdBin = AppCatalog.resolveGuestPath(rootfs, NIX_LD_BIN);
+        File nixLdSo = AppCatalog.resolveGuestPath(rootfs, NIX_LD_DIR + "/lib/ld.so");
+        if (nixLdBin != null && nixLdBin.isFile() && nixLdSo != null && nixLdSo.isFile()) {
+            if (!NIX_LD_BIN.equals(readlinkOrNull(link))) replaceSymlink(link, NIX_LD_BIN);
+            File fallback = new File(rootfs, NIX_LD_LINK.substring(1));
+            if (!NIX_LD_DIR.equals(readlinkOrNull(fallback))) replaceSymlink(fallback, NIX_LD_DIR);
+            return;
+        }
         String base = linkGuest.substring(linkGuest.lastIndexOf('/') + 1);
         byte[] buf = new byte[8192];
         for (String cand : GLIBC_PROBE_BINS) {
@@ -1038,7 +1052,6 @@ final class Distro {
             if (!interp.startsWith("/nix/store/") || !interp.endsWith("/" + base)) continue;
             File target = AppCatalog.resolveGuestPath(rootfs, interp);
             if (target == null || !target.isFile()) continue;
-            File link = new File(rootfs, linkGuest.substring(1));
             if (interp.equals(readlinkOrNull(link))) return;
             replaceSymlink(link, interp);
             return;

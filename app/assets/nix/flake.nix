@@ -109,6 +109,41 @@
             </fontconfig>
           '';
 
+          # Common shared libs exposed via nix-ld for unpatched ELFs (IDE extensions, uv/bun, wheels).
+          nix-ld-libraries = pkgs.buildEnv {
+            name = "lgd-nix-ld-libraries";
+            pathsToLink = [ "/lib" ];
+            extraPrefix = "/share/nix-ld";
+            ignoreCollisions = true;
+            paths = map lib.getLib (
+              with pkgs;
+              [
+                stdenv.cc.cc
+                zlib
+                zstd
+                openssl
+                curl
+                expat
+                attr
+                libssh
+                bzip2
+                libxml2
+                acl
+                libsodium
+                util-linux
+                xz
+                systemdLibs
+                libffi
+                icu
+                sqlite
+              ]
+            );
+            postBuild = ''
+              mkdir -p "$out/share/nix-ld/lib"
+              ln -sfn ${pkgs.stdenv.cc.bintools.dynamicLinker} "$out/share/nix-ld/lib/ld.so"
+            '';
+          };
+
           runtime = pkgs.buildEnv {
             name = "lgd-runtime";
             paths = with pkgs; [
@@ -122,6 +157,8 @@
               gsettings-desktop-schemas
               hicolor-icon-theme
               adwaita-icon-theme
+              nix-ld
+              nix-ld-libraries
             ];
           };
         in

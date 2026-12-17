@@ -29,6 +29,9 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -760,6 +763,36 @@ public final class StoreActivity extends Activity {
             box.addView(dv);
         }
 
+        final String fhsBase = NixStoreLogic.fhsBaseAttr(row.attr);
+        final Button[] fhsAltBtn = { null };
+        if (!fhsBase.isEmpty()) {
+            LinearLayout warn = new LinearLayout(this);
+            warn.setOrientation(LinearLayout.VERTICAL);
+            warn.setBackground(UiKit.roundRect(this, p.dangerSoft, 10f));
+            warn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            TextView wt = UiKit.text(this,
+                "提示：*-fhs 包依赖 bubblewrap / CLONE_NEWUSER 用户命名空间，在 Android 内核上通常无法启动。"
+                + "LGD 已提供 nix-ld 兼容，建议改选普通版 " + fhsBase + "。",
+                12.5f, p.danger, UiKit.SANS);
+            warn.addView(wt);
+            Button altBtn = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            altBtn.setAllCaps(false);
+            altBtn.setTextColor(p.accentText);
+            altBtn.setTextSize(13f);
+            altBtn.setText("改选普通版 " + fhsBase + " →");
+            altBtn.setPadding(0, dp(4), 0, 0);
+            altBtn.setMinHeight(0);
+            altBtn.setMinimumHeight(0);
+            altBtn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            altBtn.setVisibility(View.GONE);
+            warn.addView(altBtn);
+            fhsAltBtn[0] = altBtn;
+            LinearLayout.LayoutParams wmlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wmlp.topMargin = dp(10);
+            box.addView(warn, wmlp);
+        }
+
         LinearLayout probeRow = new LinearLayout(this);
         probeRow.setOrientation(LinearLayout.HORIZONTAL);
         probeRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -801,6 +834,29 @@ public final class StoreActivity extends Activity {
             .setNegativeButton("关闭", null)
             .create();
         dlg.show();
+
+        if (!fhsBase.isEmpty() && fhsAltBtn[0] != null && targetState != null && !targetState.rev.isEmpty()) {
+            Context app = getApplicationContext();
+            String sys = NixStoreRepo.currentSystem();
+            runBg("FhsLookup", () -> {
+                if (sys == null) return;
+                File idx = NixStoreRepo.indexFile(app, sid, targetState.rev, sys);
+                if (!idx.isFile()) return;
+                try (InputStream in = new FileInputStream(idx)) {
+                    NixStoreLogic.PkgRow alt = NixStoreLogic.lookupAttrsInIndex(
+                        in, Collections.singleton(fhsBase)).get(fhsBase);
+                    if (alt == null) return;
+                    main.post(() -> {
+                        if (!dlg.isShowing() || isFinishing()) return;
+                        fhsAltBtn[0].setVisibility(View.VISIBLE);
+                        fhsAltBtn[0].setOnClickListener(v -> {
+                            dlg.dismiss();
+                            showPackageDialog(targetSpec, targetState, alt, null, "", false);
+                        });
+                    });
+                } catch (Throwable ignored) {}
+            });
+        }
 
         Button posBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
         Button neuBtn = dlg.getButton(AlertDialog.BUTTON_NEUTRAL);
@@ -1315,6 +1371,10 @@ public final class StoreActivity extends Activity {
             }
             if (row.unfree) {
                 top.addView(UiKit.pill(StoreActivity.this, "unfree", p.dangerSoft, p.danger, 0, 18, 10f, 999f),
+                    UiKit.lpWrap(StoreActivity.this, 6, 0, 0, 0));
+            }
+            if (!NixStoreLogic.fhsBaseAttr(row.attr).isEmpty()) {
+                top.addView(UiKit.pill(StoreActivity.this, "FHS", p.dangerSoft, p.danger, 0, 18, 10f, 999f),
                     UiKit.lpWrap(StoreActivity.this, 6, 0, 0, 0));
             }
             if (whitelist.contains(row.attr)) {
