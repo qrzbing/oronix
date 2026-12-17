@@ -34,7 +34,7 @@ LinuxService (specialUse 前台服务)
         └─► JNI (libptybridge.so) + PTY/管道 + -b <files>/nix:/nix + -b <cache>/rt/<id>:/run/user/0 (+ wayland-0/pulse-cookie)
         ▼
 liblkernel.so (static-pie，无 libc，随 APK extractNativeLibs 解包为可执行文件)
-  ├─ 用户态 ELF64 加载器：映射主程序（PIE 4 GiB 低地址 hint）与 PT_INTERP、解析 #! shebang、同进程替换镜像
+  ├─ 用户态 ELF64 加载器：映射主程序（PIE 4 GiB 低地址 hint）与 PT_INTERP、解析 #! shebang、同进程替换镜像，并透传宿主 `AT_HWCAP` / `AT_HWCAP2` / `AT_CLKTCK`（供 .NET / OpenSSL / glibc IFUNC 等读取 CPU 特性）
   ├─ 2 MiB 宿主保留区 (g_host_arena)：256 KiB SIGSYS altstack + 256 KiB EXECSTACK + 1.5 MiB staging
   ├─ 反向 PC 区间 seccomp-bpf (SECCOMP_RET_TRAP → SIGSYS)
   │    ├─ 引擎自身 .text 区间内发出的 syscall 全部直通

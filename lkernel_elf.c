@@ -371,7 +371,7 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
     uint64_t rgid = g_fake_root ? g_rgid : (uint64_t)sc0(__NR_getgid);
     uint64_t egid = g_fake_root ? g_egid : rgid;
 
-    uint64_t auxv[36];
+    uint64_t auxv[48];
     int ai = 0;
 #define PUSH_AUX(k, v) do { auxv[ai++] = (uint64_t)(k); auxv[ai++] = (uint64_t)(v); } while (0)
     PUSH_AUX(AT_PHDR, main_elf->phdr_addr);
@@ -385,8 +385,11 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
     PUSH_AUX(AT_EUID, euid);
     PUSH_AUX(AT_GID, rgid);
     PUSH_AUX(AT_EGID, egid);
+    if (g_has_hwcap) PUSH_AUX(AT_HWCAP, g_hwcap);
+    if (g_has_clktck) PUSH_AUX(AT_CLKTCK, g_clktck);
     PUSH_AUX(AT_SECURE, 0);
     PUSH_AUX(AT_RANDOM, rand_addr);
+    if (g_has_hwcap2) PUSH_AUX(AT_HWCAP2, g_hwcap2);
     PUSH_AUX(AT_EXECFN, execfn_addr);
     if (g_vdso_ehdr) PUSH_AUX(AT_SYSINFO_EHDR, g_vdso_ehdr);
     PUSH_AUX(AT_NULL, 0);

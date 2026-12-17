@@ -370,6 +370,8 @@ static uintptr_t g_host_text_hi;
 static uint8_t *g_host_arena;
 static uintptr_t g_orig_brk;
 static unsigned long g_vdso_ehdr;
+static unsigned long g_hwcap, g_hwcap2, g_clktck;
+static int g_has_hwcap, g_has_hwcap2, g_has_clktck;
 
 /* --- Raw syscalls (execute inside host text range -> BPF allows) --- */
 
@@ -1351,6 +1353,9 @@ void c_main(unsigned long *init_sp) {
     for (size_t i = 0; auxv[i] != AT_NULL; i += 2) {
         if (auxv[i] == AT_SYSINFO_EHDR) g_vdso_ehdr = auxv[i + 1];
         if (auxv[i] == AT_PAGESZ && auxv[i + 1] >= 4096) g_page_size = auxv[i + 1];
+        if (auxv[i] == AT_HWCAP) { g_hwcap = auxv[i + 1]; g_has_hwcap = 1; }
+        if (auxv[i] == AT_HWCAP2) { g_hwcap2 = auxv[i + 1]; g_has_hwcap2 = 1; }
+        if (auxv[i] == AT_CLKTCK) { g_clktck = auxv[i + 1]; g_has_clktck = 1; }
     }
 
     const char *guest_user = NULL;

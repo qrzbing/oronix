@@ -52,6 +52,7 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/auxv.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
@@ -232,6 +233,14 @@ int main(int argc, char **argv) {
         assert(syscall(SYS_mkdirat, AT_FDCWD, "/tmp/should_fail", 0755) == -1 && errno == EACCES);
         assert(syscall(SYS_fchmod, -1, 0600) == -1 && errno == EPERM);
         printf("POST_EXEC_SECCOMP_OK\n");
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--auxv") == 0) {
+        printf("hwcap=%lx hwcap2=%lx clktck=%lu\n",
+               (unsigned long)getauxval(AT_HWCAP),
+               (unsigned long)getauxval(AT_HWCAP2),
+               (unsigned long)getauxval(AT_CLKTCK));
         return 0;
     }
 
@@ -847,4 +856,5 @@ assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /bin/guest_chec
 touch "$ROOT/opt/fake-chr/libcef.so"
 assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
 assert_args "BAD_INTERP_ENOENT_OK" "$(./lkernel "$ROOT" /bin/guest_check --bad-interp)" "missing PT_INTERP returns ENOENT"
+assert_args "$("$ROOT/usr/bin/guest_check" --auxv)" "$(./lkernel "$ROOT" /bin/guest_check --auxv)" "forwards AT_HWCAP/AT_HWCAP2/AT_CLKTCK"
 echo "TEST_SUITE_OK ($OUT, $BOUT)"
