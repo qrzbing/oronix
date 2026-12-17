@@ -226,6 +226,24 @@ public final class MirrorLogicTest {
         System.arraycopy(logTag, 0, liblog, 102, logTag.length);
         check(MirrorLogic.validateGuestTurnipElf(liblog, liblog.length) != null, "rejects liblog.so");
 
+        /* 12. ELF64 PT_INTERP extraction */
+        byte[] ie = new byte[256];
+        ie[0] = 0x7f; ie[1] = 'E'; ie[2] = 'L'; ie[3] = 'F';
+        ie[4] = 2; ie[5] = 1; ie[32] = 64; ie[54] = 56; ie[56] = 2;
+        ie[64] = 1; /* PT_LOAD */
+        ie[120] = 3; /* PT_INTERP */
+        ie[128] = (byte) 176; /* p_offset */
+        byte[] ip = "/nix/store/abc-glibc/lib/ld-linux-aarch64.so.1\0".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        ie[152] = (byte) ip.length; /* p_filesz */
+        System.arraycopy(ip, 0, ie, 176, ip.length);
+        check("/nix/store/abc-glibc/lib/ld-linux-aarch64.so.1".equals(MirrorLogic.readElf64Interp(ie, ie.length)),
+            "reads PT_INTERP after PT_LOAD");
+        check(MirrorLogic.readElf64Interp(ie, 180).isEmpty(), "rejects truncated PT_INTERP");
+        check(MirrorLogic.readElf64Interp(elf, elf.length).isEmpty(), "returns empty when no phdrs");
+        byte[] rel = ie.clone();
+        rel[176] = 'r';
+        check(MirrorLogic.readElf64Interp(rel, rel.length).isEmpty(), "rejects non-absolute PT_INTERP");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }

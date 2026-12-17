@@ -984,6 +984,7 @@ final class Distro {
         syncInstanceFlake(ctx, rootfs, hasRuntimeGcRoot(ctx, inst.id));
         syncResolvConf(ctx, rootfs);
         syncOpenGlDriverLink(rootfs);
+        syncGlibcLoaderLink(rootfs);
         syncGuestBaseFiles(rootfs);
         syncPackageMirrors(ctx, inst);
         syncGuestProxy(inst.effectiveProxy(ctx), rootfs);
@@ -1003,6 +1004,44 @@ final class Distro {
     static void syncAllInstalled(Context ctx) {
         for (Instance inst : InstanceStore.list(ctx)) {
             syncRuntimeConfig(ctx, inst);
+        }
+    }
+
+    private static final String[] GLIBC_PROBE_BINS = {
+        RUNTIME_STATE + "/bin/bash",
+        RUNTIME_STATE + "/bin/dbus-daemon",
+        "/root/.nix-profile/bin/bash",
+        "/nix/var/nix/profiles/default/bin/bash"
+    };
+
+    /* shortcut: symlinks the FHS glibc loader directly to Nix's glibc ld.so (covers glibc-only
+     * unpatched binaries like Antigravity's ~/.gemini/bin/agy without requiring a flake rebuild);
+     * add nix-ld + NIX_LD_LIBRARY_PATH in flake.nix if unpatched binaries also need libstdc++/zlib. */
+    static void syncGlibcLoaderLink(File rootfs) {
+        String abi = deviceAbi();
+        String linkGuest = "arm64-v8a".equals(abi) ? "/lib/ld-linux-aarch64.so.1"
+            : ("x86_64".equals(abi) ? "/lib64/ld-linux-x86-64.so.2" : null);
+        if (linkGuest == null) return;
+        String base = linkGuest.substring(linkGuest.lastIndexOf('/') + 1);
+        byte[] buf = new byte[8192];
+        for (String cand : GLIBC_PROBE_BINS) {
+            File bin = AppCatalog.resolveGuestPath(rootfs, cand);
+            if (bin == null || !bin.isFile()) continue;
+            int n = 0;
+            try (InputStream in = new FileInputStream(bin)) {
+                int r;
+                while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            String interp = MirrorLogic.readElf64Interp(buf, n);
+            if (!interp.startsWith("/nix/store/") || !interp.endsWith("/" + base)) continue;
+            File target = AppCatalog.resolveGuestPath(rootfs, interp);
+            if (target == null || !target.isFile()) continue;
+            File link = new File(rootfs, linkGuest.substring(1));
+            if (interp.equals(readlinkOrNull(link))) return;
+            replaceSymlink(link, interp);
+            return;
         }
     }
 

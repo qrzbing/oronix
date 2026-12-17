@@ -842,12 +842,6 @@ public final class InstanceDetailActivity extends Activity {
         nameEt.setText(inst.name);
         box.addView(nameEt);
 
-        box.addView(fieldLabel("登录 Shell"));
-        EditText shellEt = new EditText(this);
-        shellEt.setSingleLine(true);
-        shellEt.setText(inst.shell);
-        box.addView(shellEt);
-
         box.addView(fieldLabel("HTTP 代理（留空则跟随全局：" + (Distro.getProxy(this).isEmpty() ? "直连" : Distro.getProxy(this)) + "）"));
         EditText proxyEt = new EditText(this);
         proxyEt.setSingleLine(true);
@@ -984,8 +978,6 @@ public final class InstanceDetailActivity extends Activity {
             .setPositiveButton("保存", (d, w) -> {
                 String n = nameEt.getText().toString().trim();
                 if (!n.isEmpty()) inst.name = n;
-                String sh = shellEt.getText().toString().trim();
-                if (!sh.isEmpty()) inst.shell = sh;
                 String pr = proxyEt.getText().toString().trim();
                 inst.proxy = pr.isEmpty() ? null : pr;
                 String lgRaw = langEt.getText().toString().trim();
@@ -1038,7 +1030,7 @@ public final class InstanceDetailActivity extends Activity {
                 } else if (langInvalid) {
                     Toast.makeText(this, "已保存（语言环境格式无效，已保留原值）", Toast.LENGTH_LONG).show();
                 } else {
-                    Toast.makeText(this, "已保存（挂载、shell 与语言变更需重启/重开会话生效）", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "已保存（挂载与语言变更需重启/重开会话生效）", Toast.LENGTH_SHORT).show();
                 }
             })
             .setNegativeButton("取消", null)

@@ -557,14 +557,46 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     }
     if (fd < 0) return -ELOOP;
 
-    /* Validate ELF header + interpreter before tearing down old guest address space */
+    /* Validate ELF header + open PT_INTERP before tearing down old guest address space */
     Elf64_Ehdr probe_eh;
     if (pread_all(fd, &probe_eh, sizeof(probe_eh), 0) != (long)sizeof(probe_eh) ||
         probe_eh.e_ident[EI_MAG0] != ELFMAG0 || probe_eh.e_ident[EI_MAG1] != ELFMAG1 ||
         probe_eh.e_ident[EI_MAG2] != ELFMAG2 || probe_eh.e_ident[EI_MAG3] != ELFMAG3 ||
-        probe_eh.e_ident[EI_CLASS] != ELFCLASS64 || probe_eh.e_machine != TARGET_ELF_MACHINE) {
+        probe_eh.e_ident[EI_CLASS] != ELFCLASS64 || probe_eh.e_machine != TARGET_ELF_MACHINE ||
+        (probe_eh.e_type != ET_EXEC && probe_eh.e_type != ET_DYN) ||
+        probe_eh.e_phnum == 0 || probe_eh.e_phnum > 64 ||
+        probe_eh.e_phentsize != sizeof(Elf64_Phdr)) {
         sc1(__NR_close, fd);
         return -ENOEXEC;
+    }
+
+    int ifd = -1;
+    for (uint16_t i = 0; i < probe_eh.e_phnum; i++) {
+        Elf64_Phdr ph;
+        if (pread_all(fd, &ph, sizeof(ph), (uint64_t)probe_eh.e_phoff + (uint64_t)i * sizeof(ph)) != (long)sizeof(ph)) {
+            sc1(__NR_close, fd);
+            return -ENOEXEC;
+        }
+        if (ph.p_type != PT_INTERP) continue;
+        char probe_interp[PATH_MAX_LEN];
+        char interp_host[PATH_MAX_LEN];
+        if (ph.p_filesz == 0 || ph.p_filesz >= sizeof(probe_interp) ||
+            pread_all(fd, probe_interp, ph.p_filesz, ph.p_offset) != (long)ph.p_filesz) {
+            sc1(__NR_close, fd);
+            return -ENOEXEC;
+        }
+        probe_interp[ph.p_filesz] = '\0';
+        rc = resolve_guest_path(AT_FDCWD, probe_interp, 1, interp_host, sizeof(interp_host), NULL, 0);
+        if (rc >= 0) {
+            /* Opened without O_CLOEXEC so close_cloexec_fds() preserves it until load_elf_file */
+            ifd = (int)sc4(__NR_openat, AT_FDCWD, (long)interp_host, O_RDONLY, 0);
+            if (ifd < 0) rc = ifd;
+        }
+        if (rc < 0) {
+            sc1(__NR_close, fd);
+            return rc;
+        }
+        break;
     }
 
     if (should_inject_no_sandbox(host_path, argc, s_argv, envc, s_envp)) {
@@ -592,18 +624,15 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     struct loaded_elf main_elf;
     rc = load_elf_file(fd, &main_elf);
     sc1(__NR_close, fd);
-    if (rc < 0) return rc;
+    if (rc < 0) {
+        if (ifd >= 0) sc1(__NR_close, ifd);
+        return rc;
+    }
 
     uintptr_t entry = main_elf.entry;
     uintptr_t interp_bias = 0;
 
-    if (main_elf.has_interp) {
-        char interp_host[PATH_MAX_LEN];
-        rc = resolve_guest_path(AT_FDCWD, main_elf.interp, 1, interp_host, sizeof(interp_host),
-                                NULL, 0);
-        if (rc < 0) return rc;
-        int ifd = (int)sc4(__NR_openat, AT_FDCWD, (long)interp_host, O_RDONLY | O_CLOEXEC, 0);
-        if (ifd < 0) return ifd;
+    if (ifd >= 0) {
         struct loaded_elf interp_elf;
         rc = load_elf_file(ifd, &interp_elf);
         sc1(__NR_close, ifd);

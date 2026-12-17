@@ -1,5 +1,6 @@
 package today.honkai.lgd;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -446,6 +447,46 @@ final class MirrorLogic {
             return "检测到这可能是 Android 宿主版 Turnip 驱动，客体请导入 Linux glibc 版（*-Linux.zip）";
         }
         return null;
+    }
+
+    /** Extracts the PT_INTERP path from an ELF64 little-endian header buffer, or "" if absent/invalid. */
+    static String readElf64Interp(byte[] buf, int len) {
+        int n = buf == null ? 0 : Math.min(len, buf.length);
+        if (n < 64 || buf[0] != 0x7f || buf[1] != 'E' || buf[2] != 'L' || buf[3] != 'F') return "";
+        if (buf[4] != 2 || buf[5] != 1) return "";
+        long phoff = readLe64(buf, 32);
+        int phent = readLe16(buf, 54);
+        int phnum = readLe16(buf, 56);
+        if (phoff < 64 || phent < 56 || phnum <= 0 || phnum > 64) return "";
+        for (int i = 0; i < phnum; i++) {
+            long off = phoff + (long) i * phent;
+            if (off < 0 || off + 56 > n) break;
+            int io = (int) off;
+            if (readLe32(buf, io) != 3) continue; /* PT_INTERP */
+            long pOff = readLe64(buf, io + 8);
+            long pFilesz = readLe64(buf, io + 32);
+            if (pOff < 0 || pFilesz <= 1 || pFilesz > 512 || pOff > n - pFilesz) return "";
+            int start = (int) pOff;
+            int end = start + (int) pFilesz;
+            while (end > start && buf[end - 1] == 0) end--;
+            if (end <= start) return "";
+            String s = new String(buf, start, end - start, StandardCharsets.UTF_8);
+            return (s.startsWith("/") && s.indexOf('\0') < 0) ? s : "";
+        }
+        return "";
+    }
+
+    private static int readLe16(byte[] b, int o) {
+        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8);
+    }
+
+    private static int readLe32(byte[] b, int o) {
+        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8)
+            | ((b[o + 2] & 0xff) << 16) | ((b[o + 3] & 0xff) << 24);
+    }
+
+    private static long readLe64(byte[] b, int o) {
+        return (readLe32(b, o) & 0xffffffffL) | ((long) readLe32(b, o + 4) << 32);
     }
 
     private static boolean containsDynstr(byte[] buf, int len, String name) {

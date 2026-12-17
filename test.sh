@@ -224,6 +224,33 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (argc >= 2 && strcmp(argv[1], "--bad-interp") == 0) {
+        /* execve on an ELF with a missing PT_INTERP must return ENOENT without killing the caller */
+        unsigned char elf[160];
+        memset(elf, 0, sizeof(elf));
+        elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2; elf[5] = 1; elf[6] = 1;
+        elf[16] = 3; /* ET_DYN */
+        elf[18] = 62; /* EM_X86_64 */
+        elf[20] = 1;
+        elf[32] = 64; /* e_phoff */
+        elf[54] = 56; /* e_phentsize */
+        elf[56] = 1;  /* e_phnum */
+        elf[64] = 3;  /* PT_INTERP */
+        elf[72] = 120; /* p_offset */
+        const char *missing = "/lib/no-such-ld.so.1";
+        elf[96] = (unsigned char)(strlen(missing) + 1); /* p_filesz */
+        memcpy(elf + 120, missing, strlen(missing) + 1);
+        int bf = open("/tmp/bad_interp_elf", O_WRONLY | O_CREAT | O_TRUNC, 0755);
+        assert(bf >= 0 && write(bf, elf, sizeof(elf)) == (ssize_t)sizeof(elf));
+        close(bf);
+        char *ba[] = { "/tmp/bad_interp_elf", NULL };
+        errno = 0;
+        assert(execv("/tmp/bad_interp_elf", ba) == -1 && errno == ENOENT);
+        printf("BAD_INTERP_ENOENT_OK\n");
+        return 0;
+    }
+
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--print-args") == 0) {
             for (int j = 1; j < argc; j++) printf("%s%s", j == 1 ? "" : "|", argv[j]);
@@ -808,4 +835,5 @@ assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/c
 assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /bin/guest_check --print-args)" "skip non-chromium binary"
 touch "$ROOT/opt/fake-chr/libcef.so"
 assert_args "--print-args" "$(LGD_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
+assert_args "BAD_INTERP_ENOENT_OK" "$(./lkernel "$ROOT" /bin/guest_check --bad-interp)" "missing PT_INTERP returns ENOENT"
 echo "TEST_SUITE_OK ($OUT, $BOUT)"
