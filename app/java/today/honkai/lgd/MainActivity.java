@@ -671,7 +671,7 @@ public final class MainActivity extends Activity {
                 } else {
                     new AlertDialog.Builder(this)
                         .setTitle("清理闲置依赖？")
-                        .setMessage("将执行 nix-collect-garbage -d，删除旧的 profile 代次以及未被任何实例 profile / GC root 引用的共享包（手动在 /root 下创建的 result 间接链接无法跨实例保护）。")
+                        .setMessage("将执行 nix-collect-garbage -d，删除旧的 profile 代次、未钉住的历史软件源及孤立 TSV 索引，以及未被任何实例 profile / GC root 引用的共享包（清理后旧版源与旧版 App 将无法离线回滚；手动在 /root 下创建的 result 间接链接无法跨实例保护）。")
                         .setPositiveButton("开始清理", (d2, w2) -> runWithProgress("清理闲置依赖", l -> {
                             Distro.collectGarbage(getApplicationContext(), l);
                             sharedNixSizeBytes = -1L;

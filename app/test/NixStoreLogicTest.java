@@ -307,13 +307,101 @@ public final class NixStoreLogicTest {
         NixStoreLogic.FlakeMeta fm = NixStoreLogic.parseFlakeMetadataJson(
             "warning: Git tree is dirty\n"
             + "{\"path\":\"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source\",\"revision\":\"1234567890abcdef1234567890abcdef12345678\","
+            + "\"url\":\"github:qrzbing/nur-packages/1234567890abcdef1234567890abcdef12345678?narHash=sha256-HdEanAha7Eka0V3X9gimwgH%2BrRwNQfgO/2MKego1Xoc%3D\","
             + "\"locked\":{\"narHash\":\"sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=\",\"lastModified\":1700000000}}\n");
         check(fm.rev.equals("1234567890abcdef1234567890abcdef12345678") && fm.storePath.endsWith("-source")
-            && fm.narHash.startsWith("sha256-"), "parses flake metadata JSON with rev");
+            && fm.narHash.startsWith("sha256-")
+            && fm.lockedUrl.startsWith("github:qrzbing/nur-packages/12345678"), "parses flake metadata JSON with rev and lockedUrl");
         NixStoreLogic.FlakeMeta fmLocal = NixStoreLogic.parseFlakeMetadataJson(
             "{\"path\":\"/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-source\","
             + "\"locked\":{\"narHash\":\"sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=\",\"lastModified\":1797402201}}\n");
         check(fmLocal.rev.equals("lm1797402201"), "derives lastModified rev for local path flake");
+
+        /* Refresh flag, source history, package history, batch TSV lookup, and restore commands */
+        String metaCmd = NixStoreLogic.buildFlakeMetadataCmd("github:qrzbing/nur-packages");
+        check(metaCmd.contains("nix flake metadata --refresh "), "buildFlakeMetadataCmd passes --refresh");
+        check(!NixStoreLogic.normalizeFlakeUrl("tarball+https://example.com/a.tar.gz?narHash=sha256-abc").isEmpty(),
+            "accepts tarball+https lockedUrl");
+
+        String h1 = "sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=";
+        NixStoreLogic.SourceState st = new NixStoreLogic.SourceState("qrz", "e53d8ffa", h1,
+            "/nix/store/11111111111111111111111111111111-source", "github:qrzbing/nur-packages/e53d8ffa", 100L,
+            Collections.emptyList());
+        for (int i = 0; i < 12; i++) {
+            String rv = String.format("rev%02d", i);
+            String sp = "/nix/store/" + String.format("%032d", i + 2) + "-source";
+            st = NixStoreLogic.pushSourceRev(st, new NixStoreLogic.SourceRev(rv, h1, sp, "github:q/n/" + rv, 200L + i));
+        }
+        check("rev11".equals(st.rev) && st.history.size() == NixStoreLogic.MAX_SOURCE_HISTORY
+            && "rev10".equals(st.history.get(0).rev) && st.historyIndexOf("rev01") == 9
+            && st.historyIndexOf("e53d8ffa") == -1, "pushSourceRev caps history at MAX_SOURCE_HISTORY");
+        Map<String, NixStoreLogic.SourceState> hm = new java.util.LinkedHashMap<>();
+        hm.put("qrz", st);
+        Map<String, NixStoreLogic.SourceState> hm2 = NixStoreLogic.parseSourcesJson(NixStoreLogic.serializeSourcesJson(hm));
+        check(hm2.get("qrz").history.size() == NixStoreLogic.MAX_SOURCE_HISTORY
+            && "github:q/n/rev11".equals(hm2.get("qrz").lockedUrl)
+            && "github:q/n/rev10".equals(hm2.get("qrz").history.get(0).lockedUrl),
+            "sources.json round-trips lockedUrl and history");
+        NixStoreLogic.SourceState stBack = NixStoreLogic.pushSourceRev(st, st.history.get(0));
+        check("rev10".equals(stBack.rev) && "rev11".equals(stBack.history.get(0).rev)
+            && stBack.historyIndexOf("rev10") == -1, "switching source swaps active rev into history without duplicate");
+
+        NixStoreLogic.InstalledPkg ip = new NixStoreLogic.InstalledPkg("qrz", "winc", "e53d8ffa",
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-winc-0.3.600", Collections.emptyList(), "winc",
+            "0.3.600", "path:/nix/store/11111111111111111111111111111111-source?narHash=sha256-x",
+            "github:qrzbing/nur-packages/e53d8ffa", false, Collections.emptyList());
+        for (int i = 1; i <= 7; i++) {
+            String nsp = "/nix/store/" + String.format("%032d", i) + "-winc-0.3." + (600 + i);
+            List<NixStoreLogic.PkgVersion> ph = NixStoreLogic.pushPkgHistory(ip, nsp, 1000L + i);
+            ip = new NixStoreLogic.InstalledPkg("qrz", "winc", "r" + i, nsp, Collections.emptyList(), "winc",
+                "0.3." + (600 + i), "", "github:q/n/r" + i, i % 2 == 1, ph);
+        }
+        check(ip.history.size() == NixStoreLogic.MAX_PKG_HISTORY
+            && ip.history.get(0).storePath.endsWith("-winc-0.3.606"), "pushPkgHistory caps at MAX_PKG_HISTORY");
+        List<NixStoreLogic.InstalledPkg> ip2 = NixStoreLogic.parseInstalledJson(
+            NixStoreLogic.serializeInstalledJson(Collections.singletonList(ip)));
+        check(ip2.size() == 1 && "0.3.607".equals(ip2.get(0).version) && ip2.get(0).unfree
+            && ip2.get(0).history.size() == NixStoreLogic.MAX_PKG_HISTORY
+            && "github:q/n/r6".equals(ip2.get(0).history.get(0).lockedUrl),
+            "installed.json round-trips version, unfree, lockedUrl, and history");
+        List<NixStoreLogic.PkgVersion> mergedHist = NixStoreLogic.mergePkgHistory(ip, Arrays.asList(
+            new NixStoreLogic.PkgVersion("qrz", "winc", "", "", "", ip.storePath, "", false, 0L),
+            new NixStoreLogic.PkgVersion("qrz", "winc", "", "", "", ip.history.get(0).storePath, "", false, 0L),
+            new NixStoreLogic.PkgVersion("qrz", "winc", "", "", "", "/nix/store/cccccccccccccccccccccccccccccccc-winc-0.2.0", "", false, 50L)
+        ), 10);
+        check(mergedHist.size() == NixStoreLogic.MAX_PKG_HISTORY + 1
+            && mergedHist.get(mergedHist.size() - 1).storePath.endsWith("-winc-0.2.0"),
+            "mergePkgHistory deduplicates active and saved paths and appends profile gens");
+
+        NixStoreLogic.InstalledPkg legacyIp = new NixStoreLogic.InstalledPkg("nixos-unstable", "firefox", "old",
+            "/nix/store/dddddddddddddddddddddddddddddddd-firefox-162.0", Collections.emptyList(), "firefox");
+        check(NixStoreLogic.isSameVersion(legacyIp, new NixStoreLogic.PkgRow("firefox", "firefox", "162.0", false, ""))
+            && !NixStoreLogic.isSameVersion(legacyIp, new NixStoreLogic.PkgRow("firefox", "firefox", "163.0", false, ""))
+            && NixStoreLogic.isSameVersion(ip, new NixStoreLogic.PkgRow("winc", "winc", "0.3.607", false, "")),
+            "isSameVersion handles stored version and legacy storePath fallback");
+
+        Map<String, NixStoreLogic.PkgRow> looked = NixStoreLogic.lookupAttrsInIndex(
+            bytes("a\ta\t1\t0\td1\nfirefox\tfirefox\t163.0\t0\tbrowser\nz\tz\t9\t0\td2\n"),
+            new java.util.HashSet<>(Arrays.asList("firefox", "missing")));
+        check(looked.size() == 1 && "163.0".equals(looked.get("firefox").version), "lookupAttrsInIndex batch lookup");
+
+        Map<String, NixStoreLogic.ProfileElem> mf2 = NixStoreLogic.parseManifestJson(
+            "{\"elements\":{\"htop\":{\"active\":true,\"attrPath\":\"legacyPackages.aarch64-linux.htop\","
+            + "\"url\":\"path:/nix/store/11111111111111111111111111111111-source?narHash=sha256-x\","
+            + "\"storePaths\":[\"/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-htop-3.5.3-man\","
+            + "\"/nix/store/ffffffffffffffffffffffffffffffff-htop-3.5.3\"]}},\"version\":3}");
+        check(mf2.get("htop").url.startsWith("path:/nix/store/")
+            && mf2.get("htop").primaryStorePath().endsWith("-htop-3.5.3"),
+            "parseManifestJson captures url and primaryStorePath");
+
+        String rfCmd = NixStoreLogic.buildRestoreFlakeCmd("nix", "path:/nix/store/11111111111111111111111111111111-source",
+            "htop", true, "htop");
+        check(rfCmd.contains("--offline") && rfCmd.contains("NIXPKGS_ALLOW_UNFREE=1")
+            && rfCmd.indexOf("nix build") < rfCmd.indexOf("nix profile remove"),
+            "buildRestoreFlakeCmd builds offline before removing old profile element");
+        String spCmd = NixStoreLogic.buildInstallStorePathCmd("nix",
+            "/nix/store/ffffffffffffffffffffffffffffffff-htop-3.5.3", "htop");
+        check(spCmd.contains("--offline") && spCmd.contains("htop-3.5.3"), "buildInstallStorePathCmd offline");
 
         System.out.println("NixStoreLogicTest: ALL PASSED");
     }

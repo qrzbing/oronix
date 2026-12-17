@@ -685,6 +685,7 @@ final class Distro {
             if (runner == null) throw new IOException("未找到可用的 Nix 实例来执行垃圾回收");
             if (listener != null) listener.onStage("正在清理闲置依赖...", 50);
             runGuestCmd(ctx, runner.rootfsDir(), "", "nix-collect-garbage -d", listener, 50);
+            NixStoreRepo.pruneOrphanedIndexes(ctx);
             if (listener != null) listener.onStage("清理完成", 100);
         }
     }
@@ -1266,6 +1267,7 @@ final class Distro {
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", accept);
             conn.setRequestProperty("Accept-Language", lang);

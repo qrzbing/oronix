@@ -30,6 +30,8 @@ final class NixStoreLogic {
     static final String DEFAULT_REV = "39b5f66b5e5b20ccd09f8bb68dfb44126068fe94";
     static final String DEFAULT_NAR_HASH = "sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=";
     static final String DEFAULT_STORE_PATH = "/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source";
+    static final int MAX_SOURCE_HISTORY = 10;
+    static final int MAX_PKG_HISTORY = 5;
 
     static final String NIXPKGS_GCROOT_PREFIX = "nixpkgs-";
     static final String STORE_PATH_MARKER = "LGD_STORE_PATH=";
@@ -99,11 +101,38 @@ final class NixStoreLogic {
         final String rev;
         final String narHash;
         final String storePath;
+        final String lockedUrl;
 
-        FlakeMeta(String rev, String narHash, String storePath) {
+        FlakeMeta(String rev, String narHash, String storePath, String lockedUrl) {
             this.rev = rev != null ? rev : "";
             this.narHash = narHash != null ? narHash : "";
             this.storePath = storePath != null ? storePath : "";
+            this.lockedUrl = normalizeFlakeUrl(lockedUrl);
+        }
+    }
+
+    static final class SourceRev {
+        final String rev;
+        final String narHash;
+        final String storePath;
+        final String lockedUrl;
+        final long updatedAtMs;
+
+        SourceRev(String rev, String narHash, String storePath, String lockedUrl, long updatedAtMs) {
+            this.rev = rev != null ? rev : "";
+            this.narHash = narHash != null ? narHash : "";
+            this.storePath = storePath != null ? storePath : "";
+            this.lockedUrl = normalizeFlakeUrl(lockedUrl);
+            this.updatedAtMs = updatedAtMs;
+        }
+
+        String shortRev() { return NixStoreLogic.shortRev(rev); }
+
+        boolean isRemoteRefetchable() { return !lockedUrl.isEmpty() && !lockedUrl.startsWith("path:"); }
+
+        String localFlakeRef() {
+            if (!isValidStorePath(storePath) || !isValidNarHash(narHash)) return "";
+            return "path:" + storePath + "?narHash=" + encodeQueryValue(narHash);
         }
     }
 
@@ -112,14 +141,40 @@ final class NixStoreLogic {
         final String rev;
         final String narHash;
         final String storePath;
+        final String lockedUrl;
         final long updatedAtMs;
+        final List<SourceRev> history;
 
         SourceState(String sourceId, String rev, String narHash, String storePath, long updatedAtMs) {
+            this(sourceId, rev, narHash, storePath, "", updatedAtMs, Collections.emptyList());
+        }
+
+        SourceState(String sourceId, String rev, String narHash, String storePath,
+                    String lockedUrl, long updatedAtMs, List<SourceRev> history) {
             this.sourceId = sourceId != null ? sourceId : "";
             this.rev = rev != null ? rev : "";
             this.narHash = narHash != null ? narHash : "";
             this.storePath = storePath != null ? storePath : "";
+            this.lockedUrl = normalizeFlakeUrl(lockedUrl);
             this.updatedAtMs = updatedAtMs;
+            this.history = history != null ? Collections.unmodifiableList(new ArrayList<>(history)) : Collections.emptyList();
+        }
+
+        SourceRev toRev() {
+            return new SourceRev(rev, narHash, storePath, lockedUrl, updatedAtMs);
+        }
+
+        int historyIndexOf(String targetRev) {
+            if (targetRev == null || targetRev.isEmpty()) return -1;
+            for (int i = 0; i < history.size(); i++) {
+                if (targetRev.equals(history.get(i).rev)) return i;
+            }
+            return -1;
+        }
+
+        SourceRev findHistory(String targetRev) {
+            int idx = historyIndexOf(targetRev);
+            return idx >= 0 ? history.get(idx) : null;
         }
 
         static SourceState defaultFor(String sourceId) {
@@ -146,6 +201,32 @@ final class NixStoreLogic {
             }
             return "";
         }
+    }
+
+    /** Advances or switches a source state, keeping up to MAX_SOURCE_HISTORY unique prior revisions newest-first. */
+    static SourceState pushSourceRev(SourceState cur, SourceRev next) {
+        String sid = cur != null ? cur.sourceId : DEFAULT_SOURCE_ID;
+        List<SourceRev> hist = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        if (next != null && !next.rev.isEmpty()) seen.add(next.rev);
+        if (cur != null && !cur.rev.isEmpty() && isValidStorePath(cur.storePath) && seen.add(cur.rev)) {
+            hist.add(cur.toRev());
+        }
+        if (cur != null) {
+            for (SourceRev h : cur.history) {
+                if (hist.size() >= MAX_SOURCE_HISTORY) break;
+                if (h != null && !h.rev.isEmpty() && seen.add(h.rev)) hist.add(h);
+            }
+        }
+        String r = next != null ? next.rev : "";
+        String nh = next != null ? next.narHash : "";
+        String sp = next != null ? next.storePath : "";
+        String lu = next != null ? next.lockedUrl : "";
+        long ts = next != null ? next.updatedAtMs : 0L;
+        if (cur != null && r.equals(cur.rev)) {
+            if (lu.isEmpty()) lu = cur.lockedUrl;
+        }
+        return new SourceState(sid, r, nh, sp, lu, ts, hist);
     }
 
     static final class PkgRow {
@@ -216,16 +297,68 @@ final class NixStoreLogic {
     static final class ProfileElem {
         final String key;
         final String attrPath;
+        final String url;
         final List<String> storePaths;
 
         ProfileElem(String key, String attrPath, List<String> storePaths) {
+            this(key, attrPath, "", storePaths);
+        }
+
+        ProfileElem(String key, String attrPath, String url, List<String> storePaths) {
             this.key = key;
             this.attrPath = attrPath != null ? attrPath : "";
+            this.url = url != null ? url.trim() : "";
             this.storePaths = storePaths != null ? storePaths : Collections.emptyList();
         }
 
         String firstStorePath() {
             return storePaths.isEmpty() ? "" : storePaths.get(0);
+        }
+
+        String primaryStorePath() {
+            String p = pickPrimaryStorePath(storePaths);
+            return !p.isEmpty() ? p : firstStorePath();
+        }
+    }
+
+    static final class PkgVersion {
+        final String sourceId;
+        final String attr;
+        final String rev;
+        final String sourceRef;
+        final String lockedUrl;
+        final String storePath;
+        final String version;
+        final boolean unfree;
+        final long installedAtMs;
+
+        PkgVersion(String sourceId, String attr, String rev, String sourceRef, String lockedUrl,
+                   String storePath, String version, boolean unfree, long installedAtMs) {
+            this.sourceId = sourceId != null ? sourceId : "";
+            this.attr = attr != null ? attr : "";
+            this.rev = rev != null ? rev : "";
+            this.sourceRef = sourceRef != null ? sourceRef.trim() : "";
+            this.lockedUrl = normalizeFlakeUrl(lockedUrl);
+            this.storePath = storePath != null ? storePath.trim() : "";
+            this.version = version != null ? version.trim() : "";
+            this.unfree = unfree;
+            this.installedAtMs = installedAtMs;
+        }
+
+        String displayVersion() {
+            return !version.isEmpty() ? version : storePathDisplayName(storePath);
+        }
+
+        boolean isRemoteRefetchable() {
+            return !lockedUrl.isEmpty() && !lockedUrl.startsWith("path:") && isValidAttr(attr);
+        }
+
+        /** Returns the /nix/store/... path embedded in an immutable path: sourceRef, or "". */
+        String immutableSourceStorePath() {
+            if (!sourceRef.startsWith("path:/nix/store/")) return "";
+            int q = sourceRef.indexOf('?');
+            String sp = q > 5 ? sourceRef.substring(5, q) : sourceRef.substring(5);
+            return isValidStorePath(sp) ? sp : "";
         }
     }
 
@@ -236,15 +369,32 @@ final class NixStoreLogic {
         final String storePath;
         final List<String> desktopKeys;
         final String profileKey;
+        final String version;
+        final String sourceRef;
+        final String lockedUrl;
+        final boolean unfree;
+        final List<PkgVersion> history;
 
         InstalledPkg(String sourceId, String attr, String rev, String storePath,
                      List<String> desktopKeys, String profileKey) {
+            this(sourceId, attr, rev, storePath, desktopKeys, profileKey,
+                "", "", "", false, Collections.emptyList());
+        }
+
+        InstalledPkg(String sourceId, String attr, String rev, String storePath,
+                     List<String> desktopKeys, String profileKey, String version,
+                     String sourceRef, String lockedUrl, boolean unfree, List<PkgVersion> history) {
             this.sourceId = sourceId != null ? sourceId : "";
             this.attr = attr != null ? attr : "";
             this.rev = rev != null ? rev : "";
             this.storePath = storePath != null ? storePath : "";
             this.desktopKeys = desktopKeys != null ? desktopKeys : Collections.emptyList();
             this.profileKey = profileKey != null ? profileKey : "";
+            this.version = version != null ? version.trim() : "";
+            this.sourceRef = sourceRef != null ? sourceRef.trim() : "";
+            this.lockedUrl = normalizeFlakeUrl(lockedUrl);
+            this.unfree = unfree;
+            this.history = history != null ? Collections.unmodifiableList(new ArrayList<>(history)) : Collections.emptyList();
         }
 
         boolean isManaged() {
@@ -254,6 +404,63 @@ final class NixStoreLogic {
         String displayTitle() {
             return !attr.isEmpty() ? attr : profileKey;
         }
+
+        PkgVersion toVersion(long installedAtMs) {
+            return new PkgVersion(sourceId, attr, rev, sourceRef, lockedUrl, storePath, version, unfree, installedAtMs);
+        }
+    }
+
+    static List<PkgVersion> pushPkgHistory(InstalledPkg prev, String newStorePath, long replacedAtMs) {
+        if (prev == null) return Collections.emptyList();
+        List<PkgVersion> out = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        if (newStorePath != null && !newStorePath.isEmpty()) seen.add(newStorePath);
+        if (!prev.storePath.isEmpty() && seen.add(prev.storePath)) {
+            out.add(prev.toVersion(replacedAtMs));
+        }
+        for (PkgVersion h : prev.history) {
+            if (out.size() >= MAX_PKG_HISTORY) break;
+            if (h != null && !h.storePath.isEmpty() && seen.add(h.storePath)) out.add(h);
+        }
+        return out;
+    }
+
+    static List<PkgVersion> mergePkgHistory(InstalledPkg pkg, List<PkgVersion> fromProfiles, int limit) {
+        List<PkgVersion> out = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        if (pkg != null && !pkg.storePath.isEmpty()) seen.add(pkg.storePath);
+        int cap = Math.max(1, limit);
+        if (pkg != null) {
+            for (PkgVersion h : pkg.history) {
+                if (out.size() >= cap) return out;
+                if (h != null && !h.storePath.isEmpty() && seen.add(h.storePath)) out.add(h);
+            }
+        }
+        if (fromProfiles != null) {
+            for (PkgVersion h : fromProfiles) {
+                if (out.size() >= cap) return out;
+                if (h != null && !h.storePath.isEmpty() && seen.add(h.storePath)) out.add(h);
+            }
+        }
+        return out;
+    }
+
+    static boolean isSameVersion(InstalledPkg pkg, PkgRow row) {
+        if (pkg == null || row == null) return false;
+        if (!pkg.version.isEmpty()) return pkg.version.equals(row.version);
+        if (row.version.isEmpty()) return false;
+        return storePathDisplayName(pkg.storePath).endsWith("-" + row.version);
+    }
+
+    static String stripSystemAttrPrefix(String attrPath, String system) {
+        if (attrPath == null || attrPath.isEmpty()) return "";
+        if (system != null && !system.isEmpty()) {
+            String p = "packages." + system + ".";
+            if (attrPath.startsWith(p)) return attrPath.substring(p.length());
+            String l = "legacyPackages." + system + ".";
+            if (attrPath.startsWith(l)) return attrPath.substring(l.length());
+        }
+        return attrPath;
     }
 
     /* ======================== VALIDATION & FORMATTING ======================== */
@@ -342,6 +549,7 @@ final class NixStoreLogic {
         if (s.isEmpty() || s.length() > 512) return "";
         boolean okPrefix = s.startsWith("github:") || s.startsWith("gitlab:") || s.startsWith("sourcehut:")
             || s.startsWith("git+https://") || s.startsWith("git+http://")
+            || s.startsWith("tarball+https://") || s.startsWith("tarball+http://")
             || s.startsWith("https://") || s.startsWith("http://") || s.startsWith("path:/");
         if (!okPrefix) return "";
         for (int i = 0; i < s.length(); i++) {
@@ -825,6 +1033,25 @@ final class NixStoreLogic {
         return count;
     }
 
+    static Map<String, PkgRow> lookupAttrsInIndex(InputStream in, java.util.Set<String> attrs) throws IOException {
+        Map<String, PkgRow> out = new HashMap<>();
+        if (in == null || attrs == null || attrs.isEmpty()) return out;
+        BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8), 65536);
+        String line;
+        while ((line = br.readLine()) != null) {
+            int t1 = line.indexOf('\t');
+            if (t1 <= 0) continue;
+            String attr = line.substring(0, t1);
+            if (!attrs.contains(attr)) continue;
+            PkgRow row = parseTsvLine(line);
+            if (row != null) {
+                out.put(attr, row);
+                if (out.size() >= attrs.size()) break;
+            }
+        }
+        return out;
+    }
+
     static SearchResult searchIndex(InputStream in, String rawQuery, int limit) throws IOException {
         int cap = Math.max(1, limit);
         String q = rawQuery != null ? rawQuery.trim().toLowerCase(Locale.ROOT) : "";
@@ -911,9 +1138,10 @@ final class NixStoreLogic {
 
     static String buildFlakeMetadataCmd(String flakeUrl) {
         if (flakeUrl == null || flakeUrl.isEmpty()) throw new IllegalArgumentException("empty flakeUrl");
+        /* --refresh bypasses Nix's default 1-hour tarball-ttl so updated remote commits appear immediately. */
         return "set -eu\n"
             + NIX_ENV_PREFIX + "\n"
-            + "nix flake metadata --json --no-write-lock-file --option flake-registry '' "
+            + "nix flake metadata --refresh --json --no-write-lock-file --option flake-registry '' "
             + DesktopLogic.shQuote(flakeUrl) + "\n";
     }
 
@@ -992,6 +1220,47 @@ final class NixStoreLogic {
             sb.append(inst).append('\n');
         }
         sb.append("for p in \"$@\"; do printf '").append(STORE_PATH_MARKER).append("%s\\n' \"$p\"; done\n");
+        return sb.toString();
+    }
+
+    static String buildRestoreFlakeCmd(String safeId, String flakeRef, String attr,
+                                       boolean allowUnfree, String replaceProfileKey) {
+        if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
+        if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
+        String profile = MirrorLogic.nixInstanceProfilePath(safeId);
+        String target = DesktopLogic.shQuote(flakeRef + "#" + attr);
+        String env = allowUnfree ? "NIXPKGS_ALLOW_UNFREE=1 " : "";
+        String imp = allowUnfree ? " --impure" : "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("set -eu\n").append(NIX_ENV_PREFIX).append('\n');
+        sb.append("PROF=").append(DesktopLogic.shQuote(profile)).append('\n');
+        sb.append("mkdir -p \"$(dirname \"$PROF\")\"\n");
+        sb.append("OUT=$(").append(env).append("nix build --max-jobs 0 --offline --no-link --print-out-paths"
+            + " --option flake-registry ''").append(imp).append(' ').append(target).append(")\n");
+        sb.append("set -- $OUT\n");
+        sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build 未返回有效 store 路径\" >&2; exit 1; }\n");
+        if (replaceProfileKey != null && !replaceProfileKey.isEmpty()) {
+            sb.append("nix profile remove --profile \"$PROF\" ").append(DesktopLogic.shQuote(replaceProfileKey)).append(" || true\n");
+        }
+        sb.append(env).append("nix profile install --max-jobs 0 --offline --option flake-registry ''")
+            .append(imp).append(" --profile \"$PROF\" ").append(target).append('\n');
+        sb.append("for p in \"$@\"; do printf '").append(STORE_PATH_MARKER).append("%s\\n' \"$p\"; done\n");
+        return sb.toString();
+    }
+
+    static String buildInstallStorePathCmd(String safeId, String storePath, String replaceProfileKey) {
+        if (!isValidStorePath(storePath)) throw new IllegalArgumentException("invalid storePath");
+        String profile = MirrorLogic.nixInstanceProfilePath(safeId);
+        StringBuilder sb = new StringBuilder();
+        sb.append("set -eu\n").append(NIX_ENV_PREFIX).append('\n');
+        sb.append("PROF=").append(DesktopLogic.shQuote(profile)).append('\n');
+        sb.append("mkdir -p \"$(dirname \"$PROF\")\"\n");
+        if (replaceProfileKey != null && !replaceProfileKey.isEmpty()) {
+            sb.append("nix profile remove --profile \"$PROF\" ").append(DesktopLogic.shQuote(replaceProfileKey)).append(" || true\n");
+        }
+        sb.append("nix profile install --max-jobs 0 --offline --option flake-registry '' --profile \"$PROF\" ")
+            .append(DesktopLogic.shQuote(storePath)).append('\n');
+        sb.append("printf '").append(STORE_PATH_MARKER).append("%s\\n' ").append(DesktopLogic.shQuote(storePath)).append('\n');
         return sb.toString();
     }
 
@@ -1164,13 +1433,14 @@ final class NixStoreLogic {
         String sub = clean.substring(start, end + 1);
         JsonStream js = new JsonStream(new ByteArrayInputStream(utf8(sub)));
         js.expect('{');
-        String path = "", rev = "", lockedRev = "", narHash = "";
+        String path = "", rev = "", lockedRev = "", narHash = "", lockedUrl = "";
         long lastModified = 0L;
         while (!js.tryConsume('}')) {
             String k = js.readString();
             js.expect(':');
             if ("path".equals(k) && js.peekNonWs() == '"') path = js.readString();
             else if ("revision".equals(k) && js.peekNonWs() == '"') rev = js.readString();
+            else if ("url".equals(k) && js.peekNonWs() == '"') lockedUrl = js.readString();
             else if ("locked".equals(k) && js.peekNonWs() == '{') {
                 js.expect('{');
                 while (!js.tryConsume('}')) {
@@ -1189,7 +1459,8 @@ final class NixStoreLogic {
         }
         String finalRev = !rev.isEmpty() ? rev : (!lockedRev.isEmpty() ? lockedRev
             : (lastModified > 0 ? ("lm" + lastModified) : "local"));
-        return new FlakeMeta(finalRev, isValidNarHash(narHash) ? narHash : "", isValidStorePath(path) ? path : "");
+        return new FlakeMeta(finalRev, isValidNarHash(narHash) ? narHash : "",
+            isValidStorePath(path) ? path : "", lockedUrl);
     }
 
     static List<SourceSpec> parseCustomSourcesJson(String json) {
@@ -1260,19 +1531,30 @@ final class NixStoreLogic {
                 js.expect(':');
                 if (js.peekNonWs() == '{' && isValidSourceId(sid)) {
                     js.expect('{');
-                    String rev = "", hash = "", sp = "";
+                    String rev = "", hash = "", sp = "", lockedUrl = "";
                     long ts = 0L;
+                    List<SourceRev> hist = new ArrayList<>();
                     while (!js.tryConsume('}')) {
                         String k = js.readString();
                         js.expect(':');
                         if ("rev".equals(k) && js.peekNonWs() == '"') rev = js.readString();
                         else if ("narHash".equals(k) && js.peekNonWs() == '"') hash = js.readString();
                         else if ("storePath".equals(k) && js.peekNonWs() == '"') sp = js.readString();
+                        else if ("lockedUrl".equals(k) && js.peekNonWs() == '"') lockedUrl = js.readString();
                         else if ("updatedAtMs".equals(k)) ts = js.readLongOrSkip();
-                        else js.skipValue(0);
+                        else if ("history".equals(k) && js.peekNonWs() == '[') {
+                            js.expect('[');
+                            while (!js.tryConsume(']')) {
+                                if (js.peekNonWs() == '{') {
+                                    SourceRev hr = readSourceRev(js);
+                                    if (hr != null && hist.size() < MAX_SOURCE_HISTORY) hist.add(hr);
+                                } else js.skipValue(0);
+                                if (!js.tryConsume(',')) { js.expect(']'); break; }
+                            }
+                        } else js.skipValue(0);
                         if (!js.tryConsume(',')) { js.expect('}'); break; }
                     }
-                    out.put(sid, new SourceState(sid, rev, hash, sp, ts));
+                    out.put(sid, new SourceState(sid, rev, hash, sp, lockedUrl, ts, hist));
                 } else {
                     js.skipValue(0);
                 }
@@ -1290,16 +1572,49 @@ final class NixStoreLogic {
                 if (!isValidSourceId(s.sourceId)) continue;
                 if (!first) sb.append(",\n");
                 first = false;
-                sb.append("  ").append(jsonStr(s.sourceId)).append(": {")
-                    .append("\"rev\":").append(jsonStr(s.rev))
-                    .append(",\"narHash\":").append(jsonStr(s.narHash))
-                    .append(",\"storePath\":").append(jsonStr(s.storePath))
-                    .append(",\"updatedAtMs\":").append(s.updatedAtMs)
-                    .append('}');
+                sb.append("  ").append(jsonStr(s.sourceId)).append(": {");
+                appendSourceRevFields(sb, s.toRev());
+                if (!s.history.isEmpty()) {
+                    sb.append(",\"history\":[");
+                    for (int i = 0; i < s.history.size(); i++) {
+                        if (i > 0) sb.append(',');
+                        sb.append('{');
+                        appendSourceRevFields(sb, s.history.get(i));
+                        sb.append('}');
+                    }
+                    sb.append(']');
+                }
+                sb.append('}');
             }
         }
         sb.append("\n}\n");
         return sb.toString();
+    }
+
+    private static SourceRev readSourceRev(JsonStream js) throws IOException {
+        js.expect('{');
+        String rev = "", hash = "", sp = "", lockedUrl = "";
+        long ts = 0L;
+        while (!js.tryConsume('}')) {
+            String k = js.readString();
+            js.expect(':');
+            if ("rev".equals(k) && js.peekNonWs() == '"') rev = js.readString();
+            else if ("narHash".equals(k) && js.peekNonWs() == '"') hash = js.readString();
+            else if ("storePath".equals(k) && js.peekNonWs() == '"') sp = js.readString();
+            else if ("lockedUrl".equals(k) && js.peekNonWs() == '"') lockedUrl = js.readString();
+            else if ("updatedAtMs".equals(k)) ts = js.readLongOrSkip();
+            else js.skipValue(0);
+            if (!js.tryConsume(',')) { js.expect('}'); break; }
+        }
+        return !rev.isEmpty() ? new SourceRev(rev, hash, sp, lockedUrl, ts) : null;
+    }
+
+    private static void appendSourceRevFields(StringBuilder sb, SourceRev r) {
+        sb.append("\"rev\":").append(jsonStr(r.rev))
+            .append(",\"narHash\":").append(jsonStr(r.narHash))
+            .append(",\"storePath\":").append(jsonStr(r.storePath));
+        if (!r.lockedUrl.isEmpty()) sb.append(",\"lockedUrl\":").append(jsonStr(r.lockedUrl));
+        sb.append(",\"updatedAtMs\":").append(r.updatedAtMs);
     }
 
     /** Parses Nix 2.23 profile manifest.json (version 3) elements map without spawning nix. */
@@ -1319,13 +1634,14 @@ final class NixStoreLogic {
                         js.expect(':');
                         if (js.peekNonWs() == '{') {
                             js.expect('{');
-                            String attrPath = "";
+                            String attrPath = "", url = "";
                             List<String> sps = new ArrayList<>();
                             boolean active = true;
                             while (!js.tryConsume('}')) {
                                 String fk = js.readString();
                                 js.expect(':');
                                 if ("attrPath".equals(fk) && js.peekNonWs() == '"') attrPath = js.readString();
+                                else if ("url".equals(fk) && js.peekNonWs() == '"') url = js.readString();
                                 else if ("active".equals(fk)) active = js.readBooleanOrSkip();
                                 else if ("storePaths".equals(fk) && js.peekNonWs() == '[') {
                                     js.expect('[');
@@ -1337,7 +1653,7 @@ final class NixStoreLogic {
                                 } else js.skipValue(0);
                                 if (!js.tryConsume(',')) { js.expect('}'); break; }
                             }
-                            if (active && !ek.isEmpty()) out.put(ek, new ProfileElem(ek, attrPath, sps));
+                            if (active && !ek.isEmpty()) out.put(ek, new ProfileElem(ek, attrPath, url, sps));
                         } else {
                             js.skipValue(0);
                         }
@@ -1361,8 +1677,10 @@ final class NixStoreLogic {
             while (!js.tryConsume(']')) {
                 if (js.peekNonWs() == '{') {
                     js.expect('{');
-                    String sid = "", attr = "", rev = "", sp = "", pk = "";
+                    String sid = "", attr = "", rev = "", sp = "", pk = "", ver = "", sref = "", lurl = "";
+                    boolean unfree = false;
                     List<String> dks = new ArrayList<>();
+                    List<PkgVersion> hist = new ArrayList<>();
                     while (!js.tryConsume('}')) {
                         String k = js.readString();
                         js.expect(':');
@@ -1371,6 +1689,10 @@ final class NixStoreLogic {
                         else if ("rev".equals(k) && js.peekNonWs() == '"') rev = js.readString();
                         else if ("storePath".equals(k) && js.peekNonWs() == '"') sp = js.readString();
                         else if ("profileKey".equals(k) && js.peekNonWs() == '"') pk = js.readString();
+                        else if ("version".equals(k) && js.peekNonWs() == '"') ver = js.readString();
+                        else if ("sourceRef".equals(k) && js.peekNonWs() == '"') sref = js.readString();
+                        else if ("lockedUrl".equals(k) && js.peekNonWs() == '"') lurl = js.readString();
+                        else if ("unfree".equals(k)) unfree = js.readBooleanOrSkip();
                         else if ("desktopKeys".equals(k) && js.peekNonWs() == '[') {
                             js.expect('[');
                             while (!js.tryConsume(']')) {
@@ -1378,11 +1700,20 @@ final class NixStoreLogic {
                                 else js.skipValue(0);
                                 if (!js.tryConsume(',')) { js.expect(']'); break; }
                             }
+                        } else if ("history".equals(k) && js.peekNonWs() == '[') {
+                            js.expect('[');
+                            while (!js.tryConsume(']')) {
+                                if (js.peekNonWs() == '{') {
+                                    PkgVersion pv = readPkgVersion(js);
+                                    if (pv != null && hist.size() < MAX_PKG_HISTORY) hist.add(pv);
+                                } else js.skipValue(0);
+                                if (!js.tryConsume(',')) { js.expect(']'); break; }
+                            }
                         } else js.skipValue(0);
                         if (!js.tryConsume(',')) { js.expect('}'); break; }
                     }
                     if (!attr.isEmpty() || !sp.isEmpty() || !pk.isEmpty()) {
-                        out.add(new InstalledPkg(sid, attr, rev, sp, dks, pk));
+                        out.add(new InstalledPkg(sid, attr, rev, sp, dks, pk, ver, sref, lurl, unfree, hist));
                     }
                 } else {
                     js.skipValue(0);
@@ -1404,17 +1735,63 @@ final class NixStoreLogic {
                     .append(",\"attr\":").append(jsonStr(p.attr))
                     .append(",\"rev\":").append(jsonStr(p.rev))
                     .append(",\"storePath\":").append(jsonStr(p.storePath))
-                    .append(",\"profileKey\":").append(jsonStr(p.profileKey))
-                    .append(",\"desktopKeys\":[");
+                    .append(",\"profileKey\":").append(jsonStr(p.profileKey));
+                if (!p.version.isEmpty()) sb.append(",\"version\":").append(jsonStr(p.version));
+                if (!p.sourceRef.isEmpty()) sb.append(",\"sourceRef\":").append(jsonStr(p.sourceRef));
+                if (!p.lockedUrl.isEmpty()) sb.append(",\"lockedUrl\":").append(jsonStr(p.lockedUrl));
+                if (p.unfree) sb.append(",\"unfree\":true");
+                sb.append(",\"desktopKeys\":[");
                 for (int i = 0; i < p.desktopKeys.size(); i++) {
                     if (i > 0) sb.append(',');
                     sb.append(jsonStr(p.desktopKeys.get(i)));
                 }
-                sb.append("]}");
+                sb.append(']');
+                if (!p.history.isEmpty()) {
+                    sb.append(",\"history\":[");
+                    for (int i = 0; i < p.history.size(); i++) {
+                        if (i > 0) sb.append(',');
+                        PkgVersion h = p.history.get(i);
+                        sb.append("{\"sourceId\":").append(jsonStr(h.sourceId))
+                            .append(",\"attr\":").append(jsonStr(h.attr))
+                            .append(",\"rev\":").append(jsonStr(h.rev))
+                            .append(",\"storePath\":").append(jsonStr(h.storePath));
+                        if (!h.version.isEmpty()) sb.append(",\"version\":").append(jsonStr(h.version));
+                        if (!h.sourceRef.isEmpty()) sb.append(",\"sourceRef\":").append(jsonStr(h.sourceRef));
+                        if (!h.lockedUrl.isEmpty()) sb.append(",\"lockedUrl\":").append(jsonStr(h.lockedUrl));
+                        if (h.unfree) sb.append(",\"unfree\":true");
+                        if (h.installedAtMs > 0) sb.append(",\"installedAtMs\":").append(h.installedAtMs);
+                        sb.append('}');
+                    }
+                    sb.append(']');
+                }
+                sb.append('}');
             }
         }
         sb.append("\n]\n");
         return sb.toString();
+    }
+
+    private static PkgVersion readPkgVersion(JsonStream js) throws IOException {
+        js.expect('{');
+        String sid = "", attr = "", rev = "", sref = "", lurl = "", sp = "", ver = "";
+        boolean unfree = false;
+        long ts = 0L;
+        while (!js.tryConsume('}')) {
+            String k = js.readString();
+            js.expect(':');
+            if ("sourceId".equals(k) && js.peekNonWs() == '"') sid = js.readString();
+            else if ("attr".equals(k) && js.peekNonWs() == '"') attr = js.readString();
+            else if ("rev".equals(k) && js.peekNonWs() == '"') rev = js.readString();
+            else if ("sourceRef".equals(k) && js.peekNonWs() == '"') sref = js.readString();
+            else if ("lockedUrl".equals(k) && js.peekNonWs() == '"') lurl = js.readString();
+            else if ("storePath".equals(k) && js.peekNonWs() == '"') sp = js.readString();
+            else if ("version".equals(k) && js.peekNonWs() == '"') ver = js.readString();
+            else if ("unfree".equals(k)) unfree = js.readBooleanOrSkip();
+            else if ("installedAtMs".equals(k)) ts = js.readLongOrSkip();
+            else js.skipValue(0);
+            if (!js.tryConsume(',')) { js.expect('}'); break; }
+        }
+        return !sp.isEmpty() ? new PkgVersion(sid, attr, rev, sref, lurl, sp, ver, unfree, ts) : null;
     }
 
     /** Reconciles installed.json against the live profile manifest so CLI additions/removals stay accurate. */
@@ -1433,12 +1810,16 @@ final class NixStoreLogic {
                 else if (!p.storePath.isEmpty()) liveKey = byStorePath.get(p.storePath);
                 if (liveKey == null || claimed.containsKey(liveKey)) continue;
                 claimed.put(liveKey, Boolean.TRUE);
-                out.add(new InstalledPkg(p.sourceId, p.attr, p.rev, p.storePath, p.desktopKeys, liveKey));
+                ProfileElem le = live.get(liveKey);
+                String sp = (le != null && !le.storePaths.contains(p.storePath) && !le.primaryStorePath().isEmpty())
+                    ? le.primaryStorePath() : p.storePath;
+                out.add(new InstalledPkg(p.sourceId, p.attr, p.rev, sp, p.desktopKeys, liveKey,
+                    p.version, p.sourceRef, p.lockedUrl, p.unfree, p.history));
             }
         }
         for (ProfileElem e : live.values()) {
             if (claimed.containsKey(e.key)) continue;
-            out.add(new InstalledPkg("", e.key, "", e.firstStorePath(), Collections.emptyList(), e.key));
+            out.add(new InstalledPkg("", e.key, "", e.primaryStorePath(), Collections.emptyList(), e.key));
         }
         out.sort(Comparator.comparing((InstalledPkg p) -> !p.isManaged())
             .thenComparing(p -> p.displayTitle().toLowerCase(Locale.ROOT)));

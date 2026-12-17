@@ -1,6 +1,7 @@
 package today.honkai.lgd;
 
 import android.content.Context;
+import android.system.Os;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -10,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -18,7 +21,12 @@ import java.util.function.Consumer;
 
 /** Android-side Nix store operations wired over Distro, AppCatalog, and NixStoreLogic. */
 final class NixStoreRepo {
+    static final int AVAIL_NONE = 0;
+    static final int AVAIL_LOCAL = 1;
+    static final int AVAIL_REMOTE = 2;
+
     private static final int MAX_CMD_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_PROFILE_GENS_SCAN = 30;
     private static final Object STATE_LOCK = new Object();
 
     static File storeDir(Context ctx) {
@@ -111,6 +119,24 @@ final class NixStoreRepo {
         return new File(Distro.sharedNixDir(ctx), sub).isDirectory();
     }
 
+    static boolean isLocalStorePathPresent(Context ctx, String storePath) {
+        String sub = MirrorLogic.mapGuestNixSubpath(storePath);
+        if (sub == null || sub.isEmpty()) return false;
+        return new File(Distro.sharedNixDir(ctx), sub).exists();
+    }
+
+    static int sourceRevAvailability(Context ctx, NixStoreLogic.SourceSpec spec, NixStoreLogic.SourceRev rev) {
+        if (spec == null || rev == null || rev.rev.isEmpty()) return AVAIL_NONE;
+        if (isStorePathDir(ctx, rev.storePath) && NixStoreLogic.isValidNarHash(rev.narHash)) {
+            if (spec.isChannel()) {
+                File idx = indexFile(ctx, spec.id, rev.rev, currentSystem());
+                return (idx != null && idx.isFile() && idx.length() > 0) ? AVAIL_LOCAL : AVAIL_NONE;
+            }
+            return AVAIL_LOCAL;
+        }
+        return (spec.isFlake() && rev.isRemoteRefetchable()) ? AVAIL_REMOTE : AVAIL_NONE;
+    }
+
     static void ensureDefaultSourcePinned(Context ctx, NixStoreLogic.SourceState st) {
         if (st != null && isSourceStorePresent(ctx, st)) {
             Distro.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + st.sourceId, st.storePath);
@@ -139,12 +165,34 @@ final class NixStoreRepo {
     static final class RefreshResult {
         final NixStoreLogic.SourceState source;
         final int packageCount;
-        final boolean reusedNixpkgs;
+        final boolean reusedStore;
+        final String previousRev;
+        final boolean revChanged;
 
-        RefreshResult(NixStoreLogic.SourceState source, int packageCount, boolean reusedNixpkgs) {
+        RefreshResult(NixStoreLogic.SourceState source, int packageCount, boolean reusedStore,
+                      String previousRev, boolean revChanged) {
             this.source = source;
             this.packageCount = packageCount;
-            this.reusedNixpkgs = reusedNixpkgs;
+            this.reusedStore = reusedStore;
+            this.previousRev = previousRev != null ? previousRev : "";
+            this.revChanged = revChanged;
+        }
+    }
+
+    static final class UpdateInfo {
+        final NixStoreLogic.SourceSpec spec;
+        final NixStoreLogic.SourceState state;
+        final NixStoreLogic.PkgRow row;
+        final boolean sameVersion;
+        final boolean isForward;
+
+        UpdateInfo(NixStoreLogic.SourceSpec spec, NixStoreLogic.SourceState state,
+                   NixStoreLogic.PkgRow row, boolean sameVersion, boolean isForward) {
+            this.spec = spec;
+            this.state = state;
+            this.row = row;
+            this.sameVersion = sameVersion;
+            this.isForward = isForward;
         }
     }
 
@@ -255,50 +303,115 @@ final class NixStoreRepo {
                 idxFile.delete();
                 if (!tmpTsv.renameTo(idxFile)) throw new IOException("无法保存索引文件");
                 count = written[0];
-                pruneOldIndexes(dir, sid, idxFile.getName());
             } finally {
                 tmpBr.delete();
                 tmpTsv.delete();
             }
         }
 
-        NixStoreLogic.SourceState next = new NixStoreLogic.SourceState(
-            sid, newRev, narHash, storePath, System.currentTimeMillis());
+        NixStoreLogic.SourceState next = NixStoreLogic.pushSourceRev(cur,
+            new NixStoreLogic.SourceRev(newRev, narHash, storePath, "", System.currentTimeMillis()));
         saveSource(ctx, next);
-        return new RefreshResult(next, count, reused);
+        pruneOrphanedIndexesFor(ctx, next);
+        return new RefreshResult(next, count, reused, cur.rev, !newRev.equals(cur.rev));
     }
 
     private static RefreshResult refreshFlakeSource(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
                                                     String system, Distro.CancelToken cancel,
                                                     Consumer<String> onStatus) throws IOException {
+        NixStoreLogic.SourceState cur = loadSource(ctx, spec.id);
+        NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(ctx, inst, spec.flakeUrl, "正在获取 " + spec.name + " 元数据...", cancel, onStatus);
+        boolean reused = !meta.storePath.isEmpty() && meta.storePath.equals(cur.storePath);
+        if (NixStoreLogic.isValidStorePath(meta.storePath)) {
+            Distro.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id, meta.storePath);
+        }
+        NixStoreLogic.SourceState next = NixStoreLogic.pushSourceRev(cur,
+            new NixStoreLogic.SourceRev(meta.rev, meta.narHash, meta.storePath, meta.lockedUrl, System.currentTimeMillis()));
+        File idxFile = indexFile(ctx, spec.id, meta.rev, system);
+        int count;
+        if (reused && spec.indexUrl.isEmpty() && idxFile != null && idxFile.isFile() && idxFile.length() > 0) {
+            count = countIndexedPackages(ctx, next);
+        } else {
+            count = buildFlakeIndex(ctx, inst, spec, resolveFlakeRef(ctx, spec, next), idxFile, system, cancel, onStatus);
+        }
+        saveSource(ctx, next);
+        pruneOrphanedIndexesFor(ctx, next);
+        return new RefreshResult(next, count, reused, cur.rev, !meta.rev.equals(cur.rev));
+    }
+
+    static RefreshResult switchSourceToRev(Context ctx, Instance inst, String sourceId,
+                                           NixStoreLogic.SourceRev target,
+                                           Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
+        NixStoreLogic.SourceSpec spec = findSource(ctx, sourceId);
+        String system = currentSystem();
+        if (system == null) throw new IOException("当前 CPU 架构不受支持: " + Distro.deviceAbi());
+        Distro.ensureSharedNix(ctx);
+        Distro.syncRuntimeConfig(ctx, inst);
+        NixStoreLogic.SourceState cur = loadSource(ctx, spec.id);
+        int avail = sourceRevAvailability(ctx, spec, target);
+        if (avail == AVAIL_NONE) throw new IOException("该历史版本已被清理，无法回滚");
+
+        NixStoreLogic.SourceRev resolved;
+        boolean reused;
+        if (avail == AVAIL_LOCAL) {
+            resolved = new NixStoreLogic.SourceRev(target.rev, target.narHash, target.storePath, target.lockedUrl,
+                target.updatedAtMs > 0 ? target.updatedAtMs : System.currentTimeMillis());
+            reused = true;
+            status(onStatus, "正在切换至 " + resolved.shortRev() + "...");
+        } else {
+            NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(ctx, inst, target.lockedUrl,
+                "正在重新拉取 " + spec.name + " (" + target.shortRev() + ")...", cancel, onStatus);
+            if (!NixStoreLogic.isValidStorePath(meta.storePath)) throw new IOException("未能获取历史版本 store 路径");
+            resolved = new NixStoreLogic.SourceRev(
+                !meta.rev.isEmpty() ? meta.rev : target.rev,
+                !meta.narHash.isEmpty() ? meta.narHash : target.narHash,
+                meta.storePath,
+                !meta.lockedUrl.isEmpty() ? meta.lockedUrl : target.lockedUrl,
+                System.currentTimeMillis());
+            reused = false;
+        }
+        if (NixStoreLogic.isValidStorePath(resolved.storePath)) {
+            Distro.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id, resolved.storePath);
+        }
+        NixStoreLogic.SourceState next = NixStoreLogic.pushSourceRev(cur, resolved);
+        File idxFile = indexFile(ctx, spec.id, resolved.rev, system);
+        int count;
+        if (idxFile != null && idxFile.isFile() && idxFile.length() > 0 && (spec.isChannel() || reused)) {
+            count = countIndexedPackages(ctx, next);
+        } else if (spec.isFlake()) {
+            count = buildFlakeIndex(ctx, inst, spec, resolveFlakeRef(ctx, spec, next), idxFile, system, cancel, onStatus);
+        } else {
+            throw new IOException("该历史版本的本地索引已缺失");
+        }
+        saveSource(ctx, next);
+        pruneOrphanedIndexesFor(ctx, next);
+        return new RefreshResult(next, count, reused, cur.rev, !resolved.rev.equals(cur.rev));
+    }
+
+    private static NixStoreLogic.FlakeMeta fetchFlakeMeta(Context ctx, Instance inst, String flakeUrl, String label,
+                                                          Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
+        synchronized (Distro.NIX_LOCK) {
+            if (cancel != null) cancel.check();
+            status(onStatus, label);
+            Distro.CmdResult mr = Distro.runGuestCmdFull(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
+                NixStoreLogic.buildFlakeMetadataCmd(flakeUrl), MAX_CMD_BYTES, cancel, onStatus);
+            if (mr.exitCode != 0) {
+                throw new IOException("获取 Flake 失败: " + NixStoreLogic.extractError(mr.exitCode, mr.output));
+            }
+            return NixStoreLogic.parseFlakeMetadataJson(mr.output);
+        }
+    }
+
+    private static int buildFlakeIndex(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
+                                       String flakeRef, File idxFile, String system,
+                                       Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         Proxy proxy = Distro.parseProxy(inst.effectiveProxy(ctx));
         String guestProxy = inst.effectiveProxy(ctx);
         File rootfs = inst.rootfsDir();
         File tmpDir = new File(rootfs, "tmp");
         tmpDir.mkdirs();
-
-        NixStoreLogic.SourceState cur = loadSource(ctx, spec.id);
-        NixStoreLogic.FlakeMeta meta;
-        synchronized (Distro.NIX_LOCK) {
-            if (cancel != null) cancel.check();
-            status(onStatus, "正在获取 " + spec.name + " 元数据...");
-            Distro.CmdResult mr = Distro.runGuestCmdFull(ctx, rootfs, guestProxy,
-                NixStoreLogic.buildFlakeMetadataCmd(spec.flakeUrl), MAX_CMD_BYTES, cancel, onStatus);
-            if (mr.exitCode != 0) {
-                throw new IOException("获取 Flake 失败: " + NixStoreLogic.extractError(mr.exitCode, mr.output));
-            }
-            meta = NixStoreLogic.parseFlakeMetadataJson(mr.output);
-        }
-        boolean reused = !meta.storePath.isEmpty() && meta.storePath.equals(cur.storePath);
-        if (NixStoreLogic.isValidStorePath(meta.storePath)) {
-            Distro.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id, meta.storePath);
-        }
-        NixStoreLogic.SourceState next = new NixStoreLogic.SourceState(
-            spec.id, meta.rev, meta.narHash, meta.storePath, System.currentTimeMillis());
-
         File dir = storeDir(ctx);
         dir.mkdirs();
-        File idxFile = indexFile(ctx, spec.id, meta.rev, system);
         File tmpTsv = new File(dir, idxFile.getName() + ".part");
         File tmpBr = new File(tmpDir, "lgd-src-" + System.nanoTime() + ".json.br");
         int[] written = { 0 };
@@ -332,7 +445,6 @@ final class NixStoreRepo {
                     }
                 }
             } else {
-                String flakeRef = resolveFlakeRef(ctx, spec, next);
                 synchronized (Distro.NIX_LOCK) {
                     if (cancel != null) cancel.check();
                     status(onStatus, "正在扫描 " + spec.name + " 软件包...");
@@ -356,13 +468,41 @@ final class NixStoreRepo {
             }
             idxFile.delete();
             if (!tmpTsv.renameTo(idxFile)) throw new IOException("无法保存索引文件");
-            pruneOldIndexes(dir, spec.id, idxFile.getName());
+            return written[0];
         } finally {
             tmpBr.delete();
             tmpTsv.delete();
         }
-        saveSource(ctx, next);
-        return new RefreshResult(next, written[0], reused);
+    }
+
+    static void pruneOrphanedIndexes(Context ctx) {
+        Map<String, NixStoreLogic.SourceState> map;
+        synchronized (STATE_LOCK) {
+            map = NixStoreLogic.parseSourcesJson(readTextOrEmpty(sourcesFile(ctx)));
+        }
+        if (!map.containsKey(NixStoreLogic.DEFAULT_SOURCE_ID)) {
+            map.put(NixStoreLogic.DEFAULT_SOURCE_ID, NixStoreLogic.SourceState.defaultFor(NixStoreLogic.DEFAULT_SOURCE_ID));
+        }
+        for (NixStoreLogic.SourceState st : map.values()) pruneOrphanedIndexesFor(ctx, st);
+    }
+
+    private static void pruneOrphanedIndexesFor(Context ctx, NixStoreLogic.SourceState st) {
+        String system = currentSystem();
+        if (st == null || system == null) return;
+        Set<String> keep = new HashSet<>();
+        if (!st.rev.isEmpty()) keep.add(NixStoreLogic.indexFileName(st.sourceId, st.rev, system));
+        for (NixStoreLogic.SourceRev h : st.history) {
+            if (!h.rev.isEmpty() && isStorePathDir(ctx, h.storePath)) {
+                keep.add(NixStoreLogic.indexFileName(st.sourceId, h.rev, system));
+            }
+        }
+        String prefix = NixStoreLogic.indexFilePrefix(st.sourceId);
+        File[] files = storeDir(ctx).listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            String n = f.getName();
+            if (n.startsWith(prefix) && n.endsWith(".tsv") && !keep.contains(n)) f.delete();
+        }
     }
 
     private static void pruneOldIndexes(File dir, String sourceId, String keepName) {
@@ -382,14 +522,16 @@ final class NixStoreRepo {
     }
 
     /** Two-stage dry-run: probe only the chosen mirror first to avoid ~15s timeout on unreachable cache.nixos.org. */
-    static NixStoreLogic.DryRunPlan probePackage(Context ctx, Instance inst, NixStoreLogic.SourceState src,
+    static NixStoreLogic.DryRunPlan probePackage(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
+                                                 NixStoreLogic.SourceState src, String overrideFlakeRef,
                                                  String attr, boolean allowUnfree,
                                                  Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         Distro.ensureSharedNix(ctx);
-        NixStoreLogic.SourceSpec spec = findSource(ctx, src.sourceId);
-        String flakeRef = resolveFlakeRef(ctx, spec, src);
+        NixStoreLogic.SourceSpec effSpec = spec != null ? spec : findSource(ctx, src != null ? src.sourceId : "");
+        String flakeRef = (overrideFlakeRef != null && !overrideFlakeRef.isEmpty())
+            ? overrideFlakeRef : resolveFlakeRef(ctx, effSpec, src);
         if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入，请先点击「刷新源」");
-        String primary = primarySubstituterIfFastPath(ctx, inst, spec);
+        String primary = primarySubstituterIfFastPath(ctx, inst, effSpec);
         String proxy = inst.effectiveProxy(ctx);
         File rootfs = inst.rootfsDir();
 
@@ -414,32 +556,30 @@ final class NixStoreRepo {
         }
     }
 
-    static NixStoreLogic.InstalledPkg installPackage(Context ctx, Instance inst, NixStoreLogic.SourceState src,
-                                                     String attr, boolean allowLocalBuild, boolean allowUnfree,
-                                                     boolean primaryOnly, boolean allowFallback, Distro.CancelToken cancel,
-                                                     Consumer<String> onStatus) throws IOException {
+    static NixStoreLogic.InstalledPkg installPackage(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
+                                                     NixStoreLogic.SourceState src, String overrideFlakeRef,
+                                                     String attr, String version, boolean allowLocalBuild,
+                                                     boolean allowUnfree, boolean primaryOnly, boolean allowFallback,
+                                                     Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         Distro.ensureSharedNix(ctx);
-        NixStoreLogic.SourceSpec spec = findSource(ctx, src.sourceId);
-        String flakeRef = resolveFlakeRef(ctx, spec, src);
+        NixStoreLogic.SourceSpec effSpec = spec != null ? spec : findSource(ctx, src != null ? src.sourceId : "");
+        String flakeRef = (overrideFlakeRef != null && !overrideFlakeRef.isEmpty())
+            ? overrideFlakeRef : resolveFlakeRef(ctx, effSpec, src);
         if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入，请先点击「刷新源」");
         String safeId = Distro.safeNixId(inst.id);
-        String subs = primaryOnly ? primarySubstituterIfFastPath(ctx, inst, spec) : "";
+        String subs = primaryOnly ? primarySubstituterIfFastPath(ctx, inst, effSpec) : "";
         File rootfs = inst.rootfsDir();
+        String sid = src != null && !src.sourceId.isEmpty() ? src.sourceId : effSpec.id;
+        String rev = src != null ? src.rev : "";
 
         synchronized (Distro.NIX_LOCK) {
             if (cancel != null) cancel.check();
             Distro.syncInstanceNixLinks(ctx, inst);
             Map<String, NixStoreLogic.ProfileElem> before = readManifest(rootfs, safeId);
             List<NixStoreLogic.InstalledPkg> mergedBefore = NixStoreLogic.mergeInstalled(readInstalled(inst), before);
-            String replaceKey = "";
-            String existingSp = "";
-            for (NixStoreLogic.InstalledPkg p : mergedBefore) {
-                if (attr.equals(p.attr) || attr.equals(p.profileKey)) {
-                    replaceKey = p.profileKey;
-                    existingSp = p.storePath;
-                    break;
-                }
-            }
+            NixStoreLogic.InstalledPkg prev = findExistingPkg(mergedBefore, sid, attr);
+            String replaceKey = prev != null ? prev.profileKey : "";
+            String existingSp = prev != null ? prev.storePath : "";
             status(onStatus, allowLocalBuild ? "正在本地构建并安装..." : "正在从二进制缓存下载并安装...");
             String cmd = NixStoreLogic.buildInstallCmd(
                 safeId, flakeRef, attr, allowLocalBuild, allowUnfree, subs, allowFallback, replaceKey, existingSp);
@@ -457,22 +597,237 @@ final class NixStoreRepo {
             NixStoreLogic.ProfileElem elem = after.get(profileKey);
             List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : builtPaths;
             List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
+            String sourceRef = flakeRef.startsWith("path:/nix/store/") ? flakeRef : "";
+            String lockedUrl = effSpec.isFlake()
+                ? (!flakeRef.startsWith("path:") ? flakeRef : (src != null ? src.lockedUrl : ""))
+                : "";
+            List<NixStoreLogic.PkgVersion> history = NixStoreLogic.pushPkgHistory(prev, storePath, System.currentTimeMillis());
             NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
-                src.sourceId, attr, src.rev, storePath, desktopKeys, profileKey);
+                sid, attr, rev, storePath, desktopKeys, profileKey,
+                version != null ? version : "", sourceRef, lockedUrl, allowUnfree, history);
 
-            List<NixStoreLogic.InstalledPkg> saved = readInstalled(inst);
-            List<NixStoreLogic.InstalledPkg> next = new ArrayList<>();
-            for (NixStoreLogic.InstalledPkg p : saved) {
-                if (attr.equals(p.attr) || (!profileKey.isEmpty() && profileKey.equals(p.profileKey))
-                        || storePath.equals(p.storePath)) continue;
-                next.add(p);
-            }
-            next.add(entry);
-            writeInstalled(inst, next);
+            upsertInstalledEntry(inst, entry, prev != null ? prev.profileKey : "");
             Distro.syncRuntimeConfig(ctx, inst);
             AppCatalog.invalidate(inst.id);
             return entry;
         }
+    }
+
+    static NixStoreLogic.InstalledPkg restoreLocalPackage(Context ctx, Instance inst,
+                                                          NixStoreLogic.InstalledPkg current,
+                                                          NixStoreLogic.PkgVersion target,
+                                                          Distro.CancelToken cancel,
+                                                          Consumer<String> onStatus) throws IOException {
+        Distro.ensureSharedNix(ctx);
+        if (!isLocalStorePathPresent(ctx, target.storePath)) {
+            throw new IOException("该历史版本已不在本地 /nix/store 中");
+        }
+        String safeId = Distro.safeNixId(inst.id);
+        File rootfs = inst.rootfsDir();
+        String proxy = inst.effectiveProxy(ctx);
+        synchronized (Distro.NIX_LOCK) {
+            if (cancel != null) cancel.check();
+            Distro.syncInstanceNixLinks(ctx, inst);
+            Map<String, NixStoreLogic.ProfileElem> before = readManifest(rootfs, safeId);
+            String replaceKey = current.profileKey;
+            if ((replaceKey.isEmpty() || !before.containsKey(replaceKey)) && !current.storePath.isEmpty()) {
+                for (NixStoreLogic.ProfileElem e : before.values()) {
+                    if (e.storePaths.contains(current.storePath)) { replaceKey = e.key; break; }
+                }
+            }
+            String sourceRef = target.sourceRef;
+            String rev = target.rev;
+            String lockedUrl = target.lockedUrl;
+            String attr = !target.attr.isEmpty() ? target.attr : current.attr;
+            String lookupSid = !target.sourceId.isEmpty() ? target.sourceId : current.sourceId;
+            if (!lookupSid.isEmpty()) {
+                NixStoreLogic.SourceState st = loadSource(ctx, lookupSid);
+                NixStoreLogic.SourceRev matched = null;
+                if (!rev.isEmpty()) {
+                    matched = rev.equals(st.rev) ? st.toRev() : st.findHistory(rev);
+                } else {
+                    String sSp = target.immutableSourceStorePath();
+                    if (!sSp.isEmpty()) {
+                        if (sSp.equals(st.storePath)) matched = st.toRev();
+                        else {
+                            for (NixStoreLogic.SourceRev h : st.history) {
+                                if (sSp.equals(h.storePath)) { matched = h; break; }
+                            }
+                        }
+                    }
+                }
+                if (matched != null) {
+                    if (rev.isEmpty()) rev = matched.rev;
+                    if (lockedUrl.isEmpty()) lockedUrl = matched.lockedUrl;
+                    if (sourceRef.isEmpty() && isStorePathDir(ctx, matched.storePath)) sourceRef = matched.localFlakeRef();
+                }
+            }
+            NixStoreLogic.PkgVersion withRef = new NixStoreLogic.PkgVersion(
+                lookupSid, attr, rev, sourceRef, lockedUrl,
+                target.storePath, target.version, target.unfree, target.installedAtMs);
+            status(onStatus, "正在离线切换到 " + target.displayVersion() + "...");
+
+            Distro.CmdResult r = null;
+            String srcSp = withRef.immutableSourceStorePath();
+            if (!srcSp.isEmpty() && isStorePathDir(ctx, srcSp) && NixStoreLogic.isValidAttr(attr)) {
+                r = Distro.runGuestCmdFull(ctx, rootfs, proxy,
+                    NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, target.unfree, replaceKey),
+                    MAX_CMD_BYTES, cancel, onStatus);
+                if (r.exitCode != 0 && !target.unfree && NixStoreLogic.stripAnsi(r.output).contains("unfree license")) {
+                    r = Distro.runGuestCmdFull(ctx, rootfs, proxy,
+                        NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, true, replaceKey),
+                        MAX_CMD_BYTES, cancel, onStatus);
+                }
+            }
+            if (r == null || r.exitCode != 0) {
+                r = Distro.runGuestCmdFull(ctx, rootfs, proxy,
+                    NixStoreLogic.buildInstallStorePathCmd(safeId, target.storePath, replaceKey),
+                    MAX_CMD_BYTES, cancel, onStatus);
+            }
+            if (r.exitCode != 0) {
+                throw new IOException(NixStoreLogic.extractError(r.exitCode, r.output));
+            }
+            List<String> builtPaths = NixStoreLogic.extractStorePathMarkers(r.output);
+            String storePath = !builtPaths.isEmpty() ? NixStoreLogic.pickPrimaryStorePath(builtPaths) : target.storePath;
+            Map<String, NixStoreLogic.ProfileElem> after = readManifest(rootfs, safeId);
+            String profileKey = findProfileKey(before.keySet(), after,
+                builtPaths.isEmpty() ? Collections.singletonList(storePath) : builtPaths, replaceKey);
+            NixStoreLogic.ProfileElem elem = after.get(profileKey);
+            List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : Collections.singletonList(storePath);
+            List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
+            String sid = !target.sourceId.isEmpty() ? target.sourceId : current.sourceId;
+            if (!sid.isEmpty()) {
+                List<NixStoreLogic.PkgVersion> history = NixStoreLogic.pushPkgHistory(current, storePath, System.currentTimeMillis());
+                NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
+                    sid, attr, rev, storePath, desktopKeys, profileKey,
+                    target.version, sourceRef, lockedUrl, target.unfree, history);
+                upsertInstalledEntry(inst, entry, replaceKey);
+                Distro.syncRuntimeConfig(ctx, inst);
+                AppCatalog.invalidate(inst.id);
+                return entry;
+            }
+            Distro.syncRuntimeConfig(ctx, inst);
+            AppCatalog.invalidate(inst.id);
+            return new NixStoreLogic.InstalledPkg("", profileKey, "", storePath, desktopKeys, profileKey);
+        }
+    }
+
+    private static NixStoreLogic.InstalledPkg findExistingPkg(List<NixStoreLogic.InstalledPkg> list,
+                                                              String sourceId, String attr) {
+        if (sourceId != null && !sourceId.isEmpty()) {
+            for (NixStoreLogic.InstalledPkg p : list) {
+                if (sourceId.equals(p.sourceId) && attr.equals(p.attr)) return p;
+            }
+        }
+        for (NixStoreLogic.InstalledPkg p : list) {
+            if (attr.equals(p.attr) || attr.equals(p.profileKey)) return p;
+        }
+        return null;
+    }
+
+    private static void upsertInstalledEntry(Instance inst, NixStoreLogic.InstalledPkg entry,
+                                             String prevProfileKey) throws IOException {
+        List<NixStoreLogic.InstalledPkg> saved = readInstalled(inst);
+        List<NixStoreLogic.InstalledPkg> next = new ArrayList<>();
+        for (NixStoreLogic.InstalledPkg p : saved) {
+            if ((!entry.sourceId.isEmpty() && entry.sourceId.equals(p.sourceId) && entry.attr.equals(p.attr))
+                    || (!entry.profileKey.isEmpty() && entry.profileKey.equals(p.profileKey))
+                    || (!prevProfileKey.isEmpty() && prevProfileKey.equals(p.profileKey))
+                    || entry.storePath.equals(p.storePath)) continue;
+            next.add(p);
+        }
+        next.add(entry);
+        writeInstalled(inst, next);
+    }
+
+    static Map<String, UpdateInfo> loadInstalledUpdates(Context ctx, List<NixStoreLogic.InstalledPkg> installed) {
+        Map<String, UpdateInfo> out = new HashMap<>();
+        String system = currentSystem();
+        if (installed == null || installed.isEmpty() || system == null) return out;
+        Map<String, NixStoreLogic.SourceSpec> specs = new HashMap<>();
+        for (NixStoreLogic.SourceSpec s : allSources(ctx)) specs.put(s.id, s);
+        Map<String, Set<String>> attrsBySrc = new HashMap<>();
+        Map<String, NixStoreLogic.SourceState> statesBySrc = new HashMap<>();
+        for (NixStoreLogic.InstalledPkg p : installed) {
+            if (!p.isManaged() || p.attr.isEmpty() || !specs.containsKey(p.sourceId)) continue;
+            NixStoreLogic.SourceState st = statesBySrc.computeIfAbsent(p.sourceId, id -> loadSource(ctx, id));
+            if (st.rev.isEmpty() || st.rev.equals(p.rev)) continue;
+            attrsBySrc.computeIfAbsent(p.sourceId, k -> new HashSet<>()).add(p.attr);
+        }
+        Map<String, Map<String, NixStoreLogic.PkgRow>> rowsBySrc = new HashMap<>();
+        for (Map.Entry<String, Set<String>> e : attrsBySrc.entrySet()) {
+            NixStoreLogic.SourceState st = statesBySrc.get(e.getKey());
+            File idx = indexFile(ctx, st.sourceId, st.rev, system);
+            if (idx == null || !idx.isFile()) continue;
+            try (FileInputStream in = new FileInputStream(idx)) {
+                rowsBySrc.put(e.getKey(), NixStoreLogic.lookupAttrsInIndex(in, e.getValue()));
+            } catch (IOException ignored) {}
+        }
+        for (NixStoreLogic.InstalledPkg p : installed) {
+            if (!p.isManaged() || p.profileKey.isEmpty()) continue;
+            Map<String, NixStoreLogic.PkgRow> rows = rowsBySrc.get(p.sourceId);
+            if (rows == null) continue;
+            NixStoreLogic.PkgRow row = rows.get(p.attr);
+            if (row == null) continue;
+            NixStoreLogic.SourceState st = statesBySrc.get(p.sourceId);
+            boolean sameVer = NixStoreLogic.isSameVersion(p, row);
+            boolean isForward = st.historyIndexOf(p.rev) >= 0;
+            out.put(p.profileKey, new UpdateInfo(specs.get(p.sourceId), st, row, sameVer, isForward));
+        }
+        return out;
+    }
+
+    static Map<String, List<NixStoreLogic.PkgVersion>> loadProfileHistory(Context ctx, Instance inst,
+                                                                          List<NixStoreLogic.InstalledPkg> installed) {
+        Map<String, List<NixStoreLogic.PkgVersion>> fromProfiles = new HashMap<>();
+        Map<String, List<NixStoreLogic.PkgVersion>> out = new HashMap<>();
+        if (installed == null || installed.isEmpty()) return out;
+        String safeId = Distro.safeNixId(inst.id);
+        String system = currentSystem();
+        File profDir = new File(Distro.sharedNixDir(ctx), "var/nix/profiles/lgd/" + safeId);
+        String curTarget = "";
+        try { curTarget = Os.readlink(new File(profDir, "profile").getPath()); } catch (Throwable ignored) {}
+        File[] files = profDir.listFiles();
+        if (files != null) {
+            List<long[]> gens = new ArrayList<>();
+            for (File f : files) {
+                String n = f.getName();
+                if (!n.startsWith("profile-") || !n.endsWith("-link") || n.equals(curTarget)) continue;
+                try {
+                    long num = Long.parseLong(n.substring(8, n.length() - 5));
+                    long mtime = 0L;
+                    try { mtime = Os.lstat(f.getPath()).st_mtime * 1000L; } catch (Throwable ignored) {}
+                    gens.add(new long[]{ num, mtime });
+                } catch (NumberFormatException ignored) {}
+            }
+            gens.sort((a, b) -> Long.compare(b[0], a[0]));
+            int limit = Math.min(gens.size(), MAX_PROFILE_GENS_SCAN);
+            for (int i = 0; i < limit; i++) {
+                long num = gens.get(i)[0];
+                long mtime = gens.get(i)[1];
+                String vpath = MirrorLogic.NIX_PROFILES_ROOT + "/" + safeId + "/profile-" + num + "-link/manifest.json";
+                File mf = AppCatalog.resolveGuestPath(inst.rootfsDir(), vpath);
+                if (mf == null || !mf.isFile()) continue;
+                Map<String, NixStoreLogic.ProfileElem> elems = NixStoreLogic.parseManifestJson(readTextOrEmpty(mf));
+                for (NixStoreLogic.InstalledPkg p : installed) {
+                    NixStoreLogic.ProfileElem e = elems.get(p.profileKey);
+                    if (e == null) continue;
+                    String sp = e.primaryStorePath();
+                    if (sp.isEmpty() || sp.equals(p.storePath)) continue;
+                    String sref = e.url.startsWith("path:/nix/store/") ? e.url : "";
+                    String lurl = (!e.url.isEmpty() && !e.url.startsWith("path:")) ? e.url : "";
+                    String attr = !sref.isEmpty() || !lurl.isEmpty()
+                        ? NixStoreLogic.stripSystemAttrPrefix(e.attrPath, system) : "";
+                    fromProfiles.computeIfAbsent(p.profileKey, k -> new ArrayList<>())
+                        .add(new NixStoreLogic.PkgVersion(p.sourceId, attr, "", sref, lurl, sp, "", p.unfree, mtime));
+                }
+            }
+        }
+        for (NixStoreLogic.InstalledPkg p : installed) {
+            List<NixStoreLogic.PkgVersion> merged = NixStoreLogic.mergePkgHistory(p, fromProfiles.get(p.profileKey), 10);
+            if (!merged.isEmpty()) out.put(p.profileKey, merged);
+        }
+        return out;
     }
 
     static void removePackage(Context ctx, Instance inst, NixStoreLogic.InstalledPkg pkg,

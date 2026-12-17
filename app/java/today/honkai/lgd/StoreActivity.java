@@ -29,8 +29,10 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -52,6 +54,7 @@ public final class StoreActivity extends Activity {
     private static final String[] QUICK_TAGS = { "firefox", "kitty", "foot", "ghidra", "inkscape", "hello" };
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final AtomicInteger loadGen = new AtomicInteger();
     private final AtomicInteger searchGen = new AtomicInteger();
     private final AtomicReference<Distro.CancelToken> activeOp = new AtomicReference<>();
 
@@ -72,6 +75,8 @@ public final class StoreActivity extends Activity {
     private List<NixStoreLogic.InstalledPkg> installedAll = Collections.emptyList();
     private List<NixStoreLogic.InstalledPkg> installedFiltered = Collections.emptyList();
     private final Map<String, NixStoreLogic.InstalledPkg> installedByAttr = new HashMap<>();
+    private Map<String, NixStoreRepo.UpdateInfo> installedUpdates = Collections.emptyMap();
+    private Map<String, List<NixStoreLogic.PkgVersion>> installedHistory = Collections.emptyMap();
     private final Set<String> whitelist = new TreeSet<>();
     private List<String> whitelistList = Collections.emptyList();
 
@@ -169,8 +174,12 @@ public final class StoreActivity extends Activity {
 
         metaLine = UiKit.text(this, "", 12f, p.textSecondary, UiKit.SANS);
         UiKit.ellipsizeSingle(metaLine);
+        metaLine.setPadding(dp(4), dp(4), dp(4), dp(4));
+        metaLine.setBackground(UiKit.rippleRound(this, android.graphics.Color.TRANSPARENT, p.surfacePressed, 8f));
+        metaLine.setClickable(true);
+        metaLine.setOnClickListener(v -> showSourceHistoryDialog());
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        mlp.setMarginStart(dp(10));
+        mlp.setMarginStart(dp(6));
         srcRow.addView(metaLine, mlp);
         header.addView(srcRow, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -322,6 +331,7 @@ public final class StoreActivity extends Activity {
     }
 
     private void reloadStateAsync() {
+        int gen = loadGen.incrementAndGet();
         Context app = getApplicationContext();
         Instance inst = this.instance;
         String sid = this.sourceId;
@@ -332,14 +342,18 @@ public final class StoreActivity extends Activity {
             NixStoreRepo.ensureDefaultSourcePinned(app, st);
             int cnt = NixStoreRepo.countIndexedPackages(app, st);
             List<NixStoreLogic.InstalledPkg> installed = NixStoreRepo.listInstalled(app, inst);
+            Map<String, NixStoreRepo.UpdateInfo> updates = NixStoreRepo.loadInstalledUpdates(app, installed);
+            Map<String, List<NixStoreLogic.PkgVersion>> hist = NixStoreRepo.loadProfileHistory(app, inst, installed);
             Set<String> wl = Distro.getBuildWhitelist(app);
             main.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed() || gen != loadGen.get()) return;
                 sourceSpec = spec;
                 sourceId = spec.id;
                 sourceState = st;
                 indexedCount = cnt;
                 installedAll = installed;
+                installedUpdates = updates;
+                installedHistory = hist;
                 rebuildInstalledMap();
                 whitelist.clear();
                 whitelist.addAll(wl);
@@ -369,7 +383,8 @@ public final class StoreActivity extends Activity {
         String origin = (sourceSpec != null && sourceSpec.isFlake())
             ? sourceSpec.flakeUrl
             : Distro.effectiveMirror(this, instance).name;
-        metaLine.setText(rev + " · " + countPart + " · " + origin);
+        String histTag = (sourceState != null && !sourceState.history.isEmpty()) ? " ▾" : "";
+        metaLine.setText(rev + histTag + " · " + countPart + " · " + origin);
     }
 
     private void selectTab(int tab) {
@@ -560,12 +575,14 @@ public final class StoreActivity extends Activity {
 
     private void showMoreMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 1, 0, "刷新源并更新锁定版本");
-        pm.getMenu().add(0, 4, 1, "管理软件源");
-        pm.getMenu().add(0, 3, 2, "镜像源与二进制缓存");
-        pm.getMenu().add(0, 2, 3, "清理闲置依赖 (GC)");
+        pm.getMenu().add(0, 1, 0, "更新源到最新");
+        pm.getMenu().add(0, 5, 1, "源版本历史 / 回滚");
+        pm.getMenu().add(0, 4, 2, "管理软件源");
+        pm.getMenu().add(0, 3, 3, "镜像源与二进制缓存");
+        pm.getMenu().add(0, 2, 4, "清理闲置依赖 (GC)");
         pm.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 1) startRefreshSource();
+            else if (item.getItemId() == 5) showSourceHistoryDialog();
             else if (item.getItemId() == 2) confirmGc();
             else if (item.getItemId() == 3) startActivity(new Intent(this, MirrorsActivity.class));
             else if (item.getItemId() == 4) startActivity(new Intent(this, SourcesActivity.class));
@@ -575,27 +592,114 @@ public final class StoreActivity extends Activity {
     }
 
     private void startRefreshSource() {
-        runCancellableOp("刷新软件源", true, (cancel, onStatus) ->
+        runCancellableOp("更新软件源", true, (cancel, onStatus) ->
             NixStoreRepo.refreshSource(getApplicationContext(), instance, sourceId, cancel, onStatus),
             res -> {
                 sourceState = res.source;
                 indexedCount = res.packageCount;
                 updateHeaderMeta();
-                applyFilterNow();
-                String note = res.reusedNixpkgs ? "（已复用共享 nixpkgs）" : "";
-                Toast.makeText(this, "已更新至 " + res.source.shortRev() + "，共 "
-                    + String.format(Locale.US, "%,d", res.packageCount) + " 个包" + note, Toast.LENGTH_SHORT).show();
+                String cntStr = String.format(Locale.US, "%,d", res.packageCount);
+                String msg;
+                if (!res.revChanged) {
+                    msg = "已是最新版本 " + res.source.shortRev() + "（" + cntStr + " 个包）";
+                } else if (res.previousRev.isEmpty()) {
+                    msg = "已拉取 " + res.source.shortRev() + "（" + cntStr + " 个包）";
+                } else {
+                    msg = "已更新：" + NixStoreLogic.shortRev(res.previousRev) + " → "
+                        + res.source.shortRev() + "（" + cntStr + " 个包）";
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                reloadStateAsync();
             });
+    }
+
+    private void showSourceHistoryDialog() {
+        if (sourceSpec == null || sourceState == null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(4));
+
+        String curTime = formatShortTime(sourceState.updatedAtMs);
+        String curLine = "当前版本：" + sourceState.shortRev()
+            + (curTime.isEmpty() ? "" : (" · " + curTime))
+            + (indexedCount >= 0 ? String.format(Locale.US, " · %,d 包", indexedCount) : " · 未拉取索引");
+        box.addView(UiKit.text(this, curLine, 13f, p.textPrimary, UiKit.SANS_MED));
+        TextView hint = UiKit.text(this, "切换软件源版本不会自动修改已安装的 App；历史源不钉 GC root，清理闲置依赖后可能被回收。",
+            12f, p.textSecondary, UiKit.SANS);
+        hint.setPadding(0, dp(4), 0, dp(10));
+        box.addView(hint);
+
+        final AlertDialog[] dlgRef = { null };
+        List<NixStoreLogic.SourceRev> hist = sourceState.history;
+        if (hist.isEmpty()) {
+            box.addView(UiKit.text(this, "暂无历史版本（更新软件源后会自动保留最近 "
+                + NixStoreLogic.MAX_SOURCE_HISTORY + " 条历史 rev）。", 13f, p.textTertiary, UiKit.SANS));
+        } else {
+            NixStoreLogic.SourceSpec spec = sourceSpec;
+            for (NixStoreLogic.SourceRev h : hist) {
+                int avail = NixStoreRepo.sourceRevAvailability(this, spec, h);
+                String status = avail == NixStoreRepo.AVAIL_LOCAL ? "本地可用 · 离线秒切"
+                    : (avail == NixStoreRepo.AVAIL_REMOTE ? "已清理 · 联网重拉" : "已清理 · 不可回滚");
+                String t = formatShortTime(h.updatedAtMs);
+                String sub = (t.isEmpty() ? "" : (t + " · ")) + status;
+                box.addView(buildDialogActionRow(h.shortRev(), sub, avail != NixStoreRepo.AVAIL_NONE, v -> {
+                    if (avail == NixStoreRepo.AVAIL_NONE) {
+                        String reason = spec.isChannel()
+                            ? "该历史版本已被 GC 清理，镜像站不提供历史频道索引"
+                            : "该历史版本已被 GC 清理，且无法从远端重新拉取";
+                        Toast.makeText(this, reason, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    confirmSwitchSourceRev(spec, h, avail == NixStoreRepo.AVAIL_REMOTE);
+                }));
+            }
+        }
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        dlgRef[0] = new AlertDialog.Builder(this)
+            .setTitle(sourceSpec.name + " · 版本历史")
+            .setView(sv)
+            .setNeutralButton("更新到最新", (d, w) -> startRefreshSource())
+            .setPositiveButton("关闭", null)
+            .create();
+        dlgRef[0].show();
+    }
+
+    private void confirmSwitchSourceRev(NixStoreLogic.SourceSpec spec, NixStoreLogic.SourceRev target, boolean remote) {
+        String msg = "将 " + spec.name + " 切换至 " + target.shortRev() + "？（当前版本会保留在历史列表中，随时可切回；不会自动改动已安装的 App。）";
+        if (remote) {
+            msg += "\n\n该版本已被清理，将联网按锁定地址重新拉取并重建索引。";
+            if (!spec.indexUrl.isEmpty()) msg += "（注意：外部索引 JSON 将加载最新内容。）";
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("切换源版本？")
+            .setMessage(msg)
+            .setPositiveButton(remote ? "拉取并切换" : "切换", (d, w) -> runCancellableOp(
+                "切换软件源", true,
+                (cancel, onStatus) -> NixStoreRepo.switchSourceToRev(
+                    getApplicationContext(), instance, spec.id, target, cancel, onStatus),
+                res -> {
+                    Toast.makeText(this, "已切换至 " + res.source.shortRev()
+                        + String.format(Locale.US, "（%,d 个包）", res.packageCount), Toast.LENGTH_SHORT).show();
+                    reloadStateAsync();
+                }))
+            .setNegativeButton("取消", null)
+            .show();
     }
 
     private void confirmGc() {
         new AlertDialog.Builder(this)
             .setTitle("清理闲置依赖？")
-            .setMessage("将执行 nix-collect-garbage -d，删除旧的 profile 代次及未被任何实例引用的共享包。")
+            .setMessage("将执行 nix-collect-garbage -d，删除旧的 profile 代次、未钉住的历史软件源与孤立 TSV 索引，以及未被任何实例引用的共享包（清理后旧版源与旧版 App 将无法离线回滚）。")
             .setPositiveButton("开始清理", (d, w) -> runCancellableOp("清理闲置依赖", false, (cancel, onStatus) -> {
                 Distro.collectGarbage(getApplicationContext(), (msg, pct) -> onStatus.accept(msg));
                 return null;
-            }, unused -> Toast.makeText(this, "垃圾回收完成", Toast.LENGTH_SHORT).show()))
+            }, unused -> {
+                Toast.makeText(this, "垃圾回收完成", Toast.LENGTH_SHORT).show();
+                reloadStateAsync();
+            }))
             .setNegativeButton("取消", null)
             .show();
     }
@@ -634,13 +738,20 @@ public final class StoreActivity extends Activity {
     }
 
     private void showPackageDialog(NixStoreLogic.PkgRow row) {
+        showPackageDialog(sourceSpec, sourceState, row, null, "", false);
+    }
+
+    private void showPackageDialog(NixStoreLogic.SourceSpec targetSpec, NixStoreLogic.SourceState targetState,
+                                   NixStoreLogic.PkgRow row, NixStoreLogic.InstalledPkg explicitExisting,
+                                   String overrideFlakeRef, boolean isSwitch) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(10), dp(20), dp(4));
 
+        String sid = targetState != null && !targetState.sourceId.isEmpty() ? targetState.sourceId : targetSpec.id;
         String meta = (row.pname.isEmpty() ? row.attr : row.pname)
             + (row.version.isEmpty() ? "" : (" " + row.version))
-            + " · " + sourceId + " @ " + sourceState.shortRev()
+            + " · " + sid + " @ " + (targetState != null ? targetState.shortRev() : "未锁定")
             + (row.unfree ? " · 非自由 (unfree)" : "");
         box.addView(UiKit.text(this, meta, 12.5f, p.textSecondary, UiKit.SANS_MED));
         if (!row.description.isEmpty()) {
@@ -698,7 +809,7 @@ public final class StoreActivity extends Activity {
         final Distro.CancelToken[] probeTok = { null };
         final NixStoreLogic.DryRunPlan[] curPlan = { null };
         final boolean[] curAllowUnfree = { false };
-        final NixStoreLogic.InstalledPkg existing = installedByAttr.get(row.attr);
+        final NixStoreLogic.InstalledPkg existing = explicitExisting != null ? explicitExisting : installedByAttr.get(row.attr);
 
         Runnable syncButtons = () -> {
             NixStoreLogic.DryRunPlan plan = curPlan[0];
@@ -737,14 +848,15 @@ public final class StoreActivity extends Activity {
                     String sz = plan.fetchSummary.isEmpty() ? "" : ("：" + plan.fetchSummary);
                     probeMsg.setText("二进制缓存 100% 命中，需下载 " + plan.toFetch.size() + " 个包" + sz + fb + skippedNote);
                 }
-                boolean sameRev = existing != null && existing.isManaged()
-                    && sourceId.equals(existing.sourceId) && sourceState.rev.equals(existing.rev);
+                boolean sameRev = existing != null && existing.isManaged() && targetState != null
+                    && sid.equals(existing.sourceId) && targetState.rev.equals(existing.rev);
                 if (sameRev && plan.isAlreadyInStore()) {
                     posBtn.setEnabled(false);
                     posBtn.setText("已安装");
                 } else if (existing != null) {
                     posBtn.setEnabled(true);
-                    posBtn.setText("更新安装");
+                    boolean forward = !isSwitch && targetState != null && targetState.historyIndexOf(existing.rev) >= 0;
+                    posBtn.setText(isSwitch ? "切换安装" : (forward ? "更新安装" : "切换/更新"));
                 } else {
                     posBtn.setEnabled(true);
                     posBtn.setText(plan.isAlreadyInStore() ? "安装（已缓存）" : "安装");
@@ -785,11 +897,10 @@ public final class StoreActivity extends Activity {
             probeMsg.setText(allowUnfree ? "正在以 unfree 检测缓存..." : "正在检测二进制缓存...");
             syncButtons.run();
             Context app = getApplicationContext();
-            NixStoreLogic.SourceState st = sourceState;
             runBg("ProbePkg", () -> {
                 try {
                     NixStoreLogic.DryRunPlan plan = NixStoreRepo.probePackage(
-                        app, instance, st, row.attr, allowUnfree, tok,
+                        app, instance, targetSpec, targetState, overrideFlakeRef, row.attr, allowUnfree, tok,
                         msg -> main.post(() -> {
                             if (dlg.isShowing() && probeTok[0] == tok && curPlan[0] == null) probeMsg.setText(msg);
                         }));
@@ -821,9 +932,11 @@ public final class StoreActivity extends Activity {
             if (plan == null) return;
             if (plan.isCacheHit()) {
                 dlg.dismiss();
-                startInstall(row.attr, false, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
+                startInstall(targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
+                    false, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
             } else if (!plan.toBuild.isEmpty() && whitelist.contains(row.attr)) {
-                confirmLocalBuild(row.attr, plan, curAllowUnfree[0], dlg);
+                confirmLocalBuild(targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
+                    plan, curAllowUnfree[0], dlg);
             }
         });
 
@@ -853,8 +966,9 @@ public final class StoreActivity extends Activity {
         }
     }
 
-    private void confirmLocalBuild(String attr, NixStoreLogic.DryRunPlan plan,
-                                   boolean allowUnfree, AlertDialog parentDlg) {
+    private void confirmLocalBuild(NixStoreLogic.SourceSpec targetSpec, NixStoreLogic.SourceState targetState,
+                                   String overrideFlakeRef, String attr, String version,
+                                   NixStoreLogic.DryRunPlan plan, boolean allowUnfree, AlertDialog parentDlg) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(10), dp(20), dp(4));
@@ -888,18 +1002,21 @@ public final class StoreActivity extends Activity {
             .setView(box)
             .setPositiveButton("确认构建", (d, w) -> {
                 if (parentDlg.isShowing()) parentDlg.dismiss();
-                startInstall(attr, true, allowUnfree, !plan.usedFallback, !plan.skippedCaches.isEmpty());
+                startInstall(targetSpec, targetState, overrideFlakeRef, attr, version,
+                    true, allowUnfree, !plan.usedFallback, !plan.skippedCaches.isEmpty());
             })
             .setNegativeButton("取消", null)
             .show();
     }
 
-    private void startInstall(String attr, boolean allowLocalBuild, boolean allowUnfree,
-                              boolean primaryOnly, boolean allowFallback) {
+    private void startInstall(NixStoreLogic.SourceSpec targetSpec, NixStoreLogic.SourceState targetState,
+                              String overrideFlakeRef, String attr, String version, boolean allowLocalBuild,
+                              boolean allowUnfree, boolean primaryOnly, boolean allowFallback) {
         String title = (allowLocalBuild ? "构建并安装 " : "安装 ") + attr;
         runCancellableOp(title, true, (cancel, onStatus) ->
-            NixStoreRepo.installPackage(getApplicationContext(), instance, sourceState, attr,
-                allowLocalBuild, allowUnfree, primaryOnly, allowFallback, cancel, onStatus),
+            NixStoreRepo.installPackage(getApplicationContext(), instance, targetSpec, targetState,
+                overrideFlakeRef, attr, version, allowLocalBuild, allowUnfree, primaryOnly, allowFallback,
+                cancel, onStatus),
             entry -> {
                 String note = entry.desktopKeys.isEmpty() ? "" : ("（新增 " + entry.desktopKeys.size() + " 个应用图标）");
                 Toast.makeText(this, "已安装 " + entry.attr + note, Toast.LENGTH_SHORT).show();
@@ -908,20 +1025,161 @@ public final class StoreActivity extends Activity {
     }
 
     private void showInstalledInfo(NixStoreLogic.InstalledPkg pkg) {
+        NixStoreRepo.UpdateInfo upd = installedUpdates.get(pkg.profileKey);
+        List<NixStoreLogic.PkgVersion> hist = installedHistory.get(pkg.profileKey);
         StringBuilder sb = new StringBuilder();
         sb.append("属性名：").append(pkg.displayTitle()).append('\n');
         sb.append("来源：").append(pkg.isManaged() ? (pkg.sourceId + " @ " + NixStoreLogic.shortRev(pkg.rev)) : "外部/手动安装").append('\n');
+        if (!pkg.version.isEmpty()) sb.append("版本：").append(pkg.version).append('\n');
+        if (upd != null) {
+            sb.append("当前源：").append(upd.state.shortRev());
+            if (!upd.row.version.isEmpty()) sb.append("（").append(upd.row.version).append('）');
+            sb.append('\n');
+        }
         if (!pkg.profileKey.isEmpty()) sb.append("Profile 键：").append(pkg.profileKey).append('\n');
         if (!pkg.storePath.isEmpty()) sb.append("Store 路径：\n").append(pkg.storePath).append('\n');
         if (!pkg.desktopKeys.isEmpty()) {
             sb.append("桌面入口：").append(TextUtils.join(", ", pkg.desktopKeys));
         }
-        new AlertDialog.Builder(this)
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(4));
+        TextView infoTv = UiKit.text(this, sb.toString().trim(), 13f, p.textSecondary, UiKit.SANS);
+        infoTv.setPadding(0, 0, 0, dp(8));
+        box.addView(infoTv);
+
+        final AlertDialog[] dlgRef = { null };
+        if (upd != null) {
+            String title = !upd.sameVersion
+                ? ((upd.isForward ? "更新至 " : "切换至 ") + upd.row.version)
+                : ("检查 / 切换至当前源 (" + upd.state.shortRev() + ")");
+            String sub = upd.sameVersion ? "版本号未变，但源 rev 已变化（将检测缓存与是否重建）"
+                : ("来源：" + upd.spec.name + " @ " + upd.state.shortRev());
+            box.addView(buildDialogActionRow(title, sub, true, v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showPackageDialog(upd.spec, upd.state, upd.row, pkg, "", !upd.isForward);
+            }));
+        }
+        if (hist != null && !hist.isEmpty()) {
+            box.addView(buildDialogActionRow("历史版本 (" + hist.size() + ")",
+                "查看曾安装过的版本并单独回退", true, v -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    showPkgHistoryDialog(pkg, hist);
+                }));
+        }
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        dlgRef[0] = new AlertDialog.Builder(this)
             .setTitle(pkg.displayTitle())
-            .setMessage(sb.toString().trim())
+            .setView(sv)
             .setPositiveButton("关闭", null)
             .setNegativeButton("卸载", (d, w) -> confirmRemove(pkg))
-            .show();
+            .create();
+        dlgRef[0].show();
+    }
+
+    private void showPkgHistoryDialog(NixStoreLogic.InstalledPkg pkg, List<NixStoreLogic.PkgVersion> hist) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(4));
+
+        String curVer = !pkg.version.isEmpty() ? pkg.version : NixStoreLogic.storePathDisplayName(pkg.storePath);
+        String curLine = "当前版本：" + curVer + (pkg.rev.isEmpty() ? "" : (" (" + NixStoreLogic.shortRev(pkg.rev) + ")"));
+        box.addView(UiKit.text(this, curLine, 13f, p.textPrimary, UiKit.SANS_MED));
+        TextView hint = UiKit.text(this, "选择历史版本可单独回退，不影响其他已装软件；执行垃圾回收后未钉住的旧版本将被清理。",
+            12f, p.textSecondary, UiKit.SANS);
+        hint.setPadding(0, dp(4), 0, dp(10));
+        box.addView(hint);
+
+        final AlertDialog[] dlgRef = { null };
+        for (NixStoreLogic.PkgVersion h : hist) {
+            boolean local = NixStoreRepo.isLocalStorePathPresent(this, h.storePath);
+            boolean remote = !local && h.isRemoteRefetchable();
+            String status = local ? "本地可用 · 离线回退"
+                : (remote ? "已清理 · 联网检测" : "已清理 · 不可回退");
+            StringBuilder sub = new StringBuilder();
+            if (!h.rev.isEmpty()) sub.append(NixStoreLogic.shortRev(h.rev)).append(" · ");
+            String t = formatShortTime(h.installedAtMs);
+            if (!t.isEmpty()) sub.append(t).append(" · ");
+            sub.append(status);
+            box.addView(buildDialogActionRow(h.displayVersion(), sub.toString(), local || remote, v -> {
+                if (!local && !remote) {
+                    Toast.makeText(this, "该版本已被 GC 清理，无法离线回退", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                if (local) {
+                    new AlertDialog.Builder(this)
+                        .setTitle("回退到 " + h.displayVersion() + "？")
+                        .setMessage("将离线切换当前实例中的 " + pkg.displayTitle() + "，当前版本会保留在历史中以便切回。")
+                        .setPositiveButton("回退", (d, w) -> runCancellableOp(
+                            "回退 " + pkg.displayTitle(), true,
+                            (cancel, onStatus) -> NixStoreRepo.restoreLocalPackage(
+                                getApplicationContext(), instance, pkg, h, cancel, onStatus),
+                            entry -> {
+                                Toast.makeText(this, "已回退至 " + h.displayVersion(), Toast.LENGTH_SHORT).show();
+                                reloadStateAsync();
+                            }))
+                        .setNegativeButton("取消", null)
+                        .show();
+                } else {
+                    String sid = !h.sourceId.isEmpty() ? h.sourceId : "flake";
+                    NixStoreLogic.SourceSpec spec = NixStoreRepo.findSource(this, sid);
+                    if (!spec.isFlake() || !sid.equals(spec.id)) {
+                        spec = new NixStoreLogic.SourceSpec(sid, sid, NixStoreLogic.SOURCE_TYPE_FLAKE,
+                            h.lockedUrl, "", "", "", false);
+                    }
+                    NixStoreLogic.SourceState st = new NixStoreLogic.SourceState(
+                        h.sourceId, h.rev, "", "", h.lockedUrl, h.installedAtMs, Collections.emptyList());
+                    NixStoreLogic.PkgRow row = new NixStoreLogic.PkgRow(h.attr, h.attr, h.version, h.unfree, "");
+                    showPackageDialog(spec, st, row, pkg, h.lockedUrl, true);
+                }
+            }));
+        }
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        dlgRef[0] = new AlertDialog.Builder(this)
+            .setTitle(pkg.displayTitle() + " · 历史版本")
+            .setView(sv)
+            .setPositiveButton("关闭", null)
+            .create();
+        dlgRef[0].show();
+    }
+
+    private LinearLayout buildDialogActionRow(String title, String subtitle, boolean enabled, View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(UiKit.rippleRound(this, p.surfaceMuted, p.surfacePressed, 12f));
+        row.setPadding(dp(12), dp(10), dp(8), dp(10));
+        row.setAlpha(enabled ? 1f : 0.55f);
+        row.setClickable(true);
+        row.setOnClickListener(onClick);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView tv = UiKit.text(this, title, 13.5f, p.textPrimary, UiKit.SANS_MED);
+        UiKit.ellipsizeSingle(tv);
+        col.addView(tv);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sv = UiKit.text(this, subtitle, 11.5f, p.textSecondary, UiKit.SANS);
+            sv.setPadding(0, dp(2), 0, 0);
+            col.addView(sv);
+        }
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (enabled) row.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 6, 0, 0, 0));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private static String formatShortTime(long ms) {
+        if (ms <= 0L) return "";
+        return new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(ms));
     }
 
     private void confirmRemove(NixStoreLogic.InstalledPkg pkg) {
@@ -1100,9 +1358,27 @@ public final class StoreActivity extends Activity {
                     pkg.isManaged() ? p.greenPill : p.surfaceMuted,
                     pkg.isManaged() ? p.greenPillText : p.textSecondary, 0, 18, 10f, 999f),
                 UiKit.lpWrap(StoreActivity.this, 6, 0, 0, 0));
+            NixStoreRepo.UpdateInfo upd = installedUpdates.get(pkg.profileKey);
+            if (upd != null) {
+                String uLabel;
+                int bg, fg;
+                if (!upd.sameVersion && !upd.row.version.isEmpty()) {
+                    String v = upd.row.version.length() > 12 ? (upd.row.version.substring(0, 11) + "…") : upd.row.version;
+                    uLabel = (upd.isForward ? "更新 → " : "切换 → ") + v;
+                    bg = p.accentSoft;
+                    fg = p.accentText;
+                } else {
+                    uLabel = "源已变";
+                    bg = p.surfaceMuted;
+                    fg = p.textSecondary;
+                }
+                top.addView(UiKit.pill(StoreActivity.this, uLabel, bg, fg, 0, 18, 10f, 999f),
+                    UiKit.lpWrap(StoreActivity.this, 4, 0, 0, 0));
+            }
             col.addView(top);
 
             String sub = NixStoreLogic.storePathDisplayName(pkg.storePath);
+            if (pkg.isManaged() && !NixStoreLogic.DEFAULT_SOURCE_ID.equals(pkg.sourceId)) sub += " · " + pkg.sourceId;
             if (!pkg.desktopKeys.isEmpty()) sub += " · " + pkg.desktopKeys.size() + " 个应用";
             TextView subTv = UiKit.text(StoreActivity.this, sub, 12f, p.textSecondary, UiKit.SANS);
             UiKit.ellipsizeSingle(subTv);
