@@ -101,7 +101,7 @@ Measured on the same **OPD2413** (`SM8750P` / Adreno 830 / Android 16 / Turnip `
 - `vkcube --wsi wayland` (UBWC + async `sync_fd`): steady `8.3 ms` frame interval (`120.0 Hz`).
 - `glmark2-wayland -b terrain --size 1920x1080`: **51 FPS** (`wl_shm` readback) → **113 FPS** (linear synchronous Kopper) → **310 FPS** (UBWC + async `sync_fd`); `glmark2-es2-wayland`: **268 FPS**.
 
-Desktop applications verified on this device include `kitty`, `foot`, `vscode`, `zed`, `ghidra`, `musescore`, `wps`, and `osu!`, along with standard CLI toolchains (`gcc`, `git`, `python`, `nodejs`, `go`, `rust`, `tmux`, `neovim`, `openssh`, `nix shell`/`nix develop`).
+Desktop applications verified on this device include `kitty`, `foot`, `vscode`, `zed`, `ghidra`, `musescore`, `wps`, `osu!`, and `veloren`, along with standard CLI toolchains (`gcc`, `git`, `python`, `nodejs`, `go`, `rust`, `tmux`, `neovim`, `openssh`, `nix shell`/`nix develop`).
 
 ---
 
@@ -214,7 +214,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 
 ## Known Limitations
 
-- **GPU coverage**: Hardware acceleration only supports Qualcomm Adreno (`/dev/kgsl-3d0`). Mali and other GPUs fall back to `wl_shm` CPU rendering. `vulkaninfo` fails on Turnip KGSL because it unconditionally enables `VK_KHR_display`.
+- **GPU coverage**: Hardware acceleration only supports Qualcomm Adreno (`/dev/kgsl-3d0`). Mali and other GPUs fall back to `wl_shm` CPU rendering.
 - **Background survival**: `LinuxService` uses `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions. Exclude `today.honkai.oronix` from battery optimization (or run `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) if long-running sessions are needed.
 - **`lkernel` runtime**: Maximum 16 `-b` bind mounts; `execveat(AT_EMPTY_PATH)` is not implemented; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
 - **Wayland / X11 GUI**:

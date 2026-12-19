@@ -1733,14 +1733,15 @@ final class Distro {
                 }
                 sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
                 sb.append("export GALLIUM_DRIVER=zink\n");
-                /* libzinkkopper.so passes through transparently on musl, so it is safe to export globally. */
-                sb.append("if [ -r ").append(DesktopLogic.ZINK_SHIM_GUEST).append(" ]; then\n")
-                    .append("  case \":${LD_PRELOAD:-}:\" in\n")
-                    .append("    *:").append(DesktopLogic.ZINK_SHIM_GUEST).append(":*) ;;\n")
-                    .append("    *) export LD_PRELOAD=\"").append(DesktopLogic.ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
-                    .append("  esac\n")
-                    .append("fi\n");
             }
+            /* libzinkkopper.so handles both Zink/Kopper EGL and KGSL Turnip VK_KHR_display filtering,
+             * and passes through transparently on musl, so it is safe to export whenever a Vulkan ICD is active. */
+            sb.append("if [ -r ").append(DesktopLogic.ZINK_SHIM_GUEST).append(" ]; then\n")
+                .append("  case \":${LD_PRELOAD:-}:\" in\n")
+                .append("    *:").append(DesktopLogic.ZINK_SHIM_GUEST).append(":*) ;;\n")
+                .append("    *) export LD_PRELOAD=\"").append(DesktopLogic.ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
+                .append("  esac\n")
+                .append("fi\n");
             writeTextIfChanged(pf, sb.toString());
         } catch (Throwable ignored) {}
     }

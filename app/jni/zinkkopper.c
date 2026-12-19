@@ -14,6 +14,10 @@
  * 3. When ORONIX_EGL_HIDE_SW_DEVICE=1 (set by the Firefox recipe, not Electron/ANGLE),
  *    hide EGL_MESA_device_software from eglQueryDevicesEXT() so Firefox skips the
  *    pbuffer-only software EGLDevice (which lacks EGL_WINDOW_BIT) and picks Wayland.
+ * 4. Linux Turnip built with the KGSL backend still advertises VK_KHR_display (and its
+ *    DRM direct-display dependents), causing wgpu-hal (Veloren, etc.) to enable it and
+ *    fail vkEnumeratePhysicalDevices with VK_ERROR_INITIALIZATION_FAILED ("I can't KHR_display").
+ *    Filter those extensions out at Turnip's vk_icdGetInstanceProcAddr on KGSL devices.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -46,6 +50,11 @@ typedef struct {
     uint64_t r_offset, r_info;
     int64_t r_addend;
 } Elf64_Rela;
+
+typedef struct {
+    char extensionName[256];
+    uint32_t specVersion;
+} VkExtensionProperties;
 
 struct dl_phdr_info {
     uint64_t dlpi_addr;
@@ -83,6 +92,9 @@ char *getenv(const char *name);
 #define DT_JMPREL    23
 #define DT_GNU_HASH  0x6ffffef5L
 #define EGL_EXTENSIONS 0x3055
+#define MAX_ICD_INST_EXTS 96U
+#define VK_INCOMPLETE 5
+#define VK_ERROR_INITIALIZATION_FAILED (-3)
 
 static char *(*g_real_getenv)(const char *);
 static char *(*g_def_getenv)(const char *);
@@ -91,6 +103,8 @@ static void *(*g_real_gpa)(const char *);
 static unsigned int (*g_real_init)(void *, int *, int *);
 static unsigned int (*g_real_qd)(int, void **, int *);
 static const char *(*g_real_qds)(void *, int);
+static void *(*g_real_icd_gipa)(void *, const char *);
+static int32_t (*g_real_icd_enum_exts)(const char *, uint32_t *, VkExtensionProperties *);
 static int g_rebind_lock;
 
 static int streq(const char *a, const char *b) {
@@ -485,13 +499,92 @@ static int need_egl_wrap(void) {
     return ge && zink_active(ge) && (hide_sw_enabled(ge) || find_shadowed_getenv() != NULL);
 }
 
+static int is_blocked_vk_ext(const char *name) {
+    return streq(name, "VK_KHR_display")
+        || streq(name, "VK_KHR_get_display_properties2")
+        || streq(name, "VK_EXT_direct_mode_display")
+        || streq(name, "VK_EXT_acquire_drm_display")
+        || streq(name, "VK_EXT_acquire_xlib_display")
+        || streq(name, "VK_EXT_display_surface_counter");
+}
+
+static void copy_vk_ext(VkExtensionProperties *dst, const VkExtensionProperties *src) {
+    for (size_t i = 0; i < sizeof(dst->extensionName); i++) {
+        char ch = src->extensionName[i];
+        dst->extensionName[i] = ch;
+        if (!ch) break;
+    }
+    dst->specVersion = src->specVersion;
+}
+
+static int32_t my_icd_enum_exts(const char *layer, uint32_t *pCount, VkExtensionProperties *pProps) {
+    int32_t (*fn)(const char *, uint32_t *, VkExtensionProperties *) =
+        __atomic_load_n(&g_real_icd_enum_exts, __ATOMIC_ACQUIRE);
+    if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
+    if (layer || !pCount) return fn(layer, pCount, pProps);
+    uint32_t raw_n = 0;
+    int32_t r = fn(NULL, &raw_n, NULL);
+    if (r < 0) return r;
+    if (raw_n == 0) {
+        *pCount = 0;
+        return r;
+    }
+    if (raw_n > MAX_ICD_INST_EXTS) return fn(NULL, pCount, pProps);
+    VkExtensionProperties tmp[MAX_ICD_INST_EXTS];
+    uint32_t fetch = raw_n;
+    r = fn(NULL, &fetch, tmp);
+    if (r < 0) return r;
+    uint32_t cap = pProps ? *pCount : 0;
+    uint32_t kept = 0, copied = 0;
+    for (uint32_t i = 0; i < fetch; i++) {
+        if (is_blocked_vk_ext(tmp[i].extensionName)) continue;
+        if (pProps && copied < cap) {
+            copy_vk_ext(&pProps[copied], &tmp[i]);
+            copied++;
+        }
+        kept++;
+    }
+    if (!pProps) {
+        *pCount = kept;
+        return 0;
+    }
+    *pCount = copied;
+    return copied < kept ? VK_INCOMPLETE : 0;
+}
+
+static void *my_icd_gipa(void *inst, const char *name) {
+    void *(*fn)(void *, const char *) = __atomic_load_n(&g_real_icd_gipa, __ATOMIC_ACQUIRE);
+    if (!fn) return NULL;
+    void *p = fn(inst, name);
+    if (p && !inst && name && name[0] == 'v' &&
+        streq(name, "vkEnumerateInstanceExtensionProperties") && p != (void *)my_icd_enum_exts) {
+        __atomic_store_n(&g_real_icd_enum_exts,
+            (int32_t (*)(const char *, uint32_t *, VkExtensionProperties *))p, __ATOMIC_RELEASE);
+        return (void *)my_icd_enum_exts;
+    }
+    return p;
+}
+
 __attribute__((visibility("default")))
 void *dlsym(void *handle, const char *symbol) {
     void *(*fn)(void *, const char *) = get_real_dlsym();
     if (!fn) return NULL;
-    if (!dlvsym || handle == RTLD_NEXT || !symbol || symbol[0] != 'e') return fn(handle, symbol);
+    if (!dlvsym || handle == RTLD_NEXT || !symbol) return fn(handle, symbol);
+    if (symbol[0] != 'e' && symbol[0] != 'v') return fn(handle, symbol);
     void *p = fn(handle, symbol);
     if (!p) return NULL;
+    if (symbol[0] == 'v') {
+        if (streq(symbol, "vk_icdGetInstanceProcAddr") && p != (void *)my_icd_gipa) {
+            Dl_info di = {0};
+            if (dladdr(p, &di) &&
+                (has_sub(di.dli_fname, "libvulkan_freedreno") || has_sub(di.dli_fname, "turnip")) &&
+                access("/dev/kgsl-3d0", 0) == 0) {
+                __atomic_store_n(&g_real_icd_gipa, (void *(*)(void *, const char *))p, __ATOMIC_RELEASE);
+                return (void *)my_icd_gipa;
+            }
+        }
+        return p;
+    }
     if (streq(symbol, "eglGetProcAddress") && p != (void *)my_egl_gpa && need_egl_wrap() && is_sys_egl(p)) {
         __atomic_store_n(&g_real_gpa, (void *(*)(const char *))p, __ATOMIC_RELEASE);
         return (void *)my_egl_gpa;

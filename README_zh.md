@@ -101,7 +101,7 @@ LinuxService（foregroundServiceType="specialUse"）
 - `vkcube --wsi wayland`（UBWC + 异步 `sync_fd`）：稳态帧间隔 `8.3 ms`（`120.0 Hz`）。
 - `glmark2-wayland -b terrain --size 1920x1080`：**51 FPS**（`wl_shm` 读回）→ **113 FPS**（线性同步 Kopper）→ **310 FPS**（UBWC + 异步 `sync_fd`）；`glmark2-es2-wayland`：**268 FPS**。
 
-该设备上已验证的桌面应用包括 `kitty`、`foot`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`、`osu!`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
+该设备上已验证的桌面应用包括 `kitty`、`foot`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`、`osu!`、`veloren`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
 
 ---
 
@@ -214,7 +214,7 @@ make clean
 
 ## 已知限制
 
-- **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。`vulkaninfo` 会因主动启用 `VK_KHR_display` 被 Turnip KGSL 拒绝。
+- **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。
 - **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
 - **`lkernel` 运行时**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：

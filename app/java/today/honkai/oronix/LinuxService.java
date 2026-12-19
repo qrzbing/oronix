@@ -462,8 +462,9 @@ public final class LinuxService extends Service {
         }
         if (wlOk) {
             File shim = new File(getApplicationInfo().nativeLibraryDir, "libzinkkopper.so");
-            if (WaylandServer.isGpuAvailable() && inst.effectiveZink(this)
-                && shim.isFile() && binds.size() < 16) {
+            boolean needShim = (WaylandServer.isGpuAvailable() && inst.effectiveZink(this))
+                || !inst.effectiveVkIcd(this).isEmpty();
+            if (needShim && shim.isFile() && binds.size() < 16) {
                 binds.add(shim.getAbsolutePath() + ":" + DesktopLogic.ZINK_SHIM_GUEST);
             }
         }
