@@ -2,9 +2,10 @@ CC ?= gcc
 CFLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE
 LDFLAGS = -nostdlib -static-pie -Wl,--no-dynamic-linker
 
-ANDROID_SDK_ROOT ?= $(shell ls -d /nix/store/*-androidsdk/libexec/android-sdk 2>/dev/null | head -n 1)
-JAVA_HOME ?= $(shell ls -d /nix/store/*-openjdk-21* 2>/dev/null | grep -v 'minimal\|headless' | head -n 1)
-NDK_BIN ?= $(ANDROID_SDK_ROOT)/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64/bin
+ANDROID_SDK_ROOT ?= $(if $(ANDROID_HOME),$(ANDROID_HOME),$(shell ls -d /nix/store/*-androidsdk/libexec/android-sdk 2>/dev/null | head -n 1))
+JAVA_HOME ?= $(shell ls -d /nix/store/*-openjdk-21*/bin/javac 2>/dev/null | grep -v 'minimal\|headless' | head -n 1 | sed 's|/bin/javac$$||')
+NDK_DIR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/ndk/* $(ANDROID_SDK_ROOT)/ndk-bundle 2>/dev/null | sort -V | tail -n 1)
+NDK_BIN ?= $(NDK_DIR)/toolchains/llvm/prebuilt/linux-x86_64/bin
 BUILD_TOOLS ?= $(shell ls -d $(ANDROID_SDK_ROOT)/build-tools/* 2>/dev/null | sort -V | tail -n 1)
 ANDROID_JAR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
 KEYSTORE_PROPERTIES ?=
@@ -12,6 +13,7 @@ KEYSTORE ?=
 KEY_ALIAS ?=
 KEYSTORE_PASS ?=
 KEY_PASS ?=
+export KEYSTORE_PASS KEY_PASS
 
 LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib \
 	-fno-stack-protector -fno-asynchronous-unwind-tables -fPIE -static-pie \
@@ -87,7 +89,7 @@ apk: android-bins
 	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)
 	"$(BUILD_TOOLS)/zipalign" -f -p 4 build/base.apk build/aligned.apk
 	@props="$(KEYSTORE_PROPERTIES)"; \
-	ks="$(KEYSTORE)"; alias="$(KEY_ALIAS)"; sp="$(KEYSTORE_PASS)"; kp="$(KEY_PASS)"; \
+	ks="$(KEYSTORE)"; alias="$(KEY_ALIAS)"; sp="$$KEYSTORE_PASS"; kp="$$KEY_PASS"; \
 	if [ -n "$$props" ] && [ ! -f "$$props" ]; then \
 		echo "ERROR: KEYSTORE_PROPERTIES not found: $$props" >&2; exit 1; \
 	fi; \

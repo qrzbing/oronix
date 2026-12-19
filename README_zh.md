@@ -107,10 +107,11 @@ LinuxService（foregroundServiceType="specialUse"）
 
 ## 使用说明
 
-### 系统要求
+### 系统要求与下载
 
 - Android 8.0 及以上（`minSdk=26`，`targetSdk=35`），支持 `arm64-v8a` 或 `x86_64`。
 - `ASurfaceControl` 图层呈现（`wl_subsurface` 与 `dmabuf` GPU 硬件加速）需要 Android 10 及以上（API 29+）。
+- 预构建 APK（正式版本与滚动 `prerelease` 构建）可在 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 获取。
 
 ### Android 12+ 子进程（幽灵进程）限制
 
@@ -223,7 +224,7 @@ make clean
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
 - **Nix 与打包**：`*-fhs` / `*-fhsenv` 包无法使用 `bubblewrap`/`CLONE_NEWUSER`（商店会提示并在索引存在时提供普通版改选）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
-- **测试与 CI**：`test.sh` 当前仅覆盖 `x86_64` glibc 宿主机，暂未配置 GitHub Actions 自动构建。
+- **测试覆盖**：`test.sh` 当前仅覆盖 `x86_64` glibc 宿主机。
 
 ---
 

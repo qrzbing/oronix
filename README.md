@@ -107,10 +107,11 @@ Desktop applications verified on this device include `kitty`, `foot`, `vscode`, 
 
 ## Usage Notes
 
-### Requirements
+### Requirements & Downloads
 
 - Android 8.0+ (`minSdk=26`, `targetSdk=35`), `arm64-v8a` or `x86_64`.
 - Android 10+ (API 29+) is required for `ASurfaceControl` presentation (`wl_subsurface` and `dmabuf` GPU acceleration).
+- Prebuilt APKs (tagged releases and rolling `prerelease` builds) are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases).
 
 ### Android 12+ Phantom Process Limit
 
@@ -223,7 +224,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
   - `wl_subsurface` requires Android 10+ (API 29+); host clipboard bridges UTF-8 text only (up to 1 MiB); `dmabuf` supports single-plane `create_immed` buffers.
 - **Audio & Portal**: PulseAudio bridge supports playback only (no recording). `OpenURI` supports URI schemes (`http`/`https`/`mailto`/`tel`) only; `FileChooser` uses read-only snapshots for opening files and writes back on close/move for saving.
 - **Nix & packaging**: `*-fhs` / `*-fhsenv` packages cannot use `bubblewrap`/`CLONE_NEWUSER` (the store warns and offers non-FHS equivalents when indexed). Manual indirect GC roots (e.g. `nix build -o /root/result`) are not protected across instances sharing `/nix`.
-- **Testing & CI**: `test.sh` currently targets `x86_64` glibc hosts; GitHub Actions CI is not yet configured.
+- **Testing**: `test.sh` currently targets `x86_64` glibc hosts only.
 
 ---
 
