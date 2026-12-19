@@ -196,16 +196,27 @@ int main(int argc, char **argv) {
                 gid_t gid = getgid();
                 (void)mkdir("/tmp/empty_jail", 0755);
                 if (unshare(CLONE_NEWUSER) == 0) {
-                    char map[64];
-                    write_file_str("/proc/self/setgroups", "deny");
-                    snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)uid, (unsigned)uid);
-                    write_file_str("/proc/self/uid_map", map);
-                    snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)gid, (unsigned)gid);
-                    write_file_str("/proc/self/gid_map", map);
-                    assert(chroot("/tmp/empty_jail") == 0);
-                    assert(chdir("/") == 0);
-                    assert(open("/etc/os-release", O_RDONLY) == -1 && errno == ENOENT);
-                    assert(open("/proc/self/status", O_RDONLY) == -1 && errno == ENOENT);
+                    /* Ubuntu 24.04 AppArmor (apparmor_restrict_unprivileged_userns=1) lets unshare()
+                     * succeed but denies /proc/self/setgroups or chroot() with EACCES/EPERM. */
+                    int sfd = open("/proc/self/setgroups", O_WRONLY);
+                    if (sfd >= 0) {
+                        assert(write(sfd, "deny", 4) == 4);
+                        close(sfd);
+                        char map[64];
+                        snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)uid, (unsigned)uid);
+                        write_file_str("/proc/self/uid_map", map);
+                        snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)gid, (unsigned)gid);
+                        write_file_str("/proc/self/gid_map", map);
+                        if (chroot("/tmp/empty_jail") == 0) {
+                            assert(chdir("/") == 0);
+                            assert(open("/etc/os-release", O_RDONLY) == -1 && errno == ENOENT);
+                            assert(open("/proc/self/status", O_RDONLY) == -1 && errno == ENOENT);
+                        } else {
+                            assert(errno == EPERM || errno == EACCES);
+                        }
+                    } else {
+                        assert(errno == EACCES || errno == EPERM);
+                    }
                 }
                 _exit(0);
             }
