@@ -145,15 +145,18 @@ public final class NixStoreLogicTest {
         String dryCmd = NixStoreLogic.buildDryRunCmd(def.flakeRef(true), "foot",
             "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10", false);
         check(dryCmd.contains("--dry-run --no-link --option flake-registry ''")
+            && dryCmd.contains("--option always-allow-substitutes true")
             && dryCmd.contains("--option substituters 'https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10'")
             && !dryCmd.contains("ALLOW_UNFREE"), "primary dry-run cmd");
         String dryUnfree = NixStoreLogic.buildDryRunCmd(def.flakeRef(true), "unrar", null, true);
         check(dryUnfree.contains("NIXPKGS_ALLOW_UNFREE=1") && dryUnfree.contains("--impure")
+            && dryUnfree.contains("--option always-allow-substitutes true")
             && !dryUnfree.contains("--option substituters"), "unfree fallback dry-run cmd");
 
         String inst0 = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "hello", false, false,
             "https://m.local/store?priority=10", false, "", "");
         check(inst0.contains("nix build --max-jobs 0")
+            && inst0.contains("--option always-allow-substitutes true")
             && inst0.contains("nix profile install --max-jobs 0 --offline --option flake-registry '' --profile \"$PROF\" '" + def.flakeRef(true) + "#hello'")
             && !inst0.contains("--option fallback true")
             && inst0.contains("/nix/var/nix/profiles/oronix/nix/profile")
@@ -161,6 +164,7 @@ public final class NixStoreLogicTest {
         String inst1 = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "unrar", true, true,
             null, true, "unrar", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-unrar-7.0");
         check(inst1.contains("nix build --max-jobs 1") && inst1.contains("NIXPKGS_ALLOW_UNFREE=1")
+            && inst1.contains("--option always-allow-substitutes true")
             && inst1.contains("--option fallback true")
             && inst1.contains("NIXPKGS_ALLOW_UNFREE=1 nix profile install --max-jobs 0 --offline --option flake-registry '' --impure")
             && inst1.contains("nix profile remove --profile \"$PROF\" 'unrar'"), "local-build upgrade cmd");

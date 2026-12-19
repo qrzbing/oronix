@@ -1167,8 +1167,11 @@ final class NixStoreLogic {
         StringBuilder sb = new StringBuilder();
         sb.append(NIX_ENV_PREFIX).append('\n');
         if (allowUnfree) sb.append("NIXPKGS_ALLOW_UNFREE=1 ");
-        /* fallback=true on --dry-run skips unreachable caches (e.g. cache.nixos.org without proxy) instead of aborting. */
+        /* fallback=true on --dry-run skips unreachable caches (e.g. cache.nixos.org without proxy) instead of aborting.
+         * always-allow-substitutes=true fetches cached symlinkJoin/wrapQtAppsHook wrappers (e.g. prismlauncher, krita)
+         * instead of flagging them as local builds and pulling hundreds of build-time -dev dependencies. */
         sb.append("nix build --dry-run --no-link --option flake-registry ''"
+            + " --option always-allow-substitutes true"
             + " --option fallback true --option connect-timeout 3 --option download-attempts 1");
         if (allowUnfree) sb.append(" --impure");
         if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
@@ -1199,7 +1202,8 @@ final class NixStoreLogic {
         sb.append("OUT=$(");
         if (allowUnfree) sb.append("NIXPKGS_ALLOW_UNFREE=1 ");
         sb.append("nix build --max-jobs ").append(allowLocalBuild ? '1' : '0')
-            .append(" --no-link --print-out-paths --option flake-registry ''");
+            .append(" --no-link --print-out-paths --option flake-registry ''"
+                + " --option always-allow-substitutes true");
         if (allowUnfree) sb.append(" --impure");
         if (allowFallback) {
             /* Still strictly bounded by --max-jobs 0 when !allowLocalBuild; skips caches already marked unreachable. */
