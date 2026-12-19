@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -670,7 +671,7 @@ public final class MainActivity extends Activity {
         LinearLayout aboutCard = groupedCard();
         aboutCard.addView(UiKit.settingsRow(this, p, "Oronix",
             "免 Root 运行原生 Linux 图形应用（Nix · Wayland · Turnip）。",
-            UiKit.text(this, "0.2.0", 13.5f, p.textSecondary, UiKit.SANS_MED),
+            UiKit.text(this, appVersionName(), 13.5f, p.textSecondary, UiKit.SANS_MED),
             null));
         aboutCard.addView(UiKit.hairline(this, p, 18));
         aboutCard.addView(UiKit.settingsRow(this, p, "包名", "today.honkai.oronix", null, null));
@@ -1033,4 +1034,20 @@ public final class MainActivity extends Activity {
     }
 
     private int dp(float v) { return UiKit.dp(this, v); }
+
+    private String appVersionName() {
+        try {
+            PackageManager pm = getPackageManager();
+            PackageInfo pi = Build.VERSION.SDK_INT >= 33
+                ? pm.getPackageInfo(getPackageName(), PackageManager.PackageInfoFlags.of(0))
+                : getPackageInfoLegacy(pm);
+            if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) return pi.versionName;
+        } catch (Throwable ignored) {}
+        return "0.2.1";
+    }
+
+    @SuppressWarnings("deprecation")
+    private PackageInfo getPackageInfoLegacy(PackageManager pm) throws PackageManager.NameNotFoundException {
+        return pm.getPackageInfo(getPackageName(), 0);
+    }
 }
