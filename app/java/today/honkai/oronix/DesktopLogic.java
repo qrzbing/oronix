@@ -835,6 +835,20 @@ final class DesktopLogic {
         return IME_MODE_OVERLAY.equals(mode);
     }
 
+    /**
+     * Returns true when a tap is near the client's zwp_text_input_v3 cursor rectangle.
+     * Clients like SDL3/osu! report a zero-width left-edge caret for wide LTR search boxes,
+     * so narrow carets extend further to the right while keeping a tight vertical band.
+     */
+    static boolean isTapNearImeCursor(float tapX, float tapY, int curX, int curY, int curW, int curH, float density) {
+        float d = density > 0f ? density : 1f;
+        float padY = 24f * d;
+        float padLeft = 100f * d;
+        float padRight = (curW <= Math.round(4f * d)) ? 960f * d : 120f * d;
+        return tapY >= curY - padY && tapY <= curY + curH + padY
+            && tapX >= curX - padLeft && tapX <= curX + curW + padRight;
+    }
+
     static String normalizeStatusBarMode(String v) {
         if (STATUS_BAR_SHOW.equals(v)) return STATUS_BAR_SHOW;
         if (STATUS_BAR_HIDE.equals(v)) return STATUS_BAR_HIDE;

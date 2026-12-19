@@ -13,6 +13,7 @@
 #include <aaudio/AAudio.h>
 #include <android/log.h>
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -20,6 +21,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -147,14 +149,24 @@ struct pa_stream {
     AAudioStream *hw;
     int hw_started;
     int need_reopen;
+    uint32_t hw_rate;
+    uint32_t hw_burst_frames;
+    uint32_t hw_buf_frames;
+    int32_t hw_perf_mode;
+    int hw_mmap;
 
-    pthread_mutex_t lock;
+    /* Lock-free SPSC ring & atomic control state shared between client_thread and aaudio_data_cb. */
     uint8_t *ring;
     uint64_t ring_cap_frames; /* power of 2 */
-    uint64_t wpos_frames;     /* monotonic total frames written */
-    uint64_t rpos_frames;     /* monotonic total frames read */
+    uint64_t wpos_frames;     /* producer-written monotonic frames */
+    uint64_t rpos_frames;     /* consumer-written monotonic frames */
+    uint64_t flush_to_frames; /* producer target for async flush */
+    uint32_t flush_gen;       /* producer increments on flush/reset */
+    uint32_t cb_flush_gen;    /* consumer-only shadow */
     uint64_t playing_frames;
     uint64_t underrun_frames;
+    uint64_t total_underrun_cbs;
+    uint64_t last_underrun_log_ms;
     uint64_t drain_silence_frames;
     uint64_t hw_latency_us;
     uint8_t partial_buf[64];
@@ -167,6 +179,14 @@ struct pa_stream {
     int notify_started;
     int notify_underflow;
     uint32_t drain_tag;
+
+    /* Consumer-only resampler (4-point Catmull-Rom) and anti-click ramp state. */
+    uint64_t rs_step; /* 32.32 fixed-point (spec.rate / hw_rate) */
+    uint64_t rs_frac;
+    int rs_primed;
+    float rs_hist[4][8];
+    float last_out[8];
+    int need_fade_in;
 };
 
 struct pa_client {
@@ -506,6 +526,35 @@ static int send_err(struct pa_client *c, uint32_t tag, uint32_t code) {
 
 /* --- AAudio stream callbacks & lifecycle --- */
 
+#define RAMP_FRAMES 32U
+
+typedef bool (*aaudio_is_mmap_fn)(AAudioStream *);
+
+static int check_aaudio_mmap(AAudioStream *hw) {
+    static int resolved = 0;
+    static aaudio_is_mmap_fn fn = NULL;
+    if (!__atomic_load_n(&resolved, __ATOMIC_ACQUIRE)) {
+        fn = (aaudio_is_mmap_fn)dlsym(RTLD_DEFAULT, "AAudioStream_isMMapUsed");
+        __atomic_store_n(&resolved, 1, __ATOMIC_RELEASE);
+    }
+    return (fn && hw) ? (fn(hw) ? 1 : 0) : -1;
+}
+
+static inline float clamp_f32(float v) {
+    if (!(v == v)) return 0.0f; /* sanitize NaN */
+    if (v > 1.0f) return 1.0f;
+    if (v < -1.0f) return -1.0f;
+    return v;
+}
+
+static inline int16_t f32_to_i16(float v) {
+    v = clamp_f32(v);
+    int32_t iv = (int32_t)(v * 32767.0f + (v >= 0.0f ? 0.5f : -0.5f));
+    if (iv > 32767) iv = 32767;
+    else if (iv < -32768) iv = -32768;
+    return (int16_t)iv;
+}
+
 static void copy_gain_i16(int16_t *dst, const int16_t *src, size_t samples, int32_t g) {
     if (g == 0) { memset(dst, 0, samples * 2); return; }
     if (g == 65536) { memcpy(dst, src, samples * 2); return; }
@@ -518,13 +567,90 @@ static void copy_gain_i16(int16_t *dst, const int16_t *src, size_t samples, int3
 
 static void copy_gain_f32(float *dst, const float *src, size_t samples, int32_t g) {
     if (g == 0) { memset(dst, 0, samples * 4); return; }
-    if (g == 65536) { memcpy(dst, src, samples * 4); return; }
-    float fg = (float)g * (1.0f / 65536.0f);
-    for (size_t i = 0; i < samples; i++) {
-        float v = src[i] * fg;
-        if (v > 1.0f) v = 1.0f; else if (v < -1.0f) v = -1.0f;
-        dst[i] = v;
+    if (g == 65536) {
+        for (size_t i = 0; i < samples; i++) dst[i] = clamp_f32(src[i]);
+        return;
     }
+    float fg = (float)g * (1.0f / 65536.0f);
+    for (size_t i = 0; i < samples; i++) dst[i] = clamp_f32(src[i] * fg);
+}
+
+static inline void read_ring_frame_f32(const struct pa_stream *s, uint64_t frame_idx, float *out) {
+    uint64_t idx = frame_idx & (s->ring_cap_frames - 1);
+    uint8_t nch = s->spec.ch;
+    if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+        const int16_t *p = (const int16_t *)(s->ring + idx * s->frame_out);
+        for (uint8_t ch = 0; ch < nch; ch++) out[ch] = (float)p[ch] * (1.0f / 32768.0f);
+    } else {
+        const float *p = (const float *)(s->ring + idx * s->frame_out);
+        for (uint8_t ch = 0; ch < nch; ch++) out[ch] = clamp_f32(p[ch]);
+    }
+}
+
+static inline void save_last_out(struct pa_stream *s, const uint8_t *frame_ptr) {
+    uint8_t nch = s->spec.ch;
+    if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+        const int16_t *p = (const int16_t *)frame_ptr;
+        for (uint8_t ch = 0; ch < nch; ch++) s->last_out[ch] = (float)p[ch] * (1.0f / 32768.0f);
+    } else {
+        const float *p = (const float *)frame_ptr;
+        for (uint8_t ch = 0; ch < nch; ch++) s->last_out[ch] = p[ch];
+    }
+}
+
+static void apply_fade_in(struct pa_stream *s, uint8_t *dst, size_t nframes) {
+    size_t ramp = nframes < RAMP_FRAMES ? nframes : RAMP_FRAMES;
+    if (ramp == 0) return;
+    uint8_t nch = s->spec.ch;
+    float inv = 1.0f / (float)ramp;
+    if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+        int16_t *p = (int16_t *)dst;
+        for (size_t i = 0; i < ramp; i++) {
+            float k = (float)(i + 1) * inv;
+            for (uint8_t ch = 0; ch < nch; ch++) {
+                p[i * nch + ch] = (int16_t)((float)p[i * nch + ch] * k);
+            }
+        }
+    } else {
+        float *p = (float *)dst;
+        for (size_t i = 0; i < ramp; i++) {
+            float k = (float)(i + 1) * inv;
+            for (uint8_t ch = 0; ch < nch; ch++) p[i * nch + ch] *= k;
+        }
+    }
+}
+
+static void write_fade_out_silence(struct pa_stream *s, uint8_t *dst, size_t nframes) {
+    if (nframes == 0) return;
+    uint8_t nch = s->spec.ch;
+    int non_zero = 0;
+    for (uint8_t ch = 0; ch < nch; ch++) {
+        if (s->last_out[ch] != 0.0f) { non_zero = 1; break; }
+    }
+    size_t ramp = non_zero ? (nframes < RAMP_FRAMES ? nframes : RAMP_FRAMES) : 0;
+    if (ramp > 0) {
+        float inv = 1.0f / (float)ramp;
+        if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+            int16_t *p = (int16_t *)dst;
+            for (size_t i = 0; i < ramp; i++) {
+                float k = (float)(ramp - 1 - i) * inv;
+                for (uint8_t ch = 0; ch < nch; ch++) {
+                    p[i * nch + ch] = f32_to_i16(s->last_out[ch] * k);
+                }
+            }
+        } else {
+            float *p = (float *)dst;
+            for (size_t i = 0; i < ramp; i++) {
+                float k = (float)(ramp - 1 - i) * inv;
+                for (uint8_t ch = 0; ch < nch; ch++) p[i * nch + ch] = s->last_out[ch] * k;
+            }
+        }
+    }
+    if (nframes > ramp) {
+        memset(dst + ramp * s->frame_out, 0, (nframes - ramp) * s->frame_out);
+    }
+    memset(s->last_out, 0, sizeof(s->last_out));
+    s->need_fade_in = 1;
 }
 
 static aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
@@ -532,35 +658,56 @@ static aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
     struct pa_stream *s = (struct pa_stream *)ud;
     if (num_frames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
     size_t want = (size_t)num_frames;
-    size_t total_bytes = want * s->frame_out;
     uint8_t *dst = (uint8_t *)audio;
 
-    if (pthread_mutex_trylock(&s->lock) != 0) {
-        memset(dst, 0, total_bytes);
-        return AAUDIO_CALLBACK_RESULT_CONTINUE;
-    }
-
+    /* Lock-free, wait-free consumer path: never blocks or trylock-drops audio bursts. */
     int64_t fw = AAudioStream_getFramesWritten(hw);
     int64_t fr = AAudioStream_getFramesRead(hw);
-    if (fw > fr && s->spec.rate > 0) {
-        uint64_t us = (uint64_t)(fw - fr) * 1000000ULL / s->spec.rate;
-        s->hw_latency_us = us > 500000ULL ? 500000ULL : us;
+    if (fw > fr && s->hw_rate > 0) {
+        uint64_t us = (uint64_t)(fw - fr) * 1000000ULL / s->hw_rate;
+        if (us > 500000ULL) us = 500000ULL;
+        __atomic_store_n(&s->hw_latency_us, us, __ATOMIC_RELAXED);
     }
 
-    if (s->corked || !s->ring) {
-        pthread_mutex_unlock(&s->lock);
-        memset(dst, 0, total_bytes);
+    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_RELAXED);
+    uint32_t fg = __atomic_load_n(&s->flush_gen, __ATOMIC_ACQUIRE);
+    if (fg != s->cb_flush_gen) {
+        uint64_t ft = __atomic_load_n(&s->flush_to_frames, __ATOMIC_ACQUIRE);
+        if (ft > rpos) {
+            rpos = ft;
+            __atomic_store_n(&s->rpos_frames, rpos, __ATOMIC_RELEASE);
+        }
+        s->cb_flush_gen = fg;
+        s->rs_primed = 0;
+        s->rs_frac = 0;
+        s->need_fade_in = 1;
+        memset(s->last_out, 0, sizeof(s->last_out));
+    }
+
+    if (__atomic_load_n(&s->corked, __ATOMIC_ACQUIRE) || !s->ring) {
+        write_fade_out_silence(s, dst, want);
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
 
-    uint64_t avail = s->wpos_frames - s->rpos_frames;
-    if (s->prebuffering) {
-        if (avail >= s->prebuf_frames || s->drain_pending) {
-            s->prebuffering = 0;
-            s->notify_started = 1;
+    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t avail = (wpos > rpos) ? (wpos - rpos) : 0;
+    int drain_pending = __atomic_load_n(&s->drain_pending, __ATOMIC_ACQUIRE);
+    int started_now = 0, uflow_now = 0, drain_done_now = 0;
+
+    if (__atomic_load_n(&s->prebuffering, __ATOMIC_ACQUIRE)) {
+        uint32_t pb_f = __atomic_load_n(&s->prebuf_frames, __ATOMIC_ACQUIRE);
+        uint32_t tl_f = __atomic_load_n(&s->tlength_frames, __ATOMIC_ACQUIRE);
+        uint64_t burst_need = (s->spec.rate == s->hw_rate)
+            ? want
+            : (((uint64_t)want * s->spec.rate + s->hw_rate - 1) / s->hw_rate + 3ULL);
+        uint64_t gate = pb_f > burst_need ? pb_f : burst_need;
+        if (tl_f > 0 && gate > tl_f) gate = tl_f;
+        if (avail >= gate || drain_pending) {
+            __atomic_store_n(&s->prebuffering, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s->notify_started, 1, __ATOMIC_RELEASE);
+            started_now = 1;
         } else {
-            pthread_mutex_unlock(&s->lock);
-            memset(dst, 0, total_bytes);
+            write_fade_out_silence(s, dst, want);
             return AAUDIO_CALLBACK_RESULT_CONTINUE;
         }
     }
@@ -569,45 +716,132 @@ static aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
     int32_t gg = __atomic_load_n(&g_sink_gain_q16, __ATOMIC_RELAXED);
     int32_t g = (int32_t)(((int64_t)sg * (int64_t)gg) >> 16);
 
-    uint64_t pop = avail < want ? avail : want;
-    uint64_t mask = s->ring_cap_frames - 1;
-    uint64_t copied = 0;
-    while (copied < pop) {
-        uint64_t idx = (s->rpos_frames + copied) & mask;
-        uint64_t chunk = s->ring_cap_frames - idx;
-        if (chunk > pop - copied) chunk = pop - copied;
-        size_t nsamp = (size_t)(chunk * s->spec.ch);
-        const uint8_t *src = s->ring + idx * s->frame_out;
-        uint8_t *out = dst + copied * s->frame_out;
-        if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
-            copy_gain_i16((int16_t *)out, (const int16_t *)src, nsamp, g);
-        } else {
-            copy_gain_f32((float *)out, (const float *)src, nsamp, g);
-        }
-        copied += chunk;
-    }
-    if (pop > 0 && s->playing_frames == 0) s->notify_started = 1;
-    s->rpos_frames += pop;
+    uint64_t in_consumed = 0;
+    size_t out_done = 0;
 
-    if (pop < want) {
-        memset(dst + pop * s->frame_out, 0, (want - pop) * s->frame_out);
-        if (s->drain_pending) {
-            s->drain_silence_frames += want - pop;
-            if (s->drain_silence_frames >= s->drain_tail_frames) s->drain_done = 1;
-        } else if (s->playing_frames > 0 && s->underrun_frames == 0) {
-            s->notify_underflow = 1;
-            if (s->prebuf_frames > 0) s->prebuffering = 1;
+    if (s->spec.rate == s->hw_rate) {
+        uint64_t pop = avail < want ? avail : want;
+        uint64_t mask = s->ring_cap_frames - 1;
+        uint64_t copied = 0;
+        while (copied < pop) {
+            uint64_t idx = (rpos + copied) & mask;
+            uint64_t chunk = s->ring_cap_frames - idx;
+            if (chunk > pop - copied) chunk = pop - copied;
+            size_t nsamp = (size_t)(chunk * s->spec.ch);
+            const uint8_t *src = s->ring + idx * s->frame_out;
+            uint8_t *out = dst + copied * s->frame_out;
+            if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+                copy_gain_i16((int16_t *)out, (const int16_t *)src, nsamp, g);
+            } else {
+                copy_gain_f32((float *)out, (const float *)src, nsamp, g);
+            }
+            copied += chunk;
         }
-        s->underrun_frames += want - pop;
+        in_consumed = pop;
+        out_done = (size_t)pop;
     } else {
-        s->playing_frames += pop;
-        s->underrun_frames = 0;
+        uint8_t nch = s->spec.ch;
+        float fgain = (float)g * (1.0f / 65536.0f);
+        while (out_done < want) {
+            if (!s->rs_primed) {
+                if (avail - in_consumed < 3) break;
+                read_ring_frame_f32(s, rpos + in_consumed, s->rs_hist[1]);
+                memcpy(s->rs_hist[0], s->rs_hist[1], nch * sizeof(float));
+                read_ring_frame_f32(s, rpos + in_consumed + 1, s->rs_hist[2]);
+                read_ring_frame_f32(s, rpos + in_consumed + 2, s->rs_hist[3]);
+                in_consumed += 3;
+                s->rs_primed = 1;
+                s->rs_frac = 0;
+            }
+            uint64_t adv = s->rs_frac >> 32;
+            if (adv > 0) {
+                if (avail - in_consumed < adv) break;
+                for (uint64_t k = 0; k < adv; k++) {
+                    memcpy(s->rs_hist[0], s->rs_hist[1], nch * sizeof(float));
+                    memcpy(s->rs_hist[1], s->rs_hist[2], nch * sizeof(float));
+                    memcpy(s->rs_hist[2], s->rs_hist[3], nch * sizeof(float));
+                    read_ring_frame_f32(s, rpos + in_consumed, s->rs_hist[3]);
+                    in_consumed++;
+                }
+                s->rs_frac &= 0xFFFFFFFFULL;
+            }
+            float t = (float)s->rs_frac * (1.0f / 4294967296.0f);
+            if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+                int16_t *outp = (int16_t *)(dst + out_done * s->frame_out);
+                for (uint8_t ch = 0; ch < nch; ch++) {
+                    float y0 = s->rs_hist[0][ch], y1 = s->rs_hist[1][ch];
+                    float y2 = s->rs_hist[2][ch], y3 = s->rs_hist[3][ch];
+                    float c0 = y1;
+                    float c1 = 0.5f * (y2 - y0);
+                    float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+                    float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+                    float v = (((c3 * t + c2) * t + c1) * t + c0) * fgain;
+                    outp[ch] = f32_to_i16(v);
+                }
+            } else {
+                float *outp = (float *)(dst + out_done * s->frame_out);
+                for (uint8_t ch = 0; ch < nch; ch++) {
+                    float y0 = s->rs_hist[0][ch], y1 = s->rs_hist[1][ch];
+                    float y2 = s->rs_hist[2][ch], y3 = s->rs_hist[3][ch];
+                    float c0 = y1;
+                    float c1 = 0.5f * (y2 - y0);
+                    float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+                    float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+                    float v = (((c3 * t + c2) * t + c1) * t + c0) * fgain;
+                    outp[ch] = clamp_f32(v);
+                }
+            }
+            s->rs_frac += s->rs_step;
+            out_done++;
+        }
     }
 
-    int should_wake = (pop > 0) || s->drain_done || s->notify_started || s->notify_underflow;
-    int efd = s->client->efd;
-    pthread_mutex_unlock(&s->lock);
-    if (should_wake) wake_fd(efd);
+    if (out_done > 0) {
+        if (s->need_fade_in) {
+            apply_fade_in(s, dst, out_done);
+            s->need_fade_in = 0;
+        }
+        save_last_out(s, dst + (out_done - 1) * s->frame_out);
+    }
+
+    uint64_t played = __atomic_load_n(&s->playing_frames, __ATOMIC_RELAXED);
+    if (in_consumed > 0) {
+        if (played == 0) {
+            __atomic_store_n(&s->notify_started, 1, __ATOMIC_RELEASE);
+            started_now = 1;
+        }
+        __atomic_store_n(&s->rpos_frames, rpos + in_consumed, __ATOMIC_RELEASE);
+    }
+
+    if (out_done < want) {
+        size_t miss = want - out_done;
+        write_fade_out_silence(s, dst + out_done * s->frame_out, miss);
+        if (drain_pending) {
+            uint64_t dsf = __atomic_add_fetch(&s->drain_silence_frames, miss, __ATOMIC_RELAXED);
+            if (dsf >= s->drain_tail_frames) {
+                __atomic_store_n(&s->drain_done, 1, __ATOMIC_RELEASE);
+                drain_done_now = 1;
+            }
+        } else if (played > 0) {
+            uint64_t prev_ur = __atomic_load_n(&s->underrun_frames, __ATOMIC_RELAXED);
+            if (prev_ur == 0) {
+                __atomic_store_n(&s->notify_underflow, 1, __ATOMIC_RELEASE);
+                uflow_now = 1;
+            }
+            __atomic_fetch_add(&s->total_underrun_cbs, 1, __ATOMIC_RELAXED);
+            /* Never re-arm prebuffering on transient underflow: avoid cascading silence drops. */
+        }
+        __atomic_fetch_add(&s->underrun_frames, miss, __ATOMIC_RELAXED);
+    } else {
+        __atomic_store_n(&s->playing_frames, played + in_consumed, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->underrun_frames, 0, __ATOMIC_RELAXED);
+    }
+
+    uint32_t tl_f = __atomic_load_n(&s->tlength_frames, __ATOMIC_ACQUIRE);
+    uint64_t rem_avail = avail > in_consumed ? (avail - in_consumed) : 0;
+    int should_wake = (in_consumed > 0) || (out_done < want && rem_avail < tl_f && !drain_pending)
+        || drain_done_now || started_now || uflow_now;
+    if (should_wake) wake_fd(s->client->efd);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -621,7 +855,6 @@ static void aaudio_err_cb(AAudioStream *hw, void *ud, aaudio_result_t err) {
 
 static void stream_close_hw(struct pa_stream *s) {
     if (!s->hw) return;
-    /* Must NOT hold s->lock: AAudioStream_close waits for any running data callback. */
     AAudioStream *hw = s->hw;
     s->hw = NULL;
     s->hw_started = 0;
@@ -629,30 +862,64 @@ static void stream_close_hw(struct pa_stream *s) {
 }
 
 static int stream_open_hw(struct pa_stream *s) {
-    AAudioStreamBuilder *b = NULL;
-    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK || !b) return -1;
-    AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
-    AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
-    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_NONE);
-    AAudioStreamBuilder_setSampleRate(b, (int32_t)s->spec.rate);
-    AAudioStreamBuilder_setChannelCount(b, (int32_t)s->spec.ch);
-    AAudioStreamBuilder_setFormat(b, s->out_fmt);
-    int32_t cap = (int32_t)(s->tlength_frames > s->spec.rate / 20 ? s->tlength_frames : s->spec.rate / 20);
-    AAudioStreamBuilder_setBufferCapacityInFrames(b, cap);
-    AAudioStreamBuilder_setDataCallback(b, aaudio_data_cb, s);
-    AAudioStreamBuilder_setErrorCallback(b, aaudio_err_cb, s);
-
     AAudioStream *hw = NULL;
-    aaudio_result_t r = AAudioStreamBuilder_openStream(b, &hw);
-    AAudioStreamBuilder_delete(b);
-    if (r != AAUDIO_OK || !hw) {
+    aaudio_result_t r = AAUDIO_ERROR_INTERNAL;
+
+    /* Prefer LOW_LATENCY at native device sample rate (enables MMAP / FastMixer); fall back to NONE. */
+    for (int attempt = 0; attempt < 2 && !hw; attempt++) {
+        AAudioStreamBuilder *b = NULL;
+        if (AAudio_createStreamBuilder(&b) != AAUDIO_OK || !b) return -1;
+        AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
+        AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
+        if (attempt == 0) {
+            AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        } else {
+            AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_NONE);
+            AAudioStreamBuilder_setSampleRate(b, (int32_t)s->spec.rate);
+        }
+        AAudioStreamBuilder_setChannelCount(b, (int32_t)s->spec.ch);
+        AAudioStreamBuilder_setFormat(b, s->out_fmt);
+        AAudioStreamBuilder_setDataCallback(b, aaudio_data_cb, s);
+        AAudioStreamBuilder_setErrorCallback(b, aaudio_err_cb, s);
+        r = AAudioStreamBuilder_openStream(b, &hw);
+        AAudioStreamBuilder_delete(b);
+        if (r != AAUDIO_OK) hw = NULL;
+    }
+    if (!hw) {
         LOGW("AAudio openStream failed: %d (%s) rate=%u ch=%u fmt=%d",
              (int)r, AAudio_convertResultToText(r), s->spec.rate, s->spec.ch, (int)s->out_fmt);
         return -1;
     }
+
+    int32_t hrate = AAudioStream_getSampleRate(hw);
+    if (hrate <= 0) hrate = (int32_t)s->spec.rate;
+    int32_t burst = AAudioStream_getFramesPerBurst(hw);
+    int32_t cap = AAudioStream_getBufferCapacityInFrames(hw);
+    int32_t perf = AAudioStream_getPerformanceMode(hw);
+    if (perf == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY && burst > 0) {
+        /* 3 bursts (~6-12ms) on <=10ms bursts gives XRun headroom under heavy CPU load while staying low latency. */
+        int32_t mult = (burst <= hrate / 100) ? 3 : 2;
+        int32_t want_buf = burst * mult;
+        if (cap > 0 && want_buf > cap) want_buf = cap;
+        AAudioStream_setBufferSizeInFrames(hw, want_buf);
+    }
     int32_t bsz = AAudioStream_getBufferSizeInFrames(hw);
-    uint32_t cap_tail = s->spec.rate / 10; /* cap extra drain flush silence at 100 ms */
-    s->drain_tail_frames = (bsz > 0 && (uint32_t)bsz < cap_tail) ? (uint32_t)bsz : cap_tail;
+    if (burst <= 0) burst = hrate / 50;
+    if (bsz <= 0) bsz = burst * 2;
+
+    s->hw_rate = (uint32_t)hrate;
+    s->hw_burst_frames = (uint32_t)burst;
+    s->hw_buf_frames = (uint32_t)bsz;
+    s->hw_perf_mode = perf;
+    s->hw_mmap = check_aaudio_mmap(hw);
+    s->rs_step = (((uint64_t)s->spec.rate << 32) + (s->hw_rate / 2U)) / s->hw_rate;
+    s->rs_frac = 0;
+    s->rs_primed = 0;
+    s->need_fade_in = 1;
+    memset(s->last_out, 0, sizeof(s->last_out));
+
+    uint32_t cap_tail = s->hw_rate / 10; /* cap extra drain flush silence at 100 ms */
+    s->drain_tail_frames = (s->hw_buf_frames < cap_tail) ? s->hw_buf_frames : cap_tail;
     s->hw = hw;
     s->hw_started = 0;
     return 0;
@@ -660,11 +927,14 @@ static int stream_open_hw(struct pa_stream *s) {
 
 static void stream_ensure_started(struct pa_stream *s) {
     if (!s->hw || s->hw_started) return;
-    pthread_mutex_lock(&s->lock);
-    uint64_t avail = s->wpos_frames - s->rpos_frames;
-    int go = !s->corked && (!s->prebuffering || avail >= s->prebuf_frames || s->drain_pending);
-    pthread_mutex_unlock(&s->lock);
-    if (!go) return;
+    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t avail = (wpos > rpos) ? (wpos - rpos) : 0;
+    uint32_t pb_f = __atomic_load_n(&s->prebuf_frames, __ATOMIC_ACQUIRE);
+    int corked = __atomic_load_n(&s->corked, __ATOMIC_ACQUIRE);
+    int prebuf = __atomic_load_n(&s->prebuffering, __ATOMIC_ACQUIRE);
+    int drain = __atomic_load_n(&s->drain_pending, __ATOMIC_ACQUIRE);
+    if (corked || (prebuf && avail < pb_f && !drain)) return;
     if (AAudioStream_requestStart(s->hw) == AAUDIO_OK) {
         s->hw_started = 1;
     } else {
@@ -677,7 +947,6 @@ static void stream_destroy(struct pa_stream *s) {
     stream_close_hw(s);
     free(s->ring);
     s->ring = NULL;
-    pthread_mutex_destroy(&s->lock);
     s->in_use = 0;
     __atomic_sub_fetch(&g_global_streams, 1, __ATOMIC_RELAXED);
 }
@@ -687,25 +956,47 @@ static void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t 
     uint32_t f = s->frame_in;
     uint32_t bps = s->spec.rate * f;
     uint32_t max_bytes = (uint32_t)(cap_frames * f);
-    uint32_t min_tl = align_up(bps / 50, f); /* 20 ms */
-    uint32_t def_tl = align_up(bps / 12, f); /* ~83 ms */
-    uint32_t max_tl = align_dn(max_bytes / 2, f);
+
+    uint32_t hw_r = s->hw_rate ? s->hw_rate : s->spec.rate;
+    uint32_t burst_f = s->hw_burst_frames
+        ? (uint32_t)(((uint64_t)s->hw_burst_frames * s->spec.rate + hw_r - 1) / hw_r)
+        : (s->spec.rate / 50);
+    uint32_t hw_buf_f = s->hw_buf_frames
+        ? (uint32_t)(((uint64_t)s->hw_buf_frames * s->spec.rate + hw_r - 1) / hw_r)
+        : (burst_f * 2);
+    uint32_t burst_b = align_up(burst_f * f, f);
+    uint32_t hw_buf_b = align_up(hw_buf_f * f, f);
+
+    uint32_t lo_mr = align_up(bps / 200, f); /* 5 ms */
+    if (lo_mr < f) lo_mr = f;
+    uint32_t def_mr = align_up(bps / 50, f); /* 20 ms */
+    uint32_t mr = (req_min == 0 || req_min == PA_INVALID_IDX) ? def_mr : align_up(req_min, f);
+    if (mr < lo_mr) mr = lo_mr;
+    if (mr > max_bytes / 4) mr = align_dn(max_bytes / 4, f);
+    if (mr < f) mr = f;
+
+    /* Enforce real PA headroom: tlength >= max(40ms, 3*burst, hw_buf + 2*minreq). */
+    uint32_t min_tl = align_up(bps / 25, f); /* 40 ms */
+    if (burst_b * 3 > min_tl) min_tl = burst_b * 3;
+    if (hw_buf_b + mr * 2 > min_tl) min_tl = hw_buf_b + mr * 2;
     if (min_tl < f * 4) min_tl = f * 4;
+    uint32_t def_tl = align_up(bps / 12, f); /* ~83 ms */
+    if (def_tl < min_tl) def_tl = min_tl;
+    uint32_t max_tl = align_dn(max_bytes / 2, f);
     if (max_tl < min_tl) max_tl = align_dn(max_bytes, f);
 
     uint32_t tl = (req_tl == 0 || req_tl == PA_INVALID_IDX) ? def_tl : align_up(req_tl, f);
     if (tl < min_tl) tl = min_tl;
     if (tl > max_tl) tl = max_tl;
 
-    uint32_t mr = (req_min == 0 || req_min == PA_INVALID_IDX) ? align_dn(tl / 4, f) : align_up(req_min, f);
-    uint32_t lo_mr = align_up(bps / 200, f); /* 5 ms */
-    if (lo_mr < f) lo_mr = f;
-    if (mr < lo_mr) mr = lo_mr;
     if (mr > tl / 2) mr = align_dn(tl / 2, f);
     if (mr < f) mr = f;
 
-    uint32_t pb = (req_pre == PA_INVALID_IDX) ? (tl > mr ? tl - mr : f) : align_dn(req_pre, f);
-    if (pb > tl) pb = tl;
+    uint32_t max_pb = (tl > mr) ? (tl - mr) : f;
+    uint32_t pb = (req_pre == PA_INVALID_IDX) ? max_pb : align_dn(req_pre, f);
+    uint32_t min_pb = hw_buf_b + f * 8;
+    if (pb > 0 && pb < min_pb) pb = min_pb;
+    if (pb > max_pb) pb = max_pb;
 
     uint32_t ml = (req_max == 0 || req_max == PA_INVALID_IDX) ? max_bytes : align_up(req_max, f);
     if (ml < tl) ml = tl;
@@ -715,23 +1006,27 @@ static void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t 
     s->tlength = tl;
     s->minreq = mr;
     s->prebuf = pb;
-    s->tlength_frames = tl / f;
-    s->prebuf_frames = pb / f;
+    __atomic_store_n(&s->tlength_frames, tl / f, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->prebuf_frames, pb / f, __ATOMIC_RELEASE);
 }
 
 static int stream_maybe_request(struct pa_client *c, struct pa_stream *s) {
     if (!s->in_use) return 0;
-    pthread_mutex_lock(&s->lock);
-    uint64_t avail_bytes = (s->wpos_frames - s->rpos_frames) * s->frame_in + s->partial_in;
+    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
+    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t avail_f = (wpos > rpos) ? (wpos - rpos) : 0;
+    uint64_t avail_bytes = avail_f * s->frame_in + s->partial_in;
     int64_t need = (int64_t)s->tlength - (int64_t)avail_bytes - s->in_flight_req;
     int64_t room = (int64_t)s->maxlength - (int64_t)avail_bytes - s->in_flight_req;
     if (need > room) need = room;
+    int prebuf = __atomic_load_n(&s->prebuffering, __ATOMIC_ACQUIRE);
+    int drain = __atomic_load_n(&s->drain_pending, __ATOMIC_ACQUIRE);
+    int64_t thresh = prebuf ? (int64_t)s->frame_in : (int64_t)s->minreq;
     uint32_t req = 0;
-    if (need >= (int64_t)s->minreq && !s->drain_pending) {
+    if (need >= thresh && !drain) {
         req = (uint32_t)need;
         s->in_flight_req += req;
     }
-    pthread_mutex_unlock(&s->lock);
     if (!req) return 0;
     struct pa_wr w;
     tw_init(&w, CMD_REQUEST, PA_INVALID_IDX);
@@ -776,14 +1071,16 @@ static void convert_samples(uint8_t fmt, uint8_t *dst, const uint8_t *src, size_
     }
 }
 
-static void push_frames_locked(struct pa_stream *s, const uint8_t *src, size_t nframes) {
-    uint64_t used = s->wpos_frames - s->rpos_frames;
-    uint64_t free_f = s->ring_cap_frames - used;
+static void push_frames(struct pa_stream *s, const uint8_t *src, size_t nframes) {
+    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
+    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t used = (wpos > rpos) ? (wpos - rpos) : 0;
+    uint64_t free_f = (used < s->ring_cap_frames) ? (s->ring_cap_frames - used) : 0;
     if (nframes > free_f) nframes = (size_t)free_f;
     uint64_t mask = s->ring_cap_frames - 1;
     size_t done = 0;
     while (done < nframes) {
-        uint64_t idx = (s->wpos_frames + done) & mask;
+        uint64_t idx = (wpos + done) & mask;
         size_t chunk = (size_t)(s->ring_cap_frames - idx);
         if (chunk > nframes - done) chunk = nframes - done;
         if (src) {
@@ -794,7 +1091,7 @@ static void push_frames_locked(struct pa_stream *s, const uint8_t *src, size_t n
         }
         done += chunk;
     }
-    s->wpos_frames += nframes;
+    __atomic_store_n(&s->wpos_frames, wpos + nframes, __ATOMIC_RELEASE);
 }
 
 /* --- Command dispatch --- */
@@ -844,12 +1141,13 @@ static void fill_sink_info(struct pa_client *c, struct pa_wr *w) {
 }
 
 static void fill_sink_input_info(struct pa_client *c, struct pa_wr *w, struct pa_stream *s) {
-    pthread_mutex_lock(&s->lock);
-    uint64_t avail = s->wpos_frames - s->rpos_frames;
+    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
+    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t avail = (wpos > rpos) ? (wpos - rpos) : 0;
     uint64_t buf_us = s->spec.rate ? avail * 1000000ULL / s->spec.rate : 0;
-    uint64_t hw_us = s->hw_latency_us;
-    int muted = s->muted, corked = s->corked;
-    pthread_mutex_unlock(&s->lock);
+    uint64_t hw_us = __atomic_load_n(&s->hw_latency_us, __ATOMIC_RELAXED);
+    int muted = s->muted;
+    int corked = __atomic_load_n(&s->corked, __ATOMIC_RELAXED);
     tw_u32(w, s->si_idx);
     tw_str(w, "oronix-stream");
     tw_u32(w, PA_INVALID_IDX);
@@ -1141,7 +1439,6 @@ static int handle_cmd(struct pa_client *c) {
 
         struct pa_stream *s = &c->streams[slot];
         memset(s, 0, sizeof(*s));
-        pthread_mutex_init(&s->lock, NULL);
         s->in_use = 1;
         s->channel = (uint32_t)slot;
         s->si_idx = c->idx * 16U + (uint32_t)slot;
@@ -1162,7 +1459,9 @@ static int handle_cmd(struct pa_client *c) {
         s->frame_in = ss.ch * in_bps;
         s->frame_out = ss.ch * out_bps;
 
-        uint64_t want_bytes = (req_max != 0 && req_max != PA_INVALID_IDX) ? req_max : ((uint64_t)ss.rate * s->frame_in / 2);
+        uint64_t half_sec = (uint64_t)ss.rate * s->frame_in / 2;
+        uint64_t want_bytes = (req_max != 0 && req_max != PA_INVALID_IDX) ? req_max : half_sec;
+        if (want_bytes < half_sec) want_bytes = half_sec;
         if (req_tl != 0 && req_tl != PA_INVALID_IDX && (uint64_t)req_tl * 2 > want_bytes) want_bytes = (uint64_t)req_tl * 2;
         if (want_bytes < 65536) want_bytes = 65536;
         uint64_t max_in = (uint64_t)MAX_RING_BYTES * s->frame_in / s->frame_out;
@@ -1172,19 +1471,22 @@ static int handle_cmd(struct pa_client *c) {
         s->ring_cap_frames = cap_f;
         s->ring = calloc((size_t)cap_f, s->frame_out);
         if (!s->ring) { stream_destroy(s); return send_err(c, tag, ERR_INTERNAL); }
-        stream_compute_attr(s, req_max, req_tl, req_pre, req_min, cap_f);
-        s->corked = corked;
-        s->prebuffering = s->prebuf_frames > 0 ? 1 : 0;
-        s->in_flight_req = s->tlength;
 
+        /* Open AAudio before computing buffer attrs so tlength/prebuf respect actual burst & HW FIFO. */
         if (stream_open_hw(s) != 0) {
             stream_destroy(s);
             return send_err(c, tag, ERR_INTERNAL);
         }
+        stream_compute_attr(s, req_max, req_tl, req_pre, req_min, cap_f);
+        __atomic_store_n(&s->corked, corked, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->prebuffering, s->prebuf_frames > 0 ? 1 : 0, __ATOMIC_RELEASE);
+        s->in_flight_req = s->tlength;
         stream_ensure_started(s);
 
-        LOGI("Opened playback stream si=%u ch=%u fmt=%u rate=%u tl=%u mr=%u pb=%u corked=%d",
-             s->si_idx, ss.ch, ss.fmt, ss.rate, s->tlength, s->minreq, s->prebuf, corked);
+        uint64_t sink_cfg_us = s->hw_rate ? (uint64_t)s->hw_buf_frames * 1000000ULL / s->hw_rate : 30000ULL;
+        LOGI("Opened playback stream si=%u ch=%u fmt=%u rate=%u->%u perf=%d mmap=%d burst=%u hwbuf=%u tl=%u mr=%u pb=%u corked=%d",
+             s->si_idx, ss.ch, ss.fmt, ss.rate, s->hw_rate, s->hw_perf_mode, s->hw_mmap,
+             s->hw_burst_frames, s->hw_buf_frames, s->tlength, s->minreq, s->prebuf, corked);
 
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
         tw_u32(&w, s->channel);
@@ -1203,7 +1505,7 @@ static int handle_cmd(struct pa_client *c) {
             tw_str(&w, SINK_NAME);
             tw_bool(&w, 0);
         }
-        if (c->ver >= 13) tw_u64(&w, 'U', 30000ULL);
+        if (c->ver >= 13) tw_u64(&w, 'U', sink_cfg_us);
         if (c->ver >= 21) tw_pcm_format_info(&w, &ss);
         return client_send(c, &w);
     }
@@ -1221,10 +1523,8 @@ static int handle_cmd(struct pa_client *c) {
         if (!r.ok) return -1;
         struct pa_stream *s = find_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
-        pthread_mutex_lock(&s->lock);
-        s->corked = cork;
-        if (cork) s->underrun_frames = 0;
-        pthread_mutex_unlock(&s->lock);
+        __atomic_store_n(&s->corked, cork, __ATOMIC_RELEASE);
+        if (cork) __atomic_store_n(&s->underrun_frames, 0, __ATOMIC_RELAXED);
         if (cork && s->hw && s->hw_started) {
             AAudioStream_requestPause(s->hw);
             s->hw_started = 0;
@@ -1238,25 +1538,40 @@ static int handle_cmd(struct pa_client *c) {
         if (!r.ok) return -1;
         struct pa_stream *s = find_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
+        int hw_quiesced = 1;
         if (s->hw) {
             aaudio_stream_state_t st = AAUDIO_STREAM_STATE_UNKNOWN;
             if (s->hw_started) {
                 AAudioStream_requestPause(s->hw);
-                AAudioStream_waitForStateChange(s->hw, AAUDIO_STREAM_STATE_PAUSING, &st, 20000000LL);
+                AAudioStream_waitForStateChange(s->hw, AAUDIO_STREAM_STATE_PAUSING, &st, 40000000LL);
                 s->hw_started = 0;
             }
             AAudioStream_requestFlush(s->hw);
-            AAudioStream_waitForStateChange(s->hw, AAUDIO_STREAM_STATE_FLUSHING, &st, 20000000LL);
+            AAudioStream_waitForStateChange(s->hw, AAUDIO_STREAM_STATE_FLUSHING, &st, 40000000LL);
+            st = AAudioStream_getState(s->hw);
+            hw_quiesced = (st == AAUDIO_STREAM_STATE_OPEN || st == AAUDIO_STREAM_STATE_PAUSED ||
+                           st == AAUDIO_STREAM_STATE_FLUSHED || st == AAUDIO_STREAM_STATE_STOPPED);
         }
         uint32_t dtag = 0;
         int had_drain = 0;
-        pthread_mutex_lock(&s->lock);
-        s->rpos_frames = s->wpos_frames;
+        uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->flush_to_frames, wpos, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&s->flush_gen, 1, __ATOMIC_RELEASE);
+        if (hw_quiesced) {
+            __atomic_store_n(&s->rpos_frames, wpos, __ATOMIC_RELEASE);
+            s->rs_primed = 0;
+            s->rs_frac = 0;
+            s->need_fade_in = 1;
+            memset(s->last_out, 0, sizeof(s->last_out));
+        }
         s->partial_in = 0;
-        s->prebuffering = s->prebuf_frames > 0 ? 1 : 0;
-        s->underrun_frames = 0;
-        if (s->drain_pending) { had_drain = 1; dtag = s->drain_tag; s->drain_pending = s->drain_done = 0; }
-        pthread_mutex_unlock(&s->lock);
+        __atomic_store_n(&s->prebuffering, s->prebuf_frames > 0 ? 1 : 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->underrun_frames, 0, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&s->drain_pending, __ATOMIC_ACQUIRE)) {
+            had_drain = 1; dtag = s->drain_tag;
+            __atomic_store_n(&s->drain_pending, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s->drain_done, 0, __ATOMIC_RELEASE);
+        }
         if (had_drain && send_ack(c, dtag) != 0) return -1;
         if (send_ack(c, tag) != 0) return -1;
         stream_ensure_started(s);
@@ -1268,11 +1583,12 @@ static int handle_cmd(struct pa_client *c) {
         if (!r.ok) return -1;
         struct pa_stream *s = find_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
-        pthread_mutex_lock(&s->lock);
-        if (cmd == CMD_TRIGGER_PLAYBACK_STREAM) s->prebuffering = 0;
-        else if (s->prebuf_frames > 0) s->prebuffering = 1;
-        pthread_mutex_unlock(&s->lock);
-        if (cmd == CMD_TRIGGER_PLAYBACK_STREAM) stream_ensure_started(s);
+        if (cmd == CMD_TRIGGER_PLAYBACK_STREAM) {
+            __atomic_store_n(&s->prebuffering, 0, __ATOMIC_RELEASE);
+            stream_ensure_started(s);
+        } else if (s->prebuf_frames > 0) {
+            __atomic_store_n(&s->prebuffering, 1, __ATOMIC_RELEASE);
+        }
         return send_ack(c, tag);
     }
     case CMD_DRAIN_PLAYBACK_STREAM: {
@@ -1281,19 +1597,19 @@ static int handle_cmd(struct pa_client *c) {
         struct pa_stream *s = find_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
         int immediate = 0, busy = 0;
-        pthread_mutex_lock(&s->lock);
-        if (s->drain_pending) {
+        uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
+        uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&s->drain_pending, __ATOMIC_ACQUIRE)) {
             busy = 1;
-        } else if (!s->hw || (s->corked && s->wpos_frames == s->rpos_frames)) {
+        } else if (!s->hw || (__atomic_load_n(&s->corked, __ATOMIC_ACQUIRE) && wpos <= rpos)) {
             immediate = 1;
         } else {
-            s->drain_pending = 1;
-            s->drain_done = 0;
-            s->drain_silence_frames = 0;
             s->drain_tag = tag;
-            s->prebuffering = 0;
+            __atomic_store_n(&s->drain_done, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s->drain_silence_frames, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&s->prebuffering, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s->drain_pending, 1, __ATOMIC_RELEASE);
         }
-        pthread_mutex_unlock(&s->lock);
         if (busy) return send_err(c, tag, ERR_BUSY);
         if (immediate) return send_ack(c, tag);
         stream_ensure_started(s);
@@ -1307,14 +1623,18 @@ static int handle_cmd(struct pa_client *c) {
         struct pa_stream *s = find_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
         struct timeval now; gettimeofday(&now, NULL);
-        pthread_mutex_lock(&s->lock);
-        uint64_t sink_us = s->hw_latency_us;
-        int playing = (!s->corked && !s->prebuffering && s->underrun_frames == 0 && s->hw_started);
-        int64_t wi = (int64_t)(s->wpos_frames * s->frame_in + s->partial_in);
-        int64_t ri = (int64_t)(s->rpos_frames * s->frame_in);
-        uint64_t ur = s->underrun_frames * s->frame_in;
-        uint64_t pf = playing ? s->playing_frames * s->frame_in : 0;
-        pthread_mutex_unlock(&s->lock);
+        uint64_t sink_us = __atomic_load_n(&s->hw_latency_us, __ATOMIC_RELAXED);
+        uint64_t ur_f = __atomic_load_n(&s->underrun_frames, __ATOMIC_RELAXED);
+        uint64_t pf_f = __atomic_load_n(&s->playing_frames, __ATOMIC_RELAXED);
+        int playing = (!__atomic_load_n(&s->corked, __ATOMIC_RELAXED)
+                       && !__atomic_load_n(&s->prebuffering, __ATOMIC_RELAXED)
+                       && ur_f == 0 && s->hw_started);
+        uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
+        uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
+        int64_t wi = (int64_t)(wpos * s->frame_in + s->partial_in);
+        int64_t ri = (int64_t)(rpos * s->frame_in);
+        uint64_t ur = ur_f * s->frame_in;
+        uint64_t pf = playing ? pf_f * s->frame_in : 0;
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
         tw_u64(&w, 'U', sink_us);
         tw_u64(&w, 'U', 0);
@@ -1337,15 +1657,14 @@ static int handle_cmd(struct pa_client *c) {
         if (!r.ok) return -1;
         struct pa_stream *s = find_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
-        pthread_mutex_lock(&s->lock);
         stream_compute_attr(s, ml, tl, pb, mr, s->ring_cap_frames);
-        pthread_mutex_unlock(&s->lock);
+        uint64_t sink_cfg_us = s->hw_rate ? (uint64_t)s->hw_buf_frames * 1000000ULL / s->hw_rate : 30000ULL;
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
         tw_u32(&w, s->maxlength);
         tw_u32(&w, s->tlength);
         tw_u32(&w, s->prebuf);
         tw_u32(&w, s->minreq);
-        if (c->ver >= 13) tw_u64(&w, 'U', 30000ULL);
+        if (c->ver >= 13) tw_u64(&w, 'U', sink_cfg_us);
         if (client_send(c, &w) != 0) return -1;
         return stream_maybe_request(c, s);
     }
@@ -1358,10 +1677,9 @@ static int handle_cmd(struct pa_client *c) {
         if (rate < 8000 || rate > 192000) return send_err(c, tag, ERR_INVALID);
         if (rate != s->spec.rate) {
             stream_close_hw(s);
-            pthread_mutex_lock(&s->lock);
             s->spec.rate = rate;
-            pthread_mutex_unlock(&s->lock);
             if (stream_open_hw(s) != 0) return send_err(c, tag, ERR_INTERNAL);
+            stream_compute_attr(s, s->maxlength, s->tlength, s->prebuf, s->minreq, s->ring_cap_frames);
             stream_ensure_started(s);
         }
         return send_ack(c, tag);
@@ -1379,20 +1697,28 @@ static int handle_pcm(struct pa_client *c) {
     if (!s) return 0;
 
     uint32_t seek = c->in_flags & PA_FLAG_SEEKMASK;
-    pthread_mutex_lock(&s->lock);
     s->in_flight_req -= (int64_t)c->in_len;
-    if (s->drain_pending) s->drain_silence_frames = 0;
+    if (seek == 0 && c->in_off != 0) s->in_flight_req -= c->in_off;
+    if (__atomic_load_n(&s->drain_pending, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s->drain_silence_frames, 0, __ATOMIC_RELAXED);
+    }
 
     if (seek == 0 && c->in_off > 0) {
         size_t pad = (size_t)c->in_off / s->frame_in;
-        if (pad > 0) push_frames_locked(s, NULL, pad);
+        if (pad > 0) push_frames(s, NULL, pad);
     } else if ((seek == 0 && c->in_off < 0) || seek == 1 || seek == 2) {
-        int64_t cur_w = (int64_t)s->wpos_frames * s->frame_in;
-        int64_t cur_r = (int64_t)s->rpos_frames * s->frame_in;
+        uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
+        uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
+        int64_t cur_w = (int64_t)wpos * s->frame_in;
+        int64_t margin_f = s->hw_burst_frames
+            ? (int64_t)((uint64_t)s->hw_burst_frames * s->spec.rate / (s->hw_rate ? s->hw_rate : s->spec.rate) * 2ULL)
+            : 0;
+        int64_t safe_r = (int64_t)(rpos + (uint64_t)margin_f) * s->frame_in;
+        int64_t cur_r = (int64_t)rpos * s->frame_in;
         int64_t tgt = (seek == 0) ? cur_w + c->in_off : (seek == 2 ? cur_r + c->in_off : c->in_off);
-        if (tgt < cur_r) tgt = cur_r;
-        if (tgt <= cur_w) {
-            s->wpos_frames = (uint64_t)(tgt / s->frame_in);
+        if (tgt < safe_r) tgt = safe_r;
+        if (tgt < cur_w) {
+            __atomic_store_n(&s->wpos_frames, (uint64_t)(tgt / s->frame_in), __ATOMIC_RELEASE);
             s->partial_in = 0;
         }
     }
@@ -1406,13 +1732,13 @@ static int handle_pcm(struct pa_client *c) {
         s->partial_in += (uint32_t)take;
         p += take; rem -= take;
         if (s->partial_in == s->frame_in) {
-            push_frames_locked(s, s->partial_buf, 1);
+            push_frames(s, s->partial_buf, 1);
             s->partial_in = 0;
         }
     }
     size_t nf = rem / s->frame_in;
     if (nf > 0) {
-        push_frames_locked(s, p, nf);
+        push_frames(s, p, nf);
         p += nf * s->frame_in;
         rem -= nf * s->frame_in;
     }
@@ -1420,7 +1746,6 @@ static int handle_pcm(struct pa_client *c) {
         memcpy(s->partial_buf, p, rem);
         s->partial_in = (uint32_t)rem;
     }
-    pthread_mutex_unlock(&s->lock);
 
     stream_ensure_started(s);
     return stream_maybe_request(c, s);
@@ -1433,6 +1758,7 @@ static int service_streams(struct pa_client *c) {
         if (__atomic_exchange_n(&s->need_reopen, 0, __ATOMIC_ACQ_REL)) {
             stream_close_hw(s);
             if (stream_open_hw(s) == 0) {
+                stream_compute_attr(s, s->maxlength, s->tlength, s->prebuf, s->minreq, s->ring_cap_frames);
                 stream_ensure_started(s);
             } else {
                 uint32_t ch = s->channel;
@@ -1443,15 +1769,26 @@ static int service_streams(struct pa_client *c) {
                 continue;
             }
         }
-        int started = 0, uflow = 0, ddone = 0;
+        int started = __atomic_exchange_n(&s->notify_started, 0, __ATOMIC_ACQ_REL);
+        int uflow = __atomic_exchange_n(&s->notify_underflow, 0, __ATOMIC_ACQ_REL);
+        int ddone = 0;
         uint32_t dtag = 0;
-        pthread_mutex_lock(&s->lock);
-        if (s->notify_started) { started = 1; s->notify_started = 0; }
-        if (s->notify_underflow) { uflow = 1; s->notify_underflow = 0; }
-        if (s->drain_pending && s->drain_done) {
-            ddone = 1; dtag = s->drain_tag; s->drain_pending = s->drain_done = 0;
+        if (__atomic_load_n(&s->drain_pending, __ATOMIC_ACQUIRE) &&
+            __atomic_exchange_n(&s->drain_done, 0, __ATOMIC_ACQ_REL)) {
+            ddone = 1; dtag = s->drain_tag;
+            __atomic_store_n(&s->drain_pending, 0, __ATOMIC_RELEASE);
         }
-        pthread_mutex_unlock(&s->lock);
+        if (uflow) {
+            uint64_t t = now_ms();
+            if (t - s->last_underrun_log_ms >= 5000ULL) {
+                s->last_underrun_log_ms = t;
+                int32_t xruns = s->hw ? AAudioStream_getXRunCount(s->hw) : -1;
+                LOGW("Stream si=%u underrun_cbs=%llu hw_xruns=%d",
+                     s->si_idx,
+                     (unsigned long long)__atomic_load_n(&s->total_underrun_cbs, __ATOMIC_RELAXED),
+                     xruns);
+            }
+        }
         if (started) {
             struct pa_wr w; tw_init(&w, CMD_STARTED, PA_INVALID_IDX); tw_u32(&w, s->channel);
             if (client_send(c, &w) != 0) return -1;

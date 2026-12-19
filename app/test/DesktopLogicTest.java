@@ -442,6 +442,15 @@ public final class DesktopLogicTest {
             && "resize".equals(DesktopLogic.resolveImeMode("resize", "")), "resolveImeMode");
         check(DesktopLogic.isImeOverlay("overlay") && !DesktopLogic.isImeOverlay("resize") && !DesktopLogic.isImeOverlay(""),
             "isImeOverlay");
+        /* Narrow caret (curW=0, like osu! SearchTextBox) extends +960dp rightward for tablet-width search bars, tight vertically (+/-24dp) */
+        check(DesktopLogic.isTapNearImeCursor(1800f, 180f, 1700, 150, 0, 50, 2.5f), "tap near caret");
+        check(DesktopLogic.isTapNearImeCursor(2800f, 410f, 435, 380, 0, 50, 2.625f), "tap right side of wide tablet search bar");
+        check(!DesktopLogic.isTapNearImeCursor(3100f, 410f, 435, 380, 0, 50, 2.625f), "tap beyond +960dp right of caret");
+        check(!DesktopLogic.isTapNearImeCursor(1800f, 320f, 1700, 150, 0, 50, 2.5f), "tap below search box row");
+        check(!DesktopLogic.isTapNearImeCursor(1696f, 1200f, 1700, 150, 0, 50, 2.5f), "tap center screen Play button");
+        /* Wide box rect uses normal +/-120dp horizontal padding */
+        check(DesktopLogic.isTapNearImeCursor(500f, 110f, 100, 100, 300, 40, 2.0f), "tap near wide box");
+        check(!DesktopLogic.isTapNearImeCursor(700f, 110f, 100, 100, 300, 40, 2.0f), "tap outside wide box");
 
         System.out.println("DesktopLogicTest: ALL PASSED");
     }

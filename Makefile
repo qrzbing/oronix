@@ -62,8 +62,8 @@ android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_
 	@if readelf -l build/jni/x86_64/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: x86_64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/x86_64/libptybridge.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -o build/jni/arm64-v8a/libpabridge.so
-	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -o build/jni/x86_64/libpabridge.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
+	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -ldl -o build/jni/x86_64/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
 	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/x86_64/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so

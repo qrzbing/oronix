@@ -66,6 +66,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private static final int EMU_SCROLL = 2;
     private static final int EMU_DRAG = 3;
     private static final int EMU_DONE = 4;
+    private static final long IME_DISABLE_DEBOUNCE_MS = 150L;
+    private static final long IME_SHOW_VERIFY_MS = 450L;
+    private static final long IME_MANUAL_GRACE_MS = 500L;
 
     private static final SparseIntArray KEYMAP = new SparseIntArray();
     static {
@@ -401,7 +404,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private boolean manualNonAsciiWarned = false;
     private boolean imeWantShow = false;
     private boolean imeWasVisible = false;
+    private boolean imeInputDirty = false;
+    private boolean imeDisablePending = false;
+    private long imeLastManualShowMs = 0L;
     private int imeInsetBottom = 0;
+    private int gestureInsetLeft = 0;
+    private int gestureInsetRight = 0;
     private int imeHint = 0;
     private int imePurpose = 0;
     private boolean hasImeCursor = false;
@@ -412,6 +420,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private int surrCursor = 0;
     private int surrAnchor = 0;
     private int touchSlopSq = 400;
+    private int kbdDragSlopSq = 1200;
     private int doubleTapSlopSq = 6400;
     private long longPressTimeoutMs = 400L;
     private long doubleTapTimeoutMs = 300L;
@@ -442,6 +451,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     };
 
     private final Runnable flushPopupRaisesTask = this::flushPopupRaises;
+    private final Runnable imeDisableTask = this::commitImeDisable;
+    private final Runnable imeShowVerifyTask = this::verifyImeShown;
 
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         vsyncScheduled = false;
@@ -465,6 +476,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         int slop = vc.getScaledTouchSlop();
         int dtSlop = vc.getScaledDoubleTapSlop();
         touchSlopSq = slop * slop;
+        int kbdSlop = Math.max(slop * 2, dp(14));
+        kbdDragSlopSq = kbdSlop * kbdSlop;
         doubleTapSlopSq = dtSlop * dtSlop;
         longPressTimeoutMs = Math.max(250L, ViewConfiguration.getLongPressTimeout());
         doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout();
@@ -478,6 +491,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 Insets sys = insets.getInsets(WindowInsets.Type.systemBars()
                     | (imeOverlay ? 0 : WindowInsets.Type.ime()));
                 Insets imeIns = insets.getInsets(WindowInsets.Type.ime());
+                Insets gest = insets.getInsets(WindowInsets.Type.systemGestures());
                 Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
                 int maxCutDp = Distro.getCutoutMaxDp(this);
                 float density = getResources().getDisplayMetrics().density;
@@ -485,8 +499,11 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 int top = Math.max(sys.top, DesktopLogic.effectiveCutoutInset(cut.top, maxCutDp, density));
                 int right = Math.max(sys.right, DesktopLogic.effectiveCutoutInset(cut.right, maxCutDp, density));
                 int bottom = Math.max(sys.bottom, DesktopLogic.effectiveCutoutInset(cut.bottom, maxCutDp, density));
+                gestureInsetLeft = gest.left;
+                gestureInsetRight = gest.right;
                 boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
                 imeInsetBottom = imeVis ? imeIns.bottom : 0;
+                if (imeVis && sv != null) sv.removeCallbacks(imeShowVerifyTask);
                 if (imeWasVisible && !imeVis) {
                     imeWantShow = false;
                     if (imeManual && !imeEnabled) {
@@ -516,9 +533,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         root.addView(sv, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         kbdBtn = buildManualImeButton();
-        int sz = dp(40);
+        int sz = dp(44);
         FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(sz, sz, Gravity.BOTTOM | Gravity.END);
-        klp.setMargins(dp(10), dp(10), dp(10), dp(72));
+        klp.setMargins(dp(12), dp(12), dp(12), dp(72));
         root.addView(kbdBtn, klp);
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> clampKbdButton(false));
         syncManualImeButton();
@@ -635,6 +652,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     protected void onPause() {
         cancelEmuTouch((int) SystemClock.uptimeMillis());
         clearPendingPopupRaises();
+        if (sv != null) sv.removeCallbacks(imeShowVerifyTask);
         activePopupGesture = 0;
         if (imeManual) setManualIme(false);
         WaylandServer.setForeground(this, false);
@@ -663,6 +681,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     protected void onDestroy() {
         cancelEmuTouch((int) SystemClock.uptimeMillis());
         clearPendingPopupRaises();
+        cancelPendingImeDisable();
+        if (sv != null) sv.removeCallbacks(imeShowVerifyTask);
         activePopupGesture = 0;
         for (int i = 0; i < popups.size(); i++) {
             PopupEntry pe = popups.valueAt(i);
@@ -764,19 +784,49 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         return (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
     }
 
-    private void showIme() {
-        if (sv == null || (!imeEnabled && !imeManual) || isFinishing() || isDestroyed()) return;
+    private boolean showIme() {
+        if (sv == null || (!imeEnabled && !imeManual) || isFinishing() || isDestroyed()) return false;
         if (!sv.hasFocus()) sv.requestFocus();
         InputMethodManager imm = getImm();
-        if (imm != null && imm.showSoftInput(sv, 0)) return;
-        if (Build.VERSION.SDK_INT >= 30) {
+        if (imm != null && (imeInputDirty || activeIc == null)) {
+            imeInputDirty = false;
+            imm.restartInput(sv);
+        }
+        boolean ok = imm != null && imm.showSoftInput(sv, 0);
+        if (!ok && Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController wic = sv.getWindowInsetsController();
-            if (wic != null) wic.show(WindowInsets.Type.ime());
+            if (wic != null) {
+                wic.show(WindowInsets.Type.ime());
+                ok = true;
+            }
+        }
+        if (ok && Build.VERSION.SDK_INT >= 30) {
+            sv.removeCallbacks(imeShowVerifyTask);
+            sv.postDelayed(imeShowVerifyTask, IME_SHOW_VERIFY_MS);
+        }
+        return ok;
+    }
+
+    private void verifyImeShown() {
+        if (Build.VERSION.SDK_INT < 30 || root == null || isFinishing() || isDestroyed()) return;
+        WindowInsets rw = root.getRootWindowInsets();
+        boolean vis = rw != null && rw.isVisible(WindowInsets.Type.ime());
+        imeWasVisible = vis;
+        if (!vis && imeWantShow) {
+            imeWantShow = false;
+            if (imeManual && !imeEnabled) {
+                imeManual = false;
+                if (activeIc != null) activeIc.resetLocal();
+                InputMethodManager imm = getImm();
+                if (imm != null && sv != null) imm.restartInput(sv);
+            }
+            syncManualImeButton();
         }
     }
 
     private void hideIme() {
         if (sv == null) return;
+        sv.removeCallbacks(imeShowVerifyTask);
         InputMethodManager imm = getImm();
         if (imm != null && sv.getWindowToken() != null) {
             imm.hideSoftInputFromWindow(sv.getWindowToken(), 0);
@@ -814,7 +864,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = ev.getRawX() - kbdDownRawX, dy = ev.getRawY() - kbdDownRawY;
-                    if (!kbdDragging && dx * dx + dy * dy > touchSlopSq) kbdDragging = true;
+                    if (!kbdDragging && dx * dx + dy * dy > kbdDragSlopSq) kbdDragging = true;
                     if (kbdDragging) {
                         v.setTranslationX(kbdStartTx + dx);
                         v.setTranslationY(kbdStartTy + dy);
@@ -858,10 +908,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         int bw = kbdBtn.getWidth(), bh = kbdBtn.getHeight();
         int rw = root.getWidth(), rh = root.getHeight();
         if (bw <= 0 || bh <= 0 || rw <= 0 || rh <= 0) return;
-        int m = dp(10);
+        int m = dp(12);
+        int leftBound = Math.max(root.getPaddingLeft() + m, gestureInsetLeft + dp(4));
+        int rightBound = rw - Math.max(root.getPaddingRight() + m, gestureInsetRight + dp(4));
         int padBottom = Math.max(root.getPaddingBottom(), isImeOverlay() ? imeInsetBottom : 0);
-        float minTx = (root.getPaddingLeft() + m) - kbdBtn.getLeft();
-        float maxTx = (rw - root.getPaddingRight() - m) - kbdBtn.getRight();
+        float minTx = leftBound - kbdBtn.getLeft();
+        float maxTx = rightBound - kbdBtn.getRight();
         float minTy = (root.getPaddingTop() + m) - kbdBtn.getTop();
         float maxTy = (rh - padBottom - m) - kbdBtn.getBottom();
         float tx = maxTx < minTx ? (minTx + maxTx) * 0.5f : Math.max(minTx, Math.min(maxTx, kbdBtn.getTranslationX()));
@@ -895,9 +947,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
         boolean active = imeEnabled ? (imeWasVisible || imeWantShow) : imeManual;
         GradientDrawable bg = (GradientDrawable) kbdBtn.getBackground();
-        bg.setColor(active ? 0xE62563EB : 0x991C1F26);
-        bg.setStroke(dp(1), active ? 0x80FFFFFF : 0x4DFFFFFF);
-        kbdBtn.setAlpha(active ? 0.96f : 0.72f);
+        bg.setColor(active ? 0xE62563EB : (autoDisabled ? 0xCC1C1F26 : 0x991C1F26));
+        bg.setStroke(dp(1), active ? 0x99FFFFFF : (autoDisabled ? 0x80FFFFFF : 0x4DFFFFFF));
+        kbdBtn.setAlpha(active ? 0.96f : (autoDisabled ? 0.86f : 0.72f));
         kbdBtn.setContentDescription(active ? "隐藏软键盘" : "打开软键盘");
         if (root != null) root.post(() -> clampKbdButton(false));
     }
@@ -908,13 +960,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 imeWantShow = false;
                 hideIme();
             } else {
+                imeLastManualShowMs = SystemClock.uptimeMillis();
                 imeWantShow = true;
-                if (sv != null) {
-                    if (!sv.hasFocus()) sv.requestFocus();
-                    InputMethodManager imm = getImm();
-                    if (imm != null) imm.restartInput(sv);
-                }
-                showIme();
+                imeInputDirty = true;
+                if (!showIme()) imeWantShow = false;
             }
             syncManualImeButton();
         } else {
@@ -930,14 +979,23 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
         imeManual = on;
         imeWantShow = on;
+        if (on) imeLastManualShowMs = SystemClock.uptimeMillis();
         if (activeIc != null) activeIc.resetLocal();
+        imeInputDirty = false;
         if (sv != null) {
+            sv.removeCallbacks(imeShowVerifyTask);
             if (on && !sv.hasFocus()) sv.requestFocus();
             InputMethodManager imm = getImm();
             if (imm != null) imm.restartInput(sv);
         }
-        if (on) showIme();
-        else hideIme();
+        if (on) {
+            if (!showIme()) {
+                imeManual = false;
+                imeWantShow = false;
+            }
+        } else {
+            hideIme();
+        }
         syncManualImeButton();
     }
 
@@ -993,32 +1051,79 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
     }
 
-    void onImeState(int state, int hint, int purpose) {
-        if (state == 0) {
+    private void cancelPendingImeDisable() {
+        imeDisablePending = false;
+        if (sv != null) sv.removeCallbacks(imeDisableTask);
+    }
+
+    private void commitImeDisable() {
+        imeDisablePending = false;
+        if (!imeEnabled) return;
+        boolean wasActive = imeWasVisible || imeWantShow;
+        boolean hadIc = activeIc != null;
+        if (imeWantShow && (SystemClock.uptimeMillis() - imeLastManualShowMs) < IME_MANUAL_GRACE_MS) {
             imeEnabled = false;
-            imeManual = false;
-            imeWantShow = false;
+            imeManual = true;
             hasImeCursor = false;
             hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
             if (activeIc != null) activeIc.resetLocal();
-            hideIme();
+            imeInputDirty = true;
+            if (hasWindowFocus()) showIme();
             syncManualImeButton();
             return;
         }
-        boolean restart = !imeEnabled || imeManual || state == 2 || imeHint != hint || imePurpose != purpose;
+        imeEnabled = false;
+        imeManual = false;
+        imeWantShow = false;
+        imeInputDirty = false;
+        hasImeCursor = false;
+        hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
+        if (activeIc != null) activeIc.resetLocal();
+        if (wasActive) hideIme();
+        if (hadIc && sv != null) {
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(sv);
+        }
+        syncManualImeButton();
+    }
+
+    void onImeState(int state, int hint, int purpose) {
+        if (state == 0) {
+            if (!imeEnabled) {
+                cancelPendingImeDisable();
+                return;
+            }
+            imeDisablePending = true;
+            if (sv != null) {
+                sv.removeCallbacks(imeDisableTask);
+                sv.postDelayed(imeDisableTask, IME_DISABLE_DEBOUNCE_MS);
+            } else {
+                commitImeDisable();
+            }
+            return;
+        }
+        boolean fromDebounce = imeDisablePending;
+        cancelPendingImeDisable();
+        boolean wasEnabled = imeEnabled;
+        boolean restart = !wasEnabled || imeManual || fromDebounce || state == 2 || imeHint != hint || imePurpose != purpose;
         boolean autoShow = !isAutoImeDisabled();
         imeSeq++;
         imeEnabled = true;
         imeManual = false;
         if (autoShow) imeWantShow = true;
-        hasImeCursor = false;
+        if (!fromDebounce && !wasEnabled) hasImeCursor = false;
         imeHint = hint;
         imePurpose = purpose;
         hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
         if (activeIc != null) activeIc.resetLocal();
-        if (sv != null && restart && (autoShow || imeWasVisible || imeWantShow)) {
-            InputMethodManager imm = getImm();
-            if (imm != null) imm.restartInput(sv);
+        if (restart) {
+            if (sv != null && (autoShow || imeWasVisible || imeWantShow)) {
+                imeInputDirty = false;
+                InputMethodManager imm = getImm();
+                if (imm != null) imm.restartInput(sv);
+            } else {
+                imeInputDirty = true;
+            }
         }
         syncManualImeButton();
         if (hasWindowFocus() && (autoShow || imeWantShow)) showIme();
@@ -1348,29 +1453,41 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     private void maybeReshowImeAfterTap(int popupId, MotionEvent ev) {
-        if (isAutoImeDisabled()) return;
-        if (popupId == 0 && !tapMoved && !tapWasPopupOpen
-            && imeEnabled && (ev.getEventTime() - tapDownTime) < longPressTimeoutMs) {
-            if (imePurpose == 13 || (!hasSurr && !hasImeCursor)) {
-                imeWantShow = true;
-                showIme();
-            } else if (sv != null) {
-                /* Wait briefly so GUI taps that blur/open popups do not reopen a dismissed IME. */
-                final float tx = tapDownX, ty = tapDownY;
-                final int seq = tapDownImeSeq, tok = ++imeReshowToken;
-                sv.postDelayed(() -> {
-                    if (tok != imeReshowToken || !imeEnabled || !hasWindowFocus() || popups.size() > 0) return;
-                    float d = getResources().getDisplayMetrics().density;
-                    boolean near = hasImeCursor
-                        && ty >= imeCurY - 24f * d && ty <= imeCurY + imeCurH + 24f * d
-                        && tx >= imeCurX - 120f * d && tx <= imeCurX + imeCurW + 120f * d;
-                    if (imeSeq != seq || near) {
-                        imeWantShow = true;
-                        showIme();
-                    }
-                }, 80L);
-            }
+        if (popupId != 0 || tapMoved || tapWasPopupOpen || sv == null
+            || (ev.getEventTime() - tapDownTime) >= longPressTimeoutMs) {
+            return;
         }
+        boolean autoDisabled = isAutoImeDisabled();
+        if (!autoDisabled && imeEnabled && !imeDisablePending
+            && (imePurpose == 13 || (!hasSurr && !hasImeCursor))) {
+            imeWantShow = true;
+            showIme();
+            syncManualImeButton();
+            return;
+        }
+        if (!autoDisabled && !imeEnabled) return;
+        /* Wait briefly so GUI taps that blur/open popups do not reopen a dismissed IME,
+         * and taps on an unfocused text box can receive enable + cursor_rectangle first. */
+        final float tx = tapDownX, ty = tapDownY;
+        final int seq = tapDownImeSeq, tok = ++imeReshowToken;
+        sv.postDelayed(() -> {
+            if (tok != imeReshowToken || !imeEnabled || imeDisablePending
+                || !hasWindowFocus() || popups.size() > 0) return;
+            float d = getResources().getDisplayMetrics().density;
+            boolean near = hasImeCursor
+                && DesktopLogic.isTapNearImeCursor(tx, ty, imeCurX, imeCurY, imeCurW, imeCurH, d);
+            if (autoDisabled) {
+                if (near) {
+                    imeWantShow = true;
+                    if (!showIme()) imeWantShow = false;
+                    syncManualImeButton();
+                }
+            } else if (imeSeq != seq || near) {
+                imeWantShow = true;
+                if (!showIme()) imeWantShow = false;
+                syncManualImeButton();
+            }
+        }, 100L);
     }
 
     private boolean handleTouchOrMouse(int popupId, MotionEvent ev) {
