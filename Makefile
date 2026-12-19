@@ -7,7 +7,11 @@ JAVA_HOME ?= $(shell ls -d /nix/store/*-openjdk-21* 2>/dev/null | grep -v 'minim
 NDK_BIN ?= $(ANDROID_SDK_ROOT)/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64/bin
 BUILD_TOOLS ?= $(shell ls -d $(ANDROID_SDK_ROOT)/build-tools/* 2>/dev/null | sort -V | tail -n 1)
 ANDROID_JAR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
-KEYSTORE ?= $(HOME)/.android/debug.keystore
+KEYSTORE_PROPERTIES ?=
+KEYSTORE ?=
+KEY_ALIAS ?=
+KEYSTORE_PASS ?=
+KEY_PASS ?=
 
 LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib \
 	-fno-stack-protector -fno-asynchronous-unwind-tables -fPIE -static-pie \
@@ -82,14 +86,49 @@ apk: android-bins
 	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)
 	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)
 	"$(BUILD_TOOLS)/zipalign" -f -p 4 build/base.apk build/aligned.apk
-	@if [ ! -f "$(KEYSTORE)" ]; then \
-		mkdir -p "$$(dirname "$(KEYSTORE)")"; \
-		"$(JAVA_HOME)/bin/keytool" -genkeypair -v -keystore "$(KEYSTORE)" -storepass android \
-			-alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-			-dname "CN=Android Debug,O=Android,C=US"; \
-	fi
-	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/apksigner" sign \
-		--ks "$(KEYSTORE)" --ks-pass pass:android --key-pass pass:android \
+	@props="$(KEYSTORE_PROPERTIES)"; \
+	ks="$(KEYSTORE)"; alias="$(KEY_ALIAS)"; sp="$(KEYSTORE_PASS)"; kp="$(KEY_PASS)"; \
+	if [ -n "$$props" ] && [ ! -f "$$props" ]; then \
+		echo "ERROR: KEYSTORE_PROPERTIES not found: $$props" >&2; exit 1; \
+	fi; \
+	if [ -z "$$ks" ] && [ -z "$$props" ] && [ -f keystore.properties ]; then \
+		props="keystore.properties"; \
+	fi; \
+	if [ -z "$$ks" ] && [ -n "$$props" ]; then \
+		cr="$$(printf '\r')"; \
+		while IFS='=' read -r k v || [ -n "$$k" ]; do \
+			v="$${v%$$cr}"; \
+			case "$$k" in \
+				storeFile) ks="$$v" ;; \
+				keyAlias) alias="$$v" ;; \
+				storePassword) sp="$$v" ;; \
+				keyPassword) kp="$$v" ;; \
+			esac; \
+		done < "$$props"; \
+		case "$$ks" in /*) ;; "") ;; *) ks="$$(dirname "$$props")/$$ks" ;; esac; \
+		if [ -z "$$ks" ] || [ -z "$$alias" ] || [ -z "$$sp" ] || [ ! -f "$$ks" ]; then \
+			echo "ERROR: invalid KEYSTORE_PROPERTIES or missing storeFile in $$props" >&2; exit 1; \
+		fi; \
+	elif [ -n "$$ks" ]; then \
+		if [ ! -f "$$ks" ]; then \
+			echo "ERROR: KEYSTORE not found: $$ks" >&2; exit 1; \
+		fi; \
+		: "$${alias:=androiddebugkey}"; : "$${sp:=android}"; \
+	else \
+		ks="$(HOME)/.android/debug.keystore"; alias="androiddebugkey"; sp="android"; \
+		if [ ! -f "$$ks" ]; then \
+			mkdir -p "$$(dirname "$$ks")"; \
+			"$(JAVA_HOME)/bin/keytool" -genkeypair -v -keystore "$$ks" -storepass android \
+				-alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+				-dname "CN=Android Debug,O=Android,C=US"; \
+		fi; \
+	fi; \
+	: "$${kp:=$$sp}"; \
+	echo "Signing APK with $$ks (alias=$$alias)"; \
+	KEYSTORE_PASS="$$sp" KEY_PASS="$$kp" PATH="$(JAVA_HOME)/bin:$$PATH" \
+		"$(BUILD_TOOLS)/apksigner" sign \
+		--ks "$$ks" --ks-key-alias "$$alias" \
+		--ks-pass env:KEYSTORE_PASS --key-pass env:KEY_PASS \
 		--out build/oronix.apk build/aligned.apk
 	@ls -lh build/oronix.apk
 

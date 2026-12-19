@@ -3,3 +3,5 @@ work/
 build/
 *.o
 *.apk
+*.jks
+keystore.properties
