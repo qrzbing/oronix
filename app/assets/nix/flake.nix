@@ -144,6 +144,12 @@
             '';
           };
 
+          # Extract only the PulseAudio ALSA modules so runtime does not pin ffmpeg/jack from full alsa-plugins.
+          alsa-pulse-plugin = pkgs.runCommand "oronix-alsa-pulse" { } ''
+            mkdir -p "$out/lib/alsa-lib"
+            cp ${pkgs.alsa-plugins}/lib/alsa-lib/libasound_module_*_pulse.so "$out/lib/alsa-lib/"
+          '';
+
           runtime = pkgs.buildEnv {
             name = "oronix-runtime";
             paths = with pkgs; [
@@ -153,10 +159,12 @@
               xwayland-satellite
               fontconfig
               glibcLocales
+              tzdata.out
               xdg-utils
               gsettings-desktop-schemas
               hicolor-icon-theme
               adwaita-icon-theme
+              alsa-pulse-plugin
               nix-ld
               nix-ld-libraries
             ];

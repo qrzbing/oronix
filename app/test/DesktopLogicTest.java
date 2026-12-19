@@ -402,6 +402,47 @@ public final class DesktopLogicTest {
             && DesktopLogic.effectiveCutoutInset(111, 43, 2.625f) == 0
             && DesktopLogic.effectiveCutoutInset(0, 0, 2.625f) == 0, "effectiveCutoutInset");
 
+        /* 14. Timezone sync helpers and soft keyboard mode helpers */
+        check("Asia/Shanghai".equals(DesktopLogic.sanitizeTimezone("  Asia/Shanghai "))
+            && "UTC".equals(DesktopLogic.sanitizeTimezone("UTC"))
+            && "Etc/GMT+8".equals(DesktopLogic.sanitizeTimezone("Etc/GMT+8"))
+            && "America/Argentina/Buenos_Aires".equals(DesktopLogic.sanitizeTimezone("America/Argentina/Buenos_Aires")),
+            "valid IANA timezone IDs");
+        check(DesktopLogic.sanitizeTimezone("").isEmpty()
+            && DesktopLogic.sanitizeTimezone(null).isEmpty()
+            && DesktopLogic.sanitizeTimezone("../etc/passwd").isEmpty()
+            && DesktopLogic.sanitizeTimezone("Asia/..").isEmpty()
+            && DesktopLogic.sanitizeTimezone("/Asia/Shanghai").isEmpty()
+            && DesktopLogic.sanitizeTimezone("Asia/Shanghai;id").isEmpty()
+            && DesktopLogic.sanitizeTimezone("GMT+08:00").isEmpty(),
+            "rejects unsafe or non-IANA timezone IDs");
+        check("UTC0".equals(DesktopLogic.posixTzForOffsetMs(0)), "UTC offset");
+        check("<+08>-8".equals(DesktopLogic.posixTzForOffsetMs(8 * 3600 * 1000)), "UTC+8 posix tz");
+        check("<-05>5".equals(DesktopLogic.posixTzForOffsetMs(-5 * 3600 * 1000)), "UTC-5 posix tz");
+        check("<+0530>-5:30".equals(DesktopLogic.posixTzForOffsetMs((5 * 60 + 30) * 60 * 1000)), "UTC+5:30 posix tz");
+        check("<-0330>3:30".equals(DesktopLogic.posixTzForOffsetMs(-(3 * 60 + 30) * 60 * 1000)), "UTC-3:30 posix tz");
+        check("<+0545>-5:45".equals(DesktopLogic.posixTzForOffsetMs((5 * 60 + 45) * 60 * 1000)), "UTC+5:45 posix tz");
+        check("UTC0".equals(DesktopLogic.posixTzForOffsetMs(30 * 3600 * 1000)), "out-of-range offset -> UTC0");
+        String tzIana = DesktopLogic.buildTimezoneProfile("Asia/Shanghai", "/usr/share/zoneinfo");
+        check(tzIana.equals("export TZ='Asia/Shanghai'\nexport TZDIR='/usr/share/zoneinfo'\n"), "iana tz profile");
+        String tzPosix = DesktopLogic.buildTimezoneProfile("<+08>-8", "");
+        check(tzPosix.equals("export TZ='<+08>-8'\n"), "posix tz profile");
+        check(DesktopLogic.buildTimezoneProfile("bad\nline", "").isEmpty(), "rejects newline tz");
+
+        check("resize".equals(DesktopLogic.normalizeImeMode(null))
+            && "resize".equals(DesktopLogic.normalizeImeMode("bogus"))
+            && "overlay".equals(DesktopLogic.normalizeImeMode("overlay")), "normalizeImeMode");
+        check("".equals(DesktopLogic.normalizeImeModeOverride(null))
+            && "".equals(DesktopLogic.normalizeImeModeOverride("bogus"))
+            && "resize".equals(DesktopLogic.normalizeImeModeOverride("resize"))
+            && "overlay".equals(DesktopLogic.normalizeImeModeOverride("overlay")), "normalizeImeModeOverride");
+        check("overlay".equals(DesktopLogic.resolveImeMode("resize", "overlay"))
+            && "resize".equals(DesktopLogic.resolveImeMode("overlay", "resize"))
+            && "overlay".equals(DesktopLogic.resolveImeMode("overlay", ""))
+            && "resize".equals(DesktopLogic.resolveImeMode("resize", "")), "resolveImeMode");
+        check(DesktopLogic.isImeOverlay("overlay") && !DesktopLogic.isImeOverlay("resize") && !DesktopLogic.isImeOverlay(""),
+            "isImeOverlay");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

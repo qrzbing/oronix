@@ -272,6 +272,51 @@ final class MirrorLogic {
         return sb.toString();
     }
 
+    /** Generates /etc/asound.conf routing ALSA default/pulse devices to Oronix's PulseAudio bridge. */
+    static String buildAlsaConf(String pcmLibPath, String ctlLibPath) {
+        if (pcmLibPath == null || pcmLibPath.isEmpty() || pcmLibPath.indexOf('"') >= 0
+                || pcmLibPath.indexOf('\n') >= 0 || pcmLibPath.indexOf('\r') >= 0) {
+            return "";
+        }
+        boolean hasCtl = ctlLibPath != null && !ctlLibPath.isEmpty() && ctlLibPath.indexOf('"') < 0
+            && ctlLibPath.indexOf('\n') < 0 && ctlLibPath.indexOf('\r') < 0;
+        StringBuilder sb = new StringBuilder();
+        sb.append("# Managed by Oronix (edit ~/.asoundrc for per-user overrides)\n")
+            .append("pcm_type.pulse {\n")
+            .append("    lib \"").append(pcmLibPath).append("\"\n")
+            .append("}\n");
+        if (hasCtl) {
+            sb.append("ctl_type.pulse {\n")
+                .append("    lib \"").append(ctlLibPath).append("\"\n")
+                .append("}\n");
+        }
+        sb.append("pcm.pulse {\n")
+            .append("    type pulse\n")
+            .append("    hint {\n")
+            .append("        show on\n")
+            .append("        description \"PulseAudio Sound Server (Oronix)\"\n")
+            .append("    }\n")
+            .append("}\n");
+        if (hasCtl) {
+            sb.append("ctl.pulse {\n")
+                .append("    type pulse\n")
+                .append("}\n");
+        }
+        sb.append("pcm.!default {\n")
+            .append("    type pulse\n")
+            .append("    hint {\n")
+            .append("        show on\n")
+            .append("        description \"Default ALSA Output (Oronix PulseAudio)\"\n")
+            .append("    }\n")
+            .append("}\n");
+        if (hasCtl) {
+            sb.append("ctl.!default {\n")
+                .append("    type pulse\n")
+                .append("}\n");
+        }
+        return sb.toString();
+    }
+
     /** Strips self-include lines so nixpkgs's share/dbus-1/session.conf does not loop when copied to /etc. */
     static String stripDbusSelfInclude(String text) {
         if (text == null || text.isEmpty()) return "";
@@ -400,7 +445,8 @@ final class MirrorLogic {
         "7d01361ba10407e8d467cfde641780adbb221d24c635ea083609f1c4f58d2e32",
         "904bc257e0f983490f20493ca3af15b1172d0c936080e5bbd791707a153b09f3",
         "cada2090b6fc66042d3089fbcda8d09a630b9642f496307ce97133666fabafd1",
-        "9ec172df22ec9a799bf1bf82b83423cd28be84ced6f25e933506d3bf436aa70c"
+        "9ec172df22ec9a799bf1bf82b83423cd28be84ced6f25e933506d3bf436aa70c",
+        "519192c37b2996e9712233f02f1cef45bb4eb43cdd5b53e14d58a14526231a33"
     ));
 
     static boolean isKnownFlakeTemplateSha(String sha, String markerSha) {

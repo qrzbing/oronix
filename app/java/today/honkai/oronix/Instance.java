@@ -19,6 +19,8 @@ final class Instance {
         Boolean compatSandbox;  /* null = inherit instance */
         int scale120;           /* 0 = inherit instance/system */
         String orientation = ""; /* "" | landscape | portrait */
+        String imeMode = "";     /* "" = inherit global | resize | overlay */
+        boolean disableAutoIme;
         String recipe = "";      /* "" = auto | none | electron | firefox | zed | x11 */
         boolean hidden;
 
@@ -27,6 +29,8 @@ final class Instance {
                 && (extraEnv == null || extraEnv.trim().isEmpty())
                 && compatGlycin == null && compatSandbox == null
                 && scale120 <= 0 && (orientation == null || orientation.isEmpty())
+                && (imeMode == null || imeMode.isEmpty())
+                && !disableAutoIme
                 && (recipe == null || recipe.isEmpty())
                 && !hidden;
         }
@@ -39,6 +43,8 @@ final class Instance {
             if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
             if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
             if (orientation != null && !orientation.isEmpty()) o.put("orientation", orientation);
+            if (imeMode != null && !imeMode.isEmpty()) o.put("imeMode", imeMode);
+            if (disableAutoIme) o.put("disableAutoIme", true);
             if (recipe != null && !recipe.isEmpty()) o.put("recipe", recipe);
             if (hidden) o.put("hidden", true);
             return o;
@@ -52,6 +58,8 @@ final class Instance {
             if (o.has("compatSandbox") && !o.isNull("compatSandbox")) ov.compatSandbox = o.optBoolean("compatSandbox");
             ov.scale120 = DesktopLogic.clampScale120(o.optInt("scale120", 0));
             ov.orientation = DesktopLogic.normalizeOrientation(o.optString("orientation", ""));
+            ov.imeMode = DesktopLogic.normalizeImeModeOverride(o.optString("imeMode", ""));
+            ov.disableAutoIme = o.optBoolean("disableAutoIme", false);
             ov.recipe = DesktopLogic.normalizeRecipeOverride(o.optString("recipe", ""));
             ov.hidden = o.optBoolean("hidden", false);
             return ov;
@@ -177,6 +185,16 @@ final class Instance {
     String effectiveAppOrientation(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
         return (ov != null && ov.orientation != null) ? ov.orientation : "";
+    }
+
+    String effectiveAppImeModeOverride(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null ? DesktopLogic.normalizeImeModeOverride(ov.imeMode) : "";
+    }
+
+    boolean isAppAutoImeDisabled(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null && ov.disableAutoIme;
     }
 
     int effectiveAppRecipe(String appKey, int detectedRecipe) {

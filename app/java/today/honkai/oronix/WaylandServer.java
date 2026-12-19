@@ -109,6 +109,8 @@ final class WaylandServer {
         String title;
         int scale120;           /* 0 = system density */
         String orientation = "";
+        String imeMode = "";    /* "" = inherit global | resize | overlay */
+        boolean disableAutoIme;
         int parentWinId;
         long lastActiveSeq;
         WaylandActivity activity;
@@ -437,6 +439,7 @@ final class WaylandServer {
         WaylandActivity act = e != null ? e.activity : null;
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
         applyOrientation(act, e.orientation, true);
+        act.applyDisplaySettings();
         act.reattachSurface();
     }
 
@@ -454,33 +457,44 @@ final class WaylandServer {
         Context ctx = appCtx;
         int oldS = e.scale120;
         String oldO = e.orientation;
+        String oldI = e.imeMode;
+        boolean oldNoAuto = e.disableAutoIme;
         if (ctx != null && !e.instanceId.isEmpty() && !e.appKey.isEmpty()) {
             Instance inst = InstanceStore.find(ctx, e.instanceId);
             if (inst != null) {
                 e.scale120 = inst.effectiveAppScale120(e.appKey);
                 e.orientation = inst.effectiveAppOrientation(e.appKey);
-                return e.scale120 != oldS || !e.orientation.equals(oldO);
+                e.imeMode = inst.effectiveAppImeModeOverride(e.appKey);
+                e.disableAutoIme = inst.isAppAutoImeDisabled(e.appKey);
+                return e.scale120 != oldS || !e.orientation.equals(oldO)
+                    || !e.imeMode.equals(oldI) || e.disableAutoIme != oldNoAuto;
             }
         }
         int s = oldS;
         String o = oldO;
-        if (e.parentWinId > 0 && (s == 0 || o.isEmpty())) {
+        String im = oldI;
+        boolean noAuto = oldNoAuto;
+        if (e.parentWinId > 0 && (s == 0 || o.isEmpty() || im.isEmpty() || !noAuto)) {
             WindowEntry p = WINDOWS.get(e.parentWinId);
             if (p != null) {
                 if (s == 0) s = p.scale120;
                 if (o.isEmpty()) o = p.orientation;
+                if (im.isEmpty()) im = p.imeMode;
+                if (!noAuto && p.disableAutoIme) noAuto = true;
             }
         }
-        if (!e.appId.isEmpty() && (s == 0 || o.isEmpty())) {
+        if (!e.appId.isEmpty() && (s == 0 || o.isEmpty() || im.isEmpty() || !noAuto)) {
             for (int i = 0; i < WINDOWS.size(); i++) {
                 WindowEntry other = WINDOWS.valueAt(i);
                 if (other == e || other.appId.isEmpty() || !other.appId.equalsIgnoreCase(e.appId)) continue;
                 if (!e.instanceId.isEmpty() && !other.instanceId.isEmpty() && !e.instanceId.equals(other.instanceId)) continue;
                 if (s == 0 && other.scale120 > 0) s = other.scale120;
                 if (o.isEmpty() && !other.orientation.isEmpty()) o = other.orientation;
+                if (im.isEmpty() && !other.imeMode.isEmpty()) im = other.imeMode;
+                if (!noAuto && other.disableAutoIme) noAuto = true;
             }
         }
-        if (ctx != null && (s == 0 || o.isEmpty())) {
+        if (ctx != null && (s == 0 || o.isEmpty() || im.isEmpty() || !noAuto)) {
             String targetInst = !e.instanceId.isEmpty() ? e.instanceId : LinuxService.soleRunningInstanceId();
             Instance inst = !targetInst.isEmpty() ? InstanceStore.find(ctx, targetInst) : null;
             if (inst != null) {
@@ -496,6 +510,8 @@ final class WaylandServer {
                         if (ov != null) {
                             if (s == 0 && ov.scale120 > 0) s = ov.scale120;
                             if (o.isEmpty() && !ov.orientation.isEmpty()) o = ov.orientation;
+                            if (im.isEmpty() && !ov.imeMode.isEmpty()) im = ov.imeMode;
+                            if (!noAuto && ov.disableAutoIme) noAuto = true;
                         }
                     }
                 }
@@ -504,7 +520,10 @@ final class WaylandServer {
         }
         e.scale120 = s;
         e.orientation = o;
-        return e.scale120 != oldS || !e.orientation.equals(oldO);
+        e.imeMode = im;
+        e.disableAutoIme = noAuto;
+        return e.scale120 != oldS || !e.orientation.equals(oldO)
+            || !e.imeMode.equals(oldI) || e.disableAutoIme != oldNoAuto;
     }
 
     static void refreshAppOverrides(Instance inst) {
@@ -515,6 +534,8 @@ final class WaylandServer {
             WindowEntry[] targets = new WindowEntry[n];
             int[] prevS = new int[n];
             String[] prevO = new String[n];
+            String[] prevI = new String[n];
+            boolean[] prevNoAuto = new boolean[n];
             int count = 0;
             for (int i = 0; i < n; i++) {
                 WindowEntry e = WINDOWS.valueAt(i);
@@ -524,8 +545,12 @@ final class WaylandServer {
                 targets[count] = e;
                 prevS[count] = e.scale120;
                 prevO[count] = e.orientation;
+                prevI[count] = e.imeMode;
+                prevNoAuto[count] = e.disableAutoIme;
                 e.scale120 = 0;
                 e.orientation = "";
+                e.imeMode = "";
+                e.disableAutoIme = false;
                 count++;
             }
             for (int pass = 0; pass < 3; pass++) {
@@ -540,9 +565,23 @@ final class WaylandServer {
             }
             for (int i = 0; i < count; i++) {
                 WindowEntry e = targets[i];
-                if (e.scale120 != prevS[i] || !e.orientation.equals(prevO[i])) applyWindowDisplay(e);
+                if (e.scale120 != prevS[i] || !e.orientation.equals(prevO[i])
+                        || !e.imeMode.equals(prevI[i]) || e.disableAutoIme != prevNoAuto[i]) {
+                    applyWindowDisplay(e);
+                }
             }
         });
+    }
+
+    static boolean isWindowImeOverlay(Context ctx, int winId) {
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        return DesktopLogic.isImeOverlay(
+            DesktopLogic.resolveImeMode(Distro.getImeMode(ctx), e != null ? e.imeMode : ""));
+    }
+
+    static boolean isWindowAutoImeDisabled(int winId) {
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        return e != null && e.disableAutoIme;
     }
 
     static void refreshDisplaySettings() {
@@ -857,10 +896,17 @@ final class WaylandServer {
             if (e.appKey.isEmpty() && e.parentWinId <= 0) {
                 int prevS = e.scale120;
                 String prevO = e.orientation;
+                String prevI = e.imeMode;
+                boolean prevNoAuto = e.disableAutoIme;
                 e.scale120 = 0;
                 e.orientation = "";
+                e.imeMode = "";
+                e.disableAutoIme = false;
                 resolveWindowDisplay(e);
-                if (e.scale120 != prevS || !e.orientation.equals(prevO)) applyWindowDisplay(e);
+                if (e.scale120 != prevS || !e.orientation.equals(prevO)
+                        || !e.imeMode.equals(prevI) || e.disableAutoIme != prevNoAuto) {
+                    applyWindowDisplay(e);
+                }
             }
         });
     }
@@ -888,9 +934,14 @@ final class WaylandServer {
                 if (p != null) {
                     int ns = p.scale120 > 0 ? p.scale120 : e.scale120;
                     String no = !p.orientation.isEmpty() ? p.orientation : e.orientation;
-                    if (ns != e.scale120 || !no.equals(e.orientation)) {
+                    String ni = !p.imeMode.isEmpty() ? p.imeMode : e.imeMode;
+                    boolean nna = p.disableAutoIme || e.disableAutoIme;
+                    if (ns != e.scale120 || !no.equals(e.orientation)
+                            || !ni.equals(e.imeMode) || nna != e.disableAutoIme) {
                         e.scale120 = ns;
                         e.orientation = no;
+                        e.imeMode = ni;
+                        e.disableAutoIme = nna;
                         applyWindowDisplay(e);
                     }
                 }

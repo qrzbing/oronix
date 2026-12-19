@@ -722,6 +722,18 @@ public final class InstanceDetailActivity extends Activity {
             updatePreview.run();
         }
 
+        Spinner imeModeSpin = null;
+        Spinner autoImeSpin = null;
+        if (!app.terminal) {
+            box.addView(fieldLabel("软键盘布局（Wayland 窗口）"));
+            imeModeSpin = imeModeSpinner(cur.imeMode);
+            box.addView(imeModeSpin);
+
+            box.addView(fieldLabel("自动弹出软键盘"));
+            autoImeSpin = autoImeSpinner(cur.disableAutoIme);
+            box.addView(autoImeSpin);
+        }
+
         box.addView(fieldLabel("附加启动参数"));
         EditText argsEt = new EditText(this);
         argsEt.setSingleLine(true);
@@ -752,6 +764,8 @@ public final class InstanceDetailActivity extends Activity {
         Instance.AppOverride base = cur;
         Spinner finalScaleSpin = scaleSpin;
         Spinner finalRecipeSpin = recipeSpin;
+        Spinner finalImeModeSpin = imeModeSpin;
+        Spinner finalAutoImeSpin = autoImeSpin;
         new AlertDialog.Builder(this)
             .setTitle(app.name)
             .setView(sv)
@@ -759,6 +773,8 @@ public final class InstanceDetailActivity extends Activity {
                 if (finalScaleSpin != null) base.scale120 = scaleVals[finalScaleSpin.getSelectedItemPosition()];
                 if (finalRecipeSpin != null) base.recipe = recipeValue(finalRecipeSpin.getSelectedItemPosition());
                 base.orientation = orientationValue(orientSpin.getSelectedItemPosition());
+                if (finalImeModeSpin != null) base.imeMode = imeModeValue(finalImeModeSpin.getSelectedItemPosition());
+                if (finalAutoImeSpin != null) base.disableAutoIme = finalAutoImeSpin.getSelectedItemPosition() == 1;
                 base.extraArgs = argsEt.getText().toString().trim();
                 base.extraEnv = envEt.getText().toString();
                 base.compatGlycin = triValue(gSpin.getSelectedItemPosition());
@@ -1207,6 +1223,28 @@ public final class InstanceDetailActivity extends Activity {
         if (pos == 1) return DesktopLogic.ORIENT_LANDSCAPE;
         if (pos == 2) return DesktopLogic.ORIENT_PORTRAIT;
         return "";
+    }
+
+    private Spinner imeModeSpinner(String cur) {
+        String[] opts = {
+            "跟随全局（当前" + Distro.imeModeLabel(Distro.getImeMode(this)) + "）",
+            "压缩窗口（避让软键盘）",
+            "悬浮覆盖（不压缩画面）"
+        };
+        int sel = DesktopLogic.IME_MODE_RESIZE.equals(cur) ? 1
+            : (DesktopLogic.IME_MODE_OVERLAY.equals(cur) ? 2 : 0);
+        return makeSpinner(opts, sel);
+    }
+
+    private static String imeModeValue(int pos) {
+        if (pos == 1) return DesktopLogic.IME_MODE_RESIZE;
+        if (pos == 2) return DesktopLogic.IME_MODE_OVERLAY;
+        return "";
+    }
+
+    private Spinner autoImeSpinner(boolean disableAutoIme) {
+        String[] opts = { "开启（跟随应用输入焦点，默认）", "关闭（仅手动点击悬浮键盘按钮）" };
+        return makeSpinner(opts, disableAutoIme ? 1 : 0);
     }
 
     private static final String[] RECIPE_KEYS = {

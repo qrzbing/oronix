@@ -657,6 +657,7 @@ public final class LinuxService extends Service {
             if (sess.ptyPid > 0) { PtyBridge.killGroup(sess.ptyPid, true); sess.ptyPid = -1; }
             if (sess.ptyFd >= 0) { PtyBridge.closeFd(sess.ptyFd); sess.ptyFd = -1; }
 
+            Distro.syncGuestTimezone(this, new File(sess.rootfs));
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
             int[] res = PtyBridge.spawn(lkernel, sess.rootfs, sess.shell, null, sess.binds, sess.fakeRoot, sess.username, 80, 24);
             if (res == null || res.length < 2 || res[0] < 0) return null;
@@ -732,6 +733,7 @@ public final class LinuxService extends Service {
             return;
         }
         ensureXwayland(sess, 1500);
+        Distro.syncGuestTimezone(this, new File(sess.rootfs));
 
         String script = AppCatalog.buildLaunchScript(this, inst, app);
         Bitmap icon = AppCatalog.getCachedIcon(this, inst, app);

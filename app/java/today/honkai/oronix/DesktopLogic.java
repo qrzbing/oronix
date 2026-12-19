@@ -46,6 +46,7 @@ final class DesktopLogic {
     static final String DEFAULT_USERNAME = "user";
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
     private static final Pattern LANG_VALUE = Pattern.compile("^[A-Za-z][A-Za-z0-9._@-]{0,63}$");
+    private static final Pattern TIMEZONE_ID = Pattern.compile("^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$");
     private static final Pattern USERNAME = Pattern.compile("^[a-z_][a-z0-9_-]{0,31}$");
     private static final Set<String> RESERVED_USERS = new HashSet<>(Arrays.asList(
         "root", "bin", "daemon", "adm", "lp", "sync", "shutdown", "halt", "mail", "news",
@@ -369,6 +370,51 @@ final class DesktopLogic {
     static String buildLocaleProfile(String lang) {
         String clean = sanitizeLang(lang);
         return clean.isEmpty() ? "" : ("export LANG=" + shQuote(clean) + "\n");
+    }
+
+    /** Validates an IANA timezone ID (e.g. Asia/Shanghai, UTC, Etc/GMT+8) against path traversal. */
+    static String sanitizeTimezone(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 64 || !TIMEZONE_ID.matcher(s).matches()) return "";
+        for (String seg : s.split("/")) {
+            if (".".equals(seg) || "..".equals(seg)) return "";
+        }
+        return s;
+    }
+
+    /** Formats a fixed-offset POSIX TZ fallback (e.g. UTC+8 -> {@code <+08>-8}) when tzdata is absent. */
+    static String posixTzForOffsetMs(int offsetMs) {
+        int totalSec = offsetMs / 1000;
+        if (totalSec == 0 || Math.abs(totalSec) > 24 * 3600) return "UTC0";
+        boolean east = totalSec > 0;
+        int abs = Math.abs(totalSec);
+        int h = abs / 3600;
+        int m = (abs % 3600) / 60;
+        int s = abs % 60;
+        StringBuilder sb = new StringBuilder();
+        sb.append('<').append(east ? '+' : '-').append(String.format(Locale.US, "%02d", h));
+        if (m != 0 || s != 0) sb.append(String.format(Locale.US, "%02d", m));
+        if (s != 0) sb.append(String.format(Locale.US, "%02d", s));
+        sb.append('>');
+        /* POSIX TZ offsets have inverted sign relative to ISO-8601 (east of UTC is negative). */
+        if (east) sb.append('-');
+        sb.append(h);
+        if (m != 0 || s != 0) sb.append(':').append(String.format(Locale.US, "%02d", m));
+        if (s != 0) sb.append(':').append(String.format(Locale.US, "%02d", s));
+        return sb.toString();
+    }
+
+    static String buildTimezoneProfile(String tzValue, String tzDir) {
+        if (tzValue == null || tzValue.isEmpty() || tzValue.indexOf('\n') >= 0 || tzValue.indexOf('\r') >= 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("export TZ=").append(shQuote(tzValue)).append('\n');
+        if (tzDir != null && tzDir.startsWith("/") && tzDir.indexOf('\n') < 0 && tzDir.indexOf('\r') < 0) {
+            sb.append("export TZDIR=").append(shQuote(tzDir)).append('\n');
+        }
+        return sb.toString();
     }
 
     static String sanitizeUsername(String raw) {
@@ -765,8 +811,29 @@ final class DesktopLogic {
     static final String STATUS_BAR_SHOW = "show";
     static final String STATUS_BAR_LANDSCAPE = "landscape";
     static final String STATUS_BAR_HIDE = "hide";
+    static final String IME_MODE_RESIZE = "resize";
+    static final String IME_MODE_OVERLAY = "overlay";
     static final int CUTOUT_IGNORE_ALL = -1;
     static final int CUTOUT_MAX_DP_LIMIT = 200;
+
+    static String normalizeImeMode(String v) {
+        return IME_MODE_OVERLAY.equals(v) ? IME_MODE_OVERLAY : IME_MODE_RESIZE;
+    }
+
+    static String normalizeImeModeOverride(String v) {
+        if (IME_MODE_RESIZE.equals(v)) return IME_MODE_RESIZE;
+        if (IME_MODE_OVERLAY.equals(v)) return IME_MODE_OVERLAY;
+        return "";
+    }
+
+    static String resolveImeMode(String globalMode, String appOverride) {
+        String ov = normalizeImeModeOverride(appOverride);
+        return !ov.isEmpty() ? ov : normalizeImeMode(globalMode);
+    }
+
+    static boolean isImeOverlay(String mode) {
+        return IME_MODE_OVERLAY.equals(mode);
+    }
 
     static String normalizeStatusBarMode(String v) {
         if (STATUS_BAR_SHOW.equals(v)) return STATUS_BAR_SHOW;

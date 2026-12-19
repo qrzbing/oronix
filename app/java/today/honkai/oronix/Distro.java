@@ -27,6 +27,7 @@ import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -64,6 +65,7 @@ final class Distro {
     static final String KEY_GITHUB_MIRROR = "github_mirror";
     static final String KEY_STATUS_BAR_MODE = "wayland_status_bar";
     static final String KEY_CUTOUT_MAX_DP = "wayland_cutout_max_dp";
+    static final String KEY_IME_MODE = "wayland_ime_mode";
     static final String KEY_TURNIP_HINT_DISMISSED = "turnip_hint_dismissed";
 
     static final String ID_NIX = "nix";
@@ -98,6 +100,19 @@ final class Distro {
         "/root/.nix-profile/share/dbus-1/session.conf",
         RUNTIME_STATE + "/share/dbus-1/session.conf",
         "/nix/var/nix/profiles/default/share/dbus-1/session.conf"
+    };
+
+    private static final String[] ALSA_PLUGIN_DIR_CANDIDATES = {
+        RUNTIME_STATE + "/lib/alsa-lib",
+        "/root/.nix-profile/lib/alsa-lib",
+        "/nix/var/nix/profiles/default/lib/alsa-lib"
+    };
+
+    private static final String[] ZONEINFO_DIR_CANDIDATES = {
+        RUNTIME_STATE + "/share/zoneinfo",
+        "/root/.nix-profile/share/zoneinfo",
+        "/nix/var/nix/profiles/default/share/zoneinfo",
+        "/usr/share/zoneinfo"
     };
 
     private static final String DEFAULT_FONTS_CONF_XML =
@@ -215,6 +230,9 @@ final class Distro {
     static int getCutoutMaxDp(Context ctx) {
         return DesktopLogic.normalizeCutoutMaxDp(prefs(ctx).getInt(KEY_CUTOUT_MAX_DP, 0));
     }
+    static String getImeMode(Context ctx) {
+        return DesktopLogic.normalizeImeMode(prefs(ctx).getString(KEY_IME_MODE, DesktopLogic.IME_MODE_RESIZE));
+    }
     static boolean isTurnipHintDismissed(Context ctx) {
         return prefs(ctx).getBoolean(KEY_TURNIP_HINT_DISMISSED, false);
     }
@@ -240,6 +258,9 @@ final class Distro {
     }
     static void setCutoutMaxDp(Context ctx, int dp) {
         prefs(ctx).edit().putInt(KEY_CUTOUT_MAX_DP, DesktopLogic.normalizeCutoutMaxDp(dp)).apply();
+    }
+    static void setImeMode(Context ctx, String v) {
+        prefs(ctx).edit().putString(KEY_IME_MODE, DesktopLogic.normalizeImeMode(v)).apply();
     }
     static void setTurnipHintDismissed(Context ctx, boolean v) {
         prefs(ctx).edit().putBoolean(KEY_TURNIP_HINT_DISMISSED, v).apply();
@@ -466,6 +487,10 @@ final class Distro {
         if (v == DesktopLogic.CUTOUT_IGNORE_ALL) return "始终铺满";
         if (v == 0) return "始终避让";
         return "≤ " + v + " dp 铺满";
+    }
+
+    static String imeModeLabel(String mode) {
+        return DesktopLogic.isImeOverlay(DesktopLogic.normalizeImeMode(mode)) ? "悬浮覆盖" : "压缩窗口";
     }
 
     static String deviceAbi() {
@@ -1335,6 +1360,7 @@ final class Distro {
         syncPackageMirrors(ctx, inst);
         syncGuestProxy(inst.effectiveProxy(ctx), rootfs);
         syncGuestLocale(inst.effectiveLang(ctx), rootfs);
+        syncGuestTimezone(ctx, rootfs);
         syncGuestGpu(inst.effectiveVkIcd(ctx), inst.effectiveZink(ctx), rootfs);
         syncGuestCompat(inst.effectiveCompatGlycin(ctx), inst.effectiveCompatSandbox(ctx), rootfs);
         for (String spec : inst.effectiveBinds(ctx)) {
@@ -1484,7 +1510,33 @@ final class Distro {
                 writeTextIfChanged(new File(fontsDir, "oronix-fonts.conf"), DEFAULT_FONTS_CONF_XML);
             }
             syncDbusSessionConf(rootfs, etc);
+            syncAlsaConf(rootfs, etc);
         } catch (Throwable ignored) {}
+    }
+
+    private static void syncAlsaConf(File rootfs, File etc) throws IOException {
+        String pcmLib = null;
+        String ctlLib = null;
+        for (String dir : ALSA_PLUGIN_DIR_CANDIDATES) {
+            String pcmCand = dir + "/libasound_module_pcm_pulse.so";
+            File f = AppCatalog.resolveGuestPath(rootfs, pcmCand);
+            if (f != null && f.isFile()) {
+                pcmLib = pcmCand;
+                String ctlCand = dir + "/libasound_module_ctl_pulse.so";
+                File cf = AppCatalog.resolveGuestPath(rootfs, ctlCand);
+                if (cf != null && cf.isFile()) ctlLib = ctlCand;
+                break;
+            }
+        }
+        if (pcmLib == null) return;
+        String conf = MirrorLogic.buildAlsaConf(pcmLib, ctlLib);
+        if (conf.isEmpty()) return;
+        File dst = new File(etc, "asound.conf");
+        if (isSymlink(dst)) {
+            try { Os.remove(dst.getPath()); } catch (Throwable ignored) {}
+        }
+        writeTextIfChanged(dst, conf);
+        try { Os.chmod(dst.getPath(), 0644); } catch (Throwable ignored) {}
     }
 
     private static void syncDbusSessionConf(File rootfs, File etc) throws IOException {
@@ -1583,6 +1635,76 @@ final class Distro {
                 try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
             } else {
                 pf.delete();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** Aligns guest /usr/share/zoneinfo, /etc/localtime, /etc/timezone, and TZ with Android's current timezone. */
+    static void syncGuestTimezone(Context ctx, File rootfs) {
+        if (rootfs == null || !rootfs.isDirectory()) return;
+        try {
+            if (ctx != null) sharedNixDir(ctx);
+            TimeZone tz = TimeZone.getDefault();
+            String tzId = DesktopLogic.sanitizeTimezone(tz.getID());
+            String zoneinfoGuest = null;
+            for (String cand : ZONEINFO_DIR_CANDIDATES) {
+                File d = AppCatalog.resolveGuestPath(rootfs, cand);
+                if (d != null && d.isDirectory()) {
+                    zoneinfoGuest = cand;
+                    break;
+                }
+            }
+            File etc = new File(rootfs, "etc");
+            File profDir = new File(etc, "profile.d");
+            profDir.mkdirs();
+            File localtime = new File(etc, "localtime");
+            File timezoneFile = new File(etc, "timezone");
+            File profFile = new File(profDir, "oronix-tz.sh");
+
+            String effectiveZoneDir = zoneinfoGuest;
+            boolean hasZoneFile = false;
+            if (zoneinfoGuest != null) {
+                if (!"/usr/share/zoneinfo".equals(zoneinfoGuest)) {
+                    File usrZone = new File(rootfs, "usr/share/zoneinfo");
+                    if (!existsLstat(usrZone) || isSymlink(usrZone)) {
+                        if (!zoneinfoGuest.equals(readlinkOrNull(usrZone))) {
+                            replaceSymlink(usrZone, zoneinfoGuest);
+                        }
+                        effectiveZoneDir = "/usr/share/zoneinfo";
+                    }
+                }
+                if (!tzId.isEmpty()) {
+                    File zf = AppCatalog.resolveGuestPath(rootfs, zoneinfoGuest + "/" + tzId);
+                    hasZoneFile = zf != null && zf.isFile();
+                }
+            }
+
+            if (hasZoneFile) {
+                String ltTarget = effectiveZoneDir + "/" + tzId;
+                if (!ltTarget.equals(readlinkOrNull(localtime))) {
+                    replaceSymlink(localtime, ltTarget);
+                }
+                writeTextIfChanged(timezoneFile, tzId + "\n");
+                try { Os.chmod(timezoneFile.getPath(), 0644); } catch (Throwable ignored) {}
+                String body = DesktopLogic.buildTimezoneProfile(tzId, effectiveZoneDir);
+                if (!body.isEmpty()) {
+                    writeTextIfChanged(profFile, body);
+                    try { Os.chmod(profFile.getPath(), 0644); } catch (Throwable ignored) {}
+                }
+            } else {
+                if (isSymlink(localtime)) {
+                    try { Os.remove(localtime.getPath()); } catch (Throwable ignored) {}
+                }
+                if (!tzId.isEmpty()) {
+                    writeTextIfChanged(timezoneFile, tzId + "\n");
+                    try { Os.chmod(timezoneFile.getPath(), 0644); } catch (Throwable ignored) {}
+                }
+                String posix = DesktopLogic.posixTzForOffsetMs(tz.getOffset(System.currentTimeMillis()));
+                String body = DesktopLogic.buildTimezoneProfile(posix, "");
+                if (!body.isEmpty()) {
+                    writeTextIfChanged(profFile, body);
+                    try { Os.chmod(profFile.getPath(), 0644); } catch (Throwable ignored) {}
+                }
             }
         } catch (Throwable ignored) {}
     }

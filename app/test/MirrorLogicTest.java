@@ -324,6 +324,23 @@ public final class MirrorLogicTest {
         check("710-720-Test".equals(MirrorLogic.recommendTurnipVariant("", "SM7550")), "soc SM7550 -> 710-720-Test");
         check(MirrorLogic.recommendTurnipVariant("", "MT6991").isEmpty(), "mediatek soc -> empty");
 
+        /* 15. ALSA PulseAudio config builder & latest legacy flake template digest */
+        String alsaBoth = MirrorLogic.buildAlsaConf(
+            "/root/.local/state/oronix/runtime/lib/alsa-lib/libasound_module_pcm_pulse.so",
+            "/root/.local/state/oronix/runtime/lib/alsa-lib/libasound_module_ctl_pulse.so");
+        check(alsaBoth.contains("pcm_type.pulse") && alsaBoth.contains("ctl_type.pulse")
+            && alsaBoth.contains("pcm.!default") && alsaBoth.contains("ctl.!default")
+            && alsaBoth.contains("libasound_module_pcm_pulse.so")
+            && alsaBoth.contains("libasound_module_ctl_pulse.so"), "buildAlsaConf pcm+ctl");
+        String alsaPcmOnly = MirrorLogic.buildAlsaConf("/path/pcm.so", "");
+        check(alsaPcmOnly.contains("pcm_type.pulse") && alsaPcmOnly.contains("pcm.!default")
+            && !alsaPcmOnly.contains("ctl_type.pulse") && !alsaPcmOnly.contains("ctl.!default"), "buildAlsaConf pcm only");
+        check(MirrorLogic.buildAlsaConf("", "/path/ctl.so").isEmpty()
+            && MirrorLogic.buildAlsaConf("/bad\"quote.so", "").isEmpty()
+            && MirrorLogic.buildAlsaConf("/bad\nline.so", "").isEmpty(), "buildAlsaConf rejects invalid paths");
+        check(MirrorLogic.isKnownFlakeTemplateSha("519192c37b2996e9712233f02f1cef45bb4eb43cdd5b53e14d58a14526231a33", ""),
+            "recognizes previous shipped flake template");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }

@@ -472,6 +472,10 @@ public final class MainActivity extends Activity {
             + (cutHint.isEmpty() ? "" : ("（当前：" + cutHint + "）"));
         appCard.addView(UiKit.settingsRow(this, p, "屏幕挖孔避让", cutSub,
             valueChevron(Distro.cutoutMaxDpLabel(Distro.getCutoutMaxDp(this))), v -> pickCutoutMaxDp()));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        appCard.addView(UiKit.settingsRow(this, p, "窗口软键盘模式",
+            "软键盘弹出时压缩 Linux 窗口，或悬浮覆盖在画面上方（可在单个应用中覆盖）",
+            valueChevron(Distro.imeModeLabel(Distro.getImeMode(this))), v -> pickImeMode()));
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         alp.topMargin = dp(4);
@@ -757,6 +761,23 @@ public final class MainActivity extends Activity {
             .setTitle("窗口状态栏")
             .setSingleChoiceItems(names, sel, (d, which) -> {
                 Distro.setStatusBarMode(this, keys[which]);
+                WaylandServer.refreshDisplaySettings();
+                d.dismiss();
+                renderCurrentTab();
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void pickImeMode() {
+        String[] keys = { DesktopLogic.IME_MODE_RESIZE, DesktopLogic.IME_MODE_OVERLAY };
+        String[] names = { "压缩窗口（避让软键盘，默认）", "悬浮覆盖（不压缩画面，适合游戏/全屏应用）" };
+        String cur = Distro.getImeMode(this);
+        int sel = DesktopLogic.isImeOverlay(cur) ? 1 : 0;
+        new AlertDialog.Builder(this)
+            .setTitle("窗口软键盘模式")
+            .setSingleChoiceItems(names, sel, (d, which) -> {
+                Distro.setImeMode(this, keys[which]);
                 WaylandServer.refreshDisplaySettings();
                 d.dismiss();
                 renderCurrentTab();

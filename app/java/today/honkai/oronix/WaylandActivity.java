@@ -401,6 +401,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private boolean manualNonAsciiWarned = false;
     private boolean imeWantShow = false;
     private boolean imeWasVisible = false;
+    private int imeInsetBottom = 0;
     private int imeHint = 0;
     private int imePurpose = 0;
     private boolean hasImeCursor = false;
@@ -473,7 +474,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         applyWindowChrome(getResources().getConfiguration(), false);
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                Insets sys = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                boolean imeOverlay = isImeOverlay();
+                Insets sys = insets.getInsets(WindowInsets.Type.systemBars()
+                    | (imeOverlay ? 0 : WindowInsets.Type.ime()));
+                Insets imeIns = insets.getInsets(WindowInsets.Type.ime());
                 Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
                 int maxCutDp = Distro.getCutoutMaxDp(this);
                 float density = getResources().getDisplayMetrics().density;
@@ -482,6 +486,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 int right = Math.max(sys.right, DesktopLogic.effectiveCutoutInset(cut.right, maxCutDp, density));
                 int bottom = Math.max(sys.bottom, DesktopLogic.effectiveCutoutInset(cut.bottom, maxCutDp, density));
                 boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
+                imeInsetBottom = imeVis ? imeIns.bottom : 0;
                 if (imeWasVisible && !imeVis) {
                     imeWantShow = false;
                     if (imeManual && !imeEnabled) {
@@ -493,6 +498,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 }
                 imeWasVisible = imeVis;
                 v.setPadding(left, top, right, bottom);
+                updateKbdButtonImeMargin(imeOverlay ? imeInsetBottom : 0);
                 syncManualImeButton();
                 return WindowInsets.CONSUMED;
             });
@@ -544,10 +550,19 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (root != null) root.requestApplyInsets();
     }
 
+    private boolean isImeOverlay() {
+        return WaylandServer.isWindowImeOverlay(this, winId);
+    }
+
+    private boolean isAutoImeDisabled() {
+        return WaylandServer.isWindowAutoImeDisabled(winId);
+    }
+
     void applyDisplaySettings() {
         if (isFinishing() || isDestroyed()) return;
         applyWindowChrome(getResources().getConfiguration(), true);
         if (root != null) root.requestApplyInsets();
+        syncManualImeButton();
     }
 
     @SuppressWarnings("deprecation")
@@ -573,6 +588,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 }
             }
         } else {
+            int wantSoft = isImeOverlay()
+                ? (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
+                : (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+            if (win.getAttributes().softInputMode != wantSoft) win.setSoftInputMode(wantSoft);
             /* shortcut: API 26-29 lacks separate WindowInsets.Type.displayCutout; dp threshold toggles SHORT_EDGES vs DEFAULT. */
             if (Build.VERSION.SDK_INT >= 28) {
                 WindowManager.LayoutParams lp = win.getAttributes();
@@ -783,7 +802,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         btn.setElevation(dp(4));
         btn.setFocusable(false);
         btn.setFocusableInTouchMode(false);
-        btn.setOnClickListener(v -> setManualIme(!imeManual));
+        btn.setOnClickListener(v -> onKbdButtonClick());
         btn.setOnTouchListener((v, ev) -> {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -819,16 +838,32 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         return btn;
     }
 
+    private void updateKbdButtonImeMargin(int liftPx) {
+        if (kbdBtn == null || root == null) return;
+        ViewGroup.LayoutParams raw = kbdBtn.getLayoutParams();
+        if (!(raw instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+        int baseBottom = dp(72);
+        int want = liftPx > 0
+            ? Math.max(baseBottom, Math.max(0, liftPx - root.getPaddingBottom()) + dp(12))
+            : baseBottom;
+        if (lp.bottomMargin != want) {
+            lp.bottomMargin = want;
+            kbdBtn.setLayoutParams(lp);
+        }
+    }
+
     private void clampKbdButton(boolean snapEdge) {
         if (root == null || kbdBtn == null || kbdBtn.getVisibility() != View.VISIBLE) return;
         int bw = kbdBtn.getWidth(), bh = kbdBtn.getHeight();
         int rw = root.getWidth(), rh = root.getHeight();
         if (bw <= 0 || bh <= 0 || rw <= 0 || rh <= 0) return;
         int m = dp(10);
+        int padBottom = Math.max(root.getPaddingBottom(), isImeOverlay() ? imeInsetBottom : 0);
         float minTx = (root.getPaddingLeft() + m) - kbdBtn.getLeft();
         float maxTx = (rw - root.getPaddingRight() - m) - kbdBtn.getRight();
         float minTy = (root.getPaddingTop() + m) - kbdBtn.getTop();
-        float maxTy = (rh - root.getPaddingBottom() - m) - kbdBtn.getBottom();
+        float maxTy = (rh - padBottom - m) - kbdBtn.getBottom();
         float tx = maxTx < minTx ? (minTx + maxTx) * 0.5f : Math.max(minTx, Math.min(maxTx, kbdBtn.getTranslationX()));
         float ty = maxTy < minTy ? (minTy + maxTy) * 0.5f : Math.max(minTy, Math.min(maxTy, kbdBtn.getTranslationY()));
         if (snapEdge && maxTx > minTx) {
@@ -848,8 +883,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         Configuration cfg = getResources().getConfiguration();
         boolean hwKbd = cfg.keyboard != Configuration.KEYBOARD_NOKEYS
             && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
-        boolean show = winId > 0 && !imeEnabled && !hwKbd
-            && (imeManual || !WaylandServer.hasTextInput(winId));
+        boolean autoDisabled = isAutoImeDisabled();
+        boolean show = winId > 0 && !hwKbd
+            && (autoDisabled || (!imeEnabled && (imeManual || !WaylandServer.hasTextInput(winId))));
         kbdBtn.setVisibility(show ? View.VISIBLE : View.GONE);
         if (!show) {
             if (Build.VERSION.SDK_INT >= 29 && root != null) {
@@ -857,12 +893,33 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             }
             return;
         }
+        boolean active = imeEnabled ? (imeWasVisible || imeWantShow) : imeManual;
         GradientDrawable bg = (GradientDrawable) kbdBtn.getBackground();
-        bg.setColor(imeManual ? 0xE62563EB : 0x991C1F26);
-        bg.setStroke(dp(1), imeManual ? 0x80FFFFFF : 0x4DFFFFFF);
-        kbdBtn.setAlpha(imeManual ? 0.96f : 0.72f);
-        kbdBtn.setContentDescription(imeManual ? "隐藏软键盘" : "打开软键盘");
+        bg.setColor(active ? 0xE62563EB : 0x991C1F26);
+        bg.setStroke(dp(1), active ? 0x80FFFFFF : 0x4DFFFFFF);
+        kbdBtn.setAlpha(active ? 0.96f : 0.72f);
+        kbdBtn.setContentDescription(active ? "隐藏软键盘" : "打开软键盘");
         if (root != null) root.post(() -> clampKbdButton(false));
+    }
+
+    private void onKbdButtonClick() {
+        if (imeEnabled) {
+            if (imeWasVisible || imeWantShow) {
+                imeWantShow = false;
+                hideIme();
+            } else {
+                imeWantShow = true;
+                if (sv != null) {
+                    if (!sv.hasFocus()) sv.requestFocus();
+                    InputMethodManager imm = getImm();
+                    if (imm != null) imm.restartInput(sv);
+                }
+                showIme();
+            }
+            syncManualImeButton();
+        } else {
+            setManualIme(!imeManual);
+        }
     }
 
     private void setManualIme(boolean on) {
@@ -949,21 +1006,22 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             return;
         }
         boolean restart = !imeEnabled || imeManual || state == 2 || imeHint != hint || imePurpose != purpose;
+        boolean autoShow = !isAutoImeDisabled();
         imeSeq++;
         imeEnabled = true;
         imeManual = false;
-        imeWantShow = true;
+        if (autoShow) imeWantShow = true;
         hasImeCursor = false;
         imeHint = hint;
         imePurpose = purpose;
         hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
         if (activeIc != null) activeIc.resetLocal();
-        if (sv != null && restart) {
+        if (sv != null && restart && (autoShow || imeWasVisible || imeWantShow)) {
             InputMethodManager imm = getImm();
             if (imm != null) imm.restartInput(sv);
         }
         syncManualImeButton();
-        if (hasWindowFocus()) showIme();
+        if (hasWindowFocus() && (autoShow || imeWantShow)) showIme();
     }
 
     void onImeSurrounding(byte[] utf8, int cursorByte, int anchorByte, int cause) {
@@ -1290,6 +1348,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     private void maybeReshowImeAfterTap(int popupId, MotionEvent ev) {
+        if (isAutoImeDisabled()) return;
         if (popupId == 0 && !tapMoved && !tapWasPopupOpen
             && imeEnabled && (ev.getEventTime() - tapDownTime) < longPressTimeoutMs) {
             if (imePurpose == 13 || (!hasSurr && !hasImeCursor)) {
