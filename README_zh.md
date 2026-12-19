@@ -15,21 +15,21 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，支持 `arm64-v
   - 采用选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）：引擎自身代码段与高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等）直接交由宿主机内核执行；仅在进程内拦截并改写路径虚拟化、`exec`、凭据模拟与 Android 沙盒兼容类系统调用。
   - 支持 `-b` 绑定挂载（最多 16 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟以及 Android SELinux/Zygote 兼容回退。
 - **多实例 Nix 环境**
-  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`nix-ld` 及常用基础库、Mesa/Zink）。
+  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），并自动同步 Android 宿主时区。
   - 多个实例共享同一套 `/nix` 存储，同时按实例隔离 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与直接 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。
 - **图形化 Nix 软件商店与应用启动器**
   - 内置软件商店支持 `nixos-unstable`（单 `rev` 锁定，按需手动更新）与自定义 Flake/NUR 源，内置常见镜像源预设（NJU / CERNET / TUNA / BFSU / USTC / 官方上游及自定义）与额外二进制缓存（Attic / Cachix）。
   - 安装前执行 `nix build --dry-run` 缓存检查，默认以 `--max-jobs 0` 零编译装卸，支持显式放行 `unfree` 与本地构建确认，以及软件源与单包历史版本回滚。
-  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、按应用定制 DPI 缩放 / 屏幕方向 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
+  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、按应用定制 DPI 缩放 / 屏幕方向 / 软键盘布局与自动弹出 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
 - **原生 Wayland 与无根 X11 GUI**
   - 内置零第三方依赖的纯 C Wayland 合成器（`libwlbridge.so`，多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务窗口（`WaylandActivity`），支持系统分屏、浮窗与最近任务。
-  - 支持 `xdg_wm_base` v3、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、`zwp_text_input_manager_v3` 中文输入法、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针）及高刷请求。
+  - 支持 `xdg_wm_base` v3、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针）及高刷请求。
   - 按需自动拉起 `xwayland-satellite` + 无根 `Xwayland`，并提供 X11 Unicode/中文输入桥（`X11ImeBridge`）。
 - **可选 GPU 硬件加速（高通 Adreno）**
   - 支持基于 `/dev/kgsl-3d0` 的 Vulkan 1.4（Mesa Turnip）与 OpenGL 4.6 / GLES 3.2（Zink），通过 `zwp_linux_dmabuf_v1`（UBWC + 异步 `sync_fd`）零拷贝呈现至 `ASurfaceControl`。
   - 支持在应用内下载或本地导入（`.so` / `.zip`）宿主与客体双侧 Turnip 驱动；未配置、非 Adreno 设备或加载异常时自动回退至 `wl_shm` 软渲染。
 - **音频与桌面 Portal**
-  - 内置 PulseAudio 原生 TCP（v21）到 Android AAudio 音频播放桥（`libpabridge.so`）。
+  - 内置 PulseAudio 原生 TCP（v21）到低延迟 Android AAudio 的音频播放桥（`libpabridge.so`，无锁 SPSC 环形缓冲与原生采样率重采样），并自动配置 ALSA → PulseAudio 路由以兼容纯 ALSA 应用。
   - 按实例按需启动 `dbus-daemon` 与精简 `xdg-desktop-portal`（`OpenURI`、`FileChooser`、深浅色 `Settings`）。
 
 ---
@@ -101,7 +101,7 @@ LinuxService（foregroundServiceType="specialUse"）
 - `vkcube --wsi wayland`（UBWC + 异步 `sync_fd`）：稳态帧间隔 `8.3 ms`（`120.0 Hz`）。
 - `glmark2-wayland -b terrain --size 1920x1080`：**51 FPS**（`wl_shm` 读回）→ **113 FPS**（线性同步 Kopper）→ **310 FPS**（UBWC + 异步 `sync_fd`）；`glmark2-es2-wayland`：**268 FPS**。
 
-该设备上已验证的桌面应用包括 `kitty`、`foot`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
+该设备上已验证的桌面应用包括 `kitty`、`foot`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`、`osu!`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
 
 ---
 

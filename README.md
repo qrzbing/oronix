@@ -15,21 +15,21 @@ It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a 
   - Uses selective `seccomp-bpf` (`SECCOMP_RET_TRAP` / `SIGSYS`): hot-path syscalls (`read`, `write`, `mmap`, `futex`, `pipe`, `epoll`, `fork`, `pthread_create`, etc.) pass straight through to the host Linux kernel. Only path virtualization, `exec`, credential emulation, and Android sandbox compatibility syscalls are rewritten in-process.
   - Supports bind mounts (`-b`, up to 16), virtual credentials (default `fake-root` or per-instance non-root user), user-space SysV `shm*`/`sem*`, and Android SELinux/Zygote workarounds.
 - **Multi-instance Nix environment**
-  - Bootstraps from a minimal Alpine 3.21.3 rootfs (with Nix 2.23.3), then builds a per-instance glibc runtime base from `/etc/oronix/flake/flake.nix` (`dbus`, `xwayland`, `xwayland-satellite`, `fontconfig`, `glibcLocales`, `nix-ld` + common shared libraries, Mesa/Zink).
+  - Bootstraps from a minimal Alpine 3.21.3 rootfs (with Nix 2.23.3), then builds a per-instance glibc runtime base from `/etc/oronix/flake/flake.nix` (`dbus`, `xwayland`, `xwayland-satellite`, `fontconfig`, `glibcLocales`, `tzdata`, `alsa-pulse-plugin`, `nix-ld` + common shared libraries, Mesa/Zink), with automatic Android host timezone sync.
   - All instances share a single `/nix` store while keeping isolated profiles (`/nix/var/nix/profiles/oronix/<id>/profile`) and GC roots (`/nix/var/nix/gcroots/oronix/<id>/`).
 - **Nix package store & app launcher**
   - Graphical package browser supporting `nixos-unstable` (pinned to a single rev, updated manually) and custom Flake/NUR sources, with mirror presets (NJU, CERNET, TUNA, BFSU, USTC, Official, or custom) and extra substituters (Attic / Cachix).
   - Performs `nix build --dry-run` cache checks and installs with `--max-jobs 0` (zero local compilation) by default, with explicit opt-in for unfree packages or local builds, plus per-source and per-package version rollback.
-  - Scans `.desktop` entries, supports home-screen shortcuts, per-app DPI scaling / orientation / launch recipe / args / environment overrides, centralized logs, and an offline `xterm.js` terminal.
+  - Scans `.desktop` entries, supports home-screen shortcuts, per-app DPI scaling / orientation / IME layout & auto-popup / launch recipe / args / environment overrides, centralized logs, and an offline `xterm.js` terminal.
 - **Wayland & rootless X11 GUI**
   - Built-in pure-C Wayland compositor (`libwlbridge.so`) shared across instances. Each `xdg_toplevel` maps 1:1 to an Android multitasking window (`WaylandActivity`) supporting split-screen, freeform windows, and recents.
-  - Implements `xdg_wm_base` v3, `xdg_activation_v1`, `wl_subcompositor`, bidirectional clipboard (`wl_data_device_manager` / `ext_data_control_manager_v1`), `zwp_text_input_manager_v3` IME, `wp_fractional_scale_v1`, `wp_viewporter`, `wl_touch` / `wl_pointer` (with touch-to-pointer fallback), and high refresh rate requests.
+  - Implements `xdg_wm_base` v3, `xdg_activation_v1`, `wl_subcompositor`, bidirectional clipboard (`wl_data_device_manager` / `ext_data_control_manager_v1`), `zwp_text_input_manager_v3` IME (with configurable resize/overlay keyboard layout and per-app auto-popup control), `wp_fractional_scale_v1`, `wp_viewporter`, `wl_touch` / `wl_pointer` (with touch-to-pointer fallback), and high refresh rate requests.
   - Runs rootless `Xwayland` via `xwayland-satellite` on demand, paired with an X11 Unicode/CJK input bridge (`X11ImeBridge`).
 - **Optional GPU acceleration (Qualcomm Adreno)**
   - Supports Vulkan 1.4 (Mesa Turnip over `/dev/kgsl-3d0`) and OpenGL 4.6 / GLES 3.2 (Zink) with zero-copy `zwp_linux_dmabuf_v1` (UBWC + async `sync_fd`) rendering to `ASurfaceControl`.
   - Host and guest Turnip drivers can be downloaded in-app or imported locally (`.so` / `.zip`), with automatic fallback to `wl_shm` software rendering when unavailable or on crash.
 - **Audio & desktop portals**
-  - Built-in PulseAudio native TCP (v21) to Android AAudio playback bridge (`libpabridge.so`).
+  - Built-in PulseAudio native TCP (v21) to low-latency Android AAudio playback bridge (`libpabridge.so`, lock-free SPSC ring buffer with native sample-rate resampling), plus ALSA-to-PulseAudio routing for ALSA-only apps.
   - On-demand `dbus-daemon` and minimal `xdg-desktop-portal` (`OpenURI`, `FileChooser`, light/dark `Settings`).
 
 ---
@@ -101,7 +101,7 @@ Measured on the same **OPD2413** (`SM8750P` / Adreno 830 / Android 16 / Turnip `
 - `vkcube --wsi wayland` (UBWC + async `sync_fd`): steady `8.3 ms` frame interval (`120.0 Hz`).
 - `glmark2-wayland -b terrain --size 1920x1080`: **51 FPS** (`wl_shm` readback) → **113 FPS** (linear synchronous Kopper) → **310 FPS** (UBWC + async `sync_fd`); `glmark2-es2-wayland`: **268 FPS**.
 
-Desktop applications verified on this device include `kitty`, `foot`, `vscode`, `zed`, `ghidra`, `musescore`, and `wps`, along with standard CLI toolchains (`gcc`, `git`, `python`, `nodejs`, `go`, `rust`, `tmux`, `neovim`, `openssh`, `nix shell`/`nix develop`).
+Desktop applications verified on this device include `kitty`, `foot`, `vscode`, `zed`, `ghidra`, `musescore`, `wps`, and `osu!`, along with standard CLI toolchains (`gcc`, `git`, `python`, `nodejs`, `go`, `rust`, `tmux`, `neovim`, `openssh`, `nix shell`/`nix develop`).
 
 ---
 
