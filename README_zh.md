@@ -1,0 +1,232 @@
+# Oronix
+
+[English](README.md) | 简体中文
+
+Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，支持 `arm64-v8a` / `x86_64`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
+
+它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，双架构 APK 体积约 1.1 MB，不包含任何预编译第三方 GPU 驱动。
+
+---
+
+## 主要特性
+
+- **进程内 Linux 运行时（`lkernel`）**
+  - 编译为零 `libc` 依赖的 freestanding `static-pie` 可执行文件（无 `PT_INTERP`、无重定位），内置用户态 ELF64 与 `#!` 加载器。
+  - 采用选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）：引擎自身代码段与高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等）直接交由宿主机内核执行；仅在进程内拦截并改写路径虚拟化、`exec`、凭据模拟与 Android 沙盒兼容类系统调用。
+  - 支持 `-b` 绑定挂载（最多 16 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟以及 Android SELinux/Zygote 兼容回退。
+- **多实例 Nix 环境**
+  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`nix-ld` 及常用基础库、Mesa/Zink）。
+  - 多个实例共享同一套 `/nix` 存储，同时按实例隔离 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与直接 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。
+- **图形化 Nix 软件商店与应用启动器**
+  - 内置软件商店支持 `nixos-unstable`（单 `rev` 锁定，按需手动更新）与自定义 Flake/NUR 源，内置常见镜像源预设（NJU / CERNET / TUNA / BFSU / USTC / 官方上游及自定义）与额外二进制缓存（Attic / Cachix）。
+  - 安装前执行 `nix build --dry-run` 缓存检查，默认以 `--max-jobs 0` 零编译装卸，支持显式放行 `unfree` 与本地构建确认，以及软件源与单包历史版本回滚。
+  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、按应用定制 DPI 缩放 / 屏幕方向 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
+- **原生 Wayland 与无根 X11 GUI**
+  - 内置零第三方依赖的纯 C Wayland 合成器（`libwlbridge.so`，多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务窗口（`WaylandActivity`），支持系统分屏、浮窗与最近任务。
+  - 支持 `xdg_wm_base` v3、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、`zwp_text_input_manager_v3` 中文输入法、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针）及高刷请求。
+  - 按需自动拉起 `xwayland-satellite` + 无根 `Xwayland`，并提供 X11 Unicode/中文输入桥（`X11ImeBridge`）。
+- **可选 GPU 硬件加速（高通 Adreno）**
+  - 支持基于 `/dev/kgsl-3d0` 的 Vulkan 1.4（Mesa Turnip）与 OpenGL 4.6 / GLES 3.2（Zink），通过 `zwp_linux_dmabuf_v1`（UBWC + 异步 `sync_fd`）零拷贝呈现至 `ASurfaceControl`。
+  - 支持在应用内下载或本地导入（`.so` / `.zip`）宿主与客体双侧 Turnip 驱动；未配置、非 Adreno 设备或加载异常时自动回退至 `wl_shm` 软渲染。
+- **音频与桌面 Portal**
+  - 内置 PulseAudio 原生 TCP（v21）到 Android AAudio 音频播放桥（`libpabridge.so`）。
+  - 按实例按需启动 `dbus-daemon` 与精简 `xdg-desktop-portal`（`OpenURI`、`FileChooser`、深浅色 `Settings`）。
+
+---
+
+## 架构概览
+
+```text
+Android UI（实例管理 / 软件商店 / 软件源 / 镜像源 / Turnip / 配置编辑 / 日志 / 离线 xterm.js）
+        │  127.0.0.1 HTTP + WebSocket（随机端口与 128-bit token）
+        ▼
+LinuxService（foregroundServiceType="specialUse"）
+        ├─► TermServer            （本地 HTTP/WS 终端桥）
+        ├─► PulseServer           （libpabridge.so：PulseAudio TCP v21 → AAudio）
+        ├─► PortalBridge          （按实例 dbus-daemon + xdg-desktop-portal）
+        ├─► XwaylandSession       （xwayland-satellite + Xwayland -glamor none -nolisten tcp）
+        ├─► WaylandServer         （libwlbridge.so：多实例共享 Wayland 合成器）
+        │       ├─ wl_shm         → ANativeWindow / ASurfaceControl
+        │       └─ linux-dmabuf   → 宿主 Turnip GPU blit → AHardwareBuffer → ASurfaceControl
+        └─► PtyBridge             （libptybridge.so：PTY/管道 + 绑定挂载 → execv liblkernel.so）
+                ▼
+        liblkernel.so（freestanding static-pie，零 libc）
+                ├─ 进程内 ELF64 / #! 加载器（透传宿主 AT_HWCAP/AT_HWCAP2/AT_CLKTCK）
+                ├─ 选择性 seccomp-bpf（引擎 .text 与热路径 syscall 直通）
+                ├─ 虚拟根、绑定挂载（-b）、虚拟凭据、用户态 SysV IPC 模拟
+                └─ 客体 Linux 用户态：Stage-0 Alpine + 共享 /nix + 实例 glibc 图形底座
+```
+
+### 目录结构
+
+| 路径 | 说明 |
+| :--- | :--- |
+| [lkernel.c](lkernel.c) | 核心运行时：路径虚拟化、原始 syscall、选择性 `seccomp-bpf` 与入口（单翻译单元引入其余 `lkernel_*.c`） |
+| [lkernel_elf.c](lkernel_elf.c) | 进程内 ELF64 与 `#!` shebang 加载器 |
+| [lkernel_dispatch.c](lkernel_dispatch.c) | `SIGSYS` syscall 分发器与 `AF_NETLINK` `RTM_GETLINK` 回退 |
+| [lkernel_sysv.c](lkernel_sysv.c) | 用户态 SysV `shm*` / `sem*` IPC 模拟 |
+| [app/jni/](app/jni/) | Android 原生桥接：`ptybridge.c`、`pabridge.c`、Wayland 合成器（`wlbridge.c`、`wl_shell.c`、`wl_seat.c`、`wl_dispatch.c`、`wl_jni.c`）、GPU 呈现器（`wlgpu.c`）、`zinkkopper.c` 预加载垫片及 `hwstub.c`（极简 `libhardware.so` 占位） |
+| [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层（纯 Java 11，无 AndroidX/Compose）：实例管理、Nix 商店与源管理、镜像与 Turnip 管理、Wayland/X11/Portal/音频/终端服务 |
+| [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
+| [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
+| [app/test/](app/test/) | 宿主机纯 Java 单元测试（`DesktopLogic`、`DbusCodec`、`MirrorLogic`、`NixStoreLogic`） |
+| [test.sh](test.sh) | `x86_64` glibc 宿主机 `lkernel` 回归测试脚本 |
+| [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、双架构 `.so` 与 APK 打包签名 |
+
+---
+
+## 性能实测
+
+### `lkernel` vs `proot` vs `native chroot`
+
+测试设备：**OPD2413**（`SM8750P` / Android 16 / Linux `6.6.118` / `aarch64` / SELinux Enforcing），通过 `adb shell` 单次未锁频运行。四组共享同一份 `archarm` rootfs，对比 Termux `proot 5.1.107.105`：
+
+| 测试项 | `native chroot` | **`lkernel`** | `proot` (seccomp) | `proot` (no-seccomp) | `lkernel` vs `proot(seccomp)` | `lkernel` vs 原生 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `getpid` × 200k | 36.4 ms | **38.0 ms** | 45.8 ms | 35,798.7 ms | **1.2×** | 1.04× |
+| `pipe` r/w × 100k | 51.5 ms | **42.4 ms** | 52.9 ms | 37,236.7 ms | **1.2×** | 0.82×\* |
+| `access` × 20k | 13.0 ms | **112.3 ms** | 3,092.2 ms | 4,738.7 ms | **27.5×** | 8.6× |
+| `open+close` × 10k | 16.0 ms | **73.9 ms** | 1,610.1 ms | 4,587.1 ms | **21.8×** | 4.6× |
+| `/bin/true` 启动 × 200 | 410.6 ms | **613.7 ms** | 1,139.2 ms | 3,090.4 ms | **1.86×** | 1.49× |
+| `git status`（500 文件）× 20 | 212.9 ms | **304.5 ms** | 3,850.1 ms | 3,477.8 ms | **12.6×** | 1.43× |
+| `gcc -O2` × 5 | 4,450.5 ms | **4,536.2 ms** | 6,318.0 ms | 8,663.0 ms | **1.39×** | **1.02×** |
+| `python3` 启动导入 × 10 | 406.8 ms | **371.1 ms** | 1,471.7 ms | 3,555.7 ms | **3.97×** | 0.91×\* |
+
+\* 略快于 `native chroot` 为单次未锁频场景下的移动 SoC 调频与页缓存波动。
+
+### GPU 硬件加速（Adreno 830 / Turnip + Zink）
+
+同机实测（**OPD2413** / Adreno 830 / Android 16 / Turnip `v27.0.0-20261215-A8xx` / Mesa `26.3.1`）：
+
+- `vkcube --wsi wayland`（UBWC + 异步 `sync_fd`）：稳态帧间隔 `8.3 ms`（`120.0 Hz`）。
+- `glmark2-wayland -b terrain --size 1920x1080`：**51 FPS**（`wl_shm` 读回）→ **113 FPS**（线性同步 Kopper）→ **310 FPS**（UBWC + 异步 `sync_fd`）；`glmark2-es2-wayland`：**268 FPS**。
+
+该设备上已验证的桌面应用包括 `kitty`、`foot`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
+
+---
+
+## 使用说明
+
+### 系统要求
+
+- Android 8.0 及以上（`minSdk=26`，`targetSdk=35`），支持 `arm64-v8a` 或 `x86_64`。
+- `ASurfaceControl` 图层呈现（`wl_subsurface` 与 `dmabuf` GPU 硬件加速）需要 Android 10 及以上（API 29+）。
+
+### Android 12+ 子进程（幽灵进程）限制
+
+Android 12+ 默认限制后台子进程数为 32（`max_phantom_processes=32`），`liblkernel.so` 派生的子进程会计入其中，并发编译或多进程场景下可能被 `SIGKILL`。
+
+可在系统**开发者选项 → 停用子进程限制**中关闭，或通过 ADB 执行：
+
+```bash
+adb shell "settings put global settings_enable_monitor_phantom_procs false"
+```
+
+### 高通 Adreno GPU 加速（Turnip + Zink）
+
+普通 Android 应用无法访问 `/dev/dri/renderD128`，但可直接读写 `/dev/kgsl-3d0`。由于系统自带的 Adreno Vulkan 驱动通常未暴露 `VK_EXT_external_memory_dma_buf`，Oronix 采用**双侧 Mesa Turnip** 方案（宿主侧 Bionic + 客体侧 glibc），且不在 APK 中内置第三方驱动：
+
+1. 进入 **设置 → 宿主 Turnip 驱动（Android）** 与 **客体 Turnip 驱动（共享）**（或单实例 Turnip 设置）；Adreno 设备首次进入时也会显示引导提示。
+2. 可直接从 [The412Banner/Banners-Turnip](https://github.com/The412Banner/Banners-Turnip/releases) 在线拉取（支持按 GPU/SoC 推荐变体、双侧一键同步、HTTP 代理与 GitHub 镜像前缀），或通过系统文件选择器导入本地 `.so` / `.zip` 文件；导入时会校验 `aarch64` `ET_DYN` 并防止 Bionic/glibc 混选。
+3. 更新或移除客体 Turnip 后，在实例菜单执行**「更新/修复图形底座」**，`flake.nix` 会自动通过 `autoPatchelfHook` 修补依赖并合并至 `/run/opengl-driver`。
+4. 宿主 Turnip 加载带有持久化熔断保护：若初始化失败或原生崩溃，下次启动自动停用并回退到 `wl_shm` 软渲染。
+
+检测到 Vulkan ICD 后默认启用 Zink（OpenGL over Vulkan），可在全局或实例设置中关闭以排查兼容问题。非 Adreno 设备会自动使用 `wl_shm` 软渲染。
+
+Nix 实例内快速验证 GPU：
+
+```bash
+nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
+  sh -c 'eglinfo -p wayland -B && glmark2-wayland --size 1920x1080'
+```
+
+### 独立 CLI 用法（Linux 宿主机）
+
+`lkernel` 也可在常规 `x86_64` / `aarch64` Linux 上单独编译运行：
+
+```bash
+./lkernel [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+```
+
+示例：
+
+```bash
+./lkernel -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
+```
+
+---
+
+## 从源码构建
+
+### 环境要求
+
+- **仅构建/测试宿主 `lkernel`**：`gcc`（支持 `-static-pie`）、`readelf`（binutils）、`make`；`make test` 当前要求 `x86_64` glibc 宿主机（存在 `javac`/`java` 11+ 时同时运行 Java 单测）。
+- **构建双架构 Android APK**：
+  - JDK 21（或 JDK 11+，编译目标 `--release 11`）
+  - Android SDK：`build-tools`（`aapt2`、`d8`、`zipalign`、`apksigner`）、`platforms/android-*/android.jar`
+  - Android NDK Clang（`aarch64-linux-android26-clang`、`x86_64-linux-android26-clang`）
+
+### 构建命令
+
+[Makefile](Makefile) 会优先自动探测 `/nix/store` 下的 SDK 与 JDK；在非 Nix Linux 上通过环境变量显式指定即可：
+
+```bash
+# 1. 编译宿主 lkernel 并运行回归测试与 Java 单测
+make test
+
+# 2. 仅编译双架构 Android 原生二进制（build/jni/{arm64-v8a,x86_64}/*.so）
+make android-bins
+
+# 3. 打包并签名双架构 APK（产物：build/oronix.apk）
+make apk \
+  ANDROID_SDK_ROOT=/path/to/android-sdk \
+  JAVA_HOME=/path/to/jdk-21 \
+  NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+
+# 可选覆写参数：
+#   BUILD_TOOLS=... ANDROID_JAR=...
+#   KEYSTORE_PROPERTIES=path/to/keystore.properties
+#   （或 KEYSTORE=... KEY_ALIAS=... KEYSTORE_PASS=... KEY_PASS=...）
+#   未指定时优先读取根目录 keystore.properties，否则自动生成 ~/.android/debug.keystore
+
+# 4. 安装到设备
+adb install -r build/oronix.apk
+
+# 5. 清理构建产物
+make clean
+```
+
+---
+
+## 安全与兼容性说明
+
+在 **设置 → 兼容性与安全** 中提供两个默认开启的独立开关（均支持按实例或按单个应用关闭/覆盖）：
+
+1. **禁用 Glycin 图片沙盒（`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）**
+   - `gdk-pixbuf2 2.44+` 通过 `glycin` 调用 `bwrap` 解码图标与图片；免 Root Android 的 SELinux 禁止读取 `/proc/sys/kernel/overflowuid` 且禁用 `CLONE_NEWUSER`，会导致 GTK4/Firefox 图标加载失败。关闭后解码器仍在独立子进程中运行。
+2. **禁用浏览器 / Electron 内置沙盒（`--no-sandbox`、`ELECTRON_DISABLE_SANDBOX=1`、`MOZ_DISABLE_*_SANDBOX=1`）**
+   - `lkernel` 与客体共享进程级 `seccomp` 过滤器与唯一 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与其冲突并导致子进程崩溃。
+   - **安全影响**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法获取 Root 或读取其他应用私有数据），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.oronix` 应用的数据权限**（包括所有实例的 rootfs、SSH/Git 凭据与 Wayland 剪贴板）。
+   - **建议**：开启该开关时，不要授予「全部文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），或收紧实例的绑定挂载（如填 `# none` 或仅挂载单个工作目录）；日常浏览不可信网页请优先使用 Android 原生浏览器。
+
+---
+
+## 已知限制
+
+- **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。`vulkaninfo` 会因主动启用 `VK_KHR_display` 被 Turnip KGSL 拒绝。
+- **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
+- **`lkernel` 运行时**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
+- **Wayland / X11 GUI**：
+  - 暂不支持拖放（`start_drag` 立即取消）、`primary_selection` 以及触控模拟滚轮惯性/捏合缩放。
+  - X11 中文/Unicode 输入仅在手动弹出软键盘提交时生效（无自动弹出与行内 preedit，每批切换 keymap 约 50 ms 同步）。
+  - `xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
+  - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
+- **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
+- **Nix 与打包**：`*-fhs` / `*-fhsenv` 包无法使用 `bubblewrap`/`CLONE_NEWUSER`（商店会提示并在索引存在时提供普通版改选）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
+- **测试与 CI**：`test.sh` 当前仅覆盖 `x86_64` glibc 宿主机，暂未配置 GitHub Actions 自动构建。
+
+---
+
+## 许可证
+
+[MIT](LICENSE)
