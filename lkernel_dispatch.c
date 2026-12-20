@@ -924,16 +924,28 @@ static struct k_timespec proc_boottime(void) {
     return ts;
 }
 
+static int synth_proc_kind(const char *hpath) {
+    if (c_strncmp(hpath, "/proc/", 6) != 0) return 0;
+    const char *p = hpath + 6;
+    if (c_strcmp(p, "stat") == 0) return 1;
+    if (c_strcmp(p, "uptime") == 0) return 2;
+    if (c_strcmp(p, "loadavg") == 0) return 3;
+    if (c_strcmp(p, "vmstat") == 0) return 4;
+    if (c_strcmp(p, "net/dev") == 0) return 5;
+    if (c_strcmp(p, "version") == 0) return 6;
+    if (c_strcmp(p, "bus/pci/devices") == 0) return 7;
+    if (c_strcmp(p, "diskstats") == 0) return 8;
+    return 0;
+}
+
 /* shortcut: triggered only on -EACCES (e.g. Android SELinux untrusted_app); fills /proc/stat idle ticks
    from CLOCK_BOOTTIME (USER_HZ=100) since real system-wide CPU jiffies are unavailable without root. */
 static long synth_proc_fd(const char *hpath, long flags) {
-    int kind = 0;
-    if (c_strcmp(hpath, "/proc/stat") == 0) kind = 1;
-    else if (c_strcmp(hpath, "/proc/uptime") == 0) kind = 2;
-    else if (c_strcmp(hpath, "/proc/loadavg") == 0) kind = 3;
-    else if (c_strcmp(hpath, "/proc/vmstat") == 0) kind = 4;
-    else if (c_strcmp(hpath, "/proc/net/dev") == 0) kind = 5;
-    else return -EACCES;
+    int kind = synth_proc_kind(hpath);
+    if (kind == 0) return -EACCES;
+    if (kind >= 7) {
+        return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
+    }
 
     int fd = (int)sc2(__NR_memfd_create, (long)"oronix-proc", (flags & O_CLOEXEC) ? K_MFD_CLOEXEC : 0);
     if (fd < 0) return -EACCES;
@@ -970,6 +982,19 @@ static long synth_proc_fd(const char *hpath, long flags) {
     } else if (kind == 5) {
         pb_str(&pb, "Inter-|   Receive                                                |  Transmit\n"
                     " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n");
+    } else if (kind == 6) {
+        struct new_utsname u;
+        memset(&u, 0, sizeof(u));
+        if (sc1(__NR_uname, (long)&u) == 0 && u.sysname[0] && u.release[0]) {
+            u.sysname[sizeof(u.sysname) - 1] = '\0';
+            u.release[sizeof(u.release) - 1] = '\0';
+            u.version[sizeof(u.version) - 1] = '\0';
+            pb_str(&pb, u.sysname); pb_str(&pb, " version "); pb_str(&pb, u.release);
+            pb_str(&pb, " (oronix@android) "); pb_str(&pb, u.version[0] ? u.version : "#1 SMP");
+            pb_str(&pb, "\n");
+        } else {
+            pb_str(&pb, "Linux version 6.6.0 (oronix@android) #1 SMP\n");
+        }
     }
     pb_flush(&pb);
     (void)sc3(__NR_lseek, fd, 0, 0);
@@ -989,9 +1014,42 @@ static long open_empty_sys_dir(long flags) {
     return fd >= 0 ? fd : -EACCES;
 }
 
-static inline long mask_sys_eacces(const char *hpath, long ret) {
+static long host_stat_fallback(const char *hpath, long ret, void *buf) {
+    if (ret != -EACCES) return ret;
     /* shortcut: map -EACCES on /sys/... stat to -ENOENT so std::filesystem::exists() returns false instead of throwing (btop Net::). */
-    return (ret == -EACCES && c_strncmp(hpath, "/sys/", 5) == 0) ? -ENOENT : ret;
+    if (c_strncmp(hpath, "/sys/", 5) == 0) return -ENOENT;
+    int kind = synth_proc_kind(hpath);
+    if (kind == 0) return ret;
+    if (!buf) return -EFAULT;
+    struct stat *st = (struct stat *)buf;
+    memset(st, 0, sizeof(*st));
+    st->st_ino = 0xF0000000UL + (unsigned long)kind;
+    st->st_nlink = 1;
+    st->st_mode = S_IFREG | 0444;
+    st->st_blksize = 1024;
+    return 0;
+}
+
+static long host_statx_fallback(const char *hpath, long ret, void *buf) {
+    if (ret != -EACCES) return ret;
+    if (c_strncmp(hpath, "/sys/", 5) == 0) return -ENOENT;
+    int kind = synth_proc_kind(hpath);
+    if (kind == 0) return ret;
+    if (!buf) return -EFAULT;
+    struct statx *stx = (struct statx *)buf;
+    memset(stx, 0, sizeof(*stx));
+    stx->stx_mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID | STATX_GID |
+                    STATX_INO | STATX_SIZE | STATX_BLOCKS;
+    stx->stx_blksize = 1024;
+    stx->stx_nlink = 1;
+    stx->stx_mode = S_IFREG | 0444;
+    stx->stx_ino = 0xF0000000ULL + (unsigned long long)kind;
+    return 0;
+}
+
+static inline long host_access_fallback(const char *hpath, long mode, long ret) {
+    if (ret == -EACCES && (mode & ~((long)R_OK)) == 0 && synth_proc_kind(hpath) > 0) return 0;
+    return ret;
 }
 
 static long host_open_with_proc_fallback(const char *hpath, long flags, long mode) {
@@ -1004,12 +1062,10 @@ static long host_open_with_proc_fallback(const char *hpath, long flags, long mod
             }
             return r;
         }
-        /* Android SELinux denies /proc/self/ns (Nix saveMountNamespace), /proc/bus/pci/devices (libpci),
-           and /proc/diskstats, as well as global /proc/{stat,uptime,loadavg,vmstat,net/dev} (htop/btop). */
+        /* Android SELinux denies /proc/self/ns (Nix saveMountNamespace), /proc/version (LibreOffice),
+           /proc/bus/pci/devices (libpci), /proc/diskstats, and /proc/{stat,uptime,loadavg,vmstat,net/dev} (htop/btop). */
         if (c_strncmp(hpath, "/proc/self/ns/", 14) == 0 ||
-            c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0 ||
-            c_strcmp(hpath, "/proc/bus/pci/devices") == 0 ||
-            c_strcmp(hpath, "/proc/diskstats") == 0) {
+            c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0) {
             return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
         }
         return synth_proc_fd(hpath, flags);
@@ -1107,7 +1163,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 #ifdef __NR_stat
     case __NR_stat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0));
+        ret = rc < 0 ? rc : host_stat_fallback(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0), (void *)a2);
         if (ret == 0) patch_fake_stat((void *)a2);
         break;
     }
@@ -1115,7 +1171,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 #ifdef __NR_lstat
     case __NR_lstat: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_EXIST, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW));
+        ret = rc < 0 ? rc : host_stat_fallback(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW), (void *)a2);
         if (ret == 0) patch_fake_stat((void *)a2);
         break;
     }
@@ -1130,7 +1186,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         } else {
             int rflags = (!(a4 & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
             int rc = resolve_guest_path((int)a1, (const char *)a2, rflags, p1, sizeof(p1), NULL, 0);
-            ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a3, a4));
+            ret = rc < 0 ? rc : host_stat_fallback(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a3, a4), (void *)a3);
         }
         if (ret == 0) patch_fake_stat((void *)a3);
         break;
@@ -1141,7 +1197,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         } else {
             int rflags = (!(a3 & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
             int rc = resolve_guest_path((int)a1, (const char *)a2, rflags, p1, sizeof(p1), NULL, 0);
-            ret = rc < 0 ? rc : mask_sys_eacces(p1, sc5(__NR_statx, AT_FDCWD, (long)p1, a3, a4, a5));
+            ret = rc < 0 ? rc : host_statx_fallback(p1, sc5(__NR_statx, AT_FDCWD, (long)p1, a3, a4, a5), (void *)a5);
         }
         if (ret == 0) patch_fake_statx((void *)a5);
         break;
@@ -1149,20 +1205,20 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 #ifdef __NR_access
     case __NR_access: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a2);
+        ret = rc < 0 ? rc : host_access_fallback(p1, a2, sc3(__NR_faccessat, AT_FDCWD, (long)p1, a2));
         break;
     }
 #endif
     case __NR_faccessat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
-        ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3);
+        ret = rc < 0 ? rc : host_access_fallback(p1, a3, sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3));
         break;
     }
     case __NR_faccessat2: {
         int rflags = (!(a4 & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
         int rc = resolve_guest_path((int)a1, (const char *)a2, rflags, p1, sizeof(p1), NULL, 0);
         /* Android Zygote seccomp blocks faccessat2 (439); forward via faccessat */
-        ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3);
+        ret = rc < 0 ? rc : host_access_fallback(p1, a3, sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3));
         break;
     }
 

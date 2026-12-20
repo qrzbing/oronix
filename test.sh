@@ -60,6 +60,7 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <ucontext.h>
@@ -244,6 +245,36 @@ int main(int argc, char **argv) {
         assert(syscall(SYS_mkdirat, AT_FDCWD, "/tmp/should_fail", 0755) == -1 && errno == EACCES);
         assert(syscall(SYS_fchmod, -1, 0600) == -1 && errno == EPERM);
         printf("POST_EXEC_SECCOMP_OK\n");
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--proc-fallback") == 0) {
+        struct utsname u;
+        assert(uname(&u) == 0);
+        int fd = open("/proc/version", O_RDONLY);
+        assert(fd >= 0);
+        char vbuf[256] = {0};
+        ssize_t n = read(fd, vbuf, sizeof(vbuf) - 1);
+        close(fd);
+        assert(n > 0 && strstr(vbuf, " version ") != NULL && strstr(vbuf, u.release) != NULL);
+        assert(open("/proc/version", O_WRONLY) == -1 && errno == EACCES);
+        assert(access("/proc/version", R_OK) == 0);
+        assert(access("/proc/version", W_OK) == -1 && errno == EACCES);
+
+        struct stat st;
+        assert(stat("/proc/bus/pci/devices", &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0444 && st.st_ino != 0);
+        assert(lstat("/proc/bus/pci/devices", &st) == 0 && S_ISREG(st.st_mode));
+        struct statx stx;
+        assert(statx(AT_FDCWD, "/proc/bus/pci/devices", 0, STATX_BASIC_STATS, &stx) == 0 &&
+               S_ISREG(stx.stx_mode) && (stx.stx_mode & 0777) == 0444 && stx.stx_ino != 0);
+        assert(access("/proc/bus/pci/devices", F_OK) == 0);
+        assert(access("/proc/bus/pci/devices", R_OK) == 0);
+        assert(access("/proc/bus/pci/devices", W_OK) == -1 && errno == EACCES);
+        fd = open("/proc/bus/pci/devices", O_RDONLY);
+        assert(fd >= 0 && read(fd, vbuf, 1) == 0);
+        close(fd);
+        assert(stat("/proc/bus/nope", &st) == -1 && errno == EACCES);
+        printf("PROC_FALLBACK_OK\n");
         return 0;
     }
 
@@ -898,4 +929,54 @@ touch "$ROOT/opt/fake-chr/libcef.so"
 assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
 assert_args "BAD_INTERP_ENOENT_OK" "$(./lkernel "$ROOT" /bin/guest_check --bad-interp)" "missing PT_INTERP returns ENOENT"
 assert_args "$("$ROOT/usr/bin/guest_check" --auxv)" "$(./lkernel "$ROOT" /bin/guest_check --auxv)" "forwards AT_HWCAP/AT_HWCAP2/AT_CLKTCK"
-echo "TEST_SUITE_OK ($OUT, $BOUT)"
+
+cat > "$ROOT/tmp/proc_eacces_wrap.c" <<'EOF'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int wr(const char *p, const char *s) {
+    int fd = open(p, O_WRONLY);
+    if (fd < 0) return -1;
+    ssize_t n = write(fd, s, strlen(s));
+    close(fd);
+    return n == (ssize_t)strlen(s) ? 0 : -1;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) return 2;
+    uid_t uid = getuid();
+    gid_t gid = getgid();
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) {
+        if (errno == EPERM || errno == EACCES) { printf("SKIP\n"); return 0; }
+        return 3;
+    }
+    char umap[64], gmap[64];
+    snprintf(umap, sizeof(umap), "1000 %u 1\n", (unsigned)uid);
+    snprintf(gmap, sizeof(gmap), "1000 %u 1\n", (unsigned)gid);
+    if (wr("/proc/self/setgroups", "deny") != 0 || wr("/proc/self/uid_map", umap) != 0 || wr("/proc/self/gid_map", gmap) != 0) {
+        printf("SKIP\n");
+        return 0;
+    }
+    if (mount(argv[1], "/proc/version", NULL, MS_BIND, NULL) != 0 ||
+        mount(argv[2], "/proc/bus", NULL, MS_BIND, NULL) != 0) {
+        printf("SKIP\n");
+        return 0;
+    }
+    execv(argv[3], &argv[3]);
+    return 127;
+}
+EOF
+gcc -O2 "$ROOT/tmp/proc_eacces_wrap.c" -o "$ROOT/tmp/proc_eacces_wrap"
+touch "$ROOT/tmp/deny_file" && chmod 000 "$ROOT/tmp/deny_file"
+mkdir -p "$ROOT/tmp/deny_dir" && chmod 000 "$ROOT/tmp/deny_dir"
+POUT="$("$ROOT/tmp/proc_eacces_wrap" "$ROOT/tmp/deny_file" "$ROOT/tmp/deny_dir" ./lkernel "$ROOT" /bin/guest_check --proc-fallback)"
+chmod 700 "$ROOT/tmp/deny_dir" "$ROOT/tmp/deny_file"
+[ "$POUT" = "PROC_FALLBACK_OK" ] || [ "$POUT" = "SKIP" ] || { echo "FAIL (proc fallback): got '$POUT'"; exit 1; }
+echo "TEST_SUITE_OK ($OUT, $BOUT, $POUT)"

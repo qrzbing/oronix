@@ -36,6 +36,7 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #include <linux/sem.h>
 #include <linux/shm.h>
 #include <linux/stat.h>
+#include <linux/utsname.h>
 #include <asm/ipcbuf.h>
 #include <asm/sembuf.h>
 #include <asm/shmbuf.h>
@@ -131,6 +132,9 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #endif
 #ifndef O_PATH
 #define O_PATH 010000000
+#endif
+#ifndef R_OK
+#define R_OK 4
 #endif
 #ifndef SYS_seccomp
 #define SYS_seccomp __NR_seccomp
