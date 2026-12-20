@@ -21,6 +21,7 @@ final class Instance {
         String orientation = ""; /* "" | landscape | portrait */
         String imeMode = "";     /* "" = inherit global | resize | overlay */
         boolean disableAutoIme;
+        String backMode = "";    /* "" = inherit global | esc | nav_back | background | double_close | ignore */
         String recipe = "";      /* "" = auto | none | electron | firefox | zed | x11 */
         boolean hidden;
 
@@ -31,6 +32,7 @@ final class Instance {
                 && scale120 <= 0 && (orientation == null || orientation.isEmpty())
                 && (imeMode == null || imeMode.isEmpty())
                 && !disableAutoIme
+                && (backMode == null || backMode.isEmpty())
                 && (recipe == null || recipe.isEmpty())
                 && !hidden;
         }
@@ -45,6 +47,7 @@ final class Instance {
             if (orientation != null && !orientation.isEmpty()) o.put("orientation", orientation);
             if (imeMode != null && !imeMode.isEmpty()) o.put("imeMode", imeMode);
             if (disableAutoIme) o.put("disableAutoIme", true);
+            if (backMode != null && !backMode.isEmpty()) o.put("backMode", backMode);
             if (recipe != null && !recipe.isEmpty()) o.put("recipe", recipe);
             if (hidden) o.put("hidden", true);
             return o;
@@ -60,6 +63,7 @@ final class Instance {
             ov.orientation = DesktopLogic.normalizeOrientation(o.optString("orientation", ""));
             ov.imeMode = DesktopLogic.normalizeImeModeOverride(o.optString("imeMode", ""));
             ov.disableAutoIme = o.optBoolean("disableAutoIme", false);
+            ov.backMode = DesktopLogic.normalizeBackModeOverride(o.optString("backMode", ""));
             ov.recipe = DesktopLogic.normalizeRecipeOverride(o.optString("recipe", ""));
             ov.hidden = o.optBoolean("hidden", false);
             return ov;
@@ -195,6 +199,11 @@ final class Instance {
     boolean isAppAutoImeDisabled(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
         return ov != null && ov.disableAutoIme;
+    }
+
+    String effectiveAppBackModeOverride(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null ? DesktopLogic.normalizeBackModeOverride(ov.backMode) : "";
     }
 
     int effectiveAppRecipe(String appKey, int detectedRecipe) {

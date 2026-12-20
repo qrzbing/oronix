@@ -66,6 +66,7 @@ final class Distro {
     static final String KEY_STATUS_BAR_MODE = "wayland_status_bar";
     static final String KEY_CUTOUT_MAX_DP = "wayland_cutout_max_dp";
     static final String KEY_IME_MODE = "wayland_ime_mode";
+    static final String KEY_BACK_MODE = "wayland_back_mode";
     static final String KEY_TURNIP_HINT_DISMISSED = "turnip_hint_dismissed";
 
     static final String ID_NIX = "nix";
@@ -233,6 +234,9 @@ final class Distro {
     static String getImeMode(Context ctx) {
         return DesktopLogic.normalizeImeMode(prefs(ctx).getString(KEY_IME_MODE, DesktopLogic.IME_MODE_RESIZE));
     }
+    static String getBackMode(Context ctx) {
+        return DesktopLogic.normalizeBackMode(prefs(ctx).getString(KEY_BACK_MODE, DesktopLogic.BACK_MODE_ESC));
+    }
     static boolean isTurnipHintDismissed(Context ctx) {
         return prefs(ctx).getBoolean(KEY_TURNIP_HINT_DISMISSED, false);
     }
@@ -261,6 +265,9 @@ final class Distro {
     }
     static void setImeMode(Context ctx, String v) {
         prefs(ctx).edit().putString(KEY_IME_MODE, DesktopLogic.normalizeImeMode(v)).apply();
+    }
+    static void setBackMode(Context ctx, String v) {
+        prefs(ctx).edit().putString(KEY_BACK_MODE, DesktopLogic.normalizeBackMode(v)).apply();
     }
     static void setTurnipHintDismissed(Context ctx, boolean v) {
         prefs(ctx).edit().putBoolean(KEY_TURNIP_HINT_DISMISSED, v).apply();
@@ -491,6 +498,15 @@ final class Distro {
 
     static String imeModeLabel(String mode) {
         return DesktopLogic.isImeOverlay(DesktopLogic.normalizeImeMode(mode)) ? "悬浮覆盖" : "压缩窗口";
+    }
+
+    static String backModeLabel(String mode) {
+        String m = DesktopLogic.normalizeBackMode(mode);
+        if (DesktopLogic.BACK_MODE_NAV_BACK.equals(m)) return "页面后退 (XF86Back)";
+        if (DesktopLogic.BACK_MODE_BACKGROUND.equals(m)) return "退回后台";
+        if (DesktopLogic.BACK_MODE_DOUBLE_CLOSE.equals(m)) return "双击关闭窗口";
+        if (DesktopLogic.BACK_MODE_IGNORE.equals(m)) return "仅关菜单 / 忽略";
+        return "发送 Esc";
     }
 
     static String deviceAbi() {

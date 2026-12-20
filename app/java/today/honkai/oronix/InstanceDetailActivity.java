@@ -724,6 +724,7 @@ public final class InstanceDetailActivity extends Activity {
 
         Spinner imeModeSpin = null;
         Spinner autoImeSpin = null;
+        Spinner backModeSpin = null;
         if (!app.terminal) {
             box.addView(fieldLabel("软键盘布局（Wayland 窗口）"));
             imeModeSpin = imeModeSpinner(cur.imeMode);
@@ -732,6 +733,10 @@ public final class InstanceDetailActivity extends Activity {
             box.addView(fieldLabel("自动弹出软键盘"));
             autoImeSpin = autoImeSpinner(cur.disableAutoIme);
             box.addView(autoImeSpin);
+
+            box.addView(fieldLabel("返回键行为（Wayland 窗口）"));
+            backModeSpin = backModeSpinner(cur.backMode);
+            box.addView(backModeSpin);
         }
 
         box.addView(fieldLabel("附加启动参数"));
@@ -766,6 +771,7 @@ public final class InstanceDetailActivity extends Activity {
         Spinner finalRecipeSpin = recipeSpin;
         Spinner finalImeModeSpin = imeModeSpin;
         Spinner finalAutoImeSpin = autoImeSpin;
+        Spinner finalBackModeSpin = backModeSpin;
         new AlertDialog.Builder(this)
             .setTitle(app.name)
             .setView(sv)
@@ -775,6 +781,7 @@ public final class InstanceDetailActivity extends Activity {
                 base.orientation = orientationValue(orientSpin.getSelectedItemPosition());
                 if (finalImeModeSpin != null) base.imeMode = imeModeValue(finalImeModeSpin.getSelectedItemPosition());
                 if (finalAutoImeSpin != null) base.disableAutoIme = finalAutoImeSpin.getSelectedItemPosition() == 1;
+                if (finalBackModeSpin != null) base.backMode = backModeValue(finalBackModeSpin.getSelectedItemPosition());
                 base.extraArgs = argsEt.getText().toString().trim();
                 base.extraEnv = envEt.getText().toString();
                 base.compatGlycin = triValue(gSpin.getSelectedItemPosition());
@@ -1245,6 +1252,31 @@ public final class InstanceDetailActivity extends Activity {
     private Spinner autoImeSpinner(boolean disableAutoIme) {
         String[] opts = { "开启（跟随应用输入焦点，默认）", "关闭（仅手动点击悬浮键盘按钮）" };
         return makeSpinner(opts, disableAutoIme ? 1 : 0);
+    }
+
+    private static final String[] BACK_MODE_KEYS = {
+        "", DesktopLogic.BACK_MODE_ESC, DesktopLogic.BACK_MODE_NAV_BACK,
+        DesktopLogic.BACK_MODE_BACKGROUND, DesktopLogic.BACK_MODE_DOUBLE_CLOSE, DesktopLogic.BACK_MODE_IGNORE
+    };
+
+    private Spinner backModeSpinner(String cur) {
+        String[] opts = {
+            "跟随全局（当前" + Distro.backModeLabel(Distro.getBackMode(this)) + "）",
+            "发送 Esc（取消 / 退出浮层）",
+            "页面后退（XF86Back）",
+            "退回后台（保留窗口运行）",
+            "双击关闭窗口",
+            "仅关菜单 / 忽略（防误触）"
+        };
+        int sel = 0;
+        for (int i = 1; i < BACK_MODE_KEYS.length; i++) {
+            if (BACK_MODE_KEYS[i].equals(cur)) { sel = i; break; }
+        }
+        return makeSpinner(opts, sel);
+    }
+
+    private static String backModeValue(int pos) {
+        return (pos >= 0 && pos < BACK_MODE_KEYS.length) ? BACK_MODE_KEYS[pos] : "";
     }
 
     private static final String[] RECIPE_KEYS = {

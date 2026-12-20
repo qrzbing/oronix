@@ -813,6 +813,11 @@ final class DesktopLogic {
     static final String STATUS_BAR_HIDE = "hide";
     static final String IME_MODE_RESIZE = "resize";
     static final String IME_MODE_OVERLAY = "overlay";
+    static final String BACK_MODE_ESC = "esc";
+    static final String BACK_MODE_NAV_BACK = "nav_back";
+    static final String BACK_MODE_BACKGROUND = "background";
+    static final String BACK_MODE_DOUBLE_CLOSE = "double_close";
+    static final String BACK_MODE_IGNORE = "ignore";
     static final int CUTOUT_IGNORE_ALL = -1;
     static final int CUTOUT_MAX_DP_LIMIT = 200;
 
@@ -833,6 +838,28 @@ final class DesktopLogic {
 
     static boolean isImeOverlay(String mode) {
         return IME_MODE_OVERLAY.equals(mode);
+    }
+
+    static String normalizeBackMode(String v) {
+        if (BACK_MODE_NAV_BACK.equals(v)) return BACK_MODE_NAV_BACK;
+        if (BACK_MODE_BACKGROUND.equals(v)) return BACK_MODE_BACKGROUND;
+        if (BACK_MODE_DOUBLE_CLOSE.equals(v)) return BACK_MODE_DOUBLE_CLOSE;
+        if (BACK_MODE_IGNORE.equals(v)) return BACK_MODE_IGNORE;
+        return BACK_MODE_ESC;
+    }
+
+    static String normalizeBackModeOverride(String v) {
+        if (BACK_MODE_ESC.equals(v)) return BACK_MODE_ESC;
+        if (BACK_MODE_NAV_BACK.equals(v)) return BACK_MODE_NAV_BACK;
+        if (BACK_MODE_BACKGROUND.equals(v)) return BACK_MODE_BACKGROUND;
+        if (BACK_MODE_DOUBLE_CLOSE.equals(v)) return BACK_MODE_DOUBLE_CLOSE;
+        if (BACK_MODE_IGNORE.equals(v)) return BACK_MODE_IGNORE;
+        return "";
+    }
+
+    static String resolveBackMode(String globalMode, String appOverride) {
+        String ov = normalizeBackModeOverride(appOverride);
+        return !ov.isEmpty() ? ov : normalizeBackMode(globalMode);
     }
 
     /**

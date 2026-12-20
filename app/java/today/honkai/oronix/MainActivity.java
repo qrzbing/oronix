@@ -476,6 +476,10 @@ public final class MainActivity extends Activity {
         appCard.addView(UiKit.settingsRow(this, p, "窗口软键盘模式",
             "软键盘弹出时压缩 Linux 窗口，或悬浮覆盖在画面上方（可在单个应用中覆盖）",
             valueChevron(Distro.imeModeLabel(Distro.getImeMode(this))), v -> pickImeMode()));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        appCard.addView(UiKit.settingsRow(this, p, "窗口返回行为",
+            "Linux 图形窗口中触发系统返回时的动作（优先关闭弹出菜单，可在单个应用中覆盖）",
+            valueChevron(Distro.backModeLabel(Distro.getBackMode(this))), v -> pickBackMode()));
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         alp.topMargin = dp(4);
@@ -779,6 +783,35 @@ public final class MainActivity extends Activity {
             .setSingleChoiceItems(names, sel, (d, which) -> {
                 Distro.setImeMode(this, keys[which]);
                 WaylandServer.refreshDisplaySettings();
+                d.dismiss();
+                renderCurrentTab();
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void pickBackMode() {
+        String[] keys = {
+            DesktopLogic.BACK_MODE_ESC,
+            DesktopLogic.BACK_MODE_NAV_BACK,
+            DesktopLogic.BACK_MODE_BACKGROUND,
+            DesktopLogic.BACK_MODE_DOUBLE_CLOSE,
+            DesktopLogic.BACK_MODE_IGNORE
+        };
+        String[] names = {
+            "发送 Esc（取消 / 退出浮层或游戏菜单，默认）",
+            "页面后退（XF86Back，适合浏览器 / 文件管理器）",
+            "退回后台（保留窗口运行）",
+            "双击关闭窗口（子窗口单击关闭）",
+            "仅关菜单 / 忽略（防绘画或游戏边缘误滑）"
+        };
+        String cur = Distro.getBackMode(this);
+        int sel = 0;
+        for (int i = 0; i < keys.length; i++) if (keys[i].equals(cur)) { sel = i; break; }
+        new AlertDialog.Builder(this)
+            .setTitle("窗口返回行为")
+            .setSingleChoiceItems(names, sel, (d, which) -> {
+                Distro.setBackMode(this, keys[which]);
                 d.dismiss();
                 renderCurrentTab();
             })

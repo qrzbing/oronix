@@ -475,6 +475,27 @@ public final class DesktopLogicTest {
         check(Math.abs(tilt[0] - 90f) < 1e-3f && Math.abs(tilt[1] + 90f) < 1e-3f,
             "flat 90 deg tilt clamped cleanly: " + tilt[0] + "," + tilt[1]);
 
+        /* 16. Wayland back navigation mode helpers */
+        check("esc".equals(DesktopLogic.normalizeBackMode(null))
+            && "esc".equals(DesktopLogic.normalizeBackMode("bogus"))
+            && "esc".equals(DesktopLogic.normalizeBackMode("esc"))
+            && "nav_back".equals(DesktopLogic.normalizeBackMode("nav_back"))
+            && "background".equals(DesktopLogic.normalizeBackMode("background"))
+            && "double_close".equals(DesktopLogic.normalizeBackMode("double_close"))
+            && "ignore".equals(DesktopLogic.normalizeBackMode("ignore")), "normalizeBackMode");
+        check("".equals(DesktopLogic.normalizeBackModeOverride(null))
+            && "".equals(DesktopLogic.normalizeBackModeOverride("bogus"))
+            && "esc".equals(DesktopLogic.normalizeBackModeOverride("esc"))
+            && "nav_back".equals(DesktopLogic.normalizeBackModeOverride("nav_back"))
+            && "background".equals(DesktopLogic.normalizeBackModeOverride("background"))
+            && "double_close".equals(DesktopLogic.normalizeBackModeOverride("double_close"))
+            && "ignore".equals(DesktopLogic.normalizeBackModeOverride("ignore")), "normalizeBackModeOverride");
+        check("nav_back".equals(DesktopLogic.resolveBackMode("esc", "nav_back"))
+            && "esc".equals(DesktopLogic.resolveBackMode("ignore", "esc"))
+            && "background".equals(DesktopLogic.resolveBackMode("background", ""))
+            && "double_close".equals(DesktopLogic.resolveBackMode("double_close", "bogus"))
+            && "esc".equals(DesktopLogic.resolveBackMode(null, null)), "resolveBackMode");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

@@ -65,6 +65,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private static final int BTN_LEFT = 0x110;
     private static final int BTN_RIGHT = 0x111;
     private static final int BTN_MIDDLE = 0x112;
+    private static final int BTN_SIDE = 0x113;
+    private static final int BTN_EXTRA = 0x114;
+    private static final int EVDEV_ESC = 1;
+    private static final int EVDEV_BACK = 158;
+    private static final int EVDEV_FORWARD = 159;
+    private static final long DOUBLE_BACK_EXIT_MS = 2000L;
+    private static final long MOUSE_NAV_SYNTH_SUPPRESS_MS = 500L;
     private static final int AXIS_FINGER = 1;
     private static final int AXIS_STOP = 2;
     private static final int EMU_NONE = 0;
@@ -132,6 +139,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         KEYMAP.put(KeyEvent.KEYCODE_INSERT, 110); KEYMAP.put(KeyEvent.KEYCODE_FORWARD_DEL, 111);
         KEYMAP.put(KeyEvent.KEYCODE_META_LEFT, 125); KEYMAP.put(KeyEvent.KEYCODE_META_RIGHT, 126);
         KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_ENTER, 28);
+        KEYMAP.put(KeyEvent.KEYCODE_FORWARD, EVDEV_FORWARD);
     }
 
     private static final class PopupEntry {
@@ -443,8 +451,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private long doubleTapTimeoutMs = 300L;
     private float tapDownX, tapDownY;
     private long tapDownTime;
-    private boolean tapMoved, tapWasPopupOpen, backConsumed, backCbRegistered;
+    private boolean tapMoved, tapWasPopupOpen;
     private Object backCb;
+    private long lastBackCloseMs, lastMouseBackMs, lastMouseFwdMs;
     private float kbdDownRawX, kbdDownRawY, kbdStartTx, kbdStartTy;
     private boolean kbdDragging;
     /* Touch-to-pointer state for clients without wl_touch (e.g. Zed/GPUI); locked per gesture to avoid unmatched up/down. */
@@ -606,6 +615,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         syncManualImeButton();
         setContentView(root);
         applyDisplaySettings();
+        registerBackCallback();
     }
 
     @Override
@@ -776,6 +786,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         clearPendingPopupRaises();
         if (sv != null) sv.removeCallbacks(imeShowVerifyTask);
         activePopupGesture = 0;
+        lastBackCloseMs = 0L;
         if (imeManual) setManualIme(false);
         WaylandServer.setForeground(this, false);
         super.onPause();
@@ -817,7 +828,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             try { if (pe.pw.isShowing()) pe.pw.dismiss(); } catch (Throwable ignored) {}
         }
         popups.clear();
-        syncBackCallback();
+        unregisterBackCallback();
         if (vsyncScheduled) {
             Choreographer.getInstance().removeFrameCallback(frameCb);
             vsyncScheduled = false;
@@ -1323,7 +1334,6 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         pw.setClippingEnabled(true);
         PopupEntry pe = new PopupEntry(pw, x, y, Math.max(1, w), Math.max(1, h));
         popups.put(popupId, pe);
-        syncBackCallback();
         Runnable show = () -> {
             if (pe.closed || isFinishing() || isDestroyed() || sv == null || sv.getWindowToken() == null) return;
             int[] loc = new int[2];
@@ -1409,30 +1419,64 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (pe == null) return;
         pe.closed = true;
         popups.remove(popupId);
-        syncBackCallback();
         try { if (pe.pw.isShowing()) pe.pw.dismiss(); } catch (Throwable ignored) {}
     }
 
-    private void syncBackCallback() {
-        if (Build.VERSION.SDK_INT < 33 || isDestroyed()) return;
-        boolean want = winId > 0 && popups.size() > 0 && !isFinishing() && WaylandServer.hasGrabbedPopup(winId);
-        if (want == backCbRegistered) return;
-        if (want) {
-            if (backCb == null) {
-                backCb = (OnBackInvokedCallback) () -> {
-                    if (winId > 0) WaylandServer.dismissPopups(winId);
-                    syncBackCallback();
-                };
-            }
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT, (OnBackInvokedCallback) backCb);
-            backCbRegistered = true;
-        } else {
-            if (backCb != null) {
-                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCb);
-            }
-            backCbRegistered = false;
+    private void registerBackCallback() {
+        if (Build.VERSION.SDK_INT < 33 || backCb != null || winId <= 0 || isDestroyed()) return;
+        OnBackInvokedCallback cb = this::handleBackAction;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+            OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+        backCb = cb;
+    }
+
+    private void unregisterBackCallback() {
+        if (Build.VERSION.SDK_INT < 33 || backCb == null) return;
+        try {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCb);
+        } catch (Throwable ignored) {}
+        backCb = null;
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (winId > 0) {
+            handleBackAction();
+            return;
         }
+        super.onBackPressed();
+    }
+
+    private void handleBackAction() {
+        if (winId <= 0 || isFinishing() || isDestroyed()) return;
+        if (popups.size() > 0 && WaylandServer.dismissPopups(winId)) return;
+        String mode = WaylandServer.windowBackMode(this, winId);
+        if (DesktopLogic.BACK_MODE_IGNORE.equals(mode)) return;
+        if (DesktopLogic.BACK_MODE_BACKGROUND.equals(mode)) {
+            WaylandServer.moveWindowChainToBack(winId, this);
+            return;
+        }
+        if (DesktopLogic.BACK_MODE_DOUBLE_CLOSE.equals(mode)) {
+            if (WaylandServer.hasParentWindow(winId)) {
+                WaylandServer.requestClose(winId);
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (lastBackCloseMs > 0L && (now - lastBackCloseMs) <= DOUBLE_BACK_EXIT_MS) {
+                lastBackCloseMs = 0L;
+                WaylandServer.requestClose(winId);
+            } else {
+                lastBackCloseMs = now;
+                Toast.makeText(this, "再返回一次关闭窗口", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (DesktopLogic.BACK_MODE_NAV_BACK.equals(mode)) {
+            sendSyntheticKey(EVDEV_BACK);
+            return;
+        }
+        sendSyntheticKey(EVDEV_ESC);
     }
 
     private void syncMouseButtons(int popupId, int t, int state, float x, float y) {
@@ -1446,6 +1490,14 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
         if ((diff & MotionEvent.BUTTON_TERTIARY) != 0) {
             WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_TERTIARY) != 0 ? 1 : 2, t, x, y, BTN_MIDDLE);
+        }
+        if ((diff & MotionEvent.BUTTON_BACK) != 0) {
+            lastMouseBackMs = SystemClock.uptimeMillis();
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_BACK) != 0 ? 1 : 2, t, x, y, BTN_SIDE);
+        }
+        if ((diff & MotionEvent.BUTTON_FORWARD) != 0) {
+            lastMouseFwdMs = SystemClock.uptimeMillis();
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_FORWARD) != 0 ? 1 : 2, t, x, y, BTN_EXTRA);
         }
         lastButtonState = state;
     }
@@ -2012,17 +2064,16 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) toggleStylusEraser();
             return true;
         }
-        if (kc == KeyEvent.KEYCODE_BACK && winId > 0) {
-            if (action == KeyEvent.ACTION_DOWN) {
-                if (ev.getRepeatCount() == 0 && popups.size() > 0) {
-                    backConsumed = WaylandServer.dismissPopups(winId);
-                }
-                if (backConsumed) {
-                    syncBackCallback();
-                    return true;
-                }
-            } else if (action == KeyEvent.ACTION_UP && backConsumed) {
-                backConsumed = false;
+        if (ev.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            long now = SystemClock.uptimeMillis();
+            if (kc == KeyEvent.KEYCODE_BACK
+                && ((lastButtonState & MotionEvent.BUTTON_BACK) != 0
+                    || (now - lastMouseBackMs) < MOUSE_NAV_SYNTH_SUPPRESS_MS)) {
+                return true;
+            }
+            if (kc == KeyEvent.KEYCODE_FORWARD
+                && ((lastButtonState & MotionEvent.BUTTON_FORWARD) != 0
+                    || (now - lastMouseFwdMs) < MOUSE_NAV_SYNTH_SUPPRESS_MS)) {
                 return true;
             }
         }

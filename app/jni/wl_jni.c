@@ -320,26 +320,6 @@ Java_today_honkai_oronix_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jcl
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_oronix_WaylandServer_nativeHasGrabbedPopup(JNIEnv *env, jclass cls, jint winId) {
-    (void)env; (void)cls;
-    int found = 0;
-    pthread_mutex_lock(&g_lock);
-    struct wl_win *win = find_win(winId);
-    if (win) {
-        int wi = (int)(win - g_wins);
-        for (int i = 0; i < MAX_POPUPS; i++) {
-            struct wl_popup *p = &g_popups[i];
-            if (p->in_use && p->win_idx == wi && !p->done_sent && p->grabbed) {
-                found = 1;
-                break;
-            }
-        }
-    }
-    pthread_mutex_unlock(&g_lock);
-    return found ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls, jint winId) {
     (void)cls;
     int dismissed = 0;
