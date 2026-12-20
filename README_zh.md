@@ -1,6 +1,6 @@
 # Oronix
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 | [爱发电赞助](https://afdian.com/a/qrzbing)
 
 Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，支持 `arm64-v8a` / `x86_64`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
@@ -225,6 +225,14 @@ make clean
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
 - **Nix 与打包**：`*-fhs` / `*-fhsenv` 包无法使用 `bubblewrap`/`CLONE_NEWUSER`（商店会提示并在索引存在时提供普通版改选）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
 - **测试覆盖**：`test.sh` 当前仅覆盖 `x86_64` glibc 宿主机。
+
+---
+
+## 赞助支持
+
+如果 Oronix 对你有帮助，欢迎通过爱发电赞助支持后续开发：
+
+- **爱发电**：https://afdian.com/a/qrzbing
 
 ---
 

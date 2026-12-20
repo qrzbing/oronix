@@ -1,6 +1,6 @@
 # Oronix
 
-English | [简体中文](README_zh.md)
+English | [简体中文](README_zh.md) | [Sponsor (Afdian)](https://afdian.com/a/qrzbing)
 
 Oronix is an Android application (`today.honkai.oronix`, `arm64-v8a` / `x86_64`) for running unmodified Linux CLI and GUI applications (Wayland and rootless X11) on non-rooted Android devices without Termux, `proot`/`ptrace`, or a virtual machine.
 
@@ -225,6 +225,14 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 - **Audio & Portal**: PulseAudio bridge supports playback only (no recording). `OpenURI` supports URI schemes (`http`/`https`/`mailto`/`tel`) only; `FileChooser` uses read-only snapshots for opening files and writes back on close/move for saving.
 - **Nix & packaging**: `*-fhs` / `*-fhsenv` packages cannot use `bubblewrap`/`CLONE_NEWUSER` (the store warns and offers non-FHS equivalents when indexed). Manual indirect GC roots (e.g. `nix build -o /root/result`) are not protected across instances sharing `/nix`.
 - **Testing**: `test.sh` currently targets `x86_64` glibc hosts only.
+
+---
+
+## Sponsor
+
+If you find Oronix useful and would like to support ongoing development, you can sponsor the project on Afdian:
+
+- **Afdian (爱发电)**: https://afdian.com/a/qrzbing
 
 ---
 
