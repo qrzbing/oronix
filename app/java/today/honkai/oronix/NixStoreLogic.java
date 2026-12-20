@@ -24,6 +24,9 @@ import java.util.function.IntConsumer;
 /** Pure Java Nix store logic: source locks, streaming packages.json trimmer, TSV search, and CLI parsers. */
 final class NixStoreLogic {
     static final String DEFAULT_SOURCE_ID = MirrorLogic.DEFAULT_SOURCE_ID;
+    static final String QRZ_NUR_SOURCE_ID = "qrzbing-nur-packages";
+    static final String QRZ_NUR_SOURCE_NAME = "qrzbing/nur-packages";
+    static final String QRZ_NUR_FLAKE_URL = "github:qrzbing/nur-packages";
     static final String SOURCE_TYPE_CHANNEL = "channel";
     static final String SOURCE_TYPE_FLAKE = "flake";
     /* Keep in sync with app/assets/nix/flake.lock (verified by NixStoreLogicTest). */
@@ -86,6 +89,25 @@ final class NixStoreLogic {
         static SourceSpec nixosUnstable() {
             return new SourceSpec(DEFAULT_SOURCE_ID, DEFAULT_SOURCE_ID, SOURCE_TYPE_CHANNEL, "", "", "", "", true);
         }
+
+        static SourceSpec qrzNur() {
+            return new SourceSpec(QRZ_NUR_SOURCE_ID, QRZ_NUR_SOURCE_NAME, SOURCE_TYPE_FLAKE,
+                QRZ_NUR_FLAKE_URL, "", "", MirrorLogic.EXTRA_CACHE_ID_HONKAI, true);
+        }
+    }
+
+    static List<SourceSpec> builtinSources() {
+        return Collections.unmodifiableList(Arrays.asList(
+            SourceSpec.nixosUnstable(),
+            SourceSpec.qrzNur()));
+    }
+
+    static boolean isBuiltinSourceId(String id) {
+        if (id == null || id.isEmpty()) return false;
+        for (SourceSpec s : builtinSources()) {
+            if (s.id.equals(id)) return true;
+        }
+        return false;
     }
 
     /** Returns the non-FHS base attr for nixpkgs *-fhs / *-fhsenv wrappers, or "" otherwise. */
@@ -1497,7 +1519,7 @@ final class NixStoreLogic {
                         else js.skipValue(0);
                         if (!js.tryConsume(',')) { js.expect('}'); break; }
                     }
-                    if (isValidSourceId(id) && !DEFAULT_SOURCE_ID.equals(id)) {
+                    if (isValidSourceId(id) && !isBuiltinSourceId(id)) {
                         SourceSpec sp = new SourceSpec(id, name, SOURCE_TYPE_FLAKE, flakeUrl, indexUrl, strip, cacheId, false);
                         if (!sp.flakeUrl.isEmpty()) out.add(sp);
                     }

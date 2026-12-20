@@ -295,7 +295,7 @@ public final class MirrorsActivity extends Activity {
             for (int i = 0; i < list.size(); i++) {
                 if (list.get(i).id.equals(c.id)) {
                     MirrorLogic.ExtraCacheSpec o = list.get(i);
-                    list.set(i, new MirrorLogic.ExtraCacheSpec(o.id, o.name, o.url, o.publicKey, o.priority, on));
+                    list.set(i, new MirrorLogic.ExtraCacheSpec(o.id, o.name, o.url, o.publicKey, o.priority, on, o.builtin));
                     break;
                 }
             }
@@ -303,18 +303,23 @@ public final class MirrorsActivity extends Activity {
             syncCachesWithNotice(this, null);
         });
         trailing.addView(sw);
-        ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, "操作");
-        dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-        dots.setPadding(dp(7), dp(7), dp(7), dp(7));
-        dots.setOnClickListener(v -> showExtraCacheMenu(v, c));
-        trailing.addView(dots, UiKit.lpWrap(this, 4, 0, 0, 0));
+        if (!c.builtin) {
+            ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, "操作");
+            dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+            dots.setPadding(dp(7), dp(7), dp(7), dp(7));
+            dots.setOnClickListener(v -> showExtraCacheMenu(v, c));
+            trailing.addView(dots, UiKit.lpWrap(this, 4, 0, 0, 0));
+        }
 
         String keyShort = c.publicKey.length() > 30 ? (c.publicKey.substring(0, 30) + "…") : c.publicKey;
-        String sub = c.effectiveUrl() + (keyShort.isEmpty() ? "" : ("\n" + keyShort));
-        return UiKit.settingsRow(this, p, c.displayName(), sub, trailing, v -> showExtraCacheDialog(c));
+        String sub = (c.builtin ? "内置 · " : "") + c.effectiveUrl()
+            + (keyShort.isEmpty() ? "" : ("\n" + keyShort));
+        return UiKit.settingsRow(this, p, c.displayName(), sub, trailing,
+            c.builtin ? (v -> sw.toggle()) : (v -> showExtraCacheDialog(c)));
     }
 
     private void showExtraCacheMenu(View anchor, MirrorLogic.ExtraCacheSpec c) {
+        if (c.builtin) return;
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, "编辑");
         pm.getMenu().add(0, 2, 1, "删除");

@@ -348,21 +348,22 @@ final class Distro {
     }
 
     static List<MirrorLogic.ExtraCacheSpec> getExtraCaches(Context ctx) {
-        List<MirrorLogic.ExtraCacheSpec> out = new ArrayList<>();
+        List<MirrorLogic.ExtraCacheSpec> stored = new ArrayList<>();
         String raw = prefs(ctx).getString(KEY_EXTRA_CACHES, "");
-        if (raw == null || raw.isEmpty()) return out;
-        try {
-            JSONArray arr = new JSONArray(raw);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                MirrorLogic.ExtraCacheSpec c = new MirrorLogic.ExtraCacheSpec(
-                    o.optString("id", ""), o.optString("name", ""), o.optString("url", ""),
-                    o.optString("publicKey", ""), o.optInt("priority", 0), o.optBoolean("enabled", true));
-                if (!c.id.isEmpty() && !c.url.isEmpty()) out.add(c);
-            }
-        } catch (Throwable ignored) {}
-        return out;
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    MirrorLogic.ExtraCacheSpec c = new MirrorLogic.ExtraCacheSpec(
+                        o.optString("id", ""), o.optString("name", ""), o.optString("url", ""),
+                        o.optString("publicKey", ""), o.optInt("priority", 0), o.optBoolean("enabled", true));
+                    if (!c.id.isEmpty() && !c.url.isEmpty()) stored.add(c);
+                }
+            } catch (Throwable ignored) {}
+        }
+        return MirrorLogic.mergeExtraCaches(stored);
     }
 
     static void saveExtraCaches(Context ctx, List<MirrorLogic.ExtraCacheSpec> list) {
@@ -418,9 +419,17 @@ final class Distro {
     }
 
     static String sourcesSummary(Context ctx) {
+        int b = NixStoreLogic.builtinSources().size();
         int n = getCustomSources(ctx).size();
-        return n == 0 ? NixStoreLogic.DEFAULT_SOURCE_ID
-            : (NixStoreLogic.DEFAULT_SOURCE_ID + " · " + n + " 个自定义源");
+        if (n == 0) {
+            StringBuilder sb = new StringBuilder();
+            for (NixStoreLogic.SourceSpec s : NixStoreLogic.builtinSources()) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(s.name);
+            }
+            return sb.toString();
+        }
+        return b + " 个内置源 · " + n + " 个自定义源";
     }
 
     static boolean hasEnabledExtraCache(Context ctx) {

@@ -125,13 +125,29 @@ public final class SourcesActivity extends Activity {
         sub.setPadding(dp(2), 0, 0, dp(8));
         col.addView(sub);
 
-        /* Built-in source */
+        /* Built-in sources */
         col.addView(UiKit.sectionHeader(this, p, "内置软件源"));
         LinearLayout builtCard = MirrorsActivity.groupedCard(this, p);
-        NixStoreLogic.SourceSpec builtin = NixStoreLogic.SourceSpec.nixosUnstable();
-        builtCard.addView(UiKit.settingsRow(this, p, builtin.name,
-            "官方频道 · " + formatStatus(builtin.id) + "\n经由「镜像源」下载索引与缓存",
-            UiKit.chevron(this, p), v -> showBuiltinInfo(builtin)));
+        List<NixStoreLogic.SourceSpec> builtins = NixStoreLogic.builtinSources();
+        for (int i = 0; i < builtins.size(); i++) {
+            if (i > 0) builtCard.addView(UiKit.hairline(this, p, 18));
+            NixStoreLogic.SourceSpec b = builtins.get(i);
+            String bSub;
+            if (b.isChannel()) {
+                bSub = "官方频道 · " + formatStatus(b.id) + "\n经由「镜像源」下载索引与缓存";
+            } else {
+                StringBuilder sb = new StringBuilder();
+                sb.append(b.flakeUrl).append('\n').append("内置 Flake · ").append(formatStatus(b.id));
+                MirrorLogic.ExtraCacheSpec cache = MirrorLogic.findExtraCacheById(extras, b.cacheId);
+                if (cache != null) {
+                    sb.append("\n缓存：").append(cache.displayName());
+                    if (!cache.enabled) sb.append("（已停用）");
+                }
+                bSub = sb.toString();
+            }
+            builtCard.addView(UiKit.settingsRow(this, p, b.name, bSub,
+                UiKit.chevron(this, p), v -> showBuiltinInfo(b)));
+        }
         col.addView(builtCard, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -205,16 +221,32 @@ public final class SourcesActivity extends Activity {
         if (st == null) st = NixStoreRepo.loadSource(this, spec.id);
         Integer cnt = counts.get(spec.id);
         String countStr = (cnt != null && cnt >= 0) ? String.format(Locale.US, "%,d 个软件包", cnt) : "未拉取索引";
-        String msg = "类型：内置官方频道（不可删除）\n"
-            + "锁定版本：" + (st.rev.isEmpty() ? "未锁定" : st.rev) + "\n"
-            + "本地索引：" + countStr + "\n"
-            + "当前镜像：" + Distro.activeMirror(this).name + "\n\n"
-            + "如需刷新或推进锁定版本，请打开任意实例的「软件包商店」点击右上角刷新按钮。";
-        new AlertDialog.Builder(this)
+        String msg;
+        if (spec.isChannel()) {
+            msg = "类型：内置官方频道（不可删除）\n"
+                + "锁定版本：" + (st.rev.isEmpty() ? "未锁定" : st.rev) + "\n"
+                + "本地索引：" + countStr + "\n"
+                + "当前镜像：" + Distro.activeMirror(this).name + "\n\n"
+                + "如需刷新或推进锁定版本，请打开任意实例的「软件包商店」点击右上角刷新按钮。";
+        } else {
+            MirrorLogic.ExtraCacheSpec cache = MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), spec.cacheId);
+            String cacheStr = cache == null ? "无"
+                : (cache.displayName() + (cache.enabled ? "（已启用）" : "（已停用）") + " · " + cache.url);
+            msg = "类型：内置 Flake 源（不可删除）\n"
+                + "Flake 地址：" + spec.flakeUrl + "\n"
+                + "锁定版本：" + (st.rev.isEmpty() ? "未锁定" : st.rev) + "\n"
+                + "本地索引：" + countStr + "\n"
+                + "关联缓存：" + cacheStr + "\n\n"
+                + "如需拉取或刷新索引，请打开任意实例的「软件包商店」切换至此源并点击刷新。";
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
             .setTitle(spec.name)
             .setMessage(msg)
-            .setPositiveButton("确定", null)
-            .show();
+            .setPositiveButton("确定", null);
+        if (spec.isFlake() && !spec.cacheId.isEmpty()) {
+            b.setNeutralButton("管理二进制缓存", (d, w) -> startActivity(new Intent(this, MirrorsActivity.class)));
+        }
+        b.show();
     }
 
     private void showSourceMenu(View anchor, NixStoreLogic.SourceSpec spec) {
@@ -280,7 +312,7 @@ public final class SourcesActivity extends Activity {
             } else {
                 cacheText.setTextColor(p.textPrimary);
                 cacheText.setText(c.displayName() + (c.enabled ? "" : "（已停用）") + "\n" + c.effectiveUrl());
-                editCacheBtn.setVisibility(View.VISIBLE);
+                editCacheBtn.setVisibility(c.builtin ? View.GONE : View.VISIBLE);
             }
         };
         updateCacheBox.run();
@@ -319,7 +351,7 @@ public final class SourcesActivity extends Activity {
 
         editCacheBtn.setOnClickListener(v -> {
             MirrorLogic.ExtraCacheSpec cur = MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), selectedCacheId[0]);
-            if (cur == null) return;
+            if (cur == null || cur.builtin) return;
             MirrorsActivity.showExtraCacheDialog(this, p, cur,
                 "修改将同步影响所有使用该缓存的软件源与非手动实例的 nix.conf。",
                 updated -> {
@@ -419,12 +451,14 @@ public final class SourcesActivity extends Activity {
     }
 
     private void confirmDeleteSource(NixStoreLogic.SourceSpec spec) {
-        List<NixStoreLogic.SourceSpec> custom = Distro.getCustomSources(this);
+        List<NixStoreLogic.SourceSpec> all = NixStoreRepo.allSources(this);
         MirrorLogic.ExtraCacheSpec linked = MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), spec.cacheId);
-        int others = linked != null ? NixStoreLogic.countSourcesUsingCache(custom, linked.id, spec.id) : 0;
+        int others = linked != null ? NixStoreLogic.countSourcesUsingCache(all, linked.id, spec.id) : 0;
 
         String msg = "仅移除软件源配置与本地索引缓存，不会卸载已安装到实例 profile 中的软件包。";
-        if (linked != null && others > 0) {
+        if (linked != null && linked.builtin) {
+            msg += "\n\n关联的二进制缓存「" + linked.displayName() + "」为内置缓存，将予以保留（可在「镜像源」中停用）。";
+        } else if (linked != null && others > 0) {
             msg += "\n\n关联的二进制缓存「" + linked.displayName() + "」仍被其他 " + others + " 个软件源引用，将予以保留。";
         }
 
@@ -434,7 +468,7 @@ public final class SourcesActivity extends Activity {
         box.addView(UiKit.text(this, msg, 13.5f, p.textSecondary, UiKit.SANS));
 
         final CheckBox rmCacheCb;
-        if (linked != null && others == 0) {
+        if (linked != null && !linked.builtin && others == 0) {
             rmCacheCb = new CheckBox(this);
             rmCacheCb.setText("同时移除关联的二进制缓存（" + linked.displayName() + "）");
             rmCacheCb.setChecked(false);
@@ -475,11 +509,11 @@ public final class SourcesActivity extends Activity {
 
     private static String uniqueSourceId(List<NixStoreLogic.SourceSpec> list, String name) {
         String base = NixStoreLogic.sanitizeSourceId(name);
-        if (base.isEmpty() || NixStoreLogic.DEFAULT_SOURCE_ID.equals(base)) base = "src";
+        if (base.isEmpty() || NixStoreLogic.isBuiltinSourceId(base)) base = "src";
         String cand = base;
         int n = 2;
         while (true) {
-            boolean used = NixStoreLogic.DEFAULT_SOURCE_ID.equals(cand);
+            boolean used = NixStoreLogic.isBuiltinSourceId(cand);
             for (NixStoreLogic.SourceSpec s : list) if (s.id.equals(cand)) { used = true; break; }
             if (!used) return cand;
             cand = base + "-" + (n++);

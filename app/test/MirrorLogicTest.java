@@ -201,6 +201,35 @@ public final class MirrorLogicTest {
             && MirrorLogic.findExtraCacheByUrl(extras, "https://nix-community.cachix.org", "c1") == null,
             "findExtraCacheByUrl normalizes trailing slash and honors excludeId");
 
+        /* 10b. Built-in Honkai Cachix merge, toggle override & legacy URL deduplication */
+        check(MirrorLogic.isValidPublicKey(MirrorLogic.BUILTIN_HONKAI_CACHE.publicKey)
+            && MirrorLogic.BUILTIN_HONKAI_CACHE.builtin
+            && MirrorLogic.BUILTIN_HONKAI_CACHE.enabled
+            && MirrorLogic.isBuiltinExtraCacheId(MirrorLogic.EXTRA_CACHE_ID_HONKAI)
+            && !MirrorLogic.isBuiltinExtraCacheId("c1"),
+            "built-in honkai extra cache metadata");
+        List<MirrorLogic.ExtraCacheSpec> mergedDefault = MirrorLogic.mergeExtraCaches(null);
+        check(mergedDefault.size() == 1 && mergedDefault.get(0).id.equals(MirrorLogic.EXTRA_CACHE_ID_HONKAI)
+            && mergedDefault.get(0).enabled && mergedDefault.get(0).builtin,
+            "empty stored caches yields enabled built-in honkai cache");
+        String ncHonkai = MirrorLogic.buildNixConf(nju, mergedDefault);
+        check(ncHonkai.contains("extra-substituters = https://honkai.cachix.org\n")
+            && ncHonkai.contains("extra-trusted-public-keys = " + MirrorLogic.BUILTIN_HONKAI_CACHE.publicKey + "\n"),
+            "buildNixConf emits built-in honkai cache when enabled");
+        List<MirrorLogic.ExtraCacheSpec> storedOv = java.util.Arrays.asList(
+            new MirrorLogic.ExtraCacheSpec("legacy-id", "My Honkai", "https://honkai.cachix.org/",
+                MirrorLogic.BUILTIN_HONKAI_CACHE.publicKey, 45, false),
+            new MirrorLogic.ExtraCacheSpec("c1", "NC", "https://nix-community.cachix.org",
+                "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=", 41, true));
+        List<MirrorLogic.ExtraCacheSpec> mergedOv = MirrorLogic.mergeExtraCaches(storedOv);
+        check(mergedOv.size() == 2
+            && mergedOv.get(0).id.equals(MirrorLogic.EXTRA_CACHE_ID_HONKAI)
+            && mergedOv.get(0).builtin && !mergedOv.get(0).enabled && mergedOv.get(0).priority == 45
+            && mergedOv.get(1).id.equals("c1") && !mergedOv.get(1).builtin,
+            "mergeExtraCaches deduplicates by URL, preserves disabled toggle/priority, and appends custom caches");
+        check(!MirrorLogic.buildNixConf(nju, mergedOv).contains("honkai.cachix.org"),
+            "buildNixConf omits built-in honkai cache when disabled by user");
+
         /* 11. Guest Turnip ELF validation */
         check(MirrorLogic.validateGuestTurnipElf(new byte[]{ 'P', 'K', 3, 4 }, 4) != null,
             "rejects zip/short file");

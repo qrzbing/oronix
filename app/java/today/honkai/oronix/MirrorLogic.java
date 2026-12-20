@@ -171,6 +171,15 @@ final class MirrorLogic {
         return null;
     }
 
+    static final String EXTRA_CACHE_ID_HONKAI = "honkai";
+    static final ExtraCacheSpec BUILTIN_HONKAI_CACHE = new ExtraCacheSpec(
+        EXTRA_CACHE_ID_HONKAI, "Honkai Cachix",
+        "https://honkai.cachix.org",
+        "honkai.cachix.org-1:pl519y6s+PfkAR9Iqwsy5o5e+wjE2AZZrG9qB0SMrm8=",
+        0, true, true);
+    static final List<ExtraCacheSpec> BUILTIN_EXTRA_CACHES = Collections.unmodifiableList(
+        Collections.singletonList(BUILTIN_HONKAI_CACHE));
+
     static final class ExtraCacheSpec {
         final String id;
         final String name;
@@ -178,14 +187,20 @@ final class MirrorLogic {
         final String publicKey;
         final int priority;
         final boolean enabled;
+        final boolean builtin;
 
         ExtraCacheSpec(String id, String name, String url, String publicKey, int priority, boolean enabled) {
+            this(id, name, url, publicKey, priority, enabled, false);
+        }
+
+        ExtraCacheSpec(String id, String name, String url, String publicKey, int priority, boolean enabled, boolean builtin) {
             this.id = id != null ? id.trim() : "";
             this.name = name != null ? name.trim() : "";
             this.url = normalizeUrl(url);
             this.publicKey = publicKey != null ? publicKey.trim() : "";
             this.priority = priority > 0 && priority <= 1000 ? priority : 0;
             this.enabled = enabled;
+            this.builtin = builtin;
         }
 
         String displayName() {
@@ -198,6 +213,41 @@ final class MirrorLogic {
         String effectiveUrl() {
             return priority > 0 ? withPriority(url, priority) : url;
         }
+    }
+
+    static boolean isBuiltinExtraCacheId(String id) {
+        if (id == null || id.isEmpty()) return false;
+        for (ExtraCacheSpec b : BUILTIN_EXTRA_CACHES) if (b.id.equals(id)) return true;
+        return false;
+    }
+
+    /** Merges built-in extra caches ahead of user-defined caches while preserving persisted toggle/priority overrides. */
+    static List<ExtraCacheSpec> mergeExtraCaches(List<ExtraCacheSpec> stored) {
+        List<ExtraCacheSpec> out = new ArrayList<>();
+        List<ExtraCacheSpec> matched = new ArrayList<>();
+        for (ExtraCacheSpec b : BUILTIN_EXTRA_CACHES) {
+            ExtraCacheSpec ov = findExtraCacheById(stored, b.id);
+            if (ov == null) ov = findExtraCacheByUrl(stored, b.url, null);
+            if (ov != null) {
+                matched.add(ov);
+                out.add(new ExtraCacheSpec(b.id, b.name, b.url, b.publicKey, ov.priority, ov.enabled, true));
+            } else {
+                out.add(b);
+            }
+        }
+        if (stored != null) {
+            for (ExtraCacheSpec c : stored) {
+                if (c == null || c.id.isEmpty() || c.url.isEmpty()) continue;
+                boolean consumed = false;
+                for (ExtraCacheSpec m : matched) {
+                    if (m == c) { consumed = true; break; }
+                }
+                if (!consumed && !isBuiltinExtraCacheId(c.id)) {
+                    out.add(new ExtraCacheSpec(c.id, c.name, c.url, c.publicKey, c.priority, c.enabled, false));
+                }
+            }
+        }
+        return out;
     }
 
     static ExtraCacheSpec findExtraCacheById(List<ExtraCacheSpec> list, String id) {

@@ -52,7 +52,7 @@ final class NixStoreRepo {
 
     static List<NixStoreLogic.SourceSpec> allSources(Context ctx) {
         List<NixStoreLogic.SourceSpec> out = new ArrayList<>();
-        out.add(NixStoreLogic.SourceSpec.nixosUnstable());
+        out.addAll(NixStoreLogic.builtinSources());
         out.addAll(Distro.getCustomSources(ctx));
         return out;
     }
@@ -77,7 +77,7 @@ final class NixStoreRepo {
     }
 
     static void deleteCustomSourceState(Context ctx, String sourceId) {
-        if (!NixStoreLogic.isValidSourceId(sourceId) || NixStoreLogic.DEFAULT_SOURCE_ID.equals(sourceId)) return;
+        if (!NixStoreLogic.isValidSourceId(sourceId) || NixStoreLogic.isBuiltinSourceId(sourceId)) return;
         synchronized (STATE_LOCK) {
             File f = sourcesFile(ctx);
             Map<String, NixStoreLogic.SourceState> map = NixStoreLogic.parseSourcesJson(readTextOrEmpty(f));

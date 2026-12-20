@@ -281,6 +281,29 @@ public final class NixStoreLogicTest {
             "[{\"id\":\"legacy\",\"name\":\"Old\",\"flakeUrl\":\"github:a/b\"}]");
         check(csOld.size() == 1 && csOld.get(0).cacheId.isEmpty(), "parses legacy custom source without cacheId");
 
+        /* 8b. Built-in sources (nixos-unstable + qrzbing/nur-packages) */
+        List<NixStoreLogic.SourceSpec> builtins = NixStoreLogic.builtinSources();
+        check(builtins.size() == 2
+            && NixStoreLogic.DEFAULT_SOURCE_ID.equals(builtins.get(0).id) && builtins.get(0).isChannel()
+            && NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(builtins.get(1).id)
+            && "qrzbing/nur-packages".equals(builtins.get(1).name)
+            && "github:qrzbing/nur-packages".equals(builtins.get(1).flakeUrl)
+            && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(builtins.get(1).cacheId)
+            && builtins.get(1).isFlake() && builtins.get(1).builtin,
+            "built-in sources include nixos-unstable and qrzbing/nur-packages linked to honkai cache");
+        check(NixStoreLogic.isValidSourceId(NixStoreLogic.QRZ_NUR_SOURCE_ID)
+            && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.DEFAULT_SOURCE_ID)
+            && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.QRZ_NUR_SOURCE_ID)
+            && !NixStoreLogic.isBuiltinSourceId("custom-nur"),
+            "isBuiltinSourceId guards built-in source IDs");
+        List<NixStoreLogic.SourceSpec> csBuiltin = NixStoreLogic.parseCustomSourcesJson(
+            "[{\"id\":\"" + NixStoreLogic.QRZ_NUR_SOURCE_ID + "\",\"name\":\"Shadow\",\"flakeUrl\":\"github:evil/repo\"},"
+            + "{\"id\":\"ok\",\"name\":\"OK\",\"flakeUrl\":\"github:a/b\"}]");
+        check(csBuiltin.size() == 1 && "ok".equals(csBuiltin.get(0).id),
+            "parseCustomSourcesJson rejects built-in flake source ID");
+        check(NixStoreLogic.serializeCustomSourcesJson(builtins).equals("[]"),
+            "serializeCustomSourcesJson skips built-in sources");
+
         String nurJson = "{\"nur.repos.foo.bar\":{\"pname\":\"bar\",\"version\":\"1.0\","
             + "\"meta\":{\"description\":\"NUR tool\",\"unfree\":false,\"broken\":false,\"platforms\":[\"aarch64-linux\"]}},"
             + "\"nur.repos.foo.x86only\":{\"pname\":\"x\",\"version\":\"1\",\"meta\":{\"platforms\":[\"x86_64-linux\"]}}}";
