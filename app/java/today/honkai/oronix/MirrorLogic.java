@@ -36,7 +36,7 @@ final class MirrorLogic {
     static final String NIX_GCROOTS_ROOT = "/nix/var/nix/gcroots/oronix";
     static final String LEGACY_NIX_PROFILE = "/nix/var/nix/profiles/per-user/root/profile";
     /* Identify as a non-browser downloader so mirrors do not serve HTML browser-verification pages. */
-    static final String DEFAULT_USER_AGENT = "Oronix/0.2.2";
+    static final String DEFAULT_USER_AGENT = "Oronix/0.2.3";
     static final String ACCEPT_ANY = "*/*";
 
     static final class ConfigFileSpec {
