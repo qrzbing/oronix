@@ -156,14 +156,14 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
         @Override
         public boolean onCheckIsTextEditor() {
-            return imeEnabled || imeManual;
+            return imeEnabled || imeManual || imeHwX11;
         }
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-            if (!imeEnabled && !imeManual) return null;
+            if (!imeEnabled && !imeManual && !imeHwX11) return null;
             if (!imeEnabled) {
-                /* Manual fallback (e.g. Xwayland): enable CJK composing when an X11 bridge socket is available. */
+                /* Manual/hardware fallback (e.g. Xwayland): enable CJK composing when an X11 bridge socket is available. */
                 boolean x11 = !candidateX11Sockets().isEmpty();
                 outAttrs.inputType = x11
                     ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
@@ -428,6 +428,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private int lastButtonState = 0;
     private boolean imeEnabled = false;
     private boolean imeManual = false;
+    private boolean imeHwX11 = false;
     private boolean imeSuppressAuto = false;
     private boolean manualNonAsciiWarned = false;
     private boolean imeWantShow = false;
@@ -585,7 +586,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                     imeWantShow = false;
                     if (imeManual && !imeEnabled) {
                         imeManual = false;
-                        if (activeIc != null) activeIc.resetLocal();
+                        if (!imeHwX11 && activeIc != null) activeIc.resetLocal();
                         InputMethodManager imm = getImm();
                         if (imm != null && sv != null) imm.restartInput(sv);
                     }
@@ -615,6 +616,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         klp.setMargins(dp(12), dp(12), dp(12), dp(72));
         root.addView(kbdBtn, klp);
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> clampKbdButton(false));
+        syncHwX11Ime(getResources().getConfiguration());
         syncManualImeButton();
         setContentView(root);
         applyDisplaySettings();
@@ -627,6 +629,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         hasBeenResumed = true;
         applyDisplaySettings();
         requestHighRefreshRate();
+        syncHwX11Ime(getResources().getConfiguration());
         syncManualImeButton();
         WaylandServer.setForeground(this, true);
         registerPencilClickReceiver();
@@ -690,7 +693,14 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         super.onConfigurationChanged(newConfig);
         applyWindowChrome(newConfig, true);
         if (root != null) root.requestApplyInsets();
-        syncManualImeButton();
+        syncHwX11Ime(newConfig);
+        if (imeEnabled && imeInputDirty && !imeSuppressAuto && isHardKeyboardActive(newConfig)
+                && sv != null && sv.getWindowToken() != null) {
+            imeInputDirty = false;
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(sv);
+        }
+        syncManualImeButton(newConfig);
     }
 
     @Override
@@ -819,6 +829,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             sv.post(() -> {
                 if (!hasWindowFocus()) return;
                 WaylandServer.syncClipboardFromAndroid(this);
+                syncHwX11Ime(getResources().getConfiguration());
                 syncManualImeButton();
                 if ((imeEnabled || imeManual) && imeWantShow) showIme();
             });
@@ -988,7 +999,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             imeWantShow = false;
             if (imeManual && !imeEnabled) {
                 imeManual = false;
-                if (activeIc != null) activeIc.resetLocal();
+                if (!imeHwX11 && activeIc != null) activeIc.resetLocal();
                 InputMethodManager imm = getImm();
                 if (imm != null && sv != null) imm.restartInput(sv);
             }
@@ -1102,11 +1113,42 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
     }
 
-    private void syncManualImeButton() {
-        if (kbdBtn == null) return;
-        Configuration cfg = getResources().getConfiguration();
-        boolean hwKbd = cfg.keyboard != Configuration.KEYBOARD_NOKEYS
+    private static boolean isHardKeyboardActive(Configuration cfg) {
+        return cfg != null
+            && cfg.keyboard != Configuration.KEYBOARD_NOKEYS
+            && cfg.keyboard != Configuration.KEYBOARD_UNDEFINED
             && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
+    }
+
+    /* shortcut: reuses !hasTextInput && hasX11Socket (matching manual IME); upgrade to per-client Xwayland tagging
+       if a non-text-input Wayland window sharing a session with Xwayland must keep raw keys away from host IMEs. */
+    private void syncHwX11Ime(Configuration cfg) {
+        boolean want = DesktopLogic.shouldBindHwX11Ime(
+            winId > 0, isHardKeyboardActive(cfg), imeEnabled,
+            WaylandServer.hasTextInput(winId), !candidateX11Sockets().isEmpty());
+        boolean changed = want != imeHwX11;
+        imeHwX11 = want;
+        if (want && imeManual) {
+            imeManual = false;
+            imeWantShow = false;
+        }
+        if (changed && !want && !imeEnabled && !imeManual && activeIc != null) {
+            activeIc.resetLocal();
+        }
+        if (sv != null && sv.getWindowToken() != null && (changed || (want && activeIc == null && hasWindowFocus()))) {
+            if (want && !sv.hasFocus()) sv.requestFocus();
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(sv);
+        }
+    }
+
+    private void syncManualImeButton() {
+        syncManualImeButton(getResources().getConfiguration());
+    }
+
+    private void syncManualImeButton(Configuration cfg) {
+        if (kbdBtn == null) return;
+        boolean hwKbd = isHardKeyboardActive(cfg);
         boolean autoDisabled = isAutoImeDisabled();
         boolean show = winId > 0 && !hwKbd
             && (autoDisabled || (!imeEnabled && (imeManual || !WaylandServer.hasTextInput(winId))));
@@ -1258,6 +1300,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             InputMethodManager imm = getImm();
             if (imm != null) imm.restartInput(sv);
         }
+        syncHwX11Ime(getResources().getConfiguration());
         syncManualImeButton();
     }
 
@@ -1279,11 +1322,14 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         boolean fromDebounce = imeDisablePending;
         cancelPendingImeDisable();
         boolean wasEnabled = imeEnabled;
-        boolean restart = !wasEnabled || imeManual || fromDebounce || state == 2 || imeHint != hint || imePurpose != purpose;
+        boolean wasHwX11 = imeHwX11;
+        boolean hwKbd = isHardKeyboardActive(getResources().getConfiguration());
+        boolean restart = !wasEnabled || imeManual || wasHwX11 || fromDebounce || state == 2 || imeHint != hint || imePurpose != purpose;
         boolean autoShow = !isAutoImeDisabled() && !suppressAuto;
         imeSeq++;
         imeEnabled = true;
         imeManual = false;
+        imeHwX11 = false;
         imeSuppressAuto = suppressAuto;
         if (autoShow) {
             imeWantShow = true;
@@ -1297,7 +1343,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
         if (activeIc != null) activeIc.resetLocal();
         if (restart) {
-            if (sv != null && (autoShow || imeWasVisible || imeWantShow)) {
+            if (sv != null && (autoShow || imeWasVisible || imeWantShow || (hwKbd && !suppressAuto))) {
                 imeInputDirty = false;
                 InputMethodManager imm = getImm();
                 if (imm != null) imm.restartInput(sv);
@@ -2128,7 +2174,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
         if (action == KeyEvent.ACTION_MULTIPLE && winId > 0) {
             String chars = ev.getCharacters();
-            if (chars != null && !chars.isEmpty() && (imeEnabled || imeManual || DesktopLogic.containsNonAscii(chars))) {
+            if (chars != null && !chars.isEmpty() && (imeEnabled || imeManual || imeHwX11 || DesktopLogic.containsNonAscii(chars))) {
                 if (imeEnabled) WaylandServer.imeUpdate(winId, 0, 0, chars.getBytes(StandardCharsets.UTF_8), null, 0);
                 else sendManualText(chars);
                 return true;
@@ -2144,7 +2190,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (evdev == 0) {
             if (action == KeyEvent.ACTION_DOWN) {
                 int uni = ev.getUnicodeChar();
-                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0 && (imeEnabled || imeManual || uni > 0x7f)) {
+                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0 && (imeEnabled || imeManual || imeHwX11 || uni > 0x7f)) {
                     String s = new String(Character.toChars(uni));
                     if (imeEnabled) WaylandServer.imeUpdate(winId, 0, 0, s.getBytes(StandardCharsets.UTF_8), null, 0);
                     else sendManualText(s);

@@ -219,7 +219,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 - **`lkernel` runtime**: Maximum 16 `-b` bind mounts; `execveat(AT_EMPTY_PATH)` is not implemented; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
 - **Wayland / X11 GUI**:
   - No drag-and-drop (`start_drag` cancels immediately), no `primary_selection`, and no inertia/pinch-zoom for touch-emulated scrolling yet.
-  - X11 CJK/Unicode input only works when manually opening the soft keyboard (no auto-popup or inline preedit, ~50 ms keymap sync per batch).
+  - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit, ~50 ms keymap sync per batch).
   - `xwayland-satellite` does not currently forward `_NET_WM_STATE_MODAL`.
   - `wl_subsurface` requires Android 10+ (API 29+); host clipboard bridges UTF-8 text only (up to 1 MiB); `dmabuf` supports single-plane `create_immed` buffers.
 - **Audio & Portal**: PulseAudio bridge supports playback only (no recording). `OpenURI` supports URI schemes (`http`/`https`/`mailto`/`tel`) only; `FileChooser` uses read-only snapshots for opening files and writes back on close/move for saving.

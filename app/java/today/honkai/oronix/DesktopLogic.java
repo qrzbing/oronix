@@ -888,6 +888,15 @@ final class DesktopLogic {
             && curLogW >= 24 && curLogH > 0 && curLogW >= curLogH;
     }
 
+    /**
+     * Binds an Android InputConnection for X11/Xwayland windows when a hardware keyboard is active
+     * (so host IMEs can compose CJK and commit through X11ImeBridge without popping up a soft keyboard).
+     */
+    static boolean shouldBindHwX11Ime(boolean hasWindow, boolean hwKeyboard, boolean imeEnabled,
+                                      boolean clientHasTextInput, boolean hasX11Socket) {
+        return hasWindow && hwKeyboard && !imeEnabled && !clientHasTextInput && hasX11Socket;
+    }
+
     static String normalizeStatusBarMode(String v) {
         if (STATUS_BAR_SHOW.equals(v)) return STATUS_BAR_SHOW;
         if (STATUS_BAR_HIDE.equals(v)) return STATUS_BAR_HIDE;

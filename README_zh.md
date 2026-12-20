@@ -219,7 +219,7 @@ make clean
 - **`lkernel` 运行时**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
   - 暂不支持拖放（`start_drag` 立即取消）、`primary_selection` 以及触控模拟滚轮惯性/捏合缩放。
-  - X11 中文/Unicode 输入仅在手动弹出软键盘提交时生效（无自动弹出与行内 preedit，每批切换 keymap 约 50 ms 同步）。
+  - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，每批切换 keymap 约 50 ms 同步）。
   - `xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。

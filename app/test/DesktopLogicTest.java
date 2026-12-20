@@ -463,6 +463,20 @@ public final class DesktopLogicTest {
         check(!DesktopLogic.isNonTextItemViewIme(false, 7, 13, 60, 60), "terminal purpose=13 allowed");
         check(!DesktopLogic.isNonTextItemViewIme(false, 7, 0, -1, -1), "no cursor rect allowed");
 
+        /* Hardware-keyboard X11 IME binding eligibility */
+        check(DesktopLogic.shouldBindHwX11Ime(true, true, false, false, true),
+            "binds InputConnection for X11 window with hardware keyboard");
+        check(!DesktopLogic.shouldBindHwX11Ime(false, true, false, false, true),
+            "skips when no window");
+        check(!DesktopLogic.shouldBindHwX11Ime(true, false, false, false, true),
+            "skips without hardware keyboard (uses manual button)");
+        check(!DesktopLogic.shouldBindHwX11Ime(true, true, true, false, true),
+            "skips when native Wayland text-input is already active");
+        check(!DesktopLogic.shouldBindHwX11Ime(true, true, false, true, true),
+            "skips when Wayland client implements text-input-v3");
+        check(!DesktopLogic.shouldBindHwX11Ime(true, true, false, false, false),
+            "skips when no Xwayland socket is running");
+
         /* 15. Stylus spherical tilt -> Wayland planar tilt_x / tilt_y conversion */
         float[] tilt = new float[2];
         DesktopLogic.stylusTiltToDeg(0f, 0f, tilt);
