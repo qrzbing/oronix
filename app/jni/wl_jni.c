@@ -49,7 +49,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
         g_mid_popup_update = (*env)->GetStaticMethodID(env, g_cls, "onPopupUpdate",    "(IIIII)V");
         g_mid_popup_raise  = (*env)->GetStaticMethodID(env, g_cls, "onPopupRaise",     "(I)V");
         g_mid_clip_set     = (*env)->GetStaticMethodID(env, g_cls, "onGuestClipboard", "([B)V");
-        g_mid_ime_state    = (*env)->GetStaticMethodID(env, g_cls, "onImeState",       "(IIII)V");
+        g_mid_ime_state    = (*env)->GetStaticMethodID(env, g_cls, "onImeState",       "(IIIIII)V");
         g_mid_ime_surr     = (*env)->GetStaticMethodID(env, g_cls, "onImeSurrounding", "(I[BIII)V");
         g_mid_ime_cursor   = (*env)->GetStaticMethodID(env, g_cls, "onImeCursor",      "(IIIII)V");
     }

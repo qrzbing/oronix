@@ -426,6 +426,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private int lastButtonState = 0;
     private boolean imeEnabled = false;
     private boolean imeManual = false;
+    private boolean imeSuppressAuto = false;
     private boolean manualNonAsciiWarned = false;
     private boolean imeWantShow = false;
     private boolean imeWasVisible = false;
@@ -1214,6 +1215,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (imeWantShow && (SystemClock.uptimeMillis() - imeLastManualShowMs) < IME_MANUAL_GRACE_MS) {
             imeEnabled = false;
             imeManual = true;
+            imeSuppressAuto = false;
             hasImeCursor = false;
             hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
             if (activeIc != null) activeIc.resetLocal();
@@ -1224,6 +1226,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
         imeEnabled = false;
         imeManual = false;
+        imeSuppressAuto = false;
         imeWantShow = false;
         imeInputDirty = false;
         hasImeCursor = false;
@@ -1237,7 +1240,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         syncManualImeButton();
     }
 
-    void onImeState(int state, int hint, int purpose) {
+    void onImeState(int state, int hint, int purpose, boolean suppressAuto) {
         if (state == 0) {
             if (!imeEnabled) {
                 cancelPendingImeDisable();
@@ -1256,11 +1259,17 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         cancelPendingImeDisable();
         boolean wasEnabled = imeEnabled;
         boolean restart = !wasEnabled || imeManual || fromDebounce || state == 2 || imeHint != hint || imePurpose != purpose;
-        boolean autoShow = !isAutoImeDisabled();
+        boolean autoShow = !isAutoImeDisabled() && !suppressAuto;
         imeSeq++;
         imeEnabled = true;
         imeManual = false;
-        if (autoShow) imeWantShow = true;
+        imeSuppressAuto = suppressAuto;
+        if (autoShow) {
+            imeWantShow = true;
+        } else if (suppressAuto && (imeWasVisible || imeWantShow)) {
+            imeWantShow = false;
+            hideIme();
+        }
         if (!fromDebounce && !wasEnabled) hasImeCursor = false;
         imeHint = hint;
         imePurpose = purpose;
@@ -1281,6 +1290,14 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     void onImeSurrounding(byte[] utf8, int cursorByte, int anchorByte, int cause) {
         hasSurr = true;
+        if (imeSuppressAuto && imeEnabled) {
+            imeSuppressAuto = false;
+            if (!isAutoImeDisabled() && hasWindowFocus() && !imeWantShow) {
+                imeWantShow = true;
+                showIme();
+                syncManualImeButton();
+            }
+        }
         if (utf8 != null && utf8.length > 0) {
             surrText = new String(utf8, StandardCharsets.UTF_8);
             surrCursor = utf8ByteToUtf16(utf8, cursorByte);
@@ -1653,20 +1670,20 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             return;
         }
         boolean autoDisabled = isAutoImeDisabled();
-        if (!autoDisabled && imeEnabled && !imeDisablePending
+        if (!autoDisabled && imeEnabled && !imeDisablePending && !imeSuppressAuto
             && (imePurpose == 13 || (!hasSurr && !hasImeCursor))) {
             imeWantShow = true;
             showIme();
             syncManualImeButton();
             return;
         }
-        if (!autoDisabled && !imeEnabled) return;
+        if (!autoDisabled && (!imeEnabled || imeSuppressAuto)) return;
         /* Wait briefly so GUI taps that blur/open popups do not reopen a dismissed IME,
          * and taps on an unfocused text box can receive enable + cursor_rectangle first. */
         final float tx = tapDownX, ty = tapDownY;
         final int seq = tapDownImeSeq, tok = ++imeReshowToken;
         sv.postDelayed(() -> {
-            if (tok != imeReshowToken || !imeEnabled || imeDisablePending
+            if (tok != imeReshowToken || !imeEnabled || imeDisablePending || imeSuppressAuto
                 || !hasWindowFocus() || popups.size() > 0) return;
             float d = getResources().getDisplayMetrics().density;
             boolean near = hasImeCursor

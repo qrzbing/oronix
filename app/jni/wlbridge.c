@@ -273,7 +273,8 @@ void drain_cbs(JNIEnv *env) {
         }
         case CB_IME_STATE:
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_state, (jint)local[i].win_id,
-                                         (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2);
+                                         (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2,
+                                         (jint)local[i].i3, (jint)local[i].i4);
             break;
         case CB_IME_SURR: {
             jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);

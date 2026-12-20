@@ -120,6 +120,7 @@ final class WaylandServer {
         int imeState;
         int imeHint;
         int imePurpose;
+        boolean imeSuppressAuto;
 
         WindowEntry(int winId, String title, String instanceId, String appKey, String appId, Bitmap icon) {
             this.winId = winId;
@@ -409,7 +410,7 @@ final class WaylandServer {
             e.vsyncPending = false;
             act.scheduleVsync();
         }
-        if (e.imeState != 0) act.onImeState(e.imeState, e.imeHint, e.imePurpose);
+        if (e.imeState != 0) act.onImeState(e.imeState, e.imeHint, e.imePurpose, e.imeSuppressAuto);
         return e.title;
     }
 
@@ -1083,14 +1084,19 @@ final class WaylandServer {
         });
     }
 
-    static void onImeState(int winId, int state, int hint, int purpose) {
+    static void onImeState(int winId, int state, int hint, int purpose, int curLogW, int curLogH) {
         MAIN.post(() -> {
             WindowEntry e = WINDOWS.get(winId);
             if (e == null) return;
-            e.imeState = state == 0 ? 0 : 1;
+            int st = state & 3;
+            boolean hasSurr = (state & 4) != 0;
+            boolean suppressAuto = st != 0
+                && DesktopLogic.isNonTextItemViewIme(hasSurr, hint, purpose, curLogW, curLogH);
+            e.imeState = st == 0 ? 0 : 1;
             e.imeHint = hint;
             e.imePurpose = purpose;
-            if (e.activity != null) e.activity.onImeState(state, hint, purpose);
+            e.imeSuppressAuto = suppressAuto;
+            if (e.activity != null) e.activity.onImeState(st, hint, purpose, suppressAuto);
         });
     }
 

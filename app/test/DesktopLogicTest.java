@@ -452,6 +452,17 @@ public final class DesktopLogicTest {
         check(DesktopLogic.isTapNearImeCursor(500f, 110f, 100, 100, 300, 40, 2.0f), "tap near wide box");
         check(!DesktopLogic.isTapNearImeCursor(700f, 110f, 100, 100, 300, 40, 2.0f), "tap outside wide box");
 
+        /* Qt QAbstractItemView (QListView/QTreeView) type-ahead IME vs real text editors/terminals */
+        check(DesktopLogic.isNonTextItemViewIme(false, 7, 0, 60, 60), "Krita brush preset cell suppressed");
+        check(DesktopLogic.isNonTextItemViewIme(false, 0, 0, 60, 60), "Krita brush preset re-enable (omitted content_type) suppressed");
+        check(DesktopLogic.isNonTextItemViewIme(false, 7, 0, 214, 27), "Krita layer row suppressed");
+        check(!DesktopLogic.isNonTextItemViewIme(true, 7, 0, 60, 60), "surrounding text present -> real editor");
+        check(!DesktopLogic.isNonTextItemViewIme(true, 4, 0, 10, 17), "Krita Save QLineEdit allowed");
+        check(!DesktopLogic.isNonTextItemViewIme(false, 0, 0, 10, 17), "Krita empty Search QLineEdit narrow caret allowed");
+        check(!DesktopLogic.isNonTextItemViewIme(false, 0, 0, 0, 40), "SDL3/osu! zero-width caret allowed");
+        check(!DesktopLogic.isNonTextItemViewIme(false, 7, 13, 60, 60), "terminal purpose=13 allowed");
+        check(!DesktopLogic.isNonTextItemViewIme(false, 7, 0, -1, -1), "no cursor rect allowed");
+
         /* 15. Stylus spherical tilt -> Wayland planar tilt_x / tilt_y conversion */
         float[] tilt = new float[2];
         DesktopLogic.stylusTiltToDeg(0f, 0f, tilt);

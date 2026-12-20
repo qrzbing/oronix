@@ -1258,7 +1258,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 int wid = (wi >= 0 && g_wins[wi].in_use) ? g_wins[wi].win_id : 0;
                 if (wid > 0) {
                     if (re_en) {
-                        queue_cb_ints(CB_IME_STATE, wid, was ? 2 : 1, (int32_t)ti->hint, (int32_t)ti->purpose, 0, 0);
+                        int32_t st = (was ? 2 : 1) | (ti->has_p_surr ? 4 : 0);
+                        int32_t cw = ti->has_p_cur ? ti->p_cw : -1;
+                        int32_t ch = ti->has_p_cur ? ti->p_ch : -1;
+                        queue_cb_ints(CB_IME_STATE, wid, st, (int32_t)ti->hint, (int32_t)ti->purpose, cw, ch);
                     } else if (was && !ti->enabled) {
                         queue_cb_ints(CB_IME_STATE, wid, 0, 0, 0, 0, 0);
                     }

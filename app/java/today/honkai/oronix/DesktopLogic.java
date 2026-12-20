@@ -876,6 +876,18 @@ final class DesktopLogic {
             && tapX >= curX - padLeft && tapX <= curX + curW + padRight;
     }
 
+    /**
+     * Returns true when a zwp_text_input_v3 enable commit matches Qt QAbstractItemView
+     * (QListView/QTreeView/QTableView) type-ahead search rather than a text editor: no
+     * surrounding text, default/unchanged content type (hint=0 or 7, purpose=0 — Qt omits
+     * set_content_type when re-enabling with unchanged ImhNone), and a wide/square item
+     * cell rect (logical w >= 24 && w >= h) instead of a narrow text caret.
+     */
+    static boolean isNonTextItemViewIme(boolean hasSurrounding, int hint, int purpose, int curLogW, int curLogH) {
+        return !hasSurrounding && (hint == 0 || hint == 7) && purpose == 0
+            && curLogW >= 24 && curLogH > 0 && curLogW >= curLogH;
+    }
+
     static String normalizeStatusBarMode(String v) {
         if (STATUS_BAR_SHOW.equals(v)) return STATUS_BAR_SHOW;
         if (STATUS_BAR_HIDE.equals(v)) return STATUS_BAR_HIDE;
