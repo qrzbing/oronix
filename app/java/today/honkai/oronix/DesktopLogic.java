@@ -970,6 +970,28 @@ final class DesktopLogic {
         return b;
     }
 
+    /**
+     * Converts Android stylus spherical tilt (AXIS_TILT in [0, pi/2], AXIS_ORIENTATION in [-pi, pi]
+     * clockwise from screen-up -Y) into Wayland zwp_tablet_tool_v2 planar tilt angles (degrees in
+     * [-90, 90], positive when tool top tilts toward +X right / +Y down).
+     */
+    static void stylusTiltToDeg(float tiltRad, float orientRad, float[] outXY) {
+        if (outXY == null || outXY.length < 2) return;
+        if (Float.isNaN(tiltRad) || Float.isInfinite(tiltRad) || tiltRad <= 0f) {
+            outXY[0] = 0f;
+            outXY[1] = 0f;
+            return;
+        }
+        double t = Math.min((double) tiltRad, Math.PI * 0.5);
+        double o = (Float.isNaN(orientRad) || Float.isInfinite(orientRad)) ? 0.0 : (double) orientRad;
+        double sinT = Math.sin(t);
+        double cosT = Math.cos(t);
+        double tx = Math.toDegrees(Math.atan2(sinT * Math.sin(o), cosT));
+        double ty = Math.toDegrees(Math.atan2(-sinT * Math.cos(o), cosT));
+        outXY[0] = (float) Math.max(-90.0, Math.min(90.0, tx));
+        outXY[1] = (float) Math.max(-90.0, Math.min(90.0, ty));
+    }
+
     private static void pushParts(Deque<String> q, String path, boolean front) {
         String[] parts = path.split("/");
         if (front) {

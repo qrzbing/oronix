@@ -701,7 +701,10 @@ void client_destroy(int cidx) {
         }
         free(c->objs);
     }
-    free(c->srv_objs);
+    if (c->srv_objs) {
+        for (int i = 0; i < MAX_SRV_OBJS; i++) free(c->srv_objs[i].tool);
+        free(c->srv_objs);
+    }
     for (int i = 0; i < c->in_nfds; i++) close(c->in_fds[i]);
     for (int i = 0; i < c->out_nfds; i++) close(c->out_fds[i].fd);
     free(c->in_buf);

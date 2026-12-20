@@ -602,6 +602,7 @@ final class WaylandServer {
     }
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
     static boolean hasTextInput(int winId) { return started && winId > 0 && nativeHasTextInput(winId); }
+    static boolean hasTablet(int winId) { return started && winId > 0 && nativeHasTablet(winId); }
     static String instanceIdForWindow(int winId) {
         int cur = winId;
         for (int depth = 0; depth < 8 && cur > 0; depth++) {
@@ -614,6 +615,11 @@ final class WaylandServer {
     }
     static void touch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y) {
         nativeTouch(winId, popupId, kind, timeMs, pid, x, y);
+    }
+    static void tablet(int winId, int popupId, int kind, int toolKind, int timeMs,
+                       float x, float y, float pressure, float distance,
+                       float tiltXDeg, float tiltYDeg, int buttons) {
+        nativeTablet(winId, popupId, kind, toolKind, timeMs, x, y, pressure, distance, tiltXDeg, tiltYDeg, buttons);
     }
     static void key(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked) {
         nativeKey(winId, timeMs, evdevKey, state, modsDepressed, modsLocked);
@@ -1078,7 +1084,11 @@ final class WaylandServer {
     private static native void nativePointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg);
     private static native boolean nativeHasTouch(int winId);
     private static native boolean nativeHasTextInput(int winId);
+    private static native boolean nativeHasTablet(int winId);
     private static native void nativeTouch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y);
+    private static native void nativeTablet(int winId, int popupId, int kind, int toolKind, int timeMs,
+                                            float x, float y, float pressure, float distance,
+                                            float tiltXDeg, float tiltYDeg, int buttons);
     private static native void nativeKey(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked);
     private static native void nativeSetHostClipboard(byte[] utf8);
     private static native void nativeImeUpdate(int winId, int delBefore, int delAfter,

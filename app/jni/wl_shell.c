@@ -573,6 +573,7 @@ void dismiss_popup_tree(int pidx) {
             send_pointer_leave(c, p->surf_id);
             c->focused_ptr_surf = 0;
         }
+        tablet_leave_root(c, p->surf_id, !c->dead);
         if (!c->dead && p->popup_obj_id) {
             wl_send_raw(c, p->popup_obj_id, 1, NULL, 0, -1); /* xdg_popup.popup_done */
         }
@@ -679,6 +680,7 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
             if (!c->dead) send_pointer_leave(c, p->surf_id);
             c->focused_ptr_surf = 0;
         }
+        tablet_leave_root(c, p->surf_id, !c->dead);
     }
     wlgpu_win_destroy(&p->gpu);
     if (p->nw) { ANativeWindow_release(p->nw); p->nw = NULL; }
@@ -786,6 +788,7 @@ void destroy_win(struct wl_win *w, int notify_java) {
             c->sel_sent_focused = 0;
         }
         if (c->focused_ptr_surf == w->surf_id) c->focused_ptr_surf = 0;
+        tablet_leave_root(c, w->surf_id, !c->dead);
     }
     for (int i = 0; i < MAX_WINS; i++) {
         if (i != wi && g_wins[i].in_use && g_wins[i].parent_win_id == wid) {

@@ -23,7 +23,7 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，支持 `arm64-v
   - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、按应用定制 DPI 缩放 / 屏幕方向 / 软键盘布局与自动弹出 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
 - **原生 Wayland 与无根 X11 GUI**
   - 内置零第三方依赖的纯 C Wayland 合成器（`libwlbridge.so`，多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务窗口（`WaylandActivity`），支持系统分屏、浮窗与最近任务。
-  - 支持 `xdg_wm_base` v3、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针）及高刷请求。
+  - 支持 `xdg_wm_base` v3、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针）、`zwp_tablet_manager_v2` 手写笔输入（压感、倾斜角、悬停距离、侧键与笔/橡皮切换，支持标准尾键及 OPPO/一加手写笔笔身双击，对未绑定客户端自动回退 `wl_pointer`）及高刷请求。
   - 按需自动拉起 `xwayland-satellite` + 无根 `Xwayland`，并提供 X11 Unicode/中文输入桥（`X11ImeBridge`）。
 - **可选 GPU 硬件加速（高通 Adreno）**
   - 支持基于 `/dev/kgsl-3d0` 的 Vulkan 1.4（Mesa Turnip）与 OpenGL 4.6 / GLES 3.2（Zink），通过 `zwp_linux_dmabuf_v1`（UBWC + 异步 `sync_fd`）零拷贝呈现至 `ASurfaceControl`。
@@ -101,7 +101,7 @@ LinuxService（foregroundServiceType="specialUse"）
 - `vkcube --wsi wayland`（UBWC + 异步 `sync_fd`）：稳态帧间隔 `8.3 ms`（`120.0 Hz`）。
 - `glmark2-wayland -b terrain --size 1920x1080`：**51 FPS**（`wl_shm` 读回）→ **113 FPS**（线性同步 Kopper）→ **310 FPS**（UBWC + 异步 `sync_fd`）；`glmark2-es2-wayland`：**268 FPS**。
 
-该设备上已验证的桌面应用包括 `kitty`、`foot`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`、`osu!`、`veloren`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
+该设备上已验证的桌面应用包括 `kitty`、`foot`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`、`rnote`、`krita`、`osu!`、`veloren`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
 
 ---
 

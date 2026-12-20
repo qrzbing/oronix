@@ -374,6 +374,7 @@ Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, j
                         send_keyboard_leave(c, win->surf_id);
                         c->focused_kb_surf = 0;
                     }
+                    tablet_leave_root(c, win->surf_id, 1);
                 }
                 if (win->configured) send_win_configure(win);
                 flush_or_wake(c);
@@ -554,6 +555,202 @@ JNIEXPORT jboolean JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeHasTextInput(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     return client_has_obj(winId, OBJ_TEXT_INPUT);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeHasTablet(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    jboolean has = JNI_FALSE;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        has = client_has_tablet(&g_clients[win->client_idx]) ? JNI_TRUE : JNI_FALSE;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return has;
+}
+
+static uint32_t to_u16_norm(float v) {
+    if (!(v > 0.0f)) return 0U;
+    if (v >= 1.0f) return 65535U;
+    return (uint32_t)(v * 65535.0f + 0.5f);
+}
+
+static int32_t deg_to_fixed(float deg) {
+    if (!(deg == deg)) return 0;
+    if (deg < -90.0f) deg = -90.0f;
+    if (deg > 90.0f) deg = 90.0f;
+    return (int32_t)(deg * 256.0f);
+}
+
+static void send_tablet_buttons(struct wl_client *c, struct wl_tablet_tool *t, uint32_t new_btns) {
+    uint32_t nb = new_btns & 3U;
+    uint32_t diff = nb ^ t->btns;
+    if (!diff) return;
+    static const uint32_t codes[2] = { 0x14bU, 0x14cU }; /* BTN_STYLUS, BTN_STYLUS2 */
+    for (int b = 0; b < 2; b++) {
+        uint32_t bit = 1U << b;
+        if (!(diff & bit)) continue;
+        struct msg_buf m = {.n = 0};
+        mb_u32(&m, next_serial());
+        mb_u32(&m, codes[b]);
+        mb_u32(&m, (nb & bit) ? 1U : 0U);
+        wl_send_raw(c, t->tool_id, 17, m.b, m.n, -1); /* zwp_tablet_tool_v2.button */
+    }
+    t->btns = nb;
+}
+
+static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, int toolKind,
+                                   uint32_t timeMs, float x, float y,
+                                   float pressure, float distance,
+                                   float tiltXDeg, float tiltYDeg, uint32_t btnMask) {
+    int wi = (int)(win - g_wins);
+    struct wl_client *c = &g_clients[win->client_idx];
+    if (!c->srv_objs) return;
+
+    if (kind == 4 || kind == 5) {
+        /* 4=proximity_out (matching toolKind or all if <0), 5=cancel (all tools) */
+        for (int i = 0; i < MAX_SRV_OBJS; i++) {
+            struct srv_obj *so = &c->srv_objs[i];
+            if (!so->id || so->type != OBJ_TABLET_TOOL || !so->tool || !so->tool->focused_surf) continue;
+            if (kind == 4 && toolKind >= 0 && so->tool->tool_kind != (uint8_t)toolKind) continue;
+            tablet_tool_leave(c, so->tool, timeMs, 1);
+        }
+        flush_or_wake(c);
+        return;
+    }
+
+    uint8_t tk = toolKind == 1 ? 1U : 0U;
+    /* Leave proximity on any other active tool type (e.g. pen <-> eraser switch) */
+    for (int i = 0; i < MAX_SRV_OBJS; i++) {
+        struct srv_obj *so = &c->srv_objs[i];
+        if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+            so->tool->tool_kind != tk && so->tool->focused_surf) {
+            tablet_tool_leave(c, so->tool, timeMs, 1);
+        }
+    }
+
+    uint32_t target = 0;
+    float base_x = 0.0f, base_y = 0.0f, ox = 0.0f, oy = 0.0f;
+    if (kind == 0 || kind == 1) {
+        uint32_t root_sid = win->surf_id;
+        int hit_pi = -1;
+        if (popupId > 0) {
+            struct wl_popup *p = find_popup(popupId);
+            if (!p || p->win_idx != wi || !p->mapped || p->done_sent) return;
+            root_sid = p->surf_id;
+            hit_pi = (int)(p - g_popups);
+        } else {
+            int pi = find_popup_at(wi, x, y);
+            if (pi >= 0) {
+                hit_pi = pi;
+                root_sid = g_popups[pi].surf_id;
+                base_x = (float)g_popups[pi].phys_x;
+                base_y = (float)g_popups[pi].phys_y;
+            }
+        }
+        if (kind == 1) {
+            dismiss_win_grabbed_popups(wi, hit_pi);
+            raise_popup_if_occluded(hit_pi);
+        }
+        target = hit_test_root(c, root_sid, win->scale120, x - base_x, y - base_y, &ox, &oy);
+    }
+
+    uint32_t p_u16 = (kind == 1 || kind == 2) ? to_u16_norm(pressure) : 0U;
+    uint32_t d_u16 = (kind == 0) ? to_u16_norm(distance) : 0U;
+    int32_t tx = deg_to_fixed(tiltXDeg);
+    int32_t ty = deg_to_fixed(tiltYDeg);
+
+    for (int i = 0; i < MAX_SRV_OBJS; i++) {
+        struct srv_obj *so = &c->srv_objs[i];
+        if (!so->id || so->type != OBJ_TABLET_TOOL || !so->tool) continue;
+        struct wl_tablet_tool *t = so->tool;
+        if (t->tool_kind != tk) continue;
+        if (!t->tablet_id || !srv_obj_get(c, t->tablet_id)) continue;
+
+        float lx_px, ly_px;
+        if (kind == 0 || kind == 1) {
+            if (!target) continue;
+            if (kind == 0 && t->tip_down) {
+                wl_send_raw(c, t->tool_id, 9, NULL, 0, -1); /* defensive up */
+                t->tip_down = 0;
+                t->grab_surf = 0;
+            }
+            if (t->focused_surf != target) {
+                if (t->focused_surf) tablet_tool_leave(c, t, timeMs, 1);
+                struct msg_buf pm = {.n = 0};
+                mb_u32(&pm, next_serial());
+                mb_u32(&pm, t->tablet_id);
+                mb_u32(&pm, target);
+                wl_send_raw(c, t->tool_id, 6, pm.b, pm.n, -1); /* zwp_tablet_tool_v2.proximity_in */
+                t->focused_surf = target;
+            }
+            lx_px = x - base_x - ox;
+            ly_px = y - base_y - oy;
+        } else {
+            if (!t->tip_down || !t->grab_surf) continue;
+            if (!surf_get(c, t->grab_surf)) {
+                tablet_tool_leave(c, t, timeMs, 1);
+                continue;
+            }
+            lx_px = x - t->grab_ox;
+            ly_px = y - t->grab_oy;
+        }
+
+        int32_t fx = to_fixed(lx_px, win->scale120);
+        int32_t fy = to_fixed(ly_px, win->scale120);
+        {
+            struct msg_buf mm = {.n = 0};
+            mb_i32(&mm, fx); mb_i32(&mm, fy);
+            wl_send_raw(c, t->tool_id, 10, mm.b, mm.n, -1); /* zwp_tablet_tool_v2.motion */
+        }
+        if (kind == 1 && !t->tip_down) {
+            uint32_t ser = next_serial();
+            wl_send_raw(c, t->tool_id, 8, &ser, 4, -1); /* zwp_tablet_tool_v2.down */
+            t->tip_down = 1;
+            t->grab_surf = target;
+            t->grab_ox = base_x + ox;
+            t->grab_oy = base_y + oy;
+            t->grab_popup = popupId;
+        }
+        wl_send_raw(c, t->tool_id, 11, &p_u16, 4, -1); /* zwp_tablet_tool_v2.pressure */
+        if (kind == 0 || kind == 1) {
+            wl_send_raw(c, t->tool_id, 12, &d_u16, 4, -1); /* zwp_tablet_tool_v2.distance */
+        }
+        {
+            struct msg_buf tm = {.n = 0};
+            mb_i32(&tm, tx); mb_i32(&tm, ty);
+            wl_send_raw(c, t->tool_id, 13, tm.b, tm.n, -1); /* zwp_tablet_tool_v2.tilt */
+        }
+        send_tablet_buttons(c, t, btnMask);
+        if (kind == 3) {
+            wl_send_raw(c, t->tool_id, 9, NULL, 0, -1); /* zwp_tablet_tool_v2.up */
+            t->tip_down = 0;
+            t->grab_surf = 0;
+        }
+        wl_send_raw(c, t->tool_id, 18, &timeMs, 4, -1); /* zwp_tablet_tool_v2.frame */
+    }
+    flush_or_wake(c);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeTablet(JNIEnv *env, jclass cls, jint winId, jint popupId,
+                                                    jint kind, jint toolKind, jint timeMs,
+                                                    jfloat x, jfloat y, jfloat pressure, jfloat distance,
+                                                    jfloat tiltXDeg, jfloat tiltYDeg, jint buttons) {
+    (void)cls;
+    /* kind: 0=hover, 1=down, 2=move, 3=up, 4=proximity_out, 5=cancel */
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
+            dispatch_tablet_locked(win, popupId, kind, toolKind, (uint32_t)timeMs,
+                                   x, y, pressure, distance, tiltXDeg, tiltYDeg, (uint32_t)buttons);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
 }
 
 JNIEXPORT void JNICALL

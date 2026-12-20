@@ -374,3 +374,114 @@ int find_popup_at(int win_idx, float px, float py) {
     return best;
 }
 
+/* --- Tablet (zwp_tablet_manager_v2) helpers --- */
+
+void tablet_seat_announce(struct wl_client *c, uint32_t seat_obj_id) {
+    if (!c || !c->in_use || c->dead) return;
+    uint32_t tab_id = srv_offer_new(c, 0, 0, -1, 0, OBJ_TABLET);
+    if (!tab_id) return;
+    wl_send_raw(c, seat_obj_id, 0, &tab_id, 4, -1); /* zwp_tablet_seat_v2.tablet_added */
+    {
+        struct msg_buf m = {.n = 0};
+        mb_str(&m, "Oronix Stylus");
+        wl_send_raw(c, tab_id, 0, m.b, m.n, -1); /* zwp_tablet_v2.name */
+    }
+    wl_send_raw(c, tab_id, 3, NULL, 0, -1); /* zwp_tablet_v2.done */
+
+    static const uint32_t types[2] = { 0x140U, 0x141U }; /* pen, eraser */
+    static const uint32_t caps[3] = { 1U, 2U, 3U };      /* tilt, pressure, distance */
+    for (int k = 0; k < 2; k++) {
+        uint32_t tid = srv_offer_new(c, 0, 0, -1, 0, OBJ_TABLET_TOOL);
+        if (!tid) break;
+        struct srv_obj *so = srv_obj_get(c, tid);
+        struct wl_tablet_tool *tool = calloc(1, sizeof(*tool));
+        if (!so || !tool) {
+            free(tool);
+            if (so) so->id = 0;
+            break;
+        }
+        tool->tool_id = tid;
+        tool->tablet_id = tab_id;
+        tool->tool_kind = (uint8_t)k;
+        so->tool = tool;
+
+        wl_send_raw(c, seat_obj_id, 1, &tid, 4, -1); /* zwp_tablet_seat_v2.tool_added */
+        wl_send_raw(c, tid, 0, &types[k], 4, -1);    /* zwp_tablet_tool_v2.type */
+        {
+            struct msg_buf m = {.n = 0};
+            mb_u32(&m, 0U);
+            mb_u32(&m, (uint32_t)(k + 1));
+            wl_send_raw(c, tid, 1, m.b, m.n, -1); /* zwp_tablet_tool_v2.hardware_serial */
+        }
+        for (int ci = 0; ci < 3; ci++) {
+            wl_send_raw(c, tid, 3, &caps[ci], 4, -1); /* zwp_tablet_tool_v2.capability */
+        }
+        wl_send_raw(c, tid, 4, NULL, 0, -1); /* zwp_tablet_tool_v2.done */
+    }
+}
+
+void tablet_tool_leave(struct wl_client *c, struct wl_tablet_tool *t, uint32_t time_ms, int send_events) {
+    if (!c || !t || !t->focused_surf) return;
+    if (send_events && c->in_use && !c->dead) {
+        if (t->tip_down) {
+            wl_send_raw(c, t->tool_id, 9, NULL, 0, -1); /* zwp_tablet_tool_v2.up */
+        }
+        if (t->btns) {
+            static const uint32_t codes[2] = { 0x14bU, 0x14cU }; /* BTN_STYLUS, BTN_STYLUS2 */
+            for (int b = 0; b < 2; b++) {
+                if (!(t->btns & (1U << b))) continue;
+                struct msg_buf m = {.n = 0};
+                mb_u32(&m, next_serial());
+                mb_u32(&m, codes[b]);
+                mb_u32(&m, 0U); /* released */
+                wl_send_raw(c, t->tool_id, 17, m.b, m.n, -1); /* zwp_tablet_tool_v2.button */
+            }
+        }
+        wl_send_raw(c, t->tool_id, 7, NULL, 0, -1); /* zwp_tablet_tool_v2.proximity_out */
+        wl_send_raw(c, t->tool_id, 18, &time_ms, 4, -1); /* zwp_tablet_tool_v2.frame */
+    }
+    t->focused_surf = 0;
+    t->tip_down = 0;
+    t->btns = 0;
+    t->grab_surf = 0;
+    t->grab_ox = 0.0f;
+    t->grab_oy = 0.0f;
+    t->grab_popup = 0;
+}
+
+void tablet_leave_surface(struct wl_client *c, uint32_t surf_id, int send_events) {
+    if (!c || !c->srv_objs || !surf_id) return;
+    uint32_t tms = now_ms();
+    for (int i = 0; i < MAX_SRV_OBJS; i++) {
+        struct srv_obj *so = &c->srv_objs[i];
+        if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+            (so->tool->focused_surf == surf_id || so->tool->grab_surf == surf_id)) {
+            tablet_tool_leave(c, so->tool, tms, send_events);
+        }
+    }
+}
+
+void tablet_leave_root(struct wl_client *c, uint32_t root_id, int send_events) {
+    if (!c || !c->srv_objs || !root_id) return;
+    uint32_t tms = now_ms();
+    for (int i = 0; i < MAX_SRV_OBJS; i++) {
+        struct srv_obj *so = &c->srv_objs[i];
+        if (so->id && so->type == OBJ_TABLET_TOOL && so->tool && so->tool->focused_surf &&
+            surf_in_root(c, so->tool->focused_surf, root_id)) {
+            tablet_tool_leave(c, so->tool, tms, send_events);
+        }
+    }
+}
+
+int client_has_tablet(struct wl_client *c) {
+    if (!c || !c->in_use || c->dead || !c->srv_objs) return 0;
+    for (int i = 0; i < MAX_SRV_OBJS; i++) {
+        struct srv_obj *so = &c->srv_objs[i];
+        if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+            so->tool->tablet_id && srv_obj_get(c, so->tool->tablet_id)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+

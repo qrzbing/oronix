@@ -2,7 +2,10 @@ package today.honkai.oronix;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -13,7 +16,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.InputType;
+import android.util.Log;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.view.Choreographer;
@@ -51,7 +56,8 @@ import java.util.Collections;
 
 /**
  * Hosts a single Linux xdg_toplevel surface as a native Android multi-window Activity.
- * Finger/stylus input emits native wl_touch; mouse/trackpad emits wl_pointer.
+ * Finger input emits native wl_touch, mouse/trackpad emits wl_pointer, and stylus input
+ * emits native zwp_tablet_v2 (falling back to wl_pointer when the client does not bind it).
  */
 public final class WaylandActivity extends Activity implements SurfaceHolder.Callback {
     static final String EXTRA_WIN_ID = "win_id";
@@ -66,6 +72,17 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private static final int EMU_SCROLL = 2;
     private static final int EMU_DRAG = 3;
     private static final int EMU_DONE = 4;
+    private static final int TABLET_HOVER = 0;
+    private static final int TABLET_DOWN = 1;
+    private static final int TABLET_MOVE = 2;
+    private static final int TABLET_UP = 3;
+    private static final int TABLET_PROX_OUT = 4;
+    private static final int TABLET_CANCEL = 5;
+    private static final long STYLUS_PROX_OUT_DELAY_MS = 60L;
+    private static final String ACTION_OPLUS_PENCIL_DOUBLE_CLICK = "com.oplus.ipemanager.action.PENCIL_DOUBLE_CLICK";
+    private static final String ACTION_OPLUS_PENCIL_SINGLE_CLICK = "com.oplus.ipemanager.action.PENCIL_SINGLE_CLICK";
+    private static final int KEYCODE_STYLUS_BUTTON_TAIL_CODE = 311;
+    private static final int KEYCODE_OPLUS_PENCIL_BTN1 = 756;
     private static final long IME_DISABLE_DEBOUNCE_MS = 150L;
     private static final long IME_SHOW_VERIFY_MS = 450L;
     private static final long IME_MANUAL_GRACE_MS = 500L;
@@ -435,6 +452,39 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private int emuMode = EMU_NONE, emuPopup, emuScrollAxes, emuLastTapPopup = -1;
     private float emuDownX, emuDownY, emuLastX, emuLastY, emuLastTapX, emuLastTapY;
     private long emuLastTapTime;
+    /* Stylus state: native zwp_tablet_v2 proximity/stroke or wl_pointer fallback (locked per stroke). */
+    private static boolean stylusEraserToggle = false;
+    private final float[] stylusTiltBuf = new float[2];
+    private boolean stylusGestureActive, stylusGestureNative, stylusNativeHovering, stylusPtrHovering;
+    private boolean stylusHasPos, pencilReceiverRegistered;
+    private int stylusPopup, stylusToolKind, stylusPtrBtns;
+    private float stylusLastX, stylusLastY, stylusMainX, stylusMainY;
+
+    private final BroadcastReceiver pencilClickReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || winId <= 0 || isFinishing() || isDestroyed() || !hasWindowFocus()) return;
+            String act = intent.getAction();
+            int mode = -1;
+            if (ACTION_OPLUS_PENCIL_DOUBLE_CLICK.equals(act)) {
+                try {
+                    mode = Settings.Global.getInt(getContentResolver(), "ipe_pencil_double_click", 1);
+                } catch (Throwable ignored) {
+                    mode = 1;
+                }
+            } else if (ACTION_OPLUS_PENCIL_SINGLE_CLICK.equals(act)) {
+                mode = intent.getIntExtra("action", -1);
+                if (mode < 0) {
+                    try {
+                        mode = Settings.Global.getInt(getContentResolver(), "ipe_pencil_single_click", 0);
+                    } catch (Throwable ignored) {
+                        mode = 0;
+                    }
+                }
+            }
+            if (mode == 1) toggleStylusEraser();
+        }
+    };
 
     private final Runnable emuLongPressTask = () -> {
         if (!emuActive || emuMode != EMU_PENDING || winId <= 0 || isFinishing() || isDestroyed()) return;
@@ -448,6 +498,21 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         WaylandServer.pointer(winId, emuPopup, 0, t, emuDownX, emuDownY, 0);
         WaylandServer.pointer(winId, emuPopup, 1, t, emuDownX, emuDownY, BTN_RIGHT);
         WaylandServer.pointer(winId, emuPopup, 2, t, emuDownX, emuDownY, BTN_RIGHT);
+    };
+
+    private final Runnable stylusProxOutTask = () -> {
+        if (winId <= 0 || isFinishing() || isDestroyed()) return;
+        int t = (int) SystemClock.uptimeMillis();
+        if (stylusNativeHovering && !stylusGestureActive) {
+            stylusNativeHovering = false;
+            WaylandServer.tablet(winId, stylusPopup, TABLET_PROX_OUT, stylusToolKind, t,
+                                 0f, 0f, 0f, 0f, 0f, 0f, 0);
+        }
+        if (stylusPtrHovering && !stylusGestureActive) {
+            syncStylusFallbackButtons(stylusPopup, t, 0, stylusLastX, stylusLastY);
+            stylusPtrHovering = false;
+            WaylandServer.pointer(winId, stylusPopup, 4, t, 0f, 0f, 0);
+        }
     };
 
     private final Runnable flushPopupRaisesTask = this::flushPopupRaises;
@@ -550,6 +615,60 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         requestHighRefreshRate();
         syncManualImeButton();
         WaylandServer.setForeground(this, true);
+        registerPencilClickReceiver();
+    }
+
+    private void registerPencilClickReceiver() {
+        if (pencilReceiverRegistered) return;
+        IntentFilter f = new IntentFilter();
+        f.addAction(ACTION_OPLUS_PENCIL_DOUBLE_CLICK);
+        f.addAction(ACTION_OPLUS_PENCIL_SINGLE_CLICK);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(pencilClickReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(pencilClickReceiver, f);
+            }
+            pencilReceiverRegistered = true;
+        } catch (Throwable t) {
+            Log.w("OronixWL", "registerPencilClickReceiver failed: " + t);
+        }
+    }
+
+    private void unregisterPencilClickReceiver() {
+        if (!pencilReceiverRegistered) return;
+        pencilReceiverRegistered = false;
+        try {
+            unregisterReceiver(pencilClickReceiver);
+        } catch (Throwable ignored) {}
+    }
+
+    private void toggleStylusEraser() {
+        if (winId <= 0 || isFinishing() || isDestroyed()) return;
+        stylusEraserToggle = !stylusEraserToggle;
+        if (sv != null) sv.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        Log.i("OronixWL", "Stylus tool toggled -> " + (stylusEraserToggle ? "eraser" : "pen") + " win=" + winId);
+        if (stylusGestureActive || !WaylandServer.hasTablet(winId)) return;
+        int tk = stylusEraserToggle ? 1 : 0;
+        int t = (int) SystemClock.uptimeMillis();
+        if (stylusNativeHovering) {
+            stylusToolKind = tk;
+            sendNativeTabletSample(stylusPopup, TABLET_HOVER, stylusToolKind, t,
+                stylusLastX, stylusLastY, 0f, 0.5f, 0f, 0f, 0);
+        } else if (stylusHasPos && sv != null
+                   && stylusMainX >= 0f && stylusMainX < sv.getWidth()
+                   && stylusMainY >= 0f && stylusMainY < sv.getHeight()) {
+            /* Pulse a brief hover on the new tool so apps like Krita switch brush/eraser UI immediately even mid-air. */
+            stylusPopup = 0;
+            stylusToolKind = tk;
+            stylusLastX = stylusMainX;
+            stylusLastY = stylusMainY;
+            stylusNativeHovering = true;
+            sendNativeTabletSample(0, TABLET_HOVER, stylusToolKind, t,
+                stylusMainX, stylusMainY, 0f, 0.5f, 0f, 0f, 0);
+            sv.removeCallbacks(stylusProxOutTask);
+            sv.postDelayed(stylusProxOutTask, STYLUS_PROX_OUT_DELAY_MS);
+        }
     }
 
     @Override
@@ -650,7 +769,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     protected void onPause() {
-        cancelEmuTouch((int) SystemClock.uptimeMillis());
+        unregisterPencilClickReceiver();
+        int now = (int) SystemClock.uptimeMillis();
+        cancelEmuTouch(now);
+        cancelStylus(now);
         clearPendingPopupRaises();
         if (sv != null) sv.removeCallbacks(imeShowVerifyTask);
         activePopupGesture = 0;
@@ -665,6 +787,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (hasFocus) {
             applyDisplaySettings();
             WaylandServer.syncClipboardFromAndroid(this);
+        } else {
+            cancelStylus((int) SystemClock.uptimeMillis());
         }
         if (winId > 0) WaylandServer.setFocus(winId, hasFocus);
         if (hasFocus && sv != null) {
@@ -679,7 +803,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     protected void onDestroy() {
-        cancelEmuTouch((int) SystemClock.uptimeMillis());
+        unregisterPencilClickReceiver();
+        int now = (int) SystemClock.uptimeMillis();
+        cancelEmuTouch(now);
+        cancelStylus(now);
         clearPendingPopupRaises();
         cancelPendingImeDisable();
         if (sv != null) sv.removeCallbacks(imeShowVerifyTask);
@@ -758,11 +885,23 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        cancelEmuTouch((int) SystemClock.uptimeMillis());
+        int t = (int) SystemClock.uptimeMillis();
+        cancelEmuTouch(t);
+        cancelStylus(t);
         if (winId > 0) WaylandServer.detachSurface(winId);
     }
 
+    private static boolean isStylusToolType(int toolType) {
+        return toolType == MotionEvent.TOOL_TYPE_STYLUS
+            || toolType == MotionEvent.TOOL_TYPE_ERASER;
+    }
+
+    private static boolean isStylusEvent(MotionEvent ev) {
+        return ev.getPointerCount() > 0 && isStylusToolType(ev.getToolType(0));
+    }
+
     private static boolean isPointerEvent(MotionEvent ev) {
+        if (isStylusEvent(ev)) return false;
         return ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
             || ev.isFromSource(InputDevice.SOURCE_MOUSE);
     }
@@ -1259,7 +1398,11 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     void closePopup(int popupId) {
-        if (emuActive && emuPopup == popupId) cancelEmuTouch((int) SystemClock.uptimeMillis());
+        int now = (int) SystemClock.uptimeMillis();
+        if (emuActive && emuPopup == popupId) cancelEmuTouch(now);
+        if ((stylusGestureActive || stylusNativeHovering || stylusPtrHovering) && stylusPopup == popupId) {
+            cancelStylus(now);
+        }
         if (activePopupGesture == popupId) activePopupGesture = 0;
         pendingPopupRaises.remove((Integer) popupId);
         PopupEntry pe = popups.get(popupId);
@@ -1490,8 +1633,267 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }, 100L);
     }
 
+    private static int stylusButtonMask(MotionEvent ev) {
+        int bs = ev.getButtonState();
+        int mask = 0;
+        if ((bs & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0) mask |= 1;
+        if ((bs & MotionEvent.BUTTON_STYLUS_SECONDARY) != 0) mask |= 2;
+        return mask;
+    }
+
+    private void syncStylusFallbackButtons(int popupId, int t, int mask, float x, float y) {
+        int diff = mask ^ stylusPtrBtns;
+        if (diff == 0 || winId <= 0) return;
+        if ((diff & 1) != 0) {
+            WaylandServer.pointer(winId, popupId, (mask & 1) != 0 ? 1 : 2, t, x, y, BTN_LEFT);
+        }
+        if ((diff & 2) != 0) {
+            WaylandServer.pointer(winId, popupId, (mask & 2) != 0 ? 1 : 2, t, x, y, BTN_RIGHT);
+        }
+        if ((diff & 4) != 0) {
+            WaylandServer.pointer(winId, popupId, (mask & 4) != 0 ? 1 : 2, t, x, y, BTN_MIDDLE);
+        }
+        stylusPtrBtns = mask;
+    }
+
+    private void sendNativeTabletSample(int popupId, int kind, int toolKind, int timeMs,
+                                        float x, float y, float pressure, float distance,
+                                        float tiltRad, float orientRad, int btnMask) {
+        DesktopLogic.stylusTiltToDeg(tiltRad, orientRad, stylusTiltBuf);
+        WaylandServer.tablet(winId, popupId, kind, toolKind, timeMs, x, y,
+                             pressure, distance, stylusTiltBuf[0], stylusTiltBuf[1], btnMask);
+    }
+
+    private void cancelStylus(int t) {
+        if (sv != null) sv.removeCallbacks(stylusProxOutTask);
+        if (winId > 0) {
+            if (stylusGestureActive) {
+                if (stylusGestureNative) {
+                    WaylandServer.tablet(winId, stylusPopup, TABLET_CANCEL, -1, t,
+                                         0f, 0f, 0f, 0f, 0f, 0f, 0);
+                } else {
+                    syncStylusFallbackButtons(stylusPopup, t, 0, stylusLastX, stylusLastY);
+                }
+            } else if (stylusNativeHovering) {
+                WaylandServer.tablet(winId, stylusPopup, TABLET_PROX_OUT, -1, t,
+                                     0f, 0f, 0f, 0f, 0f, 0f, 0);
+            }
+            if (stylusPtrHovering) {
+                syncStylusFallbackButtons(stylusPopup, t, 0, stylusLastX, stylusLastY);
+                WaylandServer.pointer(winId, stylusPopup, 4, t, 0f, 0f, 0);
+            }
+        }
+        stylusGestureActive = false;
+        stylusGestureNative = false;
+        stylusNativeHovering = false;
+        stylusPtrHovering = false;
+        stylusPtrBtns = 0;
+    }
+
+    private int resolveStylusToolKind(MotionEvent ev) {
+        return (ev.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER || stylusEraserToggle) ? 1 : 0;
+    }
+
+    private boolean handleStylusTouch(int popupId, MotionEvent ev) {
+        if (sv != null) sv.removeCallbacks(stylusProxOutTask);
+        int act = ev.getActionMasked();
+        int toolKind = resolveStylusToolKind(ev);
+        int t = (int) ev.getEventTime();
+        float x = ev.getX(0), y = ev.getY(0);
+        int btnMask = stylusButtonMask(ev);
+
+        if (act == MotionEvent.ACTION_DOWN) {
+            if (emuActive) cancelEmuTouch(t);
+            if (stylusGestureActive) cancelStylus(t);
+            if (popupId > 0) activePopupGesture = popupId;
+            if (popupId == 0) {
+                tapDownX = x; tapDownY = y;
+                tapDownTime = ev.getEventTime();
+                tapMoved = false;
+                tapWasPopupOpen = popups.size() > 0;
+                tapDownImeSeq = imeSeq;
+            }
+            boolean useNative = WaylandServer.hasTablet(winId);
+            stylusGestureActive = true;
+            stylusGestureNative = useNative;
+            stylusPopup = popupId;
+            stylusToolKind = toolKind;
+            stylusLastX = x;
+            stylusLastY = y;
+            if (popupId == 0) { stylusMainX = x; stylusMainY = y; stylusHasPos = true; }
+            if (useNative) {
+                if (stylusPtrHovering) {
+                    syncStylusFallbackButtons(popupId, t, 0, x, y);
+                    stylusPtrHovering = false;
+                    WaylandServer.pointer(winId, popupId, 4, t, 0f, 0f, 0);
+                }
+                stylusNativeHovering = true;
+                sendNativeTabletSample(popupId, TABLET_DOWN, toolKind, t, x, y,
+                    ev.getPressure(0), 0f,
+                    ev.getAxisValue(MotionEvent.AXIS_TILT, 0),
+                    ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0), btnMask);
+            } else {
+                stylusPtrHovering = true;
+                WaylandServer.pointer(winId, popupId, 0, t, x, y, 0);
+                syncStylusFallbackButtons(popupId, t, 1 | (btnMask << 1), x, y);
+            }
+            return true;
+        }
+
+        if (!stylusGestureActive) {
+            if (act == MotionEvent.ACTION_CANCEL && popupId > 0) endPopupGesture(popupId);
+            return true;
+        }
+
+        switch (act) {
+            case MotionEvent.ACTION_MOVE: {
+                if (popupId == 0 && !tapMoved) {
+                    float dx = x - tapDownX, dy = y - tapDownY;
+                    if (dx * dx + dy * dy > touchSlopSq) tapMoved = true;
+                }
+                int hist = ev.getHistorySize();
+                if (stylusGestureNative) {
+                    for (int h = 0; h < hist; h++) {
+                        sendNativeTabletSample(stylusPopup, TABLET_MOVE, stylusToolKind,
+                            (int) ev.getHistoricalEventTime(h),
+                            ev.getHistoricalX(0, h), ev.getHistoricalY(0, h),
+                            ev.getHistoricalPressure(0, h), 0f,
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, 0, h), btnMask);
+                    }
+                    sendNativeTabletSample(stylusPopup, TABLET_MOVE, stylusToolKind, t, x, y,
+                        ev.getPressure(0), 0f,
+                        ev.getAxisValue(MotionEvent.AXIS_TILT, 0),
+                        ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0), btnMask);
+                } else {
+                    for (int h = 0; h < hist; h++) {
+                        WaylandServer.pointer(winId, stylusPopup, 0, (int) ev.getHistoricalEventTime(h),
+                            ev.getHistoricalX(0, h), ev.getHistoricalY(0, h), 0);
+                    }
+                    WaylandServer.pointer(winId, stylusPopup, 0, t, x, y, 0);
+                    syncStylusFallbackButtons(stylusPopup, t, 1 | (btnMask << 1), x, y);
+                }
+                stylusLastX = x;
+                stylusLastY = y;
+                if (stylusPopup == 0) { stylusMainX = x; stylusMainY = y; stylusHasPos = true; }
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+                stylusLastX = x;
+                stylusLastY = y;
+                if (stylusPopup == 0) { stylusMainX = x; stylusMainY = y; stylusHasPos = true; }
+                if (stylusGestureNative) {
+                    sendNativeTabletSample(stylusPopup, TABLET_UP, stylusToolKind, t, x, y,
+                        0f, 0f,
+                        ev.getAxisValue(MotionEvent.AXIS_TILT, 0),
+                        ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0), btnMask);
+                } else {
+                    WaylandServer.pointer(winId, stylusPopup, 0, t, x, y, 0);
+                    syncStylusFallbackButtons(stylusPopup, t, btnMask << 1, x, y);
+                }
+                stylusGestureActive = false;
+                if (sv != null) sv.postDelayed(stylusProxOutTask, STYLUS_PROX_OUT_DELAY_MS);
+                if (popupId > 0) endPopupGesture(popupId);
+                maybeReshowImeAfterTap(popupId, ev);
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                tapMoved = true;
+                cancelStylus(t);
+                if (popupId > 0) endPopupGesture(popupId);
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private boolean handleStylusGenericMotion(int popupId, MotionEvent ev) {
+        int act = ev.getActionMasked();
+        int t = (int) ev.getEventTime();
+        int toolKind = resolveStylusToolKind(ev);
+        float x = ev.getX(0), y = ev.getY(0);
+        int btnMask = stylusButtonMask(ev);
+
+        switch (act) {
+            case MotionEvent.ACTION_HOVER_ENTER:
+            case MotionEvent.ACTION_HOVER_MOVE: {
+                if (sv != null) sv.removeCallbacks(stylusProxOutTask);
+                if (stylusGestureActive) return true;
+                stylusPopup = popupId;
+                stylusToolKind = toolKind;
+                stylusLastX = x;
+                stylusLastY = y;
+                if (popupId == 0) { stylusMainX = x; stylusMainY = y; stylusHasPos = true; }
+                if (WaylandServer.hasTablet(winId)) {
+                    if (stylusPtrHovering) {
+                        syncStylusFallbackButtons(popupId, t, 0, x, y);
+                        stylusPtrHovering = false;
+                        WaylandServer.pointer(winId, popupId, 4, t, 0f, 0f, 0);
+                    }
+                    stylusNativeHovering = true;
+                    int hist = ev.getHistorySize();
+                    for (int h = 0; h < hist; h++) {
+                        sendNativeTabletSample(popupId, TABLET_HOVER, toolKind,
+                            (int) ev.getHistoricalEventTime(h),
+                            ev.getHistoricalX(0, h), ev.getHistoricalY(0, h), 0f,
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_DISTANCE, 0, h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, 0, h), btnMask);
+                    }
+                    sendNativeTabletSample(popupId, TABLET_HOVER, toolKind, t, x, y, 0f,
+                        ev.getAxisValue(MotionEvent.AXIS_DISTANCE, 0),
+                        ev.getAxisValue(MotionEvent.AXIS_TILT, 0),
+                        ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0), btnMask);
+                } else {
+                    stylusPtrHovering = true;
+                    WaylandServer.pointer(winId, popupId, 0, t, x, y, 0);
+                    syncStylusFallbackButtons(popupId, t, btnMask << 1, x, y);
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_HOVER_EXIT:
+                /* Delay proximity_out briefly because Android emits HOVER_EXIT right before ACTION_DOWN. */
+                if (!stylusGestureActive && sv != null) {
+                    sv.removeCallbacks(stylusProxOutTask);
+                    sv.postDelayed(stylusProxOutTask, STYLUS_PROX_OUT_DELAY_MS);
+                }
+                return true;
+            case MotionEvent.ACTION_BUTTON_PRESS:
+            case MotionEvent.ACTION_BUTTON_RELEASE:
+                if (sv != null) sv.removeCallbacks(stylusProxOutTask);
+                stylusLastX = x;
+                stylusLastY = y;
+                if (popupId == 0) { stylusMainX = x; stylusMainY = y; stylusHasPos = true; }
+                if (WaylandServer.hasTablet(winId)) {
+                    int kind = stylusGestureActive ? TABLET_MOVE : TABLET_HOVER;
+                    int pId = stylusGestureActive ? stylusPopup : popupId;
+                    int tk = stylusGestureActive ? stylusToolKind : toolKind;
+                    if (!stylusGestureActive) {
+                        stylusPopup = popupId;
+                        stylusToolKind = toolKind;
+                        stylusNativeHovering = true;
+                    }
+                    sendNativeTabletSample(pId, kind, tk, t, x, y,
+                        stylusGestureActive ? ev.getPressure(0) : 0f,
+                        stylusGestureActive ? 0f : ev.getAxisValue(MotionEvent.AXIS_DISTANCE, 0),
+                        ev.getAxisValue(MotionEvent.AXIS_TILT, 0),
+                        ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0), btnMask);
+                } else {
+                    int pId = stylusGestureActive ? stylusPopup : popupId;
+                    stylusPtrHovering = true;
+                    WaylandServer.pointer(winId, pId, 0, t, x, y, 0);
+                    syncStylusFallbackButtons(pId, t, (stylusGestureActive ? 1 : 0) | (btnMask << 1), x, y);
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private boolean handleTouchOrMouse(int popupId, MotionEvent ev) {
         if (winId <= 0) return false;
+        if ((stylusGestureActive && popupId == stylusPopup) || isStylusEvent(ev)) {
+            return handleStylusTouch(popupId, ev);
+        }
         int t = (int) ev.getEventTime();
         if (isPointerEvent(ev)) {
             float x = ev.getX(), y = ev.getY();
@@ -1570,7 +1972,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     private boolean handleGenericMotion(int popupId, MotionEvent ev) {
-        if (winId <= 0 || !isPointerEvent(ev)) return false;
+        if (winId <= 0) return false;
+        if (isStylusEvent(ev)) return handleStylusGenericMotion(popupId, ev);
+        if (!isPointerEvent(ev)) return false;
         int t = (int) ev.getEventTime();
         float x = ev.getX(), y = ev.getY();
         switch (ev.getActionMasked()) {
@@ -1604,6 +2008,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     public boolean dispatchKeyEvent(KeyEvent ev) {
         int kc = ev.getKeyCode();
         int action = ev.getAction();
+        if (kc == KEYCODE_STYLUS_BUTTON_TAIL_CODE || kc == KEYCODE_OPLUS_PENCIL_BTN1) {
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) toggleStylusEraser();
+            return true;
+        }
         if (kc == KeyEvent.KEYCODE_BACK && winId > 0) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (ev.getRepeatCount() == 0 && popups.size() > 0) {

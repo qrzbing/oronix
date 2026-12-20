@@ -95,6 +95,7 @@ enum global_name {
     G_TEXT_INPUT = 12,
     G_DATA_CTRL  = 13,
     G_ACTIVATION = 14,
+    G_TABLET_MGR = 15,
 };
 
 enum obj_type {
@@ -136,6 +137,10 @@ enum obj_type {
     OBJ_TEXT_INPUT,
     OBJ_ACTIVATION,
     OBJ_ACTIVATION_TOKEN,
+    OBJ_TABLET_MGR,
+    OBJ_TABLET_SEAT,
+    OBJ_TABLET,
+    OBJ_TABLET_TOOL,
 };
 
 struct shm_pool {
@@ -295,6 +300,18 @@ struct wl_data_src {
     int nmimes;
 };
 
+struct wl_tablet_tool {
+    uint32_t tool_id;
+    uint32_t tablet_id;
+    uint8_t tool_kind; /* 0=pen, 1=eraser */
+    uint32_t focused_surf;
+    int tip_down;
+    uint32_t btns; /* bit0=BTN_STYLUS, bit1=BTN_STYLUS2 */
+    uint32_t grab_surf;
+    float grab_ox, grab_oy;
+    int grab_popup;
+};
+
 struct srv_obj {
     uint32_t id;
     uint8_t type;
@@ -302,6 +319,7 @@ struct srv_obj {
     int is_host;
     int src_cidx;
     uint32_t src_id;
+    struct wl_tablet_tool *tool;
 };
 
 struct wl_sel {
@@ -556,6 +574,11 @@ void ensure_pointer_enter(struct wl_client *c, uint32_t surf_id, int32_t fx, int
 int surf_in_root(struct wl_client *c, uint32_t sid, uint32_t root_id);
 uint32_t hit_test_root(struct wl_client *c, uint32_t root_id, int32_t s120, float px, float py, float *out_ox_px, float *out_oy_px);
 int find_popup_at(int win_idx, float px, float py);
+void tablet_seat_announce(struct wl_client *c, uint32_t seat_obj_id);
+void tablet_tool_leave(struct wl_client *c, struct wl_tablet_tool *t, uint32_t time_ms, int send_events);
+void tablet_leave_surface(struct wl_client *c, uint32_t surf_id, int send_events);
+void tablet_leave_root(struct wl_client *c, uint32_t root_id, int send_events);
+int client_has_tablet(struct wl_client *c);
 
 /* wl_dispatch.c */
 void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, size_t plen);

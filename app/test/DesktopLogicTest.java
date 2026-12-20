@@ -452,6 +452,29 @@ public final class DesktopLogicTest {
         check(DesktopLogic.isTapNearImeCursor(500f, 110f, 100, 100, 300, 40, 2.0f), "tap near wide box");
         check(!DesktopLogic.isTapNearImeCursor(700f, 110f, 100, 100, 300, 40, 2.0f), "tap outside wide box");
 
+        /* 15. Stylus spherical tilt -> Wayland planar tilt_x / tilt_y conversion */
+        float[] tilt = new float[2];
+        DesktopLogic.stylusTiltToDeg(0f, 0f, tilt);
+        check(Math.abs(tilt[0]) < 1e-4f && Math.abs(tilt[1]) < 1e-4f, "vertical stylus -> (0, 0)");
+        float deg30 = (float) Math.toRadians(30.0);
+        DesktopLogic.stylusTiltToDeg(deg30, (float) (Math.PI * 0.5), tilt);
+        check(Math.abs(tilt[0] - 30f) < 1e-3f && Math.abs(tilt[1]) < 1e-3f,
+            "tilted right (+X): " + tilt[0] + "," + tilt[1]);
+        DesktopLogic.stylusTiltToDeg(deg30, (float) (-Math.PI * 0.5), tilt);
+        check(Math.abs(tilt[0] + 30f) < 1e-3f && Math.abs(tilt[1]) < 1e-3f,
+            "tilted left (-X): " + tilt[0] + "," + tilt[1]);
+        DesktopLogic.stylusTiltToDeg(deg30, 0f, tilt);
+        check(Math.abs(tilt[0]) < 1e-3f && Math.abs(tilt[1] + 30f) < 1e-3f,
+            "tilted screen-up (-Y): " + tilt[0] + "," + tilt[1]);
+        DesktopLogic.stylusTiltToDeg(deg30, (float) Math.PI, tilt);
+        check(Math.abs(tilt[0]) < 1e-3f && Math.abs(tilt[1] - 30f) < 1e-3f,
+            "tilted screen-down (+Y): " + tilt[0] + "," + tilt[1]);
+        DesktopLogic.stylusTiltToDeg(Float.NaN, Float.NaN, tilt);
+        check(tilt[0] == 0f && tilt[1] == 0f, "NaN tilt guarded");
+        DesktopLogic.stylusTiltToDeg((float) (Math.PI * 0.5), (float) (Math.PI * 0.25), tilt);
+        check(Math.abs(tilt[0] - 90f) < 1e-3f && Math.abs(tilt[1] + 90f) < 1e-3f,
+            "flat 90 deg tilt clamped cleanly: " + tilt[0] + "," + tilt[1]);
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

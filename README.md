@@ -23,7 +23,7 @@ It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a 
   - Scans `.desktop` entries, supports home-screen shortcuts, per-app DPI scaling / orientation / IME layout & auto-popup / launch recipe / args / environment overrides, centralized logs, and an offline `xterm.js` terminal.
 - **Wayland & rootless X11 GUI**
   - Built-in pure-C Wayland compositor (`libwlbridge.so`) shared across instances. Each `xdg_toplevel` maps 1:1 to an Android multitasking window (`WaylandActivity`) supporting split-screen, freeform windows, and recents.
-  - Implements `xdg_wm_base` v3, `xdg_activation_v1`, `wl_subcompositor`, bidirectional clipboard (`wl_data_device_manager` / `ext_data_control_manager_v1`), `zwp_text_input_manager_v3` IME (with configurable resize/overlay keyboard layout and per-app auto-popup control), `wp_fractional_scale_v1`, `wp_viewporter`, `wl_touch` / `wl_pointer` (with touch-to-pointer fallback), and high refresh rate requests.
+  - Implements `xdg_wm_base` v3, `xdg_activation_v1`, `wl_subcompositor`, bidirectional clipboard (`wl_data_device_manager` / `ext_data_control_manager_v1`), `zwp_text_input_manager_v3` IME (with configurable resize/overlay keyboard layout and per-app auto-popup control), `wp_fractional_scale_v1`, `wp_viewporter`, `wl_touch` / `wl_pointer` (with touch-to-pointer fallback), `zwp_tablet_manager_v2` stylus input (pressure, tilt, hover distance, barrel buttons, pen/eraser switching including standard tail button & OPPO/OnePlus Pencil double-tap, with `wl_pointer` fallback), and high refresh rate requests.
   - Runs rootless `Xwayland` via `xwayland-satellite` on demand, paired with an X11 Unicode/CJK input bridge (`X11ImeBridge`).
 - **Optional GPU acceleration (Qualcomm Adreno)**
   - Supports Vulkan 1.4 (Mesa Turnip over `/dev/kgsl-3d0`) and OpenGL 4.6 / GLES 3.2 (Zink) with zero-copy `zwp_linux_dmabuf_v1` (UBWC + async `sync_fd`) rendering to `ASurfaceControl`.
@@ -101,7 +101,7 @@ Measured on the same **OPD2413** (`SM8750P` / Adreno 830 / Android 16 / Turnip `
 - `vkcube --wsi wayland` (UBWC + async `sync_fd`): steady `8.3 ms` frame interval (`120.0 Hz`).
 - `glmark2-wayland -b terrain --size 1920x1080`: **51 FPS** (`wl_shm` readback) → **113 FPS** (linear synchronous Kopper) → **310 FPS** (UBWC + async `sync_fd`); `glmark2-es2-wayland`: **268 FPS**.
 
-Desktop applications verified on this device include `kitty`, `foot`, `vscode`, `zed`, `ghidra`, `musescore`, `wps`, `osu!`, and `veloren`, along with standard CLI toolchains (`gcc`, `git`, `python`, `nodejs`, `go`, `rust`, `tmux`, `neovim`, `openssh`, `nix shell`/`nix develop`).
+Desktop applications verified on this device include `kitty`, `foot`, `vscode`, `zed`, `ghidra`, `musescore`, `wps`, `rnote`, `krita`, `osu!`, and `veloren`, along with standard CLI toolchains (`gcc`, `git`, `python`, `nodejs`, `go`, `rust`, `tmux`, `neovim`, `openssh`, `nix shell`/`nix develop`).
 
 ---
 

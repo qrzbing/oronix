@@ -41,6 +41,28 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
 
     if (oid >= WL_SERVER_ID_START) {
         struct srv_obj *so = srv_obj_get(c, oid);
+        if (so && so->type == OBJ_TABLET) {
+            if (op == 0) { /* zwp_tablet_v2.destroy */
+                for (int i = 0; i < MAX_SRV_OBJS; i++) {
+                    if (c->srv_objs[i].id && c->srv_objs[i].type == OBJ_TABLET_TOOL &&
+                        c->srv_objs[i].tool && c->srv_objs[i].tool->tablet_id == oid) {
+                        c->srv_objs[i].tool->tablet_id = 0;
+                    }
+                }
+                so->id = 0;
+            }
+            return;
+        }
+        if (so && so->type == OBJ_TABLET_TOOL) {
+            if (op == 0) { /* zwp_tablet_tool_v2.set_cursor(serial, surface?, hx, hy) */
+                (void)rd_u32(&r); (void)rd_u32(&r); (void)rd_i32(&r); (void)rd_i32(&r);
+            } else if (op == 1) { /* zwp_tablet_tool_v2.destroy */
+                free(so->tool);
+                so->tool = NULL;
+                so->id = 0;
+            }
+            return;
+        }
         int is_dc = (so && so->type == OBJ_DC_OFFER);
         if (!so || (so->type != OBJ_DATA_OFFER && !is_dc)) {
             if (op == 1) { int fd = pop_in_fd(c); if (fd >= 0) close(fd); }
@@ -106,6 +128,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_VIEWPORTER, "wp_viewporter", 1 },
                 { G_TEXT_INPUT, "zwp_text_input_manager_v3", 1 },
                 { G_ACTIVATION, "xdg_activation_v1", 1 },
+                { G_TABLET_MGR, "zwp_tablet_manager_v2", 1 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
                 struct msg_buf m = {.n = 0};
@@ -187,6 +210,8 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 obj_set(c, nid, OBJ_TEXT_INPUT_MGR, v, NULL, 0);
             } else if (name == G_ACTIVATION) {
                 obj_set(c, nid, OBJ_ACTIVATION, v > 1 ? 1 : v, NULL, 0);
+            } else if (name == G_TABLET_MGR) {
+                obj_set(c, nid, OBJ_TABLET_MGR, v > 1 ? 1 : v, NULL, 0);
             }
         }
         break;
@@ -332,6 +357,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 if (cs && cs->sub) { cs->sub->parent_id = 0; detach_sub_tree(c, cs, 0); wlgpu_win_detach(cs->sub_layer); }
             }
             if (c->focused_ptr_surf == s->id) c->focused_ptr_surf = 0;
+            tablet_leave_surface(c, s->id, !c->dead);
             free(s->p_stack.ids);
             free(s->c_stack.ids);
             buf_unref(s->pending_buf);
@@ -1306,6 +1332,24 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 mb_str(&m, slot);
                 wl_send_raw(c, oid, 0, m.b, m.n, -1); /* done */
             }
+        }
+        break;
+
+    case OBJ_TABLET_MGR:
+        if (op == 0) { /* get_tablet_seat(new_id tablet_seat, object seat) */
+            uint32_t tsid = rd_u32(&r);
+            (void)rd_u32(&r); /* seat */
+            if (r.ok && tsid && obj_set(c, tsid, OBJ_TABLET_SEAT, o->ver, NULL, 0)) {
+                tablet_seat_announce(c, tsid);
+            }
+        } else if (op == 1) { /* destroy */
+            obj_del(c, oid, 1);
+        }
+        break;
+
+    case OBJ_TABLET_SEAT:
+        if (op == 0) { /* destroy (created tablets/tools stay valid until client destroys them) */
+            obj_del(c, oid, 1);
         }
         break;
 
