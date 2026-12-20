@@ -1031,6 +1031,16 @@ final class DesktopLogic {
         outXY[1] = (float) Math.max(-90.0, Math.min(90.0, ty));
     }
 
+    static final long SPLASH_MAX_OPEN_MS = 15_000L;
+
+    /** Hold a closing non-interactive top-level window briefly so splash->main handoff stays foreground under BAL. */
+    static boolean shouldHoldSplashHandoff(int parentWinId, boolean closeRequested,
+                                           boolean userInteracted, long openDurationMs,
+                                           boolean hasNewerWindow) {
+        return parentWinId <= 0 && !closeRequested && !userInteracted && !hasNewerWindow
+            && openDurationMs >= 0L && openDurationMs < SPLASH_MAX_OPEN_MS;
+    }
+
     private static void pushParts(Deque<String> q, String path, boolean front) {
         String[] parts = path.split("/");
         if (front) {

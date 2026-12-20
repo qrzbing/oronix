@@ -422,6 +422,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private WaylandInputConnection activeIc;
     private int winId = -1;
     private boolean closedByServer = false;
+    private boolean hasBeenResumed = false;
+    private boolean handoffPending = false;
     private boolean vsyncScheduled = false;
     private int lastButtonState = 0;
     private boolean imeEnabled = false;
@@ -622,6 +624,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     protected void onResume() {
         super.onResume();
+        hasBeenResumed = true;
         applyDisplaySettings();
         requestHighRefreshRate();
         syncManualImeButton();
@@ -794,6 +797,15 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     @Override
+    protected void onStop() {
+        if (handoffPending && !isFinishing()) {
+            WaylandServer.cancelHandoff(this);
+            finishAndRemoveTask();
+        }
+        super.onStop();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
@@ -834,6 +846,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             Choreographer.getInstance().removeFrameCallback(frameCb);
             vsyncScheduled = false;
         }
+        if (handoffPending) WaylandServer.cancelHandoff(this);
         if (winId > 0) {
             WaylandServer.unregisterActivity(winId, this);
             if (!closedByServer && isFinishing()) WaylandServer.requestClose(winId);
@@ -841,7 +854,15 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         super.onDestroy();
     }
 
+    boolean hasBeenResumed() { return hasBeenResumed; }
+
+    void markHandoffPending() {
+        handoffPending = true;
+        closedByServer = true;
+    }
+
     void closeFromServer() {
+        handoffPending = false;
         closedByServer = true;
         finishAndRemoveTask();
     }
@@ -1466,6 +1487,11 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     private void handleBackAction() {
+        if (handoffPending) {
+            WaylandServer.cancelHandoff(this);
+            finishAndRemoveTask();
+            return;
+        }
         if (winId <= 0 || isFinishing() || isDestroyed()) return;
         if (popups.size() > 0 && WaylandServer.dismissPopups(winId)) return;
         String mode = WaylandServer.windowBackMode(this, winId);

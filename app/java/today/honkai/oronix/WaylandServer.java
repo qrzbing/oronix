@@ -84,8 +84,14 @@ final class WaylandServer {
     private static volatile int lastGpuFlags = -1;
     private static volatile int openWindowCount = 0;
     private static long activeSeq = 0;
+    private static final long HANDOFF_HOLD_MS = 3500L;
     private static int lastAutoLiftId = 0;
     private static long lastAutoLiftMs = 0L;
+    private static int handoffWinId = 0;
+    private static String handoffTitle = "";
+    private static WaylandActivity handoffActivity = null;
+    private static PendingLaunch handoffLaunch = null;
+    private static final Runnable handoffTimeoutTask = WaylandServer::finishHandoff;
     private static int refCount = 0;
     private static String lastSocketPath;
 
@@ -105,6 +111,8 @@ final class WaylandServer {
         final String instanceId;
         final String appKey;
         final Bitmap icon;
+        final long openTimeMs = SystemClock.uptimeMillis();
+        PendingLaunch launchMeta;
         String appId;
         String title;
         int scale120;           /* 0 = system density */
@@ -117,6 +125,8 @@ final class WaylandServer {
         WaylandActivity activity;
         boolean vsyncPending;
         boolean pendingBal;
+        boolean userInteracted;
+        boolean closeRequested;
         int imeState;
         int imeHint;
         int imePurpose;
@@ -272,11 +282,15 @@ final class WaylandServer {
                         resumedEntry = e;
                     } else if (e.pendingBal && e.activity == null) {
                         e.pendingBal = false;
-                        launchedPending = true;
                         launchWindow(a, e);
+                        if (!e.pendingBal) launchedPending = true;
                     }
                 }
-                if (resumedEntry != null && !launchedPending) maybeLiftChild(a, resumedEntry, true);
+                if (launchedPending && a == handoffActivity) {
+                    finishHandoff();
+                } else if (resumedEntry != null && !launchedPending) {
+                    maybeLiftChild(a, resumedEntry, true);
+                }
             } else if (cur == a) {
                 foregroundRef = new WeakReference<>(null);
             }
@@ -389,6 +403,7 @@ final class WaylandServer {
                 if (e.activity != null) e.activity.closeFromServer();
             }
             WINDOWS.clear();
+            finishHandoff();
             lastAutoLiftId = 0;
             lastAutoLiftMs = 0L;
         });
@@ -401,7 +416,14 @@ final class WaylandServer {
 
     static String registerActivity(int winId, WaylandActivity act) {
         WindowEntry e = WINDOWS.get(winId);
-        if (e == null) return null;
+        if (e == null) {
+            if (winId > 0 && winId == handoffWinId) {
+                handoffActivity = act;
+                act.markHandoffPending();
+                return !handoffTitle.isEmpty() ? handoffTitle : ("Linux #" + winId);
+            }
+            return null;
+        }
         e.activity = act;
         e.pendingBal = false;
         applyOrientation(act, e.orientation, false);
@@ -638,9 +660,18 @@ final class WaylandServer {
 
     static void detachSurface(int winId) { nativeDetachSurface(winId); }
     static void setFocus(int winId, boolean focused) { nativeSetFocus(winId, focused); }
-    static void requestClose(int winId) { nativeRequestClose(winId); }
+    static void requestClose(int winId) {
+        WindowEntry e = WINDOWS.get(winId);
+        if (e != null) e.closeRequested = true;
+        nativeRequestClose(winId);
+    }
+    private static void markInteracted(int winId) {
+        WindowEntry e = WINDOWS.get(winId);
+        if (e != null) e.userInteracted = true;
+    }
     static void onVsync(int winId, int timeMs) { nativeVsync(winId, timeMs); }
     static void pointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg) {
+        if (kind == 1) markInteracted(winId);
         nativePointer(winId, popupId, kind, timeMs, x, y, arg);
     }
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
@@ -657,14 +688,17 @@ final class WaylandServer {
         return "";
     }
     static void touch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y) {
+        if (kind == 0) markInteracted(winId);
         nativeTouch(winId, popupId, kind, timeMs, pid, x, y);
     }
     static void tablet(int winId, int popupId, int kind, int toolKind, int timeMs,
                        float x, float y, float pressure, float distance,
                        float tiltXDeg, float tiltYDeg, int buttons) {
+        if (kind == 1 || buttons != 0) markInteracted(winId);
         nativeTablet(winId, popupId, kind, toolKind, timeMs, x, y, pressure, distance, tiltXDeg, tiltYDeg, buttons);
     }
     static void key(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked) {
+        if (state == 1) markInteracted(winId);
         nativeKey(winId, timeMs, evdevKey, state, modsDepressed, modsLocked);
     }
     static void attachPopupSurface(int popupId, Surface surface, int w, int h) {
@@ -674,6 +708,7 @@ final class WaylandServer {
     static boolean dismissPopups(int winId) { return nativeDismissPopups(winId); }
     static void imeUpdate(int winId, int delBefore, int delAfter,
                           byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor) {
+        markInteracted(winId);
         nativeImeUpdate(winId, delBefore, delAfter, commitUtf8, preeditUtf8, preeditCursor);
     }
 
@@ -805,6 +840,24 @@ final class WaylandServer {
     }
 
     /** Must be called on the main thread while fg is in the foreground (e.g. ShortcutLaunchActivity). */
+    static boolean launchPendingBalWindow(Activity fg, String instId, String appKey,
+                                          String wmClass, String execBase) {
+        WindowEntry best = null;
+        int bestScore = 0;
+        for (int i = 0; i < WINDOWS.size(); i++) {
+            WindowEntry e = WINDOWS.valueAt(i);
+            if (!e.pendingBal || e.activity != null) continue;
+            int sc = DesktopLogic.matchWindowScore(
+                e.instanceId, e.appKey, e.appId, instId, appKey, wmClass, execBase);
+            if (sc > bestScore || (sc > 0 && sc == bestScore && e.lastActiveSeq > best.lastActiveSeq)) {
+                best = e;
+                bestScore = sc;
+            }
+        }
+        return best != null && bringToFront(fg, best);
+    }
+
+    /** Must be called on the main thread while fg is in the foreground (e.g. ShortcutLaunchActivity). */
     static boolean activateExistingWindow(Activity fg, String instId, String appKey,
                                           String wmClass, String execBase) {
         WindowEntry best = null;
@@ -870,6 +923,44 @@ final class WaylandServer {
         } catch (Throwable ignored) {}
     }
 
+    private static void beginHandoff(int winId, String title, WaylandActivity act, PendingLaunch meta) {
+        finishHandoff();
+        handoffWinId = winId;
+        handoffTitle = title != null ? title : "";
+        handoffActivity = act;
+        if (act != null) act.markHandoffPending();
+        if (meta != null) {
+            PendingLaunch restored = new PendingLaunch(
+                meta.instanceId, meta.appKey, meta.wmClass, meta.execBase, meta.title, meta.icon);
+            handoffLaunch = restored;
+            synchronized (PENDING_LAUNCHES) { PENDING_LAUNCHES.add(restored); }
+        }
+        MAIN.postDelayed(handoffTimeoutTask, HANDOFF_HOLD_MS);
+    }
+
+    private static void finishHandoff() {
+        MAIN.removeCallbacks(handoffTimeoutTask);
+        WaylandActivity act = handoffActivity;
+        PendingLaunch pl = handoffLaunch;
+        handoffWinId = 0;
+        handoffTitle = "";
+        handoffActivity = null;
+        handoffLaunch = null;
+        if (pl != null) {
+            synchronized (PENDING_LAUNCHES) { PENDING_LAUNCHES.remove(pl); }
+        }
+        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+            act.closeFromServer();
+        }
+    }
+
+    static void cancelHandoff(WaylandActivity act) {
+        if (act != null && act == handoffActivity) {
+            handoffActivity = null;
+            finishHandoff();
+        }
+    }
+
     /* --- Called from native libwlbridge.so --- */
 
     static void onWindowOpen(int winId, String title, String appId) {
@@ -882,6 +973,7 @@ final class WaylandServer {
             String appKey = pl != null ? pl.appKey : "";
             Bitmap icon = pl != null ? pl.icon : null;
             WindowEntry e = new WindowEntry(winId, label, instId, appKey, appId, icon);
+            e.launchMeta = pl;
             e.lastActiveSeq = ++activeSeq;
             resolveWindowDisplay(e);
             WINDOWS.put(winId, e);
@@ -894,6 +986,7 @@ final class WaylandServer {
                 Activity fg = foregroundRef.get();
                 if (fg != null && !fg.isFinishing()) {
                     launchWindow(fg, e);
+                    if (!e.pendingBal && handoffWinId > 0) finishHandoff();
                 } else {
                     e.pendingBal = true;
                     postBalNotif(ctx, e);
@@ -911,15 +1004,26 @@ final class WaylandServer {
         MAIN.post(() -> {
             WindowEntry e = WINDOWS.get(winId);
             WINDOWS.remove(winId);
+            boolean hasNewer = false;
             for (int i = 0; i < WINDOWS.size(); i++) {
                 WindowEntry c = WINDOWS.valueAt(i);
                 if (c.parentWinId == winId) c.parentWinId = 0;
+                if (c.winId > winId && !c.pendingBal) hasNewer = true;
             }
             openWindowCount = WINDOWS.size();
             cancelBalNotif(winId);
             if (e != null) {
                 AppLogStore.append(e.instanceId, AppLogStore.CAT_EVENT, "wayland", "关闭窗口 #" + winId + " · " + e.title);
-                if (e.activity != null) e.activity.closeFromServer();
+                long ageMs = SystemClock.uptimeMillis() - e.openTimeMs;
+                boolean fgOrLaunching = (e.activity == null && !e.pendingBal)
+                    || (e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed()
+                        && (e.activity == foregroundRef.get() || !e.activity.hasBeenResumed()));
+                if (fgOrLaunching && DesktopLogic.shouldHoldSplashHandoff(
+                        e.parentWinId, e.closeRequested, e.userInteracted, ageMs, hasNewer)) {
+                    beginHandoff(winId, e.title, e.activity, e.launchMeta);
+                } else if (e.activity != null) {
+                    e.activity.closeFromServer();
+                }
             }
             for (WindowListener l : WIN_LISTENERS) {
                 try { l.onWindowClosed(winId); } catch (Throwable ignored) {}

@@ -134,6 +134,10 @@ public final class ShortcutLaunchActivity extends Activity {
             finish();
             return;
         }
+        if (WaylandServer.launchPendingBalWindow(this, inst.id, app.key, app.wmClass, app.execBase)) {
+            finish();
+            return;
+        }
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(p.bg);

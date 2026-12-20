@@ -507,6 +507,20 @@ public final class DesktopLogicTest {
             && "double_close".equals(DesktopLogic.resolveBackMode("double_close", "bogus"))
             && "esc".equals(DesktopLogic.resolveBackMode(null, null)), "resolveBackMode");
 
+        /* 17. Splash-to-main handoff hold eligibility */
+        check(DesktopLogic.shouldHoldSplashHandoff(0, false, false, 780L, false),
+            "non-interactive splash close holds for handoff");
+        check(!DesktopLogic.shouldHoldSplashHandoff(12, false, false, 780L, false),
+            "child dialog does not hold");
+        check(!DesktopLogic.shouldHoldSplashHandoff(0, true, false, 780L, false),
+            "user-requested close finishes immediately");
+        check(!DesktopLogic.shouldHoldSplashHandoff(0, false, true, 780L, false),
+            "interacted window finishes immediately");
+        check(!DesktopLogic.shouldHoldSplashHandoff(0, false, false, 780L, true),
+            "splash with newer window already mapped finishes immediately");
+        check(!DesktopLogic.shouldHoldSplashHandoff(0, false, false, DesktopLogic.SPLASH_MAX_OPEN_MS, false),
+            "long-lived window finishes immediately");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }
