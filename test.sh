@@ -8,7 +8,7 @@ BIND_LINK="${BIND_HOST}-link"
 ln -s "$BIND_HOST" "$BIND_LINK"
 echo "hello-from-host" > "$BIND_HOST/hi.txt"
 echo "hello-from-sub" > "$BIND_SUB/sub.txt"
-trap 'rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK"' EXIT
+trap 'chmod -R u+w "$ROOT/nix" 2>/dev/null || true; rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK"' EXIT
 
 echo "[1/3] Building synthetic FHS/Arch-style glibc rootfs (with absolute symlinks)..."
 mkdir -p "$ROOT/usr/bin" "$ROOT/usr/lib" "$ROOT/etc" "$ROOT/tmp" "$ROOT/dev/shm"
@@ -348,6 +348,31 @@ int main(int argc, char **argv) {
     assert(stat("/etc/os-release", &st) == 0 && st.st_uid == 0 && st.st_gid == 0);
     assert(symlink("/nonexistent-target", "/tmp/dangling") == 0);
     assert(lchown("/tmp/dangling", 0, 0) == 0);
+    /* Short-circuit edge cases: trailing-slash mkdir, ENOTDIR, O_CREAT via dangling symlink vs missing parent */
+    assert(mkdir("/tmp/trail_dir/", 0755) == 0);
+    assert(rmdir("/tmp/trail_dir") == 0);
+    assert(access("/etc/os-release/sub", F_OK) == -1 && errno == ENOTDIR);
+    assert(open("/tmp/no_such_parent/file", O_CREAT | O_WRONLY, 0644) == -1 && errno == ENOENT);
+    int dfd = open("/tmp/dangling", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    assert(dfd >= 0);
+    close(dfd);
+    assert(unlink("/nonexistent-target") == 0);
+
+    /* 3c. Immutable /nix/store cache (read-only store entry, symlink inside store, .. escape, writable entry) */
+    assert(access("/nix/store/ro-pkg/share/icons/ok.txt", F_OK) == 0);
+    assert(access("/nix/store/ro-pkg/share/icons/missing/a/b.png", F_OK) == -1 && errno == ENOENT);
+    assert(access("/nix/store/ro-pkg/share/icons/missing/a/b.png", F_OK) == -1 && errno == ENOENT);
+    assert(access("/nix/store/ro-pkg/share/empty/first.png", F_OK) == -1 && errno == ENOENT);
+    assert(access("/nix/store/ro-pkg/share/empty/second.svg", F_OK) == -1 && errno == ENOENT);
+    assert(access("/nix/store/ro-pkg/share/empty/.", F_OK) == 0);
+    assert(open("/nix/store/ro-pkg/share/empty/newfile", O_CREAT | O_WRONLY, 0644) == -1 && errno == EACCES);
+    assert(access("/nix/store/ro-pkg/share/link_to_etc/os-release", F_OK) == 0);
+    assert(access("/nix/store/ro-pkg/../../../etc/os-release", F_OK) == 0);
+    assert(access("/nix/store/rw-pkg/later.txt", F_OK) == -1 && errno == ENOENT);
+    int rwf = open("/nix/store/rw-pkg/later.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    assert(rwf >= 0);
+    close(rwf);
+    assert(access("/nix/store/rw-pkg/later.txt", F_OK) == 0);
 
     /* 3a. Empty-path readlinkat on O_PATH|O_NOFOLLOW symlink fd (systemd-tmpfiles) + inotify_add_watch */
     int lfd = open("/tmp/abs_link", O_PATH | O_NOFOLLOW);
@@ -819,6 +844,11 @@ EOF
 
 gcc -O2 -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
     "$ROOT/tmp/guest_check.c" -o "$ROOT/usr/bin/guest_check"
+
+mkdir -p "$ROOT/nix/store/ro-pkg/share/icons" "$ROOT/nix/store/ro-pkg/share/empty" "$ROOT/nix/store/rw-pkg"
+echo "ok" > "$ROOT/nix/store/ro-pkg/share/icons/ok.txt"
+ln -s /etc "$ROOT/nix/store/ro-pkg/share/link_to_etc"
+chmod 0555 "$ROOT/nix/store/ro-pkg/share/empty" "$ROOT/nix/store/ro-pkg/share/icons" "$ROOT/nix/store/ro-pkg/share" "$ROOT/nix/store/ro-pkg"
 
 echo "[2/3] Running glibc self-checks inside lkernel..."
 ./lkernel "$ROOT" /bin/guest_check

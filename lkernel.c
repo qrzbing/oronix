@@ -350,6 +350,7 @@ static char g_rootfs[PATH_MAX_LEN];
 static size_t g_rootfs_len;
 static struct bind_mount g_binds[MAX_BINDS];
 static int g_nbinds;
+static size_t g_max_bind_guest_len;
 static char g_guest_exe[PATH_MAX_LEN];
 static int g_fake_root = 1;
 static int g_tcgets2_denied;
@@ -656,12 +657,236 @@ static int is_proc_self_exe(const char *vpath) {
     return 0;
 }
 
-static int is_host_passthrough(const char *vpath) {
-    if (find_bind_by_guest(vpath) >= 0) return 0;
-    if (c_strcmp(vpath, "/proc") == 0 || c_strncmp(vpath, "/proc/", 6) == 0) return 1;
-    if (c_strcmp(vpath, "/sys") == 0 || c_strncmp(vpath, "/sys/", 5) == 0) return 1;
-    if (c_strcmp(vpath, "/dev/shm") == 0 || c_strncmp(vpath, "/dev/shm/", 9) == 0) return 0;
-    if (c_strcmp(vpath, "/dev") == 0 || c_strncmp(vpath, "/dev/", 5) == 0) return 1;
+#define RP_FOLLOW 1
+#define RP_EXIST  2
+
+/* Lock-free seqlock cache for finalized (read-only) /nix/store/<entry>/... paths.
+ * Avoids O(depth^2) per-component readlinkat + SELinux avc_lookup storms (e.g. Qt QIconLoader).
+ * Invalidated on any in-process mutating path syscall, chroot, or execve; lives in .bss (0B on disk). */
+#define NIX_CACHE_BUCKETS 2048U
+#define NIX_CACHE_WAYS    2U
+#define NIX_CACHE_KEY_MAX 236U
+#define NIX_FNV_OFFSET    14695981039346656037ULL
+#define NIX_FNV_PRIME     1099511628211ULL
+enum { NC_EMPTY = 0, NC_NONLINK = 1, NC_ENOENT = 2, NC_IMMUT_ROOT = 3, NC_EMPTY_DIR = 4, NC_NONEMPTY_DIR = 5 };
+
+struct nix_cache_slot {
+    uint32_t seq;
+    uint32_t gen;
+    uint64_t hash;
+    uint16_t len;
+    uint8_t  kind;
+    uint8_t  _pad;
+    char     path[NIX_CACHE_KEY_MAX];
+};
+_Static_assert(sizeof(struct nix_cache_slot) == 256, "nix_cache_slot size mismatch");
+
+static struct nix_cache_slot g_nix_cache[NIX_CACHE_BUCKETS][NIX_CACHE_WAYS];
+static uint32_t g_nix_cache_gen = 1;
+static uint32_t g_nix_store_ok_gen;
+static char g_nix_host[PATH_MAX_LEN];
+static size_t g_nix_host_len;
+
+static inline uint64_t nix_hash_step(uint64_t h, const char *s, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint8_t)s[i];
+        h *= NIX_FNV_PRIME;
+    }
+    return h;
+}
+
+static inline uint64_t nix_hash_final(uint64_t h) {
+    return h ? h : 1ULL;
+}
+
+static inline void nix_cache_invalidate(void) {
+    if (__atomic_load_n(&g_nix_store_ok_gen, __ATOMIC_RELAXED)) {
+        __atomic_add_fetch(&g_nix_cache_gen, 1U, __ATOMIC_RELEASE);
+    }
+}
+
+static inline void nix_cache_invalidate_path(const char *host_path) {
+    if (__atomic_load_n(&g_nix_store_ok_gen, __ATOMIC_ACQUIRE) && g_nix_host_len > 0 &&
+        (path_prefix_match(host_path, g_nix_host, g_nix_host_len) ||
+         path_prefix_match(g_nix_host, host_path, c_strlen(host_path)))) {
+        __atomic_add_fetch(&g_nix_cache_gen, 1U, __ATOMIC_RELEASE);
+    }
+}
+
+static uint8_t nix_cache_get_h(uint32_t gen, const char *path, size_t len, uint64_t raw_h) {
+    if (len == 0 || len > NIX_CACHE_KEY_MAX) return NC_EMPTY;
+    uint64_t h = nix_hash_final(raw_h);
+    uint32_t b = (uint32_t)(h & (NIX_CACHE_BUCKETS - 1U));
+    for (uint32_t w = 0; w < NIX_CACHE_WAYS; w++) {
+        const struct nix_cache_slot *s = &g_nix_cache[b][w];
+        uint32_t v1 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
+        if (v1 & 1U) continue;
+        if (s->gen != gen || s->hash != h || s->len != (uint16_t)len) continue;
+        size_t i = 0;
+        int match = 1;
+        while (i + 8 <= len) {
+            uint64_t a, b8;
+            memcpy(&a, s->path + i, 8);
+            memcpy(&b8, path + i, 8);
+            if (a != b8) { match = 0; break; }
+            i += 8;
+        }
+        if (match) {
+            for (; i < len; i++) {
+                if (s->path[i] != path[i]) { match = 0; break; }
+            }
+        }
+        uint8_t kind = s->kind;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t v2 = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
+        if (match && v1 == v2) return kind;
+    }
+    return NC_EMPTY;
+}
+
+static void nix_cache_put_h(uint32_t gen, const char *path, size_t len, uint64_t raw_h, uint8_t kind) {
+    if (len == 0 || len > NIX_CACHE_KEY_MAX) return;
+    uint64_t h = nix_hash_final(raw_h);
+    uint32_t b = (uint32_t)(h & (NIX_CACHE_BUCKETS - 1U));
+    uint32_t pick = (uint32_t)((h >> 16) & (NIX_CACHE_WAYS - 1U));
+    for (uint32_t w = 0; w < NIX_CACHE_WAYS; w++) {
+        const struct nix_cache_slot *s = &g_nix_cache[b][w];
+        uint32_t v = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
+        if (v & 1U) continue;
+        if (s->gen != gen || (s->hash == h && s->len == (uint16_t)len)) { pick = w; break; }
+    }
+    struct nix_cache_slot *s = &g_nix_cache[b][pick];
+    uint32_t v = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
+    if (v & 1U) return;
+    if (!__atomic_compare_exchange_n(&s->seq, &v, v + 1U, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    s->gen = gen;
+    s->hash = h;
+    s->len = (uint16_t)len;
+    s->kind = kind;
+    memcpy(s->path, path, len);
+    __atomic_store_n(&s->seq, v + 2U, __ATOMIC_RELEASE);
+}
+
+/* Out-of-line so struct stat / dirent buffer stay off resolve_guest_path's SIGSYS stack frame. */
+static int __attribute__((noinline)) is_readonly_dir_host(const char *host_path) {
+    struct stat st;
+    long r = sc4(__NR_newfstatat, AT_FDCWD, (long)host_path, (long)&st, AT_SYMLINK_NOFOLLOW);
+    return r == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0222) == 0;
+}
+
+static int __attribute__((noinline)) is_empty_readonly_dir_host(const char *host_path) {
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)host_path,
+                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    struct stat st;
+    int empty = 0;
+    if (sc2(__NR_fstat, fd, (long)&st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0222) == 0) {
+        char dbuf[512];
+        empty = 1;
+        for (;;) {
+            long n = sc3(__NR_getdents64, fd, (long)dbuf, (long)sizeof(dbuf));
+            if (n == 0) break;
+            if (n < 0) { empty = 0; break; }
+            long pos = 0;
+            while (pos < n) {
+                struct linux_dirent64 *d = (struct linux_dirent64 *)(dbuf + pos);
+                if (d->d_reclen == 0) { empty = 0; break; }
+                const char *nm = d->d_name;
+                if (!(nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0')))) {
+                    empty = 0;
+                    break;
+                }
+                pos += d->d_reclen;
+            }
+            if (!empty) break;
+        }
+    }
+    (void)sc1(__NR_close, fd);
+    return empty;
+}
+
+/* Returns -1 if s has any ".." component, else count of non-"." components clamped to 2. */
+static int tail_child_depth(const char *s) {
+    int depth = 0;
+    while (*s) {
+        while (*s == '/') s++;
+        if (!*s) break;
+        const char *st = s;
+        while (*s && *s != '/') s++;
+        size_t cl = (size_t)(s - st);
+        if (cl == 2 && st[0] == '.' && st[1] == '.') return -1;
+        if (!(cl == 1 && st[0] == '.') && depth < 2) depth++;
+    }
+    return depth;
+}
+
+static int has_child_bind(const char *vpath, size_t vlen) {
+    if (g_nbinds == 0 || vlen >= g_max_bind_guest_len) return 0;
+    for (int i = 0; i < g_nbinds; i++) {
+        if (g_binds[i].guest_len > vlen && path_prefix_match(g_binds[i].guest, vpath, vlen)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int tail_has_dotdot(const char *s) {
+    while (*s) {
+        while (*s == '/') s++;
+        if (s[0] == '.' && s[1] == '.' && (s[2] == '\0' || s[2] == '/')) return 1;
+        while (*s && *s != '/') s++;
+    }
+    return 0;
+}
+
+static int is_host_passthrough_nobind(const char *vpath) {
+    if (vpath[0] != '/') return 0;
+    if (vpath[1] == 'p' && (c_strcmp(vpath, "/proc") == 0 || c_strncmp(vpath, "/proc/", 6) == 0)) return 1;
+    if (vpath[1] == 's' && (c_strcmp(vpath, "/sys") == 0 || c_strncmp(vpath, "/sys/", 5) == 0)) return 1;
+    if (vpath[1] == 'd') {
+        if (c_strcmp(vpath, "/dev/shm") == 0 || c_strncmp(vpath, "/dev/shm/", 9) == 0) return 0;
+        if (c_strcmp(vpath, "/dev") == 0 || c_strncmp(vpath, "/dev/", 5) == 0) return 1;
+    }
+    return 0;
+}
+
+static int map_vpath_to_host(const char *vpath, size_t vlen, char *out, size_t out_sz, int *is_pass_out) {
+    int bi = find_bind_by_guest(vpath);
+    if (bi >= 0) {
+        if (is_pass_out) *is_pass_out = 0;
+        const char *rest = vpath + g_binds[bi].guest_len;
+        size_t hlen = g_binds[bi].host_len;
+        size_t rlen = vlen - g_binds[bi].guest_len;
+        if (hlen == 1 && g_binds[bi].host[0] == '/' && rlen > 0) {
+            if (rlen + 1 > out_sz) return -ENAMETOOLONG;
+            memcpy(out, rest, rlen + 1);
+            return 0;
+        }
+        if (hlen + rlen + 1 > out_sz) return -ENAMETOOLONG;
+        memcpy(out, g_binds[bi].host, hlen);
+        memcpy(out + hlen, rest, rlen + 1);
+        return 0;
+    }
+    if (is_host_passthrough_nobind(vpath)) {
+        if (is_pass_out) *is_pass_out = 1;
+        if (vlen + 1 > out_sz) return -ENAMETOOLONG;
+        memcpy(out, vpath, vlen + 1);
+        return 0;
+    }
+    if (is_pass_out) *is_pass_out = 0;
+    if (g_rootfs_len == 1 && g_rootfs[0] == '/') {
+        if (vlen + 1 > out_sz) return -ENAMETOOLONG;
+        memcpy(out, vpath, vlen + 1);
+        return 0;
+    }
+    if (vlen == 1 && vpath[0] == '/') {
+        if (g_rootfs_len + 1 > out_sz) return -ENAMETOOLONG;
+        memcpy(out, g_rootfs, g_rootfs_len + 1);
+        return 0;
+    }
+    if (g_rootfs_len + vlen + 1 > out_sz) return -ENAMETOOLONG;
+    memcpy(out, g_rootfs, g_rootfs_len);
+    memcpy(out + g_rootfs_len, vpath, vlen + 1);
     return 0;
 }
 
@@ -710,44 +935,6 @@ static int strip_rootfs_prefix(const char *host, char *out, size_t out_sz) {
     return 0;
 }
 
-static int build_host_from_vpath(const char *vpath, char *out, size_t out_sz) {
-    int bi = find_bind_by_guest(vpath);
-    if (bi >= 0) {
-        const char *rest = vpath + g_binds[bi].guest_len;
-        size_t hlen = g_binds[bi].host_len;
-        size_t rlen = c_strlen(rest);
-        if (hlen == 1 && g_binds[bi].host[0] == '/' && rlen > 0) {
-            if (rlen + 1 > out_sz) return -ENAMETOOLONG;
-            memcpy(out, rest, rlen + 1);
-            return 0;
-        }
-        if (hlen + rlen + 1 > out_sz) return -ENAMETOOLONG;
-        memcpy(out, g_binds[bi].host, hlen);
-        memcpy(out + hlen, rest, rlen + 1);
-        return 0;
-    }
-    size_t vlen = c_strlen(vpath);
-    if (is_host_passthrough(vpath)) {
-        if (vlen + 1 > out_sz) return -ENAMETOOLONG;
-        memcpy(out, vpath, vlen + 1);
-        return 0;
-    }
-    if (g_rootfs_len == 1 && g_rootfs[0] == '/') {
-        if (vlen + 1 > out_sz) return -ENAMETOOLONG;
-        memcpy(out, vpath, vlen + 1);
-        return 0;
-    }
-    if (vlen == 1 && vpath[0] == '/') {
-        if (g_rootfs_len + 1 > out_sz) return -ENAMETOOLONG;
-        memcpy(out, g_rootfs, g_rootfs_len + 1);
-        return 0;
-    }
-    if (g_rootfs_len + vlen + 1 > out_sz) return -ENAMETOOLONG;
-    memcpy(out, g_rootfs, g_rootfs_len);
-    memcpy(out + g_rootfs_len, vpath, vlen + 1);
-    return 0;
-}
-
 static int get_base_vpath(int dirfd, char *vpath, size_t vpath_sz, char *host_base, size_t host_base_sz) {
     if (dirfd == AT_FDCWD) {
         long r = sc2(__NR_getcwd, (long)host_base, (long)host_base_sz);
@@ -781,9 +968,10 @@ static int get_base_vpath(int dirfd, char *vpath, size_t vpath_sz, char *host_ba
 /*
  * Resolve (dirfd, guest_path) inside the virtual root, following symlinks in userspace
  * so absolute symlinks (e.g., /lib64/ld-linux-x86-64.so.2 -> /usr/lib/...) stay jailed.
+ * flags: RP_FOLLOW (follow final symlink), RP_EXIST (target must exist; fast-fail ENOENT).
  * Writes host path to host_out (and optionally normalized virtual path to vpath_out).
  */
-static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last,
+static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
                               char *host_out, size_t host_sz,
                               char *vpath_out, size_t vpath_out_sz) {
     if (!guest_path) return -EFAULT;
@@ -794,11 +982,19 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
         return 0;
     }
 
+    int follow_last = (flags & RP_FOLLOW) != 0;
+    int must_exist = (flags & RP_EXIST) != 0;
+
     char vpath[PATH_MAX_LEN];
     char rem[PATH_MAX_LEN];
     size_t rlen = c_strlen(guest_path);
     if (rlen >= sizeof(rem)) return -ENAMETOOLONG;
     memcpy(rem, guest_path, rlen + 1);
+
+    uint32_t cur_gen = __atomic_load_n(&g_nix_cache_gen, __ATOMIC_ACQUIRE);
+    int nix_ok = (__atomic_load_n(&g_nix_store_ok_gen, __ATOMIC_ACQUIRE) == cur_gen);
+    size_t immut_root_len = 0;
+    uint64_t vhash = NIX_FNV_OFFSET;
 
     if (rem[0] == '/') {
         vpath[0] = '/';
@@ -806,13 +1002,47 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
     } else {
         int rc = get_base_vpath(dirfd, vpath, sizeof(vpath), host_out, host_sz);
         if (rc < 0) return rc;
+        if (nix_ok && c_strncmp(vpath, "/nix/store/", 11) == 0 && vpath[11] != '\0') {
+            size_t eend = 11;
+            while (vpath[eend] && vpath[eend] != '/') eend++;
+            uint64_t rh = nix_hash_step(NIX_FNV_OFFSET, vpath, eend);
+            if (nix_cache_get_h(cur_gen, vpath, eend, rh) == NC_IMMUT_ROOT) {
+                immut_root_len = eend;
+                vhash = nix_hash_step(rh, vpath + eend, c_strlen(vpath + eend));
+            }
+        }
     }
 
     size_t vlen = c_strlen(vpath);
     int symlinks = 0;
+    int nix_dir_seen = 0;
+    int host_valid = 0;
+    uint8_t parent_ck = NC_EMPTY;
     size_t off = 0;
 
     while (rem[off]) {
+        /* Fast skip verified /nix/store/<readonly-entry> root (3 components, 0 syscalls) */
+        if (vlen == 1 && off == 0 && nix_ok && c_strncmp(rem, "/nix/store/", 11) == 0 &&
+            rem[11] != '\0' && rem[11] != '/') {
+            size_t eend = 11;
+            while (rem[eend] && rem[eend] != '/') eend++;
+            size_t elen = eend - 11;
+            if (!((elen == 1 && rem[11] == '.') || (elen == 2 && rem[11] == '.' && rem[12] == '.'))) {
+                uint64_t rh = nix_hash_step(NIX_FNV_OFFSET, rem, eend);
+                if (nix_cache_get_h(cur_gen, rem, eend, rh) == NC_IMMUT_ROOT) {
+                    memcpy(vpath, rem, eend);
+                    vpath[eend] = '\0';
+                    vlen = eend;
+                    off = eend;
+                    immut_root_len = eend;
+                    vhash = rh;
+                    parent_ck = NC_IMMUT_ROOT;
+                    host_valid = 0;
+                    continue;
+                }
+            }
+        }
+
         while (rem[off] == '/') off++;
         if (!rem[off]) break;
 
@@ -833,11 +1063,18 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
                 while (vlen > 1 && vpath[vlen - 1] != '/') vlen--;
                 if (vlen > 1) vlen--;
                 vpath[vlen] = '\0';
+                host_valid = 0;
+                parent_ck = NC_EMPTY;
+                if (immut_root_len) {
+                    if (vlen < immut_root_len) immut_root_len = 0;
+                    else vhash = nix_hash_step(NIX_FNV_OFFSET, vpath, vlen);
+                }
             }
             continue;
         }
 
         size_t prev_vlen = vlen;
+        uint64_t prev_vhash = vhash;
         if (vlen > 1) {
             if (vlen + 1 >= sizeof(vpath)) return -ENAMETOOLONG;
             vpath[vlen++] = '/';
@@ -846,42 +1083,122 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
         memcpy(vpath + vlen, rem + comp_start, comp_len);
         vlen += comp_len;
         vpath[vlen] = '\0';
+        host_valid = 0;
+        if (immut_root_len) vhash = nix_hash_step(vhash, vpath + prev_vlen, vlen - prev_vlen);
 
         int should_follow = (!is_last) || trailing_slash || follow_last;
-        int self_exe = should_follow && g_guest_exe[0] && is_proc_self_exe(vpath);
-        if (self_exe || (should_follow && !is_host_passthrough(vpath))) {
-            /* Reuse host_out as probe buffer and shift rem in-place to keep SIGSYS stack frame <= 16 KiB */
-            char target[PATH_MAX_LEN];
-            long tlen;
-            if (self_exe) {
-                tlen = (long)c_strlen(g_guest_exe);
-                if ((size_t)tlen >= sizeof(target)) return -ENAMETOOLONG;
-                memcpy(target, g_guest_exe, (size_t)tlen);
-            } else {
-                int rc = build_host_from_vpath(vpath, host_out, host_sz);
-                if (rc < 0) return rc;
-                tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)host_out, (long)target, sizeof(target) - 1);
+        if (!should_follow) continue;
+
+        int self_exe = g_guest_exe[0] && is_proc_self_exe(vpath);
+        if (!self_exe && immut_root_len) {
+            uint8_t ck = nix_cache_get_h(cur_gen, vpath, vlen, vhash);
+            if (ck == NC_NONLINK || ck == NC_NONEMPTY_DIR) {
+                parent_ck = ck;
+                continue;
             }
-            if (tlen >= 0) {
-                if (++symlinks > MAX_SYMLINKS) return -ELOOP;
-                target[tlen] = '\0';
-
-                const char *tail = rem + off;
-                size_t tail_len = c_strlen(tail);
-                if ((size_t)tlen + tail_len + 1 >= sizeof(rem)) return -ENAMETOOLONG;
-
-                c_memmove(rem + tlen, tail, tail_len + 1);
-                memcpy(rem, target, (size_t)tlen);
-                off = 0;
-
-                if (target[0] == '/') {
-                    vpath[0] = '/';
-                    vpath[1] = '\0';
-                    vlen = 1;
-                } else {
-                    vlen = prev_vlen;
-                    vpath[vlen] = '\0';
+            if (ck == NC_EMPTY_DIR) {
+                if (!is_last) {
+                    int td = tail_child_depth(rem + off);
+                    if (td >= 2 || (td == 1 && must_exist)) return -ENOENT;
                 }
+                parent_ck = ck;
+                continue;
+            }
+            if (ck == NC_ENOENT) {
+                if (!tail_has_dotdot(rem + off) && (!is_last || must_exist)) return -ENOENT;
+                continue;
+            }
+        }
+
+        /* Reuse host_out as probe buffer and shift rem in-place to keep SIGSYS stack frame <= 16 KiB */
+        char target[PATH_MAX_LEN];
+        long tlen;
+        if (self_exe) {
+            tlen = (long)c_strlen(g_guest_exe);
+            if ((size_t)tlen >= sizeof(target)) return -ENAMETOOLONG;
+            memcpy(target, g_guest_exe, (size_t)tlen);
+        } else {
+            int is_pass = 0;
+            int rc = map_vpath_to_host(vpath, vlen, host_out, host_sz, &is_pass);
+            if (rc < 0) return rc;
+            host_valid = 1;
+            if (is_pass) continue;
+            tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)host_out, (long)target, sizeof(target) - 1);
+        }
+
+        if (tlen >= 0) {
+            if (++symlinks > MAX_SYMLINKS) return -ELOOP;
+            target[tlen] = '\0';
+
+            const char *tail = rem + off;
+            size_t tail_len = c_strlen(tail);
+            if ((size_t)tlen + tail_len + 1 >= sizeof(rem)) return -ENAMETOOLONG;
+
+            c_memmove(rem + tlen, tail, tail_len + 1);
+            memcpy(rem, target, (size_t)tlen);
+            off = 0;
+            host_valid = 0;
+            immut_root_len = 0;
+            parent_ck = NC_EMPTY;
+            nix_dir_seen = 0;
+
+            if (target[0] == '/') {
+                vpath[0] = '/';
+                vpath[1] = '\0';
+                vlen = 1;
+            } else {
+                vlen = prev_vlen;
+                vpath[vlen] = '\0';
+            }
+        } else if (tlen == -EINVAL) {
+            if (immut_root_len) {
+                if (!is_last) {
+                    nix_cache_put_h(cur_gen, vpath, vlen, vhash, NC_NONLINK);
+                    parent_ck = NC_NONLINK;
+                }
+            } else if (!nix_ok) {
+                if (vlen == 4 && c_strcmp(vpath, "/nix") == 0) {
+                    nix_dir_seen = 1;
+                } else if (vlen == 10 && nix_dir_seen && c_strcmp(vpath, "/nix/store") == 0 &&
+                           !has_child_bind("/nix", 4) && !has_child_bind("/nix/store", 10)) {
+                    size_t hl = c_strlen(host_out);
+                    if (hl > 0 && hl < sizeof(g_nix_host)) {
+                        memcpy(g_nix_host, host_out, hl + 1);
+                        g_nix_host_len = hl;
+                        __atomic_store_n(&g_nix_store_ok_gen, cur_gen, __ATOMIC_RELEASE);
+                        nix_ok = 1;
+                    }
+                }
+            } else if (vlen > 11 && c_strncmp(vpath, "/nix/store/", 11) == 0) {
+                int has_sub = 0;
+                for (size_t k = 11; k < vlen; k++) {
+                    if (vpath[k] == '/') { has_sub = 1; break; }
+                }
+                if (!has_sub && is_readonly_dir_host(host_out)) {
+                    vhash = nix_hash_step(NIX_FNV_OFFSET, vpath, vlen);
+                    nix_cache_put_h(cur_gen, vpath, vlen, vhash, NC_IMMUT_ROOT);
+                    immut_root_len = vlen;
+                    parent_ck = NC_IMMUT_ROOT;
+                }
+            }
+        } else if (tlen == -ENOENT || tlen == -ENOTDIR) {
+            if (immut_root_len && tlen == -ENOENT) {
+                int parent_empty = 0;
+                if (parent_ck == NC_NONLINK && prev_vlen > immut_root_len) {
+                    size_t hlen = c_strlen(host_out);
+                    size_t ctail = vlen - prev_vlen;
+                    if (hlen > ctail && host_out[hlen - ctail] == '/') {
+                        host_out[hlen - ctail] = '\0';
+                        parent_empty = is_empty_readonly_dir_host(host_out);
+                        host_out[hlen - ctail] = '/';
+                        nix_cache_put_h(cur_gen, vpath, prev_vlen, prev_vhash,
+                                        parent_empty ? NC_EMPTY_DIR : NC_NONEMPTY_DIR);
+                    }
+                }
+                if (!parent_empty) nix_cache_put_h(cur_gen, vpath, vlen, vhash, NC_ENOENT);
+            }
+            if (!has_child_bind(vpath, vlen) && !tail_has_dotdot(rem + off)) {
+                if (!is_last || tlen == -ENOTDIR || must_exist) return (int)tlen;
             }
         }
     }
@@ -890,7 +1207,7 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int follow_last
         if (vlen + 1 > vpath_out_sz) return -ENAMETOOLONG;
         memcpy(vpath_out, vpath, vlen + 1);
     }
-    return build_host_from_vpath(vpath, host_out, host_sz);
+    return host_valid ? 0 : map_vpath_to_host(vpath, vlen, host_out, host_sz, NULL);
 }
 
 /* Emit SECCOMP_RET_ALLOW when PC lies in [g_host_text_lo, g_host_text_hi); falls through otherwise. */
@@ -1329,6 +1646,7 @@ static void add_bind_mount(const char *spec) {
     memcpy(bm->guest, guest_raw, gl);
     bm->guest[gl] = '\0';
     bm->guest_len = gl;
+    if (gl > g_max_bind_guest_len) g_max_bind_guest_len = gl;
     g_nbinds++;
 }
 

@@ -621,6 +621,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         dethread_siblings();
         sysv_on_exec();
         nl_pending_reset();
+        nix_cache_invalidate();
         unmap_guest_memory();
         close_cloexec_fds();
         reset_guest_signals();

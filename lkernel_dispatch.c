@@ -1079,29 +1079,34 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 #ifdef __NR_open
     case __NR_open: {
         int follow = !((a2 & (O_NOFOLLOW | O_CREAT)) == (O_NOFOLLOW | O_CREAT) || (a2 & O_NOFOLLOW));
-        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, follow, p1, sizeof(p1), NULL, 0);
+        int rflags = (follow ? RP_FOLLOW : 0) | ((a2 & O_CREAT) ? 0 : RP_EXIST);
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, rflags, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : host_open_with_proc_fallback(p1, a2, a3);
+        if ((a2 & O_CREAT) && ret >= 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
 #ifdef __NR_creat
     case __NR_creat: {
-        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_FOLLOW, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_openat, AT_FDCWD, (long)p1, O_CREAT | O_WRONLY | O_TRUNC, a2);
+        if (ret >= 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
     case __NR_openat: {
         int follow = !(a3 & O_NOFOLLOW);
-        int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+        int rflags = (follow ? RP_FOLLOW : 0) | ((a3 & O_CREAT) ? 0 : RP_EXIST);
+        int rc = resolve_guest_path((int)a1, (const char *)a2, rflags, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : host_open_with_proc_fallback(p1, a3, a4);
+        if ((a3 & O_CREAT) && ret >= 0) nix_cache_invalidate_path(p1);
         break;
     }
 
     /* --- Stat / Access (always forward via modern *at syscalls allowed by Android Zygote seccomp) --- */
 #ifdef __NR_stat
     case __NR_stat: {
-        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0));
         if (ret == 0) patch_fake_stat((void *)a2);
         break;
@@ -1109,7 +1114,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
 #endif
 #ifdef __NR_lstat
     case __NR_lstat: {
-        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_EXIST, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW));
         if (ret == 0) patch_fake_stat((void *)a2);
         break;
@@ -1123,8 +1128,8 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         if ((a4 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
             ret = sc4(__NR_newfstatat, a1, a2, a3, a4);
         } else {
-            int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
-            int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+            int rflags = (!(a4 & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
+            int rc = resolve_guest_path((int)a1, (const char *)a2, rflags, p1, sizeof(p1), NULL, 0);
             ret = rc < 0 ? rc : mask_sys_eacces(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a3, a4));
         }
         if (ret == 0) patch_fake_stat((void *)a3);
@@ -1134,8 +1139,8 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         if ((a3 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
             ret = sc5(__NR_statx, a1, a2, a3, a4, a5);
         } else {
-            int follow = !(a3 & AT_SYMLINK_NOFOLLOW);
-            int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+            int rflags = (!(a3 & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
+            int rc = resolve_guest_path((int)a1, (const char *)a2, rflags, p1, sizeof(p1), NULL, 0);
             ret = rc < 0 ? rc : mask_sys_eacces(p1, sc5(__NR_statx, AT_FDCWD, (long)p1, a3, a4, a5));
         }
         if (ret == 0) patch_fake_statx((void *)a5);
@@ -1143,19 +1148,19 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
     }
 #ifdef __NR_access
     case __NR_access: {
-        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a2);
         break;
     }
 #endif
     case __NR_faccessat: {
-        int rc = resolve_guest_path((int)a1, (const char *)a2, 1, p1, sizeof(p1), NULL, 0);
+        int rc = resolve_guest_path((int)a1, (const char *)a2, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3);
         break;
     }
     case __NR_faccessat2: {
-        int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
-        int rc = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+        int rflags = (!(a4 & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
+        int rc = resolve_guest_path((int)a1, (const char *)a2, rflags, p1, sizeof(p1), NULL, 0);
         /* Android Zygote seccomp blocks faccessat2 (439); forward via faccessat */
         ret = rc < 0 ? rc : sc3(__NR_faccessat, AT_FDCWD, (long)p1, a3);
         break;
@@ -1174,12 +1179,14 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
     case __NR_symlink: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_symlinkat, a1, AT_FDCWD, (long)p2);
+        if (ret == 0) nix_cache_invalidate_path(p2);
         break;
     }
 #endif
     case __NR_symlinkat: {
         int rc = resolve_guest_path((int)a2, (const char *)a3, 0, p2, sizeof(p2), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_symlinkat, a1, AT_FDCWD, (long)p2);
+        if (ret == 0) nix_cache_invalidate_path(p2);
         break;
     }
 #ifdef __NR_link
@@ -1187,14 +1194,16 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         int r1 = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         int r2 = r1 < 0 ? r1 : resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
         ret = r2 < 0 ? r2 : host_linkat_or_copy(p1, p2, 0);
+        if (ret == 0) nix_cache_invalidate_path(p2);
         break;
     }
 #endif
     case __NR_linkat: {
         int follow = (a5 & AT_SYMLINK_FOLLOW) != 0;
-        int r1 = resolve_guest_path((int)a1, (const char *)a2, follow, p1, sizeof(p1), NULL, 0);
+        int r1 = resolve_guest_path((int)a1, (const char *)a2, follow ? RP_FOLLOW : 0, p1, sizeof(p1), NULL, 0);
         int r2 = r1 < 0 ? r1 : resolve_guest_path((int)a3, (const char *)a4, 0, p2, sizeof(p2), NULL, 0);
         ret = r2 < 0 ? r2 : host_linkat_or_copy(p1, p2, a5);
+        if (ret == 0) nix_cache_invalidate_path(p2);
         break;
     }
 #ifdef __NR_rename
@@ -1202,6 +1211,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         int r1 = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         int r2 = r1 < 0 ? r1 : resolve_guest_path(AT_FDCWD, (const char *)a2, 0, p2, sizeof(p2), NULL, 0);
         ret = r2 < 0 ? r2 : sc5(__NR_renameat2, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, 0);
+        if (ret == 0) { nix_cache_invalidate_path(p1); nix_cache_invalidate_path(p2); }
         break;
     }
 #endif
@@ -1214,24 +1224,28 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         if (r2 < 0) ret = r2;
         else ret = sc5(__NR_renameat2, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2,
                        nr == __NR_renameat2 ? a5 : 0);
+        if (ret == 0) { nix_cache_invalidate_path(p1); nix_cache_invalidate_path(p2); }
         break;
     }
 #ifdef __NR_unlink
     case __NR_unlink: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, 0);
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
     case __NR_unlinkat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, a3);
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #ifdef __NR_rmdir
     case __NR_rmdir: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, AT_REMOVEDIR);
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
@@ -1239,40 +1253,46 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
     case __NR_mkdir: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a2);
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
     case __NR_mkdirat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a3);
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #ifdef __NR_mknod
     case __NR_mknod: {
         int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a2, a3);
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
     case __NR_mknodat: {
         int rc = resolve_guest_path((int)a1, (const char *)a2, 0, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a3, a4);
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 
     /* --- Metadata / Cwd / Statfs / Xattr --- */
 #ifdef __NR_chmod
     case __NR_chmod: {
-        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a2);
         if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
     case __NR_fchmodat: {
-        int rc = resolve_guest_path((int)a1, (const char *)a2, 1, p1, sizeof(p1), NULL, 0);
+        int rc = resolve_guest_path((int)a1, (const char *)a2, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a3);
         if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
+        if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #if defined(__NR_chown) || defined(__NR_lchown)
@@ -1360,7 +1380,7 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
     }
     case __NR_chroot: {
         if (g_fake_root && g_euid != 0) { ret = -EPERM; break; }
-        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, 1, p1, sizeof(p1), NULL, 0);
+        int rc = resolve_guest_path(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, sizeof(p1), NULL, 0);
         if (rc < 0) { ret = rc; break; }
         if (!g_fake_root) {
             /* Forward real chroot (e.g. CAP_SYS_CHROOT inside CLONE_NEWUSER); kernel owns the new root. */
@@ -1370,6 +1390,9 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
                 g_rootfs[1] = '\0';
                 g_rootfs_len = 1;
                 g_nbinds = 0;
+                g_max_bind_guest_len = 0;
+                __atomic_store_n(&g_nix_store_ok_gen, 0U, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&g_nix_cache_gen, 1U, __ATOMIC_RELEASE);
             }
             break;
         }
@@ -1382,6 +1405,8 @@ static void __attribute__((noinline)) sigsys_dispatch(int sig, siginfo_t *info, 
         memcpy(g_rootfs, p1, nl);
         g_rootfs[nl] = '\0';
         g_rootfs_len = nl;
+        __atomic_store_n(&g_nix_store_ok_gen, 0U, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&g_nix_cache_gen, 1U, __ATOMIC_RELEASE);
         ret = 0;
         break;
     }
