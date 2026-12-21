@@ -994,16 +994,19 @@ final class TemplateLogic {
                     byte[] data = readTarExact(in, (int) size);
                     skipTarPadding(in, size);
                     if (typeByte == 'x') {
-                        String s = new String(data, StandardCharsets.UTF_8);
                         int i = 0;
-                        while (i < s.length()) {
-                            int sp = s.indexOf(' ', i);
-                            if (sp <= i) break;
+                        while (i < data.length) {
+                            int sp = i;
+                            while (sp < data.length && data[sp] != ' ') sp++;
+                            if (sp <= i || sp >= data.length) break;
                             int recLen;
-                            try { recLen = Integer.parseInt(s.substring(i, sp)); } catch (NumberFormatException e) { break; }
-                            if (recLen <= 0 || i + recLen > s.length()) break;
-                            String rec = s.substring(sp + 1, i + recLen);
-                            if (rec.endsWith("\n")) rec = rec.substring(0, rec.length() - 1);
+                            try {
+                                recLen = Integer.parseInt(new String(data, i, sp - i, StandardCharsets.US_ASCII));
+                            } catch (NumberFormatException e) { break; }
+                            if (recLen <= 0 || i + recLen > data.length) break;
+                            int recEnd = i + recLen;
+                            if (recEnd > sp + 1 && data[recEnd - 1] == '\n') recEnd--;
+                            String rec = new String(data, sp + 1, recEnd - (sp + 1), StandardCharsets.UTF_8);
                             int eq = rec.indexOf('=');
                             if (eq > 0) {
                                 String k = rec.substring(0, eq);
@@ -1085,7 +1088,7 @@ final class TemplateLogic {
                 }
                 if (out.size() >= MAX_ARCHIVE_TEMPLATES) {
                     zis.closeEntry();
-                    continue;
+                    break;
                 }
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 int n;

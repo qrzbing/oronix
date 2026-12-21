@@ -1174,6 +1174,7 @@ public final class InstanceDetailActivity extends Activity {
                 String userRaw = userEt.getText().toString().trim();
                 String user = DesktopLogic.sanitizeUsername(userRaw);
                 String oldUser = inst.effectiveUsername();
+                String oldHomePath = inst.effectiveHome();
                 String userErr = null;
                 boolean userChanged = false;
                 if (LinuxService.isRunning(inst.id)) {
@@ -1196,6 +1197,9 @@ public final class InstanceDetailActivity extends Activity {
                 InstanceStore.save(this);
                 Distro.syncRuntimeConfig(this, inst);
                 if (userChanged) {
+                    if (!oldHomePath.equals(inst.effectiveHome())) {
+                        try { SshKeyStore.cleanupManagedKeysInHome(inst.rootfsDir(), oldHomePath); } catch (IOException ignored) {}
+                    }
                     if (!inst.sshKeyIds.isEmpty()) {
                         try { SshKeyStore.syncInstanceSshKeys(this, inst); } catch (IOException ignored) {}
                     }
@@ -1363,11 +1367,12 @@ public final class InstanceDetailActivity extends Activity {
         sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
         if (!allKeys.isEmpty() || !inst.sshKeyIds.isEmpty()) {
             sd.addAction("保存并同步", p.accentSoft, p.accentText, p.accentPressed, () -> {
+                List<String> prevIds = new ArrayList<>(inst.sshKeyIds);
                 inst.sshKeyIds.clear();
                 inst.sshKeyIds.addAll(draft);
-                InstanceStore.save(this);
                 try {
                     SshKeyStore.syncInstanceSshKeys(this, inst);
+                    InstanceStore.save(this);
                     sd.dismiss();
                     Toast.makeText(this,
                         draft.isEmpty()
@@ -1380,6 +1385,8 @@ public final class InstanceDetailActivity extends Activity {
                             "立即补装", false, () -> installOpensshClient(inst, null));
                     }
                 } catch (IOException e) {
+                    inst.sshKeyIds.clear();
+                    inst.sshKeyIds.addAll(prevIds);
                     Toast.makeText(this, "同步 SSH 密钥失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
                 }
             });
@@ -1511,7 +1518,8 @@ public final class InstanceDetailActivity extends Activity {
                 + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
             card.addView(UiKit.settingsRow(this, p, title, sub, UiKit.chevron(this, p), v -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
-                TemplateApplyHelper.apply(this, p, inst, spec, false, () -> {
+                TemplateApplyHelper.applyWithResult(this, p, inst, spec, false, applied -> {
+                    if (!applied) return;
                     AppCatalog.invalidate(inst.id);
                     iconMap.clear();
                     refreshHero();

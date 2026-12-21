@@ -15,6 +15,7 @@ import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -422,6 +423,56 @@ final class SshKeyStore {
         }
     }
 
+    /** Removes Oronix-managed keys & config block from a specific guest home path (e.g. after switching user/fake-root). */
+    static void cleanupManagedKeysInHome(File rootfs, String homePath) throws IOException {
+        if (rootfs == null || !rootfs.isDirectory() || homePath == null
+                || !homePath.startsWith("/") || homePath.contains("..")) return;
+        String canonRoot = rootfs.getCanonicalPath();
+        String[] homeSegments = homePath.substring(1).split("/");
+        if (homeSegments.length == 0) return;
+        for (String seg : homeSegments) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) return;
+        }
+
+        File homeDir = rootfs;
+        for (String seg : homeSegments) {
+            homeDir = new File(homeDir, seg);
+            StructStat st = lstatOrNull(homeDir);
+            if (st == null) return;
+            if (OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) return;
+            if (!isInsideRoot(homeDir.getCanonicalPath(), canonRoot)) return;
+        }
+        File sshDir = new File(homeDir, ".ssh");
+        StructStat sshStat = lstatOrNull(sshDir);
+        if (sshStat == null || OsConstants.S_ISLNK(sshStat.st_mode) || !OsConstants.S_ISDIR(sshStat.st_mode)) return;
+        if (!isInsideRoot(sshDir.getCanonicalPath(), canonRoot)) return;
+
+        File[] children = sshDir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (!child.getName().startsWith("oronix_")) continue;
+                StructStat st = lstatOrNull(child);
+                if (st != null && !OsConstants.S_ISDIR(st.st_mode)) {
+                    wipeAndDelete(child);
+                }
+            }
+        }
+        File cfgFile = new File(sshDir, "config");
+        StructStat cfgSt = lstatOrNull(cfgFile);
+        if (cfgSt != null && OsConstants.S_ISREG(cfgSt.st_mode)
+                && cfgFile.getCanonicalPath().startsWith(canonRoot + "/")) {
+            String existingCfg = new String(readBytes(cfgFile, MAX_CONFIG_BYTES), StandardCharsets.UTF_8);
+            if (SshKeyLogic.hasManagedSshConfigBlock(existingCfg)) {
+                String mergedCfg = SshKeyLogic.mergeManagedSshConfig(existingCfg, Collections.emptyList());
+                if (mergedCfg.isEmpty()) {
+                    try { Os.remove(cfgFile.getPath()); } catch (ErrnoException ignored) {}
+                } else if (!mergedCfg.equals(existingCfg)) {
+                    writeBytesAtomic(cfgFile, mergedCfg.getBytes(StandardCharsets.UTF_8), 0600, false);
+                }
+            }
+        }
+    }
+
     private static boolean hasAnyManagedFiles(File sshDir) {
         File[] children = sshDir.listFiles();
         if (children == null) return false;
@@ -551,10 +602,12 @@ final class SshKeyStore {
     private static void writeBytesAtomic(File target, byte[] data, int mode, boolean wipeData) throws IOException {
         File parent = target.getParentFile();
         if (parent == null) throw new IOException("无效目标目录");
-        File tmp = new File(parent, "." + target.getName() + "." + System.nanoTime() + ".tmp");
+        File tmp = new File(parent, "." + target.getName() + "." + System.nanoTime()
+            + "." + Thread.currentThread().getId() + ".tmp");
         FileDescriptor fd = null;
         try {
-            fd = Os.open(tmp.getPath(), OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_TRUNC, mode);
+            fd = Os.open(tmp.getPath(),
+                OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW, mode);
             Os.fchmod(fd, mode);
             int off = 0;
             while (off < data.length) {

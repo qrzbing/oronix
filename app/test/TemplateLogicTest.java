@@ -281,6 +281,42 @@ public final class TemplateLogicTest {
             && mf.alreadyInstalled.size() == 1 && "foot".equals(mf.alreadyInstalled.get(0).attr),
             "selectMissingPackages returns only missing packages");
 
+        /* 8. PAX header with multi-byte UTF-8 filename & ZIP cap early break */
+        String paxPathVal = "repo-main/templates/中文模板.json";
+        String paxKv = "path=" + paxPathVal + "\n";
+        int paxBytes = paxKv.getBytes(StandardCharsets.UTF_8).length;
+        int totalLen = paxBytes + 2; /* guess 2 digits + space */
+        while (totalLen != Integer.toString(totalLen).length() + 1 + paxBytes) {
+            totalLen = Integer.toString(totalLen).length() + 1 + paxBytes;
+        }
+        byte[] paxPayload = (totalLen + " " + paxKv).getBytes(StandardCharsets.UTF_8);
+        byte[] sampleTplJson = TemplateLogic.serializeTemplateJson(
+            TemplateLogic.duplicateTemplate(kde, "cn-tpl", "中文模板", 1000L), false).getBytes(StandardCharsets.UTF_8);
+        byte[] paxTar = buildTestTarGz(
+            new TarTestEntry("PaxHeader", (byte) 'x', paxPayload),
+            new TarTestEntry("repo-main/templates/placeholder.json", (byte) '0', sampleTplJson));
+        List<TemplateLogic.TemplateSpec> paxRes = TemplateLogic.readTemplatesFromTarGz(
+            new ByteArrayInputStream(paxTar), "https://github.com/a/b", "", "", 2000L);
+        check(paxRes.size() == 1 && "中文模板".equals(paxRes.get(0).name)
+            && paxRes.get(0).remoteEntryPath.endsWith("中文模板.json"),
+            "PAX multi-byte UTF-8 path parsed by byte length");
+
+        ByteArrayOutputStream zipMany = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(zipMany)) {
+            for (int i = 0; i < TemplateLogic.MAX_ARCHIVE_TEMPLATES + 5; i++) {
+                zos.putNextEntry(new ZipEntry("repo-main/templates/t" + i + ".json"));
+                byte[] b = TemplateLogic.serializeTemplateJson(
+                    TemplateLogic.duplicateTemplate(kde, "t-" + i, "T" + i, 1000L), false)
+                    .getBytes(StandardCharsets.UTF_8);
+                zos.write(b);
+                zos.closeEntry();
+            }
+        }
+        List<TemplateLogic.TemplateSpec> zipCapRes = TemplateLogic.readTemplatesFromZip(
+            new ByteArrayInputStream(zipMany.toByteArray()), "https://example.com/many.zip", "", "", 3000L);
+        check(zipCapRes.size() == TemplateLogic.MAX_ARCHIVE_TEMPLATES,
+            "ZIP stops immediately at MAX_ARCHIVE_TEMPLATES (" + zipCapRes.size() + ")");
+
         System.out.println("TemplateLogicTest: ALL PASSED");
     }
 

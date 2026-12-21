@@ -8,14 +8,17 @@ import android.system.StructStat;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.PushbackInputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -388,16 +391,35 @@ final class TemplateStore {
         if (!canonTarget.startsWith(canonRoot + "/")) throw new IOException("路径超出实例目录范围");
 
         byte[] content = TemplateLogic.serializeTemplateJson(spec, false).getBytes(StandardCharsets.UTF_8);
-        File tmp = new File(cur, ".template.json.oronix.tmp");
+        byte[] rnd = new byte[8];
+        new SecureRandom().nextBytes(rnd);
+        StringBuilder suffix = new StringBuilder(16);
+        for (byte b : rnd) suffix.append(String.format(Locale.US, "%02x", b & 0xff));
+        File tmp = new File(cur, ".template.json." + suffix + ".tmp");
+        FileDescriptor fd = null;
         try {
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(content);
-                fos.getFD().sync();
+            fd = Os.open(tmp.getPath(),
+                OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW, 0644);
+            Os.fchmod(fd, 0644);
+            int off = 0;
+            while (off < content.length) {
+                int w = Os.write(fd, content, off, content.length - off);
+                if (w <= 0) throw new IOException("写入 template.json 失败");
+                off += w;
             }
-            try { Os.chmod(tmp.getPath(), 0644); } catch (Throwable ignored) {}
-            if (!tmp.renameTo(target)) throw new IOException("写入 template.json 失败");
+            Os.fsync(fd);
+            Os.close(fd);
+            fd = null;
+            Os.rename(tmp.getPath(), target.getPath());
+        } catch (ErrnoException | InterruptedIOException e) {
+            throw new IOException("安全写入 template.json 失败：" + e.getMessage(), e);
         } finally {
-            if (tmp.exists()) tmp.delete();
+            if (fd != null) {
+                try { Os.close(fd); } catch (Throwable ignored) {}
+            }
+            if (existsLstat(tmp)) {
+                try { Os.remove(tmp.getPath()); } catch (Throwable ignored) {}
+            }
         }
         return guestPath;
     }

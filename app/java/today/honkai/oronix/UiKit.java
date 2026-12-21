@@ -9,6 +9,7 @@ import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Outline;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -27,6 +28,7 @@ import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -865,12 +867,15 @@ final class UiKit {
 
     static ScrollView cappedScrollView(Context ctx, float maxScreenFraction) {
         return new ScrollView(ctx) {
+            private final Rect vis = new Rect();
             @Override protected void onMeasure(int wSpec, int hSpec) {
-                int maxH = Math.round(ctx.getResources().getDisplayMetrics().heightPixels * maxScreenFraction);
+                getWindowVisibleDisplayFrame(vis);
+                int baseH = vis.height() > 0 ? vis.height() : ctx.getResources().getDisplayMetrics().heightPixels;
+                int maxH = Math.round(baseH * maxScreenFraction);
                 int mode = MeasureSpec.getMode(hSpec);
                 int size = MeasureSpec.getSize(hSpec);
                 int cap = (mode == MeasureSpec.UNSPECIFIED) ? maxH : Math.min(size, maxH);
-                super.onMeasure(wSpec, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST));
+                super.onMeasure(wSpec, MeasureSpec.makeMeasureSpec(Math.max(dp(ctx, 100), cap), MeasureSpec.AT_MOST));
             }
         };
     }
@@ -881,8 +886,10 @@ final class UiKit {
         final TextView titleView;
         final LinearLayout bodyHost;
         final LinearLayout actionsRow;
+        private final java.lang.ref.WeakReference<Activity> hostAct;
 
         StyledDialog(Activity act, Palette p, String title, View body) {
+            hostAct = new java.lang.ref.WeakReference<>(act);
             dialog = new Dialog(act, p.dark ? R.style.Theme_Oronix_Dialog_Dark : R.style.Theme_Oronix_Dialog_Light);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -916,6 +923,7 @@ final class UiKit {
             Window w = dialog.getWindow();
             if (w != null) {
                 w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                enableDialogImeResize(w);
                 int sw = act.getResources().getDisplayMetrics().widthPixels;
                 int targetW = Math.min(dp(act, 460), Math.max(dp(act, 280), sw - dp(act, 48)));
                 w.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -942,9 +950,24 @@ final class UiKit {
             return btn;
         }
 
-        void show() { dialog.show(); }
-        void dismiss() { if (dialog.isShowing()) dialog.dismiss(); }
-        boolean isShowing() { return dialog.isShowing(); }
+        void show() {
+            Activity a = hostAct.get();
+            if (a == null || a.isFinishing() || a.isDestroyed()) return;
+            try { dialog.show(); } catch (Throwable ignored) {}
+        }
+        void dismiss() {
+            try {
+                if (dialog.isShowing()) dialog.dismiss();
+            } catch (Throwable ignored) {}
+        }
+        boolean isShowing() {
+            try { return dialog.isShowing(); } catch (Throwable ignored) { return false; }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void enableDialogImeResize(Window w) {
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
     static StyledDialog styledDialog(Activity act, Palette p, String title, View body) {

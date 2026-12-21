@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Applies a declarative TemplateSpec to either a newly created instance or an existing instance:
@@ -67,16 +68,23 @@ final class TemplateApplyHelper {
     static void apply(Activity act, UiKit.Palette p, Instance inst,
                       TemplateLogic.TemplateSpec template, boolean isNewInstance,
                       Runnable onFinished) {
-        Runnable done = onFinished != null ? onFinished : () -> {};
+        applyWithResult(act, p, inst, template, isNewInstance,
+            onFinished != null ? (applied -> onFinished.run()) : null);
+    }
+
+    static void applyWithResult(Activity act, UiKit.Palette p, Instance inst,
+                                TemplateLogic.TemplateSpec template, boolean isNewInstance,
+                                Consumer<Boolean> onFinished) {
+        Consumer<Boolean> done = onFinished != null ? onFinished : applied -> {};
         if (act == null || act.isFinishing() || act.isDestroyed() || inst == null || template == null) {
-            done.run();
+            done.accept(false);
             return;
         }
         if (!template.hasAnythingToApply()) {
             if (!isNewInstance) {
                 Toast.makeText(act, "该模板无额外软件或可应用配置", Toast.LENGTH_SHORT).show();
             }
-            done.run();
+            done.accept(false);
             return;
         }
         stepTrustSourcesAndCaches(act, p, inst, template, isNewInstance, done);
@@ -84,13 +92,36 @@ final class TemplateApplyHelper {
 
     /* ======================== STEP 1: TRUST CONFIRMATION ======================== */
 
+    private static List<String> collectExecutableOverrides(TemplateLogic.TemplateSpec template) {
+        List<String> lines = new ArrayList<>();
+        if (template == null) return lines;
+        for (Map.Entry<String, TemplateLogic.TemplateAppOverride> e : template.appOverrides.entrySet()) {
+            TemplateLogic.TemplateAppOverride ov = e.getValue();
+            if (ov == null) continue;
+            boolean hasArgs = ov.extraArgs != null && !ov.extraArgs.trim().isEmpty();
+            boolean hasEnv = ov.extraEnv != null && !ov.extraEnv.trim().isEmpty();
+            if (!hasArgs && !hasEnv) continue;
+            StringBuilder sb = new StringBuilder(e.getKey());
+            if (hasArgs) sb.append("\n  extraArgs: ").append(ov.extraArgs.trim());
+            if (hasEnv) sb.append("\n  extraEnv: ").append(ov.extraEnv.trim().replace("\n", "; "));
+            lines.add(sb.toString());
+        }
+        for (TemplateLogic.TemplateCustomApp ca : template.customApps) {
+            if (ca == null || !ca.isValid()) continue;
+            lines.add(ca.name + " (" + ca.key + ")\n  exec: " + ca.exec
+                + (ca.workDir != null && !ca.workDir.isEmpty() ? ("\n  workDir: " + ca.workDir) : ""));
+        }
+        return lines;
+    }
+
     private static void stepTrustSourcesAndCaches(Activity act, UiKit.Palette p, Instance inst,
                                                   TemplateLogic.TemplateSpec template, boolean isNewInstance,
-                                                  Runnable done) {
+                                                  Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
         List<MirrorLogic.ExtraCacheSpec> curCaches = Distro.getExtraCaches(app);
         List<NixStoreLogic.SourceSpec> curSources = NixStoreRepo.allSources(app);
 
+        Map<String, String> existingCacheIdMap = new HashMap<>();
         List<TemplateLogic.TemplateCache> pendingCaches = new ArrayList<>();
         List<String> cacheReasons = new ArrayList<>();
         for (TemplateLogic.TemplateCache tc : template.extraCaches) {
@@ -105,6 +136,8 @@ final class TemplateApplyHelper {
             } else if (!ex.enabled) {
                 pendingCaches.add(tc);
                 cacheReasons.add("重新启用本地已停用的缓存");
+            } else if (!tc.id.isEmpty()) {
+                existingCacheIdMap.put(tc.id, ex.id);
             }
         }
 
@@ -120,7 +153,8 @@ final class TemplateApplyHelper {
             pendingSources.add(ts);
         }
 
-        if (pendingCaches.isEmpty() && pendingSources.isEmpty()) {
+        List<String> execLines = collectExecutableOverrides(template);
+        if (pendingCaches.isEmpty() && pendingSources.isEmpty() && execLines.isEmpty()) {
             stepAfterTrust(act, p, inst, template, sourceIdMap, isNewInstance, done);
             return;
         }
@@ -129,7 +163,7 @@ final class TemplateApplyHelper {
         body.setOrientation(LinearLayout.VERTICAL);
 
         TextView warn = UiKit.text(act,
-            "此模板包含第三方二进制缓存或自定义 Flake 源。信任签名公钥后，Nix 将接受该缓存提供的预编译二进制包并同步至非手动实例的 nix.conf，请核实来源可信：",
+            "此模板包含第三方源/缓存或可影响应用启动命令的参数。请逐条核实以下内容安全可信后再继续：",
             13.5f, p.textSecondary, UiKit.SANS);
         warn.setLineSpacing(dp(act, 2), 1f);
         body.addView(warn);
@@ -173,23 +207,39 @@ final class TemplateApplyHelper {
             }
         }
 
+        if (!execLines.isEmpty()) {
+            TextView eh = UiKit.text(act, "自定义启动命令 / 参数 / 环境变量 (" + execLines.size() + ")",
+                13f, p.danger, UiKit.SANS_BOLD);
+            eh.setPadding(0, dp(act, 8), 0, dp(act, 6));
+            body.addView(eh);
+            for (String line : execLines) {
+                TextView tv = UiKit.text(act, line, 11.5f, p.textPrimary, Typeface.MONOSPACE);
+                tv.setBackground(UiKit.roundRect(act, p.dangerSoft, 10f));
+                tv.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
+                body.addView(tv, UiKit.lpMatchWrap(act, 0, 6));
+            }
+        }
+
         ScrollView sv = UiKit.cappedScrollView(act, 0.52f);
         sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, "确认信任第三方源与缓存？", sv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, "确认信任模板配置？", sv);
         sd.dialog.setCancelable(false);
         sd.addAction(isNewInstance ? "跳过模板" : "取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
             sd.dismiss();
-            done.run();
+            done.accept(false);
         });
         sd.addAction("信任并继续", p.accentSoft, p.accentText, p.accentPressed, () -> {
             sd.dismiss();
-            Map<String, String> cacheIdMap = mergeApprovedCaches(app, pendingCaches);
-            mergeApprovedSources(app, pendingSources, cacheIdMap, sourceIdMap);
-            Distro.syncRuntimeConfig(app, inst);
-            if (Distro.isSyncMirrorsEnabled(app)) {
-                Thread syncT = new Thread(() -> Distro.syncAllInstalled(app), "SyncTemplateCaches");
-                syncT.setDaemon(true);
-                syncT.start();
+            if (!pendingCaches.isEmpty() || !pendingSources.isEmpty()) {
+                Map<String, String> cacheIdMap = new HashMap<>(existingCacheIdMap);
+                cacheIdMap.putAll(mergeApprovedCaches(app, pendingCaches));
+                mergeApprovedSources(app, pendingSources, cacheIdMap, sourceIdMap);
+                Distro.syncRuntimeConfig(app, inst);
+                if (Distro.isSyncMirrorsEnabled(app)) {
+                    Thread syncT = new Thread(() -> Distro.syncAllInstalled(app), "SyncTemplateCaches");
+                    syncT.setDaemon(true);
+                    syncT.start();
+                }
             }
             stepAfterTrust(act, p, inst, template, sourceIdMap, isNewInstance, done);
         });
@@ -293,24 +343,26 @@ final class TemplateApplyHelper {
 
     private static void stepAfterTrust(Activity act, UiKit.Palette p, Instance inst,
                                        TemplateLogic.TemplateSpec template, Map<String, String> sourceIdMap,
-                                       boolean isNewInstance, Runnable done) {
+                                       boolean isNewInstance, Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
+        boolean settingsApplied = false;
         if (isNewInstance && template.hasPortableSettings()) {
             applyPortableSettings(app, inst, template);
+            settingsApplied = true;
         }
         if (template.packages.isEmpty()) {
             if (!isNewInstance && template.hasPortableSettings()) {
                 confirmAndApplySettingsOnly(act, p, inst, template, done);
             } else {
-                done.run();
+                done.accept(settingsApplied);
             }
             return;
         }
-        startPreflight(act, p, inst, template, sourceIdMap, isNewInstance, done);
+        startPreflight(act, p, inst, template, sourceIdMap, isNewInstance, settingsApplied, done);
     }
 
     private static void confirmAndApplySettingsOnly(Activity act, UiKit.Palette p, Instance inst,
-                                                    TemplateLogic.TemplateSpec template, Runnable done) {
+                                                    TemplateLogic.TemplateSpec template, Consumer<Boolean> done) {
         String summary = describePortableSettings(template);
         TextView tv = UiKit.text(act,
             "该模板不含需安装的新软件包，是否增量合入以下实例配置（不会卸载已有软件）：\n\n" + summary,
@@ -320,13 +372,13 @@ final class TemplateApplyHelper {
         sd.dialog.setCancelable(false);
         sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
             sd.dismiss();
-            done.run();
+            done.accept(false);
         });
         sd.addAction("合入配置", p.accentSoft, p.accentText, p.accentPressed, () -> {
             sd.dismiss();
             applyPortableSettings(act.getApplicationContext(), inst, template);
             Toast.makeText(act, "已合入模板配置", Toast.LENGTH_SHORT).show();
-            done.run();
+            done.accept(true);
         });
         sd.show();
     }
@@ -391,7 +443,7 @@ final class TemplateApplyHelper {
 
     private static void startPreflight(Activity act, UiKit.Palette p, Instance inst,
                                        TemplateLogic.TemplateSpec template, Map<String, String> sourceIdMap,
-                                       boolean isNewInstance, Runnable done) {
+                                       boolean isNewInstance, boolean settingsApplied, Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
         String nixSystem = NixStoreRepo.currentSystem();
         TemplateLogic.SystemFilterResult sysRes = TemplateLogic.filterPackagesForSystem(template.packages, nixSystem);
@@ -419,7 +471,7 @@ final class TemplateApplyHelper {
                                 + (sysRes.skippedUnsupported.isEmpty() ? ""
                                     : ("（另跳过 " + sysRes.skippedUnsupported.size() + " 个不支持当前架构的包）"));
                             Toast.makeText(act, msg, Toast.LENGTH_LONG).show();
-                            done.run();
+                            done.accept(settingsApplied);
                         }
                     });
                     return;
@@ -498,14 +550,14 @@ final class TemplateApplyHelper {
                     pd.dismiss();
                     if (act.isFinishing() || act.isDestroyed()) return;
                     showPreflightDialog(act, p, inst, template, items,
-                        missRes.alreadyInstalled, sysRes.skippedUnsupported, isNewInstance, done);
+                        missRes.alreadyInstalled, sysRes.skippedUnsupported, isNewInstance, settingsApplied, done);
                 });
             } catch (Distro.CancelledException ignored) {
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (!act.isFinishing() && !act.isDestroyed()) {
                         Toast.makeText(act, "已取消模板预检", Toast.LENGTH_SHORT).show();
-                        done.run();
+                        done.accept(settingsApplied);
                     }
                 });
             } catch (Throwable t) {
@@ -519,7 +571,7 @@ final class TemplateApplyHelper {
                         sd.dialog.setCancelable(false);
                         sd.addAction("确定", p.accentSoft, p.accentText, p.accentPressed, () -> {
                             sd.dismiss();
-                            done.run();
+                            done.accept(settingsApplied);
                         });
                         sd.show();
                     }
@@ -534,7 +586,8 @@ final class TemplateApplyHelper {
                                             TemplateLogic.TemplateSpec template, List<PreflightItem> items,
                                             List<TemplateLogic.TemplatePkg> alreadyInstalled,
                                             List<TemplateLogic.TemplatePkg> archSkipped,
-                                            boolean isNewInstance, Runnable done) {
+                                            boolean isNewInstance, boolean settingsApplied,
+                                            Consumer<Boolean> done) {
         int readyCnt = 0, unfreeCnt = 0, skipCnt = 0;
         for (PreflightItem it : items) {
             if (it.status == STATUS_READY) readyCnt++;
@@ -641,7 +694,7 @@ final class TemplateApplyHelper {
         sd.dialog.setCancelable(false);
         sd.addAction(isNewInstance ? "稍后安装" : "取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
             sd.dismiss();
-            done.run();
+            done.accept(settingsApplied);
         });
 
         final LinearLayout[] installBtnRef = { null };
@@ -689,10 +742,11 @@ final class TemplateApplyHelper {
             if (applySet) applyPortableSettings(act.getApplicationContext(), inst, template);
             if (toInstall.isEmpty()) {
                 if (applySet) Toast.makeText(act, "已合入模板设置", Toast.LENGTH_SHORT).show();
-                done.run();
+                done.accept(settingsApplied || applySet);
                 return;
             }
-            executeBatchInstall(act, p, inst, template.name, toInstall, new ArrayList<>(), skipped, done);
+            executeBatchInstall(act, p, inst, template.name, toInstall, new ArrayList<>(), skipped,
+                settingsApplied || applySet, done);
         });
         if (unfreeCb != null) unfreeCb.setOnCheckedChangeListener((b, c) -> syncBtn.run());
         if (mergeSettingsCb != null) mergeSettingsCb.setOnCheckedChangeListener((b, c) -> syncBtn.run());
@@ -704,7 +758,7 @@ final class TemplateApplyHelper {
 
     private static void executeBatchInstall(Activity act, UiKit.Palette p, Instance inst, String templateName,
                                             List<PreflightItem> queue, List<String> prevSucceeded,
-                                            List<String> skipped, Runnable done) {
+                                            List<String> skipped, boolean settingsApplied, Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
         Distro.CancelToken cancel = new Distro.CancelToken();
         UiKit.ProgressDialog pd = UiKit.styledProgressDialog(act, p, "正在应用模板",
@@ -766,7 +820,8 @@ final class TemplateApplyHelper {
             act.runOnUiThread(() -> {
                 pd.dismiss();
                 if (act.isFinishing() || act.isDestroyed()) return;
-                showSummaryDialog(act, p, inst, templateName, succeeded, skipped, failed, wasCancelled, done);
+                showSummaryDialog(act, p, inst, templateName, succeeded, skipped, failed, wasCancelled,
+                    settingsApplied, done);
             });
         }, "TemplateBatchInstall");
         worker.setDaemon(true);
@@ -775,7 +830,8 @@ final class TemplateApplyHelper {
 
     private static void showSummaryDialog(Activity act, UiKit.Palette p, Instance inst, String templateName,
                                           List<String> succeeded, List<String> skipped,
-                                          List<FailedInstall> failed, boolean cancelled, Runnable done) {
+                                          List<FailedInstall> failed, boolean cancelled,
+                                          boolean settingsApplied, Consumer<Boolean> done) {
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
 
@@ -809,12 +865,12 @@ final class TemplateApplyHelper {
                 sd.dismiss();
                 List<PreflightItem> retryQueue = new ArrayList<>(failed.size());
                 for (FailedInstall f : failed) retryQueue.add(f.item);
-                executeBatchInstall(act, p, inst, templateName, retryQueue, succeeded, skipped, done);
+                executeBatchInstall(act, p, inst, templateName, retryQueue, succeeded, skipped, settingsApplied, done);
             });
         }
         sd.addAction("完成", p.accentSoft, p.accentText, p.accentPressed, () -> {
             sd.dismiss();
-            done.run();
+            done.accept(settingsApplied || !succeeded.isEmpty());
         });
         sd.show();
     }
