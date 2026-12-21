@@ -227,6 +227,9 @@ struct wl_surf {
     uint32_t pending_frame_cb;
     uint32_t committed_frame_cb;
     uint32_t frac_scale_id;
+    int32_t last_frac_scale;
+    int32_t last_pref_scale;
+    int pref_transform_sent;
     uint32_t viewport_id;
     int has_pending_src;
     int32_t p_sx, p_sy, p_sw, p_sh;
@@ -495,6 +498,7 @@ struct surf_host {
     struct wl_surf *root;
     ANativeWindow *nw;
     int32_t s120;
+    int32_t raw_s120;
     int win_id;
     int32_t ox, oy; /* cumulative logical offset from root */
     int32_t base_z;
@@ -586,6 +590,9 @@ void slist_remove(struct wl_sub_list *l, uint32_t id);
 int slist_find(const struct wl_sub_list *l, uint32_t id);
 int slist_insert(struct wl_sub_list *l, int pos, uint32_t id);
 int sub_is_eff_sync(struct wl_client *c, struct wl_surf *s);
+int32_t win_eff_scale120(struct wl_client *c, const struct wl_win *w);
+void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale);
+void on_win_eff_scale_changed(struct wl_client *c, struct wl_win *w, struct wl_surf *root);
 int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h);
 int surf_log_size(const struct wl_surf *s, int32_t *lw, int32_t *lh);
 int root_phys_rect(const struct wl_surf *s, int32_t s120, int32_t host_w, int32_t host_h, int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh);

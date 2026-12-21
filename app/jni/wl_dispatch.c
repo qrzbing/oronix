@@ -189,7 +189,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             uint32_t reg = rd_u32(&r);
             if (!r.ok || !obj_set(c, reg, OBJ_REGISTRY, 1, NULL, 0)) return;
             static const struct { uint32_t id; const char *name; uint32_t ver; } globs[] = {
-                { G_COMPOSITOR, "wl_compositor", 4 },
+                { G_COMPOSITOR, "wl_compositor", 6 },
                 { G_SHM,        "wl_shm", 1 },
                 { G_XDG_BASE,   "xdg_wm_base", 3 },
                 { G_SEAT,       "wl_seat", 5 },
@@ -226,7 +226,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             if (!r.ok) return;
             uint8_t v = ver > 255 ? 255 : (uint8_t)ver;
             if (name == G_COMPOSITOR) {
-                obj_set(c, nid, OBJ_COMPOSITOR, v, NULL, 0);
+                obj_set(c, nid, OBJ_COMPOSITOR, v > 6 ? 6 : v, NULL, 0);
             } else if (name == G_SHM) {
                 if (obj_set(c, nid, OBJ_SHM, v, NULL, 0)) {
                     uint32_t f0 = 0, f1 = 1; /* ARGB8888, XRGB8888 */
@@ -530,6 +530,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 if (!w->mapped) {
                     w->mapped = 1;
                     if (w->nw && w->phys_w > 0 && w->phys_h > 0) {
+                        if (!w->configured) send_frac_scale(c, s);
                         send_win_configure(w);
                     } else {
                         queue_cb(CB_OPEN, w->win_id, w->title[0] ? w->title : "Linux", w->app_id);
@@ -560,7 +561,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                             } else {
                                 int had_gpu = (w->gpu != NULL);
                                 int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
-                                root_phys_rect(s, w->scale120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+                                root_phys_rect(s, win_eff_scale120(c, w), w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
                                 ANativeWindow *nw = w->nw;
                                 ANativeWindow_acquire(nw);
                                 int done_fd = -1;
@@ -595,7 +596,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                             win_mailbox_discard(c, w, 1);
                             int had_gpu = (w->gpu != NULL);
                             int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
-                            root_phys_rect(s, w->scale120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+                            root_phys_rect(s, win_eff_scale120(c, w), w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
                             ANativeWindow *nw = w->nw;
                             ANativeWindow_acquire(nw);
                             float hz = (float)g_disp_refresh_mhz / 1000.0f;
@@ -713,6 +714,8 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         } else if (op == 8) { /* set_buffer_scale */
             int32_t sc = rd_i32(&r);
             if (r.ok && sc > 0) { s->p_scale = sc; s->has_pending_scale = 1; }
+        } else if (op == 10) { /* offset(x, y) (v5) */
+            (void)rd_i32(&r); (void)rd_i32(&r);
         }
         break;
     }
@@ -839,6 +842,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             s->popup_idx = pi;
             s->has_role = 1;
             obj_set(c, pid, OBJ_XDG_POPUP, o->ver, p, (uint32_t)pi);
+            send_frac_scale(c, s);
         } else if (op == 3 && s) { /* set_window_geometry(x, y, w, h) */
             int32_t gx = rd_i32(&r), gy = rd_i32(&r), gw = rd_i32(&r), gh = rd_i32(&r);
             if (r.ok && gw > 0 && gh > 0) {
@@ -1227,9 +1231,15 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             if (!r.ok || !fid || !so || so->type != OBJ_SURFACE || !so->ptr) return;
             struct wl_surf *s = (struct wl_surf *)so->ptr;
             if (s->frac_scale_id) { send_error(c, oid, 0, "fractional_scale_exists"); return; }
+            struct wl_win *w = (s->win_idx >= 0 && g_wins[s->win_idx].in_use) ? &g_wins[s->win_idx] : NULL;
+            int32_t old_eff = w ? win_eff_scale120(c, w) : 0;
             if (obj_set(c, fid, OBJ_FRAC_SCALE, 1, NULL, sid)) {
                 s->frac_scale_id = fid;
+                s->last_frac_scale = 0;
                 send_frac_scale(c, s);
+                if (w && w->configured && win_eff_scale120(c, w) != old_eff) {
+                    on_win_eff_scale_changed(c, w, s);
+                }
             }
         }
         break;
@@ -1238,7 +1248,15 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             struct wl_obj *so = obj_get(c, o->aux);
             if (so && so->type == OBJ_SURFACE && so->ptr) {
                 struct wl_surf *s = (struct wl_surf *)so->ptr;
-                if (s->frac_scale_id == oid) s->frac_scale_id = 0;
+                if (s->frac_scale_id == oid) {
+                    struct wl_win *w = (s->win_idx >= 0 && g_wins[s->win_idx].in_use) ? &g_wins[s->win_idx] : NULL;
+                    int32_t old_eff = w ? win_eff_scale120(c, w) : 0;
+                    s->frac_scale_id = 0;
+                    s->last_frac_scale = 0;
+                    if (w && w->configured && win_eff_scale120(c, w) != old_eff) {
+                        on_win_eff_scale_changed(c, w, s);
+                    }
+                }
             }
             obj_del(c, oid, 1);
         }

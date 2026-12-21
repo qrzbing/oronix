@@ -183,7 +183,6 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass c
         if (nw) ANativeWindow_release(nw);
         return JNI_FALSE;
     }
-    int wi = (int)(win - g_wins);
     int nw_changed = (win->nw != nw);
     if (nw_changed) {
         struct wl_client *oc = &g_clients[win->client_idx];
@@ -201,6 +200,7 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass c
 
     struct wl_client *c = &g_clients[win->client_idx];
     if (c->in_use && !c->dead) {
+        int need_scale = (scale_changed || !win->configured);
         if (!win->configured) {
             for (uint32_t i = 1; i < c->objs_hi; i++) {
                 if (c->objs[i].type == OBJ_OUTPUT) {
@@ -209,27 +209,16 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass c
             }
         }
         struct wl_surf *root = surf_get(c, win->surf_id);
-        if (scale_changed || !win->configured) {
-            if (root) send_frac_scale(c, root);
-        }
+        if (need_scale && root) send_frac_scale(c, root);
         send_win_configure(win);
         if (win->focused) focus_win_keyboard(win);
         if (nw && root) {
             flush_attached_subs(c, win->client_idx, root, 0);
-            restack_and_sync_tree(c, root, scale_changed || !win->configured);
+            restack_and_sync_tree(c, root, need_scale);
             if (root->committed_frame_cb) queue_cb(CB_VSYNC, win->win_id, NULL, NULL);
         }
         if (scale_changed) {
-            for (int i = 0; i < MAX_POPUPS; i++) {
-                struct wl_popup *p = &g_popups[i];
-                if (!p->in_use || p->win_idx != wi || !p->mapped || p->done_sent) continue;
-                p->phys_x = log_to_phys(p->abs_x, new_s120);
-                p->phys_y = log_to_phys(p->abs_y, new_s120);
-                p->phys_w = log_to_phys(p->log_w, new_s120); if (p->phys_w < 1) p->phys_w = 1;
-                p->phys_h = log_to_phys(p->log_h, new_s120); if (p->phys_h < 1) p->phys_h = 1;
-                queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
-                send_frac_scale(c, surf_get(c, p->surf_id));
-            }
+            sync_win_popups_scale(c, win, 1);
         }
         if (nw_changed && nw && win->mb_buf) wake_server();
         flush_or_wake(c);
@@ -476,8 +465,9 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             raise_popup_if_occluded(hit_pi);
         }
         float ox = 0.0f, oy = 0.0f;
-        uint32_t target = hit_test_root(c, root_sid, win->scale120, rx, ry, &ox, &oy);
-        int32_t fx = to_fixed(rx - ox, win->scale120), fy = to_fixed(ry - oy, win->scale120);
+        int32_t eff_s120 = win_eff_scale120(c, win);
+        uint32_t target = hit_test_root(c, root_sid, eff_s120, rx, ry, &ox, &oy);
+        int32_t fx = to_fixed(rx - ox, eff_s120), fy = to_fixed(ry - oy, eff_s120);
         ensure_pointer_enter(c, target, fx, fy);
         uint32_t ser = (kind == 1 || kind == 2) ? next_serial() : 0;
         for (uint32_t i = 1; i < c->objs_hi; i++) {
@@ -616,6 +606,7 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
         }
     }
 
+    int32_t eff_s120 = win_eff_scale120(c, win);
     uint32_t target = 0;
     float base_x = 0.0f, base_y = 0.0f, ox = 0.0f, oy = 0.0f;
     if (kind == 0 || kind == 1) {
@@ -639,7 +630,7 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
             dismiss_win_grabbed_popups(wi, hit_pi);
             raise_popup_if_occluded(hit_pi);
         }
-        target = hit_test_root(c, root_sid, win->scale120, x - base_x, y - base_y, &ox, &oy);
+        target = hit_test_root(c, root_sid, eff_s120, x - base_x, y - base_y, &ox, &oy);
     }
 
     uint32_t p_u16 = (kind == 1 || kind == 2) ? to_u16_norm(pressure) : 0U;
@@ -683,8 +674,8 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
             ly_px = y - t->grab_oy;
         }
 
-        int32_t fx = to_fixed(lx_px, win->scale120);
-        int32_t fy = to_fixed(ly_px, win->scale120);
+        int32_t fx = to_fixed(lx_px, eff_s120);
+        int32_t fy = to_fixed(ly_px, eff_s120);
         {
             struct msg_buf mm = {.n = 0};
             mb_i32(&mm, fx); mb_i32(&mm, fy);
@@ -750,6 +741,7 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
         int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
+            int32_t eff_s120 = win_eff_scale120(c, win);
             uint32_t target = win->surf_id;
             float lx_px = x, ly_px = y;
             if (kind == 0) {
@@ -776,7 +768,7 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
                 dismiss_win_grabbed_popups(wi, hit_pi);
                 raise_popup_if_occluded(hit_pi);
                 float ox = 0.0f, oy = 0.0f;
-                target = hit_test_root(c, root_sid, win->scale120, x - base_x, y - base_y, &ox, &oy);
+                target = hit_test_root(c, root_sid, eff_s120, x - base_x, y - base_y, &ox, &oy);
                 lx_px = x - base_x - ox;
                 ly_px = y - base_y - oy;
                 for (int i = 0; i < MAX_TOUCH_PTS; i++) {
@@ -806,7 +798,7 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
                 memset(win->touches, 0, sizeof(win->touches));
             }
             uint32_t ser = (kind == 0 || kind == 2) ? next_serial() : 0;
-            int32_t fx = to_fixed(lx_px, win->scale120), fy = to_fixed(ly_px, win->scale120);
+            int32_t fx = to_fixed(lx_px, eff_s120), fy = to_fixed(ly_px, eff_s120);
             for (uint32_t i = 1; i < c->objs_hi; i++) {
                 if (c->objs[i].type != OBJ_TOUCH) continue;
                 struct msg_buf m = {.n = 0};
@@ -1032,9 +1024,10 @@ Java_today_honkai_oronix_WaylandServer_nativeDndEnter(JNIEnv *env, jclass cls, j
     }
 
     float ox = 0.0f, oy = 0.0f;
-    uint32_t target = hit_test_root(c, win->surf_id, win->scale120, x, y, &ox, &oy);
-    int32_t fx = to_fixed(x - ox, win->scale120);
-    int32_t fy = to_fixed(y - oy, win->scale120);
+    int32_t eff_s120 = win_eff_scale120(c, win);
+    uint32_t target = hit_test_root(c, win->surf_id, eff_s120, x, y, &ox, &oy);
+    int32_t fx = to_fixed(x - ox, eff_s120);
+    int32_t fy = to_fixed(y - oy, eff_s120);
     uint32_t ser = 0;
     uint32_t oid = dnd_send_offer_and_enter(c, dev_id, dev_ver, target, fx, fy,
                                             ptrs, nmimes, 0, &ser);
@@ -1088,9 +1081,10 @@ Java_today_honkai_oronix_WaylandServer_nativeDndMotion(JNIEnv *env, jclass cls, 
             dnd_hover_cancel(0);
         } else {
             float ox = 0.0f, oy = 0.0f;
-            uint32_t target = hit_test_root(c, win->surf_id, win->scale120, x, y, &ox, &oy);
-            int32_t fx = to_fixed(x - ox, win->scale120);
-            int32_t fy = to_fixed(y - oy, win->scale120);
+            int32_t eff_s120 = win_eff_scale120(c, win);
+            uint32_t target = hit_test_root(c, win->surf_id, eff_s120, x, y, &ox, &oy);
+            int32_t fx = to_fixed(x - ox, eff_s120);
+            int32_t fy = to_fixed(y - oy, eff_s120);
             if (target != g_dnd.target_surf) {
                 wl_send_raw(c, g_dnd.data_dev_id, 2, NULL, 0, -1); /* wl_data_device.leave */
                 const char *ptrs[MAX_MIMES];
@@ -1231,9 +1225,10 @@ Java_today_honkai_oronix_WaylandServer_nativeDndDrop(JNIEnv *env, jclass cls, ji
     int wi = (int)(win - g_wins);
     dismiss_win_grabbed_popups(wi, -1);
     float ox = 0.0f, oy = 0.0f;
-    uint32_t target = hit_test_root(c, win->surf_id, win->scale120, x, y, &ox, &oy);
-    int32_t fx = to_fixed(x - ox, win->scale120);
-    int32_t fy = to_fixed(y - oy, win->scale120);
+    int32_t eff_s120 = win_eff_scale120(c, win);
+    uint32_t target = hit_test_root(c, win->surf_id, eff_s120, x, y, &ox, &oy);
+    int32_t fx = to_fixed(x - ox, eff_s120);
+    int32_t fy = to_fixed(y - oy, eff_s120);
 
     int use_fast = 0;
     struct srv_obj *hover_so = NULL;

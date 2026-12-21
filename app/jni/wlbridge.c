@@ -798,7 +798,7 @@ static void drain_win_mailboxes(void) {
         struct wl_surf *s = surf_get(c, w->surf_id);
         int had_gpu = (w->gpu != NULL);
         int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
-        if (s) root_phys_rect(s, w->scale120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+        if (s) root_phys_rect(s, win_eff_scale120(c, w), w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
         float hz = (float)g_disp_refresh_mhz / 1000.0f;
         int done_fd = -1;
         uint32_t age = (uint32_t)(now_ms() - w->mb_ts_ms);

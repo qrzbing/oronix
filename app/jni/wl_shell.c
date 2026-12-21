@@ -80,6 +80,18 @@ int sub_is_eff_sync(struct wl_client *c, struct wl_surf *s) {
 }
 
 
+int32_t win_eff_scale120(struct wl_client *c, const struct wl_win *w) {
+    int32_t raw = (w && w->in_use && w->scale120 > 0) ? w->scale120 : g_disp_scale120;
+    if (raw <= 0) raw = 120;
+    if (!c && w && w->in_use && w->client_idx >= 0 && w->client_idx < MAX_CLIENTS &&
+        g_clients[w->client_idx].in_use) {
+        c = &g_clients[w->client_idx];
+    }
+    struct wl_surf *s = (c && w && w->in_use) ? surf_get(c, w->surf_id) : NULL;
+    if (s && s->frac_scale_id != 0) return raw;
+    return ceil_int_scale(raw) * 120;
+}
+
 int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) {
     memset(h, 0, sizeof(*h));
     int32_t ox = 0, oy = 0;
@@ -88,7 +100,9 @@ int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) 
         if (cur->win_idx >= 0) {
             struct wl_win *w = &g_wins[cur->win_idx];
             if (!w->in_use) return 0;
-            h->root = cur; h->nw = w->nw; h->s120 = w->scale120 > 0 ? w->scale120 : 120;
+            h->root = cur; h->nw = w->nw;
+            h->raw_s120 = w->scale120 > 0 ? w->scale120 : g_disp_scale120;
+            h->s120 = win_eff_scale120(c, w);
             h->win_id = w->win_id; h->ox = ox - cur->c_gx; h->oy = oy - cur->c_gy;
             h->base_z = wlgpu_has_sc() ? DMABUF_BASE_Z : 0; h->mapped = w->mapped;
             return 1;
@@ -97,7 +111,9 @@ int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) 
             struct wl_popup *p = &g_popups[cur->popup_idx];
             if (!p->in_use) return 0;
             struct wl_win *w = &g_wins[p->win_idx];
-            h->root = cur; h->nw = p->nw; h->s120 = (w->in_use && w->scale120 > 0) ? w->scale120 : g_disp_scale120;
+            h->root = cur; h->nw = p->nw;
+            h->raw_s120 = (w->in_use && w->scale120 > 0) ? w->scale120 : g_disp_scale120;
+            h->s120 = win_eff_scale120(c, w->in_use ? w : NULL);
             h->win_id = w->in_use ? w->win_id : 0; h->ox = ox - cur->c_gx; h->oy = oy - cur->c_gy;
             h->base_z = wlgpu_has_sc() ? DMABUF_BASE_Z : 0; h->mapped = p->mapped && !p->done_sent;
             return 1;
@@ -133,21 +149,42 @@ int root_phys_rect(const struct wl_surf *s, int32_t s120,
                           int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
     int32_t lw = 0, lh = 0;
     if (!surf_log_size(s, &lw, &lh)) return 0;
+    if (s120 <= 0) s120 = 120;
     int32_t x = -log_to_phys(s->c_gx, s120);
     int32_t y = -log_to_phys(s->c_gy, s120);
     int32_t w = log_to_phys(lw, s120); if (w < 1) w = 1;
     int32_t h = log_to_phys(lh, s120); if (h < 1) h = 1;
-    if (x == 0 && host_w > 0 && w >= host_w - 1 && w <= host_w + 1) w = host_w;
-    if (y == 0 && host_h > 0 && h >= host_h - 1 && h <= host_h + 1) h = host_h;
+    int32_t snap = (s120 % 120 == 0) ? (s120 / 240) : ((s120 / 2 + 60) / 120);
+    if (snap < 1) snap = 1;
+    if (x == 0 && host_w > 0 && w >= host_w - snap && w <= host_w + snap) w = host_w;
+    if (y == 0 && host_h > 0 && h >= host_h - snap && h <= host_h + snap) h = host_h;
     *dx = x; *dy = y; *dw = w; *dh = h;
     return 1;
 }
 
 void send_frac_scale(struct wl_client *c, struct wl_surf *s) {
-    if (!c || !s || !s->frac_scale_id) return;
+    if (!c || !s) return;
     struct surf_host h;
-    uint32_t s120 = (uint32_t)(find_surf_host(c, s, &h) ? h.s120 : g_disp_scale120);
-    wl_send_raw(c, s->frac_scale_id, 0, &s120, 4, -1); /* preferred_scale */
+    int32_t raw_s120 = find_surf_host(c, s, &h) ? h.raw_s120 : g_disp_scale120;
+    if (raw_s120 <= 0) raw_s120 = g_disp_scale120 > 0 ? g_disp_scale120 : 120;
+    if (s->frac_scale_id && s->last_frac_scale != raw_s120) {
+        s->last_frac_scale = raw_s120;
+        uint32_t u = (uint32_t)raw_s120;
+        wl_send_raw(c, s->frac_scale_id, 0, &u, 4, -1); /* preferred_scale */
+    }
+    struct wl_obj *so = obj_get(c, s->id);
+    if (so && so->type == OBJ_SURFACE && so->ver >= 6) {
+        int32_t pref = ceil_int_scale(raw_s120);
+        if (s->last_pref_scale != pref) {
+            s->last_pref_scale = pref;
+            wl_send_raw(c, s->id, 2, &pref, 4, -1); /* wl_surface.preferred_buffer_scale */
+        }
+        if (!s->pref_transform_sent) {
+            s->pref_transform_sent = 1;
+            uint32_t tr = 0; /* WL_OUTPUT_TRANSFORM_NORMAL */
+            wl_send_raw(c, s->id, 3, &tr, 4, -1); /* wl_surface.preferred_buffer_transform */
+        }
+    }
 }
 
 static void collect_stack_dfs(struct wl_client *c, struct wl_surf *s, uint32_t *out, int *n, int cap, int depth) {
@@ -368,7 +405,7 @@ void commit_child_subsurfaces(struct wl_client *c, int cidx, struct wl_surf *s, 
     }
     if (need_restack) {
         struct surf_host h;
-        if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
+        if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 1);
     }
     for (int i = 0; i < s->c_stack.n; i++) {
         uint32_t cid = s->c_stack.ids[i];
@@ -516,7 +553,9 @@ static void place_axis(int32_t a, int32_t aw, int32_t sz, int32_t off,
 
 void place_popup(struct wl_popup *p, const struct xdg_pos *pos) {
     struct wl_win *w = &g_wins[p->win_idx];
-    int32_t s120 = w->scale120 > 0 ? w->scale120 : g_disp_scale120;
+    struct wl_client *c = (p->client_idx >= 0 && p->client_idx < MAX_CLIENTS && g_clients[p->client_idx].in_use)
+                          ? &g_clients[p->client_idx] : NULL;
+    int32_t s120 = win_eff_scale120(c, w->in_use ? w : NULL);
     int32_t lim_w = phys_to_log(w->phys_w > 0 ? w->phys_w : g_disp_w, s120);
     int32_t lim_h = phys_to_log(w->phys_h > 0 ? w->phys_h : g_disp_h, s120);
     int32_t p_abs_x = 0, p_abs_y = 0;
@@ -696,8 +735,7 @@ void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
     if (buf && p->nw) {
         int had_gpu = (p->gpu != NULL);
         struct wl_surf *ps = surf_get(c, p->surf_id);
-        int32_t s120 = (g_wins[p->win_idx].in_use && g_wins[p->win_idx].scale120 > 0)
-                       ? g_wins[p->win_idx].scale120 : g_disp_scale120;
+        int32_t s120 = win_eff_scale120(c, g_wins[p->win_idx].in_use ? &g_wins[p->win_idx] : NULL);
         int32_t dx = 0, dy = 0, dw = p->phys_w, dh = p->phys_h;
         if (ps) root_phys_rect(ps, s120, p->phys_w, p->phys_h, &dx, &dy, &dw, &dh);
         ANativeWindow_acquire(p->nw);
@@ -727,7 +765,7 @@ void send_win_configure(struct wl_win *w) {
         wl_send_raw(c, w->deco_id, 0, dm.b, dm.n, -1);
     }
 
-    int32_t s120 = w->scale120 > 0 ? w->scale120 : 120;
+    int32_t s120 = win_eff_scale120(c, w);
     int32_t lw = phys_to_log(w->phys_w, s120);
     int32_t lh = phys_to_log(w->phys_h, s120);
 
@@ -764,6 +802,36 @@ void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release
     w->mb_sx = w->mb_sy = w->mb_sw = w->mb_sh = 0;
     w->mb_has_frame_cb = 0;
     w->mb_ts_ms = 0;
+}
+
+void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale) {
+    if (!c || !w || !w->in_use) return;
+    int wi = (int)(w - g_wins);
+    int32_t eff_s120 = win_eff_scale120(c, w);
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        struct wl_popup *p = &g_popups[i];
+        if (!p->in_use || p->win_idx != wi || !p->mapped || p->done_sent) continue;
+        int32_t nx = log_to_phys(p->abs_x, eff_s120);
+        int32_t ny = log_to_phys(p->abs_y, eff_s120);
+        int32_t nw = log_to_phys(p->log_w, eff_s120); if (nw < 1) nw = 1;
+        int32_t nh = log_to_phys(p->log_h, eff_s120); if (nh < 1) nh = 1;
+        if (nx != p->phys_x || ny != p->phys_y || nw != p->phys_w || nh != p->phys_h) {
+            p->phys_x = nx; p->phys_y = ny; p->phys_w = nw; p->phys_h = nh;
+            queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
+        }
+        struct wl_surf *ps = surf_get(c, p->surf_id);
+        if (ps) {
+            if (send_scale) send_frac_scale(c, ps);
+            restack_and_sync_tree(c, ps, send_scale);
+        }
+    }
+}
+
+void on_win_eff_scale_changed(struct wl_client *c, struct wl_win *w, struct wl_surf *root) {
+    if (!c || !c->in_use || c->dead || !w || !w->in_use || !w->configured) return;
+    send_win_configure(w);
+    if (root) restack_and_sync_tree(c, root, 0);
+    sync_win_popups_scale(c, w, 0);
 }
 
 void destroy_win(struct wl_win *w, int notify_java) {

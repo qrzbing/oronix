@@ -104,6 +104,8 @@ static struct {
     int ready;
     int has_ubwc;
     int has_sync_fd;
+    int linear_blit_lin;
+    int linear_blit_ubwc;
     int logged_ubwc;
     void *hw_lib;
     void *vk_lib;
@@ -149,6 +151,7 @@ static struct {
 struct wlgpu_buf {
     uint32_t w, h;
     int opaque;
+    int linear_blit;
     int dmabuf_fd;
     VkImage img;
     VkDeviceMemory mem;
@@ -225,7 +228,8 @@ static void wait_sync_fd(int fd, int timeout_ms) {
     (void)poll(&pfd, 1, timeout_ms);
 }
 
-static int format_supports_ubwc(PFN_vkGetPhysicalDeviceFormatProperties2 gfp2, VkFormat fmt) {
+static int format_mod_has_features(PFN_vkGetPhysicalDeviceFormatProperties2 gfp2,
+                                   VkFormat fmt, uint64_t mod, VkFormatFeatureFlags need) {
     if (!gfp2) return 0;
     VkDrmFormatModifierPropertiesEXT mods[16];
     VkDrmFormatModifierPropertiesListEXT ml = {
@@ -235,9 +239,8 @@ static int format_supports_ubwc(PFN_vkGetPhysicalDeviceFormatProperties2 gfp2, V
     };
     VkFormatProperties2 fp2 = { .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &ml };
     gfp2(g_vk.pd, fmt, &fp2);
-    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT;
     for (uint32_t i = 0; i < ml.drmFormatModifierCount && i < 16; i++) {
-        if (mods[i].drmFormatModifier == WLGPU_MOD_QCOM_COMPRESSED &&
+        if (mods[i].drmFormatModifier == mod &&
             mods[i].drmFormatModifierPlaneCount == 1 &&
             (mods[i].drmFormatModifierTilingFeatures & need) == need) {
             return 1;
@@ -356,8 +359,15 @@ static int vk_init_driver(const char *path) {
     epd(g_vk.inst, &one, &g_vk.pd);
     gpdmp(g_vk.pd, &g_vk.mp);
 
-    g_vk.has_ubwc = format_supports_ubwc(gfp2, VK_FORMAT_B8G8R8A8_UNORM) &&
-                    format_supports_ubwc(gfp2, VK_FORMAT_R8G8B8A8_UNORM);
+    const VkFormatFeatureFlags ubwc_need = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT;
+    g_vk.has_ubwc = format_mod_has_features(gfp2, VK_FORMAT_B8G8R8A8_UNORM, WLGPU_MOD_QCOM_COMPRESSED, ubwc_need) &&
+                    format_mod_has_features(gfp2, VK_FORMAT_R8G8B8A8_UNORM, WLGPU_MOD_QCOM_COMPRESSED, ubwc_need);
+    const VkFormatFeatureFlags lin_need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    g_vk.linear_blit_lin = format_mod_has_features(gfp2, VK_FORMAT_B8G8R8A8_UNORM, WLGPU_MOD_LINEAR, lin_need) &&
+                           format_mod_has_features(gfp2, VK_FORMAT_R8G8B8A8_UNORM, WLGPU_MOD_LINEAR, lin_need);
+    g_vk.linear_blit_ubwc = g_vk.has_ubwc &&
+                            format_mod_has_features(gfp2, VK_FORMAT_B8G8R8A8_UNORM, WLGPU_MOD_QCOM_COMPRESSED, lin_need) &&
+                            format_mod_has_features(gfp2, VK_FORMAT_R8G8B8A8_UNORM, WLGPU_MOD_QCOM_COMPRESSED, lin_need);
 
     int want_sync = 0;
     if (gefp && gesp) {
@@ -461,11 +471,11 @@ static int vk_init_driver(const char *path) {
 
     VkPhysicalDeviceProperties props;
     gpdp(g_vk.pd, &props);
-    LOGI("GPU presenter ready: %s (Vulkan %u.%u.%u, ubwc=%d, sync_fd=%d)", props.deviceName,
+    LOGI("GPU presenter ready: %s (Vulkan %u.%u.%u, ubwc=%d, sync_fd=%d, linear_blit=%d/%d)", props.deviceName,
          VK_API_VERSION_MAJOR(props.apiVersion),
          VK_API_VERSION_MINOR(props.apiVersion),
          VK_API_VERSION_PATCH(props.apiVersion),
-         g_vk.has_ubwc, g_vk.has_sync_fd);
+         g_vk.has_ubwc, g_vk.has_sync_fd, g_vk.linear_blit_lin, g_vk.linear_blit_ubwc);
     g_vk.ready = 1;
     g_vk_err[0] = '\0';
     return 1;
@@ -612,7 +622,9 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
         g_vk.logged_ubwc = 1;
         LOGI("Imported first UBWC dmabuf (%ux%u fmt=0x%x stride=%u)", w, h, drm_format, stride);
     }
-    b->w = w; b->h = h; b->opaque = opaque; b->dmabuf_fd = dup_fd; b->img = img; b->mem = mem;
+    b->w = w; b->h = h; b->opaque = opaque;
+    b->linear_blit = (modifier == WLGPU_MOD_QCOM_COMPRESSED) ? g_vk.linear_blit_ubwc : g_vk.linear_blit_lin;
+    b->dmabuf_fd = dup_fd; b->img = img; b->mem = mem;
     return b;
 }
 
@@ -991,7 +1003,21 @@ static int wlgpu_present_rect_impl(struct wlgpu_win **winp, ANativeWindow *nw,
         close_fd_p(&s->blit_done_fd);
     }
     if (gw->last_slot == slot_idx) gw->last_slot = -1;
-    if (!slot_ensure(s, b->w, b->h)) {
+    int32_t csx = 0, csy = 0, crx = (int32_t)b->w, cry = (int32_t)b->h;
+    if (sw > 0 && sh > 0) {
+        int32_t x0 = sx < 0 ? 0 : sx;
+        int32_t y0 = sy < 0 ? 0 : sy;
+        if (x0 < (int32_t)b->w && y0 < (int32_t)b->h) {
+            int32_t rx = (sw > (int32_t)b->w - x0) ? (int32_t)b->w : (x0 + sw);
+            int32_t ry = (sh > (int32_t)b->h - y0) ? (int32_t)b->h : (y0 + sh);
+            csx = x0; csy = y0; crx = rx; cry = ry;
+        }
+    }
+    uint32_t csw = (uint32_t)(crx - csx);
+    uint32_t csh = (uint32_t)(cry - csy);
+    uint32_t tw = (csw > (uint32_t)dw) ? (uint32_t)dw : csw;
+    uint32_t th = (csh > (uint32_t)dh) ? (uint32_t)dh : csh;
+    if (!slot_ensure(s, tw, th)) {
         close_fd_p(&sf_rel_fd);
         pthread_mutex_lock(&gw->lock);
         s->sf_busy = 0;
@@ -1058,12 +1084,14 @@ static int wlgpu_present_rect_impl(struct wlgpu_win **winp, ANativeWindow *nw,
                             0, 0, NULL, 0, NULL, 2, bars);
     VkImageBlit bl = {
         .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        .srcOffsets = { { 0, 0, 0 }, { (int32_t)b->w, (int32_t)b->h, 1 } },
+        .srcOffsets = { { csx, csy, 0 }, { crx, cry, 1 } },
         .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        .dstOffsets = { { 0, 0, 0 }, { (int32_t)b->w, (int32_t)b->h, 1 } },
+        .dstOffsets = { { 0, 0, 0 }, { (int32_t)tw, (int32_t)th, 1 } },
     };
+    VkFilter filter = ((tw != csw || th != csh) && b->linear_blit)
+                      ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     g_vk.cmdBlitImage(s->cmd, b->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                      s->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+                      s->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, filter);
     VkImageMemoryBarrier done = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1118,16 +1146,7 @@ static int wlgpu_present_rect_impl(struct wlgpu_win **winp, ANativeWindow *nw,
         g_vk.waitForFences(g_vk.dev, 1, &s->fence, VK_TRUE, 200000000ULL);
     }
 
-    ARect sr = { 0, 0, (int32_t)b->w, (int32_t)b->h };
-    if (sw > 0 && sh > 0) {
-        if (sx < 0) sx = 0;
-        if (sy < 0) sy = 0;
-        if (sx < (int32_t)b->w && sy < (int32_t)b->h) {
-            int32_t rx = sx + sw; if (rx > (int32_t)b->w) rx = (int32_t)b->w;
-            int32_t ry = sy + sh; if (ry > (int32_t)b->h) ry = (int32_t)b->h;
-            sr.left = sx; sr.top = sy; sr.right = rx; sr.bottom = ry;
-        }
-    }
+    ARect sr = { 0, 0, (int32_t)tw, (int32_t)th };
     commit_sc_slot(gw, slot_idx, acq_fd, b->opaque, &sr, dx, dy, dw, dh, z_order, target_hz);
     return 1;
 }
