@@ -332,7 +332,8 @@ final class NixStoreRepo {
         if (reused && spec.indexUrl.isEmpty() && idxFile != null && idxFile.isFile() && idxFile.length() > 0) {
             count = countIndexedPackages(ctx, next);
         } else {
-            count = buildFlakeIndex(ctx, inst, spec, resolveFlakeRef(ctx, spec, next), idxFile, system, cancel, onStatus);
+            count = buildFlakeIndex(ctx, inst, spec, resolveFlakeRef(ctx, spec, next),
+                meta.inputStorePaths, idxFile, system, cancel, onStatus);
         }
         saveSource(ctx, next);
         pruneOrphanedIndexesFor(ctx, next);
@@ -352,6 +353,7 @@ final class NixStoreRepo {
         if (avail == AVAIL_NONE) throw new IOException("该历史版本已被清理，无法回滚");
 
         NixStoreLogic.SourceRev resolved;
+        List<String> inputStorePaths = Collections.emptyList();
         boolean reused;
         if (avail == AVAIL_LOCAL) {
             resolved = new NixStoreLogic.SourceRev(target.rev, target.narHash, target.storePath, target.lockedUrl,
@@ -368,6 +370,7 @@ final class NixStoreRepo {
                 meta.storePath,
                 !meta.lockedUrl.isEmpty() ? meta.lockedUrl : target.lockedUrl,
                 System.currentTimeMillis());
+            inputStorePaths = meta.inputStorePaths;
             reused = false;
         }
         if (NixStoreLogic.isValidStorePath(resolved.storePath)) {
@@ -379,7 +382,9 @@ final class NixStoreRepo {
         if (idxFile != null && idxFile.isFile() && idxFile.length() > 0 && (spec.isChannel() || reused)) {
             count = countIndexedPackages(ctx, next);
         } else if (spec.isFlake()) {
-            count = buildFlakeIndex(ctx, inst, spec, resolveFlakeRef(ctx, spec, next), idxFile, system, cancel, onStatus);
+            if (inputStorePaths.isEmpty()) inputStorePaths = readFlakeLockInputStorePaths(ctx, resolved.storePath);
+            count = buildFlakeIndex(ctx, inst, spec, resolveFlakeRef(ctx, spec, next),
+                inputStorePaths, idxFile, system, cancel, onStatus);
         } else {
             throw new IOException("该历史版本的本地索引已缺失");
         }
@@ -402,8 +407,16 @@ final class NixStoreRepo {
         }
     }
 
+    private static List<String> readFlakeLockInputStorePaths(Context ctx, String storePath) {
+        String sub = MirrorLogic.mapGuestNixSubpath(storePath);
+        if (sub == null || sub.isEmpty()) return Collections.emptyList();
+        File lockFile = new File(new File(Distro.sharedNixDir(ctx), sub), "flake.lock");
+        if (!lockFile.isFile()) return Collections.emptyList();
+        return NixStoreLogic.parseFlakeLockInputStorePaths(readTextOrEmpty(lockFile));
+    }
+
     private static int buildFlakeIndex(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
-                                       String flakeRef, File idxFile, String system,
+                                       String flakeRef, List<String> inputStorePaths, File idxFile, String system,
                                        Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         Proxy proxy = Distro.parseProxy(inst.effectiveProxy(ctx));
         String guestProxy = inst.effectiveProxy(ctx);
@@ -414,6 +427,7 @@ final class NixStoreRepo {
         dir.mkdirs();
         File tmpTsv = new File(dir, idxFile.getName() + ".part");
         File tmpBr = new File(tmpDir, "oronix-src-" + System.nanoTime() + ".json.br");
+        File tmpJson = new File(tmpDir, "oronix-search-" + System.nanoTime() + ".json");
         int[] written = { 0 };
         try {
             if (!spec.indexUrl.isEmpty()) {
@@ -447,19 +461,36 @@ final class NixStoreRepo {
             } else {
                 synchronized (Distro.NIX_LOCK) {
                     if (cancel != null) cancel.check();
-                    status(onStatus, "正在扫描 " + spec.name + " 软件包...");
-                    int rc;
-                    try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
-                        rc = Distro.runGuestCmdStream(ctx, rootfs, guestProxy,
-                            NixStoreLogic.buildFlakeSearchCmd(flakeRef), cancel, in -> {
-                                written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
-                                    n -> status(onStatus, "已索引 " + n + " 个软件包..."));
-                                byte[] drain = new byte[4096];
-                                while (in.read(drain, 0, drain.length) > 0) {}
-                            });
+                    if (inputStorePaths != null && !inputStorePaths.isEmpty()) {
+                        List<String> missing = new ArrayList<>();
+                        for (String p : inputStorePaths) {
+                            if (!isLocalStorePathPresent(ctx, p)) missing.add(p);
+                        }
+                        if (!missing.isEmpty()) {
+                            String primary = Distro.isManualMirror(ctx, inst)
+                                ? "" : MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
+                            String preCmd = NixStoreLogic.buildPrefetchStorePathsCmd(missing, primary);
+                            if (!preCmd.isEmpty()) {
+                                status(onStatus, "正在从镜像缓存预拉取依赖...");
+                                Distro.runGuestCmdFull(ctx, rootfs, guestProxy, preCmd, 64 * 1024, cancel, onStatus);
+                            }
+                        }
                     }
-                    if (rc != 0) {
-                        throw new IOException("扫描 Flake 软件包失败 (exit " + rc + ")");
+                    if (cancel != null) cancel.check();
+                    status(onStatus, "正在扫描 " + spec.name + " 软件包...");
+                    Distro.CmdResult sr = Distro.runGuestCmdFull(ctx, rootfs, guestProxy,
+                        NixStoreLogic.buildFlakeSearchCmd(flakeRef, "/tmp/" + tmpJson.getName()),
+                        256 * 1024, cancel, onStatus);
+                    if (sr.exitCode != 0) {
+                        throw new IOException("扫描 Flake 软件包失败: " + NixStoreLogic.extractError(sr.exitCode, sr.output));
+                    }
+                    if (!tmpJson.isFile() || tmpJson.length() == 0) {
+                        throw new IOException("扫描 Flake 未产生索引输出");
+                    }
+                    try (FileInputStream in = new FileInputStream(tmpJson);
+                         FileOutputStream fos = new FileOutputStream(tmpTsv)) {
+                        written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
+                            n -> status(onStatus, "已索引 " + n + " 个软件包..."));
                     }
                 }
             }
@@ -471,6 +502,7 @@ final class NixStoreRepo {
             return written[0];
         } finally {
             tmpBr.delete();
+            tmpJson.delete();
             tmpTsv.delete();
         }
     }

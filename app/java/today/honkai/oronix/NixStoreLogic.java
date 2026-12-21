@@ -9,13 +9,17 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -52,6 +56,7 @@ final class NixStoreLogic {
     private static final byte[] K_PLATFORMS = utf8("platforms");
 
     private static final int JSON_MAX_DEPTH = 64;
+    private static final String NIX32_ALPHABET = "0123456789abcdfghijklmnpqrsvwxyz";
 
     static final class SourceSpec {
         final String id;
@@ -132,12 +137,20 @@ final class NixStoreLogic {
         final String narHash;
         final String storePath;
         final String lockedUrl;
+        final List<String> inputStorePaths;
 
         FlakeMeta(String rev, String narHash, String storePath, String lockedUrl) {
+            this(rev, narHash, storePath, lockedUrl, Collections.emptyList());
+        }
+
+        FlakeMeta(String rev, String narHash, String storePath, String lockedUrl, List<String> inputStorePaths) {
             this.rev = rev != null ? rev : "";
             this.narHash = narHash != null ? narHash : "";
             this.storePath = storePath != null ? storePath : "";
             this.lockedUrl = normalizeFlakeUrl(lockedUrl);
+            this.inputStorePaths = inputStorePaths != null
+                ? Collections.unmodifiableList(new ArrayList<>(inputStorePaths))
+                : Collections.emptyList();
         }
     }
 
@@ -534,6 +547,46 @@ final class NixStoreLogic {
             if (!ok) return false;
         }
         return true;
+    }
+
+    /** Computes Nix's content-addressed recursive store path for a locked flake input's SRI SHA-256 narHash. */
+    static String fixedOutputSourceStorePath(String narHash, String name) {
+        if (!isValidNarHash(narHash)) return "";
+        String effName = (name == null || name.isEmpty()) ? "source" : name;
+        if (effName.length() > 211 || ".".equals(effName) || "..".equals(effName)) return "";
+        for (int i = 0; i < effName.length(); i++) {
+            char c = effName.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '/') return "";
+        }
+        byte[] raw;
+        try {
+            raw = Base64.getDecoder().decode(narHash.substring(7));
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
+        if (raw.length != 32) return "";
+        StringBuilder hex = new StringBuilder(64);
+        for (byte b : raw) hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+        byte[] digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256")
+                .digest(utf8("source:sha256:" + hex + ":/nix/store:" + effName));
+        } catch (NoSuchAlgorithmException e) {
+            return "";
+        }
+        byte[] folded = new byte[20];
+        for (int i = 0; i < digest.length; i++) folded[i % 20] ^= digest[i];
+        StringBuilder b32 = new StringBuilder(32);
+        for (int i = 31; i >= 0; i--) {
+            int bit = i * 5;
+            int idx = bit / 8;
+            int shift = bit % 8;
+            int c = (folded[idx] & 0xff) >>> shift;
+            if (idx + 1 < folded.length) c |= (folded[idx + 1] & 0xff) << (8 - shift);
+            b32.append(NIX32_ALPHABET.charAt(c & 0x1f));
+        }
+        String sp = "/nix/store/" + b32 + "-" + effName;
+        return isValidStorePath(sp) ? sp : "";
     }
 
     static boolean isValidStorePath(String s) {
@@ -1175,12 +1228,34 @@ final class NixStoreLogic {
             + DesktopLogic.shQuote(flakeUrl) + "\n";
     }
 
-    static String buildFlakeSearchCmd(String flakeRef) {
+    static String buildFlakeSearchCmd(String flakeRef, String guestOutPath) {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
+        if (guestOutPath == null || guestOutPath.isEmpty()) throw new IllegalArgumentException("empty guestOutPath");
         return "set -eu\n"
             + NIX_ENV_PREFIX + "\n"
             + "NIXPKGS_ALLOW_UNFREE=1 nix search --json --no-write-lock-file --option flake-registry '' "
-            + DesktopLogic.shQuote(flakeRef) + " '^' 2>/dev/null\n";
+            + DesktopLogic.shQuote(flakeRef) + " '^' > " + DesktopLogic.shQuote(guestOutPath) + "\n";
+    }
+
+    /** Opportunistically substitutes locked flake inputs before `nix search` (whose readOnlyMode disables substitution). */
+    static String buildPrefetchStorePathsCmd(List<String> storePaths, String substitutersOrNull) {
+        if (storePaths == null || storePaths.isEmpty()) return "";
+        StringBuilder paths = new StringBuilder();
+        for (String p : storePaths) {
+            if (!isValidStorePath(p)) continue;
+            paths.append(' ').append(DesktopLogic.shQuote(p));
+        }
+        if (paths.length() == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(NIX_ENV_PREFIX).append('\n');
+        sb.append("nix-store -r --ignore-unknown --option max-jobs 0 --option fallback true"
+            + " --option connect-timeout 3 --option download-attempts 1");
+        if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
+            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+                .append(" --option extra-substituters ''");
+        }
+        sb.append(paths).append(" >/dev/null || true\n");
+        return sb.toString();
     }
 
     static String buildDryRunCmd(String flakeRef, String attr, String substitutersOrNull, boolean allowUnfree) {
@@ -1469,6 +1544,7 @@ final class NixStoreLogic {
         js.expect('{');
         String path = "", rev = "", lockedRev = "", narHash = "", lockedUrl = "";
         long lastModified = 0L;
+        List<String> inputStorePaths = Collections.emptyList();
         while (!js.tryConsume('}')) {
             String k = js.readString();
             js.expect(':');
@@ -1486,6 +1562,8 @@ final class NixStoreLogic {
                     else js.skipValue(0);
                     if (!js.tryConsume(',')) { js.expect('}'); break; }
                 }
+            } else if ("locks".equals(k) && js.peekNonWs() == '{') {
+                inputStorePaths = parseLockInputStorePaths(js);
             } else {
                 js.skipValue(0);
             }
@@ -1494,7 +1572,66 @@ final class NixStoreLogic {
         String finalRev = !rev.isEmpty() ? rev : (!lockedRev.isEmpty() ? lockedRev
             : (lastModified > 0 ? ("lm" + lastModified) : "local"));
         return new FlakeMeta(finalRev, isValidNarHash(narHash) ? narHash : "",
-            isValidStorePath(path) ? path : "", lockedUrl);
+            isValidStorePath(path) ? path : "", lockedUrl, inputStorePaths);
+    }
+
+    static List<String> parseFlakeLockInputStorePaths(String json) {
+        if (json == null || json.trim().isEmpty()) return Collections.emptyList();
+        try {
+            return parseLockInputStorePaths(new JsonStream(new ByteArrayInputStream(utf8(json))));
+        } catch (IOException e) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static List<String> parseLockInputStorePaths(JsonStream js) throws IOException {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        js.expect('{');
+        while (!js.tryConsume('}')) {
+            String k = js.readString();
+            js.expect(':');
+            if ("nodes".equals(k) && js.peekNonWs() == '{') {
+                js.expect('{');
+                while (!js.tryConsume('}')) {
+                    js.readString();
+                    js.expect(':');
+                    if (js.peekNonWs() == '{') {
+                        js.expect('{');
+                        while (!js.tryConsume('}')) {
+                            String nk = js.readString();
+                            js.expect(':');
+                            if ("locked".equals(nk) && js.peekNonWs() == '{') {
+                                js.expect('{');
+                                String nh = "", name = "", type = "";
+                                while (!js.tryConsume('}')) {
+                                    String lk = js.readString();
+                                    js.expect(':');
+                                    if ("narHash".equals(lk) && js.peekNonWs() == '"') nh = js.readString();
+                                    else if ("name".equals(lk) && js.peekNonWs() == '"') name = js.readString();
+                                    else if ("type".equals(lk) && js.peekNonWs() == '"') type = js.readString();
+                                    else js.skipValue(0);
+                                    if (!js.tryConsume(',')) { js.expect('}'); break; }
+                                }
+                                if (!"path".equals(type)) {
+                                    String sp = fixedOutputSourceStorePath(nh, name);
+                                    if (!sp.isEmpty()) out.add(sp);
+                                }
+                            } else {
+                                js.skipValue(0);
+                            }
+                            if (!js.tryConsume(',')) { js.expect('}'); break; }
+                        }
+                    } else {
+                        js.skipValue(0);
+                    }
+                    if (!js.tryConsume(',')) { js.expect('}'); break; }
+                }
+            } else {
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) { js.expect('}'); break; }
+        }
+        return new ArrayList<>(out);
     }
 
     static List<SourceSpec> parseCustomSourcesJson(String json) {

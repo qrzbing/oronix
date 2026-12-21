@@ -335,14 +335,46 @@ public final class NixStoreLogicTest {
             "warning: Git tree is dirty\n"
             + "{\"path\":\"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source\",\"revision\":\"1234567890abcdef1234567890abcdef12345678\","
             + "\"url\":\"github:qrzbing/nur-packages/1234567890abcdef1234567890abcdef12345678?narHash=sha256-HdEanAha7Eka0V3X9gimwgH%2BrRwNQfgO/2MKego1Xoc%3D\","
-            + "\"locked\":{\"narHash\":\"sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=\",\"lastModified\":1700000000}}\n");
+            + "\"locked\":{\"narHash\":\"sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=\",\"lastModified\":1700000000},"
+            + "\"locks\":{\"nodes\":{"
+            + "\"root\":{\"inputs\":{\"nixpkgs\":\"nixpkgs\",\"local\":\"local\"}},"
+            + "\"nixpkgs\":{\"locked\":{\"type\":\"github\",\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"narHash\":\"sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=\"}},"
+            + "\"local\":{\"locked\":{\"type\":\"path\",\"path\":\"/tmp/x\",\"narHash\":\"sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=\"}}"
+            + "},\"root\":\"root\",\"version\":7}}\n");
         check(fm.rev.equals("1234567890abcdef1234567890abcdef12345678") && fm.storePath.endsWith("-source")
             && fm.narHash.startsWith("sha256-")
             && fm.lockedUrl.startsWith("github:qrzbing/nur-packages/12345678"), "parses flake metadata JSON with rev and lockedUrl");
+        check(fm.inputStorePaths.size() == 1
+            && "/nix/store/5q9z4gxizaxcifgzyvg7nzccqi2chxm5-source".equals(fm.inputStorePaths.get(0)),
+            "extracts non-path locked input store paths from metadata locks: " + fm.inputStorePaths);
+        check("/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source".equals(
+                NixStoreLogic.fixedOutputSourceStorePath(NixStoreLogic.DEFAULT_NAR_HASH, "source"))
+            && NixStoreLogic.fixedOutputSourceStorePath("sha256-invalid", "source").isEmpty()
+            && NixStoreLogic.fixedOutputSourceStorePath(NixStoreLogic.DEFAULT_NAR_HASH, "../evil").isEmpty(),
+            "fixedOutputSourceStorePath matches Nix store path hash and rejects invalid inputs");
+        List<String> lockPaths = NixStoreLogic.parseFlakeLockInputStorePaths(
+            "{\"nodes\":{\"nixpkgs\":{\"locked\":{\"type\":\"github\",\"narHash\":\"" + NixStoreLogic.DEFAULT_NAR_HASH + "\"}},"
+            + "\"dup\":{\"locked\":{\"type\":\"github\",\"narHash\":\"" + NixStoreLogic.DEFAULT_NAR_HASH + "\"}}}}");
+        check(lockPaths.size() == 1 && NixStoreLogic.DEFAULT_STORE_PATH.equals(lockPaths.get(0)),
+            "parseFlakeLockInputStorePaths deduplicates locked store paths");
+        String prePrimary = NixStoreLogic.buildPrefetchStorePathsCmd(
+            Arrays.asList(NixStoreLogic.DEFAULT_STORE_PATH, "bad/path"), "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10");
+        check(prePrimary.contains("nix-store -r --ignore-unknown")
+            && prePrimary.contains("--option substituters 'https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10'")
+            && prePrimary.contains("--option extra-substituters ''")
+            && prePrimary.contains(NixStoreLogic.DEFAULT_STORE_PATH) && !prePrimary.contains("bad/path"),
+            "buildPrefetchStorePathsCmd isolates primary mirror and drops invalid paths");
+        String preAll = NixStoreLogic.buildPrefetchStorePathsCmd(Collections.singletonList(NixStoreLogic.DEFAULT_STORE_PATH), "");
+        check(preAll.contains("nix-store -r --ignore-unknown") && !preAll.contains("--option substituters"),
+            "buildPrefetchStorePathsCmd uses nix.conf substituters when primary is empty");
+        String searchCmd = NixStoreLogic.buildFlakeSearchCmd("path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source", "/tmp/s.json");
+        check(searchCmd.contains("nix search --json ") && searchCmd.contains("> '/tmp/s.json'") && !searchCmd.contains("2>/dev/null"),
+            "buildFlakeSearchCmd writes JSON to file without silencing stderr progress");
         NixStoreLogic.FlakeMeta fmLocal = NixStoreLogic.parseFlakeMetadataJson(
             "{\"path\":\"/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-source\","
             + "\"locked\":{\"narHash\":\"sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=\",\"lastModified\":1797402201}}\n");
-        check(fmLocal.rev.equals("lm1797402201"), "derives lastModified rev for local path flake");
+        check(fmLocal.rev.equals("lm1797402201") && fmLocal.inputStorePaths.isEmpty(),
+            "derives lastModified rev for local path flake");
 
         /* Refresh flag, source history, package history, batch TSV lookup, and restore commands */
         String metaCmd = NixStoreLogic.buildFlakeMetadataCmd("github:qrzbing/nur-packages");
