@@ -62,7 +62,6 @@ jobs:
           fi
 
           test -x "$NDK_BIN/aarch64-linux-android26-clang"
-          test -x "$NDK_BIN/x86_64-linux-android26-clang"
           test -x "$BUILD_TOOLS/aapt2"
           test -x "$BUILD_TOOLS/apksigner"
           test -f "$ANDROID_JAR"

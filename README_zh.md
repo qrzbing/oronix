@@ -2,9 +2,9 @@
 
 [English](README.md) | 简体中文 | [爱发电赞助](https://afdian.com/a/qrzbing)
 
-Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，支持 `arm64-v8a` / `x86_64`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
+Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
-它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，双架构 APK 体积约 1.1 MB，不包含任何预编译第三方 GPU 驱动。
+它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.1 MB，不包含任何预编译第三方 GPU 驱动。
 
 ---
 
@@ -71,7 +71,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
 | [app/test/](app/test/) | 宿主机纯 Java 单元测试（`DesktopLogic`、`DbusCodec`、`DndLogic`、`MirrorLogic`、`NixStoreLogic`） |
 | [test.sh](test.sh) | `x86_64` glibc 宿主机 `lkernel` 回归测试脚本 |
-| [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、双架构 `.so` 与 APK 打包签名 |
+| [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 
 ---
 
@@ -109,7 +109,7 @@ LinuxService（foregroundServiceType="specialUse"）
 
 ### 系统要求与下载
 
-- Android 8.0 及以上（`minSdk=26`，`targetSdk=35`），支持 `arm64-v8a` 或 `x86_64`。
+- Android 8.0 及以上（`minSdk=26`，`targetSdk=35`），`arm64-v8a`。
 - `ASurfaceControl` 图层呈现（`wl_subsurface` 与 `dmabuf` GPU 硬件加速）需要 Android 10 及以上（API 29+）。
 - 预构建 APK（正式版本与滚动 `prerelease` 构建）可在 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 获取。
 
@@ -162,10 +162,10 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
 ### 环境要求
 
 - **仅构建/测试宿主 `lkernel`**：`gcc`（支持 `-static-pie`）、`readelf`（binutils）、`make`；`make test` 当前要求 `x86_64` glibc 宿主机（存在 `javac`/`java` 11+ 时同时运行 Java 单测）。
-- **构建双架构 Android APK**：
+- **构建 Android APK**：
   - JDK 21（或 JDK 11+，编译目标 `--release 11`）
   - Android SDK：`build-tools`（`aapt2`、`d8`、`zipalign`、`apksigner`）、`platforms/android-*/android.jar`
-  - Android NDK Clang（`aarch64-linux-android26-clang`、`x86_64-linux-android26-clang`）
+  - Android NDK Clang（`aarch64-linux-android26-clang`）
 
 ### 构建命令
 
@@ -175,10 +175,10 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
 # 1. 编译宿主 lkernel 并运行回归测试与 Java 单测
 make test
 
-# 2. 仅编译双架构 Android 原生二进制（build/jni/{arm64-v8a,x86_64}/*.so）
+# 2. 仅编译 arm64-v8a Android 原生二进制（build/jni/arm64-v8a/*.so）
 make android-bins
 
-# 3. 打包并签名双架构 APK（产物：build/oronix.apk）
+# 3. 打包并签名 APK（产物：build/oronix.apk）
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
   JAVA_HOME=/path/to/jdk-21 \

@@ -57,33 +57,25 @@ test: lkernel
 	fi
 
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_SRCS) app/jni/wlbridge_priv.h app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
-	@mkdir -p build/jni/arm64-v8a build/jni/x86_64
+	@rm -rf build/jni/x86_64
+	@mkdir -p build/jni/arm64-v8a
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
 		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
 		lkernel.c -o build/jni/arm64-v8a/liblkernel.so
 	@if readelf -r build/jni/arm64-v8a/liblkernel.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
 	@if readelf -l build/jni/arm64-v8a/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
-	"$(NDK_BIN)/x86_64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
-		lkernel.c -o build/jni/x86_64/liblkernel.so
-	@if readelf -r build/jni/x86_64/liblkernel.so | grep -q 'R_X86_64_'; then echo "ERROR: x86_64 relocs"; exit 1; fi
-	@if readelf -l build/jni/x86_64/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: x86_64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
-	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/x86_64/libptybridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
-	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -ldl -o build/jni/x86_64/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
-	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/x86_64/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
-	"$(NDK_BIN)/x86_64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/x86_64/libzinkkopper.so
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so
-	@ls -lh build/jni/*/*.so
+	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins
 	@rm -rf build/pkg/lib build/classes build/dex build/gen build/res.zip build/base.apk build/aligned.apk
-	@mkdir -p build/classes build/dex build/gen build/pkg/lib/arm64-v8a build/pkg/lib/x86_64
+	@mkdir -p build/classes build/dex build/gen build/pkg/lib/arm64-v8a
 	cp build/jni/arm64-v8a/*.so build/pkg/lib/arm64-v8a/
-	cp build/jni/x86_64/*.so build/pkg/lib/x86_64/
 	"$(BUILD_TOOLS)/aapt2" compile --dir app/res -o build/res.zip
 	"$(BUILD_TOOLS)/aapt2" link -o build/base.apk -I "$(ANDROID_JAR)" \
 		--manifest app/AndroidManifest.xml -A app/assets --java build/gen build/res.zip

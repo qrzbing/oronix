@@ -2,7 +2,7 @@
 
 English | [简体中文](README_zh.md) | [Sponsor (Afdian)](https://afdian.com/a/qrzbing)
 
-Oronix is an Android application (`today.honkai.oronix`, `arm64-v8a` / `x86_64`) for running unmodified Linux CLI and GUI applications (Wayland and rootless X11) on non-rooted Android devices without Termux, `proot`/`ptrace`, or a virtual machine.
+Oronix is an Android application (`today.honkai.oronix`, `arm64-v8a`) for running unmodified Linux CLI and GUI applications (Wayland and rootless X11) on non-rooted Android devices without Termux, `proot`/`ptrace`, or a virtual machine.
 
 It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a built-in Wayland compositor with audio/portal/Xwayland bridges, and a multi-instance Nix environment. The APK is built without Gradle (~1.1 MB) and ships with no bundled third-party GPU drivers.
 
@@ -71,7 +71,7 @@ LinuxService (foregroundServiceType="specialUse")
 | [app/assets/term/](app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
 | [app/test/](app/test/) | Host-side pure Java unit tests (`DesktopLogic`, `DbusCodec`, `DndLogic`, `MirrorLogic`, `NixStoreLogic`) |
 | [test.sh](test.sh) | `x86_64` glibc host regression suite for `lkernel` |
-| [Makefile](Makefile) | Gradle-free build for host `lkernel`, tests, dual-ABI native `.so` libraries, and APK packaging/signing |
+| [Makefile](Makefile) | Gradle-free build for host `lkernel`, tests, `arm64-v8a` native `.so` libraries, and APK packaging/signing |
 
 ---
 
@@ -109,7 +109,7 @@ Desktop applications verified on this device include `kitty`, `foot`, `vscode`, 
 
 ### Requirements & Downloads
 
-- Android 8.0+ (`minSdk=26`, `targetSdk=35`), `arm64-v8a` or `x86_64`.
+- Android 8.0+ (`minSdk=26`, `targetSdk=35`), `arm64-v8a`.
 - Android 10+ (API 29+) is required for `ASurfaceControl` presentation (`wl_subsurface` and `dmabuf` GPU acceleration).
 - Prebuilt APKs (tagged releases and rolling `prerelease` builds) are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases).
 
@@ -165,7 +165,7 @@ Example:
 - **Android APK**:
   - JDK 21 (or JDK 11+, compiled with `--release 11`)
   - Android SDK: `build-tools` (`aapt2`, `d8`, `zipalign`, `apksigner`), `platforms/android-*/android.jar`
-  - Android NDK Clang (`aarch64-linux-android26-clang` and `x86_64-linux-android26-clang`)
+  - Android NDK Clang (`aarch64-linux-android26-clang`)
 
 ### Build Commands
 
@@ -175,7 +175,7 @@ Example:
 # 1. Build host lkernel and run regression + Java unit tests
 make test
 
-# 2. Build dual-ABI Android native binaries (build/jni/{arm64-v8a,x86_64}/*.so)
+# 2. Build arm64-v8a Android native binaries (build/jni/arm64-v8a/*.so)
 make android-bins
 
 # 3. Build and sign APK (output: build/oronix.apk)
