@@ -2,7 +2,6 @@ package today.honkai.oronix;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -19,11 +18,9 @@ import android.system.StructUtsname;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -78,7 +75,7 @@ public final class MainActivity extends Activity {
         topAddBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "新建");
         FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END | Gravity.CENTER_VERTICAL);
         alp.setMarginEnd(dp(10));
-        topAddBtn.setOnClickListener(v -> showCreateInstanceDialog());
+        topAddBtn.setOnClickListener(v -> openCreateInstance());
         topBar.addView(topAddBtn, alp);
 
         root.addView(topBar, new LinearLayout.LayoutParams(
@@ -335,7 +332,7 @@ public final class MainActivity extends Activity {
             empty.addView(es);
 
             LinearLayout add = UiKit.tonalButton(this, "创建实例", R.drawable.ic_add, p.accentSoft, p.accentText, p.accentPressed);
-            add.setOnClickListener(v -> showCreateInstanceDialog());
+            add.setOnClickListener(v -> openCreateInstance());
             empty.addView(add);
 
             col.addView(empty, new LinearLayout.LayoutParams(
@@ -540,100 +537,62 @@ public final class MainActivity extends Activity {
         startActivity(i);
     }
 
+    private void openCreateInstance() {
+        if (!Distro.isSupportedAbi()) {
+            Toast.makeText(this, "当前 CPU 架构不受支持: " + Distro.deviceAbi(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        startActivity(new Intent(this, CreateInstanceActivity.class));
+    }
+
     /* ======================== TAB 1: SETTINGS ======================== */
 
     private View buildSettingsTab() {
         LinearLayout col = UiKit.centeredColumn(this, false);
 
-        /* Appearance & Window Display */
-        LinearLayout appCard = groupedCard();
-        appCard.addView(UiKit.settingsRow(this, p, "主题", null,
-            valueChevron(Distro.themeLabel(Distro.getTheme(this))), v -> pickTheme()));
+        /* 1. Appearance & Window */
+        TextView firstHdr = UiKit.sectionHeader(this, p, "外观与窗口");
+        ((LinearLayout.LayoutParams) firstHdr.getLayoutParams()).topMargin = dp(4);
+        col.addView(firstHdr);
+
+        LinearLayout appCard = UiKit.groupedCard(this, p);
+        String[] themeKeys = { Distro.THEME_SYSTEM, Distro.THEME_LIGHT, Distro.THEME_DARK };
+        String[] themeLabels = { "跟随系统", "浅色", "深色" };
+        String curTheme = Distro.getTheme(this);
+        int themeSel = 0;
+        for (int i = 0; i < themeKeys.length; i++) if (themeKeys[i].equals(curTheme)) themeSel = i;
+        appCard.addView(UiKit.segmentedRow(this, p, "主题", themeLabels, themeSel, idx -> {
+            Distro.setTheme(this, themeKeys[idx]);
+            PortalBridge.notifyThemeChanged(this, null);
+            recreate();
+        }));
         appCard.addView(UiKit.hairline(this, p, 18));
         appCard.addView(UiKit.settingsRow(this, p, "窗口状态栏",
             "Linux 图形窗口中隐藏顶部状态栏（下拉可临时显示，分屏时保持显示）",
-            valueChevron(Distro.statusBarModeLabel(Distro.getStatusBarMode(this))), v -> pickStatusBarMode()));
+            valueChevron(Distro.statusBarModeLabel(Distro.getStatusBarMode(this))),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_STATUS_BAR))));
         appCard.addView(UiKit.hairline(this, p, 18));
-        String cutHint = detectCutoutHint();
+        String cutHint = UiKit.detectCutoutHint(this);
         String cutSub = "挖孔/刘海深度不超过阈值时允许画面完整铺入"
             + (cutHint.isEmpty() ? "" : ("（当前：" + cutHint + "）"));
         appCard.addView(UiKit.settingsRow(this, p, "屏幕挖孔避让", cutSub,
-            valueChevron(Distro.cutoutMaxDpLabel(Distro.getCutoutMaxDp(this))), v -> pickCutoutMaxDp()));
+            valueChevron(Distro.cutoutMaxDpLabel(Distro.getCutoutMaxDp(this))),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_CUTOUT))));
         appCard.addView(UiKit.hairline(this, p, 18));
         appCard.addView(UiKit.settingsRow(this, p, "窗口软键盘模式",
             "软键盘弹出时压缩 Linux 窗口，或悬浮覆盖在画面上方（可在单个应用中覆盖）",
-            valueChevron(Distro.imeModeLabel(Distro.getImeMode(this))), v -> pickImeMode()));
+            valueChevron(Distro.imeModeLabel(Distro.getImeMode(this))),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_IME_MODE))));
         appCard.addView(UiKit.hairline(this, p, 18));
         appCard.addView(UiKit.settingsRow(this, p, "窗口返回行为",
             "Linux 图形窗口中触发系统返回时的动作（优先关闭弹出菜单，可在单个应用中覆盖）",
-            valueChevron(Distro.backModeLabel(Distro.getBackMode(this))), v -> pickBackMode()));
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.topMargin = dp(4);
-        col.addView(appCard, alp);
+            valueChevron(Distro.backModeLabel(Distro.getBackMode(this))),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_BACK_MODE))));
+        col.addView(appCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* Compatibility & Security (explicit default-on toggles) */
-        col.addView(UiKit.sectionHeader(this, p, "兼容性与安全（全局默认）"));
-        LinearLayout compatCard = groupedCard();
-
-        Switch glycinSw = new Switch(this);
-        glycinSw.setChecked(Distro.isCompatGlycin(this));
-        glycinSw.setOnCheckedChangeListener((b, on) -> {
-            Distro.setCompatGlycin(this, on);
-            Distro.syncAllInstalled(this);
-        });
-        compatCard.addView(UiKit.settingsRow(this, p, "禁用 Glycin 图片沙盒",
-            "默认开启。免 Root Android 下 bwrap 不可用，跳过探测可避免 GTK4/Firefox 加载图标崩溃（可在实例或应用内覆盖）。",
-            glycinSw, v -> glycinSw.toggle()));
-        compatCard.addView(UiKit.hairline(this, p, 18));
-
-        Switch sbSw = new Switch(this);
-        sbSw.setChecked(Distro.isCompatSandbox(this));
-        sbSw.setOnCheckedChangeListener((b, on) -> {
-            Distro.setCompatSandbox(this, on);
-            Distro.syncAllInstalled(this);
-        });
-        compatCard.addView(UiKit.settingsRow(this, p, "禁用浏览器 / Electron 内置沙盒",
-            "默认开启（有安全风险）。Firefox / Electron / Chromium 的嵌套 seccomp 与 lkernel 冲突，关闭后渲染进程将共享本应用权限；若已开启全部文件访问，建议在绑定挂载中仅挂载所需子目录，日常上网建议用原生浏览器。",
-            sbSw, v -> sbSw.toggle()));
-        col.addView(compatCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* Defaults */
-        col.addView(UiKit.sectionHeader(this, p, "默认配置"));
-        LinearLayout defCard = groupedCard();
-        defCard.addView(UiKit.settingsRow(this, p, "镜像源",
-            Distro.mirrorLabel(this) + "（Nix 二进制缓存与引导源）",
-            UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
-        defCard.addView(UiKit.hairline(this, p, 18));
-        defCard.addView(UiKit.settingsRow(this, p, "软件源",
-            Distro.sourcesSummary(this) + "（软件包商店索引与 Flake 源）",
-            UiKit.chevron(this, p), v -> startActivity(new Intent(this, SourcesActivity.class))));
-        defCard.addView(UiKit.hairline(this, p, 18));
-        String proxy = Distro.getProxy(this);
-        defCard.addView(UiKit.settingsRow(this, p, "HTTP 代理",
-            proxy.isEmpty() ? "跟随系统代理（留空）" : proxy,
-            UiKit.chevron(this, p), v -> editSingleText("HTTP 代理", "例如 127.0.0.1:7890（留空跟随系统）", proxy, val -> {
-                Distro.setProxy(this, val);
-                Distro.syncAllInstalled(this);
-                renderCurrentTab();
-            })));
-        defCard.addView(UiKit.hairline(this, p, 18));
-        String lang = Distro.getLang(this);
-        defCard.addView(UiKit.settingsRow(this, p, "语言环境 (LANG)",
-            lang.isEmpty() ? ("默认 " + DesktopLogic.DEFAULT_LANG + "（中文需安装 glibcLocales）") : lang,
-            UiKit.chevron(this, p), v -> editSingleText("语言环境 (LANG)",
-                "例如 zh_CN.UTF-8（留空默认 C.UTF-8）", lang, val -> {
-                    String clean = DesktopLogic.sanitizeLang(val);
-                    if (!val.isEmpty() && clean.isEmpty()) {
-                        Toast.makeText(this, "语言环境格式无效，例如 zh_CN.UTF-8 或 C.UTF-8", Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    Distro.setLang(this, clean);
-                    Distro.syncAllInstalled(this);
-                    renderCurrentTab();
-                })));
-        defCard.addView(UiKit.hairline(this, p, 18));
+        /* 2. Instance Defaults */
+        col.addView(UiKit.sectionHeader(this, p, "实例默认"));
+        LinearLayout defCard = UiKit.groupedCard(this, p);
         String[] defBinds = Distro.parseBinds(Distro.getBindsRaw(this));
         int bindCount = defBinds.length;
         boolean storageGranted = Distro.hasAllFilesAccess(this);
@@ -643,33 +602,58 @@ public final class MainActivity extends Activity {
             : (defUsesExt && !storageGranted
                 ? ("已配置 " + bindCount + " 条（含 /mnt/sdcard，需开启下方全部文件访问权限）")
                 : ("已配置 " + bindCount + " 条（host:guest）"));
-        defCard.addView(UiKit.settingsRow(this, p, "默认绑定挂载",
-            bindSub,
-            UiKit.chevron(this, p), v -> editMultiText("默认绑定挂载", Distro.defaultBinds(), Distro.getBindsRaw(this), val -> {
-                Distro.setBindsRaw(this, val);
-                Distro.syncAllInstalled(this);
-                if (!Distro.hasAllFilesAccess(this) && DesktopLogic.usesExternalStorageBind(
-                        Distro.parseBinds(val), Environment.getExternalStorageDirectory().getAbsolutePath())) {
-                    Toast.makeText(this, "挂载 /mnt/sdcard 需在下方开启「全部文件访问权限」", Toast.LENGTH_LONG).show();
-                }
-                renderCurrentTab();
-            })));
+        defCard.addView(UiKit.settingsRow(this, p, "默认绑定挂载", bindSub, UiKit.chevron(this, p),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_BINDS))));
         defCard.addView(UiKit.hairline(this, p, 18));
-        String icd = Distro.getVkIcd(this);
-        defCard.addView(UiKit.settingsRow(this, p, "Vulkan ICD JSON",
-            icd.isEmpty() ? ("自动探测 " + Distro.DEFAULT_VK_ICD) : icd,
-            UiKit.chevron(this, p), v -> editSingleText("Vulkan ICD JSON", Distro.DEFAULT_VK_ICD, icd, val -> {
-                Distro.setVkIcd(this, val);
-                Distro.syncAllInstalled(this);
-                renderCurrentTab();
-            })));
+
+        String lang = Distro.getLang(this);
+        defCard.addView(UiKit.settingsRow(this, p, "语言环境 (LANG)",
+            lang.isEmpty() ? ("默认 " + DesktopLogic.DEFAULT_LANG + "（中文需安装 glibcLocales）") : lang,
+            UiKit.chevron(this, p),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_LANG))));
         defCard.addView(UiKit.hairline(this, p, 18));
+
+        String proxy = Distro.getProxy(this);
+        String ghMirror = Distro.getGithubMirror(this);
+        String netSub = "代理：" + (proxy.isEmpty() ? "跟随系统" : proxy)
+            + " · GitHub：" + (ghMirror.isEmpty() ? "直连" : "已设镜像");
+        defCard.addView(UiKit.settingsRow(this, p, "网络与代理", netSub, UiKit.chevron(this, p),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK))));
+
+        /* Phase 2 slot: 安装模板（TemplatesActivity）与 SSH 密钥（SshKeysActivity）入口放于此处 */
+        col.addView(defCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 3. Mirrors, Sources & Storage */
+        col.addView(UiKit.sectionHeader(this, p, "镜像、软件源与存储"));
+        LinearLayout repoCard = UiKit.groupedCard(this, p);
+        repoCard.addView(UiKit.settingsRow(this, p, "镜像源",
+            Distro.mirrorLabel(this) + "（Nix 二进制缓存与引导源）",
+            UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
+        repoCard.addView(UiKit.hairline(this, p, 18));
+        repoCard.addView(UiKit.settingsRow(this, p, "软件源",
+            Distro.sourcesSummary(this) + "（软件包商店索引与 Flake 源）",
+            UiKit.chevron(this, p), v -> startActivity(new Intent(this, SourcesActivity.class))));
+        repoCard.addView(UiKit.hairline(this, p, 18));
+        boolean bsCached = Distro.isBootstrapCached(this);
+        long nixBytes = SettingsSectionActivity.lastSharedNixSizeBytes;
+        String storageSub = (bsCached
+            ? ("引导已缓存 " + InstanceStore.formatBytes(Distro.cachedBootstrapTar(this).length()))
+            : "引导未缓存")
+            + " · "
+            + (nixBytes >= 0 ? ("共享 /nix " + InstanceStore.formatBytes(nixBytes)) : "共享 /nix 占用与 GC");
+        repoCard.addView(UiKit.settingsRow(this, p, "存储与缓存", storageSub, UiKit.chevron(this, p),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_STORAGE))));
+        col.addView(repoCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 4. Graphics & Drivers */
+        col.addView(UiKit.sectionHeader(this, p, "图形与驱动"));
+        LinearLayout gpuCard = UiKit.groupedCard(this, p);
         String turnipInfo = Distro.turnipSummaryWithMeta(this, Distro.sharedTurnipFile(this),
             Distro.turnipSlot(false, null));
-        defCard.addView(UiKit.settingsRow(this, p, "客体 Turnip 驱动（共享）",
+        gpuCard.addView(UiKit.settingsRow(this, p, "客体 Turnip 驱动（共享）",
             turnipInfo.isEmpty() ? "未安装 · 在线下载或导入 Linux 版" : ("已安装 · " + turnipInfo),
             UiKit.chevron(this, p), v -> startActivity(TurnipActivity.intent(this, false, null))));
-        defCard.addView(UiKit.hairline(this, p, 18));
+        gpuCard.addView(UiKit.hairline(this, p, 18));
         String hostTurnipInfo = Distro.turnipSummaryWithMeta(this, Distro.hostTurnipFile(this),
             Distro.turnipSlot(true, null));
         String hostTurnipErr = Distro.hostTurnipBlockedError(this);
@@ -681,33 +665,53 @@ public final class MainActivity extends Activity {
         } else {
             hostTurnipSub = "未安装 · 在线下载或导入 Android 版";
         }
-        defCard.addView(UiKit.settingsRow(this, p, "宿主 Turnip 驱动（Android）",
+        gpuCard.addView(UiKit.settingsRow(this, p, "宿主 Turnip 驱动（Android）",
             hostTurnipSub, UiKit.chevron(this, p), v -> startActivity(TurnipActivity.intent(this, true, null))));
-        defCard.addView(UiKit.hairline(this, p, 18));
+        gpuCard.addView(UiKit.hairline(this, p, 18));
         Switch zinkSw = new Switch(this);
         zinkSw.setChecked(Distro.isZinkEnabled(this));
         zinkSw.setOnCheckedChangeListener((b, on) -> {
             Distro.setZinkEnabled(this, on);
             Distro.syncAllInstalled(this);
         });
-        defCard.addView(UiKit.settingsRow(this, p, "启用 Zink (OpenGL / GLES)",
+        gpuCard.addView(UiKit.settingsRow(this, p, "启用 Zink (OpenGL / GLES)",
             "通过 Vulkan Turnip + Kopper 垫片硬件加速 OpenGL 应用",
             zinkSw, v -> zinkSw.toggle()));
-        defCard.addView(UiKit.hairline(this, p, 18));
-        boolean bsCached = Distro.isBootstrapCached(this);
-        defCard.addView(UiKit.settingsRow(this, p, "引导环境缓存",
-            bsCached ? ("已缓存 · " + InstanceStore.formatBytes(Distro.cachedBootstrapTar(this).length())) : "未下载（创建实例时自动获取）",
-            UiKit.chevron(this, p), v -> showBootstrapCacheDialog(bsCached)));
-        defCard.addView(UiKit.hairline(this, p, 18));
-        defCard.addView(UiKit.settingsRow(this, p, "共享 Nix 存储",
-            sharedNixSizeBytes >= 0 ? ("上次统计 · " + InstanceStore.formatBytes(sharedNixSizeBytes)) : "点击查看大小或清理闲置依赖",
-            UiKit.chevron(this, p), v -> showSharedNixDialog()));
-        col.addView(defCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        gpuCard.addView(UiKit.hairline(this, p, 18));
+        String icd = Distro.getVkIcd(this);
+        gpuCard.addView(UiKit.settingsRow(this, p, "Vulkan ICD JSON",
+            icd.isEmpty() ? ("自动探测 " + Distro.DEFAULT_VK_ICD) : icd,
+            UiKit.chevron(this, p),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_VK_ICD))));
+        col.addView(gpuCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* Service & Permissions */
-        col.addView(UiKit.sectionHeader(this, p, "管理服务"));
-        LinearLayout svcCard = groupedCard();
+        /* 5. Compatibility & Security */
+        col.addView(UiKit.sectionHeader(this, p, "兼容性与安全"));
+        LinearLayout compatCard = UiKit.groupedCard(this, p);
+        Switch glycinSw = new Switch(this);
+        glycinSw.setChecked(Distro.isCompatGlycin(this));
+        glycinSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setCompatGlycin(this, on);
+            Distro.syncAllInstalled(this);
+        });
+        compatCard.addView(UiKit.settingsRow(this, p, "禁用 Glycin 图片沙盒",
+            "默认开启。免 Root Android 下 bwrap 不可用，跳过探测可避免 GTK4/Firefox 加载图标崩溃（可在实例或应用内覆盖）。",
+            glycinSw, v -> glycinSw.toggle()));
+        compatCard.addView(UiKit.hairline(this, p, 18));
+        Switch sbSw = new Switch(this);
+        sbSw.setChecked(Distro.isCompatSandbox(this));
+        sbSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setCompatSandbox(this, on);
+            Distro.syncAllInstalled(this);
+        });
+        compatCard.addView(UiKit.settingsRow(this, p, "禁用浏览器 / Electron 内置沙盒",
+            "默认开启（有安全风险）。Firefox / Electron / Chromium 的嵌套 seccomp 与 lkernel 冲突，关闭后渲染进程将共享本应用权限；若已开启全部文件访问，建议在绑定挂载中仅挂载所需子目录，日常上网建议用原生浏览器。",
+            sbSw, v -> sbSw.toggle()));
+        col.addView(compatCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 6. Service & About */
+        col.addView(UiKit.sectionHeader(this, p, "管理服务与关于"));
+        LinearLayout svcCard = UiKit.groupedCard(this, p);
         int runCnt = LinuxService.runningCount();
         RunningTasksDialog.Snapshot snap = RunningTasksDialog.collectSnapshot(null);
         boolean canOpenTasks = runCnt > 0 || snap.totalCount() > 0;
@@ -732,20 +736,17 @@ public final class MainActivity extends Activity {
         svcCard.addView(UiKit.hairline(this, p, 18));
         svcCard.addView(UiKit.settingsRow(this, p, "重启 Wayland 服务",
             "仅在窗口异常时使用，会关闭当前已打开的 Linux 窗口。",
-            UiKit.chevron(this, p), v -> {
+            null, v -> {
                 if (!WaylandServer.isRunning()) {
                     Toast.makeText(this, "Wayland 服务未运行", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                new AlertDialog.Builder(this)
-                    .setTitle("重启 Wayland 服务？")
-                    .setMessage("当前所有已打开的 Linux 图形窗口将被关闭。")
-                    .setPositiveButton("重启", (d, w) -> {
+                UiKit.styledConfirmDialog(this, p, "重启 Wayland 服务？",
+                    "当前所有已打开的 Linux 图形窗口将被关闭。",
+                    "重启", true, () -> {
                         WaylandServer.restart(this);
                         renderCurrentTab();
-                    })
-                    .setNegativeButton("取消", null)
-                    .show();
+                    });
             }));
         svcCard.addView(UiKit.hairline(this, p, 18));
         svcCard.addView(UiKit.settingsRow(this, p, "查看全部日志",
@@ -767,44 +768,27 @@ public final class MainActivity extends Activity {
             boolean notifOk = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
             svcCard.addView(UiKit.settingsRow(this, p, "通知权限",
                 notifOk ? "已授权（用于前台服务与后台窗口兜底通知）" : "未授权（Android 14+ 后台弹窗通知需要此权限）",
-                UiKit.chevron(this, p), v -> requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF)));
+                valueChevron(notifOk ? "已授权" : "未授权"),
+                v -> requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF)));
         }
-        col.addView(svcCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* About */
-        col.addView(UiKit.sectionHeader(this, p, "关于"));
-        LinearLayout aboutCard = groupedCard();
-        aboutCard.addView(UiKit.settingsRow(this, p, "Oronix",
-            "免 Root 运行原生 Linux 图形应用（Nix · Wayland · Turnip）。",
-            UiKit.text(this, appVersionName(), 13.5f, p.textSecondary, UiKit.SANS_MED),
-            null));
-        aboutCard.addView(UiKit.hairline(this, p, 18));
-        aboutCard.addView(UiKit.settingsRow(this, p, "包名", "today.honkai.oronix", null, null));
         if (Build.VERSION.SDK_INT >= 31) {
-            aboutCard.addView(UiKit.hairline(this, p, 18));
-            aboutCard.addView(UiKit.settingsRow(this, p, "Android 12+ 子进程限制",
+            svcCard.addView(UiKit.hairline(this, p, 18));
+            svcCard.addView(UiKit.settingsRow(this, p, "Android 12+ 子进程限制",
                 "多开实例或大型编译被杀时，请在开发者选项中开启「停用子进程限制」。",
                 UiKit.chevron(this, p), v -> {
                     try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
                     catch (Throwable ignored) {}
                 }));
         }
-        col.addView(aboutCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        svcCard.addView(UiKit.hairline(this, p, 18));
+        svcCard.addView(UiKit.settingsRow(this, p, "关于 Oronix",
+            "today.honkai.oronix · 免 Root 运行原生 Linux 图形应用（Nix · Wayland · Turnip）",
+            UiKit.text(this, appVersionName(), 13.5f, p.textSecondary, UiKit.SANS_MED),
+            null));
+        col.addView(svcCard, UiKit.lpMatchWrap(this, 0, 0));
 
         return col;
     }
-
-    private LinearLayout groupedCard() {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        UiKit.clipRounded(c, dp(20));
-        return c;
-    }
-
-    /* ======================== DIALOGS ======================== */
 
     private LinearLayout valueChevron(String text) {
         LinearLayout trail = new LinearLayout(this);
@@ -812,313 +796,6 @@ public final class MainActivity extends Activity {
         trail.addView(UiKit.text(this, text, 14f, p.textSecondary, UiKit.SANS));
         trail.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 4, 0, 0, 0));
         return trail;
-    }
-
-    private String detectCutoutHint() {
-        if (Build.VERSION.SDK_INT < 28 || getWindow() == null) return "";
-        android.view.WindowInsets wi = getWindow().getDecorView().getRootWindowInsets();
-        android.view.DisplayCutout dc = wi != null ? wi.getDisplayCutout() : null;
-        if (dc == null) return "";
-        float d = Math.max(0.5f, getResources().getDisplayMetrics().density);
-        String[] dirs = { "左", "上", "右", "下" };
-        int[] px = { dc.getSafeInsetLeft(), dc.getSafeInsetTop(), dc.getSafeInsetRight(), dc.getSafeInsetBottom() };
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 4; i++) {
-            if (px[i] <= 0) continue;
-            if (sb.length() > 0) sb.append(' ');
-            sb.append(dirs[i]).append(' ').append((int) Math.ceil(px[i] / d)).append(" dp");
-        }
-        return sb.toString();
-    }
-
-    private void pickTheme() {
-        String[] keys = { Distro.THEME_SYSTEM, Distro.THEME_LIGHT, Distro.THEME_DARK };
-        String[] names = { "跟随系统", "浅色", "深色" };
-        String cur = Distro.getTheme(this);
-        int sel = 0;
-        for (int i = 0; i < keys.length; i++) if (keys[i].equals(cur)) sel = i;
-        new AlertDialog.Builder(this)
-            .setTitle("选择主题")
-            .setSingleChoiceItems(names, sel, (d, which) -> {
-                Distro.setTheme(this, keys[which]);
-                PortalBridge.notifyThemeChanged(this, null);
-                d.dismiss();
-                recreate();
-            })
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void pickStatusBarMode() {
-        String[] keys = {
-            DesktopLogic.STATUS_BAR_LANDSCAPE,
-            DesktopLogic.STATUS_BAR_HIDE,
-            DesktopLogic.STATUS_BAR_SHOW
-        };
-        String[] names = { "仅横屏隐藏", "始终隐藏（横竖屏）", "始终显示" };
-        String cur = Distro.getStatusBarMode(this);
-        int sel = 0;
-        for (int i = 0; i < keys.length; i++) if (keys[i].equals(cur)) sel = i;
-        new AlertDialog.Builder(this)
-            .setTitle("窗口状态栏")
-            .setSingleChoiceItems(names, sel, (d, which) -> {
-                Distro.setStatusBarMode(this, keys[which]);
-                WaylandServer.refreshDisplaySettings();
-                d.dismiss();
-                renderCurrentTab();
-            })
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void pickImeMode() {
-        String[] keys = { DesktopLogic.IME_MODE_RESIZE, DesktopLogic.IME_MODE_OVERLAY };
-        String[] names = { "压缩窗口（避让软键盘，默认）", "悬浮覆盖（不压缩画面，适合游戏/全屏应用）" };
-        String cur = Distro.getImeMode(this);
-        int sel = DesktopLogic.isImeOverlay(cur) ? 1 : 0;
-        new AlertDialog.Builder(this)
-            .setTitle("窗口软键盘模式")
-            .setSingleChoiceItems(names, sel, (d, which) -> {
-                Distro.setImeMode(this, keys[which]);
-                WaylandServer.refreshDisplaySettings();
-                d.dismiss();
-                renderCurrentTab();
-            })
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void pickBackMode() {
-        String[] keys = {
-            DesktopLogic.BACK_MODE_ESC,
-            DesktopLogic.BACK_MODE_NAV_BACK,
-            DesktopLogic.BACK_MODE_BACKGROUND,
-            DesktopLogic.BACK_MODE_DOUBLE_CLOSE,
-            DesktopLogic.BACK_MODE_IGNORE
-        };
-        String[] names = {
-            "发送 Esc（取消 / 退出浮层或游戏菜单，默认）",
-            "页面后退（XF86Back，适合浏览器 / 文件管理器）",
-            "退回后台（保留窗口运行）",
-            "双击关闭窗口（子窗口单击关闭）",
-            "仅关菜单 / 忽略（防绘画或游戏边缘误滑）"
-        };
-        String cur = Distro.getBackMode(this);
-        int sel = 0;
-        for (int i = 0; i < keys.length; i++) if (keys[i].equals(cur)) { sel = i; break; }
-        new AlertDialog.Builder(this)
-            .setTitle("窗口返回行为")
-            .setSingleChoiceItems(names, sel, (d, which) -> {
-                Distro.setBackMode(this, keys[which]);
-                d.dismiss();
-                renderCurrentTab();
-            })
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void pickCutoutMaxDp() {
-        int[] vals = { 0, 36, 48, 64, DesktopLogic.CUTOUT_IGNORE_ALL };
-        int cur = Distro.getCutoutMaxDp(this);
-        int sel = vals.length;
-        for (int i = 0; i < vals.length; i++) if (vals[i] == cur) { sel = i; break; }
-        String customLbl = sel == vals.length ? ("自定义阈值（当前 " + cur + " dp）…") : "自定义阈值 (dp)…";
-        String[] names = {
-            "始终避让（不铺入挖孔区）",
-            "挖孔 ≤ 36 dp 时铺满",
-            "挖孔 ≤ 48 dp 时铺满",
-            "挖孔 ≤ 64 dp 时铺满",
-            "始终铺满（忽略全部挖孔）",
-            customLbl
-        };
-        String hint = detectCutoutHint();
-        String title = hint.isEmpty() ? "屏幕挖孔避让" : ("屏幕挖孔避让（" + hint + "）");
-        new AlertDialog.Builder(this)
-            .setTitle(title)
-            .setSingleChoiceItems(names, sel, (d, which) -> {
-                d.dismiss();
-                if (which == vals.length) {
-                    editCutoutCustomDp(cur > 0 ? cur : 48, hint);
-                } else {
-                    Distro.setCutoutMaxDp(this, vals[which]);
-                    WaylandServer.refreshDisplaySettings();
-                    renderCurrentTab();
-                }
-            })
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void editCutoutCustomDp(int initial, String hint) {
-        LinearLayout box = dialogBox();
-        EditText et = new EditText(this);
-        et.setSingleLine(true);
-        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        et.setHint("0–" + DesktopLogic.CUTOUT_MAX_DP_LIMIT + "（0 表示始终避让）");
-        et.setText(Integer.toString(initial));
-        box.addView(et);
-        String msg = "单边挖孔/刘海深度 ≤ 此值（dp）时忽略避让，允许画面完整铺入。"
-            + (hint.isEmpty() ? "" : ("\n当前方向检测到：" + hint));
-        new AlertDialog.Builder(this)
-            .setTitle("自定义挖孔阈值 (dp)")
-            .setMessage(msg)
-            .setView(box)
-            .setPositiveButton("保存", (d, w) -> {
-                String raw = et.getText().toString().trim();
-                int v;
-                try { v = Integer.parseInt(raw); } catch (NumberFormatException e) {
-                    Toast.makeText(this, "请输入 0 到 " + DesktopLogic.CUTOUT_MAX_DP_LIMIT + " 之间的整数", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                Distro.setCutoutMaxDp(this, v);
-                WaylandServer.refreshDisplaySettings();
-                renderCurrentTab();
-            })
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private long sharedNixSizeBytes = -1L;
-
-    private interface TextConsumer { void accept(String val); }
-
-    private void editSingleText(String title, String hint, String current, TextConsumer onSave) {
-        editSingleText(title, hint, current, "保存", onSave);
-    }
-
-    private void editSingleText(String title, String hint, String current, String okLabel, TextConsumer onSave) {
-        LinearLayout box = dialogBox();
-        EditText et = new EditText(this);
-        et.setSingleLine(true);
-        et.setHint(hint);
-        et.setText(current);
-        box.addView(et);
-        new AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(box)
-            .setPositiveButton(okLabel, (d, w) -> onSave.accept(et.getText().toString().trim()))
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void editMultiText(String title, String hint, String current, TextConsumer onSave) {
-        LinearLayout box = dialogBox();
-        EditText et = new EditText(this);
-        et.setMinLines(3);
-        et.setMaxLines(7);
-        et.setHint(hint);
-        et.setText(current);
-        box.addView(et);
-        new AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(box)
-            .setPositiveButton("保存", (d, w) -> onSave.accept(et.getText().toString()))
-            .setNegativeButton("取消", null)
-            .show();
-    }
-
-    private void showCreateInstanceDialog() {
-        if (!Distro.isSupportedAbi()) {
-            Toast.makeText(this, "当前 CPU 架构不受支持: " + Distro.deviceAbi(), Toast.LENGTH_LONG).show();
-            return;
-        }
-        LinearLayout box = dialogBox();
-        box.addView(UiKit.text(this, "实例名称", 12.5f, p.textSecondary, UiKit.SANS_MED));
-        EditText nameEt = new EditText(this);
-        nameEt.setSingleLine(true);
-        nameEt.setHint("Nix");
-        box.addView(nameEt);
-        TextView userLbl = UiKit.text(this, "用户名（留空或 root 则以 root 运行）", 12.5f, p.textSecondary, UiKit.SANS_MED);
-        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ulp.topMargin = dp(10);
-        box.addView(userLbl, ulp);
-        EditText userEt = new EditText(this);
-        userEt.setSingleLine(true);
-        userEt.setHint(DesktopLogic.DEFAULT_USERNAME);
-        userEt.setText(DesktopLogic.DEFAULT_USERNAME);
-        box.addView(userEt);
-        boolean suggestTurnip = isArm64() && !recommendedTurnip.isEmpty()
-            && !Distro.sharedTurnipFile(this).isFile();
-        if (suggestTurnip) {
-            TextView tip = UiKit.text(this,
-                "提示：尚未安装共享客体 Turnip（推荐 " + recommendedTurnip + "）。创建前安装可一次构建完图形底座，否则默认使用软件渲染，稍后需重建底座。",
-                12f, p.textSecondary, UiKit.SANS);
-            tip.setBackground(UiKit.roundRect(this, p.bg, 10f));
-            tip.setPadding(dp(10), dp(8), dp(10), dp(8));
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tlp.topMargin = dp(12);
-            box.addView(tip, tlp);
-        }
-        AlertDialog.Builder dlg = new AlertDialog.Builder(this)
-            .setTitle("创建 Nix 实例")
-            .setView(box)
-            .setPositiveButton("创建", (d, w) -> {
-                String name = nameEt.getText().toString().trim();
-                String userRaw = userEt.getText().toString().trim();
-                String user = DesktopLogic.sanitizeUsername(userRaw);
-                if (!userRaw.isEmpty() && !"root".equals(userRaw) && user.isEmpty()) {
-                    Toast.makeText(this, "用户名格式无效或为系统保留名（仅支持小写字母、数字、_、-）", Toast.LENGTH_LONG).show();
-                    return;
-                }
-                runWithProgress("正在创建实例", listener -> {
-                    Distro.createInstance(getApplicationContext(), name, user, listener);
-                });
-            })
-            .setNegativeButton("取消", null);
-        if (suggestTurnip) {
-            boolean openHost = !Distro.hostTurnipFile(this).isFile();
-            dlg.setNeutralButton("先装 Turnip", (d, w) -> startActivity(TurnipActivity.intent(this, openHost, null)));
-        }
-        dlg.show();
-    }
-
-    private void showSharedNixDialog() {
-        String[] opts = { "计算占用大小", "清理闲置依赖（GC）" };
-        new AlertDialog.Builder(this)
-            .setTitle("共享 Nix 存储")
-            .setItems(opts, (d, which) -> {
-                if (which == 0) {
-                    runWithProgress("统计共享 Nix 存储", l -> {
-                        l.onStage("正在扫描 /nix ...", 0);
-                        sharedNixSizeBytes = Distro.sharedNixSizeBytes(getApplicationContext());
-                        l.onStage("完成", 100);
-                    });
-                } else {
-                    new AlertDialog.Builder(this)
-                        .setTitle("清理闲置依赖？")
-                        .setMessage("将执行 nix-collect-garbage -d，删除旧的 profile 代次、未钉住的历史软件源及孤立 TSV 索引，以及未被任何实例 profile / GC root 引用的共享包（清理后旧版源与旧版 App 将无法离线回滚；手动在 /root 下创建的 result 间接链接无法跨实例保护）。")
-                        .setPositiveButton("开始清理", (d2, w2) -> runWithProgress("清理闲置依赖", l -> {
-                            Distro.collectGarbage(getApplicationContext(), l);
-                            sharedNixSizeBytes = -1L;
-                        }))
-                        .setNegativeButton("取消", null)
-                        .show();
-                }
-            })
-            .show();
-    }
-
-    private void showBootstrapCacheDialog(boolean cached) {
-        List<String> opts = new ArrayList<>();
-        opts.add(cached ? "重新下载引导环境缓存" : "下载引导环境缓存");
-        if (cached) opts.add("删除缓存");
-        new AlertDialog.Builder(this)
-            .setTitle("引导环境缓存")
-            .setItems(opts.toArray(new String[0]), (d, which) -> {
-                if (which == 0) {
-                    runWithProgress("下载引导环境", l -> {
-                        Distro.ensureBootstrapTar(getApplicationContext(), true, l);
-                        l.onStage("下载完成", 100);
-                    });
-                } else {
-                    Distro.deleteBootstrapCache(this);
-                    renderCurrentTab();
-                    Toast.makeText(this, "已删除缓存", Toast.LENGTH_SHORT).show();
-                }
-            })
-            .show();
     }
 
     @Override
@@ -1135,64 +812,6 @@ public final class MainActivity extends Activity {
             }
             renderCurrentTab();
         }
-    }
-
-    private interface ProgressTask { void run(Distro.InstallListener listener) throws Exception; }
-
-    private void runWithProgress(String title, ProgressTask task) {
-        runWithProgress(title, task, null);
-    }
-
-    private void runWithProgress(String title, ProgressTask task, Runnable onDone) {
-        LinearLayout box = dialogBox();
-        TextView msg = UiKit.text(this, "准备中...", 13.5f, p.textSecondary, UiKit.SANS);
-        box.addView(msg);
-        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(100);
-        pb.setIndeterminate(true);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = dp(14);
-        box.addView(pb, plp);
-
-        AlertDialog dlg = new AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(box)
-            .setCancelable(false)
-            .create();
-        dlg.show();
-
-        new Thread(() -> {
-            try {
-                task.run((text, pct) -> runOnUiThread(() -> {
-                    msg.setText(text);
-                    pb.setIndeterminate(pct <= 0);
-                    if (pct > 0) pb.setProgress(Math.min(100, pct));
-                }));
-                runOnUiThread(() -> {
-                    if (dlg.isShowing()) dlg.dismiss();
-                    renderCurrentTab();
-                    if (onDone != null) onDone.run();
-                });
-            } catch (Throwable t) {
-                runOnUiThread(() -> {
-                    if (dlg.isShowing()) dlg.dismiss();
-                    renderCurrentTab();
-                    new AlertDialog.Builder(this)
-                        .setTitle("操作失败")
-                        .setMessage(t.getMessage() != null ? t.getMessage() : t.toString())
-                        .setPositiveButton("确定", null)
-                        .show();
-                });
-            }
-        }, "OronixTask").start();
-    }
-
-    private LinearLayout dialogBox() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(14), dp(22), dp(6));
-        return box;
     }
 
     private int dp(float v) { return UiKit.dp(this, v); }

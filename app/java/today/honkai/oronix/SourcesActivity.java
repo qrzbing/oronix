@@ -127,7 +127,7 @@ public final class SourcesActivity extends Activity {
 
         /* Built-in sources */
         col.addView(UiKit.sectionHeader(this, p, "内置软件源"));
-        LinearLayout builtCard = MirrorsActivity.groupedCard(this, p);
+        LinearLayout builtCard = UiKit.groupedCard(this, p);
         List<NixStoreLogic.SourceSpec> builtins = NixStoreLogic.builtinSources();
         for (int i = 0; i < builtins.size(); i++) {
             if (i > 0) builtCard.addView(UiKit.hairline(this, p, 18));
@@ -153,7 +153,7 @@ public final class SourcesActivity extends Activity {
 
         /* Custom Flake sources */
         col.addView(UiKit.sectionHeader(this, p, "自定义软件源"));
-        LinearLayout custCard = MirrorsActivity.groupedCard(this, p);
+        LinearLayout custCard = UiKit.groupedCard(this, p);
         if (custom.isEmpty()) {
             custCard.addView(UiKit.settingsRow(this, p, "添加自定义 Flake 源",
                 "支持 github:/gitlab:/git+https:/https:/path:（含各类 NUR 仓库）",
@@ -172,7 +172,7 @@ public final class SourcesActivity extends Activity {
 
         /* Related mirror & binary caches link */
         col.addView(UiKit.sectionHeader(this, p, "镜像源与二进制缓存"));
-        LinearLayout linkCard = MirrorsActivity.groupedCard(this, p);
+        LinearLayout linkCard = UiKit.groupedCard(this, p);
         int enabledCaches = 0;
         for (MirrorLogic.ExtraCacheSpec c : extras) if (c.enabled && !c.url.isEmpty()) enabledCaches++;
         String cacheSub = "当前镜像：" + Distro.activeMirror(this).name

@@ -1,7 +1,7 @@
 package today.honkai.oronix;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -110,22 +110,23 @@ final class RunningTasksDialog {
         final String filter = (instIdFilter != null && !instIdFilter.isEmpty()) ? instIdFilter : null;
         final UiKit.Palette p = new UiKit.Palette(UiKit.isDark(act));
 
-        ScrollView scroll = new ScrollView(act);
+        ScrollView scroll = UiKit.cappedScrollView(act, 0.62f);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         LinearLayout list = new LinearLayout(act);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 6), UiKit.dp(act, 14), UiKit.dp(act, 8));
+        list.setPadding(0, UiKit.dp(act, 2), 0, UiKit.dp(act, 2));
         scroll.addView(list, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(act)
-            .setTitle(buildTitle(act, filter, 0))
-            .setView(scroll)
-            .setPositiveButton("关闭", null);
+        UiKit.StyledDialog styled = UiKit.styledDialog(act, p, buildTitle(act, filter, 0), scroll);
         if (filter != null) {
-            builder.setNeutralButton("打开终端", (d, w) -> TerminalActivity.bringTerminalToFront(act, filter, 0));
+            styled.addAction("打开终端", p.surfaceMuted, p.textPrimary, p.surfacePressed, () -> {
+                styled.dismiss();
+                TerminalActivity.bringTerminalToFront(act, filter, 0);
+            });
         }
-        AlertDialog dialog = builder.create();
+        styled.addAction("关闭", p.accentSoft, p.accentText, p.accentPressed, styled::dismiss);
+        Dialog dialog = styled.dialog;
 
         final Runnable[] refreshRef = new Runnable[1];
         final WaylandServer.WindowListener[] winRef = new WaylandServer.WindowListener[1];
@@ -149,7 +150,7 @@ final class RunningTasksDialog {
             }
             if (!dialog.isShowing()) return;
             Snapshot snap = collectSnapshot(filter);
-            dialog.setTitle(buildTitle(act, filter, snap.totalCount()));
+            styled.setTitle(buildTitle(act, filter, snap.totalCount()));
             renderList(act, p, dialog, list, filter, snap);
         };
 
@@ -158,7 +159,7 @@ final class RunningTasksDialog {
             WaylandServer.removeWindowListener(winListener);
         });
 
-        dialog.show();
+        styled.show();
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
         refreshRef[0].run();
@@ -173,7 +174,7 @@ final class RunningTasksDialog {
         return "运行中 (" + total + ")";
     }
 
-    private static void renderList(Activity act, UiKit.Palette p, AlertDialog dialog,
+    private static void renderList(Activity act, UiKit.Palette p, Dialog dialog,
                                    LinearLayout list, String filter, Snapshot snap) {
         list.removeAllViews();
         boolean global = filter == null;
@@ -227,7 +228,7 @@ final class RunningTasksDialog {
         }
     }
 
-    private static View buildWindowRow(Activity act, UiKit.Palette p, AlertDialog dialog,
+    private static View buildWindowRow(Activity act, UiKit.Palette p, Dialog dialog,
                                        WaylandServer.WindowSnapshot w, int linkedToken, int linkedPid,
                                        boolean global, Map<String, String> instNames) {
         String title = !w.title.isEmpty() ? w.title : (!w.appId.isEmpty() ? w.appId : ("Linux #" + w.winId));
@@ -285,7 +286,7 @@ final class RunningTasksDialog {
         return row;
     }
 
-    private static View buildSharedTerminalRow(Activity act, UiKit.Palette p, AlertDialog dialog,
+    private static View buildSharedTerminalRow(Activity act, UiKit.Palette p, Dialog dialog,
                                                LinuxService.SharedTerminalInfo st,
                                                boolean global, Map<String, String> instNames) {
         String instName = !st.instanceName.isEmpty() ? st.instanceName : resolveInstName(instNames, st.instanceId);
@@ -311,7 +312,7 @@ final class RunningTasksDialog {
         return row;
     }
 
-    private static View buildDedicatedTerminalRow(Activity act, UiKit.Palette p, AlertDialog dialog,
+    private static View buildDedicatedTerminalRow(Activity act, UiKit.Palette p, Dialog dialog,
                                                   TerminalActivity.DedicatedTerminalInfo dt,
                                                   boolean global, Map<String, String> instNames) {
         String title = !dt.title.isEmpty() ? dt.title : dt.appKey;
@@ -341,7 +342,7 @@ final class RunningTasksDialog {
         return row;
     }
 
-    private static View buildBackgroundAppRow(Activity act, UiKit.Palette p, AlertDialog dialog,
+    private static View buildBackgroundAppRow(Activity act, UiKit.Palette p, Dialog dialog,
                                               LinuxService.RunningAppInfo ra,
                                               boolean global, Map<String, String> instNames) {
         String title = !ra.name.isEmpty() ? ra.name : (!ra.execBase.isEmpty() ? ra.execBase : ra.appKey);
@@ -439,7 +440,7 @@ final class RunningTasksDialog {
         return box;
     }
 
-    private static void showWindowMenu(Activity act, AlertDialog dialog, View anchor,
+    private static void showWindowMenu(Activity act, Dialog dialog, View anchor,
                                        WaylandServer.WindowSnapshot w, int linkedToken) {
         int selfPid = Process.myPid();
         int[] protectedPids = LinuxService.protectedPids();
@@ -478,7 +479,7 @@ final class RunningTasksDialog {
         pm.show();
     }
 
-    private static void showTerminalMenu(Activity act, AlertDialog dialog, View anchor,
+    private static void showTerminalMenu(Activity act, Dialog dialog, View anchor,
                                          String instId, int termId) {
         PopupMenu pm = new PopupMenu(act, anchor);
         pm.getMenu().add(0, 1, 0, "切换到终端");
@@ -501,7 +502,7 @@ final class RunningTasksDialog {
         pm.show();
     }
 
-    private static void showBackgroundAppMenu(Activity act, AlertDialog dialog, View anchor,
+    private static void showBackgroundAppMenu(Activity act, Dialog dialog, View anchor,
                                               LinuxService.RunningAppInfo ra) {
         PopupMenu pm = new PopupMenu(act, anchor);
         pm.getMenu().add(0, 1, 0, "查看日志");

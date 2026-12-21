@@ -84,7 +84,7 @@ public final class MirrorsActivity extends Activity {
 
         /* Built-in mirrors */
         col.addView(UiKit.sectionHeader(this, p, "内置镜像源"));
-        LinearLayout builtCard = groupedCard();
+        LinearLayout builtCard = UiKit.groupedCard(this, p);
         for (int i = 0; i < MirrorLogic.BUILTIN.size(); i++) {
             if (i > 0) builtCard.addView(UiKit.hairline(this, p, 18));
             builtCard.addView(buildMirrorRow(MirrorLogic.BUILTIN.get(i), active.id));
@@ -94,7 +94,7 @@ public final class MirrorsActivity extends Activity {
 
         /* Custom mirrors */
         col.addView(UiKit.sectionHeader(this, p, "自定义镜像源"));
-        LinearLayout custCard = groupedCard();
+        LinearLayout custCard = UiKit.groupedCard(this, p);
         if (custom.isEmpty()) {
             custCard.addView(UiKit.settingsRow(this, p, "添加自定义镜像源",
                 "支持统一根地址或单独指定 Nix 二进制缓存地址",
@@ -113,7 +113,7 @@ public final class MirrorsActivity extends Activity {
 
         /* Extra binary caches (Attic / Cachix) */
         col.addView(UiKit.sectionHeader(this, p, "额外二进制缓存（Attic / Cachix）"));
-        LinearLayout extraCard = groupedCard();
+        LinearLayout extraCard = UiKit.groupedCard(this, p);
         List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
         if (extras.isEmpty()) {
             extraCard.addView(UiKit.settingsRow(this, p, "添加额外二进制缓存",
@@ -133,7 +133,7 @@ public final class MirrorsActivity extends Activity {
 
         /* Sync & HTTP headers */
         col.addView(UiKit.sectionHeader(this, p, "同步与请求头"));
-        LinearLayout optCard = groupedCard();
+        LinearLayout optCard = UiKit.groupedCard(this, p);
         Switch syncSw = new Switch(this);
         syncSw.setChecked(Distro.isSyncMirrorsEnabled(this));
         syncSw.setOnCheckedChangeListener((b, on) -> {
@@ -507,18 +507,6 @@ public final class MirrorsActivity extends Activity {
         Thread t = new Thread(() -> Distro.syncAllInstalled(app), "SyncMirrors");
         t.setDaemon(true);
         t.start();
-    }
-
-    private LinearLayout groupedCard() {
-        return groupedCard(this, p);
-    }
-
-    static LinearLayout groupedCard(Context ctx, UiKit.Palette p) {
-        LinearLayout card = new LinearLayout(ctx);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundRect(ctx, p.surface, 20f));
-        UiKit.clipRounded(card, UiKit.dp(ctx, 20));
-        return card;
     }
 
     private int dp(float v) { return UiKit.dp(this, v); }

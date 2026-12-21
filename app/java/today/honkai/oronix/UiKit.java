@@ -1,18 +1,24 @@
 package today.honkai.oronix;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Outline;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
+import android.text.Editable;
+import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -21,10 +27,14 @@ import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.function.IntConsumer;
 
 final class UiKit {
     static final class Palette {
@@ -142,11 +152,17 @@ final class UiKit {
         void onInsets(int left, int top, int right, int bottom);
     }
 
-    @SuppressWarnings("deprecation")
     static void applySystemBarInsets(View v, InsetsCallback cb) {
+        applySystemBarInsets(v, false, cb);
+    }
+
+    @SuppressWarnings("deprecation")
+    static void applySystemBarInsets(View v, boolean includeIme, InsetsCallback cb) {
         v.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
-                Insets ins = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                int mask = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+                if (includeIme) mask |= WindowInsets.Type.ime();
+                Insets ins = insets.getInsets(mask);
                 cb.onInsets(ins.left, ins.top, ins.right, ins.bottom);
             } else {
                 cb.onInsets(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
@@ -155,6 +171,23 @@ final class UiKit {
             return insets;
         });
         v.requestApplyInsets();
+    }
+
+    static String detectCutoutHint(Activity act) {
+        if (act == null || Build.VERSION.SDK_INT < 28 || act.getWindow() == null) return "";
+        WindowInsets wi = act.getWindow().getDecorView().getRootWindowInsets();
+        android.view.DisplayCutout dc = wi != null ? wi.getDisplayCutout() : null;
+        if (dc == null) return "";
+        float d = Math.max(0.5f, act.getResources().getDisplayMetrics().density);
+        String[] dirs = { "左", "上", "右", "下" };
+        int[] px = { dc.getSafeInsetLeft(), dc.getSafeInsetTop(), dc.getSafeInsetRight(), dc.getSafeInsetBottom() };
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 4; i++) {
+            if (px[i] <= 0) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(dirs[i]).append(' ').append((int) Math.ceil(px[i] / d)).append(" dp");
+        }
+        return sb.toString();
     }
 
     static int dp(Context ctx, float v) {
@@ -391,7 +424,20 @@ final class UiKit {
     }
 
     static LinearLayout.LayoutParams lpMatchWrap(int topDp, int bottomDp) {
-        return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        float d = Resources.getSystem().getDisplayMetrics().density;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Math.round(topDp * d);
+        lp.bottomMargin = Math.round(bottomDp * d);
+        return lp;
+    }
+
+    static LinearLayout.LayoutParams lpMatchWrap(Context ctx, int topDp, int bottomDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(ctx, topDp);
+        lp.bottomMargin = dp(ctx, bottomDp);
+        return lp;
     }
 
     static LinearLayout.LayoutParams lpWrap(Context ctx, int startDp, int topDp, int endDp, int bottomDp) {
@@ -475,5 +521,505 @@ final class UiKit {
     static void ellipsizeSingle(TextView tv) {
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
+    }
+
+    static LinearLayout groupedCard(Context ctx, Palette p) {
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(ctx, p.surface, 20f));
+        clipRounded(card, dp(ctx, 20));
+        return card;
+    }
+
+    static LinearLayout optionRow(Context ctx, Palette p, String title, String subtitle,
+                                  boolean selected, Runnable onClick) {
+        View trailing = null;
+        if (selected) {
+            ImageView chk = new ImageView(ctx);
+            chk.setImageResource(R.drawable.ic_check);
+            chk.setImageTintList(ColorStateList.valueOf(p.accent));
+            chk.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20)));
+            trailing = chk;
+        }
+        LinearLayout row = settingsRow(ctx, p, title, subtitle, trailing,
+            onClick != null ? v -> onClick.run() : null);
+        if (selected) {
+            row.setBackground(onClick != null
+                ? rippleRound(ctx, p.accentSoft, p.accentPressed, 0)
+                : roundRect(ctx, p.accentSoft, 0));
+        }
+        return row;
+    }
+
+    static final class InputField {
+        final LinearLayout root;
+        final TextView labelView;
+        final EditText edit;
+        final TextView errorView;
+        private final Context ctx;
+        private final Palette p;
+        private boolean hasError;
+
+        InputField(Context ctx, Palette p, String label, String hint, String value, boolean multiline) {
+            this.ctx = ctx;
+            this.p = p;
+            root = new LinearLayout(ctx);
+            root.setOrientation(LinearLayout.VERTICAL);
+
+            labelView = text(ctx, label != null ? label : "", 12.5f, p.textSecondary, SANS_MED);
+            labelView.setPadding(dp(ctx, 2), 0, dp(ctx, 2), dp(ctx, 6));
+            if (label == null || label.isEmpty()) labelView.setVisibility(View.GONE);
+            root.addView(labelView);
+
+            edit = new EditText(ctx);
+            edit.setTextColor(p.textPrimary);
+            edit.setHintTextColor(p.textTertiary);
+            edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            edit.setTypeface(SANS);
+            edit.setPadding(dp(ctx, 14), dp(ctx, 11), dp(ctx, 14), dp(ctx, 11));
+            edit.setMinimumHeight(dp(ctx, 44));
+            if (multiline) {
+                edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                edit.setSingleLine(false);
+                edit.setMinLines(3);
+                edit.setMaxLines(8);
+                edit.setGravity(Gravity.TOP | Gravity.START);
+            } else {
+                edit.setSingleLine(true);
+                edit.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            }
+            if (hint != null) edit.setHint(hint);
+            if (value != null) edit.setText(value);
+            updateStroke();
+            edit.setOnFocusChangeListener((v, focused) -> updateStroke());
+            edit.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+                @Override public void afterTextChanged(Editable s) {
+                    if (hasError) setError(null);
+                }
+            });
+            root.addView(edit, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            errorView = text(ctx, "", 12f, p.danger, SANS);
+            errorView.setPadding(dp(ctx, 2), dp(ctx, 5), dp(ctx, 2), 0);
+            errorView.setVisibility(View.GONE);
+            root.addView(errorView);
+        }
+
+        String getText() {
+            return edit.getText() != null ? edit.getText().toString() : "";
+        }
+
+        String getTrimmed() {
+            return getText().trim();
+        }
+
+        void setText(String v) {
+            edit.setText(v != null ? v : "");
+        }
+
+        void setError(String msg) {
+            boolean err = msg != null && !msg.isEmpty();
+            hasError = err;
+            errorView.setText(err ? msg : "");
+            errorView.setVisibility(err ? View.VISIBLE : View.GONE);
+            updateStroke();
+        }
+
+        void setEnabled(boolean enabled) {
+            edit.setEnabled(enabled);
+            edit.setAlpha(enabled ? 1f : 0.55f);
+        }
+
+        void setMonospace() {
+            edit.setTypeface(Typeface.MONOSPACE);
+            edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        }
+
+        private void updateStroke() {
+            int color = hasError ? p.danger : (edit.hasFocus() ? p.accent : p.stroke);
+            float widthDp = (hasError || edit.hasFocus()) ? 1.5f : 1f;
+            edit.setBackground(roundRectStroke(ctx, p.bg, color, widthDp, 12f));
+        }
+    }
+
+    static InputField inputField(Context ctx, Palette p, String label, String hint, String value, boolean multiline) {
+        return new InputField(ctx, p, label, hint, value, multiline);
+    }
+
+    static LinearLayout segmentedRow(Context ctx, Palette p, String title, String[] labels,
+                                     int selectedIdx, IntConsumer onSelect) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(ctx, 56));
+        row.setPadding(dp(ctx, 18), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10));
+
+        if (title != null && !title.isEmpty()) {
+            TextView tv = text(ctx, title, 15.5f, p.textPrimary, SANS_MED);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tlp.setMarginEnd(dp(ctx, 12));
+            row.addView(tv, tlp);
+        }
+
+        LinearLayout track = new LinearLayout(ctx);
+        track.setOrientation(LinearLayout.HORIZONTAL);
+        track.setGravity(Gravity.CENTER_VERTICAL);
+        track.setBackground(roundRectStroke(ctx, p.bg, p.stroke, 0.8f, 999f));
+        int pad = dp(ctx, 3);
+        track.setPadding(pad, pad, pad, pad);
+
+        if (labels != null) {
+            for (int i = 0; i < labels.length; i++) {
+                final int idx = i;
+                boolean sel = idx == selectedIdx;
+                TextView seg = text(ctx, labels[i], 12.5f,
+                    sel ? p.accentText : p.textSecondary, sel ? SANS_BOLD : SANS_MED);
+                seg.setSingleLine(true);
+                seg.setGravity(Gravity.CENTER);
+                seg.setMinimumHeight(dp(ctx, 30));
+                seg.setPadding(dp(ctx, 11), dp(ctx, 5), dp(ctx, 11), dp(ctx, 5));
+                seg.setBackground(sel
+                    ? rippleRound(ctx, p.accentSoft, p.accentPressed, 999f)
+                    : rippleRound(ctx, Color.TRANSPARENT, p.surfacePressed, 999f));
+                seg.setClickable(true);
+                seg.setFocusable(true);
+                seg.setOnClickListener(v -> {
+                    if (idx != selectedIdx && onSelect != null) onSelect.accept(idx);
+                });
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) slp.setMarginStart(dp(ctx, 2));
+                track.addView(seg, slp);
+            }
+        }
+        row.addView(track, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    static final class SubPage {
+        final LinearLayout root;
+        final FrameLayout topBar;
+        final ImageView backBtn;
+        final TextView collapsedTitle;
+        final LinearLayout rightActions;
+        final ScrollView scroll;
+        final LinearLayout scrollCol;
+        final TextView bigTitle;
+        final TextView bigSub;
+        final LinearLayout col;
+        final LinearLayout bottomBarWrap;
+        final LinearLayout bottomBar;
+
+        private final Activity act;
+        private final boolean allowWide;
+        private int insetLeft, insetTop, insetRight, insetBottom;
+
+        SubPage(Activity act, Palette p, String title, String subtitle, boolean allowWide) {
+            this.act = act;
+            this.allowWide = allowWide;
+
+            root = new LinearLayout(act);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setBackgroundColor(p.bg);
+
+            topBar = new FrameLayout(act);
+            topBar.setMinimumHeight(dp(act, 52));
+
+            backBtn = iconButton(act, p, R.drawable.ic_back, p.textPrimary, "返回");
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                dp(act, 40), dp(act, 40), Gravity.START | Gravity.CENTER_VERTICAL);
+            blp.setMarginStart(dp(act, 8));
+            backBtn.setOnClickListener(v -> act.finish());
+            topBar.addView(backBtn, blp);
+
+            collapsedTitle = text(act, title != null ? title : "", 17f, p.textPrimary, SANS_BOLD);
+            ellipsizeSingle(collapsedTitle);
+            collapsedTitle.setAlpha(0f);
+            FrameLayout.LayoutParams ctlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+            ctlp.setMarginStart(dp(act, 56));
+            ctlp.setMarginEnd(dp(act, 56));
+            topBar.addView(collapsedTitle, ctlp);
+
+            rightActions = new LinearLayout(act);
+            rightActions.setOrientation(LinearLayout.HORIZONTAL);
+            rightActions.setGravity(Gravity.CENTER_VERTICAL);
+            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.END | Gravity.CENTER_VERTICAL);
+            rlp.setMarginEnd(dp(act, 8));
+            topBar.addView(rightActions, rlp);
+
+            root.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            scroll = new ScrollView(act);
+            scroll.setClipToPadding(false);
+            scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
+            scrollCol = centeredColumn(act, allowWide);
+            bigTitle = text(act, "", 28f, p.textPrimary, SANS_BOLD);
+            scrollCol.addView(bigTitle);
+
+            bigSub = text(act, "", 13.5f, p.textSecondary, SANS);
+            bigSub.setPadding(dp(act, 2), 0, dp(act, 2), dp(act, 12));
+            scrollCol.addView(bigSub);
+
+            scroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+                float start = dp(act, 32), end = dp(act, 84);
+                float a = Math.max(0f, Math.min(1f, (sy - start) / (end - start)));
+                collapsedTitle.setAlpha(a);
+                float inv = 1f - a * 0.65f;
+                bigTitle.setAlpha(inv);
+                bigSub.setAlpha(inv);
+            });
+
+            col = new LinearLayout(act);
+            col.setOrientation(LinearLayout.VERTICAL);
+            scrollCol.addView(col, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            scroll.addView(scrollCol);
+            root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            bottomBarWrap = new LinearLayout(act);
+            bottomBarWrap.setOrientation(LinearLayout.VERTICAL);
+            bottomBarWrap.setBackgroundColor(p.navBg);
+            bottomBarWrap.setVisibility(View.GONE);
+            bottomBarWrap.addView(hairline(act, p, 0));
+
+            bottomBar = new LinearLayout(act);
+            bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+            bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+            bottomBarWrap.addView(bottomBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            root.addView(bottomBarWrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            setTitle(title);
+            setSubtitle(subtitle);
+            refreshHorizontalPadding();
+            act.setContentView(root);
+            applySystemBarInsets(root, true, this::updateInsets);
+        }
+
+        void setTitle(String title) {
+            String t = title != null ? title : "";
+            collapsedTitle.setText(t);
+            bigTitle.setText(t);
+        }
+
+        void setSubtitle(String subtitle) {
+            boolean has = subtitle != null && !subtitle.isEmpty();
+            bigSub.setText(has ? subtitle : "");
+            bigSub.setVisibility(has ? View.VISIBLE : View.GONE);
+            bigTitle.setPadding(dp(act, 2), dp(act, 8), dp(act, 2), dp(act, has ? 2 : 12));
+        }
+
+        void setBottomBarVisible(boolean visible) {
+            bottomBarWrap.setVisibility(visible ? View.VISIBLE : View.GONE);
+            applyCachedInsets();
+        }
+
+        void refreshHorizontalPadding() {
+            int swPx = act.getResources().getDisplayMetrics().widthPixels;
+            int availPx = Math.max(0, swPx - insetLeft - insetRight);
+            int maxPx = maxContentWidthPx(act, allowWide);
+            int side = dp(act, 16) + Math.max(0, (availPx - maxPx) / 2);
+            scrollCol.setPadding(side, 0, side, dp(act, 24));
+            bottomBar.setPadding(side, dp(act, 10), side, dp(act, 10));
+        }
+
+        private void updateInsets(int l, int t, int r, int b) {
+            insetLeft = l;
+            insetTop = t;
+            insetRight = r;
+            insetBottom = b;
+            applyCachedInsets();
+            refreshHorizontalPadding();
+        }
+
+        private void applyCachedInsets() {
+            topBar.setPadding(insetLeft, insetTop + dp(act, 4), insetRight, dp(act, 4));
+            boolean hasBottom = bottomBarWrap.getVisibility() == View.VISIBLE;
+            if (hasBottom) {
+                scroll.setPadding(insetLeft, 0, insetRight, dp(act, 12));
+                bottomBarWrap.setPadding(insetLeft, 0, insetRight, insetBottom);
+            } else {
+                scroll.setPadding(insetLeft, 0, insetRight, insetBottom + dp(act, 12));
+                bottomBarWrap.setPadding(insetLeft, 0, insetRight, 0);
+            }
+        }
+    }
+
+    static SubPage subPageScaffold(Activity act, Palette p, String title, String subtitle, boolean allowWide) {
+        return new SubPage(act, p, title, subtitle, allowWide);
+    }
+
+    static ScrollView cappedScrollView(Context ctx, float maxScreenFraction) {
+        return new ScrollView(ctx) {
+            @Override protected void onMeasure(int wSpec, int hSpec) {
+                int maxH = Math.round(ctx.getResources().getDisplayMetrics().heightPixels * maxScreenFraction);
+                int mode = MeasureSpec.getMode(hSpec);
+                int size = MeasureSpec.getSize(hSpec);
+                int cap = (mode == MeasureSpec.UNSPECIFIED) ? maxH : Math.min(size, maxH);
+                super.onMeasure(wSpec, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST));
+            }
+        };
+    }
+
+    static final class StyledDialog {
+        final Dialog dialog;
+        final LinearLayout card;
+        final TextView titleView;
+        final LinearLayout bodyHost;
+        final LinearLayout actionsRow;
+
+        StyledDialog(Activity act, Palette p, String title, View body) {
+            dialog = new Dialog(act, p.dark ? R.style.Theme_Oronix_Dialog_Dark : R.style.Theme_Oronix_Dialog_Light);
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+            card = new LinearLayout(act);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(roundRect(act, p.surface, 22f));
+            clipRounded(card, dp(act, 22));
+            card.setPadding(dp(act, 20), dp(act, 20), dp(act, 20), dp(act, 16));
+
+            titleView = text(act, "", 18f, p.textPrimary, SANS_BOLD);
+            titleView.setPadding(dp(act, 2), 0, dp(act, 2), dp(act, 10));
+            card.addView(titleView);
+            setTitle(title);
+
+            bodyHost = new LinearLayout(act);
+            bodyHost.setOrientation(LinearLayout.VERTICAL);
+            if (body != null) {
+                bodyHost.addView(body, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            card.addView(bodyHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            actionsRow = new LinearLayout(act);
+            actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+            actionsRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            actionsRow.setVisibility(View.GONE);
+            card.addView(actionsRow, lpMatchWrap(act, 16, 0));
+
+            dialog.setContentView(card);
+            Window w = dialog.getWindow();
+            if (w != null) {
+                w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                int sw = act.getResources().getDisplayMetrics().widthPixels;
+                int targetW = Math.min(dp(act, 460), Math.max(dp(act, 280), sw - dp(act, 48)));
+                w.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+        }
+
+        void setTitle(String title) {
+            boolean has = title != null && !title.isEmpty();
+            titleView.setText(has ? title : "");
+            titleView.setVisibility(has ? View.VISIBLE : View.GONE);
+        }
+
+        LinearLayout addAction(String label, int bg, int fg, int ripple, Runnable onClick) {
+            Context ctx = card.getContext();
+            LinearLayout btn = tonalButton(ctx, label, 0, bg, fg, ripple);
+            btn.setOnClickListener(v -> {
+                if (onClick != null) onClick.run();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (actionsRow.getChildCount() > 0) lp.setMarginStart(dp(ctx, 8));
+            actionsRow.addView(btn, lp);
+            actionsRow.setVisibility(View.VISIBLE);
+            return btn;
+        }
+
+        void show() { dialog.show(); }
+        void dismiss() { if (dialog.isShowing()) dialog.dismiss(); }
+        boolean isShowing() { return dialog.isShowing(); }
+    }
+
+    static StyledDialog styledDialog(Activity act, Palette p, String title, View body) {
+        return new StyledDialog(act, p, title, body);
+    }
+
+    /** Shows a styled confirmation dialog (or single-button alert when {@code onConfirm == null}). */
+    static StyledDialog styledConfirmDialog(Activity act, Palette p, String title, String message,
+                                            String confirmLabel, boolean danger, Runnable onConfirm) {
+        TextView msgTv = text(act, message != null ? message : "", 14f, p.textSecondary, SANS);
+        msgTv.setLineSpacing(dp(act, 3), 1f);
+        msgTv.setPadding(dp(act, 2), 0, dp(act, 2), 0);
+        StyledDialog sd = styledDialog(act, p, title, msgTv);
+        if (onConfirm != null) {
+            sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+            sd.addAction(confirmLabel != null ? confirmLabel : "确定",
+                danger ? p.dangerSoft : p.accentSoft,
+                danger ? p.danger : p.accentText,
+                danger ? p.surfacePressed : p.accentPressed,
+                () -> {
+                    sd.dismiss();
+                    onConfirm.run();
+                });
+        } else {
+            sd.addAction(confirmLabel != null ? confirmLabel : "确定",
+                p.accentSoft, p.accentText, p.accentPressed, sd::dismiss);
+        }
+        sd.show();
+        return sd;
+    }
+
+    static final class ProgressDialog {
+        final StyledDialog styled;
+        final TextView messageView;
+        final ProgressBar progressBar;
+
+        ProgressDialog(StyledDialog styled, TextView messageView, ProgressBar progressBar) {
+            this.styled = styled;
+            this.messageView = messageView;
+            this.progressBar = progressBar;
+        }
+
+        void update(String text, int percent) {
+            if (text != null) messageView.setText(text);
+            progressBar.setIndeterminate(percent <= 0);
+            if (percent > 0) progressBar.setProgress(Math.min(100, percent));
+        }
+
+        void dismiss() { styled.dismiss(); }
+        boolean isShowing() { return styled.isShowing(); }
+    }
+
+    static ProgressDialog styledProgressDialog(Activity act, Palette p, String title,
+                                               String initialMessage, Runnable onCancel) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(act, 2), 0, dp(act, 2), dp(act, 4));
+        TextView msg = text(act, initialMessage != null ? initialMessage : "准备中...", 13.5f, p.textSecondary, SANS);
+        msg.setLineSpacing(dp(act, 2), 1f);
+        box.addView(msg);
+
+        ProgressBar pb = new ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setIndeterminate(true);
+        ColorStateList accentTint = ColorStateList.valueOf(p.accent);
+        pb.setProgressTintList(accentTint);
+        pb.setIndeterminateTintList(accentTint);
+        box.addView(pb, lpMatchWrap(act, 14, 0));
+
+        StyledDialog sd = styledDialog(act, p, title, box);
+        sd.dialog.setCancelable(false);
+        if (onCancel != null) {
+            sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, onCancel);
+        }
+        sd.show();
+        return new ProgressDialog(sd, msg, pb);
     }
 }

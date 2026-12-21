@@ -741,6 +741,44 @@ public final class DesktopLogicTest {
         check("运行中 · 2 个实例 · 3 个窗口 · 1 个终端 · 2 个后台进程".equals(
             DesktopLogic.formatConnectionStatusSubtitle(2, 3, 1, 2)), "conn status itemized");
 
+        /* 24. Structured bind mounts, proxy spec, and VK_DRIVER_FILES validation */
+        java.util.List<DesktopLogic.BindEntry> binds = DesktopLogic.parseBindEntries(
+            "# comment\n\n/storage/emulated/0:/mnt/sdcard\n/system/fonts:/usr/share/fonts/android\nbadline\n/a:relative\n");
+        check(binds.size() == 2, "parsed 2 valid bind entries: " + binds.size());
+        check("/storage/emulated/0".equals(binds.get(0).host) && "/mnt/sdcard".equals(binds.get(0).guest), "bind 0");
+        check("/system/fonts".equals(binds.get(1).host) && "/usr/share/fonts/android".equals(binds.get(1).guest), "bind 1");
+        check("/storage/emulated/0:/mnt/sdcard\n/system/fonts:/usr/share/fonts/android".equals(
+            DesktopLogic.formatBindEntries(binds)), "format binds");
+        check(DesktopLogic.containsBind(binds, "/storage/emulated/0/", "/mnt/sdcard/"), "containsBind ignores trailing slash");
+        check(!DesktopLogic.containsBind(binds, "/storage/emulated/0/Download", "/mnt/downloads"), "containsBind false");
+        check(DesktopLogic.validateBindPair("/storage/emulated/0/Download", "/mnt/downloads") == null, "valid bind pair");
+        check(DesktopLogic.validateBindPair("", "/mnt/a") != null, "empty host rejected");
+        check(DesktopLogic.validateBindPair("relative", "/mnt/a") != null, "relative host rejected");
+        check(DesktopLogic.validateBindPair("/a:b", "/mnt/a") != null, "colon in host rejected");
+        check(DesktopLogic.validateBindPair("/a", "mnt/a") != null, "relative guest rejected");
+        check(DesktopLogic.validateBindPair("/a", "/") != null, "root guest rejected");
+
+        check("".equals(DesktopLogic.normalizeProxySpec("")) && "".equals(DesktopLogic.normalizeProxySpec("   ")), "empty proxy");
+        check("127.0.0.1:7890".equals(DesktopLogic.normalizeProxySpec(" 127.0.0.1:7890 ")), "bare host:port proxy");
+        check("http://127.0.0.1:7890".equals(DesktopLogic.normalizeProxySpec("HTTP://127.0.0.1:7890/")), "http scheme normalized");
+        check("https://proxy.local:8443".equals(DesktopLogic.normalizeProxySpec("https://proxy.local:8443")), "https proxy");
+        check("[::1]:7890".equals(DesktopLogic.normalizeProxySpec("[::1]:7890")), "ipv6 proxy");
+        check(DesktopLogic.normalizeProxySpec("127.0.0.1") == null, "missing port rejected");
+        check(DesktopLogic.normalizeProxySpec("127.0.0.1:0") == null && DesktopLogic.normalizeProxySpec("127.0.0.1:70000") == null,
+            "out-of-range port rejected");
+        check(DesktopLogic.normalizeProxySpec("socks5://127.0.0.1:1080") == null, "unsupported scheme rejected");
+        check(DesktopLogic.normalizeProxySpec("127.0.0.1:7890/path") == null, "path in proxy rejected");
+        check(DesktopLogic.normalizeProxySpec("127.0.0.1:7890 bad") == null, "space in proxy rejected");
+
+        check("".equals(DesktopLogic.normalizeVkIcdSpec("  ")), "empty vk icd");
+        check("/opt/turnip/freedreno_icd.aarch64.json".equals(
+            DesktopLogic.normalizeVkIcdSpec(" /opt/turnip/freedreno_icd.aarch64.json ")), "valid single vk icd");
+        check("/a/x.json:/b/y.json".equals(DesktopLogic.normalizeVkIcdSpec("/a/x.json:/b/y.json")), "valid multi vk icd");
+        check(DesktopLogic.normalizeVkIcdSpec("relative/icd.json") == null, "relative vk icd rejected");
+        check(DesktopLogic.normalizeVkIcdSpec("/dir/") == null && DesktopLogic.normalizeVkIcdSpec("/") == null, "dir vk icd rejected");
+        check(DesktopLogic.normalizeVkIcdSpec("/a/x.json::/b/y.json") == null, "empty colon segment rejected");
+        check(DesktopLogic.normalizeVkIcdSpec("/a/my icd.json") == null, "space in vk icd rejected");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 
