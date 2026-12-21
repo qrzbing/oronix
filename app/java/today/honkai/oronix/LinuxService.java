@@ -16,9 +16,11 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.system.Os;
 import android.util.Log;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -726,28 +728,58 @@ public final class LinuxService extends Service {
         List<String[]> cands = new ArrayList<>();
         synchronized (SESSIONS) {
             for (InstanceSession s : SESSIONS.values()) {
-                cands.add(new String[] {
-                    s.id,
-                    s.rtDir != null ? s.rtDir.getAbsolutePath() : null,
-                    s.rootfs
-                });
+                List<String> prefixes = new ArrayList<>(4);
+                addPathPrefix(prefixes, s.rtDir != null ? s.rtDir.getAbsolutePath() : null);
+                addPathPrefix(prefixes, s.rootfs);
+                if (!prefixes.isEmpty()) {
+                    String[] entry = new String[1 + prefixes.size()];
+                    entry[0] = s.id;
+                    for (int i = 0; i < prefixes.size(); i++) entry[1 + i] = prefixes.get(i);
+                    cands.add(entry);
+                }
             }
         }
         if (cands.isEmpty()) return "";
+
+        /* lkernel unmaps initial argv during userspace execve, so check cmdline, cwd, maps, and fds. */
         byte[] raw = readProcCmdline(pid);
-        if (raw == null) return "";
-        List<String> tokens = new ArrayList<>();
-        int start = 0;
-        for (int i = 0; i <= raw.length; i++) {
-            if (i == raw.length || raw[i] == 0) {
-                if (i > start) tokens.add(new String(raw, start, i - start, StandardCharsets.UTF_8));
-                start = i + 1;
+        if (raw != null) {
+            int start = 0;
+            for (int i = 0; i <= raw.length; i++) {
+                if (i == raw.length || raw[i] == 0) {
+                    if (i > start) {
+                        String tok = new String(raw, start, i - start, StandardCharsets.UTF_8);
+                        String hit = matchCandidatePath(cands, tok, true);
+                        if (!hit.isEmpty()) return hit;
+                    }
+                    start = i + 1;
+                }
             }
         }
-        if (tokens.isEmpty()) return "";
-        for (String[] cand : cands) {
-            if (cmdlineMatchesPath(tokens, cand[1]) || cmdlineMatchesPath(tokens, cand[2])) {
-                return cand[0];
+        try {
+            String cwd = Os.readlink("/proc/" + pid + "/cwd");
+            String hit = matchCandidatePath(cands, cwd, false);
+            if (!hit.isEmpty()) return hit;
+        } catch (Throwable ignored) {}
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream("/proc/" + pid + "/maps"), StandardCharsets.UTF_8), 8192)) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                int sl = line.indexOf('/');
+                if (sl < 0) continue;
+                String hit = matchCandidatePath(cands, line.substring(sl), false);
+                if (!hit.isEmpty()) return hit;
+            }
+        } catch (Throwable ignored) {}
+        File fdDir = new File("/proc/" + pid + "/fd");
+        File[] fds = fdDir.listFiles();
+        if (fds != null) {
+            for (File f : fds) {
+                try {
+                    String target = Os.readlink(f.getPath());
+                    String hit = matchCandidatePath(cands, target, false);
+                    if (!hit.isEmpty()) return hit;
+                } catch (Throwable ignored) {}
             }
         }
         return "";
@@ -768,27 +800,31 @@ public final class LinuxService extends Service {
         }
     }
 
-    private static boolean cmdlineMatchesPath(List<String> tokens, String rawPath) {
-        if (rawPath == null || rawPath.isEmpty()) return false;
+    private static void addPathPrefix(List<String> out, String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) return;
         String p1 = trimTrailingSlash(rawPath);
-        String p2 = null;
+        if (p1.length() > 1 && !out.contains(p1)) out.add(p1);
         try {
             String canon = trimTrailingSlash(new File(rawPath).getCanonicalPath());
-            if (!canon.equals(p1)) p2 = canon;
+            if (canon.length() > 1 && !out.contains(canon)) out.add(canon);
         } catch (Throwable ignored) {}
-        for (String tok : tokens) {
-            if (matchesPathBoundary(tok, p1) || (p2 != null && matchesPathBoundary(tok, p2))) {
-                return true;
-            }
-        }
-        return false;
     }
 
-    private static boolean matchesPathBoundary(String tok, String prefix) {
+    private static String matchCandidatePath(List<String[]> cands, String path, boolean allowColon) {
+        if (path == null || path.isEmpty()) return "";
+        for (String[] cand : cands) {
+            for (int i = 1; i < cand.length; i++) {
+                if (matchesPathBoundary(path, cand[i], allowColon)) return cand[0];
+            }
+        }
+        return "";
+    }
+
+    private static boolean matchesPathBoundary(String tok, String prefix, boolean allowColon) {
         if (prefix == null || prefix.length() <= 1 || !tok.startsWith(prefix)) return false;
         if (tok.length() == prefix.length()) return true;
         char next = tok.charAt(prefix.length());
-        return next == '/' || next == ':';
+        return next == '/' || (allowColon && next == ':');
     }
 
     private static String trimTrailingSlash(String p) {

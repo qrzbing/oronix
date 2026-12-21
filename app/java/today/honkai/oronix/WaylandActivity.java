@@ -3,6 +3,7 @@ package today.honkai.oronix;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.BroadcastReceiver;
+import android.content.ClipDescription;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -424,7 +425,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private WaylandInputConnection activeIc;
     private int winId = -1;
     private boolean dragActive = false;
+    private boolean dragEnteredSent = false;
     private boolean dragDropDispatched = false;
+    private ClipDescription dragDesc = null;
     private boolean closedByServer = false;
     private boolean hasBeenResumed = false;
     private boolean handoffPending = false;
@@ -874,11 +877,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             vsyncScheduled = false;
         }
         if (handoffPending) WaylandServer.cancelHandoff(this);
-        if (dragActive && !dragDropDispatched && winId > 0) {
+        if (dragEnteredSent && !dragDropDispatched && winId > 0) {
             DndBridge.onDragExited(winId);
         }
         dragActive = false;
+        dragEnteredSent = false;
         dragDropDispatched = false;
+        dragDesc = null;
         if (winId > 0) {
             WaylandServer.unregisterActivity(winId, this);
             if (!closedByServer && isFinishing()) WaylandServer.requestClose(winId);
@@ -2142,34 +2147,44 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         switch (ev.getAction()) {
             case DragEvent.ACTION_DRAG_STARTED:
                 dragActive = false;
+                dragEnteredSent = false;
                 dragDropDispatched = false;
-                return winId > 0 && DndBridge.onDragStarted(ev.getClipDescription());
+                dragDesc = ev.getClipDescription();
+                return winId > 0 && DndBridge.onDragStarted(dragDesc);
             case DragEvent.ACTION_DRAG_ENTERED: {
                 if (winId <= 0) return false;
                 int now = (int) SystemClock.uptimeMillis();
                 cancelEmuTouch(now);
                 cancelStylus(now);
+                if (ev.getClipDescription() != null) dragDesc = ev.getClipDescription();
                 dragActive = true;
+                dragEnteredSent = false;
                 dragDropDispatched = false;
                 setDropHighlight(true);
-                DndBridge.onDragEntered(winId, ev.getX(), ev.getY(), ev.getClipDescription());
+                /* Defer Wayland enter to the first ACTION_DRAG_LOCATION because ACTION_DRAG_ENTERED reports (0, 0). */
                 return true;
             }
             case DragEvent.ACTION_DRAG_LOCATION:
                 if (dragActive && winId > 0) {
-                    DndBridge.onDragLocation(winId, (int) SystemClock.uptimeMillis(), ev.getX(), ev.getY());
+                    if (!dragEnteredSent) {
+                        dragEnteredSent = true;
+                        DndBridge.onDragEntered(winId, ev.getX(), ev.getY(), dragDesc);
+                    } else {
+                        DndBridge.onDragLocation(winId, (int) SystemClock.uptimeMillis(), ev.getX(), ev.getY());
+                    }
                 }
                 return true;
             case DragEvent.ACTION_DRAG_EXITED:
                 setDropHighlight(false);
-                if (dragActive) {
-                    dragActive = false;
-                    if (winId > 0) DndBridge.onDragExited(winId);
-                }
+                if (dragEnteredSent && winId > 0) DndBridge.onDragExited(winId);
+                dragActive = false;
+                dragEnteredSent = false;
                 return true;
             case DragEvent.ACTION_DROP: {
                 setDropHighlight(false);
                 dragActive = false;
+                dragEnteredSent = false;
+                dragDesc = null;
                 if (winId <= 0 || sv == null) return false;
                 boolean accepted = DndBridge.onDrop(this, winId, ev.getX(), ev.getY(),
                     sv.getWidth(), sv.getHeight(), ev);
@@ -2179,11 +2194,13 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             case DragEvent.ACTION_DRAG_ENDED:
                 setDropHighlight(false);
                 /* Android sends ACTION_DRAG_ENDED immediately after ACTION_DROP; keep the Wayland offer alive while staging. */
-                if (dragActive && !dragDropDispatched && winId > 0) {
+                if (dragEnteredSent && !dragDropDispatched && winId > 0) {
                     DndBridge.onDragExited(winId);
                 }
                 dragActive = false;
+                dragEnteredSent = false;
                 dragDropDispatched = false;
+                dragDesc = null;
                 return true;
             default:
                 return false;
