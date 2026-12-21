@@ -257,7 +257,7 @@ public final class TurnipActivity extends Activity {
 
         /* Current status & local actions */
         col.addView(UiKit.sectionHeader(this, p, "当前状态"));
-        LinearLayout statusCard = MirrorsActivity.groupedCard(this, p);
+        LinearLayout statusCard = UiKit.groupedCard(this, p);
         addStatusRow(statusCard, inst, hasFile, summary, meta, blockedErr);
 
         Release latest = releases.isEmpty() ? null : releases.get(0);
@@ -406,7 +406,7 @@ public final class TurnipActivity extends Activity {
         col.addView(hdr, hlp);
 
         if (!isArm64) {
-            LinearLayout card = MirrorsActivity.groupedCard(this, p);
+            LinearLayout card = UiKit.groupedCard(this, p);
             card.addView(UiKit.settingsRow(this, p, "当前架构不支持 Turnip",
                 "设备 ABI 为 " + Distro.deviceAbi() + "，Turnip 仅支持 arm64-v8a 高通 Adreno 设备。",
                 null, null));
@@ -415,7 +415,7 @@ public final class TurnipActivity extends Activity {
         }
 
         if (releases.isEmpty()) {
-            LinearLayout card = MirrorsActivity.groupedCard(this, p);
+            LinearLayout card = UiKit.groupedCard(this, p);
             if (loading) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -474,7 +474,7 @@ public final class TurnipActivity extends Activity {
             Release latest = releases.get(0);
             String latestLbl = "最新 · " + latest.tag + (latest.date.isEmpty() ? "" : ("（" + latest.date + "）"));
             col.addView(miniHeader(latestLbl, 4));
-            LinearLayout latestCard = MirrorsActivity.groupedCard(this, p);
+            LinearLayout latestCard = UiKit.groupedCard(this, p);
             for (int i = 0; i < latest.assets.size(); i++) {
                 if (i > 0) latestCard.addView(UiKit.hairline(this, p, 18));
                 Asset a = latest.assets.get(i);
@@ -487,7 +487,7 @@ public final class TurnipActivity extends Activity {
 
             if (releases.size() > 1) {
                 col.addView(miniHeader("历史版本", 14));
-                LinearLayout histCard = MirrorsActivity.groupedCard(this, p);
+                LinearLayout histCard = UiKit.groupedCard(this, p);
                 for (int i = 1; i < releases.size(); i++) {
                     if (i > 1) histCard.addView(UiKit.hairline(this, p, 18));
                     Release r = releases.get(i);
@@ -502,7 +502,7 @@ public final class TurnipActivity extends Activity {
             }
         } else {
             col.addView(miniHeader(selectedVariant + " · " + MirrorLogic.turnipVariantDesc(selectedVariant), 4));
-            LinearLayout listCard = MirrorsActivity.groupedCard(this, p);
+            LinearLayout listCard = UiKit.groupedCard(this, p);
             int shown = 0;
             for (int i = 0; i < releases.size(); i++) {
                 Release r = releases.get(i);

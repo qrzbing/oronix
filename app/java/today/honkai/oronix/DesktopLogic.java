@@ -1061,6 +1061,127 @@ final class DesktopLogic {
         return false;
     }
 
+    static final class BindEntry {
+        final String host;
+        final String guest;
+
+        BindEntry(String host, String guest) {
+            this.host = host;
+            this.guest = guest;
+        }
+    }
+
+    static java.util.List<BindEntry> parseBindEntries(String raw) {
+        java.util.List<BindEntry> out = new java.util.ArrayList<>();
+        if (raw == null || raw.isEmpty()) return out;
+        for (String line : raw.split("\\r?\\n")) {
+            String s = line.trim();
+            if (s.isEmpty() || s.startsWith("#")) continue;
+            int c = s.indexOf(':');
+            if (c <= 0 || c >= s.length() - 1) continue;
+            String host = s.substring(0, c).trim();
+            String guest = s.substring(c + 1).trim();
+            if (host.isEmpty() || !guest.startsWith("/")) continue;
+            out.add(new BindEntry(host, guest));
+        }
+        return out;
+    }
+
+    static String formatBindEntries(java.util.List<BindEntry> entries) {
+        if (entries == null || entries.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (BindEntry e : entries) {
+            if (e == null || e.host == null || e.guest == null) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(e.host).append(':').append(e.guest);
+        }
+        return sb.toString();
+    }
+
+    static String validateBindPair(String hostRaw, String guestRaw) {
+        String host = hostRaw != null ? hostRaw.trim() : "";
+        String guest = guestRaw != null ? guestRaw.trim() : "";
+        if (host.isEmpty()) return "请输入宿主机路径";
+        if (!host.startsWith("/")) return "宿主机路径必须以 / 开头";
+        if (host.indexOf(':') >= 0 || host.indexOf('\n') >= 0 || host.indexOf('\r') >= 0 || host.indexOf('\0') >= 0) {
+            return "宿主机路径不能包含冒号或换行";
+        }
+        if (guest.isEmpty()) return "请输入容器路径";
+        if (!guest.startsWith("/")) return "容器路径必须以 / 开头";
+        if ("/".equals(stripTrailingSlash(guest))) return "容器路径不能为根目录 /";
+        if (guest.indexOf(':') >= 0 || guest.indexOf('\n') >= 0 || guest.indexOf('\r') >= 0 || guest.indexOf('\0') >= 0) {
+            return "容器路径不能包含冒号或换行";
+        }
+        return null;
+    }
+
+    static boolean containsBind(java.util.List<BindEntry> entries, String host, String guest) {
+        if (entries == null || host == null || guest == null) return false;
+        String nh = stripTrailingSlash(host.trim());
+        String ng = stripTrailingSlash(guest.trim());
+        for (BindEntry e : entries) {
+            if (e != null && stripTrailingSlash(e.host).equals(nh) && stripTrailingSlash(e.guest).equals(ng)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Normalizes an HTTP proxy spec (host:port or http(s)://host:port). Returns "" if empty, null if invalid. */
+    static String normalizeProxySpec(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '"' || c == '\'' || c == '#') return null;
+        }
+        String scheme = "";
+        String rest = s;
+        int sep = s.indexOf("://");
+        if (sep >= 0) {
+            scheme = s.substring(0, sep + 3).toLowerCase(Locale.US);
+            if (!"http://".equals(scheme) && !"https://".equals(scheme)) return null;
+            rest = s.substring(sep + 3);
+        }
+        while (rest.endsWith("/")) rest = rest.substring(0, rest.length() - 1);
+        if (rest.isEmpty() || rest.indexOf('/') >= 0 || rest.indexOf('?') >= 0) return null;
+        int colon = rest.lastIndexOf(':');
+        if (colon <= 0 || colon >= rest.length() - 1) return null;
+        String host = rest.substring(0, colon);
+        String portStr = rest.substring(colon + 1);
+        if (host.isEmpty()) return null;
+        if (host.startsWith("[")) {
+            if (!host.endsWith("]") || host.length() <= 2) return null;
+        } else if (host.indexOf(':') >= 0) {
+            return null;
+        }
+        int port;
+        try {
+            port = Integer.parseInt(portStr);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (port < 1 || port > 65535) return null;
+        return scheme + host + ":" + port;
+    }
+
+    /** Validates a guest VK_DRIVER_FILES path (or colon-separated paths). Returns "" if empty, null if invalid. */
+    static String normalizeVkIcdSpec(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return null;
+        }
+        String[] parts = s.split(":", -1);
+        for (String part : parts) {
+            if (part.isEmpty() || !part.startsWith("/") || "/".equals(part) || part.endsWith("/")) return null;
+        }
+        return s;
+    }
+
     private static String stripTrailingSlash(String path) {
         if (path == null) return "";
         int end = path.length();
