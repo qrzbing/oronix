@@ -621,6 +621,11 @@ public final class MainActivity extends Activity {
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK))));
 
         /* Phase 2 slot: 安装模板（TemplatesActivity）与 SSH 密钥（SshKeysActivity）入口放于此处 */
+        defCard.addView(UiKit.hairline(this, p, 18));
+        int tplCount = TemplateStore.listAll(this).size();
+        defCard.addView(UiKit.settingsRow(this, p, "安装模板",
+            "共 " + tplCount + " 个模板（新建实例预设、批量安装与只读远程同步）",
+            UiKit.chevron(this, p), v -> startActivity(new Intent(this, TemplatesActivity.class))));
         col.addView(defCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 3. Mirrors, Sources & Storage */

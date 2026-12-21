@@ -244,8 +244,23 @@ public final class NixStoreLogicTest {
         check(merged.size() == 2, "merged drops gone and keeps external");
         check(merged.get(0).isManaged() && merged.get(0).attr.equals("hello") && merged.get(0).profileKey.equals("hello-1"),
             "reconciles managed entry by storePath when profileKey differs");
-        check(!merged.get(1).isManaged() && merged.get(1).profileKey.equals("kitty"),
-            "appends external manifest entry");
+        check(!merged.get(1).isManaged() && merged.get(1).profileKey.equals("kitty")
+            && merged.get(1).manifestAttrPath.equals("kitty"),
+            "appends external manifest entry and preserves stripped attrPath");
+
+        Map<String, NixStoreLogic.ProfileElem> mfCli = NixStoreLogic.parseManifestJson(
+            "{\"elements\":{\"dolphin\":{\"active\":true,\"attrPath\":\"legacyPackages.aarch64-linux.kdePackages.dolphin\","
+            + "\"originalUrl\":\"flake:nixpkgs\",\"storePaths\":[\"/nix/store/11111111111111111111111111111111-dolphin-25.0\"]},"
+            + "\"raw\":{\"active\":true,\"storePaths\":[\"/nix/store/22222222222222222222222222222222-raw-1.0\"]}},\"version\":3}");
+        List<NixStoreLogic.InstalledPkg> mergedCli = NixStoreLogic.mergeInstalled(Collections.emptyList(), mfCli);
+        check(mergedCli.size() == 2
+            && "kdePackages.dolphin".equals(mergedCli.get(0).attr)
+            && "kdePackages.dolphin".equals(mergedCli.get(0).manifestAttrPath)
+            && "flake:nixpkgs".equals(mergedCli.get(0).manifestUrl)
+            && "dolphin".equals(mergedCli.get(0).profileKey)
+            && "raw".equals(mergedCli.get(1).attr)
+            && mergedCli.get(1).manifestAttrPath.isEmpty(),
+            "mergeInstalled preserves stripped attrPath & url for CLI-installed pkgs");
 
         /* 8. Custom flake / NUR sources, flat/search index trimming, flake metadata & extra-substituters */
         check(dryCmd.contains("--option extra-substituters ''"), "stage-1 dry-run isolates primary mirror from extra-substituters");

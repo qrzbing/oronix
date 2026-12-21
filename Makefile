@@ -42,14 +42,17 @@ test: lkernel
 			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
 			app/java/today/honkai/oronix/DndLogic.java \
 			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/NixStoreLogic.java \
+			app/java/today/honkai/oronix/TemplateLogic.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
 			app/test/DndLogicTest.java \
-			app/test/MirrorLogicTest.java app/test/NixStoreLogicTest.java && \
+			app/test/MirrorLogicTest.java app/test/NixStoreLogicTest.java \
+			app/test/TemplateLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest; \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TemplateLogicTest; \
 	fi
 
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_SRCS) app/jni/wlbridge_priv.h app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c

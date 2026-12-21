@@ -32,6 +32,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -46,11 +48,13 @@ public final class InstanceDetailActivity extends Activity {
     private static final int FILTER_TERM = 2;
     private static final int REQ_IMPORT_TURNIP = 304;
     private static final int REQ_STORAGE = 305;
+    private static final int REQ_EXPORT_TEMPLATE = 306;
 
     private UiKit.Palette p;
     private String instanceId;
     private int lastCols = 1;
     private boolean pendingStorageCheck;
+    private TemplateLogic.TemplateSpec pendingExportTemplate;
     private int filterMode = FILTER_ALL;
     private boolean showHidden = false;
     private String searchQuery = "";
@@ -628,17 +632,24 @@ public final class InstanceDetailActivity extends Activity {
         if (inst == null) return;
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, "打开终端");
-        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) pm.getMenu().add(0, 6, 1, "软件包商店");
-        pm.getMenu().add(0, 9, 2, "更新/修复图形底座");
-        pm.getMenu().add(0, 8, 3, "编辑配置文件");
-        pm.getMenu().add(0, 2, 4, "查看日志");
-        pm.getMenu().add(0, 3, 5, "快捷方式权限设置");
-        pm.getMenu().add(0, 4, 6, "重置实例");
-        pm.getMenu().add(0, 5, 7, "删除实例");
+        boolean hasNix = new File(inst.rootfsDir(), "usr/bin/nix").exists();
+        if (hasNix) {
+            pm.getMenu().add(0, 6, 1, "软件包商店");
+            pm.getMenu().add(0, 10, 2, "应用安装模板");
+            pm.getMenu().add(0, 11, 3, "导出为模板");
+        }
+        pm.getMenu().add(0, 9, 4, "更新/修复图形底座");
+        pm.getMenu().add(0, 8, 5, "编辑配置文件");
+        pm.getMenu().add(0, 2, 6, "查看日志");
+        pm.getMenu().add(0, 3, 7, "快捷方式权限设置");
+        pm.getMenu().add(0, 4, 8, "重置实例");
+        pm.getMenu().add(0, 5, 9, "删除实例");
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
             else if (id == 6) StoreActivity.open(this, inst.id);
+            else if (id == 10) showApplyTemplateDialog(inst);
+            else if (id == 11) showExportTemplateDialog(inst);
             else if (id == 9) installRuntimeBase(inst);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
             else if (id == 2) {
@@ -990,6 +1001,40 @@ public final class InstanceDetailActivity extends Activity {
         cblp.topMargin = dp(8);
         box.addView(cfgBtn, cblp);
 
+        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
+            LinearLayout tplRow = new LinearLayout(this);
+            tplRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView applyTplBtn = UiKit.text(this, "应用安装模板", 13f, p.accentText, UiKit.SANS_MED);
+            applyTplBtn.setGravity(Gravity.CENTER);
+            applyTplBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
+            applyTplBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            applyTplBtn.setClickable(true);
+            applyTplBtn.setFocusable(true);
+            applyTplBtn.setOnClickListener(v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showApplyTemplateDialog(inst);
+            });
+            TextView exportTplBtn = UiKit.text(this, "导出为模板", 13f, p.accentText, UiKit.SANS_MED);
+            exportTplBtn.setGravity(Gravity.CENTER);
+            exportTplBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
+            exportTplBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+            exportTplBtn.setClickable(true);
+            exportTplBtn.setFocusable(true);
+            exportTplBtn.setOnClickListener(v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showExportTemplateDialog(inst);
+            });
+            LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            t2.setMarginStart(dp(8));
+            tplRow.addView(applyTplBtn, t1);
+            tplRow.addView(exportTplBtn, t2);
+            LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            trlp.topMargin = dp(8);
+            box.addView(tplRow, trlp);
+        }
+
         box.addView(fieldLabel("绑定挂载（留空则跟随全局；填 # none 禁用全部挂载；每行 host:guest）"));
         EditText bindsEt = new EditText(this);
         bindsEt.setMinLines(2);
@@ -1241,6 +1286,168 @@ public final class InstanceDetailActivity extends Activity {
         }, "InstOp").start();
     }
 
+    private void showApplyTemplateDialog(Instance inst) {
+        List<TemplateLogic.TemplateSpec> all = TemplateStore.listAll(this);
+        LinearLayout card = UiKit.groupedCard(this, p);
+        card.setBackground(UiKit.roundRect(this, p.bg, 14f));
+        final UiKit.StyledDialog[] dlgRef = { null };
+        for (int i = 0; i < all.size(); i++) {
+            if (i > 0) card.addView(UiKit.hairline(this, p, 16));
+            TemplateLogic.TemplateSpec spec = all.get(i);
+            String title = spec.name + (spec.builtin ? "" : (spec.isRemote() ? "（远程）" : "（本地）"));
+            String sub = TemplatesActivity.formatPackageSummary(spec)
+                + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
+            card.addView(UiKit.settingsRow(this, p, title, sub, UiKit.chevron(this, p), v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                TemplateApplyHelper.apply(this, p, inst, spec, false, () -> {
+                    AppCatalog.invalidate(inst.id);
+                    iconMap.clear();
+                    refreshHero();
+                    scanApps(true);
+                });
+            }));
+        }
+        ScrollView sv = UiKit.cappedScrollView(this, 0.56f);
+        sv.addView(card);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, "应用安装模板", sv);
+        dlgRef[0] = sd;
+        sd.addAction("管理模板", p.surfaceMuted, p.accentText, p.surfacePressed, () -> {
+            sd.dismiss();
+            startActivity(new Intent(this, TemplatesActivity.class));
+        });
+        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.show();
+    }
+
+    private void showExportTemplateDialog(Instance inst) {
+        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, "正在扫描实例软件包",
+            "读取已安装的声明式包与配置...", null);
+        Thread t = new Thread(() -> {
+            TemplateLogic.ExportReport report = TemplateStore.exportInstanceToSpec(
+                getApplicationContext(), inst, inst.name + " 模板", "", "");
+            runOnUiThread(() -> {
+                pd.dismiss();
+                if (isFinishing() || isDestroyed()) return;
+                showExportTemplateConfirmDialog(inst, report);
+            });
+        }, "ExportInstanceTemplate");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showExportTemplateConfirmDialog(Instance inst, TemplateLogic.ExportReport report) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        StringBuilder summary = new StringBuilder();
+        summary.append("纳入 ").append(report.exportedPkgCount).append(" 个声明式软件包");
+        if (!report.template.sources.isEmpty()) {
+            summary.append(" · ").append(report.template.sources.size()).append(" 个自定义源");
+        }
+        if (!report.template.extraCaches.isEmpty()) {
+            summary.append(" · ").append(report.template.extraCaches.size()).append(" 个额外缓存");
+        }
+        String cfg = TemplateApplyHelper.describePortableSettings(report.template);
+        if (!cfg.isEmpty()) summary.append("\n便携配置：").append(cfg);
+        summary.append("\n已自动脱敏：本机代理、镜像站、绑定挂载、Vulkan ICD 与实例路径不会写入模板。");
+        TextView sumTv = UiKit.text(this, summary.toString(), 12.5f, p.textSecondary, UiKit.SANS);
+        sumTv.setLineSpacing(dp(2), 1f);
+        body.addView(sumTv);
+
+        if (!report.skippedItems.isEmpty()) {
+            StringBuilder sk = new StringBuilder("跳过 ").append(report.skippedItems.size()).append(" 项不可移植/非托管包：");
+            for (String s : report.skippedItems) sk.append("\n• ").append(s);
+            TextView skTv = UiKit.text(this, sk.toString(), 12f, p.danger, UiKit.SANS);
+            skTv.setBackground(UiKit.roundRect(this, p.dangerSoft, 10f));
+            skTv.setPadding(dp(10), dp(8), dp(10), dp(8));
+            body.addView(skTv, UiKit.lpMatchWrap(this, 8, 0));
+        }
+
+        UiKit.InputField nameField = UiKit.inputField(this, p, "模板名称", "输入模板名称",
+            report.template.name, false);
+        body.addView(nameField.root, UiKit.lpMatchWrap(this, 10, 8));
+
+        UiKit.InputField descField = UiKit.inputField(this, p, "描述（可选）", "例如：我的主力开发环境",
+            report.template.description, false);
+        body.addView(descField.root, UiKit.lpMatchWrap(this, 0, 12));
+
+        LinearLayout destCard = UiKit.groupedCard(this, p);
+        destCard.setBackground(UiKit.roundRect(this, p.bg, 14f));
+        final UiKit.StyledDialog[] dlgRef = { null };
+
+        Runnable prepareSpec = () -> {
+            String nm = nameField.getTrimmed();
+            if (!nm.isEmpty()) report.template.name = nm;
+            report.template.description = descField.getTrimmed();
+            report.template.updatedAtMs = System.currentTimeMillis();
+        };
+
+        destCard.addView(UiKit.settingsRow(this, p, "保存到本地模板库",
+            "保存后可在新建实例与「设置 → 安装模板」中直接使用",
+            UiKit.chevron(this, p), v -> {
+                if (nameField.getTrimmed().isEmpty()) { nameField.setError("请输入模板名称"); return; }
+                prepareSpec.run();
+                try {
+                    report.template.id = TemplateStore.uniqueId(this, report.template.name);
+                    TemplateStore.save(this, report.template);
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    Toast.makeText(this, "已保存到本地模板库「" + report.template.name + "」", Toast.LENGTH_LONG).show();
+                } catch (Throwable t) {
+                    Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }));
+        destCard.addView(UiKit.hairline(this, p, 16));
+        destCard.addView(UiKit.settingsRow(this, p, "导出为 JSON 文件 (SAF)",
+            "通过系统文件选择器保存到本机或云盘目录",
+            UiKit.chevron(this, p), v -> {
+                if (nameField.getTrimmed().isEmpty()) { nameField.setError("请输入模板名称"); return; }
+                prepareSpec.run();
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                exportTemplateToSaf(report.template);
+            }));
+        destCard.addView(UiKit.hairline(this, p, 16));
+        destCard.addView(UiKit.settingsRow(this, p, "写入当前实例 ~/.config/oronix/template.json",
+            "导出到 " + inst.effectiveHome() + "/.config/oronix/template.json（方便终端 git 提交）",
+            UiKit.chevron(this, p), v -> {
+                if (nameField.getTrimmed().isEmpty()) { nameField.setError("请输入模板名称"); return; }
+                prepareSpec.run();
+                try {
+                    String path = TemplateStore.writeSnapshotToInstance(inst, report.template);
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    UiKit.styledConfirmDialog(this, p, "已写入实例",
+                        "已导出到：\n" + path + "\n\n可在终端进入对应目录执行 git diff / git commit && git push。",
+                        "确定", false, null);
+                } catch (Throwable t) {
+                    UiKit.styledConfirmDialog(this, p, "写入失败", t.getMessage(), "确定", false, null);
+                }
+            }));
+        body.addView(destCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        ScrollView sv = UiKit.cappedScrollView(this, 0.62f);
+        sv.addView(body);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, "导出为安装模板", sv);
+        dlgRef[0] = sd;
+        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void exportTemplateToSaf(TemplateLogic.TemplateSpec spec) {
+        pendingExportTemplate = spec;
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");
+        String safe = TemplateLogic.safeTemplateId(spec.name);
+        if (safe.isEmpty()) safe = "oronix-template";
+        i.putExtra(Intent.EXTRA_TITLE, safe + ".oronix-template.json");
+        try {
+            startActivityForResult(i, REQ_EXPORT_TEMPLATE);
+        } catch (Throwable t) {
+            pendingExportTemplate = null;
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private void openInstanceTurnip(Instance inst) {
         startActivityForResult(TurnipActivity.intent(this, false, inst.id), REQ_IMPORT_TURNIP);
@@ -1250,6 +1457,20 @@ public final class InstanceDetailActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_EXPORT_TEMPLATE) {
+            TemplateLogic.TemplateSpec spec = pendingExportTemplate;
+            pendingExportTemplate = null;
+            if (res == RESULT_OK && data != null && data.getData() != null && spec != null) {
+                try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
+                    if (os == null) throw new IOException("无法写入目标文件");
+                    os.write(TemplateLogic.serializeTemplateJson(spec, false).getBytes(StandardCharsets.UTF_8));
+                    Toast.makeText(this, "已导出模板「" + spec.name + "」", Toast.LENGTH_SHORT).show();
+                } catch (Throwable t) {
+                    UiKit.styledConfirmDialog(this, p, "导出失败", t.getMessage(), "确定", false, null);
+                }
+            }
+            return;
+        }
         if (req != REQ_IMPORT_TURNIP || res != RESULT_OK) return;
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;
