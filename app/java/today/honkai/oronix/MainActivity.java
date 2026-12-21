@@ -791,12 +791,16 @@ public final class MainActivity extends Activity {
                     catch (Throwable ignored) {}
                 }));
         }
-        svcCard.addView(UiKit.hairline(this, p, 18));
-        svcCard.addView(UiKit.settingsRow(this, p, "关于 Oronix",
-            "today.honkai.oronix · 免 Root 运行原生 Linux 图形应用（Nix · Wayland · Turnip）",
-            UiKit.text(this, appVersionName(), 13.5f, p.textSecondary, UiKit.SANS_MED),
-            null));
         col.addView(svcCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 7. About */
+        col.addView(UiKit.sectionHeader(this, p, "关于"));
+        LinearLayout aboutCard = UiKit.groupedCard(this, p);
+        aboutCard.addView(UiKit.settingsRow(this, p, "关于 Oronix",
+            "反馈与下载 · 开源仓库 · 版本信息",
+            valueChevron("v" + appVersionName()),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_ABOUT))));
+        col.addView(aboutCard, UiKit.lpMatchWrap(this, 0, 0));
 
         return col;
     }

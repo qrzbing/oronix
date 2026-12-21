@@ -1,9 +1,16 @@
 package today.honkai.oronix;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.text.Editable;
@@ -34,6 +41,13 @@ public final class SettingsSectionActivity extends Activity {
     static final String SECTION_BINDS = "binds";
     static final String SECTION_VK_ICD = "vk_icd";
     static final String SECTION_STORAGE = "storage";
+    static final String SECTION_ABOUT = "about";
+    static final String SECTION_SPONSOR = "sponsor";
+
+    private static final String URL_TELEGRAM = "https://t.me/oro_nix";
+    private static final String URL_GITHUB = "https://github.com/qrzbing/oronix";
+    private static final String URL_AFDIAN = "https://afdian.com/a/qrzbing";
+    private static final String URL_ALIPAY_QR = "https://qr.alipay.com/fkx18110zkzbgh6rypcmw45";
 
     private static final int REQ_STORAGE = 310;
     private static final int MAX_BINDS = 16;
@@ -202,6 +216,8 @@ public final class SettingsSectionActivity extends Activity {
             case SECTION_BINDS: renderBinds(); break;
             case SECTION_VK_ICD: renderVkIcd(); break;
             case SECTION_STORAGE: renderStorage(); break;
+            case SECTION_ABOUT: renderAbout(); break;
+            case SECTION_SPONSOR: renderSponsor(); break;
             default: renderStatusBar(); break;
         }
     }
@@ -1120,6 +1136,170 @@ public final class SettingsSectionActivity extends Activity {
         }, "SettingsStorageOp");
         t.setDaemon(true);
         t.start();
+    }
+
+    /* ======================== 10. ABOUT & SPONSOR ======================== */
+
+    private void renderAbout() {
+        page.setTitle("关于 Oronix");
+        page.setSubtitle("v" + appVersionName() + " · " + getPackageName()
+            + "\n免 Root 运行原生 Linux 图形应用（Nix · Wayland · Turnip）");
+
+        page.col.addView(UiKit.sectionHeader(this, p, "反馈与下载"));
+        LinearLayout linksCard = UiKit.groupedCard(this, p);
+        linksCard.addView(aboutLinkRow("Telegram 频道", URL_TELEGRAM));
+        linksCard.addView(UiKit.hairline(this, p, 18));
+        linksCard.addView(aboutLinkRow("GitHub 仓库", URL_GITHUB));
+        page.col.addView(linksCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(UiKit.sectionHeader(this, p, "支持"));
+        LinearLayout supportCard = UiKit.groupedCard(this, p);
+        supportCard.addView(UiKit.settingsRow(this, p, "赞助与打赏",
+            "如果 Oronix 对你有帮助，欢迎请作者喝杯咖啡",
+            UiKit.chevron(this, p),
+            v -> startActivity(SettingsSectionActivity.intent(this, SECTION_SPONSOR))));
+        page.col.addView(supportCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(footerNote("长按链接行可快速复制地址。"));
+    }
+
+    private void renderSponsor() {
+        page.setTitle("赞助与打赏");
+        page.setSubtitle("Oronix 免费开源，感谢支持项目的持续开发与维护");
+
+        page.col.addView(UiKit.sectionHeader(this, p, "爱发电"));
+        LinearLayout afdianCard = UiKit.groupedCard(this, p);
+        afdianCard.addView(aboutLinkRow("爱发电主页", URL_AFDIAN));
+        page.col.addView(afdianCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(UiKit.sectionHeader(this, p, "扫码打赏"));
+        LinearLayout qrRow = new LinearLayout(this);
+        qrRow.setOrientation(LinearLayout.HORIZONTAL);
+        qrRow.setBaselineAligned(false);
+        LinearLayout wechatCard = buildQrCard("微信赞赏", R.drawable.qr_wechat, null);
+        LinearLayout alipayCard = buildQrCard("支付宝", R.drawable.qr_alipay, URL_ALIPAY_QR);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp2.setMarginStart(dp(12));
+        qrRow.addView(wechatCard, lp1);
+        qrRow.addView(alipayCard, lp2);
+        page.col.addView(qrRow, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(footerNote("长按链接可复制地址；点击二维码可放大查看。"));
+    }
+
+    private View aboutLinkRow(String title, String url) {
+        View row = UiKit.settingsRow(this, p, title, url, UiKit.chevron(this, p), v -> openExternalUrl(url));
+        row.setOnLongClickListener(v -> {
+            copyLink(title, url);
+            return true;
+        });
+        return row;
+    }
+
+    private LinearLayout buildQrCard(String label, int drawableRes, String directUrl) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(UiKit.rippleRound(this, p.surface, p.surfacePressed, 20f));
+        card.setPadding(dp(14), dp(16), dp(14), dp(14));
+        card.setClickable(true);
+        card.setFocusable(true);
+
+        /* Pure white quiet-zone pad keeps vector QR codes reliably scannable in dark mode. */
+        LinearLayout pad = new LinearLayout(this);
+        pad.setGravity(Gravity.CENTER);
+        pad.setBackground(UiKit.roundRect(this, Color.WHITE, 14f));
+        pad.setPadding(dp(10), dp(10), dp(10), dp(10));
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(drawableRes);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int colW = Math.min(dp(660), getResources().getDisplayMetrics().widthPixels) - dp(32);
+        int qrPx = Math.min(dp(160), Math.max(dp(96), (colW - dp(12)) / 2 - dp(48)));
+        pad.addView(iv, new LinearLayout.LayoutParams(qrPx, qrPx));
+        card.addView(pad, UiKit.lpWrap(this, 0, 0, 0, 0));
+
+        TextView titleTv = UiKit.text(this, label, 15f, p.textPrimary, UiKit.SANS_MED);
+        titleTv.setGravity(Gravity.CENTER);
+        titleTv.setPadding(0, dp(10), 0, 0);
+        card.addView(titleTv, UiKit.lpWrap(this, 0, 0, 0, 0));
+
+        TextView hintTv = UiKit.text(this, "点击放大扫码", 11.5f, p.textTertiary, UiKit.SANS);
+        hintTv.setGravity(Gravity.CENTER);
+        hintTv.setPadding(0, dp(2), 0, 0);
+        card.addView(hintTv, UiKit.lpWrap(this, 0, 0, 0, 0));
+
+        card.setOnClickListener(v -> showEnlargedQr(label, drawableRes, directUrl));
+        return card;
+    }
+
+    private void showEnlargedQr(String label, int drawableRes, String directUrl) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        LinearLayout pad = new LinearLayout(this);
+        pad.setGravity(Gravity.CENTER);
+        pad.setBackground(UiKit.roundRect(this, Color.WHITE, 16f));
+        pad.setPadding(dp(14), dp(14), dp(14), dp(14));
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(drawableRes);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int qrPx = dp(236);
+        pad.addView(iv, new LinearLayout.LayoutParams(qrPx, qrPx));
+        body.addView(pad, UiKit.lpWrap(this, 0, 4, 0, 0));
+
+        TextView note = UiKit.text(this,
+            directUrl != null ? "请使用支付宝扫一扫，或点击下方按钮直接打开" : "请使用微信扫一扫赞赏支持",
+            12.5f, p.textSecondary, UiKit.SANS);
+        note.setGravity(Gravity.CENTER);
+        note.setPadding(dp(4), dp(12), dp(4), 0);
+        body.addView(note);
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, label, body);
+        if (directUrl != null) {
+            sd.addAction("打开支付宝", p.accentSoft, p.accentText, p.accentPressed, () -> {
+                sd.dismiss();
+                openExternalUrl(directUrl);
+            });
+        }
+        sd.addAction("关闭", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.show();
+    }
+
+    private void openExternalUrl(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable e) {
+            copyLink("链接", url);
+            Toast.makeText(this, "未找到可打开链接的应用，已复制地址到剪贴板", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void copyLink(String label, String url) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, url));
+            Toast.makeText(this, "已复制" + label + "地址", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String appVersionName() {
+        try {
+            PackageManager pm = getPackageManager();
+            PackageInfo pi = Build.VERSION.SDK_INT >= 33
+                ? pm.getPackageInfo(getPackageName(), PackageManager.PackageInfoFlags.of(0))
+                : getPackageInfoLegacy(pm);
+            if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) return pi.versionName;
+        } catch (Throwable ignored) {}
+        return "0.2.4";
+    }
+
+    @SuppressWarnings("deprecation")
+    private PackageInfo getPackageInfoLegacy(PackageManager pm) throws PackageManager.NameNotFoundException {
+        return pm.getPackageInfo(getPackageName(), 0);
     }
 
     /* ======================== HELPERS ======================== */
