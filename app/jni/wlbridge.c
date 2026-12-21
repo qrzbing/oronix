@@ -89,7 +89,7 @@ JavaVM *g_jvm;
 jclass g_cls;
 jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
 jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
-jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
+jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 
 int g_running;
 int g_listen_fd = -1;
@@ -145,6 +145,12 @@ uint32_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint32_t)((uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL);
+}
+
+uint64_t now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
 }
 
 uint32_t next_serial(void) {
@@ -294,6 +300,10 @@ void drain_cbs(JNIEnv *env) {
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_cursor, (jint)local[i].win_id,
                                          (jint)local[i].i0, (jint)local[i].i1,
                                          (jint)local[i].i2, (jint)local[i].i3);
+            break;
+        case CB_PTR_LOCK:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ptr_lock,
+                                         (jint)local[i].win_id, local[i].i0 ? JNI_TRUE : JNI_FALSE);
             break;
         }
         free(local[i].bytes);
@@ -687,7 +697,8 @@ void client_destroy(int cidx) {
             void *p = c->objs[i].ptr;
             if (t == OBJ_SHM_POOL) pool_unref((struct shm_pool *)p);
             else if (t == OBJ_BUFFER) buf_unref((struct shm_buf *)p);
-            else if (t == OBJ_REGION || t == OBJ_XDG_POS || t == OBJ_DATA_SRC) free(p);
+            else if (t == OBJ_REGION || t == OBJ_XDG_POS || t == OBJ_DATA_SRC ||
+                     t == OBJ_LOCKED_PTR || t == OBJ_CONFINED_PTR) free(p);
             else if (t == OBJ_SUBSURFACE && p) {
                 struct wl_sub *sub = (struct wl_sub *)p;
                 buf_unref(sub->cached_buf);

@@ -552,6 +552,7 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
         s->c_input_empty = sub->ch_input_empty;
         sub->has_cached_input = 0;
     }
+    ptr_constraints_on_surface_commit(c, s->id);
     int has_buf = sub->has_cached_buf;
     struct shm_buf *buf = sub->cached_buf;
     uint32_t buf_id = sub->cached_buf_id;
@@ -715,6 +716,7 @@ void dismiss_popup_tree(int pidx) {
             send_pointer_leave(c, p->surf_id);
             c->focused_ptr_surf = 0;
         }
+        ptr_constraints_deactivate_root(c, p->surf_id, !c->dead);
         tablet_leave_root(c, p->surf_id, !c->dead);
         if (!c->dead && p->popup_obj_id) {
             wl_send_raw(c, p->popup_obj_id, 1, NULL, 0, -1); /* xdg_popup.popup_done */
@@ -822,6 +824,7 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
             if (!c->dead) send_pointer_leave(c, p->surf_id);
             c->focused_ptr_surf = 0;
         }
+        ptr_constraints_deactivate_root(c, p->surf_id, !c->dead);
         tablet_leave_root(c, p->surf_id, !c->dead);
     }
     wlgpu_win_destroy(&p->gpu);
@@ -979,7 +982,12 @@ void destroy_win(struct wl_win *w, int notify_java) {
             c->focused_kb_surf = 0;
             c->sel_sent_focused = 0;
         }
-        if (c->focused_ptr_surf == w->surf_id) c->focused_ptr_surf = 0;
+        ptr_constraints_deactivate_root(c, w->surf_id, !c->dead);
+        if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, w->surf_id)) {
+            c->focused_ptr_surf = 0;
+            c->ptr_pos_valid = 0;
+            c->ptr_view_valid = 0;
+        }
         tablet_leave_root(c, w->surf_id, !c->dead);
     }
     dnd_on_win_destroy(wi, c->in_use && !c->dead);

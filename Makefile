@@ -40,6 +40,13 @@ lkernel: $(LKERNEL_SRCS)
 
 test: lkernel
 	./test.sh
+	@mkdir -p build
+	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
+		app/test/wl_pointer_constraints_test.c \
+		app/jni/wlbridge.c app/jni/wl_shell.c app/jni/wl_seat.c \
+		app/jni/wl_dispatch.c app/jni/wl_jni.c \
+		-pthread -o build/wl_pointer_constraints_test && \
+		./build/wl_pointer_constraints_test
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
 		mkdir -p build/gen build/i18n-assets && \
 		"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \

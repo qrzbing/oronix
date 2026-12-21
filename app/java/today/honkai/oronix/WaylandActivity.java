@@ -157,6 +157,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         WaylandView(Context ctx) { super(ctx); }
 
         @Override
+        public void onPointerCaptureChange(boolean hasCapture) {
+            super.onPointerCaptureChange(hasCapture);
+            handlePointerCaptureChange(hasCapture);
+        }
+
+        @Override
         public boolean onCheckIsTextEditor() {
             return imeEnabled || imeManual || imeHwX11;
         }
@@ -436,6 +442,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private boolean pendingViewportReattach = false;
     private int lastAvailW = 0, lastAvailH = 0;
     private int lastButtonState = 0;
+    private boolean pointerLocked = false;
+    private boolean pointerCaptureActive = false;
+    private boolean capturedTpValid = false;
+    private float capturedTpX, capturedTpY;
     private boolean imeEnabled = false;
     private boolean imeManual = false;
     private boolean imeHwX11 = false;
@@ -644,6 +654,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         sv.getHolder().addCallback(this);
         sv.setOnTouchListener((v, ev) -> handleTouchOrMouse(0, ev));
         sv.setOnGenericMotionListener((v, ev) -> handleGenericMotion(0, ev));
+        sv.setOnCapturedPointerListener((v, ev) -> handleCapturedPointer(ev));
         sv.setOnDragListener((v, ev) -> handleDrag(ev));
         sv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
             if ((l != ol || t != ot || r != or2 || b != ob) && popups.size() > 0) {
@@ -945,6 +956,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     protected void onPause() {
         unregisterPencilClickReceiver();
         int now = (int) SystemClock.uptimeMillis();
+        pointerLocked = false;
+        syncPointerCapture();
+        if (lastButtonState != 0 && winId > 0) syncMouseButtons(0, now, 0, 0f, 0f, true);
         cancelEmuTouch(now);
         cancelStylus(now);
         clearPendingPopupRaises();
@@ -972,9 +986,14 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             applyDisplaySettings();
             WaylandServer.syncClipboardFromAndroid(this);
         } else {
-            cancelStylus((int) SystemClock.uptimeMillis());
+            int now = (int) SystemClock.uptimeMillis();
+            pointerLocked = false;
+            syncPointerCapture();
+            if (lastButtonState != 0 && winId > 0) syncMouseButtons(0, now, 0, 0f, 0f, true);
+            cancelStylus(now);
         }
         if (winId > 0) WaylandServer.setFocus(winId, hasFocus);
+        if (hasFocus) syncPointerCapture();
         if (hasFocus && sv != null) {
             sv.post(() -> {
                 if (!hasWindowFocus()) return;
@@ -990,6 +1009,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     protected void onDestroy() {
         unregisterPencilClickReceiver();
         int now = (int) SystemClock.uptimeMillis();
+        pointerLocked = false;
+        syncPointerCapture();
         cancelEmuTouch(now);
         cancelStylus(now);
         clearPendingPopupRaises();
@@ -1119,6 +1140,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
         if (sv != null) sv.removeCallbacks(viewportReattachTask);
         int t = (int) SystemClock.uptimeMillis();
+        pointerLocked = false;
+        syncPointerCapture();
         cancelEmuTouch(t);
         cancelStylus(t);
         if (winId > 0) WaylandServer.detachSurface(winId);
@@ -1757,25 +1780,169 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         sendSyntheticKey(EVDEV_ESC);
     }
 
-    private void syncMouseButtons(int popupId, int t, int state, float x, float y) {
+    void onPointerLockChanged(boolean locked) {
+        pointerLocked = locked;
+        if (isFinishing() || isDestroyed() || sv == null) return;
+        syncPointerCapture();
+    }
+
+    private void syncPointerCapture() {
+        if (sv == null) return;
+        boolean want = pointerLocked && hasWindowFocus() && !isFinishing() && !isDestroyed();
+        if (want) {
+            if (!sv.hasFocus()) sv.requestFocus();
+            if (!sv.hasPointerCapture()) sv.requestPointerCapture();
+        } else {
+            capturedTpValid = false;
+            if (sv.hasPointerCapture()) sv.releasePointerCapture();
+            pointerCaptureActive = false;
+        }
+    }
+
+    private void handlePointerCaptureChange(boolean hasCapture) {
+        boolean wasActive = pointerCaptureActive;
+        pointerCaptureActive = hasCapture;
+        capturedTpValid = false;
+        if (hasCapture) {
+            if (!pointerLocked || !hasWindowFocus() || isFinishing() || isDestroyed()) {
+                if (sv != null && sv.hasPointerCapture()) sv.releasePointerCapture();
+                pointerCaptureActive = false;
+            }
+        } else if (wasActive && pointerLocked && hasWindowFocus() && winId > 0) {
+            /* Capture was revoked while focused (e.g. system release shortcut): notify client so user is never trapped. */
+            pointerLocked = false;
+            WaylandServer.unlockPointer(winId);
+        }
+    }
+
+    private boolean handleCapturedPointer(MotionEvent ev) {
+        if (winId <= 0 || ev == null) return false;
+        int act = ev.getActionMasked();
+        int t = (int) ev.getEventTime();
+
+        /* Trackpads in capture mode report absolute finger coordinates on the pad rather than relative deltas. */
+        if (ev.isFromSource(InputDevice.SOURCE_TOUCHPAD) && !ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+            switch (act) {
+                case MotionEvent.ACTION_DOWN:
+                    capturedTpValid = ev.getPointerCount() == 1;
+                    if (capturedTpValid) { capturedTpX = ev.getX(0); capturedTpY = ev.getY(0); }
+                    syncMouseButtons(0, t, ev.getButtonState(), 0f, 0f, true);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (ev.getPointerCount() == 1) {
+                        int hist = ev.getHistorySize();
+                        for (int h = 0; h < hist; h++) {
+                            float hx = ev.getHistoricalX(0, h), hy = ev.getHistoricalY(0, h);
+                            if (capturedTpValid) {
+                                float dx = hx - capturedTpX, dy = hy - capturedTpY;
+                                if (dx != 0f || dy != 0f) {
+                                    WaylandServer.pointerRelative(winId, dx, dy, ev.getHistoricalEventTime(h) * 1000L);
+                                }
+                            }
+                            capturedTpX = hx; capturedTpY = hy; capturedTpValid = true;
+                        }
+                        float x = ev.getX(0), y = ev.getY(0);
+                        if (capturedTpValid) {
+                            float dx = x - capturedTpX, dy = y - capturedTpY;
+                            if (dx != 0f || dy != 0f) {
+                                WaylandServer.pointerRelative(winId, dx, dy, ev.getEventTime() * 1000L);
+                            }
+                        }
+                        capturedTpX = x; capturedTpY = y; capturedTpValid = true;
+                    } else {
+                        capturedTpValid = false;
+                    }
+                    syncMouseButtons(0, t, ev.getButtonState(), 0f, 0f, true);
+                    return true;
+                case MotionEvent.ACTION_BUTTON_PRESS:
+                case MotionEvent.ACTION_BUTTON_RELEASE:
+                    syncMouseButtons(0, t, ev.getButtonState(), 0f, 0f, true);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    capturedTpValid = false;
+                    if (act == MotionEvent.ACTION_UP) {
+                        syncMouseButtons(0, t, ev.getButtonState(), 0f, 0f, true);
+                    } else if (!hasWindowFocus()) {
+                        syncMouseButtons(0, t, 0, 0f, 0f, true);
+                    }
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                case MotionEvent.ACTION_POINTER_UP:
+                    capturedTpValid = false;
+                    return true;
+                case MotionEvent.ACTION_SCROLL: {
+                    float vs = -ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * 15f;
+                    float hs = ev.getAxisValue(MotionEvent.AXIS_HSCROLL) * 15f;
+                    WaylandServer.pointer(winId, 0, 3, t, vs, hs, 0);
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        }
+
+        switch (act) {
+            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_HOVER_MOVE: {
+                int hist = ev.getHistorySize();
+                for (int h = 0; h < hist; h++) {
+                    float dx = ev.getHistoricalX(0, h), dy = ev.getHistoricalY(0, h);
+                    if (dx != 0f || dy != 0f) {
+                        WaylandServer.pointerRelative(winId, dx, dy, ev.getHistoricalEventTime(h) * 1000L);
+                    }
+                }
+                float dx = ev.getX(), dy = ev.getY();
+                if (dx != 0f || dy != 0f) {
+                    WaylandServer.pointerRelative(winId, dx, dy, ev.getEventTime() * 1000L);
+                }
+                syncMouseButtons(0, t, ev.getButtonState(), 0f, 0f, true);
+                return true;
+            }
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_BUTTON_PRESS:
+            case MotionEvent.ACTION_BUTTON_RELEASE:
+            case MotionEvent.ACTION_UP: {
+                int bs = (act == MotionEvent.ACTION_UP) ? 0 : ev.getButtonState();
+                if (bs == 0 && act == MotionEvent.ACTION_DOWN && lastButtonState == 0) bs = MotionEvent.BUTTON_PRIMARY;
+                syncMouseButtons(0, t, bs, 0f, 0f, true);
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                if (!hasWindowFocus()) syncMouseButtons(0, t, 0, 0f, 0f, true);
+                return true;
+            case MotionEvent.ACTION_SCROLL: {
+                float vs = -ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * 15f;
+                float hs = ev.getAxisValue(MotionEvent.AXIS_HSCROLL) * 15f;
+                WaylandServer.pointer(winId, 0, 3, t, vs, hs, 0);
+                return true;
+            }
+            default:
+                return true;
+        }
+    }
+
+    private void syncMouseButtons(int popupId, int t, int state, float x, float y, boolean relative) {
         int diff = state ^ lastButtonState;
         if (diff == 0) return;
+        int down = relative ? 5 : 1;
+        int up = relative ? 6 : 2;
         if ((diff & MotionEvent.BUTTON_PRIMARY) != 0) {
-            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_PRIMARY) != 0 ? 1 : 2, t, x, y, BTN_LEFT);
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_PRIMARY) != 0 ? down : up, t, x, y, BTN_LEFT);
         }
         if ((diff & MotionEvent.BUTTON_SECONDARY) != 0) {
-            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_SECONDARY) != 0 ? 1 : 2, t, x, y, BTN_RIGHT);
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_SECONDARY) != 0 ? down : up, t, x, y, BTN_RIGHT);
         }
         if ((diff & MotionEvent.BUTTON_TERTIARY) != 0) {
-            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_TERTIARY) != 0 ? 1 : 2, t, x, y, BTN_MIDDLE);
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_TERTIARY) != 0 ? down : up, t, x, y, BTN_MIDDLE);
         }
         if ((diff & MotionEvent.BUTTON_BACK) != 0) {
             lastMouseBackMs = SystemClock.uptimeMillis();
-            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_BACK) != 0 ? 1 : 2, t, x, y, BTN_SIDE);
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_BACK) != 0 ? down : up, t, x, y, BTN_SIDE);
         }
         if ((diff & MotionEvent.BUTTON_FORWARD) != 0) {
             lastMouseFwdMs = SystemClock.uptimeMillis();
-            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_FORWARD) != 0 ? 1 : 2, t, x, y, BTN_EXTRA);
+            WaylandServer.pointer(winId, popupId, (state & MotionEvent.BUTTON_FORWARD) != 0 ? down : up, t, x, y, BTN_EXTRA);
         }
         lastButtonState = state;
     }
@@ -2228,12 +2395,21 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (isPointerEvent(ev)) {
             float x = ev.getX(), y = ev.getY();
             int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_CANCEL && popupId == 0 && (pointerLocked || pointerCaptureActive)) {
+                /* Android cancels the active non-captured touch/mouse stream when entering pointer capture mid-drag. */
+                return true;
+            }
             if (popupId > 0 && act == MotionEvent.ACTION_DOWN) activePopupGesture = popupId;
+            int hist = (act == MotionEvent.ACTION_MOVE) ? ev.getHistorySize() : 0;
+            for (int h = 0; h < hist; h++) {
+                WaylandServer.pointer(winId, popupId, 0, (int) ev.getHistoricalEventTime(h),
+                    ev.getHistoricalX(0, h), ev.getHistoricalY(0, h), 0);
+            }
             WaylandServer.pointer(winId, popupId, 0, t, x, y, 0);
             int bs = ev.getButtonState();
             if (bs == 0 && act == MotionEvent.ACTION_DOWN) bs = MotionEvent.BUTTON_PRIMARY;
             if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) bs = 0;
-            syncMouseButtons(popupId, t, bs, x, y);
+            syncMouseButtons(popupId, t, bs, x, y, false);
             if (popupId > 0 && bs == 0 && (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL)) {
                 endPopupGesture(popupId);
             }
@@ -2379,16 +2555,20 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER:
             case MotionEvent.ACTION_HOVER_MOVE:
+                if (lastButtonState != 0 && ev.getButtonState() != lastButtonState) {
+                    syncMouseButtons(popupId, t, ev.getButtonState(), x, y, false);
+                }
                 WaylandServer.pointer(winId, popupId, 0, t, x, y, 0);
                 return true;
             case MotionEvent.ACTION_HOVER_EXIT:
+                if (popupId == 0 && (pointerLocked || pointerCaptureActive)) return true;
                 WaylandServer.pointer(winId, popupId, 4, t, 0f, 0f, 0);
                 return true;
             case MotionEvent.ACTION_BUTTON_PRESS:
             case MotionEvent.ACTION_BUTTON_RELEASE: {
                 int bs = ev.getButtonState();
                 if (popupId > 0 && bs != 0) activePopupGesture = popupId;
-                syncMouseButtons(popupId, t, bs, x, y);
+                syncMouseButtons(popupId, t, bs, x, y, false);
                 if (popupId > 0 && bs == 0) endPopupGesture(popupId);
                 return true;
             }

@@ -102,6 +102,8 @@ enum global_name {
     G_DATA_CTRL  = 13,
     G_ACTIVATION = 14,
     G_TABLET_MGR = 15,
+    G_REL_PTR    = 16,
+    G_PTR_CONSTR = 17,
 };
 
 enum obj_type {
@@ -148,6 +150,11 @@ enum obj_type {
     OBJ_TABLET_SEAT,
     OBJ_TABLET,
     OBJ_TABLET_TOOL,
+    OBJ_REL_PTR_MGR,
+    OBJ_REL_PTR,
+    OBJ_PTR_CONSTR,
+    OBJ_LOCKED_PTR,
+    OBJ_CONFINED_PTR,
 };
 
 struct shm_pool {
@@ -177,6 +184,30 @@ struct dmabuf_params {
 struct wl_region {
     int empty;
     int32_t x, y, w, h;
+};
+
+#define PTR_CONSTR_LOCK         1
+#define PTR_CONSTR_CONFINE      2
+#define PTR_LIFETIME_ONESHOT    1
+#define PTR_LIFETIME_PERSISTENT 2
+
+struct wl_ptr_constraint {
+    uint32_t id;
+    uint32_t surf_id;
+    uint32_t ptr_id;
+    uint8_t kind;
+    uint8_t lifetime;
+    uint8_t active;
+    uint8_t defunct;
+    int has_region;
+    struct wl_region region;
+    int has_pending_region;
+    int p_has_region;
+    struct wl_region p_region;
+    int has_hint;
+    int32_t hint_fx, hint_fy;
+    int has_pending_hint;
+    int32_t p_hint_fx, p_hint_fy;
 };
 
 struct xdg_pos {
@@ -271,6 +302,7 @@ struct wl_win {
     int mapped;      /* initial commit received, Activity requested */
     int configured;  /* first xdg_surface.configure sent */
     int focused;
+    int ptr_locked;  /* active zwp_locked_pointer_v1 targeting this window */
     ANativeWindow *nw;
     struct wlgpu_win *gpu;
     struct shm_buf *mb_buf;
@@ -469,6 +501,12 @@ struct wl_client {
 
     uint32_t focused_kb_surf;
     uint32_t focused_ptr_surf;
+    int ptr_pos_valid;
+    int32_t ptr_fx, ptr_fy;
+    int ptr_view_valid;
+    float ptr_view_x, ptr_view_y;
+    int ptr_view_win_id;
+    int ptr_view_popup_id;
     uint32_t mods_depressed;
     uint32_t mods_locked;
     uint32_t last_sel_gen;
@@ -482,6 +520,7 @@ enum cb_kind {
     CB_PARENT = 15, CB_CLIENT_SIZE = 16,
     CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7, CB_POPUP_RAISE = 12,
     CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
+    CB_PTR_LOCK = 17,
 };
 struct java_cb {
     enum cb_kind kind;
@@ -521,7 +560,7 @@ extern JavaVM *g_jvm;
 extern jclass g_cls;
 extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
 extern jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
-extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
+extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 extern int g_running;
 extern int g_listen_fd;
 extern int g_wake_fd;
@@ -558,6 +597,7 @@ int32_t log_to_phys(int32_t v, int32_t s120);
 int32_t phys_to_log(int32_t v, int32_t s120);
 int32_t ceil_int_scale(int32_t s120);
 uint32_t now_ms(void);
+uint64_t now_us(void);
 uint32_t next_serial(void);
 size_t align4(size_t n);
 void wake_server(void);
@@ -668,6 +708,22 @@ void focus_win_keyboard(struct wl_win *win);
 void send_pointer_frame(struct wl_client *c);
 void send_pointer_leave(struct wl_client *c, uint32_t surf_id);
 void ensure_pointer_enter(struct wl_client *c, uint32_t surf_id, int32_t fx, int32_t fy);
+void send_relative_motion(struct wl_client *c, uint64_t time_us,
+                          int32_t dx, int32_t dy, int32_t dx_unaccel, int32_t dy_unaccel);
+struct wl_ptr_constraint *ptr_constraint_find_for_surf(struct wl_client *c, uint32_t surf_id);
+struct wl_ptr_constraint *ptr_active_lock_for_win(struct wl_client *c, int win_idx);
+struct wl_ptr_constraint *ptr_active_confine_for_win(struct wl_client *c, int win_idx);
+void ptr_constraint_clamp_pos(struct wl_client *c, const struct wl_ptr_constraint *pc, int32_t *fx, int32_t *fy);
+void ptr_constraint_maybe_activate(struct wl_client *c, struct wl_ptr_constraint *pc);
+void ptr_constraints_maybe_activate_for_surf(struct wl_client *c, uint32_t surf_id);
+void ptr_constraint_deactivate(struct wl_client *c, struct wl_ptr_constraint *pc, int send_event, int keep_focus);
+void ptr_constraints_deactivate_surf(struct wl_client *c, uint32_t surf_id, int send_event, int keep_focus);
+void ptr_constraints_deactivate_root(struct wl_client *c, uint32_t root_id, int send_event);
+void ptr_constraints_unlock_win(struct wl_client *c, int win_idx, int send_event, int keep_focus);
+void ptr_constraints_on_surface_commit(struct wl_client *c, uint32_t surf_id);
+void ptr_constraints_on_surface_destroy(struct wl_client *c, uint32_t surf_id);
+void ptr_on_pointer_release(struct wl_client *c, uint32_t ptr_id);
+void sync_client_ptr_locks(struct wl_client *c);
 int surf_in_root(struct wl_client *c, uint32_t sid, uint32_t root_id);
 uint32_t hit_test_root(struct wl_client *c, uint32_t root_id, int32_t s120, float px, float py, float *out_ox_px, float *out_oy_px);
 int find_popup_at(int win_idx, float px, float py);

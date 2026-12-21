@@ -7,6 +7,15 @@ static int32_t to_fixed(jfloat px, int32_t scale120) {
     return (int32_t)((double)px * 120.0 / s * 256.0);
 }
 
+static int32_t to_fixed_delta(double vpx, int32_t scale120) {
+    if (!(vpx == vpx)) return 0;
+    double s = scale120 > 0 ? (double)scale120 : 120.0;
+    double f = vpx * 120.0 / s * 256.0;
+    if (f > 2147483647.0) return INT32_MAX;
+    if (f < -2147483647.0) return -INT32_MAX;
+    return (int32_t)(f >= 0.0 ? f + 0.5 : f - 0.5);
+}
+
 JNIEXPORT jint JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
@@ -53,6 +62,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
         g_mid_ime_state    = (*env)->GetStaticMethodID(env, g_cls, "onImeState",       "(IIIIII)V");
         g_mid_ime_surr     = (*env)->GetStaticMethodID(env, g_cls, "onImeSurrounding", "(I[BIII)V");
         g_mid_ime_cursor   = (*env)->GetStaticMethodID(env, g_cls, "onImeCursor",      "(IIIII)V");
+        g_mid_ptr_lock     = (*env)->GetStaticMethodID(env, g_cls, "onPointerLock",    "(IZ)V");
     }
 
     const char *path = (*env)->GetStringUTFChars(env, jPath, NULL);
@@ -258,6 +268,7 @@ Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass c
         /* Keep ungrabbed popups (e.g. xwayland-satellite dialogs): popup_done triggers XUnmapWindow,
          * which can leave a Qt modal dialog invisibly stuck in QDialog::exec() across backgrounding. */
         dismiss_win_grabbed_popups(wi, -1);
+        if (c->in_use) ptr_constraints_deactivate_root(c, win->surf_id, !c->dead);
         win_mailbox_discard(c, win, c->in_use && !c->dead);
         if (c->in_use) detach_sub_tree(c, surf_get(c, win->surf_id), 0);
         wlgpu_win_detach(win->gpu);
@@ -362,8 +373,12 @@ Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, j
             if (c->in_use && !c->dead) {
                 if (f) {
                     focus_win_keyboard(win);
+                    if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, win->surf_id)) {
+                        ptr_constraints_maybe_activate_for_surf(c, c->focused_ptr_surf);
+                    }
                 } else {
                     dismiss_win_grabbed_popups(wi, -1);
+                    ptr_constraints_deactivate_root(c, win->surf_id, 1);
                     if (c->focused_kb_surf == win->surf_id) {
                         send_keyboard_leave(c, win->surf_id);
                         c->focused_kb_surf = 0;
@@ -416,6 +431,38 @@ Java_today_honkai_oronix_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint
     pthread_mutex_unlock(&g_lock);
 }
 
+static void send_ptr_button(struct wl_client *c, uint32_t timeMs, uint32_t btn, uint32_t state) {
+    uint32_t ser = next_serial();
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type != OBJ_POINTER) continue;
+        struct msg_buf m = {.n = 0};
+        mb_u32(&m, ser); mb_u32(&m, timeMs);
+        mb_u32(&m, btn); mb_u32(&m, state);
+        wl_send_raw(c, i, 3, m.b, m.n, -1); /* wl_pointer.button */
+    }
+}
+
+static void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
+                             uint32_t surf_id, float x, float y, int32_t eff_s120,
+                             int32_t *out_fx, int32_t *out_fy) {
+    struct surf_host h;
+    float rx = x, ry = y;
+    float ox = 0.0f, oy = 0.0f;
+    struct wl_surf *s = surf_get(c, surf_id);
+    if (s && find_surf_host(c, s, &h)) {
+        if (popupId == 0 && h.root && h.root->popup_idx >= 0) {
+            struct wl_popup *p = &g_popups[h.root->popup_idx];
+            rx -= (float)p->phys_x;
+            ry -= (float)p->phys_y;
+        }
+        double sc = eff_s120 > 0 ? (double)eff_s120 : 120.0;
+        ox = (float)((double)h.ox * sc / 120.0);
+        oy = (float)((double)h.oy * sc / 120.0);
+    }
+    *out_fx = to_fixed(win_d2v_x(win, rx) - ox, eff_s120);
+    *out_fy = to_fixed(win_d2v_y(win, ry) - oy, eff_s120);
+}
+
 static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
                                     uint32_t timeMs, float x, float y, int arg) {
     int wi = (int)(win - g_wins);
@@ -423,6 +470,44 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
     uint32_t root_sid = win->surf_id;
     int hit_pi = -1;
     float rx = x, ry = y;
+
+    if (kind == 5 || kind == 6) {
+        /* Captured-mode button down/up without moving or warping the pointer position. */
+        if (!c->focused_ptr_surf) ensure_pointer_enter(c, win->surf_id, 0, 0);
+        send_ptr_button(c, timeMs, (uint32_t)arg, kind == 5 ? 1U : 0U);
+        send_pointer_frame(c);
+        flush_or_wake(c);
+        return;
+    }
+
+    struct wl_ptr_constraint *locked = (kind == 0 || kind == 1 || kind == 2)
+                                       ? ptr_active_lock_for_win(c, wi) : NULL;
+    if (locked) {
+        if (kind == 0) {
+            /* Locked pointer suppresses wl_pointer.motion; fallback non-captured moves still emit relative_motion. */
+            if (c->ptr_view_valid && c->ptr_view_win_id == win->win_id && c->ptr_view_popup_id == popupId) {
+                int32_t eff_s120 = win_eff_scale120(c, win);
+                int32_t dfx = to_fixed_delta(win_d2v_x(win, x - c->ptr_view_x), eff_s120);
+                int32_t dfy = to_fixed_delta(win_d2v_y(win, y - c->ptr_view_y), eff_s120);
+                if (dfx != 0 || dfy != 0) {
+                    uint64_t tus = timeMs ? ((uint64_t)timeMs * 1000ULL) : now_us();
+                    send_relative_motion(c, tus, dfx, dfy, dfx, dfy);
+                    send_pointer_frame(c);
+                }
+            }
+            c->ptr_view_valid = 1;
+            c->ptr_view_x = x;
+            c->ptr_view_y = y;
+            c->ptr_view_win_id = win->win_id;
+            c->ptr_view_popup_id = popupId;
+        } else {
+            send_ptr_button(c, timeMs, (uint32_t)arg, kind == 1 ? 1U : 0U);
+            send_pointer_frame(c);
+        }
+        flush_or_wake(c);
+        return;
+    }
+
     if (popupId > 0) {
         struct wl_popup *p = find_popup(popupId);
         if (!p || p->win_idx != wi || !p->mapped || p->done_sent) return;
@@ -479,31 +564,55 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
         }
         send_pointer_frame(c);
     } else {
-        if (kind == 1) {
-            dismiss_win_grabbed_popups(wi, hit_pi);
-            raise_popup_if_occluded(hit_pi);
-        }
-        float vx = win_d2v_x(win, rx), vy = win_d2v_y(win, ry);
-        float ox = 0.0f, oy = 0.0f;
         int32_t eff_s120 = win_eff_scale120(c, win);
-        uint32_t target = hit_test_root(c, root_sid, eff_s120, vx, vy, &ox, &oy);
-        int32_t fx = to_fixed(vx - ox, eff_s120), fy = to_fixed(vy - oy, eff_s120);
+        int32_t dfx = 0, dfy = 0;
+        if (kind == 0 && c->ptr_view_valid && c->ptr_view_win_id == win->win_id && c->ptr_view_popup_id == popupId) {
+            dfx = to_fixed_delta(win_d2v_x(win, x - c->ptr_view_x), eff_s120);
+            dfy = to_fixed_delta(win_d2v_y(win, y - c->ptr_view_y), eff_s120);
+        }
+        struct wl_ptr_constraint *conf = ptr_active_confine_for_win(c, wi);
+        uint32_t target;
+        int32_t fx, fy;
+        if (conf) {
+            target = conf->surf_id;
+            surf_local_fixed(c, win, popupId, target, x, y, eff_s120, &fx, &fy);
+            ptr_constraint_clamp_pos(c, conf, &fx, &fy);
+        } else {
+            if (kind == 1) {
+                dismiss_win_grabbed_popups(wi, hit_pi);
+                raise_popup_if_occluded(hit_pi);
+            }
+            float vx = win_d2v_x(win, rx), vy = win_d2v_y(win, ry);
+            float ox = 0.0f, oy = 0.0f;
+            target = hit_test_root(c, root_sid, eff_s120, vx, vy, &ox, &oy);
+            fx = to_fixed(vx - ox, eff_s120);
+            fy = to_fixed(vy - oy, eff_s120);
+        }
         ensure_pointer_enter(c, target, fx, fy);
-        uint32_t ser = (kind == 1 || kind == 2) ? next_serial() : 0;
-        for (uint32_t i = 1; i < c->objs_hi; i++) {
-            if (c->objs[i].type != OBJ_POINTER) continue;
-            if (kind == 0) {
+        c->ptr_fx = fx;
+        c->ptr_fy = fy;
+        c->ptr_pos_valid = 1;
+        c->ptr_view_valid = 1;
+        c->ptr_view_x = x;
+        c->ptr_view_y = y;
+        c->ptr_view_win_id = win->win_id;
+        c->ptr_view_popup_id = popupId;
+        if (kind == 0) {
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type != OBJ_POINTER) continue;
                 struct msg_buf m = {.n = 0};
                 mb_u32(&m, timeMs); mb_i32(&m, fx); mb_i32(&m, fy);
-                wl_send_raw(c, i, 2, m.b, m.n, -1);
-            } else {
-                struct msg_buf m = {.n = 0};
-                mb_u32(&m, ser); mb_u32(&m, timeMs);
-                mb_u32(&m, (uint32_t)arg); mb_u32(&m, kind == 1 ? 1U : 0U);
-                wl_send_raw(c, i, 3, m.b, m.n, -1);
+                wl_send_raw(c, i, 2, m.b, m.n, -1); /* wl_pointer.motion */
             }
+            if (dfx != 0 || dfy != 0) {
+                uint64_t tus = timeMs ? ((uint64_t)timeMs * 1000ULL) : now_us();
+                send_relative_motion(c, tus, dfx, dfy, dfx, dfy);
+            }
+        } else {
+            send_ptr_button(c, timeMs, (uint32_t)arg, kind == 1 ? 1U : 0U);
         }
         send_pointer_frame(c);
+        if (!conf) ptr_constraints_maybe_activate_for_surf(c, target);
     }
     flush_or_wake(c);
 }
@@ -512,13 +621,57 @@ JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativePointer(JNIEnv *env, jclass cls, jint winId, jint popupId,
                                                jint kind, jint timeMs, jfloat x, jfloat y, jint arg) {
     (void)cls;
-    /* kind: 0=motion, 1=down(arg=btn), 2=up(arg=btn), 3=axis(x=v,y=h), 4=leave */
+    /* kind: 0=motion, 1=down(arg=btn), 2=up(arg=btn), 3=axis(x=v,y=h), 4=leave, 5=rel_down, 6=rel_up */
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use) {
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
             dispatch_pointer_locked(win, popupId, kind, (uint32_t)timeMs, x, y, arg);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativePointerRelative(JNIEnv *env, jclass cls, jint winId,
+                                                             jfloat dx, jfloat dy, jlong timeUs) {
+    (void)cls;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
+            c->ptr_view_valid = 0;
+            if (c->focused_ptr_surf) {
+                int32_t eff_s120 = win_eff_scale120(c, win);
+                int32_t dfx = to_fixed_delta(win_d2v_x(win, dx), eff_s120);
+                int32_t dfy = to_fixed_delta(win_d2v_y(win, dy), eff_s120);
+                if (dfx != 0 || dfy != 0) {
+                    uint64_t tus = timeUs > 0 ? (uint64_t)timeUs : now_us();
+                    send_relative_motion(c, tus, dfx, dfy, dfx, dfy);
+                    send_pointer_frame(c);
+                    flush_or_wake(c);
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(JNIEnv *env, jclass cls, jint winId) {
+    (void)cls;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        int wi = (int)(win - g_wins);
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
+            ptr_constraints_unlock_win(c, wi, 1, 1);
+            flush_or_wake(c);
         }
     }
     pthread_mutex_unlock(&g_lock);

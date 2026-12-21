@@ -194,6 +194,7 @@ final class WaylandServer {
         int imeHint;
         int imePurpose;
         boolean imeSuppressAuto;
+        boolean pointerLocked;
 
         WindowEntry(int winId, String title, String instanceId, String appKey, String appId, Bitmap icon) {
             this.winId = winId;
@@ -611,6 +612,7 @@ final class WaylandServer {
             act.scheduleVsync();
         }
         if (e.imeState != 0) act.onImeState(e.imeState, e.imeHint, e.imePurpose, e.imeSuppressAuto);
+        if (e.pointerLocked) act.onPointerLockChanged(true);
         notifyWindowChanged(winId);
         return e.title;
     }
@@ -912,8 +914,14 @@ final class WaylandServer {
     }
     static void onVsync(int winId, int timeMs) { nativeVsync(winId, timeMs); }
     static void pointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg) {
-        if (kind == 1) markInteracted(winId);
+        if (kind == 1 || kind == 5) markInteracted(winId);
         nativePointer(winId, popupId, kind, timeMs, x, y, arg);
+    }
+    static void pointerRelative(int winId, float dx, float dy, long timeUs) {
+        if (started && winId > 0) nativePointerRelative(winId, dx, dy, timeUs);
+    }
+    static void unlockPointer(int winId) {
+        if (started && winId > 0) nativePointerUnlock(winId);
     }
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
     static boolean hasTextInput(int winId) { return started && winId > 0 && nativeHasTextInput(winId); }
@@ -1609,6 +1617,15 @@ final class WaylandServer {
         });
     }
 
+    static void onPointerLock(int winId, boolean locked) {
+        MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e == null) return;
+            e.pointerLocked = locked;
+            if (e.activity != null) e.activity.onPointerLockChanged(locked);
+        });
+    }
+
     private static native int nativeGpuStatus();
     private static native String nativeGpuError();
     private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH,
@@ -1625,6 +1642,8 @@ final class WaylandServer {
     private static native void nativeRequestClose(int winId);
     private static native void nativeVsync(int winId, int timeMs);
     private static native void nativePointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg);
+    private static native void nativePointerRelative(int winId, float dx, float dy, long timeUs);
+    private static native void nativePointerUnlock(int winId);
     private static native boolean nativeHasTouch(int winId);
     private static native boolean nativeHasTextInput(int winId);
     private static native boolean nativeHasTablet(int winId);

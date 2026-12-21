@@ -203,6 +203,8 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_TEXT_INPUT, "zwp_text_input_manager_v3", 1 },
                 { G_ACTIVATION, "xdg_activation_v1", 1 },
                 { G_TABLET_MGR, "zwp_tablet_manager_v2", 1 },
+                { G_REL_PTR,    "zwp_relative_pointer_manager_v1", 1 },
+                { G_PTR_CONSTR, "zwp_pointer_constraints_v1", 1 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
                 struct msg_buf m = {.n = 0};
@@ -286,6 +288,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 obj_set(c, nid, OBJ_ACTIVATION, v > 1 ? 1 : v, NULL, 0);
             } else if (name == G_TABLET_MGR) {
                 obj_set(c, nid, OBJ_TABLET_MGR, v > 1 ? 1 : v, NULL, 0);
+            } else if (name == G_REL_PTR) {
+                obj_set(c, nid, OBJ_REL_PTR_MGR, v > 1 ? 1 : v, NULL, 0);
+            } else if (name == G_PTR_CONSTR) {
+                obj_set(c, nid, OBJ_PTR_CONSTR, v > 1 ? 1 : v, NULL, 0);
             }
         }
         break;
@@ -405,6 +411,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
     case OBJ_SURFACE: {
         struct wl_surf *s = (struct wl_surf *)o->ptr;
         if (op == 0) { /* destroy */
+            ptr_constraints_on_surface_destroy(c, s->id);
             if (s->win_idx >= 0) destroy_win(&g_wins[s->win_idx], 1);
             if (s->popup_idx >= 0) destroy_popup(&g_popups[s->popup_idx], 1);
             if (s->sub) {
@@ -430,7 +437,11 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 struct wl_surf *cs = surf_get(c, s->c_stack.ids[i]);
                 if (cs && cs->sub) { cs->sub->parent_id = 0; detach_sub_tree(c, cs, 0); wlgpu_win_detach(cs->sub_layer); }
             }
-            if (c->focused_ptr_surf == s->id) c->focused_ptr_surf = 0;
+            if (c->focused_ptr_surf == s->id) {
+                c->focused_ptr_surf = 0;
+                c->ptr_pos_valid = 0;
+                c->ptr_view_valid = 0;
+            }
             tablet_leave_surface(c, s->id, !c->dead);
             dnd_on_surface_destroy(cidx, s->id, !c->dead);
             free(s->p_stack.ids);
@@ -524,6 +535,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 s->c_gx = s->p_gx; s->c_gy = s->p_gy; s->c_gw = s->p_gw; s->c_gh = s->p_gh;
                 s->has_pending_geom = 0;
             }
+            ptr_constraints_on_surface_commit(c, s->id);
 
             if (s->win_idx >= 0) {
                 struct wl_win *w = &g_wins[s->win_idx];
@@ -1016,7 +1028,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         break;
 
     case OBJ_POINTER:
-        if (op == 1) obj_del(c, oid, 1);
+        if (op == 1) {
+            ptr_on_pointer_release(c, oid);
+            obj_del(c, oid, 1);
+        }
         break;
     case OBJ_KEYBOARD:
         if (op == 0) obj_del(c, oid, 1);
@@ -1514,6 +1529,109 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             obj_del(c, oid, 1);
         }
         break;
+
+    case OBJ_REL_PTR_MGR:
+        if (op == 0) { /* destroy */
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_relative_pointer(id, pointer) */
+            uint32_t rpid = rd_u32(&r), pid = rd_u32(&r);
+            struct wl_obj *po = obj_get(c, pid);
+            if (!r.ok || !rpid || !po || po->type != OBJ_POINTER) {
+                send_error(c, 1, 0, "invalid pointer for relative_pointer");
+                return;
+            }
+            obj_set(c, rpid, OBJ_REL_PTR, 1, NULL, pid);
+        }
+        break;
+
+    case OBJ_REL_PTR:
+        if (op == 0) { /* destroy */
+            obj_del(c, oid, 1);
+        }
+        break;
+
+    case OBJ_PTR_CONSTR:
+        if (op == 0) { /* destroy */
+            obj_del(c, oid, 1);
+        } else if (op == 1 || op == 2) { /* lock_pointer / confine_pointer(id, surface, pointer, region?, lifetime) */
+            uint32_t cid = rd_u32(&r), sid = rd_u32(&r), pid = rd_u32(&r), rid = rd_u32(&r), life = rd_u32(&r);
+            if (!r.ok || !cid) return;
+            struct wl_surf *s = surf_get(c, sid);
+            struct wl_obj *po = obj_get(c, pid);
+            if (!s || !po || po->type != OBJ_POINTER) {
+                send_error(c, 1, 0, "invalid surface or pointer");
+                return;
+            }
+            if (life != PTR_LIFETIME_ONESHOT && life != PTR_LIFETIME_PERSISTENT) {
+                send_error(c, 1, 1, "invalid lifetime");
+                return;
+            }
+            struct wl_region reg_copy;
+            int has_reg = 0;
+            if (rid != 0) {
+                struct wl_obj *ro = obj_get(c, rid);
+                if (!ro || ro->type != OBJ_REGION || !ro->ptr) {
+                    send_error(c, 1, 0, "invalid region");
+                    return;
+                }
+                reg_copy = *(struct wl_region *)ro->ptr;
+                has_reg = 1;
+            }
+            if (ptr_constraint_find_for_surf(c, sid)) {
+                send_error(c, oid, 1, "already_constrained");
+                return;
+            }
+            struct wl_ptr_constraint *pc = calloc(1, sizeof(*pc));
+            if (!pc) { send_error(c, 1, 2, "oom"); return; }
+            pc->id = cid;
+            pc->surf_id = sid;
+            pc->ptr_id = pid;
+            pc->kind = (op == 1) ? PTR_CONSTR_LOCK : PTR_CONSTR_CONFINE;
+            pc->lifetime = (uint8_t)life;
+            pc->has_region = has_reg;
+            if (has_reg) pc->region = reg_copy;
+            uint8_t ot = (op == 1) ? OBJ_LOCKED_PTR : OBJ_CONFINED_PTR;
+            if (!obj_set(c, cid, ot, 1, pc, sid)) { free(pc); return; }
+            ptr_constraint_maybe_activate(c, pc);
+        }
+        break;
+
+    case OBJ_LOCKED_PTR:
+    case OBJ_CONFINED_PTR: {
+        struct wl_ptr_constraint *pc = (struct wl_ptr_constraint *)o->ptr;
+        int is_lock = (o->type == OBJ_LOCKED_PTR);
+        if (op == 0) { /* destroy */
+            if (pc) {
+                if (pc->active) ptr_constraint_deactivate(c, pc, 0, 1);
+                free(pc);
+            }
+            obj_del(c, oid, 1);
+        } else if (is_lock && op == 1 && pc) { /* set_cursor_position_hint(fixed sx, fixed sy) */
+            int32_t sx = rd_i32(&r), sy = rd_i32(&r);
+            if (r.ok) {
+                pc->p_hint_fx = sx;
+                pc->p_hint_fy = sy;
+                pc->has_pending_hint = 1;
+            }
+        } else if (((is_lock && op == 2) || (!is_lock && op == 1)) && pc) { /* set_region(region?) */
+            uint32_t rid = rd_u32(&r);
+            if (!r.ok) return;
+            if (rid == 0) {
+                pc->p_has_region = 0;
+                pc->has_pending_region = 1;
+            } else {
+                struct wl_obj *ro = obj_get(c, rid);
+                if (!ro || ro->type != OBJ_REGION || !ro->ptr) {
+                    send_error(c, 1, 0, "invalid region");
+                    return;
+                }
+                pc->p_region = *(struct wl_region *)ro->ptr;
+                pc->p_has_region = 1;
+                pc->has_pending_region = 1;
+            }
+        }
+        break;
+    }
 
     default:
         break;
