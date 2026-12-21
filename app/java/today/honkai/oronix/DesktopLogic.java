@@ -1076,6 +1076,85 @@ final class DesktopLogic {
             && openDurationMs >= 0L && openDurationMs < SPLASH_MAX_OPEN_MS;
     }
 
+    static final String MANAGED_MENU_MARKER = "<!-- Managed by Oronix -->";
+    static final String DEFAULT_APPLICATIONS_MENU_XML =
+        "<?xml version=\"1.0\"?>\n"
+        + "<!DOCTYPE Menu PUBLIC \"-//freedesktop//DTD Menu 1.0//EN\"\n"
+        + " \"http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd\">\n"
+        + MANAGED_MENU_MARKER + "\n"
+        + "<Menu>\n"
+        + "  <Name>Applications</Name>\n"
+        + "  <DefaultAppDirs/>\n"
+        + "  <DefaultDirectoryDirs/>\n"
+        + "  <DefaultMergeDirs/>\n"
+        + "  <Menu>\n"
+        + "    <Name>Development</Name>\n"
+        + "    <Include><Category>Development</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Games</Name>\n"
+        + "    <Include><Category>Game</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Graphics</Name>\n"
+        + "    <Include><Category>Graphics</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Internet</Name>\n"
+        + "    <Include><Category>Network</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Multimedia</Name>\n"
+        + "    <Include>\n"
+        + "      <Or>\n"
+        + "        <Category>AudioVideo</Category>\n"
+        + "        <Category>Audio</Category>\n"
+        + "        <Category>Video</Category>\n"
+        + "      </Or>\n"
+        + "    </Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Office</Name>\n"
+        + "    <Include><Category>Office</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>System</Name>\n"
+        + "    <Include><Category>System</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Utilities</Name>\n"
+        + "    <Include><Category>Utility</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Other</Name>\n"
+        + "    <OnlyUnallocated/>\n"
+        + "    <Include><All/></Include>\n"
+        + "  </Menu>\n"
+        + "</Menu>\n";
+
+    /**
+     * Returns true when a managed config file should be written: either missing ({@code existing == null})
+     * or previously written by Oronix (contains {@code marker}) with different content.
+     */
+    static boolean shouldWriteManagedFile(String existing, String desired, String marker) {
+        if (desired == null) return false;
+        if (existing == null) return true;
+        return marker != null && !marker.isEmpty() && existing.contains(marker) && !desired.equals(existing);
+    }
+
+    /** Appends Oronix Nix and /etc/xdg entries to XDG_CONFIG_DIRS without clobbering or duplicating existing paths. */
+    static String buildXdgConfigDirsProfile(String runtimeState) {
+        String rt = (runtimeState != null && !runtimeState.isEmpty()) ? runtimeState : "/root/.local/state/oronix/runtime";
+        return "for _oronix_cd in /root/.nix-profile/etc/xdg " + shQuote(rt + "/etc/xdg")
+            + " /nix/var/nix/profiles/default/etc/xdg /etc/xdg; do\n"
+            + "  case \":${XDG_CONFIG_DIRS:-}:\" in\n"
+            + "    *:\"$_oronix_cd\":*) ;;\n"
+            + "    *) export XDG_CONFIG_DIRS=\"${XDG_CONFIG_DIRS:+$XDG_CONFIG_DIRS:}$_oronix_cd\" ;;\n"
+            + "  esac\n"
+            + "done\n"
+            + "unset _oronix_cd\n";
+    }
+
     private static void pushParts(Deque<String> q, String path, boolean front) {
         String[] parts = path.split("/");
         if (front) {

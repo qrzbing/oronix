@@ -178,6 +178,7 @@ final class Distro {
         + "    unset _oronix_np_share _oronix_np_real\n"
         + "    ;;\n"
         + "esac\n"
+        + DesktopLogic.buildXdgConfigDirsProfile(RUNTIME_STATE)
         + "if [ -n \"${HOME:-}\" ] && [ \"$HOME\" != /root ]; then\n"
         + "  case \":${PATH:-}:\" in\n"
         + "    *:\"$HOME/.local/bin\":*) ;;\n"
@@ -1603,8 +1604,70 @@ final class Distro {
                 fontsDir.mkdirs();
                 writeTextIfChanged(new File(fontsDir, "oronix-fonts.conf"), DEFAULT_FONTS_CONF_XML);
             }
+            syncApplicationsMenu(rootfs, etc);
             syncDbusSessionConf(rootfs, etc);
             syncAlsaConf(rootfs, etc);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void syncApplicationsMenu(File rootfs, File etc) {
+        try {
+            File xdgDir = new File(etc, "xdg");
+            if (isSymlink(xdgDir) || (xdgDir.exists() && !xdgDir.isDirectory())) return;
+            File menusDir = new File(xdgDir, "menus");
+            if (isSymlink(menusDir) || (menusDir.exists() && !menusDir.isDirectory())) return;
+            File menuFile = new File(menusDir, "applications.menu");
+            String existing = null;
+            if (existsLstat(menuFile)) {
+                if (isSymlink(menuFile) || !menuFile.isFile() || menuFile.length() > 65536) return;
+                existing = new String(Files.readAllBytes(menuFile.toPath()), StandardCharsets.UTF_8);
+            }
+            if (!DesktopLogic.shouldWriteManagedFile(
+                    existing, DesktopLogic.DEFAULT_APPLICATIONS_MENU_XML, DesktopLogic.MANAGED_MENU_MARKER)) {
+                return;
+            }
+            if (!xdgDir.exists()) {
+                xdgDir.mkdirs();
+                try { Os.chmod(xdgDir.getPath(), 0755); } catch (Throwable ignored) {}
+            }
+            if (!menusDir.exists()) {
+                menusDir.mkdirs();
+                try { Os.chmod(menusDir.getPath(), 0755); } catch (Throwable ignored) {}
+            }
+            writeTextIfChanged(menuFile, DesktopLogic.DEFAULT_APPLICATIONS_MENU_XML);
+            try { Os.chmod(menuFile.getPath(), 0644); } catch (Throwable ignored) {}
+            /* KSycocaPrivate::needsRebuild() does not notice newly added menus, so drop stale caches. */
+            invalidateKsycocaCaches(rootfs);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void invalidateKsycocaCaches(File rootfs) {
+        File rootDir = new File(rootfs, "root");
+        if (!isSymlink(rootDir) && rootDir.isDirectory()) {
+            deleteKsycocaInCacheDir(new File(rootDir, ".cache"));
+        }
+        File homeDir = new File(rootfs, "home");
+        if (isSymlink(homeDir) || !homeDir.isDirectory()) return;
+        File[] users = homeDir.listFiles();
+        if (users == null) return;
+        for (File userDir : users) {
+            if (userDir == null || isSymlink(userDir) || !userDir.isDirectory()) continue;
+            deleteKsycocaInCacheDir(new File(userDir, ".cache"));
+        }
+    }
+
+    private static void deleteKsycocaInCacheDir(File cacheDir) {
+        try {
+            if (cacheDir == null || isSymlink(cacheDir) || !cacheDir.isDirectory()) return;
+            File[] entries = cacheDir.listFiles();
+            if (entries == null) return;
+            for (File f : entries) {
+                try {
+                    if (f != null && f.getName().startsWith("ksycoca6_") && !isSymlink(f) && f.isFile()) {
+                        f.delete();
+                    }
+                } catch (Throwable ignored) {}
+            }
         } catch (Throwable ignored) {}
     }
 

@@ -552,6 +552,85 @@ public final class DesktopLogicTest {
             new String[]{ "/storage/emulated/00:/mnt/other" },
             "/storage/emulated/0"), "prefix boundary respected");
 
+        /* 19. Managed XDG applications.menu & XDG_CONFIG_DIRS profile helpers */
+        String menuXml = DesktopLogic.DEFAULT_APPLICATIONS_MENU_XML;
+        String marker = DesktopLogic.MANAGED_MENU_MARKER;
+        check(DesktopLogic.shouldWriteManagedFile(null, menuXml, marker),
+            "missing applications.menu should be written");
+        check(DesktopLogic.shouldWriteManagedFile(marker + "\n<Menu/>", menuXml, marker),
+            "outdated Oronix-managed menu should be updated");
+        check(!DesktopLogic.shouldWriteManagedFile(menuXml, menuXml, marker),
+            "unchanged Oronix-managed menu must not rewrite or drop cache");
+        check(!DesktopLogic.shouldWriteManagedFile("<Menu><Name>Custom</Name></Menu>", menuXml, marker),
+            "user or distro menu without marker must never be overwritten");
+        check(!DesktopLogic.shouldWriteManagedFile("", menuXml, marker),
+            "empty unmanaged menu must not be overwritten");
+        check(menuXml.contains("<!DOCTYPE Menu PUBLIC \"-//freedesktop//DTD Menu 1.0//EN\"")
+            && menuXml.contains(marker)
+            && menuXml.contains("<Name>Applications</Name>")
+            && menuXml.contains("<DefaultAppDirs/>")
+            && menuXml.contains("<DefaultDirectoryDirs/>")
+            && menuXml.contains("<DefaultMergeDirs/>")
+            && menuXml.contains("<Category>Development</Category>")
+            && menuXml.contains("<Category>Game</Category>")
+            && menuXml.contains("<Category>Graphics</Category>")
+            && menuXml.contains("<Category>Network</Category>")
+            && menuXml.contains("<Category>AudioVideo</Category>")
+            && menuXml.contains("<Category>Office</Category>")
+            && menuXml.contains("<Category>System</Category>")
+            && menuXml.contains("<Category>Utility</Category>")
+            && menuXml.contains("<OnlyUnallocated/>")
+            && menuXml.contains("<All/>"),
+            "applications.menu has Freedesktop 1.0 structure and catch-all");
+        check(countSubstr(menuXml, "<Menu>") == countSubstr(menuXml, "</Menu>"),
+            "applications.menu <Menu> tags balanced");
+
+        String xdgCfgProf = DesktopLogic.buildXdgConfigDirsProfile("/root/.local/state/oronix/runtime");
+        check(xdgCfgProf.contains("/root/.nix-profile/etc/xdg")
+            && xdgCfgProf.contains("/root/.local/state/oronix/runtime/etc/xdg")
+            && xdgCfgProf.contains("/nix/var/nix/profiles/default/etc/xdg")
+            && xdgCfgProf.contains("/etc/xdg")
+            && xdgCfgProf.contains("export XDG_CONFIG_DIRS="),
+            "XDG_CONFIG_DIRS profile exports Nix and /etc/xdg paths");
+        if (new java.io.File("/bin/sh").canExecute()) {
+            String expectedDefault = "/root/.nix-profile/etc/xdg:/root/.local/state/oronix/runtime/etc/xdg"
+                + ":/nix/var/nix/profiles/default/etc/xdg:/etc/xdg";
+            check(expectedDefault.equals(evalXdgConfigDirs(null, xdgCfgProf)),
+                "unset XDG_CONFIG_DIRS gets full default list");
+            check(("/custom/xdg:" + expectedDefault).equals(evalXdgConfigDirs("/custom/xdg", xdgCfgProf)),
+                "existing XDG_CONFIG_DIRS preserved before defaults");
+            check(expectedDefault.equals(evalXdgConfigDirs(null, xdgCfgProf + xdgCfgProf)),
+                "sourcing twice does not duplicate XDG_CONFIG_DIRS entries");
+            String keptEtc = evalXdgConfigDirs("/custom/xdg:/etc/xdg", xdgCfgProf);
+            check(keptEtc.startsWith("/custom/xdg:/etc/xdg:")
+                && countSubstr(":" + keptEtc + ":", ":/etc/xdg:") == 1,
+                "pre-existing /etc/xdg preserved without duplication: " + keptEtc);
+        }
+
         System.out.println("DesktopLogicTest: ALL PASSED");
+    }
+
+    private static int countSubstr(String text, String sub) {
+        int count = 0, idx = 0;
+        while ((idx = text.indexOf(sub, idx)) >= 0) {
+            count++;
+            idx += sub.length();
+        }
+        return count;
+    }
+
+    private static String evalXdgConfigDirs(String initial, String snippet) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", snippet + "printf '%s' \"$XDG_CONFIG_DIRS\"");
+            if (initial == null) pb.environment().remove("XDG_CONFIG_DIRS");
+            else pb.environment().put("XDG_CONFIG_DIRS", initial);
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "sh exit " + rc);
+            return new String(out, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("sh eval failed: " + e.getMessage(), e);
+        }
     }
 }

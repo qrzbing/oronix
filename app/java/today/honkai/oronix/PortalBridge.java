@@ -107,7 +107,9 @@ final class PortalBridge {
         + "      fi ;;\n"
         + "  esac\n"
         + "fi\n"
-        + "if [ -x /usr/bin/xdg-open ]; then exec /usr/bin/xdg-open \"$@\"; fi\n"
+        + "for _xo in /usr/bin/xdg-open /root/.nix-profile/bin/xdg-open " + Distro.RUNTIME_STATE + "/bin/xdg-open; do\n"
+        + "  if [ -x \"$_xo\" ]; then exec \"$_xo\" \"$@\"; fi\n"
+        + "done\n"
         + "echo \"xdg-open: unsupported or unavailable: $u\" >&2\n"
         + "exit 3\n";
 
