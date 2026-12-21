@@ -286,6 +286,7 @@ public final class DndLogicTest {
         int rootX, rootY;
         int mapState = 2; /* IsViewable */
         int winClass = 1; /* InputOutput */
+        int eventMask = 0;
         final Map<Integer, PropVal> props = new HashMap<>();
         final List<Integer> children = new ArrayList<>();
 
@@ -334,13 +335,20 @@ public final class DndLogicTest {
         MockBehavior behavior = MockBehavior.ACCEPT_WITH_EARLY_REQ;
         int targetRequestorWin;
         String incrTargetMime;
+        boolean emitTimestampPropertyNotify = true;
+        int mockServerTime = 0x12345678;
         volatile byte[] lastUriListReceived;
         volatile int[] lastTargetsReceived;
         volatile int lastUnknownNotifyProp = -1;
+        volatile int lastSelectionOwnerTime = -1;
+        volatile int lastPositionTime = -1;
+        volatile int lastDropTime = -1;
+        volatile int lastTimestampPropVal = -1;
         volatile int lastEnterDestWin;
         volatile int lastEnterTargetWin;
         volatile boolean sawTypeListProp;
         volatile boolean sawPropertyChangeMask;
+        volatile boolean sawClearSrcEventMask;
         volatile boolean sawDestroySrcWin;
         volatile Throwable serverError;
         Thread thread;
@@ -554,11 +562,18 @@ public final class DndLogicTest {
                             break;
                         }
                         case 2: { /* ChangeWindowAttributes */
+                            int w = DndLogic.u32(req, 4);
                             int mask = DndLogic.u32(req, 8);
                             int evMask = DndLogic.u32(req, 12);
-                            if ((mask & 0x0800) != 0 && (evMask & DndLogic.PROPERTY_CHANGE_MASK) != 0) {
-                                sawPropertyChangeMask = true;
-                                trace.add("SubscribePropertyChange");
+                            if ((mask & 0x0800) != 0) {
+                                MockWindow mw = windows.get(w);
+                                if (mw != null) mw.eventMask = evMask;
+                                if (w == targetRequestorWin && (evMask & DndLogic.PROPERTY_CHANGE_MASK) != 0) {
+                                    sawPropertyChangeMask = true;
+                                    trace.add("SubscribePropertyChange");
+                                } else if (w == srcWin && evMask == 0) {
+                                    sawClearSrcEventMask = true;
+                                }
                             }
                             break;
                         }
@@ -570,6 +585,7 @@ public final class DndLogicTest {
                             break;
                         }
                         case 22: { /* SetSelectionOwner */
+                            lastSelectionOwnerTime = DndLogic.u32(req, 12);
                             trace.add("SetSelectionOwner");
                             break;
                         }
@@ -582,7 +598,13 @@ public final class DndLogicTest {
                             int byteLen = count * (fmt / 8);
                             byte[] data = Arrays.copyOfRange(req, 24, 24 + byteLen);
                             MockWindow mw = windows.get(w);
-                            if (mw != null) mw.props.put(prop, new PropVal(type, fmt, data));
+                            if (mw != null) {
+                                mw.props.put(prop, new PropVal(type, fmt, data));
+                                if (w == srcWin && emitTimestampPropertyNotify
+                                    && (mw.eventMask & DndLogic.PROPERTY_CHANGE_MASK) != 0) {
+                                    sendPropertyNotify(out, srcWin, prop, 0, mockServerTime);
+                                }
+                            }
                             if (w == srcWin && prop == intern("XdndTypeList")) {
                                 sawTypeListProp = true;
                                 trace.add("XdndTypeList");
@@ -590,12 +612,12 @@ public final class DndLogicTest {
                             if (incrActive && w == targetRequestorWin && prop == incrProp) {
                                 if (data.length > 0) {
                                     incrReceived.write(data);
-                                    sendPropertyNotify(out, targetRequestorWin, incrProp, 1); /* Deleted -> next chunk */
+                                    sendPropertyNotify(out, targetRequestorWin, incrProp, 1, mockServerTime); /* Deleted -> next chunk */
                                 } else {
                                     /* 0-byte EOF chunk */
                                     incrActive = false;
                                     trace.add("IncrEOF");
-                                    sendPropertyNotify(out, targetRequestorWin, incrProp, 1);
+                                    sendPropertyNotify(out, targetRequestorWin, incrProp, 1, mockServerTime);
                                     sendXdndFinished(out, srcWin, targetRequestorWin, 1);
                                 }
                             }
@@ -612,6 +634,7 @@ public final class DndLogicTest {
                                     lastEnterTargetWin = targetWin;
                                     trace.add("XdndEnter");
                                 } else if (msgType == intern("XdndPosition")) {
+                                    lastPositionTime = DndLogic.u32(req, 36);
                                     trace.add("XdndPosition");
                                     if (behavior == MockBehavior.ACCEPT_WITH_EARLY_REQ) {
                                         /* Early SelectionRequest BEFORE XdndStatus (like Qt5/Firefox)! */
@@ -624,6 +647,7 @@ public final class DndLogicTest {
                                     }
                                     /* TIMEOUT_STATUS sends nothing */
                                 } else if (msgType == intern("XdndDrop")) {
+                                    lastDropTime = DndLogic.u32(req, 32);
                                     trace.add("XdndDrop");
                                     if (behavior == MockBehavior.ACCEPT_WITH_EARLY_REQ) {
                                         dropStep = 1;
@@ -658,6 +682,9 @@ public final class DndLogicTest {
                                         sendSelectionRequest(out, srcWin, targetRequestorWin,
                                             intern("XdndSelection"), intern("TIMESTAMP"), intern("ORONIX_PROP_TS"), 89);
                                     } else if (dropStep == 2 && target == intern("TIMESTAMP")) {
+                                        if (pv != null && pv.data.length >= 4) {
+                                            lastTimestampPropVal = DndLogic.u32(pv.data, 0);
+                                        }
                                         dropStep = 3;
                                         sendSelectionRequest(out, srcWin, targetRequestorWin,
                                             intern("XdndSelection"), intern("application/x-unknown"), intern("ORONIX_PROP_UNK"), 90);
@@ -669,7 +696,7 @@ public final class DndLogicTest {
                                     trace.add("IncrStart:" + DndLogic.u32(pv.data, 0));
                                     incrActive = true;
                                     /* Delete property to start chunk stream */
-                                    sendPropertyNotify(out, requestor, prop, 1);
+                                    sendPropertyNotify(out, requestor, prop, 1, mockServerTime);
                                 }
                             }
                             break;
@@ -732,11 +759,12 @@ public final class DndLogicTest {
             out.flush();
         }
 
-        private void sendPropertyNotify(OutputStream out, int win, int prop, int state) throws IOException {
+        private void sendPropertyNotify(OutputStream out, int win, int prop, int state, int time) throws IOException {
             byte[] ev = new byte[32];
             ev[0] = 28;
             DndLogic.putU32(ev, 4, win);
             DndLogic.putU32(ev, 8, prop);
+            DndLogic.putU32(ev, 12, time);
             ev[16] = (byte) state;
             out.write(ev);
             out.flush();
@@ -815,11 +843,49 @@ public final class DndLogicTest {
             check("file:///home/user/a.png\r\n".equals(
                 new String(srv.lastUriListReceived, StandardCharsets.UTF_8)), "uri-list transferred");
             check(srv.lastUnknownNotifyProp == 0, "unknown target rejected with property=None");
+            check(srv.sawClearSrcEventMask, "cleared event mask on srcWin after fetching timestamp");
+            check(srv.lastSelectionOwnerTime == srv.mockServerTime,
+                "SetSelectionOwner got serverTime: " + srv.lastSelectionOwnerTime);
+            check(srv.lastPositionTime == srv.mockServerTime,
+                "XdndPosition got serverTime: " + srv.lastPositionTime);
+            check(srv.lastDropTime == srv.mockServerTime,
+                "XdndDrop got serverTime: " + srv.lastDropTime);
+            check(srv.lastTimestampPropVal == srv.mockServerTime,
+                "TIMESTAMP answered with serverTime: " + srv.lastTimestampPropVal);
             check(srv.sawDestroySrcWin, "source window destroyed in cleanup");
             check(srv.trace.indexOf("XdndEnter") < srv.trace.indexOf("XdndPosition")
                 && srv.trace.indexOf("XdndPosition") < srv.trace.indexOf("XdndDrop")
                 && srv.trace.indexOf("XdndDrop") < srv.trace.indexOf("DestroyWindow"),
                 "protocol order: " + srv.trace);
+        }
+
+        /* Fallback check when server does not emit PropertyNotify for timestamp fetch */
+        try (MockX11Server srv = new MockX11Server()) {
+            srv.emitTimestampPropertyNotify = false;
+            srv.addWindow(0x310, srv.rootWin, 0, 0, 800, 600);
+            srv.setPropString(0x310, "_NET_WM_NAME", "Minimal Server");
+            srv.setPropUint32(0x310, "XdndAware", 5);
+            srv.targetRequestorWin = 0x310;
+            srv.behavior = MockBehavior.ACCEPT_WITH_EARLY_REQ;
+            srv.start();
+
+            List<DndLogic.PayloadEntry> entries = Collections.singletonList(
+                DndLogic.PayloadEntry.ofUtf8("text/uri-list", "file:///tmp/b.txt\r\n"));
+            boolean ok;
+            try (Socket sock = new Socket(InetAddress.getLoopbackAddress(), srv.server.getLocalPort())) {
+                DndLogic.XdndClientSession s = new DndLogic.XdndClientSession(
+                    sock.getInputStream(), sock.getOutputStream(), sock::setSoTimeout);
+                s.pollSliceMs = 30;
+                s.timestampTimeoutMs = 60;
+                ok = s.performDrop("Minimal Server", "", 100f, 100f, 800, 600, entries);
+            }
+            if (srv.thread != null) srv.thread.join(1000);
+            check(srv.serverError == null, "timestamp fallback error: " + srv.serverError);
+            check(ok, "timestamp fallback handshake succeeded");
+            check(srv.lastSelectionOwnerTime == 0 && srv.lastPositionTime == 0 && srv.lastDropTime == 0,
+                "fallback passed time=0 on timeout");
+            check(srv.lastTimestampPropVal == 89,
+                "fallback answered TIMESTAMP with req.time=89, got " + srv.lastTimestampPropVal);
         }
     }
 

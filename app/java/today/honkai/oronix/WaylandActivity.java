@@ -22,6 +22,7 @@ import android.util.Log;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.view.Choreographer;
+import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
@@ -418,9 +419,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private int activePopupGesture = 0;
     private FrameLayout root;
     private WaylandView sv;
+    private View dropOverlay;
     private ImageButton kbdBtn;
     private WaylandInputConnection activeIc;
     private int winId = -1;
+    private boolean dragActive = false;
+    private boolean dragDropDispatched = false;
     private boolean closedByServer = false;
     private boolean hasBeenResumed = false;
     private boolean handoffPending = false;
@@ -608,7 +612,19 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         sv.getHolder().addCallback(this);
         sv.setOnTouchListener((v, ev) -> handleTouchOrMouse(0, ev));
         sv.setOnGenericMotionListener((v, ev) -> handleGenericMotion(0, ev));
+        sv.setOnDragListener((v, ev) -> handleDrag(ev));
         root.addView(sv, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        dropOverlay = new View(this);
+        GradientDrawable dropBg = new GradientDrawable();
+        dropBg.setColor(0x142563EB);
+        dropBg.setStroke(dp(3), 0xCC2563EB);
+        dropOverlay.setBackground(dropBg);
+        dropOverlay.setVisibility(View.GONE);
+        dropOverlay.setClickable(false);
+        dropOverlay.setFocusable(false);
+        dropOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(dropOverlay, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         kbdBtn = buildManualImeButton();
         int sz = dp(44);
@@ -858,6 +874,11 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             vsyncScheduled = false;
         }
         if (handoffPending) WaylandServer.cancelHandoff(this);
+        if (dragActive && !dragDropDispatched && winId > 0) {
+            DndBridge.onDragExited(winId);
+        }
+        dragActive = false;
+        dragDropDispatched = false;
         if (winId > 0) {
             WaylandServer.unregisterActivity(winId, this);
             if (!closedByServer && isFinishing()) WaylandServer.requestClose(winId);
@@ -2106,6 +2127,63 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 tapMoved = true;
                 WaylandServer.touch(winId, popupId, 4, t, 0, 0f, 0f);
                 if (popupId > 0) endPopupGesture(popupId);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void setDropHighlight(boolean visible) {
+        if (dropOverlay != null) dropOverlay.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private boolean handleDrag(DragEvent ev) {
+        if (ev == null) return false;
+        switch (ev.getAction()) {
+            case DragEvent.ACTION_DRAG_STARTED:
+                dragActive = false;
+                dragDropDispatched = false;
+                return winId > 0 && DndBridge.onDragStarted(ev.getClipDescription());
+            case DragEvent.ACTION_DRAG_ENTERED: {
+                if (winId <= 0) return false;
+                int now = (int) SystemClock.uptimeMillis();
+                cancelEmuTouch(now);
+                cancelStylus(now);
+                dragActive = true;
+                dragDropDispatched = false;
+                setDropHighlight(true);
+                DndBridge.onDragEntered(winId, ev.getX(), ev.getY(), ev.getClipDescription());
+                return true;
+            }
+            case DragEvent.ACTION_DRAG_LOCATION:
+                if (dragActive && winId > 0) {
+                    DndBridge.onDragLocation(winId, (int) SystemClock.uptimeMillis(), ev.getX(), ev.getY());
+                }
+                return true;
+            case DragEvent.ACTION_DRAG_EXITED:
+                setDropHighlight(false);
+                if (dragActive) {
+                    dragActive = false;
+                    if (winId > 0) DndBridge.onDragExited(winId);
+                }
+                return true;
+            case DragEvent.ACTION_DROP: {
+                setDropHighlight(false);
+                dragActive = false;
+                if (winId <= 0 || sv == null) return false;
+                boolean accepted = DndBridge.onDrop(this, winId, ev.getX(), ev.getY(),
+                    sv.getWidth(), sv.getHeight(), ev);
+                dragDropDispatched = accepted;
+                return accepted;
+            }
+            case DragEvent.ACTION_DRAG_ENDED:
+                setDropHighlight(false);
+                /* Android sends ACTION_DRAG_ENDED immediately after ACTION_DROP; keep the Wayland offer alive while staging. */
+                if (dragActive && !dragDropDispatched && winId > 0) {
+                    DndBridge.onDragExited(winId);
+                }
+                dragActive = false;
+                dragDropDispatched = false;
                 return true;
             default:
                 return false;

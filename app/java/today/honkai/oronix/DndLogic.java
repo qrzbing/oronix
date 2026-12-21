@@ -616,6 +616,7 @@ final class DndLogic {
 
         int ioTimeoutMs = 2000;
         int pollSliceMs = 200;
+        int timestampTimeoutMs = 200;
         int statusTimeoutMs = 1000;
         int transferIdleMs = 3000;
         int transferMaxMs = 10000;
@@ -820,12 +821,13 @@ final class DndLogic {
                 }
             }
 
-            /* 5. Create InputOnly source window, claim XdndSelection, set XdndTypeList if > 3 */
+            /* 5. Create InputOnly source window, fetch ICCCM server timestamp, claim XdndSelection */
             int lowBit = ridMask != 0 ? (ridMask & -ridMask) : 1;
             int srcWin = ridBase | lowBit;
             sendReq(x11CreateInputOnlyWindow(srcWin, rootWin, 0, 0, 1, 1));
             try {
-                sendReq(x11SetSelectionOwner(srcWin, xdndSelection, 0));
+                int serverTime = fetchServerTimestamp(srcWin, xdndSelection, atomAtom);
+                sendReq(x11SetSelectionOwner(srcWin, xdndSelection, serverTime));
                 if (mimeAtoms.length > 3 && xdndTypeList != 0) {
                     sendReq(x11ChangeProperty(srcWin, xdndTypeList, atomAtom, 32, packInt32Array(mimeAtoms)));
                 }
@@ -836,7 +838,7 @@ final class DndLogic {
                     enter[0], enter[1], enter[2], enter[3], enter[4]));
                 int packedPos = ((xRoot & 0xffff) << 16) | (yRoot & 0xffff);
                 sendReq(x11SendClientMessage(destWin, xdndPos, awareWin,
-                    srcWin, 0, packedPos, 0, xdndActionCopy));
+                    srcWin, 0, packedPos, serverTime, xdndActionCopy));
                 out.flush();
 
                 /* 7. Event loop: Phase 1 waits for XdndStatus (servicing early SelectionRequests) */
@@ -852,7 +854,7 @@ final class DndLogic {
                     if (evType == 30) {
                         handleSelectionRequest(parseSelectionRequest(ev), xdndSelection, targetsAtom,
                             timestampAtom, atomAtom, integerAtom, incrAtom, mimeAtoms, targetToEntry,
-                            directLimit, activeIncrs, servedPayload);
+                            directLimit, serverTime, activeIncrs, servedPayload);
                     } else if (evType == 28) {
                         handlePropertyNotify(ev, activeIncrs, incrChunk, servedPayload);
                     } else if (evType == 33) {
@@ -867,7 +869,7 @@ final class DndLogic {
                 }
 
                 /* Phase 2: Send XdndDrop and service SelectionRequests / INCR / XdndFinished */
-                sendReq(x11SendClientMessage(destWin, xdndDrop, awareWin, srcWin, 0, 0, 0, 0));
+                sendReq(x11SendClientMessage(destWin, xdndDrop, awareWin, srcWin, 0, serverTime, 0, 0));
                 out.flush();
 
                 long now = nowMs();
@@ -882,7 +884,7 @@ final class DndLogic {
                     if (evType == 30) {
                         handleSelectionRequest(parseSelectionRequest(ev), xdndSelection, targetsAtom,
                             timestampAtom, atomAtom, integerAtom, incrAtom, mimeAtoms, targetToEntry,
-                            directLimit, activeIncrs, servedPayload);
+                            directLimit, serverTime, activeIncrs, servedPayload);
                         idleDeadline = nowMs() + transferIdleMs;
                     } else if (evType == 28) {
                         if (handlePropertyNotify(ev, activeIncrs, incrChunk, servedPayload)) {
@@ -966,11 +968,35 @@ final class DndLogic {
             return new int[] { foundWin, foundVer };
         }
 
+        private int fetchServerTimestamp(int srcWin, int propAtom, int typeAtom) throws IOException {
+            /* ICCCM zero-length ChangeProperty yields an authoritative X11 server timestamp so Qt5 updates target_time. */
+            sendReq(x11ChangeWindowEventMask(srcWin, PROPERTY_CHANGE_MASK));
+            sendReq(x11ChangeProperty(srcWin, propAtom, typeAtom != 0 ? typeAtom : 4, 8, EMPTY_BYTES));
+            out.flush();
+            int serverTime = 0;
+            long deadline = nowMs() + timestampTimeoutMs;
+            while (true) {
+                long rem = deadline - nowMs();
+                if (rem <= 0) break;
+                setTimeout((int) Math.max(1L, Math.min(rem, pollSliceMs)));
+                byte[] ev = readWireEventOrTimeout();
+                if (ev == null) continue;
+                if ((ev[0] & 0x7f) == 28 && u32(ev, 4) == srcWin) {
+                    serverTime = u32(ev, 12);
+                    break;
+                }
+                pendingEvents.addLast(ev);
+            }
+            setTimeout(ioTimeoutMs);
+            sendReq(x11ChangeWindowEventMask(srcWin, 0));
+            return serverTime;
+        }
+
         private void handleSelectionRequest(SelectionRequest req, int xdndSelection,
                                             int targetsAtom, int timestampAtom,
                                             int atomAtom, int integerAtom, int incrAtom,
                                             int[] mimeAtoms, Map<Integer, PayloadEntry> targetToEntry,
-                                            int directLimit, List<IncrTransfer> activeIncrs,
+                                            int directLimit, int serverTime, List<IncrTransfer> activeIncrs,
                                             boolean[] servedPayload) throws IOException {
             if (req == null) return;
             if (req.selection != xdndSelection) {
@@ -990,7 +1016,8 @@ final class DndLogic {
                 return;
             }
             if (req.target == timestampAtom) {
-                sendReq(x11ChangeProperty(req.requestor, prop, integerAtom, 32, packInt32Array(req.time)));
+                int ts = serverTime != 0 ? serverTime : req.time;
+                sendReq(x11ChangeProperty(req.requestor, prop, integerAtom, 32, packInt32Array(ts)));
                 sendReq(x11SendSelectionNotify(req.requestor, req.selection, req.target, prop, req.time));
                 out.flush();
                 return;
@@ -1107,6 +1134,10 @@ final class DndLogic {
 
         private byte[] readEventOrTimeout() throws IOException {
             if (!pendingEvents.isEmpty()) return pendingEvents.removeFirst();
+            return readWireEventOrTimeout();
+        }
+
+        private byte[] readWireEventOrTimeout() throws IOException {
             byte[] pkt = new byte[32];
             while (true) {
                 int first;

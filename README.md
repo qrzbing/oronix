@@ -23,8 +23,8 @@ It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a 
   - Scans `.desktop` entries, supports home-screen shortcuts, per-app DPI scaling / orientation / IME layout & auto-popup / back action / launch recipe / args / environment overrides, centralized logs, and an offline `xterm.js` terminal.
 - **Wayland & rootless X11 GUI**
   - Built-in pure-C Wayland compositor (`libwlbridge.so`) shared across instances. Each `xdg_toplevel` maps 1:1 to an Android multitasking window (`WaylandActivity`) supporting split-screen, freeform windows, and recents.
-  - Implements `xdg_wm_base` v3, `xdg_activation_v1`, `wl_subcompositor`, bidirectional clipboard (`wl_data_device_manager` / `ext_data_control_manager_v1`), `zwp_text_input_manager_v3` IME (with configurable resize/overlay keyboard layout and per-app auto-popup control), `wp_fractional_scale_v1`, `wp_viewporter`, `wl_touch` / `wl_pointer` (with touch-to-pointer fallback and mouse side back/forward buttons), `zwp_tablet_manager_v2` stylus input (pressure, tilt, hover distance, barrel buttons, pen/eraser switching including standard tail button & OPPO/OnePlus Pencil double-tap, with `wl_pointer` fallback), configurable back navigation (dismiss popups first, then `Esc` by default, `XF86Back`, move-to-background, double-back close, or ignore), and high refresh rate requests.
-  - Runs rootless `Xwayland` via `xwayland-satellite` on demand, paired with an X11 Unicode/CJK input bridge (`X11ImeBridge`).
+  - Implements `xdg_wm_base` v3, `xdg_activation_v1`, `wl_subcompositor`, bidirectional clipboard (`wl_data_device_manager` / `ext_data_control_manager_v1`), Android → Linux split-screen/multi-window drag-and-drop (files, images, text) over native Wayland (`wl_data_device` v3), `zwp_text_input_manager_v3` IME (with configurable resize/overlay keyboard layout and per-app auto-popup control), `wp_fractional_scale_v1`, `wp_viewporter`, `wl_touch` / `wl_pointer` (with touch-to-pointer fallback and mouse side back/forward buttons), `zwp_tablet_manager_v2` stylus input (pressure, tilt, hover distance, barrel buttons, pen/eraser switching including standard tail button & OPPO/OnePlus Pencil double-tap, with `wl_pointer` fallback), configurable back navigation (dismiss popups first, then `Esc` by default, `XF86Back`, move-to-background, double-back close, or ignore), and high refresh rate requests.
+  - Runs rootless `Xwayland` via `xwayland-satellite` on demand, paired with an X11 Unicode/CJK input bridge (`X11ImeBridge`) and a host-side `XDND` v5 drag-and-drop bridge (`X11DndBridge`, supporting Android → X11 drops such as WPS).
 - **Optional GPU acceleration (Qualcomm Adreno)**
   - Supports Vulkan 1.4 (Mesa Turnip over `/dev/kgsl-3d0`) and OpenGL 4.6 / GLES 3.2 (Zink) with zero-copy `zwp_linux_dmabuf_v1` (UBWC + async `sync_fd`) rendering to `ASurfaceControl`.
   - Host and guest Turnip drivers can be downloaded in-app or imported locally (`.so` / `.zip`), with automatic fallback to `wl_shm` software rendering when unavailable or on crash.
@@ -69,7 +69,7 @@ LinuxService (foregroundServiceType="specialUse")
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android app layer (pure Java 11, no AndroidX/Compose): instance management, Nix store & sources, mirrors & Turnip manager, Wayland/X11/Portal/Audio/Terminal services |
 | [app/assets/nix/](app/assets/nix/) | Per-instance Nix graphics base template (`flake.nix` and locked `flake.lock` for `aarch64-linux` / `x86_64-linux`) |
 | [app/assets/term/](app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
-| [app/test/](app/test/) | Host-side pure Java unit tests (`DesktopLogic`, `DbusCodec`, `MirrorLogic`, `NixStoreLogic`) |
+| [app/test/](app/test/) | Host-side pure Java unit tests (`DesktopLogic`, `DbusCodec`, `DndLogic`, `MirrorLogic`, `NixStoreLogic`) |
 | [test.sh](test.sh) | `x86_64` glibc host regression suite for `lkernel` |
 | [Makefile](Makefile) | Gradle-free build for host `lkernel`, tests, dual-ABI native `.so` libraries, and APK packaging/signing |
 
@@ -218,7 +218,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 - **Background survival**: `LinuxService` uses `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions. Exclude `today.honkai.oronix` from battery optimization (or run `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) if long-running sessions are needed.
 - **`lkernel` runtime**: Maximum 16 `-b` bind mounts; `execveat(AT_EMPTY_PATH)` is not implemented; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
 - **Wayland / X11 GUI**:
-  - No drag-and-drop (`start_drag` cancels immediately), no `primary_selection`, and no inertia/pinch-zoom for touch-emulated scrolling yet.
+  - Guest-initiated drag-and-drop (`start_drag`, dragging out from Linux to Android or between Linux windows) is not yet supported (cancels immediately; Android → Linux split-screen/multi-window drops are supported for both Wayland and X11 apps); `primary_selection` and inertia/pinch-zoom for touch-emulated scrolling are not supported yet.
   - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit, ~50 ms keymap sync per batch).
   - `xwayland-satellite` does not currently forward `_NET_WM_STATE_MODAL`.
   - `wl_subsurface` requires Android 10+ (API 29+); host clipboard bridges UTF-8 text only (up to 1 MiB); `dmabuf` supports single-plane `create_immed` buffers.

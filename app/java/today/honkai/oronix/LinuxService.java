@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.system.Os;
 import android.util.Log;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -498,6 +499,7 @@ public final class LinuxService extends Service {
                 new File(rtDir, XWL_DISPLAY_FILE).delete();
                 cleanStaleXwlSockets(rtDir);
                 Distro.deleteRecursive(new File(rtDir, ".sysv"));
+                Distro.deleteRecursive(new File(rtDir, "dnd"));
             }
             String[] binds = buildSessionBinds(inst, wlDir, rtDir, wlOk, paOk);
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
@@ -603,6 +605,7 @@ public final class LinuxService extends Service {
             new File(sess.rtDir, XWL_DISPLAY_FILE).delete();
             cleanStaleXwlSockets(sess.rtDir);
             Distro.deleteRecursive(new File(sess.rtDir, ".sysv"));
+            Distro.deleteRecursive(new File(sess.rtDir, "dnd"));
         }
         if (sess.pulseAcquired) PulseServer.release();
         if (sess.waylandAcquired) WaylandServer.release();
@@ -687,12 +690,111 @@ public final class LinuxService extends Service {
         }
     }
 
+    private static final int MAX_CMDLINE_BYTES = 16384;
+
     /** Returns a dedicated session's binds for launching a one-off Terminal=true app. */
     static String[] sessionBinds(String instanceId) {
         synchronized (SESSIONS) {
             InstanceSession s = SESSIONS.get(instanceId);
             return s != null ? s.binds.clone() : null;
         }
+    }
+
+    static File sessionRtDir(String instanceId) {
+        if (instanceId == null || instanceId.isEmpty()) return null;
+        synchronized (SESSIONS) {
+            InstanceSession s = SESSIONS.get(instanceId);
+            return s != null ? s.rtDir : null;
+        }
+    }
+
+    static String xwaylandInstanceForPid(int pid) {
+        if (pid <= 0) return "";
+        synchronized (SESSIONS) {
+            for (InstanceSession s : SESSIONS.values()) {
+                XwaylandSession xwl = s.xwayland;
+                if (xwl != null && !xwl.isDead() && xwl.pid == pid) return s.id;
+            }
+        }
+        return "";
+    }
+
+    static String instanceIdForPid(int pid) {
+        if (pid <= 0) return "";
+        String xwlInst = xwaylandInstanceForPid(pid);
+        if (!xwlInst.isEmpty()) return xwlInst;
+        List<String[]> cands = new ArrayList<>();
+        synchronized (SESSIONS) {
+            for (InstanceSession s : SESSIONS.values()) {
+                cands.add(new String[] {
+                    s.id,
+                    s.rtDir != null ? s.rtDir.getAbsolutePath() : null,
+                    s.rootfs
+                });
+            }
+        }
+        if (cands.isEmpty()) return "";
+        byte[] raw = readProcCmdline(pid);
+        if (raw == null) return "";
+        List<String> tokens = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i <= raw.length; i++) {
+            if (i == raw.length || raw[i] == 0) {
+                if (i > start) tokens.add(new String(raw, start, i - start, StandardCharsets.UTF_8));
+                start = i + 1;
+            }
+        }
+        if (tokens.isEmpty()) return "";
+        for (String[] cand : cands) {
+            if (cmdlineMatchesPath(tokens, cand[1]) || cmdlineMatchesPath(tokens, cand[2])) {
+                return cand[0];
+            }
+        }
+        return "";
+    }
+
+    private static byte[] readProcCmdline(int pid) {
+        try (FileInputStream in = new FileInputStream("/proc/" + pid + "/cmdline")) {
+            byte[] buf = new byte[MAX_CMDLINE_BYTES];
+            int total = 0;
+            while (total < buf.length) {
+                int r = in.read(buf, total, buf.length - total);
+                if (r <= 0) break;
+                total += r;
+            }
+            return total > 0 ? Arrays.copyOf(buf, total) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean cmdlineMatchesPath(List<String> tokens, String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) return false;
+        String p1 = trimTrailingSlash(rawPath);
+        String p2 = null;
+        try {
+            String canon = trimTrailingSlash(new File(rawPath).getCanonicalPath());
+            if (!canon.equals(p1)) p2 = canon;
+        } catch (Throwable ignored) {}
+        for (String tok : tokens) {
+            if (matchesPathBoundary(tok, p1) || (p2 != null && matchesPathBoundary(tok, p2))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesPathBoundary(String tok, String prefix) {
+        if (prefix == null || prefix.length() <= 1 || !tok.startsWith(prefix)) return false;
+        if (tok.length() == prefix.length()) return true;
+        char next = tok.charAt(prefix.length());
+        return next == '/' || next == ':';
+    }
+
+    private static String trimTrailingSlash(String p) {
+        int end = p.length();
+        while (end > 1 && p.charAt(end - 1) == '/') end--;
+        return end == p.length() ? p : p.substring(0, end);
     }
 
     static List<String> xwaylandSocketPaths(String preferredInstanceId) {

@@ -23,8 +23,8 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，支持 `arm64-v
   - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、按应用定制 DPI 缩放 / 屏幕方向 / 软键盘布局与自动弹出 / 返回键行为 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
 - **原生 Wayland 与无根 X11 GUI**
   - 内置零第三方依赖的纯 C Wayland 合成器（`libwlbridge.so`，多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务窗口（`WaylandActivity`），支持系统分屏、浮窗与最近任务。
-  - 支持 `xdg_wm_base` v3、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针，支持鼠标前进/后退侧键）、`zwp_tablet_manager_v2` 手写笔输入（压感、倾斜角、悬停距离、侧键与笔/橡皮切换，支持标准尾键及 OPPO/一加手写笔笔身双击，对未绑定客户端自动回退 `wl_pointer`）、可配置窗口返回行为（优先关闭弹出菜单，默认发 `Esc`，支持 `XF86Back` / 退回后台 / 双击关闭 / 忽略）及高刷请求。
-  - 按需自动拉起 `xwayland-satellite` + 无根 `Xwayland`，并提供 X11 Unicode/中文输入桥（`X11ImeBridge`）。
+  - 支持 `xdg_wm_base` v3、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、Android → Linux 分屏/多窗口拖放（文件、图片、文本，原生 Wayland `wl_data_device` v3）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针，支持鼠标前进/后退侧键）、`zwp_tablet_manager_v2` 手写笔输入（压感、倾斜角、悬停距离、侧键与笔/橡皮切换，支持标准尾键及 OPPO/一加手写笔笔身双击，对未绑定客户端自动回退 `wl_pointer`）、可配置窗口返回行为（优先关闭弹出菜单，默认发 `Esc`，支持 `XF86Back` / 退回后台 / 双击关闭 / 忽略）及高刷请求。
+  - 按需自动拉起 `xwayland-satellite` + 无根 `Xwayland`，并提供 X11 Unicode/中文输入桥（`X11ImeBridge`）与宿主机侧 `XDND` v5 拖放桥（`X11DndBridge`，支持从 Android 拖放到 WPS 等 X11 应用）。
 - **可选 GPU 硬件加速（高通 Adreno）**
   - 支持基于 `/dev/kgsl-3d0` 的 Vulkan 1.4（Mesa Turnip）与 OpenGL 4.6 / GLES 3.2（Zink），通过 `zwp_linux_dmabuf_v1`（UBWC + 异步 `sync_fd`）零拷贝呈现至 `ASurfaceControl`。
   - 支持在应用内下载或本地导入（`.so` / `.zip`）宿主与客体双侧 Turnip 驱动；未配置、非 Adreno 设备或加载异常时自动回退至 `wl_shm` 软渲染。
@@ -69,7 +69,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层（纯 Java 11，无 AndroidX/Compose）：实例管理、Nix 商店与源管理、镜像与 Turnip 管理、Wayland/X11/Portal/音频/终端服务 |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [app/test/](app/test/) | 宿主机纯 Java 单元测试（`DesktopLogic`、`DbusCodec`、`MirrorLogic`、`NixStoreLogic`） |
+| [app/test/](app/test/) | 宿主机纯 Java 单元测试（`DesktopLogic`、`DbusCodec`、`DndLogic`、`MirrorLogic`、`NixStoreLogic`） |
 | [test.sh](test.sh) | `x86_64` glibc 宿主机 `lkernel` 回归测试脚本 |
 | [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、双架构 `.so` 与 APK 打包签名 |
 
@@ -218,7 +218,7 @@ make clean
 - **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
 - **`lkernel` 运行时**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
-  - 暂不支持拖放（`start_drag` 立即取消）、`primary_selection` 以及触控模拟滚轮惯性/捏合缩放。
+  - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消；已支持从 Android 分屏/多窗口拖入原生 Wayland 与 X11 应用）、`primary_selection` 以及触控模拟滚轮惯性/捏合缩放。
   - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，每批切换 keymap 约 50 ms 同步）。
   - `xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。

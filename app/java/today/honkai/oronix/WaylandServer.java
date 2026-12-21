@@ -687,6 +687,55 @@ final class WaylandServer {
         }
         return "";
     }
+    static int clientPid(int winId) {
+        return started && winId > 0 ? nativeClientPid(winId) : 0;
+    }
+    static boolean isX11Window(int winId) {
+        int pid = clientPid(winId);
+        return pid > 0 && !LinuxService.xwaylandInstanceForPid(pid).isEmpty();
+    }
+    static String resolveInstanceIdForWindow(int winId) {
+        String id = instanceIdForWindow(winId);
+        if (!id.isEmpty()) return id;
+        int pid = clientPid(winId);
+        if (pid > 0) {
+            id = LinuxService.instanceIdForPid(pid);
+            if (!id.isEmpty()) return id;
+        }
+        return LinuxService.soleRunningInstanceId();
+    }
+    static String windowTitle(int winId) {
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        return e != null && e.title != null ? e.title : "";
+    }
+    static String windowAppId(int winId) {
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        return e != null && e.appId != null ? e.appId : "";
+    }
+    static boolean dndEnter(int winId, float x, float y, String[] mimes) {
+        return started && winId > 0 && nativeDndEnter(winId, x, y, mimes);
+    }
+    static boolean dndMotion(int winId, int timeMs, float x, float y) {
+        return started && winId > 0 && nativeDndMotion(winId, timeMs, x, y);
+    }
+    static void dndLeave(int winId) {
+        if (started && winId > 0) nativeDndLeave(winId);
+    }
+    static boolean dndDrop(int winId, float x, float y, List<DndLogic.PayloadEntry> entries) {
+        if (!started || winId <= 0 || entries == null || entries.isEmpty()) return false;
+        int n = Math.min(entries.size(), DndLogic.MAX_OFFER_MIMES);
+        String[] mimes = new String[n];
+        byte[][] payloads = new byte[n][];
+        String[] filePaths = new String[n];
+        for (int i = 0; i < n; i++) {
+            DndLogic.PayloadEntry e = entries.get(i);
+            if (e == null) continue;
+            mimes[i] = e.mime;
+            payloads[i] = e.bytes;
+            filePaths[i] = e.file != null ? e.file.getAbsolutePath() : null;
+        }
+        return nativeDndDrop(winId, x, y, mimes, payloads, filePaths);
+    }
     static void touch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y) {
         if (kind == 0) markInteracted(winId);
         nativeTouch(winId, popupId, kind, timeMs, pid, x, y);
@@ -1245,4 +1294,10 @@ final class WaylandServer {
     private static native void nativeSetHostClipboard(byte[] utf8);
     private static native void nativeImeUpdate(int winId, int delBefore, int delAfter,
                                                byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor);
+    private static native int nativeClientPid(int winId);
+    private static native boolean nativeDndEnter(int winId, float x, float y, String[] mimes);
+    private static native boolean nativeDndMotion(int winId, int timeMs, float x, float y);
+    private static native void nativeDndLeave(int winId);
+    private static native boolean nativeDndDrop(int winId, float x, float y,
+                                                String[] mimes, byte[][] payloads, String[] filePaths);
 }
