@@ -271,6 +271,8 @@ struct wl_win {
     struct wlgpu_win *gpu;
     int32_t phys_w, phys_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
+    uint32_t last_dnd_drop_ms;
+    int has_dnd_drop;
     char title[256];
     char app_id[128];
     struct touch_pt touches[MAX_TOUCH_PTS];
@@ -368,6 +370,7 @@ struct wl_dnd_hover {
     int nmimes;
     int accepted;
     int rejected;
+    int received_during_hover;
     char accepted_mime[MAX_MIME_LEN];
     uint32_t client_dnd_actions;
     uint32_t selected_action;

@@ -100,6 +100,14 @@ public final class DndLogicTest {
         String[] many = new String[24];
         for (int i = 0; i < 24; i++) many[i] = "image/x-fmt" + i;
         check(DndLogic.inferHoverMimes(many).length == 16, "hover mimes capped at 16");
+
+        /* isFileManagerTarget */
+        check(DndLogic.isFileManagerTarget("org.kde.dolphin", "Downloads — Dolphin"), "dolphin appId");
+        check(DndLogic.isFileManagerTarget("org.gnome.Nautilus.desktop", "Files"), "nautilus desktop appId");
+        check(DndLogic.isFileManagerTarget("Thunar", "user - Thunar"), "thunar");
+        check(DndLogic.isFileManagerTarget("", "Downloads — Dolphin"), "dolphin title fallback");
+        check(!DndLogic.isFileManagerTarget("wps", "Doc1.docx - WPS Writer"), "wps is not file manager");
+        check(!DndLogic.isFileManagerTarget("code", "project - Visual Studio Code"), "vscode is not file manager");
     }
 
     private static void testUriAndFilenames() {

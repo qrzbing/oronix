@@ -256,6 +256,30 @@ final class DndLogic {
         return out;
     }
 
+    private static final java.util.Set<String> FILE_MANAGER_TOKENS = new java.util.HashSet<>(Arrays.asList(
+        "dolphin", "nautilus", "thunar", "nemo", "pcmanfm", "pcmanfm-qt",
+        "caja", "krusader", "spacefm", "doublecmd", "files", "org.gnome.nautilus",
+        "org.kde.dolphin", "org.kde.krusader", "io.elementary.files"
+    ));
+
+    static boolean isFileManagerTarget(String appId, String title) {
+        if (appId != null) {
+            String a = appId.trim().toLowerCase(Locale.US);
+            if (a.endsWith(".desktop")) a = a.substring(0, a.length() - 8);
+            if (FILE_MANAGER_TOKENS.contains(a)) return true;
+            int dot = a.lastIndexOf('.');
+            if (dot >= 0 && dot + 1 < a.length() && FILE_MANAGER_TOKENS.contains(a.substring(dot + 1))) {
+                return true;
+            }
+        }
+        if (title != null) {
+            String t = title.trim().toLowerCase(Locale.US);
+            return t.endsWith("— dolphin") || t.endsWith("- dolphin") || "dolphin".equals(t)
+                || t.endsWith("- thunar") || "thunar".equals(t);
+        }
+        return false;
+    }
+
     static List<PayloadEntry> buildTextDropPayloads(String plainText, String htmlText) {
         List<PayloadEntry> out = new ArrayList<>();
         if (plainText != null && !plainText.isEmpty()) {

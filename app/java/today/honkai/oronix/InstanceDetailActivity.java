@@ -45,10 +45,12 @@ public final class InstanceDetailActivity extends Activity {
     private static final int FILTER_GUI = 1;
     private static final int FILTER_TERM = 2;
     private static final int REQ_IMPORT_TURNIP = 304;
+    private static final int REQ_STORAGE = 305;
 
     private UiKit.Palette p;
     private String instanceId;
     private int lastCols = 1;
+    private boolean pendingStorageCheck;
     private int filterMode = FILTER_ALL;
     private boolean showHidden = false;
     private String searchQuery = "";
@@ -247,6 +249,15 @@ public final class InstanceDetailActivity extends Activity {
         }
         WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
+        if (pendingStorageCheck) {
+            pendingStorageCheck = false;
+            if (Distro.hasAllFilesAccess(this)) {
+                String msg = LinuxService.runningCount() > 0
+                    ? "已开启全部文件访问权限；若运行中实例仍看不到 /mnt/sdcard 文件，请重启 Oronix"
+                    : "已开启全部文件访问权限";
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            }
+        }
         refreshHero();
         if (!AppCatalog.isCached(instanceId)) scanApps(false);
     }
@@ -340,6 +351,38 @@ public final class InstanceDetailActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         heroHost.addView(card, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (!Distro.hasAllFilesAccess(this) && !Distro.isStorageHintDismissed(this)
+                && Distro.usesExternalStorageBinds(this, inst)) {
+            LinearLayout banner = new LinearLayout(this);
+            banner.setOrientation(LinearLayout.VERTICAL);
+            banner.setBackground(UiKit.roundRect(this, p.surface, 16f));
+            banner.setPadding(dp(16), dp(12), dp(16), dp(12));
+            banner.addView(UiKit.text(this, "未开启全部文件访问权限", 14f, p.textPrimary, UiKit.SANS_BOLD));
+            TextView sub = UiKit.text(this,
+                "未授权时 /mnt/sdcard 仅可见文件夹、看不到文件，且分屏拖放本地文件无法零拷贝直通。",
+                12.5f, p.textSecondary, UiKit.SANS);
+            sub.setPadding(0, dp(4), 0, dp(10));
+            banner.addView(sub);
+            LinearLayout bRow = new LinearLayout(this);
+            bRow.setOrientation(LinearLayout.HORIZONTAL);
+            bRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout go = UiKit.tonalButton(this, "前往开启",
+                R.drawable.ic_shield, p.accentSoft, p.accentText, p.accentPressed);
+            go.setOnClickListener(v -> openStoragePermissionSettings());
+            bRow.addView(go);
+            LinearLayout skip = UiKit.tonalButton(this, "暂不", 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+            skip.setOnClickListener(v -> {
+                Distro.setStorageHintDismissed(this, true);
+                refreshHero();
+            });
+            bRow.addView(skip, UiKit.lpWrap(this, 8, 0, 0, 0));
+            banner.addView(bRow);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(10);
+            heroHost.addView(banner, slp);
+        }
 
         int flakeSt = Distro.checkFlakeTemplateStatus(this, inst);
         if (flakeSt != MirrorLogic.FLAKE_OK) {
@@ -936,6 +979,23 @@ public final class InstanceDetailActivity extends Activity {
         bindsEt.setHint("跟随全局");
         if (inst.binds != null) bindsEt.setText(inst.binds);
         box.addView(bindsEt);
+        if (!Distro.hasAllFilesAccess(this) && Distro.usesExternalStorageBinds(this, inst)) {
+            TextView permBtn = UiKit.text(this,
+                "全部文件访问权限未开启（/mnt/sdcard 看不到文件）· 前往开启",
+                12.5f, p.accentText, UiKit.SANS_MED);
+            permBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
+            permBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+            permBtn.setClickable(true);
+            permBtn.setFocusable(true);
+            permBtn.setOnClickListener(v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                openStoragePermissionSettings();
+            });
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.topMargin = dp(6);
+            box.addView(permBtn, plp);
+        }
 
         box.addView(fieldLabel("Vulkan ICD JSON（留空跟随全局/自动）"));
         EditText vkEt = new EditText(this);
@@ -1181,6 +1241,27 @@ public final class InstanceDetailActivity extends Activity {
             .setPositiveButton("立即重建图形底座", (d, w) -> installRuntimeBase(inst))
             .setNegativeButton("稍后", (d, w) -> refreshHero())
             .show();
+    }
+
+    private void openStoragePermissionSettings() {
+        pendingStorageCheck = !Distro.hasAllFilesAccess(this);
+        Distro.openAllFilesAccessSettings(this, REQ_STORAGE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
+        super.onRequestPermissionsResult(req, perms, grants);
+        if (req == REQ_STORAGE) {
+            if (pendingStorageCheck) {
+                pendingStorageCheck = false;
+                if (Distro.hasAllFilesAccess(this)) {
+                    Toast.makeText(this, "已开启存储访问权限", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, "未授予存储权限，可在系统应用设置中手动开启", Toast.LENGTH_LONG).show();
+                }
+            }
+            refreshHero();
+        }
     }
 
     private void openAppDetailsSettings() {

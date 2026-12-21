@@ -1,12 +1,19 @@
 package today.honkai.oronix;
 
+import android.Manifest;
+import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.provider.Settings;
+import android.widget.Toast;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -68,6 +75,7 @@ final class Distro {
     static final String KEY_IME_MODE = "wayland_ime_mode";
     static final String KEY_BACK_MODE = "wayland_back_mode";
     static final String KEY_TURNIP_HINT_DISMISSED = "turnip_hint_dismissed";
+    static final String KEY_STORAGE_HINT_DISMISSED = "storage_hint_dismissed";
 
     static final String ID_NIX = "nix";
     static final String THEME_SYSTEM = "system";
@@ -248,6 +256,9 @@ final class Distro {
     static boolean isTurnipHintDismissed(Context ctx) {
         return prefs(ctx).getBoolean(KEY_TURNIP_HINT_DISMISSED, false);
     }
+    static boolean isStorageHintDismissed(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_STORAGE_HINT_DISMISSED, false);
+    }
 
     static void setMirror(Context ctx, String v) { prefs(ctx).edit().putString(KEY_MIRROR, v).apply(); }
     static void setProxy(Context ctx, String v) { prefs(ctx).edit().putString(KEY_PROXY, v != null ? v.trim() : "").apply(); }
@@ -279,6 +290,56 @@ final class Distro {
     }
     static void setTurnipHintDismissed(Context ctx, boolean v) {
         prefs(ctx).edit().putBoolean(KEY_TURNIP_HINT_DISMISSED, v).apply();
+    }
+    static void setStorageHintDismissed(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_STORAGE_HINT_DISMISSED, v).apply();
+    }
+
+    static boolean hasAllFilesAccess(Context ctx) {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+        return ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            && ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static boolean usesExternalStorageBinds(Context ctx, Instance instOrNull) {
+        String extRoot = Environment.getExternalStorageDirectory().getAbsolutePath();
+        if (instOrNull != null) {
+            return DesktopLogic.usesExternalStorageBind(instOrNull.effectiveBinds(ctx), extRoot);
+        }
+        if (DesktopLogic.usesExternalStorageBind(parseBinds(getBindsRaw(ctx)), extRoot)) return true;
+        for (Instance inst : InstanceStore.list(ctx)) {
+            if (DesktopLogic.usesExternalStorageBind(inst.effectiveBinds(ctx), extRoot)) return true;
+        }
+        return false;
+    }
+
+    static void openAllFilesAccessSettings(Activity act, int legacyReqCode) {
+        if (act == null) return;
+        String pkg = act.getPackageName();
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                act.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + pkg)));
+                return;
+            } catch (Throwable ignored) {}
+            try {
+                act.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                Toast.makeText(act, "请在列表中找到 Oronix 并开启「全部文件访问权限」", Toast.LENGTH_LONG).show();
+                return;
+            } catch (Throwable ignored) {}
+        } else if (!hasAllFilesAccess(act)) {
+            act.requestPermissions(new String[]{
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, legacyReqCode);
+            return;
+        }
+        try {
+            act.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + pkg)));
+        } catch (Throwable t) {
+            Toast.makeText(act, "无法打开系统设置，请手动在系统设置中授予全部文件访问权限", Toast.LENGTH_LONG).show();
+        }
     }
 
     static Set<String> getBuildWhitelist(Context ctx) {

@@ -9,7 +9,6 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -34,6 +33,7 @@ import java.util.List;
 
 public final class MainActivity extends Activity {
     private static final int REQ_NOTIF = 302;
+    private static final int REQ_STORAGE = 303;
     private static final String STATE_TAB = "active_tab";
 
     private UiKit.Palette p;
@@ -145,6 +145,7 @@ public final class MainActivity extends Activity {
 
     private String recommendedTurnip = "";
     private boolean gpuProbeStarted;
+    private boolean pendingStorageCheck;
 
     private boolean isArm64() {
         return "arm64-v8a".equals(Distro.deviceAbi());
@@ -195,6 +196,15 @@ public final class MainActivity extends Activity {
         }
         WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
+        if (pendingStorageCheck) {
+            pendingStorageCheck = false;
+            if (Distro.hasAllFilesAccess(this)) {
+                String msg = LinuxService.runningCount() > 0
+                    ? "已开启全部文件访问权限；若运行中实例仍看不到 /mnt/sdcard 文件，请重启 Oronix"
+                    : "已开启全部文件访问权限";
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            }
+        }
         syncRecommendedTurnip(false);
         renderCurrentTab();
     }
@@ -278,6 +288,7 @@ public final class MainActivity extends Activity {
         col.addView(banner, blp);
 
         List<Instance> instances = InstanceStore.list(this);
+        maybeAddStorageGuide(col);
         maybeAddTurnipGuide(col, instances.isEmpty());
         col.addView(UiKit.sectionHeader(this, p, instances.isEmpty() ? "实例" : "实例 · " + instances.size()));
 
@@ -399,6 +410,56 @@ public final class MainActivity extends Activity {
         return card;
     }
 
+    private void maybeAddStorageGuide(LinearLayout col) {
+        if (Distro.hasAllFilesAccess(this) || Distro.isStorageHintDismissed(this)
+            || !Distro.usesExternalStorageBinds(this, null)) {
+            return;
+        }
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.roundRect(this, p.surface, 20f));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = UiKit.text(this, "开启全部文件访问权限", 15f, p.textPrimary, UiKit.SANS_BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(UiKit.pill(this, "未授权", p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+        card.addView(head);
+
+        String msg = "未授权时，Android 分区存储会隐藏 /mnt/sdcard 下的文件（在 Dolphin 等文件管理器中只能看到文件夹），且拖放本地文件无法零拷贝直通。\n"
+            + "若仅需共享特定目录，可在「设置 → 默认绑定挂载」中收紧为子目录。";
+        TextView sub = UiKit.text(this, msg, 12.5f, p.textSecondary, UiKit.SANS);
+        sub.setPadding(0, dp(6), 0, dp(12));
+        card.addView(sub);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout go = UiKit.tonalButton(this, "前往开启",
+            R.drawable.ic_shield, p.accentSoft, p.accentText, p.accentPressed);
+        go.setOnClickListener(v -> openStoragePermissionSettings());
+        btns.addView(go);
+        LinearLayout skip = UiKit.tonalButton(this, "暂不", 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+        skip.setOnClickListener(v -> {
+            Distro.setStorageHintDismissed(this, true);
+            renderCurrentTab();
+        });
+        btns.addView(skip, UiKit.lpWrap(this, 8, 0, 0, 0));
+        card.addView(btns);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        col.addView(card, lp);
+    }
+
+    private void openStoragePermissionSettings() {
+        pendingStorageCheck = !Distro.hasAllFilesAccess(this);
+        Distro.openAllFilesAccessSettings(this, REQ_STORAGE);
+    }
+
     private void maybeAddTurnipGuide(LinearLayout col, boolean noInstances) {
         if (!needsTurnipGuide()) return;
         boolean hasHost = Distro.hostTurnipFile(this).isFile();
@@ -507,7 +568,7 @@ public final class MainActivity extends Activity {
             Distro.syncAllInstalled(this);
         });
         compatCard.addView(UiKit.settingsRow(this, p, "禁用浏览器 / Electron 内置沙盒",
-            "默认开启（有安全风险）。Firefox / Electron / Chromium 的嵌套 seccomp 与 lkernel 冲突，关闭后渲染进程将共享本应用权限；请勿同时授予全部文件访问，日常上网建议用原生浏览器。",
+            "默认开启（有安全风险）。Firefox / Electron / Chromium 的嵌套 seccomp 与 lkernel 冲突，关闭后渲染进程将共享本应用权限；若已开启全部文件访问，建议在绑定挂载中仅挂载所需子目录，日常上网建议用原生浏览器。",
             sbSw, v -> sbSw.toggle()));
         col.addView(compatCard, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -547,12 +608,24 @@ public final class MainActivity extends Activity {
                     renderCurrentTab();
                 })));
         defCard.addView(UiKit.hairline(this, p, 18));
-        int bindCount = Distro.parseBinds(Distro.getBindsRaw(this)).length;
+        String[] defBinds = Distro.parseBinds(Distro.getBindsRaw(this));
+        int bindCount = defBinds.length;
+        boolean storageGranted = Distro.hasAllFilesAccess(this);
+        boolean defUsesExt = DesktopLogic.usesExternalStorageBind(
+            defBinds, Environment.getExternalStorageDirectory().getAbsolutePath());
+        String bindSub = bindCount == 0 ? "无"
+            : (defUsesExt && !storageGranted
+                ? ("已配置 " + bindCount + " 条（含 /mnt/sdcard，需开启下方全部文件访问权限）")
+                : ("已配置 " + bindCount + " 条（host:guest）"));
         defCard.addView(UiKit.settingsRow(this, p, "默认绑定挂载",
-            bindCount == 0 ? "无" : ("已配置 " + bindCount + " 条（host:guest）"),
+            bindSub,
             UiKit.chevron(this, p), v -> editMultiText("默认绑定挂载", Distro.defaultBinds(), Distro.getBindsRaw(this), val -> {
                 Distro.setBindsRaw(this, val);
                 Distro.syncAllInstalled(this);
+                if (!Distro.hasAllFilesAccess(this) && DesktopLogic.usesExternalStorageBind(
+                        Distro.parseBinds(val), Environment.getExternalStorageDirectory().getAbsolutePath())) {
+                    Toast.makeText(this, "挂载 /mnt/sdcard 需在下方开启「全部文件访问权限」", Toast.LENGTH_LONG).show();
+                }
                 renderCurrentTab();
             })));
         defCard.addView(UiKit.hairline(this, p, 18));
@@ -652,18 +725,13 @@ public final class MainActivity extends Activity {
                 i.putExtra(LogActivity.EXTRA_INSTANCE_ID, "");
                 startActivity(i);
             }));
-        if (Build.VERSION.SDK_INT >= 30) {
-            svcCard.addView(UiKit.hairline(this, p, 18));
-            boolean granted = Environment.isExternalStorageManager();
-            svcCard.addView(UiKit.settingsRow(this, p, "全部文件访问权限",
-                granted ? "已授权（若开启浏览器无沙盒，建议仅按需挂载子目录）" : "未授权（推荐；仅在需访问 /mnt/sdcard 时开启）",
-                UiKit.chevron(this, p), v -> {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            Uri.parse("package:" + getPackageName())));
-                    } catch (Throwable ignored) {}
-                }));
-        }
+        svcCard.addView(UiKit.hairline(this, p, 18));
+        svcCard.addView(UiKit.settingsRow(this, p, "全部文件访问权限",
+            storageGranted
+                ? "已开启，Linux 可正常读写 /mnt/sdcard（若同时禁用浏览器沙盒，建议按需挂载子目录）"
+                : "未开启。不开启时 /mnt/sdcard 仅可见文件夹、看不到文件，且拖放本地文件无法零拷贝直通",
+            valueChevron(storageGranted ? "已开启" : "未开启"),
+            v -> openStoragePermissionSettings()));
         if (Build.VERSION.SDK_INT >= 33) {
             svcCard.addView(UiKit.hairline(this, p, 18));
             boolean notifOk = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
@@ -1026,7 +1094,17 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
-        if (req == REQ_NOTIF) renderCurrentTab();
+        if (req == REQ_NOTIF || req == REQ_STORAGE) {
+            if (req == REQ_STORAGE && pendingStorageCheck) {
+                pendingStorageCheck = false;
+                if (Distro.hasAllFilesAccess(this)) {
+                    Toast.makeText(this, "已开启存储访问权限", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, "未授予存储权限，可在系统应用设置中手动开启", Toast.LENGTH_LONG).show();
+                }
+            }
+            renderCurrentTab();
+        }
     }
 
     private interface ProgressTask { void run(Distro.InstallListener listener) throws Exception; }

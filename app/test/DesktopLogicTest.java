@@ -535,6 +535,23 @@ public final class DesktopLogicTest {
         check(!DesktopLogic.shouldHoldSplashHandoff(0, false, false, DesktopLogic.SPLASH_MAX_OPEN_MS, false),
             "long-lived window finishes immediately");
 
+        /* 18. External storage bind detection */
+        check(DesktopLogic.usesExternalStorageBind(
+            new String[]{ "/storage/emulated/0:/mnt/sdcard", "/system/fonts:/usr/share/fonts/android" },
+            "/storage/emulated/0"), "default sdcard bind detected");
+        check(DesktopLogic.usesExternalStorageBind(
+            new String[]{ "/storage/emulated/0/Download:/mnt/dl" },
+            "/storage/emulated/0"), "external storage subdir detected");
+        check(DesktopLogic.usesExternalStorageBind(
+            new String[]{ "/sdcard/Documents:/mnt/docs" },
+            "/storage/emulated/0"), "/sdcard alias detected");
+        check(!DesktopLogic.usesExternalStorageBind(
+            new String[]{ "/system/fonts:/usr/share/fonts/android" },
+            "/storage/emulated/0"), "fonts-only bind does not need all-files access");
+        check(!DesktopLogic.usesExternalStorageBind(
+            new String[]{ "/storage/emulated/00:/mnt/other" },
+            "/storage/emulated/0"), "prefix boundary respected");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

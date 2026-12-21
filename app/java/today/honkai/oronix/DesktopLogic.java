@@ -1042,6 +1042,32 @@ final class DesktopLogic {
 
     static final long SPLASH_MAX_OPEN_MS = 15_000L;
 
+    /** Returns true if any parsed "host:guest" bind targets Android external storage. */
+    static boolean usesExternalStorageBind(String[] binds, String extRoot) {
+        if (binds == null || binds.length == 0) return false;
+        String normRoot = stripTrailingSlash(extRoot);
+        for (String spec : binds) {
+            if (spec == null) continue;
+            int sep = spec.indexOf(':');
+            if (sep <= 0) continue;
+            String host = stripTrailingSlash(spec.substring(0, sep).trim());
+            if (host.isEmpty()) continue;
+            if ((!normRoot.isEmpty() && (host.equals(normRoot) || host.startsWith(normRoot + "/")))
+                || host.equals("/sdcard") || host.startsWith("/sdcard/")
+                || host.equals("/storage/self/primary") || host.startsWith("/storage/self/primary/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String stripTrailingSlash(String path) {
+        if (path == null) return "";
+        int end = path.length();
+        while (end > 1 && path.charAt(end - 1) == '/') end--;
+        return path.substring(0, end);
+    }
+
     /** Hold a closing non-interactive top-level window briefly so splash->main handoff stays foreground under BAL. */
     static boolean shouldHoldSplashHandoff(int parentWinId, boolean closeRequested,
                                            boolean userInteracted, long openDurationMs,

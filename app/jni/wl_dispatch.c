@@ -85,7 +85,14 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 int fd = pop_in_fd(c);
                 if (!r.ok || fd < 0) { if (fd >= 0) close(fd); return; }
                 struct wl_dnd_drop *d = dnd_drop_find(cidx, oid, so->gen);
-                if (!d) { close(fd); return; }
+                if (!d) {
+                    /* Clients like Qt6 cache an empty hover-time receive() for the offer's lifetime; force a fresh offer on drop. */
+                    if (g_dnd.active && g_dnd.client_idx == cidx && g_dnd.offer_id == oid) {
+                        g_dnd.received_during_hover = 1;
+                    }
+                    close(fd);
+                    return;
+                }
                 const struct wl_dnd_entry *e = NULL;
                 for (int i = 0; i < d->nentries; i++) {
                     if (strcmp(d->entries[i].mime, mime) == 0) { e = &d->entries[i]; break; }
@@ -810,7 +817,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         } else if (op == 1) { /* grab(seat, serial) */
             (void)rd_u32(&r); (void)rd_u32(&r);
             if (r.ok && p && !p->done_sent) {
-                if (g_wins[p->win_idx].in_use && g_wins[p->win_idx].focused) {
+                struct wl_win *w = &g_wins[p->win_idx];
+                int recent_dnd = w->has_dnd_drop && w->nw != NULL &&
+                                 (uint32_t)(now_ms() - w->last_dnd_drop_ms) < 2000U;
+                if (w->in_use && (w->focused || recent_dnd)) {
                     p->grabbed = 1;
                 } else {
                     dismiss_popup_tree((int)pi);

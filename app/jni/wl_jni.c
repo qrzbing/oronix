@@ -1051,6 +1051,7 @@ Java_today_honkai_oronix_WaylandServer_nativeDndEnter(JNIEnv *env, jclass cls, j
     for (int i = 0; i < nmimes; i++) snprintf(g_dnd.mimes[i], MAX_MIME_LEN, "%s", mimes[i]);
     g_dnd.accepted = 0;
     g_dnd.rejected = 0;
+    g_dnd.received_during_hover = 0;
     g_dnd.accepted_mime[0] = '\0';
     g_dnd.client_dnd_actions = 0;
     g_dnd.selected_action = (dev_ver >= 3) ? 1U : 0U;
@@ -1099,6 +1100,7 @@ Java_today_honkai_oronix_WaylandServer_nativeDndMotion(JNIEnv *env, jclass cls, 
                     g_dnd.enter_serial = ser;
                     g_dnd.accepted = 0;
                     g_dnd.rejected = 0;
+                    g_dnd.received_during_hover = 0;
                     g_dnd.accepted_mime[0] = '\0';
                     g_dnd.client_dnd_actions = 0;
                     g_dnd.selected_action = (dev->ver >= 3) ? 1U : 0U;
@@ -1227,7 +1229,8 @@ Java_today_honkai_oronix_WaylandServer_nativeDndDrop(JNIEnv *env, jclass cls, ji
 
     int use_fast = 0;
     struct srv_obj *hover_so = NULL;
-    if (g_dnd.active && g_dnd.win_id == win->win_id && g_dnd.client_idx == win->client_idx &&
+    if (g_dnd.active && !g_dnd.received_during_hover &&
+        g_dnd.win_id == win->win_id && g_dnd.client_idx == win->client_idx &&
         g_dnd.target_surf == target && g_dnd.data_dev_id == dev_id) {
         hover_so = srv_obj_get(c, g_dnd.offer_id);
         if (hover_so && hover_so->type == OBJ_DND_OFFER) {
@@ -1289,6 +1292,8 @@ Java_today_honkai_oronix_WaylandServer_nativeDndDrop(JNIEnv *env, jclass cls, ji
     slot->nentries = nitems;
     memcpy(slot->entries, items, (size_t)nitems * sizeof(items[0]));
 
+    win->last_dnd_drop_ms = now_ms();
+    win->has_dnd_drop = 1;
     wl_send_raw(c, dev_id, 4, NULL, 0, -1); /* wl_data_device.drop */
     wl_send_raw(c, dev_id, 2, NULL, 0, -1); /* wl_data_device.leave */
     flush_or_wake(c);

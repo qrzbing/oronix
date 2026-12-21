@@ -343,7 +343,7 @@ final class DndBridge {
 
             if (!ok) {
                 showToast(snap.actRef, "目标应用未接收拖放内容");
-            } else if (hasNonImageStaged) {
+            } else if (hasNonImageStaged && !DndLogic.isFileManagerTarget(snap.appId, snap.title)) {
                 showToast(snap.actRef, "已作为临时副本传入，修改后请另存为");
             }
         } catch (Throwable t) {
