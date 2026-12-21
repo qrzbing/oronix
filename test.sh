@@ -899,11 +899,20 @@ for bad in ../bad root 1bad "a:b" Alice; do
     [ "$rc" -eq 2 ] || { echo "Expected exit 2 for --user '$bad', got $rc"; exit 1; }
 done
 
-echo "[4/4] Checking -b bind mounts (symlinked host, nested bind, cwd round-trip, .. escape)..."
+echo "[4/4] Checking -b bind mounts (symlinked host, nested bind, cwd round-trip, .. escape, 128 cap)..."
 mkdir -p "$ROOT/mnt/shared/sub"
 BOUT="$(./lkernel -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/guest_check --bind)"
 [ "$BOUT" = "BIND_OK" ] || { echo "Expected BIND_OK, got $BOUT"; exit 1; }
 [ "$(cat "$BIND_HOST/from_guest.txt")" = "guest-ok" ] || { echo "Bind write missing on host"; exit 1; }
+MANY_BINDS=()
+for i in $(seq 1 126); do
+    MANY_BINDS+=(-b "/nonexistent-bind-$i:/mnt/extra-$i")
+done
+BOUT128="$(./lkernel "${MANY_BINDS[@]}" -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/guest_check --bind)"
+[ "$BOUT128" = "BIND_OK" ] || { echo "Expected BIND_OK with 128 binds, got $BOUT128"; exit 1; }
+rc129=0
+./lkernel "${MANY_BINDS[@]}" -b "/nonexistent-bind-127:/mnt/extra-127" -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/guest_check --bind >/dev/null 2>&1 || rc129=$?
+[ "$rc129" -ne 0 ] || { echo "Expected 129th bind mount to fail"; exit 1; }
 
 echo "[5/5] Checking ORONIX_NO_SANDBOX auto --no-sandbox injection..."
 mkdir -p "$ROOT/opt/fake-chr"

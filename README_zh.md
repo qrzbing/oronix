@@ -13,7 +13,7 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
 - **进程内 Linux 运行时（`lkernel`）**
   - 编译为零 `libc` 依赖的 freestanding `static-pie` 可执行文件（无 `PT_INTERP`、无重定位），内置用户态 ELF64 与 `#!` 加载器。
   - 采用选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）：引擎自身代码段与高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等）直接交由宿主机内核执行；仅在进程内拦截并改写路径虚拟化、`exec`、凭据模拟与 Android 沙盒兼容类系统调用。
-  - 支持 `-b` 绑定挂载（最多 16 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟以及 Android SELinux/Zygote 兼容回退。
+  - 支持 `-b` 绑定挂载（最多 128 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟以及 Android SELinux/Zygote 兼容回退。
 - **多实例 Nix 环境**
   - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），默认客体语言环境为 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。
   - 多个实例共享同一套 `/nix` 存储，同时按实例隔离 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与直接 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。
@@ -224,7 +224,7 @@ make clean
 
 - **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。
 - **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
-- **`lkernel` 运行时**：`-b` 绑定挂载上限为 16 条；未实现 `execveat(AT_EMPTY_PATH)`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
+- **`lkernel` 运行时**：`-b` 绑定挂载上限为 128 条；未实现 `execveat(AT_EMPTY_PATH)`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
   - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消；已支持从 Android 分屏/多窗口拖入原生 Wayland 与 X11 应用）、`primary_selection` 以及触控模拟滚轮惯性/捏合缩放。
   - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，每批切换 keymap 约 50 ms 同步）。

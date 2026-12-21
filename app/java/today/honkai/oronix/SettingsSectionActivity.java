@@ -51,7 +51,6 @@ public final class SettingsSectionActivity extends Activity {
     private static final String URL_ALIPAY_QR = "https://qr.alipay.com/fkx18110zkzbgh6rypcmw45";
 
     private static final int REQ_STORAGE = 310;
-    private static final int MAX_BINDS = 16;
 
     static volatile long lastSharedNixSizeBytes = -1L;
 
@@ -821,8 +820,8 @@ public final class SettingsSectionActivity extends Activity {
                     Toast.makeText(this, I18n.t(S.setsec_binds_exists_toast), Toast.LENGTH_SHORT).show();
                     return;
                 }
-                if (entries.size() >= MAX_BINDS) {
-                    Toast.makeText(this, I18n.t(S.setsec_binds_max_toast, MAX_BINDS), Toast.LENGTH_SHORT).show();
+                if (entries.size() >= DesktopLogic.MAX_USER_BINDS) {
+                    Toast.makeText(this, I18n.t(S.setsec_binds_max_toast, DesktopLogic.MAX_USER_BINDS), Toast.LENGTH_SHORT).show();
                     return;
                 }
                 entries.add(new DesktopLogic.BindEntry(host, guest));
@@ -865,8 +864,8 @@ public final class SettingsSectionActivity extends Activity {
                 guestField.setError(I18n.t(S.setsec_binds_dup_err));
                 return;
             }
-            if (entries.size() >= MAX_BINDS) {
-                guestField.setError(I18n.t(S.setsec_binds_max_toast, MAX_BINDS));
+            if (entries.size() >= DesktopLogic.MAX_USER_BINDS) {
+                guestField.setError(I18n.t(S.setsec_binds_max_toast, DesktopLogic.MAX_USER_BINDS));
                 return;
             }
             entries.add(new DesktopLogic.BindEntry(host, guest));
@@ -904,7 +903,7 @@ public final class SettingsSectionActivity extends Activity {
         utilRow.addView(resetBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
         page.col.addView(utilRow, UiKit.lpMatchWrap(this, 16, 0));
 
-        page.col.addView(footerNote(I18n.t(S.setsec_binds_footer, MAX_BINDS)));
+        page.col.addView(footerNote(I18n.t(S.setsec_binds_footer, DesktopLogic.MAX_USER_BINDS)));
     }
 
     private void renderBindsRawEditor(Instance inst) {

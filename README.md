@@ -13,7 +13,7 @@ It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a 
 - **In-process Linux runtime (`lkernel`)**
   - Compiles as a freestanding, zero-libc `static-pie` binary (no `PT_INTERP`, no relocations) with an in-process ELF64 and `#!` loader.
   - Uses selective `seccomp-bpf` (`SECCOMP_RET_TRAP` / `SIGSYS`): hot-path syscalls (`read`, `write`, `mmap`, `futex`, `pipe`, `epoll`, `fork`, `pthread_create`, etc.) pass straight through to the host Linux kernel. Only path virtualization, `exec`, credential emulation, and Android sandbox compatibility syscalls are rewritten in-process.
-  - Supports bind mounts (`-b`, up to 16), virtual credentials (default `fake-root` or per-instance non-root user), user-space SysV `shm*`/`sem*`, and Android SELinux/Zygote workarounds.
+  - Supports bind mounts (`-b`, up to 128), virtual credentials (default `fake-root` or per-instance non-root user), user-space SysV `shm*`/`sem*`, and Android SELinux/Zygote workarounds.
 - **Multi-instance Nix environment**
   - Bootstraps from a minimal Alpine 3.21.3 rootfs (with Nix 2.23.3), then builds a per-instance glibc runtime base from `/etc/oronix/flake/flake.nix` (`dbus`, `xwayland`, `xwayland-satellite`, `fontconfig`, `glibcLocales`, `tzdata`, `alsa-pulse-plugin`, `nix-ld` + common shared libraries, Mesa/Zink), with `en_US.UTF-8` default guest locale (falling back to `C.UTF-8` during bootstrap) and automatic Android host timezone sync.
   - All instances share a single `/nix` store while keeping isolated profiles (`/nix/var/nix/profiles/oronix/<id>/profile`) and GC roots (`/nix/var/nix/gcroots/oronix/<id>/`).
@@ -224,7 +224,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 
 - **GPU coverage**: Hardware acceleration only supports Qualcomm Adreno (`/dev/kgsl-3d0`). Mali and other GPUs fall back to `wl_shm` CPU rendering.
 - **Background survival**: `LinuxService` uses `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions. Exclude `today.honkai.oronix` from battery optimization (or run `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) if long-running sessions are needed.
-- **`lkernel` runtime**: Maximum 16 `-b` bind mounts; `execveat(AT_EMPTY_PATH)` is not implemented; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
+- **`lkernel` runtime**: Maximum 128 `-b` bind mounts; `execveat(AT_EMPTY_PATH)` is not implemented; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
 - **Wayland / X11 GUI**:
   - Guest-initiated drag-and-drop (`start_drag`, dragging out from Linux to Android or between Linux windows) is not yet supported (cancels immediately; Android → Linux split-screen/multi-window drops are supported for both Wayland and X11 apps); `primary_selection` and inertia/pinch-zoom for touch-emulated scrolling are not supported yet.
   - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit, ~50 ms keymap sync per batch).

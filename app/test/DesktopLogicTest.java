@@ -767,6 +767,26 @@ public final class DesktopLogicTest {
         check(DesktopLogic.validateBindPair("/a:b", "/mnt/a") != null, "colon in host rejected");
         check(DesktopLogic.validateBindPair("/a", "mnt/a") != null, "relative guest rejected");
         check(DesktopLogic.validateBindPair("/a", "/") != null, "root guest rejected");
+        check(DesktopLogic.MAX_BINDS == 128 && DesktopLogic.MAX_USER_BINDS == 123, "bind limits 128/123");
+        java.util.List<String> sysBinds = java.util.Arrays.asList(
+            "/data/nix:/nix",
+            "/cache/rt:/run/user/0",
+            "/cache/wl/wayland-0:/run/user/0/wayland-0",
+            "/cache/wl/pulse-cookie:/run/user/0/pulse-cookie",
+            "/lib/libzinkkopper.so:" + DesktopLogic.ZINK_SHIM_GUEST
+        );
+        java.util.List<String> manyUser = new java.util.ArrayList<>();
+        manyUser.add("/dup/nix:/nix/");
+        manyUser.add("/dup/rt:/run/user/0");
+        manyUser.add("/bad/root:/");
+        for (int i = 0; i < 140; i++) manyUser.add("/host/d" + i + ":/mnt/d" + i);
+        String[] merged = DesktopLogic.mergeBinds(sysBinds, manyUser.toArray(new String[0]));
+        check(merged.length == DesktopLogic.MAX_BINDS, "merged binds capped at 128: " + merged.length);
+        for (int i = 0; i < sysBinds.size(); i++) {
+            check(sysBinds.get(i).equals(merged[i]), "system bind preserved at index " + i);
+        }
+        check("/host/d0:/mnt/d0".equals(merged[5]), "first non-conflicting user bind after system binds");
+        check("/host/d122:/mnt/d122".equals(merged[127]), "123rd user bind fills slot 127");
 
         check("".equals(DesktopLogic.normalizeProxySpec("")) && "".equals(DesktopLogic.normalizeProxySpec("   ")), "empty proxy");
         check("127.0.0.1:7890".equals(DesktopLogic.normalizeProxySpec(" 127.0.0.1:7890 ")), "bare host:port proxy");

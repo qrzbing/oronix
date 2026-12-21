@@ -627,26 +627,27 @@ public final class LinuxService extends Service {
         return false;
     }
 
-    private String[] buildSessionBinds(Instance inst, File wlDir, File rtDir, boolean wlOk, boolean paOk) {
-        List<String> binds = new ArrayList<>(Arrays.asList(
-            Distro.withSharedNixBind(this, inst.rootfsDir(), inst.effectiveBinds(this))));
+    private String[] buildSessionBinds(Instance inst, String[] userBinds, File wlDir, File rtDir, boolean wlOk, boolean paOk) {
+        List<String> sysBinds = new ArrayList<>();
+        String nixBind = Distro.sharedNixBindSpec(this, inst.rootfsDir());
+        if (nixBind != null) sysBinds.add(nixBind);
         if (rtDir != null) {
             new File(inst.rootfsDir(), "run/user/0").mkdirs();
-            if (binds.size() < 16) binds.add(rtDir.getPath() + ":/run/user/0");
-            if (wlOk && binds.size() < 16) binds.add(new File(wlDir, "wayland-0").getPath() + ":/run/user/0/wayland-0");
-            if (paOk && binds.size() < 16) {
-                binds.add(new File(wlDir, PulseServer.COOKIE_NAME).getPath() + ":/run/user/0/" + PulseServer.COOKIE_NAME);
+            sysBinds.add(rtDir.getPath() + ":/run/user/0");
+            if (wlOk) sysBinds.add(new File(wlDir, "wayland-0").getPath() + ":/run/user/0/wayland-0");
+            if (paOk) {
+                sysBinds.add(new File(wlDir, PulseServer.COOKIE_NAME).getPath() + ":/run/user/0/" + PulseServer.COOKIE_NAME);
             }
         }
         if (wlOk) {
             File shim = new File(getApplicationInfo().nativeLibraryDir, "libzinkkopper.so");
             boolean needShim = (WaylandServer.isGpuAvailable() && inst.effectiveZink(this))
                 || !inst.effectiveVkIcd(this).isEmpty();
-            if (needShim && shim.isFile() && binds.size() < 16) {
-                binds.add(shim.getAbsolutePath() + ":" + DesktopLogic.ZINK_SHIM_GUEST);
+            if (needShim && shim.isFile()) {
+                sysBinds.add(shim.getAbsolutePath() + ":" + DesktopLogic.ZINK_SHIM_GUEST);
             }
         }
-        return binds.toArray(new String[0]);
+        return DesktopLogic.mergeBinds(sysBinds, userBinds);
     }
 
     private InstanceSession startInstanceInternal(Instance inst) {
@@ -667,7 +668,8 @@ public final class LinuxService extends Service {
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
             wlOk = WaylandServer.acquire(this, new File(wlDir, "wayland-0").getAbsolutePath());
             paOk = wlOk && PulseServer.acquire(wlDir) > 0;
-            if (!hasRuntimeBind(inst.effectiveBinds(this))) {
+            String[] userBinds = inst.effectiveBinds(this);
+            if (!hasRuntimeBind(userBinds)) {
                 String safeId = InstanceStore.sanitizeId(inst.id);
                 if (safeId.isEmpty()) safeId = Integer.toHexString(inst.id.hashCode());
                 rtDir = new File(new File(getCacheDir(), "rt"), safeId);
@@ -678,7 +680,7 @@ public final class LinuxService extends Service {
                 Distro.deleteRecursive(new File(rtDir, ".sysv"));
                 Distro.deleteRecursive(new File(rtDir, "dnd"));
             }
-            String[] binds = buildSessionBinds(inst, wlDir, rtDir, wlOk, paOk);
+            String[] binds = buildSessionBinds(inst, userBinds, wlDir, rtDir, wlOk, paOk);
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
             boolean hasRt = rtDir != null && hasRuntimeBind(binds);
             portal = hasRt ? PortalBridge.start(this, inst, lkernel, rtDir, binds) : null;

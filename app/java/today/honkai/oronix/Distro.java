@@ -98,7 +98,6 @@ final class Distro {
     static final String STATE_FONTS_CONF = "/root/.local/state/oronix/fonts.conf";
     static final String MIRROR_TUNA = MirrorLogic.ID_TUNA;
 
-    private static final int MAX_BINDS = 16;
     static final Object NIX_LOCK = new Object();
     private static final String[][] STATE_GC_LINKS = {
         { "runtime", "runtime" },
@@ -1052,19 +1051,17 @@ final class Distro {
         return null;
     }
 
-    static String[] withSharedNixBind(Context ctx, File rootfs, String[] base) {
-        if (!usesSharedNix(rootfs)) return base != null ? base : new String[0];
+    static String sharedNixBindSpec(Context ctx, File rootfs) {
+        if (!usesSharedNix(rootfs)) return null;
         File shared = sharedNixDir(ctx);
         if (rootfs != null) new File(rootfs, "nix").mkdirs();
-        List<String> out = new ArrayList<>();
-        out.add(shared.getAbsolutePath() + ":/nix");
-        if (base != null) {
-            for (String b : base) {
-                if (out.size() >= MAX_BINDS) break;
-                if (b != null && !b.endsWith(":/nix")) out.add(b);
-            }
-        }
-        return out.toArray(new String[0]);
+        return shared.getAbsolutePath() + ":/nix";
+    }
+
+    static String[] withSharedNixBind(Context ctx, File rootfs, String[] base) {
+        String nixBind = sharedNixBindSpec(ctx, rootfs);
+        return DesktopLogic.mergeBinds(
+            nixBind != null ? java.util.Collections.singletonList(nixBind) : null, base);
     }
 
     /** Pins per-instance profile and runtime GC roots directly inside shared /nix so cross-instance GC cannot drop them. */

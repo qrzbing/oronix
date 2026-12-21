@@ -1055,6 +1055,43 @@ final class DesktopLogic {
 
     static final long SPLASH_MAX_OPEN_MS = 15_000L;
 
+    static final int MAX_BINDS = 128;
+    static final int RESERVED_SYSTEM_BINDS = 5;
+    static final int MAX_USER_BINDS = MAX_BINDS - RESERVED_SYSTEM_BINDS;
+
+    private static String bindGuestPath(String spec) {
+        if (spec == null) return null;
+        int c = spec.indexOf(':');
+        if (c <= 0 || c >= spec.length() - 1) return null;
+        String guest = stripTrailingSlash(spec.substring(c + 1).trim());
+        return guest.startsWith("/") && !"/".equals(guest) ? guest : null;
+    }
+
+    /** Places system binds first so user binds cannot crowd them out, deduplicating system guest paths. */
+    static String[] mergeBinds(java.util.List<String> systemBinds, String[] userBinds) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        java.util.Set<String> reservedGuests = new java.util.HashSet<>();
+        if (systemBinds != null) {
+            for (String b : systemBinds) {
+                if (out.size() >= MAX_BINDS) break;
+                if (b == null || b.isEmpty()) continue;
+                String guest = bindGuestPath(b);
+                if (guest == null || !reservedGuests.add(guest)) continue;
+                out.add(b);
+            }
+        }
+        if (userBinds != null) {
+            for (String b : userBinds) {
+                if (out.size() >= MAX_BINDS) break;
+                if (b == null || b.isEmpty()) continue;
+                String guest = bindGuestPath(b);
+                if (guest == null || reservedGuests.contains(guest)) continue;
+                out.add(b);
+            }
+        }
+        return out.toArray(new String[0]);
+    }
+
     /** Returns true if any parsed "host:guest" bind targets Android external storage. */
     static boolean usesExternalStorageBind(String[] binds, String extRoot) {
         if (binds == null || binds.length == 0) return false;

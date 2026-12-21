@@ -13,11 +13,13 @@
 #include <termios.h>
 #include <unistd.h>
 
-static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[16]) {
+#define MAX_BINDS 128
+
+static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[MAX_BINDS]) {
     int nbinds = 0;
     if (!jBinds) return 0;
     jsize n = (*env)->GetArrayLength(env, jBinds);
-    if (n > 16) n = 16;
+    if (n > MAX_BINDS) n = MAX_BINDS;
     for (jsize i = 0; i < n; i++) {
         jstring jb = (jstring)(*env)->GetObjectArrayElement(env, jBinds, i);
         if (!jb) continue;
@@ -31,13 +33,13 @@ static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[16]) {
     return nbinds;
 }
 
-static void free_binds(char *binds[16], int nbinds) {
+static void free_binds(char *binds[MAX_BINDS], int nbinds) {
     for (int i = 0; i < nbinds; i++) free(binds[i]);
 }
 
 static int g_pulse_port = 0;
 
-static int find_runtime_dir(char *binds[16], int nbinds, char out[4096], size_t *out_len) {
+static int find_runtime_dir(char *binds[MAX_BINDS], int nbinds, char out[4096], size_t *out_len) {
     const char *suf = ":/run/user/0";
     size_t slen = strlen(suf);
     for (int i = 0; i < nbinds; i++) {
@@ -54,7 +56,7 @@ static int find_runtime_dir(char *binds[16], int nbinds, char out[4096], size_t 
     return 0;
 }
 
-static void format_pulse_server(char out[32], char *binds[16], int nbinds) {
+static void format_pulse_server(char out[32], char *binds[MAX_BINDS], int nbinds) {
     out[0] = '\0';
     int port = __atomic_load_n(&g_pulse_port, __ATOMIC_ACQUIRE);
     if (port <= 0 || port > 65535) return;
@@ -65,7 +67,7 @@ static void format_pulse_server(char out[32], char *binds[16], int nbinds) {
     }
 }
 
-static int has_session_bus(char *binds[16], int nbinds) {
+static int has_session_bus(char *binds[MAX_BINDS], int nbinds) {
     char path[4096];
     size_t hlen = 0;
     if (!find_runtime_dir(binds, nbinds, path, &hlen)) return 0;
@@ -74,7 +76,7 @@ static int has_session_bus(char *binds[16], int nbinds) {
     return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
-static void read_xwayland_display(char out[16], char *binds[16], int nbinds) {
+static void read_xwayland_display(char out[16], char *binds[MAX_BINDS], int nbinds) {
     out[0] = '\0';
     char path[4096];
     size_t hlen = 0;
@@ -96,7 +98,7 @@ static void read_xwayland_display(char out[16], char *binds[16], int nbinds) {
 }
 
 static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
-                       const char *cmd, char *binds[16], int nbinds, int fake_root,
+                       const char *cmd, char *binds[MAX_BINDS], int nbinds, int fake_root,
                        const char *user, const char *pulse_server, int has_bus, const char *xdisplay) {
     int maxfd = (int)sysconf(_SC_OPEN_MAX);
     if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
@@ -131,7 +133,7 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
         unsetenv("DISPLAY");
     }
 
-    char *argv[1 + 1 + 2 + 16 * 2 + 5 + 1];
+    char *argv[1 + 1 + 2 + MAX_BINDS * 2 + 5 + 1];
     int ac = 0;
     argv[ac++] = (char *)lkernel;
     if (!fake_root) {
@@ -185,7 +187,7 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
     const char *user    = jUser ? (*env)->GetStringUTFChars(env, jUser, NULL) : NULL;
     if (!lkernel || !rootfs || !shell) goto fail_str;
 
-    char *binds[16];
+    char *binds[MAX_BINDS];
     int nbinds = copy_binds(env, jBinds, binds);
 
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -258,7 +260,7 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
     const char *user    = jUser ? (*env)->GetStringUTFChars(env, jUser, NULL) : NULL;
     if (!lkernel || !rootfs || !shell || !cmd) goto fail_str;
 
-    char *binds[16];
+    char *binds[MAX_BINDS];
     int nbinds = copy_binds(env, jBinds, binds);
 
     int pfd[2];

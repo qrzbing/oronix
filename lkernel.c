@@ -341,7 +341,7 @@ extern char __executable_start[] __attribute__((visibility("hidden")));
 extern char _etext[] __attribute__((visibility("hidden")));
 extern char _end[] __attribute__((visibility("hidden")));
 
-#define MAX_BINDS 16
+#define MAX_BINDS 128
 
 struct bind_mount {
     char host[PATH_MAX_LEN];
@@ -1613,7 +1613,7 @@ static long canonicalize_path(const char *arg, int open_flags, char *out, size_t
 }
 
 static void add_bind_mount(const char *spec) {
-    if (g_nbinds >= MAX_BINDS) die("too many -b bind mounts (max 16)", 0);
+    if (g_nbinds >= MAX_BINDS) die("too many -b bind mounts (max 128)", 0);
     const char *colon = spec;
     while (*colon && *colon != ':') colon++;
     char host_raw[PATH_MAX_LEN];
