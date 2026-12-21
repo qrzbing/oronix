@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Validate tag version
         run: |
@@ -103,9 +105,85 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           ASSET="build/oronix-${TAG}.apk"
           SHA_FILE="build/oronix-${TAG}.apk.sha256"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
 
           cp build/oronix.apk "$ASSET"
           (cd build && sha256sum "$(basename "$ASSET")" > "$(basename "$SHA_FILE")")
+
+          python3 - "$TAG" "$NOTES_FILE" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" <<'PY'
+          import os, re, subprocess, sys
+
+          tag, out_path, repo_url = sys.argv[1], sys.argv[2], sys.argv[3]
+          tag_no_v = tag[1:] if tag.startswith("v") else tag
+          is_pre = "-" in tag
+
+          def git(*args):
+              r = subprocess.run(["git", *args], capture_output=True, text=True)
+              return r.stdout.strip() if r.returncode == 0 else ""
+
+          # Find the most recent reachable v* tag before current commit
+          candidates = [
+              t for t in git("tag", "--merged", "HEAD^", "--list", "v*", "--sort=-v:refname").splitlines()
+              if t and t != tag
+          ]
+          prev_tag = ""
+          if not is_pre:
+              stable = [t for t in candidates if "-" not in t]
+              prev_tag = stable[0] if stable else (candidates[0] if candidates else "")
+          elif candidates:
+              prev_tag = candidates[0]
+
+          # 1. Try extracting matching version section from CHANGELOG.md
+          notes = ""
+          if os.path.isfile("CHANGELOG.md"):
+              with open("CHANGELOG.md", "r", encoding="utf-8") as f:
+                  lines = f.read().splitlines()
+              heading_re = re.compile(
+                  rf"^##\s+\[?v?{re.escape(tag_no_v)}\]?(?:\s|$|[(-])"
+              )
+              collecting = False
+              buf = []
+              for line in lines:
+                  if not collecting:
+                      if heading_re.match(line):
+                          collecting = True
+                  else:
+                      if re.match(r"^##\s+", line):
+                          break
+                      buf.append(line)
+              notes = "\n".join(buf).strip()
+
+          # 2. Fallback to grouped git commit log since prev_tag
+          if not notes:
+              rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
+              raw_commits = [
+                  c for c in git("log", "--no-merges", "--pretty=format:%s", rev_range).splitlines()
+                  if c and not re.match(r"^chore:\s*bump version\b", c, re.I)
+              ]
+              feats, fixes, others = [], [], []
+              for c in raw_commits[:40]:
+                  if re.match(r"^feat(?:\([^)]*\))?!?:", c, re.I):
+                      feats.append(f"- {c}")
+                  elif re.match(r"^fix(?:\([^)]*\))?!?:", c, re.I):
+                      fixes.append(f"- {c}")
+                  else:
+                      others.append(f"- {c}")
+              sections = []
+              if feats:
+                  sections.append("### Features\n" + "\n".join(feats))
+              if fixes:
+                  sections.append("### Fixes\n" + "\n".join(fixes))
+              if others:
+                  sections.append("### Other Changes\n" + "\n".join(others))
+              notes = "\n\n".join(sections) if sections else f"Release {tag}"
+
+          if prev_tag and f"/compare/{prev_tag}...{tag}" not in notes:
+              notes = f"{notes}\n\n**Full Changelog**: {repo_url}/compare/{prev_tag}...{tag}"
+
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write(notes.strip() + "\n")
+          print(f"Prepared release notes ({len(notes)} chars, prev_tag={prev_tag or 'none'})")
+          PY
 
           EXTRA_FLAGS=()
           if [[ "$TAG" == *-* ]]; then
@@ -117,6 +195,6 @@ jobs:
           else
             gh release create "$TAG" "$ASSET" "$SHA_FILE" \
               --title "Oronix ${TAG}" \
-              --generate-notes \
+              --notes-file "$NOTES_FILE" \
               "${EXTRA_FLAGS[@]}"
           fi
