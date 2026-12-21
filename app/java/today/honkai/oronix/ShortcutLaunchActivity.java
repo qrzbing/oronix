@@ -127,10 +127,8 @@ public final class ShortcutLaunchActivity extends Activity {
         this.launchApp = app;
 
         if (app.terminal) {
-            Intent ti = new Intent(this, TerminalActivity.class);
-            ti.putExtra(TerminalActivity.EXTRA_INSTANCE_ID, inst.id);
-            ti.putExtra(TerminalActivity.EXTRA_APP_KEY, app.key);
-            startActivity(ti);
+            /* Independent document task prevents inheriting ShortcutLaunchActivity's excludeFromRecents="true". */
+            startActivity(TerminalActivity.buildDedicatedIntent(this, inst.id, app.key));
             finish();
             return;
         }
