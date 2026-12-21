@@ -17,6 +17,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -937,6 +938,14 @@ final class WaylandServer {
         nativeImeUpdate(winId, delBefore, delAfter, commitUtf8, preeditUtf8, preeditCursor);
     }
 
+    private static final String EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE";
+
+    private static boolean isSensitiveClip(ClipDescription desc) {
+        if (desc == null) return false;
+        PersistableBundle extras = desc.getExtras();
+        return extras != null && extras.getBoolean(EXTRA_IS_SENSITIVE, false);
+    }
+
     static void syncClipboardFromAndroid(Context ctx) {
         if (!started || ctx == null || settingClip) return;
         try {
@@ -945,6 +954,7 @@ final class WaylandServer {
             ClipData cd = cm.getPrimaryClip();
             if (cd == null || cd.getItemCount() == 0) return;
             ClipDescription desc = cd.getDescription();
+            if (isSensitiveClip(desc)) return;
             long ts = desc != null ? desc.getTimestamp() : -1L;
             CharSequence cs = cd.getItemAt(0).coerceToText(ctx);
             String text = cs != null ? cs.toString() : "";

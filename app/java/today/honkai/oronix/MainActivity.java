@@ -621,6 +621,13 @@ public final class MainActivity extends Activity {
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK))));
 
         /* Phase 2 slot: 安装模板（TemplatesActivity）与 SSH 密钥（SshKeysActivity）入口放于此处 */
+        defCard.addView(UiKit.hairline(this, p, 18));
+        int sshKeyCount = SshKeyStore.list(this).size();
+        String sshSub = sshKeyCount == 0
+            ? "生成或导入全局 SSH 密钥并注入实例（未添加）"
+            : ("已保存 " + sshKeyCount + " 把密钥（点击管理、复制公钥或新建）");
+        defCard.addView(UiKit.settingsRow(this, p, "SSH 密钥", sshSub, UiKit.chevron(this, p),
+            v -> startActivity(new Intent(this, SshKeysActivity.class))));
         col.addView(defCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 3. Mirrors, Sources & Storage */

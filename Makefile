@@ -38,18 +38,21 @@ test: lkernel
 	./test.sh
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
 		rm -rf build/test-classes && mkdir -p build/test-classes && \
-		"$(JAVA_HOME)/bin/javac" --release 11 -d build/test-classes \
+		"$(JAVA_HOME)/bin/javac" --release 11 -Xlint:deprecation -d build/test-classes \
 			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
 			app/java/today/honkai/oronix/DndLogic.java \
 			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/NixStoreLogic.java \
+			app/java/today/honkai/oronix/SshKeyLogic.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
 			app/test/DndLogicTest.java \
-			app/test/MirrorLogicTest.java app/test/NixStoreLogicTest.java && \
+			app/test/MirrorLogicTest.java app/test/NixStoreLogicTest.java \
+			app/test/SshKeyLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest; \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.SshKeyLogicTest; \
 	fi
 
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_SRCS) app/jni/wlbridge_priv.h app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
