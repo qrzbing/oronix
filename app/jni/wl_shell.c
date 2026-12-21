@@ -92,6 +92,105 @@ int32_t win_eff_scale120(struct wl_client *c, const struct wl_win *w) {
     return ceil_int_scale(raw) * 120;
 }
 
+static int32_t scale_v2d(int32_t v, int32_t disp, int32_t phys) {
+    if (phys <= 0 || disp <= 0 || disp == phys) return v;
+    int64_t p = (int64_t)v * disp;
+    return (int32_t)(p >= 0 ? (p + phys / 2) / phys : (p - phys / 2) / phys);
+}
+
+int32_t win_v2d_x(const struct wl_win *w, int32_t v) {
+    return w ? scale_v2d(v, w->disp_w, w->phys_w) : v;
+}
+
+int32_t win_v2d_y(const struct wl_win *w, int32_t v) {
+    return w ? scale_v2d(v, w->disp_h, w->phys_h) : v;
+}
+
+void win_rect_v2d(const struct wl_win *w, int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
+    if (!w) return;
+    if (w->phys_w > 0 && w->disp_w > 0 && w->disp_w != w->phys_w) {
+        int32_t nx = win_v2d_x(w, *dx);
+        int32_t x1 = win_v2d_x(w, *dx + *dw);
+        *dx = nx;
+        *dw = (x1 - nx > 1) ? (x1 - nx) : 1;
+    }
+    if (w->phys_h > 0 && w->disp_h > 0 && w->disp_h != w->phys_h) {
+        int32_t ny = win_v2d_y(w, *dy);
+        int32_t y1 = win_v2d_y(w, *dy + *dh);
+        *dy = ny;
+        *dh = (y1 - ny > 1) ? (y1 - ny) : 1;
+    }
+}
+
+float win_d2v_x(const struct wl_win *w, float d) {
+    if (!w || w->phys_w <= 0 || w->disp_w <= 0 || w->disp_w == w->phys_w) return d;
+    return (float)((double)d * (double)w->phys_w / (double)w->disp_w);
+}
+
+float win_d2v_y(const struct wl_win *w, float d) {
+    if (!w || w->phys_h <= 0 || w->disp_h <= 0 || w->disp_h == w->phys_h) return d;
+    return (float)((double)d * (double)w->phys_h / (double)w->disp_h);
+}
+
+int win_root_disp_rect(struct wl_client *c, const struct wl_win *w, const struct wl_surf *s,
+                       int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
+    if (s && w && root_phys_rect(s, win_eff_scale120(c, w), w->phys_w, w->phys_h, dx, dy, dw, dh)) {
+        win_rect_v2d(w, dx, dy, dw, dh);
+        return 1;
+    }
+    *dx = 0;
+    *dy = 0;
+    *dw = w ? (w->disp_w > 0 ? w->disp_w : w->phys_w) : 0;
+    *dh = w ? (w->disp_h > 0 ? w->disp_h : w->phys_h) : 0;
+    return 0;
+}
+
+static int popup_root_disp_rect(const struct wl_win *w, const struct wl_popup *p,
+                                const struct wl_surf *ps, int32_t s120,
+                                int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
+    int32_t vw = log_to_phys(p->log_w, s120); if (vw < 1) vw = 1;
+    int32_t vh = log_to_phys(p->log_h, s120); if (vh < 1) vh = 1;
+    if (ps && root_phys_rect(ps, s120, vw, vh, dx, dy, dw, dh)) {
+        win_rect_v2d(w, dx, dy, dw, dh);
+        return 1;
+    }
+    *dx = 0; *dy = 0; *dw = p->phys_w; *dh = p->phys_h;
+    return 0;
+}
+
+int32_t client_agreed_output_scale(struct wl_client *c) {
+    if (!c || !c->in_use) return ceil_int_scale(g_disp_scale120);
+    int cidx = (int)(c - g_clients);
+    if (cidx < 0 || cidx >= MAX_CLIENTS) return ceil_int_scale(g_disp_scale120);
+    int32_t agreed = 0;
+    int count = 0;
+    for (int i = 0; i < MAX_WINS; i++) {
+        struct wl_win *w = &g_wins[i];
+        if (!w->in_use || w->client_idx != cidx) continue;
+        if (!w->nw && w->scale120 <= 0) continue;
+        int32_t sc = ceil_int_scale(w->scale120 > 0 ? w->scale120 : g_disp_scale120);
+        if (count == 0) agreed = sc;
+        else if (sc != agreed) return 0;
+        count++;
+    }
+    return count > 0 ? agreed : ceil_int_scale(g_disp_scale120);
+}
+
+void sync_client_output_scale(struct wl_client *c) {
+    if (!c || !c->in_use || c->dead) return;
+    int32_t want = client_agreed_output_scale(c);
+    if (want <= 0 || want == c->last_output_scale) return;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type == OBJ_OUTPUT && c->objs[i].ver >= 2) {
+            struct msg_buf sm = {.n = 0};
+            mb_i32(&sm, want);
+            wl_send_raw(c, i, 3, sm.b, sm.n, -1); /* wl_output.scale */
+            wl_send_raw(c, i, 2, NULL, 0, -1);    /* wl_output.done */
+        }
+    }
+    c->last_output_scale = want;
+}
+
 int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) {
     memset(h, 0, sizeof(*h));
     int32_t ox = 0, oy = 0;
@@ -100,7 +199,7 @@ int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) 
         if (cur->win_idx >= 0) {
             struct wl_win *w = &g_wins[cur->win_idx];
             if (!w->in_use) return 0;
-            h->root = cur; h->nw = w->nw;
+            h->root = cur; h->win = w; h->nw = w->nw;
             h->raw_s120 = w->scale120 > 0 ? w->scale120 : g_disp_scale120;
             h->s120 = win_eff_scale120(c, w);
             h->win_id = w->win_id; h->ox = ox - cur->c_gx; h->oy = oy - cur->c_gy;
@@ -111,7 +210,7 @@ int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) 
             struct wl_popup *p = &g_popups[cur->popup_idx];
             if (!p->in_use) return 0;
             struct wl_win *w = &g_wins[p->win_idx];
-            h->root = cur; h->nw = p->nw;
+            h->root = cur; h->win = w->in_use ? w : NULL; h->nw = p->nw;
             h->raw_s120 = (w->in_use && w->scale120 > 0) ? w->scale120 : g_disp_scale120;
             h->s120 = win_eff_scale120(c, w->in_use ? w : NULL);
             h->win_id = w->in_use ? w->win_id : 0; h->ox = ox - cur->c_gx; h->oy = oy - cur->c_gy;
@@ -218,6 +317,7 @@ static void sync_sub_geometries_rec(struct wl_client *c, struct wl_surf *s, cons
             int32_t py = log_to_phys(oy, rh->s120);
             int32_t pw = log_to_phys(lw, rh->s120); if (pw < 1) pw = 1;
             int32_t ph = log_to_phys(lh, rh->s120); if (ph < 1) ph = 1;
+            win_rect_v2d(rh->win, &px, &py, &pw, &ph);
             wlgpu_win_set_rect(s->sub_layer, rh->nw, px, py, pw, ph, s->sub->z_order, 1);
         } else if (s->sub_layer) {
             wlgpu_win_set_rect(s->sub_layer, rh->nw, 0, 0, 0, 0, s->sub->z_order, 0);
@@ -247,13 +347,13 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
     if (root->win_idx >= 0) {
         struct wl_win *w = &g_wins[root->win_idx];
         int32_t dx, dy, dw, dh;
-        if (w->gpu && w->nw && root_phys_rect(root, h.s120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh)) {
+        if (w->gpu && w->nw && win_root_disp_rect(c, w, root, &dx, &dy, &dw, &dh)) {
             wlgpu_win_set_rect(w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 1);
         }
     } else if (root->popup_idx >= 0) {
         struct wl_popup *p = &g_popups[root->popup_idx];
         int32_t dx, dy, dw, dh;
-        if (p->gpu && p->nw && root_phys_rect(root, h.s120, p->phys_w, p->phys_h, &dx, &dy, &dw, &dh)) {
+        if (p->gpu && p->nw && popup_root_disp_rect(h.win, p, root, h.s120, &dx, &dy, &dw, &dh)) {
             wlgpu_win_set_rect(p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 1);
         }
     }
@@ -367,6 +467,7 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
         int32_t py = log_to_phys(h.oy, h.s120);
         int32_t pw = log_to_phys(lw, h.s120); if (pw < 1) pw = 1;
         int32_t ph = log_to_phys(lh, h.s120); if (ph < 1) ph = 1;
+        win_rect_v2d(h.win, &px, &py, &pw, &ph);
         ANativeWindow_acquire(h.nw);
         if (buf->is_dmabuf) {
             int done_fd = -1;
@@ -576,6 +677,7 @@ void place_popup(struct wl_popup *p, const struct xdg_pos *pos) {
     p->phys_y = log_to_phys(abs_y, s120);
     p->phys_w = log_to_phys(lw, s120); if (p->phys_w < 1) p->phys_w = 1;
     p->phys_h = log_to_phys(lh, s120); if (p->phys_h < 1) p->phys_h = 1;
+    if (w->in_use) win_rect_v2d(w, &p->phys_x, &p->phys_y, &p->phys_w, &p->phys_h);
 }
 
 void popup_release_held(struct wl_client *c, struct wl_popup *p) {
@@ -735,9 +837,10 @@ void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
     if (buf && p->nw) {
         int had_gpu = (p->gpu != NULL);
         struct wl_surf *ps = surf_get(c, p->surf_id);
-        int32_t s120 = win_eff_scale120(c, g_wins[p->win_idx].in_use ? &g_wins[p->win_idx] : NULL);
-        int32_t dx = 0, dy = 0, dw = p->phys_w, dh = p->phys_h;
-        if (ps) root_phys_rect(ps, s120, p->phys_w, p->phys_h, &dx, &dy, &dw, &dh);
+        struct wl_win *w = g_wins[p->win_idx].in_use ? &g_wins[p->win_idx] : NULL;
+        int32_t s120 = win_eff_scale120(c, w);
+        int32_t dx, dy, dw, dh;
+        popup_root_disp_rect(w, p, ps, s120, &dx, &dy, &dw, &dh);
         ANativeWindow_acquire(p->nw);
         if (buf->is_dmabuf) {
             int done_fd = -1;
@@ -765,13 +868,18 @@ void send_win_configure(struct wl_win *w) {
         wl_send_raw(c, w->deco_id, 0, dm.b, dm.n, -1);
     }
 
-    int32_t s120 = win_eff_scale120(c, w);
-    int32_t lw = phys_to_log(w->phys_w, s120);
-    int32_t lh = phys_to_log(w->phys_h, s120);
+    int32_t lw = 0, lh = 0;
+    if (!w->unmaximized) {
+        int32_t s120 = win_eff_scale120(c, w);
+        lw = phys_to_log(w->phys_w, s120);
+        lh = phys_to_log(w->phys_h, s120);
+    }
 
     uint32_t states[6];
     uint32_t ns = 0;
-    states[ns++] = 1; /* XDG_TOPLEVEL_STATE_MAXIMIZED (drops GTK3/GTK4/Firefox CSD shadow margins) */
+    if (!w->unmaximized) {
+        states[ns++] = 1; /* XDG_TOPLEVEL_STATE_MAXIMIZED (drops GTK3/GTK4/Firefox CSD shadow margins) */
+    }
     if (w->focused) states[ns++] = 4; /* XDG_TOPLEVEL_STATE_ACTIVATED */
     struct wl_obj *to = obj_get(c, w->toplevel_id);
     if (to && to->ver >= 2) {
@@ -815,6 +923,7 @@ void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale
         int32_t ny = log_to_phys(p->abs_y, eff_s120);
         int32_t nw = log_to_phys(p->log_w, eff_s120); if (nw < 1) nw = 1;
         int32_t nh = log_to_phys(p->log_h, eff_s120); if (nh < 1) nh = 1;
+        win_rect_v2d(w, &nx, &ny, &nw, &nh);
         if (nx != p->phys_x || ny != p->phys_y || nw != p->phys_w || nh != p->phys_h) {
             p->phys_x = nx; p->phys_y = ny; p->phys_w = nw; p->phys_h = nh;
             queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
@@ -883,6 +992,7 @@ void destroy_win(struct wl_win *w, int notify_java) {
         }
     }
     memset(w, 0, sizeof(*w));
+    if (c->in_use && !c->dead) sync_client_output_scale(c);
     if (notify_java && was_mapped) queue_cb(CB_CLOSE, wid, NULL, NULL);
 }
 
@@ -940,10 +1050,13 @@ void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
         wl_send_raw(c, oid, 5, dm.b, dm.n, -1); /* description */
     }
     if (ver >= 2) {
+        int32_t sc = client_agreed_output_scale(c);
+        if (sc <= 0) sc = ceil_int_scale(g_disp_scale120);
         struct msg_buf sm = {.n = 0};
-        mb_i32(&sm, ceil_int_scale(g_disp_scale120));
+        mb_i32(&sm, sc);
         wl_send_raw(c, oid, 3, sm.b, sm.n, -1); /* scale */
         wl_send_raw(c, oid, 2, NULL, 0, -1);    /* done */
+        c->last_output_scale = sc;
     }
 }
 

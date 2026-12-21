@@ -87,7 +87,7 @@ const size_t MIN_XKB_KEYMAP_SIZE = sizeof(MIN_XKB_KEYMAP);
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 JavaVM *g_jvm;
 jclass g_cls;
-jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync;
+jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
 jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
 
@@ -249,6 +249,10 @@ void drain_cbs(JNIEnv *env) {
             break;
         case CB_PARENT:
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_parent, (jint)local[i].win_id, (jint)local[i].i0);
+            break;
+        case CB_CLIENT_SIZE:
+            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_client_size, (jint)local[i].win_id,
+                                         (jint)local[i].i0, (jint)local[i].i1);
             break;
         case CB_VSYNC:
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_vsync, (jint)local[i].win_id);
@@ -797,8 +801,8 @@ static void drain_win_mailboxes(void) {
         }
         struct wl_surf *s = surf_get(c, w->surf_id);
         int had_gpu = (w->gpu != NULL);
-        int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
-        if (s) root_phys_rect(s, win_eff_scale120(c, w), w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+        int32_t dx, dy, dw, dh;
+        win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
         float hz = (float)g_disp_refresh_mhz / 1000.0f;
         int done_fd = -1;
         uint32_t age = (uint32_t)(now_ms() - w->mb_ts_ms);

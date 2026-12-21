@@ -560,8 +560,8 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                                 deferred = 1;
                             } else {
                                 int had_gpu = (w->gpu != NULL);
-                                int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
-                                root_phys_rect(s, win_eff_scale120(c, w), w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+                                int32_t dx, dy, dw, dh;
+                                win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
                                 ANativeWindow *nw = w->nw;
                                 ANativeWindow_acquire(nw);
                                 int done_fd = -1;
@@ -595,8 +595,8 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                         } else {
                             win_mailbox_discard(c, w, 1);
                             int had_gpu = (w->gpu != NULL);
-                            int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
-                            root_phys_rect(s, win_eff_scale120(c, w), w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+                            int32_t dx, dy, dw, dh;
+                            win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
                             ANativeWindow *nw = w->nw;
                             ANativeWindow_acquire(nw);
                             float hz = (float)g_disp_refresh_mhz / 1000.0f;
@@ -620,6 +620,24 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                     s->has_pending_buf = 0;
                 }
                 if (c->dead) break;
+                {
+                    int32_t clw = 0, clh = 0;
+                    if (s->c_gw > 0 && s->c_gh > 0) {
+                        clw = s->c_gw; clh = s->c_gh;
+                    } else {
+                        surf_log_size(s, &clw, &clh);
+                    }
+                    if (clw > 0 && clh > 0) {
+                        int32_t eff_s120 = win_eff_scale120(c, w);
+                        int32_t cw = log_to_phys(clw, eff_s120);
+                        int32_t ch = log_to_phys(clh, eff_s120);
+                        if (cw > 0 && ch > 0 && (cw != w->last_client_w || ch != w->last_client_h)) {
+                            w->last_client_w = cw;
+                            w->last_client_h = ch;
+                            queue_cb_ints(CB_CLIENT_SIZE, w->win_id, cw, ch, 0, 0, 0);
+                        }
+                    }
+                }
                 commit_child_subsurfaces(c, cidx, s, 0);
                 if (geom_changed || (!presented && dst_changed)) restack_and_sync_tree(c, s, 0);
                 if (s->pending_frame_cb) {
@@ -1413,10 +1431,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                     if (ti->enabled && ti->has_p_cur && (ti->p_cw > 0 || ti->p_ch > 0)) {
                         struct surf_host h;
                         if (find_surf_host(c, surf_get(c, ti->focused_surf), &h) && h.root && h.root->win_idx >= 0) {
-                            int32_t px = log_to_phys(h.ox + ti->p_cx, h.s120);
-                            int32_t py = log_to_phys(h.oy + ti->p_cy, h.s120);
-                            int32_t pw = ti->p_cw > 0 ? log_to_phys(ti->p_cw, h.s120) : 0;
-                            int32_t ph = ti->p_ch > 0 ? log_to_phys(ti->p_ch, h.s120) : 0;
+                            int32_t px = win_v2d_x(h.win, log_to_phys(h.ox + ti->p_cx, h.s120));
+                            int32_t py = win_v2d_y(h.win, log_to_phys(h.oy + ti->p_cy, h.s120));
+                            int32_t pw = ti->p_cw > 0 ? win_v2d_x(h.win, log_to_phys(ti->p_cw, h.s120)) : 0;
+                            int32_t ph = ti->p_ch > 0 ? win_v2d_y(h.win, log_to_phys(ti->p_ch, h.s120)) : 0;
                             if (!ti->has_cur || px != ti->cx || py != ti->cy || pw != ti->cw || ph != ti->ch) {
                                 ti->cx = px; ti->cy = py; ti->cw = pw; ti->ch = ph; ti->has_cur = 1;
                                 queue_cb_ints(CB_IME_CURSOR, wid, px, py, pw, ph, 0);

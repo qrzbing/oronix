@@ -84,6 +84,7 @@
 #define MAX_ACT_TOKENS   16
 #define MAX_SUB_DEPTH    32
 #define DMABUF_BASE_Z    1000
+#define WIN_FLAG_UNMAXIMIZED 1
 
 enum global_name {
     G_COMPOSITOR = 1,
@@ -254,7 +255,7 @@ struct touch_pt {
     int active;
     int32_t pid;
     uint32_t surf_id;
-    float ox, oy; /* target surface origin in parent Android View pixels */
+    float ox, oy; /* target surface origin in virtual pixels */
     int popup_id;
 };
 
@@ -278,7 +279,10 @@ struct wl_win {
     int mb_has_frame_cb;
     uint32_t mb_ts_ms;
     int32_t phys_w, phys_h;
+    int32_t disp_w, disp_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
+    int unmaximized;
+    int32_t last_client_w, last_client_h;
     uint32_t last_dnd_drop_ms;
     int has_dnd_drop;
     char title[256];
@@ -469,12 +473,13 @@ struct wl_client {
     uint32_t mods_locked;
     uint32_t last_sel_gen;
     int sel_sent_focused;
+    int32_t last_output_scale;
 };
 
 /* Pending callbacks emitted after dropping g_lock */
 enum cb_kind {
     CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4, CB_APP_ID = 13, CB_ACTIVATE = 14,
-    CB_PARENT = 15,
+    CB_PARENT = 15, CB_CLIENT_SIZE = 16,
     CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7, CB_POPUP_RAISE = 12,
     CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
 };
@@ -496,6 +501,7 @@ struct msg_buf {
 
 struct surf_host {
     struct wl_surf *root;
+    struct wl_win *win;
     ANativeWindow *nw;
     int32_t s120;
     int32_t raw_s120;
@@ -513,7 +519,7 @@ extern const char *const HOST_CLIP_MIMES[4];
 extern pthread_mutex_t g_lock;
 extern JavaVM *g_jvm;
 extern jclass g_cls;
-extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync;
+extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
 extern jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor;
 extern int g_running;
@@ -591,6 +597,14 @@ int slist_find(const struct wl_sub_list *l, uint32_t id);
 int slist_insert(struct wl_sub_list *l, int pos, uint32_t id);
 int sub_is_eff_sync(struct wl_client *c, struct wl_surf *s);
 int32_t win_eff_scale120(struct wl_client *c, const struct wl_win *w);
+int32_t win_v2d_x(const struct wl_win *w, int32_t v);
+int32_t win_v2d_y(const struct wl_win *w, int32_t v);
+void win_rect_v2d(const struct wl_win *w, int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh);
+float win_d2v_x(const struct wl_win *w, float d);
+float win_d2v_y(const struct wl_win *w, float d);
+int win_root_disp_rect(struct wl_client *c, const struct wl_win *w, const struct wl_surf *s, int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh);
+int32_t client_agreed_output_scale(struct wl_client *c);
+void sync_client_output_scale(struct wl_client *c);
 void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale);
 void on_win_eff_scale_changed(struct wl_client *c, struct wl_win *w, struct wl_surf *root);
 int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h);

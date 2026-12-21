@@ -43,6 +43,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
         g_mid_app_id       = (*env)->GetStaticMethodID(env, g_cls, "onWindowAppId",    "(ILjava/lang/String;)V");
         g_mid_activate     = (*env)->GetStaticMethodID(env, g_cls, "onWindowActivate", "(I)V");
         g_mid_parent       = (*env)->GetStaticMethodID(env, g_cls, "onWindowParent",   "(II)V");
+        g_mid_client_size  = (*env)->GetStaticMethodID(env, g_cls, "onWindowClientSize", "(III)V");
         g_mid_vsync        = (*env)->GetStaticMethodID(env, g_cls, "onRequestVsync",   "(I)V");
         g_mid_popup_open   = (*env)->GetStaticMethodID(env, g_cls, "onPopupOpen",      "(IIIIII)V");
         g_mid_popup_close  = (*env)->GetStaticMethodID(env, g_cls, "onPopupClose",     "(I)V");
@@ -172,8 +173,9 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass cls, jint winId,
-                                                     jobject jSurface, jint w, jint h, jint scale) {
+Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+    JNIEnv *env, jclass cls, jint winId, jobject jSurface,
+    jint dispW, jint dispH, jint virtW, jint virtH, jint scale, jint flags) {
     (void)cls;
     ANativeWindow *nw = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
     pthread_mutex_lock(&g_lock);
@@ -192,14 +194,29 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass c
     }
     if (win->nw) ANativeWindow_release(win->nw);
     int32_t new_s120 = scale >= 120 ? scale : 120;
+    int new_unmax = (flags & WIN_FLAG_UNMAXIMIZED) ? 1 : 0;
     int scale_changed = (win->scale120 != new_s120);
+    int unmax_changed = (win->unmaximized != new_unmax);
+    int geom_changed = 0;
     win->nw = nw;
-    win->phys_w = w;
-    win->phys_h = h;
+    if (dispW > 0 && dispH > 0) {
+        int32_t new_pw = (virtW > 0 && virtH > 0) ? virtW : dispW;
+        int32_t new_ph = (virtW > 0 && virtH > 0) ? virtH : dispH;
+        if (win->disp_w != dispW || win->disp_h != dispH ||
+            win->phys_w != new_pw || win->phys_h != new_ph) {
+            geom_changed = 1;
+        }
+        win->disp_w = dispW;
+        win->disp_h = dispH;
+        win->phys_w = new_pw;
+        win->phys_h = new_ph;
+    }
     win->scale120 = new_s120;
+    win->unmaximized = new_unmax;
 
     struct wl_client *c = &g_clients[win->client_idx];
     if (c->in_use && !c->dead) {
+        sync_client_output_scale(c);
         int need_scale = (scale_changed || !win->configured);
         if (!win->configured) {
             for (uint32_t i = 1; i < c->objs_hi; i++) {
@@ -210,15 +227,17 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass c
         }
         struct wl_surf *root = surf_get(c, win->surf_id);
         if (need_scale && root) send_frac_scale(c, root);
-        send_win_configure(win);
+        if (!win->configured || !win->unmaximized || scale_changed || unmax_changed) {
+            send_win_configure(win);
+        }
         if (win->focused) focus_win_keyboard(win);
         if (nw && root) {
             flush_attached_subs(c, win->client_idx, root, 0);
             restack_and_sync_tree(c, root, need_scale);
             if (root->committed_frame_cb) queue_cb(CB_VSYNC, win->win_id, NULL, NULL);
         }
-        if (scale_changed) {
-            sync_win_popups_scale(c, win, 1);
+        if (scale_changed || geom_changed) {
+            sync_win_popups_scale(c, win, scale_changed);
         }
         if (nw_changed && nw && win->mb_buf) wake_server();
         flush_or_wake(c);
@@ -464,10 +483,11 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             dismiss_win_grabbed_popups(wi, hit_pi);
             raise_popup_if_occluded(hit_pi);
         }
+        float vx = win_d2v_x(win, rx), vy = win_d2v_y(win, ry);
         float ox = 0.0f, oy = 0.0f;
         int32_t eff_s120 = win_eff_scale120(c, win);
-        uint32_t target = hit_test_root(c, root_sid, eff_s120, rx, ry, &ox, &oy);
-        int32_t fx = to_fixed(rx - ox, eff_s120), fy = to_fixed(ry - oy, eff_s120);
+        uint32_t target = hit_test_root(c, root_sid, eff_s120, vx, vy, &ox, &oy);
+        int32_t fx = to_fixed(vx - ox, eff_s120), fy = to_fixed(vy - oy, eff_s120);
         ensure_pointer_enter(c, target, fx, fy);
         uint32_t ser = (kind == 1 || kind == 2) ? next_serial() : 0;
         for (uint32_t i = 1; i < c->objs_hi; i++) {
@@ -609,6 +629,7 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
     int32_t eff_s120 = win_eff_scale120(c, win);
     uint32_t target = 0;
     float base_x = 0.0f, base_y = 0.0f, ox = 0.0f, oy = 0.0f;
+    float vx = 0.0f, vy = 0.0f;
     if (kind == 0 || kind == 1) {
         uint32_t root_sid = win->surf_id;
         int hit_pi = -1;
@@ -630,7 +651,9 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
             dismiss_win_grabbed_popups(wi, hit_pi);
             raise_popup_if_occluded(hit_pi);
         }
-        target = hit_test_root(c, root_sid, eff_s120, x - base_x, y - base_y, &ox, &oy);
+        vx = win_d2v_x(win, x - base_x);
+        vy = win_d2v_y(win, y - base_y);
+        target = hit_test_root(c, root_sid, eff_s120, vx, vy, &ox, &oy);
     }
 
     uint32_t p_u16 = (kind == 1 || kind == 2) ? to_u16_norm(pressure) : 0U;
@@ -662,16 +685,16 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
                 wl_send_raw(c, t->tool_id, 6, pm.b, pm.n, -1); /* zwp_tablet_tool_v2.proximity_in */
                 t->focused_surf = target;
             }
-            lx_px = x - base_x - ox;
-            ly_px = y - base_y - oy;
+            lx_px = vx - ox;
+            ly_px = vy - oy;
         } else {
             if (!t->tip_down || !t->grab_surf) continue;
             if (!surf_get(c, t->grab_surf)) {
                 tablet_tool_leave(c, t, timeMs, 1);
                 continue;
             }
-            lx_px = x - t->grab_ox;
-            ly_px = y - t->grab_oy;
+            lx_px = win_d2v_x(win, x) - t->grab_ox;
+            ly_px = win_d2v_y(win, y) - t->grab_oy;
         }
 
         int32_t fx = to_fixed(lx_px, eff_s120);
@@ -686,8 +709,8 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
             wl_send_raw(c, t->tool_id, 8, &ser, 4, -1); /* zwp_tablet_tool_v2.down */
             t->tip_down = 1;
             t->grab_surf = target;
-            t->grab_ox = base_x + ox;
-            t->grab_oy = base_y + oy;
+            t->grab_ox = win_d2v_x(win, base_x) + ox;
+            t->grab_oy = win_d2v_y(win, base_y) + oy;
             t->grab_popup = popupId;
         }
         wl_send_raw(c, t->tool_id, 11, &p_u16, 4, -1); /* zwp_tablet_tool_v2.pressure */
@@ -743,7 +766,7 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
         if (c->in_use && !c->dead) {
             int32_t eff_s120 = win_eff_scale120(c, win);
             uint32_t target = win->surf_id;
-            float lx_px = x, ly_px = y;
+            float lx_px = win_d2v_x(win, x), ly_px = win_d2v_y(win, y);
             if (kind == 0) {
                 uint32_t root_sid = win->surf_id;
                 int hit_pi = -1;
@@ -768,14 +791,16 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
                 dismiss_win_grabbed_popups(wi, hit_pi);
                 raise_popup_if_occluded(hit_pi);
                 float ox = 0.0f, oy = 0.0f;
-                target = hit_test_root(c, root_sid, eff_s120, x - base_x, y - base_y, &ox, &oy);
-                lx_px = x - base_x - ox;
-                ly_px = y - base_y - oy;
+                float vx = win_d2v_x(win, x - base_x), vy = win_d2v_y(win, y - base_y);
+                target = hit_test_root(c, root_sid, eff_s120, vx, vy, &ox, &oy);
+                lx_px = vx - ox;
+                ly_px = vy - oy;
                 for (int i = 0; i < MAX_TOUCH_PTS; i++) {
                     if (!win->touches[i].active || win->touches[i].pid == pid) {
                         win->touches[i] = (struct touch_pt){
                             .active = 1, .pid = pid, .surf_id = target,
-                            .ox = base_x + ox, .oy = base_y + oy, .popup_id = popupId,
+                            .ox = win_d2v_x(win, base_x) + ox, .oy = win_d2v_y(win, base_y) + oy,
+                            .popup_id = popupId,
                         };
                         break;
                     }
@@ -783,8 +808,8 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
             } else if (kind == 1) {
                 for (int i = 0; i < MAX_TOUCH_PTS; i++) {
                     if (win->touches[i].active && win->touches[i].pid == pid && win->touches[i].popup_id == popupId) {
-                        lx_px = x - win->touches[i].ox;
-                        ly_px = y - win->touches[i].oy;
+                        lx_px = win_d2v_x(win, x) - win->touches[i].ox;
+                        ly_px = win_d2v_y(win, y) - win->touches[i].oy;
                         break;
                     }
                 }
@@ -1023,11 +1048,12 @@ Java_today_honkai_oronix_WaylandServer_nativeDndEnter(JNIEnv *env, jclass cls, j
         c->focused_ptr_surf = 0;
     }
 
+    float vx = win_d2v_x(win, x), vy = win_d2v_y(win, y);
     float ox = 0.0f, oy = 0.0f;
     int32_t eff_s120 = win_eff_scale120(c, win);
-    uint32_t target = hit_test_root(c, win->surf_id, eff_s120, x, y, &ox, &oy);
-    int32_t fx = to_fixed(x - ox, eff_s120);
-    int32_t fy = to_fixed(y - oy, eff_s120);
+    uint32_t target = hit_test_root(c, win->surf_id, eff_s120, vx, vy, &ox, &oy);
+    int32_t fx = to_fixed(vx - ox, eff_s120);
+    int32_t fy = to_fixed(vy - oy, eff_s120);
     uint32_t ser = 0;
     uint32_t oid = dnd_send_offer_and_enter(c, dev_id, dev_ver, target, fx, fy,
                                             ptrs, nmimes, 0, &ser);
@@ -1080,11 +1106,12 @@ Java_today_honkai_oronix_WaylandServer_nativeDndMotion(JNIEnv *env, jclass cls, 
         if (!win || !c || !dev || dev->type != OBJ_DATA_DEV || dev->aux) {
             dnd_hover_cancel(0);
         } else {
+            float vx = win_d2v_x(win, x), vy = win_d2v_y(win, y);
             float ox = 0.0f, oy = 0.0f;
             int32_t eff_s120 = win_eff_scale120(c, win);
-            uint32_t target = hit_test_root(c, win->surf_id, eff_s120, x, y, &ox, &oy);
-            int32_t fx = to_fixed(x - ox, eff_s120);
-            int32_t fy = to_fixed(y - oy, eff_s120);
+            uint32_t target = hit_test_root(c, win->surf_id, eff_s120, vx, vy, &ox, &oy);
+            int32_t fx = to_fixed(vx - ox, eff_s120);
+            int32_t fy = to_fixed(vy - oy, eff_s120);
             if (target != g_dnd.target_surf) {
                 wl_send_raw(c, g_dnd.data_dev_id, 2, NULL, 0, -1); /* wl_data_device.leave */
                 const char *ptrs[MAX_MIMES];
@@ -1224,11 +1251,12 @@ Java_today_honkai_oronix_WaylandServer_nativeDndDrop(JNIEnv *env, jclass cls, ji
 
     int wi = (int)(win - g_wins);
     dismiss_win_grabbed_popups(wi, -1);
+    float vx = win_d2v_x(win, x), vy = win_d2v_y(win, y);
     float ox = 0.0f, oy = 0.0f;
     int32_t eff_s120 = win_eff_scale120(c, win);
-    uint32_t target = hit_test_root(c, win->surf_id, eff_s120, x, y, &ox, &oy);
-    int32_t fx = to_fixed(x - ox, eff_s120);
-    int32_t fy = to_fixed(y - oy, eff_s120);
+    uint32_t target = hit_test_root(c, win->surf_id, eff_s120, vx, vy, &ox, &oy);
+    int32_t fx = to_fixed(vx - ox, eff_s120);
+    int32_t fy = to_fixed(vy - oy, eff_s120);
 
     int use_fast = 0;
     struct srv_obj *hover_so = NULL;
