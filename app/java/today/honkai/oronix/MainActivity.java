@@ -848,7 +848,7 @@ public final class MainActivity extends Activity {
                 : getPackageInfoLegacy(pm);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) return pi.versionName;
         } catch (Throwable ignored) {}
-        return "0.3.0";
+        return "0.3.1";
     }
 
     @SuppressWarnings("deprecation")

@@ -3,7 +3,7 @@
 All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 
-## Unreleased
+## v0.3.1 (2026-12-22)
 
 ### 中文
 - 新增轻量级多语言架构（构建期编译 DEFLATE 压缩行索引资产，每语种约 20 KB），内置英文与简体中文，支持应用内手动切换语言与社区单文件 PR 贡献
