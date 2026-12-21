@@ -122,6 +122,8 @@ uint32_t g_host_clip_gen;
 struct clip_read g_clip_read = { .fd = -1 };
 struct clip_write g_clip_writes[MAX_CLIP_WRITES];
 int g_nclip_writes;
+struct wl_dnd_hover g_dnd;
+struct wl_dnd_drop g_dnd_drops[MAX_DND_DROPS];
 
 int32_t log_to_phys(int32_t v, int32_t s120) {
     if (s120 <= 0) s120 = 120;
@@ -663,6 +665,7 @@ int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf) {
 void client_destroy(int cidx) {
     struct wl_client *c = &g_clients[cidx];
     if (!c->in_use) return;
+    dnd_on_client_destroy(cidx);
     for (int i = 0; i < MAX_POPUPS; i++) {
         if (g_popups[i].in_use && g_popups[i].client_idx == cidx) destroy_popup(&g_popups[i], 1);
     }
@@ -903,17 +906,9 @@ void *server_loop(void *arg) {
             if (wi >= g_nclip_writes) continue;
             struct clip_write *cw = &g_clip_writes[wi];
             int done = (pfds[cw_base + i].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
-            while (!done && cw->off < cw->len) {
-                ssize_t n = write(cw->fd, cw->buf + cw->off, cw->len - cw->off);
-                if (n > 0) { cw->off += (size_t)n; continue; }
-                if (n < 0 && errno == EINTR) continue;
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-                done = 1;
-                break;
-            }
-            if (done || cw->off >= cw->len) {
-                close(cw->fd);
-                free(cw->buf);
+            if (!done) done = clip_write_step(cw);
+            if (done) {
+                clip_write_close(cw);
                 g_clip_writes[wi] = g_clip_writes[--g_nclip_writes];
             }
         }
@@ -927,6 +922,12 @@ void *server_loop(void *arg) {
                 memset(&g_clients[slot], 0, sizeof(g_clients[slot]));
                 g_clients[slot].in_use = 1;
                 g_clients[slot].fd = cfd;
+                struct ucred cred;
+                socklen_t clen = sizeof(cred);
+                if (getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0 &&
+                    clen == sizeof(cred) && cred.pid > 0) {
+                    g_clients[slot].pid = cred.pid;
+                }
                 g_clients[slot].next_srv_id = WL_SERVER_ID_START;
                 obj_set(&g_clients[slot], 1, OBJ_DISPLAY, 1, NULL, 0);
             }

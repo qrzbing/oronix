@@ -3,9 +3,10 @@
  * Maps each xdg_toplevel 1:1 to a native Android Activity Surface (ANativeWindow),
  * xdg_popup to non-focusable PopupWindow, and wl_subsurface to child ASurfaceControl.
  *
- * shortcut: wl_data_device cancels DnD
- * (clipboard only) and bridges plain UTF-8 with Android ClipboardManager (client-to-client
- * supports arbitrary MIME types); wl_subsurface rendering requires API 29+ ASurfaceControl.
+ * shortcut: wl_data_device cancels guest-initiated start_drag (host-to-guest DnD v3 COPY-only
+ * is supported, up to MAX_DND_DROPS in-flight drops); clipboard bridges plain UTF-8 with Android
+ * ClipboardManager (client-to-client supports arbitrary MIME types); wl_subsurface rendering
+ * requires API 29+ ASurfaceControl.
  */
 #ifndef ORONIX_WLBRIDGE_PRIV_H
 #define ORONIX_WLBRIDGE_PRIV_H
@@ -29,6 +30,7 @@
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <time.h>
@@ -74,7 +76,10 @@
 #define MAX_MIMES        16
 #define MAX_MIME_LEN     96
 #define MAX_CLIP_BYTES   (1024 * 1024)
-#define MAX_CLIP_WRITES  8
+#define MAX_CLIP_WRITES  16
+#define CLIP_FILE_CHUNK  32768
+#define MAX_DND_DROPS    4
+#define MAX_DND_MEM_BYTES (4 * 1024 * 1024)
 #define MAX_TOUCH_PTS    16
 #define MAX_ACT_TOKENS   16
 #define MAX_SUB_DEPTH    32
@@ -127,6 +132,7 @@ enum obj_type {
     OBJ_DATA_SRC,
     OBJ_DATA_OFFER,
     OBJ_DC_OFFER,
+    OBJ_DND_OFFER,
     OBJ_DMABUF,
     OBJ_DMABUF_PARAMS,
     OBJ_FRAC_SCALE_MGR,
@@ -315,6 +321,7 @@ struct wl_tablet_tool {
 struct srv_obj {
     uint32_t id;
     uint8_t type;
+    uint8_t ver;
     uint32_t gen;
     int is_host;
     int src_cidx;
@@ -342,8 +349,48 @@ struct clip_read {
 
 struct clip_write {
     int fd;
+    int src_fd; /* -1 for in-memory writes, >= 0 for streaming from host file */
     uint8_t *buf;
-    size_t len, off;
+    size_t len, off, cap;
+};
+
+struct wl_dnd_hover {
+    int active;
+    int win_idx;
+    int win_id;
+    int client_idx;
+    uint32_t target_surf;
+    uint32_t data_dev_id;
+    uint8_t data_dev_ver;
+    uint32_t offer_id;
+    uint32_t enter_serial;
+    char mimes[MAX_MIMES][MAX_MIME_LEN];
+    int nmimes;
+    int accepted;
+    int rejected;
+    char accepted_mime[MAX_MIME_LEN];
+    uint32_t client_dnd_actions;
+    uint32_t selected_action;
+    float ox_px, oy_px;
+    int32_t last_fx, last_fy;
+};
+
+struct wl_dnd_entry {
+    char mime[MAX_MIME_LEN];
+    uint8_t *data;
+    size_t len;
+    char *file_path;
+};
+
+struct wl_dnd_drop {
+    int in_use;
+    int finished;
+    uint32_t gen;
+    uint32_t seq;
+    int client_idx;
+    uint32_t offer_id;
+    struct wl_dnd_entry entries[MAX_MIMES];
+    int nentries;
 };
 
 struct wl_text_input {
@@ -388,6 +435,7 @@ struct wl_client {
     int in_use;
     int fd;
     int dead;
+    pid_t pid;
     uint8_t *in_buf;
     size_t in_len, in_cap;
     int in_fds[MAX_FDS];
@@ -484,6 +532,8 @@ extern uint32_t g_host_clip_gen;
 extern struct clip_read g_clip_read;
 extern struct clip_write g_clip_writes[MAX_CLIP_WRITES];
 extern int g_nclip_writes;
+extern struct wl_dnd_hover g_dnd;
+extern struct wl_dnd_drop g_dnd_drops[MAX_DND_DROPS];
 
 /* wlbridge.c */
 int32_t log_to_phys(int32_t v, int32_t s120);
@@ -563,6 +613,23 @@ void send_selection_to_client(struct wl_client *c, int force);
 void broadcast_selection_to_focused(void);
 void maybe_start_clip_sync(void);
 void start_clip_write(int fd, const uint8_t *data, size_t len);
+void start_clip_write_file(int fd, const char *path);
+int clip_write_step(struct clip_write *cw);
+void clip_write_close(struct clip_write *cw);
+uint32_t find_client_data_dev(struct wl_client *c, uint8_t *out_ver);
+struct wl_dnd_drop *dnd_drop_find(int cidx, uint32_t offer_id, uint32_t gen);
+struct wl_dnd_drop *dnd_drop_alloc(void);
+void dnd_drop_release(int cidx, uint32_t offer_id, uint32_t gen);
+uint32_t dnd_send_offer_and_enter(struct wl_client *c, uint32_t dev_id, uint8_t dev_ver,
+                                  uint32_t surf_id, int32_t fx, int32_t fy,
+                                  const char *const *mimes, int nmimes,
+                                  uint32_t gen, uint32_t *out_serial);
+void dnd_send_motion(struct wl_client *c, uint32_t dev_id, uint32_t time_ms, int32_t fx, int32_t fy);
+void dnd_hover_cancel(int send_leave);
+void dnd_on_client_destroy(int cidx);
+void dnd_on_win_destroy(int win_idx, int send_leave);
+void dnd_on_surface_destroy(int cidx, uint32_t surf_id, int send_leave);
+void dnd_reset_all(void);
 void on_data_source_gone(int cidx, uint32_t src_id);
 size_t utf8_clamp(const uint8_t *s, size_t len, size_t max);
 void send_ti_str(struct wl_client *c, uint32_t ti_id, uint16_t op, const uint8_t *s, size_t len, int has_cursor, int32_t cb, int32_t ce);

@@ -299,6 +299,7 @@ void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub) {
             send_pointer_leave(c, s->id);
             c->focused_ptr_surf = 0;
         }
+        dnd_on_surface_destroy((int)(c - g_clients), s->id, !c->dead);
     }
     sub_free_cached(c, sub);
     free(sub);
@@ -790,6 +791,7 @@ void destroy_win(struct wl_win *w, int notify_java) {
         if (c->focused_ptr_surf == w->surf_id) c->focused_ptr_surf = 0;
         tablet_leave_root(c, w->surf_id, !c->dead);
     }
+    dnd_on_win_destroy(wi, c->in_use && !c->dead);
     for (int i = 0; i < MAX_WINS; i++) {
         if (i != wi && g_wins[i].in_use && g_wins[i].parent_win_id == wid) {
             g_wins[i].parent_win_id = 0;

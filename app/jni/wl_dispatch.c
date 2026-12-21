@@ -63,6 +63,69 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             }
             return;
         }
+        if (so && so->type == OBJ_DND_OFFER) {
+            if (op == 0) { /* wl_data_offer.accept(serial, mime_type?) */
+                uint32_t serial = rd_u32(&r);
+                const char *mime = rd_str(&r);
+                if (!r.ok) return;
+                (void)serial;
+                if (g_dnd.active && g_dnd.client_idx == cidx && g_dnd.offer_id == oid) {
+                    if (mime[0]) {
+                        g_dnd.accepted = 1;
+                        g_dnd.rejected = 0;
+                        snprintf(g_dnd.accepted_mime, sizeof(g_dnd.accepted_mime), "%s", mime);
+                    } else {
+                        g_dnd.accepted = 0;
+                        g_dnd.rejected = 1;
+                        g_dnd.accepted_mime[0] = '\0';
+                    }
+                }
+            } else if (op == 1) { /* wl_data_offer.receive(mime_type, fd) */
+                const char *mime = rd_str(&r);
+                int fd = pop_in_fd(c);
+                if (!r.ok || fd < 0) { if (fd >= 0) close(fd); return; }
+                struct wl_dnd_drop *d = dnd_drop_find(cidx, oid, so->gen);
+                if (!d) { close(fd); return; }
+                const struct wl_dnd_entry *e = NULL;
+                for (int i = 0; i < d->nentries; i++) {
+                    if (strcmp(d->entries[i].mime, mime) == 0) { e = &d->entries[i]; break; }
+                }
+                if (!e) {
+                    close(fd);
+                } else if (e->data) {
+                    start_clip_write(fd, e->data, e->len);
+                } else if (e->file_path) {
+                    start_clip_write_file(fd, e->file_path);
+                } else {
+                    close(fd);
+                }
+            } else if (op == 2) { /* wl_data_offer.destroy */
+                if (g_dnd.active && g_dnd.client_idx == cidx && g_dnd.offer_id == oid) {
+                    g_dnd.offer_id = 0;
+                    g_dnd.accepted = 0;
+                    g_dnd.accepted_mime[0] = '\0';
+                }
+                dnd_drop_release(cidx, oid, so->gen);
+                memset(so, 0, sizeof(*so));
+            } else if (op == 3) { /* wl_data_offer.finish (v3) */
+                struct wl_dnd_drop *d = dnd_drop_find(cidx, oid, so->gen);
+                if (d) d->finished = 1;
+            } else if (op == 4) { /* wl_data_offer.set_actions(dnd_actions, preferred_action) (v3) */
+                uint32_t dnd_actions = rd_u32(&r);
+                (void)rd_u32(&r);
+                if (!r.ok) return;
+                uint32_t chosen = (dnd_actions & 1U) ? 1U : 0U; /* COPY or NONE, never MOVE */
+                if (g_dnd.active && g_dnd.client_idx == cidx && g_dnd.offer_id == oid) {
+                    g_dnd.client_dnd_actions = dnd_actions;
+                    g_dnd.selected_action = chosen;
+                }
+                if (so->ver >= 3) {
+                    wl_send_raw(c, oid, 2, &chosen, 4, -1); /* wl_data_offer.action */
+                    client_flush(c);
+                }
+            }
+            return;
+        }
         int is_dc = (so && so->type == OBJ_DC_OFFER);
         if (!so || (so->type != OBJ_DATA_OFFER && !is_dc)) {
             if (op == 1) { int fd = pop_in_fd(c); if (fd >= 0) close(fd); }
@@ -96,6 +159,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             }
         } else if (op == dest_op) { /* destroy (no delete_id for server-allocated ids) */
             so->id = 0;
+        } else if (!is_dc && op == 0) { /* accept(serial, mime?) - ignore for clipboard offer */
+            (void)rd_u32(&r); (void)rd_str(&r);
+        } else if (!is_dc && op == 4) { /* set_actions(actions, pref) - ignore for clipboard offer */
+            (void)rd_u32(&r); (void)rd_u32(&r);
         }
         return;
     }
@@ -358,6 +425,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             }
             if (c->focused_ptr_surf == s->id) c->focused_ptr_surf = 0;
             tablet_leave_surface(c, s->id, !c->dead);
+            dnd_on_surface_destroy(cidx, s->id, !c->dead);
             free(s->p_stack.ids);
             free(s->c_stack.ids);
             buf_unref(s->pending_buf);
@@ -974,7 +1042,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         break;
     case OBJ_DATA_DEV: {
         int is_dc = (o->aux != 0);
-        if (!is_dc && op == 0) { /* start_drag(source?, origin, icon?, serial) - shortcut: cancel DnD immediately */
+        if (!is_dc && op == 0) { /* start_drag(source?, origin, icon?, serial) - shortcut: cancel guest-initiated DnD immediately */
             uint32_t src_id = rd_u32(&r);
             (void)rd_u32(&r); (void)rd_u32(&r); (void)rd_u32(&r);
             if (r.ok && src_id) cancel_data_src(c, src_id);
@@ -1016,6 +1084,9 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             uint32_t src_id = rd_u32(&r);
             if (r.ok && src_id) cancel_data_src(c, src_id);
         } else if ((!is_dc && op == 2) || (is_dc && op == 1)) {
+            if (!is_dc && g_dnd.active && g_dnd.client_idx == cidx && g_dnd.data_dev_id == oid) {
+                dnd_hover_cancel(0);
+            }
             obj_del(c, oid, 1); /* release / destroy */
         }
         break;
