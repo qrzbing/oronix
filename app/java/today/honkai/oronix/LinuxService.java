@@ -53,19 +53,69 @@ public final class LinuxService extends Service {
         void onLaunchError(int token, String error);
     }
 
+    static final class RunningAppInfo {
+        final int token;
+        final int pid;
+        final String instanceId;
+        final String instanceName;
+        final String appKey;
+        final String name;
+        final String wmClass;
+        final String execBase;
+        final long startTimeMs;
+
+        RunningAppInfo(int token, int pid, String instanceId, String instanceName,
+                       String appKey, String name, String wmClass, String execBase, long startTimeMs) {
+            this.token = token;
+            this.pid = pid;
+            this.instanceId = instanceId != null ? instanceId : "";
+            this.instanceName = instanceName != null ? instanceName : "";
+            this.appKey = appKey != null ? appKey : "";
+            this.name = name != null ? name : "";
+            this.wmClass = wmClass != null ? wmClass : "";
+            this.execBase = execBase != null ? execBase : "";
+            this.startTimeMs = startTimeMs;
+        }
+    }
+
+    static final class SharedTerminalInfo {
+        final String instanceId;
+        final String instanceName;
+        final int pid;
+
+        SharedTerminalInfo(String instanceId, String instanceName, int pid) {
+            this.instanceId = instanceId != null ? instanceId : "";
+            this.instanceName = instanceName != null ? instanceName : "";
+            this.pid = pid;
+        }
+    }
+
     private static final class RunningApp {
         final int token;
         final int pid;
         final int pipeFd;
+        final String instanceId;
+        final String instanceName;
+        final String appKey;
         final String name;
+        final String wmClass;
+        final String execBase;
+        final long startTimeMs;
         final AtomicBoolean reaped = new AtomicBoolean(false);
         final StringBuilder tail = new StringBuilder();
 
-        RunningApp(int token, int pid, int pipeFd, String name) {
+        RunningApp(int token, int pid, int pipeFd, String instanceId, String instanceName,
+                   String appKey, String name, String wmClass, String execBase, long startTimeMs) {
             this.token = token;
             this.pid = pid;
             this.pipeFd = pipeFd;
-            this.name = name;
+            this.instanceId = instanceId != null ? instanceId : "";
+            this.instanceName = instanceName != null ? instanceName : "";
+            this.appKey = appKey != null ? appKey : "";
+            this.name = name != null ? name : "";
+            this.wmClass = wmClass != null ? wmClass : "";
+            this.execBase = execBase != null ? execBase : "";
+            this.startTimeMs = startTimeMs;
         }
     }
 
@@ -253,6 +303,7 @@ public final class LinuxService extends Service {
         final boolean pulseAcquired;
         final PortalBridge.Session portal;
         final Object xwlLock = new Object();
+        final Object termLock = new Object();
         volatile XwaylandSession xwayland;
         volatile boolean closed;
         int ptyFd = -1;
@@ -282,6 +333,7 @@ public final class LinuxService extends Service {
     private static final CopyOnWriteArrayList<Runnable> STATE_LISTENERS = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<LaunchListener> LAUNCH_LISTENERS = new CopyOnWriteArrayList<>();
     private static final Map<String, List<Consumer<String>>> PENDING_TERMS = new LinkedHashMap<>();
+    private static final Map<String, List<Consumer<Boolean>>> PENDING_STARTS = new LinkedHashMap<>();
     private static final AtomicInteger TOKEN_GEN = new AtomicInteger(1);
     private static volatile LinuxService instance;
 
@@ -301,9 +353,112 @@ public final class LinuxService extends Service {
     }
 
     static int runningAppCount(String instanceId) {
-        synchronized (SESSIONS) {
-            InstanceSession s = SESSIONS.get(instanceId);
-            return s != null ? s.apps.size() : 0;
+        InstanceSession s;
+        synchronized (SESSIONS) { s = SESSIONS.get(instanceId); }
+        if (s == null) return 0;
+        synchronized (s.apps) { return s.apps.size(); }
+    }
+
+    static List<RunningAppInfo> listRunningApps(String instIdFilter) {
+        List<InstanceSession> sessions;
+        synchronized (SESSIONS) { sessions = new ArrayList<>(SESSIONS.values()); }
+        List<RunningAppInfo> out = new ArrayList<>();
+        for (InstanceSession s : sessions) {
+            if (instIdFilter != null && !instIdFilter.isEmpty() && !instIdFilter.equals(s.id)) continue;
+            synchronized (s.apps) {
+                for (RunningApp ra : s.apps) {
+                    out.add(new RunningAppInfo(ra.token, ra.pid, ra.instanceId, ra.instanceName,
+                        ra.appKey, ra.name, ra.wmClass, ra.execBase, ra.startTimeMs));
+                }
+            }
+        }
+        return out;
+    }
+
+    static List<SharedTerminalInfo> listSharedTerminals(String instIdFilter) {
+        List<InstanceSession> sessions;
+        synchronized (SESSIONS) { sessions = new ArrayList<>(SESSIONS.values()); }
+        List<SharedTerminalInfo> out = new ArrayList<>();
+        for (InstanceSession s : sessions) {
+            if (instIdFilter != null && !instIdFilter.isEmpty() && !instIdFilter.equals(s.id)) continue;
+            synchronized (s.termLock) {
+                if (s.termServer != null && s.termServer.isRunning()) {
+                    out.add(new SharedTerminalInfo(s.id, s.label, s.ptyPid));
+                }
+            }
+        }
+        return out;
+    }
+
+    static int runningTerminalPid(String instanceId) {
+        if (instanceId == null || instanceId.isEmpty()) return -1;
+        InstanceSession s;
+        synchronized (SESSIONS) { s = SESSIONS.get(instanceId); }
+        if (s == null) return -1;
+        synchronized (s.termLock) {
+            return (s.termServer != null && s.termServer.isRunning()) ? s.ptyPid : -1;
+        }
+    }
+
+    static boolean closeTerminal(String instanceId) {
+        if (instanceId == null || instanceId.isEmpty()) return false;
+        InstanceSession s;
+        synchronized (SESSIONS) { s = SESSIONS.get(instanceId); }
+        if (s == null) return false;
+        TermServer ts;
+        int pid, fd;
+        synchronized (s.termLock) {
+            ts = s.termServer;
+            pid = s.ptyPid;
+            fd = s.ptyFd;
+            s.termServer = null;
+            s.ptyPid = -1;
+            s.ptyFd = -1;
+        }
+        if (ts == null && pid <= 0 && fd < 0) return false;
+        TerminalActivity.closeSharedTerminalUi(instanceId);
+        notifyStateChanged();
+        Thread t = new Thread(() -> {
+            if (ts != null) ts.close();
+            if (pid > 0) PtyBridge.killGroup(pid, true);
+            if (fd >= 0) PtyBridge.closeFd(fd);
+            AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "terminal", "已关闭终端会话");
+            notifyStateChanged();
+        }, "CloseTerm-" + instanceId);
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    /** Returns PIDs that must never be force-killed individually (xwayland-satellite & active terminals). */
+    static int[] protectedPids() {
+        List<Integer> pids = new ArrayList<>();
+        List<InstanceSession> sessions;
+        synchronized (SESSIONS) { sessions = new ArrayList<>(SESSIONS.values()); }
+        for (InstanceSession s : sessions) {
+            XwaylandSession xwl = s.xwayland;
+            if (xwl != null && !xwl.isDead() && xwl.pid > 0) pids.add(xwl.pid);
+            synchronized (s.termLock) {
+                if (s.termServer != null && s.termServer.isRunning() && s.ptyPid > 0) pids.add(s.ptyPid);
+            }
+        }
+        for (int dp : TerminalActivity.dedicatedTerminalPids()) {
+            if (dp > 0) pids.add(dp);
+        }
+        int[] out = new int[pids.size()];
+        for (int i = 0; i < pids.size(); i++) out[i] = pids.get(i);
+        return out;
+    }
+
+    static int[] readProcPgidSid(int pid) {
+        if (pid <= 0) return null;
+        try (FileInputStream in = new FileInputStream("/proc/" + pid + "/stat")) {
+            byte[] buf = new byte[512];
+            int n = in.read(buf);
+            if (n <= 0) return null;
+            return DesktopLogic.parseProcStatPgidSid(new String(buf, 0, n, StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -339,25 +494,31 @@ public final class LinuxService extends Service {
     }
 
     static void cancelLaunch(int token) {
-        if (token <= 0) return;
+        stopApp(token);
+    }
+
+    static boolean stopApp(int token) {
+        if (token <= 0) return false;
         RunningApp found = null;
-        synchronized (SESSIONS) {
-            for (InstanceSession s : SESSIONS.values()) {
-                synchronized (s.apps) {
-                    for (RunningApp ra : s.apps) {
-                        if (ra.token == token) { found = ra; break; }
-                    }
+        List<InstanceSession> sessions;
+        synchronized (SESSIONS) { sessions = new ArrayList<>(SESSIONS.values()); }
+        for (InstanceSession s : sessions) {
+            synchronized (s.apps) {
+                for (RunningApp ra : s.apps) {
+                    if (ra.token == token) { found = ra; break; }
                 }
-                if (found != null) break;
             }
+            if (found != null) break;
         }
-        if (found != null) {
-            RunningApp target = found;
-            new Thread(() -> {
-                boolean reapHere = target.reaped.compareAndSet(false, true);
-                PtyBridge.killGroup(target.pid, reapHere);
-            }, "CancelApp").start();
-        }
+        if (found == null) return false;
+        RunningApp target = found;
+        Thread t = new Thread(() -> {
+            boolean reapHere = target.reaped.compareAndSet(false, true);
+            PtyBridge.killGroup(target.pid, reapHere);
+        }, "StopApp-" + target.token);
+        t.setDaemon(true);
+        t.start();
+        return true;
     }
 
     static void launchApp(Context ctx, String instanceId, String appKey, int token) {
@@ -378,6 +539,17 @@ public final class LinuxService extends Service {
         }
         synchronized (PENDING_TERMS) {
             PENDING_TERMS.computeIfAbsent(instanceId, k -> new ArrayList<>()).add(onUrl);
+        }
+        startInstance(ctx, instanceId);
+    }
+
+    static void ensureInstanceRunning(Context ctx, String instanceId, Consumer<Boolean> onReady) {
+        if (instance != null && isRunning(instanceId)) {
+            MAIN.post(() -> onReady.accept(true));
+            return;
+        }
+        synchronized (PENDING_STARTS) {
+            PENDING_STARTS.computeIfAbsent(instanceId, k -> new ArrayList<>()).add(onReady);
         }
         startInstance(ctx, instanceId);
     }
@@ -414,13 +586,16 @@ public final class LinuxService extends Service {
         if (ACTION_START.equals(action)) {
             Instance inst = InstanceStore.find(this, instId);
             if (inst == null) {
+                flushPendingStarts(instId, false);
                 flushPendingTerms(instId, null);
                 if (runningCount() == 0) stopSelf();
                 return START_NOT_STICKY;
             }
             if (startInstanceInternal(inst) != null) {
+                flushPendingStarts(instId, true);
                 flushPendingTerms(instId, ensureTerminalIfRequested(instId));
             } else {
+                flushPendingStarts(instId, false);
                 flushPendingTerms(instId, null);
             }
             if (runningCount() == 0) stopSelf();
@@ -567,16 +742,19 @@ public final class LinuxService extends Service {
     }
 
     private void closeSessionResources(InstanceSession sess) {
-        TermServer ts = sess.termServer;
-        sess.termServer = null;
+        TerminalActivity.closeSharedTerminalUi(sess.id);
+        TermServer ts;
+        int ptyPid, ptyFd;
+        synchronized (sess.termLock) {
+            ts = sess.termServer;
+            sess.termServer = null;
+            ptyPid = sess.ptyPid;
+            sess.ptyPid = -1;
+            ptyFd = sess.ptyFd;
+            sess.ptyFd = -1;
+        }
         if (ts != null) ts.close();
-
-        int ptyPid = sess.ptyPid;
-        sess.ptyPid = -1;
         if (ptyPid > 0) PtyBridge.killGroup(ptyPid, true);
-
-        int ptyFd = sess.ptyFd;
-        sess.ptyFd = -1;
         if (ptyFd >= 0) PtyBridge.closeFd(ptyFd);
 
         List<RunningApp> appsCopy;
@@ -651,44 +829,59 @@ public final class LinuxService extends Service {
         for (Consumer<String> cb : cbs) MAIN.post(() -> cb.accept(url));
     }
 
-    private synchronized String ensureTerminalInternal(String instId) {
+    private void flushPendingStarts(String instId, boolean ok) {
+        List<Consumer<Boolean>> cbs;
+        synchronized (PENDING_STARTS) {
+            cbs = PENDING_STARTS.remove(instId);
+        }
+        if (cbs == null) return;
+        for (Consumer<Boolean> cb : cbs) MAIN.post(() -> cb.accept(ok));
+    }
+
+    private String ensureTerminalInternal(String instId) {
         InstanceSession sess;
         synchronized (SESSIONS) { sess = SESSIONS.get(instId); }
         if (sess == null) return null;
-        if (sess.termServer != null && sess.termServer.isRunning() && sess.ptyFd >= 0) {
-            return sess.termServer.pageUrl();
-        }
-        try {
-            if (sess.termServer != null) { sess.termServer.close(); sess.termServer = null; }
-            if (sess.ptyPid > 0) { PtyBridge.killGroup(sess.ptyPid, true); sess.ptyPid = -1; }
-            if (sess.ptyFd >= 0) { PtyBridge.closeFd(sess.ptyFd); sess.ptyFd = -1; }
+        synchronized (sess.termLock) {
+            if (sess.termServer != null && sess.termServer.isRunning() && sess.ptyFd >= 0) {
+                return sess.termServer.pageUrl();
+            }
+            try {
+                if (sess.termServer != null) { sess.termServer.close(); sess.termServer = null; }
+                if (sess.ptyPid > 0) { PtyBridge.killGroup(sess.ptyPid, true); sess.ptyPid = -1; }
+                if (sess.ptyFd >= 0) { PtyBridge.closeFd(sess.ptyFd); sess.ptyFd = -1; }
 
-            Distro.syncGuestTimezone(this, new File(sess.rootfs));
-            String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
-            int[] res = PtyBridge.spawn(lkernel, sess.rootfs, sess.shell, null, sess.binds, sess.fakeRoot, sess.username, 80, 24);
-            if (res == null || res.length < 2 || res[0] < 0) return null;
-            sess.ptyFd = res[0];
-            sess.ptyPid = res[1];
-            TermServer ts = new TermServer(getAssets(), sess.ptyFd);
-            ts.setOnExit(() -> {
-                synchronized (LinuxService.this) {
-                    if (sess.termServer == ts) {
-                        ts.close();
-                        sess.termServer = null;
-                        int pid = sess.ptyPid; sess.ptyPid = -1;
-                        if (pid > 0) PtyBridge.waitPid(pid);
-                        int fd = sess.ptyFd; sess.ptyFd = -1;
-                        if (fd >= 0) PtyBridge.closeFd(fd);
+                Distro.syncGuestTimezone(this, new File(sess.rootfs));
+                String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+                int[] res = PtyBridge.spawn(lkernel, sess.rootfs, sess.shell, null, sess.binds, sess.fakeRoot, sess.username, 80, 24);
+                if (res == null || res.length < 2 || res[0] < 0) return null;
+                sess.ptyFd = res[0];
+                sess.ptyPid = res[1];
+                TermServer ts = new TermServer(getAssets(), sess.ptyFd);
+                ts.setOnExit(() -> {
+                    boolean changed = false;
+                    synchronized (sess.termLock) {
+                        if (sess.termServer == ts) {
+                            ts.close();
+                            sess.termServer = null;
+                            int pid = sess.ptyPid; sess.ptyPid = -1;
+                            if (pid > 0) PtyBridge.waitPid(pid);
+                            int fd = sess.ptyFd; sess.ptyFd = -1;
+                            if (fd >= 0) PtyBridge.closeFd(fd);
+                            changed = true;
+                        }
                     }
-                }
-            });
-            sess.termServer = ts;
-            AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "已打开终端会话 (pid=" + sess.ptyPid + ")");
-            return ts.pageUrl();
-        } catch (Throwable t) {
-            Log.e(TAG, "ensureTerminal failed", t);
-            AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "终端启动失败: " + t.getMessage());
-            return null;
+                    if (changed) notifyStateChanged();
+                });
+                sess.termServer = ts;
+                AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "已打开终端会话 (pid=" + sess.ptyPid + ")");
+                notifyStateChanged();
+                return ts.pageUrl();
+            } catch (Throwable t) {
+                Log.e(TAG, "ensureTerminal failed", t);
+                AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "终端启动失败: " + t.getMessage());
+                return null;
+            }
         }
     }
 
@@ -890,7 +1083,8 @@ public final class LinuxService extends Service {
             return;
         }
 
-        RunningApp ra = new RunningApp(token, pair[1], pair[0], app.name);
+        RunningApp ra = new RunningApp(token, pair[1], pair[0], inst.id, inst.name,
+            app.key, app.name, app.wmClass, app.execBase, System.currentTimeMillis());
         synchronized (sess.apps) { sess.apps.add(ra); }
         notifyStateChanged();
 
@@ -937,7 +1131,7 @@ public final class LinuxService extends Service {
         }
     }
 
-    private static void notifyStateChanged() {
+    static void notifyStateChanged() {
         for (Runnable r : STATE_LISTENERS) {
             MAIN.post(() -> { try { r.run(); } catch (Throwable ignored) {} });
         }

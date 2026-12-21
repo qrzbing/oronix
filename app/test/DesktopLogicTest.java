@@ -552,6 +552,140 @@ public final class DesktopLogicTest {
             new String[]{ "/storage/emulated/00:/mnt/other" },
             "/storage/emulated/0"), "prefix boundary respected");
 
+        /* 19. /proc/<pid>/stat PGID/SID parsing */
+        int[] ps1 = DesktopLogic.parseProcStatPgidSid("4321 (firefox-bin) S 1000 4300 4200 0 -1 4194304");
+        check(ps1 != null && ps1[0] == 4300 && ps1[1] == 4200, "standard /proc/stat pgid/sid");
+        int[] ps2 = DesktopLogic.parseProcStatPgidSid("9876 (Web Content (1)) R 1234 9000 8888 0 -1");
+        check(ps2 != null && ps2[0] == 9000 && ps2[1] == 8888, "comm with spaces and nested parens");
+        check(DesktopLogic.parseProcStatPgidSid(null) == null
+            && DesktopLogic.parseProcStatPgidSid("") == null
+            && DesktopLogic.parseProcStatPgidSid("123 (no-close S 1 2 3") == null
+            && DesktopLogic.parseProcStatPgidSid("123 (short) S 1 2") == null
+            && DesktopLogic.parseProcStatPgidSid("123 (bad) S 1 abc 3") == null
+            && DesktopLogic.parseProcStatPgidSid("123 (neg) S 1 -5 3") == null
+            && DesktopLogic.parseProcStatPgidSid("123 (zero) S 1 0 0") == null,
+            "malformed /proc/stat rejected");
+
+        /* 20. Window <-> RunningApp deduplication & association */
+        DesktopLogic.TaskMatchResult emptyMatch = DesktopLogic.matchWindowsToApps(
+            new DesktopLogic.WindowMatchInput[0], new DesktopLogic.AppMatchInput[0]);
+        check(emptyMatch.windowToApp.length == 0 && emptyMatch.appHasWindow.length == 0, "empty match");
+
+        /* 20a. Native Wayland exact pid/pgid/sid + multi-window + multi-launch with 1 unwindowed */
+        DesktopLogic.AppMatchInput[] wlApps = {
+            new DesktopLogic.AppMatchInput(1, 5000, "arch", "firefox.desktop", "firefox", "firefox", 1000L),
+            new DesktopLogic.AppMatchInput(2, 6000, "arch", "firefox.desktop", "firefox", "firefox", 2000L),
+            new DesktopLogic.AppMatchInput(3, 7000, "arch", "zed.desktop", "dev.zed.Zed", "zed", 3000L)
+        };
+        DesktopLogic.WindowMatchInput[] wlWins = {
+            new DesktopLogic.WindowMatchInput(10, "arch", "firefox.desktop", "firefox", 5000, 5000, 5000, false),
+            new DesktopLogic.WindowMatchInput(11, "arch", "", "firefox", 5022, 5000, 5000, false),
+            new DesktopLogic.WindowMatchInput(12, "arch", "", "dev.zed.Zed", 7099, 7050, 7000, false)
+        };
+        DesktopLogic.TaskMatchResult mWl = DesktopLogic.matchWindowsToApps(wlWins, wlApps);
+        check(mWl.windowToApp[0] == 0 && mWl.windowToApp[1] == 0, "multi-window native Wayland linked by pid/pgid");
+        check(mWl.windowToApp[2] == 2, "child process matched by sid");
+        check(mWl.appHasWindow[0] && !mWl.appHasWindow[1] && mWl.appHasWindow[2],
+            "two windows of launch #1 keep unwindowed launch #2 as background process");
+
+        /* Native Wayland terminal window does not steal already-PID-matched RunningApp */
+        DesktopLogic.TaskMatchResult mTermWin = DesktopLogic.matchWindowsToApps(
+            new DesktopLogic.WindowMatchInput[]{
+                new DesktopLogic.WindowMatchInput(10, "arch", "foo.desktop", "foo", 5000, 5000, 5000, false),
+                new DesktopLogic.WindowMatchInput(11, "arch", "", "foo", 8100, 8000, 8000, false)
+            },
+            new DesktopLogic.AppMatchInput[]{
+                new DesktopLogic.AppMatchInput(1, 5000, "arch", "foo.desktop", "foo", "foo", 1000L)
+            });
+        check(mTermWin.windowToApp[0] == 0 && mTermWin.windowToApp[1] == -1,
+            "terminal-launched native Wayland window stays unlinked from PID-matched RunningApp");
+
+        /* 20b. X11 never matches by PID (xwayland-satellite) and uses matchWindowScore with multi-launch FIFO */
+        DesktopLogic.AppMatchInput[] x11Apps = {
+            new DesktopLogic.AppMatchInput(10, 4000, "arch", "other.desktop", "other", "other", 500L),
+            new DesktopLogic.AppMatchInput(11, 5001, "arch", "wps.desktop", "wps", "wps", 1000L),
+            new DesktopLogic.AppMatchInput(12, 5002, "arch", "wps.desktop", "wps", "wps", 2000L)
+        };
+        DesktopLogic.WindowMatchInput[] x11OneWin = {
+            new DesktopLogic.WindowMatchInput(20, "arch", "wps.desktop", "wps", 4000, 4000, 4000, true)
+        };
+        DesktopLogic.TaskMatchResult mX1 = DesktopLogic.matchWindowsToApps(x11OneWin, x11Apps);
+        check(mX1.windowToApp[0] == 1 && !mX1.appHasWindow[0] && mX1.appHasWindow[1] && !mX1.appHasWindow[2],
+            "X11 ignores xwayland pid collision, FIFO matches first launch, leaves 2nd launch as background");
+
+        DesktopLogic.WindowMatchInput[] x11TwoWins = {
+            new DesktopLogic.WindowMatchInput(20, "arch", "wps.desktop", "wps", 4000, 4000, 4000, true),
+            new DesktopLogic.WindowMatchInput(21, "arch", "wps.desktop", "wps", 4000, 4000, 4000, true)
+        };
+        DesktopLogic.TaskMatchResult mX2 = DesktopLogic.matchWindowsToApps(x11TwoWins, x11Apps);
+        check(mX2.windowToApp[0] == 1 && mX2.windowToApp[1] == 2
+            && !mX2.appHasWindow[0] && mX2.appHasWindow[1] && mX2.appHasWindow[2],
+            "two X11 windows claim two separate launches");
+
+        /* Single X11 app opening two windows links both windows to that one app */
+        DesktopLogic.TaskMatchResult mX1MultiWin = DesktopLogic.matchWindowsToApps(x11TwoWins,
+            new DesktopLogic.AppMatchInput[]{ x11Apps[1] });
+        check(mX1MultiWin.windowToApp[0] == 0 && mX1MultiWin.windowToApp[1] == 0 && mX1MultiWin.appHasWindow[0],
+            "single X11 app with two windows links both");
+
+        /* 20c. Cross-instance strict isolation (both PID and score) */
+        DesktopLogic.TaskMatchResult mCross = DesktopLogic.matchWindowsToApps(
+            new DesktopLogic.WindowMatchInput[]{
+                new DesktopLogic.WindowMatchInput(30, "ubuntu", "firefox.desktop", "firefox", 5000, 5000, 5000, false),
+                new DesktopLogic.WindowMatchInput(31, "ubuntu", "wps.desktop", "wps", 4000, 4000, 4000, true)
+            },
+            new DesktopLogic.AppMatchInput[]{
+                new DesktopLogic.AppMatchInput(1, 5000, "arch", "firefox.desktop", "firefox", "firefox", 1000L),
+                new DesktopLogic.AppMatchInput(2, 5001, "arch", "wps.desktop", "wps", "wps", 1000L)
+            });
+        check(mCross.windowToApp[0] == -1 && mCross.windowToApp[1] == -1
+            && !mCross.appHasWindow[0] && !mCross.appHasWindow[1],
+            "cross-instance windows never match apps in another instance");
+
+        /* 20d. Daemonized native Wayland launcher (changed sid) falls back to matchWindowScore */
+        DesktopLogic.TaskMatchResult mDaemon = DesktopLogic.matchWindowsToApps(
+            new DesktopLogic.WindowMatchInput[]{
+                new DesktopLogic.WindowMatchInput(40, "arch", "ghidra.desktop", "ghidra", 9999, 9999, 9999, false)
+            },
+            new DesktopLogic.AppMatchInput[]{
+                new DesktopLogic.AppMatchInput(5, 5555, "arch", "ghidra.desktop", "ghidra", "ghidrarun", 1000L)
+            });
+        check(mDaemon.windowToApp[0] == 0 && mDaemon.appHasWindow[0], "daemonized Wayland app matched via score");
+
+        /* 21. Force-kill safety guardrails */
+        int[] prot = { 4000, 5000, 6000 }; /* xwlPid, sharedTermPid, dedicatedTermPid */
+        check(DesktopLogic.canForceKillWindowPid(false, 7777, 1000, prot), "normal Wayland pid allowed");
+        check(!DesktopLogic.canForceKillWindowPid(true, 7777, 1000, prot), "X11 direct pid kill always blocked");
+        check(!DesktopLogic.canForceKillWindowPid(false, 0, 1000, prot)
+            && !DesktopLogic.canForceKillWindowPid(false, 1, 1000, prot)
+            && !DesktopLogic.canForceKillWindowPid(false, -1, 1000, prot), "invalid/init pids blocked");
+        check(!DesktopLogic.canForceKillWindowPid(false, 1000, 1000, prot), "selfPid blocked");
+        check(!DesktopLogic.canForceKillWindowPid(false, 4000, 1000, prot), "xwayland pid blocked");
+        check(!DesktopLogic.canForceKillWindowPid(false, 5000, 1000, prot), "shared terminal pid blocked");
+        check(!DesktopLogic.canForceKillWindowPid(false, 6000, 1000, prot), "dedicated terminal pid blocked");
+        check(!DesktopLogic.canForceKillWindow(true, 4000, 0, 1000, prot),
+            "unlinked X11 window cannot force-kill xwayland-satellite");
+        check(DesktopLogic.canForceKillWindow(true, 4000, 12, 1000, prot),
+            "X11 window linked to RunningApp may stopApp group");
+        check(DesktopLogic.canForceKillWindow(false, 7777, 0, 1000, prot),
+            "unlinked native Wayland window with safe pid allowed");
+
+        /* 22. Unified active count and UI labels */
+        check(DesktopLogic.countActiveItems(2, 1, 3) == 6, "sum active items");
+        check(DesktopLogic.countActiveItems(-1, 0, 2) == 2, "negative clamped to 0");
+        check("5 个运行中".equals(DesktopLogic.formatBannerRunningLabel(2, 5)), "banner with active items");
+        check("2 个实例".equals(DesktopLogic.formatBannerRunningLabel(2, 0)), "banner with running instances only");
+        check("".equals(DesktopLogic.formatBannerRunningLabel(0, 0)), "banner idle empty");
+        check("3 个运行中".equals(DesktopLogic.formatInstanceChipLabel(3, false)), "chip non-zero");
+        check("已就绪".equals(DesktopLogic.formatInstanceChipLabel(0, false)), "card chip zero");
+        check("0 个运行中".equals(DesktopLogic.formatInstanceChipLabel(0, true)), "hero chip zero");
+        check("空闲（无运行中实例）".equals(DesktopLogic.formatConnectionStatusSubtitle(0, 0, 0, 0)),
+            "conn status idle");
+        check("运行中 · 1 个实例 · 0 个运行中".equals(DesktopLogic.formatConnectionStatusSubtitle(1, 0, 0, 0)),
+            "conn status running zero items");
+        check("运行中 · 2 个实例 · 3 个窗口 · 1 个终端 · 2 个后台进程".equals(
+            DesktopLogic.formatConnectionStatusSubtitle(2, 3, 1, 2)), "conn status itemized");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 }

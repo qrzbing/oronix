@@ -278,6 +278,34 @@ final class UiKit {
             iconRes, 26, 11.5f, 8f);
     }
 
+    static LinearLayout clickablePill(Context ctx, String label, int bg, int fg, int ripple,
+                                      int iconRes, int heightDp, float textSp, float radiusDp,
+                                      View.OnClickListener onClick) {
+        LinearLayout row = pill(ctx, label, bg, fg, iconRes, heightDp, textSp, radiusDp);
+        row.setBackground(rippleRound(ctx, bg, ripple, radiusDp));
+        row.setPadding(dp(ctx, iconRes != 0 ? 8 : 9), dp(ctx, 3), dp(ctx, 6), dp(ctx, 3));
+        ImageView chev = new ImageView(ctx);
+        chev.setImageResource(R.drawable.ic_chevron_right);
+        chev.setImageTintList(ColorStateList.valueOf(fg));
+        int sz = dp(ctx, 13);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(sz, sz);
+        clp.setMarginStart(dp(ctx, 2));
+        row.addView(chev, clp);
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(onClick);
+        return row;
+    }
+
+    static LinearLayout clickableMetaChip(Context ctx, Palette p, String label, int iconRes,
+                                          boolean onGreen, View.OnClickListener onClick) {
+        return clickablePill(ctx, label,
+            onGreen ? p.greenBtnBg : p.accentSoft,
+            onGreen ? p.greenBtnText : p.accentText,
+            onGreen ? p.greenPill : p.accentPressed,
+            iconRes, 26, 11.5f, 8f, onClick);
+    }
+
     static LinearLayout tonalButton(Context ctx, String label, int iconRes, int bg, int fg, int ripple) {
         LinearLayout btn = new LinearLayout(ctx);
         btn.setOrientation(LinearLayout.HORIZONTAL);

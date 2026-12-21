@@ -47,6 +47,13 @@ public final class MainActivity extends Activity {
     private final ImageView[] navIcons = new ImageView[2];
     private final TextView[] navLabels = new TextView[2];
     private final Runnable stateListener = this::renderCurrentTab;
+    private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
+        @Override public void onWindowOpened(int winId, String title, String appId, String instanceId) {}
+        @Override public void onWindowClosed(int winId) {}
+        @Override public void onWindowChanged(int winId) {
+            if (!isFinishing() && !isDestroyed()) renderCurrentTab();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -196,6 +203,7 @@ public final class MainActivity extends Activity {
         }
         WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
+        WaylandServer.addWindowListener(winListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
             if (Distro.hasAllFilesAccess(this)) {
@@ -213,7 +221,15 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         WaylandServer.setForeground(this, false);
         LinuxService.removeStateListener(stateListener);
+        WaylandServer.removeWindowListener(winListener);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        LinuxService.removeStateListener(stateListener);
+        WaylandServer.removeWindowListener(winListener);
+        super.onDestroy();
     }
 
     @Override
@@ -267,15 +283,18 @@ public final class MainActivity extends Activity {
         LinearLayout bannerInner = new LinearLayout(this);
         bannerInner.setOrientation(LinearLayout.HORIZONTAL);
         bannerInner.setGravity(Gravity.CENTER_VERTICAL);
-        bannerInner.setPadding(dp(16), dp(14), dp(80), dp(14));
+        bannerInner.setPadding(dp(16), dp(14), dp(64), dp(14));
         bannerInner.setMinimumHeight(dp(64));
 
         String chipText = "lkernel · 免 Root · " + WaylandServer.gpuShortLabel(this);
         bannerInner.addView(UiKit.metaChip(this, p, chipText, R.drawable.ic_chip, true));
         int running = LinuxService.runningCount();
-        if (running > 0) {
+        int totalItems = RunningTasksDialog.activeItemCount(null);
+        String bannerLabel = DesktopLogic.formatBannerRunningLabel(running, totalItems);
+        if (!bannerLabel.isEmpty()) {
             bannerInner.addView(
-                UiKit.pill(this, running + " 个运行中", p.greenPill, p.greenPillText, 0, 26, 11.5f, 8f),
+                UiKit.clickablePill(this, bannerLabel, p.greenPill, p.greenPillText, p.greenBtnBg,
+                    0, 26, 11.5f, 8f, v -> RunningTasksDialog.show(this, null)),
                 UiKit.lpWrap(this, 8, 0, 0, 0));
         }
         banner.addView(bannerInner, new FrameLayout.LayoutParams(
@@ -385,9 +404,16 @@ public final class MainActivity extends Activity {
             hasVk ? (inst.effectiveZink(this) ? "Turnip + Zink" : "Turnip") : "wl_shm",
             R.drawable.ic_gpu, false));
         if (running) {
-            int apps = LinuxService.runningAppCount(inst.id);
-            chips.addView(UiKit.metaChip(this, p, apps > 0 ? apps + " 个运行中" : "已就绪", R.drawable.ic_apps, false),
-                UiKit.lpWrap(this, 6, 0, 0, 0));
+            int active = RunningTasksDialog.activeItemCount(inst.id);
+            if (active > 0) {
+                chips.addView(UiKit.clickableMetaChip(this, p,
+                    DesktopLogic.formatInstanceChipLabel(active, false), R.drawable.ic_apps, false,
+                    v -> RunningTasksDialog.show(this, inst.id)),
+                    UiKit.lpWrap(this, 6, 0, 0, 0));
+            } else {
+                chips.addView(UiKit.metaChip(this, p, "已就绪", R.drawable.ic_apps, false),
+                    UiKit.lpWrap(this, 6, 0, 0, 0));
+            }
         } else if (inst.cachedAppCount > 0) {
             chips.addView(UiKit.metaChip(this, p, inst.cachedAppCount + " 个应用", R.drawable.ic_apps, false),
                 UiKit.lpWrap(this, 6, 0, 0, 0));
@@ -683,11 +709,15 @@ public final class MainActivity extends Activity {
         col.addView(UiKit.sectionHeader(this, p, "管理服务"));
         LinearLayout svcCard = groupedCard();
         int runCnt = LinuxService.runningCount();
-        int winCnt = WaylandServer.windowCount();
-        svcCard.addView(UiKit.settingsRow(this, p, "连接状态",
-            runCnt > 0 ? ("运行中 · " + runCnt + " 个实例 · " + winCnt + " 个窗口") : "空闲（无运行中实例）",
-            UiKit.text(this, "PID " + Process.myPid(), 13.5f, p.textSecondary, UiKit.SANS_MED),
-            null));
+        RunningTasksDialog.Snapshot snap = RunningTasksDialog.collectSnapshot(null);
+        boolean canOpenTasks = runCnt > 0 || snap.totalCount() > 0;
+        String connSub = DesktopLogic.formatConnectionStatusSubtitle(
+            runCnt, snap.windows.size(), snap.terminalCount(), snap.backgroundApps.size());
+        View connTrail = canOpenTasks
+            ? valueChevron("PID " + Process.myPid())
+            : UiKit.text(this, "PID " + Process.myPid(), 13.5f, p.textSecondary, UiKit.SANS_MED);
+        svcCard.addView(UiKit.settingsRow(this, p, "连接状态", connSub, connTrail,
+            canOpenTasks ? v -> RunningTasksDialog.show(this, null) : null));
         svcCard.addView(UiKit.hairline(this, p, 18));
         svcCard.addView(UiKit.settingsRow(this, p, "图形与运行时",
             WaylandServer.gpuStatusLabel(this),

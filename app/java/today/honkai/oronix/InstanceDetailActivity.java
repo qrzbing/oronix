@@ -66,6 +66,13 @@ public final class InstanceDetailActivity extends Activity {
     private List<AppCatalog.LinuxApp> allApps = new ArrayList<>();
     private final Map<String, Bitmap> iconMap = new HashMap<>();
     private final Runnable stateListener = this::refreshHero;
+    private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
+        @Override public void onWindowOpened(int winId, String title, String appId, String instanceId) {}
+        @Override public void onWindowClosed(int winId) {}
+        @Override public void onWindowChanged(int winId) {
+            if (!isFinishing() && !isDestroyed()) refreshHero();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -249,6 +256,7 @@ public final class InstanceDetailActivity extends Activity {
         }
         WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
+        WaylandServer.addWindowListener(winListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
             if (Distro.hasAllFilesAccess(this)) {
@@ -266,7 +274,15 @@ public final class InstanceDetailActivity extends Activity {
     protected void onPause() {
         WaylandServer.setForeground(this, false);
         LinuxService.removeStateListener(stateListener);
+        WaylandServer.removeWindowListener(winListener);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        LinuxService.removeStateListener(stateListener);
+        WaylandServer.removeWindowListener(winListener);
+        super.onDestroy();
     }
 
     @Override
@@ -310,11 +326,13 @@ public final class InstanceDetailActivity extends Activity {
         String effUser = inst.effectiveUsername();
         chips.addView(UiKit.metaChip(this, p,
             inst.fakeRoot ? "fake-root" : (effUser.isEmpty() ? "普通用户" : effUser), R.drawable.ic_shield, running),
-            UiKit.lpWrap(this, 8, 0, 0, 0));
+            UiKit.lpWrap(this, 6, 0, 0, 0));
         if (running) {
-            int ac = LinuxService.runningAppCount(inst.id);
-            chips.addView(UiKit.metaChip(this, p, ac + " 个进程", R.drawable.ic_apps, true),
-                UiKit.lpWrap(this, 8, 0, 0, 0));
+            int ac = RunningTasksDialog.activeItemCount(inst.id);
+            chips.addView(UiKit.clickableMetaChip(this, p,
+                DesktopLogic.formatInstanceChipLabel(ac, true), R.drawable.ic_apps, true,
+                v -> RunningTasksDialog.show(this, inst.id)),
+                UiKit.lpWrap(this, 6, 0, 0, 0));
         }
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
