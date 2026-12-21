@@ -1294,7 +1294,7 @@ public final class SettingsSectionActivity extends Activity {
                 : getPackageInfoLegacy(pm);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) return pi.versionName;
         } catch (Throwable ignored) {}
-        return "0.2.4";
+        return "0.3.0";
     }
 
     @SuppressWarnings("deprecation")
