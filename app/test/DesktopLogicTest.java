@@ -809,6 +809,121 @@ public final class DesktopLogicTest {
         check(DesktopLogic.normalizeVkIcdSpec("/a/x.json::/b/y.json") == null, "empty colon segment rejected");
         check(DesktopLogic.normalizeVkIcdSpec("/a/my icd.json") == null, "space in vk icd rejected");
 
+        /* 25. Viewport windowSize parsing, layout math, effective scale, and formatting */
+        check("".equals(DesktopLogic.normalizeWindowSize(null))
+            && "".equals(DesktopLogic.normalizeWindowSize(""))
+            && "".equals(DesktopLogic.normalizeWindowSize("   "))
+            && "".equals(DesktopLogic.normalizeWindowSize("full"))
+            && "".equals(DesktopLogic.normalizeWindowSize("FULL")), "fullscreen specs normalize to empty");
+        for (String preset : DesktopLogic.WIN_SIZE_PRESETS) {
+            check(preset.equals(DesktopLogic.normalizeWindowSize(preset)), "preset round-trips: " + preset);
+        }
+        check("800x600".equals(DesktopLogic.normalizeWindowSize("  800\u00d7600  ")), "unicode multiply normalized");
+        check("1280x720@fit".equals(DesktopLogic.normalizeWindowSize("1280 X 720@FIT")), "uppercase X and @FIT");
+        check("client".equals(DesktopLogic.normalizeWindowSize("CLIENT")), "case-insensitive client");
+        check("client@fit".equals(DesktopLogic.normalizeWindowSize(" Client@Fit ")), "case-insensitive client@fit");
+        check("240x240".equals(DesktopLogic.normalizeWindowSize("240x240")), "lower bound 240");
+        check("7680x4320".equals(DesktopLogic.normalizeWindowSize("7680x4320")), "upper bound 7680");
+        check("".equals(DesktopLogic.normalizeWindowSize("239x600"))
+            && "".equals(DesktopLogic.normalizeWindowSize("800x239"))
+            && "".equals(DesktopLogic.normalizeWindowSize("7681x600"))
+            && "".equals(DesktopLogic.normalizeWindowSize("800x7681"))
+            && "".equals(DesktopLogic.normalizeWindowSize("full@fit"))
+            && "".equals(DesktopLogic.normalizeWindowSize("@fit"))
+            && "".equals(DesktopLogic.normalizeWindowSize("800x600@stretch"))
+            && "".equals(DesktopLogic.normalizeWindowSize("800x600x32"))
+            && "".equals(DesktopLogic.normalizeWindowSize("+800x600"))
+            && "".equals(DesktopLogic.normalizeWindowSize("-800x600"))
+            && "".equals(DesktopLogic.normalizeWindowSize("99999999x600"))
+            && "".equals(DesktopLogic.normalizeWindowSize("bogus")), "invalid windowSize values rejected");
+
+        DesktopLogic.ViewportSpec sFull = DesktopLogic.parseWindowSize("");
+        check(sFull.isFullscreen() && !sFull.isClientSize() && "".equals(sFull.toCanonicalString()), "parse full");
+        DesktopLogic.ViewportSpec sFixed = DesktopLogic.parseWindowSize("800x600");
+        check(sFixed.mode == DesktopLogic.ViewportSpec.MODE_FIXED && sFixed.width == 800 && sFixed.height == 600
+            && !sFixed.aspectFit && !sFixed.isFullscreen() && !sFixed.isClientSize(), "parse 800x600");
+        DesktopLogic.ViewportSpec sClientFit = DesktopLogic.parseWindowSize("client@fit");
+        check(sClientFit.isClientSize() && sClientFit.aspectFit && "client@fit".equals(sClientFit.toCanonicalString()),
+            "parse client@fit");
+
+        DesktopLogic.ViewportLayout lFull = DesktopLogic.computeViewportLayout(sFull, 3392, 2400, 800, 600);
+        check(lFull.fillParent && !lFull.unmaximized && lFull.viewW == 3392 && lFull.viewH == 2400
+            && lFull.virtW == 0 && lFull.virtH == 0, "fullscreen layout");
+
+        DesktopLogic.ViewportLayout lFixedFit = DesktopLogic.computeViewportLayout(sFixed, 3392, 2400, 0, 0);
+        check(!lFixedFit.fillParent && !lFixedFit.unmaximized && lFixedFit.viewW == 800 && lFixedFit.viewH == 600
+            && lFixedFit.virtW == 800 && lFixedFit.virtH == 600, "1:1 fitting layout");
+
+        DesktopLogic.ViewportLayout lFixedClamp = DesktopLogic.computeViewportLayout(
+            DesktopLogic.parseWindowSize("1920x1080"), 1080, 2400, 0, 0);
+        check(!lFixedClamp.fillParent && !lFixedClamp.unmaximized && lFixedClamp.viewW == 1080 && lFixedClamp.viewH == 1080
+            && lFixedClamp.virtW == 1080 && lFixedClamp.virtH == 1080, "1:1 clamped layout");
+
+        DesktopLogic.ViewportLayout lFixedNoAvail = DesktopLogic.computeViewportLayout(sFixed, 0, 0, 0, 0);
+        check(!lFixedNoAvail.fillParent && lFixedNoAvail.viewW == 800 && lFixedNoAvail.viewH == 600
+            && lFixedNoAvail.virtW == 800 && lFixedNoAvail.virtH == 600, "1:1 fallback when avail=0");
+
+        DesktopLogic.ViewportLayout lFit800 = DesktopLogic.computeViewportLayout(
+            DesktopLogic.parseWindowSize("800x600@fit"), 3392, 2400, 0, 0);
+        check(!lFit800.fillParent && !lFit800.unmaximized && lFit800.viewW == 3200 && lFit800.viewH == 2400
+            && lFit800.virtW == 800 && lFit800.virtH == 600,
+            "800x600@fit on 3392x2400 -> 3200x2400: " + lFit800.viewW + "x" + lFit800.viewH);
+
+        DesktopLogic.ViewportLayout lFit720 = DesktopLogic.computeViewportLayout(
+            DesktopLogic.parseWindowSize("1280x720@fit"), 3392, 2400, 0, 0);
+        check(!lFit720.fillParent && !lFit720.unmaximized && lFit720.viewW == 3392 && lFit720.viewH == 1908
+            && lFit720.virtW == 1280 && lFit720.virtH == 720,
+            "1280x720@fit on 3392x2400 -> 3392x1908: " + lFit720.viewW + "x" + lFit720.viewH);
+
+        DesktopLogic.ViewportLayout lFit1080Port = DesktopLogic.computeViewportLayout(
+            DesktopLogic.parseWindowSize("1920x1080@fit"), 1080, 2400, 0, 0);
+        check(!lFit1080Port.fillParent && !lFit1080Port.unmaximized && lFit1080Port.viewW == 1080 && lFit1080Port.viewH == 608
+            && lFit1080Port.virtW == 1920 && lFit1080Port.virtH == 1080,
+            "1920x1080@fit on 1080x2400 -> 1080x608: " + lFit1080Port.viewW + "x" + lFit1080Port.viewH);
+
+        DesktopLogic.ViewportSpec sClient = DesktopLogic.parseWindowSize("client");
+        DesktopLogic.ViewportLayout lCliPending = DesktopLogic.computeViewportLayout(sClient, 3392, 2400, 0, 0);
+        check(lCliPending.fillParent && lCliPending.unmaximized && lCliPending.viewW == 3392 && lCliPending.viewH == 2400
+            && lCliPending.virtW == 0 && lCliPending.virtH == 0, "client before commit fills parent unmaximized");
+
+        DesktopLogic.ViewportLayout lCli1to1 = DesktopLogic.computeViewportLayout(sClient, 3392, 2400, 1024, 768);
+        check(!lCli1to1.fillParent && lCli1to1.unmaximized && lCli1to1.viewW == 1024 && lCli1to1.viewH == 768
+            && lCli1to1.virtW == 1024 && lCli1to1.virtH == 768, "client 1:1 after commit");
+
+        DesktopLogic.ViewportLayout lCliOver = DesktopLogic.computeViewportLayout(sClient, 3392, 2400, 4000, 3000);
+        check(!lCliOver.fillParent && lCliOver.unmaximized && lCliOver.viewW == 3200 && lCliOver.viewH == 2400
+            && lCliOver.virtW == 4000 && lCliOver.virtH == 3000, "oversized client scales proportionally");
+
+        DesktopLogic.ViewportLayout lCliFit = DesktopLogic.computeViewportLayout(sClientFit, 3392, 2400, 800, 600);
+        check(!lCliFit.fillParent && lCliFit.unmaximized && lCliFit.viewW == 3200 && lCliFit.viewH == 2400
+            && lCliFit.virtW == 800 && lCliFit.virtH == 600, "client@fit scales up proportionally");
+
+        check(DesktopLogic.effectiveViewportScale120("", 0, 315, false) == 315, "fullscreen inherits fallback scale");
+        check(DesktopLogic.effectiveViewportScale120("", 180, 315, false) == 180, "fullscreen uses app explicit scale");
+        check(DesktopLogic.effectiveViewportScale120("", 0, 315, true) == 315, "live fullscreen restores inherited scale");
+        check(DesktopLogic.effectiveViewportScale120("800x600", 0, 315, false) == 120,
+            "custom viewport defaults to 1.0x instead of inheriting 2.63x");
+        check(DesktopLogic.effectiveViewportScale120("800x600@fit", 180, 315, false) == 180,
+            "custom viewport honors explicit per-app scale");
+        check(DesktopLogic.effectiveViewportScale120("800x600", 180, 315, true) == 120,
+            "live override always enforces 1.0x on custom viewport");
+        check(DesktopLogic.effectiveViewportScale120("client", 0, 315, false) == 120,
+            "client viewport defaults to 1.0x when scale inherited");
+        check(DesktopLogic.effectiveViewportScale120("client@fit", 240, 315, true) == 120,
+            "live client@fit enforces 1.0x");
+
+        I18n.setLanguage("en", Locale.US);
+        check("".equals(DesktopLogic.formatWindowSizeShort("")), "short full empty");
+        check("800\u00d7600".equals(DesktopLogic.formatWindowSizeShort("800x600")), "short fixed 1:1");
+        check(DesktopLogic.formatWindowSizeShort("800x600@fit").contains("800\u00d7600"), "short fixed fit");
+        check(!DesktopLogic.formatWindowSizeLabel("").isEmpty()
+            && DesktopLogic.formatWindowSizeLabel("1280x720@fit").contains("1280\u00d7720"), "label formatting");
+        check(DesktopLogic.formatViewportPreview(3392, 2400, 0, 315, "", "800x600@fit").contains("800\u00d7600")
+            && DesktopLogic.formatViewportPreview(3392, 2400, 0, 315, "", "800x600@fit").contains("1.0\u00d7"),
+            "viewport preview notes 1.0x default");
+        check(DesktopLogic.formatViewportPreview(3392, 2400, 240, 315, "", "1920x1080").contains("960\u00d7540"),
+            "viewport preview computes logical size for explicit 2.0x");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 

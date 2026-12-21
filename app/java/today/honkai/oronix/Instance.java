@@ -22,6 +22,7 @@ final class Instance {
         String imeMode = "";     /* "" = inherit global | resize | overlay */
         boolean disableAutoIme;
         String backMode = "";    /* "" = inherit global | esc | nav_back | background | double_close | ignore */
+        String windowSize = "";  /* "" = fullscreen | WxH | WxH@fit | client | client@fit */
         String recipe = "";      /* "" = auto | none | electron | firefox | zed | x11 */
         boolean hidden;
 
@@ -33,6 +34,7 @@ final class Instance {
                 && (imeMode == null || imeMode.isEmpty())
                 && !disableAutoIme
                 && (backMode == null || backMode.isEmpty())
+                && (windowSize == null || windowSize.isEmpty())
                 && (recipe == null || recipe.isEmpty())
                 && !hidden;
         }
@@ -48,6 +50,8 @@ final class Instance {
             if (imeMode != null && !imeMode.isEmpty()) o.put("imeMode", imeMode);
             if (disableAutoIme) o.put("disableAutoIme", true);
             if (backMode != null && !backMode.isEmpty()) o.put("backMode", backMode);
+            String ws = DesktopLogic.normalizeWindowSize(windowSize);
+            if (!ws.isEmpty()) o.put("windowSize", ws);
             if (recipe != null && !recipe.isEmpty()) o.put("recipe", recipe);
             if (hidden) o.put("hidden", true);
             return o;
@@ -64,6 +68,7 @@ final class Instance {
             ov.imeMode = DesktopLogic.normalizeImeModeOverride(o.optString("imeMode", ""));
             ov.disableAutoIme = o.optBoolean("disableAutoIme", false);
             ov.backMode = DesktopLogic.normalizeBackModeOverride(o.optString("backMode", ""));
+            ov.windowSize = DesktopLogic.normalizeWindowSize(o.optString("windowSize", ""));
             ov.recipe = DesktopLogic.normalizeRecipeOverride(o.optString("recipe", ""));
             ov.hidden = o.optBoolean("hidden", false);
             return ov;
@@ -185,6 +190,16 @@ final class Instance {
     int effectiveAppScale120(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
         return (ov != null && ov.scale120 > 0) ? ov.scale120 : scale120;
+    }
+
+    int explicitAppScale120(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null ? DesktopLogic.clampScale120(ov.scale120) : 0;
+    }
+
+    String effectiveAppWindowSize(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null ? DesktopLogic.normalizeWindowSize(ov.windowSize) : "";
     }
 
     String effectiveAppOrientation(String appKey) {

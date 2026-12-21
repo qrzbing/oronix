@@ -809,6 +809,201 @@ final class DesktopLogic {
     static final String ORIENT_LANDSCAPE = "landscape";
     static final String ORIENT_PORTRAIT = "portrait";
 
+    static final String WIN_SIZE_FULL = "";
+    static final String WIN_SIZE_CLIENT = "client";
+    static final String WIN_SIZE_CLIENT_FIT = "client@fit";
+    static final int WIN_SIZE_MIN_PX = 240;
+    static final int WIN_SIZE_MAX_PX = 7680;
+    static final String[] WIN_SIZE_PRESETS = {
+        WIN_SIZE_FULL,
+        "800x600",
+        "800x600@fit",
+        "1280x720",
+        "1280x720@fit",
+        "1920x1080",
+        "1920x1080@fit",
+        WIN_SIZE_CLIENT,
+        WIN_SIZE_CLIENT_FIT
+    };
+
+    static final class ViewportSpec {
+        static final int MODE_FULL = 0;
+        static final int MODE_FIXED = 1;
+        static final int MODE_CLIENT = 2;
+
+        final int mode;
+        final int width;
+        final int height;
+        final boolean aspectFit;
+
+        ViewportSpec(int mode, int width, int height, boolean aspectFit) {
+            this.mode = mode;
+            this.width = width;
+            this.height = height;
+            this.aspectFit = aspectFit;
+        }
+
+        boolean isFullscreen() { return mode == MODE_FULL; }
+        boolean isClientSize() { return mode == MODE_CLIENT; }
+
+        String toCanonicalString() {
+            if (mode == MODE_CLIENT) return aspectFit ? WIN_SIZE_CLIENT_FIT : WIN_SIZE_CLIENT;
+            if (mode == MODE_FIXED && width >= WIN_SIZE_MIN_PX && width <= WIN_SIZE_MAX_PX
+                    && height >= WIN_SIZE_MIN_PX && height <= WIN_SIZE_MAX_PX) {
+                return width + "x" + height + (aspectFit ? "@fit" : "");
+            }
+            return WIN_SIZE_FULL;
+        }
+    }
+
+    static final class ViewportLayout {
+        final int viewW;
+        final int viewH;
+        final int virtW;
+        final int virtH;
+        final boolean fillParent;
+        final boolean unmaximized;
+
+        ViewportLayout(int viewW, int viewH, int virtW, int virtH, boolean fillParent, boolean unmaximized) {
+            this.viewW = viewW;
+            this.viewH = viewH;
+            this.virtW = virtW;
+            this.virtH = virtH;
+            this.fillParent = fillParent;
+            this.unmaximized = unmaximized;
+        }
+    }
+
+    private static final ViewportSpec VIEWPORT_FULL = new ViewportSpec(ViewportSpec.MODE_FULL, 0, 0, false);
+    private static final ViewportSpec VIEWPORT_CLIENT = new ViewportSpec(ViewportSpec.MODE_CLIENT, 0, 0, false);
+    private static final ViewportSpec VIEWPORT_CLIENT_FIT = new ViewportSpec(ViewportSpec.MODE_CLIENT, 0, 0, true);
+
+    static ViewportSpec parseWindowSize(String raw) {
+        if (raw == null) return VIEWPORT_FULL;
+        String s = raw.trim();
+        if (s.isEmpty() || "full".equalsIgnoreCase(s)) return VIEWPORT_FULL;
+        boolean fit = false;
+        String lower = s.toLowerCase(Locale.US);
+        if (lower.endsWith("@fit")) {
+            fit = true;
+            s = s.substring(0, s.length() - 4).trim();
+            lower = s.toLowerCase(Locale.US);
+        }
+        if (s.isEmpty() || "full".equals(lower)) return VIEWPORT_FULL;
+        if (WIN_SIZE_CLIENT.equals(lower)) return fit ? VIEWPORT_CLIENT_FIT : VIEWPORT_CLIENT;
+        int sep = -1;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == 'x' || c == 'X' || c == '\u00d7') {
+                if (sep >= 0) return VIEWPORT_FULL;
+                sep = i;
+            }
+        }
+        if (sep <= 0 || sep >= s.length() - 1) return VIEWPORT_FULL;
+        int w = parseBoundedPx(s.substring(0, sep).trim());
+        int h = parseBoundedPx(s.substring(sep + 1).trim());
+        if (w < 0 || h < 0) return VIEWPORT_FULL;
+        return new ViewportSpec(ViewportSpec.MODE_FIXED, w, h, fit);
+    }
+
+    private static int parseBoundedPx(String s) {
+        if (s.isEmpty() || s.length() > 5) return -1;
+        int v = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            v = v * 10 + (c - '0');
+        }
+        return (v >= WIN_SIZE_MIN_PX && v <= WIN_SIZE_MAX_PX) ? v : -1;
+    }
+
+    static String normalizeWindowSize(String raw) {
+        return parseWindowSize(raw).toCanonicalString();
+    }
+
+    private static int[] fitAspect(int srcW, int srcH, int availW, int availH) {
+        if (availW <= 0 || availH <= 0) return new int[]{ srcW, srcH };
+        if ((long) availW * srcH <= (long) availH * srcW) {
+            int h = Math.max(1, (int) (((long) availW * srcH + srcW / 2L) / srcW));
+            return new int[]{ availW, Math.min(availH, h) };
+        }
+        int w = Math.max(1, (int) (((long) availH * srcW + srcH / 2L) / srcH));
+        return new int[]{ Math.min(availW, w), availH };
+    }
+
+    static ViewportLayout computeViewportLayout(ViewportSpec spec, int availW, int availH, int clientW, int clientH) {
+        if (spec == null || spec.isFullscreen()) {
+            return new ViewportLayout(Math.max(0, availW), Math.max(0, availH), 0, 0, true, false);
+        }
+        if (spec.mode == ViewportSpec.MODE_FIXED) {
+            if (!spec.aspectFit) {
+                int vw = (availW > 0 && availH > 0) ? Math.min(spec.width, availW) : spec.width;
+                int vh = (availW > 0 && availH > 0) ? Math.min(spec.height, availH) : spec.height;
+                return new ViewportLayout(vw, vh, vw, vh, false, false);
+            }
+            int[] fit = fitAspect(spec.width, spec.height, availW, availH);
+            return new ViewportLayout(fit[0], fit[1], spec.width, spec.height, false, false);
+        }
+        /* MODE_CLIENT */
+        if (clientW <= 0 || clientH <= 0) {
+            return new ViewportLayout(Math.max(0, availW), Math.max(0, availH), 0, 0, true, true);
+        }
+        if (!spec.aspectFit && ((availW <= 0 || availH <= 0) || (clientW <= availW && clientH <= availH))) {
+            return new ViewportLayout(clientW, clientH, clientW, clientH, false, true);
+        }
+        int[] fit = fitAspect(clientW, clientH, availW, availH);
+        return new ViewportLayout(fit[0], fit[1], clientW, clientH, false, true);
+    }
+
+    static int effectiveViewportScale120(String windowSize, int appExplicitScale120,
+                                         int fallbackScale120, boolean liveOverride) {
+        int fallback = fallbackScale120 > 0 ? clampScale120(fallbackScale120) : 120;
+        if (parseWindowSize(windowSize).isFullscreen()) {
+            return appExplicitScale120 > 0 ? clampScale120(appExplicitScale120) : fallback;
+        }
+        if (liveOverride) return 120;
+        return appExplicitScale120 > 0 ? clampScale120(appExplicitScale120) : 120;
+    }
+
+    static String formatWindowSizeShort(String raw) {
+        ViewportSpec s = parseWindowSize(raw);
+        if (s.isFullscreen()) return "";
+        if (s.mode == ViewportSpec.MODE_CLIENT) {
+            return I18n.t(s.aspectFit ? S.desktop_winsize_short_client_fit : S.desktop_winsize_short_client);
+        }
+        return s.aspectFit
+            ? I18n.t(S.desktop_winsize_short_fit, s.width, s.height)
+            : (s.width + "\u00d7" + s.height);
+    }
+
+    static String formatWindowSizeLabel(String raw) {
+        ViewportSpec s = parseWindowSize(raw);
+        if (s.isFullscreen()) return I18n.t(S.desktop_winsize_full);
+        if (s.mode == ViewportSpec.MODE_CLIENT) {
+            return I18n.t(s.aspectFit ? S.desktop_winsize_client_fit : S.desktop_winsize_client);
+        }
+        return I18n.t(s.aspectFit ? S.desktop_winsize_fixed_fit : S.desktop_winsize_fixed_1to1, s.width, s.height);
+    }
+
+    static String formatViewportPreview(int physW, int physH, int appExplicitScale120,
+                                        int fallbackScale120, String orient, String windowSize) {
+        ViewportSpec spec = parseWindowSize(windowSize);
+        int effS = effectiveViewportScale120(windowSize, appExplicitScale120, fallbackScale120, false);
+        if (spec.isFullscreen()) {
+            return formatLogicalPreview(physW, physH, effS, orient);
+        }
+        String scaleNote = appExplicitScale120 <= 0
+            ? I18n.t(S.desktop_preview_scale_default_1x) : formatScale(effS);
+        if (spec.isClientSize()) {
+            String modeLbl = I18n.t(spec.aspectFit ? S.desktop_winsize_mode_fit : S.desktop_winsize_mode_1to1);
+            return I18n.t(S.desktop_preview_client, modeLbl, scaleNote);
+        }
+        int lw = Math.max(1, (int) (((long) spec.width * 120L + effS / 2) / effS));
+        int lh = Math.max(1, (int) (((long) spec.height * 120L + effS / 2) / effS));
+        return I18n.t(spec.aspectFit ? S.desktop_preview_fixed_fit : S.desktop_preview_fixed_1to1,
+            spec.width, spec.height, lw, lh, scaleNote);
+    }
+
     /** Returns 0 for unset/inherit, otherwise clamps wp_fractional_scale_v1 units to [1.0x, 6.0x]. */
     static int clampScale120(int s120) {
         if (s120 <= 0) return 0;

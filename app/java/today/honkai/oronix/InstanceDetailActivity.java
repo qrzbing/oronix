@@ -13,6 +13,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
@@ -39,6 +41,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 public final class InstanceDetailActivity extends Activity {
     static final String EXTRA_INSTANCE_ID = "instance_id";
@@ -589,14 +592,25 @@ public final class InstanceDetailActivity extends Activity {
             tag = I18n.t(S.inst_tag_hidden);
         } else if (hasOv) {
             boolean hasSc = ov.scale120 > 0;
+            String wsShort = DesktopLogic.formatWindowSizeShort(ov.windowSize);
             String oLbl = DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? I18n.t(S.inst_orient_landscape)
                 : (DesktopLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? I18n.t(S.inst_orient_portrait) : "");
             String oShort = DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? I18n.t(S.inst_orient_landscape_short)
                 : (DesktopLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? I18n.t(S.inst_orient_portrait_short) : "");
-            if (hasSc && !oShort.isEmpty()) tag = DesktopLogic.formatScale(ov.scale120) + " " + oShort;
-            else if (hasSc) tag = DesktopLogic.formatScale(ov.scale120);
-            else if (!oLbl.isEmpty()) tag = oLbl;
-            else tag = I18n.t(S.inst_tag_customized);
+            List<String> tagParts = new ArrayList<>(3);
+            if (!wsShort.isEmpty()) tagParts.add(wsShort);
+            if (hasSc) tagParts.add(DesktopLogic.formatScale(ov.scale120));
+            if (!oShort.isEmpty()) tagParts.add(tagParts.isEmpty() ? oLbl : oShort);
+            if (!tagParts.isEmpty()) {
+                StringBuilder tb = new StringBuilder();
+                for (int ti = 0; ti < tagParts.size(); ti++) {
+                    if (ti > 0) tb.append(' ');
+                    tb.append(tagParts.get(ti));
+                }
+                tag = tb.toString();
+            } else {
+                tag = I18n.t(S.inst_tag_customized);
+            }
             tagBg = p.accentSoft; tagFg = p.accentText;
         } else if (app.custom) {
             tag = I18n.t(S.common_custom);
@@ -769,34 +783,123 @@ public final class InstanceDetailActivity extends Activity {
             : I18n.t(S.inst_scale_follow_sys, DesktopLogic.formatScale(sysS120));
         int[] scaleVals = buildScaleValues(cur.scale120);
         Spinner scaleSpin = null;
+        Spinner winSizeSpin = null;
+        LinearLayout customWinBox = null;
+        EditText customWinW = null;
+        EditText customWinH = null;
+        CheckBox customWinFit = null;
+        int customWsIdx = DesktopLogic.WIN_SIZE_PRESETS.length;
         if (!app.terminal) {
             box.addView(fieldLabel(I18n.t(S.inst_app_scale_label)));
             scaleSpin = scaleSpinner(scaleVals, cur.scale120, inhLabel);
             box.addView(scaleSpin);
+
+            box.addView(fieldLabel(I18n.t(S.inst_app_window_size)));
+            String curWs = DesktopLogic.normalizeWindowSize(cur.windowSize);
+            String[] wsOpts = new String[customWsIdx + 1];
+            int wsSel = -1;
+            for (int i = 0; i < customWsIdx; i++) {
+                wsOpts[i] = DesktopLogic.formatWindowSizeLabel(DesktopLogic.WIN_SIZE_PRESETS[i]);
+                if (DesktopLogic.WIN_SIZE_PRESETS[i].equals(curWs)) wsSel = i;
+            }
+            wsOpts[customWsIdx] = I18n.t(S.inst_winsize_custom_opt);
+            if (wsSel < 0) wsSel = curWs.isEmpty() ? 0 : customWsIdx;
+            winSizeSpin = makeSpinner(wsOpts, wsSel);
+            box.addView(winSizeSpin);
+
+            customWinBox = new LinearLayout(this);
+            customWinBox.setOrientation(LinearLayout.VERTICAL);
+            customWinBox.setPadding(0, dp(4), 0, dp(2));
+            LinearLayout dimRow = new LinearLayout(this);
+            dimRow.setOrientation(LinearLayout.HORIZONTAL);
+            dimRow.setGravity(Gravity.CENTER_VERTICAL);
+            customWinW = new EditText(this);
+            customWinW.setInputType(InputType.TYPE_CLASS_NUMBER);
+            customWinW.setSingleLine(true);
+            customWinW.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(4) });
+            customWinW.setHint(I18n.t(S.tasks_win_size_width_hint));
+            customWinH = new EditText(this);
+            customWinH.setInputType(InputType.TYPE_CLASS_NUMBER);
+            customWinH.setSingleLine(true);
+            customWinH.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(4) });
+            customWinH.setHint(I18n.t(S.tasks_win_size_height_hint));
+            TextView timesTv = UiKit.text(this, "\u00d7", 15f, p.textSecondary, UiKit.SANS_MED);
+            timesTv.setPadding(dp(8), 0, dp(8), 0);
+            dimRow.addView(customWinW, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            dimRow.addView(timesTv);
+            dimRow.addView(customWinH, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            customWinBox.addView(dimRow);
+            customWinFit = new CheckBox(this);
+            customWinFit.setText(I18n.t(S.tasks_win_size_aspect_fit));
+            customWinBox.addView(customWinFit);
+            if (wsSel == customWsIdx) {
+                DesktopLogic.ViewportSpec curSpec = DesktopLogic.parseWindowSize(curWs);
+                if (curSpec.mode == DesktopLogic.ViewportSpec.MODE_FIXED) {
+                    customWinW.setText(Integer.toString(curSpec.width));
+                    customWinH.setText(Integer.toString(curSpec.height));
+                    customWinFit.setChecked(curSpec.aspectFit);
+                }
+            }
+            customWinBox.setVisibility(wsSel == customWsIdx ? View.VISIBLE : View.GONE);
+            box.addView(customWinBox);
         }
 
         box.addView(fieldLabel(I18n.t(S.inst_app_orient_label)));
         Spinner orientSpin = orientationSpinner(cur.orientation);
         box.addView(orientSpin);
 
+        Spinner finalWinSizeSpin = winSizeSpin;
+        EditText finalCustomW = customWinW;
+        EditText finalCustomH = customWinH;
+        CheckBox finalCustomFit = customWinFit;
+        Supplier<String> resolveWindowSize = () -> {
+            if (finalWinSizeSpin == null) return "";
+            int pos = finalWinSizeSpin.getSelectedItemPosition();
+            if (pos >= 0 && pos < customWsIdx) return DesktopLogic.WIN_SIZE_PRESETS[pos];
+            String raw = finalCustomW.getText().toString().trim() + "x" + finalCustomH.getText().toString().trim()
+                + (finalCustomFit.isChecked() ? "@fit" : "");
+            String norm = DesktopLogic.normalizeWindowSize(raw);
+            return norm.isEmpty() ? null : norm;
+        };
+
         if (scaleSpin != null) {
             TextView previewTv = UiKit.text(this, "", 12f, p.textTertiary, UiKit.SANS);
             previewTv.setPadding(dp(2), dp(2), dp(2), dp(4));
             box.addView(previewTv);
             Spinner scRef = scaleSpin;
+            LinearLayout cwBoxRef = customWinBox;
             Runnable updatePreview = () -> {
+                if (cwBoxRef != null && finalWinSizeSpin != null) {
+                    cwBoxRef.setVisibility(finalWinSizeSpin.getSelectedItemPosition() == customWsIdx ? View.VISIBLE : View.GONE);
+                }
                 int selS = scaleVals[scRef.getSelectedItemPosition()];
-                int effS = selS > 0 ? selS : inheritedS120;
                 String selO = orientationValue(orientSpin.getSelectedItemPosition());
+                String selWs = resolveWindowSize.get();
+                if (selWs == null) {
+                    previewTv.setText(I18n.t(S.tasks_win_size_err_invalid,
+                        DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX));
+                    return;
+                }
                 int[] wh = physicalScreenSize();
-                previewTv.setText(DesktopLogic.formatLogicalPreview(wh[0], wh[1], effS, selO));
+                previewTv.setText(DesktopLogic.formatViewportPreview(wh[0], wh[1], selS, inheritedS120, selO, selWs));
             };
             AdapterView.OnItemSelectedListener l = new AdapterView.OnItemSelectedListener() {
                 @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { updatePreview.run(); }
                 @Override public void onNothingSelected(AdapterView<?> parent) {}
             };
             scaleSpin.setOnItemSelectedListener(l);
+            if (winSizeSpin != null) winSizeSpin.setOnItemSelectedListener(l);
             orientSpin.setOnItemSelectedListener(l);
+            if (customWinFit != null) customWinFit.setOnCheckedChangeListener((b, ch) -> updatePreview.run());
+            if (customWinW != null && customWinH != null) {
+                TextWatcher tw = new TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                    @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+                    @Override public void afterTextChanged(Editable s) { updatePreview.run(); }
+                };
+                customWinW.addTextChangedListener(tw);
+                customWinH.addTextChangedListener(tw);
+            }
             updatePreview.run();
         }
 
@@ -850,26 +953,10 @@ public final class InstanceDetailActivity extends Activity {
         Spinner finalImeModeSpin = imeModeSpin;
         Spinner finalAutoImeSpin = autoImeSpin;
         Spinner finalBackModeSpin = backModeSpin;
-        new AlertDialog.Builder(this)
+        AlertDialog dlg = new AlertDialog.Builder(this)
             .setTitle(app.name)
             .setView(sv)
-            .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
-                if (finalScaleSpin != null) base.scale120 = scaleVals[finalScaleSpin.getSelectedItemPosition()];
-                if (finalRecipeSpin != null) base.recipe = recipeValue(finalRecipeSpin.getSelectedItemPosition());
-                base.orientation = orientationValue(orientSpin.getSelectedItemPosition());
-                if (finalImeModeSpin != null) base.imeMode = imeModeValue(finalImeModeSpin.getSelectedItemPosition());
-                if (finalAutoImeSpin != null) base.disableAutoIme = finalAutoImeSpin.getSelectedItemPosition() == 1;
-                if (finalBackModeSpin != null) base.backMode = backModeValue(finalBackModeSpin.getSelectedItemPosition());
-                base.extraArgs = argsEt.getText().toString().trim();
-                base.extraEnv = envEt.getText().toString();
-                base.compatGlycin = triValue(gSpin.getSelectedItemPosition());
-                base.compatSandbox = triValue(sSpin.getSelectedItemPosition());
-                if (base.isEmpty()) inst.appOverrides.remove(app.key);
-                else inst.appOverrides.put(app.key, base);
-                InstanceStore.save(this);
-                WaylandServer.refreshAppOverrides(inst);
-                renderApps();
-            })
+            .setPositiveButton(I18n.t(S.common_save), null)
             .setNeutralButton(I18n.t(S.inst_app_preview_btn), (d, w) -> {
                 String rKey = finalRecipeSpin != null ? recipeValue(finalRecipeSpin.getSelectedItemPosition()) : base.recipe;
                 int effRecipe = DesktopLogic.resolveRecipe(app.recipe, rKey);
@@ -885,7 +972,36 @@ public final class InstanceDetailActivity extends Activity {
                     .show();
             })
             .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+            .create();
+        dlg.setOnShowListener(di -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String resolvedWs = "";
+            if (finalWinSizeSpin != null) {
+                resolvedWs = resolveWindowSize.get();
+                if (resolvedWs == null) {
+                    Toast.makeText(this, I18n.t(S.tasks_win_size_err_invalid,
+                        DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX), Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            if (finalScaleSpin != null) base.scale120 = scaleVals[finalScaleSpin.getSelectedItemPosition()];
+            if (finalWinSizeSpin != null) base.windowSize = resolvedWs;
+            if (finalRecipeSpin != null) base.recipe = recipeValue(finalRecipeSpin.getSelectedItemPosition());
+            base.orientation = orientationValue(orientSpin.getSelectedItemPosition());
+            if (finalImeModeSpin != null) base.imeMode = imeModeValue(finalImeModeSpin.getSelectedItemPosition());
+            if (finalAutoImeSpin != null) base.disableAutoIme = finalAutoImeSpin.getSelectedItemPosition() == 1;
+            if (finalBackModeSpin != null) base.backMode = backModeValue(finalBackModeSpin.getSelectedItemPosition());
+            base.extraArgs = argsEt.getText().toString().trim();
+            base.extraEnv = envEt.getText().toString();
+            base.compatGlycin = triValue(gSpin.getSelectedItemPosition());
+            base.compatSandbox = triValue(sSpin.getSelectedItemPosition());
+            if (base.isEmpty()) inst.appOverrides.remove(app.key);
+            else inst.appOverrides.put(app.key, base);
+            InstanceStore.save(this);
+            WaylandServer.refreshAppOverrides(inst);
+            renderApps();
+            dlg.dismiss();
+        }));
+        dlg.show();
     }
 
     private void showAddCustomAppDialog(Instance.CustomApp edit) {

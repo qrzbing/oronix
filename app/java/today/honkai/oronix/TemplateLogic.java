@@ -149,6 +149,7 @@ final class TemplateLogic {
         String imeMode = "";
         boolean disableAutoIme;
         String backMode = "";
+        String windowSize = "";
         String recipe = "";
         boolean hidden;
 
@@ -161,6 +162,7 @@ final class TemplateLogic {
                 && (imeMode == null || imeMode.isEmpty())
                 && !disableAutoIme
                 && (backMode == null || backMode.isEmpty())
+                && (windowSize == null || windowSize.isEmpty())
                 && (recipe == null || recipe.isEmpty())
                 && !hidden;
         }
@@ -176,6 +178,7 @@ final class TemplateLogic {
             c.imeMode = imeMode;
             c.disableAutoIme = disableAutoIme;
             c.backMode = backMode;
+            c.windowSize = DesktopLogic.normalizeWindowSize(windowSize);
             c.recipe = recipe;
             c.hidden = hidden;
             return c;
@@ -1438,6 +1441,12 @@ final class TemplateLogic {
             sb.append("\"backMode\": ").append(NixStoreLogic.jsonStr(ov.backMode));
             first = false;
         }
+        String ws = DesktopLogic.normalizeWindowSize(ov.windowSize);
+        if (!ws.isEmpty()) {
+            if (!first) sb.append(", ");
+            sb.append("\"windowSize\": ").append(NixStoreLogic.jsonStr(ws));
+            first = false;
+        }
         if (ov.recipe != null && !ov.recipe.isEmpty()) {
             if (!first) sb.append(", ");
             sb.append("\"recipe\": ").append(NixStoreLogic.jsonStr(ov.recipe));
@@ -1700,6 +1709,7 @@ final class TemplateLogic {
                     else if ("imeMode".equals(fk) && js.peekNonWs() == '"') ov.imeMode = DesktopLogic.normalizeImeModeOverride(js.readString());
                     else if ("disableAutoIme".equals(fk)) ov.disableAutoIme = js.readBooleanOrSkip();
                     else if ("backMode".equals(fk) && js.peekNonWs() == '"') ov.backMode = DesktopLogic.normalizeBackModeOverride(js.readString());
+                    else if ("windowSize".equals(fk) && js.peekNonWs() == '"') ov.windowSize = DesktopLogic.normalizeWindowSize(js.readString());
                     else if ("recipe".equals(fk) && js.peekNonWs() == '"') ov.recipe = DesktopLogic.normalizeRecipeOverride(js.readString());
                     else if ("hidden".equals(fk)) ov.hidden = js.readBooleanOrSkip();
                     else js.skipValue(0);

@@ -10,9 +10,13 @@ import android.graphics.Color;
 import android.os.Process;
 import android.system.Os;
 import android.system.OsConstants;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -255,6 +259,14 @@ final class RunningTasksDialog {
         }
         if (!w.hasActivity) subParts.add(I18n.t(S.tasks_tap_restore));
         else if (w.closeRequested) subParts.add(I18n.t(S.tasks_close_requested));
+        String wsShort = DesktopLogic.formatWindowSizeShort(w.windowSize);
+        if (!wsShort.isEmpty()) {
+            if (DesktopLogic.parseWindowSize(w.windowSize).isClientSize() && w.clientW > 0 && w.clientH > 0) {
+                subParts.add(wsShort + " (" + w.clientW + "\u00d7" + w.clientH + ")");
+            } else {
+                subParts.add(wsShort);
+            }
+        }
         if (w.isX11) subParts.add("X11");
         if (!w.appId.isEmpty() && !w.appId.equalsIgnoreCase(title)) subParts.add(w.appId);
         if (!w.isX11 && w.clientPid > 0) subParts.add("PID " + w.clientPid);
@@ -265,6 +277,14 @@ final class RunningTasksDialog {
         View[] closeBtnOut = new View[1];
         LinearLayout row = buildRowShell(act, p, iconView, title, badge, badgeBg, badgeFg,
             joinDots(subParts), I18n.t(S.tasks_close_win), closeBtnOut);
+
+        ImageView sizeBtn = UiKit.iconButton(act, p, R.drawable.ic_tune,
+            !w.windowSize.isEmpty() ? p.accent : p.textSecondary, I18n.t(S.tasks_win_size_cd));
+        sizeBtn.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(act, 36), UiKit.dp(act, 36)));
+        int pad = UiKit.dp(act, 8);
+        sizeBtn.setPadding(pad, pad, pad, pad);
+        sizeBtn.setOnClickListener(v -> showWindowSizeDialog(act, dialog, w));
+        row.addView(sizeBtn, row.getChildCount() - 1);
 
         row.setOnClickListener(v -> {
             dialog.dismiss();
@@ -449,9 +469,10 @@ final class RunningTasksDialog {
 
         PopupMenu pm = new PopupMenu(act, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_menu_front));
-        pm.getMenu().add(0, 2, 1, I18n.t(S.tasks_close_win));
-        if (canForceKill) pm.getMenu().add(0, 3, 2, I18n.t(S.tasks_menu_force_kill));
-        pm.getMenu().add(0, 4, 3, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 5, 1, I18n.t(S.tasks_menu_window_size));
+        pm.getMenu().add(0, 2, 2, I18n.t(S.tasks_close_win));
+        if (canForceKill) pm.getMenu().add(0, 3, 3, I18n.t(S.tasks_menu_force_kill));
+        pm.getMenu().add(0, 4, 4, I18n.t(S.tasks_menu_logs));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) {
@@ -459,6 +480,8 @@ final class RunningTasksDialog {
                 if (!WaylandServer.bringToFront(act, w.winId)) {
                     Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
                 }
+            } else if (id == 5) {
+                showWindowSizeDialog(act, dialog, w);
             } else if (id == 2) {
                 WaylandServer.requestClose(w.winId);
             } else if (id == 3) {
@@ -477,6 +500,131 @@ final class RunningTasksDialog {
             return true;
         });
         pm.show();
+    }
+
+    private static void showWindowSizeDialog(Activity act, Dialog parentDialog, WaylandServer.WindowSnapshot w) {
+        if (act == null || act.isFinishing() || act.isDestroyed() || w == null) return;
+        UiKit.Palette p = new UiKit.Palette(UiKit.isDark(act));
+        String curSpec = DesktopLogic.normalizeWindowSize(w.windowSize);
+        DesktopLogic.ViewportSpec curParsed = DesktopLogic.parseWindowSize(curSpec);
+
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        String winTitle = !w.title.isEmpty() ? w.title : (!w.appId.isEmpty() ? w.appId : ("Linux #" + w.winId));
+        String subTxt = (w.clientW > 0 && w.clientH > 0)
+            ? I18n.t(S.tasks_win_size_sub_client, winTitle, w.clientW, w.clientH) : winTitle;
+        TextView subTv = UiKit.text(act, subTxt, 12.5f, p.textSecondary, UiKit.SANS);
+        UiKit.ellipsizeSingle(subTv);
+        subTv.setPadding(UiKit.dp(act, 2), 0, UiKit.dp(act, 2), UiKit.dp(act, 10));
+        body.addView(subTv);
+
+        UiKit.StyledDialog[] pickerRef = new UiKit.StyledDialog[1];
+        LinearLayout presetsCard = new LinearLayout(act);
+        presetsCard.setOrientation(LinearLayout.VERTICAL);
+        presetsCard.setBackground(UiKit.roundRectStroke(act, p.bg, p.stroke, 1f, 14f));
+        UiKit.clipRounded(presetsCard, UiKit.dp(act, 14));
+
+        boolean isPreset = false;
+        for (int i = 0; i < DesktopLogic.WIN_SIZE_PRESETS.length; i++) {
+            String preset = DesktopLogic.WIN_SIZE_PRESETS[i];
+            boolean selected = preset.equals(curSpec);
+            if (selected) isPreset = true;
+            if (i > 0) presetsCard.addView(UiKit.hairline(act, p, 14));
+            LinearLayout opt = UiKit.optionRow(act, p, DesktopLogic.formatWindowSizeLabel(preset), null, selected,
+                () -> applyLiveWindowSize(act, pickerRef[0], parentDialog, w.winId, preset));
+            opt.setMinimumHeight(UiKit.dp(act, 46));
+            opt.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 9), UiKit.dp(act, 14), UiKit.dp(act, 9));
+            presetsCard.addView(opt);
+        }
+        body.addView(presetsCard, UiKit.lpMatchWrap(act, 0, 12));
+
+        TextView customLbl = UiKit.text(act,
+            I18n.t(S.tasks_win_size_custom_label, DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX),
+            12.5f, p.textSecondary, UiKit.SANS_MED);
+        customLbl.setPadding(UiKit.dp(act, 2), 0, UiKit.dp(act, 2), UiKit.dp(act, 6));
+        body.addView(customLbl);
+
+        LinearLayout dimRow = new LinearLayout(act);
+        dimRow.setOrientation(LinearLayout.HORIZONTAL);
+        dimRow.setGravity(Gravity.CENTER_VERTICAL);
+        EditText wEt = makeSizeInput(act, p, I18n.t(S.tasks_win_size_width_hint));
+        EditText hEt = makeSizeInput(act, p, I18n.t(S.tasks_win_size_height_hint));
+        TextView timesTv = UiKit.text(act, "\u00d7", 15f, p.textSecondary, UiKit.SANS_MED);
+        timesTv.setPadding(UiKit.dp(act, 8), 0, UiKit.dp(act, 8), 0);
+        dimRow.addView(wEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        dimRow.addView(timesTv);
+        dimRow.addView(hEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(dimRow, UiKit.lpMatchWrap(act, 0, 8));
+
+        LinearLayout actRow = new LinearLayout(act);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        actRow.setGravity(Gravity.CENTER_VERTICAL);
+        CheckBox fitCb = new CheckBox(act);
+        fitCb.setText(I18n.t(S.tasks_win_size_aspect_fit));
+        fitCb.setTextColor(p.textPrimary);
+        fitCb.setTextSize(13.5f);
+        actRow.addView(fitCb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!isPreset && curParsed.mode == DesktopLogic.ViewportSpec.MODE_FIXED) {
+            wEt.setText(Integer.toString(curParsed.width));
+            hEt.setText(Integer.toString(curParsed.height));
+            fitCb.setChecked(curParsed.aspectFit);
+        }
+
+        LinearLayout applyBtn = UiKit.tonalButton(act, I18n.t(S.common_apply), 0, p.accentSoft, p.accentText, p.accentPressed);
+        applyBtn.setMinimumHeight(UiKit.dp(act, 36));
+        applyBtn.setPadding(UiKit.dp(act, 16), UiKit.dp(act, 6), UiKit.dp(act, 16), UiKit.dp(act, 6));
+        applyBtn.setOnClickListener(v -> {
+            String raw = wEt.getText().toString().trim() + "x" + hEt.getText().toString().trim()
+                + (fitCb.isChecked() ? "@fit" : "");
+            String norm = DesktopLogic.normalizeWindowSize(raw);
+            if (norm.isEmpty()) {
+                Toast.makeText(act, I18n.t(S.tasks_win_size_err_invalid,
+                    DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX), Toast.LENGTH_SHORT).show();
+                return;
+            }
+            applyLiveWindowSize(act, pickerRef[0], parentDialog, w.winId, norm);
+        });
+        actRow.addView(applyBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+        body.addView(actRow, UiKit.lpMatchWrap(act, 0, 2));
+
+        ScrollView scroll = UiKit.cappedScrollView(act, 0.65f);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.addView(body, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tasks_win_size_title), scroll);
+        pickerRef[0] = sd;
+        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.show();
+    }
+
+    private static EditText makeSizeInput(Context ctx, UiKit.Palette p, String hint) {
+        EditText et = new EditText(ctx);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER);
+        et.setSingleLine(true);
+        et.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(4) });
+        et.setGravity(Gravity.CENTER);
+        et.setHint(hint);
+        et.setTextColor(p.textPrimary);
+        et.setHintTextColor(p.textTertiary);
+        et.setTextSize(14f);
+        et.setTypeface(UiKit.SANS);
+        et.setBackground(UiKit.roundRectStroke(ctx, p.bg, p.stroke, 1f, 10f));
+        et.setMinimumHeight(UiKit.dp(ctx, 40));
+        et.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 6), UiKit.dp(ctx, 10), UiKit.dp(ctx, 6));
+        return et;
+    }
+
+    private static void applyLiveWindowSize(Activity act, UiKit.StyledDialog picker, Dialog parentDialog,
+                                            int winId, String spec) {
+        WaylandServer.setLiveWindowSize(winId, spec);
+        if (picker != null) picker.dismiss();
+        if (parentDialog != null && parentDialog.isShowing()) parentDialog.dismiss();
+        if (!WaylandServer.bringToFront(act, winId)) {
+            Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
+        }
     }
 
     private static void showTerminalMenu(Activity act, Dialog dialog, View anchor,

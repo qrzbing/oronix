@@ -44,6 +44,7 @@ final class WaylandServer {
     private static final String TAG = "OronixWL";
     private static final String BAL_CHANNEL_ID = "oronix_wl_win";
     private static final int BAL_NOTIF_BASE = 2000;
+    private static final int WIN_FLAG_UNMAXIMIZED = 1;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final SparseArray<WindowEntry> WINDOWS = new SparseArray<>();
     private static final SparseArray<Integer> POPUP_WIN = new SparseArray<>();
@@ -73,11 +74,14 @@ final class WaylandServer {
         final boolean closeRequested;
         final long lastActiveSeq;
         final Bitmap icon;
+        final String windowSize;
+        final int clientW;
+        final int clientH;
 
         WindowSnapshot(int winId, String title, String appId, String appKey, String instanceId,
                        int parentWinId, int clientPid, int clientPgid, int clientSid, boolean isX11,
                        boolean hasActivity, boolean pendingBal, boolean closeRequested,
-                       long lastActiveSeq, Bitmap icon) {
+                       long lastActiveSeq, Bitmap icon, String windowSize, int clientW, int clientH) {
             this.winId = winId;
             this.title = title != null ? title : "";
             this.appId = appId != null ? appId : "";
@@ -93,6 +97,9 @@ final class WaylandServer {
             this.closeRequested = closeRequested;
             this.lastActiveSeq = lastActiveSeq;
             this.icon = icon;
+            this.windowSize = windowSize != null ? windowSize : "";
+            this.clientW = clientW;
+            this.clientH = clientH;
         }
     }
 
@@ -160,10 +167,15 @@ final class WaylandServer {
         String appId;
         String title;
         int scale120;           /* 0 = system density */
+        int appScale120;        /* explicit per-app scale from AppOverride; 0 = inherited */
         String orientation = "";
         String imeMode = "";    /* "" = inherit global | resize | overlay */
         boolean disableAutoIme;
         String backMode = "";   /* "" = inherit global | esc | nav_back | background | double_close | ignore */
+        String windowSize = ""; /* resolved from AppOverride / parent / sibling */
+        String liveWindowSize;  /* non-null when overridden live from RunningTasksDialog */
+        int clientW;
+        int clientH;
         int parentWinId;
         long lastActiveSeq;
         WaylandActivity activity;
@@ -279,7 +291,8 @@ final class WaylandServer {
             boolean hasAct = e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed();
             out.add(new WindowSnapshot(e.winId, e.title, e.appId, e.appKey, instId,
                 e.parentWinId, e.clientPid, e.clientPgid, e.clientSid, e.isX11,
-                hasAct, e.pendingBal, e.closeRequested, e.lastActiveSeq, e.icon));
+                hasAct, e.pendingBal, e.closeRequested, e.lastActiveSeq, e.icon,
+                effectiveWindowSize(e), e.clientW, e.clientH));
         }
         out.sort((a, b) -> {
             int cmp = Long.compare(b.lastActiveSeq, a.lastActiveSeq);
@@ -610,12 +623,45 @@ final class WaylandServer {
         }
     }
 
-    static void attachSurface(int winId, Surface surface, int w, int h, float density) {
+    private static String effectiveWindowSize(WindowEntry e) {
+        if (e == null) return "";
+        return e.liveWindowSize != null ? e.liveWindowSize : (e.windowSize != null ? e.windowSize : "");
+    }
+
+    static String effectiveWindowSize(int winId) {
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        return effectiveWindowSize(e);
+    }
+
+    static int windowClientWidth(int winId) {
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        return e != null ? e.clientW : 0;
+    }
+
+    static int windowClientHeight(int winId) {
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        return e != null ? e.clientH : 0;
+    }
+
+    static void setLiveWindowSize(int winId, String spec) {
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        if (e == null) return;
+        e.liveWindowSize = DesktopLogic.normalizeWindowSize(spec);
+        applyWindowDisplay(e);
+        notifyWindowChanged(winId);
+    }
+
+    static void attachSurface(int winId, Surface surface, int dispW, int dispH,
+                              int virtW, int virtH, boolean unmaximized, float density) {
         WindowEntry e = WINDOWS.get(winId);
-        /* shortcut: wl_output.scale stays at g_disp_scale120; non-fractional clients (e.g. GTK3) may render at device scale and downscale, add per-client output scale if needed. */
-        int s120 = (e != null && e.scale120 > 0) ? e.scale120
+        String effWinSize = effectiveWindowSize(e);
+        boolean isLive = e != null && e.liveWindowSize != null;
+        int appExplicitS120 = e != null ? e.appScale120 : 0;
+        int fallbackS120 = (e != null && e.scale120 > 0) ? e.scale120
             : (density > 0f ? scale120FromDensity(density) : dispScale120);
-        nativeAttachSurface(winId, surface, w, h, s120);
+        int s120 = DesktopLogic.effectiveViewportScale120(effWinSize, appExplicitS120, fallbackS120, isLive);
+        nativeAttachSurface(winId, surface, dispW, dispH, virtW, virtH, s120,
+            unmaximized ? WIN_FLAG_UNMAXIMIZED : 0);
     }
 
     static void applyOrientation(Activity act, String orient, boolean allowReset) {
@@ -632,8 +678,7 @@ final class WaylandServer {
         WaylandActivity act = e != null ? e.activity : null;
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
         applyOrientation(act, e.orientation, true);
-        act.applyDisplaySettings();
-        act.reattachSurface();
+        act.applyDisplaySettings(true);
     }
 
     private static WindowEntry findRootParent(WindowEntry e) {
@@ -649,49 +694,60 @@ final class WaylandServer {
     private static boolean resolveWindowDisplay(WindowEntry e) {
         Context ctx = appCtx;
         int oldS = e.scale120;
+        int oldAppS = e.appScale120;
         String oldO = e.orientation;
         String oldI = e.imeMode;
         boolean oldNoAuto = e.disableAutoIme;
+        String oldWs = e.windowSize;
         if (ctx != null && !e.instanceId.isEmpty() && !e.appKey.isEmpty()) {
             Instance inst = InstanceStore.find(ctx, e.instanceId);
             if (inst != null) {
                 e.scale120 = inst.effectiveAppScale120(e.appKey);
+                e.appScale120 = inst.explicitAppScale120(e.appKey);
                 e.orientation = inst.effectiveAppOrientation(e.appKey);
                 e.imeMode = inst.effectiveAppImeModeOverride(e.appKey);
                 e.disableAutoIme = inst.isAppAutoImeDisabled(e.appKey);
                 e.backMode = inst.effectiveAppBackModeOverride(e.appKey);
-                return e.scale120 != oldS || !e.orientation.equals(oldO)
-                    || !e.imeMode.equals(oldI) || e.disableAutoIme != oldNoAuto;
+                e.windowSize = inst.effectiveAppWindowSize(e.appKey);
+                return e.scale120 != oldS || e.appScale120 != oldAppS || !e.orientation.equals(oldO)
+                    || !e.imeMode.equals(oldI) || e.disableAutoIme != oldNoAuto
+                    || !e.windowSize.equals(oldWs);
             }
         }
         int s = oldS;
+        int appS = oldAppS;
         String o = oldO;
         String im = oldI;
         boolean noAuto = oldNoAuto;
         String bm = e.backMode;
-        if (e.parentWinId > 0 && (s == 0 || o.isEmpty() || im.isEmpty() || !noAuto || bm.isEmpty())) {
+        String ws = oldWs;
+        if (e.parentWinId > 0 && (s == 0 || appS == 0 || o.isEmpty() || im.isEmpty() || !noAuto || bm.isEmpty() || ws.isEmpty())) {
             WindowEntry p = WINDOWS.get(e.parentWinId);
             if (p != null) {
                 if (s == 0) s = p.scale120;
+                if (appS == 0) appS = p.appScale120;
                 if (o.isEmpty()) o = p.orientation;
                 if (im.isEmpty()) im = p.imeMode;
                 if (!noAuto && p.disableAutoIme) noAuto = true;
                 if (bm.isEmpty()) bm = p.backMode;
+                if (ws.isEmpty()) ws = p.windowSize;
             }
         }
-        if (!e.appId.isEmpty() && (s == 0 || o.isEmpty() || im.isEmpty() || !noAuto || bm.isEmpty())) {
+        if (!e.appId.isEmpty() && (s == 0 || appS == 0 || o.isEmpty() || im.isEmpty() || !noAuto || bm.isEmpty() || ws.isEmpty())) {
             for (int i = 0; i < WINDOWS.size(); i++) {
                 WindowEntry other = WINDOWS.valueAt(i);
                 if (other == e || other.appId.isEmpty() || !other.appId.equalsIgnoreCase(e.appId)) continue;
                 if (!e.instanceId.isEmpty() && !other.instanceId.isEmpty() && !e.instanceId.equals(other.instanceId)) continue;
                 if (s == 0 && other.scale120 > 0) s = other.scale120;
+                if (appS == 0 && other.appScale120 > 0) appS = other.appScale120;
                 if (o.isEmpty() && !other.orientation.isEmpty()) o = other.orientation;
                 if (im.isEmpty() && !other.imeMode.isEmpty()) im = other.imeMode;
                 if (!noAuto && other.disableAutoIme) noAuto = true;
                 if (bm.isEmpty() && !other.backMode.isEmpty()) bm = other.backMode;
+                if (ws.isEmpty() && !other.windowSize.isEmpty()) ws = other.windowSize;
             }
         }
-        if (ctx != null && (s == 0 || o.isEmpty() || im.isEmpty() || !noAuto || bm.isEmpty())) {
+        if (ctx != null && (s == 0 || appS == 0 || o.isEmpty() || im.isEmpty() || !noAuto || bm.isEmpty() || ws.isEmpty())) {
             String effInst = effectiveInstanceId(e);
             String targetInst = !effInst.isEmpty() ? effInst : LinuxService.soleRunningInstanceId();
             Instance inst = !targetInst.isEmpty() ? InstanceStore.find(ctx, targetInst) : null;
@@ -707,10 +763,12 @@ final class WaylandServer {
                         Instance.AppOverride ov = inst.appOverrides.get(bestKey);
                         if (ov != null) {
                             if (s == 0 && ov.scale120 > 0) s = ov.scale120;
+                            if (appS == 0 && ov.scale120 > 0) appS = ov.scale120;
                             if (o.isEmpty() && !ov.orientation.isEmpty()) o = ov.orientation;
                             if (im.isEmpty() && !ov.imeMode.isEmpty()) im = ov.imeMode;
                             if (!noAuto && ov.disableAutoIme) noAuto = true;
                             if (bm.isEmpty() && !ov.backMode.isEmpty()) bm = ov.backMode;
+                            if (ws.isEmpty() && !ov.windowSize.isEmpty()) ws = DesktopLogic.normalizeWindowSize(ov.windowSize);
                         }
                     }
                 }
@@ -718,12 +776,15 @@ final class WaylandServer {
             }
         }
         e.scale120 = s;
+        e.appScale120 = appS;
         e.orientation = o;
         e.imeMode = im;
         e.disableAutoIme = noAuto;
         e.backMode = bm;
-        return e.scale120 != oldS || !e.orientation.equals(oldO)
-            || !e.imeMode.equals(oldI) || e.disableAutoIme != oldNoAuto;
+        e.windowSize = ws;
+        return e.scale120 != oldS || e.appScale120 != oldAppS || !e.orientation.equals(oldO)
+            || !e.imeMode.equals(oldI) || e.disableAutoIme != oldNoAuto
+            || !e.windowSize.equals(oldWs);
     }
 
     static void refreshAppOverrides(Instance inst) {
@@ -733,9 +794,11 @@ final class WaylandServer {
             int n = WINDOWS.size();
             WindowEntry[] targets = new WindowEntry[n];
             int[] prevS = new int[n];
+            int[] prevAppS = new int[n];
             String[] prevO = new String[n];
             String[] prevI = new String[n];
             boolean[] prevNoAuto = new boolean[n];
+            String[] prevWs = new String[n];
             int count = 0;
             for (int i = 0; i < n; i++) {
                 WindowEntry e = WINDOWS.valueAt(i);
@@ -744,14 +807,18 @@ final class WaylandServer {
                 if (!inst.id.equals(ownerInst) && !(ownerInst.isEmpty() && inst.id.equals(sole))) continue;
                 targets[count] = e;
                 prevS[count] = e.scale120;
+                prevAppS[count] = e.appScale120;
                 prevO[count] = e.orientation;
                 prevI[count] = e.imeMode;
                 prevNoAuto[count] = e.disableAutoIme;
+                prevWs[count] = e.windowSize;
                 e.scale120 = 0;
+                e.appScale120 = 0;
                 e.orientation = "";
                 e.imeMode = "";
                 e.disableAutoIme = false;
                 e.backMode = "";
+                e.windowSize = "";
                 count++;
             }
             for (int pass = 0; pass < 3; pass++) {
@@ -766,9 +833,11 @@ final class WaylandServer {
             }
             for (int i = 0; i < count; i++) {
                 WindowEntry e = targets[i];
-                if (e.scale120 != prevS[i] || !e.orientation.equals(prevO[i])
-                        || !e.imeMode.equals(prevI[i]) || e.disableAutoIme != prevNoAuto[i]) {
+                boolean wsChanged = !e.windowSize.equals(prevWs[i]);
+                if (e.scale120 != prevS[i] || e.appScale120 != prevAppS[i] || !e.orientation.equals(prevO[i])
+                        || !e.imeMode.equals(prevI[i]) || e.disableAutoIme != prevNoAuto[i] || wsChanged) {
                     applyWindowDisplay(e);
+                    if (wsChanged) notifyWindowChanged(e.winId);
                 }
             }
         });
@@ -1338,17 +1407,22 @@ final class WaylandServer {
             e.appId = appId != null ? appId : "";
             if (e.appKey.isEmpty() && e.parentWinId <= 0) {
                 int prevS = e.scale120;
+                int prevAppS = e.appScale120;
                 String prevO = e.orientation;
                 String prevI = e.imeMode;
                 boolean prevNoAuto = e.disableAutoIme;
+                String prevWs = e.windowSize;
                 e.scale120 = 0;
+                e.appScale120 = 0;
                 e.orientation = "";
                 e.imeMode = "";
                 e.disableAutoIme = false;
                 e.backMode = "";
+                e.windowSize = "";
                 resolveWindowDisplay(e);
-                if (e.scale120 != prevS || !e.orientation.equals(prevO)
-                        || !e.imeMode.equals(prevI) || e.disableAutoIme != prevNoAuto) {
+                if (e.scale120 != prevS || e.appScale120 != prevAppS || !e.orientation.equals(prevO)
+                        || !e.imeMode.equals(prevI) || e.disableAutoIme != prevNoAuto
+                        || !e.windowSize.equals(prevWs)) {
                     applyWindowDisplay(e);
                 }
             }
@@ -1379,16 +1453,20 @@ final class WaylandServer {
                 WindowEntry p = WINDOWS.get(e.parentWinId);
                 if (p != null) {
                     int ns = p.scale120 > 0 ? p.scale120 : e.scale120;
+                    int nas = p.appScale120 > 0 ? p.appScale120 : e.appScale120;
                     String no = !p.orientation.isEmpty() ? p.orientation : e.orientation;
                     String ni = !p.imeMode.isEmpty() ? p.imeMode : e.imeMode;
                     boolean nna = p.disableAutoIme || e.disableAutoIme;
+                    String nws = !p.windowSize.isEmpty() ? p.windowSize : e.windowSize;
                     if (e.backMode.isEmpty() && !p.backMode.isEmpty()) e.backMode = p.backMode;
-                    if (ns != e.scale120 || !no.equals(e.orientation)
-                            || !ni.equals(e.imeMode) || nna != e.disableAutoIme) {
+                    if (ns != e.scale120 || nas != e.appScale120 || !no.equals(e.orientation)
+                            || !ni.equals(e.imeMode) || nna != e.disableAutoIme || !nws.equals(e.windowSize)) {
                         e.scale120 = ns;
+                        e.appScale120 = nas;
                         e.orientation = no;
                         e.imeMode = ni;
                         e.disableAutoIme = nna;
+                        e.windowSize = nws;
                         applyWindowDisplay(e);
                     }
                 }
@@ -1404,6 +1482,22 @@ final class WaylandServer {
                         }
                     }
                 }
+            }
+            notifyWindowChanged(winId);
+        });
+    }
+
+    static void onWindowClientSize(int winId, int w, int h) {
+        MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e == null) return;
+            int cw = Math.max(0, w);
+            int ch = Math.max(0, h);
+            if (e.clientW == cw && e.clientH == ch) return;
+            e.clientW = cw;
+            e.clientH = ch;
+            if (e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed()) {
+                e.activity.onClientSizeChanged(cw, ch);
             }
             notifyWindowChanged(winId);
         });
@@ -1520,7 +1614,9 @@ final class WaylandServer {
     private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH,
                                               int scale120, int refreshMhz, String customTurnipPath);
     private static native void nativeStop();
-    private static native boolean nativeAttachSurface(int winId, Surface surface, int w, int h, int scale120);
+    private static native boolean nativeAttachSurface(
+        int winId, Surface surface, int dispW, int dispH,
+        int virtW, int virtH, int scale120, int flags);
     private static native void nativeDetachSurface(int winId);
     private static native boolean nativeAttachPopupSurface(int popupId, Surface surface, int w, int h);
     private static native void nativeDetachPopupSurface(int popupId);

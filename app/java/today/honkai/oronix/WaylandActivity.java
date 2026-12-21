@@ -432,6 +432,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private boolean hasBeenResumed = false;
     private boolean handoffPending = false;
     private boolean vsyncScheduled = false;
+    private DesktopLogic.ViewportLayout curViewportLayout;
+    private boolean pendingViewportReattach = false;
+    private int lastAvailW = 0, lastAvailH = 0;
     private int lastButtonState = 0;
     private boolean imeEnabled = false;
     private boolean imeManual = false;
@@ -538,6 +541,25 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private final Runnable flushPopupRaisesTask = this::flushPopupRaises;
     private final Runnable imeDisableTask = this::commitImeDisable;
     private final Runnable imeShowVerifyTask = this::verifyImeShown;
+    private final Runnable viewportReattachTask = this::runViewportReattach;
+    private final Choreographer.FrameCallback viewportReattachFrameCb = frameTimeNanos -> {
+        if (pendingViewportReattach && sv != null && !isFinishing() && !isDestroyed()) {
+            sv.removeCallbacks(viewportReattachTask);
+            sv.post(viewportReattachTask);
+        }
+    };
+
+    private void runViewportReattach() {
+        if (!pendingViewportReattach || isFinishing() || isDestroyed() || sv == null) return;
+        if (sv.isLayoutRequested()) {
+            if (sv.isAttachedToWindow()) {
+                Choreographer.getInstance().postFrameCallback(viewportReattachFrameCb);
+            }
+            return;
+        }
+        pendingViewportReattach = false;
+        reattachSurface();
+    }
 
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         vsyncScheduled = false;
@@ -569,6 +591,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
+        root.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && winId > 0 && popups.size() > 0) {
+                WaylandServer.dismissPopups(winId);
+            }
+            return false;
+        });
         applyWindowChrome(getResources().getConfiguration(), false);
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -600,6 +628,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 }
                 imeWasVisible = imeVis;
                 v.setPadding(left, top, right, bottom);
+                syncViewportLayout(false);
                 updateKbdButtonImeMargin(imeOverlay ? imeInsetBottom : 0);
                 syncManualImeButton();
                 return WindowInsets.CONSUMED;
@@ -616,6 +645,25 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         sv.setOnTouchListener((v, ev) -> handleTouchOrMouse(0, ev));
         sv.setOnGenericMotionListener((v, ev) -> handleGenericMotion(0, ev));
         sv.setOnDragListener((v, ev) -> handleDrag(ev));
+        sv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+            if ((l != ol || t != ot || r != or2 || b != ob) && popups.size() > 0) {
+                int[] loc = new int[2];
+                sv.getLocationInWindow(loc);
+                for (int i = 0; i < popups.size(); i++) {
+                    PopupEntry pe = popups.valueAt(i);
+                    if (pe != null && !pe.closed && pe.pw.isShowing()) {
+                        try { pe.pw.update(loc[0] + pe.x, loc[1] + pe.y, pe.w, pe.h); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+            if (pendingViewportReattach && (r - l) > 0 && (b - t) > 0
+                    && (r - l) == (or2 - ol) && (b - t) == (ob - ot)) {
+                pendingViewportReattach = false;
+                Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
+                sv.removeCallbacks(viewportReattachTask);
+                sv.post(this::reattachSurface);
+            }
+        });
         root.addView(sv, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         dropOverlay = new View(this);
@@ -629,12 +677,22 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         dropOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(dropOverlay, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        syncViewportLayout(false);
         kbdBtn = buildManualImeButton();
         int sz = dp(44);
         FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(sz, sz, Gravity.BOTTOM | Gravity.END);
         klp.setMargins(dp(12), dp(12), dp(12), dp(72));
         root.addView(kbdBtn, klp);
-        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> clampKbdButton(false));
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+            int aw = (r - l) - v.getPaddingLeft() - v.getPaddingRight();
+            int ah = (b - t) - v.getPaddingTop() - v.getPaddingBottom();
+            if (aw > 0 && ah > 0 && (aw != lastAvailW || ah != lastAvailH)) {
+                lastAvailW = aw;
+                lastAvailH = ah;
+                syncViewportLayout(false);
+            }
+            clampKbdButton(false);
+        });
         syncHwX11Ime(getResources().getConfiguration());
         syncManualImeButton();
         setContentView(root);
@@ -738,10 +796,83 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     }
 
     void applyDisplaySettings() {
+        applyDisplaySettings(false);
+    }
+
+    void applyDisplaySettings(boolean reattachIfUnchanged) {
         if (isFinishing() || isDestroyed()) return;
         applyWindowChrome(getResources().getConfiguration(), true);
         if (root != null) root.requestApplyInsets();
+        syncViewportLayout(reattachIfUnchanged);
         syncManualImeButton();
+    }
+
+    void onClientSizeChanged(int w, int h) {
+        if (isFinishing() || isDestroyed() || winId <= 0) return;
+        if (DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(winId)).isClientSize()) {
+            syncViewportLayout(true);
+        }
+    }
+
+    private int[] computeAvailableSize() {
+        if (root != null) {
+            int w = root.getWidth() - root.getPaddingLeft() - root.getPaddingRight();
+            int h = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom();
+            if (w > 0 && h > 0) return new int[]{ w, h };
+        }
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        return new int[]{ dm.widthPixels, dm.heightPixels };
+    }
+
+    private void syncViewportLayout(boolean reattachIfUnchanged) {
+        if (sv == null || isFinishing() || isDestroyed()) return;
+        DesktopLogic.ViewportSpec spec = DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(winId));
+        int clientW = WaylandServer.windowClientWidth(winId);
+        int clientH = WaylandServer.windowClientHeight(winId);
+        int[] avail = computeAvailableSize();
+        if (root != null && root.getWidth() > 0 && root.getHeight() > 0) {
+            lastAvailW = avail[0];
+            lastAvailH = avail[1];
+        }
+        DesktopLogic.ViewportLayout vl = DesktopLogic.computeViewportLayout(spec, avail[0], avail[1], clientW, clientH);
+        curViewportLayout = vl;
+
+        int wantW = vl.fillParent ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, vl.viewW);
+        int wantH = vl.fillParent ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, vl.viewH);
+        int wantGravity = vl.fillParent
+            ? Gravity.CENTER
+            : ((isImeOverlay() && imeInsetBottom > 0)
+                ? (Gravity.TOP | Gravity.CENTER_HORIZONTAL)
+                : Gravity.CENTER);
+
+        boolean sizeChanged = applyViewportLayoutParams(sv, wantW, wantH, wantGravity);
+        if (dropOverlay != null) applyViewportLayoutParams(dropOverlay, wantW, wantH, wantGravity);
+
+        Surface s = sv.getHolder().getSurface();
+        boolean hasValidSurface = winId > 0 && s != null && s.isValid() && sv.getWidth() > 0 && sv.getHeight() > 0;
+        if ((sizeChanged || pendingViewportReattach) && hasValidSurface) {
+            pendingViewportReattach = true;
+            Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
+            Choreographer.getInstance().postFrameCallback(viewportReattachFrameCb);
+        } else if (reattachIfUnchanged && hasValidSurface) {
+            reattachSurface();
+        }
+    }
+
+    private static boolean applyViewportLayoutParams(View v, int w, int h, int gravity) {
+        ViewGroup.LayoutParams raw = v.getLayoutParams();
+        FrameLayout.LayoutParams lp = (raw instanceof FrameLayout.LayoutParams)
+            ? (FrameLayout.LayoutParams) raw
+            : new FrameLayout.LayoutParams(w, h, gravity);
+        boolean sizeChanged = !(raw instanceof FrameLayout.LayoutParams) || lp.width != w || lp.height != h;
+        boolean gravChanged = !(raw instanceof FrameLayout.LayoutParams) || lp.gravity != gravity;
+        if (sizeChanged || gravChanged) {
+            lp.width = w;
+            lp.height = h;
+            lp.gravity = gravity;
+            v.setLayoutParams(lp);
+        }
+        return sizeChanged;
     }
 
     @SuppressWarnings("deprecation")
@@ -863,7 +994,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         cancelStylus(now);
         clearPendingPopupRaises();
         cancelPendingImeDisable();
-        if (sv != null) sv.removeCallbacks(imeShowVerifyTask);
+        pendingViewportReattach = false;
+        Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
+        if (sv != null) {
+            sv.removeCallbacks(imeShowVerifyTask);
+            sv.removeCallbacks(viewportReattachTask);
+        }
         activePopupGesture = 0;
         for (int i = 0; i < popups.size(); i++) {
             PopupEntry pe = popups.valueAt(i);
@@ -931,6 +1067,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        pendingViewportReattach = false;
+        Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
+        if (sv != null) sv.removeCallbacks(viewportReattachTask);
         if (winId > 0 && width > 0 && height > 0) {
             Surface s = holder.getSurface();
             float hz = WaylandServer.targetRefreshHz();
@@ -943,18 +1082,42 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 }
             }
             if (hasWindowFocus()) WaylandServer.syncClipboardFromAndroid(this);
-            float density = getResources().getDisplayMetrics().density;
-            WaylandServer.attachSurface(winId, s, width, height, density);
+            attachSurfaceForSize(s, width, height);
         }
     }
 
     void reattachSurface() {
         Surface s = sv != null ? sv.getHolder().getSurface() : null;
-        if (winId > 0 && s != null && s.isValid() && sv.getWidth() > 0 && sv.getHeight() > 0) WaylandServer.attachSurface(winId, s, sv.getWidth(), sv.getHeight(), getResources().getDisplayMetrics().density);
+        if (sv != null) attachSurfaceForSize(s, sv.getWidth(), sv.getHeight());
+    }
+
+    private void attachSurfaceForSize(Surface s, int width, int height) {
+        if (winId <= 0 || s == null || !s.isValid() || width <= 0 || height <= 0) return;
+        DesktopLogic.ViewportSpec spec = DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(winId));
+        int clientW = WaylandServer.windowClientWidth(winId);
+        int clientH = WaylandServer.windowClientHeight(winId);
+        int[] avail = computeAvailableSize();
+        curViewportLayout = DesktopLogic.computeViewportLayout(spec, avail[0], avail[1], clientW, clientH);
+        int virtW, virtH;
+        if (spec.isFullscreen()) {
+            virtW = 0;
+            virtH = 0;
+        } else if (spec.mode == DesktopLogic.ViewportSpec.MODE_FIXED && !spec.aspectFit) {
+            virtW = width;
+            virtH = height;
+        } else {
+            virtW = curViewportLayout.virtW;
+            virtH = curViewportLayout.virtH;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        WaylandServer.attachSurface(winId, s, width, height, virtW, virtH, curViewportLayout.unmaximized, density);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        pendingViewportReattach = false;
+        Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
+        if (sv != null) sv.removeCallbacks(viewportReattachTask);
         int t = (int) SystemClock.uptimeMillis();
         cancelEmuTouch(t);
         cancelStylus(t);

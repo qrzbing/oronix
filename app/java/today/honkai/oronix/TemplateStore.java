@@ -440,6 +440,7 @@ final class TemplateStore {
         dst.imeMode = DesktopLogic.normalizeImeModeOverride(src.imeMode);
         dst.disableAutoIme = src.disableAutoIme;
         dst.backMode = DesktopLogic.normalizeBackModeOverride(src.backMode);
+        dst.windowSize = DesktopLogic.normalizeWindowSize(src.windowSize);
         dst.recipe = DesktopLogic.normalizeRecipeOverride(src.recipe);
         dst.hidden = src.hidden;
         return dst;
@@ -456,6 +457,7 @@ final class TemplateStore {
         dst.imeMode = DesktopLogic.normalizeImeModeOverride(src.imeMode);
         dst.disableAutoIme = src.disableAutoIme;
         dst.backMode = DesktopLogic.normalizeBackModeOverride(src.backMode);
+        dst.windowSize = DesktopLogic.normalizeWindowSize(src.windowSize);
         dst.recipe = DesktopLogic.normalizeRecipeOverride(src.recipe);
         dst.hidden = src.hidden;
         return dst;

@@ -70,6 +70,7 @@ public final class TemplateLogicTest {
         ov.imeMode = DesktopLogic.IME_MODE_OVERLAY;
         ov.disableAutoIme = true;
         ov.backMode = DesktopLogic.BACK_MODE_DOUBLE_CLOSE;
+        ov.windowSize = "1280x720@fit";
         ov.recipe = DesktopLogic.RECIPE_KEY_ELECTRON;
         ov.compatGlycin = Boolean.TRUE;
         full.appOverrides.put("code.desktop", ov);
@@ -94,7 +95,22 @@ public final class TemplateLogicTest {
             && Boolean.FALSE.equals(parsed.compatGlycin) && parsed.scale120 == 240, "instance settings round-trip");
         check(parsed.appOverrides.size() == 1 && "--scale=2".equals(parsed.appOverrides.get("code.desktop").extraArgs)
             && parsed.appOverrides.get("code.desktop").disableAutoIme
+            && "1280x720@fit".equals(parsed.appOverrides.get("code.desktop").windowSize)
             && parsed.customApps.size() == 1 && parsed.customApps.get(0).terminal, "appOverrides & customApps round-trip");
+
+        /* windowSize-only AppOverride is non-empty, copies cleanly, and normalizes on JSON parse */
+        TemplateLogic.TemplateAppOverride wsOnly = new TemplateLogic.TemplateAppOverride();
+        check(wsOnly.isEmpty(), "fresh override is empty");
+        wsOnly.windowSize = "800\u00d7600";
+        check(!wsOnly.isEmpty() && "800x600".equals(wsOnly.copy().windowSize), "windowSize-only override non-empty and normalizes on copy");
+        TemplateLogic.TemplateSpec wsParsed = TemplateLogic.parseTemplateJson(
+            "{\"schemaVersion\":1,\"name\":\"WS\",\"packages\":[],\"appOverrides\":{"
+            + "\"a.desktop\":{\"windowSize\":\"800\u00d7600@FIT\"},"
+            + "\"b.desktop\":{\"windowSize\":\"invalid\"}}}");
+        check(wsParsed.appOverrides.size() == 1
+            && "800x600@fit".equals(wsParsed.appOverrides.get("a.desktop").windowSize)
+            && !wsParsed.appOverrides.containsKey("b.desktop"),
+            "windowSize normalized on parse and invalid-only override dropped");
 
         /* Unknown/disallowed fields ignored; local path sources rejected; unsupported schemaVersion rejected */
         String hostile = "{\n"
