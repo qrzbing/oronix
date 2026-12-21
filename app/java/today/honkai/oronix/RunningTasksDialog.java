@@ -542,10 +542,10 @@ final class RunningTasksDialog {
 
     private static Bitmap loadCachedAppIcon(Context ctx, String instId, String appKey) {
         if (instId == null || instId.isEmpty() || appKey == null || appKey.isEmpty()) return null;
+        AppCatalog.LinuxApp app = AppCatalog.findCachedApp(instId, appKey);
+        if (app == null) return null;
         Instance inst = InstanceStore.find(ctx, instId);
-        if (inst == null) return null;
-        AppCatalog.LinuxApp app = AppCatalog.findApp(inst, appKey);
-        return app != null ? AppCatalog.getCachedIcon(ctx, inst, app) : null;
+        return inst != null ? AppCatalog.getCachedIcon(ctx, inst, app) : null;
     }
 
     private static String resolveInstName(Map<String, String> instNames, String instId) {

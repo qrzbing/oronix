@@ -847,7 +847,9 @@ public final class LinuxService extends Service {
                 return sess.termServer.pageUrl();
             }
             try {
-                if (sess.termServer != null) { sess.termServer.close(); sess.termServer = null; }
+                TermServer prevTs = sess.termServer;
+                sess.termServer = null;
+                if (prevTs != null) prevTs.close();
                 if (sess.ptyPid > 0) { PtyBridge.killGroup(sess.ptyPid, true); sess.ptyPid = -1; }
                 if (sess.ptyFd >= 0) { PtyBridge.closeFd(sess.ptyFd); sess.ptyFd = -1; }
 
@@ -859,19 +861,22 @@ public final class LinuxService extends Service {
                 sess.ptyPid = res[1];
                 TermServer ts = new TermServer(getAssets(), sess.ptyFd);
                 ts.setOnExit(() -> {
+                    int pid = -1;
+                    int fd = -1;
                     boolean changed = false;
                     synchronized (sess.termLock) {
                         if (sess.termServer == ts) {
-                            ts.close();
                             sess.termServer = null;
-                            int pid = sess.ptyPid; sess.ptyPid = -1;
-                            if (pid > 0) PtyBridge.waitPid(pid);
-                            int fd = sess.ptyFd; sess.ptyFd = -1;
-                            if (fd >= 0) PtyBridge.closeFd(fd);
+                            pid = sess.ptyPid; sess.ptyPid = -1;
+                            fd = sess.ptyFd; sess.ptyFd = -1;
                             changed = true;
                         }
                     }
-                    if (changed) notifyStateChanged();
+                    if (!changed) return;
+                    ts.close();
+                    if (pid > 0) PtyBridge.waitPid(pid);
+                    if (fd >= 0) PtyBridge.closeFd(fd);
+                    notifyStateChanged();
                 });
                 sess.termServer = ts;
                 AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "已打开终端会话 (pid=" + sess.ptyPid + ")");

@@ -1373,14 +1373,15 @@ final class WaylandServer {
                     }
                 }
             }
-            if (e.parentWinId <= 0 || !isLiftEligible(e)) return;
-            Activity fg = foregroundRef.get();
-            if (fg instanceof WaylandActivity && e.activity != fg) {
-                for (int i = 0; i < WINDOWS.size(); i++) {
-                    WindowEntry cur = WINDOWS.valueAt(i);
-                    if (cur.activity == fg && isAncestor(cur.winId, e)) {
-                        maybeLiftChild(fg, cur, false);
-                        break;
+            if (e.parentWinId > 0 && isLiftEligible(e)) {
+                Activity fg = foregroundRef.get();
+                if (fg instanceof WaylandActivity && e.activity != fg) {
+                    for (int i = 0; i < WINDOWS.size(); i++) {
+                        WindowEntry cur = WINDOWS.valueAt(i);
+                        if (cur.activity == fg && isAncestor(cur.winId, e)) {
+                            maybeLiftChild(fg, cur, false);
+                            break;
+                        }
                     }
                 }
             }

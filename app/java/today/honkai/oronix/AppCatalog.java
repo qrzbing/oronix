@@ -289,6 +289,18 @@ final class AppCatalog {
         synchronized (SCAN_CACHE) { return SCAN_CACHE.containsKey(instanceId); }
     }
 
+    static LinuxApp findCachedApp(String instId, String appKey) {
+        if (instId == null || instId.isEmpty() || appKey == null || appKey.isEmpty()) return null;
+        synchronized (SCAN_CACHE) {
+            List<LinuxApp> cached = SCAN_CACHE.get(instId);
+            if (cached == null) return null;
+            for (LinuxApp a : cached) {
+                if (appKey.equals(a.key)) return a;
+            }
+        }
+        return null;
+    }
+
     static LinuxApp findApp(Instance inst, String appKey) {
         if (inst == null || appKey == null || appKey.isEmpty()) return null;
         for (LinuxApp a : scan(inst, false)) {
