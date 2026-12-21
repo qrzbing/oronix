@@ -1289,6 +1289,35 @@ final class Distro {
         if (r.exitCode != 0) throw new IOException("安装 brotli 失败: " + NixStoreLogic.extractError(r.exitCode, r.output));
     }
 
+    static boolean hasOpensshClient(Instance inst) {
+        if (inst == null) return false;
+        File rf = inst.rootfsDir();
+        if (!rf.isDirectory()) return false;
+        String[] cands = {
+            "/usr/bin/ssh",
+            "/bin/ssh",
+            inst.effectiveHome() + "/.nix-profile/bin/ssh",
+            "/root/.nix-profile/bin/ssh",
+            RUNTIME_STATE + "/bin/ssh",
+            "/nix/var/nix/profiles/default/bin/ssh"
+        };
+        for (String p : cands) {
+            File f = AppCatalog.resolveGuestPath(rf, p);
+            if (f != null && f.isFile()) return true;
+        }
+        return false;
+    }
+
+    static void ensureOpensshClient(Context ctx, Instance inst, Consumer<String> onLine) throws IOException {
+        if (hasOpensshClient(inst)) return;
+        File rootfs = inst.rootfsDir();
+        CmdResult r = runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
+            "apk update && apk add --no-cache openssh-client-default", 64 * 1024, null, onLine);
+        if (r.exitCode != 0) {
+            throw new IOException("安装 OpenSSH 客户端失败: " + NixStoreLogic.extractError(r.exitCode, r.output));
+        }
+    }
+
     static void installRuntimeBase(Context ctx, Instance inst, InstallListener listener) throws IOException {
         synchronized (NIX_LOCK) {
             ensureSharedNix(ctx);
@@ -1352,6 +1381,11 @@ final class Distro {
     }
 
     static Instance createInstance(Context ctx, String customName, String customUsername, InstallListener listener) throws IOException {
+        return createInstance(ctx, customName, customUsername, null, listener);
+    }
+
+    static Instance createInstance(Context ctx, String customName, String customUsername,
+                                   List<String> sshKeyIds, InstallListener listener) throws IOException {
         ensureSharedNix(ctx);
         File tar = ensureBootstrapTar(ctx, false, listener);
         String name = (customName != null && !customName.trim().isEmpty()) ? customName.trim() : "Nix";
@@ -1370,6 +1404,13 @@ final class Distro {
         inst.shell = "/bin/bash";
         inst.username = user;
         inst.fakeRoot = user.isEmpty();
+        if (sshKeyIds != null) {
+            for (String kid : sshKeyIds) {
+                if (kid != null && !kid.isEmpty() && !inst.sshKeyIds.contains(kid)) {
+                    inst.sshKeyIds.add(kid);
+                }
+            }
+        }
 
         try {
             extractInto(ctx, tar, inst, listener);
@@ -1382,6 +1423,13 @@ final class Distro {
             android.util.Log.w("Oronix.Distro", "Username conflicts with system account, falling back to root: " + inst.username);
             inst.username = "";
             inst.fakeRoot = true;
+        }
+        if (!inst.sshKeyIds.isEmpty()) {
+            try {
+                SshKeyStore.syncInstanceSshKeys(ctx, inst);
+            } catch (IOException e) {
+                android.util.Log.w("Oronix.Distro", "Failed to sync SSH keys on create: " + e.getMessage());
+            }
         }
         InstanceStore.upsert(ctx, inst);
         try {
@@ -1402,6 +1450,13 @@ final class Distro {
         deleteRecursive(rootfs);
         rootfs.mkdirs();
         extractInto(ctx, tar, inst, listener);
+        if (!inst.sshKeyIds.isEmpty()) {
+            try {
+                SshKeyStore.syncInstanceSshKeys(ctx, inst);
+            } catch (IOException e) {
+                android.util.Log.w("Oronix.Distro", "Failed to sync SSH keys on reinstall: " + e.getMessage());
+            }
+        }
         inst.cachedAppCount = -1;
         inst.cachedSizeBytes = -1;
         InstanceStore.upsert(ctx, inst);
@@ -1435,7 +1490,7 @@ final class Distro {
 
         listener.onStage("正在安装 Nix 引导环境...", 94);
         runGuestCmd(ctx, rootfs, inst.effectiveProxy(ctx),
-            "apk update && apk add --no-cache nix ca-certificates bash git coreutils xz tar brotli && update-ca-certificates",
+            "apk update && apk add --no-cache nix ca-certificates bash git coreutils xz tar brotli openssh-client-default && update-ca-certificates",
             listener, 94);
         inst.shell = InstanceStore.detectShell(rootfs, "/bin/bash");
         syncRuntimeConfig(ctx, inst);

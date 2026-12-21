@@ -13,12 +13,15 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Dedicated sub-page wizard for creating a new Nix instance. */
 public final class CreateInstanceActivity extends Activity {
     private static final String STATE_NAME = "inst_name";
     private static final String STATE_USE_ROOT = "use_root";
     private static final String STATE_USERNAME = "username";
+    private static final String STATE_SSH_KEYS = "ssh_key_ids";
 
     private UiKit.Palette p;
     private UiKit.SubPage page;
@@ -28,9 +31,11 @@ public final class CreateInstanceActivity extends Activity {
     private LinearLayout usernameBox;
     private UiKit.InputField usernameField;
     private LinearLayout extraSectionsHost;
+    private LinearLayout sshKeysSectionHost;
     private LinearLayout createBtn;
 
     private boolean useRoot;
+    private final ArrayList<String> selectedSshKeyIds = new ArrayList<>();
     private String recommendedTurnip = "";
     private boolean gpuProbeStarted;
     private boolean creating;
@@ -53,6 +58,8 @@ public final class CreateInstanceActivity extends Activity {
             initName = savedInstanceState.getString(STATE_NAME, "");
             useRoot = savedInstanceState.getBoolean(STATE_USE_ROOT, false);
             initUsername = savedInstanceState.getString(STATE_USERNAME, DesktopLogic.DEFAULT_USERNAME);
+            ArrayList<String> savedKeys = savedInstanceState.getStringArrayList(STATE_SSH_KEYS);
+            if (savedKeys != null) selectedSshKeyIds.addAll(savedKeys);
         }
 
         page = UiKit.subPageScaffold(this, p, "新建实例", "创建基于 Nix 的免 Root Linux 运行环境（共享 /nix 存储）", false);
@@ -113,6 +120,9 @@ public final class CreateInstanceActivity extends Activity {
          * ======================================================================== */
         extraSectionsHost = new LinearLayout(this);
         extraSectionsHost.setOrientation(LinearLayout.VERTICAL);
+        sshKeysSectionHost = new LinearLayout(this);
+        sshKeysSectionHost.setOrientation(LinearLayout.VERTICAL);
+        extraSectionsHost.addView(sshKeysSectionHost, UiKit.lpMatchWrap(this, 0, 0));
         page.col.addView(extraSectionsHost, UiKit.lpMatchWrap(this, 0, 0));
 
         /* Sticky bottom CTA bar */
@@ -126,6 +136,7 @@ public final class CreateInstanceActivity extends Activity {
 
         syncRecommendedTurnip(true);
         refreshTurnipGuide();
+        refreshSshKeysSection();
     }
 
     @Override
@@ -134,6 +145,7 @@ public final class CreateInstanceActivity extends Activity {
         if (nameField != null) out.putString(STATE_NAME, nameField.getText());
         out.putBoolean(STATE_USE_ROOT, useRoot);
         if (usernameField != null) out.putString(STATE_USERNAME, usernameField.getText());
+        out.putStringArrayList(STATE_SSH_KEYS, new ArrayList<>(selectedSshKeyIds));
     }
 
     @Override
@@ -146,6 +158,7 @@ public final class CreateInstanceActivity extends Activity {
         WaylandServer.setForeground(this, true);
         syncRecommendedTurnip(false);
         refreshTurnipGuide();
+        refreshSshKeysSection();
     }
 
     @Override
@@ -282,6 +295,76 @@ public final class CreateInstanceActivity extends Activity {
         turnipGuideHost.addView(card, UiKit.lpMatchWrap(this, 6, 0));
     }
 
+    private void refreshSshKeysSection() {
+        if (sshKeysSectionHost == null) return;
+        sshKeysSectionHost.removeAllViews();
+        List<SshKeyStore.SshKeyMeta> keys = SshKeyStore.list(this);
+
+        /* Prune any deleted key IDs from current selection. */
+        selectedSshKeyIds.removeIf(id -> {
+            for (SshKeyStore.SshKeyMeta k : keys) {
+                if (k.id.equals(id)) return false;
+            }
+            return true;
+        });
+
+        String hdr = selectedSshKeyIds.isEmpty()
+            ? "SSH 密钥注入（可选）"
+            : ("SSH 密钥注入 · 已选 " + selectedSshKeyIds.size() + " 把");
+        sshKeysSectionHost.addView(UiKit.sectionHeader(this, p, hdr));
+
+        LinearLayout card = UiKit.groupedCard(this, p);
+        if (keys.isEmpty()) {
+            card.addView(UiKit.settingsRow(this, p, "前往添加密钥",
+                "生成或导入全局 SSH 密钥后，创建时将自动写入 ~/.ssh/ 并维护 config 托管块",
+                UiKit.chevron(this, p),
+                v -> startActivity(new Intent(this, SshKeysActivity.class))));
+            sshKeysSectionHost.addView(card, UiKit.lpMatchWrap(this, 0, 0));
+            return;
+        }
+
+        List<SshKeyLogic.ManagedEntry> selectedManaged = new ArrayList<>();
+        boolean hasUnencryptedSelected = false;
+        for (int i = 0; i < keys.size(); i++) {
+            SshKeyStore.SshKeyMeta k = keys.get(i);
+            boolean sel = selectedSshKeyIds.contains(k.id);
+            if (sel) {
+                selectedManaged.add(new SshKeyLogic.ManagedEntry(k.id, k.hostPattern));
+                if (!k.encrypted) hasUnencryptedSelected = true;
+            }
+            if (i > 0) card.addView(UiKit.hairline(this, p, 18));
+            String sub = SshKeyLogic.algorithmBadge(k.algorithm)
+                + (k.encrypted ? " · 已加密" : " · 无口令")
+                + " · Host " + k.hostPattern;
+            card.addView(UiKit.optionRow(this, p, k.name, sub, sel, () -> {
+                if (selectedSshKeyIds.contains(k.id)) selectedSshKeyIds.remove(k.id);
+                else selectedSshKeyIds.add(k.id);
+                refreshSshKeysSection();
+            }));
+        }
+        card.addView(UiKit.hairline(this, p, 18));
+        card.addView(UiKit.settingsRow(this, p, "管理 SSH 密钥库",
+            "新建、导入或编辑 Host 匹配模式", UiKit.chevron(this, p),
+            v -> startActivity(new Intent(this, SshKeysActivity.class))));
+        sshKeysSectionHost.addView(card, UiKit.lpMatchWrap(this, 0, 0));
+
+        int wildcardCount = SshKeyLogic.countWildcardKeys(selectedManaged);
+        if (wildcardCount > SshKeyLogic.WILDCARD_KEY_WARN_THRESHOLD) {
+            TextView warn = UiKit.text(this,
+                "提示：已选中 " + wildcardCount + " 把匹配 Host * 的密钥，超过 OpenSSH 默认 MaxAuthTries 6 可能导致连接认证失败；建议在密钥管理中指定具体 Host。",
+                12f, p.danger, UiKit.SANS);
+            warn.setPadding(dp(4), dp(8), dp(4), 0);
+            sshKeysSectionHost.addView(warn);
+        }
+        if (hasUnencryptedSelected) {
+            TextView risk = UiKit.text(this,
+                "所选包含无口令密钥，将以 0600 权限写入实例 ~/.ssh/；请勿用于不信任或无沙盒浏览器环境。",
+                11.5f, p.textTertiary, UiKit.SANS);
+            risk.setPadding(dp(4), dp(6), dp(4), 0);
+            sshKeysSectionHost.addView(risk);
+        }
+    }
+
     private void submitCreate() {
         if (creating) return;
         if (!validateUsernameInline(true)) {
@@ -290,6 +373,7 @@ public final class CreateInstanceActivity extends Activity {
         }
         String name = nameField.getTrimmed();
         String user = useRoot ? "" : DesktopLogic.sanitizeUsername(usernameField.getTrimmed());
+        List<String> sshKeyIds = new ArrayList<>(selectedSshKeyIds);
 
         creating = true;
         createBtn.setEnabled(false);
@@ -300,11 +384,11 @@ public final class CreateInstanceActivity extends Activity {
 
         Thread t = new Thread(() -> {
             try {
-                Instance created = Distro.createInstance(getApplicationContext(), name, user,
+                Instance created = Distro.createInstance(getApplicationContext(), name, user, sshKeyIds,
                     (text, pct) -> runOnUiThread(() -> {
                         if (!isFinishing() && !isDestroyed() && pd.isShowing()) pd.update(text, pct);
                     }));
-                /* Phase 2 hook: apply selected template & inject selected SSH keys onto `created` here. */
+                /* Phase 2 hook: apply selected template onto `created` here. */
                 runOnUiThread(() -> {
                     creating = false;
                     if (activeProgress == pd) activeProgress = null;

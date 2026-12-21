@@ -123,6 +123,7 @@ final class Instance {
 
     final Map<String, AppOverride> appOverrides = new LinkedHashMap<>();
     final List<CustomApp> customApps = new ArrayList<>();
+    final List<String> sshKeyIds = new ArrayList<>();
 
     File rootfsDir() {
         return new File(rootfsPath);
@@ -254,6 +255,13 @@ final class Instance {
             for (CustomApp c : customApps) ca.put(c.toJson());
             o.put("customApps", ca);
         }
+        if (!sshKeyIds.isEmpty()) {
+            JSONArray sk = new JSONArray();
+            for (String kid : sshKeyIds) {
+                if (kid != null && !kid.isEmpty()) sk.put(kid);
+            }
+            if (sk.length() > 0) o.put("sshKeyIds", sk);
+        }
         return o;
     }
 
@@ -304,6 +312,13 @@ final class Instance {
                     CustomApp c = CustomApp.fromJson(co);
                     if (!c.key.isEmpty() && !c.exec.isEmpty()) inst.customApps.add(c);
                 }
+            }
+        }
+        JSONArray sk = o.optJSONArray("sshKeyIds");
+        if (sk != null) {
+            for (int i = 0; i < sk.length(); i++) {
+                String kid = sk.optString(i, "").trim();
+                if (!kid.isEmpty() && !inst.sshKeyIds.contains(kid)) inst.sshKeyIds.add(kid);
             }
         }
         return inst;
