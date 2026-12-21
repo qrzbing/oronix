@@ -543,32 +543,74 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                     int deferred = 0;
                     if (s->pending_buf) { s->c_bw = s->pending_buf->w; s->c_bh = s->pending_buf->h; }
                     if (s->pending_buf && w->nw) {
-                        int had_gpu = (w->gpu != NULL);
-                        int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
-                        root_phys_rect(s, w->scale120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
-                        ANativeWindow *nw = w->nw;
-                        ANativeWindow_acquire(nw);
                         if (s->pending_buf->is_dmabuf) {
-                            int done_fd = -1;
-                            float hz = (float)g_disp_refresh_mhz / 1000.0f;
-                            wlgpu_present_rect(&w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
-                                               s->c_sx, s->c_sy, s->c_sw, s->c_sh,
-                                               s->pending_buf->gpu, &done_fd);
-                            if (done_fd >= 0) {
-                                deferred = add_pending_rel(done_fd, cidx, s->pending_buf_id, s->pending_buf);
+                            int has_frame_cb = (s->pending_frame_cb != 0 || s->committed_frame_cb != 0);
+                            if (w->mb_buf) {
+                                /* Preserve original wait timestamp so continuous commits cannot starve the 50 ms fallback. */
+                                uint32_t ts = w->mb_ts_ms;
+                                win_mailbox_discard(c, w, 1);
+                                w->mb_buf = s->pending_buf;
+                                w->mb_buf->refs++;
+                                w->mb_buf_id = s->pending_buf_id;
+                                w->mb_sx = s->c_sx; w->mb_sy = s->c_sy;
+                                w->mb_sw = s->c_sw; w->mb_sh = s->c_sh;
+                                w->mb_has_frame_cb = has_frame_cb;
+                                w->mb_ts_ms = ts;
+                                deferred = 1;
+                            } else {
+                                int had_gpu = (w->gpu != NULL);
+                                int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
+                                root_phys_rect(s, w->scale120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+                                ANativeWindow *nw = w->nw;
+                                ANativeWindow_acquire(nw);
+                                int done_fd = -1;
+                                float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                                int max_busy = has_frame_cb ? 4 : 2;
+                                int rc = wlgpu_present_rect_try(&w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
+                                                                s->c_sx, s->c_sy, s->c_sw, s->c_sh,
+                                                                s->pending_buf->gpu, max_busy, &done_fd);
+                                ANativeWindow_release(nw);
+                                if (rc == 1) {
+                                    if (done_fd >= 0) {
+                                        deferred = add_pending_rel(done_fd, cidx, s->pending_buf_id, s->pending_buf);
+                                    }
+                                    if (!c->dead) {
+                                        presented = 1;
+                                        if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
+                                            s->stack_dirty = 1;
+                                        }
+                                    }
+                                } else if (rc == WLGPU_PRESENT_BUSY) {
+                                    w->mb_buf = s->pending_buf;
+                                    w->mb_buf->refs++;
+                                    w->mb_buf_id = s->pending_buf_id;
+                                    w->mb_sx = s->c_sx; w->mb_sy = s->c_sy;
+                                    w->mb_sw = s->c_sw; w->mb_sh = s->c_sh;
+                                    w->mb_has_frame_cb = has_frame_cb;
+                                    w->mb_ts_ms = now_ms();
+                                    deferred = 1;
+                                }
                             }
                         } else {
+                            win_mailbox_discard(c, w, 1);
+                            int had_gpu = (w->gpu != NULL);
+                            int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
+                            root_phys_rect(s, w->scale120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+                            ANativeWindow *nw = w->nw;
+                            ANativeWindow_acquire(nw);
                             float hz = (float)g_disp_refresh_mhz / 1000.0f;
                             present_shm_layer(c, &w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
                                               s->pending_buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 1);
-                        }
-                        ANativeWindow_release(nw);
-                        if (!c->dead) {
-                            presented = 1;
-                            if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
-                                s->stack_dirty = 1;
+                            ANativeWindow_release(nw);
+                            if (!c->dead) {
+                                presented = 1;
+                                if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
+                                    s->stack_dirty = 1;
+                                }
                             }
                         }
+                    } else {
+                        win_mailbox_discard(c, w, 1);
                     }
                     if (!deferred) release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
                     buf_unref(s->pending_buf);

@@ -753,6 +753,19 @@ void send_win_configure(struct wl_win *w) {
     w->configured = 1;
 }
 
+void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release) {
+    if (!w || !w->mb_buf) return;
+    if (send_release && c && c->in_use && !c->dead) {
+        release_buf_if_live(c, w->mb_buf_id, w->mb_buf);
+    }
+    buf_unref(w->mb_buf);
+    w->mb_buf = NULL;
+    w->mb_buf_id = 0;
+    w->mb_sx = w->mb_sy = w->mb_sw = w->mb_sh = 0;
+    w->mb_has_frame_cb = 0;
+    w->mb_ts_ms = 0;
+}
+
 void destroy_win(struct wl_win *w, int notify_java) {
     if (!w || !w->in_use) return;
     int wi = (int)(w - g_wins);
@@ -761,12 +774,13 @@ void destroy_win(struct wl_win *w, int notify_java) {
     }
     int wid = w->win_id;
     int was_mapped = w->mapped;
+    struct wl_client *c = &g_clients[w->client_idx];
+    win_mailbox_discard(c, w, c->in_use && !c->dead);
     wlgpu_win_destroy(&w->gpu);
     if (w->nw) {
         ANativeWindow_release(w->nw);
         w->nw = NULL;
     }
-    struct wl_client *c = &g_clients[w->client_idx];
     if (c->in_use) {
         struct wl_surf *s = surf_get(c, w->surf_id);
         if (s) {

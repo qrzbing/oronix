@@ -156,9 +156,10 @@ uint32_t next_serial(void) {
 size_t align4(size_t n) { return (n + 3U) & ~3U; }
 
 void wake_server(void) {
-    if (g_wake_fd >= 0) {
+    int fd = __atomic_load_n(&g_wake_fd, __ATOMIC_ACQUIRE);
+    if (fd >= 0) {
         uint64_t one = 1;
-        ssize_t r = write(g_wake_fd, &one, sizeof(one));
+        ssize_t r = write(fd, &one, sizeof(one));
         (void)r;
     }
 }
@@ -780,6 +781,71 @@ static void client_read(int cidx) {
     client_flush(c);
 }
 
+static void drain_win_mailboxes(void) {
+    for (int i = 0; i < MAX_WINS; i++) {
+        struct wl_win *w = &g_wins[i];
+        if (!w->in_use || !w->mb_buf) continue;
+        struct wl_client *c = &g_clients[w->client_idx];
+        if (!c->in_use || c->dead) {
+            win_mailbox_discard(c, w, 0);
+            continue;
+        }
+        if (!w->nw) {
+            win_mailbox_discard(c, w, 1);
+            client_flush(c);
+            continue;
+        }
+        struct wl_surf *s = surf_get(c, w->surf_id);
+        int had_gpu = (w->gpu != NULL);
+        int32_t dx = 0, dy = 0, dw = w->phys_w, dh = w->phys_h;
+        if (s) root_phys_rect(s, w->scale120, w->phys_w, w->phys_h, &dx, &dy, &dw, &dh);
+        float hz = (float)g_disp_refresh_mhz / 1000.0f;
+        int done_fd = -1;
+        uint32_t age = (uint32_t)(now_ms() - w->mb_ts_ms);
+        int max_busy = (w->mb_has_frame_cb || (s && s->committed_frame_cb != 0)) ? 4 : 2;
+        ANativeWindow *nw = w->nw;
+        ANativeWindow_acquire(nw);
+        int rc;
+        if (age >= 50U) {
+            rc = wlgpu_present_rect(&w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
+                                    w->mb_sx, w->mb_sy, w->mb_sw, w->mb_sh,
+                                    w->mb_buf->gpu, &done_fd);
+        } else {
+            rc = wlgpu_present_rect_try(&w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
+                                        w->mb_sx, w->mb_sy, w->mb_sw, w->mb_sh,
+                                        w->mb_buf->gpu, max_busy, &done_fd);
+        }
+        ANativeWindow_release(nw);
+        if (rc == WLGPU_PRESENT_BUSY) continue;
+
+        struct shm_buf *mb = w->mb_buf;
+        uint32_t mb_id = w->mb_buf_id;
+        w->mb_buf = NULL;
+        w->mb_buf_id = 0;
+        w->mb_sx = w->mb_sy = w->mb_sw = w->mb_sh = 0;
+        w->mb_has_frame_cb = 0;
+        w->mb_ts_ms = 0;
+
+        int deferred = 0;
+        if (rc == 1) {
+            if (done_fd >= 0) {
+                deferred = add_pending_rel(done_fd, w->client_idx, mb_id, mb);
+            }
+            if (!had_gpu && w->gpu && s && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
+                s->stack_dirty = 1;
+                restack_and_sync_tree(c, s, 0);
+            }
+        } else if (done_fd >= 0) {
+            close(done_fd);
+        }
+        if (!deferred) {
+            release_buf_if_live(c, mb_id, mb);
+            client_flush(c);
+        }
+        buf_unref(mb);
+    }
+}
+
 void *server_loop(void *arg) {
     (void)arg;
     JNIEnv *env = NULL;
@@ -820,10 +886,14 @@ void *server_loop(void *arg) {
             cw_map[ncw++] = i;
             pfds[nfds++] = (struct pollfd){ .fd = g_clip_writes[i].fd, .events = POLLOUT };
         }
+        int poll_ms = -1;
+        for (int i = 0; i < MAX_WINS; i++) {
+            if (g_wins[i].in_use && g_wins[i].mb_buf) { poll_ms = 50; break; }
+        }
         pthread_mutex_unlock(&g_lock);
         drain_cbs(env);
 
-        int pr = poll(pfds, (nfds_t)nfds, -1);
+        int pr = poll(pfds, (nfds_t)nfds, poll_ms);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
@@ -856,6 +926,7 @@ void *server_loop(void *arg) {
             close(pr_ent.fd);
             g_rels[ri] = g_rels[--g_nrels];
         }
+        drain_win_mailboxes();
         if (cr_idx >= 0 && g_clip_read.fd >= 0 &&
             (pfds[cr_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
             int done = 0;
@@ -940,6 +1011,7 @@ void *server_loop(void *arg) {
             if (!g_clients[ci].dead && (pfds[2 + i].revents & POLLOUT)) client_flush(&g_clients[ci]);
             if (g_clients[ci].dead) client_destroy(ci);
         }
+        drain_win_mailboxes();
         pthread_mutex_unlock(&g_lock);
         drain_cbs(env);
     }

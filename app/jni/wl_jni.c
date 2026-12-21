@@ -108,17 +108,20 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
     g_disp_scale120 = scale >= 120 ? scale : 120;
     g_disp_refresh_mhz = refreshMhz > 0 ? refreshMhz : 60000;
     g_listen_fd = sfd;
-    g_wake_fd = efd;
+    __atomic_store_n(&g_wake_fd, efd, __ATOMIC_RELEASE);
     const char *turnip_path = jTurnipPath ? (*env)->GetStringUTFChars(env, jTurnipPath, NULL) : NULL;
     (void)wlgpu_init(turnip_path);
     if (turnip_path) (*env)->ReleaseStringUTFChars(env, jTurnipPath, turnip_path);
+    wlgpu_set_wake_cb(wake_server);
     g_running = 1;
 
     if (pthread_create(&g_thread, NULL, server_loop, NULL) != 0) {
         g_running = 0;
+        wlgpu_set_wake_cb(NULL);
         wlgpu_shutdown();
         close(sfd); close(efd); unlink(g_sock_path);
-        g_listen_fd = g_wake_fd = -1;
+        g_listen_fd = -1;
+        __atomic_store_n(&g_wake_fd, -1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_lock);
         return JNI_FALSE;
     }
@@ -156,9 +159,11 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
         close(g_rels[i].fd);
     }
     g_nrels = 0;
+    wlgpu_set_wake_cb(NULL);
     wlgpu_shutdown();
     if (g_listen_fd >= 0) { close(g_listen_fd); g_listen_fd = -1; }
-    if (g_wake_fd >= 0) { close(g_wake_fd); g_wake_fd = -1; }
+    int wfd = __atomic_exchange_n(&g_wake_fd, -1, __ATOMIC_ACQ_REL);
+    if (wfd >= 0) close(wfd);
     if (g_sock_path[0]) { unlink(g_sock_path); g_sock_path[0] = '\0'; }
     for (int i = 0; i < g_ncbs; i++) free(g_cbs[i].bytes);
     g_ncbs = 0;
@@ -182,6 +187,7 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass c
     int nw_changed = (win->nw != nw);
     if (nw_changed) {
         struct wl_client *oc = &g_clients[win->client_idx];
+        if (!nw) win_mailbox_discard(oc, win, oc->in_use && !oc->dead);
         if (oc->in_use) detach_sub_tree(oc, surf_get(oc, win->surf_id), 0);
         wlgpu_win_detach(win->gpu);
     }
@@ -225,6 +231,7 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(JNIEnv *env, jclass c
                 send_frac_scale(c, surf_get(c, p->surf_id));
             }
         }
+        if (nw_changed && nw && win->mb_buf) wake_server();
         flush_or_wake(c);
     }
     pthread_mutex_unlock(&g_lock);
@@ -243,6 +250,7 @@ Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass c
         /* Keep ungrabbed popups (e.g. xwayland-satellite dialogs): popup_done triggers XUnmapWindow,
          * which can leave a Qt modal dialog invisibly stuck in QDialog::exec() across backgrounding. */
         dismiss_win_grabbed_popups(wi, -1);
+        win_mailbox_discard(c, win, c->in_use && !c->dead);
         if (c->in_use) detach_sub_tree(c, surf_get(c, win->surf_id), 0);
         wlgpu_win_detach(win->gpu);
         if (win->nw) {

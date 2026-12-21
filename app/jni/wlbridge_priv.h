@@ -269,6 +269,11 @@ struct wl_win {
     int focused;
     ANativeWindow *nw;
     struct wlgpu_win *gpu;
+    struct shm_buf *mb_buf;
+    uint32_t mb_buf_id;
+    int32_t mb_sx, mb_sy, mb_sw, mb_sh;
+    int mb_has_frame_cb;
+    uint32_t mb_ts_ms;
     int32_t phys_w, phys_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
     uint32_t last_dnd_drop_ms;
@@ -602,6 +607,7 @@ void raise_popup_if_occluded(int pidx);
 void destroy_popup(struct wl_popup *p, int notify_java);
 void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p, struct shm_buf *buf, uint32_t buf_id, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 void send_win_configure(struct wl_win *w);
+void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release);
 void destroy_win(struct wl_win *w, int notify_java);
 int blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver);

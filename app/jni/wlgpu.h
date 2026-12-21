@@ -6,6 +6,7 @@
 
 #define WLGPU_MOD_LINEAR 0ULL
 #define WLGPU_MOD_QCOM_COMPRESSED 0x0500000000000001ULL
+#define WLGPU_PRESENT_BUSY (-1)
 
 struct wlgpu_buf;
 struct wlgpu_win;
@@ -13,6 +14,7 @@ struct wlgpu_win;
 /* Load ASurfaceControl (API 29+) and init the configured host Turnip Vulkan ICD (if any). Returns 1 if ready. */
 int wlgpu_init(const char *driver_path);
 void wlgpu_shutdown(void);
+void wlgpu_set_wake_cb(void (*cb)(void));
 void wlgpu_wait_idle(void);
 int wlgpu_has_sc(void);
 int wlgpu_available(void);
@@ -35,6 +37,14 @@ int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
                        int32_t z_order, float target_hz,
                        int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                        struct wlgpu_buf *b, int *out_done_fd);
+
+/* Non-blocking variant for mailbox frame coalescing. Returns 1 on present,
+ * WLGPU_PRESENT_BUSY (-1) if >= max_busy slots are in flight or no slot is ready, or 0 on error. */
+int wlgpu_present_rect_try(struct wlgpu_win **winp, ANativeWindow *nw,
+                           int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                           int32_t z_order, float target_hz,
+                           int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                           struct wlgpu_buf *b, int max_busy, int *out_done_fd);
 
 /* Upload a wl_shm ARGB8888/XRGB8888 buffer (optional src crop) to a child ASurfaceControl.
  * Works on API 29+ even when Turnip Vulkan is unavailable (for wl_subsurface layers).

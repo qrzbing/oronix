@@ -98,6 +98,7 @@ static struct {
 } g_sc;
 
 static char g_vk_err[256];
+static void (*g_wake_cb)(void);
 
 static struct {
     int ready;
@@ -175,6 +176,7 @@ struct wlgpu_win {
     pthread_cond_t cond;
     int detached;
     int destroyed;
+    int want_wake;
     ASurfaceControl *sc;
     ANativeWindow *parent_nw;
     uint32_t sc_gen;
@@ -491,6 +493,10 @@ int wlgpu_has_ubwc(void) { return g_vk.ready && g_vk.has_ubwc; }
 int wlgpu_has_sync_fd(void) { return g_vk.ready && g_vk.has_sync_fd; }
 const char *wlgpu_last_error(void) { return g_vk_err; }
 
+void wlgpu_set_wake_cb(void (*cb)(void)) {
+    __atomic_store_n(&g_wake_cb, cb, __ATOMIC_RELEASE);
+}
+
 void wlgpu_wait_idle(void) {
     if (g_vk.ready && g_vk.queue && g_vk.queueWaitIdle) g_vk.queueWaitIdle(g_vk.queue);
 }
@@ -746,44 +752,88 @@ static void win_finish_free(struct wlgpu_win *gw) {
 static void on_tx_complete(void *ctx, ASurfaceTransactionStats *stats) {
     struct tx_ctx *tc = (struct tx_ctx *)ctx;
     struct wlgpu_win *gw = tc->gw;
+    int do_wake = 0;
     pthread_mutex_lock(&gw->lock);
     if (!gw->destroyed && tc->prev_slot >= 0 && tc->prev_slot < GPU_SLOTS) {
         struct gpu_slot *ps = &gw->slots[tc->prev_slot];
-        if (ps->use_seq == tc->slot_seq) {
+        if (ps->use_seq == tc->slot_seq && ps->sf_busy) {
             if (!gw->detached && gw->sc == tc->sc && gw->sc_gen == tc->gen && stats) {
                 int rfd = g_sc.statsGetPrevRelFence(stats, tc->sc);
                 close_fd_p(&ps->sf_rel_fd);
                 ps->sf_rel_fd = rfd;
             }
             ps->sf_busy = 0;
+            if (gw->want_wake) {
+                gw->want_wake = 0;
+                do_wake = 1;
+            }
             pthread_cond_signal(&gw->cond);
         }
     }
     int rem = --gw->refs;
     pthread_mutex_unlock(&gw->lock);
     free(tc);
+    if (do_wake) {
+        void (*cb)(void) = __atomic_load_n(&g_wake_cb, __ATOMIC_ACQUIRE);
+        if (cb) cb();
+    }
     if (rem == 0) win_finish_free(gw);
 }
 
-static int pick_slot(struct wlgpu_win *gw, int prefer_reuse, int *out_sf_rel_fd) {
-    int chosen = -1;
-    pthread_mutex_lock(&gw->lock);
-    for (int attempt = 0; attempt < 2 && chosen < 0; attempt++) {
-        for (int pass = 0; pass < 2 && chosen < 0; pass++) {
-            for (int k = 0; k < GPU_SLOTS; k++) {
-                int idx = prefer_reuse ? k : ((gw->next_slot + k) % GPU_SLOTS);
-                if (gw->slots[idx].sf_busy) continue;
-                if (pass == 0 && !fd_is_ready(gw->slots[idx].blit_done_fd)) continue;
-                chosen = idx;
-                break;
-            }
+static int scan_free_slot_locked(const struct wlgpu_win *gw, int prefer_reuse, int allow_busy_blit) {
+    int max_pass = allow_busy_blit ? 3 : 2;
+    for (int pass = 0; pass < max_pass; pass++) {
+        for (int k = 0; k < GPU_SLOTS; k++) {
+            int idx = prefer_reuse ? k : ((gw->next_slot + k) % GPU_SLOTS);
+            if (gw->slots[idx].sf_busy) continue;
+            if (pass < 2 && !fd_is_ready(gw->slots[idx].blit_done_fd)) continue;
+            if (pass == 0 && !fd_is_ready(gw->slots[idx].sf_rel_fd)) continue;
+            return idx;
         }
-        if (chosen < 0 && attempt == 0) {
-            struct timespec ts;
-            clock_gettime(CLOCK_MONOTONIC, &ts);
-            ts.tv_nsec += 16000000L;
-            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-            pthread_cond_timedwait(&gw->cond, &gw->lock, &ts);
+    }
+    return -1;
+}
+
+static int try_pick_slot(struct wlgpu_win *gw, int max_busy, int *out_sf_rel_fd) {
+    pthread_mutex_lock(&gw->lock);
+    int busy = 0;
+    for (int i = 0; i < GPU_SLOTS; i++) {
+        if (gw->slots[i].sf_busy) busy++;
+    }
+    if (max_busy > 0 && busy >= max_busy) {
+        gw->want_wake = 1;
+        pthread_mutex_unlock(&gw->lock);
+        return -1;
+    }
+    int chosen = scan_free_slot_locked(gw, 0, 0);
+    if (chosen < 0) {
+        gw->want_wake = 1;
+        pthread_mutex_unlock(&gw->lock);
+        return -1;
+    }
+    *out_sf_rel_fd = gw->slots[chosen].sf_rel_fd;
+    gw->slots[chosen].sf_rel_fd = -1;
+    gw->slots[chosen].sf_busy = 1;
+    gw->slots[chosen].use_seq++;
+    gw->next_slot = (chosen + 1) % GPU_SLOTS;
+    gw->want_wake = 0;
+    pthread_mutex_unlock(&gw->lock);
+    return chosen;
+}
+
+static int pick_slot(struct wlgpu_win *gw, int prefer_reuse, int *out_sf_rel_fd) {
+    pthread_mutex_lock(&gw->lock);
+    int chosen = scan_free_slot_locked(gw, prefer_reuse, 1);
+    if (chosen < 0) {
+        /* Wait up to 40 ms (> 30 Hz VSync) so 50/60 Hz callbacks aren't invalidated by premature slot stealing. */
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        ts.tv_nsec += 40000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        while (chosen < 0) {
+            int rc = pthread_cond_timedwait(&gw->cond, &gw->lock, &ts);
+            chosen = scan_free_slot_locked(gw, prefer_reuse, 1);
+            if (rc != 0) break;
         }
     }
     if (chosen < 0) {
@@ -796,6 +846,7 @@ static int pick_slot(struct wlgpu_win *gw, int prefer_reuse, int *out_sf_rel_fd)
     gw->slots[chosen].sf_busy = 1;
     gw->slots[chosen].use_seq++;
     gw->next_slot = (chosen + 1) % GPU_SLOTS;
+    gw->want_wake = 0;
     pthread_mutex_unlock(&gw->lock);
     return chosen;
 }
@@ -839,6 +890,7 @@ static int ensure_sc(struct wlgpu_win *gw, ANativeWindow *nw, const char *name) 
     gw->sc = nsc;
     gw->parent_nw = nw;
     gw->detached = 0;
+    gw->want_wake = 0;
     gw->applied_hz = 0.0f;
     gw->cur_slot = -1;
     pthread_mutex_unlock(&gw->lock);
@@ -914,11 +966,12 @@ static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int o
     g_sc.txDelete(tx);
 }
 
-int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
-                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                       int32_t z_order, float target_hz,
-                       int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                       struct wlgpu_buf *b, int *out_done_fd) {
+static int wlgpu_present_rect_impl(struct wlgpu_win **winp, ANativeWindow *nw,
+                                   int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                                   int32_t z_order, float target_hz,
+                                   int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                                   struct wlgpu_buf *b, int nonblock, int max_busy,
+                                   int *out_done_fd) {
     if (out_done_fd) *out_done_fd = -1;
     if (!g_vk.ready || !g_sc.ready || !winp || !nw || !b || dw <= 0 || dh <= 0) return 0;
     if (!*winp) {
@@ -929,7 +982,8 @@ int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
     if (!ensure_sc(gw, nw, "oronix-wl-gpu")) return 0;
 
     int sf_rel_fd = -1;
-    int slot_idx = pick_slot(gw, 0, &sf_rel_fd);
+    int slot_idx = nonblock ? try_pick_slot(gw, max_busy, &sf_rel_fd) : pick_slot(gw, 0, &sf_rel_fd);
+    if (slot_idx < 0) return WLGPU_PRESENT_BUSY;
     struct gpu_slot *s = &gw->slots[slot_idx];
     /* Ensure this slot's previous command buffer / AHB blit finished before recording again */
     if (s->blit_done_fd >= 0) {
@@ -1078,6 +1132,24 @@ int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
     return 1;
 }
 
+int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z_order, float target_hz,
+                       int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                       struct wlgpu_buf *b, int *out_done_fd) {
+    return wlgpu_present_rect_impl(winp, nw, dx, dy, dw, dh, z_order, target_hz,
+                                   sx, sy, sw, sh, b, 0, 0, out_done_fd);
+}
+
+int wlgpu_present_rect_try(struct wlgpu_win **winp, ANativeWindow *nw,
+                           int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                           int32_t z_order, float target_hz,
+                           int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                           struct wlgpu_buf *b, int max_busy, int *out_done_fd) {
+    return wlgpu_present_rect_impl(winp, nw, dx, dy, dw, dh, z_order, target_hz,
+                                   sx, sy, sw, sh, b, 1, max_busy, out_done_fd);
+}
+
 int wlgpu_present_shm(struct wlgpu_win **winp, ANativeWindow *nw,
                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                       int32_t z_order, float target_hz, int opaque,
@@ -1191,12 +1263,14 @@ void wlgpu_win_detach(struct wlgpu_win *gw) {
     gw->sc = NULL;
     gw->parent_nw = NULL;
     gw->detached = 1;
+    gw->want_wake = 0;
     gw->sc_gen++;
     gw->cur_slot = -1;
     gw->visible = 0;
     gw->applied_hz = 0.0f;
     for (int i = 0; i < GPU_SLOTS; i++) {
         gw->slots[i].sf_busy = 0;
+        gw->slots[i].use_seq++;
         close_fd_p(&gw->slots[i].sf_rel_fd);
     }
     pthread_cond_broadcast(&gw->cond);
