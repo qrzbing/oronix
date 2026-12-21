@@ -417,16 +417,26 @@ final class NixStoreLogic {
         final String lockedUrl;
         final boolean unfree;
         final List<PkgVersion> history;
+        final String manifestAttrPath;
+        final String manifestUrl;
 
         InstalledPkg(String sourceId, String attr, String rev, String storePath,
                      List<String> desktopKeys, String profileKey) {
             this(sourceId, attr, rev, storePath, desktopKeys, profileKey,
-                "", "", "", false, Collections.emptyList());
+                "", "", "", false, Collections.emptyList(), "", "");
         }
 
         InstalledPkg(String sourceId, String attr, String rev, String storePath,
                      List<String> desktopKeys, String profileKey, String version,
                      String sourceRef, String lockedUrl, boolean unfree, List<PkgVersion> history) {
+            this(sourceId, attr, rev, storePath, desktopKeys, profileKey,
+                version, sourceRef, lockedUrl, unfree, history, "", "");
+        }
+
+        InstalledPkg(String sourceId, String attr, String rev, String storePath,
+                     List<String> desktopKeys, String profileKey, String version,
+                     String sourceRef, String lockedUrl, boolean unfree, List<PkgVersion> history,
+                     String manifestAttrPath, String manifestUrl) {
             this.sourceId = sourceId != null ? sourceId : "";
             this.attr = attr != null ? attr : "";
             this.rev = rev != null ? rev : "";
@@ -438,6 +448,8 @@ final class NixStoreLogic {
             this.lockedUrl = normalizeFlakeUrl(lockedUrl);
             this.unfree = unfree;
             this.history = history != null ? Collections.unmodifiableList(new ArrayList<>(history)) : Collections.emptyList();
+            this.manifestAttrPath = manifestAttrPath != null ? manifestAttrPath.trim() : "";
+            this.manifestUrl = manifestUrl != null ? manifestUrl.trim() : "";
         }
 
         boolean isManaged() {
@@ -495,6 +507,20 @@ final class NixStoreLogic {
         return storePathDisplayName(pkg.storePath).endsWith("-" + row.version);
     }
 
+    static String stripSystemAttrPrefix(String attrPath) {
+        if (attrPath == null || attrPath.isEmpty()) return "";
+        String rest = null;
+        if (attrPath.startsWith("packages.")) rest = attrPath.substring(9);
+        else if (attrPath.startsWith("legacyPackages.")) rest = attrPath.substring(15);
+        if (rest != null) {
+            int dot = rest.indexOf('.');
+            if (dot > 0 && rest.substring(0, dot).contains("-") && dot + 1 < rest.length()) {
+                return rest.substring(dot + 1);
+            }
+        }
+        return attrPath;
+    }
+
     static String stripSystemAttrPrefix(String attrPath, String system) {
         if (attrPath == null || attrPath.isEmpty()) return "";
         if (system != null && !system.isEmpty()) {
@@ -502,8 +528,9 @@ final class NixStoreLogic {
             if (attrPath.startsWith(p)) return attrPath.substring(p.length());
             String l = "legacyPackages." + system + ".";
             if (attrPath.startsWith(l)) return attrPath.substring(l.length());
+            return attrPath;
         }
-        return attrPath;
+        return stripSystemAttrPrefix(attrPath);
     }
 
     /* ======================== VALIDATION & FORMATTING ======================== */
@@ -1805,7 +1832,7 @@ final class NixStoreLogic {
                         js.expect(':');
                         if (js.peekNonWs() == '{') {
                             js.expect('{');
-                            String attrPath = "", url = "";
+                            String attrPath = "", url = "", origUrl = "";
                             List<String> sps = new ArrayList<>();
                             boolean active = true;
                             while (!js.tryConsume('}')) {
@@ -1813,6 +1840,7 @@ final class NixStoreLogic {
                                 js.expect(':');
                                 if ("attrPath".equals(fk) && js.peekNonWs() == '"') attrPath = js.readString();
                                 else if ("url".equals(fk) && js.peekNonWs() == '"') url = js.readString();
+                                else if ("originalUrl".equals(fk) && js.peekNonWs() == '"') origUrl = js.readString();
                                 else if ("active".equals(fk)) active = js.readBooleanOrSkip();
                                 else if ("storePaths".equals(fk) && js.peekNonWs() == '[') {
                                     js.expect('[');
@@ -1824,6 +1852,7 @@ final class NixStoreLogic {
                                 } else js.skipValue(0);
                                 if (!js.tryConsume(',')) { js.expect('}'); break; }
                             }
+                            if (url.isEmpty()) url = origUrl;
                             if (active && !ek.isEmpty()) out.put(ek, new ProfileElem(ek, attrPath, url, sps));
                         } else {
                             js.skipValue(0);
@@ -1984,20 +2013,25 @@ final class NixStoreLogic {
                 ProfileElem le = live.get(liveKey);
                 String sp = (le != null && !le.storePaths.contains(p.storePath) && !le.primaryStorePath().isEmpty())
                     ? le.primaryStorePath() : p.storePath;
+                String mAttr = le != null ? stripSystemAttrPrefix(le.attrPath) : "";
+                String mUrl = le != null ? le.url : "";
                 out.add(new InstalledPkg(p.sourceId, p.attr, p.rev, sp, p.desktopKeys, liveKey,
-                    p.version, p.sourceRef, p.lockedUrl, p.unfree, p.history));
+                    p.version, p.sourceRef, p.lockedUrl, p.unfree, p.history, mAttr, mUrl));
             }
         }
         for (ProfileElem e : live.values()) {
             if (claimed.containsKey(e.key)) continue;
-            out.add(new InstalledPkg("", e.key, "", e.primaryStorePath(), Collections.emptyList(), e.key));
+            String mAttr = stripSystemAttrPrefix(e.attrPath);
+            String displayAttr = !mAttr.isEmpty() ? mAttr : e.key;
+            out.add(new InstalledPkg("", displayAttr, "", e.primaryStorePath(), Collections.emptyList(), e.key,
+                "", "", "", false, Collections.emptyList(), mAttr, e.url));
         }
         out.sort(Comparator.comparing((InstalledPkg p) -> !p.isManaged())
             .thenComparing(p -> p.displayTitle().toLowerCase(Locale.ROOT)));
         return out;
     }
 
-    private static String jsonStr(String s) {
+    static String jsonStr(String s) {
         if (s == null) return "\"\"";
         StringBuilder sb = new StringBuilder(s.length() + 4);
         sb.append('"');
@@ -2017,7 +2051,7 @@ final class NixStoreLogic {
 
     /* ======================== MINIMAL BYTE-BUFFERED JSON STREAM ======================== */
 
-    private static final class JsonStream {
+    static final class JsonStream {
         private final InputStream in;
         private final byte[] io = new byte[65536];
         private int pos, len;

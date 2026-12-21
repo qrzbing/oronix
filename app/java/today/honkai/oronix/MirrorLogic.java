@@ -540,7 +540,10 @@ final class MirrorLogic {
         if (cleanUrl.isEmpty()) return "";
         String prefix = normalizeUrl(mirrorPrefix);
         if (prefix.isEmpty()) return cleanUrl;
-        if (!cleanUrl.startsWith("https://github.com/") && !cleanUrl.startsWith("https://api.github.com/")) {
+        if (!cleanUrl.startsWith("https://github.com/")
+                && !cleanUrl.startsWith("https://api.github.com/")
+                && !cleanUrl.startsWith("https://raw.githubusercontent.com/")
+                && !cleanUrl.startsWith("https://gist.githubusercontent.com/")) {
             return cleanUrl;
         }
         return prefix + "/" + cleanUrl;

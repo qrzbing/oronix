@@ -2069,13 +2069,22 @@ final class Distro {
     interface DlProgress { void onBytes(long done, long total); }
     interface StreamConsumer { void accept(InputStream in) throws IOException; }
 
-    private static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
-                                                            String accept, CancelToken cancel) throws IOException {
+    static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
+                                                    String accept, CancelToken cancel) throws IOException {
+        return openFollowingRedirects(ctx, urlStr, proxy, accept, null, null, cancel);
+    }
+
+    static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
+                                                    String accept, String ifNoneMatch,
+                                                    String ifModifiedSince, CancelToken cancel) throws IOException {
         if (cancel != null) cancel.check();
         String cur = MirrorLogic.normalizeUrl(urlStr);
         if (cur.isEmpty()) throw new IOException("不支持的 URL（仅支持 http/https）");
         String ua = effectiveUserAgent(ctx);
         String lang = MirrorLogic.buildAcceptLanguage(Locale.getDefault());
+        String cleanEtag = MirrorLogic.sanitizeHeaderValue(ifNoneMatch);
+        String cleanMod = MirrorLogic.sanitizeHeaderValue(ifModifiedSince);
+        boolean allow304 = !cleanEtag.isEmpty() || !cleanMod.isEmpty();
         for (int hops = 0; hops < 8; hops++) {
             if (cancel != null) cancel.check();
             URL u = new URL(cur);
@@ -2087,6 +2096,8 @@ final class Distro {
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", accept);
             conn.setRequestProperty("Accept-Language", lang);
+            if (!cleanEtag.isEmpty()) conn.setRequestProperty("If-None-Match", cleanEtag);
+            if (!cleanMod.isEmpty()) conn.setRequestProperty("If-Modified-Since", cleanMod);
             if (cancel != null) {
                 cancel.conn.set(conn);
                 if (cancel.isCancelled()) {
@@ -2123,6 +2134,9 @@ final class Distro {
                 }
                 cur = next;
                 continue;
+            }
+            if (code == 304 && allow304) {
+                return conn;
             }
             if (code != 200) {
                 String rateRem = code == 403 ? conn.getHeaderField("X-RateLimit-Remaining") : null;

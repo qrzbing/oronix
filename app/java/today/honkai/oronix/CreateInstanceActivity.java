@@ -14,6 +14,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /** Dedicated sub-page wizard for creating a new Nix instance. */
@@ -22,6 +23,7 @@ public final class CreateInstanceActivity extends Activity {
     private static final String STATE_USE_ROOT = "use_root";
     private static final String STATE_USERNAME = "username";
     private static final String STATE_SSH_KEYS = "ssh_key_ids";
+    private static final String STATE_TEMPLATE_ID = "template_id";
 
     private UiKit.Palette p;
     private UiKit.SubPage page;
@@ -31,10 +33,15 @@ public final class CreateInstanceActivity extends Activity {
     private LinearLayout usernameBox;
     private UiKit.InputField usernameField;
     private LinearLayout extraSectionsHost;
+    private LinearLayout templateCard;
     private LinearLayout sshKeysSectionHost;
     private LinearLayout createBtn;
 
     private boolean useRoot;
+    private boolean userEditedUserMode;
+    private boolean programmaticUserSync;
+    private String selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
+    private List<TemplateLogic.TemplateSpec> templates = Collections.emptyList();
     private final ArrayList<String> selectedSshKeyIds = new ArrayList<>();
     private String recommendedTurnip = "";
     private boolean gpuProbeStarted;
@@ -60,6 +67,7 @@ public final class CreateInstanceActivity extends Activity {
             initUsername = savedInstanceState.getString(STATE_USERNAME, DesktopLogic.DEFAULT_USERNAME);
             ArrayList<String> savedKeys = savedInstanceState.getStringArrayList(STATE_SSH_KEYS);
             if (savedKeys != null) selectedSshKeyIds.addAll(savedKeys);
+            selectedTemplateId = savedInstanceState.getString(STATE_TEMPLATE_ID, TemplateLogic.BUILTIN_ID_MINIMAL);
         }
 
         page = UiKit.subPageScaffold(this, p, "新建实例", "创建基于 Nix 的免 Root Linux 运行环境（共享 /nix 存储）", false);
@@ -100,6 +108,7 @@ public final class CreateInstanceActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) {
+                if (!programmaticUserSync) userEditedUserMode = true;
                 validateUsernameInline(false);
             }
         });
@@ -113,13 +122,9 @@ public final class CreateInstanceActivity extends Activity {
         renderUserModeOptions();
         page.col.addView(userModeCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* ======================== PHASE 2 EXTENSION SLOTS ========================
-         * extraSectionsHost sits directly below basic info / user mode for Phase 2:
-         * 1. 安装模板（Templates）选择卡片
-         * 2. SSH 密钥注入（SshKeys）勾选卡片
-         * ======================================================================== */
         extraSectionsHost = new LinearLayout(this);
         extraSectionsHost.setOrientation(LinearLayout.VERTICAL);
+        buildTemplateSection();
         sshKeysSectionHost = new LinearLayout(this);
         sshKeysSectionHost.setOrientation(LinearLayout.VERTICAL);
         extraSectionsHost.addView(sshKeysSectionHost, UiKit.lpMatchWrap(this, 0, 0));
@@ -146,6 +151,7 @@ public final class CreateInstanceActivity extends Activity {
         out.putBoolean(STATE_USE_ROOT, useRoot);
         if (usernameField != null) out.putString(STATE_USERNAME, usernameField.getText());
         out.putStringArrayList(STATE_SSH_KEYS, new ArrayList<>(selectedSshKeyIds));
+        out.putString(STATE_TEMPLATE_ID, selectedTemplateId);
     }
 
     @Override
@@ -158,6 +164,7 @@ public final class CreateInstanceActivity extends Activity {
         WaylandServer.setForeground(this, true);
         syncRecommendedTurnip(false);
         refreshTurnipGuide();
+        refreshTemplatesSection();
         refreshSshKeysSection();
     }
 
@@ -191,6 +198,7 @@ public final class CreateInstanceActivity extends Activity {
 
         userModeCard.addView(UiKit.optionRow(this, p, "普通用户（推荐）",
             "以非特权用户运行于 /home/<用户名>，兼容桌面应用与开发工具", !useRoot, () -> {
+                userEditedUserMode = true;
                 if (useRoot) {
                     useRoot = false;
                     renderUserModeOptions();
@@ -199,6 +207,7 @@ public final class CreateInstanceActivity extends Activity {
         userModeCard.addView(UiKit.hairline(this, p, 18));
         userModeCard.addView(UiKit.optionRow(this, p, "root (fake-root)",
             "以伪 root 身份运行于 /root（部分应用可能拒绝 root 启动）", useRoot, () -> {
+                userEditedUserMode = true;
                 if (!useRoot) {
                     useRoot = true;
                     usernameField.setError(null);
@@ -365,6 +374,79 @@ public final class CreateInstanceActivity extends Activity {
         }
     }
 
+    private void buildTemplateSection() {
+        LinearLayout hdrRow = new LinearLayout(this);
+        hdrRow.setOrientation(LinearLayout.HORIZONTAL);
+        hdrRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.setMargins(dp(4), dp(18), dp(2), dp(8));
+
+        TextView hdr = UiKit.text(this, "安装模板", 13f, p.textSecondary, UiKit.SANS_MED);
+        hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView manageBtn = UiKit.text(this, "管理模板 →", 12.5f, p.accentText, UiKit.SANS_MED);
+        manageBtn.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 8f));
+        manageBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        manageBtn.setClickable(true);
+        manageBtn.setFocusable(true);
+        manageBtn.setOnClickListener(v -> startActivity(new Intent(this, TemplatesActivity.class)));
+        hdrRow.addView(manageBtn);
+
+        extraSectionsHost.addView(hdrRow, hlp);
+        templateCard = UiKit.groupedCard(this, p);
+        extraSectionsHost.addView(templateCard, UiKit.lpMatchWrap(this, 0, 0));
+        refreshTemplatesSection();
+    }
+
+    private void refreshTemplatesSection() {
+        if (templateCard == null) return;
+        templates = TemplateStore.listAll(this);
+        boolean found = false;
+        for (TemplateLogic.TemplateSpec s : templates) {
+            if (s.id.equals(selectedTemplateId)) { found = true; break; }
+        }
+        if (!found) selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
+
+        templateCard.removeAllViews();
+        for (int i = 0; i < templates.size(); i++) {
+            if (i > 0) templateCard.addView(UiKit.hairline(this, p, 18));
+            TemplateLogic.TemplateSpec spec = templates.get(i);
+            String title = spec.name + (spec.builtin ? "" : (spec.isRemote() ? "（远程）" : "（本地）"));
+            String sub = TemplatesActivity.formatPackageSummary(spec)
+                + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
+            boolean sel = spec.id.equals(selectedTemplateId);
+            templateCard.addView(UiKit.optionRow(this, p, title, sub, sel, () -> {
+                if (!spec.id.equals(selectedTemplateId)) {
+                    selectedTemplateId = spec.id;
+                    applyTemplateUserSuggestion(spec);
+                    refreshTemplatesSection();
+                }
+            }));
+        }
+    }
+
+    private void applyTemplateUserSuggestion(TemplateLogic.TemplateSpec spec) {
+        if (userEditedUserMode || spec == null) return;
+        if (spec.fakeRoot == null && (spec.username == null || spec.username.isEmpty())) return;
+        programmaticUserSync = true;
+        try {
+            if (Boolean.TRUE.equals(spec.fakeRoot)) {
+                useRoot = true;
+                usernameField.setError(null);
+                renderUserModeOptions();
+                Toast.makeText(this, "已按模板建议切换为 root (fake-root)", Toast.LENGTH_SHORT).show();
+            } else if (spec.username != null && !spec.username.isEmpty()) {
+                useRoot = false;
+                usernameField.setText(spec.username);
+                renderUserModeOptions();
+                Toast.makeText(this, "已按模板建议填入用户名：" + spec.username, Toast.LENGTH_SHORT).show();
+            }
+        } finally {
+            programmaticUserSync = false;
+        }
+    }
+
     private void submitCreate() {
         if (creating) return;
         if (!validateUsernameInline(true)) {
@@ -374,6 +456,7 @@ public final class CreateInstanceActivity extends Activity {
         String name = nameField.getTrimmed();
         String user = useRoot ? "" : DesktopLogic.sanitizeUsername(usernameField.getTrimmed());
         List<String> sshKeyIds = new ArrayList<>(selectedSshKeyIds);
+        TemplateLogic.TemplateSpec chosenTemplate = TemplateStore.find(getApplicationContext(), selectedTemplateId);
 
         creating = true;
         createBtn.setEnabled(false);
@@ -394,10 +477,18 @@ public final class CreateInstanceActivity extends Activity {
                     if (activeProgress == pd) activeProgress = null;
                     pd.dismiss();
                     if (isFinishing() || isDestroyed()) return;
-                    Intent detail = new Intent(this, InstanceDetailActivity.class);
-                    detail.putExtra(InstanceDetailActivity.EXTRA_INSTANCE_ID, created.id);
-                    startActivity(detail);
-                    finish();
+                    Runnable openDetail = () -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        Intent detail = new Intent(this, InstanceDetailActivity.class);
+                        detail.putExtra(InstanceDetailActivity.EXTRA_INSTANCE_ID, created.id);
+                        startActivity(detail);
+                        finish();
+                    };
+                    if (chosenTemplate != null && chosenTemplate.hasAnythingToApply()) {
+                        TemplateApplyHelper.apply(this, p, created, chosenTemplate, true, openDetail);
+                    } else {
+                        openDetail.run();
+                    }
                 });
             } catch (Throwable e) {
                 String msg = e.getMessage() != null ? e.getMessage() : e.toString();
