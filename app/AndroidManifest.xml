@@ -16,6 +16,7 @@
     <uses-permission android:name="com.oplus.ipemanager.permission.receiver.DOUBLE_CLICK" />
 
     <application
+        android:name=".OronixApp"
         android:label="Oronix"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"

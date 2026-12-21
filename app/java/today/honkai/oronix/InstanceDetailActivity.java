@@ -51,6 +51,7 @@ public final class InstanceDetailActivity extends Activity {
     private static final int REQ_EXPORT_TEMPLATE = 306;
 
     private UiKit.Palette p;
+    private int i18nVer;
     private String instanceId;
     private int lastCols = 1;
     private boolean pendingStorageCheck;
@@ -82,11 +83,12 @@ public final class InstanceDetailActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         p = UiKit.applyThemeAndBars(this);
+        i18nVer = I18n.version();
         lastCols = UiKit.gridColumns(this);
         instanceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : null;
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) {
-            Toast.makeText(this, "实例不存在", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.common_instance_not_found), Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -99,7 +101,7 @@ public final class InstanceDetailActivity extends Activity {
         FrameLayout topBar = new FrameLayout(this);
         topBar.setMinimumHeight(dp(52));
 
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, "返回");
+        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.START | Gravity.CENTER_VERTICAL);
         blp.setMarginStart(dp(8));
         back.setOnClickListener(v -> finish());
@@ -117,9 +119,9 @@ public final class InstanceDetailActivity extends Activity {
         LinearLayout rightActs = new LinearLayout(this);
         rightActs.setOrientation(LinearLayout.HORIZONTAL);
         rightActs.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView gear = UiKit.iconButton(this, p, R.drawable.ic_settings, p.textPrimary, "实例设置");
+        ImageView gear = UiKit.iconButton(this, p, R.drawable.ic_settings, p.textPrimary, I18n.t(S.inst_cd_settings));
         gear.setOnClickListener(v -> showInstanceSettings());
-        ImageView more = UiKit.iconButton(this, p, R.drawable.ic_more, p.textPrimary, "更多");
+        ImageView more = UiKit.iconButton(this, p, R.drawable.ic_more, p.textPrimary, I18n.t(S.inst_cd_more));
         more.setOnClickListener(this::showOverflowMenu);
         rightActs.addView(gear);
         rightActs.addView(more, UiKit.lpWrap(this, 2, 0, 0, 0));
@@ -167,18 +169,18 @@ public final class InstanceDetailActivity extends Activity {
         ahlp.topMargin = dp(20);
         ahlp.bottomMargin = dp(10);
 
-        appsHeader = UiKit.text(this, "应用", 13.5f, p.textSecondary, UiKit.SANS_MED);
+        appsHeader = UiKit.text(this, I18n.t(S.inst_apps_header), 13.5f, p.textSecondary, UiKit.SANS_MED);
         appsHeader.setPadding(dp(4), 0, 0, 0);
         appHdr.addView(appsHeader, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        ImageView storeBtn = UiKit.iconButton(this, p, R.drawable.ic_box, p.textPrimary, "软件包商店");
+        ImageView storeBtn = UiKit.iconButton(this, p, R.drawable.ic_box, p.textPrimary, I18n.t(S.inst_cd_store));
         storeBtn.setOnClickListener(v -> StoreActivity.open(this, inst.id));
         if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) storeBtn.setVisibility(View.GONE);
-        ImageView tuneBtn = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, "筛选");
+        ImageView tuneBtn = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, I18n.t(S.inst_cd_filter));
         tuneBtn.setOnClickListener(this::showFilterMenu);
-        ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, "刷新应用列表");
+        ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, I18n.t(S.inst_cd_refresh_apps));
         refBtn.setOnClickListener(v -> scanApps(true));
-        ImageView addAppBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "添加自定义应用");
+        ImageView addAppBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, I18n.t(S.inst_cd_add_app));
         addAppBtn.setOnClickListener(v -> showAddCustomAppDialog(null));
         appHdr.addView(storeBtn);
         appHdr.addView(tuneBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
@@ -203,7 +205,7 @@ public final class InstanceDetailActivity extends Activity {
         searchEt.setBackground(null);
         searchEt.setSingleLine(true);
         searchEt.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-        searchEt.setHint("搜索应用或命令");
+        searchEt.setHint(I18n.t(S.inst_search_hint));
         searchEt.setHintTextColor(p.textTertiary);
         searchEt.setTextColor(p.textPrimary);
         searchEt.setTextSize(14.5f);
@@ -213,14 +215,14 @@ public final class InstanceDetailActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) {
-                searchQuery = s != null ? s.toString().trim().toLowerCase(Locale.getDefault()) : "";
+                searchQuery = s != null ? s.toString().trim().toLowerCase(I18n.currentLocale()) : "";
                 clearSearchBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
                 renderApps();
             }
         });
         searchBar.addView(searchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        clearSearchBtn = UiKit.iconButton(this, p, R.drawable.ic_close, p.textTertiary, "清空搜索");
+        clearSearchBtn = UiKit.iconButton(this, p, R.drawable.ic_close, p.textTertiary, I18n.t(S.inst_cd_clear_search));
         clearSearchBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
         clearSearchBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
         clearSearchBtn.setVisibility(View.GONE);
@@ -254,7 +256,7 @@ public final class InstanceDetailActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (UiKit.isDark(this) != p.dark) {
+        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
             recreate();
             return;
         }
@@ -265,8 +267,8 @@ public final class InstanceDetailActivity extends Activity {
             pendingStorageCheck = false;
             if (Distro.hasAllFilesAccess(this)) {
                 String msg = LinuxService.runningCount() > 0
-                    ? "已开启全部文件访问权限；若运行中实例仍看不到 /mnt/sdcard 文件，请重启 Oronix"
-                    : "已开启全部文件访问权限";
+                    ? I18n.t(S.main_storage_granted_restart)
+                    : I18n.t(S.main_storage_granted);
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             }
         }
@@ -292,7 +294,7 @@ public final class InstanceDetailActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark || UiKit.gridColumns(this) != lastCols) {
+        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer || UiKit.gridColumns(this) != lastCols) {
             recreate();
         }
     }
@@ -316,7 +318,7 @@ public final class InstanceDetailActivity extends Activity {
         inner.setOrientation(LinearLayout.VERTICAL);
         inner.setPadding(dp(20), dp(18), dp(20), dp(18));
 
-        TextView st = UiKit.text(this, running ? "运行中" : "已关机", 20f,
+        TextView st = UiKit.text(this, running ? I18n.t(S.common_running) : I18n.t(S.common_stopped), 20f,
             running ? p.greenBtnText : p.textPrimary, UiKit.SANS_BOLD);
         inner.addView(st);
 
@@ -329,7 +331,7 @@ public final class InstanceDetailActivity extends Activity {
             R.drawable.ic_gpu, running));
         String effUser = inst.effectiveUsername();
         chips.addView(UiKit.metaChip(this, p,
-            inst.fakeRoot ? "fake-root" : (effUser.isEmpty() ? "普通用户" : effUser), R.drawable.ic_shield, running),
+            inst.fakeRoot ? "fake-root" : (effUser.isEmpty() ? I18n.t(S.inst_user_normal_chip) : effUser), R.drawable.ic_shield, running),
             UiKit.lpWrap(this, 6, 0, 0, 0));
         if (running) {
             int ac = RunningTasksDialog.activeItemCount(inst.id);
@@ -347,19 +349,19 @@ public final class InstanceDetailActivity extends Activity {
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setGravity(Gravity.CENTER_VERTICAL);
         if (running) {
-            LinearLayout stopBtn = UiKit.tonalButton(this, "关机", R.drawable.ic_power, p.greenBtnBg, p.greenBtnText, p.greenPill);
+            LinearLayout stopBtn = UiKit.tonalButton(this, I18n.t(S.inst_btn_shutdown), R.drawable.ic_power, p.greenBtnBg, p.greenBtnText, p.greenPill);
             stopBtn.setOnClickListener(v -> LinuxService.stopInstance(this, inst.id));
-            LinearLayout restartBtn = UiKit.tonalButton(this, "重启", R.drawable.ic_refresh, p.greenBtnBg, p.greenBtnText, p.greenPill);
+            LinearLayout restartBtn = UiKit.tonalButton(this, I18n.t(S.main_restart_btn), R.drawable.ic_refresh, p.greenBtnBg, p.greenBtnText, p.greenPill);
             restartBtn.setOnClickListener(v -> LinuxService.restartInstance(this, inst.id));
-            LinearLayout termBtn = UiKit.tonalButton(this, "终端", R.drawable.ic_terminal, p.greenBtnBg, p.greenBtnText, p.greenPill);
+            LinearLayout termBtn = UiKit.tonalButton(this, I18n.t(S.tasks_term_title), R.drawable.ic_terminal, p.greenBtnBg, p.greenBtnText, p.greenPill);
             termBtn.setOnClickListener(v -> openTerminal(inst.id));
             btns.addView(stopBtn);
             btns.addView(restartBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
             btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
         } else {
-            LinearLayout startBtn = UiKit.tonalButton(this, "启动", R.drawable.ic_play, p.accentSoft, p.accentText, p.accentPressed);
+            LinearLayout startBtn = UiKit.tonalButton(this, I18n.t(S.common_start), R.drawable.ic_play, p.accentSoft, p.accentText, p.accentPressed);
             startBtn.setOnClickListener(v -> LinuxService.startInstance(this, inst.id));
-            LinearLayout termBtn = UiKit.tonalButton(this, "终端", R.drawable.ic_terminal, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+            LinearLayout termBtn = UiKit.tonalButton(this, I18n.t(S.tasks_term_title), R.drawable.ic_terminal, p.surfaceMuted, p.textPrimary, p.surfacePressed);
             termBtn.setOnClickListener(v -> openTerminal(inst.id));
             btns.addView(startBtn);
             btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
@@ -380,20 +382,19 @@ public final class InstanceDetailActivity extends Activity {
             banner.setOrientation(LinearLayout.VERTICAL);
             banner.setBackground(UiKit.roundRect(this, p.surface, 16f));
             banner.setPadding(dp(16), dp(12), dp(16), dp(12));
-            banner.addView(UiKit.text(this, "未开启全部文件访问权限", 14f, p.textPrimary, UiKit.SANS_BOLD));
-            TextView sub = UiKit.text(this,
-                "未授权时 /mnt/sdcard 仅可见文件夹、看不到文件，且分屏拖放本地文件无法零拷贝直通。",
+            banner.addView(UiKit.text(this, I18n.t(S.inst_storage_banner_title), 14f, p.textPrimary, UiKit.SANS_BOLD));
+            TextView sub = UiKit.text(this, I18n.t(S.inst_storage_banner_sub),
                 12.5f, p.textSecondary, UiKit.SANS);
             sub.setPadding(0, dp(4), 0, dp(10));
             banner.addView(sub);
             LinearLayout bRow = new LinearLayout(this);
             bRow.setOrientation(LinearLayout.HORIZONTAL);
             bRow.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout go = UiKit.tonalButton(this, "前往开启",
+            LinearLayout go = UiKit.tonalButton(this, I18n.t(S.main_go_enable),
                 R.drawable.ic_shield, p.accentSoft, p.accentText, p.accentPressed);
             go.setOnClickListener(v -> openStoragePermissionSettings());
             bRow.addView(go);
-            LinearLayout skip = UiKit.tonalButton(this, "暂不", 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+            LinearLayout skip = UiKit.tonalButton(this, I18n.t(S.main_not_now), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
             skip.setOnClickListener(v -> {
                 Distro.setStorageHintDismissed(this, true);
                 refreshHero();
@@ -416,11 +417,10 @@ public final class InstanceDetailActivity extends Activity {
             banner.setClickable(true);
             banner.setFocusable(true);
             banner.addView(UiKit.text(this,
-                custom ? "内置图形底座模板有新版本" : "图形底座模板已更新",
+                custom ? I18n.t(S.inst_flake_custom_title) : I18n.t(S.inst_flake_updated_title),
                 14f, p.accentText, UiKit.SANS_BOLD));
             TextView sub = UiKit.text(this,
-                custom ? "已保留你的自定义 flake.nix，点此查看或切换为新版模板。"
-                    : "已自动同步最新 flake.nix，点此重建图形底座以生效。",
+                custom ? I18n.t(S.inst_flake_custom_sub) : I18n.t(S.inst_flake_updated_sub),
                 12.5f, p.textSecondary, UiKit.SANS);
             sub.setPadding(0, dp(2), 0, 0);
             banner.addView(sub);
@@ -437,19 +437,19 @@ public final class InstanceDetailActivity extends Activity {
 
     private void showCustomFlakeUpdateDialog(Instance inst) {
         new AlertDialog.Builder(this)
-            .setTitle("内置 flake.nix 模板已更新")
-            .setMessage("当前实例的 flake.nix 包含自定义修改，未自动覆盖。你可以替换为新版模板并重建图形底座，或打开编辑器自行合并。")
-            .setPositiveButton("替换并重建", (d, w) -> {
+            .setTitle(I18n.t(S.inst_flake_dlg_title))
+            .setMessage(I18n.t(S.inst_flake_dlg_msg))
+            .setPositiveButton(I18n.t(S.inst_flake_dlg_replace), (d, w) -> {
                 try {
                     Distro.applyBundledFlakeTemplate(this, inst);
                     installRuntimeBase(inst);
                 } catch (IOException e) {
-                    Toast.makeText(this, "更新模板失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, I18n.t(S.inst_flake_update_failed, e.getMessage()), Toast.LENGTH_LONG).show();
                 }
             })
-            .setNeutralButton("编辑 flake.nix", (d, w) ->
+            .setNeutralButton(I18n.t(S.inst_flake_dlg_edit), (d, w) ->
                 ConfigEditorActivity.open(this, inst.id, MirrorLogic.FLAKE_NIX_PATH))
-            .setNegativeButton("忽略此版本", (d, w) -> {
+            .setNegativeButton(I18n.t(S.inst_flake_dlg_ignore), (d, w) -> {
                 Distro.dismissFlakeTemplateUpdate(this, inst);
                 refreshHero();
             })
@@ -473,7 +473,8 @@ public final class InstanceDetailActivity extends Activity {
                 if (isDestroyed()) return;
                 allApps = list;
                 renderApps();
-                if (force) Toast.makeText(this, "已扫描 " + list.size() + " 个应用条目", Toast.LENGTH_SHORT).show();
+                if (force) Toast.makeText(this,
+                    I18n.p(S.inst_scanned_apps_one, S.inst_scanned_apps_other, list.size()), Toast.LENGTH_SHORT).show();
             });
         }, "ScanApps").start();
     }
@@ -488,12 +489,13 @@ public final class InstanceDetailActivity extends Activity {
             if (filterMode == FILTER_GUI && a.terminal) continue;
             if (filterMode == FILTER_TERM && !a.terminal) continue;
             if (!searchQuery.isEmpty()) {
-                String hay = (a.name + " " + a.execBase + " " + a.key + " " + a.execClean).toLowerCase(Locale.getDefault());
+                String hay = (a.name + " " + a.execBase + " " + a.key + " " + a.execClean).toLowerCase(I18n.currentLocale());
                 if (!hay.contains(searchQuery)) continue;
             }
             filtered.add(a);
         }
-        appsHeader.setText(filtered.isEmpty() ? "应用" : ("应用  ·  " + filtered.size()));
+        appsHeader.setText(filtered.isEmpty()
+            ? I18n.t(S.inst_apps_header) : I18n.t(S.inst_apps_header_count, filtered.size()));
         appsContainer.removeAllViews();
 
         if (filtered.isEmpty()) {
@@ -508,14 +510,14 @@ public final class InstanceDetailActivity extends Activity {
             iv.setImageTintList(ColorStateList.valueOf(p.textTertiary));
             empty.addView(iv, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
-            TextView t = UiKit.text(this, searchQuery.isEmpty() ? "暂未发现应用" : "没有匹配的应用",
+            TextView t = UiKit.text(this, searchQuery.isEmpty() ? I18n.t(S.inst_empty_apps_title) : I18n.t(S.inst_empty_search_title),
                 15.5f, p.textPrimary, UiKit.SANS_BOLD);
             t.setGravity(Gravity.CENTER);
             t.setPadding(0, dp(12), 0, dp(4));
             empty.addView(t);
 
             TextView s = UiKit.text(this,
-                searchQuery.isEmpty() ? "可在终端安装软件后点右上角刷新，或点 + 手动添加命令。" : "尝试更换关键词或调整筛选条件。",
+                searchQuery.isEmpty() ? I18n.t(S.inst_empty_apps_sub) : I18n.t(S.inst_empty_search_sub),
                 13f, p.textSecondary, UiKit.SANS);
             s.setGravity(Gravity.CENTER);
             empty.addView(s);
@@ -584,26 +586,28 @@ public final class InstanceDetailActivity extends Activity {
         String tag;
         int tagBg = p.surfaceMuted, tagFg = p.textSecondary;
         if (!AppCatalog.isVisible(inst, app)) {
-            tag = "已隐藏";
+            tag = I18n.t(S.inst_tag_hidden);
         } else if (hasOv) {
             boolean hasSc = ov.scale120 > 0;
-            String oLbl = DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? "横屏"
-                : (DesktopLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? "竖屏" : "");
-            if (hasSc && !oLbl.isEmpty()) tag = DesktopLogic.formatScale(ov.scale120) + " " + oLbl.charAt(0);
+            String oLbl = DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? I18n.t(S.inst_orient_landscape)
+                : (DesktopLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? I18n.t(S.inst_orient_portrait) : "");
+            String oShort = DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? I18n.t(S.inst_orient_landscape_short)
+                : (DesktopLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? I18n.t(S.inst_orient_portrait_short) : "");
+            if (hasSc && !oShort.isEmpty()) tag = DesktopLogic.formatScale(ov.scale120) + " " + oShort;
             else if (hasSc) tag = DesktopLogic.formatScale(ov.scale120);
             else if (!oLbl.isEmpty()) tag = oLbl;
-            else tag = "已定制";
+            else tag = I18n.t(S.inst_tag_customized);
             tagBg = p.accentSoft; tagFg = p.accentText;
         } else if (app.custom) {
-            tag = "自定义";
+            tag = I18n.t(S.common_custom);
         } else if (app.terminal) {
-            tag = "终端";
+            tag = I18n.t(S.tasks_term_title);
         } else {
             tag = "GUI";
         }
         card.addView(UiKit.pill(this, tag, tagBg, tagFg, 0, 24, 11f, 999f));
 
-        ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, "操作");
+        ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.inst_cd_actions));
         dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
         dots.setPadding(dp(7), dp(7), dp(7), dp(7));
         dots.setOnClickListener(v -> showAppMenu(v, inst, app));
@@ -631,20 +635,20 @@ public final class InstanceDetailActivity extends Activity {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;
         PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 1, 0, "打开终端");
+        pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_open_terminal));
         boolean hasNix = new File(inst.rootfsDir(), "usr/bin/nix").exists();
         if (hasNix) {
-            pm.getMenu().add(0, 6, 1, "软件包商店");
-            pm.getMenu().add(0, 10, 2, "应用安装模板");
-            pm.getMenu().add(0, 11, 3, "导出为模板");
+            pm.getMenu().add(0, 6, 1, I18n.t(S.inst_cd_store));
+            pm.getMenu().add(0, 10, 2, I18n.t(S.inst_menu_apply_tpl));
+            pm.getMenu().add(0, 11, 3, I18n.t(S.inst_menu_export_tpl));
         }
-        pm.getMenu().add(0, 9, 4, "更新/修复图形底座");
-        pm.getMenu().add(0, 8, 5, "编辑配置文件");
-        pm.getMenu().add(0, 12, 6, "SSH 密钥注入");
-        pm.getMenu().add(0, 2, 7, "查看日志");
-        pm.getMenu().add(0, 3, 8, "快捷方式权限设置");
-        pm.getMenu().add(0, 4, 9, "重置实例");
-        pm.getMenu().add(0, 5, 10, "删除实例");
+        pm.getMenu().add(0, 9, 4, I18n.t(S.inst_menu_update_runtime));
+        pm.getMenu().add(0, 8, 5, I18n.t(S.inst_menu_edit_config));
+        pm.getMenu().add(0, 12, 6, I18n.t(S.inst_menu_ssh_keys));
+        pm.getMenu().add(0, 2, 7, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 3, 8, I18n.t(S.inst_menu_shortcut_perm));
+        pm.getMenu().add(0, 4, 9, I18n.t(S.inst_menu_reset));
+        pm.getMenu().add(0, 5, 10, I18n.t(S.inst_menu_delete));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
@@ -672,10 +676,10 @@ public final class InstanceDetailActivity extends Activity {
 
     private void showFilterMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 1, 0, (filterMode == FILTER_ALL ? "✓ " : "") + "全部应用");
-        pm.getMenu().add(0, 2, 1, (filterMode == FILTER_GUI ? "✓ " : "") + "仅图形应用");
-        pm.getMenu().add(0, 3, 2, (filterMode == FILTER_TERM ? "✓ " : "") + "仅终端应用");
-        pm.getMenu().add(0, 4, 3, (showHidden ? "✓ " : "") + "显示隐藏项");
+        pm.getMenu().add(0, 1, 0, (filterMode == FILTER_ALL ? "✓ " : "") + I18n.t(S.inst_filter_all));
+        pm.getMenu().add(0, 2, 1, (filterMode == FILTER_GUI ? "✓ " : "") + I18n.t(S.inst_filter_gui));
+        pm.getMenu().add(0, 3, 2, (filterMode == FILTER_TERM ? "✓ " : "") + I18n.t(S.inst_filter_term));
+        pm.getMenu().add(0, 4, 3, (showHidden ? "✓ " : "") + I18n.t(S.inst_filter_show_hidden));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) filterMode = FILTER_ALL;
@@ -690,12 +694,12 @@ public final class InstanceDetailActivity extends Activity {
 
     private void showAppMenu(View anchor, Instance inst, AppCatalog.LinuxApp app) {
         PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 1, 0, "启动");
-        pm.getMenu().add(0, 2, 1, "固定到桌面");
-        pm.getMenu().add(0, 3, 2, "编辑显示与启动设置");
+        pm.getMenu().add(0, 1, 0, I18n.t(S.common_start));
+        pm.getMenu().add(0, 2, 1, I18n.t(S.inst_app_menu_pin));
+        pm.getMenu().add(0, 3, 2, I18n.t(S.inst_app_menu_edit));
         boolean hidden = !AppCatalog.isVisible(inst, app);
-        if (!app.hiddenByDefault) pm.getMenu().add(0, 4, 3, hidden ? "取消隐藏" : "隐藏");
-        if (app.custom) pm.getMenu().add(0, 5, 4, "删除自定义应用");
+        if (!app.hiddenByDefault) pm.getMenu().add(0, 4, 3, hidden ? I18n.t(S.inst_app_menu_unhide) : I18n.t(S.inst_app_menu_hide));
+        if (app.custom) pm.getMenu().add(0, 5, 4, I18n.t(S.inst_app_menu_del_custom));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) {
@@ -706,10 +710,10 @@ public final class InstanceDetailActivity extends Activity {
                 boolean ok = AppCatalog.pinShortcut(this, inst, app, bmp);
                 if (!ok) {
                     new AlertDialog.Builder(this)
-                        .setTitle("无法固定到桌面")
-                        .setMessage("当前桌面不支持或未授予「创建桌面快捷方式」权限。")
-                        .setPositiveButton("前往设置", (d, w) -> openAppDetailsSettings())
-                        .setNegativeButton("取消", null)
+                        .setTitle(I18n.t(S.inst_pin_failed_title))
+                        .setMessage(I18n.t(S.inst_pin_failed_msg))
+                        .setPositiveButton(I18n.t(S.inst_pin_go_settings), (d, w) -> openAppDetailsSettings())
+                        .setNegativeButton(I18n.t(S.common_cancel), null)
                         .show();
                 }
             } else if (id == 3) {
@@ -747,7 +751,7 @@ public final class InstanceDetailActivity extends Activity {
 
         Spinner recipeSpin = null;
         if (!app.terminal || app.recipe != DesktopLogic.RECIPE_NONE || !cur.recipe.isEmpty()) {
-            box.addView(fieldLabel("启动配方"));
+            box.addView(fieldLabel(I18n.t(S.inst_app_recipe)));
             recipeSpin = recipeSpinner(cur.recipe, app);
             recipeSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
                 @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
@@ -761,17 +765,17 @@ public final class InstanceDetailActivity extends Activity {
         int sysS120 = WaylandServer.scale120FromDensity(getResources().getDisplayMetrics().density);
         int inheritedS120 = inst.scale120 > 0 ? inst.scale120 : sysS120;
         String inhLabel = inst.scale120 > 0
-            ? ("跟随实例（当前 " + DesktopLogic.formatScale(inst.scale120) + "）")
-            : ("跟随系统（当前 " + DesktopLogic.formatScale(sysS120) + "）");
+            ? I18n.t(S.inst_scale_follow_inst, DesktopLogic.formatScale(inst.scale120))
+            : I18n.t(S.inst_scale_follow_sys, DesktopLogic.formatScale(sysS120));
         int[] scaleVals = buildScaleValues(cur.scale120);
         Spinner scaleSpin = null;
         if (!app.terminal) {
-            box.addView(fieldLabel("显示缩放（Wayland 窗口）"));
+            box.addView(fieldLabel(I18n.t(S.inst_app_scale_label)));
             scaleSpin = scaleSpinner(scaleVals, cur.scale120, inhLabel);
             box.addView(scaleSpin);
         }
 
-        box.addView(fieldLabel("启动方向"));
+        box.addView(fieldLabel(I18n.t(S.inst_app_orient_label)));
         Spinner orientSpin = orientationSpinner(cur.orientation);
         box.addView(orientSpin);
 
@@ -800,41 +804,41 @@ public final class InstanceDetailActivity extends Activity {
         Spinner autoImeSpin = null;
         Spinner backModeSpin = null;
         if (!app.terminal) {
-            box.addView(fieldLabel("软键盘布局（Wayland 窗口）"));
+            box.addView(fieldLabel(I18n.t(S.inst_app_ime_layout)));
             imeModeSpin = imeModeSpinner(cur.imeMode);
             box.addView(imeModeSpin);
 
-            box.addView(fieldLabel("自动弹出软键盘"));
+            box.addView(fieldLabel(I18n.t(S.inst_app_auto_ime)));
             autoImeSpin = autoImeSpinner(cur.disableAutoIme);
             box.addView(autoImeSpin);
 
-            box.addView(fieldLabel("返回键行为（Wayland 窗口）"));
+            box.addView(fieldLabel(I18n.t(S.inst_app_back_mode)));
             backModeSpin = backModeSpinner(cur.backMode);
             box.addView(backModeSpin);
         }
 
-        box.addView(fieldLabel("附加启动参数"));
+        box.addView(fieldLabel(I18n.t(S.inst_app_extra_args)));
         EditText argsEt = new EditText(this);
         argsEt.setSingleLine(true);
-        argsEt.setHint("例如 --disable-gpu --scale=1.5");
+        argsEt.setHint(I18n.t(S.inst_app_extra_args_hint));
         argsEt.setText(cur.extraArgs);
         box.addView(argsEt);
 
-        box.addView(fieldLabel("环境变量（每行 KEY=VALUE）"));
+        box.addView(fieldLabel(I18n.t(S.inst_app_extra_env)));
         EditText envEt = new EditText(this);
         envEt.setMinLines(2);
         envEt.setMaxLines(5);
-        envEt.setHint("例如\nLANG=zh_CN.UTF-8\nGSK_RENDERER=vulkan");
+        envEt.setHint(I18n.t(S.inst_app_extra_env_hint));
         envEt.setTypeface(Typeface.MONOSPACE);
         envEt.setTextSize(13f);
         envEt.setText(cur.extraEnv);
         box.addView(envEt);
 
-        box.addView(fieldLabel("禁用 Glycin 图片沙盒"));
+        box.addView(fieldLabel(I18n.t(S.main_set_glycin)));
         Spinner gSpin = triSpinner(cur.compatGlycin, inst.effectiveCompatGlycin(this));
         box.addView(gSpin);
 
-        box.addView(fieldLabel("禁用浏览器 / Electron 内置沙盒"));
+        box.addView(fieldLabel(I18n.t(S.main_set_sandbox)));
         Spinner sSpin = triSpinner(cur.compatSandbox, inst.effectiveCompatSandbox(this));
         box.addView(sSpin);
 
@@ -849,7 +853,7 @@ public final class InstanceDetailActivity extends Activity {
         new AlertDialog.Builder(this)
             .setTitle(app.name)
             .setView(sv)
-            .setPositiveButton("保存", (d, w) -> {
+            .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
                 if (finalScaleSpin != null) base.scale120 = scaleVals[finalScaleSpin.getSelectedItemPosition()];
                 if (finalRecipeSpin != null) base.recipe = recipeValue(finalRecipeSpin.getSelectedItemPosition());
                 base.orientation = orientationValue(orientSpin.getSelectedItemPosition());
@@ -866,7 +870,7 @@ public final class InstanceDetailActivity extends Activity {
                 WaylandServer.refreshAppOverrides(inst);
                 renderApps();
             })
-            .setNeutralButton("预览脚本", (d, w) -> {
+            .setNeutralButton(I18n.t(S.inst_app_preview_btn), (d, w) -> {
                 String rKey = finalRecipeSpin != null ? recipeValue(finalRecipeSpin.getSelectedItemPosition()) : base.recipe;
                 int effRecipe = DesktopLogic.resolveRecipe(app.recipe, rKey);
                 String preview = DesktopLogic.buildLaunchScript(
@@ -875,12 +879,12 @@ public final class InstanceDetailActivity extends Activity {
                     triValue(sSpin.getSelectedItemPosition()) != null ? triValue(sSpin.getSelectedItemPosition()) : inst.effectiveCompatSandbox(this),
                     argsEt.getText().toString().trim(), envEt.getText().toString());
                 new AlertDialog.Builder(this)
-                    .setTitle("启动脚本预览")
+                    .setTitle(I18n.t(S.inst_app_preview_title))
                     .setMessage(preview)
-                    .setPositiveButton("确定", null)
+                    .setPositiveButton(I18n.t(S.common_ok), null)
                     .show();
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -891,33 +895,33 @@ public final class InstanceDetailActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
-        box.addView(fieldLabel("显示名称"));
+        box.addView(fieldLabel(I18n.t(S.inst_custom_display_name)));
         EditText nameEt = new EditText(this);
         nameEt.setSingleLine(true);
-        nameEt.setHint("例如 Kitty / Zed / VS Code");
+        nameEt.setHint(I18n.t(S.inst_custom_name_hint));
         if (edit != null) nameEt.setText(edit.name);
         box.addView(nameEt);
 
-        box.addView(fieldLabel("启动命令"));
+        box.addView(fieldLabel(I18n.t(S.inst_custom_exec_label)));
         EditText execEt = new EditText(this);
         execEt.setSingleLine(true);
-        execEt.setHint("例如 kitty 或 code");
+        execEt.setHint(I18n.t(S.inst_custom_exec_hint));
         if (edit != null) execEt.setText(edit.exec);
         box.addView(execEt);
 
         CheckBox termCb = new CheckBox(this);
-        termCb.setText("在内置终端中运行（适用于命令行工具）");
+        termCb.setText(I18n.t(S.inst_custom_in_term));
         if (edit != null) termCb.setChecked(edit.terminal);
         box.addView(termCb);
 
         new AlertDialog.Builder(this)
-            .setTitle(edit == null ? "添加自定义应用" : "编辑自定义应用")
+            .setTitle(edit == null ? I18n.t(S.inst_cd_add_app) : I18n.t(S.inst_custom_edit_title))
             .setView(box)
-            .setPositiveButton("保存", (d, w) -> {
+            .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
                 String n = nameEt.getText().toString().trim();
                 String e = execEt.getText().toString().trim();
                 if (n.isEmpty() || e.isEmpty()) {
-                    Toast.makeText(this, "请填写名称和命令", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, I18n.t(S.inst_custom_err_empty), Toast.LENGTH_SHORT).show();
                     return;
                 }
                 Instance.CustomApp ca = edit != null ? edit : new Instance.CustomApp();
@@ -932,7 +936,7 @@ public final class InstanceDetailActivity extends Activity {
                 AppCatalog.invalidate(inst.id);
                 scanApps(true);
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -943,42 +947,43 @@ public final class InstanceDetailActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
-        box.addView(fieldLabel("实例名称"));
+        box.addView(fieldLabel(I18n.t(S.create_name_label)));
         EditText nameEt = new EditText(this);
         nameEt.setSingleLine(true);
         nameEt.setText(inst.name);
         box.addView(nameEt);
 
-        box.addView(fieldLabel("HTTP 代理（留空则跟随全局：" + (Distro.getProxy(this).isEmpty() ? "直连" : Distro.getProxy(this)) + "）"));
+        box.addView(fieldLabel(I18n.t(S.inst_set_proxy_label,
+            Distro.getProxy(this).isEmpty() ? I18n.t(S.main_net_direct) : Distro.getProxy(this))));
         EditText proxyEt = new EditText(this);
         proxyEt.setSingleLine(true);
-        proxyEt.setHint("跟随全局");
+        proxyEt.setHint(I18n.t(S.common_follow_global));
         if (inst.proxy != null) proxyEt.setText(inst.proxy);
         box.addView(proxyEt);
 
         String globalLang = Distro.getLang(this);
-        String globalLangLbl = globalLang.isEmpty() ? ("默认 " + DesktopLogic.DEFAULT_LANG) : globalLang;
-        box.addView(fieldLabel("语言环境 LANG（留空则跟随全局：" + globalLangLbl + "）"));
+        String globalLangLbl = globalLang.isEmpty() ? I18n.t(S.inst_set_lang_default, DesktopLogic.DEFAULT_LANG) : globalLang;
+        box.addView(fieldLabel(I18n.t(S.inst_set_lang_label, globalLangLbl)));
         EditText langEt = new EditText(this);
         langEt.setSingleLine(true);
-        langEt.setHint("例如 zh_CN.UTF-8（中文需安装 glibcLocales）");
+        langEt.setHint(I18n.t(S.inst_set_lang_hint));
         if (inst.lang != null) langEt.setText(inst.lang);
         box.addView(langEt);
 
-        box.addView(fieldLabel("镜像源（此实例覆盖）"));
+        box.addView(fieldLabel(I18n.t(S.inst_set_mirror_label)));
         List<String> mirrorIds = new ArrayList<>();
         List<String> mirrorLabels = new ArrayList<>();
         mirrorIds.add("");
-        mirrorLabels.add("跟随全局（当前 " + Distro.activeMirror(this).name + "）");
+        mirrorLabels.add(I18n.t(S.inst_set_mirror_follow, MirrorLogic.displayName(Distro.activeMirror(this))));
         mirrorIds.add(MirrorLogic.MIRROR_MANUAL);
-        mirrorLabels.add("手动维护（不覆盖容器内主源）");
+        mirrorLabels.add(I18n.t(S.inst_set_mirror_manual));
         for (MirrorLogic.MirrorSpec ms : MirrorLogic.BUILTIN) {
             mirrorIds.add(ms.id);
-            mirrorLabels.add(ms.name);
+            mirrorLabels.add(MirrorLogic.displayName(ms));
         }
         for (MirrorLogic.MirrorSpec ms : Distro.getCustomMirrors(this)) {
             mirrorIds.add(ms.id);
-            mirrorLabels.add(ms.name + "（自定义）");
+            mirrorLabels.add(I18n.t(S.inst_set_mirror_custom_tag, ms.name));
         }
         int mSel = 0;
         if (inst.mirrorId != null) {
@@ -989,7 +994,7 @@ public final class InstanceDetailActivity extends Activity {
         box.addView(mirrorSpin);
 
         AlertDialog[] dlgRef = new AlertDialog[1];
-        TextView cfgBtn = UiKit.text(this, "编辑 Nix 配置文件（文本）", 13.5f, p.accentText, UiKit.SANS_MED);
+        TextView cfgBtn = UiKit.text(this, I18n.t(S.inst_set_edit_nix_btn), 13.5f, p.accentText, UiKit.SANS_MED);
         cfgBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
         cfgBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
         cfgBtn.setClickable(true);
@@ -1004,9 +1009,9 @@ public final class InstanceDetailActivity extends Activity {
         box.addView(cfgBtn, cblp);
 
         int injectedCount = inst.sshKeyIds.size();
-        String sshBtnSub = injectedCount == 0 ? "未注入 · 点击从全局密钥库选择"
-            : ("已注入 " + injectedCount + " 把密钥到 " + inst.effectiveHome() + "/.ssh/");
-        TextView sshBtn = UiKit.text(this, "SSH 密钥注入\n" + sshBtnSub, 13f, p.accentText, UiKit.SANS_MED);
+        String sshBtnSub = injectedCount == 0 ? I18n.t(S.inst_set_ssh_none)
+            : I18n.p(S.inst_set_ssh_injected_one, S.inst_set_ssh_injected_other, injectedCount, injectedCount, inst.effectiveHome());
+        TextView sshBtn = UiKit.text(this, I18n.t(S.inst_menu_ssh_keys) + "\n" + sshBtnSub, 13f, p.accentText, UiKit.SANS_MED);
         sshBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
         sshBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
         sshBtn.setClickable(true);
@@ -1023,7 +1028,7 @@ public final class InstanceDetailActivity extends Activity {
         if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
             LinearLayout tplRow = new LinearLayout(this);
             tplRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView applyTplBtn = UiKit.text(this, "应用安装模板", 13f, p.accentText, UiKit.SANS_MED);
+            TextView applyTplBtn = UiKit.text(this, I18n.t(S.inst_menu_apply_tpl), 13f, p.accentText, UiKit.SANS_MED);
             applyTplBtn.setGravity(Gravity.CENTER);
             applyTplBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
             applyTplBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -1033,7 +1038,7 @@ public final class InstanceDetailActivity extends Activity {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 showApplyTemplateDialog(inst);
             });
-            TextView exportTplBtn = UiKit.text(this, "导出为模板", 13f, p.accentText, UiKit.SANS_MED);
+            TextView exportTplBtn = UiKit.text(this, I18n.t(S.inst_menu_export_tpl), 13f, p.accentText, UiKit.SANS_MED);
             exportTplBtn.setGravity(Gravity.CENTER);
             exportTplBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
             exportTplBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -1054,16 +1059,15 @@ public final class InstanceDetailActivity extends Activity {
             box.addView(tplRow, trlp);
         }
 
-        box.addView(fieldLabel("绑定挂载（留空则跟随全局；填 # none 禁用全部挂载；每行 host:guest）"));
+        box.addView(fieldLabel(I18n.t(S.inst_set_binds_label)));
         EditText bindsEt = new EditText(this);
         bindsEt.setMinLines(2);
         bindsEt.setMaxLines(5);
-        bindsEt.setHint("跟随全局");
+        bindsEt.setHint(I18n.t(S.common_follow_global));
         if (inst.binds != null) bindsEt.setText(inst.binds);
         box.addView(bindsEt);
         if (!Distro.hasAllFilesAccess(this) && Distro.usesExternalStorageBinds(this, inst)) {
-            TextView permBtn = UiKit.text(this,
-                "全部文件访问权限未开启（/mnt/sdcard 看不到文件）· 前往开启",
+            TextView permBtn = UiKit.text(this, I18n.t(S.inst_set_binds_perm_btn),
                 12.5f, p.accentText, UiKit.SANS_MED);
             permBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
             permBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
@@ -1079,7 +1083,7 @@ public final class InstanceDetailActivity extends Activity {
             box.addView(permBtn, plp);
         }
 
-        box.addView(fieldLabel("Vulkan ICD JSON（留空跟随全局/自动）"));
+        box.addView(fieldLabel(I18n.t(S.inst_set_vk_label)));
         EditText vkEt = new EditText(this);
         vkEt.setSingleLine(true);
         if (inst.vkIcd != null) vkEt.setText(inst.vkIcd);
@@ -1089,9 +1093,9 @@ public final class InstanceDetailActivity extends Activity {
             Distro.turnipSlot(false, inst));
         String sharedTurnip = Distro.turnipSummaryWithMeta(this, Distro.sharedTurnipFile(this),
             Distro.turnipSlot(false, null));
-        String turnipSub = !instTurnip.isEmpty() ? ("使用实例独享 · " + instTurnip)
-            : (!sharedTurnip.isEmpty() ? ("继承全局共享 · " + sharedTurnip) : "未安装 · 在线下载或导入 Linux 版");
-        TextView turnipBtn = UiKit.text(this, "客体 Turnip 驱动（此实例）\n" + turnipSub, 13f, p.accentText, UiKit.SANS_MED);
+        String turnipSub = !instTurnip.isEmpty() ? I18n.t(S.inst_set_turnip_inst, instTurnip)
+            : (!sharedTurnip.isEmpty() ? I18n.t(S.inst_set_turnip_shared, sharedTurnip) : I18n.t(S.main_set_guest_turnip_empty));
+        TextView turnipBtn = UiKit.text(this, I18n.t(S.inst_set_turnip_btn) + "\n" + turnipSub, 13f, p.accentText, UiKit.SANS_MED);
         turnipBtn.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 12f));
         turnipBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
         turnipBtn.setClickable(true);
@@ -1105,11 +1109,11 @@ public final class InstanceDetailActivity extends Activity {
         tblp.topMargin = dp(8);
         box.addView(turnipBtn, tblp);
 
-        box.addView(fieldLabel("默认显示缩放（可被单个应用覆盖）"));
+        box.addView(fieldLabel(I18n.t(S.inst_set_scale_label)));
         int sysS120 = WaylandServer.scale120FromDensity(getResources().getDisplayMetrics().density);
         int[] scaleVals = buildScaleValues(inst.scale120);
         Spinner scaleSpin = scaleSpinner(scaleVals, inst.scale120,
-            "跟随系统（当前 " + DesktopLogic.formatScale(sysS120) + "）");
+            I18n.t(S.inst_scale_follow_sys, DesktopLogic.formatScale(sysS120)));
         box.addView(scaleSpin);
         TextView scalePreview = UiKit.text(this, "", 12f, p.textTertiary, UiKit.SANS);
         scalePreview.setPadding(dp(2), dp(2), dp(2), dp(4));
@@ -1125,21 +1129,21 @@ public final class InstanceDetailActivity extends Activity {
         });
         updateInstPreview.run();
 
-        box.addView(fieldLabel("启用 Zink"));
+        box.addView(fieldLabel(I18n.t(S.inst_set_zink_label)));
         Spinner zSpin = triSpinner(inst.zink, Distro.isZinkEnabled(this));
         box.addView(zSpin);
 
-        box.addView(fieldLabel("禁用 Glycin 图片沙盒"));
+        box.addView(fieldLabel(I18n.t(S.main_set_glycin)));
         Spinner gSpin = triSpinner(inst.compatGlycin, Distro.isCompatGlycin(this));
         box.addView(gSpin);
 
-        box.addView(fieldLabel("禁用浏览器 / Electron 内置沙盒"));
+        box.addView(fieldLabel(I18n.t(S.main_set_sandbox)));
         Spinner sSpin = triSpinner(inst.compatSandbox, Distro.isCompatSandbox(this));
         box.addView(sSpin);
 
         boolean running = LinuxService.isRunning(inst.id);
         String initUser = inst.effectiveUsername();
-        box.addView(fieldLabel(running ? "运行用户（关机后可修改）" : "运行用户（留空或 root 则以 fake-root 运行）"));
+        box.addView(fieldLabel(running ? I18n.t(S.inst_set_user_running) : I18n.t(S.inst_set_user_stopped)));
         EditText userEt = new EditText(this);
         userEt.setSingleLine(true);
         userEt.setHint(DesktopLogic.DEFAULT_USERNAME);
@@ -1150,9 +1154,9 @@ public final class InstanceDetailActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         dlgRef[0] = new AlertDialog.Builder(this)
-            .setTitle("实例设置")
+            .setTitle(I18n.t(S.inst_cd_settings))
             .setView(sv)
-            .setPositiveButton("保存", (d, w) -> {
+            .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
                 String n = nameEt.getText().toString().trim();
                 if (!n.isEmpty()) inst.name = n;
                 String pr = proxyEt.getText().toString().trim();
@@ -1178,12 +1182,12 @@ public final class InstanceDetailActivity extends Activity {
                 String userErr = null;
                 boolean userChanged = false;
                 if (LinuxService.isRunning(inst.id)) {
-                    if (!userRaw.equals(initUser)) userErr = "实例正在运行，请关机后再修改用户";
+                    if (!userRaw.equals(initUser)) userErr = I18n.t(S.inst_set_user_err_running);
                 } else if (!userRaw.isEmpty() && !"root".equals(userRaw) && user.isEmpty()) {
-                    userErr = "用户名格式无效或为系统保留名，已保留原值";
+                    userErr = I18n.t(S.inst_set_user_err_invalid);
                 } else if (!user.isEmpty() && !user.equals(oldUser)
                         && !Distro.syncGuestUser(inst.rootfsDir(), user, inst.shell, false)) {
-                    userErr = "用户名与系统内置账号冲突，已保留原值";
+                    userErr = I18n.t(S.inst_set_user_err_conflict);
                 } else if (!user.equals(oldUser) || ("root".equals(userRaw) && !inst.fakeRoot)) {
                     if (!oldUser.isEmpty() && !user.isEmpty()) {
                         File oldHome = new File(inst.rootfsDir(), "home/" + oldUser);
@@ -1210,24 +1214,24 @@ public final class InstanceDetailActivity extends Activity {
                 refreshHero();
 
                 if (userErr != null) {
-                    Toast.makeText(this, "已保存（" + userErr + "）", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, I18n.t(S.inst_set_saved_with_warn, userErr), Toast.LENGTH_LONG).show();
                 } else if (langInvalid) {
-                    Toast.makeText(this, "已保存（语言环境格式无效，已保留原值）", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, I18n.t(S.inst_set_saved_lang_invalid), Toast.LENGTH_LONG).show();
                 } else {
-                    Toast.makeText(this, "已保存（挂载与语言变更需重启/重开会话生效）", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, I18n.t(S.inst_set_saved_ok), Toast.LENGTH_SHORT).show();
                 }
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
     private void installRuntimeBase(Instance inst) {
-        runProgress("正在更新图形底座", l -> Distro.installRuntimeBase(getApplicationContext(), inst, l), () -> {
+        runProgress(I18n.t(S.inst_runtime_updating), l -> Distro.installRuntimeBase(getApplicationContext(), inst, l), () -> {
             AppCatalog.invalidate(inst.id);
             iconMap.clear();
             refreshHero();
             scanApps(true);
-            Toast.makeText(this, "图形底座已更新（若实例正在运行，重启后生效）", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.inst_runtime_updated), Toast.LENGTH_SHORT).show();
         });
     }
 
@@ -1247,7 +1251,7 @@ public final class InstanceDetailActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
 
         TextView intro = UiKit.text(this,
-            "选中的密钥将写入 " + inst.effectiveHome() + "/.ssh/（0600），并自动维护 ~/.ssh/config 托管块（保留自定义配置）。",
+            I18n.t(S.inst_ssh_dlg_intro, inst.effectiveHome()),
             12.5f, p.textSecondary, UiKit.SANS);
         intro.setPadding(dp(2), 0, dp(2), dp(10));
         body.addView(intro);
@@ -1259,9 +1263,9 @@ public final class InstanceDetailActivity extends Activity {
             sshWarn.setOrientation(LinearLayout.VERTICAL);
             sshWarn.setBackground(UiKit.roundRect(this, p.bg, 14f));
             sshWarn.setPadding(dp(12), dp(10), dp(12), dp(10));
-            sshWarn.addView(UiKit.text(this, "当前实例未安装 OpenSSH 客户端（老实例未预装 ssh 命令）。",
+            sshWarn.addView(UiKit.text(this, I18n.t(S.inst_ssh_missing_warn),
                 12.5f, p.textPrimary, UiKit.SANS_MED));
-            LinearLayout installBtn = UiKit.tonalButton(this, "一键补装 openssh-client-default",
+            LinearLayout installBtn = UiKit.tonalButton(this, I18n.t(S.inst_ssh_install_btn),
                 R.drawable.ic_download, p.accentSoft, p.accentText, p.accentPressed);
             installBtn.setMinimumHeight(dp(34));
             installBtn.setPadding(dp(12), dp(6), dp(14), dp(6));
@@ -1283,7 +1287,7 @@ public final class InstanceDetailActivity extends Activity {
         body.addView(warnTv);
 
         TextView riskTv = UiKit.text(this,
-            "提示：所选包含无口令密钥，请勿注入不信任或禁用浏览器沙盒的实例。",
+            I18n.t(S.inst_ssh_unenc_tip),
             11.5f, p.textTertiary, UiKit.SANS);
         riskTv.setPadding(dp(2), dp(6), dp(2), 0);
         riskTv.setVisibility(View.GONE);
@@ -1297,9 +1301,9 @@ public final class InstanceDetailActivity extends Activity {
                 emptyBox.setOrientation(LinearLayout.VERTICAL);
                 emptyBox.setBackground(UiKit.roundRect(this, p.bg, 14f));
                 emptyBox.setPadding(dp(14), dp(14), dp(14), dp(14));
-                emptyBox.addView(UiKit.text(this, "全局 SSH 密钥库为空，请先新建或导入密钥。",
+                emptyBox.addView(UiKit.text(this, I18n.t(S.inst_ssh_empty_msg),
                     13f, p.textSecondary, UiKit.SANS));
-                LinearLayout goManage = UiKit.tonalButton(this, "前往管理 SSH 密钥", R.drawable.ic_key,
+                LinearLayout goManage = UiKit.tonalButton(this, I18n.t(S.inst_ssh_go_manage), R.drawable.ic_key,
                     p.accentSoft, p.accentText, p.accentPressed);
                 goManage.setOnClickListener(v -> {
                     if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -1327,7 +1331,7 @@ public final class InstanceDetailActivity extends Activity {
                 }
                 if (i > 0) card.addView(UiKit.hairline(this, p, 14));
                 String sub = SshKeyLogic.algorithmBadge(k.algorithm)
-                    + (k.encrypted ? " · 已加密" : " · 无口令")
+                    + " · " + (k.encrypted ? I18n.t(S.create_ssh_encrypted) : I18n.t(S.create_ssh_unencrypted))
                     + " · Host " + k.hostPattern;
                 card.addView(UiKit.optionRow(this, p, k.name, sub, sel, () -> {
                     if (draft.contains(k.id)) draft.remove(k.id);
@@ -1339,7 +1343,7 @@ public final class InstanceDetailActivity extends Activity {
 
             int wc = SshKeyLogic.countWildcardKeys(selectedManaged);
             if (wc > SshKeyLogic.WILDCARD_KEY_WARN_THRESHOLD) {
-                warnTv.setText("已选 " + wc + " 把匹配 Host * 的密钥，超过 OpenSSH 默认 MaxAuthTries 6 可能导致认证失败；建议为部分密钥指定具体 Host。");
+                warnTv.setText(I18n.t(S.create_ssh_wildcard_warn, wc));
                 warnTv.setVisibility(View.VISIBLE);
             } else {
                 warnTv.setVisibility(View.GONE);
@@ -1349,7 +1353,7 @@ public final class InstanceDetailActivity extends Activity {
         renderRows[0].run();
 
         if (!allKeys.isEmpty()) {
-            LinearLayout manageLink = UiKit.tonalButton(this, "管理全局 SSH 密钥库", R.drawable.ic_key,
+            LinearLayout manageLink = UiKit.tonalButton(this, I18n.t(S.inst_ssh_manage_global), R.drawable.ic_key,
                 p.surfaceMuted, p.textSecondary, p.surfacePressed);
             manageLink.setMinimumHeight(dp(34));
             manageLink.setPadding(dp(12), dp(6), dp(14), dp(6));
@@ -1362,11 +1366,11 @@ public final class InstanceDetailActivity extends Activity {
 
         ScrollView sv = UiKit.cappedScrollView(this, 0.65f);
         sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, "SSH 密钥注入", sv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_menu_ssh_keys), sv);
         dlgRef[0] = sd;
-        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
         if (!allKeys.isEmpty() || !inst.sshKeyIds.isEmpty()) {
-            sd.addAction("保存并同步", p.accentSoft, p.accentText, p.accentPressed, () -> {
+            sd.addAction(I18n.t(S.inst_ssh_save_sync), p.accentSoft, p.accentText, p.accentPressed, () -> {
                 List<String> prevIds = new ArrayList<>(inst.sshKeyIds);
                 inst.sshKeyIds.clear();
                 inst.sshKeyIds.addAll(draft);
@@ -1376,18 +1380,18 @@ public final class InstanceDetailActivity extends Activity {
                     sd.dismiss();
                     Toast.makeText(this,
                         draft.isEmpty()
-                            ? ("已清理 " + inst.effectiveHome() + "/.ssh/ 中的 Oronix 托管密钥")
-                            : ("已同步 " + draft.size() + " 把 SSH 密钥到 " + inst.effectiveHome() + "/.ssh/"),
+                            ? I18n.t(S.inst_ssh_cleaned, inst.effectiveHome())
+                            : I18n.p(S.inst_ssh_synced_one, S.inst_ssh_synced_other, draft.size(), draft.size(), inst.effectiveHome()),
                         Toast.LENGTH_SHORT).show();
                     if (!draft.isEmpty() && !Distro.hasOpensshClient(inst)) {
-                        UiKit.styledConfirmDialog(this, p, "未检测到 SSH 客户端",
-                            "密钥已同步完成，但当前实例未安装 openssh-client-default，无法直接运行 ssh。是否立即补装？",
-                            "立即补装", false, () -> installOpensshClient(inst, null));
+                        UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_ssh_no_client_title),
+                            I18n.t(S.inst_ssh_no_client_msg),
+                            I18n.t(S.inst_ssh_install_now), false, () -> installOpensshClient(inst, null));
                     }
                 } catch (IOException e) {
                     inst.sshKeyIds.clear();
                     inst.sshKeyIds.addAll(prevIds);
-                    Toast.makeText(this, "同步 SSH 密钥失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, I18n.t(S.inst_ssh_sync_failed, e.getMessage()), Toast.LENGTH_LONG).show();
                 }
             });
         }
@@ -1395,8 +1399,8 @@ public final class InstanceDetailActivity extends Activity {
     }
 
     private void installOpensshClient(Instance inst, Runnable onDone) {
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, "正在补装 OpenSSH 客户端",
-            "正在运行 apk add openssh-client-default...", null);
+        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, I18n.t(S.inst_ssh_installing_title),
+            I18n.t(S.inst_ssh_installing_msg), null);
         Thread t = new Thread(() -> {
             try {
                 Distro.ensureOpensshClient(getApplicationContext(), inst, line -> runOnUiThread(() -> {
@@ -1407,7 +1411,7 @@ public final class InstanceDetailActivity extends Activity {
                 runOnUiThread(() -> {
                     pd.dismiss();
                     if (isFinishing() || isDestroyed()) return;
-                    Toast.makeText(this, "已安装 OpenSSH 客户端（ssh）", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, I18n.t(S.inst_ssh_installed_toast), Toast.LENGTH_SHORT).show();
                     if (onDone != null) onDone.run();
                 });
             } catch (Throwable e) {
@@ -1415,7 +1419,7 @@ public final class InstanceDetailActivity extends Activity {
                 runOnUiThread(() -> {
                     pd.dismiss();
                     if (!isFinishing() && !isDestroyed()) {
-                        UiKit.styledConfirmDialog(this, p, "补装 OpenSSH 失败", msg, "确定", false, null);
+                        UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_ssh_install_failed), msg, I18n.t(S.common_ok), false, null);
                     }
                 });
             }
@@ -1426,11 +1430,11 @@ public final class InstanceDetailActivity extends Activity {
 
     private void confirmReset(Instance inst) {
         new AlertDialog.Builder(this)
-            .setTitle("重置 " + inst.name + "？")
-            .setMessage("这将清空该实例的 rootfs、profile 与 GC root 并重新初始化，共享 /nix 中的缓存可复用。")
-            .setPositiveButton("重置", (d, w) -> {
+            .setTitle(I18n.t(S.inst_reset_title, inst.name))
+            .setMessage(I18n.t(S.inst_reset_msg))
+            .setPositiveButton(I18n.t(S.common_reset), (d, w) -> {
                 LinuxService.stopInstance(this, inst.id);
-                runProgress("正在重置实例", l -> {
+                runProgress(I18n.t(S.inst_resetting), l -> {
                     waitStopped(inst.id);
                     Distro.reinstallInstance(getApplicationContext(), inst, l);
                 }, () -> {
@@ -1440,27 +1444,27 @@ public final class InstanceDetailActivity extends Activity {
                     scanApps(true);
                 });
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
     private void confirmDelete(Instance inst) {
         new AlertDialog.Builder(this)
-            .setTitle("删除 " + inst.name + "？")
-            .setMessage("这将永久删除该实例的 rootfs 及专属 GC root，不会影响其他实例；释放共享 /nix 空间请在设置中执行垃圾回收。")
-            .setPositiveButton("删除", (d, w) -> {
+            .setTitle(I18n.t(S.inst_delete_title, inst.name))
+            .setMessage(I18n.t(S.inst_delete_msg))
+            .setPositiveButton(I18n.t(S.common_delete), (d, w) -> {
                 LinuxService.stopInstance(this, inst.id);
-                runProgress("正在删除实例", l -> {
-                    l.onStage("正在停止并删除文件...", 30);
+                runProgress(I18n.t(S.inst_deleting), l -> {
+                    l.onStage(I18n.t(S.inst_deleting_stage), 30);
                     waitStopped(inst.id);
                     Distro.removeInstanceNixRoots(getApplicationContext(), inst.id);
                     Distro.deleteRecursive(inst.rootfsDir());
                     InstanceStore.remove(getApplicationContext(), inst.id);
                     AppCatalog.invalidate(inst.id);
-                    l.onStage("已删除", 100);
+                    l.onStage(I18n.t(S.inst_deleted_stage), 100);
                 }, this::finish);
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -1476,7 +1480,7 @@ public final class InstanceDetailActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22), dp(14), dp(22), dp(6));
-        TextView msg = UiKit.text(this, "准备中...", 13.5f, p.textSecondary, UiKit.SANS);
+        TextView msg = UiKit.text(this, I18n.t(S.common_preparing), 13.5f, p.textSecondary, UiKit.SANS);
         box.addView(msg);
         ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         pb.setMax(100);
@@ -1498,8 +1502,8 @@ public final class InstanceDetailActivity extends Activity {
             } catch (Throwable t) {
                 runOnUiThread(() -> {
                     if (dlg.isShowing()) dlg.dismiss();
-                    new AlertDialog.Builder(this).setTitle("失败")
-                        .setMessage(t.getMessage()).setPositiveButton("确定", null).show();
+                    new AlertDialog.Builder(this).setTitle(I18n.t(S.inst_op_failed_short))
+                        .setMessage(t.getMessage()).setPositiveButton(I18n.t(S.common_ok), null).show();
                 });
             }
         }, "InstOp").start();
@@ -1513,7 +1517,8 @@ public final class InstanceDetailActivity extends Activity {
         for (int i = 0; i < all.size(); i++) {
             if (i > 0) card.addView(UiKit.hairline(this, p, 16));
             TemplateLogic.TemplateSpec spec = all.get(i);
-            String title = spec.name + (spec.builtin ? "" : (spec.isRemote() ? "（远程）" : "（本地）"));
+            String title = spec.name + (spec.builtin ? ""
+                : (spec.isRemote() ? I18n.t(S.create_tpl_remote_tag) : I18n.t(S.create_tpl_local_tag)));
             String sub = TemplatesActivity.formatPackageSummary(spec)
                 + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
             card.addView(UiKit.settingsRow(this, p, title, sub, UiKit.chevron(this, p), v -> {
@@ -1529,22 +1534,22 @@ public final class InstanceDetailActivity extends Activity {
         }
         ScrollView sv = UiKit.cappedScrollView(this, 0.56f);
         sv.addView(card);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, "应用安装模板", sv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_menu_apply_tpl), sv);
         dlgRef[0] = sd;
-        sd.addAction("管理模板", p.surfaceMuted, p.accentText, p.surfacePressed, () -> {
+        sd.addAction(I18n.t(S.inst_manage_templates), p.surfaceMuted, p.accentText, p.surfacePressed, () -> {
             sd.dismiss();
             startActivity(new Intent(this, TemplatesActivity.class));
         });
-        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
         sd.show();
     }
 
     private void showExportTemplateDialog(Instance inst) {
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, "正在扫描实例软件包",
-            "读取已安装的声明式包与配置...", null);
+        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, I18n.t(S.inst_export_scanning_title),
+            I18n.t(S.inst_export_scanning_msg), null);
         Thread t = new Thread(() -> {
             TemplateLogic.ExportReport report = TemplateStore.exportInstanceToSpec(
-                getApplicationContext(), inst, inst.name + " 模板", "", "");
+                getApplicationContext(), inst, I18n.t(S.tplstore_export_inst_name, inst.name), "", "");
             runOnUiThread(() -> {
                 pd.dismiss();
                 if (isFinishing() || isDestroyed()) return;
@@ -1560,22 +1565,22 @@ public final class InstanceDetailActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
 
         StringBuilder summary = new StringBuilder();
-        summary.append("纳入 ").append(report.exportedPkgCount).append(" 个声明式软件包");
+        summary.append(I18n.p(S.inst_export_pkg_one, S.inst_export_pkg_other, report.exportedPkgCount));
         if (!report.template.sources.isEmpty()) {
-            summary.append(" · ").append(report.template.sources.size()).append(" 个自定义源");
+            summary.append(" · ").append(I18n.p(S.inst_export_src_one, S.inst_export_src_other, report.template.sources.size()));
         }
         if (!report.template.extraCaches.isEmpty()) {
-            summary.append(" · ").append(report.template.extraCaches.size()).append(" 个额外缓存");
+            summary.append(" · ").append(I18n.p(S.inst_export_cache_one, S.inst_export_cache_other, report.template.extraCaches.size()));
         }
         String cfg = TemplateApplyHelper.describePortableSettings(report.template);
-        if (!cfg.isEmpty()) summary.append("\n便携配置：").append(cfg);
-        summary.append("\n已自动脱敏：本机代理、镜像站、绑定挂载、Vulkan ICD 与实例路径不会写入模板。");
+        if (!cfg.isEmpty()) summary.append("\n").append(I18n.t(S.inst_export_portable_cfg, cfg));
+        summary.append("\n").append(I18n.t(S.inst_export_sanitized_note));
         TextView sumTv = UiKit.text(this, summary.toString(), 12.5f, p.textSecondary, UiKit.SANS);
         sumTv.setLineSpacing(dp(2), 1f);
         body.addView(sumTv);
 
         if (!report.skippedItems.isEmpty()) {
-            StringBuilder sk = new StringBuilder("跳过 ").append(report.skippedItems.size()).append(" 项不可移植/非托管包：");
+            StringBuilder sk = new StringBuilder(I18n.t(S.inst_export_skipped_hdr, report.skippedItems.size()));
             for (String s : report.skippedItems) sk.append("\n• ").append(s);
             TextView skTv = UiKit.text(this, sk.toString(), 12f, p.danger, UiKit.SANS);
             skTv.setBackground(UiKit.roundRect(this, p.dangerSoft, 10f));
@@ -1583,11 +1588,11 @@ public final class InstanceDetailActivity extends Activity {
             body.addView(skTv, UiKit.lpMatchWrap(this, 8, 0));
         }
 
-        UiKit.InputField nameField = UiKit.inputField(this, p, "模板名称", "输入模板名称",
+        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.inst_export_name_label), I18n.t(S.inst_export_name_hint),
             report.template.name, false);
         body.addView(nameField.root, UiKit.lpMatchWrap(this, 10, 8));
 
-        UiKit.InputField descField = UiKit.inputField(this, p, "描述（可选）", "例如：我的主力开发环境",
+        UiKit.InputField descField = UiKit.inputField(this, p, I18n.t(S.inst_export_desc_label), I18n.t(S.inst_export_desc_hint),
             report.template.description, false);
         body.addView(descField.root, UiKit.lpMatchWrap(this, 0, 12));
 
@@ -1602,52 +1607,52 @@ public final class InstanceDetailActivity extends Activity {
             report.template.updatedAtMs = System.currentTimeMillis();
         };
 
-        destCard.addView(UiKit.settingsRow(this, p, "保存到本地模板库",
-            "保存后可在新建实例与「设置 → 安装模板」中直接使用",
+        destCard.addView(UiKit.settingsRow(this, p, I18n.t(S.inst_export_dest_local),
+            I18n.t(S.inst_export_dest_local_sub),
             UiKit.chevron(this, p), v -> {
-                if (nameField.getTrimmed().isEmpty()) { nameField.setError("请输入模板名称"); return; }
+                if (nameField.getTrimmed().isEmpty()) { nameField.setError(I18n.t(S.inst_export_name_err)); return; }
                 prepareSpec.run();
                 try {
                     report.template.id = TemplateStore.uniqueId(this, report.template.name);
                     TemplateStore.save(this, report.template);
                     if (dlgRef[0] != null) dlgRef[0].dismiss();
-                    Toast.makeText(this, "已保存到本地模板库「" + report.template.name + "」", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, I18n.t(S.inst_export_saved_local, report.template.name), Toast.LENGTH_LONG).show();
                 } catch (Throwable t) {
-                    Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, I18n.t(S.inst_export_save_failed, t.getMessage()), Toast.LENGTH_LONG).show();
                 }
             }));
         destCard.addView(UiKit.hairline(this, p, 16));
-        destCard.addView(UiKit.settingsRow(this, p, "导出为 JSON 文件 (SAF)",
-            "通过系统文件选择器保存到本机或云盘目录",
+        destCard.addView(UiKit.settingsRow(this, p, I18n.t(S.inst_export_dest_saf),
+            I18n.t(S.inst_export_dest_saf_sub),
             UiKit.chevron(this, p), v -> {
-                if (nameField.getTrimmed().isEmpty()) { nameField.setError("请输入模板名称"); return; }
+                if (nameField.getTrimmed().isEmpty()) { nameField.setError(I18n.t(S.inst_export_name_err)); return; }
                 prepareSpec.run();
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 exportTemplateToSaf(report.template);
             }));
         destCard.addView(UiKit.hairline(this, p, 16));
-        destCard.addView(UiKit.settingsRow(this, p, "写入当前实例 ~/.config/oronix/template.json",
-            "导出到 " + inst.effectiveHome() + "/.config/oronix/template.json（方便终端 git 提交）",
+        destCard.addView(UiKit.settingsRow(this, p, I18n.t(S.inst_export_dest_guest),
+            I18n.t(S.inst_export_dest_guest_sub, inst.effectiveHome()),
             UiKit.chevron(this, p), v -> {
-                if (nameField.getTrimmed().isEmpty()) { nameField.setError("请输入模板名称"); return; }
+                if (nameField.getTrimmed().isEmpty()) { nameField.setError(I18n.t(S.inst_export_name_err)); return; }
                 prepareSpec.run();
                 try {
                     String path = TemplateStore.writeSnapshotToInstance(inst, report.template);
                     if (dlgRef[0] != null) dlgRef[0].dismiss();
-                    UiKit.styledConfirmDialog(this, p, "已写入实例",
-                        "已导出到：\n" + path + "\n\n可在终端进入对应目录执行 git diff / git commit && git push。",
-                        "确定", false, null);
+                    UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_export_written_title),
+                        I18n.t(S.inst_export_written_msg, path),
+                        I18n.t(S.common_ok), false, null);
                 } catch (Throwable t) {
-                    UiKit.styledConfirmDialog(this, p, "写入失败", t.getMessage(), "确定", false, null);
+                    UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_export_write_failed), t.getMessage(), I18n.t(S.common_ok), false, null);
                 }
             }));
         body.addView(destCard, UiKit.lpMatchWrap(this, 0, 0));
 
         ScrollView sv = UiKit.cappedScrollView(this, 0.62f);
         sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, "导出为安装模板", sv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_export_dlg_title), sv);
         dlgRef[0] = sd;
-        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
         sd.show();
     }
 
@@ -1664,7 +1669,7 @@ public final class InstanceDetailActivity extends Activity {
             startActivityForResult(i, REQ_EXPORT_TEMPLATE);
         } catch (Throwable t) {
             pendingExportTemplate = null;
-            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.inst_err_open_picker), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1682,11 +1687,11 @@ public final class InstanceDetailActivity extends Activity {
             pendingExportTemplate = null;
             if (res == RESULT_OK && data != null && data.getData() != null && spec != null) {
                 try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
-                    if (os == null) throw new IOException("无法写入目标文件");
+                    if (os == null) throw new IOException(I18n.t(S.inst_err_write_target));
                     os.write(TemplateLogic.serializeTemplateJson(spec, false).getBytes(StandardCharsets.UTF_8));
-                    Toast.makeText(this, "已导出模板「" + spec.name + "」", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, I18n.t(S.inst_export_done_toast, spec.name), Toast.LENGTH_SHORT).show();
                 } catch (Throwable t) {
-                    UiKit.styledConfirmDialog(this, p, "导出失败", t.getMessage(), "确定", false, null);
+                    UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_export_failed_title), t.getMessage(), I18n.t(S.common_ok), false, null);
                 }
             }
             return;
@@ -1695,10 +1700,10 @@ public final class InstanceDetailActivity extends Activity {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;
         new AlertDialog.Builder(this)
-            .setTitle("客体 Turnip 已变更")
-            .setMessage("已同步到实例 flake 目录。是否立即重建图形底座以生效？")
-            .setPositiveButton("立即重建图形底座", (d, w) -> installRuntimeBase(inst))
-            .setNegativeButton("稍后", (d, w) -> refreshHero())
+            .setTitle(I18n.t(S.inst_turnip_changed_title))
+            .setMessage(I18n.t(S.inst_turnip_changed_msg))
+            .setPositiveButton(I18n.t(S.inst_turnip_rebuild_now), (d, w) -> installRuntimeBase(inst))
+            .setNegativeButton(I18n.t(S.inst_turnip_later), (d, w) -> refreshHero())
             .show();
     }
 
@@ -1714,9 +1719,9 @@ public final class InstanceDetailActivity extends Activity {
             if (pendingStorageCheck) {
                 pendingStorageCheck = false;
                 if (Distro.hasAllFilesAccess(this)) {
-                    Toast.makeText(this, "已开启存储访问权限", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, I18n.t(S.main_storage_granted_legacy), Toast.LENGTH_SHORT).show();
                 } else {
-                    Toast.makeText(this, "未授予存储权限，可在系统应用设置中手动开启", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, I18n.t(S.main_storage_denied_legacy), Toast.LENGTH_LONG).show();
                 }
             }
             refreshHero();
@@ -1760,7 +1765,7 @@ public final class InstanceDetailActivity extends Activity {
     }
 
     private Spinner orientationSpinner(String cur) {
-        String[] opts = { "跟随系统", "横屏（自动旋转）", "竖屏（自动旋转）" };
+        String[] opts = { I18n.t(S.common_follow_system), I18n.t(S.inst_orient_opt_land), I18n.t(S.inst_orient_opt_port) };
         int sel = DesktopLogic.ORIENT_LANDSCAPE.equals(cur) ? 1
             : (DesktopLogic.ORIENT_PORTRAIT.equals(cur) ? 2 : 0);
         return makeSpinner(opts, sel);
@@ -1774,9 +1779,9 @@ public final class InstanceDetailActivity extends Activity {
 
     private Spinner imeModeSpinner(String cur) {
         String[] opts = {
-            "跟随全局（当前" + Distro.imeModeLabel(Distro.getImeMode(this)) + "）",
-            "压缩窗口（避让软键盘）",
-            "悬浮覆盖（不压缩画面）"
+            I18n.t(S.inst_ime_opt_follow, Distro.imeModeLabel(Distro.getImeMode(this))),
+            I18n.t(S.inst_ime_opt_resize),
+            I18n.t(S.inst_ime_opt_overlay)
         };
         int sel = DesktopLogic.IME_MODE_RESIZE.equals(cur) ? 1
             : (DesktopLogic.IME_MODE_OVERLAY.equals(cur) ? 2 : 0);
@@ -1790,7 +1795,7 @@ public final class InstanceDetailActivity extends Activity {
     }
 
     private Spinner autoImeSpinner(boolean disableAutoIme) {
-        String[] opts = { "开启（跟随应用输入焦点，默认）", "关闭（仅手动点击悬浮键盘按钮）" };
+        String[] opts = { I18n.t(S.inst_auto_ime_on), I18n.t(S.inst_auto_ime_off) };
         return makeSpinner(opts, disableAutoIme ? 1 : 0);
     }
 
@@ -1801,12 +1806,12 @@ public final class InstanceDetailActivity extends Activity {
 
     private Spinner backModeSpinner(String cur) {
         String[] opts = {
-            "跟随全局（当前" + Distro.backModeLabel(Distro.getBackMode(this)) + "）",
-            "发送 Esc（取消 / 退出浮层）",
-            "页面后退（XF86Back）",
-            "退回后台（保留窗口运行）",
-            "双击关闭窗口",
-            "仅关菜单 / 忽略（防误触）"
+            I18n.t(S.inst_ime_opt_follow, Distro.backModeLabel(Distro.getBackMode(this))),
+            I18n.t(S.inst_back_opt_esc),
+            I18n.t(S.distro_back_nav_back),
+            I18n.t(S.inst_back_opt_bg),
+            I18n.t(S.distro_back_double_close),
+            I18n.t(S.inst_back_opt_ignore)
         };
         int sel = 0;
         for (int i = 1; i < BACK_MODE_KEYS.length; i++) {
@@ -1829,34 +1834,37 @@ public final class InstanceDetailActivity extends Activity {
         if (recipe == DesktopLogic.RECIPE_FIREFOX) return "Firefox";
         if (recipe == DesktopLogic.RECIPE_ZED) return "Zed";
         if (recipe == DesktopLogic.RECIPE_X11) return "X11";
-        return "无";
+        return I18n.t(S.common_none);
     }
 
     private static String recipeDescription(AppCatalog.LinuxApp app, String overrideKey) {
         boolean manual = overrideKey != null && !overrideKey.isEmpty();
         int r = DesktopLogic.resolveRecipe(app.recipe, overrideKey);
         if (r == DesktopLogic.RECIPE_NONE) {
-            return (manual ? "已禁用配方，仅运行原始命令：" : "原始命令：") + app.execClean;
+            return manual ? I18n.t(S.inst_recipe_disabled_cmd, app.execClean) : I18n.t(S.inst_recipe_raw_cmd, app.execClean);
         }
-        String src = manual ? "已手动指定配方" : (app.recipeAutoDetected ? "已自动探测配方" : "已匹配内置配方");
+        String src = manual ? I18n.t(S.inst_recipe_src_manual)
+            : (app.recipeAutoDetected ? I18n.t(S.inst_recipe_src_auto) : I18n.t(S.inst_recipe_src_builtin));
         if (r == DesktopLogic.RECIPE_FIREFOX) {
-            return src + "：Firefox（Wayland 与 Zink 硬件 WebRender；开启沙盒兼容时关闭 MOZ 内置沙盒）";
+            return I18n.t(S.inst_recipe_desc_firefox, src);
         }
         if (r == DesktopLogic.RECIPE_ELECTRON) {
-            return src + (DesktopLogic.isPaseoApp(app.execBase, app.wmClass, app.key)
-                ? "：Paseo / Electron（经 PASEO_ELECTRON_FLAGS 传递 Wayland/ANGLE，避免触发 CLI 解析；开启沙盒兼容时追加 --no-sandbox）"
-                : "：Electron/Chromium（Wayland/IME v3 与 ANGLE Vulkan；开启沙盒兼容时追加 --no-sandbox）");
+            return DesktopLogic.isPaseoApp(app.execBase, app.wmClass, app.key)
+                ? I18n.t(S.inst_recipe_desc_paseo, src)
+                : I18n.t(S.inst_recipe_desc_electron, src);
         }
         if (r == DesktopLogic.RECIPE_ZED) {
-            return src + "：Zed（伪 root 时注入 ZED_ALLOW_ROOT 并追加 --foreground）";
+            return I18n.t(S.inst_recipe_desc_zed, src);
         }
-        return src + "：X11（强制 GDK/Qt/SDL/Firefox/Electron 走 Xwayland 并移除 Zink 与 libzinkkopper.so 预加载）";
+        return I18n.t(S.inst_recipe_desc_x11, src);
     }
 
     private Spinner recipeSpinner(String cur, AppCatalog.LinuxApp app) {
-        String auto = "自动（当前：" + recipeShortName(app.recipe)
-            + (app.recipe != DesktopLogic.RECIPE_NONE && app.recipeAutoDetected ? "，探测" : "") + "）";
-        String[] opts = { auto, "禁用（不套用配方）", "Electron / Chromium", "Firefox", "Zed", "X11（Xwayland / 无 Zink）" };
+        String rName = recipeShortName(app.recipe);
+        String auto = (app.recipe != DesktopLogic.RECIPE_NONE && app.recipeAutoDetected)
+            ? I18n.t(S.inst_recipe_auto_detected_opt, rName)
+            : I18n.t(S.inst_recipe_auto_opt, rName);
+        String[] opts = { auto, I18n.t(S.inst_recipe_disable_opt), "Electron / Chromium", "Firefox", "Zed", I18n.t(S.inst_recipe_x11_opt) };
         int sel = 0;
         for (int i = 1; i < RECIPE_KEYS.length; i++) {
             if (RECIPE_KEYS[i].equals(cur)) { sel = i; break; }
@@ -1887,7 +1895,10 @@ public final class InstanceDetailActivity extends Activity {
     }
 
     private Spinner triSpinner(Boolean cur, boolean inherited) {
-        String[] opts = { "跟随上级（当前" + (inherited ? "开启" : "关闭") + "）", "开启", "关闭" };
+        String[] opts = {
+            inherited ? I18n.t(S.inst_tri_follow_on) : I18n.t(S.inst_tri_follow_off),
+            I18n.t(S.inst_tri_on), I18n.t(S.inst_tri_off)
+        };
         return makeSpinner(opts, cur == null ? 0 : (cur ? 1 : 2));
     }
 

@@ -24,9 +24,13 @@ LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_dispatch.c
 WLBRIDGE_SRCS = app/jni/wlbridge.c app/jni/wl_shell.c app/jni/wl_seat.c \
 	app/jni/wl_dispatch.c app/jni/wl_jni.c app/jni/wlgpu.c
 
-.PHONY: all test android-bins apk clean
+.PHONY: all i18n test android-bins apk clean
 
 all: lkernel
+
+i18n: tools/I18nCompiler.java $(wildcard app/i18n/*.json)
+	@mkdir -p build/gen build/i18n-assets
+	"$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets
 
 lkernel: $(LKERNEL_SRCS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ lkernel.c
@@ -37,16 +41,22 @@ lkernel: $(LKERNEL_SRCS)
 test: lkernel
 	./test.sh
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
+		mkdir -p build/gen build/i18n-assets && \
+		"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \
 		rm -rf build/test-classes && mkdir -p build/test-classes && \
 		"$(JAVA_HOME)/bin/javac" --release 11 -Xlint:deprecation -d build/test-classes \
+			build/gen/today/honkai/oronix/S.java \
+			app/java/today/honkai/oronix/I18n.java \
 			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
 			app/java/today/honkai/oronix/DndLogic.java \
 			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/NixStoreLogic.java \
 			app/java/today/honkai/oronix/SshKeyLogic.java app/java/today/honkai/oronix/TemplateLogic.java \
+			app/test/I18nTest.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
 			app/test/DndLogicTest.java \
 			app/test/MirrorLogicTest.java app/test/NixStoreLogicTest.java \
 			app/test/SshKeyLogicTest.java app/test/TemplateLogicTest.java && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
@@ -73,15 +83,17 @@ android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_
 	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins
-	@rm -rf build/pkg/lib build/classes build/dex build/gen build/res.zip build/base.apk build/aligned.apk
-	@mkdir -p build/classes build/dex build/gen build/pkg/lib/arm64-v8a
+	@rm -rf build/pkg/lib build/classes build/dex build/gen build/i18n-assets build/res.zip build/base.apk build/aligned.apk
+	@mkdir -p build/classes build/dex build/gen build/i18n-assets build/pkg/lib/arm64-v8a
+	"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets
 	cp build/jni/arm64-v8a/*.so build/pkg/lib/arm64-v8a/
 	"$(BUILD_TOOLS)/aapt2" compile --dir app/res -o build/res.zip
 	"$(BUILD_TOOLS)/aapt2" link -o build/base.apk -I "$(ANDROID_JAR)" \
-		--manifest app/AndroidManifest.xml -A app/assets --java build/gen build/res.zip
+		--manifest app/AndroidManifest.xml -A app/assets -A build/i18n-assets --java build/gen build/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/classes \
-		app/java/today/honkai/oronix/*.java build/gen/today/honkai/oronix/R.java
+		app/java/today/honkai/oronix/*.java build/gen/today/honkai/oronix/R.java build/gen/today/honkai/oronix/S.java
+	@rm -f build/classes/today/honkai/oronix/S.class
 	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 26 \
 		--lib "$(ANDROID_JAR)" --output build/dex build/classes/today/honkai/oronix/*.class
 	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)

@@ -422,7 +422,7 @@ public final class LinuxService extends Service {
             if (ts != null) ts.close();
             if (pid > 0) PtyBridge.killGroup(pid, true);
             if (fd >= 0) PtyBridge.closeFd(fd);
-            AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "terminal", "已关闭终端会话");
+            AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "terminal", "Closed terminal session");
             notifyStateChanged();
         }, "CloseTerm-" + instanceId);
         t.setDaemon(true);
@@ -660,7 +660,7 @@ public final class LinuxService extends Service {
         File rtDir = null;
         try {
             File rootDir = inst.rootfsDir();
-            if (!rootDir.isDirectory()) throw new IllegalStateException("实例根目录不存在");
+            if (!rootDir.isDirectory()) throw new IllegalStateException(I18n.t(S.svc_err_root_missing));
             Distro.syncRuntimeConfig(this, inst);
             File wlDir = new File(getCacheDir(), "wl");
             wlDir.mkdirs();
@@ -694,8 +694,8 @@ public final class LinuxService extends Service {
             Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk
                 + " portal=" + portalOk + " xwl=" + xwlOk + (xwlOk ? "(" + xwl.display + ")" : ""));
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
-                "实例已启动 · " + inst.name + " (" + (wlOk ? "Wayland 就绪" : "无 Wayland")
-                + (paOk ? " · 音频就绪" : "") + (portalOk ? " · Portal 就绪" : "")
+                "Instance started · " + inst.name + " (" + (wlOk ? "Wayland ready" : "no Wayland")
+                + (paOk ? " · Audio ready" : "") + (portalOk ? " · Portal ready" : "")
                 + (xwlOk ? " · Xwayland " + xwl.display : "") + ")");
             notifyStateChanged();
             return sess;
@@ -710,7 +710,7 @@ public final class LinuxService extends Service {
             if (wlOk) WaylandServer.release();
             Log.e(TAG, "Failed to start instance " + inst.id, t);
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
-                "实例启动失败: " + t.getMessage());
+                "Instance start failed: " + t.getMessage());
             notifyStateChanged();
             return null;
         }
@@ -724,7 +724,7 @@ public final class LinuxService extends Service {
         }
         if (sess == null) return;
         closeSessionResources(sess);
-        AppLogStore.append(instId, AppLogStore.CAT_EVENT, "instance", "实例已关机 · " + sess.label);
+        AppLogStore.append(instId, AppLogStore.CAT_EVENT, "instance", "Instance stopped · " + sess.label);
         notifyStateChanged();
     }
 
@@ -736,7 +736,7 @@ public final class LinuxService extends Service {
         }
         for (InstanceSession s : copy) {
             closeSessionResources(s);
-            AppLogStore.append(s.id, AppLogStore.CAT_EVENT, "instance", "实例已关机 · " + s.label);
+            AppLogStore.append(s.id, AppLogStore.CAT_EVENT, "instance", "Instance stopped · " + s.label);
         }
         notifyStateChanged();
     }
@@ -779,7 +779,7 @@ public final class LinuxService extends Service {
         if (orphans > 0) {
             Log.i(TAG, "Killed " + orphans + " orphan process(es) for " + sess.id);
             AppLogStore.append(sess.id, AppLogStore.CAT_EVENT, "instance",
-                "已清理 " + orphans + " 个残留孤儿进程");
+                "Cleaned up " + orphans + " orphan process(es)");
         }
         if (sess.rtDir != null) {
             new File(sess.rtDir, XWL_DISPLAY_FILE).delete();
@@ -879,12 +879,12 @@ public final class LinuxService extends Service {
                     notifyStateChanged();
                 });
                 sess.termServer = ts;
-                AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "已打开终端会话 (pid=" + sess.ptyPid + ")");
+                AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "Opened terminal session (pid=" + sess.ptyPid + ")");
                 notifyStateChanged();
                 return ts.pageUrl();
             } catch (Throwable t) {
                 Log.e(TAG, "ensureTerminal failed", t);
-                AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "终端启动失败: " + t.getMessage());
+                AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "Terminal start failed: " + t.getMessage());
                 return null;
             }
         }
@@ -1056,17 +1056,17 @@ public final class LinuxService extends Service {
     private void handleLaunchApp(String instId, String appKey, int token) {
         Instance inst = InstanceStore.find(this, instId);
         if (inst == null) {
-            notifyLaunchError(token, "找不到实例: " + instId);
+            notifyLaunchError(token, I18n.t(S.svc_err_inst_not_found, instId));
             return;
         }
         AppCatalog.LinuxApp app = AppCatalog.findApp(inst, appKey);
         if (app == null) {
-            notifyLaunchError(token, "找不到应用: " + appKey);
+            notifyLaunchError(token, I18n.t(S.svc_err_app_not_found, appKey));
             return;
         }
         InstanceSession sess = startInstanceInternal(inst);
         if (sess == null) {
-            notifyLaunchError(token, "实例启动失败，请检查日志");
+            notifyLaunchError(token, I18n.t(S.svc_err_inst_start_failed));
             return;
         }
         ensureXwayland(sess, 1500);
@@ -1079,12 +1079,12 @@ public final class LinuxService extends Service {
 
         String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
         String tag = !app.execBase.isEmpty() ? app.execBase : app.name;
-        AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, tag, "启动应用: " + app.name + " (" + app.execClean + ")");
+        AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, tag, "Launching app: " + app.name + " (" + app.execClean + ")");
         AppLogStore.append(inst.id, AppLogStore.CAT_APP, tag, "$ " + DesktopLogic.extractExecLine(script, app.execClean));
 
         int[] pair = PtyBridge.spawnPipe(lkernel, sess.rootfs, sess.shell, script, sess.binds, sess.fakeRoot, sess.username);
         if (pair == null || pair.length < 2 || pair[0] < 0) {
-            notifyLaunchError(token, "创建客体进程失败");
+            notifyLaunchError(token, I18n.t(S.svc_err_spawn_guest));
             return;
         }
 
@@ -1117,7 +1117,7 @@ public final class LinuxService extends Service {
             int rc = ra.reaped.compareAndSet(false, true) ? PtyBridge.waitPid(ra.pid) : 0;
             synchronized (sess.apps) { sess.apps.remove(ra); }
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, tag,
-                "应用退出: " + app.name + " (code=" + rc + ")");
+                "App exited: " + app.name + " (code=" + rc + ")");
             String tailSnap;
             synchronized (ra.tail) { tailSnap = ra.tail.toString().trim(); }
             for (LaunchListener l : LAUNCH_LISTENERS) {
@@ -1130,7 +1130,7 @@ public final class LinuxService extends Service {
     }
 
     private static void notifyLaunchError(int token, String err) {
-        AppLogStore.append("", AppLogStore.CAT_EVENT, "launch", "启动失败: " + err);
+        AppLogStore.append("", AppLogStore.CAT_EVENT, "launch", "Launch failed: " + err);
         for (LaunchListener l : LAUNCH_LISTENERS) {
             MAIN.post(() -> { try { l.onLaunchError(token, err); } catch (Throwable ignored) {} });
         }
@@ -1142,27 +1142,44 @@ public final class LinuxService extends Service {
         }
     }
 
+    static void refreshLocale(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel(
+                    CHANNEL_ID, I18n.t(S.svc_notif_channel), NotificationManager.IMPORTANCE_LOW));
+            }
+        } catch (Throwable ignored) {}
+        LinuxService svc = instance;
+        if (svc != null) {
+            MAIN.post(() -> {
+                try {
+                    if (instance == svc) svc.updateForegroundNotif();
+                } catch (Throwable ignored) {}
+            });
+        }
+    }
+
     private void updateForegroundNotif() {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null && Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(new NotificationChannel(
-                CHANNEL_ID, "Linux 实例服务", NotificationManager.IMPORTANCE_LOW));
+                CHANNEL_ID, I18n.t(S.svc_notif_channel), NotificationManager.IMPORTANCE_LOW));
         }
         String text;
         synchronized (SESSIONS) {
             if (SESSIONS.isEmpty()) {
-                text = "正在准备 Linux 实例...";
+                text = I18n.t(S.svc_notif_preparing);
             } else if (SESSIONS.size() == 1) {
-                text = SESSIONS.values().iterator().next().label + " 运行中";
+                text = I18n.t(S.svc_notif_one_running, SESSIONS.values().iterator().next().label);
             } else {
-                StringBuilder sb = new StringBuilder();
-                sb.append(SESSIONS.size()).append(" 个实例运行中 · ");
+                StringBuilder names = new StringBuilder();
                 int idx = 0;
                 for (InstanceSession s : SESSIONS.values()) {
-                    if (idx++ > 0) sb.append(", ");
-                    sb.append(s.label);
+                    if (idx++ > 0) names.append(", ");
+                    names.append(s.label);
                 }
-                text = sb.toString();
+                text = I18n.t(S.svc_notif_multi_running, SESSIONS.size(), names.toString());
             }
         }
         Intent openIntent = new Intent(this, MainActivity.class);
@@ -1175,11 +1192,11 @@ public final class LinuxService extends Service {
             this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         Notification notif = new Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Oronix 运行中")
+            .setContentTitle(I18n.t(S.svc_notif_title))
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_terminal)
             .setContentIntent(openPi)
-            .addAction(new Notification.Action.Builder(null, "全部停止", stopPi).build())
+            .addAction(new Notification.Action.Builder(null, I18n.t(S.svc_notif_stop_all), stopPi).build())
             .setOngoing(true)
             .build();
 

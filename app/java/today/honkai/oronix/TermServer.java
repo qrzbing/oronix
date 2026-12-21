@@ -179,7 +179,7 @@ final class TermServer {
             }
 
             if ("/ws".equals(path)) {
-                if (!("token=" + token).equals(query)) {
+                if (!hasValidToken(query)) {
                     sendHttp(out, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
                     sock.close();
                     return;
@@ -208,7 +208,7 @@ final class TermServer {
             }
 
             if ("/".equals(path) || "/index.html".equals(path)) {
-                if (!("token=" + token).equals(query)) {
+                if (!hasValidToken(query)) {
                     sendHttp(out, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
                     sock.close();
                     return;
@@ -313,6 +313,15 @@ final class TermServer {
             while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
             sendHttp(out, 200, mime, baos.toByteArray());
         }
+    }
+
+    private boolean hasValidToken(String query) {
+        if (query == null || query.isEmpty()) return false;
+        String expected = "token=" + token;
+        for (String part : query.split("&")) {
+            if (expected.equals(part)) return true;
+        }
+        return false;
     }
 
     private static void sendHttp(OutputStream out, int code, String mime, byte[] body) throws IOException {

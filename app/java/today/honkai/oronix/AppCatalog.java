@@ -217,7 +217,7 @@ final class AppCatalog {
         }
         File rootfs = inst.rootfsDir();
         String home = inst.effectiveHome();
-        Locale locale = Locale.getDefault();
+        Locale locale = I18n.currentLocale();
         Map<String, LinuxApp> found = new LinkedHashMap<>();
 
         if (rootfs.isDirectory()) {
@@ -270,11 +270,15 @@ final class AppCatalog {
         }
 
         List<LinuxApp> out = new ArrayList<>(found.values());
-        out.sort(Comparator.comparing(a -> a.name.toLowerCase(Locale.getDefault())));
+        out.sort(Comparator.comparing(a -> a.name.toLowerCase(I18n.currentLocale())));
         synchronized (SCAN_CACHE) {
             SCAN_CACHE.put(inst.id, new ArrayList<>(out));
         }
         return out;
+    }
+
+    static void invalidateAll() {
+        invalidate(null);
     }
 
     static void invalidate(String instanceId) {
@@ -370,7 +374,7 @@ final class AppCatalog {
     static Bitmap makeMonogram(String name, int sizePx) {
         String s = (name != null && !name.trim().isEmpty()) ? name.trim() : "L";
         int cp = s.codePointAt(0);
-        String ch = new String(Character.toChars(cp)).toUpperCase(Locale.getDefault());
+        String ch = new String(Character.toChars(cp)).toUpperCase(I18n.currentLocale());
         int color = MONOGRAM_COLORS[Math.abs(s.hashCode()) % MONOGRAM_COLORS.length];
 
         Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);

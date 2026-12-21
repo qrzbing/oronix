@@ -26,9 +26,9 @@ final class PulseServer {
             refCount = 1;
             PtyBridge.setPulsePort(port);
             AppLogStore.append("", AppLogStore.CAT_EVENT, "audio",
-                "PulseAudio 音频桥已启动 (tcp:127.0.0.1:" + port + ", AAudio)");
+                "PulseAudio bridge started (tcp:127.0.0.1:" + port + ", AAudio)");
         } else {
-            AppLogStore.append("", AppLogStore.CAT_EVENT, "audio", "PulseAudio 音频桥启动失败");
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "audio", "PulseAudio bridge failed to start");
         }
         return port;
     }
@@ -39,7 +39,7 @@ final class PulseServer {
             PtyBridge.setPulsePort(0);
             nativeStop();
             listenPort = 0;
-            AppLogStore.append("", AppLogStore.CAT_EVENT, "audio", "PulseAudio 音频桥已停止");
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "audio", "PulseAudio bridge stopped");
         }
     }
 

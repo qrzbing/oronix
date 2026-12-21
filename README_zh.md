@@ -4,7 +4,7 @@
 
 Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
-它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.1 MB，不包含任何预编译第三方 GPU 驱动。
+它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.0 MB，不包含任何预编译第三方 GPU 驱动。
 
 ---
 
@@ -15,8 +15,11 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
   - 采用选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）：引擎自身代码段与高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等）直接交由宿主机内核执行；仅在进程内拦截并改写路径虚拟化、`exec`、凭据模拟与 Android 沙盒兼容类系统调用。
   - 支持 `-b` 绑定挂载（最多 16 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟以及 Android SELinux/Zygote 兼容回退。
 - **多实例 Nix 环境**
-  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），并自动同步 Android 宿主时区。
+  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），默认客体语言环境为 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。
   - 多个实例共享同一套 `/nix` 存储，同时按实例隔离 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与直接 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。
+- **多语言支持（i18n）**
+  - 内置英文与简体中文，支持在 **设置 → 应用语言** 手动切换或跟随系统。
+  - 翻译源以 JSON 保存在 [app/i18n/](app/i18n/)，构建期编译为 DEFLATE 压缩行索引资产（每语种仅约 20 KB，不增加 `classes.dex` 与 `resources.arsc` 体积）；欢迎通过单文件 PR 贡献新语言，详见 [app/i18n/README.md](app/i18n/README.md)。
 - **图形化 Nix 软件商店与应用启动器**
   - 内置软件商店支持 `nixos-unstable`（单 `rev` 锁定，按需手动更新）与自定义 Flake/NUR 源，内置常见镜像源预设（NJU / CERNET / TUNA / BFSU / USTC / 官方上游及自定义）与额外二进制缓存（Attic / Cachix）。
   - 安装前执行 `nix build --dry-run` 缓存检查，默认以 `--max-jobs 0` 零编译装卸，支持显式放行 `unfree` 与本地构建确认，以及软件源与单包历史版本回滚。
@@ -67,9 +70,11 @@ LinuxService（foregroundServiceType="specialUse"）
 | [lkernel_sysv.c](lkernel_sysv.c) | 用户态 SysV `shm*` / `sem*` IPC 模拟 |
 | [app/jni/](app/jni/) | Android 原生桥接：`ptybridge.c`、`pabridge.c`、Wayland 合成器（`wlbridge.c`、`wl_shell.c`、`wl_seat.c`、`wl_dispatch.c`、`wl_jni.c`）、GPU 呈现器（`wlgpu.c`）、`zinkkopper.c` 预加载垫片及 `hwstub.c`（极简 `libhardware.so` 占位） |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层（纯 Java 11，无 AndroidX/Compose）：实例管理、Nix 商店与源管理、镜像与 Turnip 管理、Wayland/X11/Portal/音频/终端服务 |
+| [app/i18n/](app/i18n/) | 人类可读的 JSON 翻译文件（`en.json`、`zh-CN.json` 及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
+| [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [app/test/](app/test/) | 宿主机纯 Java 单元测试（`DesktopLogic`、`DbusCodec`、`DndLogic`、`MirrorLogic`、`NixStoreLogic`） |
+| [app/test/](app/test/) | 宿主机纯 Java 单元测试（`I18n`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`MirrorLogic`、`NixStoreLogic`、`SshKeyLogic`、`TemplateLogic`） |
 | [test.sh](test.sh) | `x86_64` glibc 宿主机 `lkernel` 回归测试脚本 |
 | [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 
@@ -172,13 +177,16 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
 [Makefile](Makefile) 会优先自动探测 `/nix/store` 下的 SDK 与 JDK；在非 Nix Linux 上通过环境变量显式指定即可：
 
 ```bash
-# 1. 编译宿主 lkernel 并运行回归测试与 Java 单测
+# 1. 校验并编译多语言资源表（仅需 JDK 11+）
+make i18n
+
+# 2. 编译宿主 lkernel 并运行回归测试与 Java 单测
 make test
 
-# 2. 仅编译 arm64-v8a Android 原生二进制（build/jni/arm64-v8a/*.so）
+# 3. 仅编译 arm64-v8a Android 原生二进制（build/jni/arm64-v8a/*.so）
 make android-bins
 
-# 3. 打包并签名 APK（产物：build/oronix.apk）
+# 4. 打包并签名 APK（产物：build/oronix.apk）
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
   JAVA_HOME=/path/to/jdk-21 \
@@ -190,10 +198,10 @@ make apk \
 #   （或 KEYSTORE=... KEY_ALIAS=... KEYSTORE_PASS=... KEY_PASS=...）
 #   未指定时优先读取根目录 keystore.properties，否则自动生成 ~/.android/debug.keystore
 
-# 4. 安装到设备
+# 5. 安装到设备
 adb install -r build/oronix.apk
 
-# 5. 清理构建产物
+# 6. 清理构建产物
 make clean
 ```
 
@@ -225,6 +233,12 @@ make clean
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
 - **Nix 与打包**：`*-fhs` / `*-fhsenv` 包无法使用 `bubblewrap`/`CLONE_NEWUSER`（商店会提示并在索引存在时提供普通版改选）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
 - **测试覆盖**：`test.sh` 当前仅覆盖 `x86_64` glibc 宿主机。
+
+---
+
+## 翻译贡献
+
+欢迎社区贡献更多语言翻译！新增语言只需在 [app/i18n/](app/i18n/) 下提交单个 JSON 文件（无需修改任何 Java 代码或 Manifest），运行 `make i18n` 校验通过即可。详见 [app/i18n/README.md](app/i18n/README.md)。
 
 ---
 

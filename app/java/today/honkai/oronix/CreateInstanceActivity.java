@@ -26,6 +26,7 @@ public final class CreateInstanceActivity extends Activity {
     private static final String STATE_TEMPLATE_ID = "template_id";
 
     private UiKit.Palette p;
+    private int i18nVer;
     private UiKit.SubPage page;
     private LinearLayout turnipGuideHost;
     private UiKit.InputField nameField;
@@ -52,9 +53,10 @@ public final class CreateInstanceActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         p = UiKit.applyThemeAndBars(this);
+        i18nVer = I18n.version();
 
         if (!Distro.isSupportedAbi()) {
-            Toast.makeText(this, "当前 CPU 架构不受支持: " + Distro.deviceAbi(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, Distro.deviceAbi()), Toast.LENGTH_LONG).show();
             finish();
             return;
         }
@@ -70,7 +72,7 @@ public final class CreateInstanceActivity extends Activity {
             selectedTemplateId = savedInstanceState.getString(STATE_TEMPLATE_ID, TemplateLogic.BUILTIN_ID_MINIMAL);
         }
 
-        page = UiKit.subPageScaffold(this, p, "新建实例", "创建基于 Nix 的免 Root Linux 运行环境（共享 /nix 存储）", false);
+        page = UiKit.subPageScaffold(this, p, I18n.t(S.create_title), I18n.t(S.create_subtitle), false);
 
         /* Conditional Turnip guide host (refreshed in onResume without disturbing form state) */
         turnipGuideHost = new LinearLayout(this);
@@ -78,23 +80,23 @@ public final class CreateInstanceActivity extends Activity {
         page.col.addView(turnipGuideHost, UiKit.lpMatchWrap(this, 0, 0));
 
         /* Basic Info Card */
-        page.col.addView(UiKit.sectionHeader(this, p, "基础信息"));
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.create_sec_basic)));
         LinearLayout infoCard = new LinearLayout(this);
         infoCard.setOrientation(LinearLayout.VERTICAL);
         infoCard.setBackground(UiKit.roundRect(this, p.surface, 20f));
         infoCard.setPadding(dp(16), dp(16), dp(16), dp(16));
 
-        nameField = UiKit.inputField(this, p, "实例名称", "Nix（留空将自动命名）", initName, false);
+        nameField = UiKit.inputField(this, p, I18n.t(S.create_name_label), I18n.t(S.create_name_hint), initName, false);
         infoCard.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 0));
 
-        TextView nameHint = UiKit.text(this, "创建后可在实例设置中随时重命名；系统将自动分配唯一 ID。",
+        TextView nameHint = UiKit.text(this, I18n.t(S.create_name_note),
             12f, p.textTertiary, UiKit.SANS);
         nameHint.setPadding(dp(2), dp(8), dp(2), 0);
         infoCard.addView(nameHint);
         page.col.addView(infoCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* User Mode Card */
-        page.col.addView(UiKit.sectionHeader(this, p, "运行用户"));
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.create_sec_user)));
         userModeCard = UiKit.groupedCard(this, p);
         usernameBox = new LinearLayout(this);
         usernameBox.setOrientation(LinearLayout.VERTICAL);
@@ -102,7 +104,7 @@ public final class CreateInstanceActivity extends Activity {
         LinearLayout usernamePad = new LinearLayout(this);
         usernamePad.setOrientation(LinearLayout.VERTICAL);
         usernamePad.setPadding(dp(16), dp(14), dp(16), dp(16));
-        usernameField = UiKit.inputField(this, p, "普通用户名", DesktopLogic.DEFAULT_USERNAME, initUsername, false);
+        usernameField = UiKit.inputField(this, p, I18n.t(S.create_username_label), DesktopLogic.DEFAULT_USERNAME, initUsername, false);
         usernameField.setMonospace();
         usernameField.edit.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
@@ -113,7 +115,7 @@ public final class CreateInstanceActivity extends Activity {
             }
         });
         usernamePad.addView(usernameField.root, UiKit.lpMatchWrap(this, 0, 0));
-        TextView userHint = UiKit.text(this, "仅支持小写字母、数字、_、-，须以小写字母或 _ 开头且不可为系统保留名。",
+        TextView userHint = UiKit.text(this, I18n.t(S.create_username_note),
             11.5f, p.textTertiary, UiKit.SANS);
         userHint.setPadding(dp(2), dp(6), dp(2), 0);
         usernamePad.addView(userHint);
@@ -131,7 +133,7 @@ public final class CreateInstanceActivity extends Activity {
         page.col.addView(extraSectionsHost, UiKit.lpMatchWrap(this, 0, 0));
 
         /* Sticky bottom CTA bar */
-        createBtn = UiKit.tonalButton(this, "创建实例", R.drawable.ic_add,
+        createBtn = UiKit.tonalButton(this, I18n.t(S.main_create_instance), R.drawable.ic_add,
             p.accent, p.dark ? 0xFF0E1013 : Color.WHITE, p.accentPressed);
         createBtn.setMinimumHeight(dp(46));
         createBtn.setOnClickListener(v -> submitCreate());
@@ -157,7 +159,7 @@ public final class CreateInstanceActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (UiKit.isDark(this) != p.dark) {
+        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
             recreate();
             return;
         }
@@ -184,7 +186,7 @@ public final class CreateInstanceActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark) {
+        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
             recreate();
             return;
         }
@@ -196,8 +198,8 @@ public final class CreateInstanceActivity extends Activity {
         if (usernameBox.getParent() == userModeCard) userModeCard.removeView(usernameBox);
         userModeCard.removeAllViews();
 
-        userModeCard.addView(UiKit.optionRow(this, p, "普通用户（推荐）",
-            "以非特权用户运行于 /home/<用户名>，兼容桌面应用与开发工具", !useRoot, () -> {
+        userModeCard.addView(UiKit.optionRow(this, p, I18n.t(S.create_user_normal),
+            I18n.t(S.create_user_normal_sub), !useRoot, () -> {
                 userEditedUserMode = true;
                 if (useRoot) {
                     useRoot = false;
@@ -206,7 +208,7 @@ public final class CreateInstanceActivity extends Activity {
             }));
         userModeCard.addView(UiKit.hairline(this, p, 18));
         userModeCard.addView(UiKit.optionRow(this, p, "root (fake-root)",
-            "以伪 root 身份运行于 /root（部分应用可能拒绝 root 启动）", useRoot, () -> {
+            I18n.t(S.create_user_root_sub), useRoot, () -> {
                 userEditedUserMode = true;
                 if (!useRoot) {
                     useRoot = true;
@@ -227,14 +229,14 @@ public final class CreateInstanceActivity extends Activity {
         String raw = usernameField.getTrimmed();
         if (raw.isEmpty()) {
             if (requireNonEmpty) {
-                usernameField.setError("请输入用户名，或切换为 root (fake-root)");
+                usernameField.setError(I18n.t(S.create_err_username_empty));
                 return false;
             }
             usernameField.setError(null);
             return true;
         }
         if (DesktopLogic.sanitizeUsername(raw).isEmpty()) {
-            usernameField.setError("用户名格式无效或为系统保留名（仅支持小写字母、数字、_、-）");
+            usernameField.setError(I18n.t(S.create_err_username_invalid));
             return false;
         }
         usernameField.setError(null);
@@ -284,19 +286,18 @@ public final class CreateInstanceActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(UiKit.text(this, "建议先安装客体 Turnip 驱动", 15f, p.textPrimary, UiKit.SANS_BOLD),
+        head.addView(UiKit.text(this, I18n.t(S.create_turnip_title), 15f, p.textPrimary, UiKit.SANS_BOLD),
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(UiKit.pill(this, "推荐 " + recommendedTurnip, p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+        head.addView(UiKit.pill(this, I18n.t(S.main_recommended_badge, recommendedTurnip), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
         card.addView(head);
 
-        String msg = "尚未安装共享客体 Turnip 驱动。创建前安装可一次构建完硬件加速图形底座（Vulkan 1.4 / Zink）；"
-            + "否则默认回退软件渲染，稍后需重建图形底座。"
-            + (hasHost ? "" : "\n装完客体驱动后可在驱动页一键同步宿主驱动。");
+        String msg = I18n.t(S.create_turnip_msg)
+            + (hasHost ? "" : I18n.t(S.create_turnip_msg_sync));
         TextView sub = UiKit.text(this, msg, 12.5f, p.textSecondary, UiKit.SANS);
         sub.setPadding(0, dp(6), 0, dp(12));
         card.addView(sub);
 
-        LinearLayout go = UiKit.tonalButton(this, "前往安装客体 Turnip", R.drawable.ic_download,
+        LinearLayout go = UiKit.tonalButton(this, I18n.t(S.create_turnip_btn), R.drawable.ic_download,
             p.accentSoft, p.accentText, p.accentPressed);
         go.setOnClickListener(v -> startActivity(TurnipActivity.intent(this, false, null)));
         card.addView(go, UiKit.lpWrap(this, 0, 0, 0, 0));
@@ -318,14 +319,14 @@ public final class CreateInstanceActivity extends Activity {
         });
 
         String hdr = selectedSshKeyIds.isEmpty()
-            ? "SSH 密钥注入（可选）"
-            : ("SSH 密钥注入 · 已选 " + selectedSshKeyIds.size() + " 把");
+            ? I18n.t(S.create_ssh_hdr_opt)
+            : I18n.p(S.create_ssh_hdr_sel_one, S.create_ssh_hdr_sel_other, selectedSshKeyIds.size());
         sshKeysSectionHost.addView(UiKit.sectionHeader(this, p, hdr));
 
         LinearLayout card = UiKit.groupedCard(this, p);
         if (keys.isEmpty()) {
-            card.addView(UiKit.settingsRow(this, p, "前往添加密钥",
-                "生成或导入全局 SSH 密钥后，创建时将自动写入 ~/.ssh/ 并维护 config 托管块",
+            card.addView(UiKit.settingsRow(this, p, I18n.t(S.create_ssh_add_row),
+                I18n.t(S.create_ssh_add_sub),
                 UiKit.chevron(this, p),
                 v -> startActivity(new Intent(this, SshKeysActivity.class))));
             sshKeysSectionHost.addView(card, UiKit.lpMatchWrap(this, 0, 0));
@@ -343,7 +344,7 @@ public final class CreateInstanceActivity extends Activity {
             }
             if (i > 0) card.addView(UiKit.hairline(this, p, 18));
             String sub = SshKeyLogic.algorithmBadge(k.algorithm)
-                + (k.encrypted ? " · 已加密" : " · 无口令")
+                + " · " + (k.encrypted ? I18n.t(S.create_ssh_encrypted) : I18n.t(S.create_ssh_unencrypted))
                 + " · Host " + k.hostPattern;
             card.addView(UiKit.optionRow(this, p, k.name, sub, sel, () -> {
                 if (selectedSshKeyIds.contains(k.id)) selectedSshKeyIds.remove(k.id);
@@ -352,22 +353,22 @@ public final class CreateInstanceActivity extends Activity {
             }));
         }
         card.addView(UiKit.hairline(this, p, 18));
-        card.addView(UiKit.settingsRow(this, p, "管理 SSH 密钥库",
-            "新建、导入或编辑 Host 匹配模式", UiKit.chevron(this, p),
+        card.addView(UiKit.settingsRow(this, p, I18n.t(S.create_ssh_manage),
+            I18n.t(S.create_ssh_manage_sub), UiKit.chevron(this, p),
             v -> startActivity(new Intent(this, SshKeysActivity.class))));
         sshKeysSectionHost.addView(card, UiKit.lpMatchWrap(this, 0, 0));
 
         int wildcardCount = SshKeyLogic.countWildcardKeys(selectedManaged);
         if (wildcardCount > SshKeyLogic.WILDCARD_KEY_WARN_THRESHOLD) {
             TextView warn = UiKit.text(this,
-                "提示：已选中 " + wildcardCount + " 把匹配 Host * 的密钥，超过 OpenSSH 默认 MaxAuthTries 6 可能导致连接认证失败；建议在密钥管理中指定具体 Host。",
+                I18n.t(S.create_ssh_wildcard_warn, wildcardCount),
                 12f, p.danger, UiKit.SANS);
             warn.setPadding(dp(4), dp(8), dp(4), 0);
             sshKeysSectionHost.addView(warn);
         }
         if (hasUnencryptedSelected) {
             TextView risk = UiKit.text(this,
-                "所选包含无口令密钥，将以 0600 权限写入实例 ~/.ssh/；请勿用于不信任或无沙盒浏览器环境。",
+                I18n.t(S.create_ssh_unencrypted_warn),
                 11.5f, p.textTertiary, UiKit.SANS);
             risk.setPadding(dp(4), dp(6), dp(4), 0);
             sshKeysSectionHost.addView(risk);
@@ -382,10 +383,10 @@ public final class CreateInstanceActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.setMargins(dp(4), dp(18), dp(2), dp(8));
 
-        TextView hdr = UiKit.text(this, "安装模板", 13f, p.textSecondary, UiKit.SANS_MED);
+        TextView hdr = UiKit.text(this, I18n.t(S.main_set_templates), 13f, p.textSecondary, UiKit.SANS_MED);
         hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView manageBtn = UiKit.text(this, "管理模板 →", 12.5f, p.accentText, UiKit.SANS_MED);
+        TextView manageBtn = UiKit.text(this, I18n.t(S.create_tpl_manage), 12.5f, p.accentText, UiKit.SANS_MED);
         manageBtn.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 8f));
         manageBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
         manageBtn.setClickable(true);
@@ -412,7 +413,8 @@ public final class CreateInstanceActivity extends Activity {
         for (int i = 0; i < templates.size(); i++) {
             if (i > 0) templateCard.addView(UiKit.hairline(this, p, 18));
             TemplateLogic.TemplateSpec spec = templates.get(i);
-            String title = spec.name + (spec.builtin ? "" : (spec.isRemote() ? "（远程）" : "（本地）"));
+            String title = spec.name + (spec.builtin ? ""
+                : (spec.isRemote() ? I18n.t(S.create_tpl_remote_tag) : I18n.t(S.create_tpl_local_tag)));
             String sub = TemplatesActivity.formatPackageSummary(spec)
                 + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
             boolean sel = spec.id.equals(selectedTemplateId);
@@ -435,12 +437,12 @@ public final class CreateInstanceActivity extends Activity {
                 useRoot = true;
                 usernameField.setError(null);
                 renderUserModeOptions();
-                Toast.makeText(this, "已按模板建议切换为 root (fake-root)", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.create_tpl_suggest_root), Toast.LENGTH_SHORT).show();
             } else if (spec.username != null && !spec.username.isEmpty()) {
                 useRoot = false;
                 usernameField.setText(spec.username);
                 renderUserModeOptions();
-                Toast.makeText(this, "已按模板建议填入用户名：" + spec.username, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.create_tpl_suggest_user, spec.username), Toast.LENGTH_SHORT).show();
             }
         } finally {
             programmaticUserSync = false;
@@ -462,7 +464,7 @@ public final class CreateInstanceActivity extends Activity {
         createBtn.setEnabled(false);
         createBtn.setAlpha(0.6f);
 
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, "正在创建实例", "准备中...", null);
+        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, I18n.t(S.create_progress_title), I18n.t(S.common_preparing), null);
         activeProgress = pd;
 
         Thread t = new Thread(() -> {
@@ -499,7 +501,7 @@ public final class CreateInstanceActivity extends Activity {
                     if (activeProgress == pd) activeProgress = null;
                     pd.dismiss();
                     if (!isFinishing() && !isDestroyed()) {
-                        UiKit.styledConfirmDialog(this, p, "创建实例失败", msg, "确定", false, null);
+                        UiKit.styledConfirmDialog(this, p, I18n.t(S.create_failed_title), msg, I18n.t(S.common_ok), false, null);
                     }
                 });
             }

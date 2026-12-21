@@ -205,7 +205,7 @@ final class NixStoreRepo {
         NixStoreLogic.SourceSpec spec = findSource(ctx, sourceId);
         String sid = spec.id;
         String system = currentSystem();
-        if (system == null) throw new IOException("当前 CPU 架构不受支持: " + Distro.deviceAbi());
+        if (system == null) throw new IOException(I18n.t(S.distro_err_unsupported_abi, Distro.deviceAbi()));
         Distro.ensureSharedNix(ctx);
         Distro.syncRuntimeConfig(ctx, inst);
 
@@ -221,11 +221,11 @@ final class NixStoreRepo {
         File tmpDir = new File(rootfs, "tmp");
         tmpDir.mkdirs();
 
-        status(onStatus, "正在获取频道版本 [" + mirror.name + "]...");
+        status(onStatus, I18n.t(S.repo_stage_fetch_rev, MirrorLogic.displayName(mirror)));
         String revRaw = Distro.fetchSmallText(ctx, chanUrl + "/git-revision", proxy, 4096, cancel);
         String newRev = NixStoreLogic.parseGitRevision(revRaw);
         if (newRev.isEmpty()) {
-            throw new IOException("镜像返回了无效的 git-revision（可能为错误页，请切换镜像重试）");
+            throw new IOException(I18n.t(S.repo_err_invalid_rev));
         }
 
         NixStoreLogic.SourceState cur = loadSource(ctx, sid);
@@ -243,17 +243,17 @@ final class NixStoreRepo {
         } else {
             File tmpTar = new File(tmpDir, "oronix-nixexprs-" + System.nanoTime() + ".tar.xz");
             try {
-                status(onStatus, "正在下载 nixpkgs (" + NixStoreLogic.shortRev(newRev) + ")...");
+                status(onStatus, I18n.t(S.repo_stage_dl_nixpkgs, NixStoreLogic.shortRev(newRev)));
                 Distro.downloadWithRedirects(ctx, chanUrl + "/nixexprs.tar.xz", tmpTar, proxy, cancel,
-                    (done, total) -> status(onStatus, formatDl("下载 nixpkgs", done, total)));
+                    (done, total) -> status(onStatus, formatDl(I18n.t(S.repo_dl_nixpkgs_label), done, total)));
                 synchronized (Distro.NIX_LOCK) {
                     if (cancel != null) cancel.check();
-                    status(onStatus, "正在导入 nixpkgs 到共享存储...");
+                    status(onStatus, I18n.t(S.repo_stage_import_nixpkgs));
                     String cmd = NixStoreLogic.buildPrefetchTarballCmd(
                         "/tmp/" + tmpTar.getName(), "nixpkgs-" + NixStoreLogic.shortRev(newRev));
                     Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, guestProxy, cmd, MAX_CMD_BYTES, cancel, onStatus);
                     if (r.exitCode != 0) {
-                        throw new IOException("导入 nixpkgs 失败: " + NixStoreLogic.extractError(r.exitCode, r.output));
+                        throw new IOException(I18n.t(S.repo_err_import_nixpkgs, NixStoreLogic.extractError(r.exitCode, r.output)));
                     }
                     NixStoreLogic.PrefetchResult pr = NixStoreLogic.parsePrefetchJson(r.output);
                     storePath = pr.storePath;
@@ -275,33 +275,33 @@ final class NixStoreRepo {
             File tmpBr = new File(tmpDir, "oronix-packages-" + System.nanoTime() + ".json.br");
             File tmpTsv = new File(dir, idxFile.getName() + ".part");
             try {
-                status(onStatus, "正在下载软件包索引...");
+                status(onStatus, I18n.t(S.repo_stage_dl_index));
                 Distro.downloadWithRedirects(ctx, chanUrl + "/packages.json.br", tmpBr, proxy, cancel,
-                    (done, total) -> status(onStatus, formatDl("下载索引", done, total)));
+                    (done, total) -> status(onStatus, formatDl(I18n.t(S.repo_dl_index_label), done, total)));
                 if (!new File(rootfs, "usr/bin/brotli").exists()) {
                     synchronized (Distro.NIX_LOCK) {
-                        status(onStatus, "正在补装 brotli...");
+                        status(onStatus, I18n.t(S.distro_stage_install_brotli));
                         Distro.ensureBrotli(ctx, inst, cancel);
                     }
                 }
-                status(onStatus, "正在流式裁剪索引...");
+                status(onStatus, I18n.t(S.repo_stage_trim_index));
                 String brCmd = "brotli -dc " + DesktopLogic.shQuote("/tmp/" + tmpBr.getName()) + " 2>/dev/null";
                 int[] written = { 0 };
                 int rc;
                 try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
                     rc = Distro.runGuestCmdStream(ctx, rootfs, "", brCmd, cancel, in -> {
                         written[0] = NixStoreLogic.trimPackagesJson(in, fos, system,
-                            n -> status(onStatus, "已索引 " + n + " 个软件包..."));
+                            n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
                         /* Drain trailing whitespace/newline so brotli exits 0 instead of SIGPIPE. */
                         byte[] drain = new byte[4096];
                         while (in.read(drain, 0, drain.length) > 0) {}
                     });
                 }
                 if (rc != 0 || written[0] <= 0) {
-                    throw new IOException("索引解压或解析失败 (exit " + rc + ")");
+                    throw new IOException(I18n.t(S.repo_err_index_decode, rc));
                 }
                 idxFile.delete();
-                if (!tmpTsv.renameTo(idxFile)) throw new IOException("无法保存索引文件");
+                if (!tmpTsv.renameTo(idxFile)) throw new IOException(I18n.t(S.repo_err_save_index));
                 count = written[0];
             } finally {
                 tmpBr.delete();
@@ -320,7 +320,7 @@ final class NixStoreRepo {
                                                     String system, Distro.CancelToken cancel,
                                                     Consumer<String> onStatus) throws IOException {
         NixStoreLogic.SourceState cur = loadSource(ctx, spec.id);
-        NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(ctx, inst, spec.flakeUrl, "正在获取 " + spec.name + " 元数据...", cancel, onStatus);
+        NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(ctx, inst, spec.flakeUrl, I18n.t(S.repo_stage_fetch_flake_meta, spec.name), cancel, onStatus);
         boolean reused = !meta.storePath.isEmpty() && meta.storePath.equals(cur.storePath);
         if (NixStoreLogic.isValidStorePath(meta.storePath)) {
             Distro.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id, meta.storePath);
@@ -345,12 +345,12 @@ final class NixStoreRepo {
                                            Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         NixStoreLogic.SourceSpec spec = findSource(ctx, sourceId);
         String system = currentSystem();
-        if (system == null) throw new IOException("当前 CPU 架构不受支持: " + Distro.deviceAbi());
+        if (system == null) throw new IOException(I18n.t(S.distro_err_unsupported_abi, Distro.deviceAbi()));
         Distro.ensureSharedNix(ctx);
         Distro.syncRuntimeConfig(ctx, inst);
         NixStoreLogic.SourceState cur = loadSource(ctx, spec.id);
         int avail = sourceRevAvailability(ctx, spec, target);
-        if (avail == AVAIL_NONE) throw new IOException("该历史版本已被清理，无法回滚");
+        if (avail == AVAIL_NONE) throw new IOException(I18n.t(S.repo_err_history_gc));
 
         NixStoreLogic.SourceRev resolved;
         List<String> inputStorePaths = Collections.emptyList();
@@ -359,11 +359,11 @@ final class NixStoreRepo {
             resolved = new NixStoreLogic.SourceRev(target.rev, target.narHash, target.storePath, target.lockedUrl,
                 target.updatedAtMs > 0 ? target.updatedAtMs : System.currentTimeMillis());
             reused = true;
-            status(onStatus, "正在切换至 " + resolved.shortRev() + "...");
+            status(onStatus, I18n.t(S.repo_stage_switching_rev, resolved.shortRev()));
         } else {
             NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(ctx, inst, target.lockedUrl,
-                "正在重新拉取 " + spec.name + " (" + target.shortRev() + ")...", cancel, onStatus);
-            if (!NixStoreLogic.isValidStorePath(meta.storePath)) throw new IOException("未能获取历史版本 store 路径");
+                I18n.t(S.repo_stage_refetching_rev, spec.name, target.shortRev()), cancel, onStatus);
+            if (!NixStoreLogic.isValidStorePath(meta.storePath)) throw new IOException(I18n.t(S.repo_err_history_store_path));
             resolved = new NixStoreLogic.SourceRev(
                 !meta.rev.isEmpty() ? meta.rev : target.rev,
                 !meta.narHash.isEmpty() ? meta.narHash : target.narHash,
@@ -386,7 +386,7 @@ final class NixStoreRepo {
             count = buildFlakeIndex(ctx, inst, spec, resolveFlakeRef(ctx, spec, next),
                 inputStorePaths, idxFile, system, cancel, onStatus);
         } else {
-            throw new IOException("该历史版本的本地索引已缺失");
+            throw new IOException(I18n.t(S.repo_err_history_index_missing));
         }
         saveSource(ctx, next);
         pruneOrphanedIndexesFor(ctx, next);
@@ -401,7 +401,7 @@ final class NixStoreRepo {
             Distro.CmdResult mr = Distro.runGuestCmdFull(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
                 NixStoreLogic.buildFlakeMetadataCmd(flakeUrl), MAX_CMD_BYTES, cancel, onStatus);
             if (mr.exitCode != 0) {
-                throw new IOException("获取 Flake 失败: " + NixStoreLogic.extractError(mr.exitCode, mr.output));
+                throw new IOException(I18n.t(S.repo_err_fetch_flake, NixStoreLogic.extractError(mr.exitCode, mr.output)));
             }
             return NixStoreLogic.parseFlakeMetadataJson(mr.output);
         }
@@ -432,30 +432,30 @@ final class NixStoreRepo {
         try {
             if (!spec.indexUrl.isEmpty()) {
                 if (spec.indexUrl.toLowerCase(Locale.ROOT).endsWith(".br")) {
-                    status(onStatus, "正在下载 " + spec.name + " 索引...");
+                    status(onStatus, I18n.t(S.repo_stage_dl_source_index, spec.name));
                     Distro.downloadWithRedirects(ctx, spec.indexUrl, tmpBr, proxy, cancel,
-                        (done, total) -> status(onStatus, formatDl("下载索引", done, total)));
+                        (done, total) -> status(onStatus, formatDl(I18n.t(S.repo_dl_index_label), done, total)));
                     if (!new File(rootfs, "usr/bin/brotli").exists()) {
                         synchronized (Distro.NIX_LOCK) { Distro.ensureBrotli(ctx, inst, cancel); }
                     }
-                    status(onStatus, "正在流式裁剪索引...");
+                    status(onStatus, I18n.t(S.repo_stage_trim_index));
                     String brCmd = "brotli -dc " + DesktopLogic.shQuote("/tmp/" + tmpBr.getName()) + " 2>/dev/null";
                     int rc;
                     try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
                         rc = Distro.runGuestCmdStream(ctx, rootfs, "", brCmd, cancel, in -> {
                             written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
-                                n -> status(onStatus, "已索引 " + n + " 个软件包..."));
+                                n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
                             byte[] drain = new byte[4096];
                             while (in.read(drain, 0, drain.length) > 0) {}
                         });
                     }
-                    if (rc != 0) throw new IOException("索引解压失败 (exit " + rc + ")");
+                    if (rc != 0) throw new IOException(I18n.t(S.repo_err_index_decompress, rc));
                 } else {
-                    status(onStatus, "正在流式拉取 " + spec.name + " 索引...");
+                    status(onStatus, I18n.t(S.repo_stage_stream_source_index, spec.name));
                     try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
                         Distro.streamUrl(ctx, spec.indexUrl, proxy, cancel, in ->
                             written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
-                                n -> status(onStatus, "已索引 " + n + " 个软件包...")));
+                                n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n))));
                     }
                 }
             } else {
@@ -471,34 +471,34 @@ final class NixStoreRepo {
                                 ? "" : MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
                             String preCmd = NixStoreLogic.buildPrefetchStorePathsCmd(missing, primary);
                             if (!preCmd.isEmpty()) {
-                                status(onStatus, "正在从镜像缓存预拉取依赖...");
+                                status(onStatus, I18n.t(S.repo_stage_prefetch_deps));
                                 Distro.runGuestCmdFull(ctx, rootfs, guestProxy, preCmd, 64 * 1024, cancel, onStatus);
                             }
                         }
                     }
                     if (cancel != null) cancel.check();
-                    status(onStatus, "正在扫描 " + spec.name + " 软件包...");
+                    status(onStatus, I18n.t(S.repo_stage_scan_flake, spec.name));
                     Distro.CmdResult sr = Distro.runGuestCmdFull(ctx, rootfs, guestProxy,
                         NixStoreLogic.buildFlakeSearchCmd(flakeRef, "/tmp/" + tmpJson.getName()),
                         256 * 1024, cancel, onStatus);
                     if (sr.exitCode != 0) {
-                        throw new IOException("扫描 Flake 软件包失败: " + NixStoreLogic.extractError(sr.exitCode, sr.output));
+                        throw new IOException(I18n.t(S.repo_err_scan_flake, NixStoreLogic.extractError(sr.exitCode, sr.output)));
                     }
                     if (!tmpJson.isFile() || tmpJson.length() == 0) {
-                        throw new IOException("扫描 Flake 未产生索引输出");
+                        throw new IOException(I18n.t(S.repo_err_scan_flake_empty));
                     }
                     try (FileInputStream in = new FileInputStream(tmpJson);
                          FileOutputStream fos = new FileOutputStream(tmpTsv)) {
                         written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
-                            n -> status(onStatus, "已索引 " + n + " 个软件包..."));
+                            n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
                     }
                 }
             }
             if (written[0] <= 0) {
-                throw new IOException("未在 " + spec.name + " 中找到适用于 " + system + " 的软件包");
+                throw new IOException(I18n.t(S.repo_err_no_pkgs_for_sys, spec.name, system));
             }
             idxFile.delete();
-            if (!tmpTsv.renameTo(idxFile)) throw new IOException("无法保存索引文件");
+            if (!tmpTsv.renameTo(idxFile)) throw new IOException(I18n.t(S.repo_err_save_index));
             return written[0];
         } finally {
             tmpBr.delete();
@@ -562,7 +562,7 @@ final class NixStoreRepo {
         NixStoreLogic.SourceSpec effSpec = spec != null ? spec : findSource(ctx, src != null ? src.sourceId : "");
         String flakeRef = (overrideFlakeRef != null && !overrideFlakeRef.isEmpty())
             ? overrideFlakeRef : resolveFlakeRef(ctx, effSpec, src);
-        if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入，请先点击「刷新源」");
+        if (flakeRef.isEmpty()) throw new IOException(I18n.t(S.repo_err_source_not_imported));
         String primary = primarySubstituterIfFastPath(ctx, inst, effSpec);
         String proxy = inst.effectiveProxy(ctx);
         File rootfs = inst.rootfsDir();
@@ -570,18 +570,18 @@ final class NixStoreRepo {
         synchronized (Distro.NIX_LOCK) {
             if (cancel != null) cancel.check();
             if (!primary.isEmpty()) {
-                status(onStatus, "正在向主镜像检测缓存...");
+                status(onStatus, I18n.t(S.repo_stage_check_primary_cache));
                 String cmd1 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, primary, allowUnfree);
                 Distro.CmdResult r1 = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd1, MAX_CMD_BYTES, cancel, onStatus);
                 NixStoreLogic.DryRunPlan p1 = NixStoreLogic.parseDryRun(r1.exitCode, r1.output, false);
                 if (p1.isCacheHit() || p1.unfreeBlocked || !p1.error.isEmpty()) return p1;
 
-                status(onStatus, "主镜像缺失部分依赖，正在复查兜底缓存...");
+                status(onStatus, I18n.t(S.repo_stage_check_fallback_cache));
                 String cmd2 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);
                 Distro.CmdResult r2 = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd2, MAX_CMD_BYTES, cancel, onStatus);
                 return NixStoreLogic.parseDryRun(r2.exitCode, r2.output, true);
             }
-            status(onStatus, "正在检测二进制缓存...");
+            status(onStatus, I18n.t(S.repo_stage_check_cache));
             String cmd = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);
             Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd, MAX_CMD_BYTES, cancel, onStatus);
             return NixStoreLogic.parseDryRun(r.exitCode, r.output, false);
@@ -597,7 +597,7 @@ final class NixStoreRepo {
         NixStoreLogic.SourceSpec effSpec = spec != null ? spec : findSource(ctx, src != null ? src.sourceId : "");
         String flakeRef = (overrideFlakeRef != null && !overrideFlakeRef.isEmpty())
             ? overrideFlakeRef : resolveFlakeRef(ctx, effSpec, src);
-        if (flakeRef.isEmpty()) throw new IOException("当前源尚未导入，请先点击「刷新源」");
+        if (flakeRef.isEmpty()) throw new IOException(I18n.t(S.repo_err_source_not_imported));
         String safeId = Distro.safeNixId(inst.id);
         String subs = primaryOnly ? primarySubstituterIfFastPath(ctx, inst, effSpec) : "";
         File rootfs = inst.rootfsDir();
@@ -612,7 +612,7 @@ final class NixStoreRepo {
             NixStoreLogic.InstalledPkg prev = findExistingPkg(mergedBefore, sid, attr);
             String replaceKey = prev != null ? prev.profileKey : "";
             String existingSp = prev != null ? prev.storePath : "";
-            status(onStatus, allowLocalBuild ? "正在本地构建并安装..." : "正在从二进制缓存下载并安装...");
+            status(onStatus, allowLocalBuild ? I18n.t(S.repo_stage_local_build_install) : I18n.t(S.repo_stage_cache_dl_install));
             String cmd = NixStoreLogic.buildInstallCmd(
                 safeId, flakeRef, attr, allowLocalBuild, allowUnfree, subs, allowFallback, replaceKey, existingSp);
             Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
@@ -621,7 +621,7 @@ final class NixStoreRepo {
                 throw new IOException(NixStoreLogic.extractError(r.exitCode, r.output));
             }
             List<String> builtPaths = NixStoreLogic.extractStorePathMarkers(r.output);
-            if (builtPaths.isEmpty()) throw new IOException("安装完成但未能读取 storePath");
+            if (builtPaths.isEmpty()) throw new IOException(I18n.t(S.repo_err_no_store_path_after_install));
             String storePath = NixStoreLogic.pickPrimaryStorePath(builtPaths);
 
             Map<String, NixStoreLogic.ProfileElem> after = readManifest(rootfs, safeId);
@@ -652,7 +652,7 @@ final class NixStoreRepo {
                                                           Consumer<String> onStatus) throws IOException {
         Distro.ensureSharedNix(ctx);
         if (!isLocalStorePathPresent(ctx, target.storePath)) {
-            throw new IOException("该历史版本已不在本地 /nix/store 中");
+            throw new IOException(I18n.t(S.repo_err_pkg_history_gc));
         }
         String safeId = Distro.safeNixId(inst.id);
         File rootfs = inst.rootfsDir();
@@ -697,7 +697,7 @@ final class NixStoreRepo {
             NixStoreLogic.PkgVersion withRef = new NixStoreLogic.PkgVersion(
                 lookupSid, attr, rev, sourceRef, lockedUrl,
                 target.storePath, target.version, target.unfree, target.installedAtMs);
-            status(onStatus, "正在离线切换到 " + target.displayVersion() + "...");
+            status(onStatus, I18n.t(S.repo_stage_offline_switch, target.displayVersion()));
 
             Distro.CmdResult r = null;
             String srcSp = withRef.immutableSourceStorePath();
@@ -878,7 +878,7 @@ final class NixStoreRepo {
                 }
             }
             if (!key.isEmpty() && live.containsKey(key)) {
-                status(onStatus, "正在从实例 profile 移除 " + pkg.displayTitle() + "...");
+                status(onStatus, I18n.t(S.repo_stage_removing_pkg, pkg.displayTitle()));
                 String cmd = NixStoreLogic.buildRemoveCmd(safeId, key);
                 Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, "", cmd, MAX_CMD_BYTES, cancel, onStatus);
                 if (r.exitCode != 0) {

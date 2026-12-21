@@ -140,9 +140,14 @@ final class SshKeyLogic {
         }
     }
 
+    static final class PublicKeyFormatException extends IllegalArgumentException {
+        PublicKeyFormatException(String message) { super(message); }
+        PublicKeyFormatException(String message, Throwable cause) { super(message, cause); }
+    }
+
     static KeyMaterial generateRsa(int bits, String comment) {
         if (bits != 2048 && bits != 4096) {
-            throw new IllegalArgumentException("仅支持 2048 或 4096 位 RSA 密钥");
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_rsa_bits));
         }
         String cleanComment = sanitizeComment(comment);
         byte[] privSection = null;
@@ -183,7 +188,7 @@ final class SshKeyLogic {
             String fp = sha256Fingerprint(pubBlob);
             return new KeyMaterial(ALG_RSA, pubLine, fp, cleanComment, false, pem);
         } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("RSA 不可用", ex);
+            throw new IllegalStateException(I18n.t(S.ssh_err_rsa_unavailable), ex);
         } finally {
             if (privSection != null) Arrays.fill(privSection, (byte) 0);
             if (envelope != null) Arrays.fill(envelope, (byte) 0);
@@ -214,12 +219,12 @@ final class SshKeyLogic {
 
     static KeyMaterial parsePrivateKey(String pemText, String optionalPubText) {
         if (pemText == null || pemText.trim().isEmpty()) {
-            throw new IllegalArgumentException("私钥内容不能为空");
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_priv_empty));
         }
         String norm = normalizeLf(pemText).trim();
         if (norm.startsWith("ssh-") || norm.startsWith("ecdsa-sha2-") || norm.startsWith("sk-ssh-")
                 || norm.startsWith("sk-ecdsa-")) {
-            throw new IllegalArgumentException("检测到这是公钥文本，请粘贴私钥（-----BEGIN ... PRIVATE KEY-----）");
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_priv_is_pub));
         }
 
         ParsedPublicKey optPub = null;
@@ -238,30 +243,30 @@ final class SshKeyLogic {
         byte[] privBlob = null;
         try {
             if (decoded.length < OPENSSH_MAGIC.length) {
-                throw new IllegalArgumentException("OpenSSH 私钥数据过短");
+                throw new IllegalArgumentException(I18n.t(S.ssh_err_openssh_short));
             }
             for (int i = 0; i < OPENSSH_MAGIC.length; i++) {
                 if (decoded[i] != OPENSSH_MAGIC[i]) {
-                    throw new IllegalArgumentException("无效的 OpenSSH v1 私钥头（缺少 openssh-key-v1 标识）");
+                    throw new IllegalArgumentException(I18n.t(S.ssh_err_openssh_magic));
                 }
             }
             SshReader r = new SshReader(decoded, OPENSSH_MAGIC.length, decoded.length);
-            String cipher = r.readAsciiToken("加密算法");
-            String kdf = r.readAsciiToken("KDF 算法");
-            r.readBytes("KDF 参数");
-            int numKeys = r.readUint32("密钥数量");
+            String cipher = r.readAsciiToken(I18n.t(S.ssh_field_cipher));
+            String kdf = r.readAsciiToken(I18n.t(S.ssh_field_kdf));
+            r.readBytes(I18n.t(S.ssh_field_kdf_opts));
+            int numKeys = r.readUint32(I18n.t(S.ssh_field_num_keys));
             if (numKeys < 1 || numKeys > 16) {
-                throw new IllegalArgumentException("不支持的 OpenSSH 密钥数量: " + numKeys);
+                throw new IllegalArgumentException(I18n.t(S.ssh_err_openssh_num_keys, numKeys));
             }
-            byte[] pubBlob = r.readBytes("公钥数据");
-            privBlob = r.readBytes("私钥数据");
+            byte[] pubBlob = r.readBytes(I18n.t(S.ssh_field_pub_blob));
+            privBlob = r.readBytes(I18n.t(S.ssh_field_priv_blob));
             if (privBlob.length == 0) {
-                throw new IllegalArgumentException("OpenSSH 私钥体为空");
+                throw new IllegalArgumentException(I18n.t(S.ssh_err_openssh_empty_body));
             }
             String keyType = validateAndExtractPubKeyType(pubBlob);
             boolean encrypted = !"none".equals(cipher);
             if (!encrypted && !"none".equals(kdf)) {
-                throw new IllegalArgumentException("OpenSSH 私钥头不一致（cipher=none 但 kdf=" + kdf + "）");
+                throw new IllegalArgumentException(I18n.t(S.ssh_err_openssh_kdf_mismatch, kdf));
             }
 
             String comment = "";
@@ -270,7 +275,7 @@ final class SshKeyLogic {
             }
             if (optPub != null) {
                 if (!Arrays.equals(optPub.blob, pubBlob)) {
-                    throw new IllegalArgumentException("附加的 .pub 公钥与私钥内的公钥不匹配");
+                    throw new PublicKeyFormatException(I18n.t(S.ssh_err_pub_mismatch));
                 }
                 if (comment.isEmpty()) comment = optPub.comment;
             }
@@ -286,42 +291,42 @@ final class SshKeyLogic {
 
     private static String validatePlaintextOpenSshPrivateSection(byte[] privBlob, String expectedType) {
         if (privBlob.length < 8) {
-            throw new IllegalArgumentException("OpenSSH 私钥体已截断");
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_openssh_truncated));
         }
         SshReader pr = new SshReader(privBlob, 0, privBlob.length);
         int c1 = pr.readUint32("checkint1");
         int c2 = pr.readUint32("checkint2");
         if (c1 != c2) {
-            throw new IllegalArgumentException("OpenSSH 明文私钥校验值不匹配，文件可能已损坏");
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_openssh_checkint));
         }
-        String privType = pr.readAsciiToken("私钥算法");
+        String privType = pr.readAsciiToken(I18n.t(S.ssh_field_priv_alg));
         if (!expectedType.equals(privType)) {
-            throw new IllegalArgumentException("私钥算法与公钥不一致: " + privType);
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_priv_alg_mismatch, privType));
         }
         String comment = "";
         if (ALG_ED25519.equals(privType)) {
-            byte[] pk = pr.readBytes("Ed25519 公钥");
-            byte[] sk = pr.readBytes("Ed25519 私钥");
+            byte[] pk = pr.readBytes(I18n.t(S.ssh_field_ed25519_pub));
+            byte[] sk = pr.readBytes(I18n.t(S.ssh_field_ed25519_priv));
             try {
                 if (pk.length != 32 || sk.length != 64) {
-                    throw new IllegalArgumentException("Ed25519 私钥字段长度无效");
+                    throw new IllegalArgumentException(I18n.t(S.ssh_err_ed25519_priv_len));
                 }
             } finally {
                 Arrays.fill(sk, (byte) 0);
             }
-            comment = pr.readUtf8String("注释");
+            comment = pr.readUtf8String(I18n.t(S.ssh_field_comment));
             verifyPadding(pr);
         } else if (ALG_RSA.equals(privType)) {
-            for (int i = 0; i < 6; i++) Arrays.fill(pr.readBytes("RSA 参数"), (byte) 0);
-            comment = pr.readUtf8String("注释");
+            for (int i = 0; i < 6; i++) Arrays.fill(pr.readBytes(I18n.t(S.ssh_field_rsa_params)), (byte) 0);
+            comment = pr.readUtf8String(I18n.t(S.ssh_field_comment));
             verifyPadding(pr);
         } else if (privType.startsWith("ecdsa-sha2-")) {
-            for (int i = 0; i < 3; i++) Arrays.fill(pr.readBytes("ECDSA 参数"), (byte) 0);
-            comment = pr.readUtf8String("注释");
+            for (int i = 0; i < 3; i++) Arrays.fill(pr.readBytes(I18n.t(S.ssh_field_ecdsa_params)), (byte) 0);
+            comment = pr.readUtf8String(I18n.t(S.ssh_field_comment));
             verifyPadding(pr);
         } else if ("ssh-dss".equals(privType)) {
-            for (int i = 0; i < 5; i++) Arrays.fill(pr.readBytes("DSA 参数"), (byte) 0);
-            comment = pr.readUtf8String("注释");
+            for (int i = 0; i < 5; i++) Arrays.fill(pr.readBytes(I18n.t(S.ssh_field_dsa_params)), (byte) 0);
+            comment = pr.readUtf8String(I18n.t(S.ssh_field_comment));
             verifyPadding(pr);
         }
         return comment;
@@ -332,7 +337,7 @@ final class SshKeyLogic {
         while (pr.remaining() > 0) {
             int b = pr.readByte() & 0xff;
             if (b != expected) {
-                throw new IllegalArgumentException("OpenSSH 私钥填充字节无效");
+                throw new IllegalArgumentException(I18n.t(S.ssh_err_openssh_padding));
             }
             expected++;
         }
@@ -351,7 +356,7 @@ final class SshKeyLogic {
             }
         }
         if (beginLine == null) {
-            throw new IllegalArgumentException("未识别的私钥格式，请提供 OpenSSH 或标准 PEM 私钥");
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_unrecognized_priv));
         }
         String label = beginLine.substring("-----BEGIN ".length(), beginLine.length() - "-----".length());
         String endLine = "-----END " + label + "-----";
@@ -416,7 +421,7 @@ final class SshKeyLogic {
             }
         }
         if (start < 0 || end < 0 || end <= start + 1) {
-            throw new IllegalArgumentException("PEM 私钥缺少完整的 BEGIN / END 标记");
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_pem_markers));
         }
         StringBuilder b64 = new StringBuilder();
         boolean inHeaders = allowHeaders;
@@ -431,18 +436,18 @@ final class SshKeyLogic {
             b64.append(t);
         }
         if (b64.length() == 0) {
-            throw new IllegalArgumentException("PEM 私钥正文为空");
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_pem_empty));
         }
         try {
             return Base64.getDecoder().decode(b64.toString());
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("PEM Base64 解码失败，请确认粘贴完整", e);
+            throw new IllegalArgumentException(I18n.t(S.ssh_err_pem_base64), e);
         }
     }
 
     static ParsedPublicKey parsePublicKeyLine(String pubText) {
         if (pubText == null || pubText.trim().isEmpty()) {
-            throw new IllegalArgumentException("公钥内容不能为空");
+            throw new PublicKeyFormatException(I18n.t(S.ssh_err_pub_empty));
         }
         String line = "";
         for (String rawLine : normalizeLf(pubText).split("\n")) {
@@ -453,22 +458,27 @@ final class SshKeyLogic {
             }
         }
         if (line.isEmpty()) {
-            throw new IllegalArgumentException("公钥内容为空");
+            throw new PublicKeyFormatException(I18n.t(S.ssh_err_pub_blank));
         }
         String[] parts = line.split("\\s+", 3);
         if (parts.length < 2) {
-            throw new IllegalArgumentException("公钥格式无效，应为「算法 Base64 [注释]」");
+            throw new PublicKeyFormatException(I18n.t(S.ssh_err_pub_format));
         }
         String declaredAlg = parts[0];
         byte[] blob;
         try {
             blob = Base64.getDecoder().decode(parts[1]);
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("公钥 Base64 数据无效", e);
+            throw new PublicKeyFormatException(I18n.t(S.ssh_err_pub_base64), e);
         }
-        String innerAlg = validateAndExtractPubKeyType(blob);
+        String innerAlg;
+        try {
+            innerAlg = validateAndExtractPubKeyType(blob);
+        } catch (IllegalArgumentException e) {
+            throw (e instanceof PublicKeyFormatException) ? e : new PublicKeyFormatException(e.getMessage(), e);
+        }
         if (!declaredAlg.equals(innerAlg)) {
-            throw new IllegalArgumentException("公钥类型声明与内容不一致: " + declaredAlg + " / " + innerAlg);
+            throw new PublicKeyFormatException(I18n.t(S.ssh_err_pub_alg_mismatch, declaredAlg, innerAlg));
         }
         String comment = parts.length >= 3 ? sanitizeComment(parts[2]) : "";
         String normalized = formatAuthorizedKey(innerAlg, blob, comment);
@@ -477,30 +487,30 @@ final class SshKeyLogic {
 
     private static String validateAndExtractPubKeyType(byte[] pubBlob) {
         if (pubBlob == null || pubBlob.length < 8) {
-            throw new IllegalArgumentException("公钥数据结构无效");
+            throw new PublicKeyFormatException(I18n.t(S.ssh_err_pub_struct));
         }
         SshReader r = new SshReader(pubBlob, 0, pubBlob.length);
-        String keyType = r.readAsciiToken("公钥算法");
+        String keyType = r.readAsciiToken(I18n.t(S.ssh_field_pub_alg));
         if (ALG_ED25519.equals(keyType)) {
-            byte[] pk = r.readBytes("Ed25519 公钥");
+            byte[] pk = r.readBytes(I18n.t(S.ssh_field_ed25519_pub));
             if (pk.length != 32 || r.remaining() != 0) {
-                throw new IllegalArgumentException("Ed25519 公钥长度无效");
+                throw new PublicKeyFormatException(I18n.t(S.ssh_err_ed25519_pub_len));
             }
         } else if (ALG_RSA.equals(keyType)) {
-            byte[] e = r.readBytes("RSA 公钥指数");
-            byte[] n = r.readBytes("RSA 模数");
+            byte[] e = r.readBytes(I18n.t(S.ssh_field_rsa_exp));
+            byte[] n = r.readBytes(I18n.t(S.ssh_field_rsa_mod));
             if (e.length == 0 || n.length == 0 || r.remaining() != 0) {
-                throw new IllegalArgumentException("RSA 公钥字段无效");
+                throw new PublicKeyFormatException(I18n.t(S.ssh_err_rsa_pub_fields));
             }
         } else if (keyType.startsWith("ecdsa-sha2-")) {
-            r.readAsciiToken("ECDSA 曲线");
-            byte[] q = r.readBytes("ECDSA 公钥点");
+            r.readAsciiToken(I18n.t(S.ssh_field_ecdsa_curve));
+            byte[] q = r.readBytes(I18n.t(S.ssh_field_ecdsa_point));
             if (q.length == 0 || r.remaining() != 0) {
-                throw new IllegalArgumentException("ECDSA 公钥字段无效");
+                throw new PublicKeyFormatException(I18n.t(S.ssh_err_ecdsa_pub_fields));
             }
         } else {
             if (r.remaining() == 0) {
-                throw new IllegalArgumentException("公钥主体为空: " + keyType);
+                throw new PublicKeyFormatException(I18n.t(S.ssh_err_pub_body_empty, keyType));
             }
         }
         return keyType;
@@ -824,12 +834,12 @@ final class SshKeyLogic {
         }
 
         byte readByte() {
-            if (pos >= end) throw new IllegalArgumentException("SSH 数据意外结束");
+            if (pos >= end) throw new IllegalArgumentException(I18n.t(S.ssh_err_eof));
             return buf[pos++];
         }
 
         int readUint32(String field) {
-            if (remaining() < 4) throw new IllegalArgumentException("SSH 数据截断（" + field + "）");
+            if (remaining() < 4) throw new IllegalArgumentException(I18n.t(S.ssh_err_truncated, field));
             int v = ((buf[pos] & 0xff) << 24)
                 | ((buf[pos + 1] & 0xff) << 16)
                 | ((buf[pos + 2] & 0xff) << 8)
@@ -841,7 +851,7 @@ final class SshKeyLogic {
         byte[] readBytes(String field) {
             int len = readUint32(field);
             if (len < 0 || len > remaining()) {
-                throw new IllegalArgumentException("SSH 字段长度越界（" + field + "）");
+                throw new IllegalArgumentException(I18n.t(S.ssh_err_length_oob, field));
             }
             byte[] out = Arrays.copyOfRange(buf, pos, pos + len);
             pos += len;
@@ -855,12 +865,12 @@ final class SshKeyLogic {
         String readAsciiToken(String field) {
             byte[] raw = readBytes(field);
             if (raw.length == 0 || raw.length > 128) {
-                throw new IllegalArgumentException("无效的 " + field);
+                throw new IllegalArgumentException(I18n.t(S.ssh_err_invalid_field, field));
             }
             for (byte b : raw) {
                 int c = b & 0xff;
                 if (c <= 0x20 || c >= 0x7f) {
-                    throw new IllegalArgumentException("无效的 " + field);
+                    throw new IllegalArgumentException(I18n.t(S.ssh_err_invalid_field, field));
                 }
             }
             return new String(raw, StandardCharsets.US_ASCII);

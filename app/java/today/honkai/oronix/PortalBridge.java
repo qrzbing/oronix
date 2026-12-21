@@ -66,6 +66,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class PortalBridge {
     private static final String TAG = "Oronix";
     private static final String CHANNEL_ID = "oronix_portal";
+
+    static void refreshNotificationChannel(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel(
+                    CHANNEL_ID, I18n.t(S.portal_notif_channel), NotificationManager.IMPORTANCE_HIGH));
+            }
+        } catch (Throwable ignored) {}
+    }
     private static final int NOTIF_BASE = 3000;
     private static final int MAX_SAVE_WATCHERS = 16;
     private static final long SAVE_FLUSH_TIMEOUT_MS = 1500;
@@ -440,7 +450,7 @@ final class PortalBridge {
             if (!flushed) {
                 Log.w(TAG, "Portal SaveFile flush timed out on close for " + instanceId + "; continuing in background");
                 AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
-                    "部分 SaveFile 回写较慢，已转入后台继续完成");
+                    "Some SaveFile writebacks are slow; continuing in background");
             }
         }
 
@@ -535,7 +545,7 @@ final class PortalBridge {
                 if (!closed.get()) {
                     Log.w(TAG, "dbus-daemon exited for " + instanceId + " (code=" + rc + ")");
                     AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
-                        "dbus-daemon 已退出 (code=" + rc + ")");
+                        "dbus-daemon exited (code=" + rc + ")");
                 }
             }
         }
@@ -582,7 +592,7 @@ final class PortalBridge {
                 ready = true;
                 readyLatch.countDown();
                 AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
-                    "Portal 已就绪 (" + BUS_NAME + ")");
+                    "Portal ready (" + BUS_NAME + ")");
 
                 while (!closed.get()) {
                     DbusCodec.Message m = DbusCodec.readMessage(is);
@@ -593,7 +603,7 @@ final class PortalBridge {
                 if (!closed.get()) {
                     Log.w(TAG, "Portal bridge stopped for " + instanceId + ": " + t.getMessage());
                     AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
-                        "Portal 启动/连接失败: " + t.getMessage());
+                        "Portal start/connect failed: " + t.getMessage());
                 }
             } finally {
                 ready = false;
@@ -818,7 +828,7 @@ final class PortalBridge {
             MAIN.post(() -> {
                 Intent target = new Intent(Intent.ACTION_VIEW, parsed);
                 target.addCategory(Intent.CATEGORY_BROWSABLE);
-                Intent launch = ask ? Intent.createChooser(target, "打开方式") : target;
+                Intent launch = ask ? Intent.createChooser(target, I18n.t(S.portal_open_with)) : target;
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 Activity fg = WaylandServer.foregroundActivity();
                 if (fg != null && !fg.isFinishing()) {
@@ -834,9 +844,9 @@ final class PortalBridge {
                     }
                 }
                 int nid = NOTIF_BASE + (NOTIF_SEQ.getAndIncrement() & 0x1ff);
-                postPortalNotif(nid, "打开链接", label, launch);
+                postPortalNotif(nid, I18n.t(S.portal_open_link), label, launch);
                 AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
-                    "后台 OpenURI（已发送通知）: " + label);
+                    "Background OpenURI (notification sent): " + label);
                 sendResponseAsync(handle, sender, 0, null);
             });
         }
@@ -890,7 +900,7 @@ final class PortalBridge {
             sendReplyObjectPath(m, handle);
 
             String notifTitle = (title != null && !title.isEmpty()) ? title
-                : (save ? "保存文件" : (directory ? "选择目录" : "选择文件"));
+                : (save ? I18n.t(S.portal_save_file) : (directory ? I18n.t(S.portal_select_dir) : I18n.t(S.portal_select_file)));
             MAIN.post(() -> {
                 if (req.finished.get() || req.cancelled) return;
                 Intent actIntent = new Intent(ctx, PortalActivity.class);
@@ -906,7 +916,7 @@ final class PortalBridge {
                     }
                 }
                 actIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                postPortalNotif(notifId, notifTitle, "点按打开系统文件选择器", actIntent);
+                postPortalNotif(notifId, notifTitle, I18n.t(S.portal_tap_file_picker), actIntent);
             });
         }
 
@@ -962,7 +972,7 @@ final class PortalBridge {
                         req.complete(0, Collections.singletonList(DbusCodec.fileUri(direct)), act);
                     } else {
                         MAIN.post(() -> Toast.makeText(ctx,
-                            "需要「所有文件访问权限」才能直接选择目录", Toast.LENGTH_LONG).show());
+                            I18n.t(S.portal_need_all_files), Toast.LENGTH_LONG).show());
                         req.complete(2, null, act);
                     }
                     return;
@@ -1115,7 +1125,7 @@ final class PortalBridge {
                 if (nm == null) return;
                 if (Build.VERSION.SDK_INT >= 26) {
                     nm.createNotificationChannel(new NotificationChannel(
-                        CHANNEL_ID, "Linux 桌面请求", NotificationManager.IMPORTANCE_HIGH));
+                        CHANNEL_ID, I18n.t(S.portal_notif_channel), NotificationManager.IMPORTANCE_HIGH));
                 }
                 PendingIntent pi = PendingIntent.getActivity(
                     ctx, notifId, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

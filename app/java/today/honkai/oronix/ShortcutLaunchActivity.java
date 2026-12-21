@@ -44,12 +44,12 @@ public final class ShortcutLaunchActivity extends Activity {
 
     private final Runnable timeoutTask = () -> {
         if (finishedLaunch || isFinishing()) return;
-        showFailure("等待应用窗口超时（25 秒）。若应用已在后台运行，可查看日志排查。", "");
+        showFailure(I18n.t(S.launch_timeout), "");
     };
 
     private final Runnable exitZeroTask = () -> {
         if (finishedLaunch || isFinishing()) return;
-        showFailure("应用在打开窗口前已退出（code=0）", exitZeroTail);
+        showFailure(I18n.t(S.launch_exited_early, 0), exitZeroTail);
     };
 
     private void completeLaunch() {
@@ -88,12 +88,12 @@ public final class ShortcutLaunchActivity extends Activity {
                 }
                 /* Allow launchers that fork to background and exit 0 (e.g. ghidraRun) a short window. */
                 exitZeroTail = tail != null ? tail : "";
-                if (statusText != null) statusText.setText("启动进程已退出，等待窗口打开…");
+                if (statusText != null) statusText.setText(I18n.t(S.launch_launcher_exited));
                 main.removeCallbacks(exitZeroTask);
                 main.postDelayed(exitZeroTask, 4000L);
                 return;
             }
-            showFailure("应用在打开窗口前已退出（code=" + exitCode + "）", tail);
+            showFailure(I18n.t(S.launch_exited_early, exitCode), tail);
         }
         @Override
         public void onLaunchError(int token, String error) {
@@ -119,7 +119,7 @@ public final class ShortcutLaunchActivity extends Activity {
         Instance inst = InstanceStore.find(this, instId);
         AppCatalog.LinuxApp app = inst != null ? AppCatalog.findApp(inst, appKey) : null;
         if (inst == null || app == null) {
-            Toast.makeText(this, "找不到对应的实例或应用", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.launch_not_found), Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -153,7 +153,7 @@ public final class ShortcutLaunchActivity extends Activity {
         UiKit.clipRounded(icon, dp(14));
         card.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
 
-        TextView title = UiKit.text(this, "正在启动 " + app.name, 18f, p.textPrimary, UiKit.SANS_BOLD);
+        TextView title = UiKit.text(this, I18n.t(S.launch_starting, app.name), 18f, p.textPrimary, UiKit.SANS_BOLD);
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, dp(16), 0, dp(4));
         card.addView(title);
@@ -183,7 +183,7 @@ public final class ShortcutLaunchActivity extends Activity {
         btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER);
-        LinearLayout cancel = UiKit.tonalButton(this, "取消", 0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+        LinearLayout cancel = UiKit.tonalButton(this, I18n.t(S.common_cancel), 0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
         cancel.setOnClickListener(v -> {
             finishedLaunch = true;
             LinuxService.cancelLaunch(launchToken);
@@ -229,7 +229,7 @@ public final class ShortcutLaunchActivity extends Activity {
             });
         }
         btnRow.removeAllViews();
-        LinearLayout logBtn = UiKit.tonalButton(this, "查看日志", 0, p.accentSoft, p.accentText, p.accentPressed);
+        LinearLayout logBtn = UiKit.tonalButton(this, I18n.t(S.launch_view_logs), 0, p.accentSoft, p.accentText, p.accentPressed);
         logBtn.setOnClickListener(v -> {
             Intent i = new Intent(this, LogActivity.class);
             i.putExtra(LogActivity.EXTRA_INSTANCE_ID, instanceId);
@@ -237,7 +237,7 @@ public final class ShortcutLaunchActivity extends Activity {
             startActivity(i);
             finish();
         });
-        LinearLayout closeBtn = UiKit.tonalButton(this, "关闭", 0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+        LinearLayout closeBtn = UiKit.tonalButton(this, I18n.t(S.common_close), 0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
         closeBtn.setOnClickListener(v -> finish());
         btnRow.addView(logBtn);
         btnRow.addView(closeBtn, UiKit.lpWrap(this, 10, 0, 0, 0));

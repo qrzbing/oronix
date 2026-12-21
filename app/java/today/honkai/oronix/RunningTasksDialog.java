@@ -120,12 +120,12 @@ final class RunningTasksDialog {
 
         UiKit.StyledDialog styled = UiKit.styledDialog(act, p, buildTitle(act, filter, 0), scroll);
         if (filter != null) {
-            styled.addAction("打开终端", p.surfaceMuted, p.textPrimary, p.surfacePressed, () -> {
+            styled.addAction(I18n.t(S.tasks_open_terminal), p.surfaceMuted, p.textPrimary, p.surfacePressed, () -> {
                 styled.dismiss();
                 TerminalActivity.bringTerminalToFront(act, filter, 0);
             });
         }
-        styled.addAction("关闭", p.accentSoft, p.accentText, p.accentPressed, styled::dismiss);
+        styled.addAction(I18n.t(S.common_close), p.accentSoft, p.accentText, p.accentPressed, styled::dismiss);
         Dialog dialog = styled.dialog;
 
         final Runnable[] refreshRef = new Runnable[1];
@@ -169,9 +169,9 @@ final class RunningTasksDialog {
         if (filter != null) {
             Instance inst = InstanceStore.find(ctx, filter);
             String name = inst != null ? inst.name : filter;
-            return name + " · 运行中 (" + total + ")";
+            return I18n.t(S.tasks_title_inst, name, total);
         }
-        return "运行中 (" + total + ")";
+        return I18n.t(S.tasks_title_global, total);
     }
 
     private static void renderList(Activity act, UiKit.Palette p, Dialog dialog,
@@ -189,12 +189,12 @@ final class RunningTasksDialog {
             iv.setImageTintList(ColorStateList.valueOf(p.textTertiary));
             empty.addView(iv, new LinearLayout.LayoutParams(UiKit.dp(act, 34), UiKit.dp(act, 34)));
 
-            TextView t = UiKit.text(act, "暂无运行中的窗口或进程", 15f, p.textPrimary, UiKit.SANS_MED);
+            TextView t = UiKit.text(act, I18n.t(S.tasks_empty_title), 15f, p.textPrimary, UiKit.SANS_MED);
             t.setGravity(Gravity.CENTER);
             t.setPadding(0, UiKit.dp(act, 10), 0, UiKit.dp(act, 4));
             empty.addView(t);
 
-            TextView s = UiKit.text(act, "已打开的图形窗口、内置终端与后台应用都会在这里实时显示。",
+            TextView s = UiKit.text(act, I18n.t(S.tasks_empty_sub),
                 12.5f, p.textSecondary, UiKit.SANS);
             s.setGravity(Gravity.CENTER);
             empty.addView(s);
@@ -235,15 +235,15 @@ final class RunningTasksDialog {
         String badge;
         int badgeBg, badgeFg;
         if (!w.hasActivity) {
-            badge = "后台窗口";
+            badge = I18n.t(S.tasks_badge_bg_win);
             badgeBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
             badgeFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
         } else if (w.parentWinId > 0) {
-            badge = "子窗口";
+            badge = I18n.t(S.tasks_badge_child_win);
             badgeBg = p.accentSoft;
             badgeFg = p.accentText;
         } else {
-            badge = "窗口";
+            badge = I18n.t(S.tasks_badge_win);
             badgeBg = p.accentSoft;
             badgeFg = p.accentText;
         }
@@ -253,8 +253,8 @@ final class RunningTasksDialog {
             String instName = resolveInstName(instNames, w.instanceId);
             if (!instName.isEmpty()) subParts.add(instName);
         }
-        if (!w.hasActivity) subParts.add("点击恢复显示");
-        else if (w.closeRequested) subParts.add("已请求关闭，再点 × 更多");
+        if (!w.hasActivity) subParts.add(I18n.t(S.tasks_tap_restore));
+        else if (w.closeRequested) subParts.add(I18n.t(S.tasks_close_requested));
         if (w.isX11) subParts.add("X11");
         if (!w.appId.isEmpty() && !w.appId.equalsIgnoreCase(title)) subParts.add(w.appId);
         if (!w.isX11 && w.clientPid > 0) subParts.add("PID " + w.clientPid);
@@ -264,12 +264,12 @@ final class RunningTasksDialog {
         View iconView = buildBitmapIcon(act, bmp);
         View[] closeBtnOut = new View[1];
         LinearLayout row = buildRowShell(act, p, iconView, title, badge, badgeBg, badgeFg,
-            joinDots(subParts), "关闭窗口", closeBtnOut);
+            joinDots(subParts), I18n.t(S.tasks_close_win), closeBtnOut);
 
         row.setOnClickListener(v -> {
             dialog.dismiss();
             if (!WaylandServer.bringToFront(act, w.winId)) {
-                Toast.makeText(act, "无法切换到该窗口", Toast.LENGTH_SHORT).show();
+                Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
             }
         });
         row.setOnLongClickListener(v -> {
@@ -290,15 +290,15 @@ final class RunningTasksDialog {
                                                LinuxService.SharedTerminalInfo st,
                                                boolean global, Map<String, String> instNames) {
         String instName = !st.instanceName.isEmpty() ? st.instanceName : resolveInstName(instNames, st.instanceId);
-        String title = global && !instName.isEmpty() ? (instName + " · 终端") : "终端";
+        String title = global && !instName.isEmpty() ? I18n.t(S.tasks_term_title_inst, instName) : I18n.t(S.tasks_term_title);
         List<String> subParts = new ArrayList<>(3);
-        subParts.add("共享会话");
+        subParts.add(I18n.t(S.tasks_term_shared));
         if (st.pid > 0) subParts.add("PID " + st.pid);
 
         View iconView = buildTerminalIcon(act, p);
         View[] closeBtnOut = new View[1];
-        LinearLayout row = buildRowShell(act, p, iconView, title, "终端", p.greenPill, p.greenPillText,
-            joinDots(subParts), "关闭终端", closeBtnOut);
+        LinearLayout row = buildRowShell(act, p, iconView, title, I18n.t(S.tasks_term_title), p.greenPill, p.greenPillText,
+            joinDots(subParts), I18n.t(S.tasks_close_term), closeBtnOut);
 
         row.setOnClickListener(v -> {
             dialog.dismiss();
@@ -321,14 +321,14 @@ final class RunningTasksDialog {
             String instName = resolveInstName(instNames, dt.instanceId);
             if (!instName.isEmpty()) subParts.add(instName);
         }
-        subParts.add("独立终端");
+        subParts.add(I18n.t(S.tasks_term_dedicated));
         if (dt.pid > 0) subParts.add("PID " + dt.pid);
 
         Bitmap cached = loadCachedAppIcon(act, dt.instanceId, dt.appKey);
         View iconView = cached != null ? buildBitmapIcon(act, cached) : buildTerminalIcon(act, p);
         View[] closeBtnOut = new View[1];
-        LinearLayout row = buildRowShell(act, p, iconView, title, "终端", p.greenPill, p.greenPillText,
-            joinDots(subParts), "关闭终端", closeBtnOut);
+        LinearLayout row = buildRowShell(act, p, iconView, title, I18n.t(S.tasks_term_title), p.greenPill, p.greenPillText,
+            joinDots(subParts), I18n.t(S.tasks_close_term), closeBtnOut);
 
         row.setOnClickListener(v -> {
             dialog.dismiss();
@@ -358,8 +358,8 @@ final class RunningTasksDialog {
         if (bmp == null) bmp = AppCatalog.makeMonogram(title, 96);
         View iconView = buildBitmapIcon(act, bmp);
         View[] closeBtnOut = new View[1];
-        LinearLayout row = buildRowShell(act, p, iconView, title, "后台进程", p.surfaceMuted, p.textSecondary,
-            joinDots(subParts), "结束进程", closeBtnOut);
+        LinearLayout row = buildRowShell(act, p, iconView, title, I18n.t(S.tasks_badge_bg_proc), p.surfaceMuted, p.textSecondary,
+            joinDots(subParts), I18n.t(S.tasks_stop_proc), closeBtnOut);
 
         View.OnClickListener showMenu = v -> showBackgroundAppMenu(act, dialog, v, ra);
         row.setOnClickListener(showMenu);
@@ -448,16 +448,16 @@ final class RunningTasksDialog {
             w.isX11, w.clientPid, linkedToken, selfPid, protectedPids);
 
         PopupMenu pm = new PopupMenu(act, anchor);
-        pm.getMenu().add(0, 1, 0, "切换到前台");
-        pm.getMenu().add(0, 2, 1, "关闭窗口");
-        if (canForceKill) pm.getMenu().add(0, 3, 2, "强制结束进程");
-        pm.getMenu().add(0, 4, 3, "查看日志");
+        pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_menu_front));
+        pm.getMenu().add(0, 2, 1, I18n.t(S.tasks_close_win));
+        if (canForceKill) pm.getMenu().add(0, 3, 2, I18n.t(S.tasks_menu_force_kill));
+        pm.getMenu().add(0, 4, 3, I18n.t(S.tasks_menu_logs));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) {
                 dialog.dismiss();
                 if (!WaylandServer.bringToFront(act, w.winId)) {
-                    Toast.makeText(act, "无法切换到该窗口", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
                 }
             } else if (id == 2) {
                 WaylandServer.requestClose(w.winId);
@@ -469,7 +469,7 @@ final class RunningTasksDialog {
                     forceKillPidAsync(w.clientPid);
                     killed = true;
                 }
-                if (!killed) Toast.makeText(act, "无法安全结束该进程", Toast.LENGTH_SHORT).show();
+                if (!killed) Toast.makeText(act, I18n.t(S.tasks_err_kill_unsafe), Toast.LENGTH_SHORT).show();
             } else if (id == 4) {
                 dialog.dismiss();
                 openLogs(act, w.instanceId);
@@ -482,9 +482,9 @@ final class RunningTasksDialog {
     private static void showTerminalMenu(Activity act, Dialog dialog, View anchor,
                                          String instId, int termId) {
         PopupMenu pm = new PopupMenu(act, anchor);
-        pm.getMenu().add(0, 1, 0, "切换到终端");
-        pm.getMenu().add(0, 2, 1, "查看日志");
-        pm.getMenu().add(0, 3, 2, "关闭终端");
+        pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_menu_switch_term));
+        pm.getMenu().add(0, 2, 1, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 3, 2, I18n.t(S.tasks_close_term));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) {
@@ -505,9 +505,9 @@ final class RunningTasksDialog {
     private static void showBackgroundAppMenu(Activity act, Dialog dialog, View anchor,
                                               LinuxService.RunningAppInfo ra) {
         PopupMenu pm = new PopupMenu(act, anchor);
-        pm.getMenu().add(0, 1, 0, "查看日志");
-        pm.getMenu().add(0, 2, 1, "打开终端");
-        pm.getMenu().add(0, 3, 2, "结束进程");
+        pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 2, 1, I18n.t(S.tasks_open_terminal));
+        pm.getMenu().add(0, 3, 2, I18n.t(S.tasks_stop_proc));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) {

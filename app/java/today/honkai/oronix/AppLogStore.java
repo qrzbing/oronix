@@ -124,7 +124,7 @@ final class AppLogStore {
             if (lines.size() > 400) lines = lines.subList(lines.size() - 400, lines.size());
             p.waitFor();
         } catch (Throwable t) {
-            return "无法读取 logcat: " + t.getMessage() + "\n";
+            return I18n.t(S.log_err_read_logcat, t.getMessage());
         } finally {
             if (p != null) p.destroy();
         }

@@ -61,7 +61,7 @@ final class TemplateApplyHelper {
 
         FailedInstall(PreflightItem item, String error) {
             this.item = item;
-            this.error = error != null ? error : "未知错误";
+            this.error = error != null ? error : I18n.t(S.tapply_unknown_error);
         }
     }
 
@@ -82,7 +82,7 @@ final class TemplateApplyHelper {
         }
         if (!template.hasAnythingToApply()) {
             if (!isNewInstance) {
-                Toast.makeText(act, "该模板无额外软件或可应用配置", Toast.LENGTH_SHORT).show();
+                Toast.makeText(act, I18n.t(S.tapply_nothing_to_apply), Toast.LENGTH_SHORT).show();
             }
             done.accept(false);
             return;
@@ -129,13 +129,13 @@ final class TemplateApplyHelper {
             MirrorLogic.ExtraCacheSpec ex = MirrorLogic.findExtraCacheByUrl(curCaches, tc.url, null);
             if (ex == null) {
                 pendingCaches.add(tc);
-                cacheReasons.add("新增缓存与公钥");
+                cacheReasons.add(I18n.t(S.tapply_cache_reason_new));
             } else if (!ex.builtin && !tc.publicKey.equals(ex.publicKey)) {
                 pendingCaches.add(tc);
-                cacheReasons.add("公钥与本地配置不同（将替换）");
+                cacheReasons.add(I18n.t(S.tapply_cache_reason_key_diff));
             } else if (!ex.enabled) {
                 pendingCaches.add(tc);
-                cacheReasons.add("重新启用本地已停用的缓存");
+                cacheReasons.add(I18n.t(S.tapply_cache_reason_reenable));
             } else if (!tc.id.isEmpty()) {
                 existingCacheIdMap.put(tc.id, ex.id);
             }
@@ -162,14 +162,13 @@ final class TemplateApplyHelper {
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        TextView warn = UiKit.text(act,
-            "此模板包含第三方源/缓存或可影响应用启动命令的参数。请逐条核实以下内容安全可信后再继续：",
+        TextView warn = UiKit.text(act, I18n.t(S.tapply_trust_warn),
             13.5f, p.textSecondary, UiKit.SANS);
         warn.setLineSpacing(dp(act, 2), 1f);
         body.addView(warn);
 
         if (!pendingCaches.isEmpty()) {
-            TextView ch = UiKit.text(act, "额外二进制缓存 (" + pendingCaches.size() + ")", 13f, p.textPrimary, UiKit.SANS_BOLD);
+            TextView ch = UiKit.text(act, I18n.t(S.tapply_trust_caches_hdr, pendingCaches.size()), 13f, p.textPrimary, UiKit.SANS_BOLD);
             ch.setPadding(0, dp(act, 12), 0, dp(act, 6));
             body.addView(ch);
             for (int i = 0; i < pendingCaches.size(); i++) {
@@ -183,7 +182,7 @@ final class TemplateApplyHelper {
                 TextView urlTv = UiKit.text(act, "URL: " + tc.url, 12f, p.textSecondary, Typeface.MONOSPACE);
                 urlTv.setPadding(0, dp(act, 4), 0, 0);
                 box.addView(urlTv);
-                TextView keyTv = UiKit.text(act, "公钥: " + tc.publicKey, 11.5f, p.danger, Typeface.MONOSPACE);
+                TextView keyTv = UiKit.text(act, I18n.t(S.tapply_trust_pubkey_line, tc.publicKey), 11.5f, p.danger, Typeface.MONOSPACE);
                 keyTv.setPadding(0, dp(act, 3), 0, 0);
                 box.addView(keyTv);
                 body.addView(box, UiKit.lpMatchWrap(act, 0, 8));
@@ -191,7 +190,7 @@ final class TemplateApplyHelper {
         }
 
         if (!pendingSources.isEmpty()) {
-            TextView sh = UiKit.text(act, "自定义软件源 (" + pendingSources.size() + ")", 13f, p.textPrimary, UiKit.SANS_BOLD);
+            TextView sh = UiKit.text(act, I18n.t(S.tapply_trust_sources_hdr, pendingSources.size()), 13f, p.textPrimary, UiKit.SANS_BOLD);
             sh.setPadding(0, dp(act, 8), 0, dp(act, 6));
             body.addView(sh);
             for (TemplateLogic.TemplateSource ts : pendingSources) {
@@ -208,7 +207,7 @@ final class TemplateApplyHelper {
         }
 
         if (!execLines.isEmpty()) {
-            TextView eh = UiKit.text(act, "自定义启动命令 / 参数 / 环境变量 (" + execLines.size() + ")",
+            TextView eh = UiKit.text(act, I18n.t(S.tapply_trust_exec_hdr, execLines.size()),
                 13f, p.danger, UiKit.SANS_BOLD);
             eh.setPadding(0, dp(act, 8), 0, dp(act, 6));
             body.addView(eh);
@@ -222,13 +221,13 @@ final class TemplateApplyHelper {
 
         ScrollView sv = UiKit.cappedScrollView(act, 0.52f);
         sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, "确认信任模板配置？", sv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tapply_trust_title), sv);
         sd.dialog.setCancelable(false);
-        sd.addAction(isNewInstance ? "跳过模板" : "取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
+        sd.addAction(I18n.t(isNewInstance ? S.tapply_skip_template : S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
             sd.dismiss();
             done.accept(false);
         });
-        sd.addAction("信任并继续", p.accentSoft, p.accentText, p.accentPressed, () -> {
+        sd.addAction(I18n.t(S.tapply_trust_continue), p.accentSoft, p.accentText, p.accentPressed, () -> {
             sd.dismiss();
             if (!pendingCaches.isEmpty() || !pendingSources.isEmpty()) {
                 Map<String, String> cacheIdMap = new HashMap<>(existingCacheIdMap);
@@ -364,20 +363,19 @@ final class TemplateApplyHelper {
     private static void confirmAndApplySettingsOnly(Activity act, UiKit.Palette p, Instance inst,
                                                     TemplateLogic.TemplateSpec template, Consumer<Boolean> done) {
         String summary = describePortableSettings(template);
-        TextView tv = UiKit.text(act,
-            "该模板不含需安装的新软件包，是否增量合入以下实例配置（不会卸载已有软件）：\n\n" + summary,
+        TextView tv = UiKit.text(act, I18n.t(S.tapply_settings_only_msg, summary),
             14f, p.textSecondary, UiKit.SANS);
         tv.setLineSpacing(dp(act, 3), 1f);
-        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, "合入模板配置", tv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tapply_settings_only_title), tv);
         sd.dialog.setCancelable(false);
-        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
+        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
             sd.dismiss();
             done.accept(false);
         });
-        sd.addAction("合入配置", p.accentSoft, p.accentText, p.accentPressed, () -> {
+        sd.addAction(I18n.t(S.tapply_merge_settings_btn), p.accentSoft, p.accentText, p.accentPressed, () -> {
             sd.dismiss();
             applyPortableSettings(act.getApplicationContext(), inst, template);
-            Toast.makeText(act, "已合入模板配置", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, I18n.t(S.tapply_settings_merged), Toast.LENGTH_SHORT).show();
             done.accept(true);
         });
         sd.show();
@@ -431,13 +429,20 @@ final class TemplateApplyHelper {
     static String describePortableSettings(TemplateLogic.TemplateSpec t) {
         List<String> parts = new ArrayList<>();
         if (t.lang != null && !t.lang.isEmpty()) parts.add("LANG=" + t.lang);
-        if (t.scale120 > 0) parts.add("缩放 " + DesktopLogic.formatScale(t.scale120));
-        if (t.zink != null) parts.add("Zink=" + (t.zink ? "开" : "关"));
-        if (t.compatGlycin != null) parts.add("禁用 Glycin 沙盒=" + (t.compatGlycin ? "开" : "关"));
-        if (t.compatSandbox != null) parts.add("禁用浏览器沙盒=" + (t.compatSandbox ? "开" : "关"));
+        if (t.scale120 > 0) parts.add(I18n.t(S.tapply_desc_scale, DesktopLogic.formatScale(t.scale120)));
+        String on = I18n.t(S.tapply_desc_on), off = I18n.t(S.tapply_desc_off);
+        if (t.zink != null) parts.add("Zink=" + (t.zink ? on : off));
+        if (t.compatGlycin != null) parts.add(I18n.t(S.tapply_desc_glycin, t.compatGlycin ? on : off));
+        if (t.compatSandbox != null) parts.add(I18n.t(S.tapply_desc_sandbox, t.compatSandbox ? on : off));
         if (t.shell != null && !t.shell.isEmpty()) parts.add("Shell=" + t.shell);
-        if (!t.appOverrides.isEmpty()) parts.add(t.appOverrides.size() + " 项应用覆写");
-        if (!t.customApps.isEmpty()) parts.add(t.customApps.size() + " 个自定义应用");
+        if (!t.appOverrides.isEmpty()) {
+            int n = t.appOverrides.size();
+            parts.add(I18n.p(S.tapply_desc_overrides_one, S.tapply_desc_overrides_other, n, n));
+        }
+        if (!t.customApps.isEmpty()) {
+            int n = t.customApps.size();
+            parts.add(I18n.p(S.tapply_desc_custom_apps_one, S.tapply_desc_custom_apps_other, n, n));
+        }
         return String.join(" · ", parts);
     }
 
@@ -449,8 +454,8 @@ final class TemplateApplyHelper {
         TemplateLogic.SystemFilterResult sysRes = TemplateLogic.filterPackagesForSystem(template.packages, nixSystem);
 
         Distro.CancelToken cancel = new Distro.CancelToken();
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(act, p, "正在预检模板软件包",
-            "检查已安装软件包与共享 /nix 缓存...", () -> {
+        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(act, p, I18n.t(S.tapply_preflight_title),
+            I18n.t(S.tapply_preflight_checking), () -> {
                 cancel.cancel();
             });
 
@@ -467,9 +472,9 @@ final class TemplateApplyHelper {
                         if (!isNewInstance && template.hasPortableSettings()) {
                             confirmAndApplySettingsOnly(act, p, inst, template, done);
                         } else {
-                            String msg = "模板中的软件包已全部安装"
-                                + (sysRes.skippedUnsupported.isEmpty() ? ""
-                                    : ("（另跳过 " + sysRes.skippedUnsupported.size() + " 个不支持当前架构的包）"));
+                            int skipN = sysRes.skippedUnsupported.size();
+                            String msg = skipN == 0 ? I18n.t(S.tapply_all_installed)
+                                : I18n.p(S.tapply_all_installed_skipped_one, S.tapply_all_installed_skipped_other, skipN, skipN);
                             Toast.makeText(act, msg, Toast.LENGTH_LONG).show();
                             done.accept(settingsApplied);
                         }
@@ -490,7 +495,7 @@ final class TemplateApplyHelper {
                     int pct = Math.max(5, (i * 100) / total);
                     act.runOnUiThread(() -> {
                         if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
-                            pd.update("预检 (" + idx + "/" + total + ")：" + pkg.attr, pct);
+                            pd.update(I18n.t(S.tapply_preflight_step, idx, total, pkg.attr), pct);
                         }
                     });
 
@@ -498,14 +503,14 @@ final class TemplateApplyHelper {
                     NixStoreLogic.SourceSpec spec = sourceById.get(effSid);
                     if (spec == null) {
                         items.add(new PreflightItem(pkg, null, null, null, false, STATUS_ERROR,
-                            "找不到软件源：" + effSid));
+                            I18n.t(S.tapply_err_source_not_found, effSid)));
                         continue;
                     }
                     NixStoreLogic.SourceState src = NixStoreRepo.loadSource(app, spec.id);
                     String flakeRef = NixStoreRepo.resolveFlakeRef(app, spec, src);
                     if (flakeRef.isEmpty()) {
                         items.add(new PreflightItem(pkg, spec, src, null, false, STATUS_ERROR,
-                            "软件源 " + spec.name + " 尚未拉取，请先在商店刷新源"));
+                            I18n.t(S.tapply_err_source_unfetched, spec.name)));
                         continue;
                     }
 
@@ -514,7 +519,7 @@ final class TemplateApplyHelper {
                             app, inst, spec, src, flakeRef, pkg.attr, false, cancel,
                             line -> act.runOnUiThread(() -> {
                                 if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
-                                    pd.update("预检 (" + idx + "/" + total + ") " + pkg.attr + "\n" + line, pct);
+                                    pd.update(I18n.t(S.tapply_preflight_step_line, idx, total, pkg.attr, line), pct);
                                 }
                             }));
                         boolean needsUnfree = plan.unfreeBlocked || pkg.allowUnfree;
@@ -525,17 +530,20 @@ final class TemplateApplyHelper {
                         if (!plan.error.isEmpty()) {
                             items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_ERROR, plan.error));
                         } else if (!plan.toBuild.isEmpty()) {
+                            int bn = plan.toBuild.size();
                             items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_NEEDS_BUILD,
-                                "需本地编译 " + plan.toBuild.size() + " 项（默认 --max-jobs 0 跳过）"));
+                                I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn)));
                         } else if (needsUnfree) {
-                            String sz = plan.isAlreadyInStore() ? "已在共享存储"
-                                : (plan.fetchSummary.isEmpty() ? ("下载 " + plan.toFetch.size() + " 项") : plan.fetchSummary);
+                            int fn = plan.toFetch.size();
+                            String sz = plan.isAlreadyInStore() ? I18n.t(S.tapply_in_shared_store)
+                                : (plan.fetchSummary.isEmpty() ? I18n.p(S.tapply_fetch_items_one, S.tapply_fetch_items_other, fn, fn) : plan.fetchSummary);
                             items.add(new PreflightItem(pkg, spec, src, plan, true, STATUS_UNFREE,
-                                "非自由软件 (unfree) · " + sz));
+                                I18n.t(S.tapply_unfree_note, sz)));
                         } else {
-                            String sz = plan.isAlreadyInStore() ? "已在共享存储（无需下载）"
-                                : ("缓存命中 · " + (plan.fetchSummary.isEmpty()
-                                    ? ("下载 " + plan.toFetch.size() + " 项") : plan.fetchSummary));
+                            int fn = plan.toFetch.size();
+                            String sz = plan.isAlreadyInStore() ? I18n.t(S.tapply_in_shared_store_nodl)
+                                : I18n.t(S.tapply_cache_hit_note, plan.fetchSummary.isEmpty()
+                                    ? I18n.p(S.tapply_fetch_items_one, S.tapply_fetch_items_other, fn, fn) : plan.fetchSummary);
                             items.add(new PreflightItem(pkg, spec, src, plan, false, STATUS_READY, sz));
                         }
                     } catch (Distro.CancelledException ce) {
@@ -556,7 +564,7 @@ final class TemplateApplyHelper {
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (!act.isFinishing() && !act.isDestroyed()) {
-                        Toast.makeText(act, "已取消模板预检", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(act, I18n.t(S.tapply_preflight_cancelled), Toast.LENGTH_SHORT).show();
                         done.accept(settingsApplied);
                     }
                 });
@@ -567,9 +575,9 @@ final class TemplateApplyHelper {
                     if (!act.isFinishing() && !act.isDestroyed()) {
                         TextView tv = UiKit.text(act, msg, 14f, p.textSecondary, UiKit.SANS);
                         tv.setLineSpacing(dp(act, 3), 1f);
-                        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, "预检失败", tv);
+                        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tapply_preflight_failed), tv);
                         sd.dialog.setCancelable(false);
-                        sd.addAction("确定", p.accentSoft, p.accentText, p.accentPressed, () -> {
+                        sd.addAction(I18n.t(S.common_ok), p.accentSoft, p.accentText, p.accentPressed, () -> {
                             sd.dismiss();
                             done.accept(settingsApplied);
                         });
@@ -599,12 +607,12 @@ final class TemplateApplyHelper {
         body.setOrientation(LinearLayout.VERTICAL);
 
         StringBuilder meta = new StringBuilder();
-        meta.append("模板：").append(template.name).append(" · 目标实例：").append(inst.name);
-        meta.append("\n就绪 ").append(readyCnt).append(" 项");
-        if (unfreeCnt > 0) meta.append(" · 需确认 unfree ").append(unfreeCnt).append(" 项");
-        if (!alreadyInstalled.isEmpty()) meta.append(" · 已安装跳过 ").append(alreadyInstalled.size()).append(" 项");
-        if (!archSkipped.isEmpty()) meta.append(" · 架构不适用 ").append(archSkipped.size()).append(" 项");
-        if (skipCnt > 0) meta.append(" · 不可用/需编译跳过 ").append(skipCnt).append(" 项");
+        meta.append(I18n.t(S.tapply_meta_line, template.name, inst.name));
+        meta.append('\n').append(I18n.t(S.tapply_meta_ready, readyCnt));
+        if (unfreeCnt > 0) meta.append(I18n.t(S.tapply_meta_unfree, unfreeCnt));
+        if (!alreadyInstalled.isEmpty()) meta.append(I18n.t(S.tapply_meta_installed, alreadyInstalled.size()));
+        if (!archSkipped.isEmpty()) meta.append(I18n.t(S.tapply_meta_arch, archSkipped.size()));
+        if (skipCnt > 0) meta.append(I18n.t(S.tapply_meta_skip, skipCnt));
         TextView metaTv = UiKit.text(act, meta.toString(), 13f, p.textSecondary, UiKit.SANS);
         metaTv.setLineSpacing(dp(act, 2), 1f);
         body.addView(metaTv);
@@ -626,13 +634,13 @@ final class TemplateApplyHelper {
             String pillLbl;
             int pillBg, pillFg;
             if (it.status == STATUS_READY) {
-                pillLbl = "就绪"; pillBg = p.greenPill; pillFg = p.greenPillText;
+                pillLbl = I18n.t(S.tapply_pill_ready); pillBg = p.greenPill; pillFg = p.greenPillText;
             } else if (it.status == STATUS_UNFREE) {
                 pillLbl = "unfree"; pillBg = p.accentSoft; pillFg = p.accentText;
             } else if (it.status == STATUS_NEEDS_BUILD) {
-                pillLbl = "需编译跳过"; pillBg = p.dangerSoft; pillFg = p.danger;
+                pillLbl = I18n.t(S.tapply_pill_needs_build); pillBg = p.dangerSoft; pillFg = p.danger;
             } else {
-                pillLbl = "跳过"; pillBg = p.dangerSoft; pillFg = p.danger;
+                pillLbl = I18n.t(S.tapply_pill_skip); pillBg = p.dangerSoft; pillFg = p.danger;
             }
             head.addView(UiKit.pill(act, pillLbl, pillBg, pillFg, 0, 20, 10.5f, 999f));
             row.addView(head);
@@ -647,12 +655,13 @@ final class TemplateApplyHelper {
         body.addView(listCard, UiKit.lpMatchWrap(act, 10, 0));
 
         if (!archSkipped.isEmpty()) {
-            StringBuilder sb = new StringBuilder("不支持当前架构（").append(NixStoreRepo.currentSystem()).append("）已跳过：");
+            StringBuilder sb = new StringBuilder();
             for (int i = 0; i < archSkipped.size(); i++) {
                 if (i > 0) sb.append(", ");
                 sb.append(archSkipped.get(i).attr);
             }
-            TextView archTv = UiKit.text(act, sb.toString(), 12f, p.textTertiary, UiKit.SANS);
+            TextView archTv = UiKit.text(act, I18n.t(S.tapply_arch_skipped_list, NixStoreRepo.currentSystem(), sb.toString()),
+                12f, p.textTertiary, UiKit.SANS);
             archTv.setPadding(dp(act, 2), dp(act, 8), dp(act, 2), 0);
             body.addView(archTv);
         }
@@ -660,7 +669,7 @@ final class TemplateApplyHelper {
         final CheckBox unfreeCb;
         if (unfreeCnt > 0) {
             unfreeCb = new CheckBox(act);
-            unfreeCb.setText("允许安装上述 " + unfreeCnt + " 个非自由软件 (unfree)");
+            unfreeCb.setText(I18n.p(S.tapply_allow_unfree_cb_one, S.tapply_allow_unfree_cb_other, unfreeCnt, unfreeCnt));
             unfreeCb.setTextColor(p.textPrimary);
             unfreeCb.setTextSize(13f);
             unfreeCb.setChecked(false);
@@ -672,7 +681,7 @@ final class TemplateApplyHelper {
         final CheckBox mergeSettingsCb;
         if (!isNewInstance && template.hasPortableSettings()) {
             mergeSettingsCb = new CheckBox(act);
-            mergeSettingsCb.setText("同时合入模板实例参数（" + describePortableSettings(template) + "）");
+            mergeSettingsCb.setText(I18n.t(S.tapply_merge_settings_cb, describePortableSettings(template)));
             mergeSettingsCb.setTextColor(p.textPrimary);
             mergeSettingsCb.setTextSize(13f);
             mergeSettingsCb.setChecked(true);
@@ -681,8 +690,7 @@ final class TemplateApplyHelper {
             mergeSettingsCb = null;
         }
 
-        TextView guardNote = UiKit.text(act,
-            "安装默认使用 --max-jobs 0 严禁手机本地编译；单包失败不影响已安装软件与实例本身。",
+        TextView guardNote = UiKit.text(act, I18n.t(S.tapply_guard_note),
             11.5f, p.textTertiary, UiKit.SANS);
         guardNote.setPadding(dp(act, 2), dp(act, 8), dp(act, 2), 0);
         body.addView(guardNote);
@@ -690,9 +698,9 @@ final class TemplateApplyHelper {
         ScrollView sv = UiKit.cappedScrollView(act, 0.56f);
         sv.addView(body);
 
-        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, "确认批量安装", sv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tapply_confirm_title), sv);
         sd.dialog.setCancelable(false);
-        sd.addAction(isNewInstance ? "稍后安装" : "取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
+        sd.addAction(I18n.t(isNewInstance ? S.tapply_install_later : S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
             sd.dismiss();
             done.accept(settingsApplied);
         });
@@ -708,40 +716,40 @@ final class TemplateApplyHelper {
             if (btn == null) return;
             TextView tv = (TextView) btn.getChildAt(btn.getChildCount() - 1);
             if (n > 0) {
-                tv.setText("开始安装 (" + n + ")");
+                tv.setText(I18n.t(S.tapply_start_install_n, n));
                 btn.setEnabled(true);
                 btn.setAlpha(1f);
             } else if (applySet) {
-                tv.setText("仅合入设置");
+                tv.setText(I18n.t(S.tapply_merge_only_btn));
                 btn.setEnabled(true);
                 btn.setAlpha(1f);
             } else {
-                tv.setText("无可安装包");
+                tv.setText(I18n.t(S.tapply_nothing_installable));
                 btn.setEnabled(false);
                 btn.setAlpha(0.5f);
             }
         };
 
-        installBtnRef[0] = sd.addAction("开始安装", p.accentSoft, p.accentText, p.accentPressed, () -> {
+        installBtnRef[0] = sd.addAction(I18n.t(S.tapply_start_install), p.accentSoft, p.accentText, p.accentPressed, () -> {
             boolean allowUnfree = unfreeCb != null && unfreeCb.isChecked();
             boolean applySet = mergeSettingsCb != null && mergeSettingsCb.isChecked();
             List<PreflightItem> toInstall = new ArrayList<>();
             List<String> skipped = new ArrayList<>();
-            for (TemplateLogic.TemplatePkg a : alreadyInstalled) skipped.add(a.attr + "（已安装）");
-            for (TemplateLogic.TemplatePkg a : archSkipped) skipped.add(a.attr + "（不支持当前架构）");
+            for (TemplateLogic.TemplatePkg a : alreadyInstalled) skipped.add(I18n.t(S.tapply_skip_installed, a.attr));
+            for (TemplateLogic.TemplatePkg a : archSkipped) skipped.add(I18n.t(S.tapply_skip_arch, a.attr));
             for (PreflightItem it : items) {
                 if (it.status == STATUS_READY) toInstall.add(it);
                 else if (it.status == STATUS_UNFREE) {
                     if (allowUnfree) toInstall.add(it);
-                    else skipped.add(it.pkg.attr + "（未勾选允许 unfree）");
+                    else skipped.add(I18n.t(S.tapply_skip_unfree_unchecked, it.pkg.attr));
                 } else {
-                    skipped.add(it.pkg.attr + "（" + it.note + "）");
+                    skipped.add(I18n.t(S.tapply_skip_reason, it.pkg.attr, it.note));
                 }
             }
             sd.dismiss();
             if (applySet) applyPortableSettings(act.getApplicationContext(), inst, template);
             if (toInstall.isEmpty()) {
-                if (applySet) Toast.makeText(act, "已合入模板设置", Toast.LENGTH_SHORT).show();
+                if (applySet) Toast.makeText(act, I18n.t(S.tapply_settings_merged), Toast.LENGTH_SHORT).show();
                 done.accept(settingsApplied || applySet);
                 return;
             }
@@ -761,8 +769,9 @@ final class TemplateApplyHelper {
                                             List<String> skipped, boolean settingsApplied, Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
         Distro.CancelToken cancel = new Distro.CancelToken();
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(act, p, "正在应用模板",
-            "准备安装 " + queue.size() + " 个软件包...", cancel::cancel);
+        int qSize = queue.size();
+        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(act, p, I18n.t(S.tapply_applying_title),
+            I18n.p(S.tapply_preparing_install_one, S.tapply_preparing_install_other, qSize, qSize), cancel::cancel);
 
         Thread worker = new Thread(() -> {
             List<String> succeeded = new ArrayList<>(prevSucceeded);
@@ -774,7 +783,7 @@ final class TemplateApplyHelper {
                 if (cancel.isCancelled()) {
                     cancelled = true;
                     for (int j = i; j < total; j++) {
-                        failed.add(new FailedInstall(queue.get(j), "已取消"));
+                        failed.add(new FailedInstall(queue.get(j), I18n.t(S.tapply_cancelled_reason)));
                     }
                     break;
                 }
@@ -783,7 +792,7 @@ final class TemplateApplyHelper {
                 int basePct = (i * 100) / total;
                 act.runOnUiThread(() -> {
                     if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
-                        pd.update("正在安装 (" + idx + "/" + total + ")：" + it.pkg.attr, Math.max(5, basePct));
+                        pd.update(I18n.t(S.tapply_installing_step, idx, total, it.pkg.attr), Math.max(5, basePct));
                     }
                 });
                 try {
@@ -796,7 +805,7 @@ final class TemplateApplyHelper {
                         primaryOnly, allowFallback, cancel,
                         line -> act.runOnUiThread(() -> {
                             if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
-                                pd.update("正在安装 (" + idx + "/" + total + ") " + it.pkg.attr + "\n" + line,
+                                pd.update(I18n.t(S.tapply_installing_step_line, idx, total, it.pkg.attr, line),
                                     Math.max(5, basePct));
                             }
                         }));
@@ -804,7 +813,7 @@ final class TemplateApplyHelper {
                 } catch (Distro.CancelledException ce) {
                     cancelled = true;
                     for (int j = i; j < total; j++) {
-                        failed.add(new FailedInstall(queue.get(j), "已取消"));
+                        failed.add(new FailedInstall(queue.get(j), I18n.t(S.tapply_cancelled_reason)));
                     }
                     break;
                 } catch (Throwable t) {
@@ -835,24 +844,25 @@ final class TemplateApplyHelper {
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        String header = (cancelled ? "安装已中止" : (failed.isEmpty() ? "模板应用完成" : "部分软件包安装失败"))
-            + "\n成功 " + succeeded.size() + " 项"
-            + (skipped.isEmpty() ? "" : (" · 跳过 " + skipped.size() + " 项"))
-            + (failed.isEmpty() ? "" : (" · 失败 " + failed.size() + " 项"));
+        String header = I18n.t(cancelled ? S.tapply_summary_cancelled
+                : (failed.isEmpty() ? S.tapply_summary_done : S.tapply_summary_partial))
+            + "\n" + I18n.t(S.tapply_summary_ok, succeeded.size())
+            + (skipped.isEmpty() ? "" : I18n.t(S.tapply_summary_skipped, skipped.size()))
+            + (failed.isEmpty() ? "" : I18n.t(S.tapply_summary_failed, failed.size()));
         TextView htv = UiKit.text(act, header, 13.5f, p.textSecondary, UiKit.SANS);
         htv.setLineSpacing(dp(act, 2), 1f);
         body.addView(htv);
 
         if (!succeeded.isEmpty()) {
-            addSummaryBlock(act, p, body, "已安装 (" + succeeded.size() + ")", succeeded, p.greenPillText);
+            addSummaryBlock(act, p, body, I18n.t(S.tapply_block_installed, succeeded.size()), succeeded, p.greenPillText);
         }
         if (!failed.isEmpty()) {
             List<String> flines = new ArrayList<>(failed.size());
             for (FailedInstall f : failed) flines.add(f.item.pkg.attr + " — " + f.error);
-            addSummaryBlock(act, p, body, "失败 (" + failed.size() + ")", flines, p.danger);
+            addSummaryBlock(act, p, body, I18n.t(S.tapply_block_failed, failed.size()), flines, p.danger);
         }
         if (!skipped.isEmpty()) {
-            addSummaryBlock(act, p, body, "跳过 (" + skipped.size() + ")", skipped, p.textSecondary);
+            addSummaryBlock(act, p, body, I18n.t(S.tapply_block_skipped, skipped.size()), skipped, p.textSecondary);
         }
 
         ScrollView sv = UiKit.cappedScrollView(act, 0.55f);
@@ -861,14 +871,14 @@ final class TemplateApplyHelper {
         UiKit.StyledDialog sd = UiKit.styledDialog(act, p, templateName, sv);
         sd.dialog.setCancelable(false);
         if (!failed.isEmpty()) {
-            sd.addAction("重试失败项", p.surfaceMuted, p.accentText, p.surfacePressed, () -> {
+            sd.addAction(I18n.t(S.tapply_retry_failed), p.surfaceMuted, p.accentText, p.surfacePressed, () -> {
                 sd.dismiss();
                 List<PreflightItem> retryQueue = new ArrayList<>(failed.size());
                 for (FailedInstall f : failed) retryQueue.add(f.item);
                 executeBatchInstall(act, p, inst, templateName, retryQueue, succeeded, skipped, settingsApplied, done);
             });
         }
-        sd.addAction("完成", p.accentSoft, p.accentText, p.accentPressed, () -> {
+        sd.addAction(I18n.t(S.tapply_done_btn), p.accentSoft, p.accentText, p.accentPressed, () -> {
             sd.dismiss();
             done.accept(settingsApplied || !succeeded.isEmpty());
         });

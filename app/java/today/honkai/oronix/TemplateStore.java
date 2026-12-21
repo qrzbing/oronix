@@ -148,7 +148,7 @@ final class TemplateStore {
     }
 
     static TemplateLogic.TemplateSpec save(Context ctx, TemplateLogic.TemplateSpec spec) throws IOException {
-        if (spec == null) throw new IOException("模板不能为空");
+        if (spec == null) throw new IOException(I18n.t(S.tplstore_err_null));
         String id = TemplateLogic.safeTemplateId(spec.id);
         if (id.isEmpty() || TemplateLogic.isBuiltinId(id)) {
             id = uniqueId(ctx, spec.name);
@@ -162,13 +162,13 @@ final class TemplateStore {
         String json = TemplateLogic.serializeTemplateJson(spec, true);
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > TemplateLogic.MAX_TEMPLATE_JSON_BYTES) {
-            throw new IOException("模板大小超过 2 MB 上限");
+            throw new IOException(I18n.t(S.tplstore_err_too_large));
         }
         synchronized (LOCK) {
             File dir = templatesDir(ctx);
-            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建模板目录");
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException(I18n.t(S.tplstore_err_mkdir));
             File target = safeTemplateFile(ctx, id);
-            if (isSymlink(target) || target.isDirectory()) throw new IOException("模板文件目标异常");
+            if (isSymlink(target) || target.isDirectory()) throw new IOException(I18n.t(S.tplstore_err_target_bad));
             File tmp = new File(dir, "." + id + ".json.tmp");
             try {
                 try (FileOutputStream fos = new FileOutputStream(tmp)) {
@@ -204,7 +204,7 @@ final class TemplateStore {
 
     static TemplateLogic.TemplateSpec duplicate(Context ctx, TemplateLogic.TemplateSpec src, String newName) throws IOException {
         String name = (newName != null && !newName.trim().isEmpty())
-            ? newName.trim() : (src != null ? (src.name + " 副本") : "新建模板");
+            ? newName.trim() : (src != null ? I18n.t(S.tpl_copy_suffix, src.name) : I18n.t(S.tplstore_new_name));
         String id = uniqueId(ctx, name);
         TemplateLogic.TemplateSpec copy = TemplateLogic.duplicateTemplate(src, id, name, System.currentTimeMillis());
         return save(ctx, copy);
@@ -217,7 +217,7 @@ final class TemplateStore {
                                             String ifModifiedSince, Distro.CancelToken cancel) throws IOException {
         TemplateLogic.ResolvedRemote resolved = TemplateLogic.resolveRemoteUrl(rawUrl, Distro.getGithubMirror(ctx));
         if (resolved == null) {
-            throw new IOException("地址无效，仅支持 http:// 或 https://（如 JSON 链接或 GitHub/GitLab/Gitea 仓库地址）");
+            throw new IOException(I18n.t(S.tplstore_err_bad_url));
         }
         Proxy proxy = Distro.parseProxy(Distro.getProxy(ctx));
         HttpURLConnection conn = Distro.openFollowingRedirects(
@@ -239,7 +239,7 @@ final class TemplateStore {
                     if (r <= 0) break;
                     got += r;
                 }
-                if (got == 0) throw new IOException("远程响应内容为空");
+                if (got == 0) throw new IOException(I18n.t(S.tplstore_err_remote_empty));
                 pb.unread(magic, 0, got);
 
                 List<TemplateLogic.TemplateSpec> list;
@@ -248,11 +248,14 @@ final class TemplateStore {
                 } else if (MirrorLogic.isZipHeader(magic, got)) {
                     list = TemplateLogic.readTemplatesFromZip(pb, resolved.originalUrl, etag, lastMod, now);
                 } else if (TemplateLogic.REMOTE_KIND_ARCHIVE.equals(resolved.kind)) {
-                    throw new IOException("远程仓库未返回有效的 .tar.gz / .zip 归档（请确认仓库公开且分支名正确）");
+                    throw new IOException(I18n.t(S.tplstore_err_remote_archive));
                 } else {
                     String json = readCappedUtf8(pb, TemplateLogic.MAX_TEMPLATE_JSON_BYTES, cancel);
                     TemplateLogic.TemplateSpec spec = TemplateLogic.parseTemplateJson(json);
-                    if (spec.name.isEmpty() || "未命名模板".equals(spec.name)) spec.name = resolved.suggestedName;
+                    if (spec.name.isEmpty() || spec.nameWasDefaulted) {
+                        spec.name = resolved.suggestedName;
+                        spec.nameWasDefaulted = false;
+                    }
                     TemplateLogic.attachRemoteMeta(spec, resolved.originalUrl, TemplateLogic.REMOTE_KIND_JSON,
                         etag, lastMod, "", now);
                     list = java.util.Collections.singletonList(spec);
@@ -271,7 +274,7 @@ final class TemplateStore {
     static SyncResult syncRemoteTemplate(Context ctx, TemplateLogic.TemplateSpec existing,
                                          Distro.CancelToken cancel) throws IOException {
         if (existing == null || !existing.isRemote()) {
-            throw new IOException("此模板未关联远程地址");
+            throw new IOException(I18n.t(S.tplstore_err_no_remote));
         }
         FetchResult res = fetchRemoteTemplates(
             ctx, existing.remoteUrl, existing.remoteEtag, existing.remoteLastModified, cancel);
@@ -311,7 +314,7 @@ final class TemplateStore {
     static TemplateLogic.ExportReport exportInstanceToSpec(Context ctx, Instance inst,
                                                            String name, String desc, String author) {
         TemplateLogic.ExportInput in = new TemplateLogic.ExportInput();
-        in.templateName = (name != null && !name.trim().isEmpty()) ? name.trim() : (inst.name + " 模板");
+        in.templateName = (name != null && !name.trim().isEmpty()) ? name.trim() : I18n.t(S.tplstore_export_inst_name, inst.name);
         in.templateId = TemplateLogic.safeTemplateId(in.templateName);
         in.description = desc != null ? desc.trim() : "";
         in.author = author != null ? author.trim() : "";
@@ -345,9 +348,9 @@ final class TemplateStore {
      * rejecting any symlink or canonical-path escape along every directory component.
      */
     static String writeSnapshotToInstance(Instance inst, TemplateLogic.TemplateSpec spec) throws IOException {
-        if (inst == null || spec == null) throw new IOException("实例或模板无效");
+        if (inst == null || spec == null) throw new IOException(I18n.t(S.tplstore_err_inst_or_tpl_invalid));
         File rootfs = inst.rootfsDir();
-        if (!rootfs.isDirectory()) throw new IOException("实例目录不存在");
+        if (!rootfs.isDirectory()) throw new IOException(I18n.t(S.tplstore_err_inst_dir_missing));
         String canonRoot = rootfs.getCanonicalPath();
         String guestHome = inst.effectiveHome();
         String guestPath = guestHome + "/.config/oronix/template.json";
@@ -358,7 +361,7 @@ final class TemplateStore {
         } else if (guestHome.startsWith("/home/") && guestHome.length() > 6 && guestHome.indexOf('/', 6) < 0) {
             dirSegs = new String[]{ "home", guestHome.substring(6), ".config", "oronix" };
         } else {
-            throw new IOException("无效的实例主目录：" + guestHome);
+            throw new IOException(I18n.t(S.tplstore_err_home_invalid, guestHome));
         }
 
         File cur = rootfs;
@@ -366,14 +369,14 @@ final class TemplateStore {
             cur = new File(cur, seg);
             if (existsLstat(cur)) {
                 if (isSymlink(cur) || !cur.isDirectory()) {
-                    throw new IOException("安全拒绝：目标路径包含符号链接或非目录：" + seg);
+                    throw new IOException(I18n.t(S.tplstore_err_symlink_seg, seg));
                 }
             } else {
-                if (!cur.mkdir()) throw new IOException("无法创建目录：" + seg);
+                if (!cur.mkdir()) throw new IOException(I18n.t(S.tplstore_err_mkdir_seg, seg));
                 try { Os.chmod(cur.getPath(), 0755); } catch (Throwable ignored) {}
             }
             String cp = cur.getCanonicalPath();
-            if (!cp.startsWith(canonRoot + "/")) throw new IOException("路径超出实例目录范围");
+            if (!cp.startsWith(canonRoot + "/")) throw new IOException(I18n.t(S.tplstore_err_path_escape));
         }
 
         File target = new File(cur, "template.json");
@@ -381,14 +384,14 @@ final class TemplateStore {
             try {
                 StructStat st = Os.lstat(target.getPath());
                 if (OsConstants.S_ISLNK(st.st_mode) || OsConstants.S_ISDIR(st.st_mode) || !OsConstants.S_ISREG(st.st_mode)) {
-                    throw new IOException("安全拒绝：template.json 不是普通文件");
+                    throw new IOException(I18n.t(S.tplstore_err_tpl_not_regular));
                 }
             } catch (ErrnoException e) {
                 throw new IOException(e.getMessage(), e);
             }
         }
         String canonTarget = target.getCanonicalPath();
-        if (!canonTarget.startsWith(canonRoot + "/")) throw new IOException("路径超出实例目录范围");
+        if (!canonTarget.startsWith(canonRoot + "/")) throw new IOException(I18n.t(S.tplstore_err_path_escape));
 
         byte[] content = TemplateLogic.serializeTemplateJson(spec, false).getBytes(StandardCharsets.UTF_8);
         byte[] rnd = new byte[8];
@@ -404,7 +407,7 @@ final class TemplateStore {
             int off = 0;
             while (off < content.length) {
                 int w = Os.write(fd, content, off, content.length - off);
-                if (w <= 0) throw new IOException("写入 template.json 失败");
+                if (w <= 0) throw new IOException(I18n.t(S.tplstore_err_write_tpl));
                 off += w;
             }
             Os.fsync(fd);
@@ -412,7 +415,7 @@ final class TemplateStore {
             fd = null;
             Os.rename(tmp.getPath(), target.getPath());
         } catch (ErrnoException | InterruptedIOException e) {
-            throw new IOException("安全写入 template.json 失败：" + e.getMessage(), e);
+            throw new IOException(I18n.t(S.tplstore_err_safe_write_tpl, e.getMessage()), e);
         } finally {
             if (fd != null) {
                 try { Os.close(fd); } catch (Throwable ignored) {}
@@ -478,7 +481,7 @@ final class TemplateStore {
         int n;
         while ((n = in.read(buf)) > 0) {
             if (cancel != null) cancel.check();
-            if (bos.size() + n > maxBytes) throw new IOException("文件内容超过 " + (maxBytes / 1048576) + " MB 上限");
+            if (bos.size() + n > maxBytes) throw new IOException(I18n.t(S.tplstore_err_file_mb_limit, maxBytes / 1048576));
             bos.write(buf, 0, n);
         }
         return bos.toString(StandardCharsets.UTF_8.name());
@@ -489,7 +492,7 @@ final class TemplateStore {
         String canonDir = dir.getCanonicalPath();
         File f = new File(dir, safeId + ".json");
         if (!f.getCanonicalPath().equals(canonDir + "/" + safeId + ".json")) {
-            throw new IOException("非法模板 ID");
+            throw new IOException(I18n.t(S.tplstore_err_bad_id));
         }
         return f;
     }

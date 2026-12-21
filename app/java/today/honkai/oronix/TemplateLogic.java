@@ -209,6 +209,7 @@ final class TemplateLogic {
         String description = "";
         String author = "";
         boolean builtin;
+        boolean nameWasDefaulted;
         String remoteUrl = "";
         String remoteKind = "";
         String remoteEtag = "";
@@ -325,15 +326,15 @@ final class TemplateLogic {
     private static List<TemplateSpec> buildBuiltinTemplates() {
         TemplateSpec minimal = new TemplateSpec();
         minimal.id = BUILTIN_ID_MINIMAL;
-        minimal.name = "极简默认";
-        minimal.description = "纯 Nix 图形底座，零额外安装包，按需从软件商店安装。";
+        minimal.name = I18n.t(S.tpl_builtin_minimal_name);
+        minimal.description = I18n.t(S.tpl_builtin_minimal_desc);
         minimal.author = "Oronix";
         minimal.builtin = true;
 
         TemplateSpec kde = new TemplateSpec();
         kde.id = BUILTIN_ID_KDE_DESKTOP;
-        kde.name = "KDE 文件管理完整套件";
-        kde.description = "预装 Dolphin 文件管理器及默认应用关联、MIME 数据库、缩略图/协议扩展与 Breeze 图标，开箱即用。";
+        kde.name = I18n.t(S.tpl_builtin_kde_name);
+        kde.description = I18n.t(S.tpl_builtin_kde_desc);
         kde.author = "Oronix";
         kde.builtin = true;
         kde.packages.add(new TemplatePkg(NixStoreLogic.DEFAULT_SOURCE_ID, "kdePackages.dolphin", false, false, null));
@@ -346,8 +347,9 @@ final class TemplateLogic {
     }
 
     static List<TemplateSpec> builtinTemplates() {
-        List<TemplateSpec> copies = new ArrayList<>(BUILTINS.size());
-        for (TemplateSpec b : BUILTINS) copies.add(copySpec(b, true));
+        List<TemplateSpec> fresh = buildBuiltinTemplates();
+        List<TemplateSpec> copies = new ArrayList<>(fresh.size());
+        for (TemplateSpec b : fresh) copies.add(copySpec(b, true));
         return copies;
     }
 
@@ -361,7 +363,7 @@ final class TemplateLogic {
 
     static TemplateSpec findBuiltin(String id) {
         if (id == null || id.isEmpty()) return null;
-        for (TemplateSpec b : BUILTINS) {
+        for (TemplateSpec b : buildBuiltinTemplates()) {
             if (b.id.equals(id)) return copySpec(b, true);
         }
         return null;
@@ -412,7 +414,9 @@ final class TemplateLogic {
         String cid = safeTemplateId(newId);
         if (cid.isEmpty() || isBuiltinId(cid)) cid = "tpl-" + (nowMs > 0 ? (nowMs % 1000000L) : 1L);
         copy.id = cid;
-        copy.name = (newName != null && !newName.trim().isEmpty()) ? newName.trim() : (src != null ? (src.name + " 副本") : "新模板");
+        copy.name = (newName != null && !newName.trim().isEmpty())
+            ? newName.trim()
+            : (src != null ? I18n.t(S.tpl_copy_suffix, src.name) : I18n.t(S.tpl_new_name));
         copy.builtin = false;
         copy.remoteUrl = "";
         copy.remoteKind = "";
@@ -507,7 +511,7 @@ final class TemplateLogic {
         TemplateSpec spec = new TemplateSpec();
         spec.schemaVersion = SCHEMA_VERSION;
         String name = (in != null && in.templateName != null && !in.templateName.trim().isEmpty())
-            ? in.templateName.trim() : "导出模板";
+            ? in.templateName.trim() : I18n.t(S.tpl_export_default_name);
         String id = safeTemplateId(in != null && !in.templateId.isEmpty() ? in.templateId : name);
         if (id.isEmpty() || isBuiltinId(id)) id = "export-" + ((in != null && in.nowMs > 0) ? (in.nowMs % 1000000L) : 1L);
         spec.id = id;
@@ -559,11 +563,11 @@ final class TemplateLogic {
                 String attr = NixStoreLogic.stripSystemAttrPrefix(pkg.attr);
                 NixStoreLogic.SourceSpec srcSpec = sourceById.get(pkg.sourceId);
                 if (srcSpec != null && srcSpec.isFlake() && srcSpec.flakeUrl.startsWith("path:")) {
-                    skipped.add(attr + "（本地路径源 " + srcSpec.flakeUrl + "，不可移植）");
+                    skipped.add(I18n.t(S.tpl_skip_local_source, attr, srcSpec.flakeUrl));
                     continue;
                 }
                 if (!NixStoreLogic.isValidAttr(attr)) {
-                    skipped.add(pkg.displayTitle() + "（属性名无效）");
+                    skipped.add(I18n.t(S.tpl_skip_invalid_attr, pkg.displayTitle()));
                     continue;
                 }
                 String sid = pkg.sourceId;
@@ -577,11 +581,11 @@ final class TemplateLogic {
                 String mAttr = NixStoreLogic.stripSystemAttrPrefix(pkg.manifestAttrPath);
                 String mUrl = pkg.manifestUrl != null ? pkg.manifestUrl.trim() : "";
                 if (mAttr.isEmpty() || !NixStoreLogic.isValidAttr(mAttr)) {
-                    skipped.add(pkg.displayTitle() + "（终端非声明式/本地 store 路径安装）");
+                    skipped.add(I18n.t(S.tpl_skip_imperative, pkg.displayTitle()));
                     continue;
                 }
                 if (mUrl.startsWith("path:")) {
-                    skipped.add(mAttr + "（本地路径 " + mUrl + "，不可移植）");
+                    skipped.add(I18n.t(S.tpl_skip_local_path, mAttr, mUrl));
                     continue;
                 }
                 if (mUrl.isEmpty() || isNixpkgsManifestUrl(mUrl)) {
@@ -594,7 +598,7 @@ final class TemplateLogic {
                 NixStoreLogic.SourceSpec matched = matchSourceByManifestUrl(allSources, mUrl);
                 if (matched != null) {
                     if (matched.isFlake() && matched.flakeUrl.startsWith("path:")) {
-                        skipped.add(mAttr + "（本地路径源 " + matched.flakeUrl + "，不可移植）");
+                        skipped.add(I18n.t(S.tpl_skip_local_source, mAttr, matched.flakeUrl));
                         continue;
                     }
                     if (pkgKeys.add(matched.id + "#" + mAttr)) {
@@ -617,7 +621,7 @@ final class TemplateLogic {
                         continue;
                     }
                 }
-                skipped.add(mAttr + "（来源不可移植：" + mUrl + "）");
+                skipped.add(I18n.t(S.tpl_skip_non_portable_src, mAttr, mUrl));
             }
         }
 
@@ -938,7 +942,7 @@ final class TemplateLogic {
 
         @Override public int read() throws IOException {
             int b = super.read();
-            if (b >= 0 && ++readBytes > maxBytes) throw new IOException("归档体积超过安全上限");
+            if (b >= 0 && ++readBytes > maxBytes) throw new IOException(I18n.t(S.tpl_err_archive_size));
             return b;
         }
 
@@ -946,7 +950,7 @@ final class TemplateLogic {
             int n = super.read(b, off, len);
             if (n > 0) {
                 readBytes += n;
-                if (readBytes > maxBytes) throw new IOException("归档体积超过安全上限");
+                if (readBytes > maxBytes) throw new IOException(I18n.t(S.tpl_err_archive_size));
             }
             return n;
         }
@@ -969,11 +973,11 @@ final class TemplateLogic {
 
             while (readTarBlock(in, hdr)) {
                 if (isZeroBlock(hdr)) break;
-                if (++entries > MAX_ARCHIVE_FILES) throw new IOException("归档内文件数量超过安全上限 (" + MAX_ARCHIVE_FILES + ")");
+                if (++entries > MAX_ARCHIVE_FILES) throw new IOException(I18n.t(S.tpl_err_archive_files, MAX_ARCHIVE_FILES));
 
                 byte typeByte = hdr[156];
                 long size = parseTarOctal(hdr, 124, 12);
-                if (size < 0) throw new IOException("归档条目大小无效");
+                if (size < 0) throw new IOException(I18n.t(S.tpl_err_archive_entry_size));
                 String name = parseTarString(hdr, 0, 100);
                 String prefix = parseTarString(hdr, 345, 155);
                 if (!prefix.isEmpty()) name = prefix + "/" + name;
@@ -1025,7 +1029,7 @@ final class TemplateLogic {
                 if (nextLongName != null) { name = nextLongName; nextLongName = null; }
                 if (paxPath != null) { name = paxPath; paxPath = null; }
                 if (paxSize >= 0) { size = paxSize; paxSize = -1; }
-                if (size < 0) throw new IOException("归档条目大小无效");
+                if (size < 0) throw new IOException(I18n.t(S.tpl_err_archive_entry_size));
 
                 int entryType = tarTypeToEntryType(typeByte);
                 if (!isSafeArchiveTemplateEntry(name, entryType, size)) {
@@ -1037,7 +1041,7 @@ final class TemplateLogic {
                     continue;
                 }
                 if (totalJsonBytes + size > MAX_TEMPLATE_JSON_BYTES) {
-                    throw new IOException("归档内模板 JSON 总大小超过 2 MB 上限");
+                    throw new IOException(I18n.t(S.tpl_err_archive_json_total));
                 }
                 byte[] jsonBytes = readTarExact(in, (int) size);
                 skipTarPadding(in, size);
@@ -1054,7 +1058,7 @@ final class TemplateLogic {
             }
         }
         if (out.isEmpty()) {
-            throw new IOException("归档中未找到有效的 Oronix 模板 JSON（需包含 schemaVersion: 1，命名如 oronix-template.json 或 templates/*.json）");
+            throw new IOException(I18n.t(S.tpl_err_archive_no_valid));
         }
         return out;
     }
@@ -1071,7 +1075,7 @@ final class TemplateLogic {
         try (ZipInputStream zis = new ZipInputStream(new CappedInputStream(rawIn, MAX_ARCHIVE_COMPRESSED_BYTES))) {
             ZipEntry e;
             while ((e = zis.getNextEntry()) != null) {
-                if (++entries > MAX_ARCHIVE_FILES) throw new IOException("归档内文件数量超过安全上限 (" + MAX_ARCHIVE_FILES + ")");
+                if (++entries > MAX_ARCHIVE_FILES) throw new IOException(I18n.t(S.tpl_err_archive_files, MAX_ARCHIVE_FILES));
                 String name = e.getName();
                 int entryType = e.isDirectory() ? ENTRY_DIR : ENTRY_REGULAR;
                 long reportedSize = e.getSize();
@@ -1080,7 +1084,7 @@ final class TemplateLogic {
                     while ((n = zis.read(buf)) > 0) {
                         totalUncompressed += n;
                         if (totalUncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
-                            throw new IOException("归档解压体积超过安全上限");
+                            throw new IOException(I18n.t(S.tpl_err_archive_uncompressed));
                         }
                     }
                     zis.closeEntry();
@@ -1097,7 +1101,7 @@ final class TemplateLogic {
                     totalJsonBytes += n;
                     if (totalUncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES || bos.size() + n > MAX_TEMPLATE_JSON_BYTES
                             || totalJsonBytes > MAX_TEMPLATE_JSON_BYTES) {
-                        throw new IOException("归档内模板 JSON 大小超过 2 MB 上限");
+                        throw new IOException(I18n.t(S.tpl_err_archive_json_size));
                     }
                     bos.write(buf, 0, n);
                 }
@@ -1111,7 +1115,7 @@ final class TemplateLogic {
             }
         }
         if (out.isEmpty()) {
-            throw new IOException("归档中未找到有效的 Oronix 模板 JSON（需包含 schemaVersion: 1，命名如 oronix-template.json 或 templates/*.json）");
+            throw new IOException(I18n.t(S.tpl_err_archive_no_valid));
         }
         return out;
     }
@@ -1151,7 +1155,7 @@ final class TemplateLogic {
         int off = 0;
         while (off < size) {
             int n = in.read(out, off, size - off);
-            if (n < 0) throw new EOFException("归档内容被截断");
+            if (n < 0) throw new EOFException(I18n.t(S.tpl_err_archive_truncated));
             off += n;
         }
         return out;
@@ -1162,7 +1166,7 @@ final class TemplateLogic {
         long rem = size;
         while (rem > 0) {
             int n = in.read(scratch, 0, (int) Math.min(rem, scratch.length));
-            if (n < 0) throw new EOFException("归档内容被截断");
+            if (n < 0) throw new EOFException(I18n.t(S.tpl_err_archive_truncated));
             rem -= n;
         }
         skipTarPadding(in, size);
@@ -1446,9 +1450,9 @@ final class TemplateLogic {
     }
 
     static TemplateSpec parseTemplateJson(String json) throws IOException {
-        if (json == null || json.trim().isEmpty()) throw new IOException("模板 JSON 为空");
+        if (json == null || json.trim().isEmpty()) throw new IOException(I18n.t(S.tpl_err_json_empty));
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > MAX_TEMPLATE_JSON_BYTES) throw new IOException("模板 JSON 超过 2 MB 上限");
+        if (bytes.length > MAX_TEMPLATE_JSON_BYTES) throw new IOException(I18n.t(S.tpl_err_json_too_large));
 
         NixStoreLogic.JsonStream js = new NixStoreLogic.JsonStream(new ByteArrayInputStream(bytes));
         js.expect('{');
@@ -1507,11 +1511,16 @@ final class TemplateLogic {
         }
         if (schemaVer != SCHEMA_VERSION) {
             throw new IOException(schemaVer < 0
-                ? "模板缺少 schemaVersion 字段（仅支持 schemaVersion: 1）"
-                : ("不支持的模板版本 schemaVersion=" + schemaVer + "（当前仅支持 1）"));
+                ? I18n.t(S.tpl_err_schema_missing)
+                : I18n.t(S.tpl_err_schema_unsupported, schemaVer));
         }
         if (spec.name.isEmpty()) {
-            spec.name = !spec.id.isEmpty() ? spec.id : "未命名模板";
+            if (!spec.id.isEmpty()) {
+                spec.name = spec.id;
+            } else {
+                spec.name = I18n.t(S.tpl_unnamed);
+                spec.nameWasDefaulted = true;
+            }
         }
         if (spec.id.isEmpty() || isBuiltinId(spec.id)) {
             spec.id = safeTemplateId(spec.name);

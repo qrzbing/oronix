@@ -636,7 +636,7 @@ final class NixStoreLogic {
     }
 
     static String shortRev(String rev) {
-        if (rev == null || rev.isEmpty()) return "未锁定";
+        if (rev == null || rev.isEmpty()) return I18n.t(S.nix_rev_unpinned);
         return rev.length() > 8 ? rev.substring(0, 8) : rev;
     }
 
@@ -690,8 +690,8 @@ final class NixStoreLogic {
     }
 
     static String sanitizeRevTag(String rev) {
-        String s = shortRev(rev);
-        if (s.isEmpty() || "未锁定".equals(s)) return "latest";
+        if (rev == null || rev.isEmpty()) return "latest";
+        String s = rev.length() > 8 ? rev.substring(0, 8) : rev;
         StringBuilder sb = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -858,7 +858,7 @@ final class NixStoreLogic {
                 break;
             }
         }
-        if (!foundPackages && !allowFlatRoot) throw new IOException("packages.json 缺少 packages 字段");
+        if (!foundPackages && !allowFlatRoot) throw new IOException(I18n.t(S.nix_err_packages_missing));
         if (staged != null) {
             for (String line : staged.values()) {
                 bos.write(utf8(line));
@@ -1339,7 +1339,7 @@ final class NixStoreLogic {
         }
         sb.append(' ').append(target).append(")\n");
         sb.append("set -- $OUT\n");
-        sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build 未返回有效 store 路径\" >&2; exit 1; }\n");
+        sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build returned no valid store path\" >&2; exit 1; }\n");
         sb.append("PRIMARY=\"$1\"\n");
         sb.append("for p in \"$@\"; do case \"$p\" in *-man|*-doc|*-dev|*-info|*-debug) ;; *) PRIMARY=\"$p\"; break ;; esac; done\n");
         StringBuilder inst = new StringBuilder();
@@ -1374,7 +1374,7 @@ final class NixStoreLogic {
         sb.append("OUT=$(").append(env).append("nix build --max-jobs 0 --offline --no-link --print-out-paths"
             + " --option flake-registry ''").append(imp).append(' ').append(target).append(")\n");
         sb.append("set -- $OUT\n");
-        sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build 未返回有效 store 路径\" >&2; exit 1; }\n");
+        sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build returned no valid store path\" >&2; exit 1; }\n");
         if (replaceProfileKey != null && !replaceProfileKey.isEmpty()) {
             sb.append("nix profile remove --profile \"$PROF\" ").append(DesktopLogic.shQuote(replaceProfileKey)).append(" || true\n");
         }
@@ -1471,7 +1471,7 @@ final class NixStoreLogic {
                 return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", true, "", usedFallback);
             }
             String err = !lastError.isEmpty() ? lastError : tailNonEmpty(clean, 300);
-            if (err.isEmpty()) err = "nix 退出码 " + exitCode;
+            if (err.isEmpty()) err = I18n.t(S.nix_err_exit_code, exitCode);
             return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", false, err, usedFallback);
         }
         return new DryRunPlan(toBuild, toFetch, skipped, fetchSummary, false, "", usedFallback);
@@ -1521,7 +1521,7 @@ final class NixStoreLogic {
         }
         if (!lastErr.isEmpty()) return lastErr;
         String tail = tailNonEmpty(clean, 320);
-        return !tail.isEmpty() ? tail : ("命令失败 (exit " + exitCode + ")");
+        return !tail.isEmpty() ? tail : I18n.t(S.nix_err_cmd_failed, exitCode);
     }
 
     private static String tailNonEmpty(String s, int maxLen) {
@@ -1554,7 +1554,7 @@ final class NixStoreLogic {
                 if (isValidNarHash(hash) && isValidStorePath(sp)) return new PrefetchResult(sp, hash);
             } catch (IOException ignored) {}
         }
-        throw new IOException("无法解析 nixpkgs 导入结果：" + tailNonEmpty(clean, 200));
+        throw new IOException(I18n.t(S.nix_err_parse_prefetch, tailNonEmpty(clean, 200)));
     }
 
     /** Parses nix flake metadata --json (ignoring stderr warning lines before the JSON object). */
@@ -1564,7 +1564,7 @@ final class NixStoreLogic {
         if (start >= 0 && clean.charAt(start) == '\n') start++;
         int end = clean.lastIndexOf('}');
         if (start < 0 || end <= start) {
-            throw new IOException("无法解析 Flake 元数据：" + tailNonEmpty(clean, 200));
+            throw new IOException(I18n.t(S.nix_err_parse_flake_meta, tailNonEmpty(clean, 200)));
         }
         String sub = clean.substring(start, end + 1);
         JsonStream js = new JsonStream(new ByteArrayInputStream(utf8(sub)));

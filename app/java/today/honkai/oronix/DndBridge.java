@@ -319,8 +319,8 @@ final class DndBridge {
             if (entries.isEmpty()) {
                 WaylandServer.dndLeave(snap.winId);
                 delivered = true;
-                AppLogStore.append(snap.instId, AppLogStore.CAT_EVENT, "dnd", "拖放失败：无法读取拖入的内容");
-                showToast(snap.actRef, "无法读取拖入的内容");
+                AppLogStore.append(snap.instId, AppLogStore.CAT_EVENT, "dnd", "Drop failed: unable to read dropped content");
+                showToast(snap.actRef, I18n.t(S.dnd_err_read_drop));
                 return;
             }
 
@@ -336,21 +336,21 @@ final class DndBridge {
 
             String targetKind = snap.isX11 ? "X11" : "Wayland";
             String summary = snap.hasUris
-                ? (fileCount + " 个文件" + (usedStagedCopy ? "，临时副本" : ""))
-                : "文本";
+                ? (fileCount + " file(s)" + (usedStagedCopy ? ", staged copy" : ""))
+                : "text";
             AppLogStore.append(snap.instId, AppLogStore.CAT_EVENT, "dnd",
-                (ok ? "拖放成功" : "拖放未接收") + " (" + targetKind + ", " + summary + ")");
+                (ok ? "Drop delivered" : "Drop not accepted") + " (" + targetKind + ", " + summary + ")");
 
             if (!ok) {
-                showToast(snap.actRef, "目标应用未接收拖放内容");
+                showToast(snap.actRef, I18n.t(S.dnd_err_not_accepted));
             } else if (hasNonImageStaged && !DndLogic.isFileManagerTarget(snap.appId, snap.title)) {
-                showToast(snap.actRef, "已作为临时副本传入，修改后请另存为");
+                showToast(snap.actRef, I18n.t(S.dnd_toast_staged_copy));
             }
         } catch (Throwable t) {
             Log.w(TAG, "DnD delivery failed: " + t.getMessage(), t);
             if (!delivered) WaylandServer.dndLeave(snap.winId);
-            AppLogStore.append(snap.instId, AppLogStore.CAT_EVENT, "dnd", "拖放异常: " + t.getMessage());
-            showToast(snap.actRef, "目标应用未接收拖放内容");
+            AppLogStore.append(snap.instId, AppLogStore.CAT_EVENT, "dnd", "Drop exception: " + t.getMessage());
+            showToast(snap.actRef, I18n.t(S.dnd_err_not_accepted));
         } finally {
             if (stageKey != null) ACTIVE_BATCH_DIRS.remove(stageKey);
             releasePerms(perms);

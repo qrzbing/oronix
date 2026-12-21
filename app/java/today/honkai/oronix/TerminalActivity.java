@@ -294,7 +294,7 @@ public final class TerminalActivity extends Activity {
         appKey = getIntent() != null ? getIntent().getStringExtra(EXTRA_APP_KEY) : null;
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) {
-            Toast.makeText(this, "实例不存在", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.common_instance_not_found), Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -323,7 +323,7 @@ public final class TerminalActivity extends Activity {
         ImageView back = new ImageView(this);
         back.setImageResource(R.drawable.ic_back);
         back.setImageTintList(ColorStateList.valueOf(0xFFE6EDF3));
-        back.setContentDescription("返回");
+        back.setContentDescription(I18n.t(S.common_back));
         back.setPadding(dp(8), dp(8), dp(8), dp(8));
         back.setBackground(UiKit.rippleCircle(this, 0xFF30363D));
         back.setOnClickListener(v -> finish());
@@ -336,7 +336,7 @@ public final class TerminalActivity extends Activity {
         tlp.setMarginStart(dp(6));
         bar.addView(titleView, tlp);
 
-        statusView = UiKit.text(this, "连接中...", 12f, 0xFF8B949E, UiKit.SANS);
+        statusView = UiKit.text(this, I18n.t(S.term_connecting), 12f, 0xFF8B949E, UiKit.SANS);
         bar.addView(statusView);
 
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -376,11 +376,11 @@ public final class TerminalActivity extends Activity {
             LinuxService.ensureTerminal(this, inst.id, url -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (url == null) {
-                    statusView.setText("启动失败");
-                    Toast.makeText(this, "无法启动终端会话", Toast.LENGTH_SHORT).show();
+                    statusView.setText(I18n.t(S.term_start_failed));
+                    Toast.makeText(this, I18n.t(S.term_err_open_session), Toast.LENGTH_SHORT).show();
                 } else {
                     statusView.setText(inst.id);
-                    webView.loadUrl(url);
+                    loadTerminalUrl(url);
                 }
             });
         }
@@ -402,14 +402,19 @@ public final class TerminalActivity extends Activity {
         }
     }
 
+    private void loadTerminalUrl(String baseUrl) {
+        String sep = baseUrl.indexOf('?') >= 0 ? "&" : "?";
+        webView.loadUrl(baseUrl + sep + "closed=" + Uri.encode(I18n.t(S.term_session_closed)));
+    }
+
     private void startDedicatedScript(Instance inst, String script) {
         LinuxService.ensureInstanceRunning(this, inst.id, ok -> {
             if (isFinishing() || isDestroyed()) return;
             if (!ok && !LinuxService.isRunning(inst.id)) {
                 if (dedicatedEntry != null) dedicatedEntry.exited = true;
                 LinuxService.notifyStateChanged();
-                statusView.setText("启动失败");
-                Toast.makeText(this, "无法启动实例会话", Toast.LENGTH_SHORT).show();
+                statusView.setText(I18n.t(S.term_start_failed));
+                Toast.makeText(this, I18n.t(S.term_err_open_instance), Toast.LENGTH_SHORT).show();
                 return;
             }
             try {
@@ -420,7 +425,7 @@ public final class TerminalActivity extends Activity {
                 if (res == null || res.length < 2 || res[0] < 0) {
                     if (dedicatedEntry != null) dedicatedEntry.exited = true;
                     LinuxService.notifyStateChanged();
-                    statusView.setText("启动失败");
+                    statusView.setText(I18n.t(S.term_start_failed));
                     return;
                 }
                 dedicatedFd = res[0];
@@ -431,15 +436,15 @@ public final class TerminalActivity extends Activity {
                 dedicatedServer.setOnExit(() -> {
                     if (entry != null) entry.exited = true;
                     LinuxService.notifyStateChanged();
-                    runOnUiThread(() -> statusView.setText("已退出"));
+                    runOnUiThread(() -> statusView.setText(I18n.t(S.term_exited)));
                 });
                 LinuxService.notifyStateChanged();
                 statusView.setText(inst.id);
-                webView.loadUrl(dedicatedServer.pageUrl());
+                loadTerminalUrl(dedicatedServer.pageUrl());
             } catch (Throwable t) {
                 if (dedicatedEntry != null) dedicatedEntry.exited = true;
                 LinuxService.notifyStateChanged();
-                statusView.setText("启动失败: " + t.getMessage());
+                statusView.setText(I18n.t(S.term_start_failed_detail, t.getMessage()));
             }
         });
     }

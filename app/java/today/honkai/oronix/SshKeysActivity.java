@@ -37,6 +37,7 @@ public final class SshKeysActivity extends Activity {
     private static final int MAX_PICK_BYTES = 256 * 1024;
 
     private UiKit.Palette p;
+    private int i18nVer;
     private UiKit.SubPage page;
     private UiKit.ProgressDialog activeProgress;
 
@@ -49,13 +50,14 @@ public final class SshKeysActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        i18nVer = I18n.version();
         p = UiKit.applyThemeAndBars(this);
-        page = UiKit.subPageScaffold(this, p, "SSH 密钥",
-            "管理全局 SSH 密钥库并按需注入各实例的 ~/.ssh/", false);
+        page = UiKit.subPageScaffold(this, p, I18n.t(S.ssh_title),
+            I18n.t(S.ssh_subtitle), false);
 
-        ImageView importBtn = UiKit.iconButton(this, p, R.drawable.ic_download, p.textPrimary, "导入私钥");
+        ImageView importBtn = UiKit.iconButton(this, p, R.drawable.ic_download, p.textPrimary, I18n.t(S.ssh_import_priv));
         importBtn.setOnClickListener(v -> showImportDialog());
-        ImageView addBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, "新建密钥");
+        ImageView addBtn = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, I18n.t(S.ssh_new_key));
         addBtn.setOnClickListener(v -> showCreateDialog());
         page.rightActions.addView(importBtn);
         page.rightActions.addView(addBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
@@ -66,7 +68,7 @@ public final class SshKeysActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (UiKit.isDark(this) != p.dark) {
+        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
             recreate();
             return;
         }
@@ -92,7 +94,7 @@ public final class SshKeysActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark) {
+        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
             recreate();
             return;
         }
@@ -108,13 +110,13 @@ public final class SshKeysActivity extends Activity {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
 
-        LinearLayout newBtn = UiKit.tonalButton(this, "新建密钥", R.drawable.ic_add,
+        LinearLayout newBtn = UiKit.tonalButton(this, I18n.t(S.ssh_new_key), R.drawable.ic_add,
             p.accent, p.dark ? 0xFF0E1013 : Color.WHITE, p.accentPressed);
         newBtn.setOnClickListener(v -> showCreateDialog());
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         actions.addView(newBtn, nlp);
 
-        LinearLayout impBtn = UiKit.tonalButton(this, "导入私钥", R.drawable.ic_download,
+        LinearLayout impBtn = UiKit.tonalButton(this, I18n.t(S.ssh_import_priv), R.drawable.ic_download,
             p.surface, p.textPrimary, p.surfacePressed);
         impBtn.setOnClickListener(v -> showImportDialog());
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -127,13 +129,10 @@ public final class SshKeysActivity extends Activity {
         notice.setOrientation(LinearLayout.VERTICAL);
         notice.setBackground(UiKit.roundRect(this, p.surface, 16f));
         notice.setPadding(dp(14), dp(12), dp(14), dp(12));
-        notice.addView(UiKit.text(this,
-            "新建密钥默认无口令保护，私钥仅以 0600 权限保存在本应用私有目录（已排除云备份与换机迁移）。"
-                + "请勿将敏感密钥注入不信任或启用无沙盒浏览器的实例；外部带口令的 OpenSSH 私钥可直接导入并原样保存。",
-            12f, p.textSecondary, UiKit.SANS));
+        notice.addView(UiKit.text(this, I18n.t(S.ssh_security_notice), 12f, p.textSecondary, UiKit.SANS));
         page.col.addView(notice, UiKit.lpMatchWrap(this, 12, 0));
 
-        page.col.addView(UiKit.sectionHeader(this, p, keys.isEmpty() ? "密钥列表" : ("密钥列表 · " + keys.size())));
+        page.col.addView(UiKit.sectionHeader(this, p, keys.isEmpty() ? I18n.t(S.ssh_sec_list) : I18n.t(S.ssh_sec_list_count, keys.size())));
 
         if (keys.isEmpty()) {
             LinearLayout empty = new LinearLayout(this);
@@ -147,12 +146,12 @@ public final class SshKeysActivity extends Activity {
             iv.setImageTintList(ColorStateList.valueOf(p.textTertiary));
             empty.addView(iv, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
-            TextView et = UiKit.text(this, "暂无 SSH 密钥", 16f, p.textPrimary, UiKit.SANS_BOLD);
+            TextView et = UiKit.text(this, I18n.t(S.ssh_empty_title), 16f, p.textPrimary, UiKit.SANS_BOLD);
             et.setGravity(Gravity.CENTER);
             et.setPadding(0, dp(12), 0, dp(4));
             empty.addView(et);
 
-            TextView es = UiKit.text(this, "支持本地生成 Ed25519 / RSA 密钥，或导入外部 OpenSSH（含带口令）私钥。",
+            TextView es = UiKit.text(this, I18n.t(S.ssh_empty_sub),
                 13f, p.textSecondary, UiKit.SANS);
             es.setGravity(Gravity.CENTER);
             empty.addView(es);
@@ -189,14 +188,14 @@ public final class SshKeysActivity extends Activity {
             p.accentSoft, p.accentText, 0, 22, 11f, 999f));
 
         if (k.encrypted) {
-            top.addView(UiKit.pill(this, "已加密", p.greenPill, p.greenPillText, 0, 22, 11f, 999f),
+            top.addView(UiKit.pill(this, I18n.t(S.ssh_badge_encrypted), p.greenPill, p.greenPillText, 0, 22, 11f, 999f),
                 UiKit.lpWrap(this, 6, 0, 0, 0));
         } else {
-            top.addView(UiKit.pill(this, "无口令", p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f),
+            top.addView(UiKit.pill(this, I18n.t(S.ssh_badge_no_passphrase), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f),
                 UiKit.lpWrap(this, 6, 0, 0, 0));
         }
 
-        ImageView more = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, "操作");
+        ImageView more = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
         more.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
         more.setPadding(dp(7), dp(7), dp(7), dp(7));
         more.setOnClickListener(v -> showKeyMenu(v, k));
@@ -217,7 +216,7 @@ public final class SshKeysActivity extends Activity {
 
         /* Row 3: SHA-256 fingerprint */
         String fpText = (k.fingerprint != null && !k.fingerprint.isEmpty())
-            ? k.fingerprint : "仅私钥（未附带 .pub 公钥）";
+            ? k.fingerprint : I18n.t(S.ssh_priv_only_fp);
         TextView fpTv = UiKit.text(this, fpText, 12f, p.textSecondary, Typeface.MONOSPACE);
         UiKit.ellipsizeSingle(fpTv);
         fpTv.setPadding(dp(2), dp(6), dp(4), 0);
@@ -229,20 +228,20 @@ public final class SshKeysActivity extends Activity {
         rowBtns.setGravity(Gravity.CENTER_VERTICAL);
         boolean hasPub = k.publicKey != null && !k.publicKey.isEmpty();
         if (hasPub) {
-            LinearLayout copyPub = UiKit.tonalButton(this, "复制公钥", R.drawable.ic_copy,
+            LinearLayout copyPub = UiKit.tonalButton(this, I18n.t(S.ssh_copy_pub), R.drawable.ic_copy,
                 p.accentSoft, p.accentText, p.accentPressed);
             copyPub.setMinimumHeight(dp(34));
             copyPub.setPadding(dp(12), dp(6), dp(14), dp(6));
             copyPub.setOnClickListener(v -> copyPublicKey(k));
             rowBtns.addView(copyPub);
         }
-        LinearLayout editBtn = UiKit.tonalButton(this, "编辑", 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+        LinearLayout editBtn = UiKit.tonalButton(this, I18n.t(S.common_edit), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
         editBtn.setMinimumHeight(dp(34));
         editBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         editBtn.setOnClickListener(v -> showEditDialog(k));
         rowBtns.addView(editBtn, hasPub ? UiKit.lpWrap(this, 8, 0, 0, 0) : UiKit.lpWrap(this, 0, 0, 0, 0));
 
-        LinearLayout delBtn = UiKit.tonalButton(this, "删除", 0, p.dangerSoft, p.danger, p.surfacePressed);
+        LinearLayout delBtn = UiKit.tonalButton(this, I18n.t(S.common_delete), 0, p.dangerSoft, p.danger, p.surfacePressed);
         delBtn.setMinimumHeight(dp(34));
         delBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
         delBtn.setOnClickListener(v -> confirmDelete(k));
@@ -255,11 +254,11 @@ public final class SshKeysActivity extends Activity {
     private void showKeyMenu(View anchor, SshKeyStore.SshKeyMeta k) {
         PopupMenu pm = new PopupMenu(this, anchor);
         if (k.publicKey != null && !k.publicKey.isEmpty()) {
-            pm.getMenu().add(0, 1, 0, "复制公钥");
-            pm.getMenu().add(0, 2, 1, "查看公钥");
+            pm.getMenu().add(0, 1, 0, I18n.t(S.ssh_copy_pub));
+            pm.getMenu().add(0, 2, 1, I18n.t(S.ssh_view_pub));
         }
-        pm.getMenu().add(0, 3, 2, "编辑名称与 Host");
-        pm.getMenu().add(0, 4, 3, "删除密钥");
+        pm.getMenu().add(0, 3, 2, I18n.t(S.ssh_edit_name_host));
+        pm.getMenu().add(0, 4, 3, I18n.t(S.ssh_delete_key));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) copyPublicKey(k);
@@ -273,13 +272,13 @@ public final class SshKeysActivity extends Activity {
 
     private void copyPublicKey(SshKeyStore.SshKeyMeta k) {
         if (k.publicKey == null || k.publicKey.isEmpty()) {
-            Toast.makeText(this, "此条目未包含公钥", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.ssh_no_pub_key), Toast.LENGTH_SHORT).show();
             return;
         }
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("SSH Public Key", k.publicKey));
-            Toast.makeText(this, "已复制公钥：" + k.name, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.ssh_copied_pub, k.name), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -299,9 +298,9 @@ public final class SshKeysActivity extends Activity {
 
         ScrollView sv = UiKit.cappedScrollView(this, 0.55f);
         sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, k.name + " 公钥", sv);
-        sd.addAction("关闭", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-        sd.addAction("复制公钥", p.accentSoft, p.accentText, p.accentPressed, () -> {
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.ssh_pub_dialog_title, k.name), sv);
+        sd.addAction(I18n.t(S.common_close), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addAction(I18n.t(S.ssh_copy_pub), p.accentSoft, p.accentText, p.accentPressed, () -> {
             copyPublicKey(k);
             sd.dismiss();
         });
@@ -314,19 +313,19 @@ public final class SshKeysActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        UiKit.InputField nameField = UiKit.inputField(this, p, "密钥名称", "例如 GitHub / 个人开发（留空自动命名）", "", false);
+        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.ssh_field_name), I18n.t(S.ssh_field_name_create_hint), "", false);
         body.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 10));
 
-        TextView algLbl = UiKit.text(this, "密钥算法", 12.5f, p.textSecondary, UiKit.SANS_MED);
+        TextView algLbl = UiKit.text(this, I18n.t(S.ssh_field_alg), 12.5f, p.textSecondary, UiKit.SANS_MED);
         algLbl.setPadding(dp(2), 0, dp(2), dp(6));
         body.addView(algLbl);
 
         final String[] algs = { SshKeyLogic.ALG_ED25519, SshKeyLogic.ALG_RSA_4096, SshKeyLogic.ALG_RSA_2048 };
-        final String[] titles = { "Ed25519（推荐）", "RSA 4096", "RSA 2048" };
+        final String[] titles = { I18n.t(S.ssh_alg_ed25519), "RSA 4096", "RSA 2048" };
         final String[] subs = {
-            "256 位现代椭圆曲线，体积小、速度快且安全性高",
-            "高兼容性传统算法（生成需数秒）",
-            "兼容旧服务器（生成较快）"
+            I18n.t(S.ssh_alg_ed25519_sub),
+            I18n.t(S.ssh_alg_rsa4096_sub),
+            I18n.t(S.ssh_alg_rsa2048_sub)
         };
         final int[] selectedAlg = { 0 };
         LinearLayout algCard = new LinearLayout(this);
@@ -350,25 +349,23 @@ public final class SshKeysActivity extends Activity {
         renderAlgs[0].run();
         body.addView(algCard, UiKit.lpMatchWrap(this, 0, 12));
 
-        UiKit.InputField commentField = UiKit.inputField(this, p, "注释（可选）", "oronix", "oronix", false);
+        UiKit.InputField commentField = UiKit.inputField(this, p, I18n.t(S.ssh_label_comment), "oronix", "oronix", false);
         body.addView(commentField.root, UiKit.lpMatchWrap(this, 0, 10));
 
-        UiKit.InputField hostField = UiKit.inputField(this, p, "Host 匹配模式（可选）", "留空默认 *，如 github.com", "", false);
+        UiKit.InputField hostField = UiKit.inputField(this, p, I18n.t(S.ssh_field_host_opt), I18n.t(S.ssh_field_host_hint), "", false);
         hostField.setMonospace();
         body.addView(hostField.root, UiKit.lpMatchWrap(this, 0, 12));
 
-        TextView warn = UiKit.text(this,
-            "风险提示：新建密钥默认无口令保护；请勿注入到不信任或启用无沙盒浏览器的实例。",
-            12f, p.danger, UiKit.SANS_MED);
+        TextView warn = UiKit.text(this, I18n.t(S.ssh_create_warn), 12f, p.danger, UiKit.SANS_MED);
         warn.setBackground(UiKit.roundRect(this, p.dangerSoft, 12f));
         warn.setPadding(dp(12), dp(9), dp(12), dp(9));
         body.addView(warn, UiKit.lpMatchWrap(this, 0, 0));
 
         ScrollView sv = UiKit.cappedScrollView(this, 0.72f);
         sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, "新建 SSH 密钥", sv);
-        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-        sd.addAction("生成", p.accentSoft, p.accentText, p.accentPressed, () -> {
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.ssh_create_title), sv);
+        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addAction(I18n.t(S.ssh_generate), p.accentSoft, p.accentText, p.accentPressed, () -> {
             String name = nameField.getTrimmed();
             String alg = algs[selectedAlg[0]];
             String comment = commentField.getTrimmed();
@@ -380,8 +377,8 @@ public final class SshKeysActivity extends Activity {
     }
 
     private void runGenerateKey(String name, String alg, String comment, String host) {
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, "正在生成 SSH 密钥",
-            SshKeyLogic.ALG_RSA_4096.equals(alg) ? "正在生成 RSA 4096 密钥，请稍候..." : "正在生成密钥...", null);
+        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, I18n.t(S.ssh_generating_title),
+            I18n.t(SshKeyLogic.ALG_RSA_4096.equals(alg) ? S.ssh_generating_rsa4096 : S.ssh_generating_msg), null);
         activeProgress = pd;
         Context app = getApplicationContext();
         Thread t = new Thread(() -> {
@@ -392,7 +389,7 @@ public final class SshKeysActivity extends Activity {
                     pd.dismiss();
                     if (isFinishing() || isDestroyed()) return;
                     render();
-                    Toast.makeText(this, "已生成密钥：" + created.name, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, I18n.t(S.ssh_generated, created.name), Toast.LENGTH_SHORT).show();
                 });
             } catch (Throwable e) {
                 String msg = e.getMessage() != null ? e.getMessage() : e.toString();
@@ -400,7 +397,7 @@ public final class SshKeysActivity extends Activity {
                     if (activeProgress == pd) activeProgress = null;
                     pd.dismiss();
                     if (!isFinishing() && !isDestroyed()) {
-                        UiKit.styledConfirmDialog(this, p, "生成密钥失败", msg, "确定", false, null);
+                        UiKit.styledConfirmDialog(this, p, I18n.t(S.ssh_generate_failed), msg, I18n.t(S.common_ok), false, null);
                     }
                 });
             }
@@ -415,28 +412,30 @@ public final class SshKeysActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        UiKit.InputField nameField = UiKit.inputField(this, p, "密钥名称", "留空则自动命名", "", false);
+        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.ssh_field_name), I18n.t(S.ssh_field_name_import_hint), "", false);
         body.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 10));
 
         LinearLayout pickRow = new LinearLayout(this);
         pickRow.setOrientation(LinearLayout.HORIZONTAL);
         pickRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout pickPriv = UiKit.tonalButton(this, "选择私钥文件", R.drawable.ic_download,
+        LinearLayout pickPriv = UiKit.tonalButton(this, I18n.t(S.ssh_pick_priv), R.drawable.ic_download,
             p.accentSoft, p.accentText, p.accentPressed);
         pickPriv.setMinimumHeight(dp(36));
-        pickPriv.setPadding(dp(12), dp(6), dp(14), dp(6));
+        pickPriv.setPadding(dp(10), dp(6), dp(12), dp(6));
         pickPriv.setOnClickListener(v -> openFilePicker(REQ_PICK_PRIV));
-        pickRow.addView(pickPriv);
+        pickRow.addView(pickPriv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        LinearLayout pickPub = UiKit.tonalButton(this, "选择 .pub（可选）", 0,
+        LinearLayout pickPub = UiKit.tonalButton(this, I18n.t(S.ssh_pick_pub), 0,
             p.surfaceMuted, p.textSecondary, p.surfacePressed);
         pickPub.setMinimumHeight(dp(36));
-        pickPub.setPadding(dp(12), dp(6), dp(12), dp(6));
+        pickPub.setPadding(dp(10), dp(6), dp(10), dp(6));
         pickPub.setOnClickListener(v -> openFilePicker(REQ_PICK_PUB));
-        pickRow.addView(pickPub, UiKit.lpWrap(this, 8, 0, 0, 0));
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ppLp.setMarginStart(dp(8));
+        pickRow.addView(pickPub, ppLp);
         body.addView(pickRow, UiKit.lpMatchWrap(this, 0, 10));
 
-        UiKit.InputField pemField = UiKit.inputField(this, p, "私钥内容（支持带口令的 OpenSSH 私钥）",
+        UiKit.InputField pemField = UiKit.inputField(this, p, I18n.t(S.ssh_field_pem),
             "-----BEGIN OPENSSH PRIVATE KEY-----\n...", "", true);
         pemField.setMonospace();
         pemField.edit.setMinLines(4);
@@ -444,27 +443,25 @@ public final class SshKeysActivity extends Activity {
         pemField.edit.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         body.addView(pemField.root, UiKit.lpMatchWrap(this, 0, 10));
 
-        UiKit.InputField pubField = UiKit.inputField(this, p, "对应 .pub 公钥（可选）",
-            "OpenSSH 私钥会自动提取；传统加密 PEM 可选填", "", false);
+        UiKit.InputField pubField = UiKit.inputField(this, p, I18n.t(S.ssh_field_pub),
+            I18n.t(S.ssh_field_pub_hint), "", false);
         pubField.setMonospace();
         pubField.edit.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         body.addView(pubField.root, UiKit.lpMatchWrap(this, 0, 10));
 
-        UiKit.InputField hostField = UiKit.inputField(this, p, "Host 匹配模式（可选）",
-            "留空默认 *，如 github.com", "", false);
+        UiKit.InputField hostField = UiKit.inputField(this, p, I18n.t(S.ssh_field_host_opt),
+            I18n.t(S.ssh_field_host_hint), "", false);
         hostField.setMonospace();
         body.addView(hostField.root, UiKit.lpMatchWrap(this, 0, 10));
 
-        TextView tip = UiKit.text(this,
-            "导入外部加密 OpenSSH 私钥无需输入口令：Oronix 会校验格式并提取明文公钥与指纹，私钥字节将原样 0600 保存。",
-            12f, p.textSecondary, UiKit.SANS);
+        TextView tip = UiKit.text(this, I18n.t(S.ssh_import_tip), 12f, p.textSecondary, UiKit.SANS);
         tip.setBackground(UiKit.roundRect(this, p.bg, 12f));
         tip.setPadding(dp(12), dp(8), dp(12), dp(8));
         body.addView(tip, UiKit.lpMatchWrap(this, 0, 0));
 
         ScrollView sv = UiKit.cappedScrollView(this, 0.72f);
         sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, "导入 OpenSSH 私钥", sv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.ssh_import_title), sv);
         Window dw = sd.dialog.getWindow();
         if (dw != null) dw.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         setActivitySecureFlag(true);
@@ -479,14 +476,14 @@ public final class SshKeysActivity extends Activity {
             setActivitySecureFlag(false);
         });
 
-        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-        sd.addAction("导入", p.accentSoft, p.accentText, p.accentPressed, () -> {
+        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addAction(I18n.t(S.common_import), p.accentSoft, p.accentText, p.accentPressed, () -> {
             pemField.setError(null);
             pubField.setError(null);
             String pem = pemField.getText();
             String pub = pubField.getTrimmed();
             if (pem.trim().isEmpty()) {
-                pemField.setError("请选择文件或粘贴私钥内容");
+                pemField.setError(I18n.t(S.ssh_err_import_empty));
                 return;
             }
             try {
@@ -495,16 +492,16 @@ public final class SshKeysActivity extends Activity {
                 pemField.setText("");
                 sd.dismiss();
                 render();
-                Toast.makeText(this, "已导入密钥：" + saved.name, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.ssh_imported, saved.name), Toast.LENGTH_SHORT).show();
             } catch (IllegalArgumentException e) {
-                String msg = e.getMessage() != null ? e.getMessage() : "私钥格式无效";
-                if (msg.contains(".pub") || msg.startsWith("公钥")) {
+                String msg = e.getMessage() != null ? e.getMessage() : I18n.t(S.ssh_err_priv_invalid);
+                if (e instanceof SshKeyLogic.PublicKeyFormatException) {
                     pubField.setError(msg);
                 } else {
                     pemField.setError(msg);
                 }
             } catch (IOException e) {
-                pemField.setError("保存失败：" + e.getMessage());
+                pemField.setError(I18n.t(S.ssh_err_save, e.getMessage()));
             }
         });
         sd.show();
@@ -532,7 +529,7 @@ public final class SshKeysActivity extends Activity {
             i.setType("*/*");
             startActivityForResult(i, reqCode);
         } catch (Throwable t) {
-            Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, I18n.t(S.ssh_err_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -558,18 +555,18 @@ public final class SshKeysActivity extends Activity {
                 importPubField.setError(null);
             }
         } catch (Throwable t) {
-            Toast.makeText(this, "读取文件失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, I18n.t(S.ssh_err_read_file, t.getMessage()), Toast.LENGTH_LONG).show();
         }
     }
 
     private String readUriUtf8(Uri uri, int maxBytes) throws IOException {
         try (InputStream in = getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException("无法打开所选文件");
+            if (in == null) throw new IOException(I18n.t(S.ssh_err_open_file));
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
             int n;
             while ((n = in.read(buf)) > 0) {
-                if (bos.size() + n > maxBytes) throw new IOException("文件超过 256 KB，请确认选择的是密钥文本文件");
+                if (bos.size() + n > maxBytes) throw new IOException(I18n.t(S.ssh_err_file_too_large));
                 bos.write(buf, 0, n);
             }
             return new String(bos.toByteArray(), StandardCharsets.UTF_8);
@@ -600,34 +597,34 @@ public final class SshKeysActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        UiKit.InputField nameField = UiKit.inputField(this, p, "密钥名称", "输入显示名称", k.name, false);
+        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.ssh_field_name), I18n.t(S.ssh_field_name_edit_hint), k.name, false);
         body.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 10));
 
-        UiKit.InputField hostField = UiKit.inputField(this, p, "Host 匹配模式",
-            "留空默认 *，如 github.com", "*".equals(k.hostPattern) ? "" : k.hostPattern, false);
+        UiKit.InputField hostField = UiKit.inputField(this, p, I18n.t(S.ssh_field_host),
+            I18n.t(S.ssh_field_host_hint), "*".equals(k.hostPattern) ? "" : k.hostPattern, false);
         hostField.setMonospace();
         body.addView(hostField.root, UiKit.lpMatchWrap(this, 0, 6));
 
-        TextView hint = UiKit.text(this, "修改 Host 模式后将自动更新已关联实例的 ~/.ssh/config 托管块。",
+        TextView hint = UiKit.text(this, I18n.t(S.ssh_edit_host_hint),
             12f, p.textTertiary, UiKit.SANS);
         hint.setPadding(dp(2), 0, dp(2), 0);
         body.addView(hint);
 
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, "编辑 SSH 密钥", body);
-        sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-        sd.addAction("保存", p.accentSoft, p.accentText, p.accentPressed, () -> {
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.ssh_edit_title), body);
+        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addAction(I18n.t(S.common_save), p.accentSoft, p.accentText, p.accentPressed, () -> {
             String newName = nameField.getTrimmed();
             if (newName.isEmpty()) {
-                nameField.setError("名称不能为空");
+                nameField.setError(I18n.t(S.ssh_err_name_empty));
                 return;
             }
             try {
                 SshKeyStore.updateMeta(getApplicationContext(), k.id, newName, hostField.getTrimmed());
                 sd.dismiss();
                 render();
-                Toast.makeText(this, "已更新 SSH 密钥", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.ssh_updated), Toast.LENGTH_SHORT).show();
             } catch (IOException e) {
-                nameField.setError("保存失败：" + e.getMessage());
+                nameField.setError(I18n.t(S.ssh_err_save, e.getMessage()));
             }
         });
         sd.show();
@@ -636,15 +633,15 @@ public final class SshKeysActivity extends Activity {
     private void confirmDelete(SshKeyStore.SshKeyMeta k) {
         int refs = SshKeyStore.countInstancesUsingKey(this, k.id);
         String msg = refs > 0
-            ? ("确定永久删除密钥「" + k.name + "」？将同时从 " + refs + " 个已关联实例的 ~/.ssh/ 与托管配置中移除。")
-            : ("确定永久删除密钥「" + k.name + "」？删除后无法恢复。");
-        UiKit.styledConfirmDialog(this, p, "删除 SSH 密钥", msg, "删除", true, () -> {
+            ? I18n.p(S.ssh_del_msg_refs_one, S.ssh_del_msg_refs_other, refs, k.name, refs)
+            : I18n.t(S.ssh_del_msg_norefs, k.name);
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.ssh_del_title), msg, I18n.t(S.common_delete), true, () -> {
             try {
                 SshKeyStore.delete(getApplicationContext(), k.id);
                 render();
-                Toast.makeText(this, "已删除密钥：" + k.name, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.ssh_deleted, k.name), Toast.LENGTH_SHORT).show();
             } catch (IOException e) {
-                Toast.makeText(this, "删除失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                Toast.makeText(this, I18n.t(S.ssh_err_delete, e.getMessage()), Toast.LENGTH_LONG).show();
             }
         });
     }

@@ -45,6 +45,7 @@ public final class ConfigEditorActivity extends Activity {
     private static final int MAX_FILE_BYTES = 512 * 1024;
 
     private UiKit.Palette p;
+    private int i18nVer;
     private String instanceId;
     private final List<MirrorLogic.ConfigFileSpec> tabs = new ArrayList<>();
     private String currentPath;
@@ -72,12 +73,13 @@ public final class ConfigEditorActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        i18nVer = I18n.version();
         p = UiKit.applyThemeAndBars(this);
         instanceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : "";
         String initialPath = getIntent() != null ? getIntent().getStringExtra(EXTRA_PATH) : null;
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) {
-            Toast.makeText(this, "实例不存在", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.common_instance_not_found), Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -102,13 +104,13 @@ public final class ConfigEditorActivity extends Activity {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(10), dp(6), dp(10), dp(4));
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, "返回");
+        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
         back.setOnClickListener(v -> confirmDiscard(this::finish));
         topBar.addView(back);
 
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
-        TextView title = UiKit.text(this, "配置文件", 17f, p.textPrimary, UiKit.SANS_BOLD);
+        TextView title = UiKit.text(this, I18n.t(S.cfg_title), 17f, p.textPrimary, UiKit.SANS_BOLD);
         UiKit.ellipsizeSingle(title);
         TextView sub = UiKit.text(this, inst.name, 12f, p.textSecondary, UiKit.SANS);
         UiKit.ellipsizeSingle(sub);
@@ -119,7 +121,7 @@ public final class ConfigEditorActivity extends Activity {
         tlp.setMarginEnd(dp(4));
         topBar.addView(titleBox, tlp);
 
-        ImageView more = UiKit.iconButton(this, p, R.drawable.ic_more, p.textPrimary, "更多");
+        ImageView more = UiKit.iconButton(this, p, R.drawable.ic_more, p.textPrimary, I18n.t(S.cfg_more));
         more.setOnClickListener(this::showMenu);
         topBar.addView(more);
         root.addView(topBar, new LinearLayout.LayoutParams(
@@ -141,7 +143,7 @@ public final class ConfigEditorActivity extends Activity {
         pathTv = UiKit.text(this, "", 12f, p.textSecondary, Typeface.MONOSPACE);
         UiKit.ellipsizeSingle(pathTv);
         metaRow.addView(pathTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        dirtyBadge = UiKit.pill(this, "未保存", p.accentSoft, p.accentText, 0, 22, 11f, 999f);
+        dirtyBadge = UiKit.pill(this, I18n.t(S.cfg_unsaved_badge), p.accentSoft, p.accentText, 0, 22, 11f, 999f);
         dirtyBadge.setVisibility(View.GONE);
         metaRow.addView(dirtyBadge, UiKit.lpWrap(this, 8, 0, 0, 0));
         root.addView(metaRow, new LinearLayout.LayoutParams(
@@ -191,7 +193,7 @@ public final class ConfigEditorActivity extends Activity {
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomBar.setPadding(dp(14), dp(8), dp(14), dp(10));
 
-        saveBtn = UiKit.text(this, "保存", 14f, Color.WHITE, UiKit.SANS_MED);
+        saveBtn = UiKit.text(this, I18n.t(S.common_save), 14f, Color.WHITE, UiKit.SANS_MED);
         saveBtn.setGravity(Gravity.CENTER);
         saveBtn.setMinimumHeight(dp(42));
         saveBtn.setBackground(UiKit.rippleRound(this, p.accent, p.accentPressed, 14f));
@@ -200,7 +202,7 @@ public final class ConfigEditorActivity extends Activity {
         saveBtn.setOnClickListener(v -> {
             if (currentPath == null) return;
             if (!dirty) {
-                Toast.makeText(this, "没有未保存的修改", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.cfg_no_changes), Toast.LENGTH_SHORT).show();
                 return;
             }
             saveCurrent(true);
@@ -220,7 +222,7 @@ public final class ConfigEditorActivity extends Activity {
         } else {
             renderChips();
             editor.setEnabled(false);
-            editor.setHint("点击上方「+ 其他」输入实例内文件路径（如 /root/oronix-nix/flake.nix）");
+            editor.setHint(I18n.t(S.cfg_empty_hint));
             updateMeta();
         }
     }
@@ -228,6 +230,10 @@ public final class ConfigEditorActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (!dirty && (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer)) {
+            recreate();
+            return;
+        }
         WaylandServer.setForeground(this, true);
         if (InstanceStore.find(this, instanceId) == null) { finish(); return; }
         updateMeta();
@@ -248,7 +254,7 @@ public final class ConfigEditorActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (!dirty && UiKit.isDark(this) != p.dark) recreate();
+        if (!dirty && (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer)) recreate();
     }
 
     @SuppressWarnings("deprecation")
@@ -292,7 +298,7 @@ public final class ConfigEditorActivity extends Activity {
             if (i > 0) lp.setMarginStart(dp(8));
             chipRow.addView(tv, lp);
         }
-        TextView other = UiKit.text(this, "+ 其他", 12.5f, p.textSecondary, UiKit.SANS_MED);
+        TextView other = UiKit.text(this, I18n.t(S.cfg_chip_other), 12.5f, p.textSecondary, UiKit.SANS_MED);
         other.setGravity(Gravity.CENTER);
         other.setPadding(dp(12), dp(7), dp(12), dp(7));
         other.setBackground(UiKit.roundRectStroke(this, p.bg, p.stroke, 1f, 999f));
@@ -314,9 +320,9 @@ public final class ConfigEditorActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 1, 0, "打开其他路径...");
-        if (currentPath != null) pm.getMenu().add(0, 2, 1, "重新加载");
-        pm.getMenu().add(0, 3, 2, (wrapLines ? "✓ " : "") + "自动换行");
+        pm.getMenu().add(0, 1, 0, I18n.t(S.cfg_menu_open_other));
+        if (currentPath != null) pm.getMenu().add(0, 2, 1, I18n.t(S.cfg_menu_reload));
+        pm.getMenu().add(0, 3, 2, (wrapLines ? "✓ " : "") + I18n.t(S.cfg_menu_wrap));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) confirmDiscard(this::promptOpenPath);
@@ -344,17 +350,17 @@ public final class ConfigEditorActivity extends Activity {
             et.setSelection(currentPath.length());
         }
         box.addView(et);
-        TextView tip = UiKit.text(this, "请输入实例内的绝对路径（如 /root/oronix-nix/flake.nix、/root/.bashrc）；仅允许编辑文本文件（≤ 512 KB）。",
+        TextView tip = UiKit.text(this, I18n.t(S.cfg_open_tip),
             11.5f, p.textTertiary, UiKit.SANS);
         tip.setPadding(0, dp(8), 0, 0);
         box.addView(tip);
         new AlertDialog.Builder(this)
-            .setTitle("打开其他文件")
+            .setTitle(I18n.t(S.cfg_open_title))
             .setView(box)
-            .setPositiveButton("打开", (d, w) -> {
+            .setPositiveButton(I18n.t(S.common_open), (d, w) -> {
                 String norm = MirrorLogic.normalizeGuestPath(et.getText().toString());
                 if (norm.isEmpty()) {
-                    Toast.makeText(this, "路径无效", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, I18n.t(S.cfg_err_invalid_path), Toast.LENGTH_SHORT).show();
                     return;
                 }
                 if (openFile(norm)) {
@@ -362,7 +368,7 @@ public final class ConfigEditorActivity extends Activity {
                     renderChips();
                 }
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -385,7 +391,7 @@ public final class ConfigEditorActivity extends Activity {
             fileExists = exists;
             loading = true;
             editor.setEnabled(true);
-            editor.setHint(exists ? "" : "文件尚不存在，输入内容并点「保存」将自动创建");
+            editor.setHint(exists ? "" : I18n.t(S.cfg_new_file_hint));
             editor.setText(text);
             loading = false;
             setDirty(false);
@@ -393,7 +399,7 @@ public final class ConfigEditorActivity extends Activity {
             updateMeta();
             return true;
         } catch (Throwable t) {
-            Toast.makeText(this, "无法打开：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, I18n.t(S.cfg_err_open, t.getMessage()), Toast.LENGTH_LONG).show();
             return false;
         }
     }
@@ -407,7 +413,7 @@ public final class ConfigEditorActivity extends Activity {
             File target = resolveSafeForWrite(inst.rootfsDir(), currentPath);
             writeAtomicUtf8(target, cur);
         } catch (Throwable t) {
-            Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, I18n.t(S.cfg_err_save, t.getMessage()), Toast.LENGTH_LONG).show();
             return false;
         }
 
@@ -423,8 +429,8 @@ public final class ConfigEditorActivity extends Activity {
         setDirty(false);
         updateMeta();
         if (showToast) {
-            String msg = "已保存 " + MirrorLogic.baseName(currentPath);
-            if (switchedManual) msg += "（已将此实例镜像源切为「手动维护」）";
+            String base = MirrorLogic.baseName(currentPath);
+            String msg = switchedManual ? I18n.t(S.cfg_saved_manual, base) : I18n.t(S.cfg_saved, base);
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
         }
         return true;
@@ -440,19 +446,19 @@ public final class ConfigEditorActivity extends Activity {
     private void updateMeta() {
         Instance inst = InstanceStore.find(this, instanceId);
         if (currentPath == null) {
-            pathTv.setText("未打开文件");
+            pathTv.setText(I18n.t(S.cfg_no_file));
             noteTv.setVisibility(View.GONE);
             return;
         }
-        pathTv.setText(fileExists ? currentPath : (currentPath + "  ·  新建"));
+        pathTv.setText(fileExists ? currentPath : I18n.t(S.cfg_path_new, currentPath));
         String note = "";
         if (inst != null && MirrorLogic.isManagedMirrorPath(currentPath)
                 && !Distro.isManualMirror(this, inst)) {
-            note = "当前由「镜像源」自动管理；保存后此实例将自动切换为「手动维护」。如需保留自动同步并追加配置，请编辑 nix.local.conf。";
+            note = I18n.t(S.cfg_note_managed);
         } else if (MirrorLogic.NIX_LOCAL_CONF_PATH.equals(currentPath)) {
-            note = "此文件由 nix.conf 通过 !include 自动加载，不会被镜像源同步覆盖；适合写入 extra-substituters、extra-trusted-public-keys 等。";
+            note = I18n.t(S.cfg_note_nix_local);
         } else if (MirrorLogic.FLAKE_NIX_PATH.equals(currentPath)) {
-            note = "此实例的独立 Nix 图形底座声明（所有实例共享 /nix/store）；修改后在实例菜单点击「更新/修复图形底座」生效。";
+            note = I18n.t(S.cfg_note_flake);
         }
         if (note.isEmpty()) {
             noteTv.setVisibility(View.GONE);
@@ -465,11 +471,11 @@ public final class ConfigEditorActivity extends Activity {
     private void confirmDiscard(Runnable next) {
         if (!dirty) { next.run(); return; }
         new AlertDialog.Builder(this)
-            .setTitle("有未保存的修改")
-            .setMessage("是否放弃对 " + MirrorLogic.baseName(currentPath) + " 的修改？")
-            .setPositiveButton("保存并继续", (d, w) -> { if (saveCurrent(true)) next.run(); })
-            .setNeutralButton("放弃", (d, w) -> next.run())
-            .setNegativeButton("取消", null)
+            .setTitle(I18n.t(S.cfg_discard_title))
+            .setMessage(I18n.t(S.cfg_discard_msg, MirrorLogic.baseName(currentPath)))
+            .setPositiveButton(I18n.t(S.cfg_save_continue), (d, w) -> { if (saveCurrent(true)) next.run(); })
+            .setNeutralButton(I18n.t(S.cfg_discard), (d, w) -> next.run())
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -479,7 +485,7 @@ public final class ConfigEditorActivity extends Activity {
 
     private static File resolveSafeForRead(File rootfs, String normPath) throws IOException {
         File target = AppCatalog.resolveGuestPath(rootfs, normPath);
-        if (target == null || target.equals(rootfs)) throw new IOException("路径超出实例目录范围");
+        if (target == null || target.equals(rootfs)) throw new IOException(I18n.t(S.cfg_err_outside_root));
         StructStat st;
         try {
             st = Os.lstat(target.getPath());
@@ -487,37 +493,37 @@ public final class ConfigEditorActivity extends Activity {
             if (e.errno == OsConstants.ENOENT) return null;
             throw new IOException(e.getMessage(), e);
         }
-        if (OsConstants.S_ISDIR(st.st_mode)) throw new IOException("这是一个目录，无法作为文本编辑");
-        if (OsConstants.S_ISLNK(st.st_mode)) throw new IOException("不支持打开无法解析的符号链接");
-        if (!OsConstants.S_ISREG(st.st_mode)) throw new IOException("不支持编辑特殊文件");
-        if (st.st_size > MAX_FILE_BYTES) throw new IOException("文件超过 512 KB，暂不支持在此编辑");
+        if (OsConstants.S_ISDIR(st.st_mode)) throw new IOException(I18n.t(S.cfg_err_is_dir));
+        if (OsConstants.S_ISLNK(st.st_mode)) throw new IOException(I18n.t(S.cfg_err_symlink));
+        if (!OsConstants.S_ISREG(st.st_mode)) throw new IOException(I18n.t(S.cfg_err_special_file));
+        if (st.st_size > MAX_FILE_BYTES) throw new IOException(I18n.t(S.cfg_err_too_large));
         String canonRoot = rootfs.getCanonicalPath();
-        if (!target.getCanonicalPath().startsWith(canonRoot + "/")) throw new IOException("路径超出实例目录范围");
+        if (!target.getCanonicalPath().startsWith(canonRoot + "/")) throw new IOException(I18n.t(S.cfg_err_outside_root));
         return target;
     }
 
     private static File resolveSafeForWrite(File rootfs, String normPath) throws IOException {
         File target = AppCatalog.resolveGuestPath(rootfs, normPath);
-        if (target == null || target.equals(rootfs)) throw new IOException("路径超出实例目录范围");
+        if (target == null || target.equals(rootfs)) throw new IOException(I18n.t(S.cfg_err_outside_root));
         String canonRoot = rootfs.getCanonicalPath();
         File parent = target.getParentFile();
-        if (parent == null) throw new IOException("无效目标目录");
+        if (parent == null) throw new IOException(I18n.t(S.cfg_err_invalid_dir));
         File anc = parent;
         while (anc != null && !anc.exists()) anc = anc.getParentFile();
         if (anc == null || !isInsideRoot(anc.getCanonicalPath(), canonRoot)) {
-            throw new IOException("路径超出实例目录范围");
+            throw new IOException(I18n.t(S.cfg_err_outside_root));
         }
-        if (!parent.exists() && !parent.mkdirs()) throw new IOException("无法创建父目录");
-        if (!isInsideRoot(parent.getCanonicalPath(), canonRoot)) throw new IOException("路径超出实例目录范围");
+        if (!parent.exists() && !parent.mkdirs()) throw new IOException(I18n.t(S.cfg_err_mkdir));
+        if (!isInsideRoot(parent.getCanonicalPath(), canonRoot)) throw new IOException(I18n.t(S.cfg_err_outside_root));
         try {
             StructStat st = Os.lstat(target.getPath());
             if (OsConstants.S_ISLNK(st.st_mode) || OsConstants.S_ISDIR(st.st_mode) || !OsConstants.S_ISREG(st.st_mode)) {
-                throw new IOException("目标不是普通文件，已拒绝写入");
+                throw new IOException(I18n.t(S.cfg_err_not_regular));
             }
         } catch (ErrnoException e) {
             if (e.errno != OsConstants.ENOENT) throw new IOException(e.getMessage(), e);
         }
-        if (!target.getCanonicalPath().startsWith(canonRoot + "/")) throw new IOException("路径超出实例目录范围");
+        if (!target.getCanonicalPath().startsWith(canonRoot + "/")) throw new IOException(I18n.t(S.cfg_err_outside_root));
         return target;
     }
 
@@ -528,9 +534,9 @@ public final class ConfigEditorActivity extends Activity {
             int n;
             while ((n = in.read(buf)) > 0) {
                 for (int i = 0; i < n; i++) {
-                    if (buf[i] == 0) throw new IOException("检测到二进制文件，暂不支持在此编辑");
+                    if (buf[i] == 0) throw new IOException(I18n.t(S.cfg_err_binary));
                 }
-                if (out.size() + n > MAX_FILE_BYTES) throw new IOException("文件超过 512 KB，暂不支持在此编辑");
+                if (out.size() + n > MAX_FILE_BYTES) throw new IOException(I18n.t(S.cfg_err_too_large));
                 out.write(buf, 0, n);
             }
         }
@@ -549,7 +555,7 @@ public final class ConfigEditorActivity extends Activity {
                 fos.getFD().sync();
             }
             try { Os.chmod(tmp.getPath(), mode); } catch (Throwable ignored) {}
-            if (!tmp.renameTo(target)) throw new IOException("替换目标文件失败");
+            if (!tmp.renameTo(target)) throw new IOException(I18n.t(S.cfg_err_replace));
         } finally {
             if (tmp.exists()) tmp.delete();
         }

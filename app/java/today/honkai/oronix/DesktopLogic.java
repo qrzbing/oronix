@@ -42,7 +42,8 @@ final class DesktopLogic {
         "ORONIX_NO_SANDBOX",
     };
 
-    static final String DEFAULT_LANG = "C.UTF-8";
+    static final String DEFAULT_LANG = "en_US.UTF-8";
+    static final String FALLBACK_LANG = "C.UTF-8";
     static final String DEFAULT_USERNAME = "user";
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
     private static final Pattern LANG_VALUE = Pattern.compile("^[A-Za-z][A-Za-z0-9._@-]{0,63}$");
@@ -370,6 +371,18 @@ final class DesktopLogic {
     static String buildLocaleProfile(String lang) {
         String clean = sanitizeLang(lang);
         return clean.isEmpty() ? "" : ("export LANG=" + shQuote(clean) + "\n");
+    }
+
+    /** Default guest locale profile: uses en_US.UTF-8 when glibcLocales is present, else falls back to C.UTF-8. */
+    static String buildDefaultLocaleProfile(String runtimeState) {
+        String rt = (runtimeState != null && !runtimeState.isEmpty())
+            ? runtimeState : "/root/.local/state/oronix/runtime";
+        return "if [ -n \"${LOCALE_ARCHIVE:-}\" ] || [ -r /root/.nix-profile/lib/locale/locale-archive ] || [ -r "
+            + shQuote(rt + "/lib/locale/locale-archive") + " ]; then\n"
+            + "  export LANG=" + shQuote(DEFAULT_LANG) + "\n"
+            + "else\n"
+            + "  export LANG=" + shQuote(FALLBACK_LANG) + "\n"
+            + "fi\n";
     }
 
     /** Validates an IANA timezone ID (e.g. Asia/Shanghai, UTC, Etc/GMT+8) against path traversal. */
@@ -937,13 +950,13 @@ final class DesktopLogic {
         int lw = Math.max(1, (int) (((long) physW * 120L + s / 2) / s));
         int lh = Math.max(1, (int) (((long) physH * 120L + s / 2) / s));
         if (ORIENT_LANDSCAPE.equals(orient)) {
-            return "≈ " + Math.max(lw, lh) + "×" + Math.min(lw, lh) + "（横屏，未扣系统栏）";
+            return I18n.t(S.desktop_preview_landscape, Math.max(lw, lh), Math.min(lw, lh));
         }
         if (ORIENT_PORTRAIT.equals(orient)) {
-            return "≈ " + Math.min(lw, lh) + "×" + Math.max(lw, lh) + "（竖屏，未扣系统栏）";
+            return I18n.t(S.desktop_preview_portrait, Math.min(lw, lh), Math.max(lw, lh));
         }
         int shortSide = Math.min(lw, lh), longSide = Math.max(lw, lh);
-        return "≈ 竖屏 " + shortSide + "×" + longSide + " / 横屏 " + longSide + "×" + shortSide + "（未扣系统栏）";
+        return I18n.t(S.desktop_preview_both, shortSide, longSide, longSide, shortSide);
     }
 
     static boolean containsNonAscii(CharSequence s) {
@@ -1098,21 +1111,36 @@ final class DesktopLogic {
         return sb.toString();
     }
 
-    static String validateBindPair(String hostRaw, String guestRaw) {
+    static final class BindValidationError {
+        final boolean hostField;
+        final String message;
+
+        BindValidationError(boolean hostField, String message) {
+            this.hostField = hostField;
+            this.message = message;
+        }
+    }
+
+    static BindValidationError validateBindPairDetailed(String hostRaw, String guestRaw) {
         String host = hostRaw != null ? hostRaw.trim() : "";
         String guest = guestRaw != null ? guestRaw.trim() : "";
-        if (host.isEmpty()) return "请输入宿主机路径";
-        if (!host.startsWith("/")) return "宿主机路径必须以 / 开头";
+        if (host.isEmpty()) return new BindValidationError(true, I18n.t(S.desktop_bind_err_host_empty));
+        if (!host.startsWith("/")) return new BindValidationError(true, I18n.t(S.desktop_bind_err_host_abs));
         if (host.indexOf(':') >= 0 || host.indexOf('\n') >= 0 || host.indexOf('\r') >= 0 || host.indexOf('\0') >= 0) {
-            return "宿主机路径不能包含冒号或换行";
+            return new BindValidationError(true, I18n.t(S.desktop_bind_err_host_chars));
         }
-        if (guest.isEmpty()) return "请输入容器路径";
-        if (!guest.startsWith("/")) return "容器路径必须以 / 开头";
-        if ("/".equals(stripTrailingSlash(guest))) return "容器路径不能为根目录 /";
+        if (guest.isEmpty()) return new BindValidationError(false, I18n.t(S.desktop_bind_err_guest_empty));
+        if (!guest.startsWith("/")) return new BindValidationError(false, I18n.t(S.desktop_bind_err_guest_abs));
+        if ("/".equals(stripTrailingSlash(guest))) return new BindValidationError(false, I18n.t(S.desktop_bind_err_guest_root));
         if (guest.indexOf(':') >= 0 || guest.indexOf('\n') >= 0 || guest.indexOf('\r') >= 0 || guest.indexOf('\0') >= 0) {
-            return "容器路径不能包含冒号或换行";
+            return new BindValidationError(false, I18n.t(S.desktop_bind_err_guest_chars));
         }
         return null;
+    }
+
+    static String validateBindPair(String hostRaw, String guestRaw) {
+        BindValidationError err = validateBindPairDetailed(hostRaw, guestRaw);
+        return err != null ? err.message : null;
     }
 
     static boolean containsBind(java.util.List<BindEntry> entries, String host, String guest) {
@@ -1448,30 +1476,31 @@ final class DesktopLogic {
     }
 
     static String formatBannerRunningLabel(int runningInstances, int totalActiveItems) {
-        if (totalActiveItems > 0) return totalActiveItems + " 个运行中";
-        if (runningInstances > 0) return runningInstances + " 个实例";
+        if (totalActiveItems > 0) return I18n.p(S.common_running_item_one, S.common_running_item_other, totalActiveItems);
+        if (runningInstances > 0) return I18n.p(S.common_instance_one, S.common_instance_other, runningInstances);
         return "";
     }
 
     static String formatInstanceChipLabel(int activeItems, boolean showZeroCount) {
-        if (activeItems > 0) return activeItems + " 个运行中";
-        return showZeroCount ? "0 个运行中" : "已就绪";
+        if (activeItems > 0) return I18n.p(S.common_running_item_one, S.common_running_item_other, activeItems);
+        return showZeroCount ? I18n.p(S.common_running_item_one, S.common_running_item_other, 0) : I18n.t(S.common_ready);
     }
 
     static String formatConnectionStatusSubtitle(int runningInstances, int windowCount,
                                                  int terminalCount, int backgroundAppCount) {
-        if (runningInstances <= 0) return "空闲（无运行中实例）";
+        if (runningInstances <= 0) return I18n.t(S.desktop_status_idle);
         StringBuilder sb = new StringBuilder();
-        sb.append("运行中 · ").append(runningInstances).append(" 个实例");
+        sb.append(I18n.t(S.common_running)).append(" · ")
+            .append(I18n.p(S.common_instance_one, S.common_instance_other, runningInstances));
         int w = Math.max(0, windowCount);
         int t = Math.max(0, terminalCount);
         int b = Math.max(0, backgroundAppCount);
         if (w == 0 && t == 0 && b == 0) {
-            sb.append(" · 0 个运行中");
+            sb.append(" · ").append(I18n.p(S.common_running_item_one, S.common_running_item_other, 0));
         } else {
-            if (w > 0) sb.append(" · ").append(w).append(" 个窗口");
-            if (t > 0) sb.append(" · ").append(t).append(" 个终端");
-            if (b > 0) sb.append(" · ").append(b).append(" 个后台进程");
+            if (w > 0) sb.append(" · ").append(I18n.p(S.common_window_one, S.common_window_other, w));
+            if (t > 0) sb.append(" · ").append(I18n.p(S.common_terminal_one, S.common_terminal_other, t));
+            if (b > 0) sb.append(" · ").append(I18n.p(S.common_bg_proc_one, S.common_bg_proc_other, b));
         }
         return sb.toString();
     }

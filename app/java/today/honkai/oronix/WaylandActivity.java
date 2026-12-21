@@ -1190,7 +1190,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         bg.setColor(active ? 0xE62563EB : (autoDisabled ? 0xCC1C1F26 : 0x991C1F26));
         bg.setStroke(dp(1), active ? 0x99FFFFFF : (autoDisabled ? 0x80FFFFFF : 0x4DFFFFFF));
         kbdBtn.setAlpha(active ? 0.96f : (autoDisabled ? 0.86f : 0.72f));
-        kbdBtn.setContentDescription(active ? "隐藏软键盘" : "打开软键盘");
+        kbdBtn.setContentDescription(I18n.t(active ? S.wayland_ime_hide : S.wayland_ime_show));
         if (root != null) root.post(() -> clampKbdButton(false));
     }
 
@@ -1287,7 +1287,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         }
         if (skippedNonAscii && !manualNonAsciiWarned) {
             manualNonAsciiWarned = true;
-            Toast.makeText(this, "当前窗口不支持中文输入，请复制后粘贴", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.wayland_ime_non_ascii_hint), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1583,7 +1583,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
                 WaylandServer.requestClose(winId);
             } else {
                 lastBackCloseMs = now;
-                Toast.makeText(this, "再返回一次关闭窗口", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.wayland_double_back_close), Toast.LENGTH_SHORT).show();
             }
             return;
         }

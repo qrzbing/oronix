@@ -1,0 +1,52 @@
+package today.honkai.oronix;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.content.res.Configuration;
+import android.os.LocaleList;
+import java.util.Locale;
+
+/** Android lifecycle bridge for {@link I18n}. */
+final class I18nAndroid {
+    private I18nAndroid() {}
+
+    static void init(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        AssetManager am = app.getAssets();
+        String saved = Distro.getAppLang(app);
+        Locale sys = systemLocale(app.getResources().getConfiguration());
+        I18n.init(name -> am.open("i18n/" + name), saved, sys);
+    }
+
+    static boolean setAppLang(Context ctx, String tag) {
+        Context app = ctx.getApplicationContext();
+        String norm = I18n.normalizeConfiguredTag(tag);
+        Distro.setAppLang(app, norm);
+        Locale sys = systemLocale(app.getResources().getConfiguration());
+        boolean changed = I18n.setLanguage(norm, sys);
+        if (changed) onEffectiveLanguageChanged(app);
+        return changed;
+    }
+
+    static void onSystemConfigChanged(Context ctx, Configuration newConfig) {
+        Context app = ctx.getApplicationContext();
+        if (I18n.onSystemLocaleChanged(systemLocale(newConfig))) {
+            onEffectiveLanguageChanged(app);
+        }
+    }
+
+    private static void onEffectiveLanguageChanged(Context app) {
+        AppCatalog.invalidateAll();
+        LinuxService.refreshLocale(app);
+        WaylandServer.refreshNotificationChannel(app);
+        PortalBridge.refreshNotificationChannel(app);
+    }
+
+    static Locale systemLocale(Configuration cfg) {
+        if (cfg != null) {
+            LocaleList list = cfg.getLocales();
+            if (list != null && !list.isEmpty()) return list.get(0);
+        }
+        return Locale.getDefault();
+    }
+}

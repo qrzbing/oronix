@@ -2,6 +2,7 @@ package today.honkai.oronix;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
@@ -22,6 +23,7 @@ public final class LogActivity extends Activity {
     private static final int REQ_EXPORT = 401;
 
     private UiKit.Palette p;
+    private int i18nVer;
     private String instanceId;
     private String instanceName;
     private int activeCat = AppLogStore.CAT_APP;
@@ -35,11 +37,12 @@ public final class LogActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        i18nVer = I18n.version();
         p = UiKit.applyThemeAndBars(this);
         instanceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : "";
         activeCat = getIntent() != null ? getIntent().getIntExtra(EXTRA_CATEGORY, AppLogStore.CAT_APP) : AppLogStore.CAT_APP;
         Instance inst = InstanceStore.find(this, instanceId);
-        instanceName = inst != null ? inst.name : "全部实例";
+        instanceName = inst != null ? inst.name : I18n.t(S.log_all_instances);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -49,14 +52,14 @@ public final class LogActivity extends Activity {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 4));
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, "返回");
+        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
         back.setOnClickListener(v -> finish());
         topBar.addView(back);
         topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-        ImageView refresh = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, "刷新");
+        ImageView refresh = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, I18n.t(S.common_refresh));
         refresh.setOnClickListener(v -> refreshLogs());
         topBar.addView(refresh);
-        ImageView export = UiKit.iconButton(this, p, R.drawable.ic_download, p.textPrimary, "导出");
+        ImageView export = UiKit.iconButton(this, p, R.drawable.ic_download, p.textPrimary, I18n.t(S.common_export));
         export.setOnClickListener(v -> exportLogs());
         topBar.addView(export, UiKit.lpWrap(this, 4, 0, 0, 0));
         root.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -65,7 +68,7 @@ public final class LogActivity extends Activity {
         scroll.setFillViewport(true);
         LinearLayout col = UiKit.centeredColumn(this, true);
 
-        TextView title = UiKit.text(this, "日志", 28f, p.textPrimary, UiKit.SANS_BOLD);
+        TextView title = UiKit.text(this, I18n.t(S.log_title), 28f, p.textPrimary, UiKit.SANS_BOLD);
         title.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 8), 0, UiKit.dp(this, 2));
         col.addView(title);
 
@@ -75,7 +78,7 @@ public final class LogActivity extends Activity {
 
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
-        String[] labels = { "应用", "Wayland", "事件" };
+        String[] labels = { I18n.t(S.log_tab_app), "Wayland", I18n.t(S.log_tab_event) };
         for (int i = 0; i < 3; i++) {
             int idx = i;
             TextView tv = UiKit.text(this, labels[i], 14.5f, p.textSecondary, UiKit.SANS_MED);
@@ -91,7 +94,7 @@ public final class LogActivity extends Activity {
         }
         col.addView(tabs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        hintView = UiKit.text(this, "最新在前", 12.5f, p.textTertiary, UiKit.SANS);
+        hintView = UiKit.text(this, I18n.t(S.log_hint_newest), 12.5f, p.textTertiary, UiKit.SANS);
         hintView.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 16), 0, UiKit.dp(this, 10));
         col.addView(hintView);
 
@@ -116,8 +119,18 @@ public final class LogActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
+            recreate();
+            return;
+        }
         AppLogStore.addListener(logListener);
         refreshLogs();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) recreate();
     }
 
     @Override
@@ -136,7 +149,7 @@ public final class LogActivity extends Activity {
                 ? UiKit.roundRect(this, p.surface, 15f)
                 : UiKit.roundRectStroke(this, p.bg, p.stroke, 1f, 15f));
         }
-        hintView.setText(idx == AppLogStore.CAT_WAYLAND ? "本进程 logcat · 最新在前" : "本次运行记录 · 最新在前");
+        hintView.setText(I18n.t(idx == AppLogStore.CAT_WAYLAND ? S.log_hint_wayland : S.log_hint_session));
         refreshLogs();
     }
 
@@ -156,7 +169,7 @@ public final class LogActivity extends Activity {
 
     private void showLogText(String txt) {
         if (txt == null || txt.isEmpty()) {
-            logView.setText("暂无日志。");
+            logView.setText(I18n.t(S.log_empty));
             logView.setTextColor(p.textTertiary);
         } else {
             logView.setText(txt);
@@ -174,7 +187,7 @@ public final class LogActivity extends Activity {
         try {
             startActivityForResult(i, REQ_EXPORT);
         } catch (Throwable t) {
-            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.log_err_picker), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -186,9 +199,9 @@ public final class LogActivity extends Activity {
             String content = AppLogStore.format(instanceId, activeCat, false);
             try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                 if (os != null) os.write(content.getBytes(StandardCharsets.UTF_8));
-                Toast.makeText(this, "日志已导出", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.log_exported), Toast.LENGTH_SHORT).show();
             } catch (Throwable t) {
-                Toast.makeText(this, "导出失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, I18n.t(S.log_err_export, t.getMessage()), Toast.LENGTH_SHORT).show();
             }
         }
     }

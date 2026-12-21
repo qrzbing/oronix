@@ -4,7 +4,7 @@ English | [简体中文](README_zh.md) | [Sponsor (Afdian)](https://afdian.com/a
 
 Oronix is an Android application (`today.honkai.oronix`, `arm64-v8a`) for running unmodified Linux CLI and GUI applications (Wayland and rootless X11) on non-rooted Android devices without Termux, `proot`/`ptrace`, or a virtual machine.
 
-It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a built-in Wayland compositor with audio/portal/Xwayland bridges, and a multi-instance Nix environment. The APK is built without Gradle (~1.1 MB) and ships with no bundled third-party GPU drivers.
+It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a built-in Wayland compositor with audio/portal/Xwayland bridges, and a multi-instance Nix environment. The APK is built without Gradle (~1.0 MB) and ships with no bundled third-party GPU drivers.
 
 ---
 
@@ -15,8 +15,11 @@ It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a 
   - Uses selective `seccomp-bpf` (`SECCOMP_RET_TRAP` / `SIGSYS`): hot-path syscalls (`read`, `write`, `mmap`, `futex`, `pipe`, `epoll`, `fork`, `pthread_create`, etc.) pass straight through to the host Linux kernel. Only path virtualization, `exec`, credential emulation, and Android sandbox compatibility syscalls are rewritten in-process.
   - Supports bind mounts (`-b`, up to 16), virtual credentials (default `fake-root` or per-instance non-root user), user-space SysV `shm*`/`sem*`, and Android SELinux/Zygote workarounds.
 - **Multi-instance Nix environment**
-  - Bootstraps from a minimal Alpine 3.21.3 rootfs (with Nix 2.23.3), then builds a per-instance glibc runtime base from `/etc/oronix/flake/flake.nix` (`dbus`, `xwayland`, `xwayland-satellite`, `fontconfig`, `glibcLocales`, `tzdata`, `alsa-pulse-plugin`, `nix-ld` + common shared libraries, Mesa/Zink), with automatic Android host timezone sync.
+  - Bootstraps from a minimal Alpine 3.21.3 rootfs (with Nix 2.23.3), then builds a per-instance glibc runtime base from `/etc/oronix/flake/flake.nix` (`dbus`, `xwayland`, `xwayland-satellite`, `fontconfig`, `glibcLocales`, `tzdata`, `alsa-pulse-plugin`, `nix-ld` + common shared libraries, Mesa/Zink), with `en_US.UTF-8` default guest locale (falling back to `C.UTF-8` during bootstrap) and automatic Android host timezone sync.
   - All instances share a single `/nix` store while keeping isolated profiles (`/nix/var/nix/profiles/oronix/<id>/profile`) and GC roots (`/nix/var/nix/gcroots/oronix/<id>/`).
+- **Internationalization (i18n)**
+  - Ships with English and Simplified Chinese and supports in-app manual language switching (**Settings → App Language**, plus Follow System).
+  - Translations live as JSON files in [app/i18n/](app/i18n/) and compile at build time into DEFLATE-compressed, line-indexed asset tables (~20 KB per language, zero `classes.dex` / `resources.arsc` growth). See [app/i18n/README.md](app/i18n/README.md) to contribute a new language via a single-file PR.
 - **Nix package store & app launcher**
   - Graphical package browser supporting `nixos-unstable` (pinned to a single rev, updated manually) and custom Flake/NUR sources, with mirror presets (NJU, CERNET, TUNA, BFSU, USTC, Official, or custom) and extra substituters (Attic / Cachix).
   - Performs `nix build --dry-run` cache checks and installs with `--max-jobs 0` (zero local compilation) by default, with explicit opt-in for unfree packages or local builds, plus per-source and per-package version rollback.
@@ -67,9 +70,11 @@ LinuxService (foregroundServiceType="specialUse")
 | [lkernel_sysv.c](lkernel_sysv.c) | User-space SysV `shm*` / `sem*` IPC emulation |
 | [app/jni/](app/jni/) | Android native bridges: `ptybridge.c`, `pabridge.c`, Wayland compositor (`wlbridge.c`, `wl_shell.c`, `wl_seat.c`, `wl_dispatch.c`, `wl_jni.c`), GPU presenter (`wlgpu.c`), `zinkkopper.c` preload shim, and minimal `hwstub.c` (`libhardware.so` stub) |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android app layer (pure Java 11, no AndroidX/Compose): instance management, Nix store & sources, mirrors & Turnip manager, Wayland/X11/Portal/Audio/Terminal services |
+| [app/i18n/](app/i18n/) | Human-readable JSON translations (`en.json`, `zh-CN.json`, and contributor guide [app/i18n/README.md](app/i18n/README.md)) |
+| [tools/I18nCompiler.java](tools/I18nCompiler.java) | Zero-dependency JDK 11 compiler validating translations and emitting `S.java` + compressed `assets/i18n/` tables |
 | [app/assets/nix/](app/assets/nix/) | Per-instance Nix graphics base template (`flake.nix` and locked `flake.lock` for `aarch64-linux` / `x86_64-linux`) |
 | [app/assets/term/](app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
-| [app/test/](app/test/) | Host-side pure Java unit tests (`DesktopLogic`, `DbusCodec`, `DndLogic`, `MirrorLogic`, `NixStoreLogic`) |
+| [app/test/](app/test/) | Host-side pure Java unit tests (`I18n`, `DesktopLogic`, `DbusCodec`, `DndLogic`, `MirrorLogic`, `NixStoreLogic`, `SshKeyLogic`, `TemplateLogic`) |
 | [test.sh](test.sh) | `x86_64` glibc host regression suite for `lkernel` |
 | [Makefile](Makefile) | Gradle-free build for host `lkernel`, tests, `arm64-v8a` native `.so` libraries, and APK packaging/signing |
 
@@ -172,13 +177,16 @@ Example:
 [Makefile](Makefile) auto-detects SDK and JDK paths under `/nix/store` when present; on other Linux distributions, pass them via environment variables:
 
 ```bash
-# 1. Build host lkernel and run regression + Java unit tests
+# 1. Validate & compile i18n translation tables (requires JDK 11+ only)
+make i18n
+
+# 2. Build host lkernel and run regression + Java unit tests
 make test
 
-# 2. Build arm64-v8a Android native binaries (build/jni/arm64-v8a/*.so)
+# 3. Build arm64-v8a Android native binaries (build/jni/arm64-v8a/*.so)
 make android-bins
 
-# 3. Build and sign APK (output: build/oronix.apk)
+# 4. Build and sign APK (output: build/oronix.apk)
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
   JAVA_HOME=/path/to/jdk-21 \
@@ -190,10 +198,10 @@ make apk \
 #   (or KEYSTORE=... KEY_ALIAS=... KEYSTORE_PASS=... KEY_PASS=...)
 #   If omitted, reads ./keystore.properties if present, else generates ~/.android/debug.keystore.
 
-# 4. Install on device
+# 5. Install on device
 adb install -r build/oronix.apk
 
-# 5. Clean build artifacts
+# 6. Clean build artifacts
 make clean
 ```
 
@@ -225,6 +233,12 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 - **Audio & Portal**: PulseAudio bridge supports playback only (no recording). `OpenURI` supports URI schemes (`http`/`https`/`mailto`/`tel`) only; `FileChooser` uses read-only snapshots for opening files and writes back on close/move for saving.
 - **Nix & packaging**: `*-fhs` / `*-fhsenv` packages cannot use `bubblewrap`/`CLONE_NEWUSER` (the store warns and offers non-FHS equivalents when indexed). Manual indirect GC roots (e.g. `nix build -o /root/result`) are not protected across instances sharing `/nix`.
 - **Testing**: `test.sh` currently targets `x86_64` glibc hosts only.
+
+---
+
+## Translations
+
+Community translations are welcome! Adding a new language only requires adding one JSON file under [app/i18n/](app/i18n/) (no Java or Android Manifest changes needed) and verifying with `make i18n`. See [app/i18n/README.md](app/i18n/README.md) for instructions.
 
 ---
 

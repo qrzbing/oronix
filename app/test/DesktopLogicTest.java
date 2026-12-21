@@ -292,6 +292,9 @@ public final class DesktopLogicTest {
             "rejects unsafe lang values");
         check(DesktopLogic.buildLocaleProfile("zh_CN.UTF-8").equals("export LANG='zh_CN.UTF-8'\n"), "locale profile");
         check(DesktopLogic.buildLocaleProfile("bad;cmd").isEmpty(), "invalid locale profile empty");
+        String defLoc = DesktopLogic.buildDefaultLocaleProfile("/root/.local/state/oronix/runtime");
+        check(defLoc.contains("export LANG='en_US.UTF-8'") && defLoc.contains("export LANG='C.UTF-8'")
+            && defLoc.contains("locale-archive"), "default locale profile uses en_US.UTF-8 with C.UTF-8 fallback");
         String msScript = DesktopLogic.buildLaunchScript("mscore", "mscore", "MuseScore4",
             "org.musescore.MuseScore.desktop", "", true, true, true, "", "");
         check(msScript.contains("MU_QT_QPA_PLATFORM=\"${MU_QT_QPA_PLATFORM:-wayland;xcb}\""),
@@ -725,7 +728,8 @@ public final class DesktopLogicTest {
         check(DesktopLogic.canForceKillWindow(false, 7777, 0, 1000, prot),
             "unlinked native Wayland window with safe pid allowed");
 
-        /* 23. Unified active count and UI labels */
+        /* 23. Unified active count and UI labels (tested in both zh-CN and en) */
+        I18n.initFromDirectory(new java.io.File("build/i18n-assets/i18n"), "zh-CN", Locale.SIMPLIFIED_CHINESE);
         check(DesktopLogic.countActiveItems(2, 1, 3) == 6, "sum active items");
         check(DesktopLogic.countActiveItems(-1, 0, 2) == 2, "negative clamped to 0");
         check("5 个运行中".equals(DesktopLogic.formatBannerRunningLabel(2, 5)), "banner with active items");
@@ -740,6 +744,12 @@ public final class DesktopLogicTest {
             "conn status running zero items");
         check("运行中 · 2 个实例 · 3 个窗口 · 1 个终端 · 2 个后台进程".equals(
             DesktopLogic.formatConnectionStatusSubtitle(2, 3, 1, 2)), "conn status itemized");
+
+        I18n.setLanguage("en", Locale.US);
+        check("Running · 1 instance · 0 running".equals(DesktopLogic.formatConnectionStatusSubtitle(1, 0, 0, 0)),
+            "en conn status singular");
+        check("Running · 2 instances · 3 windows · 1 terminal · 2 background processes".equals(
+            DesktopLogic.formatConnectionStatusSubtitle(2, 3, 1, 2)), "en conn status itemized");
 
         /* 24. Structured bind mounts, proxy spec, and VK_DRIVER_FILES validation */
         java.util.List<DesktopLogic.BindEntry> binds = DesktopLogic.parseBindEntries(

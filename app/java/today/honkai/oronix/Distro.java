@@ -53,6 +53,7 @@ final class Distro {
     static final String KEY_PROXY = "proxy";
     static final String KEY_BINDS = "binds";
     static final String KEY_LANG = "lang";
+    static final String KEY_APP_LANG = "app_lang";
     static final String KEY_VK_ICD = "vk_icd";
     static final String KEY_ZINK = "zink";
     static final String KEY_THEME = "theme";
@@ -227,9 +228,13 @@ final class Distro {
         return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    static String getMirror(Context ctx) { return prefs(ctx).getString(KEY_MIRROR, MIRROR_TUNA); }
+    static String defaultMirrorId() {
+        return I18n.isChinese() ? MIRROR_TUNA : MirrorLogic.ID_OFFICIAL;
+    }
+    static String getMirror(Context ctx) { return prefs(ctx).getString(KEY_MIRROR, defaultMirrorId()); }
     static String getProxy(Context ctx) { return prefs(ctx).getString(KEY_PROXY, "").trim(); }
     static String getLang(Context ctx) { return DesktopLogic.sanitizeLang(prefs(ctx).getString(KEY_LANG, "")); }
+    static String getAppLang(Context ctx) { return I18n.normalizeConfiguredTag(prefs(ctx).getString(KEY_APP_LANG, "")); }
     static String getVkIcd(Context ctx) { return prefs(ctx).getString(KEY_VK_ICD, "").trim(); }
     static boolean isZinkEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_ZINK, true); }
     static String getTheme(Context ctx) { return prefs(ctx).getString(KEY_THEME, THEME_SYSTEM); }
@@ -265,6 +270,7 @@ final class Distro {
     static void setProxy(Context ctx, String v) { prefs(ctx).edit().putString(KEY_PROXY, v != null ? v.trim() : "").apply(); }
     static void setBindsRaw(Context ctx, String v) { prefs(ctx).edit().putString(KEY_BINDS, v != null ? v : "").apply(); }
     static void setLang(Context ctx, String v) { prefs(ctx).edit().putString(KEY_LANG, DesktopLogic.sanitizeLang(v)).apply(); }
+    static void setAppLang(Context ctx, String v) { prefs(ctx).edit().putString(KEY_APP_LANG, I18n.normalizeConfiguredTag(v)).apply(); }
     static void setVkIcd(Context ctx, String v) { prefs(ctx).edit().putString(KEY_VK_ICD, v != null ? v.trim() : "").apply(); }
     static void setZinkEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_ZINK, v).apply(); }
     static void setTheme(Context ctx, String v) { prefs(ctx).edit().putString(KEY_THEME, v).apply(); }
@@ -325,7 +331,7 @@ final class Distro {
             } catch (Throwable ignored) {}
             try {
                 act.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                Toast.makeText(act, "请在列表中找到 Oronix 并开启「全部文件访问权限」", Toast.LENGTH_LONG).show();
+                Toast.makeText(act, I18n.t(S.distro_storage_perm_hint), Toast.LENGTH_LONG).show();
                 return;
             } catch (Throwable ignored) {}
         } else if (!hasAllFilesAccess(act)) {
@@ -339,7 +345,7 @@ final class Distro {
             act.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:" + pkg)));
         } catch (Throwable t) {
-            Toast.makeText(act, "无法打开系统设置，请手动在系统设置中授予全部文件访问权限", Toast.LENGTH_LONG).show();
+            Toast.makeText(act, I18n.t(S.distro_storage_perm_open_failed), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -491,7 +497,7 @@ final class Distro {
             }
             return sb.toString();
         }
-        return b + " 个内置源 · " + n + " 个自定义源";
+        return I18n.t(S.distro_sources_summary, b, n);
     }
 
     static boolean hasEnabledExtraCache(Context ctx) {
@@ -552,40 +558,48 @@ final class Distro {
     }
 
     static String mirrorLabel(Context ctx) {
-        return activeMirror(ctx).name;
+        return MirrorLogic.displayName(activeMirror(ctx));
+    }
+
+    static String appLangLabel(Context ctx) {
+        String cfg = getAppLang(ctx);
+        I18n.LangInfo cur = I18n.findLanguage(I18n.effectiveTag());
+        String curName = cur != null ? cur.nativeName : I18n.effectiveTag();
+        return cfg.isEmpty() ? I18n.t(S.settings_app_lang_system_summary, curName) : curName;
     }
 
     static String themeLabel(String t) {
-        if (THEME_LIGHT.equals(t)) return "浅色";
-        if (THEME_DARK.equals(t)) return "深色";
-        return "跟随系统";
+        if (THEME_LIGHT.equals(t)) return I18n.t(S.distro_theme_light);
+        if (THEME_DARK.equals(t)) return I18n.t(S.distro_theme_dark);
+        return I18n.t(S.common_follow_system);
     }
 
     static String statusBarModeLabel(String mode) {
         String m = DesktopLogic.normalizeStatusBarMode(mode);
-        if (DesktopLogic.STATUS_BAR_SHOW.equals(m)) return "始终显示";
-        if (DesktopLogic.STATUS_BAR_HIDE.equals(m)) return "始终隐藏";
-        return "仅横屏隐藏";
+        if (DesktopLogic.STATUS_BAR_SHOW.equals(m)) return I18n.t(S.distro_status_bar_show);
+        if (DesktopLogic.STATUS_BAR_HIDE.equals(m)) return I18n.t(S.distro_status_bar_hide);
+        return I18n.t(S.distro_status_bar_landscape);
     }
 
     static String cutoutMaxDpLabel(int dp) {
         int v = DesktopLogic.normalizeCutoutMaxDp(dp);
-        if (v == DesktopLogic.CUTOUT_IGNORE_ALL) return "始终铺满";
-        if (v == 0) return "始终避让";
-        return "≤ " + v + " dp 铺满";
+        if (v == DesktopLogic.CUTOUT_IGNORE_ALL) return I18n.t(S.distro_cutout_ignore_all);
+        if (v == 0) return I18n.t(S.distro_cutout_avoid);
+        return I18n.t(S.distro_cutout_max_dp, v);
     }
 
     static String imeModeLabel(String mode) {
-        return DesktopLogic.isImeOverlay(DesktopLogic.normalizeImeMode(mode)) ? "悬浮覆盖" : "压缩窗口";
+        return DesktopLogic.isImeOverlay(DesktopLogic.normalizeImeMode(mode))
+            ? I18n.t(S.distro_ime_overlay) : I18n.t(S.distro_ime_resize);
     }
 
     static String backModeLabel(String mode) {
         String m = DesktopLogic.normalizeBackMode(mode);
-        if (DesktopLogic.BACK_MODE_NAV_BACK.equals(m)) return "页面后退 (XF86Back)";
-        if (DesktopLogic.BACK_MODE_BACKGROUND.equals(m)) return "退回后台";
-        if (DesktopLogic.BACK_MODE_DOUBLE_CLOSE.equals(m)) return "双击关闭窗口";
-        if (DesktopLogic.BACK_MODE_IGNORE.equals(m)) return "仅关菜单 / 忽略";
-        return "发送 Esc";
+        if (DesktopLogic.BACK_MODE_NAV_BACK.equals(m)) return I18n.t(S.distro_back_nav_back);
+        if (DesktopLogic.BACK_MODE_BACKGROUND.equals(m)) return I18n.t(S.distro_back_background);
+        if (DesktopLogic.BACK_MODE_DOUBLE_CLOSE.equals(m)) return I18n.t(S.distro_back_double_close);
+        if (DesktopLogic.BACK_MODE_IGNORE.equals(m)) return I18n.t(S.distro_back_ignore);
+        return I18n.t(S.distro_back_esc);
     }
 
     static String deviceAbi() {
@@ -710,10 +724,10 @@ final class Distro {
     }
 
     private static void importTurnipFile(InputStream in, File dst, boolean host) throws IOException {
-        if (in == null) throw new IOException("无法打开所选文件");
+        if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-            throw new IOException("无法创建目标目录: " + parent.getPath());
+            throw new IOException(I18n.t(S.distro_err_create_dir, parent.getPath()));
         }
         File tmp = new File(parent, dst.getName() + ".tmp");
         byte[] head = new byte[MirrorLogic.TURNIP_PROBE_BYTES];
@@ -727,7 +741,7 @@ final class Distro {
                 while ((n = in.read(buf)) > 0) {
                     total += n;
                     if (total > MirrorLogic.TURNIP_MAX_BYTES) {
-                        throw new IOException("文件超过 64 MiB 上限，请确认选择的是 Turnip .so 或 .zip");
+                        throw new IOException(I18n.t(S.distro_err_turnip_too_large));
                     }
                     if (headLen < head.length) {
                         int take = Math.min(n, head.length - headLen);
@@ -737,7 +751,7 @@ final class Distro {
                     out.write(buf, 0, n);
                 }
             }
-            if (total == 0) throw new IOException("所选文件为空");
+            if (total == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
             String err = host
                 ? MirrorLogic.validateHostTurnipElf(head, headLen)
                 : MirrorLogic.validateGuestTurnipElf(head, headLen);
@@ -748,7 +762,7 @@ final class Distro {
             try {
                 Os.rename(tmp.getPath(), dst.getPath());
             } catch (ErrnoException e) {
-                throw new IOException("写入驱动失败: " + e.getMessage(), e);
+                throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
             }
             committed = true;
         } finally {
@@ -797,26 +811,26 @@ final class Distro {
             String chosen = MirrorLogic.chooseTurnipZipEntry(names, metaLib);
             ZipEntry soEntry = chosen != null ? zf.getEntry(chosen) : null;
             if (soEntry == null || soEntry.isDirectory()) {
-                throw new IOException("压缩包中未找到可用的 Vulkan 驱动 .so 文件");
+                throw new IOException(I18n.t(S.distro_err_zip_no_so));
             }
             try (InputStream in = zf.getInputStream(soEntry)) {
                 importTurnipFile(in, dst, host);
             }
             return metaName;
         } catch (ZipException e) {
-            throw new IOException("无效或损坏的 .zip 压缩包", e);
+            throw new IOException(I18n.t(S.distro_err_zip_invalid), e);
         }
     }
 
     private static File prepareTurnipDest(Context app, boolean host, Instance instOrNull) throws IOException {
         if (host && !"arm64-v8a".equals(deviceAbi())) {
-            throw new IOException("宿主 Turnip 仅支持 arm64-v8a 设备（当前：" + deviceAbi() + "）");
+            throw new IOException(I18n.t(S.distro_err_host_turnip_abi, deviceAbi()));
         }
         if (!host) ensureSharedNix(app);
         File dst = host ? hostTurnipFile(app) : (instOrNull != null ? instanceTurnipFile(instOrNull) : sharedTurnipFile(app));
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-            throw new IOException("无法创建目标目录: " + parent.getPath());
+            throw new IOException(I18n.t(S.distro_err_create_dir, parent.getPath()));
         }
         return dst;
     }
@@ -834,7 +848,7 @@ final class Distro {
     /** Imports either a raw .so or a Turnip .zip archive (auto-detected by magic bytes). */
     static void importTurnipStream(Context ctx, boolean host, Instance instOrNull,
                                    InputStream in, String fallbackLabel) throws IOException {
-        if (in == null) throw new IOException("无法打开所选文件");
+        if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         Context app = ctx.getApplicationContext();
         File dst = prepareTurnipDest(app, host, instOrNull);
         PushbackInputStream pb = new PushbackInputStream(in, 4);
@@ -845,7 +859,7 @@ final class Distro {
             if (r <= 0) break;
             got += r;
         }
-        if (got == 0) throw new IOException("所选文件为空");
+        if (got == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
         pb.unread(magic, 0, got);
         String label = fallbackLabel != null ? fallbackLabel.trim() : "";
         if (MirrorLogic.isZipHeader(magic, got)) {
@@ -858,7 +872,7 @@ final class Distro {
                     while ((n = pb.read(buf)) > 0) {
                         total += n;
                         if (total > MirrorLogic.TURNIP_MAX_BYTES) {
-                            throw new IOException("压缩包超过 64 MiB 上限");
+                            throw new IOException(I18n.t(S.distro_err_zip_too_large));
                         }
                         out.write(buf, 0, n);
                     }
@@ -905,10 +919,13 @@ final class Distro {
         if (sha.isEmpty()) return "";
         SharedPreferences sp = prefs(ctx);
         if (sha.equals(sp.getString(KEY_HOST_TURNIP_BLOCKED, ""))) {
-            return sp.getString(KEY_HOST_TURNIP_ERR, "加载失败，已熔断");
+            String raw = sp.getString(KEY_HOST_TURNIP_ERR, "");
+            if ("__CRASH__".equals(raw)) return I18n.t(S.distro_turnip_blocked_crash);
+            if ("__LOAD__".equals(raw)) return I18n.t(S.distro_turnip_load_failed);
+            return raw.isEmpty() ? I18n.t(S.distro_turnip_blocked_default) : raw;
         }
         if (sha.equals(sp.getString(KEY_HOST_TURNIP_PENDING, ""))) {
-            return "上次加载时发生崩溃，已自动熔断并回退";
+            return I18n.t(S.distro_turnip_blocked_crash);
         }
         return "";
     }
@@ -941,7 +958,7 @@ final class Distro {
             sp.edit()
                 .remove(KEY_HOST_TURNIP_PENDING)
                 .putString(KEY_HOST_TURNIP_BLOCKED, sha)
-                .putString(KEY_HOST_TURNIP_ERR, "上次加载时发生崩溃，已自动熔断并回退")
+                .putString(KEY_HOST_TURNIP_ERR, "__CRASH__")
                 .commit();
             return new HostTurnipAttempt(null, sha, true);
         }
@@ -958,7 +975,7 @@ final class Distro {
         if (loaded) {
             ed.remove(KEY_HOST_TURNIP_BLOCKED).remove(KEY_HOST_TURNIP_ERR);
         } else {
-            String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "加载或初始化失败";
+            String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "__LOAD__";
             ed.putString(KEY_HOST_TURNIP_BLOCKED, sha).putString(KEY_HOST_TURNIP_ERR, msg);
         }
         ed.commit();
@@ -1174,11 +1191,11 @@ final class Distro {
                     runner = i;
                 }
             }
-            if (runner == null) throw new IOException("未找到可用的 Nix 实例来执行垃圾回收");
-            if (listener != null) listener.onStage("正在清理闲置依赖...", 50);
+            if (runner == null) throw new IOException(I18n.t(S.distro_err_gc_no_instance));
+            if (listener != null) listener.onStage(I18n.t(S.distro_stage_gc_running), 50);
             runGuestCmd(ctx, runner.rootfsDir(), "", "nix-collect-garbage -d", listener, 50);
             NixStoreRepo.pruneOrphanedIndexes(ctx);
-            if (listener != null) listener.onStage("清理完成", 100);
+            if (listener != null) listener.onStage(I18n.t(S.distro_stage_gc_done), 100);
         }
     }
 
@@ -1234,7 +1251,7 @@ final class Distro {
 
     static void applyBundledFlakeTemplate(Context ctx, Instance inst) throws IOException {
         byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
-        if (assetBytes == null) throw new IOException("无法读取内置 flake.nix 模板");
+        if (assetBytes == null) throw new IOException(I18n.t(S.distro_err_read_flake));
         String assetSha = sha256Hex(assetBytes);
         File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
         flakeDir.mkdirs();
@@ -1286,7 +1303,7 @@ final class Distro {
         if (new File(rootfs, "usr/bin/brotli").exists()) return;
         CmdResult r = runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
             "apk update && apk add --no-cache brotli", 64 * 1024, cancel, null);
-        if (r.exitCode != 0) throw new IOException("安装 brotli 失败: " + NixStoreLogic.extractError(r.exitCode, r.output));
+        if (r.exitCode != 0) throw new IOException(I18n.t(S.distro_err_install_brotli, NixStoreLogic.extractError(r.exitCode, r.output)));
     }
 
     static boolean hasOpensshClient(Instance inst) {
@@ -1314,7 +1331,7 @@ final class Distro {
         CmdResult r = runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
             "apk update && apk add --no-cache openssh-client-default", 64 * 1024, null, onLine);
         if (r.exitCode != 0) {
-            throw new IOException("安装 OpenSSH 客户端失败: " + NixStoreLogic.extractError(r.exitCode, r.output));
+            throw new IOException(I18n.t(S.distro_err_install_openssh, NixStoreLogic.extractError(r.exitCode, r.output)));
         }
     }
 
@@ -1323,10 +1340,10 @@ final class Distro {
             ensureSharedNix(ctx);
             syncRuntimeConfig(ctx, inst);
             if (!new File(inst.rootfsDir(), "usr/bin/brotli").exists()) {
-                if (listener != null) listener.onStage("正在补装 brotli...", 95);
+                if (listener != null) listener.onStage(I18n.t(S.distro_stage_install_brotli), 95);
                 ensureBrotli(ctx, inst);
             }
-            if (listener != null) listener.onStage("正在安装 Nix 图形底座...", 96);
+            if (listener != null) listener.onStage(I18n.t(S.distro_stage_install_runtime), 96);
             runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
                 MirrorLogic.buildRuntimeInstallCmd(safeNixId(inst.id)), listener, 96);
             File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
@@ -1355,24 +1372,24 @@ final class Distro {
         if (!forceDownload && isValidGzipFile(dest)) return dest;
         if (!forceDownload && dest.exists()) dest.delete();
         String url = MirrorLogic.bootstrapDownloadUrl(activeMirror(ctx), deviceAbi());
-        if (url == null) throw new IOException("当前 CPU 架构不受支持: " + deviceAbi());
+        if (url == null) throw new IOException(I18n.t(S.distro_err_unsupported_abi, deviceAbi()));
         imagesDir(ctx).mkdirs();
         File part = new File(imagesDir(ctx), dest.getName() + ".part");
         Proxy proxy = parseProxy(getProxy(ctx));
-        listener.onStage("正在下载引导环境 [" + mirrorLabel(ctx) + "]...", 0);
+        listener.onStage(I18n.t(S.distro_stage_dl_bootstrap, mirrorLabel(ctx)), 0);
         try {
             downloadWithRedirects(ctx, url, part, proxy, null, (done, total) -> {
                 int pct = total > 0 ? (int) ((done * 58L) / total) : 0;
                 String msg = total > 0
-                    ? String.format(Locale.US, "下载中 %.1f / %.1f MB", done / 1048576.0, total / 1048576.0)
-                    : String.format(Locale.US, "下载中 %.1f MB", done / 1048576.0);
+                    ? I18n.t(S.distro_stage_dl_progress, done / 1048576.0, total / 1048576.0)
+                    : I18n.t(S.distro_stage_dl_progress_unknown, done / 1048576.0);
                 listener.onStage(msg, Math.min(58, pct));
             });
             if (!isValidGzipFile(part)) {
-                throw new IOException("下载的文件不是有效的 GZIP 压缩包（镜像站可能返回了错误页或校验页，请在「镜像源」切换其他镜像）");
+                throw new IOException(I18n.t(S.distro_err_invalid_gzip));
             }
             dest.delete();
-            if (!part.renameTo(dest)) throw new IOException("无法保存引导镜像缓存");
+            if (!part.renameTo(dest)) throw new IOException(I18n.t(S.distro_err_save_cache));
             return dest;
         } catch (IOException e) {
             part.delete();
@@ -1435,9 +1452,9 @@ final class Distro {
         try {
             installRuntimeBase(ctx, inst, listener);
         } catch (IOException e) {
-            throw new IOException("实例已创建，但图形底座安装失败，可在实例菜单点击「更新/修复图形底座」重试：\n" + e.getMessage(), e);
+            throw new IOException(I18n.t(S.distro_err_runtime_after_create, e.getMessage()), e);
         }
-        listener.onStage("创建完成", 100);
+        listener.onStage(I18n.t(S.distro_stage_create_done), 100);
         return inst;
     }
 
@@ -1445,7 +1462,7 @@ final class Distro {
         ensureSharedNix(ctx);
         File tar = ensureBootstrapTar(ctx, false, listener);
         File rootfs = inst.rootfsDir();
-        listener.onStage("正在清理旧文件...", 60);
+        listener.onStage(I18n.t(S.distro_stage_clean_old), 60);
         removeInstanceNixRoots(ctx, inst.id);
         deleteRecursive(rootfs);
         rootfs.mkdirs();
@@ -1461,19 +1478,19 @@ final class Distro {
         inst.cachedSizeBytes = -1;
         InstanceStore.upsert(ctx, inst);
         installRuntimeBase(ctx, inst, listener);
-        listener.onStage("重置完成", 100);
+        listener.onStage(I18n.t(S.distro_stage_reset_done), 100);
     }
 
     private static void extractInto(Context ctx, File tar, Instance inst, InstallListener listener) throws IOException {
         File rootfs = inst.rootfsDir();
-        listener.onStage("正在解压 " + inst.name + "...", 62);
+        listener.onStage(I18n.t(S.distro_stage_extracting_name, inst.name), 62);
         TarGzExtractor.extract(tar, rootfs, (done, total, files) -> {
             int pct = total > 0 ? 62 + (int) ((done * 28L) / total) : 76;
-            listener.onStage("解压中 (" + files + " 个文件)...", Math.min(90, pct));
+            listener.onStage(I18n.t(S.distro_stage_extracting_files, files), Math.min(90, pct));
         });
         try { Os.chmod(rootfs.getPath(), 0755); } catch (Throwable ignored) {}
 
-        listener.onStage("正在写入基础配置...", 91);
+        listener.onStage(I18n.t(S.distro_stage_write_config), 91);
         new File(rootfs, "dev/shm").mkdirs();
         new File(rootfs, "tmp").mkdirs();
         new File(rootfs, "root").mkdirs();
@@ -1488,7 +1505,7 @@ final class Distro {
         inst.shell = InstanceStore.detectShell(rootfs, "/bin/sh");
         syncRuntimeConfig(ctx, inst);
 
-        listener.onStage("正在安装 Nix 引导环境...", 94);
+        listener.onStage(I18n.t(S.distro_stage_install_nix_boot), 94);
         runGuestCmd(ctx, rootfs, inst.effectiveProxy(ctx),
             "apk update && apk add --no-cache nix ca-certificates bash git coreutils xz tar brotli openssh-client-default && update-ca-certificates",
             listener, 94);
@@ -1842,12 +1859,11 @@ final class Distro {
             /* Sorts after Alpine's 20locale.sh so LANG overrides the default C.UTF-8. */
             File pf = new File(profDir, "oronix-locale.sh");
             String body = DesktopLogic.buildLocaleProfile(lang);
-            if (!body.isEmpty()) {
-                writeTextIfChanged(pf, body);
-                try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
-            } else {
-                pf.delete();
+            if (body.isEmpty()) {
+                body = DesktopLogic.buildDefaultLocaleProfile(RUNTIME_STATE);
             }
+            writeTextIfChanged(pf, body);
+            try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
     }
 
@@ -2026,7 +2042,7 @@ final class Distro {
     }
 
     static final class CancelledException extends IOException {
-        CancelledException() { super("操作已取消"); }
+        CancelledException() { super(I18n.t(S.distro_err_cancelled)); }
     }
 
     static final class CancelToken {
@@ -2079,9 +2095,9 @@ final class Distro {
                                                     String ifModifiedSince, CancelToken cancel) throws IOException {
         if (cancel != null) cancel.check();
         String cur = MirrorLogic.normalizeUrl(urlStr);
-        if (cur.isEmpty()) throw new IOException("不支持的 URL（仅支持 http/https）");
+        if (cur.isEmpty()) throw new IOException(I18n.t(S.distro_err_unsupported_url));
         String ua = effectiveUserAgent(ctx);
-        String lang = MirrorLogic.buildAcceptLanguage(Locale.getDefault());
+        String lang = MirrorLogic.buildAcceptLanguage(I18n.currentLocale());
         String cleanEtag = MirrorLogic.sanitizeHeaderValue(ifNoneMatch);
         String cleanMod = MirrorLogic.sanitizeHeaderValue(ifModifiedSince);
         boolean allow304 = !cleanEtag.isEmpty() || !cleanMod.isEmpty();
@@ -2113,8 +2129,7 @@ final class Distro {
                 conn.disconnect();
                 if (cancel != null) cancel.conn.compareAndSet(conn, null);
                 String hostMsg = (e.getMessage() != null && !e.getMessage().isEmpty()) ? e.getMessage() : u.getHost();
-                throw new IOException("DNS 解析失败：" + hostMsg
-                    + "（请检查应用联网权限、私人 DNS，或在「设置 → HTTP 代理」填入代理）", e);
+                throw new IOException(I18n.t(S.distro_err_dns, hostMsg), e);
             } catch (IOException e) {
                 conn.disconnect();
                 if (cancel != null) {
@@ -2143,10 +2158,10 @@ final class Distro {
                 conn.disconnect();
                 if (cancel != null) cancel.conn.compareAndSet(conn, null);
                 if ("0".equals(rateRem)) {
-                    throw new IOException("HTTP 403（GitHub API 请求频率受限，请稍后重试或在「设置 → HTTP 代理」切换代理）");
+                    throw new IOException(I18n.t(S.distro_err_github_403));
                 }
                 if (code == 403) {
-                    throw new IOException("HTTP 403（镜像站拒绝访问或当前网段受限，请在「镜像源」切换其他镜像）: " + cur);
+                    throw new IOException(I18n.t(S.distro_err_mirror_403, cur));
                 }
                 throw new IOException("HTTP " + code + " for " + cur);
             }
@@ -2214,7 +2229,7 @@ final class Distro {
             int n;
             while ((n = in.read(buf)) > 0) {
                 if (cancel != null) cancel.check();
-                if (bos.size() + n > maxBytes) throw new IOException("响应内容过大: " + urlStr);
+                if (bos.size() + n > maxBytes) throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
                 bos.write(buf, 0, n);
             }
             if (cancel != null) cancel.check();
@@ -2236,7 +2251,7 @@ final class Distro {
             : cmd;
         String[] binds = withSharedNixBind(ctx, rootfs, new String[0]);
         int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true, null);
-        if (pair == null || pair.length < 2 || pair[0] < 0) throw new IOException("无法启动客体进程");
+        if (pair == null || pair.length < 2 || pair[0] < 0) throw new IOException(I18n.t(S.distro_err_spawn_guest));
         return pair;
     }
 

@@ -351,22 +351,22 @@ final class WaylandServer {
         int f = started ? nativeGpuStatus() : lastGpuFlags;
         if (f >= 0) {
             if ((f & 1) == 0) return "wl_shm";
-            return (f & 2) != 0 ? "Turnip UBWC" : "Turnip 线性";
+            return (f & 2) != 0 ? "Turnip UBWC" : I18n.t(S.wl_gpu_turnip_linear);
         }
-        return (hasImportedTurnip(ctx) && Distro.hostTurnipBlockedError(ctx).isEmpty()) ? "Turnip 就绪" : "wl_shm";
+        return (hasImportedTurnip(ctx) && Distro.hostTurnipBlockedError(ctx).isEmpty()) ? I18n.t(S.wl_gpu_turnip_ready) : "wl_shm";
     }
 
     static String gpuStatusLabel(Context ctx) {
         if (!started) {
             String err = Distro.hostTurnipBlockedError(ctx);
-            if (!err.isEmpty()) return "空闲（宿主 Turnip 已熔断：" + err + "）";
-            return hasImportedTurnip(ctx) ? "空闲（已安装宿主 Turnip，启动后探测）" : "空闲（未安装宿主 Turnip，将使用 wl_shm）";
+            if (!err.isEmpty()) return I18n.t(S.wl_gpu_idle_blocked, err);
+            return hasImportedTurnip(ctx) ? I18n.t(S.wl_gpu_idle_installed) : I18n.t(S.wl_gpu_idle_shm);
         }
         int f = nativeGpuStatus();
         lastGpuFlags = f;
         if ((f & 1) == 0) {
             String err = Distro.hostTurnipBlockedError(ctx);
-            return err.isEmpty() ? "仅 wl_shm（未安装或未加载 Turnip）" : "仅 wl_shm（宿主 Turnip 失败：" + err + "）";
+            return err.isEmpty() ? I18n.t(S.wl_gpu_shm_only) : I18n.t(S.wl_gpu_shm_failed, err);
         }
         return "Turnip dmabuf (" + ((f & 2) != 0 ? "UBWC" : "linear")
             + ", " + ((f & 4) != 0 ? "async sync_fd" : "sync fence") + ")";
@@ -381,7 +381,7 @@ final class WaylandServer {
         if (startInternal(ctx, socketPath)) {
             refCount = 1;
             AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-                "Wayland 合成器已启动 (" + gpuStatusLabel(ctx) + ")");
+                "Wayland compositor started (" + gpuStatusLabel(ctx) + ")");
             return true;
         }
         return false;
@@ -391,7 +391,7 @@ final class WaylandServer {
         if (refCount > 0) refCount--;
         if (refCount == 0 && started) {
             stopInternal();
-            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland", "Wayland 合成器已停止");
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland", "Wayland compositor stopped");
         }
     }
 
@@ -400,7 +400,7 @@ final class WaylandServer {
         stopInternal();
         boolean ok = startInternal(ctx, lastSocketPath);
         AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-            ok ? "Wayland 合成器已重启" : "Wayland 合成器重启失败");
+            ok ? "Wayland compositor restarted" : "Wayland compositor restart failed");
         return ok;
     }
 
@@ -499,7 +499,7 @@ final class WaylandServer {
         Distro.HostTurnipAttempt attempt = Distro.beginHostTurnipLoad(appCtx);
         if (attempt != null && attempt.justTripped) {
             AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-                "已导入的宿主 Turnip 上次加载时崩溃，已自动熔断并回退");
+                "Imported host Turnip crashed on last load; circuit breaker tripped and fell back");
         }
         String customPath = attempt != null ? attempt.path : null;
         boolean ok = false;
@@ -513,7 +513,7 @@ final class WaylandServer {
                 Distro.finishHostTurnipLoad(appCtx, attempt.sha, customLoaded, err);
                 if (!customLoaded) {
                     AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-                        "已导入的宿主 Turnip 加载失败，已熔断：" + (err != null && !err.isEmpty() ? err : "unknown"));
+                        "Imported host Turnip failed to load; circuit breaker tripped: " + (err != null && !err.isEmpty() ? err : "unknown"));
                 }
             }
         }
@@ -1025,7 +1025,7 @@ final class WaylandServer {
         lastAutoLiftMs = now;
         boolean ok = bringToFront(fg, child);
         if (ok && notify && appCtx != null && child.title != null && !child.title.isEmpty()) {
-            Toast.makeText(appCtx, "已切换至子窗口：" + child.title, Toast.LENGTH_SHORT).show();
+            Toast.makeText(appCtx, I18n.t(S.wl_toast_switched_child, child.title), Toast.LENGTH_SHORT).show();
         }
         return ok;
     }
@@ -1139,7 +1139,7 @@ final class WaylandServer {
                     Context c = appCtx;
                     if (c != null) postBalNotif(c, cur);
                     AppLogStore.append(effectiveInstanceId(cur), AppLogStore.CAT_EVENT, "wayland",
-                        "窗口 #" + cur.winId + " 未附着界面（可能被后台限制拦截，已发通知）");
+                        "Window #" + cur.winId + " failed to attach UI (possibly blocked by BAL; notification sent)");
                     notifyWindowChanged(cur.winId);
                 }
             };
@@ -1153,20 +1153,30 @@ final class WaylandServer {
         }
     }
 
+    static void refreshNotificationChannel(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(new NotificationChannel(
+                    BAL_CHANNEL_ID, I18n.t(S.wl_notif_channel), NotificationManager.IMPORTANCE_HIGH));
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static void postBalNotif(Context ctx, WindowEntry e) {
         try {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
             if (Build.VERSION.SDK_INT >= 26) {
                 nm.createNotificationChannel(new NotificationChannel(
-                    BAL_CHANNEL_ID, "Linux 窗口", NotificationManager.IMPORTANCE_HIGH));
+                    BAL_CHANNEL_ID, I18n.t(S.wl_notif_channel), NotificationManager.IMPORTANCE_HIGH));
             }
             Intent intent = buildWindowIntent(ctx, e.winId);
             PendingIntent pi = PendingIntent.getActivity(
                 ctx, e.winId, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = new Notification.Builder(ctx, BAL_CHANNEL_ID)
                 .setContentTitle(e.title)
-                .setContentText("点按打开 Linux 窗口")
+                .setContentText(I18n.t(S.wl_notif_tap_open))
                 .setSmallIcon(R.drawable.ic_terminal)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
@@ -1256,7 +1266,7 @@ final class WaylandServer {
             openWindowCount = WINDOWS.size();
             String logInst = effectiveInstanceId(e);
             AppLogStore.append(logInst, AppLogStore.CAT_EVENT, "wayland",
-                "打开窗口 #" + winId + " · " + label + (appId != null && !appId.isEmpty() ? " (" + appId + ")" : ""));
+                "Opened window #" + winId + " · " + label + (appId != null && !appId.isEmpty() ? " (" + appId + ")" : ""));
 
             Context ctx = appCtx;
             if (ctx != null) {
@@ -1268,7 +1278,7 @@ final class WaylandServer {
                     e.pendingBal = true;
                     postBalNotif(ctx, e);
                     AppLogStore.append(logInst, AppLogStore.CAT_EVENT, "wayland",
-                        "后台延迟弹窗 #" + winId + "（已发送通知）");
+                        "Deferred background window #" + winId + " (notification sent)");
                 }
             }
             for (WindowListener l : WIN_LISTENERS) {
@@ -1292,7 +1302,7 @@ final class WaylandServer {
             openWindowCount = WINDOWS.size();
             cancelBalNotif(winId);
             if (e != null) {
-                AppLogStore.append(effectiveInstanceId(e), AppLogStore.CAT_EVENT, "wayland", "关闭窗口 #" + winId + " · " + e.title);
+                AppLogStore.append(effectiveInstanceId(e), AppLogStore.CAT_EVENT, "wayland", "Closed window #" + winId + " · " + e.title);
                 long ageMs = SystemClock.uptimeMillis() - e.openTimeMs;
                 boolean fgOrLaunching = (e.activity == null && !e.pendingBal)
                     || (e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed()

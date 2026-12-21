@@ -181,7 +181,7 @@ final class UiKit {
         android.view.DisplayCutout dc = wi != null ? wi.getDisplayCutout() : null;
         if (dc == null) return "";
         float d = Math.max(0.5f, act.getResources().getDisplayMetrics().density);
-        String[] dirs = { "左", "上", "右", "下" };
+        String[] dirs = { I18n.t(S.uikit_dir_left), I18n.t(S.uikit_dir_top), I18n.t(S.uikit_dir_right), I18n.t(S.uikit_dir_bottom) };
         int[] px = { dc.getSafeInsetLeft(), dc.getSafeInsetTop(), dc.getSafeInsetRight(), dc.getSafeInsetBottom() };
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < 4; i++) {
@@ -294,13 +294,13 @@ final class UiKit {
             row.addView(iv, ilp);
         }
         TextView tv = text(ctx, label, textSp, fg, SANS_MED);
-        tv.setSingleLine(true);
+        ellipsizeSingle(tv);
         row.addView(tv);
         return row;
     }
 
     static LinearLayout statusPill(Context ctx, Palette p, boolean running) {
-        return pill(ctx, running ? "运行中" : "已关机",
+        return pill(ctx, running ? I18n.t(S.common_running) : I18n.t(S.common_stopped),
             running ? p.greenPill : p.surfaceMuted,
             running ? p.greenPillText : p.textSecondary,
             0, 22, 11f, 999f);
@@ -360,7 +360,7 @@ final class UiKit {
             btn.addView(iv, ilp);
         }
         TextView tv = text(ctx, label, 14f, fg, SANS_MED);
-        tv.setSingleLine(true);
+        ellipsizeSingle(tv);
         btn.addView(tv);
         return btn;
     }
@@ -654,19 +654,6 @@ final class UiKit {
 
     static LinearLayout segmentedRow(Context ctx, Palette p, String title, String[] labels,
                                      int selectedIdx, IntConsumer onSelect) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(ctx, 56));
-        row.setPadding(dp(ctx, 18), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10));
-
-        if (title != null && !title.isEmpty()) {
-            TextView tv = text(ctx, title, 15.5f, p.textPrimary, SANS_MED);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            tlp.setMarginEnd(dp(ctx, 12));
-            row.addView(tv, tlp);
-        }
-
         LinearLayout track = new LinearLayout(ctx);
         track.setOrientation(LinearLayout.HORIZONTAL);
         track.setGravity(Gravity.CENTER_VERTICAL);
@@ -674,13 +661,14 @@ final class UiKit {
         int pad = dp(ctx, 3);
         track.setPadding(pad, pad, pad, pad);
 
+        float trackEstPx = pad * 2f;
         if (labels != null) {
             for (int i = 0; i < labels.length; i++) {
                 final int idx = i;
                 boolean sel = idx == selectedIdx;
                 TextView seg = text(ctx, labels[i], 12.5f,
                     sel ? p.accentText : p.textSecondary, sel ? SANS_BOLD : SANS_MED);
-                seg.setSingleLine(true);
+                ellipsizeSingle(seg);
                 seg.setGravity(Gravity.CENTER);
                 seg.setMinimumHeight(dp(ctx, 30));
                 seg.setPadding(dp(ctx, 11), dp(ctx, 5), dp(ctx, 11), dp(ctx, 5));
@@ -692,14 +680,39 @@ final class UiKit {
                 seg.setOnClickListener(v -> {
                     if (idx != selectedIdx && onSelect != null) onSelect.accept(idx);
                 });
+                trackEstPx += seg.getPaint().measureText(labels[i]) + dp(ctx, 22) + (i > 0 ? dp(ctx, 2) : 0);
                 LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 if (i > 0) slp.setMarginStart(dp(ctx, 2));
                 track.addView(seg, slp);
             }
         }
-        row.addView(track, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        boolean hasTitle = title != null && !title.isEmpty();
+        TextView tv = hasTitle ? text(ctx, title, 15.5f, p.textPrimary, SANS_MED) : null;
+        int availPx = Math.min(dp(ctx, 420), ctx.getResources().getDisplayMetrics().widthPixels - dp(ctx, 96));
+        boolean stackVertical = hasTitle && (tv.getPaint().measureText(title) + trackEstPx + dp(ctx, 46) > availPx);
+
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(stackVertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        row.setGravity(stackVertical ? Gravity.START : Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(ctx, 56));
+        row.setPadding(dp(ctx, 18), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10));
+
+        if (hasTitle) {
+            if (stackVertical) {
+                row.addView(tv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            } else {
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                tlp.setMarginEnd(dp(ctx, 12));
+                row.addView(tv, tlp);
+            }
+        }
+        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (stackVertical) trackLp.topMargin = dp(ctx, 8);
+        row.addView(track, trackLp);
         return row;
     }
 
@@ -732,7 +745,7 @@ final class UiKit {
             topBar = new FrameLayout(act);
             topBar.setMinimumHeight(dp(act, 52));
 
-            backBtn = iconButton(act, p, R.drawable.ic_back, p.textPrimary, "返回");
+            backBtn = iconButton(act, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
             FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
                 dp(act, 40), dp(act, 40), Gravity.START | Gravity.CENTER_VERTICAL);
             blp.setMarginStart(dp(act, 8));
@@ -885,6 +898,7 @@ final class UiKit {
         final LinearLayout card;
         final TextView titleView;
         final LinearLayout bodyHost;
+        final android.widget.HorizontalScrollView actionsScroll;
         final LinearLayout actionsRow;
         private final java.lang.ref.WeakReference<Activity> hostAct;
 
@@ -916,8 +930,13 @@ final class UiKit {
             actionsRow = new LinearLayout(act);
             actionsRow.setOrientation(LinearLayout.HORIZONTAL);
             actionsRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-            actionsRow.setVisibility(View.GONE);
-            card.addView(actionsRow, lpMatchWrap(act, 16, 0));
+            actionsScroll = new android.widget.HorizontalScrollView(act);
+            actionsScroll.setHorizontalScrollBarEnabled(false);
+            actionsScroll.setFillViewport(true);
+            actionsScroll.setVisibility(View.GONE);
+            actionsScroll.addView(actionsRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(actionsScroll, lpMatchWrap(act, 16, 0));
 
             dialog.setContentView(card);
             Window w = dialog.getWindow();
@@ -946,7 +965,7 @@ final class UiKit {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (actionsRow.getChildCount() > 0) lp.setMarginStart(dp(ctx, 8));
             actionsRow.addView(btn, lp);
-            actionsRow.setVisibility(View.VISIBLE);
+            actionsScroll.setVisibility(View.VISIBLE);
             return btn;
         }
 
@@ -982,8 +1001,8 @@ final class UiKit {
         msgTv.setPadding(dp(act, 2), 0, dp(act, 2), 0);
         StyledDialog sd = styledDialog(act, p, title, msgTv);
         if (onConfirm != null) {
-            sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-            sd.addAction(confirmLabel != null ? confirmLabel : "确定",
+            sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+            sd.addAction(confirmLabel != null ? confirmLabel : I18n.t(S.common_ok),
                 danger ? p.dangerSoft : p.accentSoft,
                 danger ? p.danger : p.accentText,
                 danger ? p.surfacePressed : p.accentPressed,
@@ -992,7 +1011,7 @@ final class UiKit {
                     onConfirm.run();
                 });
         } else {
-            sd.addAction(confirmLabel != null ? confirmLabel : "确定",
+            sd.addAction(confirmLabel != null ? confirmLabel : I18n.t(S.common_ok),
                 p.accentSoft, p.accentText, p.accentPressed, sd::dismiss);
         }
         sd.show();
@@ -1025,7 +1044,7 @@ final class UiKit {
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(act, 2), 0, dp(act, 2), dp(act, 4));
-        TextView msg = text(act, initialMessage != null ? initialMessage : "准备中...", 13.5f, p.textSecondary, SANS);
+        TextView msg = text(act, initialMessage != null ? initialMessage : I18n.t(S.common_preparing), 13.5f, p.textSecondary, SANS);
         msg.setLineSpacing(dp(act, 2), 1f);
         box.addView(msg);
 
@@ -1040,7 +1059,7 @@ final class UiKit {
         StyledDialog sd = styledDialog(act, p, title, box);
         sd.dialog.setCancelable(false);
         if (onCancel != null) {
-            sd.addAction("取消", p.surfaceMuted, p.textSecondary, p.surfacePressed, onCancel);
+            sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, onCancel);
         }
         sd.show();
         return new ProgressDialog(sd, msg, pb);

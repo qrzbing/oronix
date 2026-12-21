@@ -76,13 +76,26 @@ final class MirrorLogic {
     }
 
     static final List<MirrorSpec> BUILTIN = Collections.unmodifiableList(Arrays.asList(
-        new MirrorSpec(ID_NJU, "南京大学 NJU", "https://mirrors.nju.edu.cn", true),
-        new MirrorSpec(ID_CERNET, "校园网联合 CERNET", "https://mirrors.cernet.edu.cn", true),
-        new MirrorSpec(ID_TUNA, "清华 TUNA", "https://mirrors.tuna.tsinghua.edu.cn", true),
-        new MirrorSpec(ID_BFSU, "北外 BFSU", "https://mirrors.bfsu.edu.cn", true),
-        new MirrorSpec(ID_USTC, "中科大 USTC", "https://mirrors.ustc.edu.cn", true),
-        new MirrorSpec(ID_OFFICIAL, "官方上游 Official", "", true)
+        new MirrorSpec(ID_NJU, "Nanjing University (NJU)", "https://mirrors.nju.edu.cn", true),
+        new MirrorSpec(ID_CERNET, "CERNET", "https://mirrors.cernet.edu.cn", true),
+        new MirrorSpec(ID_TUNA, "Tsinghua TUNA", "https://mirrors.tuna.tsinghua.edu.cn", true),
+        new MirrorSpec(ID_BFSU, "BFSU", "https://mirrors.bfsu.edu.cn", true),
+        new MirrorSpec(ID_USTC, "USTC", "https://mirrors.ustc.edu.cn", true),
+        new MirrorSpec(ID_OFFICIAL, "Official Upstream", "", true)
     ));
+
+    static String displayName(MirrorSpec m) {
+        if (m == null) return "";
+        if (m.builtin) {
+            if (ID_NJU.equals(m.id)) return I18n.t(S.mirror_name_nju);
+            if (ID_CERNET.equals(m.id)) return I18n.t(S.mirror_name_cernet);
+            if (ID_TUNA.equals(m.id)) return I18n.t(S.mirror_name_tuna);
+            if (ID_BFSU.equals(m.id)) return I18n.t(S.mirror_name_bfsu);
+            if (ID_USTC.equals(m.id)) return I18n.t(S.mirror_name_ustc);
+            if (ID_OFFICIAL.equals(m.id)) return I18n.t(S.mirror_name_official);
+        }
+        return m.name;
+    }
 
     static String normalizeUrl(String raw) {
         if (raw == null) return "";
@@ -415,10 +428,10 @@ final class MirrorLogic {
 
     static String subtitle(MirrorSpec m) {
         if (m == null) return "";
-        if (ID_OFFICIAL.equals(m.id)) return "cache.nixos.org 与官方引导源";
+        if (ID_OFFICIAL.equals(m.id)) return I18n.t(S.mirror_sub_official);
         if (!m.baseUrl.isEmpty()) return m.baseUrl;
         if (!m.nix.isEmpty()) return m.nix;
-        return !m.alpine.isEmpty() ? m.alpine : "自定义镜像地址";
+        return !m.alpine.isEmpty() ? m.alpine : I18n.t(S.mirror_sub_custom);
     }
 
     static boolean isGzipHeader(byte[] head, int len) {
@@ -616,12 +629,12 @@ final class MirrorLogic {
     }
 
     static String turnipVariantDesc(String variant) {
-        if ("Standard".equals(variant)) return "Adreno 6xx / 7xx（骁龙 8 Gen 3 及更早）";
-        if ("A8xx".equals(variant)) return "Adreno 8xx（骁龙 8 Elite 等，实验性）";
-        if ("Banners-AIO".equals(variant)) return "全系 Adreno 合并版";
-        if ("8G2-OneUI".equals(variant)) return "骁龙 8 Gen 2 One UI 闪烁修复";
-        if ("710-720-Test".equals(variant)) return "Adreno 710 / 720 / 722（实验性）";
-        return "其他变体";
+        if ("Standard".equals(variant)) return I18n.t(S.turnip_var_standard);
+        if ("A8xx".equals(variant)) return I18n.t(S.turnip_var_a8xx);
+        if ("Banners-AIO".equals(variant)) return I18n.t(S.turnip_var_aio);
+        if ("8G2-OneUI".equals(variant)) return I18n.t(S.turnip_var_8g2_oneui);
+        if ("710-720-Test".equals(variant)) return I18n.t(S.turnip_var_710_720);
+        return I18n.t(S.turnip_var_other);
     }
 
     static String normalizeSha256Digest(String raw) {
@@ -682,18 +695,18 @@ final class MirrorLogic {
        and requires EM_AARCH64 since Oronix only supports Turnip on ARM64 Adreno. */
     private static String validateAarch64SoHeader(byte[] head, int n, String archHint) {
         if (n < 64 || head[0] != 0x7f || head[1] != 'E' || head[2] != 'L' || head[3] != 'F') {
-            return "不是有效的 ELF 共享库（支持 .so 或 Turnip .zip 驱动包）";
+            return I18n.t(S.turnip_elf_invalid);
         }
         if (head[4] != 2 || head[5] != 1) {
-            return "仅支持 64 位小端 ELF 共享库（" + archHint + "）";
+            return I18n.t(S.turnip_elf_not_64le, archHint);
         }
         int eType = readLe16(head, 16);
         int eMachine = readLe16(head, 18);
         if (eType != 3) {
-            return "所选 ELF 不是动态共享库（ET_DYN .so）";
+            return I18n.t(S.turnip_elf_not_dyn);
         }
         if (eMachine != 183) {
-            return "Turnip 仅支持 ARM64（" + archHint + "），所选文件架构不匹配";
+            return I18n.t(S.turnip_elf_not_arm64, archHint);
         }
         return null;
     }
@@ -710,7 +723,7 @@ final class MirrorLogic {
         String hdrErr = validateAarch64SoHeader(head, n, "aarch64-linux");
         if (hdrErr != null) return hdrErr;
         if (hasBionicDynstr(head, n)) {
-            return "检测到这可能是 Android 宿主版 Turnip 驱动，客体请导入 Linux glibc 版（*-Linux.zip）";
+            return I18n.t(S.turnip_elf_guest_got_android);
         }
         return null;
     }
@@ -721,13 +734,13 @@ final class MirrorLogic {
         if (hdrErr != null) return hdrErr;
         if (containsDynstr(head, n, "libc.so.6") && !containsDynstr(head, n, "liblog.so")
                 && !containsDynstr(head, n, "libnativewindow.so")) {
-            return "检测到这可能是 Linux glibc 版 Turnip 驱动，宿主请导入 Android Bionic 版（*-Android.zip / AdrenoTools .zip 解压的 .so）";
+            return I18n.t(S.turnip_elf_host_got_linux);
         }
         if (!hasBionicDynstr(head, n)) {
-            return "未检测到 Android Bionic 依赖（libc.so / liblog.so），请确认选择的是 Android 宿主版 Turnip .so";
+            return I18n.t(S.turnip_elf_host_no_bionic);
         }
         if (!containsDynstr(head, n, "HMI") && !containsDynstr(head, n, "vk_icdGetInstanceProcAddr")) {
-            return "未检测到 Vulkan 驱动入口符号（HMI / vk_icdGetInstanceProcAddr），请确认选择的是 libvulkan_freedreno.so";
+            return I18n.t(S.turnip_elf_host_no_vulkan);
         }
         return null;
     }

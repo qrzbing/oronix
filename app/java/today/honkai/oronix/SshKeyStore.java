@@ -110,14 +110,14 @@ final class SshKeyStore {
                 Os.mkdir(dir.getPath(), 0700);
             } catch (ErrnoException e) {
                 if (e.errno != OsConstants.EEXIST) {
-                    if (!dir.mkdirs()) throw new IOException("无法创建 SSH 密钥目录: " + e.getMessage(), e);
+                    if (!dir.mkdirs()) throw new IOException(I18n.t(S.sshstore_err_mkdir, e.getMessage()), e);
                 }
             }
         }
         try {
             Os.chmod(dir.getPath(), 0700);
         } catch (ErrnoException e) {
-            throw new IOException("无法设置密钥目录权限: " + e.getMessage(), e);
+            throw new IOException(I18n.t(S.sshstore_err_chmod_dir, e.getMessage()), e);
         }
         return dir;
     }
@@ -148,13 +148,13 @@ final class SshKeyStore {
         String defaultName;
         if (SshKeyLogic.ALG_RSA_4096.equals(algorithm)) {
             km = SshKeyLogic.generateRsa(4096, cmt);
-            defaultName = "RSA 4096 密钥";
+            defaultName = I18n.t(S.sshstore_default_rsa_4096);
         } else if (SshKeyLogic.ALG_RSA_2048.equals(algorithm) || SshKeyLogic.ALG_RSA.equals(algorithm)) {
             km = SshKeyLogic.generateRsa(2048, cmt);
-            defaultName = "RSA 2048 密钥";
+            defaultName = I18n.t(S.sshstore_default_rsa_2048);
         } else {
             km = SshKeyLogic.generateEd25519(cmt);
-            defaultName = "Ed25519 密钥";
+            defaultName = I18n.t(S.sshstore_default_ed25519);
         }
         String finalName = (name != null && !name.trim().isEmpty()) ? name.trim() : defaultName;
         return storeKeyMaterial(app, finalName, km, hostPattern);
@@ -166,7 +166,7 @@ final class SshKeyStore {
         SshKeyLogic.KeyMaterial km = SshKeyLogic.parsePrivateKey(pemText, optionalPubText);
         String finalName = (name != null && !name.trim().isEmpty())
             ? name.trim()
-            : (!km.comment.isEmpty() ? km.comment : (SshKeyLogic.algorithmBadge(km.algorithm) + " 密钥"));
+            : (!km.comment.isEmpty() ? km.comment : I18n.t(S.sshstore_default_alg_key, SshKeyLogic.algorithmBadge(km.algorithm)));
         return storeKeyMaterial(app, finalName, km, hostPattern);
     }
 
@@ -293,14 +293,14 @@ final class SshKeyStore {
         String canonRoot = rootfs.getCanonicalPath();
         String effHome = inst.effectiveHome();
         if (effHome == null || !effHome.startsWith("/") || effHome.contains("..")) {
-            throw new IOException("实例主目录路径无效: " + effHome);
+            throw new IOException(I18n.t(S.sshstore_err_home_invalid_arg, effHome));
         }
 
         String[] homeSegments = effHome.substring(1).split("/");
-        if (homeSegments.length == 0) throw new IOException("实例主目录路径无效");
+        if (homeSegments.length == 0) throw new IOException(I18n.t(S.sshstore_err_home_invalid));
         for (String seg : homeSegments) {
             if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {
-                throw new IOException("实例主目录路径不安全: " + effHome);
+                throw new IOException(I18n.t(S.sshstore_err_home_unsafe, effHome));
             }
         }
 
@@ -325,10 +325,10 @@ final class SshKeyStore {
                 homeExists = false;
             } else {
                 if (OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) {
-                    throw new IOException("实例主目录包含符号链接或非目录: " + homeDir.getName());
+                    throw new IOException(I18n.t(S.sshstore_err_home_symlink, homeDir.getName()));
                 }
                 if (!isInsideRoot(homeDir.getCanonicalPath(), canonRoot)) {
-                    throw new IOException("实例主目录超出 rootfs 范围");
+                    throw new IOException(I18n.t(S.sshstore_err_home_escape));
                 }
             }
         }
@@ -337,10 +337,10 @@ final class SshKeyStore {
         StructStat sshStat = homeExists ? lstatOrNull(sshDir) : null;
         if (sshStat != null) {
             if (OsConstants.S_ISLNK(sshStat.st_mode) || !OsConstants.S_ISDIR(sshStat.st_mode)) {
-                throw new IOException("~/.ssh 不是普通目录（拒绝跟随符号链接）");
+                throw new IOException(I18n.t(S.sshstore_err_ssh_dir_symlink));
             }
             if (!isInsideRoot(sshDir.getCanonicalPath(), canonRoot)) {
-                throw new IOException("~/.ssh 超出实例 rootfs 范围");
+                throw new IOException(I18n.t(S.sshstore_err_ssh_dir_escape));
             }
         }
 
@@ -367,7 +367,7 @@ final class SshKeyStore {
         try {
             Os.chmod(sshDir.getPath(), 0700);
         } catch (ErrnoException e) {
-            throw new IOException("无法设置 ~/.ssh 权限为 0700: " + e.getMessage(), e);
+            throw new IOException(I18n.t(S.sshstore_err_chmod_ssh, e.getMessage()), e);
         }
 
         Set<String> expectedFiles = new HashSet<>();
@@ -415,7 +415,7 @@ final class SshKeyStore {
                 try {
                     Os.remove(cfgFile.getPath());
                 } catch (ErrnoException e) {
-                    throw new IOException("无法清理空的 ~/.ssh/config: " + e.getMessage(), e);
+                    throw new IOException(I18n.t(S.sshstore_err_clean_config, e.getMessage()), e);
                 }
             }
         } else if (!mergedCfg.equals(existingCfg)) {
@@ -515,7 +515,7 @@ final class SshKeyStore {
             for (SshKeyMeta m : cache) arr.put(m.toJson());
             data = arr.toString(2).getBytes(StandardCharsets.UTF_8);
         } catch (JSONException e) {
-            throw new IOException("序列化密钥元数据失败", e);
+            throw new IOException(I18n.t(S.sshstore_err_serialize), e);
         }
         writeBytesAtomic(metaFile(app), data, 0600, false);
     }
@@ -544,7 +544,7 @@ final class SshKeyStore {
             return Os.lstat(f.getPath());
         } catch (ErrnoException e) {
             if (e.errno == OsConstants.ENOENT) return null;
-            throw new IOException("读取路径属性失败: " + e.getMessage(), e);
+            throw new IOException(I18n.t(S.sshstore_err_stat, e.getMessage()), e);
         }
     }
 
@@ -555,31 +555,31 @@ final class SshKeyStore {
                 Os.mkdir(dir.getPath(), mode);
             } catch (ErrnoException e) {
                 if (e.errno != OsConstants.EEXIST) {
-                    throw new IOException("无法创建目录 " + dir.getName() + ": " + e.getMessage(), e);
+                    throw new IOException(I18n.t(S.sshstore_err_mkdir_named, dir.getName(), e.getMessage()), e);
                 }
             }
             st = lstatOrNull(dir);
         }
         if (st == null || OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) {
-            throw new IOException("目标路径不是普通目录: " + dir.getName());
+            throw new IOException(I18n.t(S.sshstore_err_not_dir, dir.getName()));
         }
         if (!isInsideRoot(dir.getCanonicalPath(), canonRoot)) {
-            throw new IOException("目录超出实例 rootfs 范围: " + dir.getName());
+            throw new IOException(I18n.t(S.sshstore_err_dir_escape, dir.getName()));
         }
     }
 
     private static File ensureSafeRegularTarget(File sshDir, String name, String canonRoot) throws IOException {
         if (name == null || name.isEmpty() || name.contains("/") || ".".equals(name) || "..".equals(name)) {
-            throw new IOException("非法文件名: " + name);
+            throw new IOException(I18n.t(S.sshstore_err_bad_filename, name));
         }
         File target = new File(sshDir, name);
         StructStat st = lstatOrNull(target);
         if (st != null && (OsConstants.S_ISLNK(st.st_mode) || OsConstants.S_ISDIR(st.st_mode)
                 || !OsConstants.S_ISREG(st.st_mode))) {
-            throw new IOException("目标文件不是普通文件，已拒绝写入: " + name);
+            throw new IOException(I18n.t(S.sshstore_err_not_regular, name));
         }
         if (!target.getCanonicalPath().startsWith(canonRoot + "/")) {
-            throw new IOException("目标文件超出实例 rootfs 范围: " + name);
+            throw new IOException(I18n.t(S.sshstore_err_file_escape, name));
         }
         return target;
     }
@@ -590,7 +590,7 @@ final class SshKeyStore {
         try (FileInputStream in = new FileInputStream(f)) {
             int n;
             while ((n = in.read(buf)) > 0) {
-                if (bos.size() + n > maxBytes) throw new IOException("文件超过大小限制: " + f.getName());
+                if (bos.size() + n > maxBytes) throw new IOException(I18n.t(S.sshstore_err_file_too_large, f.getName()));
                 bos.write(buf, 0, n);
             }
         } finally {
@@ -601,7 +601,7 @@ final class SshKeyStore {
 
     private static void writeBytesAtomic(File target, byte[] data, int mode, boolean wipeData) throws IOException {
         File parent = target.getParentFile();
-        if (parent == null) throw new IOException("无效目标目录");
+        if (parent == null) throw new IOException(I18n.t(S.sshstore_err_invalid_parent));
         File tmp = new File(parent, "." + target.getName() + "." + System.nanoTime()
             + "." + Thread.currentThread().getId() + ".tmp");
         FileDescriptor fd = null;
@@ -612,7 +612,7 @@ final class SshKeyStore {
             int off = 0;
             while (off < data.length) {
                 int written = Os.write(fd, data, off, data.length - off);
-                if (written <= 0) throw new IOException("写入文件失败: " + target.getName());
+                if (written <= 0) throw new IOException(I18n.t(S.sshstore_err_write_file, target.getName()));
                 off += written;
             }
             Os.fsync(fd);
@@ -620,7 +620,7 @@ final class SshKeyStore {
             fd = null;
             Os.rename(tmp.getPath(), target.getPath());
         } catch (ErrnoException | InterruptedIOException e) {
-            throw new IOException("安全写入文件失败: " + e.getMessage(), e);
+            throw new IOException(I18n.t(S.sshstore_err_safe_write, e.getMessage()), e);
         } finally {
             if (fd != null) {
                 try { Os.close(fd); } catch (Throwable ignored) {}

@@ -110,6 +110,7 @@ public final class TurnipActivity extends Activity {
     private final AtomicInteger fetchGen = new AtomicInteger();
 
     private UiKit.Palette p;
+    private int i18nVer;
     private LinearLayout col;
     private boolean isHost;
     private String instanceId;
@@ -132,12 +133,13 @@ public final class TurnipActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        i18nVer = I18n.version();
         p = UiKit.applyThemeAndBars(this);
         Intent in = getIntent();
         isHost = in != null && in.getBooleanExtra(EXTRA_IS_HOST, false);
         instanceId = (!isHost && in != null) ? in.getStringExtra(EXTRA_INSTANCE_ID) : null;
         if (instanceId != null && InstanceStore.find(this, instanceId) == null) {
-            Toast.makeText(this, "实例不存在", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, I18n.t(S.common_instance_not_found), Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -154,15 +156,15 @@ public final class TurnipActivity extends Activity {
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, "返回");
+        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
         back.setOnClickListener(v -> finish());
         topBar.addView(back);
         topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         if (isArm64) {
-            ImageView net = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, "代理与 GitHub 镜像");
+            ImageView net = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, I18n.t(S.turnip_net_settings));
             net.setOnClickListener(v -> showNetworkDialog());
             topBar.addView(net);
-            ImageView refresh = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, "刷新版本列表");
+            ImageView refresh = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, I18n.t(S.turnip_refresh_list_cd));
             refresh.setOnClickListener(v -> fetchReleases(true));
             topBar.addView(refresh);
         }
@@ -188,7 +190,7 @@ public final class TurnipActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (UiKit.isDark(this) != p.dark) {
+        if ((UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) && activeOpCancel == null) {
             recreate();
             return;
         }
@@ -198,7 +200,7 @@ public final class TurnipActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark) recreate();
+        if ((UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) && activeOpCancel == null) recreate();
     }
 
     @Override
@@ -233,22 +235,22 @@ public final class TurnipActivity extends Activity {
         Distro.TurnipMeta meta = hasFile ? Distro.getTurnipMeta(this, file, slot) : null;
         String blockedErr = isHost ? Distro.hostTurnipBlockedError(this) : "";
 
-        TextView title = UiKit.text(this, isHost ? "宿主 Turnip 驱动" : "客体 Turnip 驱动",
+        TextView title = UiKit.text(this, I18n.t(isHost ? S.turnip_title_host : S.turnip_title_guest),
             28f, p.textPrimary, UiKit.SANS_BOLD);
         title.setPadding(dp(2), dp(8), 0, dp(2));
         col.addView(title);
 
         String subtitle = isHost
-            ? "Android Bionic 版 · 供 Wayland 合成器硬件呈现（arm64-v8a）"
+            ? I18n.t(S.turnip_sub_host)
             : (inst != null
-                ? ("Linux glibc 版 · 仅覆写实例「" + inst.name + "」（aarch64-linux）")
-                : "Linux glibc 版 · 所有未独享配置的实例共享（aarch64-linux）");
+                ? I18n.t(S.turnip_sub_guest_inst, inst.name)
+                : I18n.t(S.turnip_sub_guest_shared));
         if (isArm64) {
             String hw = !gpuRenderer.isEmpty() ? gpuRenderer : deviceSocModel();
             if (!recommendedVariant.isEmpty() && !hw.isEmpty()) {
-                subtitle += "\n当前设备：" + hw + " · 推荐 " + recommendedVariant;
+                subtitle += "\n" + I18n.t(S.turnip_device_rec, hw, recommendedVariant);
             } else if (!gpuRenderer.isEmpty() && !gpuRenderer.toLowerCase(Locale.US).contains("adreno")) {
-                subtitle += "\n当前设备：" + gpuRenderer + "（Turnip 仅支持高通 Adreno）";
+                subtitle += "\n" + I18n.t(S.turnip_device_non_adreno, gpuRenderer);
             }
         }
         TextView sub = UiKit.text(this, subtitle, 13.5f, p.textSecondary, UiKit.SANS);
@@ -256,7 +258,7 @@ public final class TurnipActivity extends Activity {
         col.addView(sub);
 
         /* Current status & local actions */
-        col.addView(UiKit.sectionHeader(this, p, "当前状态"));
+        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.turnip_sec_status)));
         LinearLayout statusCard = UiKit.groupedCard(this, p);
         addStatusRow(statusCard, inst, hasFile, summary, meta, blockedErr);
 
@@ -272,37 +274,35 @@ public final class TurnipActivity extends Activity {
         if (updateAsset != null) {
             Asset chosen = updateAsset;
             statusCard.addView(UiKit.hairline(this, p, 18));
-            LinearLayout updBtn = UiKit.pill(this, "更新", p.accentSoft, p.accentText,
+            LinearLayout updBtn = UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText,
                 R.drawable.ic_download, 28, 12f, 999f);
-            statusCard.addView(UiKit.settingsRow(this, p, "发现新版本 " + latest.tag,
-                "当前：" + meta.tag + " · " + chosen.variant + " · " + formatSize(chosen.size),
+            statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_update_available, latest.tag),
+                I18n.t(S.turnip_update_sub, meta.tag, chosen.variant, formatSize(chosen.size)),
                 updBtn, v -> confirmDownload(latest, chosen, isHost, inst)));
         }
         addSyncOtherRow(statusCard, inst, meta, updateAsset != null);
 
         statusCard.addView(UiKit.hairline(this, p, 18));
-        statusCard.addView(UiKit.settingsRow(this, p, "导入自定义驱动",
-            "选择本地 .so 或 .zip 驱动包（自动解压并校验 ELF）",
+        statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_import_custom),
+            I18n.t(S.turnip_import_custom_sub),
             UiKit.chevron(this, p), v -> openFilePicker()));
 
         if (isHost && hasFile && !blockedErr.isEmpty()) {
             statusCard.addView(UiKit.hairline(this, p, 18));
-            statusCard.addView(UiKit.settingsRow(this, p, "重置熔断标记",
-                "清除失败记录，下次启动 Wayland 时重试当前驱动",
+            statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_reset_breaker),
+                I18n.t(S.turnip_reset_breaker_sub),
                 UiKit.chevron(this, p), v -> {
                     Distro.resetHostTurnipBreaker(getApplicationContext());
                     WaylandServer.clearCachedGpuFlags();
                     render();
-                    Toast.makeText(this, "已重置熔断，下次启动 Wayland 将重试", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, I18n.t(S.turnip_breaker_reset_toast), Toast.LENGTH_SHORT).show();
                 }));
         }
 
         if (hasFile) {
             statusCard.addView(UiKit.hairline(this, p, 18));
-            String rmTitle = isHost ? "移除宿主驱动" : (inst != null ? "移除实例独享驱动" : "移除共享驱动");
-            String rmSub = isHost
-                ? "移除后将回退到 wl_shm 软件呈现"
-                : (inst != null ? "移除后将回退到全局共享驱动或纯 Mesa" : "移除后未独享的实例将回退到纯 Mesa");
+            String rmTitle = I18n.t(isHost ? S.turnip_rm_host : (inst != null ? S.turnip_rm_inst : S.turnip_rm_shared));
+            String rmSub = I18n.t(isHost ? S.turnip_rm_host_sub : (inst != null ? S.turnip_rm_inst_sub : S.turnip_rm_shared_sub));
             LinearLayout rmRow = UiKit.settingsRow(this, p, rmTitle, rmSub, null, v -> confirmRemove(inst));
             ((TextView) ((LinearLayout) rmRow.getChildAt(0)).getChildAt(0)).setTextColor(p.danger);
             statusCard.addView(rmRow);
@@ -312,18 +312,10 @@ public final class TurnipActivity extends Activity {
         /* Online releases */
         addOnlineSection(meta);
 
-        StringBuilder note = new StringBuilder();
-        note.append("在线列表来自 GitHub 仓库 ").append(MirrorLogic.TURNIP_DEFAULT_REPO)
-            .append("（Mesa main 自动构建，发布前未经真机逐一测试），仅展示与当前侧匹配的构建（已自动过滤 Wayland 专用包与调试符号）。")
-            .append("列表本地缓存 10 分钟，点右上角可配置代理 / GitHub 镜像或强制刷新；下载自动遵循")
-            .append(inst != null ? "此实例或全局代理" : "全局或系统代理")
-            .append("，并核验 GitHub 提供的 SHA-256 摘要。");
-        if (isHost) {
-            note.append("\n宿主驱动加载失败或崩溃时，Oronix 会在下次启动自动熔断并回退，避免闪退循环。");
-        } else {
-            note.append("\n客体驱动变更后，需在实例菜单执行「更新/修复图形底座」以重新修补依赖并生效。");
-        }
-        TextView noteTv = UiKit.text(this, note.toString(), 12f, p.textTertiary, UiKit.SANS);
+        String footer = I18n.t(S.turnip_footer_base, MirrorLogic.TURNIP_DEFAULT_REPO,
+                I18n.t(inst != null ? S.turnip_footer_proxy_inst : S.turnip_footer_proxy_global))
+            + "\n" + I18n.t(isHost ? S.turnip_footer_host : S.turnip_footer_guest);
+        TextView noteTv = UiKit.text(this, footer, 12f, p.textTertiary, UiKit.SANS);
         noteTv.setPadding(dp(4), dp(12), dp(4), dp(8));
         col.addView(noteTv);
     }
@@ -339,46 +331,46 @@ public final class TurnipActivity extends Activity {
 
         if (isHost) {
             if (hasFile && !blockedErr.isEmpty()) {
-                rowTitle = label.isEmpty() ? "已导入自定义驱动" : label;
-                rowSub = "已自动熔断并回退：" + blockedErr + "\n" + summary;
-                pillText = "已熔断"; pillBg = p.dangerSoft; pillFg = p.danger;
+                rowTitle = label.isEmpty() ? I18n.t(S.turnip_imported_custom) : label;
+                rowSub = I18n.t(S.turnip_tripped_sub, blockedErr, summary);
+                pillText = I18n.t(S.turnip_pill_tripped); pillBg = p.dangerSoft; pillFg = p.danger;
             } else if (hasFile) {
-                rowTitle = label.isEmpty() ? "已安装自定义驱动" : label;
+                rowTitle = label.isEmpty() ? I18n.t(S.turnip_installed_custom) : label;
                 rowSub = summary
                     + (WaylandServer.isRunning() ? ("\n" + WaylandServer.gpuStatusLabel(this)) : "");
-                pillText = "已安装"; pillBg = p.greenPill; pillFg = p.greenPillText;
+                pillText = I18n.t(S.turnip_pill_installed); pillBg = p.greenPill; pillFg = p.greenPillText;
             } else {
-                rowTitle = "未配置";
-                rowSub = "当前将使用 wl_shm 软件呈现";
-                pillText = "未安装"; pillBg = p.surfaceMuted; pillFg = p.textSecondary;
+                rowTitle = I18n.t(S.turnip_not_configured);
+                rowSub = I18n.t(S.turnip_using_shm);
+                pillText = I18n.t(S.turnip_pill_not_installed); pillBg = p.surfaceMuted; pillFg = p.textSecondary;
             }
         } else if (inst != null) {
             if (hasFile) {
-                rowTitle = label.isEmpty() ? "实例独享驱动" : label;
-                rowSub = summary + "\n变更后需重建此实例图形底座";
-                pillText = "独享"; pillBg = p.greenPill; pillFg = p.greenPillText;
+                rowTitle = label.isEmpty() ? I18n.t(S.turnip_inst_override_title) : label;
+                rowSub = summary + "\n" + I18n.t(S.turnip_inst_rebuild_note);
+                pillText = I18n.t(S.turnip_pill_override); pillBg = p.greenPill; pillFg = p.greenPillText;
             } else {
                 String shared = Distro.turnipSummaryWithMeta(this, Distro.sharedTurnipFile(this),
                     Distro.turnipSlot(false, null));
                 if (!shared.isEmpty()) {
-                    rowTitle = "继承全局共享";
+                    rowTitle = I18n.t(S.turnip_inherit_shared);
                     rowSub = shared;
-                    pillText = "继承"; pillBg = p.surfaceMuted; pillFg = p.textSecondary;
+                    pillText = I18n.t(S.turnip_pill_inherited); pillBg = p.surfaceMuted; pillFg = p.textSecondary;
                 } else {
-                    rowTitle = "未配置";
-                    rowSub = "当前仅使用 Mesa 底座";
-                    pillText = "未安装"; pillBg = p.surfaceMuted; pillFg = p.textSecondary;
+                    rowTitle = I18n.t(S.turnip_not_configured);
+                    rowSub = I18n.t(S.turnip_using_mesa);
+                    pillText = I18n.t(S.turnip_pill_not_installed); pillBg = p.surfaceMuted; pillFg = p.textSecondary;
                 }
             }
         } else {
             if (hasFile) {
-                rowTitle = label.isEmpty() ? "已导入自定义驱动" : label;
-                rowSub = summary + "\n变更后请在各实例菜单点击「更新/修复图形底座」";
-                pillText = "已安装"; pillBg = p.greenPill; pillFg = p.greenPillText;
+                rowTitle = label.isEmpty() ? I18n.t(S.turnip_imported_custom) : label;
+                rowSub = summary + "\n" + I18n.t(S.turnip_shared_rebuild_note);
+                pillText = I18n.t(S.turnip_pill_installed); pillBg = p.greenPill; pillFg = p.greenPillText;
             } else {
-                rowTitle = "未配置";
-                rowSub = "当前仅使用 Mesa 底座";
-                pillText = "未安装"; pillBg = p.surfaceMuted; pillFg = p.textSecondary;
+                rowTitle = I18n.t(S.turnip_not_configured);
+                rowSub = I18n.t(S.turnip_using_mesa);
+                pillText = I18n.t(S.turnip_pill_not_installed); pillBg = p.surfaceMuted; pillFg = p.textSecondary;
             }
         }
 
@@ -392,23 +384,23 @@ public final class TurnipActivity extends Activity {
         hdr.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams hlp = matchWrap();
         hlp.setMargins(dp(4), dp(18), dp(4), dp(8));
-        TextView hTitle = UiKit.text(this, "在线下载与更新", 13f, p.textSecondary, UiKit.SANS_MED);
+        TextView hTitle = UiKit.text(this, I18n.t(S.turnip_sec_online), 13f, p.textSecondary, UiKit.SANS_MED);
         hdr.addView(hTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         StringBuilder tagSb = new StringBuilder("Banners-Turnip");
         Instance inst = currentInstance();
         String effProxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
         String mirror = Distro.getGithubMirror(this);
-        if (!effProxy.isEmpty()) tagSb.append(" · 代理");
-        if (!mirror.isEmpty()) tagSb.append(" · 镜像");
-        if (loading) tagSb.append(" · 获取中");
-        else if (fromCache) tagSb.append(" · 缓存");
+        if (!effProxy.isEmpty()) tagSb.append(I18n.t(S.turnip_tag_proxy));
+        if (!mirror.isEmpty()) tagSb.append(I18n.t(S.turnip_tag_mirror));
+        if (loading) tagSb.append(I18n.t(S.turnip_tag_fetching));
+        else if (fromCache) tagSb.append(I18n.t(S.turnip_tag_cached));
         hdr.addView(UiKit.text(this, tagSb.toString(), 11.5f, p.textTertiary, UiKit.SANS));
         col.addView(hdr, hlp);
 
         if (!isArm64) {
             LinearLayout card = UiKit.groupedCard(this, p);
-            card.addView(UiKit.settingsRow(this, p, "当前架构不支持 Turnip",
-                "设备 ABI 为 " + Distro.deviceAbi() + "，Turnip 仅支持 arm64-v8a 高通 Adreno 设备。",
+            card.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_unsupported_arch),
+                I18n.t(S.turnip_unsupported_arch_sub, Distro.deviceAbi()),
                 null, null));
             col.addView(card, matchWrap());
             return;
@@ -425,18 +417,18 @@ public final class TurnipActivity extends Activity {
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(20), dp(20));
                 plp.setMarginEnd(dp(12));
                 row.addView(pb, plp);
-                row.addView(UiKit.text(this, "正在从 GitHub 获取发布列表...", 14f, p.textSecondary, UiKit.SANS));
+                row.addView(UiKit.text(this, I18n.t(S.turnip_fetching_releases), 14f, p.textSecondary, UiKit.SANS));
                 card.addView(row);
             } else {
-                String err = loadError.isEmpty() ? "未找到匹配的发布版本。" : loadError;
-                card.addView(UiKit.settingsRow(this, p, "获取发布列表失败", err, null, null));
+                String err = loadError.isEmpty() ? I18n.t(S.turnip_no_matching_releases) : loadError;
+                card.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_fetch_failed), err, null, null));
                 card.addView(UiKit.hairline(this, p, 18));
-                LinearLayout retry = UiKit.settingsRow(this, p, "重试", null,
+                LinearLayout retry = UiKit.settingsRow(this, p, I18n.t(S.common_retry), null,
                     UiKit.chevron(this, p), v -> fetchReleases(true));
                 ((TextView) ((LinearLayout) retry.getChildAt(0)).getChildAt(0)).setTextColor(p.accentText);
                 card.addView(retry);
                 card.addView(UiKit.hairline(this, p, 18));
-                card.addView(UiKit.settingsRow(this, p, "代理与 GitHub 镜像", networkSummary(inst),
+                card.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_net_settings), networkSummary(inst),
                     UiKit.chevron(this, p), v -> showNetworkDialog()));
             }
             col.addView(card, matchWrap());
@@ -461,9 +453,9 @@ public final class TurnipActivity extends Activity {
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         chips.setPadding(dp(2), 0, dp(2), dp(10));
-        chips.addView(variantChip("全部", ""));
+        chips.addView(variantChip(I18n.t(S.turnip_chip_all), ""));
         for (String v : variants) {
-            String lbl = v.equals(recommendedVariant) ? (v + " · 推荐") : v;
+            String lbl = v.equals(recommendedVariant) ? I18n.t(S.turnip_chip_rec, v) : v;
             LinearLayout chip = variantChip(lbl, v);
             chips.addView(chip, UiKit.lpWrap(this, 8, 0, 0, 0));
         }
@@ -472,29 +464,33 @@ public final class TurnipActivity extends Activity {
 
         if (selectedVariant.isEmpty()) {
             Release latest = releases.get(0);
-            String latestLbl = "最新 · " + latest.tag + (latest.date.isEmpty() ? "" : ("（" + latest.date + "）"));
+            String latestLbl = latest.date.isEmpty()
+                ? I18n.t(S.turnip_latest_hdr, latest.tag)
+                : I18n.t(S.turnip_latest_hdr_date, latest.tag, latest.date);
             col.addView(miniHeader(latestLbl, 4));
             LinearLayout latestCard = UiKit.groupedCard(this, p);
             for (int i = 0; i < latest.assets.size(); i++) {
                 if (i > 0) latestCard.addView(UiKit.hairline(this, p, 18));
                 Asset a = latest.assets.get(i);
                 String desc = MirrorLogic.turnipVariantDesc(a.variant)
-                    + (a.variant.equals(recommendedVariant) ? " · 推荐" : "")
+                    + (a.variant.equals(recommendedVariant) ? I18n.t(S.turnip_rec_suffix) : "")
                     + " · " + formatSize(a.size);
                 latestCard.addView(buildAssetRow(latest, a, a.variant, desc, meta));
             }
             col.addView(latestCard, matchWrap());
 
             if (releases.size() > 1) {
-                col.addView(miniHeader("历史版本", 14));
+                col.addView(miniHeader(I18n.t(S.turnip_history_hdr), 14));
                 LinearLayout histCard = UiKit.groupedCard(this, p);
                 for (int i = 1; i < releases.size(); i++) {
                     if (i > 1) histCard.addView(UiKit.hairline(this, p, 18));
                     Release r = releases.get(i);
                     boolean isCurTag = meta != null && MirrorLogic.TURNIP_DEFAULT_REPO.equals(meta.repo)
                         && r.tag.equals(meta.tag);
+                    int vn = r.assets.size();
                     String rSub = (r.date.isEmpty() ? "" : (r.date + " · "))
-                        + r.assets.size() + " 个变体" + (isCurTag ? (" · 已安装 " + meta.variant) : "");
+                        + I18n.p(S.turnip_variants_one, S.turnip_variants_other, vn, vn)
+                        + (isCurTag ? I18n.t(S.turnip_installed_variant, meta.variant) : "");
                     histCard.addView(UiKit.settingsRow(this, p, r.tag, rSub,
                         UiKit.chevron(this, p), v -> showReleaseVariantsDialog(r)));
                 }
@@ -509,7 +505,7 @@ public final class TurnipActivity extends Activity {
                 Asset a = r.findVariant(selectedVariant);
                 if (a == null) continue;
                 if (shown > 0) listCard.addView(UiKit.hairline(this, p, 18));
-                String rSub = (i == 0 ? "最新 · " : "")
+                String rSub = (i == 0 ? I18n.t(S.turnip_latest_prefix) : "")
                     + (r.date.isEmpty() ? "" : (r.date + " · "))
                     + formatSize(a.size);
                 listCard.addView(buildAssetRow(r, a, r.tag, rSub, meta));
@@ -526,7 +522,7 @@ public final class TurnipActivity extends Activity {
             && asset.variant.equals(meta.variant);
         View trailing;
         if (installed) {
-            trailing = UiKit.pill(this, "已安装", p.greenPill, p.greenPillText, 0, 24, 11.5f, 999f);
+            trailing = UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 24, 11.5f, 999f);
         } else {
             ImageView dl = new ImageView(this);
             dl.setImageResource(R.drawable.ic_download);
@@ -580,13 +576,13 @@ public final class TurnipActivity extends Activity {
         String[] items = new String[rel.assets.size()];
         for (int i = 0; i < rel.assets.size(); i++) {
             Asset a = rel.assets.get(i);
-            items[i] = a.variant + (a.variant.equals(recommendedVariant) ? " [推荐]" : "")
+            items[i] = a.variant + (a.variant.equals(recommendedVariant) ? I18n.t(S.turnip_rec_bracket) : "")
                 + " — " + MirrorLogic.turnipVariantDesc(a.variant) + " (" + formatSize(a.size) + ")";
         }
         new AlertDialog.Builder(this)
-            .setTitle(rel.tag + (rel.date.isEmpty() ? "" : ("（" + rel.date + "）")))
+            .setTitle(rel.date.isEmpty() ? rel.tag : I18n.t(S.turnip_tag_date, rel.tag, rel.date))
             .setItems(items, (d, which) -> confirmDownload(rel, rel.assets.get(which), isHost, currentInstance()))
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -702,7 +698,7 @@ public final class TurnipActivity extends Activity {
                     recommendedVariant = rec;
                     loading = false;
                     if (!releases.isEmpty()) {
-                        Toast.makeText(this, "刷新失败（已显示缓存）：" + msg, Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, I18n.t(S.turnip_refresh_failed_cached, msg), Toast.LENGTH_LONG).show();
                     } else {
                         loadError = msg;
                     }
@@ -748,28 +744,27 @@ public final class TurnipActivity extends Activity {
     }
 
     private void confirmDownload(Release rel, Asset asset, boolean targetIsHost, Instance targetInst) {
-        String sideLabel = targetIsHost ? "宿主（Android）"
-            : (targetInst != null ? ("客体（实例「" + targetInst.name + "」）") : "客体（共享）");
+        String sideLabel = targetIsHost ? I18n.t(S.turnip_side_host)
+            : (targetInst != null ? I18n.t(S.turnip_side_guest_inst, targetInst.name) : I18n.t(S.turnip_side_guest_shared));
         String mirror = Distro.getGithubMirror(this);
         StringBuilder msg = new StringBuilder();
-        msg.append("目标：").append(sideLabel).append('\n')
-            .append("版本：").append(rel.tag).append('\n')
-            .append("变体：").append(asset.variant).append("（").append(MirrorLogic.turnipVariantDesc(asset.variant)).append("）\n")
-            .append("文件：").append(asset.name).append("（").append(formatSize(asset.size)).append("）\n");
+        msg.append(I18n.t(S.turnip_dl_target, sideLabel)).append('\n')
+            .append(I18n.t(S.turnip_dl_version, rel.tag)).append('\n')
+            .append(I18n.t(S.turnip_dl_variant, asset.variant, MirrorLogic.turnipVariantDesc(asset.variant))).append('\n')
+            .append(I18n.t(S.turnip_dl_file, asset.name, formatSize(asset.size))).append('\n');
         if (!asset.sha256.isEmpty()) {
-            msg.append("SHA-256：").append(asset.sha256.substring(0, 12)).append("…\n");
+            msg.append("SHA-256: ").append(asset.sha256.substring(0, 12)).append("…\n");
         }
         if (!mirror.isEmpty()) {
-            msg.append("镜像：").append(mirror).append('\n');
+            msg.append(I18n.t(S.turnip_dl_mirror, mirror)).append('\n');
         }
-        msg.append("\n来自 ").append(MirrorLogic.TURNIP_DEFAULT_REPO)
-            .append(" 的 Mesa main 自动构建（未经真机逐一测试）。下载完成后将自动校验并替换当前")
-            .append(targetIsHost ? "宿主" : "客体").append("驱动。");
+        msg.append('\n').append(I18n.t(targetIsHost ? S.turnip_dl_disclaimer_host : S.turnip_dl_disclaimer_guest,
+            MirrorLogic.TURNIP_DEFAULT_REPO));
         new AlertDialog.Builder(this)
-            .setTitle(targetIsHost == isHost ? "下载并安装 Turnip" : ("同步安装" + sideLabel))
+            .setTitle(targetIsHost == isHost ? I18n.t(S.turnip_dl_title) : I18n.t(S.turnip_dl_sync_title, sideLabel))
             .setMessage(msg.toString())
-            .setPositiveButton("下载并安装", (d, w) -> downloadAndInstall(rel, asset, targetIsHost, targetInst))
-            .setNegativeButton("取消", null)
+            .setPositiveButton(I18n.t(S.turnip_dl_btn), (d, w) -> downloadAndInstall(rel, asset, targetIsHost, targetInst))
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -780,12 +775,12 @@ public final class TurnipActivity extends Activity {
         String mirror = Distro.getGithubMirror(app);
         String dlUrl = MirrorLogic.applyGithubMirror(asset.downloadUrl, mirror);
         Distro.CancelToken cancel = new Distro.CancelToken();
-        runOp(targetIsHost ? "下载宿主 Turnip 驱动" : "下载客体 Turnip 驱动", cancel, progress -> {
+        runOp(I18n.t(targetIsHost ? S.turnip_op_dl_host : S.turnip_op_dl_guest), cancel, progress -> {
             File tmpZip = new File(app.getCacheDir(), "turnip-dl-" + System.currentTimeMillis() + ".zip");
             try {
-                progress.onStage(mirror.isEmpty() ? "正在连接 GitHub..." : "正在连接 GitHub 镜像...", 0);
+                progress.onStage(I18n.t(mirror.isEmpty() ? S.turnip_stage_connect_gh : S.turnip_stage_connect_mirror), 0);
                 if (asset.size > MirrorLogic.TURNIP_MAX_BYTES) {
-                    throw new IOException("下载文件超过 64 MiB 上限");
+                    throw new IOException(I18n.t(S.turnip_err_too_large));
                 }
                 final boolean[] tooLarge = { false };
                 try {
@@ -797,36 +792,35 @@ public final class TurnipActivity extends Activity {
                         }
                         long denom = total > 0 ? total : asset.size;
                         int pct = denom > 0 ? (int) Math.min(80L, (done * 80L) / denom) : 0;
-                        String text = "正在下载 " + asset.name + "\n" + formatSize(done)
-                            + (denom > 0 ? (" / " + formatSize(denom)) : "");
-                        progress.onStage(text, pct);
+                        String sizePart = formatSize(done) + (denom > 0 ? (" / " + formatSize(denom)) : "");
+                        progress.onStage(I18n.t(S.turnip_stage_downloading, asset.name, sizePart), pct);
                     });
                 } catch (Distro.CancelledException ce) {
-                    if (tooLarge[0]) throw new IOException("下载文件超过 64 MiB 上限");
+                    if (tooLarge[0]) throw new IOException(I18n.t(S.turnip_err_too_large));
                     throw ce;
                 }
                 if (tooLarge[0] || tmpZip.length() > MirrorLogic.TURNIP_MAX_BYTES) {
-                    throw new IOException("下载文件超过 64 MiB 上限");
+                    throw new IOException(I18n.t(S.turnip_err_too_large));
                 }
                 if (!asset.sha256.isEmpty()) {
-                    progress.onStage("正在校验 SHA-256...", 86);
+                    progress.onStage(I18n.t(S.turnip_stage_sha256), 86);
                     String got = Distro.fileSha256(tmpZip);
                     if (!asset.sha256.equals(got)) {
-                        throw new IOException("下载文件 SHA-256 校验失败，请重试");
+                        throw new IOException(I18n.t(S.turnip_err_sha256));
                     }
                 }
-                progress.onStage("正在解压并校验 ELF...", 94);
+                progress.onStage(I18n.t(S.turnip_stage_extract), 94);
                 Distro.TurnipMeta meta = new Distro.TurnipMeta(
                     MirrorLogic.TURNIP_DEFAULT_REPO, rel.tag, asset.name, asset.variant, "", "");
                 Distro.importTurnipZip(app, targetIsHost, targetInst, tmpZip, meta);
                 if (targetIsHost) WaylandServer.clearCachedGpuFlags();
-                progress.onStage("已完成", 100);
+                progress.onStage(I18n.t(S.turnip_stage_done), 100);
             } finally {
                 tmpZip.delete();
             }
         }, () -> {
             if (targetIsHost == isHost) selectedVariant = asset.variant;
-            onDriverInstalled(targetIsHost, targetInst, "已安装 " + rel.tag + " · " + asset.variant);
+            onDriverInstalled(targetIsHost, targetInst, I18n.t(S.turnip_installed_toast, rel.tag, asset.variant));
         });
     }
 
@@ -838,7 +832,7 @@ public final class TurnipActivity extends Activity {
             i.setType("*/*");
             startActivityForResult(i, REQ_PICK_FILE);
         } catch (Throwable t) {
-            Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, I18n.t(S.ssh_err_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -851,14 +845,14 @@ public final class TurnipActivity extends Activity {
         String displayName = queryDisplayName(uri);
         Context app = getApplicationContext();
         Instance inst = currentInstance();
-        runOp(isHost ? "导入宿主 Turnip" : "导入客体 Turnip", null, progress -> {
-            progress.onStage("正在校验并保存驱动...", 40);
+        runOp(I18n.t(isHost ? S.turnip_op_imp_host : S.turnip_op_imp_guest), null, progress -> {
+            progress.onStage(I18n.t(S.turnip_stage_verify_save), 40);
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 Distro.importTurnipStream(app, isHost, inst, in, displayName);
             }
             if (isHost) WaylandServer.clearCachedGpuFlags();
-            progress.onStage("已完成", 100);
-        }, () -> onDriverInstalled(isHost, inst, isHost ? "已导入宿主 Turnip" : "已导入客体 Turnip"));
+            progress.onStage(I18n.t(S.turnip_stage_done), 100);
+        }, () -> onDriverInstalled(isHost, inst, I18n.t(isHost ? S.turnip_imported_host : S.turnip_imported_guest)));
     }
 
     private String queryDisplayName(Uri uri) {
@@ -876,59 +870,57 @@ public final class TurnipActivity extends Activity {
         render();
         if (targetIsHost) {
             if (WaylandServer.isRunning()) {
-                promptRestartWayland("已更新宿主 Turnip",
-                    "已保存到宿主驱动目录并清除熔断记录。是否立即重启 Wayland 服务以生效？（若系统链接器仍缓存旧版，重启 Oronix 即可）");
+                promptRestartWayland(I18n.t(S.turnip_updated_host_title),
+                    I18n.t(S.turnip_updated_host_msg));
             } else {
-                Toast.makeText(this, toast + "，将在下次启动图形窗口时加载", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, I18n.t(S.turnip_installed_host_next, toast), Toast.LENGTH_LONG).show();
             }
         } else if (targetInst != null) {
-            Toast.makeText(this, toast + "，返回后可立即重建图形底座", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, I18n.t(S.turnip_installed_inst_next, toast), Toast.LENGTH_LONG).show();
         } else {
             new AlertDialog.Builder(this)
-                .setTitle("已更新共享 Turnip")
-                .setMessage("已保存到共享目录并同步到未单独配置驱动的实例。请在对应实例详情页菜单点击「更新/修复图形底座」以生效。")
-                .setPositiveButton("确定", null)
+                .setTitle(I18n.t(S.turnip_updated_shared_title))
+                .setMessage(I18n.t(S.turnip_updated_shared_msg))
+                .setPositiveButton(I18n.t(S.common_ok), null)
                 .show();
         }
     }
 
     private void confirmRemove(Instance inst) {
-        String title = isHost ? "移除宿主 Turnip？" : (inst != null ? "移除实例独享 Turnip？" : "移除共享 Turnip？");
-        String msg = isHost
-            ? "将删除已导入的宿主驱动并清除熔断记录。"
-            : (inst != null
-                ? "将删除此实例独享的 /opt/turnip/libvulkan_freedreno.so 并同步配置。"
-                : "将删除共享目录中的客体驱动并同步到未独享的实例。");
+        String title = I18n.t(isHost ? S.turnip_confirm_rm_host_title
+            : (inst != null ? S.turnip_confirm_rm_inst_title : S.turnip_confirm_rm_shared_title));
+        String msg = I18n.t(isHost ? S.turnip_confirm_rm_host_msg
+            : (inst != null ? S.turnip_confirm_rm_inst_msg : S.turnip_confirm_rm_shared_msg));
         new AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(msg)
-            .setPositiveButton("移除", (d, w) -> {
+            .setPositiveButton(I18n.t(S.common_remove), (d, w) -> {
                 Context app = getApplicationContext();
-                runOp("移除 Turnip 驱动", null, progress -> {
-                    progress.onStage("正在移除并同步配置...", 50);
+                runOp(I18n.t(S.turnip_op_rm), null, progress -> {
+                    progress.onStage(I18n.t(S.turnip_stage_rm), 50);
                     if (isHost) {
                         Distro.removeHostTurnip(app);
                         WaylandServer.clearCachedGpuFlags();
                     } else {
                         Distro.removeGuestTurnip(app, inst);
                     }
-                    progress.onStage("已完成", 100);
+                    progress.onStage(I18n.t(S.turnip_stage_done), 100);
                 }, () -> {
                     setResult(RESULT_OK);
                     render();
                     if (isHost && WaylandServer.isRunning()) {
-                        promptRestartWayland("已移除宿主 Turnip",
-                            "已删除导入的驱动。是否立即重启 Wayland 服务以切换？（将关闭当前 Linux 窗口）");
+                        promptRestartWayland(I18n.t(S.turnip_removed_host_title),
+                            I18n.t(S.turnip_removed_host_msg));
                     } else if (isHost) {
-                        Toast.makeText(this, "已移除已导入的宿主 Turnip 驱动", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, I18n.t(S.turnip_removed_host_toast), Toast.LENGTH_SHORT).show();
                     } else if (inst != null) {
-                        Toast.makeText(this, "已移除实例独享驱动，返回后可重建图形底座", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, I18n.t(S.turnip_removed_inst_toast), Toast.LENGTH_LONG).show();
                     } else {
-                        Toast.makeText(this, "已移除共享驱动，请在各实例重建图形底座", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, I18n.t(S.turnip_removed_shared_toast), Toast.LENGTH_LONG).show();
                     }
                 });
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -936,12 +928,12 @@ public final class TurnipActivity extends Activity {
         new AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
-            .setPositiveButton("立即重启 Wayland", (d, w) -> {
+            .setPositiveButton(I18n.t(S.turnip_restart_wayland_now), (d, w) -> {
                 WaylandServer.restart(this);
                 render();
                 Toast.makeText(this, WaylandServer.gpuStatusLabel(this), Toast.LENGTH_LONG).show();
             })
-            .setNegativeButton("稍后", null)
+            .setNegativeButton(I18n.t(S.turnip_later), null)
             .show();
     }
 
@@ -955,7 +947,7 @@ public final class TurnipActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22), dp(14), dp(22), dp(6));
-        TextView msg = UiKit.text(this, "准备中...", 13.5f, p.textSecondary, UiKit.SANS);
+        TextView msg = UiKit.text(this, I18n.t(S.common_preparing), 13.5f, p.textSecondary, UiKit.SANS);
         box.addView(msg);
         ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         pb.setMax(100);
@@ -969,7 +961,7 @@ public final class TurnipActivity extends Activity {
             .setView(box)
             .setCancelable(false);
         if (cancel != null) {
-            b.setNegativeButton("取消", (d, w) -> cancel.cancel());
+            b.setNegativeButton(I18n.t(S.common_cancel), (d, w) -> cancel.cancel());
         }
         AlertDialog dlg = b.create();
         progressDlg = dlg;
@@ -999,12 +991,12 @@ public final class TurnipActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     render();
                     if (cancelled) {
-                        Toast.makeText(this, "已取消操作", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, I18n.t(S.turnip_op_cancelled), Toast.LENGTH_SHORT).show();
                     } else {
                         new AlertDialog.Builder(this)
-                            .setTitle("操作失败")
+                            .setTitle(I18n.t(S.turnip_op_failed))
                             .setMessage(errMsg)
-                            .setPositiveButton("确定", null)
+                            .setPositiveButton(I18n.t(S.common_ok), null)
                             .show();
                     }
                 });
@@ -1037,12 +1029,11 @@ public final class TurnipActivity extends Activity {
             return;
         }
         String otherCur = (otherMeta != null && !otherMeta.displayName().isEmpty()) ? otherMeta.displayName()
-            : (otherFile.isFile() ? "自定义版" : "未安装");
-        String title = otherIsHost ? (inst != null ? "同步更新宿主驱动（全局）" : "同步更新宿主驱动")
-            : "同步更新客体驱动（共享）";
-        String sub = "对齐到 " + meta.tag + " · " + meta.variant + " · " + formatSize(otherAsset.size)
-            + "（当前：" + otherCur + "）";
-        LinearLayout btn = UiKit.pill(this, "同步",
+            : I18n.t(otherFile.isFile() ? S.turnip_custom_build : S.turnip_pill_not_installed);
+        String title = I18n.t(otherIsHost ? (inst != null ? S.turnip_sync_host_global : S.turnip_sync_host)
+            : S.turnip_sync_guest_shared);
+        String sub = I18n.t(S.turnip_sync_align_sub, meta.tag, meta.variant, formatSize(otherAsset.size), otherCur);
+        LinearLayout btn = UiKit.pill(this, I18n.t(S.turnip_sync_btn),
             hasUpdate ? p.surfaceMuted : p.accentSoft,
             hasUpdate ? p.textPrimary : p.accentText, 0, 28, 12f, 999f);
         Release finalRel = otherRel;
@@ -1055,8 +1046,8 @@ public final class TurnipActivity extends Activity {
     private String networkSummary(Instance inst) {
         String proxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
         String mirror = Distro.getGithubMirror(this);
-        String pTxt = proxy.isEmpty() ? "代理：默认" : ("代理：" + proxy);
-        String mTxt = mirror.isEmpty() ? "镜像：直连" : ("镜像：" + mirror);
+        String pTxt = proxy.isEmpty() ? I18n.t(S.turnip_net_proxy_default) : I18n.t(S.turnip_net_proxy_val, proxy);
+        String mTxt = mirror.isEmpty() ? I18n.t(S.turnip_net_mirror_direct) : I18n.t(S.turnip_net_mirror_val, mirror);
         return pTxt + " · " + mTxt;
     }
 
@@ -1070,27 +1061,26 @@ public final class TurnipActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
         String proxyLbl = inst != null
-            ? ("此实例 HTTP 代理（留空跟随全局：" + (globalProxy.isEmpty() ? "系统默认" : globalProxy) + "）")
-            : "全局 HTTP 代理（留空跟随系统）";
+            ? I18n.t(S.turnip_field_proxy_inst, globalProxy.isEmpty() ? I18n.t(S.turnip_system_default) : globalProxy)
+            : I18n.t(S.turnip_field_proxy_global);
         EditText proxyEt = MirrorsActivity.addField(this, p, box, proxyLbl,
-            "例如 127.0.0.1:7890", oldProxy, false);
-        EditText mirrorEt = MirrorsActivity.addField(this, p, box, "GitHub 镜像前缀（全局，留空直连）",
-            "例如 https://gh.example.com", oldMirror, true);
-        TextView hint = UiKit.text(this,
-            "镜像会将下载链接改写为 <前缀>/https://... 并仍核验 SHA-256；获取发布列表时优先尝试镜像，失败自动回退直连。请仅填写可信镜像。",
+            I18n.t(S.turnip_field_proxy_hint), oldProxy, false);
+        EditText mirrorEt = MirrorsActivity.addField(this, p, box, I18n.t(S.turnip_field_mirror),
+            I18n.t(S.turnip_field_mirror_hint), oldMirror, true);
+        TextView hint = UiKit.text(this, I18n.t(S.turnip_net_hint),
             11.5f, p.textTertiary, UiKit.SANS);
         hint.setPadding(0, dp(8), 0, 0);
         box.addView(hint);
 
         new AlertDialog.Builder(this)
-            .setTitle("代理与 GitHub 镜像")
+            .setTitle(I18n.t(S.turnip_net_settings))
             .setView(box)
-            .setPositiveButton("保存", (d, w) -> {
+            .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
                 String newProxy = proxyEt.getText().toString().trim();
                 String rawMirror = mirrorEt.getText().toString().trim();
                 String newMirror = MirrorLogic.normalizeUrl(rawMirror);
                 if (!rawMirror.isEmpty() && newMirror.isEmpty()) {
-                    Toast.makeText(this, "镜像前缀无效，请以 http:// 或 https:// 开头", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, I18n.t(S.turnip_err_mirror_invalid), Toast.LENGTH_LONG).show();
                     return;
                 }
                 if (!newProxy.equals(oldProxy)) {
@@ -1110,7 +1100,7 @@ public final class TurnipActivity extends Activity {
                     render();
                 }
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
     }
 
@@ -1166,7 +1156,7 @@ public final class TurnipActivity extends Activity {
     }
 
     private static String formatSize(long bytes) {
-        return bytes > 0 ? InstanceStore.formatBytes(bytes) : "大小未知";
+        return bytes > 0 ? InstanceStore.formatBytes(bytes) : I18n.t(S.turnip_size_unknown);
     }
 
     private static LinearLayout.LayoutParams matchWrap() {
