@@ -122,11 +122,16 @@ final class InstanceStore {
         return sb.toString();
     }
 
+    private static boolean guestBinExists(File rootfs, String vpath) {
+        File f = AppCatalog.resolveGuestPath(rootfs, vpath);
+        return f != null && f.isFile();
+    }
+
     static String detectShell(File rootfs, String fallback) {
-        if (new File(rootfs, "bin/bash").exists() || new File(rootfs, "usr/bin/bash").exists()) {
+        if (guestBinExists(rootfs, "/bin/bash") || guestBinExists(rootfs, "/usr/bin/bash")) {
             return "/bin/bash";
         }
-        if (new File(rootfs, "bin/sh").exists() || new File(rootfs, "usr/bin/sh").exists()) {
+        if (guestBinExists(rootfs, "/bin/sh") || guestBinExists(rootfs, "/usr/bin/sh")) {
             return "/bin/sh";
         }
         return fallback != null ? fallback : "/bin/sh";

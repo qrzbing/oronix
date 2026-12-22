@@ -370,6 +370,84 @@ public final class MirrorLogicTest {
         check(MirrorLogic.isKnownFlakeTemplateSha("519192c37b2996e9712233f02f1cef45bb4eb43cdd5b53e14d58a14526231a33", ""),
             "recognizes previous shipped flake template");
 
+        /* 16. Guest OS release identity, musl loader mapping, runtime tool symlink decisions & legacy flake digest */
+        String prevFlakeSha = "e70fa1b31fef6d1f1e8fff3713d914ad0ba5eabc13a5ee0cdcb6050fd59f387e";
+        check(MirrorLogic.isKnownFlakeTemplateSha(prevFlakeSha, ""),
+            "recognizes pre-glibc.bin flake template sha");
+        check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, prevFlakeSha, "", true)
+            == MirrorLogic.FLAKE_NEED_REFRESH,
+            "prompts runtime refresh after pre-glibc.bin flake auto-upgrade");
+
+        String osRel = MirrorLogic.GUEST_OS_RELEASE;
+        check(osRel.contains("ID=oronix\n")
+            && osRel.contains("NAME=\"Oronix Linux\"\n")
+            && osRel.contains("PRETTY_NAME=\"Oronix Linux\"\n")
+            && osRel.contains("HOME_URL=\"https://github.com/qrzbing/oronix\"\n")
+            && osRel.contains("BUG_REPORT_URL=\"https://github.com/qrzbing/oronix/issues\"\n")
+            && osRel.endsWith("\n"),
+            "GUEST_OS_RELEASE has Oronix identity fields");
+        check(!osRel.toLowerCase(Locale.US).contains("alpine"),
+            "GUEST_OS_RELEASE must not mention alpine");
+
+        check("/lib/ld-musl-aarch64.so.1".equals(MirrorLogic.muslLoaderForAbi("arm64-v8a")), "musl loader arm64");
+        check("/lib/ld-musl-x86_64.so.1".equals(MirrorLogic.muslLoaderForAbi("x86_64")), "musl loader x86_64");
+        check(MirrorLogic.muslLoaderForAbi("armeabi-v7a") == null && MirrorLogic.muslLoaderForAbi(null) == null,
+            "musl loader unsupported abi");
+
+        String rtPrefix = "/root/.local/state/oronix/runtime/";
+        String rtLdd = rtPrefix + "bin/ldd";
+        String rtBash = rtPrefix + "bin/bash";
+        String muslA64 = "/lib/ld-musl-aarch64.so.1";
+        check(rtLdd.equals(MirrorLogic.chooseRuntimeToolLink(
+            true, rtLdd, rtPrefix, false, null, false, true, muslA64)),
+            "ldd creates symlink when runtime ldd present and missing");
+        check(rtLdd.equals(MirrorLogic.chooseRuntimeToolLink(
+            true, rtLdd, rtPrefix, true, "../../lib/ld-musl-aarch64.so.1", false, true, muslA64)),
+            "ldd replaces musl symlink when runtime ldd present");
+        check(rtLdd.equals(MirrorLogic.chooseRuntimeToolLink(
+            true, rtLdd, rtPrefix, true, null, false, true, muslA64)),
+            "ldd replaces Alpine wrapper script when runtime ldd present");
+        check(MirrorLogic.chooseRuntimeToolLink(
+            true, rtLdd, rtPrefix, true, rtLdd, false, true, muslA64) == null,
+            "ldd no-op when already pointing to runtime ldd");
+        check(MirrorLogic.chooseRuntimeToolLink(
+            false, rtLdd, rtPrefix, true, "../../lib/ld-musl-aarch64.so.1", false, true, muslA64) == null,
+            "ldd keeps valid Stage-0 musl symlink before Stage-1");
+        check(MirrorLogic.chooseRuntimeToolLink(
+            false, rtLdd, rtPrefix, true, null, false, true, muslA64) == null,
+            "ldd keeps Stage-0 regular script before Stage-1");
+        check(muslA64.equals(MirrorLogic.chooseRuntimeToolLink(
+            false, rtLdd, rtPrefix, true, rtLdd, true, true, muslA64)),
+            "ldd restores musl loader when runtime ldd disappears");
+        check("".equals(MirrorLogic.chooseRuntimeToolLink(
+            false, rtLdd, rtPrefix, true, rtLdd, true, false, muslA64)),
+            "ldd removes dangling runtime symlink when no musl loader");
+        check(muslA64.equals(MirrorLogic.chooseRuntimeToolLink(
+            false, rtLdd, rtPrefix, false, null, false, true, muslA64)),
+            "ldd restores musl loader when missing and musl loader exists");
+        check(MirrorLogic.chooseRuntimeToolLink(
+            false, rtLdd, rtPrefix, false, null, false, false, muslA64) == null,
+            "ldd no-op when missing and no fallback exists");
+
+        check(rtBash.equals(MirrorLogic.chooseRuntimeToolLink(
+            true, rtBash, rtPrefix, true, "/bin/busybox", false, true, "/bin/busybox")),
+            "sh points to runtime bash when present");
+        check(MirrorLogic.chooseRuntimeToolLink(
+            true, rtBash, rtPrefix, true, rtBash, false, true, "/bin/busybox") == null,
+            "sh no-op when already pointing to runtime bash");
+        check("/bin/busybox".equals(MirrorLogic.chooseRuntimeToolLink(
+            false, rtBash, rtPrefix, true, rtBash, true, true, "/bin/busybox")),
+            "sh falls back to busybox when runtime bash disappears");
+        check("/bin/busybox".equals(MirrorLogic.chooseRuntimeToolLink(
+            false, rtBash, rtPrefix, false, null, false, true, "/bin/busybox")),
+            "sh falls back to busybox when missing");
+        check("/bin/busybox".equals(MirrorLogic.chooseRuntimeToolLink(
+            false, rtBash, rtPrefix, true, "/usr/bin/deleted-sh", true, true, "/bin/busybox")),
+            "sh falls back to busybox when dangling non-runtime symlink");
+        check(MirrorLogic.chooseRuntimeToolLink(
+            false, rtBash, rtPrefix, true, "busybox", false, true, "/bin/busybox") == null,
+            "sh keeps valid Stage-0 busybox symlink before Stage-1");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }

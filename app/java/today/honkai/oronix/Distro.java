@@ -1520,6 +1520,7 @@ final class Distro {
         syncResolvConf(ctx, rootfs);
         syncOpenGlDriverLink(rootfs);
         syncGlibcLoaderLink(rootfs);
+        syncGlibcToolsLinks(rootfs);
         syncGuestBaseFiles(rootfs);
         syncPackageMirrors(ctx, inst);
         syncGuestProxy(inst.effectiveProxy(ctx), rootfs);
@@ -1584,6 +1585,56 @@ final class Distro {
             if (interp.equals(readlinkOrNull(link))) return;
             replaceSymlink(link, interp);
             return;
+        }
+    }
+
+    /** Aligns /usr/bin/ldd and /bin/sh to Nix glibc runtime tools with automatic Stage-0 Alpine fallbacks. */
+    static void syncGlibcToolsLinks(File rootfs) {
+        if (rootfs == null || !rootfs.isDirectory()) return;
+        syncRuntimeToolLink(rootfs, "/usr/bin/ldd", RUNTIME_STATE + "/bin/ldd",
+            MirrorLogic.muslLoaderForAbi(deviceAbi()));
+        syncRuntimeToolLink(rootfs, "/bin/sh", RUNTIME_STATE + "/bin/bash", "/bin/busybox");
+    }
+
+    private static void syncRuntimeToolLink(File rootfs, String guestLinkPath,
+                                            String runtimeTarget, String fallbackTarget) {
+        File link = new File(rootfs, guestLinkPath.substring(1));
+        boolean linkExists = false;
+        String currentTarget = null;
+        try {
+            int mode = Os.lstat(link.getPath()).st_mode;
+            linkExists = true;
+            if (OsConstants.S_ISLNK(mode)) {
+                currentTarget = readlinkOrNull(link);
+            } else if (!OsConstants.S_ISREG(mode)) {
+                return;
+            }
+        } catch (ErrnoException e) {
+            if (e.errno != OsConstants.ENOENT) return;
+        } catch (Throwable t) {
+            return;
+        }
+        File rtFile = AppCatalog.resolveGuestPath(rootfs, runtimeTarget);
+        boolean hasRuntimeTool = rtFile != null && rtFile.isFile();
+        boolean currentBroken = false;
+        if (!hasRuntimeTool && currentTarget != null) {
+            File curResolved = AppCatalog.resolveGuestPath(rootfs, guestLinkPath);
+            currentBroken = curResolved == null || !curResolved.isFile();
+        }
+        boolean hasFallback = false;
+        if (!hasRuntimeTool && fallbackTarget != null && !fallbackTarget.isEmpty()) {
+            File fbFile = AppCatalog.resolveGuestPath(rootfs, fallbackTarget);
+            hasFallback = fbFile != null && fbFile.isFile();
+        }
+        String action = MirrorLogic.chooseRuntimeToolLink(
+            hasRuntimeTool, runtimeTarget, RUNTIME_STATE + "/",
+            linkExists, currentTarget, currentBroken,
+            hasFallback, fallbackTarget);
+        if (action == null) return;
+        if (action.isEmpty()) {
+            removeIfFileOrSymlink(link);
+        } else {
+            replaceFileWithSymlinkAtomic(link, action);
         }
     }
 
@@ -1673,10 +1724,30 @@ final class Distro {
                 fontsDir.mkdirs();
                 writeTextIfChanged(new File(fontsDir, "oronix-fonts.conf"), DEFAULT_FONTS_CONF_XML);
             }
+            syncGuestOsRelease(rootfs, etc);
             syncApplicationsMenu(rootfs, etc);
             syncDbusSessionConf(rootfs, etc);
             syncAlsaConf(rootfs, etc);
         } catch (Throwable ignored) {}
+    }
+
+    private static void syncGuestOsRelease(File rootfs, File etc) {
+        try {
+            File osRelease = new File(etc, "os-release");
+            if (isSymlink(osRelease)) {
+                try { Os.remove(osRelease.getPath()); } catch (Throwable ignored) {}
+            }
+            if (!osRelease.isDirectory()) {
+                writeTextIfChanged(osRelease, MirrorLogic.GUEST_OS_RELEASE);
+                try { Os.chmod(osRelease.getPath(), 0644); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        removeIfFileOrSymlink(new File(etc, "alpine-release"));
+        File usr = new File(rootfs, "usr");
+        File usrLib = new File(usr, "lib");
+        if (!isSymlink(usr) && !isSymlink(usrLib)) {
+            removeIfFileOrSymlink(new File(usrLib, "os-release"));
+        }
     }
 
     private static void syncApplicationsMenu(File rootfs, File etc) {
@@ -2395,6 +2466,34 @@ final class Distro {
             }
             Os.symlink(target, link.getPath());
         } catch (Throwable ignored) {}
+    }
+
+    private static void removeIfFileOrSymlink(File f) {
+        try {
+            int mode = Os.lstat(f.getPath()).st_mode;
+            if (OsConstants.S_ISLNK(mode) || OsConstants.S_ISREG(mode)) {
+                Os.remove(f.getPath());
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** Atomically replaces a symlink or regular file with a symlink (never touches directories). */
+    private static void replaceFileWithSymlinkAtomic(File link, String target) {
+        File parent = link.getParentFile();
+        if (parent != null) parent.mkdirs();
+        File tmp = new File(parent, "." + link.getName() + ".oronix." + System.nanoTime() + ".tmp");
+        try {
+            try {
+                int mode = Os.lstat(link.getPath()).st_mode;
+                if (!OsConstants.S_ISLNK(mode) && !OsConstants.S_ISREG(mode)) return;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.ENOENT) return;
+            }
+            Os.symlink(target, tmp.getPath());
+            Os.rename(tmp.getPath(), link.getPath());
+        } catch (Throwable ignored) {
+            removeIfFileOrSymlink(tmp);
+        }
     }
 
     private static boolean isDirEmpty(File dir) {
