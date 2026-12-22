@@ -158,6 +158,7 @@
               xwayland
               xwayland-satellite
               fontconfig
+              glibc.bin
               glibcLocales
               tzdata.out
               xdg-utils

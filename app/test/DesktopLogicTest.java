@@ -924,6 +924,25 @@ public final class DesktopLogicTest {
         check(DesktopLogic.formatViewportPreview(3392, 2400, 240, 315, "", "1920x1080").contains("960\u00d7540"),
             "viewport preview computes logical size for explicit 2.0x");
 
+        /* 26. Multi-hop guest symlink resolution for aligned /bin/sh and /usr/bin/ldd */
+        java.util.Map<String, String> guestLinks = new java.util.HashMap<>();
+        guestLinks.put("/bin/sh", "/root/.local/state/oronix/runtime/bin/bash");
+        guestLinks.put("/usr/bin/ldd", "/root/.local/state/oronix/runtime/bin/ldd");
+        guestLinks.put("/root/.local/state/oronix/runtime", "/nix/var/nix/gcroots/oronix/nix/runtime");
+        guestLinks.put("/nix/var/nix/gcroots/oronix/nix/runtime", "/nix/store/aaa-oronix-runtime");
+        guestLinks.put("/nix/store/aaa-oronix-runtime/bin/bash", "/nix/store/bbb-bash/bin/bash");
+        guestLinks.put("/nix/store/aaa-oronix-runtime/bin/ldd", "/nix/store/ccc-glibc-bin/bin/ldd");
+        check("/nix/store/bbb-bash/bin/bash".equals(DesktopLogic.resolveVirtualPath("/bin/sh", guestLinks::get)),
+            "resolves multi-hop /bin/sh symlink into /nix/store");
+        check("/nix/store/ccc-glibc-bin/bin/ldd".equals(DesktopLogic.resolveVirtualPath("/usr/bin/ldd", guestLinks::get)),
+            "resolves multi-hop /usr/bin/ldd symlink into /nix/store");
+        guestLinks.put("/bin/sh", "busybox");
+        guestLinks.put("/usr/bin/ldd", "../../lib/ld-musl-aarch64.so.1");
+        check("/bin/busybox".equals(DesktopLogic.resolveVirtualPath("/bin/sh", guestLinks::get)),
+            "resolves relative Stage-0 /bin/sh -> busybox");
+        check("/lib/ld-musl-aarch64.so.1".equals(DesktopLogic.resolveVirtualPath("/usr/bin/ldd", guestLinks::get)),
+            "resolves relative Stage-0 /usr/bin/ldd -> musl loader");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 

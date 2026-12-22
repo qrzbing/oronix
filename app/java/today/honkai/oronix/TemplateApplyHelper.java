@@ -393,8 +393,12 @@ final class TemplateApplyHelper {
         if (template.compatSandbox != null) { inst.compatSandbox = template.compatSandbox; changed = true; }
         if (template.scale120 > 0) { inst.scale120 = DesktopLogic.clampScale120(template.scale120); changed = true; }
         if (template.shell != null && !template.shell.isEmpty()) {
-            File shFile = new File(inst.rootfsDir(), template.shell.substring(1));
-            if ("/bin/bash".equals(template.shell) || "/bin/sh".equals(template.shell) || shFile.exists()) {
+            boolean ok = "/bin/bash".equals(template.shell) || "/bin/sh".equals(template.shell);
+            if (!ok) {
+                File shFile = AppCatalog.resolveGuestPath(inst.rootfsDir(), template.shell);
+                ok = shFile != null && shFile.isFile();
+            }
+            if (ok) {
                 inst.shell = template.shell;
                 changed = true;
             }

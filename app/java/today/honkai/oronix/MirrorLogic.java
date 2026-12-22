@@ -38,6 +38,12 @@ final class MirrorLogic {
     /* Identify as a non-browser downloader so mirrors do not serve HTML browser-verification pages. */
     static final String DEFAULT_USER_AGENT = "Oronix/0.3.1";
     static final String ACCEPT_ANY = "*/*";
+    static final String GUEST_OS_RELEASE =
+        "NAME=\"Oronix Linux\"\n"
+        + "ID=oronix\n"
+        + "PRETTY_NAME=\"Oronix Linux\"\n"
+        + "HOME_URL=\"https://github.com/qrzbing/oronix\"\n"
+        + "BUG_REPORT_URL=\"https://github.com/qrzbing/oronix/issues\"\n";
 
     static final class ConfigFileSpec {
         final String label;
@@ -182,6 +188,34 @@ final class MirrorLogic {
         if ("arm64-v8a".equals(abi)) return "aarch64-linux";
         if ("x86_64".equals(abi)) return "x86_64-linux";
         return null;
+    }
+
+    static String muslLoaderForAbi(String abi) {
+        if ("arm64-v8a".equals(abi)) return "/lib/ld-musl-aarch64.so.1";
+        if ("x86_64".equals(abi)) return "/lib/ld-musl-x86_64.so.1";
+        return null;
+    }
+
+    /**
+     * Decides the desired symlink action for a Stage-0/Stage-1 bridged tool (e.g. /usr/bin/ldd, /bin/sh).
+     * Returns the new symlink target to write, "" to remove a dangling runtime symlink with no fallback,
+     * or null when no change should be made.
+     */
+    static String chooseRuntimeToolLink(boolean hasRuntimeTool, String runtimeTarget, String runtimePrefix,
+                                        boolean linkExists, String currentTarget, boolean currentBroken,
+                                        boolean hasFallback, String fallbackTarget) {
+        if (hasRuntimeTool) {
+            if (runtimeTarget == null || runtimeTarget.isEmpty()) return null;
+            return runtimeTarget.equals(currentTarget) ? null : runtimeTarget;
+        }
+        boolean pointsToRuntime = currentTarget != null && runtimePrefix != null && !runtimePrefix.isEmpty()
+            && currentTarget.startsWith(runtimePrefix);
+        boolean needFallback = !linkExists || pointsToRuntime || (currentTarget != null && currentBroken);
+        if (!needFallback) return null;
+        if (hasFallback && fallbackTarget != null && !fallbackTarget.isEmpty()) {
+            return fallbackTarget.equals(currentTarget) ? null : fallbackTarget;
+        }
+        return pointsToRuntime ? "" : null;
     }
 
     static final String EXTRA_CACHE_ID_HONKAI = "honkai";
@@ -509,7 +543,8 @@ final class MirrorLogic {
         "904bc257e0f983490f20493ca3af15b1172d0c936080e5bbd791707a153b09f3",
         "cada2090b6fc66042d3089fbcda8d09a630b9642f496307ce97133666fabafd1",
         "9ec172df22ec9a799bf1bf82b83423cd28be84ced6f25e933506d3bf436aa70c",
-        "519192c37b2996e9712233f02f1cef45bb4eb43cdd5b53e14d58a14526231a33"
+        "519192c37b2996e9712233f02f1cef45bb4eb43cdd5b53e14d58a14526231a33",
+        "e70fa1b31fef6d1f1e8fff3713d914ad0ba5eabc13a5ee0cdcb6050fd59f387e"
     ));
 
     static boolean isKnownFlakeTemplateSha(String sha, String markerSha) {
