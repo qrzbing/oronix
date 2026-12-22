@@ -4,7 +4,7 @@
 
 Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
-它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.2 MB，不包含任何预编译第三方 GPU 驱动。
+它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.4 MB，不包含任何预编译第三方 GPU 驱动。
 
 ---
 
@@ -15,7 +15,7 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
   - 采用选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）：引擎自身代码段与高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等）直接交由宿主机内核执行；仅在进程内拦截并改写路径虚拟化、`exec`、凭据模拟与 Android 沙盒兼容类系统调用。
   - 支持 `-b` 绑定挂载（最多 128 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟、跨 `execve` 更新内核进程名（`PR_SET_NAME` + `/proc/self/task/<pid>/comm`）与原地更新 `/proc/<pid>/cmdline`（使 `fastfetch`、`ps`、`htop`、`pgrep` 显示真实客体进程名与命令行），以及 Android SELinux/Zygote 兼容回退。
 - **多实例 Nix 环境**
-  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），默认客体语言环境为 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。
+  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig` 及轻量 Office 兼容字体 `carlito`/`caladea`/`liberation_ttf` 与 Android 特殊字体回退过滤、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），默认客体语言环境为 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。
   - 保留 Stage-0 Alpine/`apk` 的同时，原子对齐客体 OS 身份（将 `/etc/os-release` 写为 `Oronix Linux` 并清理 `/etc/alpine-release`、`/usr/lib/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 至 Nix glibc 运行时（缺失时自动回退至 musl/BusyBox 救生艇），避免 VS Code、Zed、`detect-libc`、`rustup`、`uv` 等工具误判为 Alpine/musl。
   - 多个实例共享同一套 `/nix` 存储，同时按实例隔离 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与直接 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。
 - **多语言支持（i18n）**
@@ -24,9 +24,9 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
 - **图形化 Nix 软件商店与应用启动器**
   - 内置软件商店支持 `nixos-unstable`（单 `rev` 锁定，按需手动更新）与自定义 Flake/NUR 源，内置常见镜像源预设（NJU / CERNET / TUNA / BFSU / USTC / 官方上游及自定义）与额外二进制缓存（Attic / Cachix）。
   - 安装前执行 `nix build --dry-run` 缓存检查，默认以 `--max-jobs 0` 零编译装卸，支持显式放行 `unfree` 与本地构建确认，以及软件源与单包历史版本回滚。
-  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、6 套内置官方一键样板（极简默认、KDE 桌面、GPU 性能基准演示、Blender + Krita 创意套件、VSCodium + Zed 开发工作站、本地 Vulkan AI `llama-cpp-vulkan`）、删除实例与卸载软件后的 `/nix/store` 一键 GC 空间回收引导、按应用定制 DPI 缩放 / 窗口大小与虚拟分辨率 / 屏幕方向 / 软键盘布局与自动弹出 / 返回键行为 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
+  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、7 套内置官方一键样板（极简默认、KDE 桌面、GPU 性能基准演示、Blender + Krita 创意套件、VSCodium + Zed 开发工作站、本地 Vulkan AI `llama-cpp-vulkan`、基于内置 `qrzbing/nur-packages` 的 WPS Office 办公套件）、删除实例与卸载软件后的 `/nix/store` 一键 GC 空间回收引导、按应用定制 DPI 缩放 / 窗口大小与虚拟分辨率 / 屏幕方向 / 软键盘布局与自动弹出 / 返回键行为 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
 - **原生 Wayland 与无根 X11 GUI**
-  - 内置零第三方依赖的纯 C Wayland 合成器（`libwlbridge.so`，多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务窗口（`WaylandActivity`），支持系统分屏、浮窗、最近任务，以及每窗口视口尺寸与虚拟分辨率模式（固定分辨率 1:1 居中、虚拟分辨率等比 HWC 硬件铺满与无最大化客户端自定尺寸，支持应用设置持久化或在运行中任务弹窗内实时切换）；同时支持免 Root **外接显示器 `Presentation` 单窗投屏闭环**（`WaylandPresentation` + 纯黑 OLED `TouchpadControllerActivity`：外接鼠标自动 `requestPointerCapture()` 驱动外屏 `ASurfaceControl` 硬件光标、横向 `Shift`/`Ctrl`/`Alt`/`Super`/`MMB` 栏、四边可选 macOS 风格悬浮图标 Dock 与暗色长按菜单及 `Alt+Tab` 轮切、外接实体键盘零干扰直通或按需唤起手机端中文软键盘且不挤压外屏画面、投屏时自动切回外屏原生 Linux 文件对话框的零死锁 Portal 门控、外屏独立 VSync 脱钩与单 `wl_output` 热更新、4K 默认 `1080p@fit` HWC 硬件拉伸及拔线无缝回迁手机）。
+  - 内置零第三方依赖的纯 C Wayland 合成器（`libwlbridge.so`，多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务窗口（`WaylandActivity`），支持系统分屏、浮窗、最近任务，以及每窗口视口尺寸与虚拟分辨率模式（固定分辨率 1:1 居中、虚拟分辨率等比 HWC 硬件铺满与无最大化客户端自定尺寸，支持应用设置持久化或在运行中任务弹窗内实时切换）；同时支持免 Root **外接显示器 `Presentation` 单窗投屏闭环**（`WaylandPresentation` + 纯黑 OLED `TouchpadControllerActivity`：外接鼠标自动 `requestPointerCapture()` 驱动外屏 `ASurfaceControl` 硬件光标、横向 `Shift`/`Ctrl`/`Alt`/`Super`/`MMB` 栏、四边可选 macOS 风格悬浮图标 Dock 与「应用」全部应用启动菜单/暗色长按菜单及 `Alt+Tab` 轮切、外接实体键盘零干扰直通或按需唤起手机端中文软键盘且不挤压外屏画面、投屏时自动切回外屏原生 Linux 文件对话框的零死锁 Portal 门控、外屏独立 VSync 脱钩与单 `wl_output` 热更新、4K 默认 `1080p@fit` HWC 硬件拉伸及拔线无缝回迁手机）。
   - 支持 `wl_compositor` v6（`preferred_buffer_scale` / `preferred_buffer_transform`）、`xdg_wm_base` v3（API 29+ 统一子图层 `ASurfaceControl` 渲染 `xdg_popup`）、`xdg_wm_dialog_v1`（三态模态与非模态浮动工具面板 Z-Order 管理）、`xdg_activation_v1`、`wl_subcompositor`、双向文本与图片剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` + 独立只读 `OronixClipProvider`，PNG 零解码直通与 16 MiB 非阻塞流式同步）、Android → Linux 分屏/多窗口拖放（文件、图片、文本，原生 Wayland `wl_data_device` v3）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、按客户端动态同步 `wl_output.scale`、`wl_touch` / `wl_pointer`（支持 `wl_pointer.set_cursor` `ASurfaceControl` 硬件图层光标、可选单机相对触控板模式及物理毫米速度加速/双指滚动捏合/双击拖拽/右键与安全三指中键、无 `wl_touch` 客户端模拟指针与鼠标前进/后退侧键）、`zwp_relative_pointer_manager_v1` + `zwp_pointer_constraints_v1` 与 Android `requestPointerCapture()` 指针捕获（1:1 原始鼠标增量、捕获态触控板归一化、`Ctrl+Alt+G` 强制逃生）、`zwp_pointer_gestures_v1` v3（Android 14+ 触控板捏合/滑动与无 `wl_touch` 客户端双指模拟捏合）、完整小键盘 XKB（`NumLock`/`Mod2` 同步）、`zwp_tablet_manager_v2` 手写笔输入与多指针防误触（压感、倾斜角、悬停距离、悬停/冷却抑制与双指破窗、API 33+ `FLAG_CANCELED`、侧键与笔/橡皮切换，支持标准尾键及 OPPO/一加手写笔笔身双击，对未绑定客户端自动回退 `wl_pointer`）、可选零开销实时 GPU/FPS 性能浮窗（默认关闭）、可选可折叠悬浮修饰键与触控/手写笔中键条（`Ctrl`/`Shift`/`Alt`/`MMB`/`Esc`/`撤销`/`触控`，C 侧物理/虚拟双掩码并兼容 Blender Continuous Grab，默认关闭）、可配置窗口返回行为（优先关闭弹出菜单，默认发 `Esc`，支持 `XF86Back` / 退回后台 / 双击关闭 / 忽略）、解耦非阻塞 GPU/Binder 呈现及按显示设备高刷请求。
   - 按需自动拉起 `xwayland-satellite` + 无根 `Xwayland`，并提供 X11 Unicode/中文输入桥（`X11ImeBridge`）与宿主机侧 `XDND` v5 拖放桥（`X11DndBridge`，支持从 Android 拖放到 WPS 等 X11 应用）。
 - **可选 GPU 硬件加速（高通 Adreno）**
@@ -230,7 +230,7 @@ make clean
 - **`lkernel` 运行时**：`-b` 绑定挂载上限为 128 条；未实现 `execveat(AT_EMPTY_PATH)`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
   - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消；已支持从 Android 分屏/多窗口拖入原生 Wayland 与 X11 应用）、`primary_selection` 以及触控模拟滚轮惯性。
-  - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，每批切换 keymap 约 50 ms 同步）。
+  - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，采用 15 ms 键位表同步 + 16 ms 逐字节流以兼容 WPS Office 等多进程 XEmbed 应用）。
   - `xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
