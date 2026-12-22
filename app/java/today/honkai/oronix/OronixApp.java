@@ -8,6 +8,7 @@ public final class OronixApp extends Application {
     public void onCreate() {
         super.onCreate();
         I18nAndroid.init(this);
+        Distro.sharedNixDir(this);
     }
 
     @Override

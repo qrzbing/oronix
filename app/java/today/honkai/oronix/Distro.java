@@ -28,6 +28,7 @@ import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -39,6 +40,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
@@ -99,6 +101,7 @@ final class Distro {
     static final String MIRROR_TUNA = MirrorLogic.ID_TUNA;
 
     static final Object NIX_LOCK = new Object();
+    private static final AtomicLong TMP_SEQ = new AtomicLong();
     private static final String[][] STATE_GC_LINKS = {
         { "runtime", "runtime" },
         { "opengl-driver", "opengl-driver" },
@@ -1734,12 +1737,49 @@ final class Distro {
     private static void syncGuestOsRelease(File rootfs, File etc) {
         try {
             File osRelease = new File(etc, "os-release");
-            if (isSymlink(osRelease)) {
-                try { Os.remove(osRelease.getPath()); } catch (Throwable ignored) {}
+            byte[] want = MirrorLogic.GUEST_OS_RELEASE.getBytes(StandardCharsets.UTF_8);
+            boolean existsReg = false;
+            boolean skipWrite = false;
+            int existingMode = -1;
+            long existingSize = -1L;
+            try {
+                StructStat st = Os.lstat(osRelease.getPath());
+                if (OsConstants.S_ISREG(st.st_mode)) {
+                    existsReg = true;
+                    existingMode = st.st_mode & 0777;
+                    existingSize = st.st_size;
+                } else if (!OsConstants.S_ISLNK(st.st_mode)) {
+                    skipWrite = true;
+                }
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.ENOENT) skipWrite = true;
             }
-            if (!osRelease.isDirectory()) {
-                writeTextIfChanged(osRelease, MirrorLogic.GUEST_OS_RELEASE);
-                try { Os.chmod(osRelease.getPath(), 0644); } catch (Throwable ignored) {}
+            if (!skipWrite) {
+                boolean unchanged = false;
+                if (existsReg && existingSize == want.length) {
+                    byte[] cur = Files.readAllBytes(osRelease.toPath());
+                    unchanged = java.util.Arrays.equals(cur, want);
+                }
+                if (unchanged) {
+                    if (existingMode != 0644) {
+                        try { Os.chmod(osRelease.getPath(), 0644); } catch (Throwable ignored) {}
+                    }
+                } else {
+                    File tmp = new File(etc, ".os-release.oronix."
+                        + TMP_SEQ.incrementAndGet() + "." + System.nanoTime() + ".tmp");
+                    boolean created = false;
+                    try {
+                        try (OutputStream out = Files.newOutputStream(tmp.toPath(),
+                                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                            created = true;
+                            out.write(want);
+                        }
+                        try { Os.chmod(tmp.getPath(), 0644); } catch (Throwable ignored) {}
+                        Os.rename(tmp.getPath(), osRelease.getPath());
+                    } catch (Throwable ignored) {
+                        if (created) removeIfFileOrSymlink(tmp);
+                    }
+                }
             }
         } catch (Throwable ignored) {}
         removeIfFileOrSymlink(new File(etc, "alpine-release"));
@@ -2481,7 +2521,9 @@ final class Distro {
     private static void replaceFileWithSymlinkAtomic(File link, String target) {
         File parent = link.getParentFile();
         if (parent != null) parent.mkdirs();
-        File tmp = new File(parent, "." + link.getName() + ".oronix." + System.nanoTime() + ".tmp");
+        File tmp = new File(parent, "." + link.getName() + ".oronix."
+            + TMP_SEQ.incrementAndGet() + "." + System.nanoTime() + ".tmp");
+        boolean created = false;
         try {
             try {
                 int mode = Os.lstat(link.getPath()).st_mode;
@@ -2490,9 +2532,10 @@ final class Distro {
                 if (e.errno != OsConstants.ENOENT) return;
             }
             Os.symlink(target, tmp.getPath());
+            created = true;
             Os.rename(tmp.getPath(), link.getPath());
         } catch (Throwable ignored) {
-            removeIfFileOrSymlink(tmp);
+            if (created) removeIfFileOrSymlink(tmp);
         }
     }
 
