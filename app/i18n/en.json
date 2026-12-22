@@ -1296,6 +1296,7 @@
   "tasks.badge_bg_proc": "Background",
   "tasks.badge_bg_win": "Background",
   "tasks.badge_child_win": "Child",
+  "tasks.badge_modal_win": "Modal",
   "tasks.badge_win": "Window",
   "tasks.close_requested": "Close sent; tap × again for options",
   "tasks.close_term": "Close terminal",
@@ -1688,5 +1689,6 @@
   "wl.gpu_turnip_ready": "Turnip Ready",
   "wl.notif_channel": "Linux Windows",
   "wl.notif_tap_open": "Tap to open Linux window",
-  "wl.toast_switched_child": "Switched to child window: %s"
+  "wl.toast_switched_child": "Switched to child window: %s",
+  "wl.toast_switched_modal": "Switched to modal dialog: %s"
 }

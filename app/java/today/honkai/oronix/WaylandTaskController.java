@@ -29,6 +29,7 @@ final class WaylandTaskController {
     private static final int BAL_NOTIF_BASE = 2000;
     private static final long HANDOFF_HOLD_MS = 3500L;
     private static final long LAUNCH_WATCHDOG_MS = 1500L;
+    private static final long LEGACY_LIFT_BACKOFF_MS = 5000L;
 
     private static volatile WeakReference<Activity> foregroundRef = new WeakReference<>(null);
     private static Runnable pendingResumeTask;
@@ -36,6 +37,9 @@ final class WaylandTaskController {
     private static long activeSeq = 0;
     private static int lastAutoLiftId = 0;
     private static long lastAutoLiftMs = 0L;
+    private static int lastMoveBackId = 0;
+    private static long lastMoveBackMs = 0L;
+    private static int suppressedLegacyLiftParentId = 0;
     private static int handoffWinId = 0;
     private static String handoffTitle = "";
     private static WaylandActivity handoffActivity = null;
@@ -83,6 +87,10 @@ final class WaylandTaskController {
                         }
                     }
                 }
+                if (resumedEntry != null && suppressedLegacyLiftParentId != 0
+                        && suppressedLegacyLiftParentId != resumedEntry.winId) {
+                    suppressedLegacyLiftParentId = 0;
+                }
                 if (launchedPending && a == handoffActivity) {
                     finishHandoff();
                 } else if (resumedEntry != null && !launchedPending) {
@@ -111,22 +119,36 @@ final class WaylandTaskController {
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
         SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
         WaylandWindowRegistry.WindowEntry cur = winId > 0 ? windows.get(winId) : null;
-        if (cur != null && cur.parentWinId > 0) {
-            /* Prevent parent's onResume -> maybeLiftChild from immediately bouncing this child back up. */
-            lastAutoLiftId = winId;
-            lastAutoLiftMs = SystemClock.uptimeMillis();
-            List<WaylandActivity> ancestors = new ArrayList<>();
-            int pid = cur.parentWinId;
-            for (int d = 0; d < windows.size() && pid > 0; d++) {
-                WaylandWindowRegistry.WindowEntry p = windows.get(pid);
-                if (p == null || p == cur) break;
-                if (p.activity != null && !p.activity.isFinishing() && !p.activity.isDestroyed()) {
-                    ancestors.add(p.activity);
+        if (cur != null && cur.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE) {
+            if (cur.parentWinId > 0) {
+                /* Prevent parent's onResume -> maybeLiftChild from immediately bouncing this child back up. */
+                lastMoveBackId = winId;
+                lastMoveBackMs = SystemClock.uptimeMillis();
+                List<WaylandActivity> ancestors = new ArrayList<>();
+                WaylandWindowRegistry.WindowEntry node = cur;
+                for (int d = 0; d < windows.size() && node != null && node.parentWinId > 0; d++) {
+                    if (node.modalMode == WaylandServer.MODAL_EXPLICIT_FALSE) break;
+                    WaylandWindowRegistry.WindowEntry p = windows.get(node.parentWinId);
+                    if (p == null || p == cur) break;
+                    if (p.activity != null && !p.activity.isFinishing() && !p.activity.isDestroyed()) {
+                        ancestors.add(p.activity);
+                    }
+                    node = p;
                 }
-                pid = p.parentWinId;
-            }
-            for (int i = ancestors.size() - 1; i >= 0; i--) {
-                try { ancestors.get(i).moveTaskToBack(true); } catch (Throwable ignored) {}
+                for (int i = ancestors.size() - 1; i >= 0; i--) {
+                    try { ancestors.get(i).moveTaskToBack(true); } catch (Throwable ignored) {}
+                }
+            } else if (cur.modalMode == WaylandServer.MODAL_EXPLICIT_TRUE
+                    && !cur.isX11 && cur.clientPid > 0) {
+                lastMoveBackId = winId;
+                lastMoveBackMs = SystemClock.uptimeMillis();
+                for (int i = 0; i < windows.size(); i++) {
+                    WaylandWindowRegistry.WindowEntry other = windows.valueAt(i);
+                    if (other == cur || other.isX11 || other.clientPid != cur.clientPid) continue;
+                    if (other.activity != null && !other.activity.isFinishing() && !other.activity.isDestroyed()) {
+                        try { other.activity.moveTaskToBack(true); } catch (Throwable ignored) {}
+                    }
+                }
             }
         }
         try { act.moveTaskToBack(true); } catch (Throwable ignored) {}
@@ -159,12 +181,13 @@ final class WaylandTaskController {
         return false;
     }
 
-    private static WaylandWindowRegistry.WindowEntry findTopmostChild(int rootId) {
+    private static WaylandWindowRegistry.WindowEntry findTopmostChildByMode(int rootId, boolean explicitOnly) {
         SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
         int n = windows.size();
         if (rootId <= 0 || n <= 1) return null;
         int[] ids = new int[n];
         int[] pids = new int[n];
+        boolean[] liftable = new boolean[n];
         long[] seqs = new long[n];
         int count = 0;
         for (int i = 0; i < n; i++) {
@@ -172,42 +195,144 @@ final class WaylandTaskController {
             if (!isLiftEligible(e)) continue;
             ids[count] = e.winId;
             pids[count] = e.parentWinId;
+            liftable[count] = explicitOnly
+                ? (e.modalMode == WaylandServer.MODAL_EXPLICIT_TRUE)
+                : (e.modalMode == WaylandServer.MODAL_LEGACY_UNKNOWN && !e.legacyLiftDismissed);
             seqs[count] = e.lastActiveSeq;
             count++;
         }
-        int tid = DesktopLogic.topmostChildWindow(rootId, ids, pids, seqs, count);
+        int tid = DesktopLogic.topmostLiftableChildWindow(rootId, ids, pids, liftable, seqs, count);
         return tid > 0 ? windows.get(tid) : null;
     }
 
-    /* shortcut: xdg-shell v3 has no modal flag, so any set_parent child stays above its parent;
-     * restrict to modal-only if xdg-dialog-v1 is added later. */
+    /**
+     * Finds the topmost liftable explicit-modal window blocking {@code root}:
+     * 1) Window-modal chain following ONLY {@code MODAL_EXPLICIT_TRUE} parent-to-child edges;
+     * 2) Application-modal sibling ({@code parentWinId == 0 && modalMode == MODAL_EXPLICIT_TRUE})
+     *    matching same {@code clientPid} ONLY when {@code !isX11 && clientPid > 0}.
+     */
+    private static WaylandWindowRegistry.WindowEntry findTopmostExplicitModalTarget(
+            WaylandWindowRegistry.WindowEntry root) {
+        if (root == null || root.winId <= 0) return null;
+        WaylandWindowRegistry.WindowEntry child = findTopmostChildByMode(root.winId, true);
+        if (child != null) return child;
+        if (!root.isX11 && root.clientPid > 0 && root.modalMode != WaylandServer.MODAL_EXPLICIT_TRUE) {
+            SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
+            WaylandWindowRegistry.WindowEntry appModal = null;
+            for (int i = 0; i < windows.size(); i++) {
+                WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
+                if (e == root || e.isX11 || e.clientPid != root.clientPid) continue;
+                if (e.parentWinId != 0 || e.modalMode != WaylandServer.MODAL_EXPLICIT_TRUE) continue;
+                if (!isLiftEligible(e)) continue;
+                if (appModal == null || e.lastActiveSeq > appModal.lastActiveSeq
+                        || (e.lastActiveSeq == appModal.lastActiveSeq && e.winId > appModal.winId)) {
+                    appModal = e;
+                }
+            }
+            if (appModal != null) {
+                WaylandWindowRegistry.WindowEntry nested = findTopmostChildByMode(appModal.winId, true);
+                return nested != null ? nested : appModal;
+            }
+        }
+        return null;
+    }
+
     private static boolean maybeLiftChild(Activity fg, WaylandWindowRegistry.WindowEntry parent, boolean notify) {
-        if (fg == null || fg.isFinishing() || fg.isDestroyed() || parent == null) return false;
-        WaylandWindowRegistry.WindowEntry child = findTopmostChild(parent.winId);
-        if (child == null || child == parent || child.activity == fg) return false;
+        if (fg == null || fg.isFinishing() || fg.isDestroyed() || fg.isInMultiWindowMode() || parent == null) {
+            return false;
+        }
         long now = SystemClock.uptimeMillis();
-        if (child.winId == lastAutoLiftId && now - lastAutoLiftMs < 500L) return false;
-        lastAutoLiftId = child.winId;
+
+        /* 1. Explicit modal (MODAL_EXPLICIT_TRUE): window-modal chain or non-X11 same-PID app-modal sibling. */
+        WaylandWindowRegistry.WindowEntry explicitChild = findTopmostExplicitModalTarget(parent);
+        if (explicitChild != null && explicitChild != parent && explicitChild.activity != fg) {
+            if (explicitChild.winId == lastMoveBackId && now - lastMoveBackMs < 500L) return false;
+            if (explicitChild.winId == lastAutoLiftId && now - lastAutoLiftMs < 500L) return false;
+            suppressedLegacyLiftParentId = 0;
+            lastAutoLiftId = explicitChild.winId;
+            lastAutoLiftMs = now;
+            boolean ok = bringEntryToFront(fg, explicitChild);
+            Context appCtx = WaylandServer.appContext();
+            if (ok && notify && appCtx != null && explicitChild.title != null && !explicitChild.title.isEmpty()) {
+                Toast.makeText(appCtx, I18n.t(S.wl_toast_switched_modal, explicitChild.title),
+                    Toast.LENGTH_SHORT).show();
+            }
+            return ok;
+        }
+
+        /* 2. Legacy unknown (MODAL_LEGACY_UNKNOWN): compat lift once with 5s switch-back dismissal. */
+        if (suppressedLegacyLiftParentId == parent.winId) {
+            suppressedLegacyLiftParentId = 0;
+            return false;
+        }
+        WaylandWindowRegistry.WindowEntry legacyChild = findTopmostChildByMode(parent.winId, false);
+        if (legacyChild == null || legacyChild == parent || legacyChild.activity == fg) return false;
+        if (legacyChild.winId == lastMoveBackId && now - lastMoveBackMs < 500L) return false;
+        if (legacyChild.lastLegacyLiftMs > 0L && now - legacyChild.lastLegacyLiftMs < LEGACY_LIFT_BACKOFF_MS) {
+            WaylandWindowRegistry.WindowEntry cur = legacyChild;
+            SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
+            for (int d = 0; d < windows.size() && cur != null && cur != parent; d++) {
+                if (cur.modalMode == WaylandServer.MODAL_LEGACY_UNKNOWN) {
+                    cur.legacyLiftDismissed = true;
+                }
+                cur = cur.parentWinId > 0 ? windows.get(cur.parentWinId) : null;
+            }
+            return false;
+        }
+        if (legacyChild.winId == lastAutoLiftId && now - lastAutoLiftMs < 500L) return false;
+        legacyChild.lastLegacyLiftMs = now;
+        lastAutoLiftId = legacyChild.winId;
         lastAutoLiftMs = now;
-        boolean ok = bringToFront(fg, child);
+        boolean ok = bringEntryToFront(fg, legacyChild);
         Context appCtx = WaylandServer.appContext();
-        if (ok && notify && appCtx != null && child.title != null && !child.title.isEmpty()) {
-            Toast.makeText(appCtx, I18n.t(S.wl_toast_switched_child, child.title), Toast.LENGTH_SHORT).show();
+        if (ok && notify && appCtx != null && legacyChild.title != null && !legacyChild.title.isEmpty()) {
+            Toast.makeText(appCtx, I18n.t(S.wl_toast_switched_child, legacyChild.title),
+                Toast.LENGTH_SHORT).show();
         }
         return ok;
     }
 
     /** Must be called on the main thread while fg is in the foreground. */
     static boolean bringToFront(Activity fg, int winId) {
+        return bringToFront(fg, winId, false);
+    }
+
+    /** Must be called on the main thread while fg is in the foreground. */
+    static boolean bringToFront(Activity fg, int winId, boolean explicitUserChoice) {
         WaylandWindowRegistry.WindowEntry e = winId > 0 ? WaylandWindowRegistry.WINDOWS.get(winId) : null;
-        return e != null && bringToFront(fg, e);
+        return e != null && bringToFront(fg, e, explicitUserChoice);
+    }
+
+    private static boolean bringToFront(Activity fg, WaylandWindowRegistry.WindowEntry e) {
+        return bringToFront(fg, e, false);
+    }
+
+    private static boolean bringToFront(Activity fg, WaylandWindowRegistry.WindowEntry e,
+                                        boolean explicitUserChoice) {
+        if (fg == null || fg.isFinishing() || fg.isDestroyed() || e == null) return false;
+        WaylandWindowRegistry.WindowEntry top = findTopmostExplicitModalTarget(e);
+        if (top != null) {
+            e = top;
+            suppressedLegacyLiftParentId = 0;
+        } else if (explicitUserChoice) {
+            if (e.activity != fg) suppressedLegacyLiftParentId = e.winId;
+        } else {
+            WaylandWindowRegistry.WindowEntry legacyTop = findTopmostChildByMode(e.winId, false);
+            if (legacyTop != null) {
+                long now = SystemClock.uptimeMillis();
+                if (legacyTop.lastLegacyLiftMs <= 0L
+                        || now - legacyTop.lastLegacyLiftMs >= LEGACY_LIFT_BACKOFF_MS) {
+                    legacyTop.lastLegacyLiftMs = now;
+                    e = legacyTop;
+                }
+            }
+        }
+        return bringEntryToFront(fg, e);
     }
 
     @SuppressWarnings("deprecation")
-    private static boolean bringToFront(Activity fg, WaylandWindowRegistry.WindowEntry e) {
+    private static boolean bringEntryToFront(Activity fg, WaylandWindowRegistry.WindowEntry e) {
         if (fg == null || fg.isFinishing() || fg.isDestroyed() || e == null) return false;
-        WaylandWindowRegistry.WindowEntry top = findTopmostChild(e.winId);
-        if (top != null) e = top;
         e.lastActiveSeq = ++activeSeq;
         WaylandActivity act = e.activity;
         if (act == fg) return true;
@@ -417,6 +542,9 @@ final class WaylandTaskController {
         finishHandoff();
         lastAutoLiftId = 0;
         lastAutoLiftMs = 0L;
+        lastMoveBackId = 0;
+        lastMoveBackMs = 0L;
+        suppressedLegacyLiftParentId = 0;
     }
 
     static void onWindowOpen(int winId, String title, String appId) {
@@ -476,6 +604,7 @@ final class WaylandTaskController {
             WaylandWindowRegistry.WindowEntry e = windows.get(winId);
             cancelLaunchWatchdog(e);
             windows.remove(winId);
+            if (suppressedLegacyLiftParentId == winId) suppressedLegacyLiftParentId = 0;
             boolean hasNewer = false;
             for (int i = 0; i < windows.size(); i++) {
                 WaylandWindowRegistry.WindowEntry c = windows.valueAt(i);
@@ -543,9 +672,10 @@ final class WaylandTaskController {
                     }
                 }
             }
-            if (e.parentWinId > 0 && isLiftEligible(e)) {
+            if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE && isLiftEligible(e)) {
                 Activity fg = foregroundRef.get();
-                if (fg instanceof WaylandActivity && e.activity != fg) {
+                if (fg instanceof WaylandActivity && !fg.isFinishing() && !fg.isDestroyed()
+                        && !fg.isInMultiWindowMode() && e.activity != fg) {
                     for (int i = 0; i < windows.size(); i++) {
                         WaylandWindowRegistry.WindowEntry cur = windows.valueAt(i);
                         if (cur.activity == fg && isAncestor(cur.winId, e)) {
@@ -557,5 +687,27 @@ final class WaylandTaskController {
             }
             WaylandWindowRegistry.notifyWindowChanged(winId);
         });
+    }
+
+    static void onModalChanged(int winId, int modalMode) {
+        if (modalMode != WaylandServer.MODAL_EXPLICIT_TRUE) return;
+        SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
+        WaylandWindowRegistry.WindowEntry e = windows.get(winId);
+        if (e == null || !isLiftEligible(e)) return;
+        Activity fg = foregroundRef.get();
+        if (!(fg instanceof WaylandActivity) || fg.isFinishing() || fg.isDestroyed()
+                || fg.isInMultiWindowMode() || e.activity == fg) {
+            return;
+        }
+        for (int i = 0; i < windows.size(); i++) {
+            WaylandWindowRegistry.WindowEntry cur = windows.valueAt(i);
+            if (cur.activity == fg) {
+                WaylandWindowRegistry.WindowEntry target = findTopmostExplicitModalTarget(cur);
+                if (target != null && target != cur && target.activity != fg) {
+                    maybeLiftChild(fg, cur, true);
+                }
+                break;
+            }
+        }
     }
 }

@@ -27,6 +27,16 @@ int find_win_idx_for_surf(struct wl_client *c, uint32_t sid) {
     return -1;
 }
 
+int win_effective_modal(const struct wl_client *c, const struct wl_win *w) {
+    if (!w || !w->in_use) return WL_MODAL_LEGACY_UNKNOWN;
+    if (w->dialog_modal) return WL_MODAL_EXPLICIT_TRUE;
+    if (!c && w->client_idx >= 0 && w->client_idx < MAX_CLIENTS && g_clients[w->client_idx].in_use) {
+        c = &g_clients[w->client_idx];
+    }
+    if (w->dialog_id != 0 || (c && c->has_xdg_dialog_mgr)) return WL_MODAL_EXPLICIT_FALSE;
+    return WL_MODAL_LEGACY_UNKNOWN;
+}
+
 int32_t win_eff_scale120(struct wl_client *c, const struct wl_win *w) {
     int32_t raw = (w && w->in_use && w->scale120 > 0) ? w->scale120 : g_disp_scale120;
     if (raw <= 0) raw = 120;
@@ -336,6 +346,8 @@ void destroy_win(struct wl_win *w, int notify_java) {
             }
         }
     }
+    w->dialog_id = 0;
+    w->dialog_modal = 0;
     memset(w, 0, sizeof(*w));
     if (c->in_use && !c->dead) sync_client_output_scale(c);
     if (notify_java && was_mapped) queue_cb(CB_CLOSE, wid, NULL, NULL);

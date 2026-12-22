@@ -242,6 +242,10 @@ final class RunningTasksDialog {
             badge = I18n.t(S.tasks_badge_bg_win);
             badgeBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
             badgeFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+        } else if (w.modalMode == WaylandServer.MODAL_EXPLICIT_TRUE) {
+            badge = I18n.t(S.tasks_badge_modal_win);
+            badgeBg = p.dark ? 0xFF2E1E4A : 0xFFEDE9FE;
+            badgeFg = p.dark ? 0xFFC4B5FD : 0xFF6D28D9;
         } else if (w.parentWinId > 0) {
             badge = I18n.t(S.tasks_badge_child_win);
             badgeBg = p.accentSoft;
@@ -288,7 +292,7 @@ final class RunningTasksDialog {
 
         row.setOnClickListener(v -> {
             dialog.dismiss();
-            if (!WaylandServer.bringToFront(act, w.winId)) {
+            if (!WaylandServer.bringToFront(act, w.winId, true)) {
                 Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
             }
         });
@@ -477,7 +481,7 @@ final class RunningTasksDialog {
             int id = item.getItemId();
             if (id == 1) {
                 dialog.dismiss();
-                if (!WaylandServer.bringToFront(act, w.winId)) {
+                if (!WaylandServer.bringToFront(act, w.winId, true)) {
                     Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
                 }
             } else if (id == 5) {
@@ -622,7 +626,7 @@ final class RunningTasksDialog {
         WaylandServer.setLiveWindowSize(winId, spec);
         if (picker != null) picker.dismiss();
         if (parentDialog != null && parentDialog.isShowing()) parentDialog.dismiss();
-        if (!WaylandServer.bringToFront(act, winId)) {
+        if (!WaylandServer.bringToFront(act, winId, true)) {
             Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
         }
     }

@@ -6,6 +6,7 @@ jclass g_cls;
 jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
 jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
+static jmethodID s_mid_modal;
 
 int g_running;
 int g_listen_fd = -1;
@@ -323,6 +324,18 @@ void drain_cbs(JNIEnv *env) {
             (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ptr_lock,
                                          (jint)local[i].win_id, local[i].i0 ? JNI_TRUE : JNI_FALSE);
             break;
+        case CB_MODAL: {
+            jmethodID mid = __atomic_load_n(&s_mid_modal, __ATOMIC_ACQUIRE);
+            if (!mid && (*env)->GetStaticMethodID) {
+                mid = (*env)->GetStaticMethodID(env, g_cls, "onWindowModal", "(II)V");
+                if (mid) __atomic_store_n(&s_mid_modal, mid, __ATOMIC_RELEASE);
+            }
+            if (mid) {
+                (*env)->CallStaticVoidMethod(env, g_cls, mid,
+                                             (jint)local[i].win_id, (jint)local[i].i0);
+            }
+            break;
+        }
         }
         free(local[i].bytes);
         if ((*env)->ExceptionCheck(env)) {
