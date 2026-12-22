@@ -124,7 +124,8 @@ final class WaylandClipboardBridge {
                 if (cm != null) {
                     clipListener = () -> {
                         Activity fg = WaylandTaskController.foregroundActivity();
-                        if (fg instanceof WaylandActivity && fg.hasWindowFocus()) {
+                        if (fg != null && fg.hasWindowFocus()
+                                && (fg instanceof WaylandActivity || ExternalDisplayController.isControllerActivity(fg))) {
                             syncClipboardFromAndroid(fg);
                         }
                     };
