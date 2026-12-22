@@ -155,6 +155,10 @@ final class WaylandServer {
         return started && (nativeGpuStatus() & 1) != 0;
     }
 
+    static boolean hasSurfaceControl() {
+        return started && (nativeGpuStatus() & 8) != 0;
+    }
+
     static String gpuShortLabel(Context ctx) {
         int f = started ? nativeGpuStatus() : lastGpuFlags;
         if (f >= 0) {
@@ -407,6 +411,39 @@ final class WaylandServer {
         nativePointerGesture(winId, popupId, kind, phase, timeMs, fingers, x, y, dx, dy, scale, rotation);
     }
 
+    static void setSoftCursor(int winId, boolean enabled) {
+        if (started && winId > 0) nativeSetSoftCursor(winId, enabled);
+    }
+
+    static void pointerMoveDelta(int winId, int timeMs, float dxLog, float dyLog) {
+        if (started && winId > 0) nativePointerMoveDelta(winId, timeMs, dxLog, dyLog);
+    }
+
+    static void pointerButtonAtCursor(int winId, int timeMs, int button, boolean down) {
+        if (!started || winId <= 0) return;
+        if (down) WaylandWindowRegistry.markInteracted(winId);
+        nativePointerButtonAtCursor(winId, timeMs, button, down);
+    }
+
+    static void pointerAxisAtCursor(int winId, int timeMs, float vAxisLog, float hAxisLog, int axisFlags) {
+        if (started && winId > 0) nativePointerAxisAtCursor(winId, timeMs, vAxisLog, hAxisLog, axisFlags);
+    }
+
+    static void pointerGestureAtCursor(int winId, int kind, int phase, int timeMs, int fingers,
+                                       float dxLog, float dyLog, float scale, float rotation) {
+        if (!started || winId <= 0) return;
+        if (phase == 0) WaylandWindowRegistry.markInteracted(winId);
+        nativePointerGestureAtCursor(winId, kind, phase, timeMs, fingers, dxLog, dyLog, scale, rotation);
+    }
+
+    static boolean getSoftCursorPos(int winId, float[] outXY) {
+        if (!started || winId <= 0) {
+            if (outXY != null && outXY.length >= 2) { outXY[0] = -1f; outXY[1] = -1f; }
+            return false;
+        }
+        return nativeGetSoftCursorPos(winId, outXY);
+    }
+
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
     static boolean hasTextInput(int winId) { return started && winId > 0 && nativeHasTextInput(winId); }
     static boolean hasTablet(int winId) { return started && winId > 0 && nativeHasTablet(winId); }
@@ -652,6 +689,14 @@ final class WaylandServer {
     private static native void nativePointerGesture(
         int winId, int popupId, int kind, int phase, int timeMs, int fingers,
         float x, float y, float dx, float dy, float scale, float rotation);
+    private static native void nativeSetSoftCursor(int winId, boolean enabled);
+    private static native void nativePointerMoveDelta(int winId, int timeMs, float dxLog, float dyLog);
+    private static native void nativePointerButtonAtCursor(int winId, int timeMs, int button, boolean down);
+    private static native void nativePointerAxisAtCursor(int winId, int timeMs, float vAxisLog, float hAxisLog, int axisFlags);
+    private static native void nativePointerGestureAtCursor(
+        int winId, int kind, int phase, int timeMs, int fingers,
+        float dxLog, float dyLog, float scale, float rotation);
+    private static native boolean nativeGetSoftCursorPos(int winId, float[] outXY);
     private static native boolean nativeHasTouch(int winId);
     private static native boolean nativeHasTextInput(int winId);
     private static native boolean nativeHasTablet(int winId);
