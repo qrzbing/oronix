@@ -2317,6 +2317,7 @@ final class WaylandPointerController {
     }
 
     boolean handleGenericMotion(int popupId, MotionEvent ev) {
+        if (GamepadServer.dispatchGenericMotionEvent(ev)) return true;
         if (act.winId <= 0 || ev == null || ev.getPointerCount() <= 0) return false;
         boolean fromStylus = ev.isFromSource(InputDevice.SOURCE_STYLUS);
         if (hasStylusPointer(ev) || (fromStylus && (logic.isStylusDown() || logic.isStylusHovering()))) {

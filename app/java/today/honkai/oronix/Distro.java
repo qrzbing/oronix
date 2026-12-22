@@ -321,6 +321,31 @@ final class Distro {
         prefs(ctx).edit().putBoolean(KEY_THREE_FINGER_MMB, v).apply();
     }
 
+    /* GAMEPAD BRIDGE */
+    static final String KEY_GAMEPAD_ENABLED = "gamepad_enabled";
+    static final String KEY_GAMEPAD_RUMBLE_ENABLED = "gamepad_rumble_enabled";
+
+    static boolean isGamepadEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_GAMEPAD_ENABLED, true);
+    }
+    static void setGamepadEnabled(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_GAMEPAD_ENABLED, v).apply();
+    }
+    static boolean isGamepadRumbleEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_GAMEPAD_RUMBLE_ENABLED, true);
+    }
+    static void setGamepadRumbleEnabled(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_GAMEPAD_RUMBLE_ENABLED, v).apply();
+    }
+    static String gamepadSummary(Context ctx) {
+        if (!isGamepadEnabled(ctx)) return I18n.t(S.common_disabled);
+        int count = GamepadServer.listDevices().size();
+        if (count > 0) {
+            return I18n.p(S.setsec_gamepad_connected_one, S.setsec_gamepad_connected_other, count);
+        }
+        return I18n.t(S.common_enabled);
+    }
+
     /* EXTERNAL DISPLAY */
     static final String EXT_RES_AUTO = ExternalDisplayLogic.MODE_AUTO;
     static final String EXT_RES_NATIVE_1X = ExternalDisplayLogic.MODE_NATIVE_1X;

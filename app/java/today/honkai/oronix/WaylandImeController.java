@@ -262,6 +262,7 @@ final class WaylandImeController {
     private boolean imeInputDirty = false;
     private boolean imeDisablePending = false;
     private boolean cachedExternalAlphaKeyboard = false;
+    private boolean cachedSuppressConfigHwKbd = false;
     private boolean externalKeyboardCacheInitialized = false;
     private boolean lastHwKbdActive = false;
     private boolean lastSuppressBind = false;
@@ -813,7 +814,9 @@ final class WaylandImeController {
 
     private void refreshExternalKeyboardCache() {
         externalKeyboardCacheInitialized = true;
-        boolean found = false;
+        boolean foundExternal = false;
+        boolean foundAnyNonGamepadAlpha = false;
+        boolean foundGamepadAlpha = false;
         try {
             InputManager im = getInputManager();
             int[] ids = im != null ? im.getInputDeviceIds() : InputDevice.getDeviceIds();
@@ -822,24 +825,33 @@ final class WaylandImeController {
                     InputDevice dev = im != null ? im.getInputDevice(id) : InputDevice.getDevice(id);
                     if (dev == null || dev.isVirtual()) continue;
                     if (Build.VERSION.SDK_INT >= 27 && !dev.isEnabled()) continue;
-                    if (Build.VERSION.SDK_INT >= 29 && !dev.isExternal()) continue;
-                    if ((dev.getSources() & InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) continue;
+                    int sources = dev.getSources();
+                    boolean isGamepad = GamepadLogic.isGamepadSource(sources);
                     if (dev.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) continue;
+                    if (isGamepad) {
+                        foundGamepadAlpha = true;
+                        continue;
+                    }
+                    if ((sources & InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) continue;
                     boolean[] keys = dev.hasKeys(
                         KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER);
                     if (keys != null && keys.length == 4 && keys[0] && keys[1] && keys[2] && keys[3]) {
-                        found = true;
-                        break;
+                        foundAnyNonGamepadAlpha = true;
+                        if (Build.VERSION.SDK_INT < 29 || dev.isExternal()) {
+                            foundExternal = true;
+                        }
                     }
                 }
             }
         } catch (Throwable ignored) {}
-        cachedExternalAlphaKeyboard = found;
+        cachedExternalAlphaKeyboard = foundExternal;
+        cachedSuppressConfigHwKbd = foundGamepadAlpha && !foundAnyNonGamepadAlpha;
     }
 
     private boolean isHardKeyboardActive(Configuration cfg) {
         if (!externalKeyboardCacheInitialized) refreshExternalKeyboardCache();
-        boolean configHasHwKbd = cfg != null
+        boolean configHasHwKbd = !cachedSuppressConfigHwKbd
+            && cfg != null
             && cfg.keyboard != Configuration.KEYBOARD_NOKEYS
             && cfg.keyboard != Configuration.KEYBOARD_UNDEFINED;
         boolean configHwKbdVisible = cfg != null

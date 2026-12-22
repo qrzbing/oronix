@@ -218,6 +218,7 @@ public final class WaylandActivity extends Activity
         syncExternalDisplayBanner();
         if (hasWindowFocus()) {
             if (winId > 0) WaylandServer.setFocus(winId, true);
+            syncGamepadFocus(true);
             input.onWindowFocusGained();
             input.syncPointerCapture();
         }
@@ -244,6 +245,7 @@ public final class WaylandActivity extends Activity
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         dismissExtQuickPill();
         input.onPause();
+        syncGamepadFocus(false);
         if (winId > 0) WaylandServer.setFocus(winId, false);
         popups.onPause();
         ime.onPause();
@@ -273,6 +275,7 @@ public final class WaylandActivity extends Activity
             input.onWindowFocusLost();
         }
         if (winId > 0) WaylandServer.setFocus(winId, hasFocus);
+        syncGamepadFocus(hasFocus);
         if (hasFocus) {
             input.onWindowFocusGained();
             input.syncPointerCapture();
@@ -310,6 +313,7 @@ public final class WaylandActivity extends Activity
         dragDropDispatched = false;
         dragDesc = null;
         if (winId > 0) {
+            GamepadServer.clearFocusedWindow(winId);
             WaylandServer.unregisterActivity(winId, this);
             if (!closedByServer && isFinishing()) WaylandServer.requestClose(winId);
         }
@@ -394,6 +398,7 @@ public final class WaylandActivity extends Activity
         }
         winId = -1;
         if (oldId > 0) {
+            GamepadServer.clearFocusedWindow(oldId);
             WaylandServer.unregisterActivity(oldId, this);
         }
         if (!isFinishing() && !isDestroyed()) {
@@ -728,8 +733,28 @@ public final class WaylandActivity extends Activity
         }
     }
 
+    private void syncGamepadFocus(boolean hasFocus) {
+        if (hasFocus && winId > 0 && !detachedForProjection && !isFinishing() && !isDestroyed()) {
+            String instId = WaylandServer.resolveInstanceIdForWindow(winId);
+            if (instId != null && !instId.isEmpty()) {
+                GamepadServer.setFocusedInstance(instId, winId);
+                return;
+            }
+        }
+        if (winId > 0) {
+            GamepadServer.clearFocusedWindow(winId);
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
+        if (GamepadServer.dispatchKeyEvent(ev)) return true;
         return input.dispatchKeyEvent(ev) || super.dispatchKeyEvent(ev);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent ev) {
+        if (GamepadServer.dispatchGenericMotionEvent(ev)) return true;
+        return super.onGenericMotionEvent(ev);
     }
 }

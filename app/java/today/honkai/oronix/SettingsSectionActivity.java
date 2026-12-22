@@ -9,6 +9,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -41,6 +42,7 @@ public final class SettingsSectionActivity extends Activity {
     static final String SECTION_IME_MODE = "ime_mode";
     static final String SECTION_BACK_MODE = "back_mode";
     static final String SECTION_INPUT_CONTROLS = "input_controls";
+    static final String SECTION_GAMEPAD = "gamepad";
     static final String SECTION_EXT_DISPLAY = "ext_display";
     static final String SECTION_AUDIO_OUTPUT = "audio_output";
     static final String SECTION_NETWORK = "network";
@@ -131,6 +133,13 @@ public final class SettingsSectionActivity extends Activity {
         if (!isFinishing() && !isDestroyed() && SECTION_EXT_DISPLAY.equals(section)) render();
     };
     private final AudioOutputController.AudioOutputListener audioOutputListener = this::renderAudioSectionIfChanged;
+    private boolean gamepadListenerRegistered;
+    private final InputManager.InputDeviceListener gamepadInputListener = new InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int deviceId) { refreshGamepadSection(); }
+        @Override public void onInputDeviceRemoved(int deviceId) { refreshGamepadSection(); }
+        @Override public void onInputDeviceChanged(int deviceId) { refreshGamepadSection(); }
+    };
+    private final Runnable gamepadServerListener = this::refreshGamepadSection;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -214,6 +223,9 @@ public final class SettingsSectionActivity extends Activity {
             AudioOutputController.getInstance().addListener(this, audioOutputListener);
             startAudioPoll();
             renderAudioSectionIfChanged();
+        } else if (SECTION_GAMEPAD.equals(section)) {
+            registerGamepadListeners();
+            render();
         } else if (SECTION_CUTOUT.equals(section)) {
             page.root.post(this::refreshCutoutHint);
         }
@@ -222,6 +234,7 @@ public final class SettingsSectionActivity extends Activity {
     @Override
     protected void onPause() {
         stopAudioPoll();
+        unregisterGamepadListeners();
         AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         WaylandServer.setForeground(this, false);
@@ -231,11 +244,42 @@ public final class SettingsSectionActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopAudioPoll();
+        unregisterGamepadListeners();
         AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         if (activeProgress != null && activeProgress.isShowing()) activeProgress.dismiss();
         activeProgress = null;
         super.onDestroy();
+    }
+
+    private void registerGamepadListeners() {
+        GamepadServer.addDeviceListener(gamepadServerListener);
+        if (gamepadListenerRegistered) return;
+        InputManager im = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (im != null) {
+            try {
+                im.registerInputDeviceListener(gamepadInputListener, uiHandler);
+                gamepadListenerRegistered = true;
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void unregisterGamepadListeners() {
+        GamepadServer.removeDeviceListener(gamepadServerListener);
+        if (!gamepadListenerRegistered) return;
+        gamepadListenerRegistered = false;
+        InputManager im = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (im != null) {
+            try {
+                im.unregisterInputDeviceListener(gamepadInputListener);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void refreshGamepadSection() {
+        if (!isFinishing() && !isDestroyed() && SECTION_GAMEPAD.equals(section)) {
+            render();
+        }
     }
 
     private void startAudioPoll() {
@@ -288,6 +332,7 @@ public final class SettingsSectionActivity extends Activity {
             case SECTION_IME_MODE: renderImeMode(); break;
             case SECTION_BACK_MODE: renderBackMode(); break;
             case SECTION_INPUT_CONTROLS: renderInputControls(); break;
+            case SECTION_GAMEPAD: renderGamepad(); break;
             case SECTION_EXT_DISPLAY: renderExtDisplay(); break;
             case SECTION_AUDIO_OUTPUT: renderAudioOutput(); break;
             case SECTION_NETWORK: renderNetwork(); break;
@@ -650,6 +695,87 @@ public final class SettingsSectionActivity extends Activity {
         page.col.addView(gestCard, UiKit.lpMatchWrap(this, 0, 0));
 
         page.col.addView(footerNote(I18n.t(S.setsec_input_footer)));
+    }
+
+    /* ======================== 4b2. GAMEPAD ======================== */
+
+    private void renderGamepad() {
+        page.setTitle(I18n.t(S.main_set_gamepad));
+        page.setSubtitle(I18n.t(S.setsec_gamepad_sub));
+
+        boolean gpEnabled = Distro.isGamepadEnabled(this);
+        boolean rumbleOn = Distro.isGamepadRumbleEnabled(this);
+
+        /* 1. Bridge & Rumble Toggles */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_gamepad_sec_options)));
+        LinearLayout optCard = UiKit.groupedCard(this, p);
+        Switch bridgeSw = new Switch(this);
+        bridgeSw.setChecked(gpEnabled);
+        bridgeSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setGamepadEnabled(this, on);
+            GamepadServer.setEnabled(this, on);
+            render();
+        });
+        optCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_gamepad_bridge_title),
+            I18n.t(S.setsec_gamepad_bridge_sub), bridgeSw, v -> bridgeSw.toggle()));
+        optCard.addView(UiKit.hairline(this, p, 18));
+
+        Switch rumbleSw = new Switch(this);
+        rumbleSw.setChecked(rumbleOn);
+        rumbleSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setGamepadRumbleEnabled(this, on);
+            GamepadServer.setRumbleEnabled(on);
+        });
+        optCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_gamepad_rumble_title),
+            I18n.t(S.setsec_gamepad_rumble_sub), rumbleSw, v -> rumbleSw.toggle()));
+        page.col.addView(optCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 2. Connected Gamepads + Test Rumble */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_gamepad_sec_devices)));
+        List<GamepadServer.DeviceInfo> devs = GamepadServer.listDevices();
+        LinearLayout devCard = UiKit.groupedCard(this, p);
+        if (devs.isEmpty()) {
+            devCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_gamepad_empty_title),
+                I18n.t(S.setsec_gamepad_empty_sub), null, null));
+        } else {
+            for (int i = 0; i < devs.size(); i++) {
+                if (i > 0) devCard.addView(UiKit.hairline(this, p, 18));
+                final GamepadServer.DeviceInfo d = devs.get(i);
+                String motorSub;
+                if (d.motorCount >= 2) {
+                    motorSub = I18n.t(S.setsec_gamepad_dev_motors_dual, d.slot, d.motorCount);
+                } else if (d.motorCount == 1) {
+                    motorSub = I18n.t(S.setsec_gamepad_dev_motors_single, d.slot);
+                } else {
+                    motorSub = I18n.t(S.setsec_gamepad_dev_motors_none, d.slot);
+                }
+                LinearLayout testBtn = UiKit.tonalButton(this, I18n.t(S.setsec_gamepad_test_btn), 0,
+                    d.rumbleSupported ? p.accentSoft : p.surfaceMuted,
+                    d.rumbleSupported ? p.accentText : p.textTertiary,
+                    d.rumbleSupported ? p.accentPressed : p.surfacePressed);
+                testBtn.setMinimumHeight(dp(34));
+                testBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+                testBtn.setEnabled(d.rumbleSupported);
+                testBtn.setAlpha(d.rumbleSupported ? 1f : 0.55f);
+                testBtn.setOnClickListener(v -> {
+                    boolean ok = GamepadServer.testRumble(d.slot, 48000, 32000, 350);
+                    Toast.makeText(this,
+                        I18n.t(ok ? S.setsec_gamepad_test_ok : S.setsec_gamepad_test_failed, d.name),
+                        Toast.LENGTH_SHORT).show();
+                });
+                devCard.addView(UiKit.settingsRow(this, p, d.name, motorSub, testBtn, null));
+            }
+        }
+        page.col.addView(devCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        LinearLayout refreshBtn = UiKit.tonalButton(this, I18n.t(S.common_refresh), R.drawable.ic_refresh,
+            p.surfaceMuted, p.textPrimary, p.surfacePressed);
+        refreshBtn.setMinimumHeight(dp(34));
+        refreshBtn.setPadding(dp(12), dp(6), dp(14), dp(6));
+        refreshBtn.setOnClickListener(v -> render());
+        page.col.addView(refreshBtn, UiKit.lpWrap(this, 0, 12, 0, 0));
+
+        page.col.addView(footerNote(I18n.t(S.setsec_gamepad_footer)));
     }
 
     /* ======================== 4c. EXTERNAL DISPLAY ======================== */

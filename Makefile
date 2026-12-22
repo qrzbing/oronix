@@ -32,6 +32,8 @@ WLBRIDGE_HDRS = app/jni/wlbridge_priv.h app/jni/wl_types.h app/jni/wl_wire.h \
 	app/jni/wl_shell.h app/jni/wl_seat.h app/jni/wlgpu.h app/jni/wlgpu_priv.h
 PABRIDGE_SRCS = app/jni/pabridge.c app/jni/pa_proto.c app/jni/pa_audio.c app/jni/pa_cmd.c
 PABRIDGE_HDRS = app/jni/pabridge_priv.h
+GPBRIDGE_SRCS = app/jni/gpbridge.c
+GPBRIDGE_HDRS = app/jni/gp_proto.h
 
 .PHONY: all i18n test android-bins apk clean
 
@@ -101,6 +103,11 @@ test: lkernel
 		$(WLBRIDGE_CORE_SRCS) \
 		-pthread -o build/wl_tablet_cursor_test && \
 		./build/wl_tablet_cursor_test
+	$(CC) -O2 -Wall -Wextra -DGPBRIDGE_HOST_TEST -Iapp/jni \
+		app/test/gpbridge_test.c \
+		$(GPBRIDGE_SRCS) \
+		-pthread -o build/gpbridge_test && \
+		./build/gpbridge_test
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
 		mkdir -p build/gen build/i18n-assets && \
 		"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \
@@ -124,6 +131,7 @@ test: lkernel
 			app/java/today/honkai/oronix/ExternalDisplayLogic.java \
 			app/java/today/honkai/oronix/GraphicsTabletLogic.java \
 			app/java/today/honkai/oronix/AudioOutputLogic.java \
+			app/java/today/honkai/oronix/GamepadLogic.java \
 			app/test/I18nTest.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
 			app/test/DocumentsLogicTest.java \
@@ -138,7 +146,8 @@ test: lkernel
 			app/test/ClipboardLogicTest.java \
 			app/test/ExternalDisplayLogicTest.java \
 			app/test/GraphicsTabletLogicTest.java \
-			app/test/AudioOutputLogicTest.java && \
+			app/test/AudioOutputLogicTest.java \
+			app/test/GamepadLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
@@ -157,10 +166,11 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ClipboardLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ExternalDisplayLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.GraphicsTabletLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.AudioOutputLogicTest; \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.AudioOutputLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.GamepadLogicTest; \
 	fi
 
-android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) app/jni/hwstub.c app/jni/zinkkopper.c
+android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/hwstub.c app/jni/zinkkopper.c
 	@rm -rf build/jni/x86_64
 	@mkdir -p build/jni/arm64-v8a
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
@@ -171,6 +181,7 @@ android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HD
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so
