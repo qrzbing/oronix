@@ -247,17 +247,23 @@ final class NixStoreRepo {
                 Distro.downloadWithRedirects(ctx, chanUrl + "/nixexprs.tar.xz", tmpTar, proxy, cancel,
                     (done, total) -> status(onStatus, formatDl(I18n.t(S.repo_dl_nixpkgs_label), done, total)));
                 synchronized (Distro.NIX_LOCK) {
-                    if (cancel != null) cancel.check();
-                    status(onStatus, I18n.t(S.repo_stage_import_nixpkgs));
-                    String cmd = NixStoreLogic.buildPrefetchTarballCmd(
-                        "/tmp/" + tmpTar.getName(), "nixpkgs-" + NixStoreLogic.shortRev(newRev));
-                    Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, guestProxy, cmd, MAX_CMD_BYTES, cancel, onStatus);
-                    if (r.exitCode != 0) {
-                        throw new IOException(I18n.t(S.repo_err_import_nixpkgs, NixStoreLogic.extractError(r.exitCode, r.output)));
+                    Distro.enterNixLock();
+                    try {
+                        if (cancel != null) cancel.check();
+                        status(onStatus, I18n.t(S.repo_stage_import_nixpkgs));
+                        String cmd = NixStoreLogic.buildPrefetchTarballCmd(
+                            "/tmp/" + tmpTar.getName(), "nixpkgs-" + NixStoreLogic.shortRev(newRev));
+                        Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, guestProxy, cmd, MAX_CMD_BYTES, cancel, onStatus);
+                        if (r.exitCode != 0) {
+                            throw Distro.guestCommandFailed(ctx, "nix", inst.id, r,
+                                I18n.t(S.repo_err_import_nixpkgs, NixStoreLogic.extractError(r.exitCode, r.output)));
+                        }
+                        NixStoreLogic.PrefetchResult pr = NixStoreLogic.parsePrefetchJson(r.output);
+                        storePath = pr.storePath;
+                        narHash = pr.narHash;
+                    } finally {
+                        Distro.exitNixLock();
                     }
-                    NixStoreLogic.PrefetchResult pr = NixStoreLogic.parsePrefetchJson(r.output);
-                    storePath = pr.storePath;
-                    narHash = pr.narHash;
                 }
             } finally {
                 tmpTar.delete();
@@ -280,16 +286,21 @@ final class NixStoreRepo {
                     (done, total) -> status(onStatus, formatDl(I18n.t(S.repo_dl_index_label), done, total)));
                 if (!new File(rootfs, "usr/bin/brotli").exists()) {
                     synchronized (Distro.NIX_LOCK) {
-                        status(onStatus, I18n.t(S.distro_stage_install_brotli));
-                        Distro.ensureBrotli(ctx, inst, cancel);
+                        Distro.enterNixLock();
+                        try {
+                            status(onStatus, I18n.t(S.distro_stage_install_brotli));
+                            Distro.ensureBrotli(ctx, inst, cancel);
+                        } finally {
+                            Distro.exitNixLock();
+                        }
                     }
                 }
                 status(onStatus, I18n.t(S.repo_stage_trim_index));
                 String brCmd = "brotli -dc " + DesktopLogic.shQuote("/tmp/" + tmpBr.getName()) + " 2>/dev/null";
                 int[] written = { 0 };
-                int rc;
+                long detailed;
                 try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
-                    rc = Distro.runGuestCmdStream(ctx, rootfs, "", brCmd, cancel, in -> {
+                    detailed = Distro.runGuestCmdStreamDetailed(ctx, rootfs, "", brCmd, cancel, in -> {
                         written[0] = NixStoreLogic.trimPackagesJson(in, fos, system,
                             n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
                         /* Drain trailing whitespace/newline so brotli exits 0 instead of SIGPIPE. */
@@ -297,8 +308,10 @@ final class NixStoreRepo {
                         while (in.read(drain, 0, drain.length) > 0) {}
                     });
                 }
+                int rc = PtyBridge.exitCodeOf(detailed);
                 if (rc != 0 || written[0] <= 0) {
-                    throw new IOException(I18n.t(S.repo_err_index_decode, rc));
+                    throw Distro.guestCommandFailed(ctx, "brotli", inst.id,
+                        rc, PtyBridge.wasSignaled(detailed), "", I18n.t(S.repo_err_index_decode, rc));
                 }
                 idxFile.delete();
                 if (!tmpTsv.renameTo(idxFile)) throw new IOException(I18n.t(S.repo_err_save_index));
@@ -396,14 +409,20 @@ final class NixStoreRepo {
     private static NixStoreLogic.FlakeMeta fetchFlakeMeta(Context ctx, Instance inst, String flakeUrl, String label,
                                                           Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         synchronized (Distro.NIX_LOCK) {
-            if (cancel != null) cancel.check();
-            status(onStatus, label);
-            Distro.CmdResult mr = Distro.runGuestCmdFull(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
-                NixStoreLogic.buildFlakeMetadataCmd(flakeUrl), MAX_CMD_BYTES, cancel, onStatus);
-            if (mr.exitCode != 0) {
-                throw new IOException(I18n.t(S.repo_err_fetch_flake, NixStoreLogic.extractError(mr.exitCode, mr.output)));
+            Distro.enterNixLock();
+            try {
+                if (cancel != null) cancel.check();
+                status(onStatus, label);
+                Distro.CmdResult mr = Distro.runGuestCmdFull(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
+                    NixStoreLogic.buildFlakeMetadataCmd(flakeUrl), MAX_CMD_BYTES, cancel, onStatus);
+                if (mr.exitCode != 0) {
+                    throw Distro.guestCommandFailed(ctx, "nix", inst.id, mr,
+                        I18n.t(S.repo_err_fetch_flake, NixStoreLogic.extractError(mr.exitCode, mr.output)));
+                }
+                return NixStoreLogic.parseFlakeMetadataJson(mr.output);
+            } finally {
+                Distro.exitNixLock();
             }
-            return NixStoreLogic.parseFlakeMetadataJson(mr.output);
         }
     }
 
@@ -436,20 +455,28 @@ final class NixStoreRepo {
                     Distro.downloadWithRedirects(ctx, spec.indexUrl, tmpBr, proxy, cancel,
                         (done, total) -> status(onStatus, formatDl(I18n.t(S.repo_dl_index_label), done, total)));
                     if (!new File(rootfs, "usr/bin/brotli").exists()) {
-                        synchronized (Distro.NIX_LOCK) { Distro.ensureBrotli(ctx, inst, cancel); }
+                        synchronized (Distro.NIX_LOCK) {
+                            Distro.enterNixLock();
+                            try { Distro.ensureBrotli(ctx, inst, cancel); }
+                            finally { Distro.exitNixLock(); }
+                        }
                     }
                     status(onStatus, I18n.t(S.repo_stage_trim_index));
                     String brCmd = "brotli -dc " + DesktopLogic.shQuote("/tmp/" + tmpBr.getName()) + " 2>/dev/null";
-                    int rc;
+                    long detailed;
                     try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
-                        rc = Distro.runGuestCmdStream(ctx, rootfs, "", brCmd, cancel, in -> {
+                        detailed = Distro.runGuestCmdStreamDetailed(ctx, rootfs, "", brCmd, cancel, in -> {
                             written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
                                 n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
                             byte[] drain = new byte[4096];
                             while (in.read(drain, 0, drain.length) > 0) {}
                         });
                     }
-                    if (rc != 0) throw new IOException(I18n.t(S.repo_err_index_decompress, rc));
+                    int rc = PtyBridge.exitCodeOf(detailed);
+                    if (rc != 0) {
+                        throw Distro.guestCommandFailed(ctx, "brotli", inst.id,
+                            rc, PtyBridge.wasSignaled(detailed), "", I18n.t(S.repo_err_index_decompress, rc));
+                    }
                 } else {
                     status(onStatus, I18n.t(S.repo_stage_stream_source_index, spec.name));
                     try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
@@ -460,37 +487,43 @@ final class NixStoreRepo {
                 }
             } else {
                 synchronized (Distro.NIX_LOCK) {
-                    if (cancel != null) cancel.check();
-                    if (inputStorePaths != null && !inputStorePaths.isEmpty()) {
-                        List<String> missing = new ArrayList<>();
-                        for (String p : inputStorePaths) {
-                            if (!isLocalStorePathPresent(ctx, p)) missing.add(p);
-                        }
-                        if (!missing.isEmpty()) {
-                            String primary = Distro.isManualMirror(ctx, inst)
-                                ? "" : MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
-                            String preCmd = NixStoreLogic.buildPrefetchStorePathsCmd(missing, primary);
-                            if (!preCmd.isEmpty()) {
-                                status(onStatus, I18n.t(S.repo_stage_prefetch_deps));
-                                Distro.runGuestCmdFull(ctx, rootfs, guestProxy, preCmd, 64 * 1024, cancel, onStatus);
+                    Distro.enterNixLock();
+                    try {
+                        if (cancel != null) cancel.check();
+                        if (inputStorePaths != null && !inputStorePaths.isEmpty()) {
+                            List<String> missing = new ArrayList<>();
+                            for (String p : inputStorePaths) {
+                                if (!isLocalStorePathPresent(ctx, p)) missing.add(p);
+                            }
+                            if (!missing.isEmpty()) {
+                                String primary = Distro.isManualMirror(ctx, inst)
+                                    ? "" : MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
+                                String preCmd = NixStoreLogic.buildPrefetchStorePathsCmd(missing, primary);
+                                if (!preCmd.isEmpty()) {
+                                    status(onStatus, I18n.t(S.repo_stage_prefetch_deps));
+                                    Distro.runGuestCmdFull(ctx, rootfs, guestProxy, preCmd, 64 * 1024, cancel, onStatus);
+                                }
                             }
                         }
-                    }
-                    if (cancel != null) cancel.check();
-                    status(onStatus, I18n.t(S.repo_stage_scan_flake, spec.name));
-                    Distro.CmdResult sr = Distro.runGuestCmdFull(ctx, rootfs, guestProxy,
-                        NixStoreLogic.buildFlakeSearchCmd(flakeRef, "/tmp/" + tmpJson.getName()),
-                        256 * 1024, cancel, onStatus);
-                    if (sr.exitCode != 0) {
-                        throw new IOException(I18n.t(S.repo_err_scan_flake, NixStoreLogic.extractError(sr.exitCode, sr.output)));
-                    }
-                    if (!tmpJson.isFile() || tmpJson.length() == 0) {
-                        throw new IOException(I18n.t(S.repo_err_scan_flake_empty));
-                    }
-                    try (FileInputStream in = new FileInputStream(tmpJson);
-                         FileOutputStream fos = new FileOutputStream(tmpTsv)) {
-                        written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
-                            n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
+                        if (cancel != null) cancel.check();
+                        status(onStatus, I18n.t(S.repo_stage_scan_flake, spec.name));
+                        Distro.CmdResult sr = Distro.runGuestCmdFull(ctx, rootfs, guestProxy,
+                            NixStoreLogic.buildFlakeSearchCmd(flakeRef, "/tmp/" + tmpJson.getName()),
+                            256 * 1024, cancel, onStatus);
+                        if (sr.exitCode != 0) {
+                            throw Distro.guestCommandFailed(ctx, "nix", inst.id, sr,
+                                I18n.t(S.repo_err_scan_flake, NixStoreLogic.extractError(sr.exitCode, sr.output)));
+                        }
+                        if (!tmpJson.isFile() || tmpJson.length() == 0) {
+                            throw new IOException(I18n.t(S.repo_err_scan_flake_empty));
+                        }
+                        try (FileInputStream in = new FileInputStream(tmpJson);
+                             FileOutputStream fos = new FileOutputStream(tmpTsv)) {
+                            written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
+                                n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
+                        }
+                    } finally {
+                        Distro.exitNixLock();
                     }
                 }
             }
@@ -516,6 +549,15 @@ final class NixStoreRepo {
             map.put(NixStoreLogic.DEFAULT_SOURCE_ID, NixStoreLogic.SourceState.defaultFor(NixStoreLogic.DEFAULT_SOURCE_ID));
         }
         for (NixStoreLogic.SourceState st : map.values()) pruneOrphanedIndexesFor(ctx, st);
+    }
+
+    static void deleteAllTsvCaches(Context ctx) {
+        File[] files = storeDir(ctx).listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            String n = f.getName();
+            if (n.endsWith(".tsv") || n.endsWith(".tsv.part")) f.delete();
+        }
     }
 
     private static void pruneOrphanedIndexesFor(Context ctx, NixStoreLogic.SourceState st) {
@@ -568,23 +610,31 @@ final class NixStoreRepo {
         File rootfs = inst.rootfsDir();
 
         synchronized (Distro.NIX_LOCK) {
-            if (cancel != null) cancel.check();
-            if (!primary.isEmpty()) {
-                status(onStatus, I18n.t(S.repo_stage_check_primary_cache));
-                String cmd1 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, primary, allowUnfree);
-                Distro.CmdResult r1 = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd1, MAX_CMD_BYTES, cancel, onStatus);
-                NixStoreLogic.DryRunPlan p1 = NixStoreLogic.parseDryRun(r1.exitCode, r1.output, false);
-                if (p1.isCacheHit() || p1.unfreeBlocked || !p1.error.isEmpty()) return p1;
+            Distro.enterNixLock();
+            try {
+                if (cancel != null) cancel.check();
+                if (!primary.isEmpty()) {
+                    status(onStatus, I18n.t(S.repo_stage_check_primary_cache));
+                    String cmd1 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, primary, allowUnfree);
+                    Distro.CmdResult r1 = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd1, MAX_CMD_BYTES, cancel, onStatus);
+                    if (r1.exitCode == 137) Distro.recordGuestSigkill(ctx, "nix", inst.id, r1);
+                    NixStoreLogic.DryRunPlan p1 = NixStoreLogic.parseDryRun(r1.exitCode, r1.output, false);
+                    if (p1.isCacheHit() || p1.unfreeBlocked || !p1.error.isEmpty()) return p1;
 
-                status(onStatus, I18n.t(S.repo_stage_check_fallback_cache));
-                String cmd2 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);
-                Distro.CmdResult r2 = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd2, MAX_CMD_BYTES, cancel, onStatus);
-                return NixStoreLogic.parseDryRun(r2.exitCode, r2.output, true);
+                    status(onStatus, I18n.t(S.repo_stage_check_fallback_cache));
+                    String cmd2 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);
+                    Distro.CmdResult r2 = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd2, MAX_CMD_BYTES, cancel, onStatus);
+                    if (r2.exitCode == 137) Distro.recordGuestSigkill(ctx, "nix", inst.id, r2);
+                    return NixStoreLogic.parseDryRun(r2.exitCode, r2.output, true);
+                }
+                status(onStatus, I18n.t(S.repo_stage_check_cache));
+                String cmd = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);
+                Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd, MAX_CMD_BYTES, cancel, onStatus);
+                if (r.exitCode == 137) Distro.recordGuestSigkill(ctx, "nix", inst.id, r);
+                return NixStoreLogic.parseDryRun(r.exitCode, r.output, false);
+            } finally {
+                Distro.exitNixLock();
             }
-            status(onStatus, I18n.t(S.repo_stage_check_cache));
-            String cmd = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);
-            Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd, MAX_CMD_BYTES, cancel, onStatus);
-            return NixStoreLogic.parseDryRun(r.exitCode, r.output, false);
         }
     }
 
@@ -605,43 +655,49 @@ final class NixStoreRepo {
         String rev = src != null ? src.rev : "";
 
         synchronized (Distro.NIX_LOCK) {
-            if (cancel != null) cancel.check();
-            Distro.syncInstanceNixLinks(ctx, inst);
-            Map<String, NixStoreLogic.ProfileElem> before = readManifest(rootfs, safeId);
-            List<NixStoreLogic.InstalledPkg> mergedBefore = NixStoreLogic.mergeInstalled(readInstalled(inst), before);
-            NixStoreLogic.InstalledPkg prev = findExistingPkg(mergedBefore, sid, attr);
-            String replaceKey = prev != null ? prev.profileKey : "";
-            String existingSp = prev != null ? prev.storePath : "";
-            status(onStatus, allowLocalBuild ? I18n.t(S.repo_stage_local_build_install) : I18n.t(S.repo_stage_cache_dl_install));
-            String cmd = NixStoreLogic.buildInstallCmd(
-                safeId, flakeRef, attr, allowLocalBuild, allowUnfree, subs, allowFallback, replaceKey, existingSp);
-            Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
-                cmd, MAX_CMD_BYTES, cancel, onStatus);
-            if (r.exitCode != 0) {
-                throw new IOException(NixStoreLogic.extractError(r.exitCode, r.output));
+            Distro.enterNixLock();
+            try {
+                if (cancel != null) cancel.check();
+                Distro.syncInstanceNixLinks(ctx, inst);
+                Map<String, NixStoreLogic.ProfileElem> before = readManifest(rootfs, safeId);
+                List<NixStoreLogic.InstalledPkg> mergedBefore = NixStoreLogic.mergeInstalled(readInstalled(inst), before);
+                NixStoreLogic.InstalledPkg prev = findExistingPkg(mergedBefore, sid, attr);
+                String replaceKey = prev != null ? prev.profileKey : "";
+                String existingSp = prev != null ? prev.storePath : "";
+                status(onStatus, allowLocalBuild ? I18n.t(S.repo_stage_local_build_install) : I18n.t(S.repo_stage_cache_dl_install));
+                String cmd = NixStoreLogic.buildInstallCmd(
+                    safeId, flakeRef, attr, allowLocalBuild, allowUnfree, subs, allowFallback, replaceKey, existingSp);
+                Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
+                    cmd, MAX_CMD_BYTES, cancel, onStatus);
+                if (r.exitCode != 0) {
+                    throw Distro.guestCommandFailed(ctx, "nix", inst.id, r,
+                        NixStoreLogic.extractError(r.exitCode, r.output));
+                }
+                List<String> builtPaths = NixStoreLogic.extractStorePathMarkers(r.output);
+                if (builtPaths.isEmpty()) throw new IOException(I18n.t(S.repo_err_no_store_path_after_install));
+                String storePath = NixStoreLogic.pickPrimaryStorePath(builtPaths);
+
+                Map<String, NixStoreLogic.ProfileElem> after = readManifest(rootfs, safeId);
+                String profileKey = findProfileKey(before.keySet(), after, builtPaths, replaceKey);
+                NixStoreLogic.ProfileElem elem = after.get(profileKey);
+                List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : builtPaths;
+                List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
+                String sourceRef = flakeRef.startsWith("path:/nix/store/") ? flakeRef : "";
+                String lockedUrl = effSpec.isFlake()
+                    ? (!flakeRef.startsWith("path:") ? flakeRef : (src != null ? src.lockedUrl : ""))
+                    : "";
+                List<NixStoreLogic.PkgVersion> history = NixStoreLogic.pushPkgHistory(prev, storePath, System.currentTimeMillis());
+                NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
+                    sid, attr, rev, storePath, desktopKeys, profileKey,
+                    version != null ? version : "", sourceRef, lockedUrl, allowUnfree, history);
+
+                upsertInstalledEntry(inst, entry, prev != null ? prev.profileKey : "");
+                Distro.syncRuntimeConfig(ctx, inst);
+                AppCatalog.invalidate(inst.id);
+                return entry;
+            } finally {
+                Distro.exitNixLock();
             }
-            List<String> builtPaths = NixStoreLogic.extractStorePathMarkers(r.output);
-            if (builtPaths.isEmpty()) throw new IOException(I18n.t(S.repo_err_no_store_path_after_install));
-            String storePath = NixStoreLogic.pickPrimaryStorePath(builtPaths);
-
-            Map<String, NixStoreLogic.ProfileElem> after = readManifest(rootfs, safeId);
-            String profileKey = findProfileKey(before.keySet(), after, builtPaths, replaceKey);
-            NixStoreLogic.ProfileElem elem = after.get(profileKey);
-            List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : builtPaths;
-            List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
-            String sourceRef = flakeRef.startsWith("path:/nix/store/") ? flakeRef : "";
-            String lockedUrl = effSpec.isFlake()
-                ? (!flakeRef.startsWith("path:") ? flakeRef : (src != null ? src.lockedUrl : ""))
-                : "";
-            List<NixStoreLogic.PkgVersion> history = NixStoreLogic.pushPkgHistory(prev, storePath, System.currentTimeMillis());
-            NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
-                sid, attr, rev, storePath, desktopKeys, profileKey,
-                version != null ? version : "", sourceRef, lockedUrl, allowUnfree, history);
-
-            upsertInstalledEntry(inst, entry, prev != null ? prev.profileKey : "");
-            Distro.syncRuntimeConfig(ctx, inst);
-            AppCatalog.invalidate(inst.id);
-            return entry;
         }
     }
 
@@ -658,89 +714,95 @@ final class NixStoreRepo {
         File rootfs = inst.rootfsDir();
         String proxy = inst.effectiveProxy(ctx);
         synchronized (Distro.NIX_LOCK) {
-            if (cancel != null) cancel.check();
-            Distro.syncInstanceNixLinks(ctx, inst);
-            Map<String, NixStoreLogic.ProfileElem> before = readManifest(rootfs, safeId);
-            String replaceKey = current.profileKey;
-            if ((replaceKey.isEmpty() || !before.containsKey(replaceKey)) && !current.storePath.isEmpty()) {
-                for (NixStoreLogic.ProfileElem e : before.values()) {
-                    if (e.storePaths.contains(current.storePath)) { replaceKey = e.key; break; }
+            Distro.enterNixLock();
+            try {
+                if (cancel != null) cancel.check();
+                Distro.syncInstanceNixLinks(ctx, inst);
+                Map<String, NixStoreLogic.ProfileElem> before = readManifest(rootfs, safeId);
+                String replaceKey = current.profileKey;
+                if ((replaceKey.isEmpty() || !before.containsKey(replaceKey)) && !current.storePath.isEmpty()) {
+                    for (NixStoreLogic.ProfileElem e : before.values()) {
+                        if (e.storePaths.contains(current.storePath)) { replaceKey = e.key; break; }
+                    }
                 }
-            }
-            String sourceRef = target.sourceRef;
-            String rev = target.rev;
-            String lockedUrl = target.lockedUrl;
-            String attr = !target.attr.isEmpty() ? target.attr : current.attr;
-            String lookupSid = !target.sourceId.isEmpty() ? target.sourceId : current.sourceId;
-            if (!lookupSid.isEmpty()) {
-                NixStoreLogic.SourceState st = loadSource(ctx, lookupSid);
-                NixStoreLogic.SourceRev matched = null;
-                if (!rev.isEmpty()) {
-                    matched = rev.equals(st.rev) ? st.toRev() : st.findHistory(rev);
-                } else {
-                    String sSp = target.immutableSourceStorePath();
-                    if (!sSp.isEmpty()) {
-                        if (sSp.equals(st.storePath)) matched = st.toRev();
-                        else {
-                            for (NixStoreLogic.SourceRev h : st.history) {
-                                if (sSp.equals(h.storePath)) { matched = h; break; }
+                String sourceRef = target.sourceRef;
+                String rev = target.rev;
+                String lockedUrl = target.lockedUrl;
+                String attr = !target.attr.isEmpty() ? target.attr : current.attr;
+                String lookupSid = !target.sourceId.isEmpty() ? target.sourceId : current.sourceId;
+                if (!lookupSid.isEmpty()) {
+                    NixStoreLogic.SourceState st = loadSource(ctx, lookupSid);
+                    NixStoreLogic.SourceRev matched = null;
+                    if (!rev.isEmpty()) {
+                        matched = rev.equals(st.rev) ? st.toRev() : st.findHistory(rev);
+                    } else {
+                        String sSp = target.immutableSourceStorePath();
+                        if (!sSp.isEmpty()) {
+                            if (sSp.equals(st.storePath)) matched = st.toRev();
+                            else {
+                                for (NixStoreLogic.SourceRev h : st.history) {
+                                    if (sSp.equals(h.storePath)) { matched = h; break; }
+                                }
                             }
                         }
                     }
+                    if (matched != null) {
+                        if (rev.isEmpty()) rev = matched.rev;
+                        if (lockedUrl.isEmpty()) lockedUrl = matched.lockedUrl;
+                        if (sourceRef.isEmpty() && isStorePathDir(ctx, matched.storePath)) sourceRef = matched.localFlakeRef();
+                    }
                 }
-                if (matched != null) {
-                    if (rev.isEmpty()) rev = matched.rev;
-                    if (lockedUrl.isEmpty()) lockedUrl = matched.lockedUrl;
-                    if (sourceRef.isEmpty() && isStorePathDir(ctx, matched.storePath)) sourceRef = matched.localFlakeRef();
-                }
-            }
-            NixStoreLogic.PkgVersion withRef = new NixStoreLogic.PkgVersion(
-                lookupSid, attr, rev, sourceRef, lockedUrl,
-                target.storePath, target.version, target.unfree, target.installedAtMs);
-            status(onStatus, I18n.t(S.repo_stage_offline_switch, target.displayVersion()));
+                NixStoreLogic.PkgVersion withRef = new NixStoreLogic.PkgVersion(
+                    lookupSid, attr, rev, sourceRef, lockedUrl,
+                    target.storePath, target.version, target.unfree, target.installedAtMs);
+                status(onStatus, I18n.t(S.repo_stage_offline_switch, target.displayVersion()));
 
-            Distro.CmdResult r = null;
-            String srcSp = withRef.immutableSourceStorePath();
-            if (!srcSp.isEmpty() && isStorePathDir(ctx, srcSp) && NixStoreLogic.isValidAttr(attr)) {
-                r = Distro.runGuestCmdFull(ctx, rootfs, proxy,
-                    NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, target.unfree, replaceKey),
-                    MAX_CMD_BYTES, cancel, onStatus);
-                if (r.exitCode != 0 && !target.unfree && NixStoreLogic.stripAnsi(r.output).contains("unfree license")) {
+                Distro.CmdResult r = null;
+                String srcSp = withRef.immutableSourceStorePath();
+                if (!srcSp.isEmpty() && isStorePathDir(ctx, srcSp) && NixStoreLogic.isValidAttr(attr)) {
                     r = Distro.runGuestCmdFull(ctx, rootfs, proxy,
-                        NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, true, replaceKey),
+                        NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, target.unfree, replaceKey),
+                        MAX_CMD_BYTES, cancel, onStatus);
+                    if (r.exitCode != 0 && !target.unfree && NixStoreLogic.stripAnsi(r.output).contains("unfree license")) {
+                        r = Distro.runGuestCmdFull(ctx, rootfs, proxy,
+                            NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, true, replaceKey),
+                            MAX_CMD_BYTES, cancel, onStatus);
+                    }
+                }
+                if (r == null || r.exitCode != 0) {
+                    r = Distro.runGuestCmdFull(ctx, rootfs, proxy,
+                        NixStoreLogic.buildInstallStorePathCmd(safeId, target.storePath, replaceKey),
                         MAX_CMD_BYTES, cancel, onStatus);
                 }
-            }
-            if (r == null || r.exitCode != 0) {
-                r = Distro.runGuestCmdFull(ctx, rootfs, proxy,
-                    NixStoreLogic.buildInstallStorePathCmd(safeId, target.storePath, replaceKey),
-                    MAX_CMD_BYTES, cancel, onStatus);
-            }
-            if (r.exitCode != 0) {
-                throw new IOException(NixStoreLogic.extractError(r.exitCode, r.output));
-            }
-            List<String> builtPaths = NixStoreLogic.extractStorePathMarkers(r.output);
-            String storePath = !builtPaths.isEmpty() ? NixStoreLogic.pickPrimaryStorePath(builtPaths) : target.storePath;
-            Map<String, NixStoreLogic.ProfileElem> after = readManifest(rootfs, safeId);
-            String profileKey = findProfileKey(before.keySet(), after,
-                builtPaths.isEmpty() ? Collections.singletonList(storePath) : builtPaths, replaceKey);
-            NixStoreLogic.ProfileElem elem = after.get(profileKey);
-            List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : Collections.singletonList(storePath);
-            List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
-            String sid = !target.sourceId.isEmpty() ? target.sourceId : current.sourceId;
-            if (!sid.isEmpty()) {
-                List<NixStoreLogic.PkgVersion> history = NixStoreLogic.pushPkgHistory(current, storePath, System.currentTimeMillis());
-                NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
-                    sid, attr, rev, storePath, desktopKeys, profileKey,
-                    target.version, sourceRef, lockedUrl, target.unfree, history);
-                upsertInstalledEntry(inst, entry, replaceKey);
+                if (r.exitCode != 0) {
+                    throw Distro.guestCommandFailed(ctx, "nix", inst.id, r,
+                        NixStoreLogic.extractError(r.exitCode, r.output));
+                }
+                List<String> builtPaths = NixStoreLogic.extractStorePathMarkers(r.output);
+                String storePath = !builtPaths.isEmpty() ? NixStoreLogic.pickPrimaryStorePath(builtPaths) : target.storePath;
+                Map<String, NixStoreLogic.ProfileElem> after = readManifest(rootfs, safeId);
+                String profileKey = findProfileKey(before.keySet(), after,
+                    builtPaths.isEmpty() ? Collections.singletonList(storePath) : builtPaths, replaceKey);
+                NixStoreLogic.ProfileElem elem = after.get(profileKey);
+                List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : Collections.singletonList(storePath);
+                List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
+                String sid = !target.sourceId.isEmpty() ? target.sourceId : current.sourceId;
+                if (!sid.isEmpty()) {
+                    List<NixStoreLogic.PkgVersion> history = NixStoreLogic.pushPkgHistory(current, storePath, System.currentTimeMillis());
+                    NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
+                        sid, attr, rev, storePath, desktopKeys, profileKey,
+                        target.version, sourceRef, lockedUrl, target.unfree, history);
+                    upsertInstalledEntry(inst, entry, replaceKey);
+                    Distro.syncRuntimeConfig(ctx, inst);
+                    AppCatalog.invalidate(inst.id);
+                    return entry;
+                }
                 Distro.syncRuntimeConfig(ctx, inst);
                 AppCatalog.invalidate(inst.id);
-                return entry;
+                return new NixStoreLogic.InstalledPkg("", profileKey, "", storePath, desktopKeys, profileKey);
+            } finally {
+                Distro.exitNixLock();
             }
-            Distro.syncRuntimeConfig(ctx, inst);
-            AppCatalog.invalidate(inst.id);
-            return new NixStoreLogic.InstalledPkg("", profileKey, "", storePath, desktopKeys, profileKey);
         }
     }
 
@@ -868,33 +930,39 @@ final class NixStoreRepo {
         String safeId = Distro.safeNixId(inst.id);
         File rootfs = inst.rootfsDir();
         synchronized (Distro.NIX_LOCK) {
-            if (cancel != null) cancel.check();
-            Distro.syncInstanceNixLinks(ctx, inst);
-            Map<String, NixStoreLogic.ProfileElem> live = readManifest(rootfs, safeId);
-            String key = pkg.profileKey;
-            if ((key.isEmpty() || !live.containsKey(key)) && !pkg.storePath.isEmpty()) {
-                for (NixStoreLogic.ProfileElem e : live.values()) {
-                    if (e.storePaths.contains(pkg.storePath)) { key = e.key; break; }
+            Distro.enterNixLock();
+            try {
+                if (cancel != null) cancel.check();
+                Distro.syncInstanceNixLinks(ctx, inst);
+                Map<String, NixStoreLogic.ProfileElem> live = readManifest(rootfs, safeId);
+                String key = pkg.profileKey;
+                if ((key.isEmpty() || !live.containsKey(key)) && !pkg.storePath.isEmpty()) {
+                    for (NixStoreLogic.ProfileElem e : live.values()) {
+                        if (e.storePaths.contains(pkg.storePath)) { key = e.key; break; }
+                    }
                 }
-            }
-            if (!key.isEmpty() && live.containsKey(key)) {
-                status(onStatus, I18n.t(S.repo_stage_removing_pkg, pkg.displayTitle()));
-                String cmd = NixStoreLogic.buildRemoveCmd(safeId, key);
-                Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, "", cmd, MAX_CMD_BYTES, cancel, onStatus);
-                if (r.exitCode != 0) {
-                    throw new IOException(NixStoreLogic.extractError(r.exitCode, r.output));
+                if (!key.isEmpty() && live.containsKey(key)) {
+                    status(onStatus, I18n.t(S.repo_stage_removing_pkg, pkg.displayTitle()));
+                    String cmd = NixStoreLogic.buildRemoveCmd(safeId, key);
+                    Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, "", cmd, MAX_CMD_BYTES, cancel, onStatus);
+                    if (r.exitCode != 0) {
+                        throw Distro.guestCommandFailed(ctx, "nix", inst.id, r,
+                            NixStoreLogic.extractError(r.exitCode, r.output));
+                    }
                 }
+                List<NixStoreLogic.InstalledPkg> saved = readInstalled(inst);
+                List<NixStoreLogic.InstalledPkg> next = new ArrayList<>();
+                for (NixStoreLogic.InstalledPkg p : saved) {
+                    if ((!pkg.attr.isEmpty() && pkg.attr.equals(p.attr))
+                            || (!key.isEmpty() && key.equals(p.profileKey))
+                            || (!pkg.storePath.isEmpty() && pkg.storePath.equals(p.storePath))) continue;
+                    next.add(p);
+                }
+                writeInstalled(inst, next);
+                AppCatalog.invalidate(inst.id);
+            } finally {
+                Distro.exitNixLock();
             }
-            List<NixStoreLogic.InstalledPkg> saved = readInstalled(inst);
-            List<NixStoreLogic.InstalledPkg> next = new ArrayList<>();
-            for (NixStoreLogic.InstalledPkg p : saved) {
-                if ((!pkg.attr.isEmpty() && pkg.attr.equals(p.attr))
-                        || (!key.isEmpty() && key.equals(p.profileKey))
-                        || (!pkg.storePath.isEmpty() && pkg.storePath.equals(p.storePath))) continue;
-                next.add(p);
-            }
-            writeInstalled(inst, next);
-            AppCatalog.invalidate(inst.id);
         }
     }
 

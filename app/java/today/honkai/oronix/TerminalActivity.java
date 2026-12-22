@@ -230,6 +230,24 @@ public final class TerminalActivity extends Activity {
         }
     }
 
+    static void notifySharedTerminalSigkill(String instId, ReliabilityMonitor.Incident inc) {
+        if (instId == null || instId.isEmpty() || inc == null) return;
+        List<TerminalActivity> targets = new ArrayList<>();
+        synchronized (SHARED_TERMS) {
+            for (Iterator<SharedEntry> it = SHARED_TERMS.iterator(); it.hasNext(); ) {
+                SharedEntry e = it.next();
+                TerminalActivity act = e.ref.get();
+                if (!isAlive(act)) { it.remove(); continue; }
+                if (instId.equals(e.instanceId)) targets.add(act);
+            }
+        }
+        for (TerminalActivity act : targets) {
+            act.runOnUiThread(() -> {
+                if (!act.isFinishing() && !act.isDestroyed()) act.showSigkillBanner(inc);
+            });
+        }
+    }
+
     static boolean closeDedicatedTerminal(int termId) {
         if (termId <= 0) return false;
         DedicatedEntry removed = null;
@@ -256,6 +274,7 @@ public final class TerminalActivity extends Activity {
     private WebView webView;
     private TextView titleView;
     private TextView statusView;
+    private LinearLayout sigkillBannerHost;
     private TextView ctrlBtn;
     private boolean ctrlSticky;
 
@@ -264,6 +283,9 @@ public final class TerminalActivity extends Activity {
     private int dedicatedPid = -1;
     private TermServer dedicatedServer;
     private final AtomicBoolean dedicatedCleaned = new AtomicBoolean(false);
+    private final AtomicBoolean dedicatedReaped = new AtomicBoolean(false);
+    private volatile boolean dedicatedUserStopped;
+    private String dedicatedLabel = "";
     private DedicatedEntry dedicatedEntry;
     private SharedEntry sharedEntry;
     private String instanceId;
@@ -341,6 +363,12 @@ public final class TerminalActivity extends Activity {
 
         root.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        sigkillBannerHost = new LinearLayout(this);
+        sigkillBannerHost.setOrientation(LinearLayout.VERTICAL);
+        sigkillBannerHost.setVisibility(View.GONE);
+        root.addView(sigkillBannerHost, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         webView = new WebView(this);
         webView.setBackgroundColor(0xFF0D1117);
         WebSettings ws = webView.getSettings();
@@ -364,6 +392,7 @@ public final class TerminalActivity extends Activity {
             Bitmap icon = AppCatalog.getCachedIcon(this, inst, app);
             if (icon == null) icon = AppCatalog.makeMonogram(app.name, 128);
             applyTaskDescription(app.name, icon);
+            dedicatedLabel = app.name;
             int tid = NEXT_TERM_ID.getAndIncrement();
             dedicatedEntry = new DedicatedEntry(tid, inst.id, app.key, app.name,
                 getIntent() != null ? getIntent().getData() : null, this);
@@ -430,13 +459,34 @@ public final class TerminalActivity extends Activity {
                 }
                 dedicatedFd = res[0];
                 dedicatedPid = res[1];
+                dedicatedReaped.set(false);
+                dedicatedUserStopped = false;
+                final int pid = dedicatedPid;
                 final DedicatedEntry entry = dedicatedEntry;
                 if (entry != null) entry.pid = dedicatedPid;
-                dedicatedServer = new TermServer(getAssets(), dedicatedFd);
-                dedicatedServer.setOnExit(() -> {
+                final TermServer ts = new TermServer(getAssets(), dedicatedFd);
+                dedicatedServer = ts;
+                final String srcLabel = !dedicatedLabel.isEmpty() ? dedicatedLabel : I18n.t(S.rel_src_terminal);
+                ts.setOnExit(() -> {
                     if (entry != null) entry.exited = true;
+                    long detailed = (dedicatedReaped.compareAndSet(false, true) && pid > 0)
+                        ? PtyBridge.waitPidDetailed(pid) : 0L;
+                    int rc = PtyBridge.exitCodeOf(detailed);
+                    boolean userStop = dedicatedUserStopped || ReliabilityMonitor.wasRecentlyUserKilled(pid);
+                    ReliabilityMonitor.Incident inc = null;
+                    if (rc == 137 && !userStop) {
+                        inc = ReliabilityMonitor.recordSigkill(
+                            getApplicationContext(), srcLabel, inst.id, detailed, true, false, ts.recentTextTail(2048));
+                    }
                     LinuxService.notifyStateChanged();
-                    runOnUiThread(() -> statusView.setText(I18n.t(S.term_exited)));
+                    final ReliabilityMonitor.Incident finalInc = inc;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        statusView.setText(I18n.t(S.term_exited));
+                        if (finalInc != null && finalInc.diagnosis.verdict != ReliabilityLogic.Verdict.USER_STOPPED) {
+                            showSigkillBanner(finalInc);
+                        }
+                    });
                 });
                 LinuxService.notifyStateChanged();
                 statusView.setText(inst.id);
@@ -449,18 +499,64 @@ public final class TerminalActivity extends Activity {
         });
     }
 
+    private void showSigkillBanner(ReliabilityMonitor.Incident inc) {
+        if (sigkillBannerHost == null || inc == null || isFinishing() || isDestroyed()) return;
+        sigkillBannerHost.removeAllViews();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(UiKit.roundRectStroke(this, 0xFF2B1818, 0xFFF87171, 1f, 12f));
+        box.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        TextView msg = UiKit.text(this, ReliabilityUi.terminalBannerText(inc), 13f, 0xFFFEE2E2, UiKit.SANS_MED);
+        box.addView(msg);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout guideBtn = UiKit.tonalButton(this, I18n.t(S.rel_btn_fix_guide), 0,
+            0xFF4C1D1D, 0xFFFECACA, 0xFF6B2424);
+        guideBtn.setMinimumHeight(dp(32));
+        guideBtn.setPadding(dp(12), dp(5), dp(12), dp(5));
+        guideBtn.setOnClickListener(v -> ReliabilityUi.showSigkillDialog(
+            this, new UiKit.Palette(true), inc, () -> sigkillBannerHost.setVisibility(View.GONE)));
+        btns.addView(guideBtn);
+
+        LinearLayout dismissBtn = UiKit.tonalButton(this, I18n.t(S.rel_btn_dismiss), 0,
+            0xFF21262D, 0xFF9CA3AF, 0xFF30363D);
+        dismissBtn.setMinimumHeight(dp(32));
+        dismissBtn.setPadding(dp(12), dp(5), dp(12), dp(5));
+        dismissBtn.setOnClickListener(v -> {
+            ReliabilityMonitor.acknowledgeIncident(inc.id);
+            sigkillBannerHost.setVisibility(View.GONE);
+        });
+        btns.addView(dismissBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+
+        box.addView(btns, UiKit.lpMatchWrap(this, 8, 0));
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(8), dp(6), dp(8), dp(4));
+        sigkillBannerHost.addView(box, lp);
+        sigkillBannerHost.setVisibility(View.VISIBLE);
+    }
+
     private void cleanupDedicated() {
         if (!dedicatedCleaned.compareAndSet(false, true)) return;
+        dedicatedUserStopped = true;
         TermServer ts = dedicatedServer;
         int pid = dedicatedPid;
         int fd = dedicatedFd;
+        if (pid > 0) ReliabilityMonitor.markUserKilledPid(pid);
         dedicatedServer = null;
         dedicatedPid = -1;
         dedicatedFd = -1;
         if (ts == null && pid <= 0 && fd < 0) return;
         Thread t = new Thread(() -> {
             if (ts != null) ts.close();
-            if (pid > 0) PtyBridge.killGroup(pid, true);
+            boolean reapHere = dedicatedReaped.compareAndSet(false, true);
+            if (pid > 0) PtyBridge.killGroup(pid, reapHere);
             if (fd >= 0) PtyBridge.closeFd(fd);
         }, "CloseDedicatedTerm");
         t.setDaemon(true);

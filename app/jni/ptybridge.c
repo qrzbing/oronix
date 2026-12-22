@@ -4,6 +4,7 @@
 #include <jni.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -392,6 +393,23 @@ Java_today_honkai_oronix_PtyBridge_waitPid(JNIEnv *env, jclass cls, jint pid) {
     return -1;
 }
 
+JNIEXPORT jlong JNICALL
+Java_today_honkai_oronix_PtyBridge_waitPidDetailed(JNIEnv *env, jclass cls, jint pid) {
+    (void)env; (void)cls;
+    if (pid <= 0) return (jlong)(uint32_t)-1;
+    int status = 0;
+    pid_t r;
+    do {
+        r = waitpid(pid, &status, 0);
+    } while (r < 0 && errno == EINTR);
+    if (r < 0) return (jlong)(uint32_t)-1;
+    if (WIFEXITED(status)) return (jlong)(uint32_t)WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) {
+        return (1LL << 32) | (jlong)(uint32_t)(128 + WTERMSIG(status));
+    }
+    return (jlong)(uint32_t)-1;
+}
+
 struct path_prefix {
     char s[PATH_MAX];
     size_t len;
@@ -434,11 +452,18 @@ static int path_matches_any(const char *s, const struct path_prefix *pf, int npf
     return 0;
 }
 
-static int proc_is_live(pid_t pid) {
+static int proc_is_live_uid(pid_t pid, uid_t uid, int check_uid) {
     char path[64], buf[512];
     snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
+    if (check_uid) {
+        struct stat st;
+        if (fstat(fd, &st) != 0 || st.st_uid != uid) {
+            close(fd);
+            return 0;
+        }
+    }
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
     if (n <= 0) return 0;
@@ -448,6 +473,33 @@ static int proc_is_live(pid_t pid) {
     rp++;
     while (*rp == ' ') rp++;
     return *rp != '\0' && *rp != 'Z' && *rp != 'X' && *rp != 'x';
+}
+
+static int proc_is_live(pid_t pid) {
+    return proc_is_live_uid(pid, 0, 0);
+}
+
+JNIEXPORT jint JNICALL
+Java_today_honkai_oronix_PtyBridge_countLiveChildProcesses(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    DIR *proc = opendir("/proc");
+    if (!proc) return -1;
+    pid_t self = getpid();
+    uid_t uid = getuid();
+    int count = 0;
+    struct dirent *ent;
+    while ((ent = readdir(proc)) != NULL) {
+        const char *s = ent->d_name;
+        if (s[0] < '1' || s[0] > '9') continue;
+        char *end = NULL;
+        long v = strtol(s, &end, 10);
+        if (!end || *end != '\0' || v <= 1 || v > INT_MAX) continue;
+        pid_t pid = (pid_t)v;
+        if (pid == self) continue;
+        if (proc_is_live_uid(pid, uid, 1)) count++;
+    }
+    closedir(proc);
+    return (jint)count;
 }
 
 /* lkernel overwrites initial argv in-place with guest argv (keeping only the argv page(s) across execve),

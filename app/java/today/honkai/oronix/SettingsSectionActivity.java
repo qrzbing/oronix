@@ -42,6 +42,7 @@ public final class SettingsSectionActivity extends Activity {
     static final String SECTION_BINDS = "binds";
     static final String SECTION_VK_ICD = "vk_icd";
     static final String SECTION_STORAGE = "storage";
+    static final String SECTION_RELIABILITY = "reliability";
     static final String SECTION_ABOUT = "about";
     static final String SECTION_SPONSOR = "sponsor";
 
@@ -160,7 +161,7 @@ public final class SettingsSectionActivity extends Activity {
         if (SECTION_BINDS.equals(section) && grantedNow != lastStorageGranted) {
             lastStorageGranted = grantedNow;
             render();
-        } else if (SECTION_STORAGE.equals(section)) {
+        } else if (SECTION_STORAGE.equals(section) || SECTION_RELIABILITY.equals(section)) {
             render();
         } else if (SECTION_CUTOUT.equals(section)) {
             page.root.post(this::refreshCutoutHint);
@@ -222,6 +223,7 @@ public final class SettingsSectionActivity extends Activity {
             case SECTION_BINDS: renderBinds(); break;
             case SECTION_VK_ICD: renderVkIcd(); break;
             case SECTION_STORAGE: renderStorage(); break;
+            case SECTION_RELIABILITY: ReliabilityUi.renderReliabilitySection(this, p, page, this::render); break;
             case SECTION_ABOUT: renderAbout(); break;
             case SECTION_SPONSOR: renderSponsor(); break;
             default: renderStatusBar(); break;
@@ -1142,9 +1144,7 @@ public final class SettingsSectionActivity extends Activity {
         opCard.addView(UiKit.hairline(this, p, 18));
         LinearLayout gcRow = UiKit.settingsRow(this, p, I18n.t(S.setsec_stor_gc_title),
             I18n.t(S.setsec_stor_gc_sub),
-            null, v -> UiKit.styledConfirmDialog(this, p, I18n.t(S.setsec_stor_gc_confirm_title),
-                I18n.t(S.setsec_stor_gc_confirm_msg),
-                I18n.t(S.setsec_stor_gc_btn), true, this::runNixGc));
+            null, v -> runNixGc());
         ((TextView) ((LinearLayout) gcRow.getChildAt(0)).getChildAt(0)).setTextColor(p.danger);
         opCard.addView(gcRow);
         page.col.addView(opCard, UiKit.lpMatchWrap(this, 0, 0));
@@ -1161,7 +1161,7 @@ public final class SettingsSectionActivity extends Activity {
             long bytes = Distro.sharedNixSizeBytes(app);
             runOnUiThread(() -> {
                 calculatingNix = false;
-                lastSharedNixSizeBytes = bytes;
+                Distro.setCachedSharedNixSize(bytes);
                 if (!isFinishing() && !isDestroyed()) render();
             });
         }, "CalcNixSize");
@@ -1180,13 +1180,7 @@ public final class SettingsSectionActivity extends Activity {
     }
 
     private void runNixGc() {
-        runProgressTask(I18n.t(S.setsec_stor_gc_prog_title), l -> {
-            Distro.collectGarbage(getApplicationContext(), l);
-            lastSharedNixSizeBytes = -1L;
-        }, () -> {
-            Toast.makeText(this, I18n.t(S.distro_stage_gc_done), Toast.LENGTH_SHORT).show();
-            render();
-        });
+        NixGcHelper.confirmAndRunGc(this, p, this::render);
     }
 
     private interface ProgressTask {
@@ -1207,13 +1201,12 @@ public final class SettingsSectionActivity extends Activity {
                     if (!isFinishing() && !isDestroyed() && onDone != null) onDone.run();
                 });
             } catch (Throwable e) {
-                String msg = e.getMessage() != null ? e.getMessage() : e.toString();
                 runOnUiThread(() -> {
                     if (activeProgress == pd) activeProgress = null;
                     pd.dismiss();
                     if (!isFinishing() && !isDestroyed()) {
                         render();
-                        UiKit.styledConfirmDialog(this, p, I18n.t(S.setsec_op_failed), msg, I18n.t(S.common_ok), false, null);
+                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.setsec_op_failed), e, null);
                     }
                 });
             }

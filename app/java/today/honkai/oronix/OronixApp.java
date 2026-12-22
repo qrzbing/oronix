@@ -8,6 +8,7 @@ public final class OronixApp extends Application {
     public void onCreate() {
         super.onCreate();
         I18nAndroid.init(this);
+        ReliabilityMonitor.init(this);
         Distro.sharedNixDir(this);
     }
 
@@ -15,5 +16,17 @@ public final class OronixApp extends Application {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         I18nAndroid.onSystemConfigChanged(this, newConfig);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        ReliabilityMonitor.onMemoryTrim(level);
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        ReliabilityMonitor.onMemoryTrim(ReliabilityMonitor.TRIM_COMPLETE);
     }
 }

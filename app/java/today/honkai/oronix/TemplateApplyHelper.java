@@ -58,10 +58,16 @@ final class TemplateApplyHelper {
     private static final class FailedInstall {
         final PreflightItem item;
         final String error;
+        final ReliabilityMonitor.Incident sigkillIncident;
 
         FailedInstall(PreflightItem item, String error) {
+            this(item, error, null);
+        }
+
+        FailedInstall(PreflightItem item, String error, ReliabilityMonitor.Incident sigkillIncident) {
             this.item = item;
             this.error = error != null ? error : I18n.t(S.tapply_unknown_error);
+            this.sigkillIncident = sigkillIncident;
         }
     }
 
@@ -573,19 +579,11 @@ final class TemplateApplyHelper {
                     }
                 });
             } catch (Throwable t) {
-                String msg = t.getMessage() != null ? t.getMessage() : t.toString();
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (!act.isFinishing() && !act.isDestroyed()) {
-                        TextView tv = UiKit.text(act, msg, 14f, p.textSecondary, UiKit.SANS);
-                        tv.setLineSpacing(dp(act, 3), 1f);
-                        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tapply_preflight_failed), tv);
-                        sd.dialog.setCancelable(false);
-                        sd.addAction(I18n.t(S.common_ok), p.accentSoft, p.accentText, p.accentPressed, () -> {
-                            sd.dismiss();
-                            done.accept(settingsApplied);
-                        });
-                        sd.show();
+                        ReliabilityUi.showOperationErrorDialog(act, p, I18n.t(S.tapply_preflight_failed),
+                            t, () -> done.accept(settingsApplied));
                     }
                 });
             }
@@ -822,7 +820,12 @@ final class TemplateApplyHelper {
                     break;
                 } catch (Throwable t) {
                     String err = t.getMessage() != null ? t.getMessage() : t.toString();
-                    failed.add(new FailedInstall(it, err));
+                    Distro.GuestCommandException gce = ReliabilityUi.findGuestCommandException(t);
+                    ReliabilityMonitor.Incident sigInc = null;
+                    if (gce != null && gce.exitCode == 137) {
+                        sigInc = gce.incident != null ? gce.incident : ReliabilityMonitor.findRecentIncident(inst.id, 30_000L);
+                    }
+                    failed.add(new FailedInstall(it, err, sigInc));
                 }
             }
 
@@ -874,6 +877,16 @@ final class TemplateApplyHelper {
 
         UiKit.StyledDialog sd = UiKit.styledDialog(act, p, templateName, sv);
         sd.dialog.setCancelable(false);
+        ReliabilityMonitor.Incident firstSigkill = null;
+        for (FailedInstall f : failed) {
+            if (f.sigkillIncident != null) { firstSigkill = f.sigkillIncident; break; }
+        }
+        if (firstSigkill != null) {
+            final ReliabilityMonitor.Incident incRef = firstSigkill;
+            sd.addAction(I18n.t(S.rel_btn_diagnose_fix), p.dangerSoft, p.danger, p.surfacePressed, () -> {
+                ReliabilityUi.showSigkillDialog(act, p, incRef);
+            });
+        }
         if (!failed.isEmpty()) {
             sd.addAction(I18n.t(S.tapply_retry_failed), p.surfaceMuted, p.accentText, p.surfacePressed, () -> {
                 sd.dismiss();
