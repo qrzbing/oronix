@@ -8,6 +8,7 @@ package today.honkai.oronix;
 interface WaylandKeyHost {
     int getKeyWinId();
     boolean isImeTextEditor();
+    default boolean isWaylandImeEnabled() { return false; }
     void commitImeKeyChars(String text);
     boolean isPointerLockedOrCaptured();
     void onEscapePointerConstraint(long timeMs);

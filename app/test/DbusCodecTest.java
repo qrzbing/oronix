@@ -205,6 +205,63 @@ public final class DbusCodecTest {
         deep.append('y');
         checkThrows(() -> DbusCodec.completeTypeEnd(deep.toString(), 0, 0), "deep signature");
 
+        /* 7. Dynamic Portal Introspection & Interface Version */
+        String xmlWithFc = DbusCodec.introspectXml(DbusCodec.PORTAL_PATH, true);
+        String xmlNoFc = DbusCodec.introspectXml(DbusCodec.PORTAL_PATH, false);
+        check(DbusCodec.introspectXml(DbusCodec.PORTAL_PATH).equals(xmlWithFc),
+            "1-arg introspectXml delegates to includeFileChooser=true");
+        check(xmlWithFc.contains(DbusCodec.IFACE_FILE_CHOOSER)
+            && xmlWithFc.contains("OpenFile")
+            && xmlWithFc.contains("SaveFile")
+            && xmlWithFc.contains(DbusCodec.IFACE_OPEN_URI)
+            && xmlWithFc.contains(DbusCodec.IFACE_SETTINGS)
+            && xmlWithFc.contains(DbusCodec.IFACE_PROPS)
+            && xmlWithFc.contains(DbusCodec.IFACE_PEER)
+            && xmlWithFc.contains(DbusCodec.IFACE_INTROSPECT)
+            && xmlWithFc.contains("<node name=\"request\"/>"),
+            "desktop XML with FileChooser contains all expected interfaces and request node");
+        check(!xmlNoFc.contains(DbusCodec.IFACE_FILE_CHOOSER)
+            && !xmlNoFc.contains("OpenFile")
+            && !xmlNoFc.contains("SaveFile")
+            && xmlNoFc.contains(DbusCodec.IFACE_OPEN_URI)
+            && xmlNoFc.contains(DbusCodec.IFACE_SETTINGS)
+            && xmlNoFc.contains(DbusCodec.IFACE_PROPS)
+            && xmlNoFc.contains(DbusCodec.IFACE_PEER)
+            && xmlNoFc.contains(DbusCodec.IFACE_INTROSPECT)
+            && xmlNoFc.contains("<node name=\"request\"/>"),
+            "desktop XML without FileChooser omits FileChooser while preserving other interfaces");
+        check(xmlNoFc.startsWith("<!DOCTYPE node ") && xmlNoFc.endsWith("</node>"),
+            "desktop XML without FileChooser remains well-formed");
+
+        String[] nonDesktopPaths = {
+            "/", "/org", "/org/freedesktop", "/org/freedesktop/portal",
+            "/org/freedesktop/portal/desktop/request",
+            "/org/freedesktop/portal/desktop/request/1_2/tok",
+            "/unknown/path", null
+        };
+        for (String p : nonDesktopPaths) {
+            String a = DbusCodec.introspectXml(p, true);
+            String b = DbusCodec.introspectXml(p, false);
+            String c = DbusCodec.introspectXml(p);
+            check(a.equals(b) && a.equals(c), "non-desktop path identical regardless of includeFileChooser: " + p);
+        }
+
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_FILE_CHOOSER, true) == 3, "FileChooser v3 when exposed");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_FILE_CHOOSER, false) == -1, "FileChooser hidden -> -1");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_OPEN_URI, true) == 1, "OpenURI v1 when exposed");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_OPEN_URI, false) == 1, "OpenURI v1 when hidden");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_SETTINGS, true) == 2, "Settings v2 when exposed");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_SETTINGS, false) == 2, "Settings v2 when hidden");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_PEER, true) == 0, "Peer v0 exposed");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_PEER, false) == 0, "Peer v0 hidden");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_INTROSPECT, true) == 0, "Introspectable v0 exposed");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_INTROSPECT, false) == 0, "Introspectable v0 hidden");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_PROPS, true) == 0, "Properties v0 exposed");
+        check(DbusCodec.portalInterfaceVersion(DbusCodec.IFACE_PROPS, false) == 0, "Properties v0 hidden");
+        check(DbusCodec.portalInterfaceVersion("org.freedesktop.portal.Unknown", true) == -1, "unknown iface exposed -> -1");
+        check(DbusCodec.portalInterfaceVersion("org.freedesktop.portal.Unknown", false) == -1, "unknown iface hidden -> -1");
+        check(DbusCodec.portalInterfaceVersion(null, true) == -1, "null iface -> -1");
+
         System.out.println("DBUS_CODEC_TESTS_OK");
     }
 }

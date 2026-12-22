@@ -36,36 +36,44 @@ final class DbusCodec {
     static final int MAX_DEPTH = 64;
     static final String PORTAL_PATH = "/org/freedesktop/portal/desktop";
     static final String REQUEST_PREFIX = "/org/freedesktop/portal/desktop/request/";
+    static final String IFACE_PEER = "org.freedesktop.DBus.Peer";
+    static final String IFACE_INTROSPECT = "org.freedesktop.DBus.Introspectable";
+    static final String IFACE_PROPS = "org.freedesktop.DBus.Properties";
+    static final String IFACE_OPEN_URI = "org.freedesktop.portal.OpenURI";
+    static final String IFACE_FILE_CHOOSER = "org.freedesktop.portal.FileChooser";
+    static final String IFACE_SETTINGS = "org.freedesktop.portal.Settings";
 
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
     private static final String XML_HEAD =
         "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" "
         + "\"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n";
     private static final String XML_STD =
-        "<interface name=\"org.freedesktop.DBus.Peer\">"
+        "<interface name=\"" + IFACE_PEER + "\">"
         + "<method name=\"Ping\"/>"
         + "<method name=\"GetMachineId\"><arg type=\"s\" name=\"machine_uuid\" direction=\"out\"/></method>"
         + "</interface>"
-        + "<interface name=\"org.freedesktop.DBus.Introspectable\">"
+        + "<interface name=\"" + IFACE_INTROSPECT + "\">"
         + "<method name=\"Introspect\"><arg type=\"s\" name=\"xml_data\" direction=\"out\"/></method>"
         + "</interface>";
-    private static final String XML_DESKTOP = XML_HEAD + "<node>" + XML_STD
-        + "<interface name=\"org.freedesktop.DBus.Properties\">"
+    private static final String XML_DESKTOP_PREFIX = XML_HEAD + "<node>" + XML_STD
+        + "<interface name=\"" + IFACE_PROPS + "\">"
         + "<method name=\"Get\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"out\"/></method>"
         + "<method name=\"Set\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"in\"/></method>"
         + "<method name=\"GetAll\"><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"out\"/></method>"
         + "</interface>"
-        + "<interface name=\"org.freedesktop.portal.OpenURI\">"
+        + "<interface name=\"" + IFACE_OPEN_URI + "\">"
         + "<method name=\"OpenURI\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
         + "<method name=\"SchemeSupported\"><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
         + "<property name=\"version\" type=\"u\" access=\"read\"/>"
-        + "</interface>"
-        + "<interface name=\"org.freedesktop.portal.FileChooser\">"
+        + "</interface>";
+    private static final String XML_IFACE_FILE_CHOOSER =
+        "<interface name=\"" + IFACE_FILE_CHOOSER + "\">"
         + "<method name=\"OpenFile\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
         + "<method name=\"SaveFile\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
         + "<property name=\"version\" type=\"u\" access=\"read\"/>"
-        + "</interface>"
-        + "<interface name=\"org.freedesktop.portal.Settings\">"
+        + "</interface>";
+    private static final String XML_DESKTOP_SUFFIX =
+        "<interface name=\"" + IFACE_SETTINGS + "\">"
         + "<method name=\"ReadAll\"><arg type=\"as\" direction=\"in\"/><arg type=\"a{sa{sv}}\" direction=\"out\"/></method>"
         + "<method name=\"Read\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"out\"/></method>"
         + "<method name=\"ReadOne\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"out\"/></method>"
@@ -74,6 +82,8 @@ final class DbusCodec {
         + "</interface>"
         + "<node name=\"request\"/>"
         + "</node>";
+    private static final String XML_DESKTOP = XML_DESKTOP_PREFIX + XML_IFACE_FILE_CHOOSER + XML_DESKTOP_SUFFIX;
+    private static final String XML_DESKTOP_NO_FILE_CHOOSER = XML_DESKTOP_PREFIX + XML_DESKTOP_SUFFIX;
     private static final String XML_REQUEST = XML_HEAD + "<node>" + XML_STD
         + "<interface name=\"org.freedesktop.portal.Request\">"
         + "<method name=\"Close\"/>"
@@ -787,13 +797,25 @@ final class DbusCodec {
     }
 
     static String introspectXml(String path) {
+        return introspectXml(path, true);
+    }
+
+    static String introspectXml(String path, boolean includeFileChooser) {
         if ("/".equals(path)) return XML_HEAD + "<node><node name=\"org\"/></node>";
         if ("/org".equals(path)) return XML_HEAD + "<node><node name=\"freedesktop\"/></node>";
         if ("/org/freedesktop".equals(path)) return XML_HEAD + "<node><node name=\"portal\"/></node>";
         if ("/org/freedesktop/portal".equals(path)) return XML_HEAD + "<node><node name=\"desktop\"/></node>";
-        if (PORTAL_PATH.equals(path)) return XML_DESKTOP;
+        if (PORTAL_PATH.equals(path)) return includeFileChooser ? XML_DESKTOP : XML_DESKTOP_NO_FILE_CHOOSER;
         if ("/org/freedesktop/portal/desktop/request".equals(path)) return XML_HEAD + "<node/>";
         if (path != null && path.startsWith(REQUEST_PREFIX)) return XML_REQUEST;
         return XML_HEAD + "<node/>";
+    }
+
+    static int portalInterfaceVersion(String iface, boolean includeFileChooser) {
+        if (IFACE_OPEN_URI.equals(iface)) return 1;
+        if (IFACE_FILE_CHOOSER.equals(iface)) return includeFileChooser ? 3 : -1;
+        if (IFACE_SETTINGS.equals(iface)) return 2;
+        if (IFACE_PEER.equals(iface) || IFACE_INTROSPECT.equals(iface) || IFACE_PROPS.equals(iface)) return 0;
+        return -1;
     }
 }

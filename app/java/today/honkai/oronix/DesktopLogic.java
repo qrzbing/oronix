@@ -1235,6 +1235,39 @@ final class DesktopLogic {
             && isX11Window && hasX11Socket;
     }
 
+    /**
+     * Determines whether an active physical alphabetic keyboard is attached.
+     * Combines Android Configuration state with an InputManager probe so OEM overrides
+     * (e.g. ColorOS hardKeyboardHidden=YES) and USB-C/Bluetooth Configuration lag still
+     * register as active while folded tablet pogo keyboards without an external alphabetic
+     * device return false.
+     */
+    static boolean isHardwareKeyboardActive(boolean configHasHwKbd, boolean configHwKbdVisible,
+                                            boolean hasEnabledExternalAlphaKeyboard) {
+        return (configHasHwKbd && configHwKbdVisible) || hasEnabledExternalAlphaKeyboard;
+    }
+
+    /**
+     * Suppresses Android InputConnection binding while projecting to an external display with an
+     * active physical keyboard in {@code direct} mode (unless manually overridden via kbdBtn).
+     * Single-screen hosts ({@code !externalDisplayHost}) always return false.
+     */
+    static boolean shouldSuppressAndroidImeBinding(boolean externalDisplayHost, boolean hwKeyboardActive,
+                                                   String extHwKbdMode, boolean manualImeOverride) {
+        return externalDisplayHost && hwKeyboardActive && !manualImeOverride
+            && !ExternalDisplayLogic.HW_KBD_ANDROID_IME.equals(
+                ExternalDisplayLogic.normalizeHwKbdMode(extHwKbdMode));
+    }
+
+    /**
+     * Returns true only when soft IME should be auto-shown for a Wayland text-input field.
+     * An active physical keyboard or suppressed editor binding always blocks auto-show.
+     */
+    static boolean shouldAutoShowSoftIme(boolean autoImeDisabled, boolean suppressAuto,
+                                         boolean hwKeyboardActive, boolean suppressEditorBinding) {
+        return !autoImeDisabled && !suppressAuto && !hwKeyboardActive && !suppressEditorBinding;
+    }
+
     static String normalizeStatusBarMode(String v) {
         if (STATUS_BAR_SHOW.equals(v)) return STATUS_BAR_SHOW;
         if (STATUS_BAR_HIDE.equals(v)) return STATUS_BAR_HIDE;

@@ -330,6 +330,17 @@ final class Distro {
     static final String KEY_EXT_AUTO_PROJECT = "ext_display_auto_project";
     static final String KEY_EXT_RESOLUTION = "ext_display_resolution";
     static final String KEY_EXT_OLED_DIM = "ext_display_oled_dim";
+    static final String EXT_DOCK_BOTTOM = ExternalDisplayLogic.DOCK_POS_BOTTOM;
+    static final String EXT_DOCK_TOP = ExternalDisplayLogic.DOCK_POS_TOP;
+    static final String EXT_DOCK_LEFT = ExternalDisplayLogic.DOCK_POS_LEFT;
+    static final String EXT_DOCK_RIGHT = ExternalDisplayLogic.DOCK_POS_RIGHT;
+    static final String KEY_EXT_DOCK_POS = "ext_display_dock_pos";
+    static final String EXT_HW_KBD_DIRECT = ExternalDisplayLogic.HW_KBD_DIRECT;
+    static final String EXT_HW_KBD_ANDROID_IME = ExternalDisplayLogic.HW_KBD_ANDROID_IME;
+    static final String KEY_EXT_HW_KBD_MODE = "ext_display_hw_kbd_mode";
+    static final String EXT_FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
+    static final String EXT_FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
+    static final String KEY_EXT_FILE_DIALOG = "ext_display_file_dialog";
 
     static boolean isExtAutoProjectEnabled(Context ctx) {
         return prefs(ctx).getBoolean(KEY_EXT_AUTO_PROJECT, false);
@@ -351,6 +362,32 @@ final class Distro {
     }
     static void setExtOledDimEnabled(Context ctx, boolean v) {
         prefs(ctx).edit().putBoolean(KEY_EXT_OLED_DIM, v).apply();
+    }
+    static String normalizeExtDockPos(String raw) {
+        return ExternalDisplayLogic.normalizeDockPos(raw);
+    }
+    static String getExtDockPos(Context ctx) {
+        return normalizeExtDockPos(prefs(ctx).getString(KEY_EXT_DOCK_POS, EXT_DOCK_BOTTOM));
+    }
+    static void setExtDockPos(Context ctx, String pos) {
+        prefs(ctx).edit().putString(KEY_EXT_DOCK_POS, normalizeExtDockPos(pos)).apply();
+    }
+    static String normalizeExtHwKbdMode(String raw) {
+        return ExternalDisplayLogic.normalizeHwKbdMode(raw);
+    }
+    static String getExtHwKbdMode(Context ctx) {
+        return normalizeExtHwKbdMode(prefs(ctx).getString(KEY_EXT_HW_KBD_MODE, EXT_HW_KBD_DIRECT));
+    }
+    static void setExtHwKbdMode(Context ctx, String mode) {
+        prefs(ctx).edit().putString(KEY_EXT_HW_KBD_MODE, normalizeExtHwKbdMode(mode)).apply();
+    }
+    static String getExtFileDialogMode(Context ctx) {
+        return ExternalDisplayLogic.normalizeFileDialogMode(
+            prefs(ctx).getString(KEY_EXT_FILE_DIALOG, EXT_FILE_DIALOG_LINUX));
+    }
+    static void setExtFileDialogMode(Context ctx, String mode) {
+        prefs(ctx).edit().putString(KEY_EXT_FILE_DIALOG,
+            ExternalDisplayLogic.normalizeFileDialogMode(mode)).apply();
     }
 
     static boolean hasAllFilesAccess(Context ctx) {

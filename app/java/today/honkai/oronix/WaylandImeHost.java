@@ -32,4 +32,8 @@ interface WaylandImeHost {
     default int getImeGestureInsetRight() { return 0; }
     default int getImeOverlayBottomInset() { return 0; }
     default void setImeButtonExclusionRect(Rect rect) {}
+
+    /** External display touchpad host hooks for physical-keyboard IME suppression policy. */
+    default boolean isExternalDisplayHost() { return false; }
+    default String getExternalHwKbdMode() { return ExternalDisplayLogic.DEFAULT_HW_KBD_MODE; }
 }
