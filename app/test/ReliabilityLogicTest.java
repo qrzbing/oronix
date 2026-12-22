@@ -364,6 +364,82 @@ public final class ReliabilityLogicTest {
             ReliabilityLogic.classifyAppExitReason(ReliabilityLogic.EXIT_REASON_CRASH, 0), "CRASH -> NONE");
     }
 
+    private static void testComputeHealthClassification() {
+        /* Healthy: NONE, LIGHT, and UNKNOWN with ample RAM */
+        ReliabilityLogic.ComputeStatus okNone = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_NONE, 4L * GIB, 12L * GIB, 256L * MIB, false);
+        checkEq(ReliabilityLogic.ComputeHealth.OK, okNone.level, "THERMAL_NONE + 4/12 GiB -> OK");
+        check(!okNone.lowRam && !okNone.thermalThrottling && !okNone.thermalWarm && !okNone.shouldWarn(),
+            "OK flags all false");
+
+        ReliabilityLogic.ComputeStatus okLight = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_LIGHT, 2L * GIB, 8L * GIB, 200L * MIB, false);
+        checkEq(ReliabilityLogic.ComputeHealth.OK, okLight.level, "THERMAL_LIGHT + 2/8 GiB -> OK");
+        check(!okLight.shouldWarn(), "THERMAL_LIGHT does not warn");
+
+        ReliabilityLogic.ComputeStatus okUnknown = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_UNKNOWN, -1L, -1L, -1L, false);
+        checkEq(ReliabilityLogic.ComputeHealth.OK, okUnknown.level, "unknown thermal + unknown mem -> OK");
+        check(!okUnknown.lowRam && !okUnknown.shouldWarn(), "unknown mem does not trigger lowRam");
+
+        /* Boundary: exactly 768 MiB on 4 GiB (19.2% >= 10%) with threshold 200 MiB (768 > 400) -> OK */
+        ReliabilityLogic.ComputeStatus okBoundary = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_NONE, 768L * MIB, 4L * GIB, 200L * MIB, false);
+        checkEq(ReliabilityLogic.ComputeHealth.OK, okBoundary.level, "768 MiB / 4 GiB boundary -> OK");
+
+        /* Warm: THERMAL_MODERATE -> WARM (no toast warning) */
+        ReliabilityLogic.ComputeStatus warm = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_MODERATE, 4L * GIB, 12L * GIB, 256L * MIB, false);
+        checkEq(ReliabilityLogic.ComputeHealth.WARM, warm.level, "THERMAL_MODERATE -> WARM");
+        check(warm.thermalWarm && !warm.thermalThrottling && !warm.lowRam && !warm.shouldWarn(),
+            "WARM sets thermalWarm only and does not warn");
+
+        /* Throttling: THERMAL_SEVERE..SHUTDOWN -> THROTTLING (warns) */
+        for (int th : new int[]{
+            ReliabilityLogic.THERMAL_SEVERE,
+            ReliabilityLogic.THERMAL_CRITICAL,
+            ReliabilityLogic.THERMAL_EMERGENCY,
+            ReliabilityLogic.THERMAL_SHUTDOWN
+        }) {
+            ReliabilityLogic.ComputeStatus thr = ReliabilityLogic.classifyComputeHealth(
+                th, 4L * GIB, 12L * GIB, 256L * MIB, false);
+            checkEq(ReliabilityLogic.ComputeHealth.THROTTLING, thr.level, "thermal " + th + " -> THROTTLING");
+            check(thr.thermalThrottling && !thr.thermalWarm && !thr.lowRam && thr.shouldWarn(),
+                "thermal " + th + " flags");
+        }
+
+        /* Low RAM branch 1: amLowMemory=true */
+        ReliabilityLogic.ComputeStatus lowAm = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_NONE, -1L, -1L, -1L, true);
+        checkEq(ReliabilityLogic.ComputeHealth.LOW_RAM, lowAm.level, "amLowMemory -> LOW_RAM");
+        check(lowAm.lowRam && lowAm.shouldWarn(), "amLowMemory warns");
+
+        /* Low RAM branch 2: avail <= 2 * lowMemThreshold */
+        ReliabilityLogic.ComputeStatus lowThresh2x = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_NONE, 1000L * MIB, 8L * GIB, 500L * MIB, false);
+        checkEq(ReliabilityLogic.ComputeHealth.LOW_RAM, lowThresh2x.level, "avail <= 2x threshold -> LOW_RAM");
+        check(lowThresh2x.lowRam && lowThresh2x.shouldWarn(), "2x threshold warns");
+
+        /* Low RAM branch 3: avail < 768 MiB */
+        ReliabilityLogic.ComputeStatus lowAbs = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_NONE, 767L * MIB, 4L * GIB, 200L * MIB, false);
+        checkEq(ReliabilityLogic.ComputeHealth.LOW_RAM, lowAbs.level, "avail < 768 MiB -> LOW_RAM");
+        check(lowAbs.lowRam && lowAbs.shouldWarn(), "<768 MiB warns");
+
+        /* Low RAM branch 4: avail < 10% of total (e.g. 1000 MiB on 12 GiB = 8.1%) */
+        ReliabilityLogic.ComputeStatus lowPct10 = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_NONE, 1000L * MIB, 12L * GIB, 200L * MIB, false);
+        checkEq(ReliabilityLogic.ComputeHealth.LOW_RAM, lowPct10.level, "avail < 10% total -> LOW_RAM");
+        check(lowPct10.lowRam && lowPct10.shouldWarn(), "<10% total warns");
+
+        /* Priority: LOW_RAM > THROTTLING > WARM > OK */
+        ReliabilityLogic.ComputeStatus both = ReliabilityLogic.classifyComputeHealth(
+            ReliabilityLogic.THERMAL_CRITICAL, 512L * MIB, 12L * GIB, 256L * MIB, false);
+        checkEq(ReliabilityLogic.ComputeHealth.LOW_RAM, both.level, "LOW_RAM outranks THROTTLING");
+        check(both.lowRam && both.thermalThrottling && !both.thermalWarm && both.shouldWarn(),
+            "combined LOW_RAM + THROTTLING preserves both booleans");
+    }
+
     public static void main(String[] args) {
         testUserStoppedAndInteractiveShell();
         testOomTextAndScoringMatrix();
@@ -373,6 +449,7 @@ public final class ReliabilityLogicTest {
         testBatteryGuideGating();
         testGcReclaimMode();
         testAdbCommandsAndTelemetryAndAppExit();
+        testComputeHealthClassification();
         System.out.println("ReliabilityLogicTest: " + passed + " checks passed");
     }
 }

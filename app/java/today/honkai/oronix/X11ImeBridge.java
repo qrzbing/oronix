@@ -27,7 +27,9 @@ final class X11ImeBridge {
     private static final String TAG = "Oronix";
     private static final int KC_TAB = 23;
     private static final int KC_RETURN = 36;
-    private static final int MAP_SYNC_DELAY_MS = 50;
+    private static final int MAP_SYNC_DELAY_MS = 15;
+    private static final long SLOT_REUSE_WINDOW_MS = 60L;
+    private static final long SLOT_REUSE_GUARD_MS = 40L;
     private static final int MAX_SUN_PATH = 104;
     private static final int MAX_SLOTS = 32;
     private static final byte[] SETUP_REQ = { 'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -68,6 +70,7 @@ final class X11ImeBridge {
         final int ridMask;
         final int[] slotKcs;
         final int[] syms;
+        final long[] slotUsedNs;
         final Map<Integer, Integer> clientMapGen = new HashMap<>();
         int mapGen;
         int nextSlot;
@@ -167,6 +170,7 @@ final class X11ImeBridge {
                 this.ridMask = mask;
                 this.slotKcs = Arrays.copyOf(slots, nSlots);
                 this.syms = new int[nSlots];
+                this.slotUsedNs = new long[nSlots];
             } catch (IOException e) {
                 try { s.close(); } catch (Throwable ignored) {}
                 throw e;
@@ -180,6 +184,7 @@ final class X11ImeBridge {
             Reply rep = readReply(in, mappingChanged);
             if (!ignoreMappingNotify && mappingChanged[0]) {
                 Arrays.fill(syms, 0);
+                Arrays.fill(slotUsedNs, 0L);
                 clientMapGen.clear();
             }
             return u32(rep.hdr, 8);
@@ -203,6 +208,7 @@ final class X11ImeBridge {
                 int kLen = 0;
                 boolean[] touched = new boolean[slotCount];
                 boolean[] dirty = new boolean[slotCount];
+                boolean[] overwritten = new boolean[slotCount];
                 int touchedCount = 0;
 
                 while (i < len && kLen < kcs.length) {
@@ -222,6 +228,7 @@ final class X11ImeBridge {
                         if (touchedCount >= slotCount) break;
                         slot = nextSlot;
                         while (touched[slot]) slot = (slot + 1) % slotCount;
+                        if (syms[slot] != 0) overwritten[slot] = true;
                         syms[slot] = sym;
                         dirty[slot] = true;
                         nextSlot = (slot + 1) % slotCount;
@@ -229,6 +236,21 @@ final class X11ImeBridge {
                     if (!touched[slot]) { touched[slot] = true; touchedCount++; }
                     kcs[kLen++] = slotKcs[slot];
                     i += step;
+                }
+
+                long reuseWaitMs = 0L;
+                long nowNs = System.nanoTime();
+                for (int s = 0; s < slotCount; s++) {
+                    if (dirty[s] && overwritten[s] && slotUsedNs[s] != 0L) {
+                        long elapsedMs = (nowNs - slotUsedNs[s]) / 1_000_000L;
+                        if (elapsedMs < SLOT_REUSE_WINDOW_MS) {
+                            long wait = DesktopLogic.x11SlotReuseWaitMs(elapsedMs, SLOT_REUSE_GUARD_MS);
+                            if (wait > reuseWaitMs) reuseWaitMs = wait;
+                        }
+                    }
+                }
+                if (reuseWaitMs > 0L) {
+                    try { Thread.sleep(reuseWaitMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                 }
 
                 boolean remapped = false;
@@ -262,6 +284,11 @@ final class X11ImeBridge {
                 if (kLen > 0) {
                     out.flush();
                     getInputFocus(false);
+                    long usedNs = System.nanoTime();
+                    if (usedNs == 0L) usedNs = 1L;
+                    for (int s = 0; s < slotCount; s++) {
+                        if (touched[s]) slotUsedNs[s] = usedNs;
+                    }
                 }
             }
             return true;

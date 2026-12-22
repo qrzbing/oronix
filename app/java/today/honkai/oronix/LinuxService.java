@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.system.Os;
 import android.util.Log;
 import java.io.BufferedReader;
@@ -361,6 +362,7 @@ public final class LinuxService extends Service {
                 return;
             }
             ReliabilityMonitor.sampleIfStaleAsync(svc);
+            ReliabilityMonitor.sampleComputeHealth(svc);
             MAIN.postDelayed(this, TELEMETRY_TICK_MS);
         }
     };
@@ -383,6 +385,66 @@ public final class LinuxService extends Service {
     private static final Map<String, List<Consumer<Boolean>>> PENDING_STARTS = new LinkedHashMap<>();
     private static final AtomicInteger TOKEN_GEN = new AtomicInteger(1);
     private static volatile LinuxService instance;
+    private static volatile boolean wakeLockHeld;
+    private final Object wakeLockGuard = new Object();
+    private PowerManager.WakeLock cpuWakeLock;
+
+    static boolean isCpuWakeLockHeld() { return wakeLockHeld; }
+
+    static void syncWakeLockState() {
+        LinuxService svc = instance;
+        if (svc == null) {
+            wakeLockHeld = false;
+            notifyStateChanged();
+            return;
+        }
+        svc.syncWakeLock();
+        MAIN.post(() -> {
+            try {
+                if (instance == svc && runningCount() > 0) svc.updateForegroundNotif();
+            } catch (Throwable ignored) {}
+        });
+        notifyStateChanged();
+    }
+
+    private void syncWakeLock() {
+        boolean want = Distro.isKeepCpuAwakeEnabled(this) && runningCount() > 0;
+        synchronized (wakeLockGuard) {
+            if (want) {
+                try {
+                    if (cpuWakeLock == null) {
+                        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            cpuWakeLock = pm.newWakeLock(
+                                PowerManager.PARTIAL_WAKE_LOCK, "today.honkai.oronix:LinuxCompute");
+                            cpuWakeLock.setReferenceCounted(false);
+                        }
+                    }
+                    if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
+                        cpuWakeLock.acquire();
+                    }
+                    wakeLockHeld = cpuWakeLock != null && cpuWakeLock.isHeld();
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to acquire CPU wake lock: " + t.getMessage());
+                    wakeLockHeld = cpuWakeLock != null && cpuWakeLock.isHeld();
+                }
+            } else {
+                releaseWakeLockLocked();
+            }
+        }
+    }
+
+    private void releaseWakeLockLocked() {
+        try {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
+                cpuWakeLock.release();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to release CPU wake lock: " + t.getMessage());
+        } finally {
+            wakeLockHeld = false;
+        }
+    }
 
     static int nextLaunchToken() { return TOKEN_GEN.getAndIncrement(); }
 
@@ -746,6 +808,7 @@ public final class LinuxService extends Service {
                 SESSIONS.put(inst.id, sess);
             }
             syncTelemetrySampler();
+            syncWakeLock();
             Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk
                 + " portal=" + portalOk + " xwl=" + xwlOk + (xwlOk ? "(" + xwl.display + ")" : ""));
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
@@ -780,6 +843,7 @@ public final class LinuxService extends Service {
         if (sess == null) return;
         closeSessionResources(sess);
         syncTelemetrySampler();
+        syncWakeLock();
         AppLogStore.append(instId, AppLogStore.CAT_EVENT, "instance", "Instance stopped · " + sess.label);
         notifyStateChanged();
     }
@@ -795,6 +859,7 @@ public final class LinuxService extends Service {
             AppLogStore.append(s.id, AppLogStore.CAT_EVENT, "instance", "Instance stopped · " + s.label);
         }
         syncTelemetrySampler();
+        syncWakeLock();
         notifyStateChanged();
     }
 
@@ -1220,6 +1285,7 @@ public final class LinuxService extends Service {
             app.key, app.name, app.wmClass, app.execBase, System.currentTimeMillis());
         synchronized (sess.apps) { sess.apps.add(ra); }
         notifyStateChanged();
+        ReliabilityMonitor.maybeWarnHeavyWorkload(this);
 
         final Context appCtx = getApplicationContext();
         Thread reader = new Thread(() -> {
@@ -1302,8 +1368,10 @@ public final class LinuxService extends Service {
                 CHANNEL_ID, I18n.t(S.svc_notif_channel), NotificationManager.IMPORTANCE_LOW));
         }
         String text;
+        boolean hasSessions;
         synchronized (SESSIONS) {
-            if (SESSIONS.isEmpty()) {
+            hasSessions = !SESSIONS.isEmpty();
+            if (!hasSessions) {
                 text = I18n.t(S.svc_notif_preparing);
             } else if (SESSIONS.size() == 1) {
                 text = I18n.t(S.svc_notif_one_running, SESSIONS.values().iterator().next().label);
@@ -1316,6 +1384,9 @@ public final class LinuxService extends Service {
                 }
                 text = I18n.t(S.svc_notif_multi_running, SESSIONS.size(), names.toString());
             }
+        }
+        if (wakeLockHeld && hasSessions) {
+            text = text + " · " + I18n.t(S.svc_notif_cpu_awake);
         }
         Intent openIntent = new Intent(this, MainActivity.class);
         PendingIntent openPi = PendingIntent.getActivity(
@@ -1351,6 +1422,10 @@ public final class LinuxService extends Service {
     @Override
     public void onDestroy() {
         stopAllInternal();
+        synchronized (wakeLockGuard) {
+            releaseWakeLockLocked();
+            cpuWakeLock = null;
+        }
         if (instance == this) instance = null;
         syncTelemetrySampler();
         super.onDestroy();

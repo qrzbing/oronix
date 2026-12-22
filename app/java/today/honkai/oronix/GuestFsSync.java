@@ -18,6 +18,8 @@ import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -292,7 +294,7 @@ final class GuestFsSync {
         syncGuestProxy(inst.effectiveProxy(ctx), rootfs);
         syncGuestLocale(inst.effectiveLang(ctx), rootfs);
         syncGuestTimezone(ctx, rootfs);
-        syncGuestGpu(inst.effectiveVkIcd(ctx), inst.effectiveZink(ctx), rootfs);
+        syncGuestGpu(inst.effectiveVkIcd(ctx), inst.effectiveZink(ctx), inst, rootfs);
         syncGuestCompat(inst.effectiveCompatGlycin(ctx), inst.effectiveCompatSandbox(ctx), rootfs);
         for (String spec : inst.effectiveBinds(ctx)) {
             String guest = spec.substring(spec.indexOf(':') + 1);
@@ -801,40 +803,151 @@ final class GuestFsSync {
         } catch (Throwable ignored) {}
     }
 
-    private static void syncGuestGpu(String icd, boolean zink, File rootfs) {
-        File profDir = new File(rootfs, "etc/profile.d");
-        profDir.mkdirs();
-        File pf = new File(profDir, "oronix-gpu.sh");
+    private static void syncGuestGpu(String rawIcd, boolean zink, Instance inst, File rootfs) {
+        String normIcd = DesktopLogic.normalizeVkIcdSpec(rawIcd);
+        String icd = normIcd != null ? normIcd : "";
+
+        /* 1. Login profile (/etc/profile.d/oronix-gpu.sh) — only layer exporting LD_PRELOAD / Zink. */
         try {
-            if (icd == null || icd.isEmpty()) {
-                pf.delete();
-                return;
-            }
-            StringBuilder sb = new StringBuilder();
-            sb.append("export VK_DRIVER_FILES=").append(DesktopLogic.shQuote(icd)).append('\n');
-            if (zink) {
-                File eglVendor = AppCatalog.resolveGuestPath(rootfs, Distro.EGL_MESA_VENDOR);
-                if (eglVendor != null && eglVendor.isFile()) {
-                    sb.append("export __EGL_VENDOR_LIBRARY_FILENAMES=\"${__EGL_VENDOR_LIBRARY_FILENAMES:-")
-                        .append(Distro.EGL_MESA_VENDOR).append("}\"\n");
+            File profDir = new File(rootfs, "etc/profile.d");
+            profDir.mkdirs();
+            File pf = new File(profDir, "oronix-gpu.sh");
+            if (icd.isEmpty()) {
+                Distro.removeIfFileOrSymlink(pf);
+            } else {
+                boolean hasEglVendor = false;
+                boolean hasDriDir = false;
+                if (zink) {
+                    File eglVendor = AppCatalog.resolveGuestPath(rootfs, Distro.EGL_MESA_VENDOR);
+                    hasEglVendor = eglVendor != null && eglVendor.isFile();
+                    File driDir = AppCatalog.resolveGuestPath(rootfs, Distro.DRI_DRIVERS_DIR);
+                    hasDriDir = driDir != null && driDir.isDirectory();
                 }
-                File driDir = AppCatalog.resolveGuestPath(rootfs, Distro.DRI_DRIVERS_DIR);
-                if (driDir != null && driDir.isDirectory()) {
-                    sb.append("export LIBGL_DRIVERS_PATH=\"${LIBGL_DRIVERS_PATH:-")
-                        .append(Distro.DRI_DRIVERS_DIR).append("}\"\n");
+                String body = DesktopLogic.buildGpuProfile(icd, zink, hasEglVendor, hasDriDir);
+                if (!body.isEmpty()) {
+                    Distro.writeTextIfChanged(pf, body);
+                    try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
+                } else {
+                    Distro.removeIfFileOrSymlink(pf);
                 }
-                sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
-                sb.append("export GALLIUM_DRIVER=zink\n");
             }
-            /* libzinkkopper.so handles both Zink/Kopper EGL and KGSL Turnip VK_KHR_display filtering,
-             * and passes through transparently on musl, so it is safe to export whenever a Vulkan ICD is active. */
-            sb.append("if [ -r ").append(DesktopLogic.ZINK_SHIM_GUEST).append(" ]; then\n")
-                .append("  case \":${LD_PRELOAD:-}:\" in\n")
-                .append("    *:").append(DesktopLogic.ZINK_SHIM_GUEST).append(":*) ;;\n")
-                .append("    *) export LD_PRELOAD=\"").append(DesktopLogic.ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
-                .append("  esac\n")
-                .append("fi\n");
-            Distro.writeTextIfChanged(pf, sb.toString());
+        } catch (Throwable ignored) {}
+
+        /* 2. Host-side spawn hint (<rootfs>/etc/oronix/vk-icd) read by ptybridge before fork(). */
+        try {
+            File oronixDir = new File(rootfs, "etc/oronix");
+            File vkIcdFile = new File(oronixDir, "vk-icd");
+            if (icd.isEmpty()) {
+                Distro.removeIfFileOrSymlink(vkIcdFile);
+            } else if (!Distro.isSymlink(oronixDir) && (!oronixDir.exists() || oronixDir.isDirectory())) {
+                if (!oronixDir.exists()) {
+                    oronixDir.mkdirs();
+                    try { Os.chmod(oronixDir.getPath(), 0755); } catch (Throwable ignored) {}
+                }
+                if (Distro.isSymlink(vkIcdFile)) Distro.removeIfFileOrSymlink(vkIcdFile);
+                Distro.writeTextIfChanged(vkIcdFile, icd + "\n");
+                try { Os.chmod(vkIcdFile.getPath(), 0644); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+
+        /* 3. System Vulkan ICD symlinks (<rootfs>/etc/vulkan/icd.d/00-oronix-<idx>.json). */
+        try {
+            File vkDir = new File(rootfs, "etc/vulkan");
+            File icdDir = new File(vkDir, "icd.d");
+            if (!Distro.isSymlink(vkDir) && (!vkDir.exists() || vkDir.isDirectory())
+                    && !Distro.isSymlink(icdDir) && (!icdDir.exists() || icdDir.isDirectory())) {
+                Set<String> keep = new HashSet<>();
+                if (!icd.isEmpty()) {
+                    if (!vkDir.exists()) {
+                        vkDir.mkdirs();
+                        try { Os.chmod(vkDir.getPath(), 0755); } catch (Throwable ignored) {}
+                    }
+                    if (!icdDir.exists()) {
+                        icdDir.mkdirs();
+                        try { Os.chmod(icdDir.getPath(), 0755); } catch (Throwable ignored) {}
+                    }
+                    String[] parts = icd.split(":");
+                    int idx = 0;
+                    for (String part : parts) {
+                        if (part.isEmpty() || !part.startsWith("/")) continue;
+                        String name = "00-oronix-" + idx + ".json";
+                        idx++;
+                        keep.add(name);
+                        File link = new File(icdDir, name);
+                        if (!Distro.existsLstat(link)) {
+                            Distro.replaceSymlink(link, part);
+                        } else if (Distro.isSymlink(link) && !part.equals(Distro.readlinkOrNull(link))) {
+                            Distro.replaceSymlink(link, part);
+                        }
+                    }
+                }
+                if (icdDir.isDirectory() && !Distro.isSymlink(icdDir)) {
+                    File[] entries = icdDir.listFiles();
+                    if (entries != null) {
+                        for (File e : entries) {
+                            String n = e.getName();
+                            if (n.startsWith("00-oronix-") && n.endsWith(".json")
+                                    && !keep.contains(n) && Distro.isSymlink(e)) {
+                                try { Os.remove(e.getPath()); } catch (Throwable ignored) {}
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        /* 4. OpenSSH drop-in (<rootfs>/etc/ssh/sshd_config.d/90-oronix.conf), zero LD_PRELOAD/Zink. */
+        try {
+            File sshDir = new File(rootfs, "etc/ssh");
+            File sshdDropIn = new File(sshDir, "sshd_config.d");
+            if (!Distro.isSymlink(sshDir) && (!sshDir.exists() || sshDir.isDirectory())
+                    && !Distro.isSymlink(sshdDropIn) && (!sshdDropIn.exists() || sshdDropIn.isDirectory())) {
+                File confFile = new File(sshdDropIn, "90-oronix.conf");
+                String existing = null;
+                boolean canCheck = true;
+                if (Distro.existsLstat(confFile)) {
+                    if (Distro.isSymlink(confFile) || !confFile.isFile() || confFile.length() > 65536) {
+                        canCheck = false;
+                    } else {
+                        existing = new String(Files.readAllBytes(confFile.toPath()), StandardCharsets.UTF_8);
+                    }
+                }
+                if (canCheck) {
+                    String home = inst != null ? inst.effectiveHome() : "/root";
+                    String desired = DesktopLogic.buildSshdGpuConf(icd, home);
+                    if (DesktopLogic.shouldWriteManagedFile(existing, desired, DesktopLogic.MANAGED_SH_MARKER)) {
+                        if (!sshDir.exists()) {
+                            sshDir.mkdirs();
+                            try { Os.chmod(sshDir.getPath(), 0755); } catch (Throwable ignored) {}
+                        }
+                        if (!sshdDropIn.exists()) {
+                            sshdDropIn.mkdirs();
+                            try { Os.chmod(sshdDropIn.getPath(), 0755); } catch (Throwable ignored) {}
+                        }
+                        Distro.writeTextIfChanged(confFile, desired);
+                        try { Os.chmod(confFile.getPath(), 0644); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        /* 5. Managed block inside <rootfs>/etc/environment, zero LD_PRELOAD/Zink. */
+        try {
+            File etc = new File(rootfs, "etc");
+            File envFile = new File(etc, "environment");
+            if (!Distro.isSymlink(envFile)) {
+                boolean exists = Distro.existsLstat(envFile);
+                if (!exists || (envFile.isFile() && envFile.length() <= 65536)) {
+                    String existing = exists
+                        ? new String(Files.readAllBytes(envFile.toPath()), StandardCharsets.UTF_8) : "";
+                    String updated = DesktopLogic.updateManagedEnvBlock(existing, icd);
+                    if ((exists && !updated.equals(existing)) || (!exists && !updated.isEmpty())) {
+                        etc.mkdirs();
+                        Distro.writeTextIfChanged(envFile, updated);
+                        try { Os.chmod(envFile.getPath(), 0644); } catch (Throwable ignored) {}
+                    }
+                }
+            }
         } catch (Throwable ignored) {}
     }
 

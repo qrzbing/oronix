@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -48,11 +49,76 @@ final class ReliabilityUi {
     }
 
     static String phantomShortStatusLabel(Context ctx) {
-        if (Build.VERSION.SDK_INT < 31) return I18n.t(S.common_disabled);
+        if (Build.VERSION.SDK_INT < 31) {
+            return computeHealthBadgeLabel(ReliabilityMonitor.sampleComputeHealth(ctx));
+        }
         int st = ReliabilityMonitor.readPhantomMonitorSetting(ctx);
         if (st == ReliabilityLogic.PHANTOM_SETTING_DISABLED) return I18n.t(S.rel_phantom_status_off);
         if (st == ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT) return I18n.t(S.rel_phantom_status_on);
         return I18n.t(S.rel_phantom_status_unknown, Build.VERSION.SDK_INT);
+    }
+
+    static String thermalStatusLabel(int thermalStatus) {
+        switch (thermalStatus) {
+            case ReliabilityLogic.THERMAL_NONE: return I18n.t(S.rel_thermal_none);
+            case ReliabilityLogic.THERMAL_LIGHT: return I18n.t(S.rel_thermal_light);
+            case ReliabilityLogic.THERMAL_MODERATE: return I18n.t(S.rel_thermal_moderate);
+            case ReliabilityLogic.THERMAL_SEVERE: return I18n.t(S.rel_thermal_severe);
+            case ReliabilityLogic.THERMAL_CRITICAL:
+            case ReliabilityLogic.THERMAL_EMERGENCY:
+            case ReliabilityLogic.THERMAL_SHUTDOWN: return I18n.t(S.rel_thermal_critical);
+            default: return I18n.t(S.rel_thermal_unknown);
+        }
+    }
+
+    static String computeHealthBadgeLabel(ReliabilityLogic.ComputeStatus st) {
+        ReliabilityLogic.ComputeHealth lvl = st != null ? st.level : ReliabilityLogic.ComputeHealth.OK;
+        switch (lvl) {
+            case LOW_RAM: return I18n.t(S.rel_health_low_ram);
+            case THROTTLING: return I18n.t(S.rel_health_throttling);
+            case WARM: return I18n.t(S.rel_health_warm);
+            default: return I18n.t(S.rel_health_ok);
+        }
+    }
+
+    static LinearLayout computeHealthPill(Context ctx, UiKit.Palette p, ReliabilityLogic.ComputeStatus st) {
+        ReliabilityLogic.ComputeHealth lvl = st != null ? st.level : ReliabilityLogic.ComputeHealth.OK;
+        int bg, fg;
+        if (lvl == ReliabilityLogic.ComputeHealth.LOW_RAM || lvl == ReliabilityLogic.ComputeHealth.THROTTLING) {
+            bg = p.dangerSoft;
+            fg = p.danger;
+        } else if (lvl == ReliabilityLogic.ComputeHealth.WARM) {
+            bg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+            fg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+        } else {
+            bg = p.greenPill;
+            fg = p.greenPillText;
+        }
+        return UiKit.pill(ctx, computeHealthBadgeLabel(st), bg, fg, 0, 22, 11f, 999f);
+    }
+
+    static String formatComputeHealthSummary(ReliabilityLogic.ComputeStatus st, boolean compact) {
+        String ramPart;
+        if (st != null && st.availMemBytes > 0L) {
+            if (!compact && st.totalMemBytes > 0L) {
+                ramPart = I18n.t(S.rel_health_ram_of_total,
+                    InstanceStore.formatBytes(st.availMemBytes),
+                    InstanceStore.formatBytes(st.totalMemBytes));
+            } else {
+                ramPart = I18n.t(S.rel_health_ram_free, InstanceStore.formatBytes(st.availMemBytes));
+            }
+        } else {
+            ramPart = I18n.t(S.rel_health_ram_unknown);
+        }
+        if (Build.VERSION.SDK_INT >= 29 && st != null && st.thermalStatus >= 0) {
+            return ramPart + " · " + I18n.t(S.rel_health_thermal, thermalStatusLabel(st.thermalStatus));
+        }
+        return ramPart;
+    }
+
+    static String wakeLockShortStatus(boolean enabled, boolean held) {
+        if (!enabled) return I18n.t(S.rel_wakelock_short_off);
+        return I18n.t(held ? S.rel_wakelock_short_active : S.rel_wakelock_short_standby);
     }
 
     static Distro.GuestCommandException findGuestCommandException(Throwable t) {
@@ -463,6 +529,29 @@ final class ReliabilityUi {
         battCard.addView(UiKit.settingsRow(act, p, I18n.t(S.rel_set_battery_title),
             I18n.t(battIgnored ? S.rel_set_battery_on : S.rel_set_battery_off),
             battPill, v -> Distro.openBatteryOptimizationSettings(act)));
+
+        battCard.addView(UiKit.hairline(act, p, 18));
+        boolean keepAwake = Distro.isKeepCpuAwakeEnabled(act);
+        boolean wakeHeld = LinuxService.isCpuWakeLockHeld();
+        String wakeSub = !keepAwake
+            ? I18n.t(S.rel_wakelock_sub_off)
+            : I18n.t(wakeHeld ? S.rel_wakelock_sub_active : S.rel_wakelock_sub_standby);
+        Switch wakeSw = new Switch(act);
+        wakeSw.setChecked(keepAwake);
+        wakeSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setKeepCpuAwakeEnabled(act, on);
+            if (onRefresh != null) onRefresh.run();
+        });
+        battCard.addView(UiKit.settingsRow(act, p, I18n.t(S.rel_wakelock_title),
+            wakeSub, wakeSw, v -> wakeSw.toggle()));
+
+        battCard.addView(UiKit.hairline(act, p, 18));
+        ReliabilityLogic.ComputeStatus health = ReliabilityMonitor.sampleComputeHealth(act);
+        battCard.addView(UiKit.settingsRow(act, p, I18n.t(S.rel_health_title),
+            formatComputeHealthSummary(health, false),
+            computeHealthPill(act, p, health),
+            v -> { if (onRefresh != null) onRefresh.run(); }));
+
         page.col.addView(battCard, UiKit.lpMatchWrap(act, 0, 0));
 
         TextView oemNote = UiKit.text(act, I18n.t(S.rel_oem_footer), 12f, p.textTertiary, UiKit.SANS);
