@@ -80,6 +80,7 @@ final class WaylandInputController {
     private final WaylandKeyHost keyHost = new WaylandKeyHost() {
         @Override public int getKeyWinId() { return act.winId; }
         @Override public boolean isImeTextEditor() { return act.ime.isTextEditor(); }
+        @Override public boolean isWaylandImeEnabled() { return act.ime.isWaylandImeEnabled(); }
         @Override public void commitImeKeyChars(String text) { act.ime.commitKeyChars(text); }
         @Override public boolean isPointerLockedOrCaptured() { return pointer.isPointerLockedOrCaptured(); }
         @Override public void onEscapePointerConstraint(long timeMs) {

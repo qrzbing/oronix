@@ -237,7 +237,8 @@ final class WaylandKeyboardController {
         }
         if (action == KeyEvent.ACTION_MULTIPLE && wid > 0) {
             String chars = ev.getCharacters();
-            if (chars != null && !chars.isEmpty() && (host.isImeTextEditor() || DesktopLogic.containsNonAscii(chars))) {
+            if (chars != null && !chars.isEmpty()
+                    && (host.isImeTextEditor() || host.isWaylandImeEnabled() || DesktopLogic.containsNonAscii(chars))) {
                 host.commitImeKeyChars(chars);
                 return true;
             }
@@ -252,7 +253,8 @@ final class WaylandKeyboardController {
         if (evdev == 0) {
             if (action == KeyEvent.ACTION_DOWN) {
                 int uni = ev.getUnicodeChar();
-                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0 && (host.isImeTextEditor() || uni > 0x7f)) {
+                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0
+                        && (host.isImeTextEditor() || host.isWaylandImeEnabled() || uni > 0x7f)) {
                     String s = new String(Character.toChars(uni));
                     host.commitImeKeyChars(s);
                     return true;

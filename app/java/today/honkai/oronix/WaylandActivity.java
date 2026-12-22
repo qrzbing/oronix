@@ -206,8 +206,7 @@ public final class WaylandActivity extends Activity
         resumed = true;
         applyDisplaySettings();
         viewport.onResume();
-        ime.syncHwX11Ime(getResources().getConfiguration());
-        ime.syncManualImeButton();
+        ime.onResume();
         WaylandServer.setForeground(this, true);
         input.onResume();
         hud.onResume();
