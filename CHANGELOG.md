@@ -2,36 +2,95 @@
 
 All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
+Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
 ## Unreleased
 
 ### 中文
-- 对齐客体 glibc 指纹（同时保留 Stage-0 Alpine 与 `apk`）：原子写入 `/etc/os-release`（`ID=oronix` / `Oronix Linux`）并移除 `/etc/alpine-release` 与 `/usr/lib/os-release`，在 `flake.nix` 底座中加入 `glibc.bin`（`ldd`、`getconf` 等，旧实例可自动提示刷新底座），并在底座就绪时将 `/usr/bin/ldd` 与 `/bin/sh` 原子软链至 Nix 运行时（缺失时自动回退至 musl/BusyBox），解决 VS Code、Zed、`detect-libc`、`rustup`、`uv` 误判为 Alpine/musl 的问题
-- `lkernel` 初始加载与用户态 `execve` 时更新内核进程名（`prctl(PR_SET_NAME)` 及非主线程 `execve` 同步写 `/proc/self/task/<pid>/comm`），并保留初始 `argv` 所在页原地覆写 `/proc/<pid>/cmdline`，修复 `fastfetch`（Shell/Terminal）及 `ps`/`htop`/`pgrep` 显示 `liblkernel.so` 的问题
+
+#### 新增功能
+- Wayland 合成器实现 `zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`（`locked_pointer` / `confined_pointer`）与 Android `requestPointerCapture()` 指针捕获，支持 3D 视角与游戏鼠标锁定；新增 `Ctrl+Alt+G` 强制逃生快捷键与持久约束抑制状态机
+- Wayland 合成器实现 `zwp_pointer_gestures_v1` v3（捏合 / 滑动 / 按住），支持 Android 14+ 物理触控板捏合与多指滑动手势，以及对未绑定 `wl_touch` 客户端的双指模拟捏合缩放
+- Wayland 合成器实现 `xdg-dialog-v1`（`xdg_wm_dialog_v1` v1）与三态模态 Z-Order 管理，准确区分真模态对话框与非模态浮动工具面板，并在运行中任务弹窗为模态窗口显示独立「模态窗口」徽章
+- 补全内置 `MIN_XKB_KEYMAP` 与 Android 键码表的全部小键盘映射（`KP0`–`KP9`、运算符、`KP_Enter`、`Num_Lock` 及 `KEYPAD` 类型），同步 `NumLock`（`Mod2`）状态，修复 Blender 等应用的数字小键盘快捷键
+- 新增客体 Turnip 独立哈希跟踪（`.applied-turnip-sha256`）与轻量 `#opengl-driver` 驱动快速同步（增/升/删驱动无需重建整个 `#runtime` 底座）
+
+#### 优化改进
+- 对齐客体 glibc 指纹（同时保留 Stage-0 Alpine 与 `apk`）：原子写入 `/etc/os-release`（`ID=oronix` / `Oronix Linux`）并移除 `/etc/alpine-release` 与 `/usr/lib/os-release`，在 `flake.nix` 底座中加入 `glibc.bin`（`ldd`、`getconf` 等，旧实例自动提示刷新底座），并在底座就绪时将 `/usr/bin/ldd` 与 `/bin/sh` 原子软链至 Nix 运行时（缺失时自动回退至 musl/BusyBox）
+- `lkernel` 初始加载与用户态 `execve` 时更新内核进程名（`prctl(PR_SET_NAME)` 及非主线程 `execve` 同步写 `/proc/self/task/<pid>/comm`），并保留初始 `argv` 所在页原地覆写 `/proc/<pid>/cmdline`
+- 解耦 Wayland 合成器全局锁 `g_lock` 与阻塞 GPU / Sync / Binder / SHM 呈送路径（引入每层 `op_lock`、代际令牌 `detach_gen`/`geom_gen`、短时 `g_vk_lock` 与不可变引用计数 `shm_map`），将 UI 线程上的重型呈送与销毁迁移至 `server_loop` 执行，同时保留 1 槽 Mailbox 零解锁热路径；缓存 `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` 的 `ENOTTY` 探测结果并记录首次同步路径日志
+- PulseAudio 音频桥（`pabridge`）支持按硬件路径分级低延迟（`AAudio` MMAP + `adjust_latency` 下端到端总延迟由 50–70 ms 降至 18–25 ms；媒体默认流保持 ~72 ms，FastMixer 与蓝牙 A2DP 维持安全缓冲）并支持 `early_requests`
+- GitHub 镜像升级为三态模式（`auto` / `direct` / `custom`，平滑迁移存量配置）；中文区无自定义代理时默认通过 `releases.atom` + `expanded_assets` 与公共镜像（`gh-proxy.com` / `ghfast.top`，带 10 分钟熔断冷却与直连回退）拉取 Turnip 发布列表，并补齐 `If-None-Match` / `304` 与 HTTP `429` / `Retry-After` 限流容错
+- 完善三星 Snapdragon 8 Gen 2 OneUI 设备的 `8G2-OneUI` 驱动推荐（通过 `SEM_PLATFORM_INT` / `ro.build.version.oneui` 探测）与变体回退链，宿主 Turnip 改用内容哈希文件名避免 Android Bionic 同路径 `dlopen` 缓存
+- 模块化拆分 `app/jni/` 原生核心（`pabridge`、`wlgpu`、`wlbridge` 系列）及 `WaylandActivity` / `WaylandServer`，并新增 5 套宿主机 C 单元测试与 `TurnipLogicTest`、`WaylandInputLogicTest` 纯 JVM 单测
+
+#### Bug 修复
+- 修复 `Instance.effectiveVkIcd()` 将上游 `pkgs.mesa` 自带 DRM 版 `freedreno_icd.aarch64.json` 误判为 KGSL Turnip 导致首页/详情页虚假「Turnip + Zink」徽章及错误污染 Guest 环境变量的问题，升级为 8 态真实 GPU 状态分类；`LinuxService` 在 Wayland 就绪时无条件绑定只读 `libzinkkopper.so` 避免热同步后缺 shim
+- 修复 `pabridge` 蓝牙切换重连后延迟被棘轮锁死在蓝牙高缓冲值、`align_up` 32 位无符号回绕归零、重开流后 `hw_latency_us` 残留旧设备值及 `CMD_GET_PLAYBACK_LATENCY` 部分欠载/帧域计数偏差
+- 修复捕获态原始鼠标增量被 HiDPI/虚拟分辨率双重缩放、捕获态触控板未按 `MotionRange` 归一化、`PERSISTENT` 指针约束逃生后移动 1 像素立刻重锁死循环、`onPause` 导致 Java/C 指针锁永久失步、失焦/关窗后修饰键/鼠标键/触点残留（`Alt+Tab` 切回卡键、失焦释放按钮误发 `wl_pointer.enter`），以及合成按键清零 `CapsLock`/`NumLock` 的问题
+- 修复 Android 14+ 物理触控板双指捏合与滑动手势被误译为左键拖拽的问题
+- 全面修复 8 处手写笔防误触缺陷（按 `pointerId` 跟踪多指消除笔划飞线与独立触屏流腰斩、悬停抑制与 300 ms 抬笔冷却双指破窗、Android 13+ `ACTION_POINTER_UP | FLAG_CANCELED` 改发 `wl_touch.cancel` 杜绝误点击、跨弹窗与黑边防误触、跨弹窗悬停退出发错 `popupId`、C 侧 `nativeTouch` 活跃 `pid` 守卫与全生命周期触点清理）
+- 修复 VS Code、Zed、`detect-libc`、`rustup`、`uv` 误判 Alpine/musl 以及 `fastfetch` / `ps` / `htop` / `pgrep` 显示 `liblkernel.so` 的问题
 
 ### English
-- Aligned guest glibc fingerprint while keeping Stage-0 Alpine/`apk` intact: atomically write `/etc/os-release` (`ID=oronix` / `Oronix Linux`) and remove `/etc/alpine-release` and `/usr/lib/os-release`, add `glibc.bin` (`ldd`, `getconf`, etc.) to `flake.nix` `runtime` (with automatic template refresh prompting for existing instances), and atomically link `/usr/bin/ldd` and `/bin/sh` to the Nix runtime with musl/BusyBox fallbacks, preventing VS Code, Zed, `detect-libc`, `rustup`, and `uv` from misdetecting Alpine/musl
-- Updated `lkernel` to set kernel process names (`prctl(PR_SET_NAME)` plus `/proc/self/task/<pid>/comm` for worker-thread `execve`) and overwrite `/proc/<pid>/cmdline` in-place while retaining only the initial `argv` page(s) across `execve`, fixing `fastfetch` Shell/Terminal and `ps`/`htop`/`pgrep` reporting `liblkernel.so`
+
+#### Added
+- Implemented `zwp_relative_pointer_manager_v1`, `zwp_pointer_constraints_v1` (`locked_pointer` / `confined_pointer`), and Android `requestPointerCapture()` pointer capture for 3D viewports and games, with a `Ctrl+Alt+G` force-escape shortcut and persistent-constraint inhibition state machine
+- Implemented `zwp_pointer_gestures_v1` v3 (pinch / swipe / hold) supporting Android 14+ physical trackpad pinch & multi-finger swipe gestures, plus emulated two-finger pinch-zoom for clients without `wl_touch`
+- Implemented `xdg-dialog-v1` (`xdg_wm_dialog_v1` v1) and a 3-state modal vs. non-modal Z-order policy so floating tool panels do not hijack focus from parent windows, with a dedicated `Modal` badge in the running tasks dialog
+- Added full numpad mappings to `MIN_XKB_KEYMAP` and Android `KEYMAP` (`KP0`–`KP9`, operators, `KP_Enter`, `Num_Lock`, and `KEYPAD` type) with `NumLock` (`Mod2`) synchronization for apps such as Blender
+- Added independent guest Turnip hash tracking (`.applied-turnip-sha256`) and lightweight `#opengl-driver` syncing (adding, upgrading, or removing guest Turnip no longer requires rebuilding the entire `#runtime` base)
+
+#### Improved
+- Aligned guest glibc fingerprint while keeping Stage-0 Alpine/`apk` intact: atomically write `/etc/os-release` (`ID=oronix` / `Oronix Linux`), remove `/etc/alpine-release` and `/usr/lib/os-release`, include `glibc.bin` (`ldd`, `getconf`, etc.) in `flake.nix` `runtime` (with automatic refresh prompts for existing instances), and atomically symlink `/usr/bin/ldd` and `/bin/sh` to the Nix runtime with musl/BusyBox fallbacks
+- Updated `lkernel` to set kernel process names (`prctl(PR_SET_NAME)` plus `/proc/self/task/<pid>/comm` for worker-thread `execve`) and overwrite `/proc/<pid>/cmdline` in-place while retaining only the initial `argv` page(s) across `execve`
+- Decoupled the global Wayland compositor lock `g_lock` from blocking GPU, sync, Binder, and SHM presentation (introducing per-layer `op_lock`, `detach_gen`/`geom_gen` generation tokens, leaf `g_vk_lock`, and refcounted immutable `shm_map`), moving heavy UI-thread presents and destroys to `server_loop` while keeping the 1-slot Mailbox coalescing hot path lock-free; cached `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` `ENOTTY` fallback and added one-shot sync-path diagnostics
+- Added hardware-aware tiered latency calculation to `pabridge` (reducing end-to-end latency on AAudio MMAP `adjust_latency` streams from 50–70 ms down to 18–25 ms while keeping ~72 ms media defaults and safe FastMixer/Bluetooth A2DP floors) and wired `early_requests`
+- Upgraded GitHub mirror configuration to 3-state `auto` / `direct` / `custom` (losslessly migrating existing preferences); for Chinese locales without a proxy in `auto` mode, Turnip release discovery defaults to `releases.atom` + `expanded_assets` over accelerated mirrors (`gh-proxy.com` / `ghfast.top` with 10-minute failure cooldown and direct fallback), alongside `If-None-Match` / `304` caching and HTTP `429` / `Retry-After` handling
+- Added Samsung Snapdragon 8 Gen 2 OneUI detection (`SEM_PLATFORM_INT` / `ro.build.version.oneui`) for `8G2-OneUI` Turnip recommendations with variant fallback chains, and switched host Turnip storage to content-hashed filenames to avoid Android Bionic same-path `dlopen` caching
+- Modularized native `app/jni/` sources (`pabridge`, `wlgpu`, `wlbridge`) and Java `WaylandActivity` / `WaylandServer`, adding 5 host C test suites plus pure-JVM `TurnipLogicTest` and `WaylandInputLogicTest`
+
+#### Fixed
+- Fixed `Instance.effectiveVkIcd()` treating upstream `pkgs.mesa`'s DRM-only `freedreno_icd.aarch64.json` as KGSL Turnip (which caused false "Turnip + Zink" badges and polluted guest GPU env vars), replacing it with an 8-state GPU classifier; unconditionally bound read-only `libzinkkopper.so` when Wayland is active so hot-synced drivers do not miss the shim
+- Fixed `pabridge` Bluetooth A2DP reconnect ratcheting latency permanently high, `align_up` 32-bit unsigned wraparound near `UINT32_MAX`, stale `hw_latency_us` after reopen, and `CMD_GET_PLAYBACK_LATENCY` partial-underrun / sample-rate domain accounting
+- Fixed captured raw mouse deltas being attenuated by HiDPI and virtual-resolution scaling, unnormalized captured touchpad sensor units, `PERSISTENT` constraints immediately re-locking after escape, `onPause` Java/C pointer-lock desync, 8 focus-loss / window-close stuck modifier/button/touch leaks (including bogus `wl_pointer.enter` on unfocused releases), and synthetic keys clearing `CapsLock`/`NumLock`
+- Fixed Android 14+ physical trackpad pinch and swipe gestures being misinterpreted as left-button drags
+- Fixed 8 stylus palm-rejection bugs (per-`pointerId` tracking eliminating fly-lines and cut strokes from concurrent touchscreen streams, hover suppression and 300 ms post-pen cooldown with 2-finger pinch breakout, API 33+ `ACTION_POINTER_UP | FLAG_CANCELED` emitting `wl_touch.cancel` instead of phantom clicks, cross-popup & letterbox palm filtering, wrong `popupId` on cross-popup hover exit, and C-side active-`pid` touch guards)
+- Fixed Alpine/musl misdetection in VS Code, Zed, `detect-libc`, `rustup`, and `uv`, and fixed `fastfetch`, `ps`, `htop`, and `pgrep` reporting `liblkernel.so`
 
 ## v0.3.1 (2026-12-22)
 
 ### 中文
+
+#### 新增功能
 - 新增轻量级多语言架构（构建期编译 DEFLATE 压缩行索引资产，每语种约 20 KB），内置英文与简体中文，支持应用内手动切换语言与社区单文件 PR 贡献
-- 默认客体语言环境 `LANG` 切换为 `en_US.UTF-8`（默认底座已内置 `glibcLocales`，Stage-0 引导期自动回退 `C.UTF-8`）
-- 首次启动默认镜像源按应用语言自动选择（中文默认清华 TUNA，非中文默认官方上游），并修复多处依赖中文文案的分支判断
-- 绑定挂载上限由 16 条提升至 128 条（UI 预留 5 条系统挂载，支持最多 123 条用户挂载），并改为系统挂载优先合并，修复用户挂载过多时挤掉 `/nix`、Wayland、音频与 Zink 挂载的问题
-- Wayland GPU 呈现器新增 1 槽 Mailbox 帧合并与 `pick_slot` / `on_tx_complete` 同步修复，解除低刷新率与无帧回调渲染下的缓冲池阻塞，并大幅降低无效 Blit
-- Wayland 合成器升级至 `wl_compositor` v6（支持 `preferred_buffer_scale` / `preferred_buffer_transform`），`dmabuf` 呈现按目标物理尺寸分配 AHB 并启用 `VK_FILTER_LINEAR` 降采样，同时修正非分数缩放客户端的超采与坐标对齐
 - 新增每窗口视口尺寸与虚拟分辨率模式（全屏、固定分辨率 1:1 居中、虚拟分辨率等比 HWC 硬件铺满、`client` / `client@fit` 客户端自定尺寸），支持应用设置持久化、模板导入导出、运行中任务弹窗一键实时切换及按客户端动态同步 `wl_output.scale`
 
+#### 优化改进
+- 默认客体语言环境 `LANG` 切换为 `en_US.UTF-8`（默认底座已内置 `glibcLocales`，Stage-0 引导期自动回退 `C.UTF-8`）
+- 首次启动默认镜像源按应用语言自动选择（中文默认清华 TUNA，非中文默认官方上游）
+- 绑定挂载上限由 16 条提升至 128 条（UI 预留 5 条系统挂载，支持最多 123 条用户挂载），并改为系统挂载优先合并
+- Wayland GPU 呈现器新增 1 槽 Mailbox 帧合并，合成器升级至 `wl_compositor` v6（支持 `preferred_buffer_scale` / `preferred_buffer_transform`），`dmabuf` 呈现按目标物理尺寸分配 AHB 并启用 `VK_FILTER_LINEAR` 降采样，大幅降低无效 Blit
+
+#### Bug 修复
+- 修复 `pick_slot` / `on_tx_complete` 同步导致的低刷新率与无帧回调渲染缓冲池阻塞，以及非分数缩放客户端的超采与坐标对齐问题
+- 修复用户挂载过多时挤掉 `/nix`、Wayland、音频与 Zink 系统挂载的问题，并修复多处依赖中文文案的分支判断
+
 ### English
+
+#### Added
 - Added lightweight i18n architecture (build-time compiled, DEFLATE-compressed line-indexed assets, ~20 KB per language) with English and Simplified Chinese, in-app manual language switching, and single-file JSON community PR support
-- Switched default guest `LANG` to `en_US.UTF-8` (`glibcLocales` already included in the default base, with automatic `C.UTF-8` fallback during Stage-0 bootstrap)
-- Selected default Nix mirror by active locale on fresh install (Tsinghua TUNA for Chinese, Official Upstream otherwise) and replaced hardcoded Chinese string checks in core logic
-- Raised `-b` bind mount limit from 16 to 128 (reserving 5 slots for system mounts, up to 123 user mounts in UI) and prioritized system binds ahead of user binds so `/nix`, Wayland, PulseAudio, and Zink mounts cannot be crowded out
-- Added 1-slot Mailbox frame coalescing and fixed `pick_slot` / `on_tx_complete` slot pacing in the Wayland GPU presenter, unblocking uncapped / low-refresh rendering without wasted blits
-- Upgraded the Wayland compositor to `wl_compositor` v6 (`preferred_buffer_scale` / `preferred_buffer_transform`), capped `dmabuf` AHB allocations to physical target size with `VK_FILTER_LINEAR` downsampling, and fixed non-fractional client oversampling and coordinate alignment
 - Added per-window viewport sizing and hardware-scaled virtual resolution modes (fullscreen, 1:1 centered, aspect-fit HWC upscale, and unmaximized `client` / `client@fit`), with per-app & template persistence, live switching in the running tasks dialog, and per-client `wl_output.scale` synchronization
+
+#### Improved
+- Switched default guest `LANG` to `en_US.UTF-8` (`glibcLocales` already included in the default base, with automatic `C.UTF-8` fallback during Stage-0 bootstrap)
+- Selected default Nix mirror by active locale on fresh install (Tsinghua TUNA for Chinese, Official Upstream otherwise)
+- Raised `-b` bind mount limit from 16 to 128 (reserving 5 slots for system mounts, up to 123 user mounts in UI) and prioritized system binds ahead of user binds
+- Added 1-slot Mailbox frame coalescing to the Wayland GPU presenter, upgraded the compositor to `wl_compositor` v6 (`preferred_buffer_scale` / `preferred_buffer_transform`), and capped `dmabuf` AHB allocations to physical target size with `VK_FILTER_LINEAR` downsampling
+
+#### Fixed
+- Fixed `pick_slot` / `on_tx_complete` slot pacing stalls under uncapped or low-refresh rendering, as well as non-fractional client oversampling and coordinate alignment
+- Fixed user bind mounts crowding out `/nix`, Wayland, PulseAudio, and Zink system mounts, and replaced hardcoded Chinese string checks in core logic
 
 ## v0.3.0 (2026-12-21)
 
