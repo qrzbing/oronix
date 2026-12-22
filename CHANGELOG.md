@@ -4,6 +4,30 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## v0.4.2 (2026-12-23)
+
+### 中文
+
+#### 新增功能
+- 新增**音频输出设备选择与实时热切换**（`AudioOutputLogic` + `AudioOutputController` + `libpabridge.so` AAudio 路由，零新增运行时权限、无需 Root）：接入 HDMI / USB-C DP 外接显示器时，支持手动将 Linux 音频输出定向至**平板/手机内置扬声器**、HDMI/DP 显示器、USB DAC / Type-C 耳机、蓝牙 A2DP / LE Audio 耳机音箱或 3.5 mm 有线输出（保持单一 `oronix-sink`，切换瞬间无锁热重开 AAudio 流并保留环形缓冲，不中断正在播放的 Linux 应用）
+- 在多处提供开箱即用的切换与状态入口：外接屏纯黑 OLED 控制器（`TouchpadControllerActivity`）顶栏新增**扬声器快捷图标与暗色实时选单**（支持防手掌/悬停笔误触、熄屏与多弹窗互斥、窄竖屏顶栏自适应紧凑布局、长按直达设置），同步在 **设置 → 音频输出** 与 **设置 → 外接显示器** 新增独立设备选择页与实时路由状态卡（含实际播放设备显示与系统路由覆盖提醒）
+- 实现跨重启/热插拔**稳定设备识别与自动回迁**（`AudioOutputLogic`）：自动过滤听筒、蓝牙 SCO 通话通道、电话与虚拟子混音等非媒体节点，按活跃媒体 Profile 与地址去重双模蓝牙（Classic A2DP / LE Audio）及多接口 USB 设备，内置扬声器置顶便于外接屏一键拉回；偏好设备拔出时自动回退系统默认并保留偏好，重新接入后自动切回
+
+#### 优化改进
+- 加固原生 `pabridge` AAudio 路由与异常恢复机制（`pa_audio.c` / `pa_cmd.c` / `pabridge.c`）：显式设备优先尝试 `LOW_LATENCY`（保留 MMAP/FastMixer 低延迟），若检测到系统路由不匹配或失败自动降级至 `PERFORMANCE_MODE_NONE` 原生采样率及系统默认回退；增加流真正启动（`hw_started_at_ms`）后的二次 `AAudioStream_getDeviceId()` 校验以规避 AOSP `AudioTrack` 预启动路由滞后并诚实通过 64-bit `nativeGetRouteSnapshot()` 向 UI 汇报真实生效设备（绝不因 OEM 策略覆写陷入死循环）；新增错误断连指数退避与 `CLOCK_MONOTONIC` 单调时钟计时；同时为 `WaylandActivity` 与 `TouchpadControllerActivity` 绑定 `STREAM_MUSIC` 硬件音量键
+- 扩充 `pabridge_latency_test`（新增 Route 1–11 路由/回退/热切换/退避/延迟启动校验测试）并新增 `AudioOutputLogicTest`（294 项纯 JVM 过滤、去重、稳定键匹配与路由快照解包单测），自动化测试扩充至 **10 套 C 单测 + 18 套纯 JVM 逻辑单测 + `I18nTest`（4,199 项，2,085 词条 × 2 语言）**
+
+### English
+
+#### Added
+- Added **Audio Output Device Selection & Live Hot-Switching** (`AudioOutputLogic` + `AudioOutputController` + `libpabridge.so` AAudio routing, zero new runtime permissions, rootless): lets users explicitly route Linux audio to **Built-in Speaker** (e.g., keeping audio on the tablet/phone while connected to an HDMI / USB-C DisplayPort monitor), HDMI/DP displays, USB DACs / Type-C headsets, Bluetooth A2DP / LE Audio devices, or 3.5 mm wired outputs while keeping a single `oronix-sink` and hot-reopening active AAudio streams in place without disrupting playing Linux apps
+- Added quick access across external display and settings workflows: a palm/stylus-guarded **audio output icon button & dark OLED live picker popup** in the `TouchpadControllerActivity` top bar (with OLED dim/popup mutual exclusion, narrow-portrait top-bar compaction, and long-press shortcut to settings), plus a dedicated **Settings → Audio Output** page (also linked from **Settings → External Display**) showing live status, actual routed output, and OEM override notices
+- Added **stable device identity persistence & hotplug auto-reclaim** (`AudioOutputLogic`): filters non-media sinks (earpiece, telephony, Bluetooth SCO, remote submix), deduplicates dual-mode Bluetooth (A2DP / LE Audio, honoring Android 13+ `getAudioDevicesForAttributes()` active media routes) and multi-port USB endpoints, sorts Built-in Speaker first right under Auto, falls back to System Default when a preferred device is unplugged, and automatically reclaims routing when it reconnects
+
+#### Improved
+- Hardened native `pabridge` AAudio routing and fault tolerance (`pa_audio.c` / `pa_cmd.c` / `pabridge.c`): explicit device selection tries `LOW_LATENCY` first and falls back to `PERFORMANCE_MODE_NONE` (native sample rate) and then `AAUDIO_UNSPECIFIED` on route mismatch or open failure; performs post-start `AAudioStream_getDeviceId()` verification anchored to `hw_started_at_ms` to bypass the AOSP `AudioTrack` pre-start routing lag and reports ground-truth routing via a lock-free 64-bit `nativeGetRouteSnapshot()` without triggering reopen loops on OEM overrides; adds exponential backoff for disconnect storms, switches internal timing to `CLOCK_MONOTONIC`, and binds hardware volume keys to `AudioManager.STREAM_MUSIC` in `WaylandActivity` and `TouchpadControllerActivity`
+- Expanded `pabridge_latency_test` with 11 routing/fallback/hot-switch/backoff/delayed-start regression suites (Route 1–11) and added `AudioOutputLogicTest` (294 pure-JVM checks), bringing automated coverage to **10 host C test suites, 18 pure-JVM logic test suites, and `I18nTest` (4,199 checks across 2,085 keys × 2 languages)**
+
 ## v0.4.1 (2026-12-23)
 
 ### 中文

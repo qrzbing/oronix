@@ -33,7 +33,7 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
   - 支持基于 `/dev/kgsl-3d0` 的 Vulkan 1.4（Mesa Turnip）与 OpenGL 4.6 / GLES 3.2（Zink），通过 `zwp_linux_dmabuf_v1`（UBWC + 异步 `sync_fd`、1 槽 Mailbox 帧合并与按物理目标尺寸 `VK_FILTER_LINEAR` 降采样 Blit）零拷贝呈现至 `ASurfaceControl`。
   - 支持一键双侧（宿主 + 客体）同版本原子安装（支持 Adreno / 三星 `8G2-OneUI` 变体推荐与回退链、三态 `auto`/`direct`/`custom` GitHub 镜像、ETag/304 缓存、`releases.atom` 镜像回退及存量实例批量 `#opengl-driver` 快同步）或本地导入（`.so` / `.zip`），具备 8 态宿主+客体真实状态分类与内容哈希宿主加载；未配置、非 Adreno 设备或加载异常时自动回退至 `wl_shm` 软渲染。
 - **音频、桌面 Portal 与可靠性防线**
-  - 内置 PulseAudio 原生 TCP（v21）到低延迟 Android AAudio 的音频播放桥（`libpabridge.so`，无锁 SPSC 环形缓冲、按硬件路径分级低延迟：MMAP `adjust_latency` 流低至 18–25 ms 并保护 FastMixer/蓝牙 A2DP 稳定不爆音，以及原生采样率重采样），并自动配置 ALSA → PulseAudio 路由以兼容纯 ALSA 应用。
+  - 内置 PulseAudio 原生 TCP（v21）到低延迟 Android AAudio 的音频播放桥（`libpabridge.so`，无锁 SPSC 环形缓冲、按硬件路径分级低延迟：MMAP `adjust_latency` 流低至 18–25 ms 并保护 FastMixer/蓝牙 A2DP 稳定不爆音、原生采样率重采样，以及零新增权限的**音频输出设备选择与实时热切换**：支持在接入 HDMI/DP 外接屏时手动指定内置扬声器、HDMI/DP、USB DAC/耳机、蓝牙 A2DP/LE Audio 或有线输出，可从 **设置 → 音频输出**、**外接显示器** 设置或外屏 OLED 控制器顶栏一键切换，内置 `LOW_LATENCY` → `NONE` 回退、启动后 `AAudioStream_getDeviceId()` 真实路由校验与热插拔自动回迁），并自动配置 ALSA → PulseAudio 路由以兼容纯 ALSA 应用。
   - 按实例按需启动 `dbus-daemon` 与精简 `xdg-desktop-portal`（`OpenURI` 含零权限家目录本地 `file://` / `xdg-open` 经 `content://` 直开、`FileChooser`、深浅色 `Settings`），并配套零权限 `OronixDocumentsProvider` 将各实例家目录接入 Android 系统「文件」与 SAF 选取器（内置 `O_NOFOLLOW` 符号链接逃逸防御与 `.ssh` 隔离）。
   - 内置后台可靠性与长时算力护栏（**设置 → 后台防杀与进程限制** 及运行中任务弹窗）：实时检测 Android 12+ 幽灵进程监控与 `/proc` 子进程计数，提供 `rc=137`（`SIGKILL`）智能归因诊断（区分幽灵进程限制、内存不足 `lmkd` 与后台省电查杀，附按 API 匹配的 ADB 命令一键复制）、电池优化白名单一键引导、默认关闭的可选 `PARTIAL_WAKE_LOCK`（「保持 CPU 唤醒」）、实时可用内存与 API 29+ 温控状态条，以及覆盖登录 Shell、`ptybridge`、`/etc/vulkan/icd.d/` 与 SSH 的 4 层 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` 同步。
 
@@ -76,7 +76,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`pabridge_latency`）与纯 Java 单元测试（`I18n`、`ClipboardLogic`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`DocumentsLogic`、`ExternalDisplayLogic`、`GraphicsTabletLogic`、`HudLogic`、`MirrorLogic`、`ModifierRailLogic`、`TrackpadLogic`、`TurnipLogic`、`NixStoreLogic`、`ReliabilityLogic`、`SshKeyLogic`、`TemplateLogic`、`WaylandInputLogic`） |
+| [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`pabridge_latency`）与纯 Java 单元测试（`I18n`、`AudioOutputLogic`、`ClipboardLogic`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`DocumentsLogic`、`ExternalDisplayLogic`、`GraphicsTabletLogic`、`HudLogic`、`MirrorLogic`、`ModifierRailLogic`、`TrackpadLogic`、`TurnipLogic`、`NixStoreLogic`、`ReliabilityLogic`、`SshKeyLogic`、`TemplateLogic`、`WaylandInputLogic`） |
 | [test.sh](test.sh) | `x86_64` glibc 宿主机 `lkernel` 回归测试脚本 |
 | [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 
@@ -233,7 +233,7 @@ make clean
   - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，采用 15 ms 键位表同步 + 16 ms 逐字节流以兼容 WPS Office 等多进程 XEmbed 应用）。
   - `xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
-- **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
+- **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；显式音频输出路由依赖 Android `AudioPolicyManager`（`AAudioStreamBuilder_setDeviceId`），少数设备/ROM 的 OEM 音频策略可能覆盖指定路由（界面会通过实时真实路由检测如实提示）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
 - **Nix 与打包**：`*-fhs` / `*-fhsenv` 包无法使用 `bubblewrap`/`CLONE_NEWUSER`（商店会提示并在索引存在时提供普通版改选）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
 - **测试覆盖**：`test.sh` 当前仅覆盖 `x86_64` glibc 宿主机。
 
