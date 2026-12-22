@@ -147,5 +147,16 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs user-initiated local Linux container sessions, Wayland compositor, and audio/portal bridges" />
         </service>
+
+        <provider
+            android:name=".OronixDocumentsProvider"
+            android:authorities="today.honkai.oronix.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

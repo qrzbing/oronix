@@ -247,6 +247,7 @@ final class InstanceSettingsDialog {
             .setView(sv)
             .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
                 String n = nameEt.getText().toString().trim();
+                boolean nameChanged = !n.isEmpty() && !n.equals(inst.name);
                 if (!n.isEmpty()) inst.name = n;
                 String pr = proxyEt.getText().toString().trim();
                 inst.proxy = pr.isEmpty() ? null : pr;
@@ -297,6 +298,9 @@ final class InstanceSettingsDialog {
                         try { SshKeyStore.syncInstanceSshKeys(act, inst); } catch (IOException ignored) {}
                     }
                     AppCatalog.invalidate(inst.id);
+                }
+                if (nameChanged || userChanged) {
+                    OronixDocumentsProvider.notifyRootsChanged(act);
                 }
                 WaylandServer.refreshAppOverrides(inst);
                 if (cb != null) cb.onSaved(userChanged);

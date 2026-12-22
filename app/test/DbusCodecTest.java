@@ -160,11 +160,21 @@ public final class DbusCodecTest {
         check(DbusCodec.matchesNamespace("org.freedesktop.appearance", Collections.singletonList("org.freedesktop.*")), "glob ns");
         check(!DbusCodec.matchesNamespace("org.freedesktop.appearance", Collections.singletonList("org.gnome.*")), "other ns");
 
+        check(DbusCodec.isAllowedUriScheme("file"), "file scheme allowed");
+        check(DbusCodec.isAllowedUriScheme("FILE"), "FILE scheme allowed");
         check(DbusCodec.isAllowedOpenUri("https://example.com/a?b=1"), "https allowed");
         check(DbusCodec.isAllowedOpenUri("HTTP://EXAMPLE.COM"), "http uppercase allowed");
         check(DbusCodec.isAllowedOpenUri("mailto:a@b.com"), "mailto allowed");
         check(DbusCodec.isAllowedOpenUri("tel:+8613800"), "tel allowed");
-        check(!DbusCodec.isAllowedOpenUri("file:///etc/passwd"), "file rejected");
+        check(DbusCodec.isAllowedOpenUri("file:///home/user/doc.pdf"), "file:/// allowed");
+        check(DbusCodec.isAllowedOpenUri("file://localhost/home/user/doc.pdf"), "file://localhost allowed");
+        check(DbusCodec.isAllowedOpenUri("FILE://LOCALHOST/root/a.txt#top"), "uppercase FILE://LOCALHOST allowed");
+        check(!DbusCodec.isAllowedOpenUri("file://remote.example/etc/passwd"), "remote file host rejected");
+        check(!DbusCodec.isAllowedOpenUri("file:/etc/passwd"), "single-slash file URI rejected");
+        check(!DbusCodec.isAllowedOpenUri("file://"), "empty file URI rejected");
+        check(!DbusCodec.isAllowedOpenUri("file:///"), "root-only file URI rejected");
+        check(!DbusCodec.isAllowedOpenUri("file://localhost"), "file://localhost without path rejected");
+        check(!DbusCodec.isAllowedOpenUri("file://localhost/"), "file://localhost/ without path rejected");
         check(!DbusCodec.isAllowedOpenUri("content://today.honkai.oronix/x"), "content rejected");
         check(!DbusCodec.isAllowedOpenUri("intent:#Intent;end"), "intent rejected");
         check(!DbusCodec.isAllowedOpenUri("javascript:alert(1)"), "javascript rejected");
