@@ -33,6 +33,7 @@ public final class ModifierRailLogicTest {
         @Override public void onHapticLock() { events.add("HAPTIC"); }
         @Override public void onVisualStateChanged() { visualChanges++; }
         @Override public void onTrackpadToggleRequested() { events.add("TRACKPAD_TOGGLE"); }
+        @Override public void onExternalProjectRequested() { events.add("EXT_PROJECT"); }
     }
 
     private static void testDefaultsAndEnableDisable() {
@@ -40,7 +41,8 @@ public final class ModifierRailLogicTest {
         ModifierRailLogic r = new ModifierRailLogic(l);
         check(ModifierRailLogic.MOD_SUPER == 0x40, "MOD_SUPER constant is 0x40");
         check(ModifierRailLogic.MOD_MASK == 0x4D, "MOD_MASK includes Shift|Ctrl|Alt|Super (0x4D)");
-        check(ModifierRailLogic.SLOT_COUNT == 4, "SLOT_COUNT remains compact at 4");
+        check(ModifierRailLogic.SLOT_SUPER == 4, "SLOT_SUPER index is 4");
+        check(ModifierRailLogic.SLOT_COUNT == 5, "SLOT_COUNT includes Ctrl/Shift/Alt/MMB/Super (5)");
         check(!r.isEnabled(), "default enabled is false");
         check(!r.isUserExpanded(), "default userExpanded is false");
         check(!r.isExpanded(), "default expanded is false");
@@ -430,6 +432,89 @@ public final class ModifierRailLogicTest {
         check(!r.isTrackpadMode(), "setTrackpadMode(false) disables flag");
     }
 
+    private static void testSuperSlotRedoAndExternalProject() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+
+        /* SLOT_SUPER maps to MOD_SUPER */
+        check(ModifierRailLogic.modBitForSlot(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.MOD_SUPER,
+            "modBitForSlot(SLOT_SUPER) == MOD_SUPER");
+
+        /* Tap Super -> HOLDING (0ms) -> ONESHOT, emits MOD_SUPER */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_SUPER, 1000);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.STATE_HOLDING, "Super holding on down");
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_SUPER, "Super active mask is MOD_SUPER");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == ModifierRailLogic.MOD_SUPER, "Super down emits MOD_SUPER");
+        r.onSlotUp(ModifierRailLogic.SLOT_SUPER, 1040);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.STATE_ONESHOT, "Super tap -> ONESHOT");
+
+        /* Non-modifier key consumes SLOT_SUPER ONESHOT, while keeping SLOT_MMB ONESHOT intact */
+        r.onSlotDown(ModifierRailLogic.SLOT_MMB, 1100);
+        r.onSlotUp(ModifierRailLogic.SLOT_MMB, 1130);
+        l.clear();
+        r.onNonModifierKeyCompleted();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.STATE_OFF, "key consumes Super ONESHOT");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_ONESHOT, "key preserves MMB ONESHOT");
+        check(r.getActiveVirtualModMask() == 0 && l.modMasks.size() == 1 && l.modMasks.get(0) == 0,
+            "Super cleared emits 0 mask");
+
+        /* Long-press Super -> LOCKED, survives onNonModifierKeyCompleted & onFocusLost */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_SUPER, 2000);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_SUPER);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.STATE_LOCKED, "Super long-press locks");
+        check(l.events.contains("HAPTIC"), "Super lock triggers haptic");
+        r.onSlotUp(ModifierRailLogic.SLOT_SUPER, 2500);
+        r.onNonModifierKeyCompleted();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.STATE_LOCKED,
+            "LOCKED Super survives non-modifier key");
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_SUPER, "LOCKED Super keeps MOD_SUPER");
+        r.onFocusLost();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.STATE_LOCKED,
+            "released LOCKED Super survives onFocusLost");
+        r.resetAll(true);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.STATE_OFF
+            && r.getActiveVirtualModMask() == 0, "resetAll clears Super lock");
+
+        /* onRedoTap consumes ONESHOT keyboard modifiers (incl. Super) and fires REDO, preserving MMB */
+        r.onSlotDown(ModifierRailLogic.SLOT_SUPER, 3000);
+        r.onSlotUp(ModifierRailLogic.SLOT_SUPER, 3040);
+        r.onSlotDown(ModifierRailLogic.SLOT_MMB, 3100);
+        r.onSlotUp(ModifierRailLogic.SLOT_MMB, 3140);
+        l.clear();
+        r.onRedoTap();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SUPER) == ModifierRailLogic.STATE_OFF, "onRedoTap consumes Super ONESHOT");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_ONESHOT, "onRedoTap preserves MMB ONESHOT");
+        check(l.events.contains("REDO"), "onRedoTap fires REDO");
+
+        /* externalDisplayAvailable & onExternalProjectTap */
+        check(!r.isExternalDisplayAvailable(), "default externalDisplayAvailable is false");
+        l.clear();
+        r.setExternalDisplayAvailable(true);
+        check(r.isExternalDisplayAvailable(), "setExternalDisplayAvailable(true) sets flag");
+        check(l.visualChanges == 1, "setExternalDisplayAvailable fires visual change");
+        l.clear();
+        r.setExternalDisplayAvailable(true);
+        check(l.visualChanges == 0, "idempotent setExternalDisplayAvailable is no-op");
+
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 4000);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 4030);
+        l.clear();
+        r.onExternalProjectTap();
+        check(l.events.size() == 1 && "EXT_PROJECT".equals(l.events.get(0)), "onExternalProjectTap fires callback");
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_ONESHOT,
+            "onExternalProjectTap preserves armed modifier");
+
+        r.onFocusLost();
+        check(r.isExternalDisplayAvailable(), "onFocusLost preserves externalDisplayAvailable");
+        r.resetAll(false);
+        check(r.isExternalDisplayAvailable(), "resetAll preserves externalDisplayAvailable");
+        r.setExternalDisplayAvailable(false);
+        check(!r.isExternalDisplayAvailable(), "setExternalDisplayAvailable(false) clears flag");
+    }
+
     public static void main(String[] args) {
         testDefaultsAndEnableDisable();
         testTapOneshotDoubleTapAndLongPressLock();
@@ -440,6 +525,7 @@ public final class ModifierRailLogicTest {
         testSilentVsActiveResetAndPointerCapture();
         testOnFocusLostPreservesReleasedLocks();
         testTrackpadModeAndToggle();
+        testSuperSlotRedoAndExternalProject();
         System.out.println("ModifierRailLogicTest: " + passed + " checks passed");
     }
 }

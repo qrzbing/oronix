@@ -166,6 +166,14 @@ final class RunningTasksDialog {
 
         bodyRoot.addView(healthCard, UiKit.lpMatchWrap(act, 0, 8));
 
+        /* Live External Display card (visible only while connected or projecting) */
+        LinearLayout extCard = new LinearLayout(act);
+        extCard.setOrientation(LinearLayout.VERTICAL);
+        extCard.setBackground(UiKit.roundRectStroke(act, p.bg, p.stroke, 1f, 14f));
+        extCard.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 9), UiKit.dp(act, 12), UiKit.dp(act, 9));
+        extCard.setVisibility(View.GONE);
+        bodyRoot.addView(extCard, UiKit.lpMatchWrap(act, 0, 8));
+
         ScrollView scroll = UiKit.cappedScrollView(act, 0.56f);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         LinearLayout list = new LinearLayout(act);
@@ -216,6 +224,7 @@ final class RunningTasksDialog {
 
         final Runnable[] refreshRef = new Runnable[1];
         final WaylandServer.WindowListener[] winRef = new WaylandServer.WindowListener[1];
+        final ExternalDisplayController.ExternalDisplayListener[] extRef = new ExternalDisplayController.ExternalDisplayListener[1];
         final Runnable stateListener = () -> {
             if (refreshRef[0] != null) refreshRef[0].run();
         };
@@ -227,18 +236,103 @@ final class RunningTasksDialog {
             }
         };
         winRef[0] = winListener;
+        final ExternalDisplayController.ExternalDisplayListener extListener = () -> {
+            if (refreshRef[0] != null) refreshRef[0].run();
+        };
+        extRef[0] = extListener;
+
+        final Runnable updateExtCard = () -> {
+            ExternalDisplayController edc = ExternalDisplayController.getInstance();
+            boolean projecting = ExternalDisplayController.isProjecting();
+            boolean connected = edc.hasAvailableDisplay();
+            if (!projecting && !connected) {
+                extCard.setVisibility(View.GONE);
+                return;
+            }
+            extCard.setVisibility(View.VISIBLE);
+            extCard.removeAllViews();
+
+            String dispLabel = edc.connectedDisplayLabel();
+            if (dispLabel == null || dispLabel.isEmpty()) dispLabel = I18n.t(S.ext_display_generic);
+
+            LinearLayout head = new LinearLayout(act);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            TextView tv = UiKit.text(act, dispLabel, 13f, p.textPrimary, UiKit.SANS_MED);
+            UiKit.ellipsizeSingle(tv);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tlp.setMarginEnd(UiKit.dp(act, 8));
+            head.addView(tv, tlp);
+            head.addView(UiKit.pill(act,
+                I18n.t(projecting ? S.ext_status_projecting : S.ext_status_connected),
+                projecting ? p.greenPill : p.accentSoft,
+                projecting ? p.greenPillText : p.accentText,
+                0, 20, 10.5f, 999f));
+            extCard.addView(head);
+
+            LinearLayout btns = new LinearLayout(act);
+            btns.setOrientation(LinearLayout.HORIZONTAL);
+            btns.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = UiKit.dp(act, 8);
+            if (projecting) {
+                if (!ExternalDisplayController.isControllerActivity(act)) {
+                    LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.ext_btn_open_touchpad),
+                        0, p.accentSoft, p.accentText, p.accentPressed);
+                    openBtn.setMinimumHeight(UiKit.dp(act, 34));
+                    openBtn.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 5), UiKit.dp(act, 12), UiKit.dp(act, 5));
+                    openBtn.setOnClickListener(v -> {
+                        dialog.dismiss();
+                        openTouchpad(act);
+                    });
+                    btns.addView(openBtn);
+                }
+                LinearLayout retBtn = UiKit.tonalButton(act, I18n.t(S.ext_btn_return_phone),
+                    0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+                retBtn.setMinimumHeight(UiKit.dp(act, 34));
+                retBtn.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 5), UiKit.dp(act, 12), UiKit.dp(act, 5));
+                retBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    edc.stopProjection(true);
+                });
+                btns.addView(retBtn, UiKit.lpWrap(act, btns.getChildCount() > 0 ? 8 : 0, 0, 0, 0));
+            } else {
+                LinearLayout projBtn = UiKit.tonalButton(act, I18n.t(S.ext_btn_project),
+                    R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
+                projBtn.setMinimumHeight(UiKit.dp(act, 34));
+                projBtn.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 5), UiKit.dp(act, 12), UiKit.dp(act, 5));
+                projBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    edc.startProjection(act, 0, 0);
+                });
+                btns.addView(projBtn);
+                LinearLayout cfgBtn = UiKit.tonalButton(act, I18n.t(S.main_tab_settings),
+                    0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+                cfgBtn.setMinimumHeight(UiKit.dp(act, 34));
+                cfgBtn.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 5), UiKit.dp(act, 12), UiKit.dp(act, 5));
+                cfgBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    act.startActivity(SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_EXT_DISPLAY));
+                });
+                btns.addView(cfgBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+            }
+            extCard.addView(btns, blp);
+        };
 
         refreshRef[0] = () -> {
             if (act.isFinishing() || act.isDestroyed()) {
                 healthHandler.removeCallbacks(healthTickRef[0]);
                 LinuxService.removeStateListener(stateListener);
                 WaylandServer.removeWindowListener(winRef[0]);
+                ExternalDisplayController.getInstance().removeListener(extRef[0]);
                 return;
             }
             if (!dialog.isShowing()) return;
             Snapshot snap = collectSnapshot(filter);
             styled.setTitle(buildTitle(act, filter, snap.totalCount()));
             updateHealthHeader.run();
+            updateExtCard.run();
             renderList(act, p, dialog, list, filter, snap);
         };
 
@@ -246,11 +340,14 @@ final class RunningTasksDialog {
             healthHandler.removeCallbacks(healthTickRef[0]);
             LinuxService.removeStateListener(stateListener);
             WaylandServer.removeWindowListener(winListener);
+            ExternalDisplayController.getInstance().removeListener(extListener);
         });
 
         styled.show();
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
+        ExternalDisplayController.getInstance().ensureMonitoring(act);
+        ExternalDisplayController.getInstance().addListener(extListener);
         refreshRef[0].run();
         healthHandler.postDelayed(healthTickRef[0], healthRefreshMs);
     }
@@ -324,7 +421,11 @@ final class RunningTasksDialog {
         String title = !w.title.isEmpty() ? w.title : (!w.appId.isEmpty() ? w.appId : ("Linux #" + w.winId));
         String badge;
         int badgeBg, badgeFg;
-        if (!w.hasActivity) {
+        if (w.projected) {
+            badge = I18n.t(S.tasks_badge_ext_win);
+            badgeBg = p.greenPill;
+            badgeFg = p.greenPillText;
+        } else if (!w.hasActivity) {
             badge = I18n.t(S.tasks_badge_bg_win);
             badgeBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
             badgeFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
@@ -347,8 +448,9 @@ final class RunningTasksDialog {
             String instName = resolveInstName(instNames, w.instanceId);
             if (!instName.isEmpty()) subParts.add(instName);
         }
-        if (!w.hasActivity) subParts.add(I18n.t(S.tasks_tap_restore));
-        else if (w.closeRequested) subParts.add(I18n.t(S.tasks_close_requested));
+        if (w.projected) subParts.add(I18n.t(S.tasks_projected_sub));
+        else if (!w.hasActivity) subParts.add(I18n.t(S.tasks_tap_restore));
+        if (w.closeRequested) subParts.add(I18n.t(S.tasks_close_requested));
         String wsShort = DesktopLogic.formatWindowSizeShort(w.windowSize);
         if (!wsShort.isEmpty()) {
             if (DesktopLogic.parseWindowSize(w.windowSize).isClientSize() && w.clientW > 0 && w.clientH > 0) {
@@ -378,6 +480,14 @@ final class RunningTasksDialog {
 
         row.setOnClickListener(v -> {
             dialog.dismiss();
+            if (ExternalDisplayController.isProjecting()) {
+                if (!ExternalDisplayController.getInstance().switchToWindow(w.winId)) {
+                    Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
+                } else if (!ExternalDisplayController.isControllerActivity(act)) {
+                    openTouchpad(act);
+                }
+                return;
+            }
             if (!WaylandServer.bringToFront(act, w.winId, true)) {
                 Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
             }
@@ -560,21 +670,48 @@ final class RunningTasksDialog {
         boolean hudOn = Distro.isHudEnabled(act);
         boolean trackpadOn = Distro.isTrackpadMode(act);
         boolean railOn = Distro.isModRailEnabled(act);
+        ExternalDisplayController edc = ExternalDisplayController.getInstance();
+        boolean extProjecting = ExternalDisplayController.isProjecting();
+        boolean extConnected = edc.hasAvailableDisplay();
         PopupMenu pm = new PopupMenu(act, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_menu_front));
-        pm.getMenu().add(0, 5, 1, I18n.t(S.tasks_menu_window_size));
-        pm.getMenu().add(0, 6, 2, I18n.t(hudOn ? S.tasks_menu_hud_hide : S.tasks_menu_hud_show));
-        pm.getMenu().add(0, 7, 3, I18n.t(trackpadOn ? S.tasks_menu_touch_direct : S.tasks_menu_touch_trackpad));
-        pm.getMenu().add(0, 8, 4, I18n.t(railOn ? S.tasks_menu_rail_hide : S.tasks_menu_rail_show));
-        pm.getMenu().add(0, 2, 5, I18n.t(S.tasks_close_win));
-        if (canForceKill) pm.getMenu().add(0, 3, 6, I18n.t(S.tasks_menu_force_kill));
-        pm.getMenu().add(0, 4, 7, I18n.t(S.tasks_menu_logs));
+        if (extProjecting && w.projected) {
+            pm.getMenu().add(0, 9, 1, I18n.t(S.tasks_menu_return_phone));
+        } else if (extProjecting || extConnected) {
+            pm.getMenu().add(0, 9, 1, I18n.t(S.tasks_menu_project_ext));
+        }
+        pm.getMenu().add(0, 5, 2, I18n.t(S.tasks_menu_window_size));
+        pm.getMenu().add(0, 6, 3, I18n.t(hudOn ? S.tasks_menu_hud_hide : S.tasks_menu_hud_show));
+        pm.getMenu().add(0, 7, 4, I18n.t(trackpadOn ? S.tasks_menu_touch_direct : S.tasks_menu_touch_trackpad));
+        pm.getMenu().add(0, 8, 5, I18n.t(railOn ? S.tasks_menu_rail_hide : S.tasks_menu_rail_show));
+        pm.getMenu().add(0, 2, 6, I18n.t(S.tasks_close_win));
+        if (canForceKill) pm.getMenu().add(0, 3, 7, I18n.t(S.tasks_menu_force_kill));
+        pm.getMenu().add(0, 4, 8, I18n.t(S.tasks_menu_logs));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) {
                 dialog.dismiss();
-                if (!WaylandServer.bringToFront(act, w.winId, true)) {
+                if (extProjecting) {
+                    if (!edc.switchToWindow(w.winId)) {
+                        Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
+                    } else if (!ExternalDisplayController.isControllerActivity(act)) {
+                        openTouchpad(act);
+                    }
+                } else if (!WaylandServer.bringToFront(act, w.winId, true)) {
                     Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
+                }
+            } else if (id == 9) {
+                dialog.dismiss();
+                if (extProjecting && w.projected) {
+                    edc.stopProjection(true);
+                } else if (extProjecting) {
+                    if (!edc.switchToWindow(w.winId)) {
+                        Toast.makeText(act, I18n.t(S.tasks_err_switch_win), Toast.LENGTH_SHORT).show();
+                    } else if (!ExternalDisplayController.isControllerActivity(act)) {
+                        openTouchpad(act);
+                    }
+                } else {
+                    edc.startProjection(act, 0, w.winId);
                 }
             } else if (id == 5) {
                 showWindowSizeDialog(act, dialog, w);
@@ -788,6 +925,12 @@ final class RunningTasksDialog {
         }, "ForceKill-" + pid);
         t.setDaemon(true);
         t.start();
+    }
+
+    private static void openTouchpad(Activity act) {
+        Intent i = new Intent(act, TouchpadControllerActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        act.startActivity(i);
     }
 
     private static void openLogs(Activity act, String instId) {

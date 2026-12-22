@@ -11,7 +11,8 @@ final class ModifierRailLogic {
     static final int SLOT_SHIFT = 1;
     static final int SLOT_ALT = 2;
     static final int SLOT_MMB = 3;
-    static final int SLOT_COUNT = 4;
+    static final int SLOT_SUPER = 4;
+    static final int SLOT_COUNT = 5;
 
     static final int MOD_SHIFT = 0x01;
     static final int MOD_CTRL = 0x04;
@@ -36,6 +37,7 @@ final class ModifierRailLogic {
         void onHapticLock();
         void onVisualStateChanged();
         default void onTrackpadToggleRequested() {}
+        default void onExternalProjectRequested() {}
     }
 
     private final Listener listener;
@@ -53,6 +55,7 @@ final class ModifierRailLogic {
     private float yFraction = 0.5f;
     private boolean pointerCaptured = false;
     private boolean trackpadMode = false;
+    private boolean externalDisplayAvailable = false;
 
     private int activeCanvasActions = 0;
     private int lastVirtModMask = 0;
@@ -68,6 +71,7 @@ final class ModifierRailLogic {
             case SLOT_CTRL: return MOD_CTRL;
             case SLOT_SHIFT: return MOD_SHIFT;
             case SLOT_ALT: return MOD_ALT;
+            case SLOT_SUPER: return MOD_SUPER;
             default: return 0;
         }
     }
@@ -79,6 +83,7 @@ final class ModifierRailLogic {
     float getYFraction() { return yFraction; }
     boolean isPointerCaptured() { return pointerCaptured; }
     boolean isTrackpadMode() { return trackpadMode; }
+    boolean isExternalDisplayAvailable() { return externalDisplayAvailable; }
     int getActiveCanvasActions() { return activeCanvasActions; }
 
     int getSlotState(int slot) {
@@ -105,6 +110,7 @@ final class ModifierRailLogic {
         if (states[SLOT_CTRL] != STATE_OFF) mask |= MOD_CTRL;
         if (states[SLOT_SHIFT] != STATE_OFF) mask |= MOD_SHIFT;
         if (states[SLOT_ALT] != STATE_OFF) mask |= MOD_ALT;
+        if (states[SLOT_SUPER] != STATE_OFF) mask |= MOD_SUPER;
         return mask;
     }
 
@@ -147,6 +153,12 @@ final class ModifierRailLogic {
     void setTrackpadMode(boolean trackpadMode) {
         if (this.trackpadMode == trackpadMode) return;
         this.trackpadMode = trackpadMode;
+        if (listener != null) listener.onVisualStateChanged();
+    }
+
+    void setExternalDisplayAvailable(boolean available) {
+        if (this.externalDisplayAvailable == available) return;
+        this.externalDisplayAvailable = available;
         if (listener != null) listener.onVisualStateChanged();
     }
 
@@ -276,7 +288,8 @@ final class ModifierRailLogic {
 
     void onNonModifierKeyCompleted() {
         boolean changed = false;
-        for (int s = 0; s < SLOT_MMB; s++) {
+        for (int s = 0; s < SLOT_COUNT; s++) {
+            if (s == SLOT_MMB) continue;
             if (states[s] == STATE_ONESHOT) {
                 states[s] = STATE_OFF;
                 lastOneshotTapMs[s] = 0L;
@@ -289,6 +302,11 @@ final class ModifierRailLogic {
     void onEscTap() {
         onNonModifierKeyCompleted();
         if (listener != null) listener.onEscRequested();
+    }
+
+    void onRedoTap() {
+        onNonModifierKeyCompleted();
+        if (listener != null) listener.onRedoRequested();
     }
 
     void onUndoDown() {
@@ -328,6 +346,10 @@ final class ModifierRailLogic {
 
     void onTrackpadToggleTap() {
         if (listener != null) listener.onTrackpadToggleRequested();
+    }
+
+    void onExternalProjectTap() {
+        if (listener != null) listener.onExternalProjectRequested();
     }
 
     void onFocusLost() {
