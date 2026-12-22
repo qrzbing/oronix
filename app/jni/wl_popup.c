@@ -1,0 +1,319 @@
+#include "wlbridge_priv.h"
+
+/* --- Popup positioning & lifecycle --- */
+
+int popup_root_disp_rect(const struct wl_win *w, const struct wl_popup *p,
+                         const struct wl_surf *ps, int32_t s120,
+                         int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
+    int32_t vw = log_to_phys(p->log_w, s120); if (vw < 1) vw = 1;
+    int32_t vh = log_to_phys(p->log_h, s120); if (vh < 1) vh = 1;
+    if (ps && root_phys_rect(ps, s120, vw, vh, dx, dy, dw, dh)) {
+        win_rect_v2d(w, dx, dy, dw, dh);
+        return 1;
+    }
+    *dx = 0; *dy = 0; *dw = p->phys_w; *dh = p->phys_h;
+    return 0;
+}
+
+static uint32_t flip_edge(uint32_t e, int horiz) {
+    if (horiz) {
+        switch (e) {
+        case 3: return 4; case 4: return 3;
+        case 5: return 7; case 7: return 5;
+        case 6: return 8; case 8: return 6;
+        default: return e;
+        }
+    }
+    switch (e) {
+    case 1: return 2; case 2: return 1;
+    case 5: return 6; case 6: return 5;
+    case 7: return 8; case 8: return 7;
+    default: return e;
+    }
+}
+
+static int32_t anchor_pt(int32_t a, int32_t aw, uint32_t anchor, int horiz) {
+    if (horiz) {
+        if (anchor == 3 || anchor == 5 || anchor == 6) return a;
+        if (anchor == 4 || anchor == 7 || anchor == 8) return a + aw;
+    } else {
+        if (anchor == 1 || anchor == 5 || anchor == 7) return a;
+        if (anchor == 2 || anchor == 6 || anchor == 8) return a + aw;
+    }
+    return a + aw / 2;
+}
+
+static int32_t gravity_pt(int32_t pt, int32_t sz, uint32_t gravity, int horiz) {
+    if (horiz) {
+        if (gravity == 3 || gravity == 5 || gravity == 6) return pt - sz;
+        if (gravity == 4 || gravity == 7 || gravity == 8) return pt;
+    } else {
+        if (gravity == 1 || gravity == 5 || gravity == 7) return pt - sz;
+        if (gravity == 2 || gravity == 6 || gravity == 8) return pt;
+    }
+    return pt - sz / 2;
+}
+
+static int32_t axis_overflow(int32_t p, int32_t sz, int32_t lim) {
+    int32_t lo = p < 0 ? -p : 0;
+    int32_t hi = (p + sz > lim) ? (p + sz - lim) : 0;
+    return lo + hi;
+}
+
+static void place_axis(int32_t a, int32_t aw, int32_t sz, int32_t off,
+                       uint32_t anchor, uint32_t gravity, uint32_t ca,
+                       int32_t parent_off, int32_t lim, int horiz,
+                       int32_t *out_abs, int32_t *out_sz) {
+    if (sz < 1) sz = 1;
+    int32_t pos = parent_off + gravity_pt(anchor_pt(a, aw, anchor, horiz), sz, gravity, horiz) + off;
+    uint32_t slide_bit = horiz ? 1U : 2U;
+    uint32_t flip_bit = horiz ? 4U : 8U;
+    uint32_t resize_bit = horiz ? 16U : 32U;
+    if (axis_overflow(pos, sz, lim) > 0 && (ca & flip_bit)) {
+        uint32_t fa = flip_edge(anchor, horiz), fg = flip_edge(gravity, horiz);
+        int32_t fpos = parent_off + gravity_pt(anchor_pt(a, aw, fa, horiz), sz, fg, horiz) - off;
+        if (axis_overflow(fpos, sz, lim) < axis_overflow(pos, sz, lim)) pos = fpos;
+    }
+    if (axis_overflow(pos, sz, lim) > 0 && (ca & slide_bit)) {
+        if (pos + sz > lim) pos = lim - sz;
+        if (pos < 0) pos = 0;
+    }
+    if (axis_overflow(pos, sz, lim) > 0 && (ca & resize_bit)) {
+        if (pos < 0) { sz += pos; pos = 0; }
+        if (pos + sz > lim) sz = lim - pos;
+        if (sz < 1) sz = 1;
+    }
+    *out_abs = pos;
+    *out_sz = sz;
+}
+
+void place_popup(struct wl_popup *p, const struct xdg_pos *pos) {
+    struct wl_win *w = &g_wins[p->win_idx];
+    struct wl_client *c = (p->client_idx >= 0 && p->client_idx < MAX_CLIENTS && g_clients[p->client_idx].in_use)
+                          ? &g_clients[p->client_idx] : NULL;
+    int32_t s120 = win_eff_scale120(c, w->in_use ? w : NULL);
+    int32_t lim_w = phys_to_log(w->phys_w > 0 ? w->phys_w : g_disp_w, s120);
+    int32_t lim_h = phys_to_log(w->phys_h > 0 ? w->phys_h : g_disp_h, s120);
+    int32_t p_abs_x = 0, p_abs_y = 0;
+    if (p->parent_popup_idx >= 0 && g_popups[p->parent_popup_idx].in_use) {
+        p_abs_x = g_popups[p->parent_popup_idx].abs_x;
+        p_abs_y = g_popups[p->parent_popup_idx].abs_y;
+    }
+    int32_t abs_x = 0, abs_y = 0, lw = pos->w, lh = pos->h;
+    place_axis(pos->ax, pos->aw, pos->w, pos->ox, pos->anchor, pos->gravity,
+               pos->constraint, p_abs_x, lim_w, 1, &abs_x, &lw);
+    place_axis(pos->ay, pos->ah, pos->h, pos->oy, pos->anchor, pos->gravity,
+               pos->constraint, p_abs_y, lim_h, 0, &abs_y, &lh);
+    p->abs_x = abs_x; p->abs_y = abs_y;
+    p->rel_x = abs_x - p_abs_x;
+    p->rel_y = abs_y - p_abs_y;
+    p->log_w = lw; p->log_h = lh;
+    p->phys_x = log_to_phys(abs_x, s120);
+    p->phys_y = log_to_phys(abs_y, s120);
+    p->phys_w = log_to_phys(lw, s120); if (p->phys_w < 1) p->phys_w = 1;
+    p->phys_h = log_to_phys(lh, s120); if (p->phys_h < 1) p->phys_h = 1;
+    if (w->in_use) win_rect_v2d(w, &p->phys_x, &p->phys_y, &p->phys_w, &p->phys_h);
+}
+
+void popup_release_held(struct wl_client *c, struct wl_popup *p) {
+    if (!p->has_held) return;
+    release_buf_if_live(c, p->held_buf_id, p->held_buf);
+    buf_unref(p->held_buf);
+    p->held_buf = NULL;
+    p->held_buf_id = 0;
+    p->has_held = 0;
+}
+
+void dismiss_popup_tree(int pidx) {
+    if (pidx < 0 || pidx >= MAX_POPUPS || !g_popups[pidx].in_use) return;
+    /* Dismiss descendant popups topmost-first per xdg-shell spec */
+    for (;;) {
+        int best = -1;
+        for (int i = 0; i < MAX_POPUPS; i++) {
+            if (g_popups[i].in_use && g_popups[i].parent_popup_idx == pidx && !g_popups[i].done_sent) {
+                if (best < 0 || g_popups[i].order > g_popups[best].order) best = i;
+            }
+        }
+        if (best < 0) break;
+        dismiss_popup_tree(best);
+    }
+    struct wl_popup *p = &g_popups[pidx];
+    if (p->done_sent) return;
+    p->done_sent = 1;
+    p->grabbed = 0;
+    struct wl_client *c = &g_clients[p->client_idx];
+    if (c->in_use) {
+        popup_release_held(c, p);
+        struct wl_surf *s = surf_get(c, p->surf_id);
+        if (s) detach_sub_tree(c, s, 0);
+        if (c->focused_ptr_surf == p->surf_id) {
+            send_pointer_leave(c, p->surf_id);
+            c->focused_ptr_surf = 0;
+        }
+        ptr_constraints_deactivate_root(c, p->surf_id, !c->dead);
+        tablet_leave_root(c, p->surf_id, !c->dead);
+        if (!c->dead && p->popup_obj_id) {
+            wl_send_raw(c, p->popup_obj_id, 1, NULL, 0, -1); /* xdg_popup.popup_done */
+        }
+    }
+    if (p->mapped) {
+        p->mapped = 0;
+        queue_cb(CB_POPUP_CLOSE, p->popup_id, NULL, NULL);
+    }
+}
+
+static int popup_is_ancestor_or_self(int pidx, int anc_idx) {
+    for (int d = 0; d < MAX_POPUPS && pidx >= 0; d++) {
+        if (pidx == anc_idx) return 1;
+        pidx = g_popups[pidx].in_use ? g_popups[pidx].parent_popup_idx : -1;
+    }
+    return 0;
+}
+
+void send_popup_configure(struct wl_client *c, struct wl_popup *p) {
+    struct msg_buf pm = {.n = 0};
+    mb_i32(&pm, p->rel_x); mb_i32(&pm, p->rel_y);
+    mb_i32(&pm, p->log_w); mb_i32(&pm, p->log_h);
+    wl_send_raw(c, p->popup_obj_id, 0, pm.b, pm.n, -1); /* xdg_popup.configure */
+    struct msg_buf sm = {.n = 0};
+    mb_u32(&sm, next_serial());
+    wl_send_raw(c, p->xdg_surf_id, 0, sm.b, sm.n, -1); /* xdg_surface.configure */
+}
+
+int dismiss_win_grabbed_popups(int win_idx, int keep_pidx) {
+    int count = 0;
+    for (;;) {
+        int best = -1;
+        for (int i = 0; i < MAX_POPUPS; i++) {
+            struct wl_popup *p = &g_popups[i];
+            if (!p->in_use || p->win_idx != win_idx || p->done_sent || !p->grabbed) continue;
+            if (keep_pidx >= 0 && popup_is_ancestor_or_self(keep_pidx, i)) continue;
+            if (best < 0 || p->order > g_popups[best].order) best = i;
+        }
+        if (best < 0) break;
+        dismiss_popup_tree(best);
+        count++;
+    }
+    return count;
+}
+
+/* Bring an occluded ungrabbed popup (and its descendants) to the front on tap/click. */
+void raise_popup_if_occluded(int pidx) {
+    if (pidx < 0 || pidx >= MAX_POPUPS) return;
+    struct wl_popup *p = &g_popups[pidx];
+    if (!p->in_use || !p->mapped || p->done_sent || p->grabbed) return;
+    int wi = p->win_idx, occluded = 0;
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        struct wl_popup *q = &g_popups[i];
+        if (q->in_use && q->win_idx == wi && q->mapped && !q->done_sent
+            && q->order > p->order && !popup_is_ancestor_or_self(i, pidx)) {
+            occluded = 1;
+            break;
+        }
+    }
+    if (!occluded) return;
+    int list[MAX_POPUPS], n = 0;
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        struct wl_popup *q = &g_popups[i];
+        if (q->in_use && q->win_idx == wi && q->mapped && !q->done_sent
+            && popup_is_ancestor_or_self(i, pidx)) {
+            list[n++] = i;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        for (int j = i + 1; j < n; j++) {
+            if (g_popups[list[j]].order < g_popups[list[i]].order) {
+                int tmp = list[i]; list[i] = list[j]; list[j] = tmp;
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        struct wl_popup *q = &g_popups[list[i]];
+        q->order = g_popup_order++;
+        queue_cb(CB_POPUP_RAISE, q->popup_id, NULL, NULL);
+    }
+}
+
+void destroy_popup(struct wl_popup *p, int notify_java) {
+    if (!p || !p->in_use) return;
+    int pidx = (int)(p - g_popups);
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        if (g_popups[i].in_use && g_popups[i].parent_popup_idx == pidx) {
+            dismiss_popup_tree(i);
+            g_popups[i].parent_popup_idx = -1;
+        }
+    }
+    int pid = p->popup_id;
+    int was_mapped = p->mapped;
+    struct wl_client *c = &g_clients[p->client_idx];
+    if (c->in_use) {
+        popup_release_held(c, p);
+        struct wl_surf *s = surf_get(c, p->surf_id);
+        if (s) {
+            detach_sub_tree(c, s, 0);
+            s->popup_idx = -1;
+            s->has_role = 0;
+        }
+        if (c->focused_ptr_surf == p->surf_id) {
+            if (!c->dead) send_pointer_leave(c, p->surf_id);
+            c->focused_ptr_surf = 0;
+        }
+        ptr_constraints_deactivate_root(c, p->surf_id, !c->dead);
+        tablet_leave_root(c, p->surf_id, !c->dead);
+    }
+    wlgpu_win_destroy(&p->gpu);
+    if (p->nw) { ANativeWindow_release(p->nw); p->nw = NULL; }
+    memset(p, 0, sizeof(*p));
+    if (notify_java && was_mapped) queue_cb(CB_POPUP_CLOSE, pid, NULL, NULL);
+}
+
+void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
+                       struct shm_buf *buf, uint32_t buf_id,
+                       int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
+    int deferred = 0;
+    if (buf && p->nw) {
+        int had_gpu = (p->gpu != NULL);
+        struct wl_surf *ps = surf_get(c, p->surf_id);
+        struct wl_win *w = g_wins[p->win_idx].in_use ? &g_wins[p->win_idx] : NULL;
+        int32_t s120 = win_eff_scale120(c, w);
+        int32_t dx, dy, dw, dh;
+        popup_root_disp_rect(w, p, ps, s120, &dx, &dy, &dw, &dh);
+        ANativeWindow_acquire(p->nw);
+        if (buf->is_dmabuf) {
+            int done_fd = -1;
+            wlgpu_present_rect(&p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
+                               sx, sy, sw, sh, buf->gpu, &done_fd);
+            if (done_fd >= 0) deferred = add_pending_rel(done_fd, cidx, buf_id, buf);
+        } else {
+            present_shm_layer(c, &p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
+                              buf, sx, sy, sw, sh, 1);
+        }
+        ANativeWindow_release(p->nw);
+        if (!had_gpu && p->gpu && ps) restack_and_sync_tree(c, ps, 0);
+    }
+    if (!deferred) release_buf_if_live(c, buf_id, buf);
+}
+
+void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale) {
+    if (!c || !w || !w->in_use) return;
+    int wi = (int)(w - g_wins);
+    int32_t eff_s120 = win_eff_scale120(c, w);
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        struct wl_popup *p = &g_popups[i];
+        if (!p->in_use || p->win_idx != wi || !p->mapped || p->done_sent) continue;
+        int32_t nx = log_to_phys(p->abs_x, eff_s120);
+        int32_t ny = log_to_phys(p->abs_y, eff_s120);
+        int32_t nw = log_to_phys(p->log_w, eff_s120); if (nw < 1) nw = 1;
+        int32_t nh = log_to_phys(p->log_h, eff_s120); if (nh < 1) nh = 1;
+        win_rect_v2d(w, &nx, &ny, &nw, &nh);
+        if (nx != p->phys_x || ny != p->phys_y || nw != p->phys_w || nh != p->phys_h) {
+            p->phys_x = nx; p->phys_y = ny; p->phys_w = nw; p->phys_h = nh;
+            queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
+        }
+        struct wl_surf *ps = surf_get(c, p->surf_id);
+        if (ps) {
+            if (send_scale) send_frac_scale(c, ps);
+            restack_and_sync_tree(c, ps, send_scale);
+        }
+    }
+}

@@ -1,0 +1,675 @@
+#include "wlbridge_priv.h"
+
+void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r) {
+    struct wl_surf *s = (struct wl_surf *)o->ptr;
+    if (op == 0) { /* destroy */
+        ptr_constraints_on_surface_destroy(c, s->id);
+        if (s->win_idx >= 0) destroy_win(&g_wins[s->win_idx], 1);
+        if (s->popup_idx >= 0) destroy_popup(&g_popups[s->popup_idx], 1);
+        if (s->sub) {
+            struct wl_sub *sub = s->sub;
+            struct wl_surf *ps = surf_get(c, sub->parent_id);
+            if (ps) { slist_remove(&ps->p_stack, s->id); slist_remove(&ps->c_stack, s->id); }
+            sub->surf_id = 0;
+            sub->parent_id = 0;
+            s->sub = NULL;
+            wlgpu_win_destroy(&s->sub_layer);
+            if (ps) {
+                struct surf_host h;
+                if (find_surf_host(c, ps, &h)) restack_and_sync_tree(c, h.root, 0);
+            }
+        }
+        for (int i = 0; i < s->p_stack.n; i++) {
+            if (s->p_stack.ids[i] == s->id) continue;
+            struct wl_surf *cs = surf_get(c, s->p_stack.ids[i]);
+            if (cs && cs->sub) { cs->sub->parent_id = 0; detach_sub_tree(c, cs, 0); wlgpu_win_detach(cs->sub_layer); }
+        }
+        for (int i = 0; i < s->c_stack.n; i++) {
+            if (s->c_stack.ids[i] == s->id) continue;
+            struct wl_surf *cs = surf_get(c, s->c_stack.ids[i]);
+            if (cs && cs->sub) { cs->sub->parent_id = 0; detach_sub_tree(c, cs, 0); wlgpu_win_detach(cs->sub_layer); }
+        }
+        if (c->focused_ptr_surf == s->id) {
+            c->focused_ptr_surf = 0;
+            c->ptr_pos_valid = 0;
+            c->ptr_view_valid = 0;
+        }
+        tablet_leave_surface(c, s->id, !c->dead);
+        dnd_on_surface_destroy(cidx, s->id, !c->dead);
+        free(s->p_stack.ids);
+        free(s->c_stack.ids);
+        buf_unref(s->pending_buf);
+        free(s);
+        obj_del(c, oid, 1);
+    } else if (op == 1) { /* attach(buf, x, y) */
+        uint32_t bid = rd_u32(r);
+        (void)rd_i32(r); (void)rd_i32(r);
+        if (!r->ok) return;
+        buf_unref(s->pending_buf);
+        s->pending_buf = NULL;
+        s->pending_buf_id = 0;
+        s->has_pending_buf = 1;
+        if (bid != 0) {
+            struct wl_obj *bo = obj_get(c, bid);
+            if (bo && bo->type == OBJ_BUFFER && bo->ptr) {
+                s->pending_buf = (struct shm_buf *)bo->ptr;
+                s->pending_buf->refs++;
+                s->pending_buf_id = bid;
+            }
+        }
+    } else if (op == 3) { /* frame(cb) */
+        uint32_t cb = rd_u32(r);
+        if (r->ok) s->pending_frame_cb = cb;
+    } else if (op == 5) { /* set_input_region(region?) */
+        uint32_t rid = rd_u32(r);
+        if (!r->ok) return;
+        s->has_pending_input = 1;
+        if (rid == 0) {
+            s->p_input_empty = 0;
+        } else {
+            struct wl_obj *ro = obj_get(c, rid);
+            s->p_input_empty = (ro && ro->type == OBJ_REGION && ro->ptr &&
+                                ((struct wl_region *)ro->ptr)->empty) ? 1 : 0;
+        }
+    } else if (op == 6) { /* commit */
+        if (s->sub && sub_is_eff_sync(c, s)) {
+            struct wl_sub *sub = s->sub;
+            if (s->has_pending_src) {
+                sub->ch_sx = s->p_sx; sub->ch_sy = s->p_sy; sub->ch_sw = s->p_sw; sub->ch_sh = s->p_sh;
+                sub->has_cached_src = 1; s->has_pending_src = 0;
+            }
+            if (s->has_pending_dst) {
+                sub->ch_dw = s->p_dw; sub->ch_dh = s->p_dh;
+                sub->has_cached_dst = 1; s->has_pending_dst = 0;
+            }
+            if (s->has_pending_scale) {
+                sub->ch_scale = s->p_scale; sub->has_cached_scale = 1; s->has_pending_scale = 0;
+            }
+            if (s->has_pending_input) {
+                sub->ch_input_empty = s->p_input_empty; sub->has_cached_input = 1; s->has_pending_input = 0;
+            }
+            if (s->has_pending_buf) {
+                if (sub->has_cached_buf) {
+                    release_buf_if_live(c, sub->cached_buf_id, sub->cached_buf);
+                    buf_unref(sub->cached_buf);
+                }
+                sub->cached_buf = s->pending_buf;
+                sub->cached_buf_id = s->pending_buf_id;
+                sub->has_cached_buf = 1;
+                s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
+            }
+            if (s->pending_frame_cb) {
+                if (sub->cached_frame_cb) send_callback_done(c, sub->cached_frame_cb, now_ms());
+                sub->cached_frame_cb = s->pending_frame_cb;
+                s->pending_frame_cb = 0;
+            }
+            sub->has_cached = 1;
+            return;
+        }
+
+        if (s->has_pending_src) {
+            s->c_sx = s->p_sx; s->c_sy = s->p_sy; s->c_sw = s->p_sw; s->c_sh = s->p_sh;
+            s->has_pending_src = 0;
+        }
+        int dst_changed = 0;
+        if (s->has_pending_dst) {
+            s->c_dw = s->p_dw; s->c_dh = s->p_dh; s->has_pending_dst = 0; dst_changed = 1;
+        }
+        if (s->has_pending_scale) {
+            s->scale = s->p_scale; s->has_pending_scale = 0; dst_changed = 1;
+        }
+        if (s->has_pending_input) {
+            s->c_input_empty = s->p_input_empty; s->has_pending_input = 0;
+        }
+        int geom_changed = 0;
+        if (s->has_pending_geom) {
+            if (s->c_gx != s->p_gx || s->c_gy != s->p_gy) geom_changed = 1;
+            s->c_gx = s->p_gx; s->c_gy = s->p_gy; s->c_gw = s->p_gw; s->c_gh = s->p_gh;
+            s->has_pending_geom = 0;
+        }
+        ptr_constraints_on_surface_commit(c, s->id);
+
+        if (s->win_idx >= 0) {
+            struct wl_win *w = &g_wins[s->win_idx];
+            if (!w->mapped) {
+                w->mapped = 1;
+                if (w->nw && w->phys_w > 0 && w->phys_h > 0) {
+                    if (!w->configured) send_frac_scale(c, s);
+                    send_win_configure(w);
+                } else {
+                    queue_cb(CB_OPEN, w->win_id, w->title[0] ? w->title : "Linux", w->app_id);
+                    if (w->parent_win_id > 0) {
+                        queue_cb_ints(CB_PARENT, w->win_id, w->parent_win_id, 0, 0, 0, 0);
+                    }
+                }
+            }
+            int presented = 0;
+            if (s->has_pending_buf) {
+                int deferred = 0;
+                if (s->pending_buf) { s->c_bw = s->pending_buf->w; s->c_bh = s->pending_buf->h; }
+                if (s->pending_buf && w->nw) {
+                    if (s->pending_buf->is_dmabuf) {
+                        int has_frame_cb = (s->pending_frame_cb != 0 || s->committed_frame_cb != 0);
+                        if (w->mb_buf) {
+                            /* Preserve original wait timestamp so continuous commits cannot starve the 50 ms fallback. */
+                            uint32_t ts = w->mb_ts_ms;
+                            win_mailbox_discard(c, w, 1);
+                            w->mb_buf = s->pending_buf;
+                            w->mb_buf->refs++;
+                            w->mb_buf_id = s->pending_buf_id;
+                            w->mb_sx = s->c_sx; w->mb_sy = s->c_sy;
+                            w->mb_sw = s->c_sw; w->mb_sh = s->c_sh;
+                            w->mb_has_frame_cb = has_frame_cb;
+                            w->mb_ts_ms = ts;
+                            deferred = 1;
+                        } else {
+                            int had_gpu = (w->gpu != NULL);
+                            int32_t dx, dy, dw, dh;
+                            win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
+                            ANativeWindow *nw = w->nw;
+                            ANativeWindow_acquire(nw);
+                            int done_fd = -1;
+                            float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                            int max_busy = has_frame_cb ? 4 : 2;
+                            int rc = wlgpu_present_rect_try(&w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
+                                                            s->c_sx, s->c_sy, s->c_sw, s->c_sh,
+                                                            s->pending_buf->gpu, max_busy, &done_fd);
+                            ANativeWindow_release(nw);
+                            if (rc == 1) {
+                                if (done_fd >= 0) {
+                                    deferred = add_pending_rel(done_fd, cidx, s->pending_buf_id, s->pending_buf);
+                                }
+                                if (!c->dead) {
+                                    presented = 1;
+                                    if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
+                                        s->stack_dirty = 1;
+                                    }
+                                }
+                            } else if (rc == WLGPU_PRESENT_BUSY) {
+                                w->mb_buf = s->pending_buf;
+                                w->mb_buf->refs++;
+                                w->mb_buf_id = s->pending_buf_id;
+                                w->mb_sx = s->c_sx; w->mb_sy = s->c_sy;
+                                w->mb_sw = s->c_sw; w->mb_sh = s->c_sh;
+                                w->mb_has_frame_cb = has_frame_cb;
+                                w->mb_ts_ms = now_ms();
+                                deferred = 1;
+                            }
+                        }
+                    } else {
+                        win_mailbox_discard(c, w, 1);
+                        int had_gpu = (w->gpu != NULL);
+                        int32_t dx, dy, dw, dh;
+                        win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
+                        ANativeWindow *nw = w->nw;
+                        ANativeWindow_acquire(nw);
+                        float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                        present_shm_layer(c, &w->gpu, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
+                                          s->pending_buf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 1);
+                        ANativeWindow_release(nw);
+                        if (!c->dead) {
+                            presented = 1;
+                            if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
+                                s->stack_dirty = 1;
+                            }
+                        }
+                    }
+                } else {
+                    win_mailbox_discard(c, w, 1);
+                }
+                if (!deferred) release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
+                buf_unref(s->pending_buf);
+                s->pending_buf = NULL;
+                s->pending_buf_id = 0;
+                s->has_pending_buf = 0;
+            }
+            if (c->dead) return;
+            {
+                int32_t clw = 0, clh = 0;
+                if (s->c_gw > 0 && s->c_gh > 0) {
+                    clw = s->c_gw; clh = s->c_gh;
+                } else {
+                    surf_log_size(s, &clw, &clh);
+                }
+                if (clw > 0 && clh > 0) {
+                    int32_t eff_s120 = win_eff_scale120(c, w);
+                    int32_t cw = log_to_phys(clw, eff_s120);
+                    int32_t ch = log_to_phys(clh, eff_s120);
+                    if (cw > 0 && ch > 0 && (cw != w->last_client_w || ch != w->last_client_h)) {
+                        w->last_client_w = cw;
+                        w->last_client_h = ch;
+                        queue_cb_ints(CB_CLIENT_SIZE, w->win_id, cw, ch, 0, 0, 0);
+                    }
+                }
+            }
+            commit_child_subsurfaces(c, cidx, s, 0);
+            if (geom_changed || (!presented && dst_changed)) restack_and_sync_tree(c, s, 0);
+            if (s->pending_frame_cb) {
+                if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
+                s->committed_frame_cb = s->pending_frame_cb;
+                s->pending_frame_cb = 0;
+                if (w->nw) queue_cb(CB_VSYNC, w->win_id, NULL, NULL);
+            }
+        } else if (s->popup_idx >= 0) {
+            struct wl_popup *p = &g_popups[s->popup_idx];
+            if (!p->done_sent && !p->mapped) {
+                p->mapped = 1;
+                for (uint32_t i = 1; i < c->objs_hi; i++) {
+                    if (c->objs[i].type == OBJ_OUTPUT) wl_send_raw(c, s->id, 0, &i, 4, -1);
+                }
+                send_frac_scale(c, s);
+                send_popup_configure(c, p);
+                int wid = g_wins[p->win_idx].in_use ? g_wins[p->win_idx].win_id : 0;
+                if (wid > 0) {
+                    queue_cb_ints(CB_POPUP_OPEN, p->popup_id, wid,
+                                  p->phys_x, p->phys_y, p->phys_w, p->phys_h);
+                }
+            }
+            int presented = 0;
+            if (s->has_pending_buf) {
+                if (s->pending_buf && !p->done_sent) {
+                    s->c_bw = s->pending_buf->w; s->c_bh = s->pending_buf->h;
+                    if (p->nw) {
+                        present_popup_buf(c, cidx, p, s->pending_buf, s->pending_buf_id,
+                                          s->c_sx, s->c_sy, s->c_sw, s->c_sh);
+                        presented = 1;
+                    } else {
+                        /* Hold initial popup frame until Android PopupWindow's SurfaceView attaches */
+                        popup_release_held(c, p);
+                        p->held_buf = s->pending_buf;
+                        p->held_buf->refs++;
+                        p->held_buf_id = s->pending_buf_id;
+                        p->held_sx = s->c_sx; p->held_sy = s->c_sy;
+                        p->held_sw = s->c_sw; p->held_sh = s->c_sh;
+                        p->has_held = 1;
+                    }
+                } else {
+                    release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
+                }
+                buf_unref(s->pending_buf);
+                s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
+            }
+            commit_child_subsurfaces(c, cidx, s, 0);
+            if (geom_changed || (!presented && dst_changed)) restack_and_sync_tree(c, s, 0);
+            if (s->pending_frame_cb) {
+                if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
+                s->committed_frame_cb = s->pending_frame_cb;
+                s->pending_frame_cb = 0;
+                if (p->nw && g_wins[p->win_idx].in_use) {
+                    queue_cb(CB_VSYNC, g_wins[p->win_idx].win_id, NULL, NULL);
+                }
+            }
+        } else if (s->sub) {
+            /* Desynchronized subsurface: apply immediately */
+            if (s->has_pending_buf) {
+                present_sub_buffer(c, cidx, s, s->pending_buf, s->pending_buf_id);
+                buf_unref(s->pending_buf);
+                s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
+            } else if (dst_changed) {
+                struct surf_host h;
+                if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
+            }
+            commit_child_subsurfaces(c, cidx, s, 0);
+            if (s->pending_frame_cb) {
+                if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
+                s->committed_frame_cb = s->pending_frame_cb;
+                s->pending_frame_cb = 0;
+                struct surf_host h;
+                if (find_surf_host(c, s, &h) && h.nw && h.win_id > 0) {
+                    queue_cb(CB_VSYNC, h.win_id, NULL, NULL);
+                }
+            }
+        } else {
+            /* Unassigned surface (e.g. cursor): release buffer & fire frame immediately */
+            if (s->has_pending_buf) {
+                release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
+                buf_unref(s->pending_buf);
+                s->pending_buf = NULL;
+                s->pending_buf_id = 0;
+                s->has_pending_buf = 0;
+            }
+            if (s->pending_frame_cb) {
+                send_callback_done(c, s->pending_frame_cb, now_ms());
+                s->pending_frame_cb = 0;
+            }
+        }
+    } else if (op == 8) { /* set_buffer_scale */
+        int32_t sc = rd_i32(r);
+        if (r->ok && sc > 0) { s->p_scale = sc; s->has_pending_scale = 1; }
+    } else if (op == 10) { /* offset(x, y) (v5) */
+        (void)rd_i32(r); (void)rd_i32(r);
+    }
+}
+
+void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r) {
+    switch (o->type) {
+    case OBJ_XDG_BASE:
+        if (op == 0) {
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* create_positioner */
+            uint32_t pid = rd_u32(r);
+            if (!r->ok) return;
+            struct xdg_pos *pos = calloc(1, sizeof(*pos));
+            if (!pos) { send_error(c, 1, 2, "oom"); return; }
+            if (!obj_set(c, pid, OBJ_XDG_POS, o->ver, pos, 0)) free(pos);
+        } else if (op == 2) { /* get_xdg_surface(id, surface) */
+            uint32_t xid = rd_u32(r), sid = rd_u32(r);
+            struct wl_obj *so = obj_get(c, sid);
+            if (!r->ok || !so || so->type != OBJ_SURFACE) {
+                send_error(c, oid, 0, "invalid surface for xdg_surface");
+                return;
+            }
+            obj_set(c, xid, OBJ_XDG_SURFACE, o->ver, so->ptr, sid);
+        }
+        break;
+
+    case OBJ_XDG_POS: {
+        struct xdg_pos *pos = (struct xdg_pos *)o->ptr;
+        if (op == 0) {
+            free(pos);
+            obj_del(c, oid, 1);
+        } else if (pos) {
+            if (op == 1) { /* set_size(w, h) */
+                int32_t w = rd_i32(r), h = rd_i32(r);
+                if (r->ok) {
+                    if (w <= 0 || h <= 0) { send_error(c, oid, 0, "invalid_input"); return; }
+                    pos->w = w; pos->h = h;
+                }
+            } else if (op == 2) { /* set_anchor_rect(x, y, w, h) */
+                int32_t x = rd_i32(r), y = rd_i32(r), w = rd_i32(r), h = rd_i32(r);
+                if (r->ok) {
+                    if (w < 0 || h < 0) { send_error(c, oid, 0, "invalid_input"); return; }
+                    pos->ax = x; pos->ay = y; pos->aw = w; pos->ah = h;
+                }
+            } else if (op == 3) {
+                uint32_t a = rd_u32(r); if (r->ok) pos->anchor = a;
+            } else if (op == 4) {
+                uint32_t g = rd_u32(r); if (r->ok) pos->gravity = g;
+            } else if (op == 5) {
+                uint32_t ca = rd_u32(r); if (r->ok) pos->constraint = ca;
+            } else if (op == 6) {
+                int32_t ox = rd_i32(r), oy = rd_i32(r);
+                if (r->ok) { pos->ox = ox; pos->oy = oy; }
+            } else if (op == 7) { /* set_reactive (v3) */
+            } else if (op == 8) { /* set_parent_size (v3) */
+                (void)rd_i32(r); (void)rd_i32(r);
+            } else if (op == 9) { /* set_parent_configure (v3) */
+                (void)rd_u32(r);
+            }
+        }
+        break;
+    }
+
+    case OBJ_XDG_SURFACE: {
+        struct wl_surf *s = (struct wl_surf *)o->ptr;
+        if (op == 0) { /* destroy */
+            if (s && s->win_idx >= 0) destroy_win(&g_wins[s->win_idx], 1);
+            if (s && s->popup_idx >= 0) destroy_popup(&g_popups[s->popup_idx], 1);
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_toplevel(id) */
+            uint32_t tid = rd_u32(r);
+            if (!r->ok || !s || s->has_role) { send_error(c, oid, 2, "already has role"); return; }
+            int wi = -1;
+            for (int i = 0; i < MAX_WINS; i++) if (!g_wins[i].in_use) { wi = i; break; }
+            if (wi < 0) { send_error(c, 1, 2, "too many windows"); return; }
+            struct wl_win *w = &g_wins[wi];
+            memset(w, 0, sizeof(*w));
+            w->in_use = 1;
+            w->win_id = g_next_win_id++;
+            w->client_idx = cidx;
+            w->surf_id = s->id;
+            w->xdg_surf_id = oid;
+            w->toplevel_id = tid;
+            w->scale120 = g_disp_scale120;
+            w->focused = 1;
+            s->win_idx = wi;
+            s->has_role = 1;
+            obj_set(c, tid, OBJ_XDG_TOPLEVEL, o->ver, w, (uint32_t)wi);
+        } else if (op == 2) { /* get_popup(id, parent?, positioner) */
+            uint32_t pid = rd_u32(r), parent_xid = rd_u32(r), pos_id = rd_u32(r);
+            if (!r->ok || !pid || !s || s->has_role) { send_error(c, oid, 2, "already has role"); return; }
+            struct wl_obj *pxo = parent_xid ? obj_get(c, parent_xid) : NULL;
+            struct wl_obj *pso = obj_get(c, pos_id);
+            struct wl_surf *ps = (pxo && pxo->type == OBJ_XDG_SURFACE) ? (struct wl_surf *)pxo->ptr : NULL;
+            struct xdg_pos *pos = (pso && pso->type == OBJ_XDG_POS) ? (struct xdg_pos *)pso->ptr : NULL;
+            int wi = -1, ppi = -1;
+            if (ps) {
+                if (ps->win_idx >= 0 && g_wins[ps->win_idx].in_use) {
+                    wi = ps->win_idx;
+                } else if (ps->popup_idx >= 0 && g_popups[ps->popup_idx].in_use && !g_popups[ps->popup_idx].done_sent) {
+                    ppi = ps->popup_idx;
+                    wi = g_popups[ppi].win_idx;
+                }
+            }
+            int pi = -1;
+            if (wi >= 0 && pos && pos->w > 0 && pos->h > 0) {
+                for (int i = 0; i < MAX_POPUPS; i++) if (!g_popups[i].in_use) { pi = i; break; }
+            }
+            if (pi < 0) {
+                obj_set(c, pid, OBJ_XDG_POPUP, o->ver, NULL, MAX_POPUPS);
+                wl_send_raw(c, pid, 1, NULL, 0, -1); /* xdg_popup.popup_done */
+                break;
+            }
+            struct wl_popup *p = &g_popups[pi];
+            memset(p, 0, sizeof(*p));
+            p->in_use = 1;
+            p->popup_id = g_next_popup_id++;
+            p->client_idx = cidx;
+            p->win_idx = wi;
+            p->parent_popup_idx = ppi;
+            p->surf_id = s->id;
+            p->xdg_surf_id = oid;
+            p->popup_obj_id = pid;
+            p->order = g_popup_order++;
+            place_popup(p, pos);
+            s->popup_idx = pi;
+            s->has_role = 1;
+            obj_set(c, pid, OBJ_XDG_POPUP, o->ver, p, (uint32_t)pi);
+            send_frac_scale(c, s);
+        } else if (op == 3 && s) { /* set_window_geometry(x, y, w, h) */
+            int32_t gx = rd_i32(r), gy = rd_i32(r), gw = rd_i32(r), gh = rd_i32(r);
+            if (r->ok && gw > 0 && gh > 0) {
+                s->p_gx = gx; s->p_gy = gy; s->p_gw = gw; s->p_gh = gh; s->has_pending_geom = 1;
+            }
+        }
+        break;
+    }
+
+    case OBJ_XDG_POPUP: {
+        uint32_t pi = o->aux;
+        struct wl_popup *p = (pi < MAX_POPUPS && g_popups[pi].in_use &&
+                              g_popups[pi].client_idx == cidx && g_popups[pi].popup_obj_id == oid)
+                             ? &g_popups[pi] : NULL;
+        if (op == 0) { /* destroy */
+            if (p) destroy_popup(p, 1);
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* grab(seat, serial) */
+            (void)rd_u32(r); (void)rd_u32(r);
+            if (r->ok && p && !p->done_sent) {
+                struct wl_win *w = &g_wins[p->win_idx];
+                int recent_dnd = w->has_dnd_drop && w->nw != NULL &&
+                                 (uint32_t)(now_ms() - w->last_dnd_drop_ms) < 2000U;
+                if (w->in_use && (w->focused || recent_dnd)) {
+                    p->grabbed = 1;
+                } else {
+                    dismiss_popup_tree((int)pi);
+                }
+            }
+        } else if (op == 2) { /* reposition(positioner, token) (v3) */
+            uint32_t pos_id = rd_u32(r), token = rd_u32(r);
+            struct wl_obj *pso = obj_get(c, pos_id);
+            struct xdg_pos *pos = (pso && pso->type == OBJ_XDG_POS) ? (struct xdg_pos *)pso->ptr : NULL;
+            if (!r->ok || !p || p->done_sent || !g_wins[p->win_idx].in_use) break;
+            if (!pos || pos->w <= 0 || pos->h <= 0) {
+                send_error(c, oid, 0, "invalid_positioner");
+                return;
+            }
+            place_popup(p, pos);
+            wl_send_raw(c, p->popup_obj_id, 2, &token, 4, -1); /* xdg_popup.repositioned */
+            send_popup_configure(c, p);
+            if (p->mapped) {
+                queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
+            }
+        }
+        break;
+    }
+
+    case OBJ_XDG_TOPLEVEL: {
+        struct wl_win *w = (struct wl_win *)o->ptr;
+        if (op == 0) { /* destroy */
+            destroy_win(w, 1);
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* set_parent(parent?) */
+            uint32_t ptid = rd_u32(r);
+            if (!r->ok || !w || !w->in_use) break;
+            int new_pid = 0;
+            if (ptid) {
+                struct wl_obj *po = obj_get(c, ptid);
+                struct wl_win *pw = (po && po->type == OBJ_XDG_TOPLEVEL) ? (struct wl_win *)po->ptr : NULL;
+                if (!pw || !pw->in_use) {
+                    send_error(c, 1, 0, "invalid parent toplevel");
+                    return;
+                }
+                int cycle = 0;
+                for (int d = 0, cur = pw->win_id; d < MAX_WINS && cur > 0; d++) {
+                    if (cur == w->win_id) { cycle = 1; break; }
+                    struct wl_win *cw = find_win(cur);
+                    cur = cw ? cw->parent_win_id : 0;
+                }
+                if (cycle) {
+                    LOGW("Ignoring cyclic xdg_toplevel.set_parent win=%d parent=%d", w->win_id, pw->win_id);
+                    break;
+                }
+                new_pid = pw->win_id;
+            }
+            if (w->parent_win_id != new_pid) {
+                w->parent_win_id = new_pid;
+                if (w->mapped) queue_cb_ints(CB_PARENT, w->win_id, new_pid, 0, 0, 0, 0);
+            }
+        } else if (op == 2) { /* set_title */
+            const char *t = rd_str(r);
+            if (r->ok && w && w->in_use) {
+                snprintf(w->title, sizeof(w->title), "%s", t);
+                if (w->mapped) queue_cb(CB_TITLE, w->win_id, w->title, NULL);
+            }
+        } else if (op == 3) { /* set_app_id */
+            const char *a = rd_str(r);
+            if (r->ok && w && w->in_use) {
+                snprintf(w->app_id, sizeof(w->app_id), "%s", a);
+                if (w->mapped) queue_cb(CB_APP_ID, w->win_id, w->app_id, NULL);
+            }
+        }
+        break;
+    }
+
+    case OBJ_DECO_MGR:
+        if (op == 0) {
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_toplevel_decoration(id, toplevel) */
+            uint32_t did = rd_u32(r), tid = rd_u32(r);
+            struct wl_obj *to = obj_get(c, tid);
+            if (!r->ok || !to || to->type != OBJ_XDG_TOPLEVEL) return;
+            struct wl_win *w = (struct wl_win *)to->ptr;
+            if (w && w->in_use) w->deco_id = did;
+            obj_set(c, did, OBJ_DECO, 1, w, tid);
+        }
+        break;
+
+    case OBJ_DECO: {
+        struct wl_win *w = (struct wl_win *)o->ptr;
+        if (op == 0) {
+            if (w && w->in_use && w->deco_id == oid) w->deco_id = 0;
+            obj_del(c, oid, 1);
+        } else if (op == 1 || op == 2) { /* set_mode / unset_mode -> always prefer SSD */
+            if (w && w->in_use && w->configured) {
+                struct msg_buf dm = {.n = 0};
+                mb_u32(&dm, 2); /* server_side */
+                wl_send_raw(c, oid, 0, dm.b, dm.n, -1);
+                struct msg_buf sm = {.n = 0};
+                mb_u32(&sm, next_serial());
+                wl_send_raw(c, w->xdg_surf_id, 0, sm.b, sm.n, -1);
+            }
+        }
+        break;
+    }
+
+    default:
+        break;
+    }
+}
+
+void dispatch_subcomp(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r) {
+    switch (o->type) {
+    case OBJ_SUBCOMP:
+        if (op == 0) {
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_subsurface(id, surface, parent) */
+            uint32_t id = rd_u32(r), sid = rd_u32(r), pid = rd_u32(r);
+            if (!r->ok || !id) return;
+            struct wl_surf *s = surf_get(c, sid);
+            struct wl_surf *ps = surf_get(c, pid);
+            if (!s || s->has_role || sid == pid) { send_error(c, oid, 0, "bad_surface"); return; }
+            if (!ps) { send_error(c, oid, 1, "bad_parent"); return; }
+            /* Reject cycles where parent is already a descendant of surface */
+            struct wl_surf *anc = ps;
+            for (int d = 0; d < MAX_SUB_DEPTH && anc && anc->sub; d++) {
+                if (anc->sub->parent_id == sid) { send_error(c, oid, 0, "bad_surface"); return; }
+                anc = surf_get(c, anc->sub->parent_id);
+            }
+            struct wl_sub *sub = calloc(1, sizeof(*sub));
+            if (!sub) { send_error(c, 1, 2, "oom"); return; }
+            sub->id = id; sub->surf_id = sid; sub->parent_id = pid; sub->sync = 1;
+            if (ps->p_stack.n == 0) {
+                if (!slist_insert(&ps->p_stack, 0, pid)) { free(sub); send_error(c, 1, 2, "oom"); return; }
+            }
+            if (!slist_insert(&ps->p_stack, ps->p_stack.n, sid)) { free(sub); send_error(c, 1, 2, "oom"); return; }
+            ps->stack_dirty = 1;
+            s->sub = sub;
+            s->has_role = 1;
+            if (!obj_set(c, id, OBJ_SUBSURFACE, 1, sub, sid)) {
+                sub_detach_and_free(c, sub);
+                return;
+            }
+            send_frac_scale(c, s);
+        }
+        break;
+    case OBJ_SUBSURFACE: {
+        struct wl_sub *sub = (struct wl_sub *)o->ptr;
+        if (op == 0) { /* destroy */
+            sub_detach_and_free(c, sub);
+            obj_del(c, oid, 1);
+        } else if (sub && sub->surf_id) {
+            if (op == 1) { /* set_position(x, y) */
+                int32_t x = rd_i32(r), y = rd_i32(r);
+                if (r->ok) { sub->p_x = x; sub->p_y = y; sub->has_p_pos = 1; }
+            } else if (op == 2 || op == 3) { /* place_above / place_below(sibling) */
+                uint32_t sib = rd_u32(r);
+                if (!r->ok) return;
+                struct wl_surf *ps = surf_get(c, sub->parent_id);
+                if (!ps) break;
+                int si = slist_find(&ps->p_stack, sib);
+                int ci = slist_find(&ps->p_stack, sub->surf_id);
+                if (si < 0 || ci < 0) { send_error(c, oid, 0, "bad_surface"); return; }
+                if (sib != sub->surf_id) {
+                    slist_remove(&ps->p_stack, sub->surf_id);
+                    si = slist_find(&ps->p_stack, sib);
+                    slist_insert(&ps->p_stack, op == 2 ? si + 1 : si, sub->surf_id);
+                    ps->stack_dirty = 1;
+                }
+            } else if (op == 4) { /* set_sync */
+                sub->sync = 1;
+            } else if (op == 5) { /* set_desync */
+                struct wl_surf *s = surf_get(c, sub->surf_id);
+                int was = s ? sub_is_eff_sync(c, s) : 0;
+                sub->sync = 0;
+                if (s && was && !sub_is_eff_sync(c, s) && sub->has_cached) {
+                    apply_sub_cached(c, cidx, s, 0);
+                }
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}

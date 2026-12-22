@@ -21,8 +21,17 @@ LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -no
 JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
 
 LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_dispatch.c
-WLBRIDGE_SRCS = app/jni/wlbridge.c app/jni/wl_shell.c app/jni/wl_seat.c \
-	app/jni/wl_dispatch.c app/jni/wl_jni.c app/jni/wlgpu.c
+WLBRIDGE_CORE_SRCS = app/jni/wl_wire.c app/jni/wlbridge.c \
+	app/jni/wl_shell.c app/jni/wl_subsurface.c app/jni/wl_popup.c \
+	app/jni/wl_seat.c app/jni/wl_pointer.c app/jni/wl_data.c \
+	app/jni/wl_dispatch.c app/jni/wl_dispatch_surface.c app/jni/wl_dispatch_input.c \
+	app/jni/wl_jni.c app/jni/wl_jni_input.c app/jni/wl_jni_data.c
+WLBRIDGE_GPU_SRCS = app/jni/wlgpu_vk.c app/jni/wlgpu_present.c
+WLBRIDGE_SRCS = $(WLBRIDGE_CORE_SRCS) $(WLBRIDGE_GPU_SRCS)
+WLBRIDGE_HDRS = app/jni/wlbridge_priv.h app/jni/wl_types.h app/jni/wl_wire.h \
+	app/jni/wl_shell.h app/jni/wl_seat.h app/jni/wlgpu.h app/jni/wlgpu_priv.h
+PABRIDGE_SRCS = app/jni/pabridge.c app/jni/pa_proto.c app/jni/pa_audio.c app/jni/pa_cmd.c
+PABRIDGE_HDRS = app/jni/pabridge_priv.h
 
 .PHONY: all i18n test android-bins apk clean
 
@@ -43,8 +52,7 @@ test: lkernel
 	@mkdir -p build
 	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
 		app/test/wl_pointer_constraints_test.c \
-		app/jni/wlbridge.c app/jni/wl_shell.c app/jni/wl_seat.c \
-		app/jni/wl_dispatch.c app/jni/wl_jni.c \
+		$(WLBRIDGE_CORE_SRCS) \
 		-pthread -o build/wl_pointer_constraints_test && \
 		./build/wl_pointer_constraints_test
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
@@ -73,7 +81,7 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TemplateLogicTest; \
 	fi
 
-android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_SRCS) app/jni/wlbridge_priv.h app/jni/wlgpu.h app/jni/hwstub.c app/jni/zinkkopper.c
+android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) app/jni/hwstub.c app/jni/zinkkopper.c
 	@rm -rf build/jni/x86_64
 	@mkdir -p build/jni/arm64-v8a
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
@@ -82,7 +90,7 @@ android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c app/jni/pabridge.c $(WLBRIDGE_
 	@if readelf -r build/jni/arm64-v8a/liblkernel.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
 	@if readelf -l build/jni/arm64-v8a/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/pabridge.c -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
+	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
