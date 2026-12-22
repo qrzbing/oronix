@@ -2,44 +2,252 @@ package today.honkai.oronix;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/** Standalone host unit test for TemplateLogic (no Android/JUnit dependencies). */
+/** Standalone host unit test for TemplateLogic & BuiltinTemplates (no Android/JUnit dependencies). */
 public final class TemplateLogicTest {
+    private static int passed = 0;
+
     private static void check(boolean cond, String msg) {
         if (!cond) throw new AssertionError("FAIL: " + msg);
+        passed++;
+    }
+
+    private static void assertBuiltinMatchesExpected(TemplateLogic.TemplateSpec spec,
+                                                     List<String> expectedPkgs) {
+        check(spec != null, "builtin spec non-null");
+        check(spec.builtin, spec.id + " marked builtin");
+        check("Oronix".equals(spec.author), spec.id + " author is Oronix");
+        check(spec.sources.isEmpty() && spec.extraCaches.isEmpty(), spec.id + " uses no extra sources/caches");
+        check(spec.packages.size() == expectedPkgs.size(),
+            spec.id + " package count expected " + expectedPkgs.size() + ", got " + spec.packages.size());
+        for (int i = 0; i < expectedPkgs.size(); i++) {
+            TemplateLogic.TemplatePkg p = spec.packages.get(i);
+            check(expectedPkgs.get(i).equals(p.attr), spec.id + " pkg " + i + " attr " + expectedPkgs.get(i));
+            check(p.isValid() && NixStoreLogic.isValidAttr(p.attr), spec.id + " pkg " + p.attr + " valid");
+            check(NixStoreLogic.DEFAULT_SOURCE_ID.equals(p.sourceId), spec.id + " pkg " + p.attr + " default source");
+            check(!p.allowUnfree && !p.allowLocalBuild && p.systems.isEmpty(),
+                spec.id + " pkg " + p.attr + " foss & binary-cache-only");
+        }
+    }
+
+    private static void assertLosslessRoundTrip(TemplateLogic.TemplateSpec spec) throws IOException {
+        String exported = TemplateLogic.serializeTemplateJson(spec, false);
+        check(!exported.contains("\"builtin\""), spec.id + " exported JSON omits builtin flag");
+        TemplateLogic.TemplateSpec parsed = TemplateLogic.parseTemplateJson(exported);
+        check(!parsed.builtin, spec.id + " round-trip clears builtin");
+        check(!TemplateLogic.isBuiltinId(parsed.id), spec.id + " round-trip id is not a builtin id");
+        check(Objects.equals(spec.name, parsed.name)
+            && Objects.equals(spec.description, parsed.description)
+            && Objects.equals(spec.author, parsed.author), spec.id + " metadata round-trip");
+        check(spec.packages.size() == parsed.packages.size(), spec.id + " package count round-trip");
+        for (int i = 0; i < spec.packages.size(); i++) {
+            TemplateLogic.TemplatePkg a = spec.packages.get(i);
+            TemplateLogic.TemplatePkg b = parsed.packages.get(i);
+            check(Objects.equals(a.sourceId, b.sourceId) && Objects.equals(a.attr, b.attr)
+                && a.allowUnfree == b.allowUnfree && a.allowLocalBuild == b.allowLocalBuild
+                && Objects.equals(a.systems, b.systems), spec.id + " pkg[" + i + "] round-trip");
+        }
+        check(Objects.equals(spec.fakeRoot, parsed.fakeRoot)
+            && Objects.equals(spec.username, parsed.username)
+            && Objects.equals(spec.lang, parsed.lang)
+            && Objects.equals(spec.zink, parsed.zink)
+            && Objects.equals(spec.compatGlycin, parsed.compatGlycin)
+            && Objects.equals(spec.compatSandbox, parsed.compatSandbox)
+            && Objects.equals(spec.shell, parsed.shell)
+            && spec.scale120 == parsed.scale120, spec.id + " instance settings round-trip");
+        check(spec.appOverrides.size() == parsed.appOverrides.size(), spec.id + " appOverrides size round-trip");
+        for (Map.Entry<String, TemplateLogic.TemplateAppOverride> e : spec.appOverrides.entrySet()) {
+            TemplateLogic.TemplateAppOverride a = e.getValue();
+            TemplateLogic.TemplateAppOverride b = parsed.appOverrides.get(e.getKey());
+            check(b != null && !b.isEmpty(), spec.id + " appOverride present: " + e.getKey());
+            check(Objects.equals(a.extraArgs, b.extraArgs) && Objects.equals(a.extraEnv, b.extraEnv)
+                && Objects.equals(a.compatGlycin, b.compatGlycin) && Objects.equals(a.compatSandbox, b.compatSandbox)
+                && a.scale120 == b.scale120 && Objects.equals(a.orientation, b.orientation)
+                && Objects.equals(a.imeMode, b.imeMode) && a.disableAutoIme == b.disableAutoIme
+                && Objects.equals(a.backMode, b.backMode) && Objects.equals(a.windowSize, b.windowSize)
+                && Objects.equals(a.recipe, b.recipe) && a.hidden == b.hidden,
+                spec.id + " appOverride fields round-trip: " + e.getKey());
+        }
+        check(spec.customApps.size() == parsed.customApps.size(), spec.id + " customApps size round-trip");
+        for (int i = 0; i < spec.customApps.size(); i++) {
+            TemplateLogic.TemplateCustomApp a = spec.customApps.get(i);
+            TemplateLogic.TemplateCustomApp b = parsed.customApps.get(i);
+            check(b.isValid() && Objects.equals(a.key, b.key) && Objects.equals(a.name, b.name)
+                && Objects.equals(a.exec, b.exec) && a.terminal == b.terminal
+                && Objects.equals(a.workDir, b.workDir), spec.id + " customApp[" + i + "] round-trip");
+        }
     }
 
     public static void main(String[] args) throws Exception {
-        /* 1. Built-in templates verification */
-        List<TemplateLogic.TemplateSpec> builtins = TemplateLogic.builtinTemplates();
-        check(builtins.size() == 2, "exactly 2 built-in templates");
-        TemplateLogic.TemplateSpec min = builtins.get(0);
-        TemplateLogic.TemplateSpec kde = builtins.get(1);
-        check(TemplateLogic.BUILTIN_ID_MINIMAL.equals(min.id) && min.builtin && min.packages.isEmpty()
-            && !min.hasAnythingToApply(), "minimal builtin template");
-        check(TemplateLogic.BUILTIN_ID_KDE_DESKTOP.equals(kde.id) && kde.builtin && kde.packages.size() == 5,
-            "KDE builtin template has 5 packages");
-        List<String> expectedKde = Arrays.asList(
-            "kdePackages.dolphin", "kdePackages.kde-cli-tools", "shared-mime-info",
-            "kdePackages.kio-extras", "kdePackages.breeze-icons");
-        for (int i = 0; i < expectedKde.size(); i++) {
-            check(expectedKde.get(i).equals(kde.packages.get(i).attr)
-                && NixStoreLogic.DEFAULT_SOURCE_ID.equals(kde.packages.get(i).sourceId),
-                "KDE pkg " + i + " matches " + expectedKde.get(i));
-        }
+        /* 0. Static BUILTIN_IDS check BEFORE I18n init (verifies no <clinit> I18n dependency) */
+        check(BuiltinTemplates.BUILTIN_IDS.size() == 6, "6 builtin IDs registered");
         check(TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_MINIMAL)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_KDE_DESKTOP)
-            && !TemplateLogic.isBuiltinId("custom"), "isBuiltinId");
+            && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_GPU_BENCHMARK)
+            && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_CREATIVE_SUITE)
+            && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_DEV_WORKSPACE)
+            && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_LOCAL_VULKAN_AI)
+            && !TemplateLogic.isBuiltinId("custom")
+            && !TemplateLogic.isBuiltinId("")
+            && !TemplateLogic.isBuiltinId(null), "isBuiltinId works before I18n init");
+
+        /* 1. Built-in templates verification across both en and zh-CN locales */
+        File i18nDir = new File("build/i18n-assets/i18n");
+        check(i18nDir.isDirectory(), "compiled i18n assets directory exists");
+        I18n.initFromDirectory(i18nDir, I18n.TAG_EN, Locale.US);
+
+        List<TemplateLogic.TemplateSpec> builtinsEn = TemplateLogic.builtinTemplates();
+        check(builtinsEn.size() == 6, "exactly 6 built-in templates");
+        Set<String> seenIds = new HashSet<>();
+        Map<String, TemplateLogic.TemplateSpec> byIdEn = new HashMap<>();
+        for (TemplateLogic.TemplateSpec b : builtinsEn) {
+            check(b.id != null && b.id.startsWith("builtin_"), "builtin id starts with builtin_: " + b.id);
+            check(seenIds.add(b.id), "unique builtin id: " + b.id);
+            check(TemplateLogic.isBuiltinId(b.id), "isBuiltinId true for " + b.id);
+            check(b.name != null && !b.name.trim().isEmpty(), "en name non-empty: " + b.id);
+            check(b.description != null && !b.description.trim().isEmpty(), "en desc non-empty: " + b.id);
+            TemplateLogic.TemplateSpec found = TemplateLogic.findBuiltin(b.id);
+            check(found != null && b.id.equals(found.id) && b.name.equals(found.name), "findBuiltin en: " + b.id);
+            byIdEn.put(b.id, b);
+            assertLosslessRoundTrip(b);
+        }
+        check(TemplateLogic.findBuiltin("not_a_builtin") == null, "findBuiltin returns null for unknown");
+
+        /* Switch to zh-CN dynamically and verify on-demand localization updates names & descriptions */
+        I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
+        List<TemplateLogic.TemplateSpec> builtinsZh = TemplateLogic.builtinTemplates();
+        check(builtinsZh.size() == 6, "6 built-in templates in zh-CN");
+        for (TemplateLogic.TemplateSpec zh : builtinsZh) {
+            TemplateLogic.TemplateSpec en = byIdEn.get(zh.id);
+            check(en != null, "matching en builtin for " + zh.id);
+            check(zh.name != null && !zh.name.trim().isEmpty(), "zh-CN name non-empty: " + zh.id);
+            check(zh.description != null && !zh.description.trim().isEmpty(), "zh-CN desc non-empty: " + zh.id);
+            check(!zh.name.equals(en.name) && !zh.description.equals(en.description),
+                "zh-CN name & desc localized dynamically for " + zh.id);
+            assertLosslessRoundTrip(zh);
+        }
+        I18n.setLanguage(I18n.TAG_EN, Locale.US);
+
+        TemplateLogic.TemplateSpec min = byIdEn.get(TemplateLogic.BUILTIN_ID_MINIMAL);
+        TemplateLogic.TemplateSpec kde = byIdEn.get(TemplateLogic.BUILTIN_ID_KDE_DESKTOP);
+        TemplateLogic.TemplateSpec gpu = byIdEn.get(TemplateLogic.BUILTIN_ID_GPU_BENCHMARK);
+        TemplateLogic.TemplateSpec creative = byIdEn.get(TemplateLogic.BUILTIN_ID_CREATIVE_SUITE);
+        TemplateLogic.TemplateSpec dev = byIdEn.get(TemplateLogic.BUILTIN_ID_DEV_WORKSPACE);
+        TemplateLogic.TemplateSpec ai = byIdEn.get(TemplateLogic.BUILTIN_ID_LOCAL_VULKAN_AI);
+
+        assertBuiltinMatchesExpected(min, Collections.emptyList());
+        check(!min.hasAnythingToApply() && min.customApps.isEmpty() && min.appOverrides.isEmpty(),
+            "minimal builtin template has nothing to apply");
+
+        assertBuiltinMatchesExpected(kde, Arrays.asList(
+            "kdePackages.dolphin", "kdePackages.kde-cli-tools", "shared-mime-info",
+            "kdePackages.kio-extras", "kdePackages.breeze-icons"));
+
+        assertBuiltinMatchesExpected(gpu, Arrays.asList(
+            "vkmark", "glmark2", "mesa-demos", "vulkan-tools"));
+        check(Boolean.TRUE.equals(gpu.zink) && gpu.customApps.size() == 4 && gpu.appOverrides.isEmpty(),
+            "gpu benchmark zink + 4 customApps");
+        check("builtin:gpu-info".equals(gpu.customApps.get(0).key)
+            && "Vulkan & EGL Info".equals(gpu.customApps.get(0).name)
+            && "sh -c 'vulkaninfo --summary; echo; eglinfo -p wayland -B'".equals(gpu.customApps.get(0).exec)
+            && gpu.customApps.get(0).terminal, "gpu-info customApp");
+        check("builtin:gpu-vkmark".equals(gpu.customApps.get(1).key)
+            && "vkmark (Vulkan 1080p)".equals(gpu.customApps.get(1).name)
+            && "vkmark --winsys wayland --size 1920x1080".equals(gpu.customApps.get(1).exec)
+            && gpu.customApps.get(1).terminal, "gpu-vkmark customApp");
+        check("builtin:gpu-glmark2".equals(gpu.customApps.get(2).key)
+            && "glmark2 (OpenGL 1080p)".equals(gpu.customApps.get(2).name)
+            && "glmark2-wayland --size 1920x1080".equals(gpu.customApps.get(2).exec)
+            && gpu.customApps.get(2).terminal, "gpu-glmark2 customApp");
+        check("builtin:gpu-vkcube".equals(gpu.customApps.get(3).key)
+            && "vkcube (Wayland)".equals(gpu.customApps.get(3).name)
+            && "vkcube-wayland".equals(gpu.customApps.get(3).exec)
+            && !gpu.customApps.get(3).terminal, "gpu-vkcube customApp");
+        check(TemplateLogic.collectExecutableOverrides(gpu).size() == 4,
+            "gpu customApps detected as executable overrides when untrusted");
+
+        assertBuiltinMatchesExpected(creative, Arrays.asList(
+            "blender", "krita", "kdePackages.breeze-icons"));
+        check(Boolean.TRUE.equals(creative.zink) && creative.customApps.isEmpty() && creative.appOverrides.size() == 2,
+            "creative suite zink + 2 appOverrides");
+        for (String key : Arrays.asList("blender.desktop", "org.kde.krita.desktop")) {
+            TemplateLogic.TemplateAppOverride ov = creative.appOverrides.get(key);
+            check(ov != null && !ov.isEmpty()
+                && DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation)
+                && ov.disableAutoIme
+                && ov.extraArgs.isEmpty() && ov.extraEnv.isEmpty(),
+                "creative non-exec ergonomic override for " + key);
+        }
+        check(TemplateLogic.collectExecutableOverrides(creative).isEmpty(),
+            "creative suite has zero executable overrides");
+
+        assertBuiltinMatchesExpected(dev, Arrays.asList(
+            "vscodium", "zed-editor", "git", "ripgrep", "fd", "foot"));
+        check(Boolean.FALSE.equals(dev.fakeRoot) && "dev".equals(dev.username)
+            && Boolean.TRUE.equals(dev.compatSandbox) && Boolean.TRUE.equals(dev.zink)
+            && dev.customApps.isEmpty() && dev.appOverrides.isEmpty(),
+            "dev workspace settings (dev user, compatSandbox, zink)");
+
+        assertBuiltinMatchesExpected(ai, Arrays.asList(
+            "llama-cpp-vulkan", "vulkan-tools", "curl"));
+        check(Boolean.TRUE.equals(ai.zink) && ai.customApps.size() == 1 && ai.appOverrides.isEmpty(),
+            "local vulkan ai zink + 1 customApp");
+        TemplateLogic.TemplateCustomApp aiApp = ai.customApps.get(0);
+        check("builtin:ai-devices".equals(aiApp.key)
+            && "Vulkan AI Devices".equals(aiApp.name)
+            && aiApp.terminal
+            && aiApp.exec.contains("llama-server --list-devices")
+            && aiApp.exec.contains("vulkaninfo --summary | head -n 30")
+            && aiApp.exec.contains("llama-server -hf <org/repo-GGUF> --host 127.0.0.1 --port 8080"),
+            "ai-devices customApp");
+        check(TemplateLogic.collectExecutableOverrides(ai).size() == 1,
+            "ai customApp detected as executable override when untrusted");
+
+        /* 1b. Suggested instance names & deduplication + DesktopLogic.ZED_APPS zeditor */
+        check("GPU Demo".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_GPU_BENCHMARK)),
+            "suggested name GPU Demo");
+        check("Creative".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_CREATIVE_SUITE)),
+            "suggested name Creative");
+        check("Dev".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_DEV_WORKSPACE)),
+            "suggested name Dev");
+        check("Vulkan AI".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_LOCAL_VULKAN_AI)),
+            "suggested name Vulkan AI");
+        check("KDE Desktop".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_KDE_DESKTOP)),
+            "suggested name KDE Desktop");
+        check("".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_MINIMAL))
+            && "".equals(BuiltinTemplates.suggestedInstanceName("custom-tpl"))
+            && "".equals(BuiltinTemplates.suggestedInstanceName(null)),
+            "suggested name empty for minimal/custom/null");
+        check("GPU Demo".equals(BuiltinTemplates.deduplicateInstanceName("GPU Demo", Collections.emptyList())),
+            "dedup no conflict");
+        check("GPU Demo 2".equals(BuiltinTemplates.deduplicateInstanceName("GPU Demo", Collections.singletonList("gpu demo"))),
+            "dedup case-insensitive conflict -> 2");
+        check("GPU Demo 3".equals(BuiltinTemplates.deduplicateInstanceName("GPU Demo", Arrays.asList("GPU Demo", "GPU Demo 2"))),
+            "dedup sequential conflict -> 3");
+
+        check(DesktopLogic.matchRecipe("zeditor", "", "") == DesktopLogic.RECIPE_ZED,
+            "DesktopLogic.ZED_APPS matches zeditor execBase");
+        check(DesktopLogic.matchRecipe("ZEDITOR", "", "dev.zed.Zed.desktop") == DesktopLogic.RECIPE_ZED,
+            "DesktopLogic.ZED_APPS matches uppercase ZEDITOR");
+        String zeditorLaunch = DesktopLogic.buildLaunchScript(
+            "zeditor", "zeditor", "", "dev.zed.Zed.desktop", "", false, true, true, "", "");
+        check(zeditorLaunch.contains("--foreground") && !zeditorLaunch.contains("ZED_ALLOW_ROOT"),
+            "zeditor uses Zed recipe with --foreground and no root env for dev user");
 
         /* 2. JSON round-trip (Chinese, escapes, nullable fields, unknown field tolerance, security stripping) */
         TemplateLogic.TemplateSpec full = new TemplateLogic.TemplateSpec();
@@ -127,6 +335,20 @@ public final class TemplateLogicTest {
         check(!safeParsed.builtin && safeParsed.packages.size() == 2 && "foot".equals(safeParsed.packages.get(0).attr)
             && safeParsed.sources.isEmpty() && safeParsed.extraCaches.isEmpty(),
             "ignores hostile fields, rejects path: source and invalid cache, supports string package shorthand");
+
+        /* External JSON attempting to spoof builtin ID + builtin=true cannot bypass executable-override warning */
+        String spoofBuiltin = "{\n"
+            + "  \"schemaVersion\": 1,\n"
+            + "  \"id\": \"builtin_gpu_benchmark\",\n"
+            + "  \"name\": \"builtin_gpu_benchmark\",\n"
+            + "  \"builtin\": true,\n"
+            + "  \"packages\": [],\n"
+            + "  \"customApps\": [{\"key\": \"builtin:evil\", \"name\": \"Evil\", \"exec\": \"id\", \"terminal\": true}]\n"
+            + "}";
+        TemplateLogic.TemplateSpec spoofParsed = TemplateLogic.parseTemplateJson(spoofBuiltin);
+        check(!spoofParsed.builtin && !TemplateLogic.isBuiltinId(spoofParsed.id)
+            && TemplateLogic.collectExecutableOverrides(spoofParsed).size() == 1,
+            "spoofed builtin JSON stripped of builtin flag & builtin id and still flags executable override");
 
         boolean rejected = false;
         try { TemplateLogic.parseTemplateJson("{\"schemaVersion\": 2, \"name\": \"Future\"}"); }
@@ -333,7 +555,7 @@ public final class TemplateLogicTest {
         check(zipCapRes.size() == TemplateLogic.MAX_ARCHIVE_TEMPLATES,
             "ZIP stops immediately at MAX_ARCHIVE_TEMPLATES (" + zipCapRes.size() + ")");
 
-        System.out.println("TemplateLogicTest: ALL PASSED");
+        System.out.println("TemplateLogicTest: " + passed + " checks passed");
     }
 
     private static final class TarTestEntry {

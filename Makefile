@@ -87,7 +87,8 @@ test: lkernel
 			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/TurnipLogic.java \
 			app/java/today/honkai/oronix/NixStoreLogic.java \
 			app/java/today/honkai/oronix/ReliabilityLogic.java \
-			app/java/today/honkai/oronix/SshKeyLogic.java app/java/today/honkai/oronix/TemplateLogic.java \
+			app/java/today/honkai/oronix/SshKeyLogic.java \
+			app/java/today/honkai/oronix/BuiltinTemplates.java app/java/today/honkai/oronix/TemplateLogic.java \
 			app/java/today/honkai/oronix/WaylandInputLogic.java \
 			app/test/I18nTest.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
