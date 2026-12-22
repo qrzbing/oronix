@@ -37,9 +37,6 @@ final class WaylandPointerController {
     private static final int EMU_PINCH = 5;
     private static final int CLASSIFICATION_MULTI_FINGER_SWIPE = 4; /* @hide in AOSP MotionEvent */
     private static final int AXIS_GESTURE_SWIPE_FINGER_COUNT = 53;  /* @hide in AOSP MotionEvent */
-    private static final int GESTURE_SWIPE = 1;
-    private static final int GESTURE_PINCH = 2;
-    private static final int CURSOR_GESTURE_PINCH = 1; /* WaylandServer.pointerGestureAtCursor contract */
     private static final int GESTURE_PHASE_BEGIN = 0;
     private static final int GESTURE_PHASE_UPDATE = 1;
     private static final int GESTURE_PHASE_END = 2;
@@ -284,23 +281,30 @@ final class WaylandPointerController {
         @Override
         public void onPinchBegin(long timeMs) {
             if (act.winId <= 0) return;
-            WaylandServer.pointerGestureAtCursor(act.winId, CURSOR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
+            WaylandServer.pointerGestureAtCursor(act.winId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
                 (int) timeMs, 2, 0f, 0f, 1.0f, 0f);
         }
 
         @Override
         public void onPinchUpdate(float dxLog, float dyLog, float scale, float rotationDeg, long timeMs) {
             if (act.winId <= 0) return;
-            WaylandServer.pointerGestureAtCursor(act.winId, CURSOR_GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+            WaylandServer.pointerGestureAtCursor(act.winId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_UPDATE,
                 (int) timeMs, 2, dxLog, dyLog, scale, rotationDeg);
         }
 
         @Override
         public void onPinchEnd(boolean cancelled, long timeMs) {
             if (act.winId <= 0) return;
-            WaylandServer.pointerGestureAtCursor(act.winId, CURSOR_GESTURE_PINCH,
+            WaylandServer.pointerGestureAtCursor(act.winId, WaylandServer.PTR_GESTURE_PINCH,
                 cancelled ? GESTURE_PHASE_CANCEL : GESTURE_PHASE_END,
                 (int) timeMs, 2, 0f, 0f, 1.0f, 0f);
+        }
+
+        @Override
+        public void onPinchWheelSteps(int discreteSteps, long timeMs) {
+            if (act.winId <= 0 || discreteSteps == 0) return;
+            WaylandServer.pointerCtrlWheelAtCursor(act.winId, (int) timeMs, discreteSteps);
+            act.updateFallbackCursorOverlay();
         }
     };
 
@@ -1127,14 +1131,14 @@ final class WaylandPointerController {
         if (tpGestureMode == TP_GESTURE_NONE) return;
         if (act.winId > 0) {
             if (tpGestureMode == TP_GESTURE_PINCH) {
-                WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH, GESTURE_PHASE_CANCEL,
+                WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_CANCEL,
                     t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
             } else if (tpGestureMode == TP_GESTURE_TWO_FINGER_SWIPE) {
                 if (tpScrollAxes != 0) {
                     WaylandServer.pointer(act.winId, tpGesturePopup, 3, t, 0f, 0f, AXIS_STOP | (tpScrollAxes << 2));
                 }
             } else if (tpGestureMode == TP_GESTURE_MULTI_FINGER_SWIPE) {
-                WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_SWIPE, GESTURE_PHASE_CANCEL,
+                WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_SWIPE, GESTURE_PHASE_CANCEL,
                     t, tpSwipeFingers, -1f, -1f, 0f, 0f, 0f, 0f);
             }
         }
@@ -1182,7 +1186,7 @@ final class WaylandPointerController {
         tpLastX = curX;
         tpLastY = curY;
         if (dxPx != 0f || dyPx != 0f) {
-            WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_SWIPE, GESTURE_PHASE_UPDATE,
+            WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_SWIPE, GESTURE_PHASE_UPDATE,
                 t, tpSwipeFingers, -1f, -1f, dxPx, dyPx, 0f, 0f);
         }
     }
@@ -1205,7 +1209,7 @@ final class WaylandPointerController {
                     tpGestureMode = TP_GESTURE_PINCH;
                     tpGesturePopup = popupId;
                     tpPinchScale = 1.0f;
-                    WaylandServer.pointerGesture(act.winId, popupId, GESTURE_PINCH, GESTURE_PHASE_BEGIN,
+                    WaylandServer.pointerGesture(act.winId, popupId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
                         t, 2, ev.getX(), ev.getY(), 0f, 0f, 1.0f, 0f);
                     return true;
                 case MotionEvent.ACTION_POINTER_DOWN:
@@ -1217,7 +1221,7 @@ final class WaylandPointerController {
                         tpGestureMode = TP_GESTURE_PINCH;
                         tpGesturePopup = popupId;
                         tpPinchScale = 1.0f;
-                        WaylandServer.pointerGesture(act.winId, popupId, GESTURE_PINCH, GESTURE_PHASE_BEGIN,
+                        WaylandServer.pointerGesture(act.winId, popupId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
                             t, 2, ev.getX(), ev.getY(), 0f, 0f, 1.0f, 0f);
                     }
                     int hist = ev.getHistorySize();
@@ -1225,14 +1229,14 @@ final class WaylandPointerController {
                         float sf = ev.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, 0, h);
                         if (Float.isFinite(sf) && sf > 0f) {
                             tpPinchScale = clampPinchScale(tpPinchScale * sf);
-                            WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+                            WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_UPDATE,
                                 (int) ev.getHistoricalEventTime(h), 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
                         }
                     }
                     float sf = ev.getAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR);
                     if (Float.isFinite(sf) && sf > 0f) {
                         tpPinchScale = clampPinchScale(tpPinchScale * sf);
-                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_UPDATE,
                             t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
                     }
                     return true;
@@ -1241,7 +1245,7 @@ final class WaylandPointerController {
                 case MotionEvent.ACTION_CANCEL:
                     if (tpGestureMode == TP_GESTURE_PINCH) {
                         boolean cancelled = action == MotionEvent.ACTION_CANCEL || isEventCanceled(ev);
-                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH,
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_PINCH,
                             cancelled ? GESTURE_PHASE_CANCEL : GESTURE_PHASE_END,
                             t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
                         tpGestureMode = TP_GESTURE_NONE;
@@ -1323,7 +1327,7 @@ final class WaylandPointerController {
                     tpSwipeFingers = fingers;
                     tpLastX = ev.getX();
                     tpLastY = ev.getY();
-                    WaylandServer.pointerGesture(act.winId, popupId, GESTURE_SWIPE, GESTURE_PHASE_BEGIN,
+                    WaylandServer.pointerGesture(act.winId, popupId, WaylandServer.PTR_GESTURE_SWIPE, GESTURE_PHASE_BEGIN,
                         t, fingers, tpLastX, tpLastY, 0f, 0f, 0f, 0f);
                     return true;
                 }
@@ -1340,7 +1344,7 @@ final class WaylandPointerController {
                         tpSwipeFingers = fingers;
                         tpLastX = ev.getX();
                         tpLastY = ev.getY();
-                        WaylandServer.pointerGesture(act.winId, popupId, GESTURE_SWIPE, GESTURE_PHASE_BEGIN,
+                        WaylandServer.pointerGesture(act.winId, popupId, WaylandServer.PTR_GESTURE_SWIPE, GESTURE_PHASE_BEGIN,
                             t, fingers, tpLastX, tpLastY, 0f, 0f, 0f, 0f);
                     }
                     int hist = ev.getHistorySize();
@@ -1360,7 +1364,7 @@ final class WaylandPointerController {
                 case MotionEvent.ACTION_CANCEL:
                     if (tpGestureMode == TP_GESTURE_MULTI_FINGER_SWIPE) {
                         boolean cancelled = action == MotionEvent.ACTION_CANCEL || isEventCanceled(ev);
-                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_SWIPE,
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_SWIPE,
                             cancelled ? GESTURE_PHASE_CANCEL : GESTURE_PHASE_END,
                             t, tpSwipeFingers, -1f, -1f, 0f, 0f, 0f, 0f);
                         tpGestureMode = TP_GESTURE_NONE;
@@ -1376,12 +1380,12 @@ final class WaylandPointerController {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 if (action == MotionEvent.ACTION_UP && !isEventCanceled(ev)) {
                     if (tpGestureMode == TP_GESTURE_PINCH) {
-                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH, GESTURE_PHASE_END,
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_END,
                             t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
                     } else if (tpGestureMode == TP_GESTURE_TWO_FINGER_SWIPE && tpScrollAxes != 0) {
                         WaylandServer.pointer(act.winId, tpGesturePopup, 3, t, 0f, 0f, AXIS_STOP | (tpScrollAxes << 2));
                     } else if (tpGestureMode == TP_GESTURE_MULTI_FINGER_SWIPE) {
-                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_SWIPE, GESTURE_PHASE_END,
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, WaylandServer.PTR_GESTURE_SWIPE, GESTURE_PHASE_END,
                             t, tpSwipeFingers, -1f, -1f, 0f, 0f, 0f, 0f);
                     }
                     tpGestureMode = TP_GESTURE_NONE;
@@ -1412,7 +1416,7 @@ final class WaylandPointerController {
             } else if (emuMode == EMU_SCROLL && emuScrollAxes != 0) {
                 WaylandServer.pointer(act.winId, emuPopup, 3, t, 0f, 0f, AXIS_STOP | (emuScrollAxes << 2));
             } else if (emuMode == EMU_PINCH) {
-                WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_CANCEL,
+                WaylandServer.pointerGesture(act.winId, emuPopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_CANCEL,
                     t, 2, -1f, -1f, 0f, 0f, emuPinchScale, 0f);
             }
         }
@@ -1499,7 +1503,7 @@ final class WaylandPointerController {
         if (emuMode == EMU_DRAG) {
             WaylandServer.pointer(act.winId, emuPopup, 2, t, emuLastX, emuLastY, BTN_LEFT);
         } else if (emuMode == EMU_PINCH) {
-            WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_END,
+            WaylandServer.pointerGesture(act.winId, emuPopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_END,
                 t, 2, -1f, -1f, 0f, 0f, emuPinchScale, 0f);
             emuCanPinch = false;
         }
@@ -1509,7 +1513,7 @@ final class WaylandPointerController {
             emuLastX = emuCentroid(false);
             emuLastY = emuCentroid(true);
             if (entering) WaylandServer.pointer(act.winId, emuPopup, 0, t, emuLastX, emuLastY, 0);
-            if (emuCount == 2 && WaylandServer.hasPointerGestures(act.winId)) {
+            if (emuCount == 2 && WaylandServer.hasPointerPinch(act.winId)) {
                 emuCanPinch = true;
                 emuPinchStartSpan = emuSpan();
                 emuPinchLastAngle = emuAngleDeg();
@@ -1577,9 +1581,9 @@ final class WaylandPointerController {
                     emuPinchLastAngle = angle;
                     emuLastX = cx;
                     emuLastY = cy;
-                    WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_BEGIN,
+                    WaylandServer.pointerGesture(act.winId, emuPopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
                         t, 2, cx, cy, 0f, 0f, 1.0f, 0f);
-                    WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+                    WaylandServer.pointerGesture(act.winId, emuPopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_UPDATE,
                         t, 2, -1f, -1f, dx, dy, emuPinchScale, drot);
                     return;
                 }
@@ -1597,7 +1601,7 @@ final class WaylandPointerController {
                 float angle = emuAngleDeg();
                 float drot = normalizeAngleDeg(angle - emuPinchLastAngle);
                 emuPinchLastAngle = angle;
-                WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+                WaylandServer.pointerGesture(act.winId, emuPopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_UPDATE,
                     t, 2, -1f, -1f, dx, dy, emuPinchScale, drot);
             }
         }
@@ -1618,7 +1622,7 @@ final class WaylandPointerController {
         int t = (int) timeMs;
         if (emuCount > 0) {
             if (emuMode == EMU_PINCH && emuCount < 2) {
-                WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_END,
+                WaylandServer.pointerGesture(act.winId, emuPopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_END,
                     t, 2, -1f, -1f, 0f, 0f, emuPinchScale, 0f);
                 emuMode = EMU_DONE;
                 emuCanPinch = false;
@@ -1644,7 +1648,7 @@ final class WaylandPointerController {
         } else if (emuMode == EMU_SCROLL && emuScrollAxes != 0) {
             WaylandServer.pointer(act.winId, emuPopup, 3, t, 0f, 0f, AXIS_STOP | (emuScrollAxes << 2));
         } else if (emuMode == EMU_PINCH) {
-            WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_END,
+            WaylandServer.pointerGesture(act.winId, emuPopup, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_END,
                 t, 2, -1f, -1f, 0f, 0f, emuPinchScale, 0f);
         }
         emuActive = false;
@@ -1673,7 +1677,10 @@ final class WaylandPointerController {
                 tapDownTime = timeMs;
                 tapWasPopupOpen = act.popups.hasPopups();
                 tapDownImeSeq = act.ime.getImeSeq();
-                trackpad.setPinchSupported(act.winId > 0 && WaylandServer.hasPointerGestures(act.winId));
+                trackpad.setTwoFingerOnly(false);
+                trackpad.setPinchMode(act.winId > 0 && WaylandServer.hasPointerPinch(act.winId)
+                    ? TrackpadLogic.PINCH_MODE_NATIVE
+                    : TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK);
             }
             trackpad.onFingerDown(pid, toScreenRawX(x), toScreenRawY(y), timeMs, railLogic.isMmbActive());
             return;

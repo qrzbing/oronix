@@ -25,6 +25,9 @@ final class WaylandServer {
     static final int MODAL_EXPLICIT_TRUE = 2;
     static final int WIN_FLAG_UNMAXIMIZED = 1;
     static final int WIN_FLAG_EXTERNAL_VSYNC = 2;
+    static final int PTR_GESTURE_SWIPE = 1;
+    static final int PTR_GESTURE_PINCH = 2;
+    static final int PTR_GESTURE_HOLD = 3;
 
     interface WindowListener {
         void onWindowOpened(int winId, String title, String appId, String instanceId);
@@ -464,6 +467,10 @@ final class WaylandServer {
         return started && winId > 0 && nativeHasPointerGestures(winId);
     }
 
+    static boolean hasPointerPinch(int winId) {
+        return started && winId > 0 && nativeHasPointerPinch(winId);
+    }
+
     static void pointerGesture(int winId, int popupId, int kind, int phase, int timeMs, int fingers,
                                float x, float y, float dx, float dy, float scale, float rotation) {
         if (!started || winId <= 0) return;
@@ -491,6 +498,12 @@ final class WaylandServer {
 
     static void pointerAxisAtCursor(int winId, int timeMs, float vAxisLog, float hAxisLog, int axisFlags) {
         if (started && winId > 0) nativePointerAxisAtCursor(winId, timeMs, vAxisLog, hAxisLog, axisFlags);
+    }
+
+    static void pointerCtrlWheelAtCursor(int winId, int timeMs, int discreteSteps) {
+        if (!started || winId <= 0 || discreteSteps == 0) return;
+        WaylandWindowRegistry.markInteracted(winId);
+        nativePointerCtrlWheelAtCursor(winId, timeMs, discreteSteps);
     }
 
     static void pointerGestureAtCursor(int winId, int kind, int phase, int timeMs, int fingers,
@@ -752,6 +765,7 @@ final class WaylandServer {
     private static native void nativePointerUnlock(int winId);
     private static native boolean nativeHasActivePointerConstraint(int winId);
     private static native boolean nativeHasPointerGestures(int winId);
+    private static native boolean nativeHasPointerPinch(int winId);
     private static native void nativePointerGesture(
         int winId, int popupId, int kind, int phase, int timeMs, int fingers,
         float x, float y, float dx, float dy, float scale, float rotation);
@@ -760,6 +774,7 @@ final class WaylandServer {
     private static native void nativePointerMoveDelta(int winId, int timeMs, float dxLog, float dyLog);
     private static native void nativePointerButtonAtCursor(int winId, int timeMs, int button, boolean down);
     private static native void nativePointerAxisAtCursor(int winId, int timeMs, float vAxisLog, float hAxisLog, int axisFlags);
+    private static native void nativePointerCtrlWheelAtCursor(int winId, int timeMs, int discreteSteps);
     private static native void nativePointerGestureAtCursor(
         int winId, int kind, int phase, int timeMs, int fingers,
         float dxLog, float dyLog, float scale, float rotation);
