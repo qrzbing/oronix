@@ -16,11 +16,73 @@ void dispatch_srv_obj(int cidx, struct wl_client *c, uint32_t oid, uint16_t op, 
     }
     if (so && so->type == OBJ_TABLET_TOOL) {
         if (op == 0) { /* zwp_tablet_tool_v2.set_cursor(serial, surface?, hx, hy) */
-            (void)rd_u32(r); (void)rd_u32(r); (void)rd_i32(r); (void)rd_i32(r);
+            uint32_t serial = rd_u32(r);
+            uint32_t sid = rd_u32(r);
+            int32_t hx = rd_i32(r);
+            int32_t hy = rd_i32(r);
+            if (!r->ok) return;
+            struct wl_surf *s = NULL;
+            if (sid != 0) {
+                struct wl_obj *surf_o = obj_get(c, sid);
+                if (!surf_o || surf_o->type != OBJ_SURFACE || !surf_o->ptr) {
+                    send_error(c, 1, 0, "invalid cursor surface");
+                    return;
+                }
+                s = (struct wl_surf *)surf_o->ptr;
+                if (s->has_role && !s->is_cursor) {
+                    send_error(c, oid, 0, "surface already has role");
+                    return;
+                }
+            }
+            struct wl_tablet_tool *t = so->tool;
+            if (!t || !t->focused_surf || t->prox_in_serial == 0 || serial != t->prox_in_serial) {
+                return;
+            }
+            if (sid == 0) {
+                uint32_t old_csid = t->cursor_surf_id;
+                t->cursor_surf_id = 0;
+                t->cursor_hx = 0;
+                t->cursor_hy = 0;
+                t->cursor_mode = WL_CURSOR_HIDDEN;
+                if (old_csid) cursor_release_surf_dmabuf_if_unused(c, old_csid);
+                cursor_on_client_change(c, 1);
+            } else {
+                s->is_cursor = 1;
+                s->has_role = 1;
+                if (!s->cursor_output_entered) {
+                    s->cursor_output_entered = 1;
+                    for (uint32_t i = 1; i < c->objs_hi; i++) {
+                        if (c->objs[i].type == OBJ_OUTPUT) {
+                            wl_send_raw(c, s->id, 0, &i, 4, -1); /* wl_surface.enter */
+                        }
+                    }
+                }
+                int same_surf = (t->cursor_mode == WL_CURSOR_CUSTOM && t->cursor_surf_id == sid);
+                int hs_changed = (t->cursor_hx != hx || t->cursor_hy != hy);
+                uint32_t old_csid = (!same_surf) ? t->cursor_surf_id : 0;
+                t->cursor_surf_id = sid;
+                t->cursor_hx = hx;
+                t->cursor_hy = hy;
+                t->cursor_mode = WL_CURSOR_CUSTOM;
+                send_frac_scale(c, s);
+                if (old_csid) cursor_release_surf_dmabuf_if_unused(c, old_csid);
+                if (same_surf) {
+                    if (hs_changed) cursor_on_client_change(c, 0);
+                } else {
+                    cursor_on_client_change(c, 1);
+                }
+                if (s->committed_frame_cb) {
+                    int vwid = cursor_find_vsync_win_id(c);
+                    if (vwid > 0) win_request_vsync_locked(find_win(vwid));
+                }
+            }
         } else if (op == 1) { /* zwp_tablet_tool_v2.destroy */
+            uint32_t old_csid = so->tool ? so->tool->cursor_surf_id : 0;
             free(so->tool);
             so->tool = NULL;
             so->id = 0;
+            if (old_csid) cursor_release_surf_dmabuf_if_unused(c, old_csid);
+            cursor_on_tablet_tool_gone(c, oid);
         }
         return;
     }
