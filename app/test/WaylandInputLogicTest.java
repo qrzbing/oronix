@@ -692,6 +692,142 @@ public final class WaylandInputLogicTest {
             "clearStylusHover is a no-op while isStylusDown() is true");
     }
 
+    private static void testForceCancelSingleTouchOnHover() {
+        WaylandInputLogic logic = new WaylandInputLogic();
+        RecordingSink sink = new RecordingSink();
+
+        /* 1. Resting single palm aged 500ms (>= HOVER_CANCEL_PALM_WINDOW_MS) is canceled & suppressed
+         *    when forceCancelSingleTouch=true on ACTION_HOVER_ENTER; after HOVER_EXIT, a subsequent
+         *    2-finger gesture succeeds with exactly 2 active guest touches even while the palm stays down. */
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_DOWN, 1000L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 500f, 500f, false, false, false);
+        check(logic.activeGuestTouchCount() == 1 && logic.isActiveGuestTouch(0), "resting palm active at t=1000");
+
+        sink.clear();
+        boolean handled = logic.onStylusGenericMotion(0, WaylandInputLogic.ACTION_HOVER_ENTER, 1500L, 1,
+            new int[]{ 9 }, new int[]{ WaylandInputLogic.TOOL_TYPE_STYLUS },
+            new float[]{ 200f }, new float[]{ 200f }, true, false, true, sink);
+        check(handled, "forceCancelSingleTouch hover enter handled");
+        check(sink.events.equals(List.of("TC:0", "SH:0->0:idx=0:tk=0:200,200")),
+            "forceCancelSingleTouch cancels 500ms resting single touch on hover enter");
+        check(logic.activeGuestTouchCount() == 0 && logic.isSuppressed(0),
+            "500ms resting palm moved to suppressedPointerIds");
+
+        logic.onStylusGenericMotion(0, WaylandInputLogic.ACTION_HOVER_EXIT, 1550L, 1,
+            new int[]{ 9 }, new int[]{ WaylandInputLogic.TOOL_TYPE_STYLUS },
+            new float[]{ 200f }, new float[]{ 200f }, true, false, true, sink);
+        check(!logic.isStylusHovering(), "hover exited");
+
+        /* Suppressed palm pid=0 remains down while 2 fingers (pid=1, pid=2) join for a pinch (during cooldown) */
+        sink.clear();
+        logic.onTouchEvent(0, WaylandInputLogic.ACTION_POINTER_DOWN, 1, 1600L, 2,
+            new int[]{ 0, 1 },
+            new int[]{ WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER },
+            new float[]{ 502f, 100f }, new float[]{ 502f, 100f },
+            false, false, false, sink);
+        check(sink.events.isEmpty() && logic.hasCooldownHeldTouch() && logic.activeGuestTouchCount() == 0,
+            "1st pinch finger held during cooldown while palm pid=0 stays suppressed");
+
+        logic.onTouchEvent(0, WaylandInputLogic.ACTION_POINTER_DOWN, 2, 1615L, 3,
+            new int[]{ 0, 1, 2 },
+            new int[]{ WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER },
+            new float[]{ 504f, 105f, 300f }, new float[]{ 504f, 105f, 300f },
+            false, false, false, sink);
+        check(sink.events.equals(List.of("TD:0:1:105,105", "TD:0:2:300,300", "TF:0")),
+            "2-finger gesture breaks cooldown cleanly with only pid=1 and pid=2");
+        check(logic.activeGuestTouchCount() == 2 && !logic.isActiveGuestTouch(0)
+            && logic.isActiveGuestTouch(1) && logic.isActiveGuestTouch(2) && logic.isSuppressed(0),
+            "exactly 2 active guest touches (never 3) while palm pid=0 remains suppressed");
+
+        sink.clear();
+        logic.onTouchEvent(0, WaylandInputLogic.ACTION_MOVE, 0, 1630L, 3,
+            new int[]{ 0, 1, 2 },
+            new int[]{ WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER },
+            new float[]{ 510f, 95f, 315f }, new float[]{ 510f, 95f, 315f },
+            false, false, false, sink);
+        check(sink.events.equals(List.of("TM:0:1:95,95", "TM:0:2:315,315", "TF:0")),
+            "move emits only the 2 pinch fingers and ignores suppressed palm pid=0");
+
+        sink.clear();
+        logic.onTouchEvent(0, WaylandInputLogic.ACTION_POINTER_UP, 2, 1645L, 3,
+            new int[]{ 0, 1, 2 },
+            new int[]{ WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER },
+            new float[]{ 510f, 95f, 315f }, new float[]{ 510f, 95f, 315f },
+            false, false, false, sink);
+        logic.onTouchEvent(0, WaylandInputLogic.ACTION_POINTER_UP, 1, 1655L, 2,
+            new int[]{ 0, 1 },
+            new int[]{ WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER },
+            new float[]{ 510f, 95f }, new float[]{ 510f, 95f },
+            false, false, false, sink);
+        check(sink.events.equals(List.of("TU:0:2", "TF:0", "TU:0:1", "TF:0")),
+            "2-finger gesture lifts cleanly");
+        check(logic.activeGuestTouchCount() == 0 && logic.isSuppressed(0),
+            "palm pid=0 still suppressed after 2-finger gesture lifts");
+
+        /* Suppressed palm finally lifts -> silent and cleared */
+        sink.clear();
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_UP, 1700L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 510f, 510f, false, false, false);
+        check(sink.events.isEmpty() && !logic.isSuppressed(0), "suppressed palm lift emits nothing");
+
+        /* 2. forceCancelSingleTouch=true STILL preserves an active 2-finger gesture during hover */
+        sink.clear();
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_DOWN, 2500L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 100f, 100f, false, false, false);
+        logic.onTouchEvent(0, WaylandInputLogic.ACTION_POINTER_DOWN, 1, 2520L, 2,
+            new int[]{ 0, 1 },
+            new int[]{ WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER },
+            new float[]{ 100f, 300f }, new float[]{ 100f, 300f },
+            false, false, false, sink);
+        check(logic.activeGuestTouchCount() == 2, "2-finger gesture active before hover");
+
+        sink.clear();
+        logic.onStylusGenericMotion(0, WaylandInputLogic.ACTION_HOVER_ENTER, 3020L, 1,
+            new int[]{ 9 }, new int[]{ WaylandInputLogic.TOOL_TYPE_STYLUS },
+            new float[]{ 200f }, new float[]{ 200f }, true, false, true, sink);
+        check(sink.events.equals(List.of("SH:0->0:idx=0:tk=0:200,200")),
+            "forceCancelSingleTouch=true preserves active 2-finger gesture on hover enter");
+        check(logic.activeGuestTouchCount() == 2, "2-finger gesture count stays 2");
+
+        logic.onTouchEvent(0, WaylandInputLogic.ACTION_POINTER_UP, 1, 3040L, 2,
+            new int[]{ 0, 1 },
+            new int[]{ WaylandInputLogic.TOOL_TYPE_FINGER, WaylandInputLogic.TOOL_TYPE_FINGER },
+            new float[]{ 100f, 300f }, new float[]{ 100f, 300f },
+            false, false, false, sink);
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_UP, 3050L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 100f, 100f, false, false, false);
+        logic.onStylusGenericMotion(0, WaylandInputLogic.ACTION_HOVER_EXIT, 3060L, 1,
+            new int[]{ 9 }, new int[]{ WaylandInputLogic.TOOL_TYPE_STYLUS },
+            new float[]{ 200f }, new float[]{ 200f }, true, false, true, sink);
+
+        /* 3. Default 11-arg overload (forceCancelSingleTouch=false) preserves 250ms window */
+        sink.clear();
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_DOWN, 4000L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 120f, 120f, false, false, false);
+        sink.clear();
+        sendHover(logic, sink, 0, WaylandInputLogic.ACTION_HOVER_ENTER, 4500L, 9,
+            WaylandInputLogic.TOOL_TYPE_STYLUS, 200f, 200f, false);
+        check(sink.events.equals(List.of("SH:0->0:idx=0:tk=0:200,200")),
+            "default overload preserves single touch aged 500ms (>=250ms)");
+        check(logic.activeGuestTouchCount() == 1 && !logic.isSuppressed(0),
+            "default overload keeps 500ms single touch active");
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_UP, 4520L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 120f, 120f, false, false, false);
+        sendHover(logic, sink, 0, WaylandInputLogic.ACTION_HOVER_EXIT, 4530L, 9,
+            WaylandInputLogic.TOOL_TYPE_STYLUS, 200f, 200f, false);
+
+        sink.clear();
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_DOWN, 5000L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 120f, 120f, false, false, false);
+        sink.clear();
+        sendHover(logic, sink, 0, WaylandInputLogic.ACTION_HOVER_ENTER, 5100L, 9,
+            WaylandInputLogic.TOOL_TYPE_STYLUS, 200f, 200f, false);
+        check(sink.events.equals(List.of("TC:0", "SH:0->0:idx=0:tk=0:200,200")),
+            "default overload still cancels single touch aged 100ms (<250ms)");
+        check(logic.activeGuestTouchCount() == 0 && logic.isSuppressed(0),
+            "default overload suppresses <250ms single touch");
+    }
+
     public static void main(String[] args) {
         testNormalZeroLatencyFinger();
         testPalmFirstThenStylusJoins();
@@ -703,6 +839,7 @@ public final class WaylandInputLogicTest {
         testCrossPopupAndLetterboxAndHoverTransition();
         testLockedStylusToolKindAndLifecycleReset();
         testClearStylusHover();
+        testForceCancelSingleTouchOnHover();
         System.out.println("WaylandInputLogicTest: " + passed + " checks passed");
     }
 }

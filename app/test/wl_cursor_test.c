@@ -1651,6 +1651,20 @@ static void test_suite9_ctrl_wheel_at_cursor(void) {
     Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(&g_mock_env, g_cls, tc.win_id);
     send_req(0, 300, 0, NULL);
 
+    /* 9g2. Non-finite / overflow values passed to nativePointerAxisAtCursor are safely ignored */
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 545, INFINITY, 0.0f, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 546, -INFINITY, 0.0f, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 547, 0.0f, INFINITY, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 548, 0.0f, -INFINITY, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 549, NAN, 0.0f, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 550, 0.0f, NAN, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 551, 1e7f, 0.0f, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 552, 0.0f, -1e7f, 1);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 0);
+
     /* 9h. wl_seat v4 client omits v5 axis_source, axis_discrete & frame */
     {
         int sv[2];

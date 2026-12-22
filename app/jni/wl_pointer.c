@@ -114,11 +114,13 @@ void ensure_pointer_at_locked(struct wl_client *c, uint32_t target, uint32_t tim
     if (!c || !c->in_use || c->dead || !target) return;
     if (c->focused_ptr_surf != target) {
         ensure_pointer_enter(c, target, fx, fy);
+        c->ptr_view_valid = 0;
         send_pointer_frame(c);
     } else if (!c->ptr_pos_valid || c->ptr_fx != fx || c->ptr_fy != fy) {
         c->ptr_fx = fx;
         c->ptr_fy = fy;
         c->ptr_pos_valid = 1;
+        c->ptr_view_valid = 0;
         for (uint32_t i = 1; i < c->objs_hi; i++) {
             if (c->objs[i].type != OBJ_POINTER) continue;
             struct msg_buf m = {.n = 0};

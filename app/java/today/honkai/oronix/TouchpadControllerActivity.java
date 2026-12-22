@@ -508,6 +508,7 @@ public final class TouchpadControllerActivity extends Activity
         public void onScroll(float vDeltaLog, float hDeltaLog, long timeMs) {
             if (activeWinId <= 0) return;
             WaylandServer.pointerAxisAtCursor(activeWinId, (int) timeMs, vDeltaLog, hDeltaLog, AXIS_FINGER);
+            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
 
         @Override
@@ -521,6 +522,7 @@ public final class TouchpadControllerActivity extends Activity
             if (activeWinId <= 0) return;
             WaylandServer.pointerGestureAtCursor(activeWinId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
                 (int) timeMs, 2, 0f, 0f, 1.0f, 0f);
+            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
 
         @Override

@@ -1549,7 +1549,9 @@ Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(JNIEnv *env, jc
                 if (c->focused_ptr_surf) {
                     dispatch_pointer_locked(win, 0, 3, (uint32_t)timeMs, vAxisLog, hAxisLog, (int)axisFlags);
                 }
-            } else if ((vAxisLog == vAxisLog && hAxisLog == hAxisLog) &&
+            } else if (vAxisLog == vAxisLog && hAxisLog == hAxisLog &&
+                       vAxisLog > -1e6f && vAxisLog < 1e6f &&
+                       hAxisLog > -1e6f && hAxisLog < 1e6f &&
                        ((int32_t)(vAxisLog * 256.0) != 0 || (int32_t)(hAxisLog * 256.0) != 0)) {
                 cursor_ensure_pos_locked(win);
                 if (g_cursor.enabled && g_cursor.win_id == winId &&

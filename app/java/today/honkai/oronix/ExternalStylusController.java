@@ -723,8 +723,10 @@ final class ExternalStylusController {
         MotionEvent prev = activeMotionEvent;
         activeMotionEvent = ev;
         try {
+            boolean forceCancelSingle = isPenOnly() || !host.isTrackpadGestureEngaged();
             return logic.onStylusGenericMotion(0, ev.getActionMasked(), ev.getEventTime(),
-                n, tmpPids, tmpTools, tmpXs, tmpYs, fromStylus, stylusEraserToggle, inputSink);
+                n, tmpPids, tmpTools, tmpXs, tmpYs, fromStylus, stylusEraserToggle,
+                forceCancelSingle, inputSink);
         } finally {
             activeMotionEvent = prev;
         }

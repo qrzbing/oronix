@@ -270,6 +270,7 @@ final class WaylandPointerController {
         public void onScroll(float vDeltaLog, float hDeltaLog, long timeMs) {
             if (act.winId <= 0) return;
             WaylandServer.pointerAxisAtCursor(act.winId, (int) timeMs, vDeltaLog, hDeltaLog, AXIS_FINGER);
+            act.updateFallbackCursorOverlay();
         }
 
         @Override
@@ -283,6 +284,7 @@ final class WaylandPointerController {
             if (act.winId <= 0) return;
             WaylandServer.pointerGestureAtCursor(act.winId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
                 (int) timeMs, 2, 0f, 0f, 1.0f, 0f);
+            act.updateFallbackCursorOverlay();
         }
 
         @Override
