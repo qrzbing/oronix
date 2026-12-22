@@ -67,6 +67,8 @@
             <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
             <fontconfig>
               <dir>/usr/share/fonts/android</dir>
+              <dir>~/.nix-profile/share/fonts</dir>
+              <dir>~/.local/state/oronix/runtime/share/fonts</dir>
               <dir>/root/.nix-profile/share/fonts</dir>
               <dir>/root/.local/state/oronix/runtime/share/fonts</dir>
               <dir>/usr/share/fonts</dir>

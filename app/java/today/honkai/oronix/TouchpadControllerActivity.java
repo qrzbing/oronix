@@ -102,6 +102,7 @@ public final class TouchpadControllerActivity extends Activity
 
     private final class DimWakeLinearLayout extends LinearLayout {
         private boolean wakingTap = false;
+        private boolean swallowingInvalid = false;
 
         DimWakeLinearLayout(Context ctx) {
             super(ctx);
@@ -109,24 +110,45 @@ public final class TouchpadControllerActivity extends Activity
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent ev) {
-            if (!oledDimmed) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_CANCEL) {
                 wakingTap = false;
+                swallowingInvalid = false;
+                return oledDimmed;
+            }
+            if (!oledDimmed) {
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+                    wakingTap = false;
+                    swallowingInvalid = false;
+                }
                 return false;
             }
-            int action = ev.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                wakingTap = true;
+                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) {
+                    swallowingInvalid = true;
+                    wakingTap = false;
+                } else {
+                    swallowingInvalid = false;
+                    wakingTap = true;
+                }
             }
             return true;
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
-            if (!oledDimmed && !wakingTap) return false;
             int action = ev.getActionMasked();
+            if (swallowingInvalid) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    swallowingInvalid = false;
+                }
+                return true;
+            }
+            if (!oledDimmed && !wakingTap) return false;
             if (action == MotionEvent.ACTION_UP) {
+                boolean shouldWake = wakingTap && oledDimmed && !isCanceledEvent(ev);
                 wakingTap = false;
-                if (oledDimmed) {
+                if (shouldWake) {
                     oledDimmed = false;
                     applyOledDimState();
                 }
@@ -167,8 +189,13 @@ public final class TouchpadControllerActivity extends Activity
                 wakingTap = false;
                 return false;
             }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                swallowingInvalid = false;
+                wakingTap = false;
+                return oledDimmed;
+            }
             if (swallowingInvalid) {
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (action == MotionEvent.ACTION_UP) {
                     swallowingInvalid = false;
                 }
                 return true;
@@ -187,8 +214,9 @@ public final class TouchpadControllerActivity extends Activity
             }
             if (oledDimmed || wakingTap) {
                 if (action == MotionEvent.ACTION_UP) {
+                    boolean shouldWake = wakingTap && oledDimmed && !isCanceledEvent(ev);
                     wakingTap = false;
-                    if (oledDimmed && !isCanceledEvent(ev)) {
+                    if (shouldWake) {
                         oledDimmed = false;
                         applyOledDimState();
                     }
@@ -260,7 +288,9 @@ public final class TouchpadControllerActivity extends Activity
     private ImageButton kbdBtn;
     private TextView exitBtn;
 
-    private LinearLayout modBarWrap;
+    private DimWakeLinearLayout modBarWrap;
+    private LinearLayout modBar;
+    private View modBarDivider;
     private TextView unlockBtn;
     private final TextView[] slotBtns = new TextView[ModifierRailLogic.SLOT_COUNT];
     private final boolean[] slotTouchDown = new boolean[ModifierRailLogic.SLOT_COUNT];
@@ -1076,14 +1106,13 @@ public final class TouchpadControllerActivity extends Activity
         exitBtn = buildTopPill(I18n.t(S.ext_exit_phone), 0xFF28171B, 0xFF7F1D1D, 0xFFFCA5A5);
         exitBtn.setOnClickListener(v -> ExternalDisplayController.getInstance().stopProjection(true));
         topBar.addView(exitBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
-        syncTopBarDensity();
 
         root.addView(topBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(makeHairline());
 
         /* --- 2. Horizontal Modifier & MMB Bar --- */
-        modBarWrap = new LinearLayout(this);
+        modBarWrap = new DimWakeLinearLayout(this);
         modBarWrap.setOrientation(LinearLayout.VERTICAL);
         modBarWrap.setBackgroundColor(COLOR_BG_OLED);
         modBarWrap.setMotionEventSplittingEnabled(true);
@@ -1097,7 +1126,7 @@ public final class TouchpadControllerActivity extends Activity
         modScroll.setFocusableInTouchMode(false);
         modScroll.setMotionEventSplittingEnabled(true);
 
-        LinearLayout modBar = new LinearLayout(this);
+        modBar = new LinearLayout(this);
         modBar.setOrientation(LinearLayout.HORIZONTAL);
         modBar.setGravity(Gravity.CENTER_VERTICAL);
         modBar.setPadding(dp(8), dp(5), dp(8), dp(5));
@@ -1131,13 +1160,13 @@ public final class TouchpadControllerActivity extends Activity
             modBar.addView(btn, blp);
         }
 
-        View div = new View(this);
-        div.setBackgroundColor(0x33FFFFFF);
-        div.setFocusable(false);
+        modBarDivider = new View(this);
+        modBarDivider.setBackgroundColor(0x33FFFFFF);
+        modBarDivider.setFocusable(false);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(1), dp(20));
         dlp.setMarginStart(dp(2));
         dlp.setMarginEnd(dp(7));
-        modBar.addView(div, dlp);
+        modBar.addView(modBarDivider, dlp);
 
         escBtn = buildModButton(I18n.t(S.wl_rail_esc));
         escBtn.setOnTouchListener((v, ev) -> handleEscTouch(ev));
@@ -1164,6 +1193,7 @@ public final class TouchpadControllerActivity extends Activity
         modBarWrap.addView(makeHairline());
         root.addView(modBarWrap, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        syncTopBarDensity();
 
         /* --- 3. Full-Bleed Black Trackpad Surface + Empty State Overlay --- */
         FrameLayout trackpadFrame = new FrameLayout(this);
@@ -2558,13 +2588,18 @@ public final class TouchpadControllerActivity extends Activity
 
     private void syncTopBarDensity() {
         if (topBar == null) return;
+        boolean compactLand = isLandscape;
         boolean narrow = !isLandscape && getResources().getConfiguration().screenWidthDp < 400;
-        topBar.setPadding(dp(narrow ? 6 : 10), dp(4), dp(narrow ? 6 : 8), dp(4));
+        topBar.setMinimumHeight(dp(compactLand ? 36 : 44));
+        int topPadV = dp(compactLand ? 2 : 4);
+        topBar.setPadding(dp(narrow ? 6 : 10), topPadV, dp(narrow ? 6 : 8), topPadV);
 
-        int iconSize = dp(narrow ? 30 : 34);
-        int iconPad = dp(narrow ? 6 : 8);
+        int iconSize = dp((narrow || compactLand) ? 30 : 34);
+        int iconPad = dp((narrow || compactLand) ? 6 : 8);
         int gap = dp(narrow ? 3 : 4);
         int pillPadH = dp(narrow ? 7 : 10);
+        int pillPadV = dp(compactLand ? 2 : 4);
+        int pillHeight = dp(compactLand ? 28 : 30);
 
         if (topBar.getChildCount() > 0) {
             View info = topBar.getChildAt(0);
@@ -2590,14 +2625,37 @@ public final class TouchpadControllerActivity extends Activity
         TextView[] pills = { capturePill, tabletPill, exitBtn };
         for (TextView pill : pills) {
             if (pill == null) continue;
-            pill.setPadding(pillPadH, dp(4), pillPadH, dp(4));
-            if (pill != exitBtn) {
-                ViewGroup.LayoutParams lp = pill.getLayoutParams();
-                if (lp instanceof LinearLayout.LayoutParams) {
-                    ((LinearLayout.LayoutParams) lp).setMarginEnd(gap);
-                    pill.setLayoutParams(lp);
-                }
+            pill.setPadding(pillPadH, pillPadV, pillPadH, pillPadV);
+            ViewGroup.LayoutParams lp = pill.getLayoutParams();
+            if (lp instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+                llp.height = pillHeight;
+                if (pill != exitBtn) llp.setMarginEnd(gap);
+                pill.setLayoutParams(llp);
             }
+        }
+
+        if (modBar != null) {
+            int modPadV = dp(compactLand ? 2 : 5);
+            modBar.setPadding(dp(8), modPadV, dp(8), modPadV);
+            int modBtnH = dp(compactLand ? 28 : 34);
+            TextView[] modBtns = { unlockBtn, escBtn, undoBtn, redoBtn };
+            for (TextView btn : modBtns) {
+                setViewHeight(btn, modBtnH);
+            }
+            for (int slot : BAR_SLOT_ORDER) {
+                setViewHeight(slotBtns[slot], modBtnH);
+            }
+            setViewHeight(modBarDivider, dp(compactLand ? 16 : 20));
+        }
+    }
+
+    private static void setViewHeight(View v, int heightPx) {
+        if (v == null) return;
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp != null && lp.height != heightPx) {
+            lp.height = heightPx;
+            v.setLayoutParams(lp);
         }
     }
 

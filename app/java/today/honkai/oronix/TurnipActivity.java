@@ -223,17 +223,20 @@ public final class TurnipActivity extends Activity {
             : (inst != null
                 ? I18n.t(S.turnip_sub_guest_inst, inst.name)
                 : I18n.t(S.turnip_sub_guest_shared));
+        boolean nonAdreno = TurnipLogic.isDetectedNonAdrenoGpu(isArm64, gpuRenderer, recommendedVariant);
         if (isArm64) {
             String hw = !gpuRenderer.isEmpty() ? gpuRenderer : GpuDeviceProbe.deviceSocModel();
             if (!recommendedVariant.isEmpty() && !hw.isEmpty()) {
                 subtitle += "\n" + I18n.t(S.turnip_device_rec, hw, recommendedVariant);
-            } else if (!gpuRenderer.isEmpty() && !gpuRenderer.toLowerCase(Locale.US).contains("adreno")) {
-                subtitle += "\n" + I18n.t(S.turnip_device_non_adreno, gpuRenderer);
             }
         }
         TextView sub = UiKit.text(this, subtitle, 13.5f, p.textSecondary, UiKit.SANS);
         sub.setPadding(dp(2), 0, 0, dp(8));
         col.addView(sub);
+
+        if (nonAdreno) {
+            addNonAdrenoNoticeCard();
+        }
 
         if (!releases.isEmpty() && !variantInitialized) {
             variantInitialized = true;
@@ -738,6 +741,11 @@ public final class TurnipActivity extends Activity {
         File guestFile = Distro.sharedTurnipFile(this);
         boolean hostInstalled = hostFile.isFile() && !Distro.isSymlink(hostFile) && hostFile.length() > 0;
         boolean guestInstalled = guestFile.isFile() && !Distro.isSymlink(guestFile) && guestFile.length() > 0;
+        boolean explicitVariantChoice = userPickedVariant && !selectedVariant.isEmpty();
+        if (!TurnipLogic.shouldOfferDualSetup(
+                isArm64, recommendedVariant, hostInstalled, guestInstalled, explicitVariantChoice)) {
+            return null;
+        }
         Distro.TurnipMeta hostMeta = hostInstalled
             ? Distro.getTurnipMeta(this, hostFile, Distro.turnipSlot(true, null)) : null;
         Distro.TurnipMeta guestMeta = guestInstalled
@@ -780,6 +788,17 @@ public final class TurnipActivity extends Activity {
         if (action == TurnipLogic.DualInstallAction.UPDATE_BOTH) return I18n.t(S.turnip_dual_confirm_title_update);
         if (action == TurnipLogic.DualInstallAction.ALIGN_PAIR) return I18n.t(S.turnip_dual_confirm_title_align);
         return I18n.t(S.turnip_dual_confirm_title_install);
+    }
+
+    private void addNonAdrenoNoticeCard() {
+        TextView notice = UiKit.text(this, I18n.t(S.turnip_device_non_adreno, gpuRenderer),
+            13f, p.danger, UiKit.SANS_MED);
+        notice.setBackground(UiKit.roundRect(this, p.dangerSoft, 14f));
+        notice.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.topMargin = dp(4);
+        lp.bottomMargin = dp(6);
+        col.addView(notice, lp);
     }
 
     private void addDualSetupCard() {
@@ -832,7 +851,8 @@ public final class TurnipActivity extends Activity {
     }
 
     private void maybeTriggerAutoDual() {
-        if (!autoDual || autoDualShown || !isArm64 || instanceId != null || loading || activeOpCancel != null) {
+        if (!autoDual || autoDualShown || instanceId != null || loading || activeOpCancel != null
+                || !TurnipLogic.shouldAutoTriggerDualSetup(isArm64, recommendedVariant)) {
             return;
         }
         DualState ds = computeDualState();

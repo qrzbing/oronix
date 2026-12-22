@@ -927,6 +927,40 @@ final class TurnipLogic {
         return null;
     }
 
+    /**
+     * Returns whether the prominent one-tap dual setup card should be offered.
+     * On arm64 devices with no recommended Turnip variant (e.g. Mali / Immortalis / Xclipse /
+     * PowerVR / Maleoon / unknown GPUs), suppress the card unless a Turnip driver is already
+     * installed or the user explicitly picked a variant chip.
+     */
+    static boolean shouldOfferDualSetup(boolean isArm64, String recommendedVariant,
+                                        boolean hostInstalled, boolean guestInstalled,
+                                        boolean userPickedVariant) {
+        if (!isArm64) return false;
+        if (recommendedVariant != null && !recommendedVariant.trim().isEmpty()) return true;
+        return hostInstalled || guestInstalled || userPickedVariant;
+    }
+
+    /**
+     * Returns whether an auto-dual launch intent should auto-open the dual-install confirmation.
+     * Requires a recognized arm64 Adreno recommended variant so non-Adreno devices never
+     * auto-prompt into an incompatible install.
+     */
+    static boolean shouldAutoTriggerDualSetup(boolean isArm64, String recommendedVariant) {
+        return isArm64 && recommendedVariant != null && !recommendedVariant.trim().isEmpty();
+    }
+
+    /**
+     * Returns true when a probed GPU renderer string identifies a non-Adreno GPU on arm64 and no
+     * Turnip variant is recommended.
+     */
+    static boolean isDetectedNonAdrenoGpu(boolean isArm64, String gpuRenderer, String recommendedVariant) {
+        if (!isArm64) return false;
+        if (recommendedVariant != null && !recommendedVariant.trim().isEmpty()) return false;
+        if (gpuRenderer == null || gpuRenderer.trim().isEmpty()) return false;
+        return !gpuRenderer.toLowerCase(Locale.US).contains("adreno");
+    }
+
     static DualInstallAction classifyDualInstallAction(boolean hostInstalled, String hostRepo,
                                                        String hostTag, String hostVariant,
                                                        boolean guestInstalled, String guestRepo,

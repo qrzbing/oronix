@@ -33,6 +33,7 @@ public final class TurnipLogicTest {
         testAtomAndExpandedAssetsParsers();
         testSelectDualTurnipPair();
         testClassifyDualInstallAction();
+        testShouldOfferDualSetupAndNonAdreno();
 
         System.out.println("TurnipLogicTest: " + passed + " checks passed");
     }
@@ -662,5 +663,88 @@ public final class TurnipLogicTest {
         check(TurnipLogic.classifyDualInstallAction(true, "", "", "",
                 true, "", "", "", pair)
             == TurnipLogic.DualInstallAction.ALIGN_PAIR, "both custom -> ALIGN_PAIR");
+    }
+
+    private static void testShouldOfferDualSetupAndNonAdreno() {
+        /* Non-arm64 never offers dual setup or auto-triggers, nor flags non-Adreno arm64 banner */
+        check(!TurnipLogic.shouldOfferDualSetup(false, "Standard", false, false, false),
+            "non-arm64 with rec -> false");
+        check(!TurnipLogic.shouldOfferDualSetup(false, "", true, true, true),
+            "non-arm64 even when installed & picked -> false");
+        check(!TurnipLogic.shouldAutoTriggerDualSetup(false, "Standard"),
+            "non-arm64 never auto-triggers dual setup");
+        check(!TurnipLogic.isDetectedNonAdrenoGpu(false, "Mali-G715", ""),
+            "non-arm64 does not trigger arm64 non-Adreno notice");
+
+        /* arm64 with recognized Adreno recommended variant -> always offers & allows auto-trigger */
+        for (String rec : Arrays.asList("Standard", "8G2-OneUI", "A8xx", "710-720-Test")) {
+            check(TurnipLogic.shouldOfferDualSetup(true, rec, false, false, false),
+                "arm64 with rec=" + rec + " offers dual setup");
+            check(TurnipLogic.shouldAutoTriggerDualSetup(true, rec),
+                "arm64 with rec=" + rec + " allows autoDual");
+        }
+
+        /* arm64 without recommended variant (null/empty/blank) -> suppressed unless installed or user picked */
+        check(!TurnipLogic.shouldOfferDualSetup(true, "", false, false, false),
+            "arm64 empty rec + fresh -> suppressed");
+        check(!TurnipLogic.shouldOfferDualSetup(true, null, false, false, false),
+            "arm64 null rec + fresh -> suppressed");
+        check(!TurnipLogic.shouldOfferDualSetup(true, "   ", false, false, false),
+            "arm64 blank rec + fresh -> suppressed");
+        check(!TurnipLogic.shouldAutoTriggerDualSetup(true, ""),
+            "arm64 empty rec never auto-triggers dual setup");
+        check(!TurnipLogic.shouldAutoTriggerDualSetup(true, null),
+            "arm64 null rec never auto-triggers dual setup");
+        check(!TurnipLogic.shouldAutoTriggerDualSetup(true, "  "),
+            "arm64 blank rec never auto-triggers dual setup");
+
+        /* Explicit user choice or pre-existing driver keeps manual dual setup card available */
+        check(TurnipLogic.shouldOfferDualSetup(true, "", true, false, false),
+            "arm64 empty rec + hostInstalled -> allowed");
+        check(TurnipLogic.shouldOfferDualSetup(true, "", false, true, false),
+            "arm64 empty rec + guestInstalled -> allowed");
+        check(TurnipLogic.shouldOfferDualSetup(true, "", false, false, true),
+            "arm64 empty rec + userPickedVariant -> allowed");
+
+        /* End-to-end non-Adreno GPU detection matrix */
+        String[][] nonAdrenoDevices = {
+            { "Mali-G715-Immortalis MC11", "Tensor G4" },
+            { "Immortalis-G720 MC12", "MT6989" },
+            { "Samsung Xclipse 940", "S5E9945" },
+            { "PowerVR B-Series BXM-8-256", "" },
+            { "Maleoon 910", "Kirin 9000S" },
+            { "Mali-G78", "EXYNOS2100" },
+            { "Android Emulator OpenGL ES Translator (SwiftShader)", "" }
+        };
+        for (String[] dev : nonAdrenoDevices) {
+            String rec = TurnipLogic.recommendTurnipVariant(dev[0], dev[1]);
+            check(rec.isEmpty(), dev[0] + " recommends empty variant");
+            check(!TurnipLogic.shouldOfferDualSetup(true, rec, false, false, false),
+                dev[0] + " suppresses dual setup card");
+            check(!TurnipLogic.shouldAutoTriggerDualSetup(true, rec),
+                dev[0] + " suppresses autoDual prompt");
+            check(TurnipLogic.isDetectedNonAdrenoGpu(true, dev[0], rec),
+                dev[0] + " triggers non-Adreno compatibility notice");
+        }
+
+        /* Adreno GPUs do not trigger non-Adreno notice */
+        String rec740 = TurnipLogic.recommendTurnipVariant("Adreno (TM) 740", "SM8550");
+        check("Standard".equals(rec740), "Adreno 740 -> Standard");
+        check(!TurnipLogic.isDetectedNonAdrenoGpu(true, "Adreno (TM) 740", rec740),
+            "Adreno 740 is not non-Adreno");
+        check(TurnipLogic.shouldOfferDualSetup(true, rec740, false, false, false),
+            "Adreno 740 offers dual setup");
+        check(TurnipLogic.shouldAutoTriggerDualSetup(true, rec740),
+            "Adreno 740 allows autoDual");
+
+        /* Unprobed / unknown GPU and legacy Adreno 5xx */
+        check(!TurnipLogic.isDetectedNonAdrenoGpu(true, "", ""),
+            "unprobed empty renderer does not false-alarm non-Adreno notice");
+        check(!TurnipLogic.isDetectedNonAdrenoGpu(true, null, ""),
+            "null renderer does not false-alarm non-Adreno notice");
+        check(!TurnipLogic.isDetectedNonAdrenoGpu(true, "Adreno (TM) 540", ""),
+            "legacy Adreno 540 does not trigger non-Adreno notice");
+        check(!TurnipLogic.shouldOfferDualSetup(true, "", false, false, false),
+            "legacy/unknown without rec still suppresses dual setup card");
     }
 }

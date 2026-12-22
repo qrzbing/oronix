@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -388,6 +389,14 @@ public final class LinuxService extends Service {
     private static volatile boolean wakeLockHeld;
     private final Object wakeLockGuard = new Object();
     private PowerManager.WakeLock cpuWakeLock;
+    private WifiManager.WifiLock wifiWakeLock;
+
+    @SuppressWarnings("deprecation")
+    private static int wifiLockMode() {
+        return Build.VERSION.SDK_INT >= 29
+            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+    }
 
     static boolean isCpuWakeLockHeld() { return wakeLockHeld; }
 
@@ -428,6 +437,23 @@ public final class LinuxService extends Service {
                     Log.w(TAG, "Failed to acquire CPU wake lock: " + t.getMessage());
                     wakeLockHeld = cpuWakeLock != null && cpuWakeLock.isHeld();
                 }
+                try {
+                    if (wifiWakeLock == null) {
+                        Context appCtx = getApplicationContext();
+                        WifiManager wm = appCtx != null
+                            ? (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE) : null;
+                        if (wm != null) {
+                            wifiWakeLock = wm.createWifiLock(
+                                wifiLockMode(), "today.honkai.oronix:LinuxWifi");
+                            wifiWakeLock.setReferenceCounted(false);
+                        }
+                    }
+                    if (wifiWakeLock != null && !wifiWakeLock.isHeld()) {
+                        wifiWakeLock.acquire();
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to acquire Wi-Fi lock: " + t.getMessage());
+                }
             } else {
                 releaseWakeLockLocked();
             }
@@ -443,6 +469,13 @@ public final class LinuxService extends Service {
             Log.w(TAG, "Failed to release CPU wake lock: " + t.getMessage());
         } finally {
             wakeLockHeld = false;
+        }
+        try {
+            if (wifiWakeLock != null && wifiWakeLock.isHeld()) {
+                wifiWakeLock.release();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to release Wi-Fi lock: " + t.getMessage());
         }
     }
 
@@ -1425,6 +1458,7 @@ public final class LinuxService extends Service {
         synchronized (wakeLockGuard) {
             releaseWakeLockLocked();
             cpuWakeLock = null;
+            wifiWakeLock = null;
         }
         if (instance == this) instance = null;
         syncTelemetrySampler();
