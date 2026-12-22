@@ -8,13 +8,6 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
-import android.opengl.EGL14;
-import android.opengl.EGLConfig;
-import android.opengl.EGLContext;
-import android.opengl.EGLDisplay;
-import android.opengl.EGLSurface;
-import android.opengl.GLES20;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,15 +15,19 @@ import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Proxy;
@@ -54,6 +51,8 @@ public final class TurnipActivity extends Activity {
     private static final long CACHE_TTL_MS = 10L * 60L * 1000L;
     private static final int MAX_RELEASES_JSON = 4 * 1024 * 1024;
     private static final String CACHE_FILE = "turnip-releases-banners.json";
+    private static final String ETAG_FILE = "turnip-releases-banners.etag";
+    private static final int ATOM_MAX_RELEASES = 6;
 
     static Intent intent(Context ctx, boolean isHost, String instanceIdOrNull) {
         Intent i = new Intent(ctx, TurnipActivity.class);
@@ -63,48 +62,6 @@ public final class TurnipActivity extends Activity {
         }
         return i;
     }
-
-    private static final class Asset {
-        final String name;
-        final String variant;
-        final String downloadUrl;
-        final String sha256;
-        final long size;
-
-        Asset(String name, String variant, String downloadUrl, String sha256, long size) {
-            this.name = name;
-            this.variant = variant;
-            this.downloadUrl = downloadUrl;
-            this.sha256 = sha256;
-            this.size = size;
-        }
-    }
-
-    private static final class Release {
-        final String tag;
-        final String date;
-        final List<Asset> assets;
-
-        Release(String tag, String date, List<Asset> assets) {
-            this.tag = tag;
-            this.date = date;
-            this.assets = assets;
-        }
-
-        Asset findVariant(String variant) {
-            for (Asset a : assets) if (a.variant.equals(variant)) return a;
-            return null;
-        }
-
-        List<String> variantNames() {
-            List<String> out = new ArrayList<>(assets.size());
-            for (Asset a : assets) out.add(a.variant);
-            return out;
-        }
-    }
-
-    private static volatile boolean gpuProbed;
-    private static volatile String cachedGpuRenderer = "";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger fetchGen = new AtomicInteger();
@@ -116,12 +73,13 @@ public final class TurnipActivity extends Activity {
     private String instanceId;
     private boolean isArm64;
 
-    private List<Release> releases = new ArrayList<>();
-    private List<Release> otherReleases = new ArrayList<>();
+    private List<TurnipLogic.TurnipRelease> releases = new ArrayList<>();
+    private List<TurnipLogic.TurnipRelease> otherReleases = new ArrayList<>();
     private String gpuRenderer = "";
     private String recommendedVariant = "";
     private boolean loading;
     private boolean fromCache;
+    private boolean fromAtom;
     private String loadError = "";
     private String selectedVariant = "";
     private boolean variantInitialized;
@@ -145,8 +103,8 @@ public final class TurnipActivity extends Activity {
         }
         isArm64 = "arm64-v8a".equals(Distro.deviceAbi());
         if (isArm64) {
-            gpuRenderer = cachedGpuRenderer;
-            recommendedVariant = MirrorLogic.recommendTurnipVariant(gpuRenderer, deviceSocModel());
+            gpuRenderer = GpuDeviceProbe.cachedGpuRenderer();
+            recommendedVariant = GpuDeviceProbe.recommendForCurrentDevice(gpuRenderer);
         }
 
         LinearLayout root = new LinearLayout(this);
@@ -246,7 +204,7 @@ public final class TurnipActivity extends Activity {
                 ? I18n.t(S.turnip_sub_guest_inst, inst.name)
                 : I18n.t(S.turnip_sub_guest_shared));
         if (isArm64) {
-            String hw = !gpuRenderer.isEmpty() ? gpuRenderer : deviceSocModel();
+            String hw = !gpuRenderer.isEmpty() ? gpuRenderer : GpuDeviceProbe.deviceSocModel();
             if (!recommendedVariant.isEmpty() && !hw.isEmpty()) {
                 subtitle += "\n" + I18n.t(S.turnip_device_rec, hw, recommendedVariant);
             } else if (!gpuRenderer.isEmpty() && !gpuRenderer.toLowerCase(Locale.US).contains("adreno")) {
@@ -262,8 +220,8 @@ public final class TurnipActivity extends Activity {
         LinearLayout statusCard = UiKit.groupedCard(this, p);
         addStatusRow(statusCard, inst, hasFile, summary, meta, blockedErr);
 
-        Release latest = releases.isEmpty() ? null : releases.get(0);
-        Asset updateAsset = null;
+        TurnipLogic.TurnipRelease latest = releases.isEmpty() ? null : releases.get(0);
+        TurnipLogic.TurnipAsset updateAsset = null;
         if (latest != null && meta != null) {
             String updTag = MirrorLogic.pickTurnipUpdateTag(
                 meta.repo, meta.tag, meta.variant, latest.tag, latest.variantNames());
@@ -272,7 +230,7 @@ public final class TurnipActivity extends Activity {
             }
         }
         if (updateAsset != null) {
-            Asset chosen = updateAsset;
+            TurnipLogic.TurnipAsset chosen = updateAsset;
             statusCard.addView(UiKit.hairline(this, p, 18));
             LinearLayout updBtn = UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText,
                 R.drawable.ic_download, 28, 12f, 999f);
@@ -389,11 +347,18 @@ public final class TurnipActivity extends Activity {
         StringBuilder tagSb = new StringBuilder("Banners-Turnip");
         Instance inst = currentInstance();
         String effProxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
-        String mirror = Distro.getGithubMirror(this);
+        String mirrorMode = Distro.getGithubMirrorMode(this);
         if (!effProxy.isEmpty()) tagSb.append(I18n.t(S.turnip_tag_proxy));
-        if (!mirror.isEmpty()) tagSb.append(I18n.t(S.turnip_tag_mirror));
+        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode)) {
+            tagSb.append(I18n.t(S.turnip_tag_mirror));
+        } else if (TurnipLogic.shouldPreferCnAtomListing(mirrorMode, I18n.isChinese(), effProxy)) {
+            tagSb.append(I18n.t(S.turnip_tag_auto_mirror));
+        }
         if (loading) tagSb.append(I18n.t(S.turnip_tag_fetching));
-        else if (fromCache) tagSb.append(I18n.t(S.turnip_tag_cached));
+        else {
+            if (fromAtom) tagSb.append(I18n.t(S.turnip_tag_atom));
+            if (fromCache) tagSb.append(I18n.t(S.turnip_tag_cached));
+        }
         hdr.addView(UiKit.text(this, tagSb.toString(), 11.5f, p.textTertiary, UiKit.SANS));
         col.addView(hdr, hlp);
 
@@ -438,11 +403,8 @@ public final class TurnipActivity extends Activity {
         List<String> variants = collectVariants();
         if (!variantInitialized) {
             variantInitialized = true;
-            if (meta != null && !meta.variant.isEmpty() && variants.contains(meta.variant)) {
-                selectedVariant = meta.variant;
-            } else if (!recommendedVariant.isEmpty() && variants.contains(recommendedVariant)) {
-                selectedVariant = recommendedVariant;
-            }
+            selectedVariant = TurnipLogic.pickDefaultVariant(
+                meta != null ? meta.variant : "", recommendedVariant, variants);
         }
         if (!selectedVariant.isEmpty() && !variants.contains(selectedVariant)) {
             selectedVariant = "";
@@ -463,7 +425,7 @@ public final class TurnipActivity extends Activity {
         col.addView(hsv, matchWrap());
 
         if (selectedVariant.isEmpty()) {
-            Release latest = releases.get(0);
+            TurnipLogic.TurnipRelease latest = releases.get(0);
             String latestLbl = latest.date.isEmpty()
                 ? I18n.t(S.turnip_latest_hdr, latest.tag)
                 : I18n.t(S.turnip_latest_hdr_date, latest.tag, latest.date);
@@ -471,7 +433,7 @@ public final class TurnipActivity extends Activity {
             LinearLayout latestCard = UiKit.groupedCard(this, p);
             for (int i = 0; i < latest.assets.size(); i++) {
                 if (i > 0) latestCard.addView(UiKit.hairline(this, p, 18));
-                Asset a = latest.assets.get(i);
+                TurnipLogic.TurnipAsset a = latest.assets.get(i);
                 String desc = MirrorLogic.turnipVariantDesc(a.variant)
                     + (a.variant.equals(recommendedVariant) ? I18n.t(S.turnip_rec_suffix) : "")
                     + " · " + formatSize(a.size);
@@ -484,7 +446,7 @@ public final class TurnipActivity extends Activity {
                 LinearLayout histCard = UiKit.groupedCard(this, p);
                 for (int i = 1; i < releases.size(); i++) {
                     if (i > 1) histCard.addView(UiKit.hairline(this, p, 18));
-                    Release r = releases.get(i);
+                    TurnipLogic.TurnipRelease r = releases.get(i);
                     boolean isCurTag = meta != null && MirrorLogic.TURNIP_DEFAULT_REPO.equals(meta.repo)
                         && r.tag.equals(meta.tag);
                     int vn = r.assets.size();
@@ -501,8 +463,8 @@ public final class TurnipActivity extends Activity {
             LinearLayout listCard = UiKit.groupedCard(this, p);
             int shown = 0;
             for (int i = 0; i < releases.size(); i++) {
-                Release r = releases.get(i);
-                Asset a = r.findVariant(selectedVariant);
+                TurnipLogic.TurnipRelease r = releases.get(i);
+                TurnipLogic.TurnipAsset a = r.findVariant(selectedVariant);
                 if (a == null) continue;
                 if (shown > 0) listCard.addView(UiKit.hairline(this, p, 18));
                 String rSub = (i == 0 ? I18n.t(S.turnip_latest_prefix) : "")
@@ -515,7 +477,8 @@ public final class TurnipActivity extends Activity {
         }
     }
 
-    private View buildAssetRow(Release rel, Asset asset, String title, String subtitle, Distro.TurnipMeta meta) {
+    private View buildAssetRow(TurnipLogic.TurnipRelease rel, TurnipLogic.TurnipAsset asset,
+                               String title, String subtitle, Distro.TurnipMeta meta) {
         boolean installed = meta != null
             && MirrorLogic.TURNIP_DEFAULT_REPO.equals(meta.repo)
             && rel.tag.equals(meta.tag)
@@ -563,8 +526,8 @@ public final class TurnipActivity extends Activity {
 
     private List<String> collectVariants() {
         Set<String> set = new LinkedHashSet<>();
-        for (Release r : releases) {
-            for (Asset a : r.assets) set.add(a.variant);
+        for (TurnipLogic.TurnipRelease r : releases) {
+            for (TurnipLogic.TurnipAsset a : r.assets) set.add(a.variant);
         }
         List<String> out = new ArrayList<>(set);
         out.sort(Comparator.comparingInt(MirrorLogic::turnipVariantRank)
@@ -572,10 +535,10 @@ public final class TurnipActivity extends Activity {
         return out;
     }
 
-    private void showReleaseVariantsDialog(Release rel) {
+    private void showReleaseVariantsDialog(TurnipLogic.TurnipRelease rel) {
         String[] items = new String[rel.assets.size()];
         for (int i = 0; i < rel.assets.size(); i++) {
-            Asset a = rel.assets.get(i);
+            TurnipLogic.TurnipAsset a = rel.assets.get(i);
             items[i] = a.variant + (a.variant.equals(recommendedVariant) ? I18n.t(S.turnip_rec_bracket) : "")
                 + " — " + MirrorLogic.turnipVariantDesc(a.variant) + " (" + formatSize(a.size) + ")";
         }
@@ -584,6 +547,18 @@ public final class TurnipActivity extends Activity {
             .setItems(items, (d, which) -> confirmDownload(rel, rel.assets.get(which), isHost, currentInstance()))
             .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
+    }
+
+    private static final class FetchBundle {
+        final List<TurnipLogic.TurnipRelease> target;
+        final List<TurnipLogic.TurnipRelease> other;
+        final boolean viaAtom;
+
+        FetchBundle(List<TurnipLogic.TurnipRelease> target, List<TurnipLogic.TurnipRelease> other, boolean viaAtom) {
+            this.target = target;
+            this.other = other;
+            this.viaAtom = viaAtom;
+        }
     }
 
     private void fetchReleases(boolean force) {
@@ -597,16 +572,20 @@ public final class TurnipActivity extends Activity {
 
         Context app = getApplicationContext();
         Instance inst = currentInstance();
-        Proxy proxy = Distro.parseProxy(inst != null ? inst.effectiveProxy(app) : Distro.getProxy(app));
-        String mirror = Distro.getGithubMirror(app);
+        String effProxy = inst != null ? inst.effectiveProxy(app) : Distro.getProxy(app);
+        Proxy proxy = Distro.parseProxy(effProxy);
+        String mirrorMode = Distro.getGithubMirrorMode(app);
+        String customMirror = Distro.getGithubCustomMirror(app);
+        boolean isChinese = I18n.isChinese();
         boolean hostSide = isHost;
 
         Thread t = new Thread(() -> {
-            String gpu = probeGpuRenderer();
-            String rec = MirrorLogic.recommendTurnipVariant(gpu, deviceSocModel());
+            String gpu = GpuDeviceProbe.probeGpuRenderer();
+            String rec = GpuDeviceProbe.recommendForCurrentDevice(gpu);
             File cache = new File(app.getCacheDir(), CACHE_FILE);
-            List<Release> cached = null;
-            List<Release> cachedOther = null;
+            File etagFile = new File(app.getCacheDir(), ETAG_FILE);
+            List<TurnipLogic.TurnipRelease> cached = null;
+            List<TurnipLogic.TurnipRelease> cachedOther = null;
             if (cache.isFile() && cache.length() <= MAX_RELEASES_JSON) {
                 try {
                     String raw = new String(Files.readAllBytes(cache.toPath()), StandardCharsets.UTF_8);
@@ -616,8 +595,8 @@ public final class TurnipActivity extends Activity {
             }
             if (!force && cached != null && !cached.isEmpty()
                 && (System.currentTimeMillis() - cache.lastModified()) < CACHE_TTL_MS) {
-                List<Release> hit = cached;
-                List<Release> hitOther = cachedOther != null ? cachedOther : new ArrayList<>();
+                List<TurnipLogic.TurnipRelease> hit = cached;
+                List<TurnipLogic.TurnipRelease> hitOther = cachedOther != null ? cachedOther : new ArrayList<>();
                 main.post(() -> {
                     if (isFinishing() || isDestroyed() || gen != fetchGen.get()) return;
                     gpuRenderer = gpu;
@@ -632,8 +611,8 @@ public final class TurnipActivity extends Activity {
                 return;
             }
             if (cached != null && !cached.isEmpty()) {
-                List<Release> stale = cached;
-                List<Release> staleOther = cachedOther != null ? cachedOther : new ArrayList<>();
+                List<TurnipLogic.TurnipRelease> stale = cached;
+                List<TurnipLogic.TurnipRelease> staleOther = cachedOther != null ? cachedOther : new ArrayList<>();
                 main.post(() -> {
                     if (isFinishing() || isDestroyed() || gen != fetchGen.get()) return;
                     gpuRenderer = gpu;
@@ -645,39 +624,30 @@ public final class TurnipActivity extends Activity {
                 });
             }
             try {
-                String body = null;
-                List<Release> parsed = null;
-                List<Release> parsedOther = null;
-                if (!mirror.isEmpty()) {
+                boolean preferAtom = TurnipLogic.shouldPreferCnAtomListing(mirrorMode, isChinese, effProxy);
+                FetchBundle bundle;
+                if (preferAtom) {
+                    bundle = fetchReleasesViaAtom(
+                        app, proxy, effProxy, mirrorMode, customMirror, isChinese, hostSide, cache, etagFile, cancel);
+                } else {
                     try {
-                        String mUrl = MirrorLogic.applyGithubMirror(MirrorLogic.TURNIP_RELEASES_URL, mirror);
-                        String mBody = Distro.fetchSmallText(app, mUrl, proxy,
-                            "application/vnd.github+json", MAX_RELEASES_JSON, cancel);
-                        List<Release> mp = parseReleases(mBody, hostSide);
-                        if (!mp.isEmpty()) {
-                            body = mBody;
-                            parsed = mp;
-                            parsedOther = parseReleases(mBody, !hostSide);
+                        bundle = fetchReleasesViaRestApi(
+                            app, proxy, mirrorMode, customMirror, hostSide,
+                            cache, etagFile, cached, cachedOther, cancel);
+                    } catch (Throwable apiErr) {
+                        if (apiErr instanceof Distro.CancelledException || cancel.isCancelled()) throw apiErr;
+                        try {
+                            bundle = fetchReleasesViaAtom(
+                                app, proxy, effProxy, mirrorMode, customMirror, isChinese, hostSide, cache, etagFile, cancel);
+                        } catch (Throwable atomErr) {
+                            if (atomErr instanceof Distro.CancelledException || cancel.isCancelled()) throw atomErr;
+                            throw apiErr;
                         }
-                    } catch (Throwable me) {
-                        if (me instanceof Distro.CancelledException || cancel.isCancelled()) throw me;
                     }
                 }
-                if (body == null) {
-                    body = Distro.fetchSmallText(app, MirrorLogic.TURNIP_RELEASES_URL, proxy,
-                        "application/vnd.github+json", MAX_RELEASES_JSON, cancel);
-                    parsed = parseReleases(body, hostSide);
-                    parsedOther = parseReleases(body, !hostSide);
-                }
-                File tmp = new File(app.getCacheDir(), CACHE_FILE + ".tmp");
-                try {
-                    Files.write(tmp.toPath(), body.getBytes(StandardCharsets.UTF_8));
-                    if (!tmp.renameTo(cache)) tmp.delete();
-                } catch (Throwable ignored) {
-                    tmp.delete();
-                }
-                List<Release> finalParsed = parsed;
-                List<Release> finalOther = parsedOther;
+                List<TurnipLogic.TurnipRelease> finalParsed = bundle.target;
+                List<TurnipLogic.TurnipRelease> finalOther = bundle.other;
+                boolean viaAtom = bundle.viaAtom;
                 main.post(() -> {
                     if (isFinishing() || isDestroyed() || gen != fetchGen.get()) return;
                     gpuRenderer = gpu;
@@ -685,6 +655,7 @@ public final class TurnipActivity extends Activity {
                     releases = finalParsed;
                     otherReleases = finalOther;
                     fromCache = false;
+                    fromAtom = viaAtom;
                     loading = false;
                     loadError = "";
                     render();
@@ -710,9 +681,219 @@ public final class TurnipActivity extends Activity {
         t.start();
     }
 
-    private static List<Release> parseReleases(String json, boolean host) throws Exception {
+    private static FetchBundle fetchReleasesViaRestApi(Context app, Proxy proxy, String mirrorMode,
+                                                       String customMirror, boolean hostSide,
+                                                       File cache, File etagFile,
+                                                       List<TurnipLogic.TurnipRelease> cached,
+                                                       List<TurnipLogic.TurnipRelease> cachedOther,
+                                                       Distro.CancelToken cancel) throws Exception {
+        String savedEtag = (cached != null && !cached.isEmpty()) ? readTrimmedFile(etagFile) : "";
+        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
+            try {
+                String mUrl = MirrorLogic.applyGithubMirror(MirrorLogic.TURNIP_RELEASES_URL, customMirror);
+                Distro.FetchTextResult mr = Distro.fetchSmallTextConditional(
+                    app, mUrl, proxy, "application/vnd.github+json", savedEtag,
+                    MAX_RELEASES_JSON, TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS, cancel);
+                if (mr.notModified && cached != null && !cached.isEmpty()) {
+                    cache.setLastModified(System.currentTimeMillis());
+                    if (!mr.etag.isEmpty()) writeFileUtf8Atomic(etagFile, mr.etag + "\n");
+                    return new FetchBundle(cached, cachedOther != null ? cachedOther : new ArrayList<>(), false);
+                }
+                List<TurnipLogic.TurnipRelease> mp = parseReleases(mr.body, hostSide);
+                if (!mp.isEmpty()) {
+                    List<TurnipLogic.TurnipRelease> mo = parseReleases(mr.body, !hostSide);
+                    writeFileUtf8Atomic(cache, mr.body);
+                    if (!mr.etag.isEmpty()) writeFileUtf8Atomic(etagFile, mr.etag + "\n");
+                    else etagFile.delete();
+                    return new FetchBundle(mp, mo, false);
+                }
+            } catch (Throwable me) {
+                if (me instanceof Distro.CancelledException || cancel.isCancelled()) throw me;
+            }
+        }
+        Distro.FetchTextResult res = Distro.fetchSmallTextConditional(
+            app, MirrorLogic.TURNIP_RELEASES_URL, proxy, "application/vnd.github+json",
+            savedEtag, MAX_RELEASES_JSON, 15000, cancel);
+        if (res.notModified && cached != null && !cached.isEmpty()) {
+            cache.setLastModified(System.currentTimeMillis());
+            if (!res.etag.isEmpty()) writeFileUtf8Atomic(etagFile, res.etag + "\n");
+            return new FetchBundle(cached, cachedOther != null ? cachedOther : new ArrayList<>(), false);
+        }
+        List<TurnipLogic.TurnipRelease> parsed = parseReleases(res.body, hostSide);
+        List<TurnipLogic.TurnipRelease> parsedOther = parseReleases(res.body, !hostSide);
+        writeFileUtf8Atomic(cache, res.body);
+        if (!res.etag.isEmpty()) writeFileUtf8Atomic(etagFile, res.etag + "\n");
+        else etagFile.delete();
+        return new FetchBundle(parsed, parsedOther, false);
+    }
+
+    private static FetchBundle fetchReleasesViaAtom(Context app, Proxy proxy, String effProxy,
+                                                    String mirrorMode, String customMirror, boolean isChinese,
+                                                    boolean hostSide, File cache, File etagFile,
+                                                    Distro.CancelToken cancel) throws Exception {
+        List<TurnipLogic.CandidateUrl> atomCands = TurnipLogic.buildGithubCandidateUrls(
+            TurnipLogic.TURNIP_RELEASES_ATOM_URL, mirrorMode, customMirror, isChinese, effProxy,
+            TurnipLogic.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+        List<TurnipLogic.AtomReleaseEntry> entries = null;
+        String winningMirror = "";
+        Throwable lastErr = null;
+        for (TurnipLogic.CandidateUrl cand : atomCands) {
+            if (cancel != null) cancel.check();
+            int timeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+            try {
+                Distro.FetchTextResult res = Distro.fetchSmallTextConditional(
+                    app, cand.url, proxy, "application/atom+xml, application/xml;q=0.9, */*;q=0.8",
+                    null, MAX_RELEASES_JSON, timeout, cancel);
+                List<TurnipLogic.AtomReleaseEntry> parsed = TurnipLogic.parseReleasesAtom(res.body, ATOM_MAX_RELEASES);
+                if (!parsed.isEmpty()) {
+                    if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                    }
+                    winningMirror = cand.mirrorPrefix;
+                    entries = parsed;
+                    break;
+                }
+                if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                    TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                }
+            } catch (Throwable e) {
+                if (e instanceof Distro.CancelledException || (cancel != null && cancel.isCancelled())) throw e;
+                lastErr = e;
+                if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                    TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                }
+            }
+        }
+        if (entries == null || entries.isEmpty()) {
+            if (lastErr instanceof Exception) throw (Exception) lastErr;
+            throw new IOException(lastErr != null ? lastErr.getMessage() : I18n.t(S.turnip_no_matching_releases));
+        }
+
+        List<TurnipLogic.TurnipRelease> hostReleases = new ArrayList<>();
+        List<TurnipLogic.TurnipRelease> guestReleases = new ArrayList<>();
+        JSONArray normalizedCache = new JSONArray();
+        Throwable assetErr = null;
+
+        for (TurnipLogic.AtomReleaseEntry entry : entries) {
+            if (cancel != null) cancel.check();
+            String expUrl = TurnipLogic.turnipExpandedAssetsUrl(entry.tag);
+            if (expUrl.isEmpty()) continue;
+            List<TurnipLogic.CandidateUrl> cands = orderedCandidatesWithPreferred(
+                expUrl, winningMirror, mirrorMode, customMirror, isChinese, effProxy);
+            List<TurnipLogic.TurnipAsset> hAssets = null;
+            List<TurnipLogic.TurnipAsset> gAssets = null;
+            for (TurnipLogic.CandidateUrl cand : cands) {
+                if (cancel != null) cancel.check();
+                int timeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+                try {
+                    Distro.FetchTextResult res = Distro.fetchSmallTextConditional(
+                        app, cand.url, proxy, "text/html, */*;q=0.8", null, MAX_RELEASES_JSON, timeout, cancel);
+                    List<TurnipLogic.TurnipAsset> ha = TurnipLogic.parseExpandedAssetsHtml(
+                        res.body, MirrorLogic.TURNIP_DEFAULT_REPO, entry.tag, true);
+                    List<TurnipLogic.TurnipAsset> ga = TurnipLogic.parseExpandedAssetsHtml(
+                        res.body, MirrorLogic.TURNIP_DEFAULT_REPO, entry.tag, false);
+                    if (!ha.isEmpty() || !ga.isEmpty()) {
+                        if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                            TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                        }
+                        winningMirror = cand.mirrorPrefix;
+                        hAssets = ha;
+                        gAssets = ga;
+                        break;
+                    }
+                    if (!cand.isMirrored()) {
+                        /* Direct GitHub succeeded with 200 but this release simply has no matching assets. */
+                        break;
+                    }
+                    if (TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                    }
+                } catch (Throwable e) {
+                    if (e instanceof Distro.CancelledException || (cancel != null && cancel.isCancelled())) throw e;
+                    assetErr = e;
+                    if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                    }
+                }
+            }
+            if (hAssets != null && !hAssets.isEmpty()) {
+                hostReleases.add(new TurnipLogic.TurnipRelease(entry.tag, entry.date, hAssets));
+            }
+            if (gAssets != null && !gAssets.isEmpty()) {
+                guestReleases.add(new TurnipLogic.TurnipRelease(entry.tag, entry.date, gAssets));
+            }
+            if ((hAssets != null && !hAssets.isEmpty()) || (gAssets != null && !gAssets.isEmpty())) {
+                JSONObject ro = new JSONObject();
+                ro.put("tag_name", entry.tag);
+                ro.put("published_at", entry.date.isEmpty() ? "" : (entry.date + "T00:00:00Z"));
+                JSONArray aa = new JSONArray();
+                if (hAssets != null) appendAssetsJson(aa, hAssets);
+                if (gAssets != null) appendAssetsJson(aa, gAssets);
+                ro.put("assets", aa);
+                normalizedCache.put(ro);
+            }
+        }
+        List<TurnipLogic.TurnipRelease> target = hostSide ? hostReleases : guestReleases;
+        List<TurnipLogic.TurnipRelease> other = hostSide ? guestReleases : hostReleases;
+        if (target.isEmpty() && other.isEmpty()) {
+            if (assetErr instanceof Exception) throw (Exception) assetErr;
+            throw new IOException(I18n.t(S.turnip_no_matching_releases));
+        }
+        writeFileUtf8Atomic(cache, normalizedCache.toString());
+        etagFile.delete();
+        return new FetchBundle(target, other, true);
+    }
+
+    private static List<TurnipLogic.CandidateUrl> orderedCandidatesWithPreferred(
+            String targetUrl, String preferredMirror, String mirrorMode,
+            String customMirror, boolean isChinese, String effProxy) {
+        List<TurnipLogic.CandidateUrl> base = TurnipLogic.buildGithubCandidateUrls(
+            targetUrl, mirrorMode, customMirror, isChinese, effProxy,
+            TurnipLogic.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+        if (preferredMirror == null || preferredMirror.isEmpty()) return base;
+        List<TurnipLogic.CandidateUrl> out = new ArrayList<>(base.size() + 1);
+        for (TurnipLogic.CandidateUrl c : base) {
+            if (preferredMirror.equals(c.mirrorPrefix)) out.add(c);
+        }
+        for (TurnipLogic.CandidateUrl c : base) {
+            if (!preferredMirror.equals(c.mirrorPrefix)) out.add(c);
+        }
+        return out;
+    }
+
+    private static void appendAssetsJson(JSONArray dst, List<TurnipLogic.TurnipAsset> assets) throws Exception {
+        for (TurnipLogic.TurnipAsset a : assets) {
+            JSONObject ao = new JSONObject();
+            ao.put("name", a.name);
+            ao.put("browser_download_url", a.downloadUrl);
+            ao.put("size", a.size);
+            if (!a.sha256.isEmpty()) ao.put("digest", "sha256:" + a.sha256);
+            dst.put(ao);
+        }
+    }
+
+    private static String readTrimmedFile(File f) {
+        if (f == null || !f.isFile()) return "";
+        try {
+            return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void writeFileUtf8Atomic(File dst, String content) {
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+        try {
+            Files.write(tmp.toPath(), content.getBytes(StandardCharsets.UTF_8));
+            if (!tmp.renameTo(dst)) tmp.delete();
+        } catch (Throwable ignored) {
+            tmp.delete();
+        }
+    }
+
+    private static List<TurnipLogic.TurnipRelease> parseReleases(String json, boolean host) throws Exception {
         JSONArray arr = new JSONArray(json);
-        List<Release> out = new ArrayList<>();
+        List<TurnipLogic.TurnipRelease> out = new ArrayList<>();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject r = arr.optJSONObject(i);
             if (r == null || r.optBoolean("draft", false)) continue;
@@ -722,7 +903,7 @@ public final class TurnipActivity extends Activity {
             String date = pub.length() >= 10 ? pub.substring(0, 10) : "";
             JSONArray assetsArr = r.optJSONArray("assets");
             if (assetsArr == null) continue;
-            List<Asset> assets = new ArrayList<>();
+            List<TurnipLogic.TurnipAsset> assets = new ArrayList<>();
             for (int j = 0; j < assetsArr.length(); j++) {
                 JSONObject a = assetsArr.optJSONObject(j);
                 if (a == null) continue;
@@ -733,20 +914,24 @@ public final class TurnipActivity extends Activity {
                 if (!url.startsWith("https://")) continue;
                 String sha = MirrorLogic.normalizeSha256Digest(a.optString("digest", ""));
                 long size = Math.max(0L, a.optLong("size", 0L));
-                assets.add(new Asset(name, variant, url, sha, size));
+                assets.add(new TurnipLogic.TurnipAsset(name, variant, url, sha, size));
             }
             if (assets.isEmpty()) continue;
-            assets.sort(Comparator.comparingInt((Asset a) -> MirrorLogic.turnipVariantRank(a.variant))
+            assets.sort(Comparator.comparingInt((TurnipLogic.TurnipAsset a) -> MirrorLogic.turnipVariantRank(a.variant))
                 .thenComparing(a -> a.variant, String.CASE_INSENSITIVE_ORDER));
-            out.add(new Release(tag, date, assets));
+            out.add(new TurnipLogic.TurnipRelease(tag, date, assets));
         }
         return out;
     }
 
-    private void confirmDownload(Release rel, Asset asset, boolean targetIsHost, Instance targetInst) {
+    private void confirmDownload(TurnipLogic.TurnipRelease rel, TurnipLogic.TurnipAsset asset,
+                                 boolean targetIsHost, Instance targetInst) {
         String sideLabel = targetIsHost ? I18n.t(S.turnip_side_host)
             : (targetInst != null ? I18n.t(S.turnip_side_guest_inst, targetInst.name) : I18n.t(S.turnip_side_guest_shared));
-        String mirror = Distro.getGithubMirror(this);
+        Instance curInst = currentInstance();
+        String effProxy = curInst != null ? curInst.effectiveProxy(this) : Distro.getProxy(this);
+        String mirrorMode = Distro.getGithubMirrorMode(this);
+        String customMirror = Distro.getGithubCustomMirror(this);
         StringBuilder msg = new StringBuilder();
         msg.append(I18n.t(S.turnip_dl_target, sideLabel)).append('\n')
             .append(I18n.t(S.turnip_dl_version, rel.tag)).append('\n')
@@ -755,8 +940,10 @@ public final class TurnipActivity extends Activity {
         if (!asset.sha256.isEmpty()) {
             msg.append("SHA-256: ").append(asset.sha256.substring(0, 12)).append("…\n");
         }
-        if (!mirror.isEmpty()) {
-            msg.append(I18n.t(S.turnip_dl_mirror, mirror)).append('\n');
+        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
+            msg.append(I18n.t(S.turnip_dl_mirror, customMirror)).append('\n');
+        } else if (TurnipLogic.shouldPreferCnAtomListing(mirrorMode, I18n.isChinese(), effProxy)) {
+            msg.append(I18n.t(S.turnip_dl_mirror_auto)).append('\n');
         }
         msg.append('\n').append(I18n.t(targetIsHost ? S.turnip_dl_disclaimer_host : S.turnip_dl_disclaimer_guest,
             MirrorLogic.TURNIP_DEFAULT_REPO));
@@ -768,46 +955,71 @@ public final class TurnipActivity extends Activity {
             .show();
     }
 
-    private void downloadAndInstall(Release rel, Asset asset, boolean targetIsHost, Instance targetInst) {
+    private void downloadAndInstall(TurnipLogic.TurnipRelease rel, TurnipLogic.TurnipAsset asset,
+                                    boolean targetIsHost, Instance targetInst) {
         Context app = getApplicationContext();
         Instance curInst = currentInstance();
-        Proxy proxy = Distro.parseProxy(curInst != null ? curInst.effectiveProxy(app) : Distro.getProxy(app));
-        String mirror = Distro.getGithubMirror(app);
-        String dlUrl = MirrorLogic.applyGithubMirror(asset.downloadUrl, mirror);
+        String effProxy = curInst != null ? curInst.effectiveProxy(app) : Distro.getProxy(app);
+        Proxy proxy = Distro.parseProxy(effProxy);
+        List<TurnipLogic.CandidateUrl> candidates = Distro.githubCandidateUrls(app, asset.downloadUrl, effProxy);
         Distro.CancelToken cancel = new Distro.CancelToken();
         runOp(I18n.t(targetIsHost ? S.turnip_op_dl_host : S.turnip_op_dl_guest), cancel, progress -> {
             File tmpZip = new File(app.getCacheDir(), "turnip-dl-" + System.currentTimeMillis() + ".zip");
             try {
-                progress.onStage(I18n.t(mirror.isEmpty() ? S.turnip_stage_connect_gh : S.turnip_stage_connect_mirror), 0);
                 if (asset.size > MirrorLogic.TURNIP_MAX_BYTES) {
                     throw new IOException(I18n.t(S.turnip_err_too_large));
                 }
-                final boolean[] tooLarge = { false };
-                try {
-                    Distro.downloadWithRedirects(app, dlUrl, tmpZip, proxy, cancel, (done, total) -> {
-                        if (done > MirrorLogic.TURNIP_MAX_BYTES) {
-                            tooLarge[0] = true;
-                            cancel.cancel();
-                            return;
+                IOException lastErr = null;
+                boolean downloaded = false;
+                for (TurnipLogic.CandidateUrl cand : candidates) {
+                    cancel.check();
+                    tmpZip.delete();
+                    progress.onStage(I18n.t(cand.isMirrored() ? S.turnip_stage_connect_mirror : S.turnip_stage_connect_gh), 0);
+                    int timeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+                    final boolean[] tooLarge = { false };
+                    try {
+                        Distro.downloadWithRedirects(app, cand.url, tmpZip, proxy, timeout, cancel, (done, total) -> {
+                            if (done > MirrorLogic.TURNIP_MAX_BYTES) {
+                                tooLarge[0] = true;
+                                cancel.cancel();
+                                return;
+                            }
+                            long denom = total > 0 ? total : asset.size;
+                            int pct = denom > 0 ? (int) Math.min(80L, (done * 80L) / denom) : 0;
+                            String sizePart = formatSize(done) + (denom > 0 ? (" / " + formatSize(denom)) : "");
+                            progress.onStage(I18n.t(S.turnip_stage_downloading, asset.name, sizePart), pct);
+                        });
+                        if (tooLarge[0] || tmpZip.length() > MirrorLogic.TURNIP_MAX_BYTES) {
+                            throw new IOException(I18n.t(S.turnip_err_too_large));
                         }
-                        long denom = total > 0 ? total : asset.size;
-                        int pct = denom > 0 ? (int) Math.min(80L, (done * 80L) / denom) : 0;
-                        String sizePart = formatSize(done) + (denom > 0 ? (" / " + formatSize(denom)) : "");
-                        progress.onStage(I18n.t(S.turnip_stage_downloading, asset.name, sizePart), pct);
-                    });
-                } catch (Distro.CancelledException ce) {
-                    if (tooLarge[0]) throw new IOException(I18n.t(S.turnip_err_too_large));
-                    throw ce;
-                }
-                if (tooLarge[0] || tmpZip.length() > MirrorLogic.TURNIP_MAX_BYTES) {
-                    throw new IOException(I18n.t(S.turnip_err_too_large));
-                }
-                if (!asset.sha256.isEmpty()) {
-                    progress.onStage(I18n.t(S.turnip_stage_sha256), 86);
-                    String got = Distro.fileSha256(tmpZip);
-                    if (!asset.sha256.equals(got)) {
-                        throw new IOException(I18n.t(S.turnip_err_sha256));
+                        if (!isZipFile(tmpZip)) {
+                            throw new IOException(I18n.t(S.distro_err_zip_invalid));
+                        }
+                        if (!asset.sha256.isEmpty()) {
+                            progress.onStage(I18n.t(S.turnip_stage_sha256), 86);
+                            String got = Distro.fileSha256(tmpZip);
+                            if (!asset.sha256.equals(got)) {
+                                throw new IOException(I18n.t(S.turnip_err_sha256));
+                            }
+                        }
+                        if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                            TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                        }
+                        downloaded = true;
+                        break;
+                    } catch (Distro.CancelledException ce) {
+                        if (tooLarge[0]) throw new IOException(I18n.t(S.turnip_err_too_large));
+                        throw ce;
+                    } catch (IOException ioe) {
+                        tmpZip.delete();
+                        lastErr = ioe;
+                        if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                            TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                        }
                     }
+                }
+                if (!downloaded) {
+                    throw lastErr != null ? lastErr : new IOException(I18n.t(S.turnip_op_failed));
                 }
                 progress.onStage(I18n.t(S.turnip_stage_extract), 94);
                 Distro.TurnipMeta meta = new Distro.TurnipMeta(
@@ -822,6 +1034,16 @@ public final class TurnipActivity extends Activity {
             if (targetIsHost == isHost) selectedVariant = asset.variant;
             onDriverInstalled(targetIsHost, targetInst, I18n.t(S.turnip_installed_toast, rel.tag, asset.variant));
         });
+    }
+
+    private static boolean isZipFile(File f) {
+        if (f == null || !f.isFile() || f.length() < 4) return false;
+        byte[] head = new byte[4];
+        try (FileInputStream in = new FileInputStream(f)) {
+            return MirrorLogic.isZipHeader(head, in.read(head));
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -1011,9 +1233,9 @@ public final class TurnipActivity extends Activity {
             || meta.tag.isEmpty() || meta.variant.isEmpty() || otherReleases.isEmpty()) {
             return;
         }
-        Release otherRel = null;
-        Asset otherAsset = null;
-        for (Release r : otherReleases) {
+        TurnipLogic.TurnipRelease otherRel = null;
+        TurnipLogic.TurnipAsset otherAsset = null;
+        for (TurnipLogic.TurnipRelease r : otherReleases) {
             if (meta.tag.equals(r.tag)) {
                 otherRel = r;
                 otherAsset = r.findVariant(meta.variant);
@@ -1036,8 +1258,8 @@ public final class TurnipActivity extends Activity {
         LinearLayout btn = UiKit.pill(this, I18n.t(S.turnip_sync_btn),
             hasUpdate ? p.surfaceMuted : p.accentSoft,
             hasUpdate ? p.textPrimary : p.accentText, 0, 28, 12f, 999f);
-        Release finalRel = otherRel;
-        Asset finalAsset = otherAsset;
+        TurnipLogic.TurnipRelease finalRel = otherRel;
+        TurnipLogic.TurnipAsset finalAsset = otherAsset;
         card.addView(UiKit.hairline(this, p, 18));
         card.addView(UiKit.settingsRow(this, p, title, sub, btn,
             v -> confirmDownload(finalRel, finalAsset, otherIsHost, null)));
@@ -1045,9 +1267,19 @@ public final class TurnipActivity extends Activity {
 
     private String networkSummary(Instance inst) {
         String proxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
-        String mirror = Distro.getGithubMirror(this);
+        String mode = Distro.getGithubMirrorMode(this);
+        String custom = Distro.getGithubCustomMirror(this);
         String pTxt = proxy.isEmpty() ? I18n.t(S.turnip_net_proxy_default) : I18n.t(S.turnip_net_proxy_val, proxy);
-        String mTxt = mirror.isEmpty() ? I18n.t(S.turnip_net_mirror_direct) : I18n.t(S.turnip_net_mirror_val, mirror);
+        String mTxt;
+        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mode) && !custom.isEmpty()) {
+            mTxt = I18n.t(S.turnip_net_mirror_val, custom);
+        } else if (TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(mode)) {
+            mTxt = I18n.t(S.turnip_net_mirror_direct);
+        } else {
+            mTxt = TurnipLogic.shouldPreferCnAtomListing(mode, I18n.isChinese(), proxy)
+                ? I18n.t(S.turnip_net_mirror_auto_cn)
+                : I18n.t(S.turnip_net_mirror_auto_direct);
+        }
         return pTxt + " · " + mTxt;
     }
 
@@ -1055,7 +1287,8 @@ public final class TurnipActivity extends Activity {
         Instance inst = currentInstance();
         String globalProxy = Distro.getProxy(this);
         String oldProxy = inst != null ? (inst.proxy != null ? inst.proxy : "") : globalProxy;
-        String oldMirror = Distro.getGithubMirror(this);
+        String oldMode = Distro.getGithubMirrorMode(this);
+        String oldMirror = Distro.getGithubCustomMirror(this);
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -1065,8 +1298,44 @@ public final class TurnipActivity extends Activity {
             : I18n.t(S.turnip_field_proxy_global);
         EditText proxyEt = MirrorsActivity.addField(this, p, box, proxyLbl,
             I18n.t(S.turnip_field_proxy_hint), oldProxy, false);
-        EditText mirrorEt = MirrorsActivity.addField(this, p, box, I18n.t(S.turnip_field_mirror),
+
+        TextView modeLbl = UiKit.text(this, I18n.t(S.turnip_field_mirror_mode), 12.5f, p.textSecondary, UiKit.SANS_MED);
+        modeLbl.setPadding(0, dp(10), 0, dp(2));
+        box.addView(modeLbl);
+
+        String[] modeKeys = {
+            TurnipLogic.GH_MIRROR_MODE_AUTO,
+            TurnipLogic.GH_MIRROR_MODE_DIRECT,
+            TurnipLogic.GH_MIRROR_MODE_CUSTOM
+        };
+        String[] modeOpts = {
+            I18n.t(S.setsec_net_gh_auto_title),
+            I18n.t(S.setsec_net_gh_direct_title),
+            I18n.t(S.setsec_net_gh_custom_title)
+        };
+        int modeSel = 0;
+        for (int i = 0; i < modeKeys.length; i++) if (modeKeys[i].equals(oldMode)) modeSel = i;
+        Spinner modeSpin = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, modeOpts);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        modeSpin.setAdapter(adapter);
+        modeSpin.setSelection(modeSel);
+        box.addView(modeSpin);
+
+        LinearLayout customBox = new LinearLayout(this);
+        customBox.setOrientation(LinearLayout.VERTICAL);
+        EditText mirrorEt = MirrorsActivity.addField(this, p, customBox, I18n.t(S.turnip_field_mirror),
             I18n.t(S.turnip_field_mirror_hint), oldMirror, true);
+        customBox.setVisibility(TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(oldMode) ? View.VISIBLE : View.GONE);
+        box.addView(customBox);
+
+        modeSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                customBox.setVisibility(pos == 2 ? View.VISIBLE : View.GONE);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
         TextView hint = UiKit.text(this, I18n.t(S.turnip_net_hint),
             11.5f, p.textTertiary, UiKit.SANS);
         hint.setPadding(0, dp(8), 0, 0);
@@ -1077,11 +1346,17 @@ public final class TurnipActivity extends Activity {
             .setView(box)
             .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
                 String newProxy = proxyEt.getText().toString().trim();
+                String newMode = modeKeys[Math.max(0, Math.min(modeKeys.length - 1, modeSpin.getSelectedItemPosition()))];
                 String rawMirror = mirrorEt.getText().toString().trim();
-                String newMirror = MirrorLogic.normalizeUrl(rawMirror);
-                if (!rawMirror.isEmpty() && newMirror.isEmpty()) {
-                    Toast.makeText(this, I18n.t(S.turnip_err_mirror_invalid), Toast.LENGTH_LONG).show();
-                    return;
+                String newMirror = "";
+                if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(newMode)) {
+                    newMirror = MirrorLogic.normalizeUrl(rawMirror);
+                    if (rawMirror.isEmpty()) {
+                        newMode = TurnipLogic.GH_MIRROR_MODE_DIRECT;
+                    } else if (newMirror.isEmpty()) {
+                        Toast.makeText(this, I18n.t(S.turnip_err_mirror_invalid), Toast.LENGTH_LONG).show();
+                        return;
+                    }
                 }
                 if (!newProxy.equals(oldProxy)) {
                     if (inst != null) {
@@ -1093,8 +1368,9 @@ public final class TurnipActivity extends Activity {
                         Distro.syncAllInstalled(this);
                     }
                 }
-                Distro.setGithubMirror(this, newMirror);
-                if (releases.isEmpty() || !newProxy.equals(oldProxy) || !newMirror.equals(oldMirror)) {
+                Distro.setGithubMirrorConfig(this, newMode, newMirror);
+                if (releases.isEmpty() || !newProxy.equals(oldProxy)
+                        || !newMode.equals(oldMode) || !newMirror.equals(oldMirror)) {
                     fetchReleases(true);
                 } else {
                     render();
@@ -1102,57 +1378,6 @@ public final class TurnipActivity extends Activity {
             })
             .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
-    }
-
-    static boolean isGpuProbed() { return gpuProbed; }
-    static String cachedGpuRenderer() { return cachedGpuRenderer; }
-
-    static String deviceSocModel() {
-        return Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null ? Build.SOC_MODEL.trim() : "";
-    }
-
-    static String probeGpuRenderer() {
-        if (gpuProbed) return cachedGpuRenderer;
-        String r = "";
-        EGLDisplay dpy = EGL14.EGL_NO_DISPLAY;
-        EGLSurface surf = EGL14.EGL_NO_SURFACE;
-        EGLContext ctx = EGL14.EGL_NO_CONTEXT;
-        try {
-            dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
-            int[] ver = new int[2];
-            if (dpy != EGL14.EGL_NO_DISPLAY && EGL14.eglInitialize(dpy, ver, 0, ver, 1)) {
-                int[] cfgAttr = {
-                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-                    EGL14.EGL_NONE
-                };
-                EGLConfig[] cfgs = new EGLConfig[1];
-                int[] n = new int[1];
-                if (EGL14.eglChooseConfig(dpy, cfgAttr, 0, cfgs, 0, 1, n, 0) && n[0] > 0) {
-                    ctx = EGL14.eglCreateContext(dpy, cfgs[0], EGL14.EGL_NO_CONTEXT,
-                        new int[]{ EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE }, 0);
-                    surf = EGL14.eglCreatePbufferSurface(dpy, cfgs[0],
-                        new int[]{ EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE }, 0);
-                    if (ctx != EGL14.EGL_NO_CONTEXT && surf != EGL14.EGL_NO_SURFACE
-                        && EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
-                        String s = GLES20.glGetString(GLES20.GL_RENDERER);
-                        if (s != null) r = s.trim();
-                        EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            if (dpy != EGL14.EGL_NO_DISPLAY) {
-                if (surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, surf);
-                if (ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(dpy, ctx);
-                EGL14.eglTerminate(dpy);
-            }
-        }
-        cachedGpuRenderer = r;
-        gpuProbed = true;
-        return r;
     }
 
     private static String formatSize(long bytes) {

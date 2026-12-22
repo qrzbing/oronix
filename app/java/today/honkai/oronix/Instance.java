@@ -158,10 +158,10 @@ final class Instance {
         if (!custom.isEmpty()) return custom;
         File rf = rootfsDir();
         if (!rf.isDirectory()) return "";
-        for (String cand : new String[]{ Distro.DEFAULT_VK_ICD, Distro.FALLBACK_VK_ICD }) {
-            File f = AppCatalog.resolveGuestPath(rf, cand);
-            if (f != null && f.isFile()) return cand;
-        }
+        if (Distro.hasBuiltInGuestTurnip(ctx, rf)) return Distro.DEFAULT_VK_ICD;
+        Distro.sharedNixDir(ctx);
+        File fb = AppCatalog.resolveGuestPath(rf, Distro.FALLBACK_VK_ICD);
+        if (fb != null && fb.isFile()) return Distro.FALLBACK_VK_ICD;
         return "";
     }
 

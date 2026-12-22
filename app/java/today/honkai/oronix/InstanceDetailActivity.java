@@ -328,9 +328,9 @@ public final class InstanceDetailActivity extends Activity {
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         chips.setGravity(Gravity.CENTER_VERTICAL);
-        boolean hasVk = !inst.effectiveVkIcd(this).isEmpty();
+        TurnipLogic.GpuState gpuState = Distro.classifyInstanceGpu(this, inst);
         chips.addView(UiKit.metaChip(this, p,
-            hasVk ? (inst.effectiveZink(this) ? "Turnip + Zink" : "Turnip") : "wl_shm",
+            TurnipLogic.gpuBadgeLabel(gpuState),
             R.drawable.ic_gpu, running));
         String effUser = inst.effectiveUsername();
         chips.addView(UiKit.metaChip(this, p,
@@ -408,6 +408,37 @@ public final class InstanceDetailActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             slp.topMargin = dp(10);
             heroHost.addView(banner, slp);
+        }
+
+        TurnipLogic.TurnipSyncState turnipSync = Distro.checkGuestTurnipSyncState(this, inst);
+        if (turnipSync.isDirty()) {
+            int titleId;
+            int subId;
+            if (turnipSync == TurnipLogic.TurnipSyncState.NEED_REMOVE) {
+                titleId = S.inst_turnip_sync_remove_title;
+                subId = S.inst_turnip_sync_remove_sub;
+            } else if (turnipSync == TurnipLogic.TurnipSyncState.NEED_UPDATE) {
+                titleId = S.inst_turnip_sync_update_title;
+                subId = S.inst_turnip_sync_update_sub;
+            } else {
+                titleId = S.inst_turnip_sync_add_title;
+                subId = S.inst_turnip_sync_add_sub;
+            }
+            LinearLayout banner = new LinearLayout(this);
+            banner.setOrientation(LinearLayout.VERTICAL);
+            banner.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 16f));
+            banner.setPadding(dp(16), dp(12), dp(16), dp(12));
+            banner.setClickable(true);
+            banner.setFocusable(true);
+            banner.addView(UiKit.text(this, I18n.t(titleId), 14f, p.accentText, UiKit.SANS_BOLD));
+            TextView sub = UiKit.text(this, I18n.t(subId), 12.5f, p.textSecondary, UiKit.SANS);
+            sub.setPadding(0, dp(2), 0, 0);
+            banner.addView(sub);
+            banner.setOnClickListener(v -> syncOpenGlDriver(inst));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(10);
+            heroHost.addView(banner, tlp);
         }
 
         int flakeSt = Distro.checkFlakeTemplateStatus(this, inst);
@@ -1351,6 +1382,16 @@ public final class InstanceDetailActivity extends Activity {
         });
     }
 
+    private void syncOpenGlDriver(Instance inst) {
+        runProgress(I18n.t(S.inst_turnip_syncing), l -> Distro.syncOpenGlDriver(getApplicationContext(), inst, l), () -> {
+            refreshHero();
+            boolean isRunning = LinuxService.isRunning(inst.id);
+            Toast.makeText(this,
+                I18n.t(isRunning ? S.inst_turnip_synced_running : S.inst_turnip_synced),
+                isRunning ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+        });
+    }
+
     private void showSshKeysDialog(Instance inst) {
         List<SshKeyStore.SshKeyMeta> allKeys = SshKeyStore.list(this);
         List<String> draft = new ArrayList<>();
@@ -1818,7 +1859,7 @@ public final class InstanceDetailActivity extends Activity {
         new AlertDialog.Builder(this)
             .setTitle(I18n.t(S.inst_turnip_changed_title))
             .setMessage(I18n.t(S.inst_turnip_changed_msg))
-            .setPositiveButton(I18n.t(S.inst_turnip_rebuild_now), (d, w) -> installRuntimeBase(inst))
+            .setPositiveButton(I18n.t(S.inst_turnip_sync_now), (d, w) -> syncOpenGlDriver(inst))
             .setNegativeButton(I18n.t(S.inst_turnip_later), (d, w) -> refreshHero())
             .show();
     }
