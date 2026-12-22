@@ -97,6 +97,7 @@
 #define WL_CURSOR_CUSTOM 1
 #define WL_CURSOR_HIDDEN 2
 #define WIN_FLAG_UNMAXIMIZED 1
+#define WIN_FLAG_EXTERNAL_VSYNC 2
 #define WL_MODAL_LEGACY_UNKNOWN 0
 #define WL_MODAL_EXPLICIT_FALSE 1
 #define WL_MODAL_EXPLICIT_TRUE  2
@@ -387,6 +388,11 @@ struct wl_win {
     int32_t disp_w, disp_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
     float refresh_hz; /* per-window target refresh rate; <=0 falls back to g_disp_refresh_mhz */
+    int external_vsync;
+    int ext_vsync_armed;
+    uint64_t ext_vsync_last_us;
+    uint64_t ext_vsync_next_us;
+    uint32_t ext_tx_seen_seq;
     int unmaximized;
     int32_t last_client_w, last_client_h;
     uint32_t last_dnd_drop_ms;

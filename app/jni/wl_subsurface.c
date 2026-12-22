@@ -261,6 +261,16 @@ void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int d
     }
 }
 
+int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH) return 0;
+    if (s->committed_frame_cb) return 1;
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid != s->id && surf_tree_has_frame_cb(c, surf_get(c, cid), depth + 1)) return 1;
+    }
+    return 0;
+}
+
 void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms, int depth) {
     if (!s || depth >= MAX_SUB_DEPTH) return;
     if (s->committed_frame_cb) {
@@ -527,7 +537,7 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
         if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
         s->committed_frame_cb = fcb;
         struct surf_host h;
-        if (find_surf_host(c, s, &h) && h.nw && h.win_id > 0) queue_cb(CB_VSYNC, h.win_id, NULL, NULL);
+        if (find_surf_host(c, s, &h) && h.nw && h.win && h.win->in_use) win_request_vsync_locked(h.win);
     }
     commit_child_subsurfaces(c, cidx, s, depth + 1);
 }

@@ -49,6 +49,7 @@ int blit_shm_to_window(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
                        uint32_t bw, uint32_t bh, int opaque,
                        int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver);
+void broadcast_output_info_locked(int scale_changed);
 
 /* wlbridge.c */
 int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
@@ -67,6 +68,7 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
 void collect_detach_sub_tree(struct wl_client *c, struct wl_surf *s, struct gw_list *out, int depth);
 void detach_sub_tree(struct wl_client *c, struct wl_surf *s, int depth);
 void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
+int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth);
 void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms, int depth);
 void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub);
 void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s, struct shm_buf *buf, uint32_t buf_id);

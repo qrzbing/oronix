@@ -357,7 +357,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 }
                 if (s->committed_frame_cb) {
                     int vwid = cursor_find_vsync_win_id(c);
-                    if (vwid > 0) queue_cb(CB_VSYNC, vwid, NULL, NULL);
+                    if (vwid > 0) win_request_vsync_locked(find_win(vwid));
                 }
             }
         } else if (op == 1) {

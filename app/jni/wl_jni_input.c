@@ -198,6 +198,13 @@ void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
         win->last_ptr_x = (popupId > 0 && hit_pi >= 0) ? (x + (float)g_popups[hit_pi].phys_x) : x;
         win->last_ptr_y = (popupId > 0 && hit_pi >= 0) ? (y + (float)g_popups[hit_pi].phys_y) : y;
         win->has_last_ptr = 1;
+        if (g_cursor.enabled && g_cursor.win_id == win->win_id) {
+            if (conf) {
+                cursor_sync_from_surf_fixed(c, target, fx, fy);
+            } else {
+                cursor_sync_from_disp_locked(win, win->last_ptr_x, win->last_ptr_y);
+            }
+        }
         c->ptr_fx = fx;
         c->ptr_fy = fy;
         c->ptr_pos_valid = 1;
@@ -242,6 +249,12 @@ Java_today_honkai_oronix_WaylandServer_nativePointer(JNIEnv *env, jclass cls, ji
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
             dispatch_pointer_locked(win, popupId, kind, (uint32_t)timeMs, x, y, arg);
+            if ((kind == 0 || kind == 1 || kind == 2) &&
+                g_cursor.enabled && g_cursor.win_id == win->win_id && g_cursor.needs_move &&
+                cursor_fast_move_unlock_if_ready(win)) {
+                drain_cbs(env);
+                return;
+            }
         }
     }
     pthread_mutex_unlock(&g_lock);

@@ -195,6 +195,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                             uint32_t snap_geom = w->geom_gen;
                             struct wlgpu_win *gw = wlgpu_win_ensure(&w->gpu);
                             if (gw) {
+                                if (w->external_vsync) wlgpu_win_set_tx_wake(gw, 1, w->ext_vsync_armed);
                                 wlgpu_win_ref(gw);
                                 uint32_t snap_gen = wlgpu_win_detach_gen(gw);
                                 int32_t dx, dy, dw, dh;
@@ -264,6 +265,10 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                         win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
                         float hz = win_target_refresh_hz(w);
                         int used_sc = wlgpu_has_sc();
+                        if (w->external_vsync && used_sc) {
+                            struct wlgpu_win *gw = wlgpu_win_ensure(&w->gpu);
+                            if (gw) wlgpu_win_set_tx_wake(gw, 1, w->ext_vsync_armed);
+                        }
                         int rc = present_shm_unlocked(c, &w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
                                                       pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 1);
                         w = &g_wins[snap_wi];
@@ -329,7 +334,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
-                if (w->nw) queue_cb(CB_VSYNC, w->win_id, NULL, NULL);
+                if (w->nw) win_request_vsync_locked(w);
             }
         } else if (s->popup_idx >= 0) {
             int snap_pi = s->popup_idx;
@@ -400,7 +405,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
                 if (popup_host_nw(p) && g_wins[p->win_idx].in_use) {
-                    queue_cb(CB_VSYNC, g_wins[p->win_idx].win_id, NULL, NULL);
+                    win_request_vsync_locked(&g_wins[p->win_idx]);
                 }
             }
         } else if (s->sub) {
@@ -428,8 +433,8 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
                 struct surf_host h;
-                if (find_surf_host(c, s, &h) && h.nw && h.win_id > 0) {
-                    queue_cb(CB_VSYNC, h.win_id, NULL, NULL);
+                if (find_surf_host(c, s, &h) && h.nw && h.win && h.win->in_use) {
+                    win_request_vsync_locked(h.win);
                 }
             }
         } else {

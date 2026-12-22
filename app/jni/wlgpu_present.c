@@ -76,6 +76,27 @@ uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *gw) {
     return gw ? __atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) : 0U;
 }
 
+void wlgpu_win_set_tx_wake(struct wlgpu_win *gw, int ext_vsync, int wake) {
+    if (!gw) return;
+    pthread_mutex_lock(&gw->lock);
+    gw->ext_vsync = ext_vsync ? 1 : 0;
+    gw->ext_wake = (ext_vsync && wake) ? 1 : 0;
+    pthread_mutex_unlock(&gw->lock);
+}
+
+uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *gw, uint64_t *out_us) {
+    if (!gw) {
+        if (out_us) *out_us = 0;
+        return 0U;
+    }
+    struct wlgpu_win *w = (struct wlgpu_win *)gw;
+    pthread_mutex_lock(&w->lock);
+    uint32_t seq = w->tx_done_seq;
+    if (out_us) *out_us = w->tx_done_us;
+    pthread_mutex_unlock(&w->lock);
+    return seq;
+}
+
 int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
     if (!gw) return 0;
     pthread_mutex_lock(&gw->op_lock);
@@ -90,27 +111,40 @@ void wlgpu_win_unlock_op(struct wlgpu_win *gw) {
     if (gw) pthread_mutex_unlock(&gw->op_lock);
 }
 
-/* Invoked on a SurfaceFlinger binder thread when a transaction replacing prev_slot completes.
+/* Invoked on a SurfaceFlinger binder thread when a transaction completes.
  * Lock order: ONLY leaf gw->lock, then wake_server() after unlock. */
 static void on_tx_complete(void *ctx, ASurfaceTransactionStats *stats) {
     struct tx_ctx *tc = (struct tx_ctx *)ctx;
     struct wlgpu_win *gw = tc->gw;
     int do_wake = 0;
     pthread_mutex_lock(&gw->lock);
-    if (!gw->destroyed && tc->prev_slot >= 0 && tc->prev_slot < GPU_SLOTS) {
-        struct gpu_slot *ps = &gw->slots[tc->prev_slot];
-        if (ps->use_seq == tc->slot_seq && ps->sf_busy) {
-            if (!gw->detached && gw->sc == tc->sc && gw->sc_gen == tc->gen && stats) {
-                int rfd = g_sc.statsGetPrevRelFence(stats, tc->sc);
-                close_fd_p(&ps->sf_rel_fd);
-                ps->sf_rel_fd = rfd;
+    if (!gw->destroyed) {
+        int same_sc = (!gw->detached && gw->sc == tc->sc && gw->sc_gen == tc->gen);
+        if (tc->prev_slot >= 0 && tc->prev_slot < GPU_SLOTS) {
+            struct gpu_slot *ps = &gw->slots[tc->prev_slot];
+            if (ps->use_seq == tc->slot_seq && ps->sf_busy) {
+                if (same_sc && stats) {
+                    int rfd = g_sc.statsGetPrevRelFence(stats, tc->sc);
+                    close_fd_p(&ps->sf_rel_fd);
+                    ps->sf_rel_fd = rfd;
+                }
+                ps->sf_busy = 0;
+                if (gw->want_wake) {
+                    gw->want_wake = 0;
+                    do_wake = 1;
+                }
+                pthread_cond_signal(&gw->cond);
             }
-            ps->sf_busy = 0;
-            if (gw->want_wake) {
-                gw->want_wake = 0;
+        }
+        if (same_sc) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            gw->tx_done_us = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+            gw->tx_done_seq++;
+            if (gw->ext_wake) {
+                gw->ext_wake = 0;
                 do_wake = 1;
             }
-            pthread_cond_signal(&gw->cond);
         }
     }
     pthread_mutex_unlock(&gw->lock);
@@ -214,6 +248,7 @@ static void detach_sc_op(struct wlgpu_win *gw) {
     gw->parent_nw = NULL;
     gw->detached = 1;
     gw->want_wake = 0;
+    gw->ext_wake = 0;
     gw->sc_gen++;
     gw->cur_slot = -1;
     gw->visible = 0;
@@ -312,7 +347,14 @@ static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int o
     gw->last_opaque = opaque;
     gw->visible = 1;
     gw->last_dx = dx; gw->last_dy = dy; gw->last_dw = dw; gw->last_dh = dh; gw->last_z = z_order;
-    if (prev >= 0 && prev != slot_idx) {
+    int has_prev = (prev >= 0 && prev != slot_idx);
+    int want_tx_cb = has_prev;
+    if (!want_tx_cb) {
+        pthread_mutex_lock(&gw->lock);
+        want_tx_cb = (gw->ext_vsync != 0);
+        pthread_mutex_unlock(&gw->lock);
+    }
+    if (want_tx_cb && g_sc.txSetOnComplete) {
         struct tx_ctx *tc = malloc(sizeof(*tc));
         if (tc) {
             wlgpu_win_ref(gw);
@@ -320,15 +362,19 @@ static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int o
             tc->gw = gw;
             tc->sc = gw->sc;
             tc->gen = gw->sc_gen;
-            tc->slot_seq = gw->slots[prev].use_seq;
-            tc->prev_slot = prev;
+            tc->slot_seq = has_prev ? gw->slots[prev].use_seq : 0U;
+            tc->prev_slot = has_prev ? prev : -1;
             pthread_mutex_unlock(&gw->lock);
             g_sc.txSetOnComplete(tx, tc, on_tx_complete);
-        } else {
+        } else if (has_prev) {
             pthread_mutex_lock(&gw->lock);
             gw->slots[prev].sf_busy = 0;
             pthread_mutex_unlock(&gw->lock);
         }
+    } else if (has_prev) {
+        pthread_mutex_lock(&gw->lock);
+        gw->slots[prev].sf_busy = 0;
+        pthread_mutex_unlock(&gw->lock);
     }
     g_sc.txApply(tx);
     g_sc.txDelete(tx);
