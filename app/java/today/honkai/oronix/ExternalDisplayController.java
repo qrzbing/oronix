@@ -571,6 +571,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
         pendingAutoProject = false;
         startingProjection = true;
         projecting = true;
+        PortalBridge.syncFileChooserPolicy(appCtx);
         externalDisplayId = chosen.displayId;
         activeDisplay = chosen;
         activeViewport = vp;
@@ -604,6 +605,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
             Log.w(WaylandServer.TAG, "Failed to launch TouchpadControllerActivity: " + t);
             startingProjection = false;
             projecting = false;
+            PortalBridge.syncFileChooserPolicy(appCtx);
             externalDisplayId = Display.INVALID_DISPLAY;
             activeDisplay = null;
             activeViewport = null;
@@ -648,6 +650,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
             }
             projecting = true;
             startingProjection = true;
+            PortalBridge.syncFileChooserPolicy(appCtx);
             externalDisplayId = chosen.displayId;
             projectedWinId = targetWinId;
             if (targetWinId > 0) WaylandWindowRegistry.bindExternalHost(targetWinId, this);
@@ -821,6 +824,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
 
             projecting = false;
             startingProjection = false;
+            PortalBridge.syncFileChooserPolicy(appCtx);
             pendingAutoProject = false;
             externalDisplayId = Display.INVALID_DISPLAY;
             activeDisplay = null;
@@ -1233,6 +1237,9 @@ final class ExternalDisplayController implements WaylandWindowHost {
         if (pres == presentation && (projecting || startingProjection) && !stoppingProjection) {
             Display d = displayManager != null ? displayManager.getDisplay(externalDisplayId) : null;
             boolean disconnected = (d == null || !d.isValid());
+            if (!disconnected && PortalBridge.hasActivePicker()) {
+                return; /* Transient OEM occlusion behind PortalActivity/SAF; onControllerResumed() re-shows. */
+            }
             stopProjectionInternal(true, disconnected);
         }
     }

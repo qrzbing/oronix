@@ -83,16 +83,17 @@ final class PortalBridge {
     private static final long SAVE_FLUSH_TIMEOUT_MS = 1500;
 
     private static final String BUS_NAME = "org.freedesktop.portal.Desktop";
-    private static final String IFACE_PEER = "org.freedesktop.DBus.Peer";
-    private static final String IFACE_INTROSPECT = "org.freedesktop.DBus.Introspectable";
-    private static final String IFACE_PROPS = "org.freedesktop.DBus.Properties";
-    private static final String IFACE_OPEN_URI = "org.freedesktop.portal.OpenURI";
-    private static final String IFACE_FILE_CHOOSER = "org.freedesktop.portal.FileChooser";
-    private static final String IFACE_SETTINGS = "org.freedesktop.portal.Settings";
+    private static final String IFACE_PEER = DbusCodec.IFACE_PEER;
+    private static final String IFACE_INTROSPECT = DbusCodec.IFACE_INTROSPECT;
+    private static final String IFACE_PROPS = DbusCodec.IFACE_PROPS;
+    private static final String IFACE_OPEN_URI = DbusCodec.IFACE_OPEN_URI;
+    private static final String IFACE_FILE_CHOOSER = DbusCodec.IFACE_FILE_CHOOSER;
+    private static final String IFACE_SETTINGS = DbusCodec.IFACE_SETTINGS;
     private static final String IFACE_REQUEST = "org.freedesktop.portal.Request";
     private static final String NS_APPEARANCE = "org.freedesktop.appearance";
     private static final String KEY_COLOR_SCHEME = "color-scheme";
     private static final String GUEST_PORTAL_DIR = "/run/user/0/portal";
+    private static final String NO_FILECHOOSER_MARKER = "portal-no-filechooser";
 
     private static final String[] DBUS_CANDIDATES = {
         "/usr/bin/dbus-daemon",
@@ -199,12 +200,18 @@ final class PortalBridge {
         for (Session s : SESSIONS.values()) s.maybeEmitColorScheme(scheme);
     }
 
+    static boolean isFileChooserExposed(Context ctx) {
+        String mode = ctx != null ? Distro.getExtFileDialogMode(ctx) : ExternalDisplayLogic.DEFAULT_FILE_DIALOG_MODE;
+        return !ExternalDisplayLogic.shouldHidePortalFileChooser(ExternalDisplayController.isProjecting(), mode);
+    }
+
     static boolean hasActivePicker() {
         return !PICKERS.isEmpty();
     }
 
     static void syncFileChooserPolicy(Context ctx) {
-        /* Implemented in feat/s2p-portal. */
+        boolean exposed = isFileChooserExposed(ctx);
+        for (Session s : SESSIONS.values()) s.syncFileChooserMarker(exposed);
     }
 
     private static void cleanPortalDir(File portalDir) {
@@ -225,9 +232,11 @@ final class PortalBridge {
 
         File busFile = new File(rtDir, "bus");
         File xdgOpenFile = new File(new File(rtDir, "bin"), "xdg-open");
+        File noFileChooserMarker = new File(rtDir, NO_FILECHOOSER_MARKER);
         File portalDir = new File(rtDir, "portal");
         busFile.delete();
         xdgOpenFile.delete();
+        noFileChooserMarker.delete();
         cleanPortalDir(portalDir);
 
         String cmd = "unset LD_PRELOAD; exec " + DesktopLogic.shQuote(dbusBin)
@@ -442,6 +451,7 @@ final class PortalBridge {
         final File rtDir;
         final File busFile;
         final File xdgOpenFile;
+        final File noFileChooserMarker;
         final File portalDir;
         final String[] binds;
         final boolean fakeRoot;
@@ -452,6 +462,7 @@ final class PortalBridge {
         final AtomicBoolean closed = new AtomicBoolean(false);
         final CountDownLatch readyLatch = new CountDownLatch(1);
         final Object writeLock = new Object();
+        final Object markerLock = new Object();
         final AtomicInteger serialGen = new AtomicInteger(1);
         final AtomicInteger reqSeq = new AtomicInteger(1);
         final ConcurrentHashMap<String, ActiveRequest> activeByHandle = new ConcurrentHashMap<>();
@@ -469,6 +480,7 @@ final class PortalBridge {
             this.rtDir = rtDir;
             this.busFile = busFile;
             this.xdgOpenFile = xdgOpenFile;
+            this.noFileChooserMarker = new File(rtDir, NO_FILECHOOSER_MARKER);
             this.portalDir = portalDir;
             this.binds = binds;
             this.fakeRoot = inst.fakeRoot;
@@ -500,6 +512,7 @@ final class PortalBridge {
             boolean flushed = closeSaveWatchers(true);
             busFile.delete();
             xdgOpenFile.delete();
+            clearFileChooserMarker();
             cleanPortalDir(portalDir);
             if (!flushed) {
                 Log.w(TAG, "Portal SaveFile flush timed out on close for " + instanceId + "; continuing in background");
@@ -601,6 +614,7 @@ final class PortalBridge {
                 closeSocket();
                 busFile.delete();
                 xdgOpenFile.delete();
+                clearFileChooserMarker();
                 if (!closed.get()) {
                     Log.w(TAG, "dbus-daemon exited for " + instanceId + " (code=" + rc + ")");
                     AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
@@ -651,6 +665,7 @@ final class PortalBridge {
                 }
 
                 installXdgOpenShim();
+                syncFileChooserMarker(isFileChooserExposed(ctx));
                 lastColorScheme = currentColorScheme(ctx, null);
                 ready = true;
                 readyLatch.countDown();
@@ -673,7 +688,35 @@ final class PortalBridge {
                 readyLatch.countDown();
                 cancelAllPending();
                 xdgOpenFile.delete();
+                clearFileChooserMarker();
                 closeSocket();
+            }
+        }
+
+        private void clearFileChooserMarker() {
+            synchronized (markerLock) {
+                noFileChooserMarker.delete();
+            }
+        }
+
+        void syncFileChooserMarker(boolean exposed) {
+            synchronized (markerLock) {
+                try {
+                    if (exposed || closed.get()) {
+                        noFileChooserMarker.delete();
+                    } else {
+                        File dir = noFileChooserMarker.getParentFile();
+                        if (dir != null) dir.mkdirs();
+                        if (!noFileChooserMarker.isFile()) {
+                            try (FileOutputStream fos = new FileOutputStream(noFileChooserMarker)) {
+                                /* Empty marker checked by /etc/profile.d/oronix-portal.sh. */
+                            }
+                        }
+                        Os.chmod(noFileChooserMarker.getPath(), 0644);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to sync FileChooser marker: " + t.getMessage());
+                }
             }
         }
 
@@ -715,7 +758,7 @@ final class PortalBridge {
                     return;
                 }
                 if (IFACE_INTROSPECT.equals(iface) && "Introspect".equals(member)) {
-                    sendReplyString(m, DbusCodec.introspectXml(path));
+                    sendReplyString(m, DbusCodec.introspectXml(path, isFileChooserExposed(ctx)));
                     return;
                 }
                 if (path.startsWith(DbusCodec.REQUEST_PREFIX)) {
@@ -762,11 +805,7 @@ final class PortalBridge {
         }
 
         private int interfaceVersion(String iface) {
-            if (IFACE_OPEN_URI.equals(iface)) return 1;
-            if (IFACE_FILE_CHOOSER.equals(iface)) return 3;
-            if (IFACE_SETTINGS.equals(iface)) return 2;
-            if (IFACE_PEER.equals(iface) || IFACE_INTROSPECT.equals(iface) || IFACE_PROPS.equals(iface)) return 0;
-            return -1;
+            return DbusCodec.portalInterfaceVersion(iface, isFileChooserExposed(ctx));
         }
 
         private void handleProperties(DbusCodec.Message m, String member) throws IOException {
@@ -1007,6 +1046,11 @@ final class PortalBridge {
             if (activeByHandle.containsKey(handle)) {
                 sendError(m, "org.freedesktop.DBus.Error.InvalidArgs", "Duplicate handle_token");
                 return;
+            }
+            /* Never return a D-Bus error here: cached portal clients deadlock/cancel if OpenFile/SaveFile fails. */
+            if (!isFileChooserExposed(ctx)) {
+                AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
+                    "FileChooser fallback to Android SAF (client cached portal prior to projection)");
             }
 
             boolean directory = !save && optBool(opts, "directory");
