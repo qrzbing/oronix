@@ -59,6 +59,7 @@ final class WaylandTaskController {
                 pendingResumeAct = new WeakReference<>(null);
             }
             if (foregroundRef.get() == a) foregroundRef = new WeakReference<>(null);
+            ExternalDisplayController.getInstance().onAppForegroundChanged(a, false);
             return;
         }
         Runnable task = () -> {
@@ -70,6 +71,7 @@ final class WaylandTaskController {
                 }
                 if (a == null || a.isFinishing() || a.isDestroyed()) return;
                 foregroundRef = new WeakReference<>(a);
+                boolean projecting = ExternalDisplayController.isProjecting();
                 WaylandWindowRegistry.WindowEntry resumedEntry = null;
                 boolean launchedPending = false;
                 SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
@@ -78,7 +80,7 @@ final class WaylandTaskController {
                     if (e.activity == a) {
                         e.lastActiveSeq = ++activeSeq;
                         resumedEntry = e;
-                    } else if (e.pendingBal && e.activity == null) {
+                    } else if (!projecting && e.pendingBal && e.activity == null) {
                         e.pendingBal = false;
                         launchWindow(a, e);
                         if (!e.pendingBal) {
@@ -87,17 +89,21 @@ final class WaylandTaskController {
                         }
                     }
                 }
-                if (resumedEntry != null && suppressedLegacyLiftParentId != 0
-                        && suppressedLegacyLiftParentId != resumedEntry.winId) {
-                    suppressedLegacyLiftParentId = 0;
+                if (!projecting) {
+                    if (resumedEntry != null && suppressedLegacyLiftParentId != 0
+                            && suppressedLegacyLiftParentId != resumedEntry.winId) {
+                        suppressedLegacyLiftParentId = 0;
+                    }
+                    if (launchedPending && a == handoffActivity) {
+                        finishHandoff();
+                    } else if (resumedEntry != null && !launchedPending) {
+                        maybeLiftChild(a, resumedEntry, true);
+                    }
                 }
-                if (launchedPending && a == handoffActivity) {
-                    finishHandoff();
-                } else if (resumedEntry != null && !launchedPending) {
-                    maybeLiftChild(a, resumedEntry, true);
-                }
-            } else if (cur == a) {
-                foregroundRef = new WeakReference<>(null);
+                ExternalDisplayController.getInstance().onAppForegroundChanged(a, true);
+            } else {
+                if (cur == a) foregroundRef = new WeakReference<>(null);
+                ExternalDisplayController.getInstance().onAppForegroundChanged(a, false);
             }
         };
         if (resumed && Looper.myLooper() == Looper.getMainLooper()) {
@@ -166,6 +172,7 @@ final class WaylandTaskController {
 
     private static boolean isLiftEligible(WaylandWindowRegistry.WindowEntry e) {
         if (e == null) return false;
+        if (ExternalDisplayController.isProjecting()) return true;
         if (e.pendingBal) return true;
         return e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed();
     }
@@ -309,7 +316,19 @@ final class WaylandTaskController {
 
     private static boolean bringToFront(Activity fg, WaylandWindowRegistry.WindowEntry e,
                                         boolean explicitUserChoice) {
-        if (fg == null || fg.isFinishing() || fg.isDestroyed() || e == null) return false;
+        if (e == null) return false;
+        if (ExternalDisplayController.isProjecting()) {
+            WaylandWindowRegistry.WindowEntry top = findTopmostExplicitModalTarget(e);
+            WaylandWindowRegistry.WindowEntry target = top != null ? top : e;
+            ExternalDisplayController ext = ExternalDisplayController.getInstance();
+            boolean ok = ext.switchToWindow(target.winId);
+            if (ok && fg != null && !fg.isFinishing() && !fg.isDestroyed()
+                    && !ExternalDisplayController.isControllerActivity(fg)) {
+                ext.bringControllerToFront(fg);
+            }
+            return ok;
+        }
+        if (fg == null || fg.isFinishing() || fg.isDestroyed()) return false;
         WaylandWindowRegistry.WindowEntry top = findTopmostExplicitModalTarget(e);
         if (top != null) {
             e = top;
@@ -522,6 +541,23 @@ final class WaylandTaskController {
         }
     }
 
+    static void finishHandoffForProjection() {
+        finishHandoff();
+    }
+
+    static void markWindowActive(WaylandWindowRegistry.WindowEntry e) {
+        if (e != null) e.lastActiveSeq = ++activeSeq;
+    }
+
+    static void markPendingBalWithNotif(WaylandWindowRegistry.WindowEntry e) {
+        if (e == null) return;
+        cancelLaunchWatchdog(e);
+        e.pendingBal = true;
+        Context ctx = WaylandServer.appContext();
+        if (ctx != null) postBalNotif(ctx, e);
+        WaylandWindowRegistry.notifyWindowChanged(e.winId);
+    }
+
     static void cancelHandoff(WaylandActivity act) {
         if (act != null && act == handoffActivity) {
             handoffActivity = null;
@@ -586,7 +622,11 @@ final class WaylandTaskController {
                 "Opened window #" + winId + " · " + label + (appId != null && !appId.isEmpty() ? " (" + appId + ")" : ""));
 
             Context ctx = WaylandServer.appContext();
-            if (ctx != null) {
+            if (ExternalDisplayController.isProjecting()) {
+                if (handoffWinId > 0) finishHandoff();
+                ExternalDisplayController.getInstance().onWindowOpenedWhileProjecting(
+                    e, pl != null, foregroundRef.get());
+            } else if (ctx != null) {
                 Activity fg = foregroundRef.get();
                 if (fg != null && !fg.isFinishing()) {
                     launchWindow(fg, e);
@@ -607,8 +647,10 @@ final class WaylandTaskController {
         WaylandServer.MAIN.post(() -> {
             SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
             WaylandWindowRegistry.WindowEntry e = windows.get(winId);
+            int closedParent = e != null ? e.parentWinId : 0;
             cancelLaunchWatchdog(e);
             windows.remove(winId);
+            WaylandWindowRegistry.clearPopupsForWindow(winId);
             if (suppressedLegacyLiftParentId == winId) suppressedLegacyLiftParentId = 0;
             boolean hasNewer = false;
             for (int i = 0; i < windows.size(); i++) {
@@ -618,19 +660,31 @@ final class WaylandTaskController {
             }
             WaylandWindowRegistry.syncWindowCount();
             cancelBalNotif(winId);
+            boolean projecting = ExternalDisplayController.isProjecting();
             if (e != null) {
                 AppLogStore.append(WaylandWindowRegistry.effectiveInstanceId(e), AppLogStore.CAT_EVENT, "wayland",
                     "Closed window #" + winId + " · " + e.title);
                 long ageMs = SystemClock.uptimeMillis() - e.openTimeMs;
-                boolean fgOrLaunching = (e.activity == null && !e.pendingBal)
-                    || (e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed()
-                        && (e.activity == foregroundRef.get() || !e.activity.hasBeenResumed()));
-                if (fgOrLaunching && DesktopLogic.shouldHoldSplashHandoff(
-                        e.parentWinId, e.closeRequested, e.userInteracted, ageMs, hasNewer)) {
-                    beginHandoff(winId, e.title, e.activity, e.launchMeta);
-                } else if (e.activity != null) {
-                    e.activity.closeFromServer();
+                if (projecting) {
+                    if (e.launchMeta != null && DesktopLogic.shouldHoldSplashHandoff(
+                            closedParent, e.closeRequested, e.userInteracted, ageMs, hasNewer)) {
+                        beginHandoff(winId, e.title, null, e.launchMeta);
+                    }
+                    if (e.activity != null) e.activity.closeFromServer();
+                } else {
+                    boolean fgOrLaunching = (e.activity == null && !e.pendingBal)
+                        || (e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed()
+                            && (e.activity == foregroundRef.get() || !e.activity.hasBeenResumed()));
+                    if (fgOrLaunching && DesktopLogic.shouldHoldSplashHandoff(
+                            e.parentWinId, e.closeRequested, e.userInteracted, ageMs, hasNewer)) {
+                        beginHandoff(winId, e.title, e.activity, e.launchMeta);
+                    } else if (e.activity != null) {
+                        e.activity.closeFromServer();
+                    }
                 }
+            }
+            if (projecting) {
+                ExternalDisplayController.getInstance().onWindowClosedWhileProjecting(winId, closedParent);
             }
             WaylandWindowRegistry.notifyWindowClosed(winId);
             WaylandWindowRegistry.notifyWindowChanged(winId);
@@ -677,7 +731,11 @@ final class WaylandTaskController {
                     }
                 }
             }
-            if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE && isLiftEligible(e)) {
+            if (ExternalDisplayController.isProjecting()) {
+                if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE) {
+                    ExternalDisplayController.getInstance().onWindowHierarchyOrModalChanged(winId, true);
+                }
+            } else if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE && isLiftEligible(e)) {
                 Activity fg = foregroundRef.get();
                 if (fg instanceof WaylandActivity && !fg.isFinishing() && !fg.isDestroyed()
                         && !fg.isInMultiWindowMode() && e.activity != fg) {
@@ -699,6 +757,10 @@ final class WaylandTaskController {
         SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
         WaylandWindowRegistry.WindowEntry e = windows.get(winId);
         if (e == null || !isLiftEligible(e)) return;
+        if (ExternalDisplayController.isProjecting()) {
+            ExternalDisplayController.getInstance().onWindowHierarchyOrModalChanged(winId, false);
+            return;
+        }
         Activity fg = foregroundRef.get();
         if (!(fg instanceof WaylandActivity) || fg.isFinishing() || fg.isDestroyed()
                 || fg.isInMultiWindowMode() || e.activity == fg) {
