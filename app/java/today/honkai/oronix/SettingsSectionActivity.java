@@ -699,7 +699,73 @@ public final class SettingsSectionActivity extends Activity {
         dimSw.setOnCheckedChangeListener((b, on) -> Distro.setExtOledDimEnabled(this, on));
         behCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_ext_oled_dim_title),
             I18n.t(S.setsec_ext_oled_dim_sub), dimSw, v -> dimSw.toggle()));
+        behCard.addView(UiKit.hairline(this, p, 18));
+        String curDockPos = Distro.getExtDockPos(this);
+        String[] dockLabels = {
+            I18n.t(S.ext_dock_pos_bottom),
+            I18n.t(S.ext_dock_pos_top),
+            I18n.t(S.ext_dock_pos_left),
+            I18n.t(S.ext_dock_pos_right)
+        };
+        int dockSel = 0;
+        for (int i = 0; i < ExternalDisplayLogic.DOCK_POSITIONS.length; i++) {
+            if (ExternalDisplayLogic.DOCK_POSITIONS[i].equals(curDockPos)) {
+                dockSel = i;
+                break;
+            }
+        }
+        behCard.addView(UiKit.segmentedRow(this, p, I18n.t(S.setsec_ext_dock_pos_title),
+            dockLabels, dockSel, idx -> {
+                String nextPos = ExternalDisplayLogic.DOCK_POSITIONS[idx];
+                if (!nextPos.equals(curDockPos)) {
+                    Distro.setExtDockPos(this, nextPos);
+                    ExternalDisplayController.getInstance().onDockSettingsChanged();
+                    render();
+                }
+            }));
         page.col.addView(behCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 2b. Physical Keyboard Input Mode */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_ext_sec_hw_kbd)));
+        String curHwKbd = Distro.getExtHwKbdMode(this);
+        String[][] hwKbdOpts = {
+            { Distro.EXT_HW_KBD_DIRECT,      I18n.t(S.setsec_ext_hw_kbd_direct_title),  I18n.t(S.setsec_ext_hw_kbd_direct_sub) },
+            { Distro.EXT_HW_KBD_ANDROID_IME, I18n.t(S.setsec_ext_hw_kbd_android_title), I18n.t(S.setsec_ext_hw_kbd_android_sub) }
+        };
+        LinearLayout hwKbdCard = UiKit.groupedCard(this, p);
+        for (int i = 0; i < hwKbdOpts.length; i++) {
+            if (i > 0) hwKbdCard.addView(UiKit.hairline(this, p, 18));
+            String key = hwKbdOpts[i][0];
+            hwKbdCard.addView(UiKit.optionRow(this, p, hwKbdOpts[i][1], hwKbdOpts[i][2], key.equals(curHwKbd), () -> {
+                if (!key.equals(curHwKbd)) {
+                    Distro.setExtHwKbdMode(this, key);
+                    ExternalDisplayController.getInstance().onHwKbdSettingsChanged();
+                    render();
+                }
+            }));
+        }
+        page.col.addView(hwKbdCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 2c. File Dialogs While Projecting */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_ext_sec_file_dialog)));
+        String curFileDlg = Distro.getExtFileDialogMode(this);
+        String[][] fileDlgOpts = {
+            { Distro.EXT_FILE_DIALOG_LINUX,   I18n.t(S.setsec_ext_file_linux_title),   I18n.t(S.setsec_ext_file_linux_sub) },
+            { Distro.EXT_FILE_DIALOG_ANDROID, I18n.t(S.setsec_ext_file_android_title), I18n.t(S.setsec_ext_file_android_sub) }
+        };
+        LinearLayout fileDlgCard = UiKit.groupedCard(this, p);
+        for (int i = 0; i < fileDlgOpts.length; i++) {
+            if (i > 0) fileDlgCard.addView(UiKit.hairline(this, p, 18));
+            String key = fileDlgOpts[i][0];
+            fileDlgCard.addView(UiKit.optionRow(this, p, fileDlgOpts[i][1], fileDlgOpts[i][2], key.equals(curFileDlg), () -> {
+                if (!key.equals(curFileDlg)) {
+                    Distro.setExtFileDialogMode(this, key);
+                    PortalBridge.syncFileChooserPolicy(this);
+                    render();
+                }
+            }));
+        }
+        page.col.addView(fileDlgCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 3. Resolution & Scaling Presets */
         page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_ext_sec_res)));

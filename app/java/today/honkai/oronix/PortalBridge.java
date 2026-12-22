@@ -199,6 +199,14 @@ final class PortalBridge {
         for (Session s : SESSIONS.values()) s.maybeEmitColorScheme(scheme);
     }
 
+    static boolean hasActivePicker() {
+        return !PICKERS.isEmpty();
+    }
+
+    static void syncFileChooserPolicy(Context ctx) {
+        /* Implemented in feat/s2p-portal. */
+    }
+
     private static void cleanPortalDir(File portalDir) {
         File[] children = portalDir.listFiles();
         if (children != null) {

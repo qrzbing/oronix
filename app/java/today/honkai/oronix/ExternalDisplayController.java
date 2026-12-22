@@ -52,6 +52,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
         void onProjectedPointerLockChanged(int winId, boolean locked);
         void onProjectionEnded(boolean disconnected);
         default String[] getIdleBannerLabels() { return null; }
+        default void onDockPositionChanged(String dockPos) {}
     }
 
     private static final ExternalDisplayController INSTANCE = new ExternalDisplayController();
@@ -1089,6 +1090,18 @@ final class ExternalDisplayController implements WaylandWindowHost {
         if (cb != null) {
             cb.onExternalMetricsChanged(activeDisplay, newVp, activeRefreshHz);
         }
+        notifyStateChanged();
+    }
+
+    void onDockSettingsChanged() {
+        ensureContext(null);
+        String pos = appCtx != null ? Distro.getExtDockPos(appCtx) : ExternalDisplayLogic.DEFAULT_DOCK_POS;
+        TouchpadHostCallback cb = hostCallback;
+        if (cb != null) cb.onDockPositionChanged(pos);
+        notifyStateChanged();
+    }
+
+    void onHwKbdSettingsChanged() {
         notifyStateChanged();
     }
 

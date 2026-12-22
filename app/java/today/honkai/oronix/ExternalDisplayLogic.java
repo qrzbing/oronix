@@ -26,6 +26,23 @@ final class ExternalDisplayLogic {
         MODE_AUTO, MODE_NATIVE_1X, MODE_NATIVE_2X, MODE_1080P_FIT, MODE_720P_FIT
     };
 
+    static final String DOCK_POS_BOTTOM  = "bottom";
+    static final String DOCK_POS_TOP     = "top";
+    static final String DOCK_POS_LEFT    = "left";
+    static final String DOCK_POS_RIGHT   = "right";
+    static final String DEFAULT_DOCK_POS = DOCK_POS_BOTTOM;
+    static final String[] DOCK_POSITIONS = {
+        DOCK_POS_BOTTOM, DOCK_POS_TOP, DOCK_POS_LEFT, DOCK_POS_RIGHT
+    };
+
+    static final String HW_KBD_DIRECT      = "direct";
+    static final String HW_KBD_ANDROID_IME = "android_ime";
+    static final String DEFAULT_HW_KBD_MODE = HW_KBD_DIRECT;
+
+    static final String FILE_DIALOG_LINUX_NATIVE = "linux_native";
+    static final String FILE_DIALOG_ANDROID_SAF  = "android_saf";
+    static final String DEFAULT_FILE_DIALOG_MODE = FILE_DIALOG_LINUX_NATIVE;
+
     static final int MAX_VIRT_LONG_PX = 4096;
     static final int MIN_USABLE_DISPLAY_PX = 240;
     static final int MIN_PHYSICAL_MM = 100;
@@ -148,6 +165,34 @@ final class ExternalDisplayLogic {
             case MODE_AUTO:
             default:             return MODE_AUTO;
         }
+    }
+
+    static String normalizeDockPos(String raw) {
+        if (raw == null) return DEFAULT_DOCK_POS;
+        String s = raw.trim().toLowerCase(Locale.US);
+        switch (s) {
+            case DOCK_POS_TOP:    return DOCK_POS_TOP;
+            case DOCK_POS_LEFT:   return DOCK_POS_LEFT;
+            case DOCK_POS_RIGHT:  return DOCK_POS_RIGHT;
+            case DOCK_POS_BOTTOM:
+            default:              return DOCK_POS_BOTTOM;
+        }
+    }
+
+    static String normalizeHwKbdMode(String raw) {
+        if (raw == null) return DEFAULT_HW_KBD_MODE;
+        String s = raw.trim().toLowerCase(Locale.US);
+        return HW_KBD_ANDROID_IME.equals(s) ? HW_KBD_ANDROID_IME : HW_KBD_DIRECT;
+    }
+
+    static String normalizeFileDialogMode(String raw) {
+        if (raw == null) return DEFAULT_FILE_DIALOG_MODE;
+        String s = raw.trim().toLowerCase(Locale.US);
+        return FILE_DIALOG_ANDROID_SAF.equals(s) ? FILE_DIALOG_ANDROID_SAF : FILE_DIALOG_LINUX_NATIVE;
+    }
+
+    static boolean shouldHidePortalFileChooser(boolean projecting, String mode) {
+        return projecting && FILE_DIALOG_LINUX_NATIVE.equals(normalizeFileDialogMode(mode));
     }
 
     /**

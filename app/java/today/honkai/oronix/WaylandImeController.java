@@ -323,6 +323,10 @@ final class WaylandImeController {
         return imeEnabled || imeManual || imeHwX11;
     }
 
+    boolean isWaylandImeEnabled() {
+        return imeEnabled;
+    }
+
     InputConnection createInputConnection(View target, EditorInfo outAttrs) {
         if (!imeEnabled && !imeManual && !imeHwX11) return null;
         if (!imeEnabled) {
@@ -417,6 +421,10 @@ final class WaylandImeController {
         syncManualImeButton();
         if ((imeEnabled || imeManual) && imeWantShow) showIme();
     }
+
+    void onResume() {}
+
+    void syncHardwareKeyboardPolicy() {}
 
     void onPause() {
         imeReshowToken++;
