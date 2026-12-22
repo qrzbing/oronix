@@ -169,6 +169,9 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef SA_RESETHAND
 #define SA_RESETHAND 0x80000000UL
 #endif
+#ifndef PR_SET_NAME
+#define PR_SET_NAME 15
+#endif
 #ifndef PR_SET_SECCOMP
 #define PR_SET_SECCOMP 22
 #endif
@@ -372,6 +375,10 @@ static uintptr_t g_host_img_lo;
 static uintptr_t g_host_img_hi;
 static uintptr_t g_host_text_lo;
 static uintptr_t g_host_text_hi;
+static uintptr_t g_host_argv_lo;
+static uintptr_t g_host_argv_hi;
+static uintptr_t g_argv_page_lo;
+static uintptr_t g_argv_page_hi;
 static uint8_t *g_host_arena;
 static uintptr_t g_orig_brk;
 static unsigned long g_vdso_ehdr;
@@ -1719,6 +1726,33 @@ void c_main(unsigned long *init_sp) {
     g_host_text_lo = page_down((uintptr_t)__executable_start);
     g_host_text_hi = page_up((uintptr_t)_etext);
     g_orig_brk = (uintptr_t)sc1(__NR_brk, 0);
+    if (argc > 0 && argv[0]) {
+        uintptr_t lo = (uintptr_t)argv[0];
+        uintptr_t cur = lo;
+        int ok = 1;
+        for (int i = 0; i < argc; i++) {
+            if (!argv[i] || (uintptr_t)argv[i] != cur) {
+                ok = 0;
+                break;
+            }
+            size_t l = c_strlen(argv[i]) + 1;
+            if (cur > ~(uintptr_t)0 - l) {
+                ok = 0;
+                break;
+            }
+            cur += l;
+        }
+        if (ok && cur > lo) {
+            uintptr_t plo = page_down(lo);
+            uintptr_t phi = page_up(cur);
+            if (phi > plo) {
+                g_host_argv_lo = lo;
+                g_host_argv_hi = cur;
+                g_argv_page_lo = plo;
+                g_argv_page_hi = phi;
+            }
+        }
+    }
 
     long arena = sc6(__NR_mmap, 0, (long)HOST_ARENA_SIZE, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

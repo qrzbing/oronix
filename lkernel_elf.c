@@ -84,6 +84,10 @@ static int load_elf_file(int fd, struct loaded_elf *out, int is_main) {
         uintptr_t seg_file_end = bias + ph->p_vaddr + ph->p_filesz;
         uintptr_t seg_file_page_end = page_up(seg_file_end);
         uintptr_t seg_mem_end = page_up(bias + ph->p_vaddr + ph->p_memsz);
+        if (eh.e_type == ET_EXEC && g_argv_page_lo < g_argv_page_hi &&
+            seg_start < g_argv_page_hi && seg_mem_end > g_argv_page_lo) {
+            g_host_argv_lo = g_host_argv_hi = g_argv_page_lo = g_argv_page_hi = 0;
+        }
         uint64_t file_off = page_down(ph->p_offset);
         int final_prot = pf_to_prot(ph->p_flags);
         int need_zero_tail = (ph->p_memsz > ph->p_filesz) && (seg_file_end < seg_file_page_end);
@@ -258,7 +262,28 @@ static void unmap_guest_memory(void) {
                             if (q[0] == '[' && q[1] == 'v') { keep = 1; break; }
                         }
                         if (!keep) {
-                            if (count < 512) {
+                            /* Keep only [g_argv_page_lo, g_argv_page_hi) for in-place /proc/<pid>/cmdline updates. */
+                            if (g_argv_page_lo < g_argv_page_hi &&
+                                lo < g_argv_page_hi && hi > g_argv_page_lo) {
+                                if (lo < g_argv_page_lo) {
+                                    if (count < 512) {
+                                        to_unmap[count].lo = lo;
+                                        to_unmap[count].hi = g_argv_page_lo;
+                                        count++;
+                                    } else {
+                                        truncated = 1;
+                                    }
+                                }
+                                if (hi > g_argv_page_hi) {
+                                    if (count < 512) {
+                                        to_unmap[count].lo = g_argv_page_hi;
+                                        to_unmap[count].hi = hi;
+                                        count++;
+                                    } else {
+                                        truncated = 1;
+                                    }
+                                }
+                            } else if (count < 512) {
                                 to_unmap[count].lo = lo;
                                 to_unmap[count].hi = hi;
                                 count++;
@@ -460,6 +485,44 @@ static int should_inject_no_sandbox(char *host_path, int argc, char **argv, int 
     return hit;
 }
 
+static void extract_comm(const char *path, char comm[16]) {
+    const char *base = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/') base = p + 1;
+    }
+    size_t n = 0;
+    while (n < 15 && base[n] != '\0') {
+        comm[n] = base[n];
+        n++;
+    }
+    comm[n] = '\0';
+}
+
+static void update_host_cmdline(int argc, char **argv) {
+    if (g_host_argv_lo == 0 || g_host_argv_hi <= g_host_argv_lo) return;
+    char *dst = (char *)g_host_argv_lo;
+    size_t cap = g_host_argv_hi - g_host_argv_lo;
+    size_t pos = 0;
+
+    for (int i = 0; i < argc && pos < cap; i++) {
+        const char *s = argv[i];
+        if (!s) continue;
+        size_t len = c_strlen(s);
+        size_t rem = cap - pos;
+        if (len + 1 <= rem) {
+            memcpy(dst + pos, s, len + 1);
+            pos += len + 1;
+        } else {
+            if (rem > 1) memcpy(dst + pos, s, rem - 1);
+            dst[cap - 1] = '\0';
+            pos = cap;
+            break;
+        }
+    }
+    if (pos < cap) memset(dst + pos, 0, cap - pos);
+    dst[cap - 1] = '\0';
+}
+
 /* Stage argv/envp into g_host_arena, handle #! shebangs, replace guest memory, return entry+sp. */
 static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_argv,
                             char *const *u_envp, int unmap_old, int *committed,
@@ -496,6 +559,11 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     int rc = resolve_guest_path(dirfd, guest_path, 1, host_path, sizeof(host_path),
                                 cur_vpath, sizeof(cur_vpath));
     if (rc < 0) return rc;
+
+    /* Capture initial guest path basename before #! resolution to match Linux task->comm semantics. */
+    char comm[16];
+    extract_comm(guest_path, comm);
+    if (!comm[0]) extract_comm(cur_vpath, comm);
 
     int fd = -1;
     for (int depth = 0; depth < 5; depth++) {
@@ -653,6 +721,9 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
 
     uintptr_t sp = build_guest_stack(argc, s_argv, envc, s_envp, &main_elf, interp_bias, g_guest_exe);
     if (!sp) return -ENOMEM;
+
+    if (comm[0]) (void)sc5(__NR_prctl, PR_SET_NAME, (long)comm, 0, 0, 0);
+    update_host_cmdline(argc, s_argv);
 
     *out_entry = entry;
     *out_sp = sp;
