@@ -99,9 +99,13 @@ static void *sleep_worker(void *arg) {
 }
 
 static void *exec_from_worker(void *arg) {
-    (void)arg;
-    char *a[] = { "/bin/guest_check", "--child", NULL };
-    execv("/bin/guest_check", a);
+    char **a = (char **)arg;
+    if (a && a[0]) {
+        execv(a[0], a);
+    } else {
+        char *def[] = { "/bin/guest_check", "--child", NULL };
+        execv("/bin/guest_check", def);
+    }
     _exit(127);
 }
 
@@ -154,7 +158,93 @@ static void write_file_str(const char *path, const char *s) {
     close(fd);
 }
 
+static void read_proc_comm(const char *path, char *buf, size_t sz) {
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0);
+    ssize_t n = read(fd, buf, sz - 1);
+    close(fd);
+    assert(n > 0);
+    while (n > 0 && buf[n - 1] == '\n') n--;
+    buf[n] = '\0';
+}
+
+static void read_proc_stat_comm(const char *path, char *buf, size_t sz) {
+    char raw[512];
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0);
+    ssize_t n = read(fd, raw, sizeof(raw) - 1);
+    close(fd);
+    assert(n > 0);
+    raw[n] = '\0';
+    char *lp = strchr(raw, '(');
+    char *rp = strrchr(raw, ')');
+    assert(lp != NULL && rp != NULL && rp > lp);
+    size_t len = (size_t)(rp - lp - 1);
+    assert(len < sz);
+    memcpy(buf, lp + 1, len);
+    buf[len] = '\0';
+}
+
+static ssize_t read_proc_cmdline(const char *path, char *buf, size_t sz) {
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0);
+    ssize_t total = 0;
+    while ((size_t)total < sz) {
+        ssize_t n = read(fd, buf + total, sz - (size_t)total);
+        if (n <= 0) break;
+        total += n;
+    }
+    close(fd);
+    return total;
+}
+
+static void assert_cmdline_exact(const char *buf, ssize_t n, const char *const *want, int nwant) {
+    assert(n > 0 && buf[n - 1] == '\0');
+    ssize_t pos = 0;
+    for (int i = 0; i < nwant; i++) {
+        size_t len = strlen(want[i]);
+        assert(pos + (ssize_t)len + 1 <= n);
+        assert(memcmp(buf + pos, want[i], len + 1) == 0);
+        pos += (ssize_t)len + 1;
+    }
+    for (ssize_t i = pos; i < n; i++) assert(buf[i] == '\0');
+}
+
+static size_t high_stack_vma_bytes(void) {
+    FILE *mf = fopen("/proc/self/maps", "r");
+    assert(mf != NULL);
+    char line[512];
+    size_t last_non_v = 0;
+    int skip = 0;
+    while (fgets(line, sizeof(line), mf)) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        if (skip) { skip = (nl == NULL); continue; }
+        skip = (nl == NULL);
+        unsigned long lo = 0, hi = 0;
+        assert(sscanf(line, "%lx-%lx", &lo, &hi) == 2 && hi > lo);
+        char *p = line;
+        for (int f = 0; f < 5 && *p; f++) {
+            while (*p && *p != ' ' && *p != '\t') p++;
+            while (*p == ' ' || *p == '\t') p++;
+        }
+        if (p[0] == '[' && p[1] == 'v') continue;
+        last_non_v = (size_t)(hi - lo);
+    }
+    fclose(mf);
+    return last_non_v;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 0) {
+        char comm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        assert(strcmp(comm, "child_proc") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        assert(cn >= 0);
+        for (ssize_t i = 0; i < cn; i++) assert(cmd[i] == '\0');
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "--bind") == 0) {
         char buf[64] = {0}, cwd[256] = {0};
         FILE *bf = fopen("/mnt/shared/hi.txt", "r");
@@ -324,6 +414,12 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--vma-count") == 0) {
         int vc = count_vmas();
         assert(vc < 100);
+        char comm[32], cmd[4096];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        assert(strcmp(comm, "guest_check") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        const char *want[] = { "/bin/guest_check", "--vma-count" };
+        assert_cmdline_exact(cmd, cn, want, 2);
         return 0;
     }
 
@@ -334,6 +430,291 @@ int main(int argc, char **argv) {
         assert(strcmp(exe, "/usr/bin/guest_check") == 0);
         printf("CHILD_OK:%s\n", exe);
         return 42;
+    }
+
+    if (argc >= 6 && strcmp(argv[1], "--proc-child") == 0) {
+        int rfd = atoi(argv[2]);
+        int gfd = atoi(argv[3]);
+        char comm[32], scomm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        read_proc_stat_comm("/proc/self/stat", scomm, sizeof(scomm));
+        assert(strcmp(comm, "child_proc") == 0 && strcmp(scomm, "child_proc") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        const char *want[] = { argv[0], argv[1], argv[2], argv[3], argv[4], argv[5] };
+        assert_cmdline_exact(cmd, cn, want, 6);
+        size_t pgsz = (size_t)sysconf(_SC_PAGESIZE);
+        size_t sv = high_stack_vma_bytes();
+        assert(sv > 0 && sv <= (((size_t)cn / pgsz) + 2) * pgsz);
+        assert(write(rfd, "R", 1) == 1);
+        char g = 0;
+        assert(read(gfd, &g, 1) == 1 && g == 'G');
+        close(rfd);
+        close(gfd);
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--proc-hop2") == 0) {
+        char comm[32];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        assert(strcmp(comm, "hop1_proc") == 0);
+        char *a[] = { "/tmp/hop2_proc", "--proc-verify", "hop2_proc", "hop2arg", NULL };
+        execv("/tmp/hop2_proc", a);
+        _exit(127);
+    }
+
+    if (argc >= 3 && strcmp(argv[1], "--proc-verify") == 0) {
+        char comm[32], tcomm[32], scomm[32], pstat[64], pscomm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        read_proc_comm("/proc/thread-self/comm", tcomm, sizeof(tcomm));
+        read_proc_stat_comm("/proc/self/stat", scomm, sizeof(scomm));
+        snprintf(pstat, sizeof(pstat), "/proc/%d/stat", (int)getpid());
+        read_proc_stat_comm(pstat, pscomm, sizeof(pscomm));
+        assert(strcmp(comm, argv[2]) == 0 && strcmp(tcomm, argv[2]) == 0);
+        assert(strcmp(scomm, argv[2]) == 0 && strcmp(pscomm, argv[2]) == 0);
+        ssize_t cn = read_proc_cmdline("/proc/thread-self/cmdline", cmd, sizeof(cmd));
+        assert_cmdline_exact(cmd, cn, (const char *const *)argv, argc);
+        if (getpid() == (pid_t)syscall(SYS_gettid)) {
+            cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+            assert_cmdline_exact(cmd, cn, (const char *const *)argv, argc);
+        }
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--proc-script") == 0) {
+        char comm[32], scomm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        read_proc_stat_comm("/proc/self/stat", scomm, sizeof(scomm));
+        assert(strcmp(comm, "myscript.sh") == 0 && strcmp(scomm, "myscript.sh") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        const char *want[] = { "/bin/guest_check", "--proc-script", "/tmp/myscript.sh", "extra1" };
+        assert_cmdline_exact(cmd, cn, want, 4);
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--proc-script-long") == 0) {
+        char comm[32], scomm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        read_proc_stat_comm("/proc/self/stat", scomm, sizeof(scomm));
+        assert(strcmp(comm, "very_long_scrip") == 0 && strcmp(scomm, "very_long_scrip") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        assert(cn > 0 && cmd[cn - 1] == '\0');
+        assert(strcmp(cmd, "/bin/guest_check") == 0);
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--init-sc") == 0) {
+        char comm[32], scomm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        read_proc_stat_comm("/proc/self/stat", scomm, sizeof(scomm));
+        assert(strcmp(comm, "init_script.sh") == 0 && strcmp(scomm, "init_script.sh") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        const char *want[] = { "/bin/guest_check", "--init-sc", "/tmp/init_script.sh", "hello" };
+        assert_cmdline_exact(cmd, cn, want, 4);
+        printf("INIT_SCRIPT_OK\n");
+        return 0;
+    }
+
+    if (argc >= 4 && strcmp(argv[1], "--proc-long-argv") == 0) {
+        assert(strlen(argv[2]) == 4096 && strlen(argv[3]) == 4096);
+        assert(argv[2][0] == 'A' && argv[2][4095] == 'A');
+        assert(argv[3][0] == 'B' && argv[3][4095] == 'B');
+        char comm[32], cmd[16384];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        assert(strcmp(comm, "child_proc") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        assert(cn > 0 && cn < 8192 && cmd[cn - 1] == '\0');
+        assert(strcmp(cmd, "/tmp/child_proc") == 0);
+        size_t off = strlen("/tmp/child_proc") + 1;
+        if ((ssize_t)off < cn - 1) {
+            size_t avail = (size_t)(cn - 1) - off;
+            const char *a1 = "--proc-long-argv";
+            size_t a1l = strlen(a1);
+            if (avail <= a1l) {
+                assert(memcmp(cmd + off, a1, avail) == 0);
+            } else {
+                assert(memcmp(cmd + off, a1, a1l + 1) == 0);
+                size_t off2 = off + a1l + 1;
+                for (size_t i = off2; i < (size_t)(cn - 1) && i < off2 + 4096; i++) {
+                    assert(cmd[i] == 'A');
+                }
+            }
+        }
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--proc-long-argv0") == 0) {
+        assert(strlen(argv[0]) == 8192 && argv[0][0] == 'Z' && argv[0][8191] == 'Z');
+        char comm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        assert(strcmp(comm, "child_proc") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        assert(cn > 0 && cn < 8192 && cmd[cn - 1] == '\0');
+        for (ssize_t i = 0; i < cn - 1; i++) assert(cmd[i] == 'Z');
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--proc-identity") == 0) {
+        /* 1. Initial guest process comm, stat, cmdline */
+        char comm[32], scomm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        read_proc_stat_comm("/proc/self/stat", scomm, sizeof(scomm));
+        assert(strcmp(comm, "guest_check") == 0 && strcmp(scomm, "guest_check") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        assert_cmdline_exact(cmd, cn, (const char *const *)argv, argc);
+
+        /* Prepare helper links/scripts */
+        (void)unlink("/tmp/child_proc");
+        (void)unlink("/tmp/hop1_proc");
+        (void)unlink("/tmp/hop2_proc");
+        (void)unlink("/tmp/sym_guest");
+        assert(symlink("/usr/bin/guest_check", "/tmp/child_proc") == 0);
+        assert(symlink("/usr/bin/guest_check", "/tmp/hop1_proc") == 0);
+        assert(symlink("/usr/bin/guest_check", "/tmp/hop2_proc") == 0);
+        assert(symlink("/usr/bin/guest_check", "/tmp/sym_guest") == 0);
+
+        /* 2. Post-execve child + parent inspecting /proc/<pid>/{comm,stat,cmdline} + COW check */
+        int rp[2], gp[2];
+        assert(pipe(rp) == 0 && pipe(gp) == 0);
+        char rfd_s[16], gfd_s[16];
+        snprintf(rfd_s, sizeof(rfd_s), "%d", rp[1]);
+        snprintf(gfd_s, sizeof(gfd_s), "%d", gp[0]);
+        pid_t cp = fork();
+        if (cp == 0) {
+            close(rp[0]);
+            close(gp[1]);
+            char *ca[] = { "/tmp/child_proc", "--proc-child", rfd_s, gfd_s, "alpha", "beta", NULL };
+            execv("/tmp/child_proc", ca);
+            _exit(127);
+        }
+        assert(cp > 0);
+        close(rp[1]);
+        close(gp[0]);
+        char rch = 0;
+        assert(read(rp[0], &rch, 1) == 1 && rch == 'R');
+
+        char ppath[64], ccomm[32], cscomm[32], ccmd[8192];
+        snprintf(ppath, sizeof(ppath), "/proc/%d/comm", (int)cp);
+        read_proc_comm(ppath, ccomm, sizeof(ccomm));
+        snprintf(ppath, sizeof(ppath), "/proc/%d/stat", (int)cp);
+        read_proc_stat_comm(ppath, cscomm, sizeof(cscomm));
+        snprintf(ppath, sizeof(ppath), "/proc/%d/cmdline", (int)cp);
+        ssize_t ccn = read_proc_cmdline(ppath, ccmd, sizeof(ccmd));
+        assert(strcmp(ccomm, "child_proc") == 0 && strcmp(cscomm, "child_proc") == 0);
+        const char *cwant[] = { "/tmp/child_proc", "--proc-child", rfd_s, gfd_s, "alpha", "beta" };
+        assert_cmdline_exact(ccmd, ccn, cwant, 6);
+
+        /* Parent's own comm/cmdline must be unaffected (COW) */
+        char pcomm2[32], pcmd2[8192];
+        read_proc_comm("/proc/self/comm", pcomm2, sizeof(pcomm2));
+        ssize_t pn2 = read_proc_cmdline("/proc/self/cmdline", pcmd2, sizeof(pcmd2));
+        assert(strcmp(pcomm2, comm) == 0 && pn2 == cn && memcmp(pcmd2, cmd, (size_t)cn) == 0);
+
+        assert(write(gp[1], "G", 1) == 1);
+        close(rp[0]);
+        close(gp[1]);
+        int st = 0;
+        assert(waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 3. Multi-hop execve chain (argv page survives repeated unmap_guest_memory) */
+        cp = fork();
+        if (cp == 0) {
+            char *ha[] = { "/tmp/hop1_proc", "--proc-hop2", NULL };
+            execv("/tmp/hop1_proc", ha);
+            _exit(127);
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 4. Symlink execution comm semantics */
+        cp = fork();
+        if (cp == 0) {
+            char *sa[] = { "/tmp/sym_guest", "--proc-verify", "sym_guest", "symarg", NULL };
+            execv("/tmp/sym_guest", sa);
+            _exit(127);
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 5. #! script sets comm to script basename (and 15-byte truncation for long names) */
+        int sfd = open("/tmp/myscript.sh", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+        assert(sfd >= 0);
+        const char *sc1 = "#!/bin/guest_check --proc-script\n";
+        assert(write(sfd, sc1, strlen(sc1)) == (ssize_t)strlen(sc1));
+        close(sfd);
+        cp = fork();
+        if (cp == 0) {
+            char *sa[] = { "/tmp/myscript.sh", "extra1", NULL };
+            execv("/tmp/myscript.sh", sa);
+            _exit(127);
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        sfd = open("/tmp/very_long_script_name_12345.sh", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+        assert(sfd >= 0);
+        const char *sc2 = "#!/bin/guest_check --proc-script-long\n";
+        assert(write(sfd, sc2, strlen(sc2)) == (ssize_t)strlen(sc2));
+        close(sfd);
+        cp = fork();
+        if (cp == 0) {
+            char *sa[] = { "/tmp/very_long_script_name_12345.sh", NULL };
+            execv("/tmp/very_long_script_name_12345.sh", sa);
+            _exit(127);
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 6. Failed execve (ENOENT, ENOEXEC) must leave caller's comm and cmdline untouched */
+        char *fail1[] = { "/tmp/no_such_bin_xyz", "nope", NULL };
+        errno = 0;
+        assert(execv("/tmp/no_such_bin_xyz", fail1) == -1 && errno == ENOENT);
+        char *fail2[] = { "/etc/os-release", "nope", NULL };
+        errno = 0;
+        assert(execv("/etc/os-release", fail2) == -1 && errno == ENOEXEC);
+        read_proc_comm("/proc/self/comm", pcomm2, sizeof(pcomm2));
+        read_proc_stat_comm("/proc/self/stat", cscomm, sizeof(cscomm));
+        pn2 = read_proc_cmdline("/proc/self/cmdline", pcmd2, sizeof(pcmd2));
+        assert(strcmp(pcomm2, comm) == 0 && strcmp(cscomm, scomm) == 0);
+        assert(pn2 == cn && memcmp(pcmd2, cmd, (size_t)cn) == 0);
+
+        /* 7. Long argv exceeding initial host argv span truncates cleanly without crashing */
+        static char long_a[4097], long_b[4097], long_z[8193];
+        memset(long_a, 'A', 4096); long_a[4096] = '\0';
+        memset(long_b, 'B', 4096); long_b[4096] = '\0';
+        memset(long_z, 'Z', 8192); long_z[8192] = '\0';
+        cp = fork();
+        if (cp == 0) {
+            char *la[] = { "/tmp/child_proc", "--proc-long-argv", long_a, long_b, NULL };
+            execv("/tmp/child_proc", la);
+            _exit(127);
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        cp = fork();
+        if (cp == 0) {
+            char *la[] = { long_z, "--proc-long-argv0", NULL };
+            execv("/tmp/child_proc", la);
+            _exit(127);
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 8. Worker-thread execve() (tid != pid) updates leader's /proc/self/comm and /proc/<pid>/stat */
+        cp = fork();
+        if (cp == 0) {
+            static char *wa[] = { "/tmp/child_proc", "--proc-verify", "child_proc", "from-worker", NULL };
+            pthread_t ew;
+            assert(pthread_create(&ew, NULL, exec_from_worker, wa) == 0);
+            for (;;) pause();
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 9. Empty argv ({ NULL }, argc == 0) clears /proc/self/cmdline safely */
+        cp = fork();
+        if (cp == 0) {
+            char *ea[] = { NULL };
+            execv("/tmp/child_proc", ea);
+            _exit(127);
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        printf("PROC_IDENTITY_OK\n");
+        return 0;
     }
 
     /* 1. Fake root + virtual cwd */
@@ -359,6 +740,15 @@ int main(int argc, char **argv) {
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     assert(n > 0);
     assert(strcmp(exe, "/usr/bin/guest_check") == 0);
+    {
+        char comm[32], scomm[32], cmd[4096];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        read_proc_stat_comm("/proc/self/stat", scomm, sizeof(scomm));
+        assert(strcmp(comm, "guest_check") == 0 && strcmp(scomm, "guest_check") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        const char *want[] = { "/bin/guest_check" };
+        assert_cmdline_exact(cmd, cn, want, 1);
+    }
     char pid_exe[64], pid_buf[256] = {0}, real_buf[4096] = {0};
     snprintf(pid_exe, sizeof(pid_exe), "/proc/%d/exe", (int)getpid());
     n = readlink(pid_exe, pid_buf, sizeof(pid_buf) - 1);
@@ -938,6 +1328,11 @@ touch "$ROOT/opt/fake-chr/libcef.so"
 assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
 assert_args "BAD_INTERP_ENOENT_OK" "$(./lkernel "$ROOT" /bin/guest_check --bad-interp)" "missing PT_INTERP returns ENOENT"
 assert_args "$("$ROOT/usr/bin/guest_check" --auxv)" "$(./lkernel "$ROOT" /bin/guest_check --auxv)" "forwards AT_HWCAP/AT_HWCAP2/AT_CLKTCK"
+assert_args "PROC_IDENTITY_OK" "$(./lkernel "$ROOT" /bin/guest_check --proc-identity arg1 arg2)" "proc identity (comm/stat/cmdline, execve, shebang, failed exec, truncation)"
+assert_args "PROC_IDENTITY_OK" "$(./lkernel "${MANY_BINDS[@]}" "$ROOT" /bin/guest_check --proc-identity arg1 arg2)" "proc identity with multi-page host argv"
+printf '#!/bin/guest_check --init-sc\n' > "$ROOT/tmp/init_script.sh"
+chmod 0755 "$ROOT/tmp/init_script.sh"
+assert_args "INIT_SCRIPT_OK" "$(./lkernel "$ROOT" /tmp/init_script.sh hello)" "initial shebang script comm and cmdline"
 
 cat > "$ROOT/tmp/proc_eacces_wrap.c" <<'EOF'
 #define _GNU_SOURCE

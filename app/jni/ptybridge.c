@@ -450,7 +450,8 @@ static int proc_is_live(pid_t pid) {
     return *rp != '\0' && *rp != 'Z' && *rp != 'X' && *rp != 'x';
 }
 
-/* lkernel unmaps the initial argv/env stack during userspace execve, so match cmdline, cwd, maps, and fds.
+/* lkernel overwrites initial argv in-place with guest argv (keeping only the argv page(s) across execve),
+ * so match cmdline (startup/helpers), cwd, maps, and fds.
  * shortcut: a static binary on a shared bind mount that chdirs out and closes all instance fds would be missed. */
 static int proc_matches_instance(pid_t pid, const struct path_prefix *pf, int npf) {
     char path[64], buf[4096];
