@@ -1261,7 +1261,349 @@ public final class DesktopLogicTest {
         check(DesktopLogic.shouldAutoShowSoftIme(false, false, false, false),
             "autoShowSoftIme: touch-only unrestricted field allows auto-show");
 
+        /* 31. X11 IME CJK ordering, pacing, uppercase Latin-1, and multi-device XKB slot safety */
+        check(DesktopLogic.x11KeyStepWaitMs(0L, 16L) == 16L, "keyStepWait: 0ms -> 16ms");
+        check(DesktopLogic.x11KeyStepWaitMs(5L, 16L) == 11L, "keyStepWait: 5ms -> 11ms");
+        check(DesktopLogic.x11KeyStepWaitMs(16L, 16L) == 0L, "keyStepWait: 16ms -> 0ms");
+        check(DesktopLogic.x11KeyStepWaitMs(25L, 16L) == 0L, "keyStepWait: 25ms -> 0ms");
+        check(DesktopLogic.x11KeyStepWaitMs(-3L, 16L) == 16L, "keyStepWait: negative elapsed clamped");
+        check(DesktopLogic.x11KeyStepWaitMs(4L, 0L) == 0L
+            && DesktopLogic.x11KeyStepWaitMs(4L, -1L) == 0L, "keyStepWait: non-positive step -> 0ms");
+
+        /* Uppercase Latin-1 single-keycode remap uses spk=2 [sym, sym]; lowercase/CJK/symbol use spk=1 */
+        check(DesktopLogic.x11IsUppercaseLatin1Keysym('A')
+            && DesktopLogic.x11IsUppercaseLatin1Keysym('H')
+            && DesktopLogic.x11IsUppercaseLatin1Keysym('Z')
+            && DesktopLogic.x11IsUppercaseLatin1Keysym(0x00c0)
+            && DesktopLogic.x11IsUppercaseLatin1Keysym(0x00de)
+            && !DesktopLogic.x11IsUppercaseLatin1Keysym(0x00d7) /* multiplication sign */
+            && !DesktopLogic.x11IsUppercaseLatin1Keysym('a')
+            && !DesktopLogic.x11IsUppercaseLatin1Keysym('0')
+            && !DesktopLogic.x11IsUppercaseLatin1Keysym(0x01004e2d),
+            "uppercase Latin-1 keysym detection");
+        byte[] mapUpperH = DesktopLogic.x11ChangeKeyboardMappingSingle(248, 'H');
+        check(mapUpperH.length == 16 && mapUpperH[0] == 100 && mapUpperH[1] == 1 && mapUpperH[2] == 4
+            && (mapUpperH[4] & 0xff) == 248 && mapUpperH[5] == 2
+            && (mapUpperH[8] & 0xff) == 'H' && mapUpperH[9] == 0
+            && (mapUpperH[12] & 0xff) == 'H' && mapUpperH[13] == 0,
+            "uppercase H uses spk=2 [H, H] to prevent ALPHABETIC lowercasing");
+        byte[] mapMul = DesktopLogic.x11ChangeKeyboardMappingSingle(247, 0x00d7);
+        check(mapMul.length == 12 && mapMul[2] == 3 && mapMul[5] == 1 && (mapMul[8] & 0xff) == 0xd7,
+            "0x00d7 multiplication sign uses spk=1");
+        byte[] mapCjk = DesktopLogic.x11ChangeKeyboardMappingSingle(246, DesktopLogic.x11KeysymForCodePoint('中'));
+        check(mapCjk.length == 12 && mapCjk[0] == 100 && mapCjk[1] == 1 && mapCjk[2] == 3
+            && (mapCjk[4] & 0xff) == 246 && mapCjk[5] == 1
+            && (mapCjk[8] & 0xff) == 0x2d && (mapCjk[9] & 0xff) == 0x4e && mapCjk[10] == 0 && mapCjk[11] == 1,
+            "CJK char uses spk=1 [0x01004e2d]");
+        byte[] mapEmoji = DesktopLogic.x11ChangeKeyboardMappingSingle(245, DesktopLogic.x11KeysymForCodePoint(0x1f600));
+        check(mapEmoji.length == 12 && mapEmoji[5] == 1
+            && (mapEmoji[8] & 0xff) == 0x00 && (mapEmoji[9] & 0xff) == 0xf6
+            && (mapEmoji[10] & 0xff) == 0x01 && (mapEmoji[11] & 0xff) == 0x01,
+            "supplementary emoji uses spk=1 [0x0101f600]");
+
+        /* XInput ListInputDevices wire request and keyboard device ID extraction */
+        byte[] xiReq = DesktopLogic.x11ListInputDevices(131);
+        check(xiReq.length == 4 && (xiReq[0] & 0xff) == 131 && xiReq[1] == 2 && xiReq[2] == 1 && xiReq[3] == 0,
+            "XI_ListInputDevices request packet");
+        byte[] xiHdr = new byte[32];
+        xiHdr[0] = 1; xiHdr[8] = 6; /* 6 devices: pointers + keyboards + duplicate */
+        byte[] xiBody = new byte[6 * 8];
+        /* dev 2: IsXPointer(0), dev 3: IsXKeyboard(1), dev 4: IsXExtensionPointer(4),
+         * dev 5: IsXExtensionKeyboard(3), dev 9: IsXExtensionKeyboard(3), dev 5 dup */
+        xiBody[0 * 8 + 4] = 2; xiBody[0 * 8 + 6] = 0;
+        xiBody[1 * 8 + 4] = 3; xiBody[1 * 8 + 6] = 1;
+        xiBody[2 * 8 + 4] = 4; xiBody[2 * 8 + 6] = 4;
+        xiBody[3 * 8 + 4] = 5; xiBody[3 * 8 + 6] = 3;
+        xiBody[4 * 8 + 4] = 9; xiBody[4 * 8 + 6] = 3;
+        xiBody[5 * 8 + 4] = 5; xiBody[5 * 8 + 6] = 3;
+        int[] kbdDevs = DesktopLogic.x11ParseKeyboardDeviceIds(xiHdr, xiBody);
+        check(java.util.Arrays.equals(kbdDevs, new int[]{ 3, 5, 9 }),
+            "parses unique X11 keyboard device IDs [3, 5, 9]: " + java.util.Arrays.toString(kbdDevs));
+        check(DesktopLogic.x11ParseKeyboardDeviceIds(null, xiBody).length == 0
+            && DesktopLogic.x11ParseKeyboardDeviceIds(new byte[8], xiBody).length == 0,
+            "handles null/short ListInputDevices reply safely");
+
+        /* XkbGetMap wire request */
+        byte[] xkbReq = DesktopLogic.x11XkbGetMapRequest(135, 5, DesktopLogic.X11_XKB_MAP_INSPECT_MASK);
+        check(xkbReq.length == 28 && (xkbReq[0] & 0xff) == 135 && xkbReq[1] == 8 && xkbReq[2] == 7
+            && xkbReq[4] == 5 && xkbReq[5] == 0 && xkbReq[6] == 0x16 && xkbReq[7] == 0,
+            "XkbGetMap full=0x16 request packet");
+
+        /* Multi-device XKB map intersection (modeling live Xwayland dev 5 XTEST vs dev 9 MIN_XKB_KEYMAP) */
+        boolean[] hardUnsafe = new boolean[256];
+        boolean[] softUnsafe = new boolean[256];
+        boolean[] occupied = new boolean[256];
+        boolean[] unicodeOwned = new boolean[256];
+        hardUnsafe[23] = true; /* Tab */
+        hardUnsafe[36] = true; /* Return */
+
+        /* Core GetKeyboardMapping from active dev 9: kc=92 looks empty, kc=248 has leftover Unicode '中',
+         * kc=249 has non-Unicode multi-sym [Unicode, Latin-1] (must count as occupied, not unicodeOwned). */
+        int coreLo = 8, coreCnt = 248, coreSpk = 2;
+        byte[] coreBody = new byte[coreCnt * coreSpk * 4];
+        putLe32(coreBody, (248 - coreLo) * coreSpk * 4, 0x01004e2d);
+        putLe32(coreBody, (249 - coreLo) * coreSpk * 4, 0x01006587);
+        putLe32(coreBody, (249 - coreLo) * coreSpk * 4 + 4, 'x');
+        DesktopLogic.x11MarkCoreKeyboardMapping(coreLo, coreCnt, coreSpk, coreBody, occupied, unicodeOwned);
+        check(unicodeOwned[248] && !occupied[248], "core single Unicode slot marked unicodeOwned, not occupied");
+        check(occupied[249] && !unicodeOwned[249], "core mixed [Unicode, x] slot marked occupied");
+
+        /* XkbGetMap reply for XTEST dev 5 covering kc=92..97 + ModMap(92=Mod5, 203=Mod1, 204=Mod1):
+         * kc=92: ISO_Level3_Shift + KeyAction + Mod5 (MUST be rejected!)
+         * kc=93: kt0=8, width=2, empty syms (softUnsafe)
+         * kc=94: kt0=11, width=4, empty syms (softUnsafe)
+         * kc=95: clean ONE_LEVEL empty
+         * kc=96: clean ONE_LEVEL leftover Unicode '文'
+         * kc=97: Home (0xff50) (occupied) */
+        byte[][] dev5Reply = buildSyntheticXkbMapReply(
+            5, 92,
+            new int[][]{
+                { 0, 1, 1, 0xfe03 },          /* kc=92 ISO_Level3_Shift */
+                { 8, 1, 2, 0, 0 },            /* kc=93 multi-level type 8 */
+                { 11, 1, 4, 0, 0, 0, 0 },     /* kc=94 multi-level type 11 */
+                { 0, 0, 0 },                  /* kc=95 clean empty */
+                { 0, 1, 1, 0x01006587 },      /* kc=96 clean unicodeOwned */
+                { 0, 1, 1, 0xff50 },          /* kc=97 Home */
+            },
+            92, new int[]{ 1, 0, 0, 0, 0, 0 }, /* kc=92 has 1 KeyAction */
+            new int[][]{ { 92, 0x80 }, { 203, 0x08 }, { 204, 0x08 } } /* ModMap */
+        );
+        check(DesktopLogic.x11MarkXkbMapKeycodes(dev5Reply[0], dev5Reply[1],
+            hardUnsafe, softUnsafe, occupied, unicodeOwned), "parses synthetic dev 5 XkbGetMap reply");
+        check(hardUnsafe[92] && occupied[92], "dev 5 marks kc=92 hardUnsafe + occupied");
+        check(softUnsafe[93] && softUnsafe[94] && !hardUnsafe[93], "dev 5 marks kc=93,94 softUnsafe");
+        check(!hardUnsafe[95] && !softUnsafe[95] && !occupied[95], "dev 5 leaves kc=95 clean");
+        check(unicodeOwned[96] && !occupied[96] && !hardUnsafe[96], "dev 5 marks kc=96 unicodeOwned");
+        check(occupied[97], "dev 5 marks kc=97 Home occupied");
+        check(hardUnsafe[203] && hardUnsafe[204], "dev 5 marks ModMap kc=203,204 hardUnsafe");
+
+        /* Reject replies containing unparsed KeyTypes (present & 0x01) or truncated bodies */
+        byte[] badHdr = dev5Reply[0].clone();
+        badHdr[12] |= 0x01;
+        check(!DesktopLogic.x11MarkXkbMapKeycodes(badHdr, dev5Reply[1],
+            hardUnsafe, softUnsafe, occupied, unicodeOwned), "rejects KeyTypes present=0x01");
+        check(!DesktopLogic.x11MarkXkbMapKeycodes(dev5Reply[0], new byte[4],
+            hardUnsafe, softUnsafe, occupied, unicodeOwned), "rejects truncated XkbGetMap body");
+
+        /* Mark lower keycodes occupied so slot selection focuses on our test range [92..249] */
+        for (int kc = 9; kc < 92; kc++) occupied[kc] = true;
+        for (int kc = 98; kc <= 247; kc++) {
+            if (kc < 240 && kc != 203 && kc != 204) occupied[kc] = true;
+        }
+        int[] picked = DesktopLogic.x11SelectKeycodeSlots(8, 255, hardUnsafe, softUnsafe, occupied, 32);
+        /* Expect descending clean slots: 255..250 (6), 248 (1, unicodeOwned), 247..240 (8), 96 (1), 95 (1) = 17 */
+        check(picked.length == 17 && picked[0] == 255 && picked[5] == 250 && picked[6] == 248
+            && picked[7] == 247 && picked[14] == 240 && picked[15] == 96 && picked[16] == 95,
+            "selects descending clean high slots and rejects kc=92,93,94,97,203,204,249: "
+                + java.util.Arrays.toString(picked));
+
+        /* Tier 2 fallback: when < 4 Tier 1 slots exist, allow softUnsafe but NEVER hardUnsafe/occupied */
+        boolean[] t2Hard = new boolean[256];
+        boolean[] t2Soft = new boolean[256];
+        boolean[] t2Occ = new boolean[256];
+        for (int kc = 0; kc < 256; kc++) t2Occ[kc] = true;
+        t2Occ[240] = false; t2Occ[241] = false; /* 2 clean Tier 1 slots */
+        t2Occ[93] = false; t2Soft[93] = true;   /* softUnsafe */
+        t2Occ[94] = false; t2Soft[94] = true;   /* softUnsafe */
+        t2Occ[92] = false; t2Hard[92] = true;   /* hardUnsafe: must NEVER be picked */
+        int[] t2Picked = DesktopLogic.x11SelectKeycodeSlots(8, 255, t2Hard, t2Soft, t2Occ, 8);
+        check(java.util.Arrays.equals(t2Picked, new int[]{ 241, 240, 94, 93 }),
+            "Tier 2 fallback adds softUnsafe slots without ever picking hardUnsafe kc=92: "
+                + java.util.Arrays.toString(t2Picked));
+
+        /* End-to-end slot/cooldown/pacing simulation:
+         * 1. Multi-char CJK ("中文输入"), repeated chars ("哈哈哈哈"), mixed ASCII+uppercase+CJK+newlines,
+         *    >slotCount wrap-around, rapid back-to-back commits ("中文" + "输入"), and MappingNotify clearing syms
+         *    WITHOUT defeating slot reuse guard. */
+        checkX11PacingAndSlotSimulation();
+
         System.out.println("DesktopLogicTest: ALL PASSED");
+    }
+
+    private static void putLe32(byte[] buf, int off, int v) {
+        buf[off] = (byte) v;
+        buf[off + 1] = (byte) (v >>> 8);
+        buf[off + 2] = (byte) (v >>> 16);
+        buf[off + 3] = (byte) (v >>> 24);
+    }
+
+    /** Builds a wire-accurate synthetic XkbGetMap reply (present = 0x16: KeySyms | KeyActions | ModifierMap). */
+    private static byte[][] buildSyntheticXkbMapReply(
+            int devId, int firstKc, int[][] symRows, int firstActKc, int[] actCounts, int[][] modPairs) {
+        byte[] hdr = new byte[32];
+        hdr[0] = 1;
+        hdr[1] = (byte) devId;
+        hdr[10] = 8;
+        hdr[11] = (byte) 255;
+        hdr[12] = 0x16; /* KeySyms | ModifierMap | KeyActions */
+        hdr[17] = (byte) firstKc;
+        hdr[20] = (byte) symRows.length;
+        int totalSyms = 0;
+        for (int[] row : symRows) totalSyms += row.length - 3;
+        hdr[18] = (byte) totalSyms; hdr[19] = (byte) (totalSyms >>> 8);
+        hdr[21] = (byte) firstActKc;
+        int totalActs = 0;
+        for (int c : actCounts) totalActs += c;
+        hdr[22] = (byte) totalActs; hdr[23] = (byte) (totalActs >>> 8);
+        hdr[24] = (byte) actCounts.length;
+
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        /* Extra 8-byte XKB fixed header (bytes 32..39) */
+        bos.write(modPairs.length); /* nModMapKeys */
+        bos.write(modPairs.length); /* totalModMapKeys */
+        for (int z = 0; z < 6; z++) bos.write(0);
+        /* Section 1: KeySyms */
+        for (int[] row : symRows) {
+            int kt0 = row[0], groups = row[1], width = row[2];
+            int nSyms = row.length - 3;
+            bos.write(kt0); bos.write(0); bos.write(0); bos.write(0);
+            bos.write(groups); bos.write(width);
+            bos.write(nSyms & 0xff); bos.write((nSyms >>> 8) & 0xff);
+            for (int j = 0; j < nSyms; j++) {
+                int s = row[3 + j];
+                bos.write(s & 0xff); bos.write((s >>> 8) & 0xff);
+                bos.write((s >>> 16) & 0xff); bos.write((s >>> 24) & 0xff);
+            }
+        }
+        /* Section 2: KeyActions (counts padded to 4 + totalActs * 8 bytes) */
+        int actPad = (actCounts.length + 3) & ~3;
+        for (int i = 0; i < actPad; i++) bos.write(i < actCounts.length ? actCounts[i] : 0);
+        for (int i = 0; i < totalActs * 8; i++) bos.write(0);
+        /* Section 3: ModifierMap ((kc, mods) pairs padded to 4) */
+        int modPad = (modPairs.length * 2 + 3) & ~3;
+        for (int i = 0; i < modPairs.length; i++) {
+            bos.write(modPairs[i][0]);
+            bos.write(modPairs[i][1]);
+        }
+        for (int i = modPairs.length * 2; i < modPad; i++) bos.write(0);
+        return new byte[][]{ hdr, bos.toByteArray() };
+    }
+
+    /**
+     * Simulates X11ImeBridge.Conn.typeText's slot allocation, MappingNotify handling, per-key 16ms
+     * pacing, and 40ms slot-reuse guard against a virtual 1-entry-cache XEmbed receiver (WPS model).
+     */
+    private static void checkX11PacingAndSlotSimulation() {
+        final int[] slotKcs = { 248, 247, 246, 245, 244, 243 }; /* small 6-slot pool to force wraparound */
+        final int slotCount = slotKcs.length;
+        final int[] syms = new int[slotCount];
+        final long[] slotUsedMs = new long[slotCount];
+        final java.util.Map<Integer, Integer> liveKeymap = new java.util.HashMap<>();
+        liveKeymap.put(36, (int) '\n');
+        liveKeymap.put(23, (int) '\t');
+        int nextSlot = 0;
+        long nowMs = 100L;
+        long lastKeyEmitMs = -1L;
+        long minInterKeyGapMs = Long.MAX_VALUE;
+        long minSlotReuseGapMs = Long.MAX_VALUE;
+        StringBuilder received = new StringBuilder();
+
+        String[] commits = {
+            "中文",                         /* commit 1 */
+            "输入",                         /* commit 2 (0ms gap after commit 1!) */
+            "哈哈哈哈",                     /* repeated chars */
+            "Hello, 世界!\r\n第二行\t测试", /* mixed uppercase/lowercase/ASCII/CJK/CRLF/tab */
+            "一二三四五六七八九十甲乙丙丁"  /* 14 unique chars > 6 slots (forces wraparound) */
+        };
+        for (int cIdx = 0; cIdx < commits.length; cIdx++) {
+            /* Simulate an external MappingNotify arriving between commits 0 and 1 (clears syms, NOT slotUsedMs). */
+            if (cIdx == 1) java.util.Arrays.fill(syms, 0);
+
+            String text = commits[cIdx];
+            int len = text.length();
+            int i = 0;
+            while (i < len) {
+                int[] kcs = new int[Math.min(slotCount, len - i)];
+                int[] kSlots = new int[kcs.length];
+                int kLen = 0;
+                boolean[] touched = new boolean[slotCount];
+                boolean[] dirty = new boolean[slotCount];
+                int touchedCount = 0;
+                while (i < len && kLen < kcs.length) {
+                    int cp = Character.codePointAt(text, i);
+                    int step = Character.charCount(cp);
+                    if (cp == '\r') {
+                        if (i + 1 < len && text.charAt(i + 1) == '\n') {
+                            i += 2; kSlots[kLen] = -1; kcs[kLen++] = 36; continue;
+                        }
+                        i += step; continue;
+                    }
+                    if (cp == '\n') { i += step; kSlots[kLen] = -1; kcs[kLen++] = 36; continue; }
+                    if (cp == '\t') { i += step; kSlots[kLen] = -1; kcs[kLen++] = 23; continue; }
+                    int sym = DesktopLogic.x11KeysymForCodePoint(cp);
+                    if (sym == 0) { i += step; continue; }
+                    int slot = -1;
+                    for (int s = 0; s < slotCount; s++) if (syms[s] == sym) { slot = s; break; }
+                    if (slot < 0) {
+                        if (touchedCount >= slotCount) break;
+                        slot = nextSlot;
+                        while (touched[slot]) slot = (slot + 1) % slotCount;
+                        syms[slot] = sym;
+                        dirty[slot] = true;
+                        nextSlot = (slot + 1) % slotCount;
+                    }
+                    if (!touched[slot]) { touched[slot] = true; touchedCount++; }
+                    kSlots[kLen] = slot;
+                    kcs[kLen++] = slotKcs[slot];
+                    i += step;
+                }
+
+                long reuseWait = 0L;
+                for (int s = 0; s < slotCount; s++) {
+                    if (dirty[s] && slotUsedMs[s] != 0L) {
+                        long w = DesktopLogic.x11SlotReuseWaitMs(nowMs - slotUsedMs[s], 40L);
+                        if (w > reuseWait) reuseWait = w;
+                    }
+                }
+                nowMs += reuseWait;
+
+                boolean remapped = false;
+                for (int s = 0; s < slotCount; s++) {
+                    if (dirty[s]) {
+                        if (slotUsedMs[s] != 0L) {
+                            minSlotReuseGapMs = Math.min(minSlotReuseGapMs, nowMs - slotUsedMs[s]);
+                        }
+                        byte[] pkt = DesktopLogic.x11ChangeKeyboardMappingSingle(slotKcs[s], syms[s]);
+                        /* Verify uppercase Latin-1 uses spk=2 [sym, sym] so level-0 stays uppercase */
+                        int spk = pkt[5] & 0xff;
+                        int decodedSym = (pkt[8] & 0xff) | ((pkt[9] & 0xff) << 8)
+                            | ((pkt[10] & 0xff) << 16) | ((pkt[11] & 0xff) << 24);
+                        if (DesktopLogic.x11IsUppercaseLatin1Keysym(decodedSym)) {
+                            check(spk == 2, "uppercase remap must use spk=2");
+                        }
+                        liveKeymap.put(slotKcs[s], decodedSym);
+                        remapped = true;
+                    }
+                }
+                if (remapped) nowMs += 15L; /* MAP_SYNC_DELAY_MS */
+
+                for (int k = 0; k < kLen; k++) {
+                    if (lastKeyEmitMs >= 0L) {
+                        nowMs += DesktopLogic.x11KeyStepWaitMs(nowMs - lastKeyEmitMs, 16L);
+                        minInterKeyGapMs = Math.min(minInterKeyGapMs, nowMs - lastKeyEmitMs);
+                    }
+                    int sym = liveKeymap.get(kcs[k]);
+                    int cp = (sym & 0xff000000) == 0x01000000 ? (sym & 0x00ffffff) : sym;
+                    received.appendCodePoint(cp);
+                    lastKeyEmitMs = nowMs;
+                    if (kSlots[k] >= 0) slotUsedMs[kSlots[k]] = nowMs;
+                }
+            }
+        }
+        String expected = "中文输入哈哈哈哈Hello, 世界!\n第二行\t测试一二三四五六七八九十甲乙丙丁";
+        check(expected.equals(received.toString()),
+            "X11 IME simulation exact text order: got=" + received);
+        check(minInterKeyGapMs >= 16L,
+            "every XTEST key pair spaced by >= 16ms (min=" + minInterKeyGapMs + "ms)");
+        check(minSlotReuseGapMs >= 40L,
+            "every slot remap respects >= 40ms reuse guard even across MappingNotify (min=" + minSlotReuseGapMs + "ms)");
+
+        /* Regression test for Bug #3: after MappingNotify clears syms (without clearing slotUsedMs),
+         * remapping a slot used 5ms ago MUST still wait 35ms even though syms[slot] was 0. */
+        long postNotifyUsedMs = 500L;
+        long postNotifyNowMs = 505L;
+        long postNotifyWait = DesktopLogic.x11SlotReuseWaitMs(postNotifyNowMs - postNotifyUsedMs, 40L);
+        check(postNotifyWait == 35L, "post-MappingNotify slot reuse waits remaining 35ms: got=" + postNotifyWait);
     }
 
     private static int countSubstr(String text, String sub) {

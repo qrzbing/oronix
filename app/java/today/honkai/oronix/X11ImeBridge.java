@@ -28,7 +28,7 @@ final class X11ImeBridge {
     private static final int KC_TAB = 23;
     private static final int KC_RETURN = 36;
     private static final int MAP_SYNC_DELAY_MS = 15;
-    private static final long SLOT_REUSE_WINDOW_MS = 60L;
+    private static final long KEY_STEP_DELAY_MS = 16L;
     private static final long SLOT_REUSE_GUARD_MS = 40L;
     private static final int MAX_SUN_PATH = 104;
     private static final int MAX_SLOTS = 32;
@@ -74,6 +74,7 @@ final class X11ImeBridge {
         final Map<Integer, Integer> clientMapGen = new HashMap<>();
         int mapGen;
         int nextSlot;
+        long lastKeyEmitNs;
 
         Conn(String path) throws IOException {
             if (path.getBytes().length >= MAX_SUN_PATH) {
@@ -104,34 +105,51 @@ final class X11ImeBridge {
                 Reply xt = readReply(is, null);
                 if (xt.hdr[8] == 0) throw new IOException("XTEST extension unavailable");
 
+                int xkbMaj = 0;
                 int xkbEv = 0;
+                boolean xkbOk = false;
                 int devId = 3;
                 os.write(DesktopLogic.x11QueryExtension("XKEYBOARD"));
                 os.flush();
                 Reply xk = readReply(is, null);
                 if (xk.hdr[8] != 0) {
-                    int xkbMaj = xk.hdr[9] & 0xff;
+                    xkbMaj = xk.hdr[9] & 0xff;
                     xkbEv = xk.hdr[10] & 0xff;
                     os.write(new byte[]{ (byte) xkbMaj, 0, 2, 0, 1, 0, 0, 0 }); /* XkbUseExtension 1.0 */
-                    byte[] gm = new byte[28];
-                    gm[0] = (byte) xkbMaj; gm[1] = 8; gm[2] = 7; /* XkbGetMap */
-                    gm[4] = 0; gm[5] = 1; /* XkbUseCoreKbd = 256 */
-                    gm[8] = 2; gm[12] = (byte) lo; gm[13] = 1; /* partial = KeySyms */
-                    os.write(gm);
                     os.flush();
-                    readReply(is, null);
-                    Reply gmr = readReplyAllowErr(is);
-                    if (gmr != null && (gmr.hdr[1] & 0xff) > 0) devId = gmr.hdr[1] & 0xff;
+                    Reply ue = readReplyAllowErr(is);
+                    xkbOk = ue != null && ue.hdr[1] != 0;
                 }
 
-                /* Query modifier keycodes so we never overwrite synthetic Alt/Meta/Super/Mode_switch slots. */
-                boolean[] isMod = new boolean[256];
+                /* Discover all X11 keyboard devices (e.g. Master + XTEST slave + Xwayland slave). */
+                int[] kbdDevIds = new int[0];
+                os.write(DesktopLogic.x11QueryExtension("XInputExtension"));
+                os.flush();
+                Reply xi = readReply(is, null);
+                if (xi.hdr[8] != 0) {
+                    os.write(DesktopLogic.x11ListInputDevices(xi.hdr[9] & 0xff));
+                    os.flush();
+                    Reply lr = readReplyAllowErr(is);
+                    if (lr != null) {
+                        kbdDevIds = DesktopLogic.x11ParseKeyboardDeviceIds(lr.hdr, lr.body);
+                    }
+                }
+
+                /* Intersect keycode safety across core maps and every keyboard device's XKB map so we
+                 * never pick modifier/action/occupied keycodes hidden on the XTEST slave device. */
+                boolean[] hardUnsafe = new boolean[256];
+                boolean[] softUnsafe = new boolean[256];
+                boolean[] occupied = new boolean[256];
+                boolean[] unicodeOwned = new boolean[256];
+                hardUnsafe[KC_TAB] = true;
+                hardUnsafe[KC_RETURN] = true;
+
                 os.write(GET_MODMAP_REQ);
                 os.flush();
                 Reply mm = readReply(is, null);
                 for (byte mb : mm.body) {
                     int kc = mb & 0xff;
-                    if (kc > 0) isMod[kc] = true;
+                    if (kc > 0) hardUnsafe[kc] = true;
                 }
 
                 int cnt = hi - lo + 1;
@@ -139,25 +157,32 @@ final class X11ImeBridge {
                 os.flush();
                 Reply km = readReply(is, null);
                 int spk = Math.max(1, km.hdr[1] & 0xff);
+                DesktopLogic.x11MarkCoreKeyboardMapping(lo, cnt, spk, km.body, occupied, unicodeOwned);
 
-                int[] slots = new int[MAX_SLOTS];
-                int nSlots = 0;
-                for (int i = 0; i < cnt && nSlots < MAX_SLOTS; i++) {
-                    int kc = lo + i;
-                    if (kc <= lo || isMod[kc]) continue;
-                    boolean empty = true;
-                    boolean unicodeOwned = false;
-                    int base = i * spk * 4;
-                    for (int j = 0; j < spk && base + j * 4 + 4 <= km.body.length; j++) {
-                        int sym = u32(km.body, base + j * 4);
-                        if (sym != 0) {
-                            empty = false;
-                            if (j == 0 && (sym & 0xff000000) == 0x01000000) unicodeOwned = true;
+                if (xkbOk) {
+                    os.write(DesktopLogic.x11XkbGetMapRequest(xkbMaj, 256, DesktopLogic.X11_XKB_MAP_INSPECT_MASK));
+                    os.flush();
+                    Reply gmr = readReplyAllowErr(is);
+                    if (gmr != null) {
+                        if ((gmr.hdr[1] & 0xff) > 0) devId = gmr.hdr[1] & 0xff;
+                        DesktopLogic.x11MarkXkbMapKeycodes(
+                            gmr.hdr, gmr.body, hardUnsafe, softUnsafe, occupied, unicodeOwned);
+                    }
+                    for (int xiDev : kbdDevIds) {
+                        if (xiDev == devId) continue;
+                        os.write(DesktopLogic.x11XkbGetMapRequest(xkbMaj, xiDev, DesktopLogic.X11_XKB_MAP_INSPECT_MASK));
+                        os.flush();
+                        Reply dr = readReplyAllowErr(is);
+                        if (dr != null) {
+                            DesktopLogic.x11MarkXkbMapKeycodes(
+                                dr.hdr, dr.body, hardUnsafe, softUnsafe, occupied, unicodeOwned);
                         }
                     }
-                    if (empty || unicodeOwned) slots[nSlots++] = kc;
                 }
-                if (nSlots < 4) throw new IOException("No unused non-modifier X11 keycodes");
+
+                int[] slots = DesktopLogic.x11SelectKeycodeSlots(
+                    lo, hi, hardUnsafe, softUnsafe, occupied, MAX_SLOTS);
+                if (slots.length < 4) throw new IOException("No unused non-modifier X11 keycodes");
 
                 this.sock = s;
                 this.in = is;
@@ -168,9 +193,9 @@ final class X11ImeBridge {
                 this.minKc = lo;
                 this.maxKc = hi;
                 this.ridMask = mask;
-                this.slotKcs = Arrays.copyOf(slots, nSlots);
-                this.syms = new int[nSlots];
-                this.slotUsedNs = new long[nSlots];
+                this.slotKcs = slots;
+                this.syms = new int[slots.length];
+                this.slotUsedNs = new long[slots.length];
             } catch (IOException e) {
                 try { s.close(); } catch (Throwable ignored) {}
                 throw e;
@@ -184,7 +209,6 @@ final class X11ImeBridge {
             Reply rep = readReply(in, mappingChanged);
             if (!ignoreMappingNotify && mappingChanged[0]) {
                 Arrays.fill(syms, 0);
-                Arrays.fill(slotUsedNs, 0L);
                 clientMapGen.clear();
             }
             return u32(rep.hdr, 8);
@@ -200,27 +224,31 @@ final class X11ImeBridge {
             if (focus == 0 || focus == 1) return false; /* None or PointerRoot: not a focused X11 window */
 
             int slotCount = slotKcs.length;
-            int[] one = new int[1];
             int len = text.length();
             int i = 0;
             while (i < len) {
                 int[] kcs = new int[Math.min(slotCount, len - i)];
+                int[] kSlots = new int[kcs.length];
                 int kLen = 0;
                 boolean[] touched = new boolean[slotCount];
                 boolean[] dirty = new boolean[slotCount];
-                boolean[] overwritten = new boolean[slotCount];
                 int touchedCount = 0;
 
                 while (i < len && kLen < kcs.length) {
                     int cp = Character.codePointAt(text, i);
                     int step = Character.charCount(cp);
                     if (cp == '\r') {
-                        if (i + 1 < len && text.charAt(i + 1) == '\n') { i += 2; kcs[kLen++] = KC_RETURN; continue; }
+                        if (i + 1 < len && text.charAt(i + 1) == '\n') {
+                            i += 2;
+                            kSlots[kLen] = -1;
+                            kcs[kLen++] = KC_RETURN;
+                            continue;
+                        }
                         i += step;
                         continue;
                     }
-                    if (cp == '\n') { i += step; kcs[kLen++] = KC_RETURN; continue; }
-                    if (cp == '\t') { i += step; kcs[kLen++] = KC_TAB; continue; }
+                    if (cp == '\n') { i += step; kSlots[kLen] = -1; kcs[kLen++] = KC_RETURN; continue; }
+                    if (cp == '\t') { i += step; kSlots[kLen] = -1; kcs[kLen++] = KC_TAB; continue; }
                     int sym = DesktopLogic.x11KeysymForCodePoint(cp);
                     if (sym == 0) { i += step; continue; }
                     int slot = findSlot(sym);
@@ -228,12 +256,12 @@ final class X11ImeBridge {
                         if (touchedCount >= slotCount) break;
                         slot = nextSlot;
                         while (touched[slot]) slot = (slot + 1) % slotCount;
-                        if (syms[slot] != 0) overwritten[slot] = true;
                         syms[slot] = sym;
                         dirty[slot] = true;
                         nextSlot = (slot + 1) % slotCount;
                     }
                     if (!touched[slot]) { touched[slot] = true; touchedCount++; }
+                    kSlots[kLen] = slot;
                     kcs[kLen++] = slotKcs[slot];
                     i += step;
                 }
@@ -241,12 +269,10 @@ final class X11ImeBridge {
                 long reuseWaitMs = 0L;
                 long nowNs = System.nanoTime();
                 for (int s = 0; s < slotCount; s++) {
-                    if (dirty[s] && overwritten[s] && slotUsedNs[s] != 0L) {
+                    if (dirty[s] && slotUsedNs[s] != 0L) {
                         long elapsedMs = (nowNs - slotUsedNs[s]) / 1_000_000L;
-                        if (elapsedMs < SLOT_REUSE_WINDOW_MS) {
-                            long wait = DesktopLogic.x11SlotReuseWaitMs(elapsedMs, SLOT_REUSE_GUARD_MS);
-                            if (wait > reuseWaitMs) reuseWaitMs = wait;
-                        }
+                        long wait = DesktopLogic.x11SlotReuseWaitMs(elapsedMs, SLOT_REUSE_GUARD_MS);
+                        if (wait > reuseWaitMs) reuseWaitMs = wait;
                     }
                 }
                 if (reuseWaitMs > 0L) {
@@ -256,8 +282,7 @@ final class X11ImeBridge {
                 boolean remapped = false;
                 for (int s = 0; s < slotCount; s++) {
                     if (dirty[s]) {
-                        one[0] = syms[s];
-                        out.write(DesktopLogic.x11ChangeKeyboardMapping(slotKcs[s], one, 0, 1));
+                        out.write(DesktopLogic.x11ChangeKeyboardMappingSingle(slotKcs[s], syms[s]));
                         remapped = true;
                     }
                 }
@@ -277,18 +302,24 @@ final class X11ImeBridge {
                     getInputFocus(true);
                     try { Thread.sleep(MAP_SYNC_DELAY_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                 }
+                /* Pace XTEST key pairs one character at a time: WPS's Qt5 XEmbed shell caches only one
+                 * native KeyPress/KeyRelease per event-loop drain and overwrites earlier queued keys. */
                 for (int k = 0; k < kLen; k++) {
+                    if (lastKeyEmitNs != 0L) {
+                        long elapsedMs = (System.nanoTime() - lastKeyEmitNs) / 1_000_000L;
+                        long stepWaitMs = DesktopLogic.x11KeyStepWaitMs(elapsedMs, KEY_STEP_DELAY_MS);
+                        if (stepWaitMs > 0L) {
+                            try { Thread.sleep(stepWaitMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                        }
+                    }
                     out.write(DesktopLogic.x11TestKeyEvent(xtestMajor, true, kcs[k]));
                     out.write(DesktopLogic.x11TestKeyEvent(xtestMajor, false, kcs[k]));
-                }
-                if (kLen > 0) {
                     out.flush();
-                    getInputFocus(false);
-                    long usedNs = System.nanoTime();
-                    if (usedNs == 0L) usedNs = 1L;
-                    for (int s = 0; s < slotCount; s++) {
-                        if (touched[s]) slotUsedNs[s] = usedNs;
-                    }
+                    getInputFocus(true);
+                    long emittedNs = System.nanoTime();
+                    if (emittedNs == 0L) emittedNs = 1L;
+                    lastKeyEmitNs = emittedNs;
+                    if (kSlots[k] >= 0) slotUsedNs[kSlots[k]] = emittedNs;
                 }
             }
             return true;
