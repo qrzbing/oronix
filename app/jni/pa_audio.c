@@ -7,6 +7,9 @@
 typedef bool (*aaudio_is_mmap_fn)(AAudioStream *);
 
 static int check_aaudio_mmap(AAudioStream *hw) {
+#ifdef PABRIDGE_HOST_TEST
+    return hw ? aaudio_test_is_mmap(hw) : -1;
+#else
     static int resolved = 0;
     static aaudio_is_mmap_fn fn = NULL;
     if (!__atomic_load_n(&resolved, __ATOMIC_ACQUIRE)) {
@@ -14,6 +17,7 @@ static int check_aaudio_mmap(AAudioStream *hw) {
         __atomic_store_n(&resolved, 1, __ATOMIC_RELEASE);
     }
     return (fn && hw) ? (fn(hw) ? 1 : 0) : -1;
+#endif
 }
 
 static inline float clamp_f32(float v) {
@@ -286,6 +290,8 @@ static aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
             __atomic_store_n(&s->notify_started, 1, __ATOMIC_RELEASE);
             started_now = 1;
         }
+        played += in_consumed;
+        __atomic_store_n(&s->playing_frames, played, __ATOMIC_RELAXED);
         __atomic_store_n(&s->rpos_frames, rpos + in_consumed, __ATOMIC_RELEASE);
     }
 
@@ -307,9 +313,12 @@ static aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
             __atomic_fetch_add(&s->total_underrun_cbs, 1, __ATOMIC_RELAXED);
             /* Never re-arm prebuffering on transient underflow: avoid cascading silence drops. */
         }
-        __atomic_fetch_add(&s->underrun_frames, miss, __ATOMIC_RELAXED);
+        uint64_t miss_in = (s->spec.rate == s->hw_rate || s->hw_rate == 0)
+            ? (uint64_t)miss
+            : (((uint64_t)miss * (uint64_t)s->spec.rate + (uint64_t)(s->hw_rate / 2U)) / (uint64_t)s->hw_rate);
+        if (miss > 0 && miss_in == 0) miss_in = 1;
+        __atomic_fetch_add(&s->underrun_frames, miss_in, __ATOMIC_RELAXED);
     } else {
-        __atomic_store_n(&s->playing_frames, played + in_consumed, __ATOMIC_RELAXED);
         __atomic_store_n(&s->underrun_frames, 0, __ATOMIC_RELAXED);
     }
 
@@ -372,9 +381,12 @@ int stream_open_hw(struct pa_stream *s) {
     int32_t burst = AAudioStream_getFramesPerBurst(hw);
     int32_t cap = AAudioStream_getBufferCapacityInFrames(hw);
     int32_t perf = AAudioStream_getPerformanceMode(hw);
+    int mmap = check_aaudio_mmap(hw);
     if (perf == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY && burst > 0) {
-        /* 3 bursts (~6-12ms) on <=10ms bursts gives XRun headroom under heavy CPU load while staying low latency. */
-        int32_t mult = (burst <= hrate / 100) ? 3 : 2;
+        /* MMAP + adjust_latency uses 2 bursts on >=4ms bursts; keep 3 bursts on <4ms bursts or non-MMAP/media. */
+        int32_t mult = (mmap == 1 && s->adjust_latency && burst >= hrate / 250)
+            ? 2
+            : ((burst <= hrate / 100) ? 3 : 2);
         int32_t want_buf = burst * mult;
         if (cap > 0 && want_buf > cap) want_buf = cap;
         AAudioStream_setBufferSizeInFrames(hw, want_buf);
@@ -387,7 +399,10 @@ int stream_open_hw(struct pa_stream *s) {
     s->hw_burst_frames = (uint32_t)burst;
     s->hw_buf_frames = (uint32_t)bsz;
     s->hw_perf_mode = perf;
-    s->hw_mmap = check_aaudio_mmap(hw);
+    s->hw_mmap = mmap;
+    uint64_t init_lat_us = s->hw_rate ? (uint64_t)s->hw_buf_frames * 1000000ULL / s->hw_rate : 0ULL;
+    if (init_lat_us > 500000ULL) init_lat_us = 500000ULL;
+    __atomic_store_n(&s->hw_latency_us, init_lat_us, __ATOMIC_RELAXED);
     s->rs_step = (((uint64_t)s->spec.rate << 32) + (s->hw_rate / 2U)) / s->hw_rate;
     s->rs_frac = 0;
     s->rs_primed = 0;
@@ -427,54 +442,215 @@ void stream_destroy(struct pa_stream *s) {
     __atomic_sub_fetch(&g_global_streams, 1, __ATOMIC_RELAXED);
 }
 
+static inline uint32_t u32_max(uint32_t a, uint32_t b) { return a > b ? a : b; }
+static inline uint32_t u32_min(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+static inline uint32_t sat_u32_aligned(uint64_t v, uint32_t f) {
+    uint32_t cap = align_dn(UINT32_MAX, f);
+    if (v >= cap) return cap;
+    return align_up((uint32_t)v, f);
+}
+
+static inline uint32_t ms_to_bytes(uint64_t bps, uint32_t ms, uint32_t f) {
+    uint64_t raw = (bps * (uint64_t)ms + 999ULL) / 1000ULL;
+    uint32_t b = sat_u32_aligned(raw, f);
+    return b < f ? f : b;
+}
+
 void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_tl,
                          uint32_t req_pre, uint32_t req_min, uint64_t cap_frames) {
-    uint32_t f = s->frame_in;
-    uint32_t bps = s->spec.rate * f;
-    uint32_t max_bytes = (uint32_t)(cap_frames * f);
+    uint32_t f = s->frame_in ? s->frame_in : 1U;
+    uint64_t bps = (uint64_t)s->spec.rate * (uint64_t)f;
+    uint32_t max_aligned = align_dn(UINT32_MAX, f);
+    uint64_t max_bytes64 = cap_frames * (uint64_t)f;
+    uint32_t max_bytes = (max_bytes64 > max_aligned) ? max_aligned : align_dn((uint32_t)max_bytes64, f);
+    if (max_bytes < f) max_bytes = f;
 
     uint32_t hw_r = s->hw_rate ? s->hw_rate : s->spec.rate;
-    uint32_t burst_f = s->hw_burst_frames
-        ? (uint32_t)(((uint64_t)s->hw_burst_frames * s->spec.rate + hw_r - 1) / hw_r)
-        : (s->spec.rate / 50);
-    uint32_t hw_buf_f = s->hw_buf_frames
-        ? (uint32_t)(((uint64_t)s->hw_buf_frames * s->spec.rate + hw_r - 1) / hw_r)
-        : (burst_f * 2);
-    uint32_t burst_b = align_up(burst_f * f, f);
-    uint32_t hw_buf_b = align_up(hw_buf_f * f, f);
+    uint64_t burst_f = s->hw_burst_frames
+        ? (((uint64_t)s->hw_burst_frames * (uint64_t)s->spec.rate + (uint64_t)hw_r - 1ULL) / (uint64_t)hw_r)
+        : (uint64_t)(s->spec.rate / 50U);
+    uint64_t hw_buf_f = s->hw_buf_frames
+        ? (((uint64_t)s->hw_buf_frames * (uint64_t)s->spec.rate + (uint64_t)hw_r - 1ULL) / (uint64_t)hw_r)
+        : (burst_f * 2ULL);
+    uint32_t burst_b = sat_u32_aligned(burst_f * (uint64_t)f, f);
+    if (burst_b < f) burst_b = f;
+    uint32_t hw_buf_b = sat_u32_aligned(hw_buf_f * (uint64_t)f, f);
+    if (hw_buf_b < f) hw_buf_b = f;
 
-    uint32_t lo_mr = align_up(bps / 200, f); /* 5 ms */
-    if (lo_mr < f) lo_mr = f;
-    uint32_t def_mr = align_up(bps / 50, f); /* 20 ms */
-    uint32_t mr = (req_min == 0 || req_min == PA_INVALID_IDX) ? def_mr : align_up(req_min, f);
-    if (mr < lo_mr) mr = lo_mr;
-    if (mr > max_bytes / 4) mr = align_dn(max_bytes / 4, f);
-    if (mr < f) mr = f;
+    /* Catmull-Rom 3-frame warmup safety pad when resampling. */
+    uint32_t rs_pad = (s->spec.rate != hw_r) ? (4U * f) : 0U;
 
-    /* Enforce real PA headroom: tlength >= max(40ms, 3*burst, hw_buf + 2*minreq). */
-    uint32_t min_tl = align_up(bps / 25, f); /* 40 ms */
-    if (burst_b * 3 > min_tl) min_tl = burst_b * 3;
-    if (hw_buf_b + mr * 2 > min_tl) min_tl = hw_buf_b + mr * 2;
-    if (min_tl < f * 4) min_tl = f * 4;
-    uint32_t def_tl = align_up(bps / 12, f); /* ~83 ms */
-    if (def_tl < min_tl) def_tl = min_tl;
-    uint32_t max_tl = align_dn(max_bytes / 2, f);
+    int has_req_tl = (req_tl != 0U && req_tl != PA_INVALID_IDX);
+    int has_req_min = (req_min != 0U && req_min != PA_INVALID_IDX);
+    int is_low_lat = (s->hw_perf_mode == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    int is_mmap = (s->hw_mmap == 1);
+    int adj = (s->adjust_latency != 0);
+    int early = (s->early_requests != 0);
+
+    uint32_t max_mr_cap = align_dn(max_bytes / 4U, f);
+    if (max_mr_cap < f) max_mr_cap = f;
+    uint32_t three_burst = sat_u32_aligned((uint64_t)burst_b * 3ULL, f);
+
+    uint32_t lo_mr, mr, min_tl, def_tl, tl, min_pb;
+    int use_half_def_pb = 0;
+
+    if (is_mmap && is_low_lat && adj) {
+        /* Tier 1a: MMAP + LOW_LATENCY + adjust_latency */
+        uint32_t base_def_tl = ms_to_bytes(bps, 60U, f);
+        uint32_t eff_req_tl;
+        if (!has_req_tl) {
+            eff_req_tl = base_def_tl;
+        } else {
+            uint32_t aligned_req = align_up(req_tl, f);
+            eff_req_tl = (aligned_req > hw_buf_b) ? (aligned_req - hw_buf_b) : 0U;
+        }
+
+        lo_mr = u32_max(ms_to_bytes(bps, 2U, f), burst_b);
+        uint32_t hi_def_mr = u32_max(ms_to_bytes(bps, 8U, f), lo_mr);
+        if (!has_req_min) {
+            mr = align_up(eff_req_tl / 4U, f);
+            if (mr < lo_mr) mr = lo_mr;
+            if (mr > hi_def_mr) mr = hi_def_mr;
+        } else {
+            mr = align_up(req_min, f);
+            if (mr < lo_mr) mr = lo_mr;
+        }
+        if (mr > max_mr_cap) mr = max_mr_cap;
+        if (mr < f) mr = f;
+
+        uint32_t mr_term = sat_u32_aligned((uint64_t)mr * 2ULL + (uint64_t)burst_b + (uint64_t)rs_pad, f);
+        min_tl = u32_max(ms_to_bytes(bps, 12U, f), u32_max(three_burst, mr_term));
+        if (min_tl < f * 4U) min_tl = f * 4U;
+        def_tl = u32_max(base_def_tl, min_tl);
+
+        tl = has_req_tl ? eff_req_tl : def_tl;
+        min_pb = sat_u32_aligned((uint64_t)burst_b + (uint64_t)rs_pad, f);
+        use_half_def_pb = 1;
+    } else if (is_mmap && is_low_lat) {
+        /* Tier 1b: MMAP + LOW_LATENCY + !adjust_latency */
+        uint32_t ms60 = ms_to_bytes(bps, 60U, f);
+        lo_mr = u32_max(ms_to_bytes(bps, 4U, f), burst_b);
+        uint32_t def_mr;
+        if (has_req_tl && req_tl <= ms60) {
+            uint32_t hi_def_mr = u32_max(ms_to_bytes(bps, 15U, f), lo_mr);
+            def_mr = align_up(req_tl / 4U, f);
+            if (def_mr < lo_mr) def_mr = lo_mr;
+            if (def_mr > hi_def_mr) def_mr = hi_def_mr;
+        } else {
+            def_mr = u32_max(ms_to_bytes(bps, 20U, f), lo_mr);
+        }
+        mr = has_req_min ? align_up(req_min, f) : def_mr;
+        if (mr < lo_mr) mr = lo_mr;
+        if (mr > max_mr_cap) mr = max_mr_cap;
+        if (mr < f) mr = f;
+
+        uint32_t mr_term = sat_u32_aligned((uint64_t)mr * 2ULL + (uint64_t)burst_b + (uint64_t)rs_pad, f);
+        min_tl = u32_max(ms_to_bytes(bps, 20U, f), u32_max(three_burst, mr_term));
+        if (min_tl < f * 4U) min_tl = f * 4U;
+        def_tl = u32_max(ms60, min_tl);
+
+        tl = has_req_tl ? align_up(req_tl, f) : def_tl;
+        min_pb = sat_u32_aligned((uint64_t)burst_b + (uint64_t)rs_pad, f);
+    } else if (is_low_lat) {
+        /* Tier 2: FastMixer / API < 30 (hw_mmap != 1 && LOW_LATENCY) */
+        uint32_t base_def_tl = sat_u32_aligned(bps / 12ULL, f); /* ~83 ms */
+        if (adj) {
+            uint32_t eff_req_tl;
+            if (!has_req_tl) {
+                eff_req_tl = base_def_tl;
+            } else {
+                uint32_t aligned_req = align_up(req_tl, f);
+                eff_req_tl = (aligned_req > hw_buf_b) ? (aligned_req - hw_buf_b) : 0U;
+            }
+            lo_mr = u32_max(ms_to_bytes(bps, 4U, f), burst_b);
+            uint32_t hi_def_mr = u32_max(ms_to_bytes(bps, 12U, f), lo_mr);
+            uint32_t def_mr = align_up(eff_req_tl / 4U, f);
+            if (def_mr < lo_mr) def_mr = lo_mr;
+            if (def_mr > hi_def_mr) def_mr = hi_def_mr;
+
+            mr = has_req_min ? align_up(req_min, f) : def_mr;
+            if (mr < lo_mr) mr = lo_mr;
+            if (mr > max_mr_cap) mr = max_mr_cap;
+            if (mr < f) mr = f;
+
+            uint32_t hw_term = sat_u32_aligned((uint64_t)hw_buf_b + (uint64_t)mr + (uint64_t)rs_pad, f);
+            min_tl = u32_max(ms_to_bytes(bps, 24U, f), u32_max(three_burst, hw_term));
+            if (min_tl < f * 4U) min_tl = f * 4U;
+            def_tl = u32_max(base_def_tl, min_tl);
+
+            tl = has_req_tl ? eff_req_tl : def_tl;
+            min_pb = sat_u32_aligned((uint64_t)burst_b + (uint64_t)rs_pad, f);
+        } else {
+            lo_mr = u32_max(ms_to_bytes(bps, 5U, f), burst_b);
+            uint32_t def_mr = u32_max(ms_to_bytes(bps, 20U, f), lo_mr);
+            mr = has_req_min ? align_up(req_min, f) : def_mr;
+            if (mr < lo_mr) mr = lo_mr;
+            if (mr > max_mr_cap) mr = max_mr_cap;
+            if (mr < f) mr = f;
+
+            uint32_t hw_term = sat_u32_aligned((uint64_t)hw_buf_b + (uint64_t)mr * 2ULL + (uint64_t)rs_pad, f);
+            min_tl = u32_max(ms_to_bytes(bps, 40U, f), u32_max(three_burst, hw_term));
+            if (min_tl < f * 4U) min_tl = f * 4U;
+            def_tl = u32_max(base_def_tl, min_tl);
+
+            tl = has_req_tl ? align_up(req_tl, f) : def_tl;
+            min_pb = sat_u32_aligned((uint64_t)hw_buf_b + (uint64_t)f * 8ULL + (uint64_t)rs_pad, f);
+        }
+    } else {
+        /* Tier 3: Normal / Bluetooth A2DP (hw_perf_mode != LOW_LATENCY) — never subtract hw_buf_b */
+        uint32_t base_def_tl = sat_u32_aligned(bps / 12ULL, f); /* ~83 ms */
+        lo_mr = u32_max(ms_to_bytes(bps, 10U, f), burst_b);
+        uint32_t def_mr = u32_max(ms_to_bytes(bps, 20U, f), burst_b);
+        mr = has_req_min ? align_up(req_min, f) : def_mr;
+        if (mr < lo_mr) mr = lo_mr;
+        if (mr > max_mr_cap) mr = max_mr_cap;
+        if (mr < f) mr = f;
+
+        uint32_t hw_term = sat_u32_aligned((uint64_t)hw_buf_b + (uint64_t)mr * 2ULL + (uint64_t)rs_pad, f);
+        min_tl = u32_max(ms_to_bytes(bps, 40U, f), u32_max(three_burst, hw_term));
+        if (min_tl < f * 4U) min_tl = f * 4U;
+        def_tl = u32_max(base_def_tl, min_tl);
+
+        tl = has_req_tl ? align_up(req_tl, f) : def_tl;
+        min_pb = sat_u32_aligned((uint64_t)hw_buf_b + (uint64_t)f * 8ULL + (uint64_t)rs_pad, f);
+    }
+
+    uint32_t max_tl = align_dn(max_bytes / 2U, f);
     if (max_tl < min_tl) max_tl = align_dn(max_bytes, f);
-
-    uint32_t tl = (req_tl == 0 || req_tl == PA_INVALID_IDX) ? def_tl : align_up(req_tl, f);
     if (tl < min_tl) tl = min_tl;
     if (tl > max_tl) tl = max_tl;
 
-    if (mr > tl / 2) mr = align_dn(tl / 2, f);
+    if (early) {
+        uint32_t third_tl = align_dn(tl / 3U, f);
+        uint32_t two_burst = sat_u32_aligned((uint64_t)burst_b * 2ULL, f);
+        uint32_t early_cap = u32_min(third_tl, two_burst);
+        if (early_cap < lo_mr) early_cap = lo_mr;
+        if (mr > early_cap) mr = early_cap;
+    }
+
+    if (mr > tl / 2U) mr = align_dn(tl / 2U, f);
     if (mr < f) mr = f;
 
     uint32_t max_pb = (tl > mr) ? (tl - mr) : f;
-    uint32_t pb = (req_pre == PA_INVALID_IDX) ? max_pb : align_dn(req_pre, f);
-    uint32_t min_pb = hw_buf_b + f * 8;
-    if (pb > 0 && pb < min_pb) pb = min_pb;
+    uint32_t pb;
+    if (req_pre == 0U) {
+        pb = 0U;
+    } else if (req_pre == PA_INVALID_IDX) {
+        if (use_half_def_pb) {
+            uint32_t half_tl = align_dn(tl / 2U, f);
+            pb = u32_min(max_pb, half_tl);
+        } else {
+            pb = max_pb;
+        }
+        if (pb < min_pb) pb = min_pb;
+    } else {
+        pb = align_dn(req_pre, f);
+        if (pb < min_pb) pb = min_pb;
+    }
     if (pb > max_pb) pb = max_pb;
 
-    uint32_t ml = (req_max == 0 || req_max == PA_INVALID_IDX) ? max_bytes : align_up(req_max, f);
+    uint32_t ml = (req_max == 0U || req_max == PA_INVALID_IDX) ? max_bytes : align_up(req_max, f);
     if (ml < tl) ml = tl;
     if (ml > max_bytes) ml = max_bytes;
 
