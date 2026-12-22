@@ -55,6 +55,11 @@ test: lkernel
 		$(WLBRIDGE_CORE_SRCS) \
 		-pthread -o build/wl_pointer_constraints_test && \
 		./build/wl_pointer_constraints_test
+	$(CC) -O2 -Wall -Wextra -DPABRIDGE_HOST_TEST -Iapp/test/stubs -Iapp/jni \
+		app/test/pabridge_latency_test.c \
+		app/jni/pa_audio.c app/jni/pa_cmd.c app/jni/pa_proto.c \
+		-pthread -o build/pabridge_latency_test && \
+		./build/pabridge_latency_test
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
 		mkdir -p build/gen build/i18n-assets && \
 		"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \

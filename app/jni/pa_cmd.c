@@ -288,6 +288,7 @@ int handle_cmd(struct pa_client *c) {
         (void)tr_u32(&r); /* syncid */
         tr_cvol(&r, &cv);
         int fix_fmt = 0, fix_rate = 0, fix_ch = 0, muted = 0, vol_set = 1;
+        int adjust_latency = 0, early_requests = 0;
         if (c->ver >= 12) {
             (void)tr_bool(&r); (void)tr_bool(&r); /* no_remap, no_remix */
             fix_fmt = tr_bool(&r); fix_rate = tr_bool(&r); fix_ch = tr_bool(&r);
@@ -295,12 +296,12 @@ int handle_cmd(struct pa_client *c) {
         }
         if (c->ver >= 13) {
             muted = tr_bool(&r);
-            (void)tr_bool(&r); /* adjust_latency */
+            adjust_latency = tr_bool(&r);
             tr_skip_proplist(&r);
         }
         if (c->ver >= 14) {
             vol_set = tr_bool(&r);
-            (void)tr_bool(&r); /* early_requests */
+            early_requests = tr_bool(&r);
         }
         if (c->ver >= 15) {
             (void)tr_bool(&r); (void)tr_bool(&r); (void)tr_bool(&r);
@@ -403,20 +404,28 @@ int handle_cmd(struct pa_client *c) {
         s->ring = calloc((size_t)cap_f, s->frame_out);
         if (!s->ring) { stream_destroy(s); return send_err(c, tag, ERR_INTERNAL); }
 
+        s->req_max = req_max;
+        s->req_tl = req_tl;
+        s->req_pre = req_pre;
+        s->req_min = req_min;
+        s->adjust_latency = adjust_latency ? 1 : 0;
+        s->early_requests = early_requests ? 1 : 0;
+
         /* Open AAudio before computing buffer attrs so tlength/prebuf respect actual burst & HW FIFO. */
         if (stream_open_hw(s) != 0) {
             stream_destroy(s);
             return send_err(c, tag, ERR_INTERNAL);
         }
-        stream_compute_attr(s, req_max, req_tl, req_pre, req_min, cap_f);
+        stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, cap_f);
         __atomic_store_n(&s->corked, corked, __ATOMIC_RELEASE);
         __atomic_store_n(&s->prebuffering, s->prebuf_frames > 0 ? 1 : 0, __ATOMIC_RELEASE);
         s->in_flight_req = s->tlength;
         stream_ensure_started(s);
 
         uint64_t sink_cfg_us = s->hw_rate ? (uint64_t)s->hw_buf_frames * 1000000ULL / s->hw_rate : 30000ULL;
-        LOGI("Opened playback stream si=%u ch=%u fmt=%u rate=%u->%u perf=%d mmap=%d burst=%u hwbuf=%u tl=%u mr=%u pb=%u corked=%d",
+        LOGI("Opened playback stream si=%u ch=%u fmt=%u rate=%u->%u perf=%d mmap=%d adj=%d early=%d burst=%u hwbuf=%u tl=%u mr=%u pb=%u corked=%d",
              s->si_idx, ss.ch, ss.fmt, ss.rate, s->hw_rate, s->hw_perf_mode, s->hw_mmap,
+             s->adjust_latency, s->early_requests,
              s->hw_burst_frames, s->hw_buf_frames, s->tlength, s->minreq, s->prebuf, corked);
 
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
@@ -583,12 +592,23 @@ int handle_cmd(struct pa_client *c) {
     case CMD_SET_PLAYBACK_STREAM_BUFFER_ATTR: {
         uint32_t ch = tr_u32(&r);
         uint32_t ml = tr_u32(&r), tl = tr_u32(&r), pb = tr_u32(&r), mr = tr_u32(&r);
-        if (c->ver >= 13) (void)tr_bool(&r);
-        if (c->ver >= 14) (void)tr_bool(&r);
+        int adjust_latency = 0, early_requests = 0;
+        if (c->ver >= 13) adjust_latency = tr_bool(&r);
+        if (c->ver >= 14) early_requests = tr_bool(&r);
         if (!r.ok) return -1;
         struct pa_stream *s = find_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
-        stream_compute_attr(s, ml, tl, pb, mr, s->ring_cap_frames);
+        s->req_max = ml;
+        s->req_tl = tl;
+        s->req_pre = pb;
+        s->req_min = mr;
+        if (c->ver >= 13) s->adjust_latency = adjust_latency ? 1 : 0;
+        if (c->ver >= 14) s->early_requests = early_requests ? 1 : 0;
+        stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, s->ring_cap_frames);
+        if (s->prebuf_frames == 0) {
+            __atomic_store_n(&s->prebuffering, 0, __ATOMIC_RELEASE);
+            stream_ensure_started(s);
+        }
         uint64_t sink_cfg_us = s->hw_rate ? (uint64_t)s->hw_buf_frames * 1000000ULL / s->hw_rate : 30000ULL;
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
         tw_u32(&w, s->maxlength);
@@ -610,7 +630,7 @@ int handle_cmd(struct pa_client *c) {
             stream_close_hw(s);
             s->spec.rate = rate;
             if (stream_open_hw(s) != 0) return send_err(c, tag, ERR_INTERNAL);
-            stream_compute_attr(s, s->maxlength, s->tlength, s->prebuf, s->minreq, s->ring_cap_frames);
+            stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, s->ring_cap_frames);
             stream_ensure_started(s);
         }
         return send_ack(c, tag);
@@ -689,7 +709,7 @@ int service_streams(struct pa_client *c) {
         if (__atomic_exchange_n(&s->need_reopen, 0, __ATOMIC_ACQ_REL)) {
             stream_close_hw(s);
             if (stream_open_hw(s) == 0) {
-                stream_compute_attr(s, s->maxlength, s->tlength, s->prebuf, s->minreq, s->ring_cap_frames);
+                stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, s->ring_cap_frames);
                 stream_ensure_started(s);
             } else {
                 uint32_t ch = s->channel;
