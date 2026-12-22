@@ -105,7 +105,8 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         root.setOnTouchListener((v, ev) -> {
-            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && winId > 0 && popups.hasPopups()) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && winId > 0 && popups.hasPopups()
+                && !input.shouldSuppressLetterboxTouch(ev)) {
                 WaylandServer.dismissPopups(winId);
             }
             return false;
