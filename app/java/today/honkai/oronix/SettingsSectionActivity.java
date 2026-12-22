@@ -466,10 +466,75 @@ public final class SettingsSectionActivity extends Activity {
         page.setTitle(I18n.t(S.main_set_input_controls));
         page.setSubtitle(I18n.t(S.setsec_input_sub));
 
+        boolean trackpadMode = Distro.isTrackpadMode(this);
+        float sens = Distro.getTrackpadSensitivity(this);
+        boolean naturalScroll = Distro.isTrackpadNaturalScroll(this);
+        boolean tapClick = Distro.isTrackpadTapClick(this);
         boolean railEnabled = Distro.isModRailEnabled(this);
         boolean dockRight = Distro.isModRailRight(this);
         boolean mmb3Enabled = Distro.isThreeFingerMmbEnabled(this);
 
+        /* 1. Touch Input Mode */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_mode_sec)));
+        LinearLayout modeCard = UiKit.groupedCard(this, p);
+        modeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_input_mode_direct_title),
+            I18n.t(S.setsec_input_mode_direct_sub), !trackpadMode, () -> {
+                if (trackpadMode) {
+                    Distro.setTouchMode(this, Distro.TOUCH_MODE_DIRECT);
+                    WaylandServer.refreshDisplaySettings();
+                    render();
+                }
+            }));
+        modeCard.addView(UiKit.hairline(this, p, 18));
+        modeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_input_mode_trackpad_title),
+            I18n.t(S.setsec_input_mode_trackpad_sub), trackpadMode, () -> {
+                if (!trackpadMode) {
+                    Distro.setTouchMode(this, Distro.TOUCH_MODE_TRACKPAD);
+                    WaylandServer.refreshDisplaySettings();
+                    render();
+                }
+            }));
+        page.col.addView(modeCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 2. Trackpad Options */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_trackpad_sec)));
+        LinearLayout tpCard = UiKit.groupedCard(this, p);
+        final float[] sensVals = { 0.5f, 0.8f, 1.0f, 1.5f, 2.5f };
+        final String[] sensLabels = { "0.5x", "0.8x", "1.0x", "1.5x", "2.5x" };
+        int sensSel = 2;
+        float bestDiff = Float.MAX_VALUE;
+        for (int i = 0; i < sensVals.length; i++) {
+            float d = Math.abs(sens - sensVals[i]);
+            if (d < bestDiff) { bestDiff = d; sensSel = i; }
+        }
+        tpCard.addView(UiKit.segmentedRow(this, p, I18n.t(S.setsec_input_tp_sens_title),
+            sensLabels, sensSel, idx -> {
+                Distro.setTrackpadSensitivity(this, sensVals[idx]);
+                WaylandServer.refreshDisplaySettings();
+                render();
+            }));
+        tpCard.addView(UiKit.hairline(this, p, 18));
+        Switch natSw = new Switch(this);
+        natSw.setChecked(naturalScroll);
+        natSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setTrackpadNaturalScroll(this, on);
+            WaylandServer.refreshDisplaySettings();
+        });
+        tpCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_input_tp_natural_title),
+            I18n.t(S.setsec_input_tp_natural_sub), natSw, v -> natSw.toggle()));
+        tpCard.addView(UiKit.hairline(this, p, 18));
+        Switch tapSw = new Switch(this);
+        tapSw.setChecked(tapClick);
+        tapSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setTrackpadTapClick(this, on);
+            WaylandServer.refreshDisplaySettings();
+        });
+        tpCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_input_tp_tap_title),
+            I18n.t(S.setsec_input_tp_tap_sub), tapSw, v -> tapSw.toggle()));
+        page.col.addView(tpCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 3. Floating Modifier & MMB Rail */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_rail_sec)));
         LinearLayout railCard = UiKit.groupedCard(this, p);
         Switch railSw = new Switch(this);
         railSw.setChecked(railEnabled);
@@ -480,7 +545,7 @@ public final class SettingsSectionActivity extends Activity {
         });
         railCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_input_rail_title),
             I18n.t(S.setsec_input_rail_sub), railSw, v -> railSw.toggle()));
-        page.col.addView(railCard, UiKit.lpMatchWrap(this, 6, 0));
+        page.col.addView(railCard, UiKit.lpMatchWrap(this, 0, 0));
 
         page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_rail_edge_sec)));
         LinearLayout edgeCard = UiKit.groupedCard(this, p);
@@ -503,6 +568,7 @@ public final class SettingsSectionActivity extends Activity {
             }));
         page.col.addView(edgeCard, UiKit.lpMatchWrap(this, 0, 0));
 
+        /* 4. 3-Finger Drag Middle Click */
         page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_gesture_sec)));
         LinearLayout gestCard = UiKit.groupedCard(this, p);
         Switch mmb3Sw = new Switch(this);

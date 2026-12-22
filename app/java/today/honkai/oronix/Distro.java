@@ -234,11 +234,65 @@ final class Distro {
         prefs(ctx).edit().putBoolean(KEY_STORAGE_HINT_DISMISSED, v).apply();
     }
 
-    /* MODIFIER RAIL & MMB */
+    /* TOUCH MODE, TRACKPAD, MODIFIER RAIL & MMB */
+    static final String TOUCH_MODE_DIRECT = "direct";
+    static final String TOUCH_MODE_TRACKPAD = "trackpad";
+    static final String KEY_TOUCH_MODE = "wayland_touch_mode";
+    static final String KEY_TRACKPAD_SENSITIVITY = "wayland_trackpad_sensitivity";
+    static final String KEY_TRACKPAD_NATURAL_SCROLL = "wayland_trackpad_natural_scroll";
+    static final String KEY_TRACKPAD_TAP_CLICK = "wayland_trackpad_tap_click";
     static final String KEY_MOD_RAIL_ENABLED = "wayland_mod_rail_enabled";
     static final String KEY_MOD_RAIL_RIGHT = "wayland_mod_rail_right";
     static final String KEY_MOD_RAIL_Y = "wayland_mod_rail_y";
     static final String KEY_THREE_FINGER_MMB = "wayland_three_finger_mmb";
+
+    static String getTouchMode(Context ctx) {
+        String raw = prefs(ctx).getString(KEY_TOUCH_MODE, TOUCH_MODE_DIRECT);
+        return TOUCH_MODE_TRACKPAD.equals(raw) ? TOUCH_MODE_TRACKPAD : TOUCH_MODE_DIRECT;
+    }
+    static void setTouchMode(Context ctx, String mode) {
+        String norm = TOUCH_MODE_TRACKPAD.equals(mode) ? TOUCH_MODE_TRACKPAD : TOUCH_MODE_DIRECT;
+        prefs(ctx).edit().putString(KEY_TOUCH_MODE, norm).apply();
+    }
+    static boolean isTrackpadMode(Context ctx) {
+        return TOUCH_MODE_TRACKPAD.equals(getTouchMode(ctx));
+    }
+    static void setTrackpadMode(Context ctx, boolean trackpad) {
+        setTouchMode(ctx, trackpad ? TOUCH_MODE_TRACKPAD : TOUCH_MODE_DIRECT);
+    }
+    static float clampTrackpadSensitivity(float v) {
+        return Float.isFinite(v) ? Math.max(0.5f, Math.min(2.5f, v)) : 1.0f;
+    }
+    static float getTrackpadSensitivity(Context ctx) {
+        return clampTrackpadSensitivity(prefs(ctx).getFloat(KEY_TRACKPAD_SENSITIVITY, 1.0f));
+    }
+    static void setTrackpadSensitivity(Context ctx, float v) {
+        prefs(ctx).edit().putFloat(KEY_TRACKPAD_SENSITIVITY, clampTrackpadSensitivity(v)).apply();
+    }
+    static boolean isTrackpadNaturalScroll(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_TRACKPAD_NATURAL_SCROLL, true);
+    }
+    static void setTrackpadNaturalScroll(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_TRACKPAD_NATURAL_SCROLL, v).apply();
+    }
+    static boolean isTrackpadTapClick(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_TRACKPAD_TAP_CLICK, true);
+    }
+    static void setTrackpadTapClick(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_TRACKPAD_TAP_CLICK, v).apply();
+    }
+    static String inputControlsSummary(Context ctx) {
+        String mode = isTrackpadMode(ctx)
+            ? I18n.t(S.distro_touch_mode_trackpad)
+            : I18n.t(S.distro_touch_mode_direct);
+        if (isModRailEnabled(ctx)) {
+            return mode + " · " + I18n.t(S.distro_input_rail_short);
+        }
+        if (isThreeFingerMmbEnabled(ctx)) {
+            return mode + " · " + I18n.t(S.distro_input_3f_mmb_short);
+        }
+        return mode;
+    }
 
     static boolean isModRailEnabled(Context ctx) {
         return prefs(ctx).getBoolean(KEY_MOD_RAIL_ENABLED, false);

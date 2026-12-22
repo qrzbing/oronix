@@ -42,6 +42,9 @@ final class WaylandModifierRailView extends FrameLayout {
     private static final int COLOR_STROKE_LOCKED = 0xFFFDE68A;
     private static final int COLOR_DOT_ONESHOT = 0xFF60A5FA;
     private static final int COLOR_DOT_LOCKED = 0xFFFBBF24;
+    private static final int COLOR_BTN_PAD_ON = 0xCC0D9488;
+    private static final int COLOR_STROKE_PAD_ON = 0xCC5EEAD4;
+    private static final int COLOR_STROKE_PILL_PAD = 0x995EEAD4;
 
     private final WaylandActivity act;
     private final ModifierRailLogic logic;
@@ -58,12 +61,14 @@ final class WaylandModifierRailView extends FrameLayout {
     private final TextView[] slotBtns = new TextView[ModifierRailLogic.SLOT_COUNT];
     private final TextView escBtn;
     private final TextView undoBtn;
+    private final TextView padBtn;
     private final TextView unlockPill;
 
     private final boolean[] slotTouchDown = new boolean[ModifierRailLogic.SLOT_COUNT];
     private final Runnable[] slotLongPressTasks = new Runnable[ModifierRailLogic.SLOT_COUNT];
     private boolean escTouchDown = false;
     private boolean undoTouchDown = false;
+    private boolean padTouchDown = false;
     private final Runnable undoLongPressTask;
 
     private int imeLiftPx = 0;
@@ -203,6 +208,13 @@ final class WaylandModifierRailView extends FrameLayout {
         LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
         ulp.topMargin = act.dp(3);
         buttonCol.addView(undoBtn, ulp);
+
+        padBtn = buildRailButton(I18n.t(S.wl_rail_pad), 10.5f);
+        padBtn.setContentDescription(I18n.t(S.wl_rail_pad_cd));
+        padBtn.setOnTouchListener((v, ev) -> handlePadTouch(ev));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
+        plp.topMargin = act.dp(3);
+        buttonCol.addView(padBtn, plp);
 
         buttonScroll.addView(buttonCol, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -370,6 +382,46 @@ final class WaylandModifierRailView extends FrameLayout {
         bg.setColor(pressed ? COLOR_BTN_PRESSED : COLOR_BTN_OFF);
     }
 
+    private boolean handlePadTouch(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) return false;
+                padTouchDown = true;
+                setInstantButtonPressed(padBtn, true);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                return padTouchDown;
+            case MotionEvent.ACTION_UP:
+                if (!padTouchDown) {
+                    stylePadButton(logic.isTrackpadMode());
+                    return true;
+                }
+                padTouchDown = false;
+                stylePadButton(logic.isTrackpadMode());
+                if (!isCanceledEvent(ev)) logic.onTrackpadToggleTap();
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                padTouchDown = false;
+                stylePadButton(logic.isTrackpadMode());
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void stylePadButton(boolean active) {
+        GradientDrawable bg = (GradientDrawable) padBtn.getBackground();
+        if (active) {
+            bg.setColor(COLOR_BTN_PAD_ON);
+            bg.setStroke(act.dp(1), COLOR_STROKE_PAD_ON);
+            padBtn.setTextColor(Color.WHITE);
+        } else {
+            bg.setColor(COLOR_BTN_OFF);
+            bg.setStroke(act.dp(1), 0x33FFFFFF);
+            padBtn.setTextColor(0xFFE5E7EB);
+        }
+    }
+
     private void installDragHandle(View handle, Runnable onTap) {
         handle.setOnTouchListener((v, ev) -> {
             switch (ev.getActionMasked()) {
@@ -468,8 +520,10 @@ final class WaylandModifierRailView extends FrameLayout {
         removeCallbacks(undoLongPressTask);
         undoTouchDown = false;
         escTouchDown = false;
+        padTouchDown = false;
         setInstantButtonPressed(escBtn, false);
         setInstantButtonPressed(undoBtn, false);
+        stylePadButton(logic.isTrackpadMode());
         dragActive = false;
         dragging = false;
     }
@@ -482,6 +536,7 @@ final class WaylandModifierRailView extends FrameLayout {
         boolean captured = logic.isPointerCaptured();
         boolean expanded = logic.isExpanded();
         boolean dockRight = logic.isDockRight();
+        boolean padOn = logic.isTrackpadMode();
 
         unlockPill.setVisibility(captured ? View.VISIBLE : View.GONE);
         expandedStrip.setVisibility(!captured && expanded ? View.VISIBLE : View.GONE);
@@ -492,6 +547,12 @@ final class WaylandModifierRailView extends FrameLayout {
         expandedHandle.setText(dockRight ? "\u203A" : "\u2039");
         expandedHandle.setContentDescription(I18n.t(S.wl_rail_collapse_cd));
         unlockPill.setText(I18n.t(S.wl_rail_unlock));
+        padBtn.setText(I18n.t(S.wl_rail_pad));
+        padBtn.setContentDescription(I18n.t(S.wl_rail_pad_cd));
+        stylePadButton(padOn);
+
+        GradientDrawable pillBg = (GradientDrawable) collapsedPill.getBackground();
+        pillBg.setStroke(act.dp(1), padOn ? COLOR_STROKE_PILL_PAD : COLOR_STROKE_IDLE);
 
         boolean anyActive = false;
         for (int s = 0; s < ModifierRailLogic.SLOT_COUNT; s++) {
@@ -505,7 +566,7 @@ final class WaylandModifierRailView extends FrameLayout {
             }
             styleSlotButton(slotBtns[s], st);
         }
-        collapsedPill.setAlpha(anyActive ? 0.94f : 0.78f);
+        collapsedPill.setAlpha((anyActive || padOn) ? 0.94f : 0.78f);
 
         post(() -> clampAndPosition(false));
     }
@@ -557,7 +618,7 @@ final class WaylandModifierRailView extends FrameLayout {
         if (expandedStrip.getVisibility() == View.VISIBLE) {
             int handleHeight = act.dp(28) + act.dp(8);
             int maxScrollH = Math.max(act.dp(44), availH - handleHeight);
-            int naturalButtonsH = 4 * act.dp(41) + act.dp(8) + 2 * act.dp(37) + act.dp(4);
+            int naturalButtonsH = 4 * act.dp(41) + act.dp(8) + 3 * act.dp(37) + act.dp(4);
             int wantScrollH = naturalButtonsH > maxScrollH ? maxScrollH : ViewGroup.LayoutParams.WRAP_CONTENT;
             ViewGroup.LayoutParams slp = buttonScroll.getLayoutParams();
             if (slp != null && slp.height != wantScrollH) {
