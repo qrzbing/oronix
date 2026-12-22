@@ -164,7 +164,11 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         ime.syncHwX11Ime(getResources().getConfiguration());
         ime.syncManualImeButton();
         WaylandServer.setForeground(this, true);
-        input.registerPencilClickReceiver();
+        input.onResume();
+        if (hasWindowFocus()) {
+            if (winId > 0) WaylandServer.setFocus(winId, true);
+            input.syncPointerCapture();
+        }
     }
 
     @Override
@@ -185,6 +189,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     protected void onPause() {
         input.onPause();
+        if (winId > 0) WaylandServer.setFocus(winId, false);
         popups.onPause();
         ime.onPause();
         lastBackCloseMs = 0L;

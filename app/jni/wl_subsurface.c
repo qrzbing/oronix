@@ -299,15 +299,17 @@ void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub) {
     }
     struct wl_surf *s = surf_get(c, sub->surf_id);
     if (s) {
+        ptr_gesture_cancel_for_root(c, s->id, now_ms());
+        ptr_clear_saved_for_root(c, s->id);
+        if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, s->id)) {
+            send_pointer_leave(c, c->focused_ptr_surf);
+            c->focused_ptr_surf = 0;
+        }
         defer_destroy_gpu_win(&s->sub_layer);
         detach_sub_tree(c, s, 0);
         s->sub = NULL;
         s->has_role = 0;
         s->sub_mapped = 0;
-        if (c->focused_ptr_surf == s->id) {
-            send_pointer_leave(c, s->id);
-            c->focused_ptr_surf = 0;
-        }
         dnd_on_surface_destroy((int)(c - g_clients), s->id, !c->dead);
     }
     sub_free_cached(c, sub);

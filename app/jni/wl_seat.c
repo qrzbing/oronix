@@ -79,15 +79,49 @@ static void send_keyboard_enter(struct wl_client *c, uint32_t surf_id) {
 
 void send_keyboard_leave(struct wl_client *c, uint32_t surf_id) {
     send_ti_leave(c, surf_id);
-    uint32_t ser = next_serial();
-    for (uint32_t i = 1; i < c->objs_hi; i++) {
-        if (c->objs[i].type != OBJ_KEYBOARD) continue;
-        struct msg_buf m = {.n = 0};
-        mb_u32(&m, ser);
-        mb_u32(&m, surf_id);
-        wl_send_raw(c, i, 2, m.b, m.n, -1); /* wl_keyboard.leave */
+    if (!c->dead && c->mods_depressed != 0) {
+        /* Clear depressed modifiers via wl_keyboard.modifiers rather than synthetic Alt/Ctrl key UP
+         * so Alt+Tab focus loss never triggers client menu bars. */
+        uint32_t mser = next_serial();
+        for (uint32_t i = 1; i < c->objs_hi; i++) {
+            if (c->objs[i].type != OBJ_KEYBOARD) continue;
+            struct msg_buf mm = {.n = 0};
+            mb_u32(&mm, mser);
+            mb_u32(&mm, 0);
+            mb_u32(&mm, 0);
+            mb_u32(&mm, c->mods_locked);
+            mb_u32(&mm, 0);
+            wl_send_raw(c, i, 4, mm.b, mm.n, -1); /* wl_keyboard.modifiers */
+        }
+    }
+    c->mods_depressed = 0;
+    c->nkeys_down = 0;
+    if (!c->dead) {
+        uint32_t ser = next_serial();
+        for (uint32_t i = 1; i < c->objs_hi; i++) {
+            if (c->objs[i].type != OBJ_KEYBOARD) continue;
+            struct msg_buf m = {.n = 0};
+            mb_u32(&m, ser);
+            mb_u32(&m, surf_id);
+            wl_send_raw(c, i, 2, m.b, m.n, -1); /* wl_keyboard.leave */
+        }
     }
     c->sel_sent_focused = 0;
+}
+
+void cancel_win_touches(struct wl_client *c, struct wl_win *win) {
+    if (!win) return;
+    int any = 0;
+    for (int i = 0; i < MAX_TOUCH_PTS; i++) {
+        if (win->touches[i].active) { any = 1; break; }
+    }
+    memset(win->touches, 0, sizeof(win->touches));
+    if (!any || !c || !c->in_use || c->dead) return;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type == OBJ_TOUCH) {
+            wl_send_raw(c, i, 4, NULL, 0, -1); /* wl_touch.cancel */
+        }
+    }
 }
 
 void focus_win_keyboard(struct wl_win *win) {

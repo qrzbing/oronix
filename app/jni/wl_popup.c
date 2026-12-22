@@ -148,10 +148,15 @@ void dismiss_popup_tree_collect(int pidx, struct gw_list *det) {
     struct wl_client *c = &g_clients[p->client_idx];
     if (c->in_use) {
         popup_release_held(c, p);
+        if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use) {
+            cancel_win_touches(c, &g_wins[p->win_idx]);
+        }
+        ptr_gesture_cancel_for_root(c, p->surf_id, now_ms());
+        ptr_clear_saved_for_root(c, p->surf_id);
         struct wl_surf *s = surf_get(c, p->surf_id);
         if (s) collect_detach_sub_tree(c, s, det, 0);
-        if (c->focused_ptr_surf == p->surf_id) {
-            send_pointer_leave(c, p->surf_id);
+        if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, p->surf_id)) {
+            send_pointer_leave(c, c->focused_ptr_surf);
             c->focused_ptr_surf = 0;
         }
         ptr_constraints_deactivate_root(c, p->surf_id, !c->dead);
@@ -260,18 +265,23 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
     struct wl_client *c = &g_clients[p->client_idx];
     if (c->in_use) {
         popup_release_held(c, p);
+        ptr_gesture_cancel_for_root(c, p->surf_id, now_ms());
+        ptr_clear_saved_for_root(c, p->surf_id);
+        if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, p->surf_id)) {
+            if (!c->dead) send_pointer_leave(c, c->focused_ptr_surf);
+            else release_client_ptr_buttons(c, now_ms());
+            c->focused_ptr_surf = 0;
+        } else if (!c->focused_ptr_surf) {
+            release_client_ptr_buttons(c, now_ms());
+        }
+        ptr_constraints_deactivate_root(c, p->surf_id, !c->dead);
+        tablet_leave_root(c, p->surf_id, !c->dead);
         struct wl_surf *s = surf_get(c, p->surf_id);
         if (s) {
             detach_sub_tree(c, s, 0);
             s->popup_idx = -1;
             s->has_role = 0;
         }
-        if (c->focused_ptr_surf == p->surf_id) {
-            if (!c->dead) send_pointer_leave(c, p->surf_id);
-            c->focused_ptr_surf = 0;
-        }
-        ptr_constraints_deactivate_root(c, p->surf_id, !c->dead);
-        tablet_leave_root(c, p->surf_id, !c->dead);
     }
     defer_destroy_gpu_win(&p->gpu);
     if (p->nw) { ANativeWindow_release(p->nw); p->nw = NULL; }

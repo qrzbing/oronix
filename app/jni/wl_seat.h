@@ -40,6 +40,7 @@ size_t utf8_clamp(const uint8_t *s, size_t len, size_t max);
 void send_ti_str(struct wl_client *c, uint32_t ti_id, uint16_t op, const uint8_t *s, size_t len, int has_cursor, int32_t cb, int32_t ce);
 void send_keyboard_leave(struct wl_client *c, uint32_t surf_id);
 void focus_win_keyboard(struct wl_win *win);
+void cancel_win_touches(struct wl_client *c, struct wl_win *win);
 int surf_in_root(struct wl_client *c, uint32_t sid, uint32_t root_id);
 uint32_t hit_test_root(struct wl_client *c, uint32_t root_id, int32_t s120, float px, float py, float *out_ox_px, float *out_oy_px);
 int find_popup_at(int win_idx, float px, float py);
@@ -51,8 +52,11 @@ int client_has_tablet(struct wl_client *c);
 
 /* wl_pointer.c */
 void send_pointer_frame(struct wl_client *c);
+int send_ptr_button(struct wl_client *c, uint32_t timeMs, uint32_t btn, uint32_t state);
+void release_client_ptr_buttons(struct wl_client *c, uint32_t time_ms);
 void send_pointer_leave(struct wl_client *c, uint32_t surf_id);
 void ensure_pointer_enter(struct wl_client *c, uint32_t surf_id, int32_t fx, int32_t fy);
+void ptr_clear_saved_for_root(struct wl_client *c, uint32_t root_id);
 void send_relative_motion(struct wl_client *c, uint64_t time_us,
                           int32_t dx, int32_t dy, int32_t dx_unaccel, int32_t dy_unaccel);
 struct wl_ptr_constraint *ptr_constraint_find_for_surf(struct wl_client *c, uint32_t surf_id);
@@ -69,6 +73,14 @@ void ptr_constraints_on_surface_commit(struct wl_client *c, uint32_t surf_id);
 void ptr_constraints_on_surface_destroy(struct wl_client *c, uint32_t surf_id);
 void ptr_on_pointer_release(struct wl_client *c, uint32_t ptr_id);
 void sync_client_ptr_locks(struct wl_client *c);
+int client_has_pointer_gestures(struct wl_client *c);
+void ptr_gesture_begin(struct wl_client *c, uint8_t kind, uint32_t surf_id, uint32_t time_ms, uint32_t fingers);
+void ptr_gesture_update(struct wl_client *c, uint8_t kind, uint32_t time_ms,
+                        int32_t dfx, int32_t dfy, int32_t fscale, int32_t frot);
+void ptr_gesture_end(struct wl_client *c, uint8_t kind, uint32_t time_ms, int cancelled);
+void ptr_gesture_cancel_if_active(struct wl_client *c, uint32_t time_ms);
+void ptr_gesture_cancel_if_surf(struct wl_client *c, uint32_t surf_id, uint32_t time_ms);
+void ptr_gesture_cancel_for_root(struct wl_client *c, uint32_t root_id, uint32_t time_ms);
 
 /* wl_dispatch_input.c */
 void dispatch_srv_obj(int cidx, struct wl_client *c, uint32_t oid, uint16_t op, struct rd *r);
@@ -77,8 +89,9 @@ void dispatch_text_input(struct wl_client *c, uint32_t oid, struct wl_obj *o, ui
 void dispatch_activation(struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r);
 void dispatch_input_ext(struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r);
 
-/* wl_jni_input.c helper shared with wl_jni_data.c */
+/* wl_jni_input.c helpers shared across input/data */
 int32_t to_fixed(jfloat px, int32_t scale120);
+int32_t to_fixed_raw(double v);
 
 #pragma GCC visibility pop
 

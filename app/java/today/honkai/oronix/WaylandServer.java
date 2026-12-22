@@ -366,6 +366,21 @@ final class WaylandServer {
         if (started && winId > 0) nativePointerUnlock(winId);
     }
 
+    static boolean hasActivePointerConstraint(int winId) {
+        return started && winId > 0 && nativeHasActivePointerConstraint(winId);
+    }
+
+    static boolean hasPointerGestures(int winId) {
+        return started && winId > 0 && nativeHasPointerGestures(winId);
+    }
+
+    static void pointerGesture(int winId, int popupId, int kind, int phase, int timeMs, int fingers,
+                               float x, float y, float dx, float dy, float scale, float rotation) {
+        if (!started || winId <= 0) return;
+        if (phase == 0) WaylandWindowRegistry.markInteracted(winId);
+        nativePointerGesture(winId, popupId, kind, phase, timeMs, fingers, x, y, dx, dy, scale, rotation);
+    }
+
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
     static boolean hasTextInput(int winId) { return started && winId > 0 && nativeHasTextInput(winId); }
     static boolean hasTablet(int winId) { return started && winId > 0 && nativeHasTablet(winId); }
@@ -573,6 +588,11 @@ final class WaylandServer {
     private static native void nativePointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg);
     private static native void nativePointerRelative(int winId, float dx, float dy, long timeUs);
     private static native void nativePointerUnlock(int winId);
+    private static native boolean nativeHasActivePointerConstraint(int winId);
+    private static native boolean nativeHasPointerGestures(int winId);
+    private static native void nativePointerGesture(
+        int winId, int popupId, int kind, int phase, int timeMs, int fingers,
+        float x, float y, float dx, float dy, float scale, float rotation);
     private static native boolean nativeHasTouch(int winId);
     private static native boolean nativeHasTextInput(int winId);
     private static native boolean nativeHasTablet(int winId);

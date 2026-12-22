@@ -1679,6 +1679,7 @@
   "wayland.ime_hide": "Hide soft keyboard",
   "wayland.ime_non_ascii_hint": "This window does not support non-ASCII IME input; copy and paste instead",
   "wayland.ime_show": "Show soft keyboard",
+  "wayland.pointer_released": "Pointer released (click window to lock again)",
   "wl.gpu_idle_blocked": "Idle (host Turnip tripped: %s)",
   "wl.gpu_idle_installed": "Idle (host Turnip installed; probes on start)",
   "wl.gpu_idle_shm": "Idle (no host Turnip; will use wl_shm)",

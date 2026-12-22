@@ -1737,6 +1737,27 @@ final class DesktopLogic {
         return sb.toString();
     }
 
+    static final float TOUCHPAD_CAPTURE_UNITS_PER_MM = 12.0f;
+    static final float TOUCHPAD_DEFAULT_WIDTH_MM = 100.0f;
+    static final float TOUCHPAD_DEFAULT_HEIGHT_MM = 65.0f;
+
+    /**
+     * Normalizes captured Android SOURCE_TOUCHPAD finger deltas to 12.0 logical units/mm so
+     * touchpad deltas match mouse counts regardless of physical touchpad resolution.
+     */
+    static float touchpadCaptureScale(float res, float range, float defaultMm) {
+        if (Float.isFinite(res) && res > 0f) {
+            return TOUCHPAD_CAPTURE_UNITS_PER_MM / res;
+        }
+        if (Float.isFinite(range) && range > 0f && Float.isFinite(defaultMm) && defaultMm > 0f) {
+            float unitsPerMm = range / defaultMm;
+            if (Float.isFinite(unitsPerMm) && unitsPerMm > 0f) {
+                return TOUCHPAD_CAPTURE_UNITS_PER_MM / unitsPerMm;
+            }
+        }
+        return 1.0f;
+    }
+
     private static void pushParts(Deque<String> q, String path, boolean front) {
         String[] parts = path.split("/");
         if (front) {

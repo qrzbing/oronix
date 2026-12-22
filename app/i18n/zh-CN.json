@@ -1679,6 +1679,7 @@
   "wayland.ime_hide": "隐藏软键盘",
   "wayland.ime_non_ascii_hint": "当前窗口不支持中文输入，请复制后粘贴",
   "wayland.ime_show": "打开软键盘",
+  "wayland.pointer_released": "已释放指针（点击窗口可重新锁定）",
   "wl.gpu_idle_blocked": "空闲（宿主 Turnip 已熔断：%s）",
   "wl.gpu_idle_installed": "空闲（已安装宿主 Turnip，启动后探测）",
   "wl.gpu_idle_shm": "空闲（未安装宿主 Turnip，将使用 wl_shm）",

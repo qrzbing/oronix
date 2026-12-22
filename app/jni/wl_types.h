@@ -103,6 +103,8 @@ enum global_name {
     G_TABLET_MGR = 15,
     G_REL_PTR    = 16,
     G_PTR_CONSTR = 17,
+    /* G_XDG_DIALOG = 18 reserved for Wave 3B */
+    G_PTR_GESTURES = 19,
 };
 
 enum obj_type {
@@ -154,6 +156,10 @@ enum obj_type {
     OBJ_PTR_CONSTR,
     OBJ_LOCKED_PTR,
     OBJ_CONFINED_PTR,
+    OBJ_PTR_GESTURE_MGR,
+    OBJ_PTR_GESTURE_SWIPE,
+    OBJ_PTR_GESTURE_PINCH,
+    OBJ_PTR_GESTURE_HOLD,
 };
 
 struct shm_map {
@@ -194,6 +200,11 @@ struct wl_region {
 #define PTR_CONSTR_CONFINE      2
 #define PTR_LIFETIME_ONESHOT    1
 #define PTR_LIFETIME_PERSISTENT 2
+
+#define PTR_GESTURE_NONE        0
+#define PTR_GESTURE_SWIPE       1
+#define PTR_GESTURE_PINCH       2
+#define PTR_GESTURE_HOLD        3
 
 struct wl_ptr_constraint {
     uint32_t id;
@@ -306,7 +317,12 @@ struct wl_win {
     int mapped;      /* initial commit received, Activity requested */
     int configured;  /* first xdg_surface.configure sent */
     int focused;
-    int ptr_locked;  /* active zwp_locked_pointer_v1 targeting this window */
+    int ptr_locked;           /* active zwp_locked_pointer_v1 targeting this window */
+    int ptr_constrained;      /* active locked or confined pointer constraint targeting this window */
+    int ptr_constr_inhibited; /* host forced escape (Ctrl+Alt+G); blocks auto re-lock until click or refocus */
+    uint32_t saved_ptr_surf;
+    int32_t saved_ptr_fx, saved_ptr_fy;
+    int has_saved_ptr;
     ANativeWindow *nw;
     struct wlgpu_win *gpu;
     uint32_t geom_gen;
@@ -521,6 +537,13 @@ struct wl_client {
     int ptr_view_popup_id;
     uint32_t mods_depressed;
     uint32_t mods_locked;
+    uint32_t keys_down[32];
+    int nkeys_down;
+    uint32_t ptr_btns[8];
+    int nptr_btns;
+    uint8_t gesture_kind;
+    uint32_t gesture_surf;
+    uint32_t gesture_fingers;
     uint32_t last_sel_gen;
     int sel_sent_focused;
     int32_t last_output_scale;

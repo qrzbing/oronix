@@ -8,12 +8,14 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.widget.Toast;
 
 /**
  * Translates Android touch, mouse, pointer capture, stylus, and keyboard events into
@@ -36,6 +38,20 @@ final class WaylandInputController {
     private static final int EMU_SCROLL = 2;
     private static final int EMU_DRAG = 3;
     private static final int EMU_DONE = 4;
+    private static final int EMU_PINCH = 5;
+    private static final int CLASSIFICATION_MULTI_FINGER_SWIPE = 4; /* @hide in AOSP MotionEvent */
+    private static final int AXIS_GESTURE_SWIPE_FINGER_COUNT = 53;  /* @hide in AOSP MotionEvent */
+    private static final int GESTURE_SWIPE = 1;
+    private static final int GESTURE_PINCH = 2;
+    private static final int GESTURE_PHASE_BEGIN = 0;
+    private static final int GESTURE_PHASE_UPDATE = 1;
+    private static final int GESTURE_PHASE_END = 2;
+    private static final int GESTURE_PHASE_CANCEL = 3;
+    private static final int TP_GESTURE_NONE = 0;
+    private static final int TP_GESTURE_PINCH = 1;
+    private static final int TP_GESTURE_TWO_FINGER_SWIPE = 2;
+    private static final int TP_GESTURE_MULTI_FINGER_SWIPE = 3;
+    private static final float[] DEFAULT_TP_CAPTURE_SCALE = new float[] { 1.0f, 1.0f };
     private static final int TABLET_HOVER = 0;
     private static final int TABLET_DOWN = 1;
     private static final int TABLET_MOVE = 2;
@@ -92,16 +108,38 @@ final class WaylandInputController {
         KEYMAP.put(KeyEvent.KEYCODE_DPAD_DOWN, 108); KEYMAP.put(KeyEvent.KEYCODE_PAGE_DOWN, 109);
         KEYMAP.put(KeyEvent.KEYCODE_INSERT, 110); KEYMAP.put(KeyEvent.KEYCODE_FORWARD_DEL, 111);
         KEYMAP.put(KeyEvent.KEYCODE_META_LEFT, 125); KEYMAP.put(KeyEvent.KEYCODE_META_RIGHT, 126);
-        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_ENTER, 28);
+        KEYMAP.put(KeyEvent.KEYCODE_NUM_LOCK, 69);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_DIVIDE, 98); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_MULTIPLY, 55);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_SUBTRACT, 74); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_ADD, 78);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_7, 71); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_8, 72);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_9, 73);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_4, 75); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_5, 76);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_6, 77);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_1, 79); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_2, 80);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_3, 81);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_0, 82); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_DOT, 83);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_ENTER, 96);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_EQUALS, 117); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_COMMA, 121);
+        KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_LEFT_PAREN, 179); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_RIGHT_PAREN, 180);
         KEYMAP.put(KeyEvent.KEYCODE_FORWARD, EVDEV_FORWARD);
     }
 
     private final WaylandActivity act;
     private int lastButtonState = 0;
+    private boolean resumed = false;
     private boolean pointerLocked = false;
     private boolean pointerCaptureActive = false;
+    private boolean swallowEscapeKeyUp = false;
     private boolean capturedTpValid = false;
+    private int capturedTpDeviceId = -1;
     private float capturedTpX, capturedTpY;
+    private final SparseArray<float[]> capturedTpScales = new SparseArray<>();
+    private int tpGestureMode = TP_GESTURE_NONE;
+    private int tpGesturePopup = 0;
+    private float tpPinchScale = 1.0f;
+    private int tpScrollAxes = 0;
+    private int tpSwipeFingers = 3;
+    private float tpLastX, tpLastY;
     private int touchSlopSq = 400;
     private int doubleTapSlopSq = 6400;
     private long longPressTimeoutMs = 400L;
@@ -112,9 +150,10 @@ final class WaylandInputController {
     private int tapDownImeSeq = 0;
     private long lastMouseBackMs, lastMouseFwdMs;
     /* Touch-to-pointer state for clients without wl_touch (e.g. Zed/GPUI); locked per gesture to avoid unmatched up/down. */
-    private boolean emuActive, emuCanDrag, emuMotionDirty;
+    private boolean emuActive, emuCanDrag, emuMotionDirty, emuCanPinch;
     private int emuMode = EMU_NONE, emuPopup, emuScrollAxes, emuLastTapPopup = -1, emuCount = 0;
     private float emuDownX, emuDownY, emuLastX, emuLastY, emuLastTapX, emuLastTapY;
+    private float emuPinchStartSpan, emuPinchLastAngle, emuPinchScale = 1.0f;
     private long emuLastTapTime;
     private final int[] emuPids = new int[WaylandInputLogic.MAX_TOUCH_PTS];
     private final float[] emuXs = new float[WaylandInputLogic.MAX_TOUCH_PTS];
@@ -343,35 +382,43 @@ final class WaylandInputController {
         endTouchPopupGesture();
     }
 
+    void onResume() {
+        resumed = true;
+        registerPencilClickReceiver();
+    }
+
     void onPause() {
+        resumed = false;
+        swallowEscapeKeyUp = false;
         unregisterPencilClickReceiver();
         int now = (int) SystemClock.uptimeMillis();
-        pointerLocked = false;
         syncPointerCapture();
         if (lastButtonState != 0 && act.winId > 0) syncMouseButtons(0, now, 0, 0f, 0f, true);
         cancelActiveGestures(now);
     }
 
     void onWindowFocusLost() {
+        swallowEscapeKeyUp = false;
         int now = (int) SystemClock.uptimeMillis();
-        pointerLocked = false;
         syncPointerCapture();
         if (lastButtonState != 0 && act.winId > 0) syncMouseButtons(0, now, 0, 0f, 0f, true);
         cancelActiveGestures(now);
     }
 
     void onDestroy() {
+        resumed = false;
+        swallowEscapeKeyUp = false;
         unregisterPencilClickReceiver();
+        capturedTpScales.clear();
         int now = (int) SystemClock.uptimeMillis();
-        pointerLocked = false;
         syncPointerCapture();
         cancelActiveGestures(now);
     }
 
     void onSurfaceDestroyed() {
+        swallowEscapeKeyUp = false;
         int t = (int) SystemClock.uptimeMillis();
-        pointerLocked = false;
-        syncPointerCapture();
+        releasePointerCaptureLocally();
         cancelActiveGestures(t);
     }
 
@@ -381,6 +428,9 @@ final class WaylandInputController {
         if (touchPopupGestureActive && touchPopupGestureId == popupId) endTouchPopupGesture();
         if ((stylusGestureActive || stylusNativeHovering || stylusPtrHovering) && stylusPopup == popupId) {
             cancelStylus(now);
+        }
+        if (tpGestureMode != TP_GESTURE_NONE && tpGesturePopup == popupId) {
+            cancelTrackpadGesture(now);
         }
     }
 
@@ -393,6 +443,7 @@ final class WaylandInputController {
         }
         endTouchPopupGesture();
         cancelStylus(now);
+        cancelTrackpadGesture(now);
     }
 
     private static boolean hasStylusPointer(MotionEvent ev) {
@@ -452,10 +503,10 @@ final class WaylandInputController {
     void sendSyntheticKey(int evdev, boolean shift) {
         if (act.winId <= 0) return;
         int t = (int) SystemClock.uptimeMillis();
-        if (shift) WaylandServer.key(act.winId, t, 42, 1, 1, 0);
-        WaylandServer.key(act.winId, t, evdev, 1, shift ? 1 : 0, 0);
-        WaylandServer.key(act.winId, t, evdev, 0, shift ? 1 : 0, 0);
-        if (shift) WaylandServer.key(act.winId, t, 42, 0, 0, 0);
+        if (shift) WaylandServer.key(act.winId, t, 42, 1, 1, -1);
+        WaylandServer.key(act.winId, t, evdev, 1, shift ? 1 : 0, -1);
+        WaylandServer.key(act.winId, t, evdev, 0, shift ? 1 : 0, -1);
+        if (shift) WaylandServer.key(act.winId, t, 42, 0, 0, -1);
     }
 
     void onPointerLockChanged(boolean locked) {
@@ -464,16 +515,21 @@ final class WaylandInputController {
         syncPointerCapture();
     }
 
+    private void releasePointerCaptureLocally() {
+        capturedTpValid = false;
+        capturedTpDeviceId = -1;
+        if (act.sv != null && act.sv.hasPointerCapture()) act.sv.releasePointerCapture();
+        pointerCaptureActive = false;
+    }
+
     void syncPointerCapture() {
         if (act.sv == null) return;
-        boolean want = pointerLocked && act.hasWindowFocus() && !act.isFinishing() && !act.isDestroyed();
+        boolean want = pointerLocked && resumed && act.hasWindowFocus() && !act.isFinishing() && !act.isDestroyed();
         if (want) {
             if (!act.sv.hasFocus()) act.sv.requestFocus();
             if (!act.sv.hasPointerCapture()) act.sv.requestPointerCapture();
         } else {
-            capturedTpValid = false;
-            if (act.sv.hasPointerCapture()) act.sv.releasePointerCapture();
-            pointerCaptureActive = false;
+            releasePointerCaptureLocally();
         }
     }
 
@@ -481,16 +537,40 @@ final class WaylandInputController {
         boolean wasActive = pointerCaptureActive;
         pointerCaptureActive = hasCapture;
         capturedTpValid = false;
+        capturedTpDeviceId = -1;
         if (hasCapture) {
-            if (!pointerLocked || !act.hasWindowFocus() || act.isFinishing() || act.isDestroyed()) {
+            if (!pointerLocked || !resumed || !act.hasWindowFocus() || act.isFinishing() || act.isDestroyed()) {
                 if (act.sv != null && act.sv.hasPointerCapture()) act.sv.releasePointerCapture();
                 pointerCaptureActive = false;
             }
-        } else if (wasActive && pointerLocked && act.hasWindowFocus() && act.winId > 0) {
+        } else if (wasActive && pointerLocked && resumed && act.hasWindowFocus() && act.winId > 0) {
             /* Capture was revoked while focused (e.g. system release shortcut): notify client so user is never trapped. */
-            pointerLocked = false;
             WaylandServer.unlockPointer(act.winId);
         }
+    }
+
+    private float[] touchpadCaptureScaleFor(MotionEvent ev) {
+        int devId = ev.getDeviceId();
+        float[] cached = capturedTpScales.get(devId);
+        if (cached != null) return cached;
+        InputDevice dev = ev.getDevice();
+        if (dev == null && devId >= 0) dev = InputDevice.getDevice(devId);
+        if (dev == null) return DEFAULT_TP_CAPTURE_SCALE;
+        int src = ev.getSource();
+        InputDevice.MotionRange rx = dev.getMotionRange(MotionEvent.AXIS_X, src);
+        if (rx == null) rx = dev.getMotionRange(MotionEvent.AXIS_X);
+        InputDevice.MotionRange ry = dev.getMotionRange(MotionEvent.AXIS_Y, src);
+        if (ry == null) ry = dev.getMotionRange(MotionEvent.AXIS_Y);
+        float sx = rx != null
+            ? DesktopLogic.touchpadCaptureScale(rx.getResolution(), rx.getRange(), DesktopLogic.TOUCHPAD_DEFAULT_WIDTH_MM)
+            : 1.0f;
+        float sy = ry != null
+            ? DesktopLogic.touchpadCaptureScale(ry.getResolution(), ry.getRange(), DesktopLogic.TOUCHPAD_DEFAULT_HEIGHT_MM)
+            : 1.0f;
+        float[] sc = new float[] { sx, sy };
+        if (capturedTpScales.size() >= 32) capturedTpScales.clear();
+        capturedTpScales.put(devId, sc);
+        return sc;
     }
 
     boolean handleCapturedPointer(MotionEvent ev) {
@@ -500,19 +580,26 @@ final class WaylandInputController {
 
         /* Trackpads in capture mode report absolute finger coordinates on the pad rather than relative deltas. */
         if (ev.isFromSource(InputDevice.SOURCE_TOUCHPAD) && !ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+            int devId = ev.getDeviceId();
+            if (capturedTpValid && devId != capturedTpDeviceId) {
+                capturedTpValid = false;
+            }
+            float[] sc = touchpadCaptureScaleFor(ev);
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
                     capturedTpValid = ev.getPointerCount() == 1;
+                    capturedTpDeviceId = devId;
                     if (capturedTpValid) { capturedTpX = ev.getX(0); capturedTpY = ev.getY(0); }
                     syncMouseButtons(0, t, ev.getButtonState(), 0f, 0f, true);
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (ev.getPointerCount() == 1) {
+                        capturedTpDeviceId = devId;
                         int hist = ev.getHistorySize();
                         for (int h = 0; h < hist; h++) {
                             float hx = ev.getHistoricalX(0, h), hy = ev.getHistoricalY(0, h);
                             if (capturedTpValid) {
-                                float dx = hx - capturedTpX, dy = hy - capturedTpY;
+                                float dx = (hx - capturedTpX) * sc[0], dy = (hy - capturedTpY) * sc[1];
                                 if (dx != 0f || dy != 0f) {
                                     WaylandServer.pointerRelative(act.winId, dx, dy, ev.getHistoricalEventTime(h) * 1000L);
                                 }
@@ -521,7 +608,7 @@ final class WaylandInputController {
                         }
                         float x = ev.getX(0), y = ev.getY(0);
                         if (capturedTpValid) {
-                            float dx = x - capturedTpX, dy = y - capturedTpY;
+                            float dx = (x - capturedTpX) * sc[0], dy = (y - capturedTpY) * sc[1];
                             if (dx != 0f || dy != 0f) {
                                 WaylandServer.pointerRelative(act.winId, dx, dy, ev.getEventTime() * 1000L);
                             }
@@ -539,11 +626,7 @@ final class WaylandInputController {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     capturedTpValid = false;
-                    if (action == MotionEvent.ACTION_UP) {
-                        syncMouseButtons(0, t, ev.getButtonState(), 0f, 0f, true);
-                    } else if (!act.hasWindowFocus()) {
-                        syncMouseButtons(0, t, 0, 0f, 0f, true);
-                    }
+                    syncMouseButtons(0, t, action == MotionEvent.ACTION_UP ? ev.getButtonState() : 0, 0f, 0f, true);
                     return true;
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_POINTER_UP:
@@ -587,7 +670,7 @@ final class WaylandInputController {
                 return true;
             }
             case MotionEvent.ACTION_CANCEL:
-                if (!act.hasWindowFocus()) syncMouseButtons(0, t, 0, 0f, 0f, true);
+                syncMouseButtons(0, t, 0, 0f, 0f, true);
                 return true;
             case MotionEvent.ACTION_SCROLL: {
                 float vs = -ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * 15f;
@@ -625,11 +708,292 @@ final class WaylandInputController {
         lastButtonState = state;
     }
 
+    private static float clampPinchScale(float s) {
+        if (!Float.isFinite(s) || s <= 0.01f) return 0.01f;
+        if (s > 100.0f) return 100.0f;
+        return s;
+    }
+
+    private static float normalizeAngleDeg(float deg) {
+        if (!Float.isFinite(deg)) return 0f;
+        while (deg > 180f) deg -= 360f;
+        while (deg < -180f) deg += 360f;
+        return deg;
+    }
+
+    private void cancelTrackpadGesture(int t) {
+        if (tpGestureMode == TP_GESTURE_NONE) return;
+        if (act.winId > 0) {
+            if (tpGestureMode == TP_GESTURE_PINCH) {
+                WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH, GESTURE_PHASE_CANCEL,
+                    t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
+            } else if (tpGestureMode == TP_GESTURE_TWO_FINGER_SWIPE) {
+                if (tpScrollAxes != 0) {
+                    WaylandServer.pointer(act.winId, tpGesturePopup, 3, t, 0f, 0f, AXIS_STOP | (tpScrollAxes << 2));
+                }
+            } else if (tpGestureMode == TP_GESTURE_MULTI_FINGER_SWIPE) {
+                WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_SWIPE, GESTURE_PHASE_CANCEL,
+                    t, tpSwipeFingers, -1f, -1f, 0f, 0f, 0f, 0f);
+            }
+        }
+        tpGestureMode = TP_GESTURE_NONE;
+        tpPinchScale = 1.0f;
+        tpScrollAxes = 0;
+    }
+
+    private void emitTrackpadScrollSample(int t, float sx, float sy, float ox, float oy, float curX, float curY) {
+        float d = act.getResources().getDisplayMetrics().density;
+        if (d <= 0f) d = 1f;
+        float vs, hs;
+        if ((Float.isFinite(sx) && sx != 0f) || (Float.isFinite(sy) && sy != 0f)) {
+            vs = Float.isFinite(sy) ? (sy / d) : 0f;
+            hs = Float.isFinite(sx) ? (sx / d) : 0f;
+        } else if ((Float.isFinite(ox) && ox != 0f) || (Float.isFinite(oy) && oy != 0f)) {
+            vs = Float.isFinite(oy) ? (-oy * 650f) : 0f;
+            hs = Float.isFinite(ox) ? (-ox * 1000f) : 0f;
+        } else {
+            vs = -(curY - tpLastY) / d;
+            hs = -(curX - tpLastX) / d;
+        }
+        tpLastX = curX;
+        tpLastY = curY;
+        int iv = (int) (vs * 256f), ih = (int) (hs * 256f);
+        if (iv != 0) tpScrollAxes |= 1;
+        if (ih != 0) tpScrollAxes |= 2;
+        if (iv != 0 || ih != 0) {
+            WaylandServer.pointer(act.winId, tpGesturePopup, 3, t, vs, hs, AXIS_FINGER);
+        }
+    }
+
+    private void emitTrackpadSwipeSample(int t, float ox, float oy, float curX, float curY) {
+        float dxPx, dyPx;
+        if ((Float.isFinite(ox) && ox != 0f) || (Float.isFinite(oy) && oy != 0f)) {
+            float d = act.getResources().getDisplayMetrics().density;
+            if (d <= 0f) d = 1f;
+            dxPx = Float.isFinite(ox) ? (ox * 1000f * d) : 0f;
+            dyPx = Float.isFinite(oy) ? (oy * 650f * d) : 0f;
+        } else {
+            dxPx = curX - tpLastX;
+            dyPx = curY - tpLastY;
+        }
+        tpLastX = curX;
+        tpLastY = curY;
+        if (dxPx != 0f || dyPx != 0f) {
+            WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_SWIPE, GESTURE_PHASE_UPDATE,
+                t, tpSwipeFingers, -1f, -1f, dxPx, dyPx, 0f, 0f);
+        }
+    }
+
+    /**
+     * Intercepts Android 14+ (API 34+) touchpad pinch, two-finger scroll, and multi-finger swipe
+     * MotionEvent streams before standard mouse button handling so they never trigger bogus BTN_LEFT clicks.
+     */
+    private boolean handleTrackpadGesture(int popupId, MotionEvent ev) {
+        if (Build.VERSION.SDK_INT < 34) return false;
+        int cls = ev.getClassification();
+        int action = ev.getActionMasked();
+        int t = (int) ev.getEventTime();
+
+        if (cls == MotionEvent.CLASSIFICATION_PINCH) {
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                    cancelTrackpadGesture(t);
+                    tpGestureMode = TP_GESTURE_PINCH;
+                    tpGesturePopup = popupId;
+                    tpPinchScale = 1.0f;
+                    WaylandServer.pointerGesture(act.winId, popupId, GESTURE_PINCH, GESTURE_PHASE_BEGIN,
+                        t, 2, ev.getX(), ev.getY(), 0f, 0f, 1.0f, 0f);
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                case MotionEvent.ACTION_POINTER_UP:
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    if (tpGestureMode != TP_GESTURE_PINCH) {
+                        cancelTrackpadGesture(t);
+                        tpGestureMode = TP_GESTURE_PINCH;
+                        tpGesturePopup = popupId;
+                        tpPinchScale = 1.0f;
+                        WaylandServer.pointerGesture(act.winId, popupId, GESTURE_PINCH, GESTURE_PHASE_BEGIN,
+                            t, 2, ev.getX(), ev.getY(), 0f, 0f, 1.0f, 0f);
+                    }
+                    int hist = ev.getHistorySize();
+                    for (int h = 0; h < hist; h++) {
+                        float sf = ev.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR, 0, h);
+                        if (Float.isFinite(sf) && sf > 0f) {
+                            tpPinchScale = clampPinchScale(tpPinchScale * sf);
+                            WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+                                (int) ev.getHistoricalEventTime(h), 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
+                        }
+                    }
+                    float sf = ev.getAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR);
+                    if (Float.isFinite(sf) && sf > 0f) {
+                        tpPinchScale = clampPinchScale(tpPinchScale * sf);
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+                            t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (tpGestureMode == TP_GESTURE_PINCH) {
+                        boolean cancelled = action == MotionEvent.ACTION_CANCEL || isEventCanceled(ev);
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH,
+                            cancelled ? GESTURE_PHASE_CANCEL : GESTURE_PHASE_END,
+                            t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
+                        tpGestureMode = TP_GESTURE_NONE;
+                        tpPinchScale = 1.0f;
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        if (cls == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) {
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                    cancelTrackpadGesture(t);
+                    tpGestureMode = TP_GESTURE_TWO_FINGER_SWIPE;
+                    tpGesturePopup = popupId;
+                    tpScrollAxes = 0;
+                    tpLastX = ev.getX();
+                    tpLastY = ev.getY();
+                    WaylandServer.pointer(act.winId, popupId, 0, t, tpLastX, tpLastY, 0);
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                case MotionEvent.ACTION_POINTER_UP:
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    if (tpGestureMode != TP_GESTURE_TWO_FINGER_SWIPE) {
+                        cancelTrackpadGesture(t);
+                        tpGestureMode = TP_GESTURE_TWO_FINGER_SWIPE;
+                        tpGesturePopup = popupId;
+                        tpScrollAxes = 0;
+                        tpLastX = ev.getX();
+                        tpLastY = ev.getY();
+                    }
+                    int hist = ev.getHistorySize();
+                    for (int h = 0; h < hist; h++) {
+                        emitTrackpadScrollSample((int) ev.getHistoricalEventTime(h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE, 0, h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE, 0, h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_X_OFFSET, 0, h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_Y_OFFSET, 0, h),
+                            ev.getHistoricalX(0, h), ev.getHistoricalY(0, h));
+                    }
+                    emitTrackpadScrollSample(t,
+                        ev.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE),
+                        ev.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE),
+                        ev.getAxisValue(MotionEvent.AXIS_GESTURE_X_OFFSET),
+                        ev.getAxisValue(MotionEvent.AXIS_GESTURE_Y_OFFSET),
+                        ev.getX(), ev.getY());
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (tpGestureMode == TP_GESTURE_TWO_FINGER_SWIPE) {
+                        if (tpScrollAxes != 0) {
+                            WaylandServer.pointer(act.winId, tpGesturePopup, 3, t, 0f, 0f, AXIS_STOP | (tpScrollAxes << 2));
+                        }
+                        tpGestureMode = TP_GESTURE_NONE;
+                        tpScrollAxes = 0;
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        if (cls == CLASSIFICATION_MULTI_FINGER_SWIPE) {
+            switch (action) {
+                case MotionEvent.ACTION_DOWN: {
+                    cancelTrackpadGesture(t);
+                    int fingers = Math.round(ev.getAxisValue(AXIS_GESTURE_SWIPE_FINGER_COUNT));
+                    if (fingers < 3) fingers = 3;
+                    tpGestureMode = TP_GESTURE_MULTI_FINGER_SWIPE;
+                    tpGesturePopup = popupId;
+                    tpSwipeFingers = fingers;
+                    tpLastX = ev.getX();
+                    tpLastY = ev.getY();
+                    WaylandServer.pointerGesture(act.winId, popupId, GESTURE_SWIPE, GESTURE_PHASE_BEGIN,
+                        t, fingers, tpLastX, tpLastY, 0f, 0f, 0f, 0f);
+                    return true;
+                }
+                case MotionEvent.ACTION_POINTER_DOWN:
+                case MotionEvent.ACTION_POINTER_UP:
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    if (tpGestureMode != TP_GESTURE_MULTI_FINGER_SWIPE) {
+                        cancelTrackpadGesture(t);
+                        int fingers = Math.round(ev.getAxisValue(AXIS_GESTURE_SWIPE_FINGER_COUNT));
+                        if (fingers < 3) fingers = 3;
+                        tpGestureMode = TP_GESTURE_MULTI_FINGER_SWIPE;
+                        tpGesturePopup = popupId;
+                        tpSwipeFingers = fingers;
+                        tpLastX = ev.getX();
+                        tpLastY = ev.getY();
+                        WaylandServer.pointerGesture(act.winId, popupId, GESTURE_SWIPE, GESTURE_PHASE_BEGIN,
+                            t, fingers, tpLastX, tpLastY, 0f, 0f, 0f, 0f);
+                    }
+                    int hist = ev.getHistorySize();
+                    for (int h = 0; h < hist; h++) {
+                        emitTrackpadSwipeSample((int) ev.getHistoricalEventTime(h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_X_OFFSET, 0, h),
+                            ev.getHistoricalAxisValue(MotionEvent.AXIS_GESTURE_Y_OFFSET, 0, h),
+                            ev.getHistoricalX(0, h), ev.getHistoricalY(0, h));
+                    }
+                    emitTrackpadSwipeSample(t,
+                        ev.getAxisValue(MotionEvent.AXIS_GESTURE_X_OFFSET),
+                        ev.getAxisValue(MotionEvent.AXIS_GESTURE_Y_OFFSET),
+                        ev.getX(), ev.getY());
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (tpGestureMode == TP_GESTURE_MULTI_FINGER_SWIPE) {
+                        boolean cancelled = action == MotionEvent.ACTION_CANCEL || isEventCanceled(ev);
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_SWIPE,
+                            cancelled ? GESTURE_PHASE_CANCEL : GESTURE_PHASE_END,
+                            t, tpSwipeFingers, -1f, -1f, 0f, 0f, 0f, 0f);
+                        tpGestureMode = TP_GESTURE_NONE;
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        if (tpGestureMode != TP_GESTURE_NONE) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (action == MotionEvent.ACTION_UP && !isEventCanceled(ev)) {
+                    if (tpGestureMode == TP_GESTURE_PINCH) {
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_PINCH, GESTURE_PHASE_END,
+                            t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
+                    } else if (tpGestureMode == TP_GESTURE_TWO_FINGER_SWIPE && tpScrollAxes != 0) {
+                        WaylandServer.pointer(act.winId, tpGesturePopup, 3, t, 0f, 0f, AXIS_STOP | (tpScrollAxes << 2));
+                    } else if (tpGestureMode == TP_GESTURE_MULTI_FINGER_SWIPE) {
+                        WaylandServer.pointerGesture(act.winId, tpGesturePopup, GESTURE_SWIPE, GESTURE_PHASE_END,
+                            t, tpSwipeFingers, -1f, -1f, 0f, 0f, 0f, 0f);
+                    }
+                    tpGestureMode = TP_GESTURE_NONE;
+                    tpPinchScale = 1.0f;
+                    tpScrollAxes = 0;
+                } else {
+                    cancelTrackpadGesture(t);
+                }
+                return true;
+            }
+            cancelTrackpadGesture(t);
+        }
+        return false;
+    }
+
     private void cancelEmuTouch(int t) {
         if (act.sv != null) act.sv.removeCallbacks(emuLongPressTask);
         if (!emuActive) {
             emuCount = 0;
             emuMotionDirty = false;
+            emuCanPinch = false;
             return;
         }
         if (act.winId > 0) {
@@ -637,14 +1001,30 @@ final class WaylandInputController {
                 WaylandServer.pointer(act.winId, emuPopup, 2, t, emuLastX, emuLastY, BTN_LEFT);
             } else if (emuMode == EMU_SCROLL && emuScrollAxes != 0) {
                 WaylandServer.pointer(act.winId, emuPopup, 3, t, 0f, 0f, AXIS_STOP | (emuScrollAxes << 2));
+            } else if (emuMode == EMU_PINCH) {
+                WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_CANCEL,
+                    t, 2, -1f, -1f, 0f, 0f, emuPinchScale, 0f);
             }
         }
         emuActive = false;
         emuMode = EMU_NONE;
         emuCanDrag = false;
+        emuCanPinch = false;
+        emuPinchStartSpan = 0f;
+        emuPinchScale = 1.0f;
         emuScrollAxes = 0;
         emuCount = 0;
         emuMotionDirty = false;
+    }
+
+    private float emuSpan() {
+        if (emuCount < 2) return 0f;
+        return (float) Math.hypot(emuXs[1] - emuXs[0], emuYs[1] - emuYs[0]);
+    }
+
+    private float emuAngleDeg() {
+        if (emuCount < 2) return 0f;
+        return (float) Math.toDegrees(Math.atan2(emuYs[1] - emuYs[0], emuXs[1] - emuXs[0]));
     }
 
     private void sendEmuScroll(int t, float dxPx, float dyPx) {
@@ -691,6 +1071,9 @@ final class WaylandInputController {
             emuMode = EMU_PENDING;
             emuScrollAxes = 0;
             emuMotionDirty = false;
+            emuCanPinch = false;
+            emuPinchStartSpan = 0f;
+            emuPinchScale = 1.0f;
             emuDownX = emuLastX = x;
             emuDownY = emuLastY = y;
             emuCanDrag = popupId == emuLastTapPopup && emuLastTapTime > 0L
@@ -705,6 +1088,10 @@ final class WaylandInputController {
         emuLastTapTime = 0L;
         if (emuMode == EMU_DRAG) {
             WaylandServer.pointer(act.winId, emuPopup, 2, t, emuLastX, emuLastY, BTN_LEFT);
+        } else if (emuMode == EMU_PINCH) {
+            WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_END,
+                t, 2, -1f, -1f, 0f, 0f, emuPinchScale, 0f);
+            emuCanPinch = false;
         }
         if (emuMode != EMU_DONE) {
             boolean entering = emuMode != EMU_SCROLL;
@@ -712,6 +1099,14 @@ final class WaylandInputController {
             emuLastX = emuCentroid(false);
             emuLastY = emuCentroid(true);
             if (entering) WaylandServer.pointer(act.winId, emuPopup, 0, t, emuLastX, emuLastY, 0);
+            if (emuCount == 2 && WaylandServer.hasPointerGestures(act.winId)) {
+                emuCanPinch = true;
+                emuPinchStartSpan = emuSpan();
+                emuPinchLastAngle = emuAngleDeg();
+                emuPinchScale = 1.0f;
+            } else {
+                emuCanPinch = false;
+            }
         }
     }
 
@@ -756,9 +1151,45 @@ final class WaylandInputController {
         } else if (emuMode == EMU_SCROLL) {
             float cx = emuCentroid(false), cy = emuCentroid(true);
             float dx = cx - emuLastX, dy = cy - emuLastY;
+            if (emuCanPinch && emuCount == 2 && emuPinchStartSpan >= 1f) {
+                float span = emuSpan();
+                float pinchSlop = Math.max(12f, (float) Math.sqrt(touchSlopSq) * 1.5f);
+                if (Math.abs(span - emuPinchStartSpan) > pinchSlop) {
+                    if (emuScrollAxes != 0) {
+                        WaylandServer.pointer(act.winId, emuPopup, 3, t, 0f, 0f, AXIS_STOP | (emuScrollAxes << 2));
+                        emuScrollAxes = 0;
+                    }
+                    emuMode = EMU_PINCH;
+                    emuCanPinch = false;
+                    emuPinchScale = clampPinchScale(span / emuPinchStartSpan);
+                    float angle = emuAngleDeg();
+                    float drot = normalizeAngleDeg(angle - emuPinchLastAngle);
+                    emuPinchLastAngle = angle;
+                    emuLastX = cx;
+                    emuLastY = cy;
+                    WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_BEGIN,
+                        t, 2, cx, cy, 0f, 0f, 1.0f, 0f);
+                    WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+                        t, 2, -1f, -1f, dx, dy, emuPinchScale, drot);
+                    return;
+                }
+            }
             emuLastX = cx;
             emuLastY = cy;
             sendEmuScroll(t, dx, dy);
+        } else if (emuMode == EMU_PINCH) {
+            if (emuCount >= 2 && emuPinchStartSpan >= 1f) {
+                float cx = emuCentroid(false), cy = emuCentroid(true);
+                float dx = cx - emuLastX, dy = cy - emuLastY;
+                emuLastX = cx;
+                emuLastY = cy;
+                emuPinchScale = clampPinchScale(emuSpan() / emuPinchStartSpan);
+                float angle = emuAngleDeg();
+                float drot = normalizeAngleDeg(angle - emuPinchLastAngle);
+                emuPinchLastAngle = angle;
+                WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+                    t, 2, -1f, -1f, dx, dy, emuPinchScale, drot);
+            }
         }
     }
 
@@ -774,15 +1205,21 @@ final class WaylandInputController {
                 break;
             }
         }
+        int t = (int) timeMs;
         if (emuCount > 0) {
-            if (emuMode == EMU_SCROLL) {
+            if (emuMode == EMU_PINCH && emuCount < 2) {
+                WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_END,
+                    t, 2, -1f, -1f, 0f, 0f, emuPinchScale, 0f);
+                emuMode = EMU_DONE;
+                emuCanPinch = false;
+            } else if (emuMode == EMU_SCROLL) {
+                emuCanPinch = false;
                 /* Re-anchor centroid to remaining fingers so lifting one does not jump the scroll offset. */
                 emuLastX = emuCentroid(false);
                 emuLastY = emuCentroid(true);
             }
             return;
         }
-        int t = (int) timeMs;
         if (act.sv != null) act.sv.removeCallbacks(emuLongPressTask);
         if (emuMode == EMU_PENDING) {
             WaylandServer.pointer(act.winId, emuPopup, 0, t, emuDownX, emuDownY, 0);
@@ -796,10 +1233,16 @@ final class WaylandInputController {
             WaylandServer.pointer(act.winId, emuPopup, 2, t, emuLastX, emuLastY, BTN_LEFT);
         } else if (emuMode == EMU_SCROLL && emuScrollAxes != 0) {
             WaylandServer.pointer(act.winId, emuPopup, 3, t, 0f, 0f, AXIS_STOP | (emuScrollAxes << 2));
+        } else if (emuMode == EMU_PINCH) {
+            WaylandServer.pointerGesture(act.winId, emuPopup, GESTURE_PINCH, GESTURE_PHASE_END,
+                t, 2, -1f, -1f, 0f, 0f, emuPinchScale, 0f);
         }
         emuActive = false;
         emuMode = EMU_NONE;
         emuCanDrag = false;
+        emuCanPinch = false;
+        emuPinchStartSpan = 0f;
+        emuPinchScale = 1.0f;
         emuScrollAxes = 0;
         emuMotionDirty = false;
     }
@@ -1165,6 +1608,7 @@ final class WaylandInputController {
         if (act.winId <= 0 || ev == null || ev.getPointerCount() <= 0) return false;
         int t = (int) ev.getEventTime();
         if (isPointerEvent(ev)) {
+            if (Build.VERSION.SDK_INT >= 34 && handleTrackpadGesture(popupId, ev)) return true;
             float x = ev.getX(), y = ev.getY();
             int action = ev.getActionMasked();
             if (action == MotionEvent.ACTION_CANCEL && popupId == 0 && (pointerLocked || pointerCaptureActive)) {
@@ -1233,6 +1677,7 @@ final class WaylandInputController {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_HOVER_ENTER:
             case MotionEvent.ACTION_HOVER_MOVE:
+                if (tpGestureMode != TP_GESTURE_NONE) cancelTrackpadGesture(t);
                 if (lastButtonState != 0 && ev.getButtonState() != lastButtonState) {
                     syncMouseButtons(popupId, t, ev.getButtonState(), x, y, false);
                 }
@@ -1244,6 +1689,7 @@ final class WaylandInputController {
                 return true;
             case MotionEvent.ACTION_BUTTON_PRESS:
             case MotionEvent.ACTION_BUTTON_RELEASE: {
+                if (tpGestureMode != TP_GESTURE_NONE) cancelTrackpadGesture(t);
                 int bs = ev.getButtonState();
                 if (popupId > 0 && bs != 0) act.popups.beginPopupGesture(popupId);
                 syncMouseButtons(popupId, t, bs, x, y, false);
@@ -1267,6 +1713,31 @@ final class WaylandInputController {
         if (kc == KEYCODE_STYLUS_BUTTON_TAIL_CODE || kc == KEYCODE_OPLUS_PENCIL_BTN1) {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) toggleStylusEraser();
             return true;
+        }
+        if (kc == KeyEvent.KEYCODE_G) {
+            if (action == KeyEvent.ACTION_UP && swallowEscapeKeyUp) {
+                swallowEscapeKeyUp = false;
+                return true;
+            }
+            if (action == KeyEvent.ACTION_DOWN && swallowEscapeKeyUp && ev.getRepeatCount() > 0) {
+                return true;
+            }
+            if (action == KeyEvent.ACTION_DOWN
+                && ev.isCtrlPressed() && ev.isAltPressed()
+                && !ev.isShiftPressed() && !ev.isMetaPressed()
+                && act.winId > 0
+                && (pointerLocked || pointerCaptureActive
+                    || WaylandServer.hasActivePointerConstraint(act.winId))) {
+                if (ev.getRepeatCount() == 0) {
+                    swallowEscapeKeyUp = true;
+                    int t = (int) (ev.getEventTime() > 0 ? ev.getEventTime() : SystemClock.uptimeMillis());
+                    if (lastButtonState != 0) syncMouseButtons(0, t, 0, 0f, 0f, true);
+                    releasePointerCaptureLocally();
+                    WaylandServer.unlockPointer(act.winId);
+                    Toast.makeText(act, I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            }
         }
         if (ev.isFromSource(InputDevice.SOURCE_MOUSE)) {
             long now = SystemClock.uptimeMillis();
@@ -1319,7 +1790,13 @@ final class WaylandInputController {
         if ((meta & KeyEvent.META_CTRL_ON) != 0)  dep |= 4;
         if ((meta & KeyEvent.META_ALT_ON) != 0)   dep |= 8;
         if ((meta & KeyEvent.META_META_ON) != 0)  dep |= 64;
-        int lock = (meta & KeyEvent.META_CAPS_LOCK_ON) != 0 ? 2 : 0;
+        int lock = 0;
+        if ((meta & KeyEvent.META_CAPS_LOCK_ON) != 0) lock |= 2;
+        if ((meta & KeyEvent.META_NUM_LOCK_ON) != 0)  lock |= 16;
+        if (scan == 0 && ((kc >= KeyEvent.KEYCODE_NUMPAD_0 && kc <= KeyEvent.KEYCODE_NUMPAD_9)
+            || kc == KeyEvent.KEYCODE_NUMPAD_DOT)) {
+            lock |= 16;
+        }
         int t = (int) (ev.getEventTime() > 0 ? ev.getEventTime() : SystemClock.uptimeMillis());
         WaylandServer.key(act.winId, t, evdev, action == KeyEvent.ACTION_DOWN ? 1 : 0, dep, lock);
         return true;

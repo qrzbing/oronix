@@ -73,6 +73,8 @@ extern void Java_today_honkai_oronix_WaylandServer_nativePointerRelative(
     JNIEnv *, jclass, jint, jfloat, jfloat, jlong);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(
     JNIEnv *, jclass, jint);
+extern jboolean Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(
+    JNIEnv *, jclass, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativeSetFocus(
     JNIEnv *, jclass, jint, jboolean);
 
@@ -294,7 +296,7 @@ int main(void) {
     /* dx_view=+10 -> fixed=819, dy_view=-10 -> fixed=-819 */
     assert((int32_t)g_evs[ri].args[2] == 819 && (int32_t)g_evs[ri].args[3] == -819);
 
-    /* Captured relative motion (64-bit utime_hi/lo + scaling) */
+    /* Captured relative motion (64-bit utime_hi/lo + RAW 1:1 counts independent of disp/phys & scale120) */
     clear_evs();
     int64_t tus64 = ((int64_t)0x00000002LL << 32) | 0x00001234LL;
     Java_today_honkai_oronix_WaylandServer_nativePointerRelative(&g_mock_env, g_cls, wid, 50.0f, -25.0f, tus64);
@@ -303,9 +305,13 @@ int main(void) {
     ri = find_ev(21, 0, 0);
     assert(ri >= 0 && find_ev(20, 5, ri) > ri);
     assert(g_evs[ri].args[0] == 2U && g_evs[ri].args[1] == 0x1234U);
-    /* 50 * 0.32 * 256 = 4096, -25 * 0.32 * 256 = -2048 */
-    assert((int32_t)g_evs[ri].args[2] == 4096 && (int32_t)g_evs[ri].args[3] == -2048);
-    assert((int32_t)g_evs[ri].args[4] == 4096 && (int32_t)g_evs[ri].args[5] == -2048);
+    /* Raw counts: 50 * 256 = 12800, -25 * 256 = -6400 (never attenuated by 0.32x virtual/HiDPI scale) */
+    assert((int32_t)g_evs[ri].args[2] == 12800 && (int32_t)g_evs[ri].args[3] == -6400);
+    assert((int32_t)g_evs[ri].args[4] == 12800 && (int32_t)g_evs[ri].args[5] == -6400);
+    /* Saturation & NaN guard in to_fixed_raw */
+    assert(to_fixed_raw(1e12) == INT32_MAX);
+    assert(to_fixed_raw(-1e12) == INT32_MIN);
+    assert(to_fixed_raw(0.0 / 0.0) == 0);
 
     /* Captured buttons (kind 5/6) and scroll (kind 3) still deliver while locked */
     clear_evs();
@@ -387,8 +393,41 @@ int main(void) {
     Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, wid, JNI_TRUE);
     drain_client_out(cidx, peer);
     assert(find_ev(32, 0, 0) >= 0 && g_nlock_cbs == 1 && g_lock_cbs[0].locked == 1);
-    send_req(cidx, 32, 0, NULL); /* destroy */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_TRUE);
+
+    /* 6b. Ctrl+Alt+G escape on PERSISTENT lock inhibits 1px re-lock loop across motion/scroll/commit/recreate */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(&g_mock_env, g_cls, wid);
     drain_client_out(cidx, peer);
+    assert(find_ev(32, 1, 0) >= 0 && g_nlock_cbs == 1 && g_lock_cbs[0].locked == 0);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_FALSE);
+
+    /* Motion (kind=0), scroll (kind=3), commit, and client recreating lock MUST NOT re-lock while inhibited */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 151, 101.0f, 100.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 3, 152, 15.0f, 0.0f, 0);
+    send_req(cidx, 10, 6, NULL); /* wl_surface.commit */
+    drain_client_out(cidx, peer);
+    assert(find_ev(32, 0, 0) < 0 && g_nlock_cbs == 0);
+
+    send_req(cidx, 32, 0, NULL); /* aggressive client destroys and recreates lock_pointer */
+    drain_client_out(cidx, peer);
+    clear_evs(); clear_lock_cbs();
+    send_constraint(cidx, 7, 1, 36, 10, 20, 0, PTR_LIFETIME_PERSISTENT);
+    drain_client_out(cidx, peer);
+    assert(find_ev(36, 0, 0) < 0 && g_nlock_cbs == 0);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_FALSE);
+
+    /* Explicit non-captured mouse click (kind=1) clears inhibition and re-locks */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 1, 153, 100.0f, 100.0f, 0x110);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 2, 154, 100.0f, 100.0f, 0x110);
+    drain_client_out(cidx, peer);
+    assert(find_ev(36, 0, 0) >= 0 && g_nlock_cbs == 1 && g_lock_cbs[0].locked == 1);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_TRUE);
+    send_req(cidx, 36, 0, NULL); /* destroy */
+    drain_client_out(cidx, peer);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_FALSE);
 
     /* 7. confine_pointer with wl_region + immediate wl_region destroy + clamping + set_region commit */
     clear_evs(); clear_lock_cbs();
@@ -436,6 +475,28 @@ int main(void) {
     send_req(cidx, 10, 6, NULL); /* commit */
     drain_client_out(cidx, peer);
     assert(find_ev(33, 0, 0) >= 0); /* re-confined */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_TRUE);
+
+    /* 7b. Ctrl+Alt+G escape (nativePointerUnlock) also escapes OBJ_CONFINED_PTR & inhibits re-confine until click */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(&g_mock_env, g_cls, wid);
+    drain_client_out(cidx, peer);
+    assert(find_ev(33, 1, 0) >= 0); /* unconfined */
+    assert(g_nlock_cbs == 0);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_FALSE);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 175, 260.0f, 260.0f, 0);
+    drain_client_out(cidx, peer);
+    assert(find_ev(33, 0, 0) < 0); /* stays unconfined across motion */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_FALSE);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 1, 176, 260.0f, 260.0f, 0x110);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 2, 177, 260.0f, 260.0f, 0x110);
+    drain_client_out(cidx, peer);
+    assert(find_ev(33, 0, 0) >= 0); /* re-confined on explicit click */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid) == JNI_TRUE);
     send_req(cidx, 33, 0, NULL); /* destroy */
     drain_client_out(cidx, peer);
 

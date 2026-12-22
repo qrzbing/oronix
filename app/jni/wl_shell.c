@@ -299,33 +299,26 @@ void destroy_win(struct wl_win *w, int notify_java) {
         w->nw = NULL;
     }
     if (c->in_use) {
+        cancel_win_touches(c, w);
+        ptr_gesture_cancel_for_root(c, w->surf_id, now_ms());
+        if (c->focused_kb_surf == w->surf_id) {
+            send_keyboard_leave(c, w->surf_id);
+            c->focused_kb_surf = 0;
+        }
+        ptr_constraints_deactivate_root(c, w->surf_id, !c->dead);
+        if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, w->surf_id)) {
+            release_client_ptr_buttons(c, now_ms());
+            c->focused_ptr_surf = 0;
+            c->ptr_pos_valid = 0;
+            c->ptr_view_valid = 0;
+        }
+        tablet_leave_root(c, w->surf_id, !c->dead);
         struct wl_surf *s = surf_get(c, w->surf_id);
         if (s) {
             detach_sub_tree(c, s, 0);
             s->win_idx = -1;
             s->has_role = 0;
         }
-        if (c->focused_kb_surf == w->surf_id) {
-            for (uint32_t i = 1; i < c->objs_hi; i++) {
-                if (c->objs[i].type == OBJ_TEXT_INPUT && c->objs[i].ptr) {
-                    struct wl_text_input *ti = (struct wl_text_input *)c->objs[i].ptr;
-                    if (ti->focused_surf == w->surf_id) {
-                        if (!c->dead) wl_send_raw(c, i, 1, &w->surf_id, 4, -1);
-                        ti->focused_surf = 0;
-                        ti->enabled = 0;
-                    }
-                }
-            }
-            c->focused_kb_surf = 0;
-            c->sel_sent_focused = 0;
-        }
-        ptr_constraints_deactivate_root(c, w->surf_id, !c->dead);
-        if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, w->surf_id)) {
-            c->focused_ptr_surf = 0;
-            c->ptr_pos_valid = 0;
-            c->ptr_view_valid = 0;
-        }
-        tablet_leave_root(c, w->surf_id, !c->dead);
     }
     dnd_on_win_destroy(wi, c->in_use && !c->dead);
     for (int i = 0; i < MAX_WINS; i++) {

@@ -531,6 +531,40 @@ void dispatch_input_ext(struct wl_client *c, uint32_t oid, struct wl_obj *o, uin
         }
         break;
     }
+
+    case OBJ_PTR_GESTURE_MGR:
+        if (op == 0 || op == 1 || op == 3) { /* get_swipe_gesture / get_pinch_gesture / get_hold_gesture(id, pointer) */
+            if (op == 3 && o->ver < 3) {
+                send_error(c, 1, 1, "get_hold_gesture requires v3");
+                return;
+            }
+            uint32_t gid = rd_u32(r), pid = rd_u32(r);
+            struct wl_obj *po = obj_get(c, pid);
+            if (!r->ok || !gid || !po || po->type != OBJ_POINTER) {
+                send_error(c, 1, 0, "invalid pointer for pointer_gesture");
+                return;
+            }
+            uint8_t ot = (op == 0) ? OBJ_PTR_GESTURE_SWIPE
+                       : (op == 1) ? OBJ_PTR_GESTURE_PINCH
+                       : OBJ_PTR_GESTURE_HOLD;
+            obj_set(c, gid, ot, o->ver, NULL, pid);
+        } else if (op == 2) { /* release (v2+) */
+            if (o->ver < 2) {
+                send_error(c, 1, 1, "release requires v2");
+                return;
+            }
+            obj_del(c, oid, 1);
+        }
+        break;
+
+    case OBJ_PTR_GESTURE_SWIPE:
+    case OBJ_PTR_GESTURE_PINCH:
+    case OBJ_PTR_GESTURE_HOLD:
+        if (op == 0) { /* destroy */
+            obj_del(c, oid, 1);
+        }
+        break;
+
     default:
         break;
     }
