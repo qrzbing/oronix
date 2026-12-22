@@ -40,10 +40,18 @@ static int load_elf_file(int fd, struct loaded_elf *out, int is_main) {
     out->has_interp = 0;
     out->phdr_addr = 0;
 
+    uintptr_t mask = g_page_size - 1UL;
     for (uint16_t i = 0; i < eh.e_phnum; i++) {
         if (phdrs[i].p_type == PT_LOAD) {
+            if (phdrs[i].p_filesz > phdrs[i].p_memsz) return -ENOEXEC;
+            if (phdrs[i].p_vaddr > ~(uintptr_t)0 - phdrs[i].p_memsz) return -ENOMEM;
+            uintptr_t raw_end = phdrs[i].p_vaddr + phdrs[i].p_memsz;
+            if (raw_end > ~(uintptr_t)0 - mask) return -ENOMEM;
             uintptr_t s = page_down(phdrs[i].p_vaddr);
-            uintptr_t e = page_up(phdrs[i].p_vaddr + phdrs[i].p_memsz);
+            uintptr_t e = page_up(raw_end);
+            if (eh.e_type == ET_EXEC && g_va_limit && (s >= g_va_limit || e > g_va_limit)) {
+                return -ENOMEM;
+            }
             if (s < min_va) min_va = s;
             if (e > max_va) max_va = e;
         } else if (phdrs[i].p_type == PT_INTERP) {
@@ -645,6 +653,63 @@ static int find_binfmt_interp(uint16_t e_machine, int envc, char **envp, char *o
     return 0;
 }
 
+/* Pre-commit ELF validation: verify header, PT_LOAD VA reachability on host (e.g. 47-bit
+ * ET_EXEC on 39-bit VA ARM64), and extract PT_INTERP before tearing down the caller VM. */
+static int probe_elf_precommit(int fd, char *interp_out, size_t interp_out_sz,
+                               int *has_interp_out, int *has_valid_load_out) {
+    Elf64_Ehdr eh;
+    if (pread_all(fd, &eh, sizeof(eh), 0) != (long)sizeof(eh) ||
+        eh.e_ident[EI_MAG0] != ELFMAG0 || eh.e_ident[EI_MAG1] != ELFMAG1 ||
+        eh.e_ident[EI_MAG2] != ELFMAG2 || eh.e_ident[EI_MAG3] != ELFMAG3 ||
+        eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_machine != TARGET_ELF_MACHINE ||
+        (eh.e_type != ET_EXEC && eh.e_type != ET_DYN) ||
+        eh.e_phnum == 0 || eh.e_phnum > 64 ||
+        eh.e_phentsize != sizeof(Elf64_Phdr)) {
+        return -ENOEXEC;
+    }
+
+    uintptr_t min_va = ~(uintptr_t)0;
+    uintptr_t max_va = 0;
+    uintptr_t mask = g_page_size - 1UL;
+    int got_interp = 0;
+
+    for (uint16_t i = 0; i < eh.e_phnum; i++) {
+        Elf64_Phdr ph;
+        if (pread_all(fd, &ph, sizeof(ph), (uint64_t)eh.e_phoff + (uint64_t)i * sizeof(ph)) != (long)sizeof(ph)) {
+            return -ENOEXEC;
+        }
+        if (ph.p_type == PT_INTERP && interp_out && !got_interp) {
+            if (ph.p_filesz == 0 || ph.p_filesz >= interp_out_sz ||
+                pread_all(fd, interp_out, ph.p_filesz, ph.p_offset) != (long)ph.p_filesz) {
+                return -ENOEXEC;
+            }
+            interp_out[ph.p_filesz] = '\0';
+            got_interp = 1;
+        } else if (ph.p_type == PT_LOAD) {
+            if (ph.p_filesz > ph.p_memsz) return -ENOEXEC;
+            if (ph.p_vaddr > ~(uintptr_t)0 - ph.p_memsz) return -ENOMEM;
+            uintptr_t raw_end = ph.p_vaddr + ph.p_memsz;
+            if (raw_end > ~(uintptr_t)0 - mask) return -ENOMEM;
+            uintptr_t seg_start = page_down(ph.p_vaddr);
+            uintptr_t seg_end = page_up(raw_end);
+            if (seg_start < min_va) min_va = seg_start;
+            if (seg_end > max_va) max_va = seg_end;
+            if (eh.e_type == ET_EXEC) {
+                if (g_va_limit && (seg_start >= g_va_limit || seg_end > g_va_limit)) return -ENOMEM;
+                if (overlaps_host_protected(seg_start, seg_end, 0)) return -ENOMEM;
+            }
+        }
+    }
+
+    if (eh.e_type == ET_EXEC && g_va_limit && eh.e_entry >= g_va_limit) return -ENOMEM;
+    if (eh.e_type == ET_DYN && min_va < max_va && g_va_limit && (max_va - min_va) >= g_va_limit) {
+        return -ENOMEM;
+    }
+    if (has_interp_out) *has_interp_out = got_interp;
+    if (has_valid_load_out) *has_valid_load_out = (min_va < max_va);
+    return 0;
+}
+
 /* Stage argv/envp into dynamic mmap, handle #! shebangs & binfmt, replace guest memory, return entry+sp. */
 static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_argv,
                             char *const *u_envp, int exec_flags, int unmap_old, int *committed,
@@ -864,34 +929,14 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     }
     if (fd < 0) { rc = -ELOOP; goto out; }
 
-    /* Validate ELF header + open PT_INTERP before tearing down old guest address space */
-    Elf64_Ehdr probe_eh;
-    if (pread_all(fd, &probe_eh, sizeof(probe_eh), 0) != (long)sizeof(probe_eh) ||
-        probe_eh.e_ident[EI_MAG0] != ELFMAG0 || probe_eh.e_ident[EI_MAG1] != ELFMAG1 ||
-        probe_eh.e_ident[EI_MAG2] != ELFMAG2 || probe_eh.e_ident[EI_MAG3] != ELFMAG3 ||
-        probe_eh.e_ident[EI_CLASS] != ELFCLASS64 || probe_eh.e_machine != TARGET_ELF_MACHINE ||
-        (probe_eh.e_type != ET_EXEC && probe_eh.e_type != ET_DYN) ||
-        probe_eh.e_phnum == 0 || probe_eh.e_phnum > 64 ||
-        probe_eh.e_phentsize != sizeof(Elf64_Phdr)) {
-        rc = -ENOEXEC;
-        goto out;
-    }
+    /* Validate ELF header, ET_EXEC VA bounds, and open PT_INTERP before tearing down old guest address space */
+    char probe_interp[PATH_MAX_LEN];
+    int has_interp = 0, has_load = 0;
+    rc = probe_elf_precommit(fd, probe_interp, sizeof(probe_interp), &has_interp, &has_load);
+    if (rc < 0) goto out;
 
-    for (uint16_t i = 0; i < probe_eh.e_phnum; i++) {
-        Elf64_Phdr ph;
-        if (pread_all(fd, &ph, sizeof(ph), (uint64_t)probe_eh.e_phoff + (uint64_t)i * sizeof(ph)) != (long)sizeof(ph)) {
-            rc = -ENOEXEC;
-            goto out;
-        }
-        if (ph.p_type != PT_INTERP) continue;
-        char probe_interp[PATH_MAX_LEN];
+    if (has_interp) {
         char interp_host[PATH_MAX_LEN];
-        if (ph.p_filesz == 0 || ph.p_filesz >= sizeof(probe_interp) ||
-            pread_all(fd, probe_interp, ph.p_filesz, ph.p_offset) != (long)ph.p_filesz) {
-            rc = -ENOEXEC;
-            goto out;
-        }
-        probe_interp[ph.p_filesz] = '\0';
         rc = resolve_guest_path(AT_FDCWD, probe_interp, 1, interp_host, sizeof(interp_host), NULL, 0);
         if (rc >= 0) {
             /* Opened without O_CLOEXEC so close_cloexec_fds() preserves it until load_elf_file */
@@ -899,8 +944,12 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
             if (ifd < 0) rc = ifd;
         }
         if (rc < 0) goto out;
-        break;
+        int interp_load = 0;
+        rc = probe_elf_precommit(ifd, NULL, 0, NULL, &interp_load);
+        if (rc < 0) goto out;
+        if (!interp_load) { rc = -ENOEXEC; goto out; }
     }
+    if (!has_load) { rc = -ENOEXEC; goto out; }
 
     if (should_inject_no_sandbox(host_path, argc, es->s_argv, envc, es->s_envp)) {
         const char flag[] = "--no-sandbox";

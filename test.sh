@@ -267,6 +267,77 @@ static size_t high_stack_vma_bytes(void) {
     return last_non_v;
 }
 
+static int find_vma_info(uintptr_t addr, char perms_out[5], char path_out[256]) {
+    FILE *mf = fopen("/proc/self/maps", "r");
+    assert(mf != NULL);
+    char line[1024];
+    int found = 0;
+    while (fgets(line, sizeof(line), mf)) {
+        unsigned long lo = 0, hi = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%lx-%lx %4s", &lo, &hi, perms) != 3) continue;
+        if (addr >= lo && addr < hi) {
+            memcpy(perms_out, perms, 5);
+            char *p = line;
+            for (int f = 0; f < 5 && *p; f++) {
+                while (*p && *p != ' ' && *p != '\t' && *p != '\n') p++;
+                while (*p == ' ' || *p == '\t') p++;
+            }
+            size_t len = 0;
+            while (p[len] && p[len] != '\n' && len + 1 < 256) {
+                path_out[len] = p[len];
+                len++;
+            }
+            path_out[len] = '\0';
+            found = 1;
+            break;
+        }
+    }
+    fclose(mf);
+    return found;
+}
+
+static void write_ret_imm32_code(unsigned char *dst, uint32_t val) {
+    /* x86_64: mov $val, %eax; ret */
+    dst[0] = 0xb8;
+    memcpy(dst + 1, &val, 4);
+    dst[5] = 0xc3;
+}
+
+static void write_synth_et_exec(const char *path, uint64_t vaddr, uint64_t memsz, uint64_t entry) {
+    unsigned char elf[192];
+    memset(elf, 0, sizeof(elf));
+    elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+    elf[4] = 2; elf[5] = 1; elf[6] = 1;
+    uint16_t e_type = 2;     /* ET_EXEC */
+    uint16_t e_machine = 62; /* EM_X86_64 */
+    uint32_t e_ver = 1;
+    uint64_t e_phoff = 64;
+    uint16_t e_ehsize = 64, e_phentsize = 56, e_phnum = 1;
+    memcpy(elf + 16, &e_type, 2);
+    memcpy(elf + 18, &e_machine, 2);
+    memcpy(elf + 20, &e_ver, 4);
+    memcpy(elf + 24, &entry, 8);
+    memcpy(elf + 32, &e_phoff, 8);
+    memcpy(elf + 52, &e_ehsize, 2);
+    memcpy(elf + 54, &e_phentsize, 2);
+    memcpy(elf + 56, &e_phnum, 2);
+    uint32_t p_type = 1;  /* PT_LOAD */
+    uint32_t p_flags = 5; /* PF_R | PF_X */
+    uint64_t p_off = 0, p_filesz = sizeof(elf), p_align = 4096;
+    memcpy(elf + 64 + 0, &p_type, 4);
+    memcpy(elf + 64 + 4, &p_flags, 4);
+    memcpy(elf + 64 + 8, &p_off, 8);
+    memcpy(elf + 64 + 16, &vaddr, 8);
+    memcpy(elf + 64 + 24, &vaddr, 8);
+    memcpy(elf + 64 + 32, &p_filesz, 8);
+    memcpy(elf + 64 + 40, &memsz, 8);
+    memcpy(elf + 64 + 48, &p_align, 8);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    assert(fd >= 0 && write(fd, elf, sizeof(elf)) == (ssize_t)sizeof(elf));
+    close(fd);
+}
+
 int main(int argc, char **argv) {
     if (argc == 0) {
         char comm[32], cmd[8192];
@@ -457,6 +528,108 @@ int main(int argc, char **argv) {
         errno = 0;
         assert(execv("/tmp/bad_interp_elf", ba) == -1 && errno == ENOENT);
         printf("BAD_INTERP_ENOENT_OK\n");
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--execmod-fallback") == 0) {
+        size_t pgsz = (size_t)sysconf(_SC_PAGESIZE);
+        char perms[5], path[256];
+
+        /* 1. CoW-dirtied MAP_PRIVATE file sub-range promoted via anonymous-copy fallback (non-aligned len) */
+        int fd = open("/tmp/execmod_priv.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0);
+        unsigned char *fill = malloc(pgsz * 3);
+        assert(fill != NULL);
+        memset(fill, 0xCC, pgsz * 3);
+        assert(write(fd, fill, pgsz * 3) == (ssize_t)(pgsz * 3));
+        free(fill);
+
+        unsigned char *base = mmap(NULL, pgsz * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+        assert(base != MAP_FAILED);
+        close(fd);
+
+        base[0] = 0x55;
+        base[pgsz * 2] = 0xAA;
+        write_ret_imm32_code(base + pgsz, 42);
+        uint64_t sentinel = 0xDEADBEEFCAFEBABEULL;
+        memcpy(base + pgsz + pgsz - 8, &sentinel, 8);
+
+        assert(find_vma_info((uintptr_t)(base + pgsz), perms, path));
+        assert(strcmp(perms, "rw-p") == 0 && strstr(path, "execmod_priv.bin") != NULL);
+
+        assert(mprotect(base + pgsz, 17, PROT_READ | PROT_EXEC) == 0);
+        int (*fn1)(void) = (int (*)(void))(base + pgsz);
+        assert(fn1() == 42);
+        uint64_t got_sentinel = 0;
+        memcpy(&got_sentinel, base + pgsz + pgsz - 8, 8);
+        assert(got_sentinel == sentinel);
+        assert(base[0] == 0x55 && base[pgsz * 2] == 0xAA);
+
+        /* Page 1 must now be anonymous r-xp; pages 0 and 2 remain file-backed rw-p */
+        assert(find_vma_info((uintptr_t)(base + pgsz), perms, path));
+        assert(strcmp(perms, "r-xp") == 0 && path[0] == '\0');
+        assert(find_vma_info((uintptr_t)base, perms, path));
+        assert(strcmp(perms, "rw-p") == 0 && strstr(path, "execmod_priv.bin") != NULL);
+        assert(find_vma_info((uintptr_t)(base + pgsz * 2), perms, path));
+        assert(strcmp(perms, "rw-p") == 0 && strstr(path, "execmod_priv.bin") != NULL);
+        assert(munmap(base, pgsz * 3) == 0);
+
+        /* 2. Multi-VMA with PROT_NONE sub-VMA + readable CoW-dirtied sub-VMA promoted together */
+        fd = open("/tmp/execmod_none.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0);
+        assert(ftruncate(fd, (off_t)(pgsz * 2)) == 0);
+        unsigned char *mp2 = mmap(NULL, pgsz * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+        assert(mp2 != MAP_FAILED);
+        close(fd);
+        write_ret_imm32_code(mp2, 11);
+        write_ret_imm32_code(mp2 + pgsz, 22);
+        assert(mprotect(mp2 + pgsz, pgsz, PROT_NONE) == 0);
+        assert(find_vma_info((uintptr_t)(mp2 + pgsz), perms, path));
+        assert(strcmp(perms, "---p") == 0 && strstr(path, "execmod_none.bin") != NULL);
+        assert(mprotect(mp2, pgsz * 2, PROT_READ | PROT_EXEC) == 0);
+        assert(((int (*)(void))mp2)() == 11);
+        assert(((int (*)(void))(mp2 + pgsz))() == 22);
+        assert(find_vma_info((uintptr_t)mp2, perms, path) && strcmp(perms, "r-xp") == 0 && path[0] == '\0');
+        assert(find_vma_info((uintptr_t)(mp2 + pgsz), perms, path) && strcmp(perms, "r-xp") == 0 && path[0] == '\0');
+        assert(munmap(mp2, pgsz * 2) == 0);
+
+        /* 3. MAP_SHARED file mapping MUST NOT be rewritten (returns -EACCES) */
+        fd = open("/tmp/execmod_shared.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0);
+        assert(ftruncate(fd, (off_t)pgsz) == 0);
+        unsigned char *sh = mmap(NULL, pgsz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        assert(sh != MAP_FAILED);
+        close(fd);
+        write_ret_imm32_code(sh, 99);
+        errno = 0;
+        assert(mprotect(sh, pgsz, PROT_READ | PROT_EXEC) == -1 && errno == EACCES);
+        assert(find_vma_info((uintptr_t)sh, perms, path));
+        assert(strcmp(perms, "rw-s") == 0 && strstr(path, "execmod_shared.bin") != NULL);
+        assert(munmap(sh, pgsz) == 0);
+
+        /* 4. [heap] (sbrk) MUST NOT be rewritten (returns -EACCES) */
+        void *hb0 = sbrk(0);
+        assert(hb0 != (void *)-1);
+        uintptr_t haddr = ((uintptr_t)hb0 + pgsz - 1) & ~(pgsz - 1);
+        size_t hgrow = (haddr - (uintptr_t)hb0) + pgsz * 2;
+        assert(sbrk((intptr_t)hgrow) != (void *)-1);
+        unsigned char *hp = (unsigned char *)haddr;
+        write_ret_imm32_code(hp, 55);
+        assert(find_vma_info((uintptr_t)hp, perms, path) && strcmp(path, "[heap]") == 0);
+        errno = 0;
+        assert(mprotect(hp, pgsz, PROT_READ | PROT_EXEC) == -1 && errno == EACCES);
+        assert(find_vma_info((uintptr_t)hp, perms, path));
+        assert(strcmp(perms, "rw-p") == 0 && strcmp(path, "[heap]") == 0);
+
+        /* 5. Normal anonymous mapping (execmem) still succeeds cleanly */
+        unsigned char *anon = mmap(NULL, pgsz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert(anon != MAP_FAILED);
+        write_ret_imm32_code(anon, 77);
+        assert(mprotect(anon, pgsz, PROT_READ | PROT_EXEC) == 0);
+        assert(((int (*)(void))anon)() == 77);
+        assert(munmap(anon, pgsz) == 0);
+
+        printf("EXECMOD_FALLBACK_OK\n");
         return 0;
     }
 
@@ -1537,6 +1710,63 @@ int main(int argc, char **argv) {
             assert(shmctl(oids[6], IPC_STAT, &sds) == 0);
             assert(shmctl(oids[6], IPC_RMID, NULL) == 0);
         }
+        /* A8. Normal mprotect(PROT_READ|PROT_EXEC) (anon + CoW file fast path) + pre-commit ET_EXEC VA check */
+        {
+            size_t pgsz = (size_t)sysconf(_SC_PAGESIZE);
+            char perms[5], mpath[256];
+
+            /* Normal anonymous RW -> RX */
+            unsigned char *jit = mmap(NULL, pgsz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            assert(jit != MAP_FAILED);
+            write_ret_imm32_code(jit, 123);
+            assert(mprotect(jit, pgsz, PROT_READ | PROT_EXEC) == 0);
+            assert(((int (*)(void))jit)() == 123);
+            assert(mprotect(jit, pgsz, PROT_READ) == 0);
+            assert(munmap(jit, pgsz) == 0);
+
+            /* Normal CoW file RW -> RX takes fast path without unnecessary rewrite on permissive host */
+            int pfd = open("/tmp/norm_exec_priv.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+            assert(pfd >= 0 && ftruncate(pfd, (off_t)pgsz) == 0);
+            unsigned char *fp = mmap(NULL, pgsz, PROT_READ | PROT_WRITE, MAP_PRIVATE, pfd, 0);
+            assert(fp != MAP_FAILED);
+            close(pfd);
+            write_ret_imm32_code(fp, 88);
+            assert(mprotect(fp, pgsz, PROT_READ | PROT_EXEC) == 0);
+            assert(((int (*)(void))fp)() == 88);
+            assert(find_vma_info((uintptr_t)fp, perms, mpath));
+            assert(strcmp(perms, "r-xp") == 0 && strstr(mpath, "norm_exec_priv.bin") != NULL);
+            assert(munmap(fp, pgsz) == 0);
+
+            /* Pre-commit ET_EXEC VA bounds check returns -ENOMEM without killing caller */
+            write_synth_et_exec("/tmp/high_va_exec", 0x7d7d000000000000ULL, 4096, 0x7d7d000000000000ULL);
+            char *ha[] = { "/tmp/high_va_exec", NULL };
+            errno = 0;
+            assert(execv("/tmp/high_va_exec", ha) == -1 && errno == ENOMEM);
+
+            /* Tight host VA boundary check (e.g. 48-bit VA on 47-bit 4-level x86_64 host) */
+            void *va_probe = mmap((void *)0x0000800000000000ULL, pgsz, PROT_NONE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (va_probe != MAP_FAILED) {
+                int is_47bit = ((uintptr_t)va_probe < 0x0000800000000000ULL);
+                munmap(va_probe, pgsz);
+                if (is_47bit) {
+                    write_synth_et_exec("/tmp/va48_exec", 0x0000800000000000ULL, 4096, 0x0000800000000000ULL);
+                    char *ba48[] = { "/tmp/va48_exec", NULL };
+                    errno = 0;
+                    assert(execv("/tmp/va48_exec", ba48) == -1 && errno == ENOMEM);
+                }
+            }
+
+            /* Wrap-around p_vaddr + p_memsz also returns -ENOMEM pre-commit */
+            write_synth_et_exec("/tmp/wrap_va_exec", 0xfffffffffffff000ULL, 0x2000ULL, 0xfffffffffffff000ULL);
+            char *wa[] = { "/tmp/wrap_va_exec", NULL };
+            errno = 0;
+            assert(execv("/tmp/wrap_va_exec", wa) == -1 && errno == ENOMEM);
+
+            /* Caller process VM remains intact after failed execve */
+            struct stat alive_st;
+            assert(stat("/etc/os-release", &alive_st) == 0);
+        }
     }
 
     /* 7. Syscall micro-benchmark: untrapped hot path (getpid) vs trapped path (access) */
@@ -1619,6 +1849,7 @@ assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /bin/guest_c
 touch "$ROOT/opt/fake-chr/libcef.so"
 assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
 assert_args "BAD_INTERP_ENOENT_OK" "$(./lkernel "$ROOT" /bin/guest_check --bad-interp)" "missing PT_INTERP returns ENOENT"
+assert_args "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 ./lkernel "$ROOT" /bin/guest_check --execmod-fallback)" "SELinux execmod mprotect fallback (CoW priv->anon, PROT_NONE, reject shared/heap)"
 assert_args "$("$ROOT/usr/bin/guest_check" --auxv)" "$(./lkernel "$ROOT" /bin/guest_check --auxv)" "forwards AT_HWCAP/AT_HWCAP2/AT_CLKTCK"
 assert_args "PROC_IDENTITY_OK" "$(./lkernel "$ROOT" /bin/guest_check --proc-identity arg1 arg2)" "proc identity (comm/stat/cmdline, execve, shebang, failed exec, truncation)"
 assert_args "PROC_IDENTITY_OK" "$(./lkernel "${MANY_BINDS[@]}" "$ROOT" /bin/guest_check --proc-identity arg1 arg2)" "proc identity with multi-page host argv"

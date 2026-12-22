@@ -1137,6 +1137,207 @@ static long vcred_setres(int priv, uint32_t *r, uint32_t *e, uint32_t *s, uint32
     return 0;
 }
 
+static void copy_pages(void *dst, const void *src, size_t n) {
+    uint64_t *d = (uint64_t *)dst;
+    const uint64_t *s = (const uint64_t *)src;
+    size_t words = n >> 3;
+    for (size_t i = 0; i < words; i++) d[i] = s[i];
+}
+
+struct mp_vma {
+    uintptr_t lo;
+    uintptr_t hi;
+    int prot;
+};
+
+static int parse_maps_line_execmod(const char *line, uintptr_t start, uintptr_t end,
+                                   uintptr_t *covered, int *all_readable, int *has_file_vma,
+                                   struct mp_vma *vmas, int *nvmas, int max_vmas, int *past_end) {
+    const char *p = line;
+    uintptr_t lo = parse_hex(p, &p);
+    if (*p != '-') return 0;
+    uintptr_t hi = parse_hex(p + 1, &p);
+    if (hi <= lo || *p != ' ') return 0;
+    if (hi <= start) return 1;
+    if (lo >= end) { *past_end = 1; return 1; }
+    if (lo > *covered) return 0; /* unmapped gap inside [start, end) */
+
+    p++; /* skip space before perms */
+    if (!p[0] || !p[1] || !p[2] || !p[3]) return 0;
+    int vprot = 0;
+    if (p[0] == 'r') vprot |= PROT_READ;
+    if (p[1] == 'w') vprot |= PROT_WRITE;
+    if (p[2] == 'x') vprot |= PROT_EXEC;
+    if (p[3] != 'p') return 0; /* NEVER rewrite MAP_SHARED ('s') mappings */
+    p += 4;
+
+    /* Skip offset and dev columns */
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != ' ' && *p != '\t') p++;
+
+    /* Parse inode column */
+    while (*p == ' ' || *p == '\t') p++;
+    uint64_t inode = 0;
+    while (*p >= '0' && *p <= '9') {
+        inode = inode * 10ULL + (uint64_t)(*p - '0');
+        p++;
+    }
+
+    /* Optional pathname column */
+    while (*p == ' ' || *p == '\t') p++;
+    if (c_strcmp(p, "[heap]") == 0 ||
+        c_strcmp(p, "[stack]") == 0 ||
+        c_strncmp(p, "[stack:", 7) == 0 ||
+        c_strcmp(p, "[uprobes]") == 0 ||
+        c_strncmp(p, "anon_inode:", 11) == 0 ||
+        (p[0] == '[' && p[1] == 'v')) {
+        return 0;
+    }
+    if (inode != 0 && p[0] == '/') *has_file_vma = 1;
+
+    uintptr_t clo = (lo > start) ? lo : start;
+    uintptr_t chi = (hi < end) ? hi : end;
+    if ((vprot & PROT_READ) == 0) {
+        *all_readable = 0;
+        if (*nvmas >= max_vmas) return 0;
+        vmas[*nvmas].lo = clo;
+        vmas[*nvmas].hi = chi;
+        vmas[*nvmas].prot = vprot;
+        (*nvmas)++;
+    }
+    if (chi > *covered) *covered = chi;
+    if (*covered == end) *past_end = 1;
+    return 1;
+}
+
+/* Android untrusted_app SELinux silently denies file { execmod } (-EACCES) when CoW-dirtied
+ * MAP_PRIVATE file mappings (e.g. Wine PE .text after base relocation or tail zeroing) are
+ * promoted to PROT_EXEC. Promote private file-backed ranges safely via anonymous-copy remap. */
+static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_t len, long prot,
+                                                           char *rbuf, char *vbuf) {
+    uintptr_t mask = g_page_size - 1UL;
+    if (__builtin_expect(!g_test_force_execmod, 1)) {
+        long r = sc3(__NR_mprotect, (long)addr, (long)len, prot);
+        if (r != -EACCES || len == 0 || (prot & PROT_EXEC) == 0) return r;
+    } else {
+        if (len == 0 || (prot & PROT_EXEC) == 0 || (addr & mask) != 0) {
+            return sc3(__NR_mprotect, (long)addr, (long)len, prot);
+        }
+    }
+
+    /* Reject PROT_GROWSDOWN / PROT_GROWSUP, unaligned addr, overflow, oversized cap, or host ranges */
+    if ((prot & (0x01000000L | 0x02000000L)) != 0) return -EACCES;
+    if ((addr & mask) != 0) return -EACCES;
+    if (len > (~(size_t)0 - mask)) return -EACCES;
+    size_t plen = (len + mask) & ~mask;
+    if (plen == 0 || plen > (256UL * 1024UL * 1024UL)) return -EACCES;
+    if (addr > ~(uintptr_t)0 - plen) return -EACCES;
+    uintptr_t start = addr;
+    uintptr_t end = start + plen;
+
+    if (overlaps_host_protected(start, end, 1)) return -EACCES;
+
+    int mfd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
+    if (mfd < 0) return -EACCES;
+
+    uintptr_t vbase = ((uintptr_t)vbuf + 7UL) & ~7UL;
+    struct mp_vma *vmas = (struct mp_vma *)vbase;
+    int max_vmas = (int)((PATH_MAX_LEN - (vbase - (uintptr_t)vbuf)) / sizeof(struct mp_vma));
+    int nvmas = 0;
+
+    char line[256];
+    size_t lpos = 0;
+    int trunc = 0;
+    int ok = 1, past_end = 0;
+    int all_readable = 1, has_file_vma = 0;
+    uintptr_t covered = start;
+
+    for (;;) {
+        long n = sc3(__NR_read, mfd, (long)rbuf, PATH_MAX_LEN);
+        if (n < 0) {
+            if (n == -EINTR) continue;
+            ok = 0;
+            break;
+        }
+        if (n == 0) break;
+        for (long i = 0; i < n; i++) {
+            char c = rbuf[i];
+            if (c == '\n') {
+                line[lpos] = '\0';
+                if (!parse_maps_line_execmod(line, start, end, &covered, &all_readable, &has_file_vma,
+                                             vmas, &nvmas, max_vmas, &past_end)) {
+                    ok = 0;
+                    break;
+                }
+                lpos = 0;
+                trunc = 0;
+                if (past_end) break;
+            } else if (!trunc) {
+                if (lpos + 1 < sizeof(line)) line[lpos++] = c;
+                else trunc = 1;
+            }
+        }
+        if (!ok || past_end) break;
+    }
+    if (ok && !past_end && lpos > 0) {
+        line[lpos] = '\0';
+        if (!parse_maps_line_execmod(line, start, end, &covered, &all_readable, &has_file_vma,
+                                     vmas, &nvmas, max_vmas, &past_end)) {
+            ok = 0;
+        }
+    }
+    sc1(__NR_close, mfd);
+
+    if (!ok || covered != end) return -EACCES;
+    if (!has_file_vma) {
+        return g_test_force_execmod ? sc3(__NR_mprotect, (long)addr, (long)len, prot) : -EACCES;
+    }
+
+    long tmp = sc6(__NR_mmap, 0, (long)plen, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tmp < 0 && tmp > -4096) return -EACCES;
+
+    int made_readable = 0;
+    if (!all_readable) {
+        for (int i = 0; i < nvmas; i++) {
+            long mr = sc3(__NR_mprotect, (long)vmas[i].lo, (long)(vmas[i].hi - vmas[i].lo),
+                          PROT_READ | (vmas[i].prot & PROT_WRITE));
+            if (mr < 0) {
+                for (int j = 0; j < made_readable; j++) {
+                    (void)sc3(__NR_mprotect, (long)vmas[j].lo, (long)(vmas[j].hi - vmas[j].lo),
+                              vmas[j].prot);
+                }
+                (void)sc2(__NR_munmap, tmp, (long)plen);
+                return -EACCES;
+            }
+            made_readable++;
+        }
+    }
+
+    copy_pages((void *)tmp, (const void *)start, plen);
+
+    long mm = sc6(__NR_mmap, (long)start, (long)plen, PROT_READ | PROT_WRITE,
+                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (mm < 0 && mm > -4096) {
+        for (int j = 0; j < made_readable; j++) {
+            (void)sc3(__NR_mprotect, (long)vmas[j].lo, (long)(vmas[j].hi - vmas[j].lo),
+                      vmas[j].prot);
+        }
+        (void)sc2(__NR_munmap, tmp, (long)plen);
+        return -EACCES;
+    }
+
+    copy_pages((void *)start, (const void *)tmp, plen);
+    (void)sc2(__NR_munmap, tmp, (long)plen);
+
+    /* Flush icache while pages are still PROT_READ|PROT_WRITE so ARM64 dc cvau/ic ivau never
+     * fault even on execute-only (PROT_EXEC without PROT_READ) requests. */
+    flush_icache(start, end);
+    return sc3(__NR_mprotect, (long)start, (long)plen, prot);
+}
+
 static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *info, void *ucontext,
                                                            char *p1, char *p2, struct scratch_slot *sc,
                                                            int *slot_idx) {
@@ -1696,6 +1897,11 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         }
         break;
     }
+
+    /* --- Memory protection (Android SELinux execmod fallback) --- */
+    case __NR_mprotect:
+        ret = handle_mprotect_exec((uintptr_t)a1, (size_t)a2, a3, p1, p2);
+        break;
 
     /* --- Process / Exec / Signals --- */
     case __NR_execve:

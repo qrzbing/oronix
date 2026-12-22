@@ -422,6 +422,8 @@ static uintptr_t g_orig_brk;
 static unsigned long g_vdso_ehdr;
 static unsigned long g_hwcap, g_hwcap2, g_clktck;
 static int g_has_hwcap, g_has_hwcap2, g_has_clktck;
+static uintptr_t g_va_limit;
+static int g_test_force_execmod;
 
 /* --- Raw syscalls (execute inside host text range -> BPF allows) --- */
 
@@ -550,14 +552,24 @@ static inline void cpu_relax(void) { __asm__ volatile("yield" ::: "memory"); }
 static inline void reset_guest_tls(void) { __asm__ volatile("msr tpidr_el0, xzr" ::: "memory"); }
 
 static inline void flush_icache(uintptr_t start, uintptr_t end) {
-    for (uintptr_t p = start & ~15UL; p < end; p += 16) {
-        __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+    if (start >= end) return;
+    uint64_t ctr = 0;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uintptr_t dline = 4UL << ((ctr >> 16) & 0xfUL);
+    uintptr_t iline = 4UL << (ctr & 0xfUL);
+    if (!(ctr & (1ULL << 28))) { /* !IDC */
+        for (uintptr_t p = start & ~(dline - 1UL); p < end; p += dline) {
+            __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+        }
     }
     __asm__ volatile("dsb ish" ::: "memory");
-    for (uintptr_t p = start & ~15UL; p < end; p += 16) {
-        __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
+    if (!(ctr & (1ULL << 29))) { /* !DIC */
+        for (uintptr_t p = start & ~(iline - 1UL); p < end; p += iline) {
+            __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
+        }
+        __asm__ volatile("dsb ish" ::: "memory");
     }
-    __asm__ volatile("dsb ish\nisb" ::: "memory");
+    __asm__ volatile("isb" ::: "memory");
 }
 #endif
 
@@ -1382,6 +1394,26 @@ static void nl_pending_reset(void);
 static int is_guest_bpf_range(uintptr_t lo, uintptr_t hi);
 static void reset_guest_sigsys(void);
 
+static inline int ranges_overlap(uintptr_t a_lo, uintptr_t a_hi, uintptr_t b_lo, uintptr_t b_hi) {
+    return b_lo < b_hi && a_lo < b_hi && a_hi > b_lo;
+}
+
+static int overlaps_host_protected(uintptr_t lo, uintptr_t hi, int include_argv) {
+    if (ranges_overlap(lo, hi, g_host_img_lo, g_host_img_hi)) return 1;
+    if (g_host_arena &&
+        ranges_overlap(lo, hi, (uintptr_t)g_host_arena, (uintptr_t)g_host_arena + HOST_ARENA_SIZE)) {
+        return 1;
+    }
+    if (g_scratch_pool &&
+        ranges_overlap(lo, hi, (uintptr_t)g_scratch_pool, (uintptr_t)g_scratch_pool + SCRATCH_POOL_SIZE)) {
+        return 1;
+    }
+    if (ranges_overlap(lo, hi, g_exec_stage_lo, g_exec_stage_hi)) return 1;
+    if (include_argv && ranges_overlap(lo, hi, g_argv_page_lo, g_argv_page_hi)) return 1;
+    if (is_guest_bpf_range(lo, hi)) return 1;
+    return 0;
+}
+
 #include "lkernel_sysv.c"
 #include "lkernel_elf.c"
 #include "lkernel_vinput.c"
@@ -1549,6 +1581,12 @@ static void install_seccomp_and_sigsys(void) {
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
 
     /* Conditional traps: only load args when nr matches, then return ALLOW or jump to PC tail */
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_mprotect, 0, 4);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2]));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, PROT_EXEC, 1, 0);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    trap_ja[n_tja++] = n++;
+
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendto, 0, 4);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[5]));
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 12, 1, 0);
@@ -1782,6 +1820,59 @@ static int is_valid_guest_user(const char *s) {
     return 1;
 }
 
+static uintptr_t detect_va_limit(uintptr_t init_sp) {
+    uintptr_t max_hi = init_sp;
+    int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
+    if (fd >= 0) {
+        char buf[512];
+        char line[128];
+        size_t lpos = 0;
+        int trunc = 0;
+        for (;;) {
+            long n = sc3(__NR_read, fd, (long)buf, sizeof(buf));
+            if (n < 0) {
+                if (n == -EINTR) continue;
+                break;
+            }
+            if (n == 0) break;
+            for (long i = 0; i < n; i++) {
+                if (buf[i] == '\n') {
+                    line[lpos] = '\0';
+                    const char *p = line;
+                    uintptr_t lo = parse_hex(p, &p);
+                    if (*p == '-') {
+                        uintptr_t hi = parse_hex(p + 1, &p);
+                        /* Ignore kernel-half special VMAs such as x86_64 [vsyscall] */
+                        if (hi > lo && hi < (1ULL << 57) && hi > max_hi) max_hi = hi;
+                    }
+                    lpos = 0;
+                    trunc = 0;
+                } else if (!trunc) {
+                    if (lpos + 1 < sizeof(line)) line[lpos++] = buf[i];
+                    else trunc = 1;
+                }
+            }
+        }
+        sc1(__NR_close, fd);
+    }
+
+    uintptr_t lim = 1ULL << 39;
+    while (lim < max_hi && lim < (1ULL << 56)) lim <<= 1;
+    while (lim < (1ULL << 56)) {
+        long p = sc6(__NR_mmap, (long)lim, (long)g_page_size, PROT_NONE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p < 0 && p > -4096) break;
+        uintptr_t got = (uintptr_t)p;
+        (void)sc2(__NR_munmap, p, (long)g_page_size);
+        if (got < lim) break;
+        lim <<= 1;
+    }
+#if defined(__x86_64__)
+    if (lim > g_page_size) lim -= g_page_size;
+#endif
+    return lim;
+}
+
 void c_main(unsigned long *init_sp) {
     int argc = (int)init_sp[0];
     char **argv = (char **)(init_sp + 1);
@@ -1836,6 +1927,7 @@ void c_main(unsigned long *init_sp) {
     g_host_text_lo = page_down((uintptr_t)__executable_start);
     g_host_text_hi = page_up((uintptr_t)_etext);
     g_orig_brk = (uintptr_t)sc1(__NR_brk, 0);
+    g_va_limit = detect_va_limit((uintptr_t)init_sp);
     if (argc > 0 && argv[0]) {
         uintptr_t lo = (uintptr_t)argv[0];
         uintptr_t cur = lo;
@@ -1913,6 +2005,7 @@ void c_main(unsigned long *init_sp) {
     }
     int has_term = 0, has_user = 0;
     for (int i = 0; envp[i]; i++) {
+        if (c_strcmp(envp[i], "ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1") == 0) g_test_force_execmod = 1;
         if (c_strncmp(envp[i], "PATH=", 5) == 0) continue;
         if (c_strncmp(envp[i], "HOME=", 5) == 0) continue;
         if (c_strncmp(envp[i], "TMPDIR=", 7) == 0) continue;
