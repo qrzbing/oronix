@@ -13,9 +13,10 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
 - **进程内 Linux 运行时（`lkernel`）**
   - 编译为零 `libc` 依赖的 freestanding `static-pie` 可执行文件（无 `PT_INTERP`、无重定位），内置用户态 ELF64 与 `#!` 加载器。
   - 采用选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）：引擎自身代码段与高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等）直接交由宿主机内核执行；仅在进程内拦截并改写路径虚拟化、`exec`、凭据模拟与 Android 沙盒兼容类系统调用。
-  - 支持 `-b` 绑定挂载（最多 128 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟以及 Android SELinux/Zygote 兼容回退。
+  - 支持 `-b` 绑定挂载（最多 128 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟、跨 `execve` 更新内核进程名（`PR_SET_NAME` + `/proc/self/task/<pid>/comm`）与原地更新 `/proc/<pid>/cmdline`（使 `fastfetch`、`ps`、`htop`、`pgrep` 显示真实客体进程名与命令行），以及 Android SELinux/Zygote 兼容回退。
 - **多实例 Nix 环境**
-  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），默认客体语言环境为 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。
+  - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），默认客体语言环境为 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。
+  - 保留 Stage-0 Alpine/`apk` 的同时，原子对齐客体 OS 身份（将 `/etc/os-release` 写为 `Oronix Linux` 并清理 `/etc/alpine-release`、`/usr/lib/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 至 Nix glibc 运行时（缺失时自动回退至 musl/BusyBox 救生艇），避免 VS Code、Zed、`detect-libc`、`rustup`、`uv` 等工具误判为 Alpine/musl。
   - 多个实例共享同一套 `/nix` 存储，同时按实例隔离 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与直接 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。
 - **多语言支持（i18n）**
   - 内置英文与简体中文，支持在 **设置 → 应用语言** 手动切换或跟随系统。

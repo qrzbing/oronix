@@ -3,6 +3,16 @@
 All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 
+## Unreleased
+
+### 中文
+- 对齐客体 glibc 指纹（同时保留 Stage-0 Alpine 与 `apk`）：原子写入 `/etc/os-release`（`ID=oronix` / `Oronix Linux`）并移除 `/etc/alpine-release` 与 `/usr/lib/os-release`，在 `flake.nix` 底座中加入 `glibc.bin`（`ldd`、`getconf` 等，旧实例可自动提示刷新底座），并在底座就绪时将 `/usr/bin/ldd` 与 `/bin/sh` 原子软链至 Nix 运行时（缺失时自动回退至 musl/BusyBox），解决 VS Code、Zed、`detect-libc`、`rustup`、`uv` 误判为 Alpine/musl 的问题
+- `lkernel` 初始加载与用户态 `execve` 时更新内核进程名（`prctl(PR_SET_NAME)` 及非主线程 `execve` 同步写 `/proc/self/task/<pid>/comm`），并保留初始 `argv` 所在页原地覆写 `/proc/<pid>/cmdline`，修复 `fastfetch`（Shell/Terminal）及 `ps`/`htop`/`pgrep` 显示 `liblkernel.so` 的问题
+
+### English
+- Aligned guest glibc fingerprint while keeping Stage-0 Alpine/`apk` intact: atomically write `/etc/os-release` (`ID=oronix` / `Oronix Linux`) and remove `/etc/alpine-release` and `/usr/lib/os-release`, add `glibc.bin` (`ldd`, `getconf`, etc.) to `flake.nix` `runtime` (with automatic template refresh prompting for existing instances), and atomically link `/usr/bin/ldd` and `/bin/sh` to the Nix runtime with musl/BusyBox fallbacks, preventing VS Code, Zed, `detect-libc`, `rustup`, and `uv` from misdetecting Alpine/musl
+- Updated `lkernel` to set kernel process names (`prctl(PR_SET_NAME)` plus `/proc/self/task/<pid>/comm` for worker-thread `execve`) and overwrite `/proc/<pid>/cmdline` in-place while retaining only the initial `argv` page(s) across `execve`, fixing `fastfetch` Shell/Terminal and `ps`/`htop`/`pgrep` reporting `liblkernel.so`
+
 ## v0.3.1 (2026-12-22)
 
 ### 中文
