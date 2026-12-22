@@ -24,9 +24,9 @@ static int32_t to_fixed_delta(double vpx, int32_t scale120) {
     return (int32_t)(f >= 0.0 ? f + 0.5 : f - 0.5);
 }
 
-static void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
-                             uint32_t surf_id, float x, float y, int32_t eff_s120,
-                             int32_t *out_fx, int32_t *out_fy) {
+void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
+                      uint32_t surf_id, float x, float y, int32_t eff_s120,
+                      int32_t *out_fx, int32_t *out_fy) {
     struct surf_host h;
     float rx = x, ry = y;
     float ox = 0.0f, oy = 0.0f;
@@ -45,8 +45,8 @@ static void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupI
     *out_fy = to_fixed(win_d2v_y(win, ry) - oy, eff_s120);
 }
 
-static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
-                                    uint32_t timeMs, float x, float y, int arg) {
+void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
+                             uint32_t timeMs, float x, float y, int arg) {
     int wi = (int)(win - g_wins);
     struct wl_client *c = &g_clients[win->client_idx];
     uint32_t root_sid = win->surf_id;
@@ -107,6 +107,12 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
         hit_pi = (int)(p - g_popups);
     } else if (kind == 0 || kind == 1 || kind == 2) {
         int pi = find_popup_at(wi, x, y);
+        if (pi < 0 && c->nptr_btns > 0 && c->ptr_grab_popup_id > 0) {
+            struct wl_popup *gp = find_popup(c->ptr_grab_popup_id);
+            if (gp && gp->win_idx == wi && gp->mapped && !gp->done_sent) {
+                pi = (int)(gp - g_popups);
+            }
+        }
         if (pi >= 0) {
             hit_pi = pi;
             root_sid = g_popups[pi].surf_id;
@@ -119,7 +125,10 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             win->has_saved_ptr = 0;
             win->saved_ptr_surf = 0;
         }
-        if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, root_sid)) {
+        int match = (popupId == 0)
+                    ? (find_win_idx_for_surf(c, c->focused_ptr_surf) == wi)
+                    : surf_in_root(c, c->focused_ptr_surf, root_sid);
+        if (c->focused_ptr_surf && match) {
             send_pointer_leave(c, c->focused_ptr_surf);
             c->focused_ptr_surf = 0;
         }
@@ -186,6 +195,9 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             fy = to_fixed(vy - oy, eff_s120);
         }
         ensure_pointer_enter(c, target, fx, fy);
+        win->last_ptr_x = (popupId > 0 && hit_pi >= 0) ? (x + (float)g_popups[hit_pi].phys_x) : x;
+        win->last_ptr_y = (popupId > 0 && hit_pi >= 0) ? (y + (float)g_popups[hit_pi].phys_y) : y;
+        win->has_last_ptr = 1;
         c->ptr_fx = fx;
         c->ptr_fy = fy;
         c->ptr_pos_valid = 1;
@@ -206,7 +218,12 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
                 send_relative_motion(c, tus, dfx, dfy, dfx, dfy);
             }
         } else {
+            if (!conf && kind == 1 && c->nptr_btns == 0) {
+                c->ptr_grab_popup_id = (hit_pi >= 0 && g_popups[hit_pi].in_use)
+                                       ? g_popups[hit_pi].popup_id : 0;
+            }
             send_ptr_button(c, timeMs, (uint32_t)arg, kind == 1 ? 1U : 0U);
+            if (c->nptr_btns == 0) c->ptr_grab_popup_id = 0;
         }
         send_pointer_frame(c);
         if (!conf) ptr_constraints_maybe_activate_for_surf(c, target);

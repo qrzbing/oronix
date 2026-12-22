@@ -37,6 +37,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         }
         tablet_leave_surface(c, s->id, !c->dead);
         dnd_on_surface_destroy(cidx, s->id, !c->dead);
+        cursor_on_surface_destroy(c, s);
         free(s->p_stack.ids);
         free(s->c_stack.ids);
         buf_unref(s->pending_buf);
@@ -51,8 +52,15 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         }
     } else if (op == 1) { /* attach(buf, x, y) */
         uint32_t bid = rd_u32(r);
-        (void)rd_i32(r); (void)rd_i32(r);
+        int32_t ax = rd_i32(r), ay = rd_i32(r);
         if (!r->ok) return;
+        if (o->ver < 5) {
+            s->p_off_x = ax;
+            s->p_off_y = ay;
+        } else if (ax != 0 || ay != 0) {
+            s->p_off_x += ax;
+            s->p_off_y += ay;
+        }
         buf_unref(s->pending_buf);
         s->pending_buf = NULL;
         s->pending_buf_id = 0;
@@ -129,6 +137,8 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         if (s->has_pending_input) {
             s->c_input_empty = s->p_input_empty; s->has_pending_input = 0;
         }
+        int32_t off_x = s->p_off_x, off_y = s->p_off_y;
+        s->p_off_x = 0; s->p_off_y = 0;
         int geom_changed = 0;
         if (s->has_pending_geom) {
             if (s->c_gx != s->p_gx || s->c_gy != s->p_gy) geom_changed = 1;
@@ -328,6 +338,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             int snap_pid = p->popup_id;
             if (!p->done_sent && !p->mapped) {
                 p->mapped = 1;
+                sync_win_popup_z_orders(p->win_idx);
                 for (uint32_t i = 1; i < c->objs_hi; i++) {
                     if (c->objs[i].type == OBJ_OUTPUT) wl_send_raw(c, s->id, 0, &i, 4, -1);
                 }
@@ -346,7 +357,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
                 if (pbuf && !p->done_sent) {
                     s->c_bw = pbuf->w; s->c_bh = pbuf->h;
-                    if (p->nw) {
+                    if (popup_host_nw(p)) {
                         present_popup_buf(c, cidx, p, pbuf, pbuf_id,
                                           s->c_sx, s->c_sy, s->c_sw, s->c_sh);
                         presented = 1;
@@ -388,7 +399,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
-                if (p->nw && g_wins[p->win_idx].in_use) {
+                if (popup_host_nw(p) && g_wins[p->win_idx].in_use) {
                     queue_cb(CB_VSYNC, g_wins[p->win_idx].win_id, NULL, NULL);
                 }
             }
@@ -422,24 +433,15 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 }
             }
         } else {
-            /* Unassigned surface (e.g. cursor): release buffer & fire frame immediately */
-            if (s->has_pending_buf) {
-                release_buf_if_live(c, s->pending_buf_id, s->pending_buf);
-                buf_unref(s->pending_buf);
-                s->pending_buf = NULL;
-                s->pending_buf_id = 0;
-                s->has_pending_buf = 0;
-            }
-            if (s->pending_frame_cb) {
-                send_callback_done(c, s->pending_frame_cb, now_ms());
-                s->pending_frame_cb = 0;
-            }
+            /* Cursor surface (Pattern A) or unassigned surface (Pattern B staging before set_cursor) */
+            cursor_commit_surface(cidx, c, s, off_x, off_y, dst_changed);
         }
     } else if (op == 8) { /* set_buffer_scale */
         int32_t sc = rd_i32(r);
         if (r->ok && sc > 0) { s->p_scale = sc; s->has_pending_scale = 1; }
     } else if (op == 10) { /* offset(x, y) (v5) */
-        (void)rd_i32(r); (void)rd_i32(r);
+        int32_t ox = rd_i32(r), oy = rd_i32(r);
+        if (r->ok) { s->p_off_x = ox; s->p_off_y = oy; }
     }
 }
 
@@ -524,6 +526,7 @@ void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o,
             w->toplevel_id = tid;
             w->scale120 = g_disp_scale120;
             w->focused = 1;
+            cursor_surf_clear_staging(c, s);
             s->win_idx = wi;
             s->has_role = 1;
             obj_set(c, tid, OBJ_XDG_TOPLEVEL, o->ver, w, (uint32_t)wi);
@@ -564,6 +567,7 @@ void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o,
             p->popup_obj_id = pid;
             p->order = g_popup_order++;
             place_popup(p, pos);
+            cursor_surf_clear_staging(c, s);
             s->popup_idx = pi;
             s->has_role = 1;
             obj_set(c, pid, OBJ_XDG_POPUP, o->ver, p, (uint32_t)pi);
@@ -610,6 +614,9 @@ void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o,
             wl_send_raw(c, p->popup_obj_id, 2, &token, 4, -1); /* xdg_popup.repositioned */
             send_popup_configure(c, p);
             if (p->mapped) {
+                p->geom_gen++;
+                p->needs_resync = 1;
+                wake_server();
                 queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
             }
         }
@@ -784,6 +791,7 @@ void dispatch_subcomp(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             }
             if (!slist_insert(&ps->p_stack, ps->p_stack.n, sid)) { free(sub); send_error(c, 1, 2, "oom"); return; }
             ps->stack_dirty = 1;
+            cursor_surf_clear_staging(c, s);
             s->sub = sub;
             s->has_role = 1;
             if (!obj_set(c, id, OBJ_SUBSURFACE, 1, sub, sid)) {

@@ -165,6 +165,8 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
     return rc;
 }
 
+int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh, int32_t z, const uint32_t *px, uint32_t wp, uint32_t hp) { (void)gw; (void)expected_gen; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)px; (void)wp; (void)hp; assert_glock_unlocked("wlgpu_present_rgba"); return 1; }
+void wlgpu_cursor_move(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh, int32_t z, int v) { (void)gw; (void)expected_gen; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v; assert_glock_unlocked("wlgpu_cursor_move"); }
 void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n,
                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                         int32_t z, int visible) {

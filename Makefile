@@ -23,7 +23,7 @@ JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
 LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_dispatch.c
 WLBRIDGE_CORE_SRCS = app/jni/wl_wire.c app/jni/wlbridge.c \
 	app/jni/wl_shell.c app/jni/wl_subsurface.c app/jni/wl_popup.c \
-	app/jni/wl_seat.c app/jni/wl_pointer.c app/jni/wl_data.c \
+	app/jni/wl_seat.c app/jni/wl_pointer.c app/jni/wl_cursor.c app/jni/wl_data.c \
 	app/jni/wl_dispatch.c app/jni/wl_dispatch_surface.c app/jni/wl_dispatch_input.c \
 	app/jni/wl_jni.c app/jni/wl_jni_input.c app/jni/wl_jni_data.c
 WLBRIDGE_GPU_SRCS = app/jni/wlgpu_vk.c app/jni/wlgpu_present.c
@@ -86,6 +86,11 @@ test: lkernel
 		$(WLBRIDGE_CORE_SRCS) \
 		-pthread -o build/wl_clipboard_test && \
 		./build/wl_clipboard_test
+	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -Iapp/test/stubs -Iapp/jni \
+		app/test/wl_cursor_test.c \
+		$(WLBRIDGE_CORE_SRCS) \
+		-pthread -o build/wl_cursor_test && \
+		./build/wl_cursor_test
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
 		mkdir -p build/gen build/i18n-assets && \
 		"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \

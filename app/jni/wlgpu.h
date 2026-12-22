@@ -84,6 +84,21 @@ int wl_shm_copy_bgra(uint32_t *dst_base, uint32_t dst_stride_px,
                      const uint8_t *src_base, uint32_t src_stride,
                      uint32_t w, uint32_t h, int opaque);
 
+/* Upload a premultiplied RGBA8888 buffer (e.g. hardware cursor) to a child ASurfaceControl.
+ * Works on API 29+ without Vulkan. Must be called without holding g_lock.
+ * Returns 1 on success, 0 on transient/setup failure, or WLGPU_PRESENT_ABORTED (-2) if
+ * detach_gen != expected_gen or destroyed. */
+int wlgpu_present_rgba(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z_order, const uint32_t *rgba, uint32_t w_px, uint32_t h_px);
+
+/* Fast-path cursor reposition/visibility update on an existing ASurfaceControl.
+ * On API 31+ when geometry scale/size/z/visibility are unchanged, updates ONLY txSetPosition.
+ * Must be called without holding g_lock. Aborts if detach_gen != expected_gen or destroyed. */
+void wlgpu_cursor_move(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z_order, int visible);
+
 /* Update geometry, z-order, and visibility of an existing layer (reattaches last buffer if nw changed).
  * Must be called without holding g_lock. Aborts if detach_gen != expected_gen or destroyed. */
 void wlgpu_win_set_rect(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,

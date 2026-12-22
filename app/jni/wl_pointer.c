@@ -55,6 +55,7 @@ void release_client_ptr_buttons(struct wl_client *c, uint32_t time_ms) {
         send_pointer_frame(c);
     }
     c->nptr_btns = 0;
+    c->ptr_grab_popup_id = 0;
 }
 
 void ptr_clear_saved_for_root(struct wl_client *c, uint32_t root_id) {
@@ -76,6 +77,8 @@ void send_pointer_leave(struct wl_client *c, uint32_t surf_id) {
     ptr_gesture_cancel_if_active(c, tms);
     ptr_constraints_deactivate_surf(c, surf_id, !c->dead, 0);
     release_client_ptr_buttons(c, tms);
+    c->ptr_grab_popup_id = 0;
+    c->ptr_enter_serial = 0;
     c->ptr_pos_valid = 0;
     c->ptr_view_valid = 0;
     if (!c->dead) {
@@ -101,6 +104,7 @@ void ensure_pointer_enter(struct wl_client *c, uint32_t surf_id, int32_t fx, int
         wl_send_raw(c, i, 0, m.b, m.n, -1); /* wl_pointer.enter */
     }
     c->focused_ptr_surf = surf_id;
+    c->ptr_enter_serial = ser;
     c->ptr_pos_valid = 1;
     c->ptr_fx = fx;
     c->ptr_fy = fy;
@@ -257,6 +261,7 @@ void sync_client_ptr_locks(struct wl_client *c) {
         if (want_lock != w->ptr_locked) {
             w->ptr_locked = want_lock;
             if (w->mapped) queue_cb_ints(CB_PTR_LOCK, w->win_id, want_lock, 0, 0, 0, 0);
+            cursor_on_lock_change(w, c);
         }
     }
 }
@@ -317,6 +322,7 @@ void ptr_constraint_deactivate(struct wl_client *c, struct wl_ptr_constraint *pc
             wl_send_raw(c, i, 2, m.b, m.n, -1); /* wl_pointer.motion */
         }
         send_pointer_frame(c);
+        cursor_sync_from_surf_fixed(c, pc->surf_id, wx, wy);
     }
     pc->has_hint = 0;
     sync_client_ptr_locks(c);
@@ -396,6 +402,7 @@ void ptr_constraints_on_surface_commit(struct wl_client *c, uint32_t surf_id) {
                             wl_send_raw(c, j, 2, m.b, m.n, -1); /* wl_pointer.motion */
                         }
                         send_pointer_frame(c);
+                        cursor_sync_from_surf_fixed(c, surf_id, nx, ny);
                     }
                 }
             } else if (!pc->defunct) {
@@ -575,9 +582,12 @@ void ptr_on_pointer_release(struct wl_client *c, uint32_t ptr_id) {
             }
         }
     }
+    int other_ptr_live = 0;
     for (uint32_t i = 1; i < c->objs_hi; i++) {
         uint8_t t = c->objs[i].type;
-        if ((t == OBJ_REL_PTR || t == OBJ_PTR_GESTURE_SWIPE ||
+        if (t == OBJ_POINTER && i != ptr_id) {
+            other_ptr_live = 1;
+        } else if ((t == OBJ_REL_PTR || t == OBJ_PTR_GESTURE_SWIPE ||
              t == OBJ_PTR_GESTURE_PINCH || t == OBJ_PTR_GESTURE_HOLD) &&
             c->objs[i].aux == ptr_id) {
             c->objs[i].aux = 0;
@@ -589,5 +599,13 @@ void ptr_on_pointer_release(struct wl_client *c, uint32_t ptr_id) {
                 pc->defunct = 1;
             }
         }
+    }
+    if (!other_ptr_live) {
+        c->cursor_surf_id = 0;
+        c->cursor_hx = 0;
+        c->cursor_hy = 0;
+        c->cursor_mode = WL_CURSOR_UNSET;
+        c->ptr_enter_serial = 0;
+        cursor_on_client_change(c, 1);
     }
 }
