@@ -4,6 +4,40 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## v0.4.1 (2026-12-23)
+
+### 中文
+
+#### 新增功能
+- 新增外接显示器**数位板模式（手写笔）**（`GraphicsTabletLogic` + `ExternalStylusController`）：支持静态 `InputDevice`（`SOURCE_STYLUS` / `SOURCE_BLUETOOTH_STYLUS`）探测与首次笔事件动态解锁持久化（无笔手机零界面入侵）；默认 **智能混合模式**（手写笔绝对数位板 + 手指相对触控板与防误触），顶栏提供一键锁定 **纯数位板** 胶囊（屏蔽单指与手掌误触、可选自动隐藏悬浮停靠栏扩大绘图区，同时保留双指缩放与平移画布，长按直达外接屏设置）；在 **设置 → 外接显示器** 新增工作模式、保持等比例映射（防止 7:5 平板映射 16:9 显示器画圆变形）、映射区域缩放（`100%` / `75%` / `50%`）、外屏笔尖光标、纯数位板隐藏停靠栏与左手 180° 翻转（同步旋转倾角）；支持低亮度 OLED 有效区边框与笔尖指示环（随 OLED 暗屏压暗防烧屏）、高报点率历史采样点批处理、修饰条 `Shift`/`Ctrl`/`Alt`/`MMB` 多点并发（兼容 Blender Continuous Grab）、OPPO/一加手写笔双击悬空脉冲切橡皮擦，以及无 `zwp_tablet_v2` 客户端的绝对 `wl_pointer` 回退
+- Wayland 合成器实现 `zwp_tablet_tool_v2.set_cursor` 完整协议与 `wl_pointer` / `zwp_tablet_tool` 双源 `ASurfaceControl` 硬件光标无缝切换（`wl_cursor.c` / `wl_dispatch_input.c` / `wl_jni_input.c`）：支持客户端自定义 SHM/`dmabuf` 笔尖光标、显式隐藏防重影、以及无 libm 4×4 SSAA 内置高对比十字准星；支持「跟随应用 / 始终准星」实时切换（`nativeSetTabletCursorMode`）；本机直画未开启软光标时保持零开销不变量
+- 新增虚拟触控板双指捏合缩放的原子级 **`Ctrl + 滚轮` 自动回退**（`nativeHasPointerPinch` + `nativePointerCtrlWheelAtCursor` + `TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK`）：对绑定 `zwp_pointer_gesture_pinch_v1` 的客户端（Rnote、Xournal++、Firefox、GTK3/4、Qt6 等）发送原生无级捏合事件；对未绑定客户端（XWayland / Qt5 / Electron 等）在单次 `g_lock` 内以对数跨度比原子包裹 `KEY_LEFTCTRL` + `wl_pointer.axis_source(wheel)` / `axis_discrete` 实现缩放，不改动用户实体/虚拟 `Ctrl` 状态且绝不卡键
+
+#### 优化改进
+- 优化 `TrackpadLogic` 双指捏合识别与手感：通过扣除死区的基准跨度消除首帧缩放跳变；新增进入 2 指滚动初期窗口（`≤ 260 ms`、`≤ 12 mm`）的早期平滑升级至捏合（先发 `axis_stop` 再无缝切换），超过窗口后保持滚动硬锁；新增 `twoFingerOnly` 模式与 `isGestureEngaged()` 支撑纯数位板双指缩放平移
+- 强化 `WaylandInputLogic` 悬停掌压抑制（`forceCancelSingleTouch`）：在纯数位板模式或单指尚未触发手势时，手写笔进入悬停即无视 250 ms 窗口清理并抑制搁置手掌单指，避免残留掌压导致后续双指捏合掉进三指丢弃态或漂移劫持光标，同时不打断正在进行的双指缩放
+- 新增 `wl_tablet_cursor_test`（8 套 C 双源光标/准星/滞留坐标同步套件）与 `GraphicsTabletLogicTest`（1,327 项纯 JVM 几何与模式仲裁单测），扩充 `wl_cursor_test`（9 套）、`wl_input_gestures_test`、`TrackpadLogicTest`（1,044 项）与 `WaylandInputLogicTest`（111 项），自动化测试扩充至 **10 套 C 单测 + 18 套纯 JVM 单测 + `I18nTest`（4,109 项，2,040 词条 × 2 语言）**
+
+#### Bug 修复
+- 修复虚拟触控板双指捏合在**外接屏控制器**与**单屏触控板模式**下完全失效（导致 Rnote 等 Wayland 应用无法双指缩放）的问题：`TouchpadControllerActivity` 与 `WaylandPointerController` 此前将常量错写为 `CURSOR_GESTURE_PINCH = 1`（与 C 侧 `PTR_GESTURE_SWIPE = 1` 冲突），实际发出的是 2 指滑动并丢弃了 `scale`/`rotation`；现统一改用 `WaylandServer.PTR_GESTURE_{SWIPE,PINCH,HOLD}` 唯一常量源
+- 修复数位板混合模式下写字后立即双指缩放或滚动错位/无响应的问题：在 C 侧新增 `ensure_pointer_at_locked` 同步同 `wl_surface` 滞留的 `wl_pointer` 坐标（并同步清除 `ptr_view_valid` 防止后续鼠标移动产生 `zwp_relative_pointer_v1` 相对位移尖峰），确保 Rnote 等单 surface GTK4 应用始终命中画布并以当前光标为中心缩放；同步补齐 `detach_surface_impl` 的 `tablet_leave_root` 清理与 `nativePointerAxisAtCursor` 浮点溢出防护
+
+### English
+
+#### Added
+- Added **External Display Graphics Tablet Mode (Stylus)** (`GraphicsTabletLogic` + `ExternalStylusController`): combines static `InputDevice` (`SOURCE_STYLUS` / `SOURCE_BLUETOOTH_STYLUS`) detection with dynamic first-event unlock persistence (zero UI footprint on non-stylus phones); defaults to **Hybrid Mode** (absolute stylus tablet + relative finger trackpad with palm rejection) with a top-bar **Pen Lock** toggle pill (blocks single-finger and palm touches, optionally hides the floating Dock for maximum drawing area, and preserves 2-finger zoom & pan; long-press opens External Display settings); adds **Settings → External Display** controls for Tablet Mode, Force Proportions (prevents circle distortion when mapping 7:5 tablets onto 16:9 monitors), Active Area scaling (`100%` / `75%` / `50%`), External Pen Cursor, Hide Dock in Pen-Only Mode, and Left-Handed 180° Flip (including rotated tilt axes); supports ultra-dim OLED active-area framing & pen-tip indicator ring (dims automatically with OLED Dim), batched historical samples, concurrent modifier bar (`Shift`/`Ctrl`/`Alt`/`MMB` with Blender Continuous Grab support), OPPO/OnePlus Pencil double-tap mid-air eraser toggle pulse, and absolute `wl_pointer` fallback for non-`zwp_tablet_v2` clients
+- Implemented full `zwp_tablet_tool_v2.set_cursor` support and dual-source (`wl_pointer` ↔ `zwp_tablet_tool`) `ASurfaceControl` hardware cursor handoff in the C Wayland compositor (`wl_cursor.c` / `wl_dispatch_input.c` / `wl_jni_input.c`): supports client SHM/`dmabuf` pen cursors, explicit `NULL` hide, and a libm-free 4×4 SSAA procedural high-contrast pen reticle with live **Follow App / Always Reticle** switching (`nativeSetTabletCursorMode`), preserving the zero-overhead invariant when soft cursor is disabled on local direct-touch windows
+- Added automatic atomic **`Ctrl + Wheel` pinch-zoom fallback** (`nativeHasPointerPinch` + `nativePointerCtrlWheelAtCursor` + `TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK`): sends smooth native `zwp_pointer_gesture_pinch_v1` to clients that bind pinch gestures (Rnote, Xournal++, Firefox, GTK3/4, Qt6, etc.) and automatically falls back to log-ratio discrete vertical wheel ticks (`axis_source(wheel)` + `axis_discrete`) atomically bracketed by temporary `KEY_LEFTCTRL` + `modifiers` under a single `g_lock` for XWayland/Qt5/Electron apps without mutating physical/virtual modifier state or risking stuck `Ctrl`
+
+#### Improved
+- Refined `TrackpadLogic` two-finger pinch feel and arbitration: deadzone-subtracted base span eliminates frame-1 scale snap; added early scroll-to-pinch grace promotion (`≤ 260 ms`, `≤ 12 mm` with clean `axis_stop` handoff) while keeping post-window scroll hard-lock; added `twoFingerOnly` mode and `isGestureEngaged()` powering 2-finger zoom & pan in Pen-Only lock
+- Hardened `WaylandInputLogic` hover palm rejection (`forceCancelSingleTouch`): cancels and suppresses resting single-finger palms regardless of age upon stylus hover entry whenever Pen-Only mode is active or no trackpad gesture is engaged (preventing orphaned palm contacts from forcing subsequent 2-finger pinches into 3-finger drain or hijacking the cursor in Hybrid mode while leaving active 2-finger gestures untouched)
+- Added `wl_tablet_cursor_test` (8 C suites) and `GraphicsTabletLogicTest` (1,327 pure-JVM checks), plus expanded `wl_cursor_test` (9 suites), `wl_input_gestures_test`, `TrackpadLogicTest` (1,044 checks), and `WaylandInputLogicTest` (111 checks), bringing automated coverage to **10 host C test suites, 18 pure-JVM unit test suites, and `I18nTest` (4,109 checks across 2,040 keys × 2 languages)**
+
+#### Fixed
+- Fixed virtual trackpad two-finger pinch-to-zoom being completely broken in both **external display projection** and **single-screen trackpad mode** (preventing pinch zoom in Rnote and other Wayland apps): `TouchpadControllerActivity` and `WaylandPointerController` previously passed `CURSOR_GESTURE_PINCH = 1` (colliding with `PTR_GESTURE_SWIPE = 1` in C), emitting 2-finger swipes and dropping `scale`/`rotation`; unified all callers onto canonical `WaylandServer.PTR_GESTURE_{SWIPE,PINCH,HOLD}` constants
+- Fixed stale `wl_pointer` coordinates breaking or mis-centering two-finger pinch and scroll immediately after stylus drawing in Hybrid mode: added `ensure_pointer_at_locked` to sync stale pointer positions on the same `wl_surface` before gesture/wheel dispatch (and invalidate `ptr_view_valid` so subsequent moves never trigger bogus `zwp_relative_pointer_v1` spikes), ensuring single-surface GTK4 apps like Rnote always hit the canvas centered at the active cursor; also added missing `tablet_leave_root` cleanup in `detach_surface_impl` and finite/overflow bounds guarding in `nativePointerAxisAtCursor`
+
 ## v0.4.0 (2026-12-22)
 
 ### 中文
