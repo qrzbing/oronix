@@ -1109,6 +1109,10 @@ final class ExternalDisplayController implements WaylandWindowHost {
         notifyStateChanged();
     }
 
+    void notifySettingsChanged() {
+        notifyStateChanged();
+    }
+
     void onWaylandServerStarted() {
         ensureContext(null);
         syncDisplayListener();

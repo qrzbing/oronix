@@ -341,6 +341,13 @@ final class Distro {
     static final String EXT_FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
     static final String EXT_FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
     static final String KEY_EXT_FILE_DIALOG = "ext_display_file_dialog";
+    static final String KEY_EXT_TABLET_MODE = "ext_tablet_mode";
+    static final String KEY_EXT_TABLET_PROPORTIONS = "ext_tablet_proportions";
+    static final String KEY_EXT_TABLET_AREA_SCALE = "ext_tablet_area_scale";
+    static final String KEY_EXT_TABLET_CURSOR_STYLE = "ext_tablet_cursor_style";
+    static final String KEY_EXT_TABLET_LEFT_HANDED = "ext_tablet_left_handed";
+    static final String KEY_EXT_TABLET_HIDE_DOCK = "ext_tablet_hide_dock";
+    static final String KEY_EXT_STYLUS_SEEN = "ext_stylus_seen";
 
     static boolean isExtAutoProjectEnabled(Context ctx) {
         return prefs(ctx).getBoolean(KEY_EXT_AUTO_PROJECT, false);
@@ -388,6 +395,56 @@ final class Distro {
     static void setExtFileDialogMode(Context ctx, String mode) {
         prefs(ctx).edit().putString(KEY_EXT_FILE_DIALOG,
             ExternalDisplayLogic.normalizeFileDialogMode(mode)).apply();
+    }
+    static String getExtTabletMode(Context ctx) {
+        return GraphicsTabletLogic.normalizeMode(
+            prefs(ctx).getString(KEY_EXT_TABLET_MODE, GraphicsTabletLogic.DEFAULT_MODE));
+    }
+    static void setExtTabletMode(Context ctx, String mode) {
+        prefs(ctx).edit().putString(KEY_EXT_TABLET_MODE,
+            GraphicsTabletLogic.normalizeMode(mode)).apply();
+    }
+    static boolean isExtTabletForceProportions(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_EXT_TABLET_PROPORTIONS, GraphicsTabletLogic.DEFAULT_FORCE_PROPORTIONS);
+    }
+    static void setExtTabletForceProportions(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_EXT_TABLET_PROPORTIONS, v).apply();
+    }
+    static float getExtTabletAreaScale(Context ctx) {
+        return GraphicsTabletLogic.clampAreaScale(
+            prefs(ctx).getFloat(KEY_EXT_TABLET_AREA_SCALE, GraphicsTabletLogic.DEFAULT_AREA_SCALE));
+    }
+    static void setExtTabletAreaScale(Context ctx, float scale) {
+        prefs(ctx).edit().putFloat(KEY_EXT_TABLET_AREA_SCALE,
+            GraphicsTabletLogic.clampAreaScale(scale)).apply();
+    }
+    static String getExtTabletCursorStyle(Context ctx) {
+        return GraphicsTabletLogic.normalizeCursorStyle(
+            prefs(ctx).getString(KEY_EXT_TABLET_CURSOR_STYLE, GraphicsTabletLogic.DEFAULT_CURSOR_STYLE));
+    }
+    static void setExtTabletCursorStyle(Context ctx, String style) {
+        prefs(ctx).edit().putString(KEY_EXT_TABLET_CURSOR_STYLE,
+            GraphicsTabletLogic.normalizeCursorStyle(style)).apply();
+    }
+    static boolean isExtTabletLeftHanded(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_EXT_TABLET_LEFT_HANDED, GraphicsTabletLogic.DEFAULT_LEFT_HANDED);
+    }
+    static void setExtTabletLeftHanded(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_EXT_TABLET_LEFT_HANDED, v).apply();
+    }
+    static boolean isExtTabletHideDockInPenOnly(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_EXT_TABLET_HIDE_DOCK, GraphicsTabletLogic.DEFAULT_HIDE_DOCK_IN_PEN_ONLY);
+    }
+    static void setExtTabletHideDockInPenOnly(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_EXT_TABLET_HIDE_DOCK, v).apply();
+    }
+    static boolean hasExtStylusBeenSeen(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_EXT_STYLUS_SEEN, false);
+    }
+    static void markExtStylusSeen(Context ctx) {
+        if (!hasExtStylusBeenSeen(ctx)) {
+            prefs(ctx).edit().putBoolean(KEY_EXT_STYLUS_SEEN, true).apply();
+        }
     }
 
     static boolean hasAllFilesAccess(Context ctx) {

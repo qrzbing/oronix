@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
@@ -151,7 +152,9 @@ public final class TouchpadControllerActivity extends Activity
         public boolean onInterceptTouchEvent(MotionEvent ev) {
             int action = ev.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) {
+                if (isPalmActionPointer(ev) || isCanceledEvent(ev)
+                        || (!hasStylusPointer(ev) && stylusController != null
+                            && stylusController.isStylusNear(ev.getEventTime()))) {
                     swallowingInvalid = true;
                     wakingTap = false;
                     return true;
@@ -205,6 +208,24 @@ public final class TouchpadControllerActivity extends Activity
     private final class TrackpadView extends View {
         TrackpadView(Context ctx) {
             super(ctx);
+            setWillNotDraw(false);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (stylusController != null) {
+                stylusController.recomputeActiveRect();
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (stylusController != null) {
+                stylusController.drawOverlay(canvas, oledDimmed);
+            }
         }
 
         @Override
@@ -232,6 +253,7 @@ public final class TouchpadControllerActivity extends Activity
     private GradientDrawable hudDotBg;
     private TextView hudLabelTv;
     private TextView capturePill;
+    private TextView tabletPill;
     private ImageButton dimBtn;
     private ImageButton kbdBtn;
     private TextView exitBtn;
@@ -283,6 +305,7 @@ public final class TouchpadControllerActivity extends Activity
     private WaylandKeyboardController keyboard;
     private WaylandImeController ime;
     private TrackpadLogic trackpad;
+    private ExternalStylusController stylusController;
 
     private int activeWinId = 0;
     private String activeTitle = "";
@@ -319,6 +342,7 @@ public final class TouchpadControllerActivity extends Activity
     private long lastMouseFwdMs = 0L;
     private boolean canvasMouseActionActive = false;
     private boolean canvasTouchActionActive = false;
+    private boolean canvasStylusActionActive = false;
     private boolean capturedTpValid = false;
     private int capturedTpDeviceId = -1;
     private float capturedTpX = 0f, capturedTpY = 0f;
@@ -399,6 +423,9 @@ public final class TouchpadControllerActivity extends Activity
                 if (!curMode.equals(lastObservedHwKbdMode)) {
                     lastObservedHwKbdMode = curMode;
                     if (ime != null) ime.syncHardwareKeyboardPolicy();
+                }
+                if (stylusController != null) {
+                    stylusController.syncSettings();
                 }
             }
         };
@@ -513,6 +540,82 @@ public final class TouchpadControllerActivity extends Activity
         }
     };
 
+    private final ExternalStylusController.Host stylusHost = new ExternalStylusController.Host() {
+        @Override public Activity getActivity() { return TouchpadControllerActivity.this; }
+        @Override public View getPadView() { return trackpadView; }
+        @Override public int getActiveWinId() { return activeWinId; }
+        @Override public int getExtDispWidth() { return ExternalDisplayController.getInstance().externalDispWidth(); }
+        @Override public int getExtDispHeight() { return ExternalDisplayController.getInstance().externalDispHeight(); }
+        @Override public String getDockPos() { return dockPos; }
+        @Override public int getDockClearancePx() { return computeDockClearancePx(); }
+        @Override public boolean isDockLayoutVisible() {
+            return dockCapsule != null && dockCapsule.getVisibility() == View.VISIBLE;
+        }
+        @Override public boolean isMmbArmed() { return railLogic != null && railLogic.isMmbActive(); }
+        @Override public boolean hasWindowFocus() { return TouchpadControllerActivity.this.hasWindowFocus(); }
+        @Override public boolean isActivityAlive() { return !isFinishing() && !isDestroyed(); }
+
+        @Override public void onStylusCanvasActionStarted() { beginCanvasStylusAction(); }
+        @Override public void onStylusCanvasActionEnded(boolean cancelled) { finishCanvasStylusAction(cancelled); }
+
+        @Override
+        public void onFingerDownFromLogic(long timeMs, int pid, float screenRawX, float screenRawY) {
+            if (activeWinId <= 0 || trackpad == null) return;
+            if (!trackpad.isActive()) {
+                tapDownTime = timeMs;
+                tapWasPopupOpen = hasOpenPopups();
+                tapDownImeSeq = ime.getImeSeq();
+                trackpad.setPinchSupported(WaylandServer.hasPointerGestures(activeWinId));
+            }
+            trackpad.onFingerDown(pid, screenRawX, screenRawY, timeMs, railLogic.isMmbActive());
+        }
+
+        @Override
+        public void onFingerMotionFromLogic(long timeMs, int pid, float screenRawX, float screenRawY) {
+            if (activeWinId <= 0 || trackpad == null) return;
+            trackpad.onFingerMotion(pid, screenRawX, screenRawY, timeMs);
+        }
+
+        @Override
+        public void onFingerUpFromLogic(long timeMs, int pid) {
+            if (trackpad == null) return;
+            trackpad.onFingerUp(pid, timeMs);
+        }
+
+        @Override
+        public void onFingerFrameFromLogic(long timeMs) {
+            if (trackpad == null) return;
+            trackpad.onFrame(timeMs);
+        }
+
+        @Override
+        public void onFingerCancelFromLogic(long timeMs) {
+            cancelActiveTrackpadGesture(timeMs);
+        }
+
+        @Override
+        public void onCancelActiveTrackpad(long timeMs) {
+            cancelActiveTrackpadGesture(timeMs);
+        }
+
+        @Override
+        public void onTabletUiStateChanged() {
+            syncTabletPill();
+            updateDockVisibility();
+            if (stylusController != null) {
+                stylusController.recomputeActiveRect();
+            }
+            if (trackpadView != null) {
+                trackpadView.invalidate();
+            }
+        }
+
+        @Override
+        public void onExternalCursorMoved() {
+            ExternalDisplayController.getInstance().notifyCursorMoved();
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -549,6 +652,7 @@ public final class TouchpadControllerActivity extends Activity
         setContentView(root);
         installWindowInsets();
         syncTrackpadSettings();
+        stylusController = new ExternalStylusController(stylusHost);
 
         attachedToController = ExternalDisplayController.getInstance().attachController(this, this);
         if (!attachedToController) {
@@ -561,6 +665,7 @@ public final class TouchpadControllerActivity extends Activity
         registerBackCallback();
         syncModifierBarVisuals();
         syncCaptureChip();
+        syncTabletPill();
         syncKbdButton();
         applyOledDimState();
         refreshWindowDock();
@@ -597,6 +702,7 @@ public final class TouchpadControllerActivity extends Activity
         ime.syncHwX11Ime(getResources().getConfiguration());
         ime.syncManualImeButton();
         applyDockPosition(Distro.getExtDockPos(this), false);
+        if (stylusController != null) stylusController.onResume();
         syncHudState(false);
         applyOledDimState();
         refreshWindowDock();
@@ -622,8 +728,10 @@ public final class TouchpadControllerActivity extends Activity
         keyboard.resetEscapeState();
         cancelModifierTimers();
         railLogic.resetAll(false);
-        int now = (int) SystemClock.uptimeMillis();
+        long nowMs = SystemClock.uptimeMillis();
+        int now = (int) nowMs;
         syncMouseButtons(0, now, true);
+        if (stylusController != null) stylusController.onPause(nowMs);
         cancelActiveTrackpadGesture(now);
         if (pointerCaptureActive && !mouseCapturePaused) {
             restoreCaptureOnResume = true;
@@ -662,8 +770,10 @@ public final class TouchpadControllerActivity extends Activity
             keyboard.resetEscapeState();
             cancelModifierTimers();
             railLogic.onFocusLost();
-            int now = (int) SystemClock.uptimeMillis();
+            long nowMs = SystemClock.uptimeMillis();
+            int now = (int) nowMs;
             syncMouseButtons(0, now, true);
+            if (stylusController != null) stylusController.onWindowFocusLost(nowMs);
             cancelActiveTrackpadGesture(now);
             if (pointerCaptureActive && !mouseCapturePaused) {
                 restoreCaptureOnResume = true;
@@ -679,6 +789,7 @@ public final class TouchpadControllerActivity extends Activity
         dismissDockMenu();
         isLandscape = newConfig != null && newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
         syncTrackpadSettings();
+        syncTabletPill();
         updateDockVisibility();
         if (startMenu != null && startMenu.isShowing()) startMenu.onConfigurationChanged();
         ime.onConfigurationChanged(newConfig);
@@ -702,7 +813,9 @@ public final class TouchpadControllerActivity extends Activity
         if (keyboard != null) keyboard.resetEscapeState();
         cancelModifierTimers();
         if (railLogic != null) railLogic.resetAll(false);
-        int now = (int) SystemClock.uptimeMillis();
+        long nowMs = SystemClock.uptimeMillis();
+        int now = (int) nowMs;
+        if (stylusController != null) stylusController.onDestroy(nowMs);
         cancelActiveTrackpadGesture(now);
         releasePointerCaptureLocally();
         capturedTpScales.clear();
@@ -871,6 +984,18 @@ public final class TouchpadControllerActivity extends Activity
         cplp.setMarginEnd(dp(4));
         topBar.addView(capturePill, cplp);
 
+        tabletPill = buildTopPill("", 0xFF161D2C, 0xFF475569, 0xFFCBD5E1);
+        tabletPill.setVisibility(View.GONE);
+        tabletPill.setOnClickListener(v -> handleTabletPillClick());
+        tabletPill.setOnLongClickListener(v -> {
+            openExternalDisplaySettings();
+            return true;
+        });
+        LinearLayout.LayoutParams tplp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        tplp.setMarginEnd(dp(4));
+        topBar.addView(tabletPill, tplp);
+
         dimBtn = buildTopIconButton(R.drawable.ic_dim, I18n.t(S.ext_dim_on));
         dimBtn.setOnClickListener(v -> {
             oledDimmed = !oledDimmed;
@@ -1008,7 +1133,13 @@ public final class TouchpadControllerActivity extends Activity
         dockCapsule.setFocusable(false);
         dockCapsule.setFocusableInTouchMode(false);
         dockCapsule.setVisibility(View.GONE);
-        dockCapsule.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> updateDockGestureExclusion());
+        dockCapsule.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+            updateDockGestureExclusion();
+            if (stylusController != null) {
+                stylusController.recomputeActiveRect();
+                if (trackpadView != null) trackpadView.invalidate();
+            }
+        });
 
         dockContainer = new LinearLayout(this);
         dockContainer.setGravity(Gravity.CENTER);
@@ -1263,6 +1394,7 @@ public final class TouchpadControllerActivity extends Activity
     private static boolean hasStylusPointer(MotionEvent ev) {
         if (ev == null) return false;
         if (ev.isFromSource(InputDevice.SOURCE_STYLUS)) return true;
+        if (Build.VERSION.SDK_INT >= 23 && ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)) return true;
         int n = ev.getPointerCount();
         for (int i = 0; i < n; i++) {
             if (WaylandInputLogic.isStylusToolType(ev.getToolType(i))) return true;
@@ -1481,6 +1613,21 @@ public final class TouchpadControllerActivity extends Activity
         }
     }
 
+    private void beginCanvasStylusAction() {
+        if (!canvasStylusActionActive) {
+            canvasStylusActionActive = true;
+            railLogic.onCanvasActionStarted();
+        }
+    }
+
+    private void finishCanvasStylusAction(boolean cancelled) {
+        if (canvasStylusActionActive) {
+            canvasStylusActionActive = false;
+            if (cancelled) railLogic.onCanvasActionCancelled();
+            else railLogic.onCanvasActionEnded();
+        }
+    }
+
     private static boolean isPhysicalMouseEvent(MotionEvent ev) {
         if (ev == null || ev.getPointerCount() <= 0 || hasStylusPointer(ev)) return false;
         return ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
@@ -1559,7 +1706,11 @@ public final class TouchpadControllerActivity extends Activity
     private boolean handleTouchOrMouse(MotionEvent ev) {
         if (ev == null || ev.getPointerCount() <= 0) return false;
         if (isPhysicalMouseEvent(ev)) {
+            if (stylusController != null) stylusController.onPhysicalMouseActivity(ev.getEventTime());
             return handleFallbackMouseTouch(ev);
+        }
+        if (stylusController != null && stylusController.handleTouchEvent(ev)) {
+            return true;
         }
         if (activeWinId <= 0) return true;
 
@@ -1676,7 +1827,11 @@ public final class TouchpadControllerActivity extends Activity
 
     private boolean handleGenericMotion(MotionEvent ev) {
         if (ev == null || ev.getPointerCount() <= 0) return false;
+        if (stylusController != null && stylusController.handleGenericMotion(ev)) {
+            return true;
+        }
         if (!isPhysicalMouseEvent(ev)) return false;
+        if (stylusController != null) stylusController.onPhysicalMouseActivity(ev.getEventTime());
 
         mouseSeen = true;
         cancelActiveTrackpadGesture(ev.getEventTime());
@@ -1907,6 +2062,7 @@ public final class TouchpadControllerActivity extends Activity
     private boolean handleCapturedPointer(MotionEvent ev) {
         if (ev == null) return false;
         mouseSeen = true;
+        if (stylusController != null) stylusController.onPhysicalMouseActivity(ev.getEventTime());
         cancelActiveTrackpadGesture(ev.getEventTime());
         int action = ev.getActionMasked();
         int t = (int) ev.getEventTime();
@@ -2251,6 +2407,48 @@ public final class TouchpadControllerActivity extends Activity
         }
     }
 
+    private void handleTabletPillClick() {
+        if (stylusController == null) return;
+        if (tabletPill != null) {
+            tabletPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        }
+        String mode = stylusController.togglePenOnlyLock();
+        if (GraphicsTabletLogic.isPenOnlyMode(mode)) {
+            dismissStartMenu();
+            dismissDockMenu();
+            Toast.makeText(this, I18n.t(S.ext_tablet_toast_locked), Toast.LENGTH_SHORT).show();
+        } else if (GraphicsTabletLogic.isTabletInputActive(mode)) {
+            Toast.makeText(this, I18n.t(S.ext_tablet_toast_hybrid), Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, I18n.t(S.ext_tablet_toast_off), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void syncTabletPill() {
+        if (tabletPill == null || stylusController == null) return;
+        boolean show = stylusController.shouldShowControls();
+        tabletPill.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        boolean narrow = !isLandscape && getResources().getConfiguration().screenWidthDp < 400;
+        GradientDrawable bg = (GradientDrawable) tabletPill.getBackground();
+        if (stylusController.isPenOnly()) {
+            tabletPill.setText(I18n.t(narrow ? S.ext_tablet_pill_locked_narrow : S.ext_tablet_pill_locked));
+            bg.setColor(0xFF2E2A6E);
+            bg.setStroke(dp(1), 0xFF818CF8);
+            tabletPill.setTextColor(0xFFE0E7FF);
+        } else if (stylusController.isTabletActive()) {
+            tabletPill.setText(I18n.t(narrow ? S.ext_tablet_pill_hybrid_narrow : S.ext_tablet_pill_hybrid));
+            bg.setColor(0xFF161D2C);
+            bg.setStroke(dp(1), 0xFF475569);
+            tabletPill.setTextColor(0xFFCBD5E1);
+        } else {
+            tabletPill.setText(I18n.t(narrow ? S.ext_tablet_pill_hybrid_narrow : S.ext_tablet_pill_hybrid));
+            bg.setColor(COLOR_BTN_OFF);
+            bg.setStroke(dp(1), COLOR_BTN_STROKE);
+            tabletPill.setTextColor(0xFF6B7280);
+        }
+    }
+
     private void syncKbdButton() {
         if (kbdBtn == null) return;
         GradientDrawable bg = (GradientDrawable) kbdBtn.getBackground();
@@ -2293,6 +2491,7 @@ public final class TouchpadControllerActivity extends Activity
                 w.setAttributes(lp);
             }
         }
+        if (trackpadView != null) trackpadView.invalidate();
     }
 
     private void restoreDefaultBrightness() {
@@ -3096,7 +3295,8 @@ public final class TouchpadControllerActivity extends Activity
     private void updateDockVisibility() {
         if (dockCapsule == null || dockItems == null) return;
         /* Always includes the pinned All Apps launcher tile (1 + open windows). */
-        boolean show = ExternalDisplayLogic.shouldShowDock(
+        boolean hideForTablet = stylusController != null && stylusController.shouldHideDock();
+        boolean show = !hideForTablet && ExternalDisplayLogic.shouldShowDock(
             1 + dockItems.getChildCount(), dockPos, isLandscape, imeVisible);
         int want = show ? View.VISIBLE : View.GONE;
         boolean visChanged = dockCapsule.getVisibility() != want;
@@ -3104,6 +3304,10 @@ public final class TouchpadControllerActivity extends Activity
         if (!show) dismissDockMenu();
         if (visChanged && isStartMenuOpen()) startMenu.onConfigurationChanged();
         updateDockGestureExclusion();
+        if (stylusController != null) {
+            stylusController.recomputeActiveRect();
+            if (trackpadView != null) trackpadView.invalidate();
+        }
     }
 
     /* ======================== BACK HANDLING ======================== */
@@ -3188,6 +3392,9 @@ public final class TouchpadControllerActivity extends Activity
         }
         return false;
     }
+    @Override public void onStylusEraserToggle() {
+        if (stylusController != null) stylusController.toggleStylusEraser();
+    }
     @Override public boolean onExternalAltTab(boolean reverse) {
         return ExternalDisplayController.getInstance().cycleWindow(reverse);
     }
@@ -3200,9 +3407,11 @@ public final class TouchpadControllerActivity extends Activity
                                          int cachedImePurpose, boolean cachedImeSuppressAuto,
                                          boolean cachedPointerLocked) {
         if (isFinishing() || isDestroyed()) return;
-        int now = (int) SystemClock.uptimeMillis();
+        long nowMs = SystemClock.uptimeMillis();
+        int now = (int) nowMs;
         if (activeWinId > 0 && activeWinId != winId) {
             syncMouseButtons(0, now, true);
+            if (stylusController != null) stylusController.onActiveWindowChanging(nowMs);
             cancelActiveTrackpadGesture(now);
         }
         activeWinId = winId;
@@ -3221,6 +3430,7 @@ public final class TouchpadControllerActivity extends Activity
                 maybeRequestMouseCapture(false);
             }
         }
+        if (stylusController != null) stylusController.onActiveWindowChanged(winId);
         ime.onActiveWindowChanged(winId, cachedImeState, cachedImeHint, cachedImePurpose, cachedImeSuppressAuto);
         syncHudState(true);
         syncCaptureChip();
@@ -3255,6 +3465,10 @@ public final class TouchpadControllerActivity extends Activity
             label = ExternalDisplayController.getInstance().connectedDisplayLabel();
         }
         metricsTv.setText(label);
+        if (stylusController != null) {
+            stylusController.recomputeActiveRect();
+            if (trackpadView != null) trackpadView.invalidate();
+        }
     }
 
     @Override
