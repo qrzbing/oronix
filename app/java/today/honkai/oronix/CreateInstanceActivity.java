@@ -307,7 +307,7 @@ public final class CreateInstanceActivity extends Activity {
         if (!isArm64()) { recommendedTurnip = ""; return; }
         recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(GpuDeviceProbe.cachedGpuRenderer());
         if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
-            || Distro.sharedTurnipFile(this).isFile()) {
+            || (Distro.hostTurnipFile(this).isFile() && Distro.sharedTurnipFile(this).isFile())) {
             return;
         }
         gpuProbeStarted = true;
@@ -328,10 +328,11 @@ public final class CreateInstanceActivity extends Activity {
 
     private void refreshTurnipGuide() {
         turnipGuideHost.removeAllViews();
-        if (!isArm64() || recommendedTurnip.isEmpty() || Distro.sharedTurnipFile(this).isFile()) {
+        boolean hasHost = Distro.hostTurnipFile(this).isFile();
+        boolean hasGuest = Distro.sharedTurnipFile(this).isFile();
+        if (!isArm64() || recommendedTurnip.isEmpty() || (hasHost && hasGuest)) {
             return;
         }
-        boolean hasHost = Distro.hostTurnipFile(this).isFile();
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -341,20 +342,21 @@ public final class CreateInstanceActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(UiKit.text(this, I18n.t(S.create_turnip_title), 15f, p.textPrimary, UiKit.SANS_BOLD),
+        head.addView(UiKit.text(this, I18n.t(S.main_turnip_dual_create_title), 15f, p.textPrimary, UiKit.SANS_BOLD),
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(UiKit.pill(this, I18n.t(S.main_recommended_badge, recommendedTurnip), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
         card.addView(head);
 
-        String msg = I18n.t(S.create_turnip_msg)
-            + (hasHost ? "" : I18n.t(S.create_turnip_msg_sync));
+        String msg = I18n.t(S.main_turnip_dual_create_msg,
+            hasHost ? I18n.t(S.main_installed) : I18n.t(S.main_not_installed),
+            hasGuest ? I18n.t(S.main_installed) : I18n.t(S.main_not_installed));
         TextView sub = UiKit.text(this, msg, 12.5f, p.textSecondary, UiKit.SANS);
         sub.setPadding(0, dp(6), 0, dp(12));
         card.addView(sub);
 
-        LinearLayout go = UiKit.tonalButton(this, I18n.t(S.create_turnip_btn), R.drawable.ic_download,
+        LinearLayout go = UiKit.tonalButton(this, I18n.t(S.main_turnip_dual_setup_btn), R.drawable.ic_download,
             p.accentSoft, p.accentText, p.accentPressed);
-        go.setOnClickListener(v -> startActivity(TurnipActivity.intent(this, false, null)));
+        go.setOnClickListener(v -> startActivity(TurnipActivity.dualSetupIntent(this)));
         card.addView(go, UiKit.lpWrap(this, 0, 0, 0, 0));
 
         turnipGuideHost.addView(card, UiKit.lpMatchWrap(this, 6, 0));

@@ -181,12 +181,16 @@ final class WaylandServer {
         }
     }
 
-    static synchronized boolean restart(Context ctx) {
-        if (refCount <= 0 || lastSocketPath == null) return false;
-        stopInternal();
-        boolean ok = startInternal(ctx, lastSocketPath);
-        AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-            ok ? "Wayland compositor restarted" : "Wayland compositor restart failed");
+    static boolean restart(Context ctx) {
+        boolean ok;
+        synchronized (WaylandServer.class) {
+            if (refCount <= 0 || lastSocketPath == null) return false;
+            stopInternal();
+            ok = startInternal(ctx, lastSocketPath);
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                ok ? "Wayland compositor restarted" : "Wayland compositor restart failed");
+        }
+        if (ok) LinuxService.onWaylandRestarted();
         return ok;
     }
 

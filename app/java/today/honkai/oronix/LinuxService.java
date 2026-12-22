@@ -855,6 +855,53 @@ public final class LinuxService extends Service {
         if (sess.waylandAcquired) WaylandServer.release();
     }
 
+    static void onWaylandRestarted() {
+        LinuxService svc = instance;
+        if (svc == null) return;
+        List<InstanceSession> sessions;
+        synchronized (SESSIONS) {
+            sessions = new ArrayList<>(SESSIONS.values());
+        }
+        List<InstanceSession> toRespawn = new ArrayList<>();
+        for (InstanceSession sess : sessions) {
+            if (sess.closed || !sess.waylandAcquired) continue;
+            XwaylandSession cur = sess.xwayland;
+            if (cur != null) {
+                cur.userStopped = true;
+                if (cur.pid > 0) ReliabilityMonitor.markUserKilledPid(cur.pid);
+            }
+            toRespawn.add(sess);
+        }
+        if (toRespawn.isEmpty()) {
+            notifyStateChanged();
+            return;
+        }
+        Thread t = new Thread(() -> {
+            for (InstanceSession sess : toRespawn) {
+                if (sess.closed) continue;
+                try {
+                    synchronized (sess.xwlLock) {
+                        if (sess.closed) continue;
+                        XwaylandSession old = sess.xwayland;
+                        if (old != null) {
+                            old.userStopped = true;
+                            if (old.pid > 0) ReliabilityMonitor.markUserKilledPid(old.pid);
+                            old.close();
+                            sess.xwayland = null;
+                        }
+                    }
+                    if (!sess.closed) svc.ensureXwayland(sess, 1500);
+                } catch (Throwable e) {
+                    Log.w(TAG, "Failed to respawn Xwayland after Wayland restart for " + sess.id, e);
+                }
+            }
+            notifyStateChanged();
+        }, "RespawnXwayland");
+        t.setDaemon(true);
+        t.start();
+        notifyStateChanged();
+    }
+
     private void ensureXwayland(InstanceSession sess, long timeoutMs) {
         if (!sess.waylandAcquired || sess.rtDir == null || !hasRuntimeBind(sess.binds)) return;
         XwaylandSession cur = sess.xwayland;
