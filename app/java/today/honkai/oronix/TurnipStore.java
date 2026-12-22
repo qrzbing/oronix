@@ -147,14 +147,22 @@ final class TurnipStore {
         }
     }
 
-    private static void saveTurnipMeta(Context ctx, String slot, Distro.TurnipMeta meta) {
-        if (meta == null || meta.sha.isEmpty()) return;
+    private static String encodeTurnipMetaJson(Distro.TurnipMeta meta) {
+        if (meta == null || meta.sha.isEmpty()) return "";
         try {
-            JSONObject o = new JSONObject()
+            return new JSONObject()
                 .put("repo", meta.repo).put("tag", meta.tag).put("asset", meta.asset)
-                .put("variant", meta.variant).put("label", meta.label).put("sha", meta.sha);
-            Distro.prefs(ctx).edit().putString(Distro.KEY_TURNIP_META_PREFIX + slot, o.toString()).apply();
-        } catch (Throwable ignored) {}
+                .put("variant", meta.variant).put("label", meta.label).put("sha", meta.sha)
+                .toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void saveTurnipMeta(Context ctx, String slot, Distro.TurnipMeta meta) {
+        String json = encodeTurnipMetaJson(meta);
+        if (json.isEmpty()) return;
+        Distro.prefs(ctx).edit().putString(Distro.KEY_TURNIP_META_PREFIX + slot, json).apply();
     }
 
     private static void clearTurnipMeta(Context ctx, String slot) {
@@ -369,6 +377,184 @@ final class TurnipStore {
         } finally {
             if (host && !committed) dst.delete();
         }
+    }
+
+    static final class DualInstallResult {
+        final String hostSha;
+        final String guestSha;
+        final List<Instance> staleInstances;
+
+        DualInstallResult(String hostSha, String guestSha, List<Instance> staleInstances) {
+            this.hostSha = hostSha != null ? hostSha : "";
+            this.guestSha = guestSha != null ? guestSha : "";
+            this.staleInstances = staleInstances != null ? staleInstances : new ArrayList<>();
+        }
+    }
+
+    static List<Instance> collectStaleGuestTurnipInstances(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        List<Instance> stale = new ArrayList<>();
+        for (Instance inst : InstanceStore.list(app)) {
+            if (checkGuestTurnipSyncState(app, inst).isDirty()) {
+                stale.add(inst);
+            }
+        }
+        return stale;
+    }
+
+    /**
+     * Atomically stages, validates, and commits a same-tag (Host + Shared Guest) Turnip pair.
+     * Both ELF archives are extracted and verified before any live file or preference is touched;
+     * any error during the two-phase rename rolls back both sides cleanly.
+     */
+    static DualInstallResult commitDualTurnipZips(Context ctx, File hostZip, Distro.TurnipMeta hostMeta,
+                                                  File guestZip, Distro.TurnipMeta guestMeta) throws IOException {
+        Context app = ctx.getApplicationContext();
+        if (!"arm64-v8a".equals(Distro.deviceAbi())) {
+            throw new IOException(I18n.t(S.distro_err_host_turnip_abi, Distro.deviceAbi()));
+        }
+        if (hostZip == null || !hostZip.isFile() || guestZip == null || !guestZip.isFile()) {
+            throw new IOException(I18n.t(S.distro_err_open_file));
+        }
+        Distro.ensureSharedNix(app);
+
+        File hostDir = hostTurnipDir(app);
+        if (!hostDir.isDirectory() && !hostDir.mkdirs()) {
+            throw new IOException(I18n.t(S.distro_err_create_dir, hostDir.getPath()));
+        }
+        File guestDst = sharedTurnipFile(app);
+        File guestDir = guestDst.getParentFile();
+        if (guestDir != null && !guestDir.isDirectory() && !guestDir.mkdirs()) {
+            throw new IOException(I18n.t(S.distro_err_create_dir, guestDir.getPath()));
+        }
+
+        long seq = Distro.TMP_SEQ.incrementAndGet();
+        File hostStage = new File(hostDir, ".dual-host." + seq + ".stage.tmp");
+        File guestStage = new File(guestDir, ".dual-guest." + seq + ".stage.tmp");
+        File guestBak = new File(guestDir, ".dual-guest." + seq + ".bak");
+        String hostSha;
+        String guestSha;
+        boolean committed = false;
+
+        try {
+            /* Phase 1: Stage & validate BOTH before mutating any live file, pref, or flake. */
+            importTurnipZipFile(hostZip, hostStage, true);
+            hostSha = Distro.fileSha256(hostStage);
+            if (hostSha.isEmpty()) {
+                throw new IOException(I18n.t(S.distro_err_write_driver, "host sha256 failed"));
+            }
+            importTurnipZipFile(guestZip, guestStage, false);
+            guestSha = Distro.fileSha256(guestStage);
+            if (guestSha.isEmpty()) {
+                throw new IOException(I18n.t(S.distro_err_write_driver, "guest sha256 failed"));
+            }
+
+            /* Phase 2: Two-phase commit under HOST_TURNIP_LOCK (never nested inside Distro.NIX_LOCK). */
+            String hostHashedName = TurnipLogic.hostTurnipFileName(hostSha);
+            File hostDst = new File(hostDir, hostHashedName);
+            File activeFile = new File(hostDir, HOST_TURNIP_ACTIVE_FILE);
+            synchronized (HOST_TURNIP_LOCK) {
+                String prevHostActive = Distro.readTrimmed(activeFile);
+                boolean hostExisted = hostDst.isFile() && !Distro.isSymlink(hostDst)
+                    && hostSha.equals(Distro.fileSha256(hostDst));
+                boolean movedHostStage = false;
+                boolean updatedActive = false;
+                boolean backedUpGuest = false;
+                boolean movedGuestStage = false;
+                try {
+                    /* Step 1 (Host): move stage -> hashed dst (or drop stage if identical file exists) & write active pointer. */
+                    if (!hostExisted) {
+                        try {
+                            Os.rename(hostStage.getPath(), hostDst.getPath());
+                        } catch (ErrnoException e) {
+                            throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
+                        }
+                        movedHostStage = true;
+                    } else {
+                        hostStage.delete();
+                    }
+                    writeActiveHostTurnipName(hostDir, hostHashedName);
+                    updatedActive = true;
+
+                    /* Step 2 (Guest): back up existing live file, then atomically install staged guest driver. */
+                    if (guestDst.isFile() || Distro.isSymlink(guestDst)) {
+                        try {
+                            Os.rename(guestDst.getPath(), guestBak.getPath());
+                        } catch (ErrnoException e) {
+                            throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
+                        }
+                        backedUpGuest = true;
+                    }
+                    try {
+                        Os.rename(guestStage.getPath(), guestDst.getPath());
+                    } catch (ErrnoException e) {
+                        throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
+                    }
+                    movedGuestStage = true;
+                    committed = true;
+                } catch (Throwable t) {
+                    if (backedUpGuest) {
+                        try {
+                            if (movedGuestStage) guestDst.delete();
+                            if (guestBak.exists()) Os.rename(guestBak.getPath(), guestDst.getPath());
+                        } catch (Throwable ignored) {}
+                    } else if (movedGuestStage) {
+                        try { guestDst.delete(); } catch (Throwable ignored) {}
+                    }
+                    if (updatedActive) {
+                        try {
+                            if (!prevHostActive.isEmpty()) writeActiveHostTurnipName(hostDir, prevHostActive);
+                            else activeFile.delete();
+                        } catch (Throwable ignored) {}
+                    }
+                    if (movedHostStage && !hostExisted && !hostHashedName.equals(prevHostActive)) {
+                        try { hostDst.delete(); } catch (Throwable ignored) {}
+                    }
+                    if (t instanceof IOException) throw (IOException) t;
+                    if (t instanceof RuntimeException) throw (RuntimeException) t;
+                    if (t instanceof Error) throw (Error) t;
+                    throw new IOException(t.getMessage(), t);
+                }
+
+                /* Both renames succeeded: delete backup & prune stale host .so files. */
+                if (backedUpGuest) guestBak.delete();
+                File[] files = hostDir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f == null) continue;
+                        String fn = f.getName();
+                        if (!fn.equals(hostHashedName) && fn.startsWith("libvulkan_freedreno") && fn.endsWith(".so")) {
+                            f.delete();
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (hostStage.exists()) hostStage.delete();
+            if (guestStage.exists()) guestStage.delete();
+            if (!committed && guestBak.exists() && !guestDst.exists()) {
+                try { Os.rename(guestBak.getPath(), guestDst.getPath()); } catch (Throwable ignored) {}
+            }
+        }
+
+        /* Post-commit finalization (outside HOST_TURNIP_LOCK): single atomic SharedPreferences commit. */
+        SharedPreferences.Editor ed = Distro.prefs(app).edit()
+            .remove(Distro.KEY_HOST_TURNIP_PENDING)
+            .remove(Distro.KEY_HOST_TURNIP_BLOCKED)
+            .remove(Distro.KEY_HOST_TURNIP_ERR);
+        String hostSlotKey = Distro.KEY_TURNIP_META_PREFIX + turnipSlot(true, null);
+        String guestSlotKey = Distro.KEY_TURNIP_META_PREFIX + turnipSlot(false, null);
+        String hostJson = encodeTurnipMetaJson(hostMeta != null ? hostMeta.withSha(hostSha) : null);
+        String guestJson = encodeTurnipMetaJson(guestMeta != null ? guestMeta.withSha(guestSha) : null);
+        if (!hostJson.isEmpty()) ed.putString(hostSlotKey, hostJson);
+        else ed.remove(hostSlotKey);
+        if (!guestJson.isEmpty()) ed.putString(guestSlotKey, guestJson);
+        else ed.remove(guestSlotKey);
+        ed.commit();
+
+        WaylandServer.clearCachedGpuFlags();
+        Distro.syncAllInstalled(app);
+        return new DualInstallResult(hostSha, guestSha, collectStaleGuestTurnipInstances(app));
     }
 
     static void removeHostTurnip(Context ctx) {

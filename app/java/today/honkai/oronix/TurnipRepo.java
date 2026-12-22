@@ -336,36 +336,73 @@ final class TurnipRepo {
         return out;
     }
 
+    private static List<TurnipLogic.CandidateUrl> prioritizeMirror(
+            List<TurnipLogic.CandidateUrl> base, String preferredMirror) {
+        if (preferredMirror == null || base.size() <= 1) return base;
+        List<TurnipLogic.CandidateUrl> out = new ArrayList<>(base.size());
+        for (TurnipLogic.CandidateUrl c : base) {
+            if (preferredMirror.equals(c.mirrorPrefix)) out.add(c);
+        }
+        for (TurnipLogic.CandidateUrl c : base) {
+            if (!preferredMirror.equals(c.mirrorPrefix)) out.add(c);
+        }
+        return out;
+    }
+
+    private static String withStagePrefix(String prefix, String text) {
+        return (prefix == null || prefix.isEmpty()) ? text : (prefix + " · " + text);
+    }
+
     static void downloadAssetZip(Context app, TurnipLogic.TurnipAsset asset, String effProxy,
                                  File dstZip, Distro.CancelToken cancel,
                                  Distro.InstallListener progress) throws Exception {
+        downloadAssetZipWithMirror(app, asset, effProxy, null, dstZip, cancel, 0, 80, 86, "", progress);
+    }
+
+    private static String downloadAssetZipWithMirror(Context app, TurnipLogic.TurnipAsset asset,
+                                                     String effProxy, String preferredMirror,
+                                                     File dstZip, Distro.CancelToken cancel,
+                                                     int pctStart, int pctDownloadEnd, int pctVerify,
+                                                     String stagePrefix,
+                                                     Distro.InstallListener progress) throws Exception {
         if (asset.size > MirrorLogic.TURNIP_MAX_BYTES) {
             throw new IOException(I18n.t(S.turnip_err_too_large));
         }
         Proxy proxy = Distro.parseProxy(effProxy);
-        List<TurnipLogic.CandidateUrl> candidates = Distro.githubCandidateUrls(app, asset.downloadUrl, effProxy);
+        List<TurnipLogic.CandidateUrl> candidates = prioritizeMirror(
+            Distro.githubCandidateUrls(app, asset.downloadUrl, effProxy), preferredMirror);
         IOException lastErr = null;
-        boolean downloaded = false;
+        String winningMirror = null;
+        Distro.CancelToken effCancel = cancel != null ? cancel : new Distro.CancelToken();
         for (TurnipLogic.CandidateUrl cand : candidates) {
             if (cancel != null) cancel.check();
             dstZip.delete();
             if (progress != null) {
-                progress.onStage(I18n.t(cand.isMirrored() ? S.turnip_stage_connect_mirror : S.turnip_stage_connect_gh), 0);
+                progress.onStage(
+                    withStagePrefix(stagePrefix,
+                        I18n.t(cand.isMirrored() ? S.turnip_stage_connect_mirror : S.turnip_stage_connect_gh)),
+                    pctStart);
             }
             int timeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
             final boolean[] tooLarge = { false };
             try {
-                Distro.downloadWithRedirects(app, cand.url, dstZip, proxy, timeout, cancel, (done, total) -> {
+                Distro.downloadWithRedirects(app, cand.url, dstZip, proxy, timeout, effCancel, (done, total) -> {
                     if (done > MirrorLogic.TURNIP_MAX_BYTES) {
                         tooLarge[0] = true;
-                        if (cancel != null) cancel.cancel();
+                        effCancel.cancel();
                         return;
                     }
                     if (progress == null) return;
                     long denom = total > 0 ? total : asset.size;
-                    int pct = denom > 0 ? (int) Math.min(80L, (done * 80L) / denom) : 0;
+                    int span = Math.max(1, pctDownloadEnd - pctStart);
+                    int pct = denom > 0
+                        ? Math.min(pctDownloadEnd, pctStart + (int) ((done * span) / denom))
+                        : pctStart;
+                    if (pct == 0 && done > 0) pct = 1;
                     String sizePart = formatSize(done) + (denom > 0 ? (" / " + formatSize(denom)) : "");
-                    progress.onStage(I18n.t(S.turnip_stage_downloading, asset.name, sizePart), pct);
+                    progress.onStage(
+                        withStagePrefix(stagePrefix, I18n.t(S.turnip_stage_downloading, asset.name, sizePart)),
+                        pct);
                 });
                 if (tooLarge[0] || dstZip.length() > MirrorLogic.TURNIP_MAX_BYTES) {
                     throw new IOException(I18n.t(S.turnip_err_too_large));
@@ -374,7 +411,9 @@ final class TurnipRepo {
                     throw new IOException(I18n.t(S.distro_err_zip_invalid));
                 }
                 if (!asset.sha256.isEmpty()) {
-                    if (progress != null) progress.onStage(I18n.t(S.turnip_stage_sha256), 86);
+                    if (progress != null) {
+                        progress.onStage(withStagePrefix(stagePrefix, I18n.t(S.turnip_stage_sha256)), pctVerify);
+                    }
                     String got = Distro.fileSha256(dstZip);
                     if (!asset.sha256.equals(got)) {
                         throw new IOException(I18n.t(S.turnip_err_sha256));
@@ -383,7 +422,7 @@ final class TurnipRepo {
                 if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
                     TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
                 }
-                downloaded = true;
+                winningMirror = cand.mirrorPrefix;
                 break;
             } catch (Distro.CancelledException ce) {
                 if (tooLarge[0]) throw new IOException(I18n.t(S.turnip_err_too_large));
@@ -396,8 +435,43 @@ final class TurnipRepo {
                 }
             }
         }
-        if (!downloaded) {
+        if (winningMirror == null) {
             throw lastErr != null ? lastErr : new IOException(I18n.t(S.turnip_op_failed));
+        }
+        return winningMirror;
+    }
+
+    static TurnipStore.DualInstallResult downloadAndInstallDual(
+            Context app, TurnipLogic.DualTurnipPair pair, String effProxy,
+            Distro.CancelToken cancel, Distro.InstallListener progress) throws Exception {
+        if (pair == null || pair.hostAsset == null || pair.guestAsset == null) {
+            throw new IOException(I18n.t(S.turnip_op_failed));
+        }
+        long seq = Distro.TMP_SEQ.incrementAndGet();
+        File hostZip = new File(app.getCacheDir(), "turnip-dual-" + seq + "-host.zip");
+        File guestZip = new File(app.getCacheDir(), "turnip-dual-" + seq + "-guest.zip");
+        try {
+            if (cancel != null) cancel.check();
+            String winningMirror = downloadAssetZipWithMirror(
+                app, pair.hostAsset, effProxy, null, hostZip, cancel,
+                0, 34, 36, I18n.t(S.turnip_dual_prefix_host), progress);
+            if (cancel != null) cancel.check();
+            downloadAssetZipWithMirror(
+                app, pair.guestAsset, effProxy, winningMirror, guestZip, cancel,
+                38, 72, 74, I18n.t(S.turnip_dual_prefix_guest), progress);
+            if (cancel != null) cancel.check();
+            if (progress != null) progress.onStage(I18n.t(S.turnip_dual_stage_commit), 76);
+            Distro.TurnipMeta hostMeta = new Distro.TurnipMeta(
+                MirrorLogic.TURNIP_DEFAULT_REPO, pair.tag, pair.hostAsset.name, pair.variant, "", "");
+            Distro.TurnipMeta guestMeta = new Distro.TurnipMeta(
+                MirrorLogic.TURNIP_DEFAULT_REPO, pair.tag, pair.guestAsset.name, pair.variant, "", "");
+            TurnipStore.DualInstallResult res = TurnipStore.commitDualTurnipZips(
+                app, hostZip, hostMeta, guestZip, guestMeta);
+            if (progress != null) progress.onStage(I18n.t(S.turnip_stage_done), 100);
+            return res;
+        } finally {
+            hostZip.delete();
+            guestZip.delete();
         }
     }
 

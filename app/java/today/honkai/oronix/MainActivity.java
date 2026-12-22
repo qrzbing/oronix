@@ -543,10 +543,9 @@ public final class MainActivity extends Activity {
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setGravity(Gravity.CENTER_VERTICAL);
-        boolean openHost = !hasHost;
-        LinearLayout go = UiKit.tonalButton(this, openHost ? I18n.t(S.main_dl_host_driver) : I18n.t(S.main_dl_guest_driver),
+        LinearLayout go = UiKit.tonalButton(this, I18n.t(S.main_turnip_dual_setup_btn),
             R.drawable.ic_download, p.accentSoft, p.accentText, p.accentPressed);
-        go.setOnClickListener(v -> startActivity(TurnipActivity.intent(this, openHost, null)));
+        go.setOnClickListener(v -> startActivity(TurnipActivity.dualSetupIntent(this)));
         btns.addView(go);
         LinearLayout skip = UiKit.tonalButton(this, I18n.t(S.main_not_now), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
         skip.setOnClickListener(v -> {
