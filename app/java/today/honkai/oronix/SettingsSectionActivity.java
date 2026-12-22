@@ -77,6 +77,7 @@ public final class SettingsSectionActivity extends Activity {
     private String cutoutDraft = "";
     private boolean proxyCustomMode;
     private String proxyDraft = "";
+    private String mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_AUTO;
     private String mirrorDraft = "";
     private boolean langCustomMode;
     private String langDraft = "";
@@ -125,7 +126,8 @@ public final class SettingsSectionActivity extends Activity {
         String proxy = Distro.getProxy(this);
         proxyCustomMode = !proxy.isEmpty();
         proxyDraft = proxy;
-        mirrorDraft = Distro.getGithubMirror(this);
+        mirrorModeDraft = Distro.getGithubMirrorMode(this);
+        mirrorDraft = Distro.getGithubCustomMirror(this);
 
         String lang = Distro.getLang(this);
         langCustomMode = !lang.isEmpty() && !"zh_CN.UTF-8".equals(lang)
@@ -541,47 +543,90 @@ public final class SettingsSectionActivity extends Activity {
             page.col.addView(proxyCard, UiKit.lpMatchWrap(this, 10, 0));
         }
 
-        /* GitHub Mirror Prefix */
+        /* GitHub Mirror Mode (Auto / Direct / Custom) */
         page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_net_sec_gh)));
-        LinearLayout mirrorCard = surfaceCard();
-        UiKit.InputField mirrorField = UiKit.inputField(this, p, I18n.t(S.setsec_net_gh_label),
-            I18n.t(S.setsec_net_gh_hint), mirrorDraft, false);
-        mirrorField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        watchDraft(mirrorField, v -> mirrorDraft = v);
-        mirrorCard.addView(mirrorField.root, UiKit.lpMatchWrap(this, 0, 0));
+        String savedCustomMirror = Distro.getGithubCustomMirror(this);
+        boolean isGhAuto = TurnipLogic.GH_MIRROR_MODE_AUTO.equals(mirrorModeDraft);
+        boolean isGhDirect = TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(mirrorModeDraft);
+        boolean isGhCustom = TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorModeDraft);
 
-        LinearLayout mBtns = buttonRow();
-        LinearLayout mSave = UiKit.tonalButton(this, I18n.t(S.common_save), 0, p.accentSoft, p.accentText, p.accentPressed);
-        mSave.setOnClickListener(v -> {
-            String raw = mirrorField.getTrimmed();
-            if (raw.isEmpty()) {
+        LinearLayout ghModeCard = UiKit.groupedCard(this, p);
+        ghModeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_net_gh_auto_title),
+            I18n.t(S.setsec_net_gh_auto_sub), isGhAuto, () -> {
+                if (!isGhAuto || !TurnipLogic.GH_MIRROR_MODE_AUTO.equals(Distro.getGithubMirrorMode(this))) {
+                    mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_AUTO;
+                    Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_AUTO, "");
+                    Toast.makeText(this, I18n.t(S.setsec_net_gh_auto_toast), Toast.LENGTH_SHORT).show();
+                    render();
+                }
+            }));
+        ghModeCard.addView(UiKit.hairline(this, p, 18));
+        ghModeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_net_gh_direct_title),
+            I18n.t(S.setsec_net_gh_direct_sub), isGhDirect, () -> {
+                if (!isGhDirect || !TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(Distro.getGithubMirrorMode(this))) {
+                    mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_DIRECT;
+                    Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_DIRECT, "");
+                    Toast.makeText(this, I18n.t(S.setsec_net_gh_direct_toast), Toast.LENGTH_SHORT).show();
+                    render();
+                }
+            }));
+        ghModeCard.addView(UiKit.hairline(this, p, 18));
+        ghModeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_net_gh_custom_title),
+            (isGhCustom && !savedCustomMirror.isEmpty())
+                ? I18n.t(S.setsec_net_proxy_active, savedCustomMirror)
+                : I18n.t(S.setsec_net_gh_custom_sub),
+            isGhCustom, () -> {
+                if (!isGhCustom) {
+                    mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_CUSTOM;
+                    render();
+                }
+            }));
+        page.col.addView(ghModeCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        if (isGhCustom) {
+            LinearLayout mirrorCard = surfaceCard();
+            UiKit.InputField mirrorField = UiKit.inputField(this, p, I18n.t(S.setsec_net_gh_label),
+                I18n.t(S.setsec_net_gh_hint), mirrorDraft, false);
+            mirrorField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            watchDraft(mirrorField, v -> mirrorDraft = v);
+            mirrorCard.addView(mirrorField.root, UiKit.lpMatchWrap(this, 0, 0));
+
+            LinearLayout mBtns = buttonRow();
+            LinearLayout mSave = UiKit.tonalButton(this, I18n.t(S.common_save), 0, p.accentSoft, p.accentText, p.accentPressed);
+            mSave.setOnClickListener(v -> {
+                String raw = mirrorField.getTrimmed();
+                if (raw.isEmpty()) {
+                    mirrorDraft = "";
+                    mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_DIRECT;
+                    Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_DIRECT, "");
+                    Toast.makeText(this, I18n.t(S.setsec_net_gh_direct_toast), Toast.LENGTH_SHORT).show();
+                    render();
+                    return;
+                }
+                String norm = MirrorLogic.normalizeUrl(raw);
+                if (norm.isEmpty()) {
+                    mirrorField.setError(I18n.t(S.setsec_net_gh_err));
+                    return;
+                }
+                mirrorDraft = norm;
+                mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_CUSTOM;
+                Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_CUSTOM, norm);
+                Toast.makeText(this, I18n.t(S.setsec_net_gh_saved), Toast.LENGTH_SHORT).show();
+                render();
+            });
+            LinearLayout mReset = UiKit.tonalButton(this, I18n.t(S.common_reset_default), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+            mReset.setOnClickListener(v -> {
                 mirrorDraft = "";
-                Distro.setGithubMirror(this, "");
-                Toast.makeText(this, I18n.t(S.setsec_net_gh_direct_toast), Toast.LENGTH_SHORT).show();
-                return;
-            }
-            String norm = MirrorLogic.normalizeUrl(raw);
-            if (norm.isEmpty()) {
-                mirrorField.setError(I18n.t(S.setsec_net_gh_err));
-                return;
-            }
-            mirrorDraft = norm;
-            Distro.setGithubMirror(this, norm);
-            mirrorField.setText(norm);
-            Toast.makeText(this, I18n.t(S.setsec_net_gh_saved), Toast.LENGTH_SHORT).show();
-        });
-        LinearLayout mReset = UiKit.tonalButton(this, I18n.t(S.common_reset_default), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
-        mReset.setOnClickListener(v -> {
-            mirrorDraft = "";
-            Distro.setGithubMirror(this, "");
-            mirrorField.setText("");
-            mirrorField.setError(null);
-            Toast.makeText(this, I18n.t(S.setsec_net_gh_direct_toast), Toast.LENGTH_SHORT).show();
-        });
-        mBtns.addView(mSave);
-        mBtns.addView(mReset, UiKit.lpWrap(this, 8, 0, 0, 0));
-        mirrorCard.addView(mBtns, UiKit.lpMatchWrap(this, 12, 0));
-        page.col.addView(mirrorCard, UiKit.lpMatchWrap(this, 0, 0));
+                mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_AUTO;
+                Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_AUTO, "");
+                Toast.makeText(this, I18n.t(S.setsec_net_gh_auto_toast), Toast.LENGTH_SHORT).show();
+                render();
+            });
+            mBtns.addView(mSave);
+            mBtns.addView(mReset, UiKit.lpWrap(this, 8, 0, 0, 0));
+            mirrorCard.addView(mBtns, UiKit.lpMatchWrap(this, 12, 0));
+            page.col.addView(mirrorCard, UiKit.lpMatchWrap(this, 10, 0));
+        }
 
         page.col.addView(footerNote(I18n.t(S.setsec_net_footer)));
     }

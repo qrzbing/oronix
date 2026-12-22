@@ -32,8 +32,10 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.TreeSet;
@@ -73,6 +75,7 @@ final class Distro {
     static final String KEY_HOST_TURNIP_ERR = "host_turnip_err";
     static final String KEY_TURNIP_META_PREFIX = "turnip_meta_";
     static final String KEY_GITHUB_MIRROR = "github_mirror";
+    static final String KEY_GITHUB_MIRROR_MODE = "github_mirror_mode";
     static final String KEY_STATUS_BAR_MODE = "wayland_status_bar";
     static final String KEY_CUTOUT_MAX_DP = "wayland_cutout_max_dp";
     static final String KEY_IME_MODE = "wayland_ime_mode";
@@ -92,6 +95,7 @@ final class Distro {
     static final String NIX_LD_DIR = RUNTIME_STATE + "/share/nix-ld";
     static final String NIX_LD_LINK = "/run/current-system/sw/share/nix-ld";
     static final String DEFAULT_VK_ICD = OPENGL_DRIVER_LINK + "/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+    static final String DEFAULT_VK_ICD_MARKER = OPENGL_DRIVER_LINK + "/share/vulkan/icd.d/" + TurnipLogic.ORONIX_TURNIP_MARKER_NAME;
     static final String FALLBACK_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
     static final String EGL_MESA_VENDOR = OPENGL_DRIVER_LINK + "/share/glvnd/egl_vendor.d/50_mesa.json";
     static final String DRI_DRIVERS_DIR = OPENGL_DRIVER_LINK + "/lib/dri";
@@ -246,8 +250,44 @@ final class Distro {
     static String getCustomUserAgent(Context ctx) {
         return MirrorLogic.sanitizeHeaderValue(prefs(ctx).getString(KEY_USER_AGENT, ""));
     }
-    static String getGithubMirror(Context ctx) {
+    static String getGithubMirrorMode(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        return TurnipLogic.migrateGithubMirrorMode(
+            sp.contains(KEY_GITHUB_MIRROR_MODE),
+            sp.getString(KEY_GITHUB_MIRROR_MODE, ""),
+            sp.contains(KEY_GITHUB_MIRROR),
+            sp.getString(KEY_GITHUB_MIRROR, null));
+    }
+
+    static String getGithubCustomMirror(Context ctx) {
         return MirrorLogic.normalizeUrl(prefs(ctx).getString(KEY_GITHUB_MIRROR, ""));
+    }
+
+    static String getGithubMirror(Context ctx) {
+        String mode = getGithubMirrorMode(ctx);
+        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mode)) {
+            return getGithubCustomMirror(ctx);
+        }
+        if (TurnipLogic.GH_MIRROR_MODE_AUTO.equals(mode) && I18n.isChinese() && getProxy(ctx).isEmpty()) {
+            return TurnipLogic.firstHealthyPublicMirror(TurnipLogic.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+        }
+        return "";
+    }
+
+    static List<TurnipLogic.CandidateUrl> githubCandidateUrls(Context ctx, String targetUrl, String effectiveProxy) {
+        return TurnipLogic.buildGithubCandidateUrls(
+            targetUrl, getGithubMirrorMode(ctx), getGithubCustomMirror(ctx),
+            I18n.isChinese(), effectiveProxy,
+            TurnipLogic.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+    }
+
+    static String githubMirrorSummaryLabel(Context ctx, String effectiveProxy) {
+        String mode = getGithubMirrorMode(ctx);
+        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mode)) return I18n.t(S.main_net_mirrored);
+        if (TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(mode)) return I18n.t(S.main_net_direct);
+        return TurnipLogic.shouldPreferCnAtomListing(mode, I18n.isChinese(), effectiveProxy)
+            ? I18n.t(S.main_net_auto_mirror)
+            : I18n.t(S.main_net_auto_direct);
     }
     static String getStatusBarMode(Context ctx) {
         return DesktopLogic.normalizeStatusBarMode(prefs(ctx).getString(KEY_STATUS_BAR_MODE, DesktopLogic.STATUS_BAR_LANDSCAPE));
@@ -282,8 +322,31 @@ final class Distro {
     static void setCustomUserAgent(Context ctx, String v) {
         prefs(ctx).edit().putString(KEY_USER_AGENT, MirrorLogic.sanitizeHeaderValue(v)).apply();
     }
+    static void setGithubMirrorConfig(Context ctx, String mode, String customUrl) {
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mode)) {
+            String norm = MirrorLogic.normalizeUrl(customUrl);
+            if (!norm.isEmpty()) {
+                ed.putString(KEY_GITHUB_MIRROR_MODE, TurnipLogic.GH_MIRROR_MODE_CUSTOM)
+                    .putString(KEY_GITHUB_MIRROR, norm);
+            } else {
+                ed.putString(KEY_GITHUB_MIRROR_MODE, TurnipLogic.GH_MIRROR_MODE_DIRECT)
+                    .putString(KEY_GITHUB_MIRROR, "");
+            }
+        } else if (TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(mode)) {
+            ed.putString(KEY_GITHUB_MIRROR_MODE, TurnipLogic.GH_MIRROR_MODE_DIRECT)
+                .putString(KEY_GITHUB_MIRROR, "");
+        } else {
+            ed.putString(KEY_GITHUB_MIRROR_MODE, TurnipLogic.GH_MIRROR_MODE_AUTO);
+        }
+        ed.apply();
+    }
+
     static void setGithubMirror(Context ctx, String v) {
-        prefs(ctx).edit().putString(KEY_GITHUB_MIRROR, MirrorLogic.normalizeUrl(v)).apply();
+        String norm = MirrorLogic.normalizeUrl(v);
+        setGithubMirrorConfig(ctx,
+            norm.isEmpty() ? TurnipLogic.GH_MIRROR_MODE_DIRECT : TurnipLogic.GH_MIRROR_MODE_CUSTOM,
+            norm);
     }
     static void setStatusBarMode(Context ctx, String v) {
         prefs(ctx).edit().putString(KEY_STATUS_BAR_MODE, DesktopLogic.normalizeStatusBarMode(v)).apply();
@@ -635,8 +698,88 @@ final class Distro {
         return new File(new File(ctx.getApplicationContext().getFilesDir(), "turnip"), "libvulkan_freedreno.so");
     }
 
+    private static final String HOST_TURNIP_ACTIVE_FILE = "active-host-turnip.txt";
+    private static final Object HOST_TURNIP_LOCK = new Object();
+
+    static File hostTurnipDir(Context ctx) {
+        return new File(ctx.getApplicationContext().getFilesDir(), "turnip-host");
+    }
+
     static File hostTurnipFile(Context ctx) {
-        return new File(new File(ctx.getApplicationContext().getFilesDir(), "turnip-host"), "libvulkan_freedreno.so");
+        File dir = hostTurnipDir(ctx);
+        synchronized (HOST_TURNIP_LOCK) {
+            String activeName = readTrimmed(new File(dir, HOST_TURNIP_ACTIVE_FILE));
+            if (TurnipLogic.isSafeHostTurnipFileName(activeName)) {
+                File active = new File(dir, activeName);
+                if (active.isFile() && !isSymlink(active)) return active;
+            }
+            File legacy = new File(dir, "libvulkan_freedreno.so");
+            if (legacy.isFile() && !isSymlink(legacy)) {
+                String sha = fileSha256(legacy);
+                String hashedName = TurnipLogic.hostTurnipFileName(sha);
+                if (!hashedName.equals("libvulkan_freedreno.so")) {
+                    File hashed = new File(dir, hashedName);
+                    try {
+                        if (hashed.isFile() && !isSymlink(hashed) && sha.equals(fileSha256(hashed))) {
+                            legacy.delete();
+                        } else {
+                            Os.rename(legacy.getPath(), hashed.getPath());
+                        }
+                        writeActiveHostTurnipName(dir, hashedName);
+                        return hashed;
+                    } catch (Throwable ignored) {}
+                }
+                return legacy;
+            }
+            return legacy;
+        }
+    }
+
+    private static void writeActiveHostTurnipName(File dir, String fileName) throws IOException {
+        File target = new File(dir, HOST_TURNIP_ACTIVE_FILE);
+        File tmp = new File(dir, "." + HOST_TURNIP_ACTIVE_FILE + "." + TMP_SEQ.incrementAndGet() + ".tmp");
+        boolean committed = false;
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write((fileName + "\n").getBytes(StandardCharsets.UTF_8));
+                fos.getFD().sync();
+            }
+            try {
+                Os.rename(tmp.getPath(), target.getPath());
+            } catch (ErrnoException e) {
+                throw new IOException(e.getMessage(), e);
+            }
+            committed = true;
+        } finally {
+            if (!committed) tmp.delete();
+        }
+    }
+
+    private static File commitHostTurnipStaged(Context app, File stage) throws IOException {
+        File dir = hostTurnipDir(app);
+        String sha = fileSha256(stage);
+        if (sha.isEmpty()) throw new IOException(I18n.t(S.distro_err_write_driver, "sha256 failed"));
+        String hashedName = TurnipLogic.hostTurnipFileName(sha);
+        File dst = new File(dir, hashedName);
+        synchronized (HOST_TURNIP_LOCK) {
+            try {
+                Os.rename(stage.getPath(), dst.getPath());
+            } catch (ErrnoException e) {
+                throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
+            }
+            writeActiveHostTurnipName(dir, hashedName);
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f == null) continue;
+                    String fn = f.getName();
+                    if (!fn.equals(hashedName) && fn.startsWith("libvulkan_freedreno") && fn.endsWith(".so")) {
+                        f.delete();
+                    }
+                }
+            }
+            return dst;
+        }
     }
 
     static File instanceTurnipFile(Instance inst) {
@@ -829,7 +972,12 @@ final class Distro {
             throw new IOException(I18n.t(S.distro_err_host_turnip_abi, deviceAbi()));
         }
         if (!host) ensureSharedNix(app);
-        File dst = host ? hostTurnipFile(app) : (instOrNull != null ? instanceTurnipFile(instOrNull) : sharedTurnipFile(app));
+        File dst;
+        if (host) {
+            dst = new File(hostTurnipDir(app), "libvulkan_freedreno.stage." + TMP_SEQ.incrementAndGet() + ".tmp");
+        } else {
+            dst = instOrNull != null ? instanceTurnipFile(instOrNull) : sharedTurnipFile(app);
+        }
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException(I18n.t(S.distro_err_create_dir, parent.getPath()));
@@ -853,55 +1001,80 @@ final class Distro {
         if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         Context app = ctx.getApplicationContext();
         File dst = prepareTurnipDest(app, host, instOrNull);
-        PushbackInputStream pb = new PushbackInputStream(in, 4);
-        byte[] magic = new byte[4];
-        int got = 0;
-        while (got < 4) {
-            int r = pb.read(magic, got, 4 - got);
-            if (r <= 0) break;
-            got += r;
-        }
-        if (got == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
-        pb.unread(magic, 0, got);
-        String label = fallbackLabel != null ? fallbackLabel.trim() : "";
-        if (MirrorLogic.isZipHeader(magic, got)) {
-            File tmpZip = new File(dst.getParentFile(), dst.getName() + ".zip.tmp");
-            try {
-                try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmpZip), 65536)) {
-                    byte[] buf = new byte[65536];
-                    long total = 0;
-                    int n;
-                    while ((n = pb.read(buf)) > 0) {
-                        total += n;
-                        if (total > MirrorLogic.TURNIP_MAX_BYTES) {
-                            throw new IOException(I18n.t(S.distro_err_zip_too_large));
-                        }
-                        out.write(buf, 0, n);
-                    }
-                }
-                String metaName = importTurnipZipFile(tmpZip, dst, host);
-                if (!metaName.isEmpty()) label = metaName;
-            } finally {
-                tmpZip.delete();
+        boolean committed = false;
+        try {
+            PushbackInputStream pb = new PushbackInputStream(in, 4);
+            byte[] magic = new byte[4];
+            int got = 0;
+            while (got < 4) {
+                int r = pb.read(magic, got, 4 - got);
+                if (r <= 0) break;
+                got += r;
             }
-        } else {
-            importTurnipFile(pb, dst, host);
+            if (got == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
+            pb.unread(magic, 0, got);
+            String label = fallbackLabel != null ? fallbackLabel.trim() : "";
+            if (MirrorLogic.isZipHeader(magic, got)) {
+                File tmpZip = new File(dst.getParentFile(), dst.getName() + ".zip.tmp");
+                try {
+                    try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmpZip), 65536)) {
+                        byte[] buf = new byte[65536];
+                        long total = 0;
+                        int n;
+                        while ((n = pb.read(buf)) > 0) {
+                            total += n;
+                            if (total > MirrorLogic.TURNIP_MAX_BYTES) {
+                                throw new IOException(I18n.t(S.distro_err_zip_too_large));
+                            }
+                            out.write(buf, 0, n);
+                        }
+                    }
+                    String metaName = importTurnipZipFile(tmpZip, dst, host);
+                    if (!metaName.isEmpty()) label = metaName;
+                } finally {
+                    tmpZip.delete();
+                }
+            } else {
+                importTurnipFile(pb, dst, host);
+            }
+            File finalDst = host ? commitHostTurnipStaged(app, dst) : dst;
+            committed = true;
+            TurnipMeta meta = label.isEmpty() ? null : new TurnipMeta("", "", "", "", label, "");
+            finalizeTurnipInstall(app, host, instOrNull, finalDst, meta);
+        } finally {
+            if (host && !committed) dst.delete();
         }
-        TurnipMeta meta = label.isEmpty() ? null : new TurnipMeta("", "", "", "", label, "");
-        finalizeTurnipInstall(app, host, instOrNull, dst, meta);
     }
 
     static void importTurnipZip(Context ctx, boolean host, Instance instOrNull,
                                 File zipFile, TurnipMeta meta) throws IOException {
         Context app = ctx.getApplicationContext();
         File dst = prepareTurnipDest(app, host, instOrNull);
-        importTurnipZipFile(zipFile, dst, host);
-        finalizeTurnipInstall(app, host, instOrNull, dst, meta);
+        boolean committed = false;
+        try {
+            importTurnipZipFile(zipFile, dst, host);
+            File finalDst = host ? commitHostTurnipStaged(app, dst) : dst;
+            committed = true;
+            finalizeTurnipInstall(app, host, instOrNull, finalDst, meta);
+        } finally {
+            if (host && !committed) dst.delete();
+        }
     }
 
     static void removeHostTurnip(Context ctx) {
         Context app = ctx.getApplicationContext();
-        hostTurnipFile(app).delete();
+        File dir = hostTurnipDir(app);
+        synchronized (HOST_TURNIP_LOCK) {
+            new File(dir, HOST_TURNIP_ACTIVE_FILE).delete();
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f != null && f.getName().startsWith("libvulkan_freedreno") && f.getName().endsWith(".so")) {
+                        f.delete();
+                    }
+                }
+            }
+        }
         clearTurnipMeta(app, turnipSlot(true, null));
         resetHostTurnipBreaker(app);
     }
@@ -1202,6 +1375,145 @@ final class Distro {
     private static final String FLAKE_TEMPLATE_MARKER = ".template-sha256";
     private static final String FLAKE_APPLIED_MARKER = ".applied-flake-sha256";
     private static final String FLAKE_DISMISSED_MARKER = ".dismissed-template-sha256";
+    private static final String TURNIP_APPLIED_MARKER = ".applied-turnip-sha256";
+
+    static boolean hasBuiltInGuestTurnip(Context ctx, File rootfs) {
+        if (rootfs == null || !rootfs.isDirectory()) return false;
+        if (ctx != null) sharedNixDir(ctx);
+        File icd = AppCatalog.resolveGuestPath(rootfs, DEFAULT_VK_ICD);
+        if (icd == null || !icd.isFile()) return false;
+        File siblingMarker = icd.getParentFile() != null
+            ? new File(icd.getParentFile(), TurnipLogic.ORONIX_TURNIP_MARKER_NAME) : null;
+        File guestMarker = AppCatalog.resolveGuestPath(rootfs, DEFAULT_VK_ICD_MARKER);
+        boolean hasMarker = (siblingMarker != null && siblingMarker.exists())
+            || (guestMarker != null && guestMarker.exists());
+        if (TurnipLogic.isOronixTurnipIcd(hasMarker, icd.getPath(), null)) return true;
+        String json = "";
+        if (icd.length() > 0 && icd.length() <= 8192) {
+            json = readTrimmed(icd);
+        }
+        return TurnipLogic.isOronixTurnipIcd(false, icd.getPath(), json);
+    }
+
+    static TurnipLogic.HostGpuState probeHostGpuState(Context ctx, boolean hasGuestTurnip) {
+        File hostFile = hostTurnipFile(ctx);
+        boolean hasHost = hostFile.isFile() && !isSymlink(hostFile) && hostFile.length() > 0;
+        if (WaylandServer.isRunning()) {
+            if (WaylandServer.isGpuAvailable()) return TurnipLogic.HostGpuState.ACTIVE_DMABUF;
+            if (Build.VERSION.SDK_INT < 29) {
+                return (hasHost || hasGuestTurnip)
+                    ? TurnipLogic.HostGpuState.API_UNSUPPORTED
+                    : TurnipLogic.HostGpuState.MISSING;
+            }
+            if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
+            if (!hostTurnipBlockedError(ctx).isEmpty()) return TurnipLogic.HostGpuState.BLOCKED;
+            return TurnipLogic.HostGpuState.RUNTIME_FAILED;
+        }
+        if (Build.VERSION.SDK_INT < 29 && (hasHost || hasGuestTurnip)) {
+            return TurnipLogic.HostGpuState.API_UNSUPPORTED;
+        }
+        if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
+        if (!hostTurnipBlockedError(ctx).isEmpty()) return TurnipLogic.HostGpuState.BLOCKED;
+        return TurnipLogic.HostGpuState.READY_IDLE;
+    }
+
+    static TurnipLogic.GuestTurnipSource probeGuestTurnipSource(Context ctx, Instance inst) {
+        if (inst == null) return TurnipLogic.GuestTurnipSource.NONE;
+        String custom = (inst.vkIcd != null ? inst.vkIcd : getVkIcd(ctx)).trim();
+        if (!custom.isEmpty()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
+        File instFile = instanceTurnipFile(inst);
+        if (instFile.isFile() && !isSymlink(instFile)) return TurnipLogic.GuestTurnipSource.INSTANCE_OVERRIDE;
+        File sharedFile = sharedTurnipFile(ctx);
+        if (sharedFile.isFile() && !isSymlink(sharedFile)) return TurnipLogic.GuestTurnipSource.SHARED;
+        File rf = inst.rootfsDir();
+        if (rf.isDirectory()) {
+            sharedNixDir(ctx);
+            File fb = AppCatalog.resolveGuestPath(rf, FALLBACK_VK_ICD);
+            if (fb != null && fb.isFile()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
+        }
+        return TurnipLogic.GuestTurnipSource.NONE;
+    }
+
+    static String desiredGuestTurnipSha(Context ctx, Instance inst) {
+        if (inst == null) return "";
+        File instFile = instanceTurnipFile(inst);
+        if (instFile.isFile() && !isSymlink(instFile)) return fileSha256(instFile);
+        File sharedFile = sharedTurnipFile(ctx);
+        if (sharedFile.isFile() && !isSymlink(sharedFile)) return fileSha256(sharedFile);
+        return "";
+    }
+
+    static TurnipLogic.TurnipSyncState checkGuestTurnipSyncState(Context ctx, Instance inst) {
+        if (inst == null) return TurnipLogic.TurnipSyncState.CLEAN;
+        if (probeGuestTurnipSource(ctx, inst) == TurnipLogic.GuestTurnipSource.CUSTOM_ICD) {
+            return TurnipLogic.TurnipSyncState.CLEAN;
+        }
+        File rootfs = inst.rootfsDir();
+        if (!new File(rootfs, "usr/bin/nix").exists()) return TurnipLogic.TurnipSyncState.CLEAN;
+        boolean hasRuntime = hasRuntimeGcRoot(ctx, inst.id);
+        if (!hasRuntime) return TurnipLogic.TurnipSyncState.CLEAN;
+        boolean builtIn = hasBuiltInGuestTurnip(ctx, rootfs);
+        String desired = desiredGuestTurnipSha(ctx, inst);
+        File appliedFile = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1) + "/" + TURNIP_APPLIED_MARKER);
+        String applied = readTrimmed(appliedFile);
+        return TurnipLogic.classifyGuestTurnipSync(desired, applied, builtIn, hasRuntime);
+    }
+
+    static TurnipLogic.GpuState classifyInstanceGpu(Context ctx, Instance inst) {
+        if (inst == null) return TurnipLogic.GpuState.SW_SHM;
+        TurnipLogic.GuestTurnipSource guest = probeGuestTurnipSource(ctx, inst);
+        boolean builtIn = hasBuiltInGuestTurnip(ctx, inst.rootfsDir());
+        TurnipLogic.TurnipSyncState sync = (guest == TurnipLogic.GuestTurnipSource.CUSTOM_ICD)
+            ? TurnipLogic.TurnipSyncState.CLEAN
+            : checkGuestTurnipSyncState(ctx, inst);
+        boolean hasAnyGuest = guest != TurnipLogic.GuestTurnipSource.NONE || builtIn;
+        TurnipLogic.HostGpuState host = probeHostGpuState(ctx, hasAnyGuest);
+        return TurnipLogic.classifyInstanceGpu(host, guest, builtIn, sync.isDirty(), inst.effectiveZink(ctx));
+    }
+
+    static TurnipLogic.GpuState classifyGlobalGpu(Context ctx, List<Instance> instances) {
+        File shared = sharedTurnipFile(ctx);
+        boolean hasShared = shared.isFile() && !isSymlink(shared);
+        boolean hasGlobalCustom = !getVkIcd(ctx).isEmpty();
+        boolean anyReady = false;
+        boolean anyDirty = false;
+        boolean anyInstGuest = false;
+        if (instances != null) {
+            for (Instance inst : instances) {
+                TurnipLogic.GuestTurnipSource src = probeGuestTurnipSource(ctx, inst);
+                boolean builtIn = hasBuiltInGuestTurnip(ctx, inst.rootfsDir());
+                if (src == TurnipLogic.GuestTurnipSource.CUSTOM_ICD) {
+                    anyReady = true;
+                    anyInstGuest = true;
+                } else {
+                    TurnipLogic.TurnipSyncState sync = checkGuestTurnipSyncState(ctx, inst);
+                    if (sync.isDirty()) {
+                        anyDirty = true;
+                        anyInstGuest = true;
+                    } else if (builtIn) {
+                        anyReady = true;
+                        anyInstGuest = true;
+                    } else if (src != TurnipLogic.GuestTurnipSource.NONE) {
+                        anyInstGuest = true;
+                    }
+                }
+            }
+        }
+        TurnipLogic.HostGpuState host = probeHostGpuState(ctx, hasShared || hasGlobalCustom || anyInstGuest);
+        return TurnipLogic.classifyGlobalGpu(host, hasShared, hasGlobalCustom, anyReady, anyDirty, isZinkEnabled(ctx));
+    }
+
+    private static void writeAppliedTurnipMarker(File rootfs) {
+        File flakeDir = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1));
+        File flakeTurnip = new File(flakeDir, "turnip/libvulkan_freedreno.so");
+        String sha = (flakeTurnip.isFile() && !isSymlink(flakeTurnip)) ? fileSha256(flakeTurnip) : "";
+        String norm = TurnipLogic.normalizeTurnipSha(sha);
+        try {
+            flakeDir.mkdirs();
+            writeTextIfChanged(new File(flakeDir, TURNIP_APPLIED_MARKER),
+                (norm.isEmpty() ? TurnipLogic.TURNIP_SHA_NONE : norm) + "\n");
+        } catch (Throwable ignored) {}
+    }
 
     private static String readAssetFlakeShaAndSync(Context ctx, File flakeDir, boolean hasRuntime) {
         byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
@@ -1287,6 +1599,18 @@ final class Distro {
         File srcTurnip = (instTurnip.isFile() && !isSymlink(instTurnip)) ? instTurnip
             : (sharedTurnip.isFile() && !isSymlink(sharedTurnip) ? sharedTurnip : null);
         File flakeTurnip = new File(flakeDir, "turnip/libvulkan_freedreno.so");
+        File appliedTurnip = new File(flakeDir, TURNIP_APPLIED_MARKER);
+        /* Seed legacy instances before modifying flake/turnip so adding/upgrading/removing flags dirty accurately. */
+        if (hasRuntime && !appliedTurnip.exists()) {
+            try {
+                if (!hasBuiltInGuestTurnip(ctx, rootfs)) {
+                    writeTextIfChanged(appliedTurnip, TurnipLogic.TURNIP_SHA_NONE + "\n");
+                } else if (flakeTurnip.isFile() && !isSymlink(flakeTurnip)) {
+                    String prevSha = TurnipLogic.normalizeTurnipSha(fileSha256(flakeTurnip));
+                    if (!prevSha.isEmpty()) writeTextIfChanged(appliedTurnip, prevSha + "\n");
+                }
+            } catch (Throwable ignored) {}
+        }
         if (srcTurnip != null) {
             copyFileIfDiff(srcTurnip, flakeTurnip);
         } else if (flakeTurnip.exists() || isSymlink(flakeTurnip)) {
@@ -1351,7 +1675,22 @@ final class Distro {
             if (!appliedSha.isEmpty()) {
                 writeTextIfChanged(new File(flakeDir, FLAKE_APPLIED_MARKER), appliedSha + "\n");
             }
+            writeAppliedTurnipMarker(inst.rootfsDir());
             syncRuntimeConfig(ctx, inst);
+        }
+    }
+
+    /** Lightweight sync rebuilding ONLY #opengl-driver (add, upgrade, or remove guest Turnip). */
+    static void syncOpenGlDriver(Context ctx, Instance inst, InstallListener listener) throws IOException {
+        synchronized (NIX_LOCK) {
+            ensureSharedNix(ctx);
+            syncRuntimeConfig(ctx, inst);
+            if (listener != null) listener.onStage(I18n.t(S.distro_stage_sync_opengl), 45);
+            runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
+                TurnipLogic.buildOpenGlDriverInstallCmd(safeNixId(inst.id)), listener, 50);
+            writeAppliedTurnipMarker(inst.rootfsDir());
+            syncRuntimeConfig(ctx, inst);
+            if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
         }
     }
 
@@ -2190,17 +2529,47 @@ final class Distro {
         }
     }
 
+    static final class RateLimitException extends IOException {
+        final int httpCode;
+        final long waitSeconds;
+
+        RateLimitException(int httpCode, long waitSeconds, String message) {
+            super(message);
+            this.httpCode = httpCode;
+            this.waitSeconds = waitSeconds;
+        }
+    }
+
+    static final class FetchTextResult {
+        final boolean notModified;
+        final String body;
+        final String etag;
+
+        FetchTextResult(boolean notModified, String body, String etag) {
+            this.notModified = notModified;
+            this.body = body != null ? body : "";
+            this.etag = etag != null ? etag : "";
+        }
+    }
+
     interface DlProgress { void onBytes(long done, long total); }
     interface StreamConsumer { void accept(InputStream in) throws IOException; }
 
     static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
                                                     String accept, CancelToken cancel) throws IOException {
-        return openFollowingRedirects(ctx, urlStr, proxy, accept, null, null, cancel);
+        return openFollowingRedirects(ctx, urlStr, proxy, accept, null, null, 15000, cancel);
     }
 
     static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
                                                     String accept, String ifNoneMatch,
                                                     String ifModifiedSince, CancelToken cancel) throws IOException {
+        return openFollowingRedirects(ctx, urlStr, proxy, accept, ifNoneMatch, ifModifiedSince, 15000, cancel);
+    }
+
+    static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
+                                                    String accept, String ifNoneMatch,
+                                                    String ifModifiedSince, int connectTimeoutMs,
+                                                    CancelToken cancel) throws IOException {
         if (cancel != null) cancel.check();
         String cur = MirrorLogic.normalizeUrl(urlStr);
         if (cur.isEmpty()) throw new IOException(I18n.t(S.distro_err_unsupported_url));
@@ -2209,11 +2578,12 @@ final class Distro {
         String cleanEtag = MirrorLogic.sanitizeHeaderValue(ifNoneMatch);
         String cleanMod = MirrorLogic.sanitizeHeaderValue(ifModifiedSince);
         boolean allow304 = !cleanEtag.isEmpty() || !cleanMod.isEmpty();
+        int connTimeout = connectTimeoutMs > 0 ? connectTimeoutMs : 15000;
         for (int hops = 0; hops < 8; hops++) {
             if (cancel != null) cancel.check();
             URL u = new URL(cur);
             HttpURLConnection conn = (HttpURLConnection) (proxy != null ? u.openConnection(proxy) : u.openConnection());
-            conn.setConnectTimeout(15000);
+            conn.setConnectTimeout(connTimeout);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
@@ -2262,11 +2632,19 @@ final class Distro {
                 return conn;
             }
             if (code != 200) {
-                String rateRem = code == 403 ? conn.getHeaderField("X-RateLimit-Remaining") : null;
+                String rateRem = conn.getHeaderField("X-RateLimit-Remaining");
+                String rateReset = conn.getHeaderField("X-RateLimit-Reset");
+                String retryAfter = conn.getHeaderField("Retry-After");
                 conn.disconnect();
                 if (cancel != null) cancel.conn.compareAndSet(conn, null);
-                if ("0".equals(rateRem)) {
-                    throw new IOException(I18n.t(S.distro_err_github_403));
+                if (TurnipLogic.isRateLimitedResponse(code, rateRem, retryAfter)) {
+                    long waitSec = TurnipLogic.parseRateLimitWaitSeconds(
+                        retryAfter, rateReset, System.currentTimeMillis() / 1000L);
+                    String waitPart = waitSec > 0L
+                        ? I18n.t(S.distro_err_rate_limit_wait, TurnipLogic.formatWaitDuration(waitSec))
+                        : "";
+                    throw new RateLimitException(code, waitSec,
+                        I18n.t(S.distro_err_github_rate_limit, code, waitPart));
                 }
                 if (code == 403) {
                     throw new IOException(I18n.t(S.distro_err_mirror_403, cur));
@@ -2280,7 +2658,13 @@ final class Distro {
 
     static void downloadWithRedirects(Context ctx, String urlStr, File dest, Proxy proxy,
                                       CancelToken cancel, DlProgress cb) throws IOException {
-        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY, cancel);
+        downloadWithRedirects(ctx, urlStr, dest, proxy, 15000, cancel, cb);
+    }
+
+    static void downloadWithRedirects(Context ctx, String urlStr, File dest, Proxy proxy,
+                                      int connectTimeoutMs, CancelToken cancel, DlProgress cb) throws IOException {
+        HttpURLConnection conn = openFollowingRedirects(
+            ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY, null, null, connectTimeoutMs, cancel);
         long total = conn.getContentLengthLong();
         try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
              OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), 65536)) {
@@ -2330,18 +2714,31 @@ final class Distro {
 
     static String fetchSmallText(Context ctx, String urlStr, Proxy proxy, String accept, int maxBytes,
                                  CancelToken cancel) throws IOException {
-        HttpURLConnection conn = openFollowingRedirects(ctx, urlStr, proxy, accept, cancel);
-        try (InputStream in = conn.getInputStream()) {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 1024));
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                if (cancel != null) cancel.check();
-                if (bos.size() + n > maxBytes) throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
-                bos.write(buf, 0, n);
+        return fetchSmallTextConditional(ctx, urlStr, proxy, accept, null, maxBytes, 15000, cancel).body;
+    }
+
+    static FetchTextResult fetchSmallTextConditional(Context ctx, String urlStr, Proxy proxy, String accept,
+                                                     String ifNoneMatch, int maxBytes, int connectTimeoutMs,
+                                                     CancelToken cancel) throws IOException {
+        HttpURLConnection conn = openFollowingRedirects(
+            ctx, urlStr, proxy, accept, ifNoneMatch, null, connectTimeoutMs, cancel);
+        try {
+            if (conn.getResponseCode() == 304) {
+                return new FetchTextResult(true, "", MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag")));
             }
-            if (cancel != null) cancel.check();
-            return bos.toString(StandardCharsets.UTF_8.name());
+            String etag = MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag"));
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 1024));
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (cancel != null) cancel.check();
+                    if (bos.size() + n > maxBytes) throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
+                    bos.write(buf, 0, n);
+                }
+                if (cancel != null) cancel.check();
+                return new FetchTextResult(false, bos.toString(StandardCharsets.UTF_8.name()), etag);
+            }
         } catch (IOException e) {
             if (cancel != null && cancel.isCancelled()) throw new CancelledException();
             throw e;
@@ -2587,14 +2984,55 @@ final class Distro {
         }
     }
 
+    private static final class CachedSha {
+        final long dev;
+        final long ino;
+        final long size;
+        final long mtimeSec;
+        final long lastModMs;
+        final String sha;
+
+        CachedSha(long dev, long ino, long size, long mtimeSec, long lastModMs, String sha) {
+            this.dev = dev;
+            this.ino = ino;
+            this.size = size;
+            this.mtimeSec = mtimeSec;
+            this.lastModMs = lastModMs;
+            this.sha = sha;
+        }
+    }
+
+    private static final Map<String, CachedSha> SHA_CACHE = new HashMap<>();
+
     static String fileSha256(File f) {
-        if (f == null || !f.isFile() || isSymlink(f)) return "";
+        if (f == null) return "";
+        StructStat st;
+        try {
+            st = Os.lstat(f.getPath());
+            if (!OsConstants.S_ISREG(st.st_mode)) return "";
+        } catch (Throwable e) {
+            return "";
+        }
+        String key = f.getPath();
+        long lm = f.lastModified();
+        synchronized (SHA_CACHE) {
+            CachedSha c = SHA_CACHE.get(key);
+            if (c != null && c.dev == st.st_dev && c.ino == st.st_ino
+                    && c.size == st.st_size && c.mtimeSec == st.st_mtime && c.lastModMs == lm) {
+                return c.sha;
+            }
+        }
         try (InputStream in = new BufferedInputStream(new FileInputStream(f), 65536)) {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-            return hexLower(md.digest());
+            String sha = hexLower(md.digest());
+            synchronized (SHA_CACHE) {
+                if (SHA_CACHE.size() > 64) SHA_CACHE.clear();
+                SHA_CACHE.put(key, new CachedSha(st.st_dev, st.st_ino, st.st_size, st.st_mtime, lm, sha));
+            }
+            return sha;
         } catch (Throwable e) {
             return "";
         }

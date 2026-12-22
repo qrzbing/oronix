@@ -1,0 +1,603 @@
+/*
+ * Minimal zero-dependency rootless Wayland server for Oronix.
+ * Shared system headers, compat macros, capacities, enums, and structs.
+ *
+ * shortcut: wl_data_device cancels guest-initiated start_drag (host-to-guest DnD v3 COPY-only
+ * is supported, up to MAX_DND_DROPS in-flight drops); clipboard bridges plain UTF-8 with Android
+ * ClipboardManager (client-to-client supports arbitrary MIME types); wl_subsurface rendering
+ * requires API 29+ ASurfaceControl.
+ */
+#ifndef ORONIX_WL_TYPES_H
+#define ORONIX_WL_TYPES_H
+
+#define _GNU_SOURCE
+#include "wlgpu.h"
+#include <android/log.h>
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <jni.h>
+#include <poll.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef __NR_memfd_create
+#if defined(__aarch64__)
+#define __NR_memfd_create 279
+#elif defined(__x86_64__)
+#define __NR_memfd_create 319
+#endif
+#endif
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#define F_SEAL_SEAL 0x0001
+#define F_SEAL_SHRINK 0x0002
+#define F_SEAL_GROW 0x0004
+#define F_SEAL_WRITE 0x0008
+#endif
+#ifndef MSG_CMSG_CLOEXEC
+#define MSG_CMSG_CLOEXEC 0x40000000
+#endif
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixWL", __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "OronixWL", __VA_ARGS__)
+
+#define MAX_CLIENTS      32
+#define MAX_WINS         64
+#define MAX_POPUPS       32
+#define MAX_OBJS         65536
+#define MAX_SRV_OBJS     128
+#define WL_SERVER_ID_START 0xff000000U
+#define MAX_FDS          128
+#define MAX_PENDING_RELS 128
+#define MAX_IN_BUF       (4 * 1024 * 1024)
+#define MAX_OUT_BUF      (4 * 1024 * 1024)
+#define MAX_MIMES        16
+#define MAX_MIME_LEN     96
+#define MAX_CLIP_BYTES   (1024 * 1024)
+#define MAX_CLIP_WRITES  16
+#define CLIP_FILE_CHUNK  32768
+#define MAX_DND_DROPS    4
+#define MAX_DND_MEM_BYTES (4 * 1024 * 1024)
+#define MAX_TOUCH_PTS    16
+#define MAX_ACT_TOKENS   16
+#define MAX_SUB_DEPTH    32
+#define DMABUF_BASE_Z    1000
+#define WIN_FLAG_UNMAXIMIZED 1
+#define WL_MODAL_LEGACY_UNKNOWN 0
+#define WL_MODAL_EXPLICIT_FALSE 1
+#define WL_MODAL_EXPLICIT_TRUE  2
+
+enum global_name {
+    G_COMPOSITOR = 1,
+    G_SHM        = 2,
+    G_XDG_BASE   = 3,
+    G_SEAT       = 4,
+    G_OUTPUT     = 5,
+    G_DECO_MGR   = 6,
+    G_SUBCOMP    = 7,
+    G_DATA_MGR   = 8,
+    G_DMABUF     = 9,
+    G_FRAC_SCALE = 10,
+    G_VIEWPORTER = 11,
+    G_TEXT_INPUT = 12,
+    G_DATA_CTRL  = 13,
+    G_ACTIVATION = 14,
+    G_TABLET_MGR = 15,
+    G_REL_PTR    = 16,
+    G_PTR_CONSTR = 17,
+    G_XDG_DIALOG = 18,
+    G_PTR_GESTURES = 19,
+};
+
+enum obj_type {
+    OBJ_NONE = 0,
+    OBJ_DISPLAY,
+    OBJ_REGISTRY,
+    OBJ_COMPOSITOR,
+    OBJ_SURFACE,
+    OBJ_REGION,
+    OBJ_SHM,
+    OBJ_SHM_POOL,
+    OBJ_BUFFER,
+    OBJ_XDG_BASE,
+    OBJ_XDG_POS,
+    OBJ_XDG_SURFACE,
+    OBJ_XDG_TOPLEVEL,
+    OBJ_XDG_POPUP,
+    OBJ_XDG_DIALOG_MGR,
+    OBJ_XDG_DIALOG,
+    OBJ_SEAT,
+    OBJ_POINTER,
+    OBJ_KEYBOARD,
+    OBJ_TOUCH,
+    OBJ_OUTPUT,
+    OBJ_DECO_MGR,
+    OBJ_DECO,
+    OBJ_SUBCOMP,
+    OBJ_SUBSURFACE,
+    OBJ_DATA_MGR,
+    OBJ_DATA_DEV,
+    OBJ_DATA_SRC,
+    OBJ_DATA_OFFER,
+    OBJ_DC_OFFER,
+    OBJ_DND_OFFER,
+    OBJ_DMABUF,
+    OBJ_DMABUF_PARAMS,
+    OBJ_FRAC_SCALE_MGR,
+    OBJ_FRAC_SCALE,
+    OBJ_VIEWPORTER,
+    OBJ_VIEWPORT,
+    OBJ_TEXT_INPUT_MGR,
+    OBJ_TEXT_INPUT,
+    OBJ_ACTIVATION,
+    OBJ_ACTIVATION_TOKEN,
+    OBJ_TABLET_MGR,
+    OBJ_TABLET_SEAT,
+    OBJ_TABLET,
+    OBJ_TABLET_TOOL,
+    OBJ_REL_PTR_MGR,
+    OBJ_REL_PTR,
+    OBJ_PTR_CONSTR,
+    OBJ_LOCKED_PTR,
+    OBJ_CONFINED_PTR,
+    OBJ_PTR_GESTURE_MGR,
+    OBJ_PTR_GESTURE_SWIPE,
+    OBJ_PTR_GESTURE_PINCH,
+    OBJ_PTR_GESTURE_HOLD,
+};
+
+struct shm_map {
+    int refs;
+    uint8_t *data;
+    size_t size;
+};
+
+struct shm_pool {
+    int refs;
+    int fd;
+    struct shm_map *map;
+};
+
+struct shm_buf {
+    int refs;
+    int is_dmabuf;
+    struct wlgpu_buf *gpu;
+    struct shm_pool *pool;
+    uint32_t offset;
+    uint32_t w, h, stride;
+    uint32_t format; /* 0 = ARGB8888, 1 = XRGB8888 */
+};
+
+struct dmabuf_params {
+    int fd;
+    uint32_t offset, stride;
+    uint64_t modifier;
+    int bad;
+};
+
+struct wl_region {
+    int empty;
+    int32_t x, y, w, h;
+};
+
+#define PTR_CONSTR_LOCK         1
+#define PTR_CONSTR_CONFINE      2
+#define PTR_LIFETIME_ONESHOT    1
+#define PTR_LIFETIME_PERSISTENT 2
+
+#define PTR_GESTURE_NONE        0
+#define PTR_GESTURE_SWIPE       1
+#define PTR_GESTURE_PINCH       2
+#define PTR_GESTURE_HOLD        3
+
+struct wl_ptr_constraint {
+    uint32_t id;
+    uint32_t surf_id;
+    uint32_t ptr_id;
+    uint8_t kind;
+    uint8_t lifetime;
+    uint8_t active;
+    uint8_t defunct;
+    int has_region;
+    struct wl_region region;
+    int has_pending_region;
+    int p_has_region;
+    struct wl_region p_region;
+    int has_hint;
+    int32_t hint_fx, hint_fy;
+    int has_pending_hint;
+    int32_t p_hint_fx, p_hint_fy;
+};
+
+struct xdg_pos {
+    int32_t w, h;
+    int32_t ax, ay, aw, ah;
+    int32_t ox, oy;
+    uint32_t anchor, gravity, constraint;
+};
+
+struct wl_sub_list {
+    uint32_t *ids;
+    int n, cap;
+};
+
+struct wl_sub {
+    uint32_t id;
+    uint32_t surf_id;
+    uint32_t parent_id;
+    int sync;
+    int32_t p_x, p_y, c_x, c_y;
+    int has_p_pos;
+    int has_cached;
+    int has_cached_buf;
+    struct shm_buf *cached_buf;
+    uint32_t cached_buf_id;
+    uint32_t cached_frame_cb;
+    int has_cached_src;
+    int32_t ch_sx, ch_sy, ch_sw, ch_sh;
+    int has_cached_dst;
+    int32_t ch_dw, ch_dh;
+    int has_cached_scale;
+    int32_t ch_scale;
+    int has_cached_input;
+    int ch_input_empty;
+    int32_t z_order;
+};
+
+struct wl_surf {
+    uint32_t id;
+    int win_idx;   /* -1 if no toplevel */
+    int popup_idx; /* -1 if no popup */
+    struct wl_sub *sub;
+    struct wlgpu_win *sub_layer;
+    int sub_mapped;
+    uint32_t c_bw, c_bh;
+    int has_pending_buf;
+    struct shm_buf *pending_buf;
+    uint32_t pending_buf_id;
+    uint32_t pending_frame_cb;
+    uint32_t committed_frame_cb;
+    uint32_t frac_scale_id;
+    int32_t last_frac_scale;
+    int32_t last_pref_scale;
+    int pref_transform_sent;
+    uint32_t viewport_id;
+    int has_pending_src;
+    int32_t p_sx, p_sy, p_sw, p_sh;
+    int32_t c_sx, c_sy, c_sw, c_sh;
+    int has_pending_dst;
+    int32_t p_dw, p_dh;
+    int32_t c_dw, c_dh;
+    int has_pending_geom;
+    int32_t p_gx, p_gy, p_gw, p_gh;
+    int32_t c_gx, c_gy, c_gw, c_gh;
+    int has_pending_input;
+    int p_input_empty, c_input_empty;
+    int32_t scale;
+    int has_pending_scale;
+    int32_t p_scale;
+    struct wl_sub_list p_stack, c_stack;
+    int stack_dirty;
+    int has_role;
+};
+
+struct touch_pt {
+    int active;
+    int32_t pid;
+    uint32_t surf_id;
+    float ox, oy; /* target surface origin in virtual pixels */
+    int popup_id;
+};
+
+struct wl_win {
+    int in_use;
+    int win_id;
+    int parent_win_id;
+    int client_idx;
+    uint32_t surf_id;
+    uint32_t xdg_surf_id;
+    uint32_t toplevel_id;
+    uint32_t deco_id;
+    uint32_t dialog_id;
+    uint8_t dialog_modal;
+    int mapped;      /* initial commit received, Activity requested */
+    int configured;  /* first xdg_surface.configure sent */
+    int focused;
+    int ptr_locked;           /* active zwp_locked_pointer_v1 targeting this window */
+    int ptr_constrained;      /* active locked or confined pointer constraint targeting this window */
+    int ptr_constr_inhibited; /* host forced escape (Ctrl+Alt+G); blocks auto re-lock until click or refocus */
+    uint32_t saved_ptr_surf;
+    int32_t saved_ptr_fx, saved_ptr_fy;
+    int has_saved_ptr;
+    ANativeWindow *nw;
+    struct wlgpu_win *gpu;
+    uint32_t geom_gen;
+    uint32_t attach_seq;
+    int needs_attach_flush;
+    int needs_resync;
+    struct shm_buf *mb_buf;
+    uint32_t mb_buf_id;
+    int32_t mb_sx, mb_sy, mb_sw, mb_sh;
+    int mb_has_frame_cb;
+    uint32_t mb_ts_ms;
+    int32_t phys_w, phys_h;
+    int32_t disp_w, disp_h;
+    int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
+    int unmaximized;
+    int32_t last_client_w, last_client_h;
+    uint32_t last_dnd_drop_ms;
+    int has_dnd_drop;
+    char title[256];
+    char app_id[128];
+    struct touch_pt touches[MAX_TOUCH_PTS];
+};
+
+struct wl_popup {
+    int in_use;
+    int popup_id;
+    int client_idx;
+    int win_idx;
+    int parent_popup_idx;
+    uint32_t surf_id;
+    uint32_t xdg_surf_id;
+    uint32_t popup_obj_id;
+    int mapped;
+    int done_sent;
+    int grabbed;
+    uint32_t order;
+    int32_t rel_x, rel_y;
+    int32_t abs_x, abs_y;
+    int32_t log_w, log_h;
+    int32_t phys_x, phys_y, phys_w, phys_h;
+    ANativeWindow *nw;
+    struct wlgpu_win *gpu;
+    uint32_t geom_gen;
+    uint32_t attach_seq;
+    int needs_attach_flush;
+    int needs_resync;
+    int has_held;
+    struct shm_buf *held_buf;
+    uint32_t held_buf_id;
+    int32_t held_sx, held_sy, held_sw, held_sh;
+};
+
+struct wl_data_src {
+    char mimes[MAX_MIMES][MAX_MIME_LEN];
+    int nmimes;
+};
+
+struct wl_tablet_tool {
+    uint32_t tool_id;
+    uint32_t tablet_id;
+    uint8_t tool_kind; /* 0=pen, 1=eraser */
+    uint32_t focused_surf;
+    int tip_down;
+    uint32_t btns; /* bit0=BTN_STYLUS, bit1=BTN_STYLUS2 */
+    uint32_t grab_surf;
+    float grab_ox, grab_oy;
+    int grab_popup;
+};
+
+struct srv_obj {
+    uint32_t id;
+    uint8_t type;
+    uint8_t ver;
+    uint32_t gen;
+    int is_host;
+    int src_cidx;
+    uint32_t src_id;
+    struct wl_tablet_tool *tool;
+};
+
+struct wl_sel {
+    int kind; /* 0=none, 1=client, 2=host */
+    uint32_t gen;
+    int src_cidx;
+    uint32_t src_id;
+    char mimes[MAX_MIMES][MAX_MIME_LEN];
+    int nmimes;
+    int sync_started;
+};
+
+struct clip_read {
+    int fd;
+    uint32_t gen;
+    int aborted;
+    uint8_t *buf;
+    size_t len, cap;
+};
+
+struct clip_write {
+    int fd;
+    int src_fd; /* -1 for in-memory writes, >= 0 for streaming from host file */
+    uint8_t *buf;
+    size_t len, off, cap;
+};
+
+struct wl_dnd_hover {
+    int active;
+    int win_idx;
+    int win_id;
+    int client_idx;
+    uint32_t target_surf;
+    uint32_t data_dev_id;
+    uint8_t data_dev_ver;
+    uint32_t offer_id;
+    uint32_t enter_serial;
+    char mimes[MAX_MIMES][MAX_MIME_LEN];
+    int nmimes;
+    int accepted;
+    int rejected;
+    int received_during_hover;
+    char accepted_mime[MAX_MIME_LEN];
+    uint32_t client_dnd_actions;
+    uint32_t selected_action;
+    float ox_px, oy_px;
+    int32_t last_fx, last_fy;
+};
+
+struct wl_dnd_entry {
+    char mime[MAX_MIME_LEN];
+    uint8_t *data;
+    size_t len;
+    char *file_path;
+};
+
+struct wl_dnd_drop {
+    int in_use;
+    int finished;
+    uint32_t gen;
+    uint32_t seq;
+    int client_idx;
+    uint32_t offer_id;
+    struct wl_dnd_entry entries[MAX_MIMES];
+    int nentries;
+};
+
+struct wl_text_input {
+    uint32_t id;
+    uint32_t focused_surf;
+    uint32_t serial;
+    int p_state; /* 0=none, 1=enable, -1=disable */
+    int enabled;
+    int has_p_content;
+    uint32_t p_hint, p_purpose;
+    uint32_t hint, purpose;
+    int has_p_surr;
+    uint8_t *p_surr;
+    size_t p_surr_len;
+    int32_t p_cursor, p_anchor;
+    uint32_t p_cause;
+    int has_p_cur, has_cur;
+    int32_t p_cx, p_cy, p_cw, p_ch;
+    int32_t cx, cy, cw, ch;
+};
+
+struct pending_rel {
+    int fd;
+    int cidx; /* -1 after owning client disconnects; keeps buf ref alive until GPU read finishes */
+    uint32_t buf_id;
+    struct shm_buf *buf;
+};
+
+struct wl_obj {
+    uint8_t type;
+    uint8_t ver;
+    void *ptr;
+    uint32_t aux; /* linked object id */
+};
+
+struct out_fd_entry {
+    size_t pos;
+    int fd;
+};
+
+struct wl_client {
+    int in_use;
+    int fd;
+    int dead;
+    pid_t pid;
+    uint8_t *in_buf;
+    size_t in_len, in_cap;
+    int in_fds[MAX_FDS];
+    int in_nfds;
+
+    uint8_t *out_buf;
+    size_t out_len, out_cap;
+    struct out_fd_entry out_fds[MAX_FDS];
+    int out_nfds;
+
+    struct wl_obj *objs;
+    uint32_t objs_cap;
+    uint32_t objs_hi;
+    struct srv_obj *srv_objs;
+    uint32_t next_srv_id;
+
+    uint32_t focused_kb_surf;
+    uint32_t focused_ptr_surf;
+    int ptr_pos_valid;
+    int32_t ptr_fx, ptr_fy;
+    int ptr_view_valid;
+    float ptr_view_x, ptr_view_y;
+    int ptr_view_win_id;
+    int ptr_view_popup_id;
+    uint32_t mods_depressed;
+    uint32_t mods_locked;
+    uint32_t keys_down[32];
+    int nkeys_down;
+    uint32_t ptr_btns[8];
+    int nptr_btns;
+    uint8_t gesture_kind;
+    uint32_t gesture_surf;
+    uint32_t gesture_fingers;
+    uint32_t last_sel_gen;
+    int sel_sent_focused;
+    int32_t last_output_scale;
+    uint8_t has_xdg_dialog_mgr;
+};
+
+/* Pending callbacks emitted after dropping g_lock */
+enum cb_kind {
+    CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4, CB_APP_ID = 13, CB_ACTIVATE = 14,
+    CB_PARENT = 15, CB_CLIENT_SIZE = 16,
+    CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7, CB_POPUP_RAISE = 12,
+    CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
+    CB_PTR_LOCK = 17,
+    CB_MODAL = 18,
+};
+struct java_cb {
+    enum cb_kind kind;
+    int win_id;
+    int32_t i0, i1, i2, i3, i4;
+    char a[256];
+    char b[128];
+    uint8_t *bytes;
+    size_t blen;
+};
+#define MAX_CBS 128
+
+struct msg_buf {
+    uint8_t b[1024];
+    size_t n;
+};
+
+struct surf_host {
+    struct wl_surf *root;
+    struct wl_win *win;
+    ANativeWindow *nw;
+    int32_t s120;
+    int32_t raw_s120;
+    int win_id;
+    int32_t ox, oy; /* cumulative logical offset from root */
+    int32_t base_z;
+    int mapped;
+};
+
+struct gw_list {
+    struct wlgpu_win *inline_buf[64];
+    struct wlgpu_win **items;
+    int n, cap;
+};
+
+#endif

@@ -243,6 +243,49 @@ public final class DesktopLogicTest {
         check(DesktopLogic.topmostChildWindow(1, new int[]{1, 2, 3}, new int[]{0, 3, 2}, new long[]{1, 2, 3}, 3) == 0,
             "disconnected cycle ignored");
 
+        /* 7b. Selective modal-edge traversal for xdg-dialog-v1 3-state Z-order */
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3}, new int[]{0, 1, 2}, new boolean[]{false, false, true}, new long[]{1, 2, 3}, 3) == 0,
+            "A -> B(non-modal) -> C(modal of B) must NOT lift C when selecting A");
+        check(DesktopLogic.topmostLiftableChildWindow(2,
+                new int[]{1, 2, 3}, new int[]{0, 1, 2}, new boolean[]{false, false, true}, new long[]{1, 2, 3}, 3) == 3,
+            "A -> B(non-modal) -> C(modal of B) DOES lift C when selecting B");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3}, new int[]{0, 1, 2}, new boolean[]{false, true, true}, new long[]{10, 5, 1}, 3) == 3,
+            "A -> B(modal) -> C(modal) lifts through full modal chain to C");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3}, new int[]{0, 1, 2}, new boolean[]{false, true, false}, new long[]{10, 5, 99}, 3) == 2,
+            "A -> B(modal) -> C(non-modal) stops at B");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3, 4, 5}, new int[]{0, 1, 1, 2, 3},
+                new boolean[]{false, false, true, true, true}, new long[]{1, 100, 5, 200, 2}, 5) == 5,
+            "skips higher-seq non-modal sibling B->D and follows modal sibling C->E");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3, 4}, new int[]{0, 1, 1, 3},
+                new boolean[]{false, true, true, false}, new long[]{1, 5, 10, 50}, 4) == 3,
+            "picks higher-seq modal sibling C and stops before non-modal child D");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3}, new int[]{3, 1, 2}, new boolean[]{true, true, true}, new long[]{1, 2, 3}, 3) == 3,
+            "liftable cycle terminates safely");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3}, new int[]{3, 1, 2}, new boolean[]{true, true, false}, new long[]{1, 2, 3}, 3) == 2,
+            "mixed cycle stops before non-liftable edge");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3}, new int[]{0, 3, 2}, new boolean[]{true, true, true}, new long[]{1, 2, 3}, 3) == 0,
+            "disconnected liftable cycle ignored");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2}, new int[]{1, 2}, new boolean[]{true, true}, new long[]{10, 20}, 2) == 0,
+            "self-parent edges ignored");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2}, new int[]{0, 1}, new boolean[]{false, false}, new long[]{1, 2}, 2) == 0,
+            "all non-liftable returns 0");
+        check(DesktopLogic.topmostLiftableChildWindow(1,
+                new int[]{1, 2, 3}, new int[]{0, 1, 2}, null, new long[]{1, 2, 3}, 3) == 3,
+            "null liftable matches topmostChildWindow");
+        check(DesktopLogic.topmostLiftableChildWindow(0,
+                new int[]{1, 2}, new int[]{0, 1}, new boolean[]{true, true}, new long[]{1, 2}, 2) == 0,
+            "non-positive rootId returns 0");
+
         /* 8. US-ASCII to evdev mapping matching MIN_XKB_KEYMAP */
         java.util.HashSet<Integer> seenKeys = new java.util.HashSet<>();
         for (char ch = 0x20; ch <= 0x7E; ch++) {
@@ -942,6 +985,26 @@ public final class DesktopLogicTest {
             "resolves relative Stage-0 /bin/sh -> busybox");
         check("/lib/ld-musl-aarch64.so.1".equals(DesktopLogic.resolveVirtualPath("/usr/bin/ldd", guestLinks::get)),
             "resolves relative Stage-0 /usr/bin/ldd -> musl loader");
+
+        /* 27. Captured touchpad delta normalization */
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(24.0f, 2400.0f, 100.0f) - 0.5f) < 1e-5f,
+            "touchpadCaptureScale prefers positive resolution (12/res)");
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(12.0f, 0.0f, 100.0f) - 1.0f) < 1e-5f,
+            "touchpadCaptureScale 12 units/mm yields 1.0x");
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(0.0f, 2400.0f, DesktopLogic.TOUCHPAD_DEFAULT_WIDTH_MM) - 0.5f) < 1e-5f,
+            "touchpadCaptureScale falls back to range/defaultMm for X (100mm)");
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(0.0f, 1300.0f, DesktopLogic.TOUCHPAD_DEFAULT_HEIGHT_MM) - 0.6f) < 1e-5f,
+            "touchpadCaptureScale falls back to range/defaultMm for Y (65mm)");
+        check(DesktopLogic.touchpadCaptureScale(0.0f, 0.0f, 100.0f) == 1.0f,
+            "touchpadCaptureScale defaults to 1.0f when res and range absent");
+        check(DesktopLogic.touchpadCaptureScale(-5.0f, -10.0f, 100.0f) == 1.0f,
+            "touchpadCaptureScale defaults to 1.0f on negative values");
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(Float.NaN, 1200.0f, 100.0f) - 1.0f) < 1e-5f,
+            "touchpadCaptureScale ignores NaN res and uses range");
+        check(DesktopLogic.touchpadCaptureScale(Float.POSITIVE_INFINITY, Float.NaN, 100.0f) == 1.0f,
+            "touchpadCaptureScale ignores non-finite values");
+        check(DesktopLogic.touchpadCaptureScale(0.0f, 1200.0f, 0.0f) == 1.0f,
+            "touchpadCaptureScale guards zero defaultMm");
 
         System.out.println("DesktopLogicTest: ALL PASSED");
     }

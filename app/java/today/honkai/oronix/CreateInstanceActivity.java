@@ -249,16 +249,15 @@ public final class CreateInstanceActivity extends Activity {
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
         if (!isArm64()) { recommendedTurnip = ""; return; }
-        recommendedTurnip = MirrorLogic.recommendTurnipVariant(
-            TurnipActivity.cachedGpuRenderer(), TurnipActivity.deviceSocModel());
-        if (!allowAsyncProbe || gpuProbeStarted || TurnipActivity.isGpuProbed()
+        recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(GpuDeviceProbe.cachedGpuRenderer());
+        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
             || Distro.sharedTurnipFile(this).isFile()) {
             return;
         }
         gpuProbeStarted = true;
         Thread t = new Thread(() -> {
-            String gpu = TurnipActivity.probeGpuRenderer();
-            String rec = MirrorLogic.recommendTurnipVariant(gpu, TurnipActivity.deviceSocModel());
+            String gpu = GpuDeviceProbe.probeGpuRenderer();
+            String rec = GpuDeviceProbe.recommendForCurrentDevice(gpu);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (!rec.equals(recommendedTurnip)) {

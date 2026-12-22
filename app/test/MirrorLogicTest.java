@@ -372,8 +372,14 @@ public final class MirrorLogicTest {
 
         /* 16. Guest OS release identity, musl loader mapping, runtime tool symlink decisions & legacy flake digest */
         String prevFlakeSha = "e70fa1b31fef6d1f1e8fff3713d914ad0ba5eabc13a5ee0cdcb6050fd59f387e";
+        String preMarkerFlakeSha = "f10201ecd63846840bc39c6994d6cd18db3f1611a86e2fcc791eb0bd8ff831db";
         check(MirrorLogic.isKnownFlakeTemplateSha(prevFlakeSha, ""),
             "recognizes pre-glibc.bin flake template sha");
+        check(MirrorLogic.isKnownFlakeTemplateSha(preMarkerFlakeSha, ""),
+            "recognizes pre-turnip-marker flake template sha");
+        check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, preMarkerFlakeSha, "", true)
+            == MirrorLogic.FLAKE_NEED_REFRESH,
+            "prompts runtime refresh after pre-turnip-marker flake auto-upgrade");
         check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, prevFlakeSha, "", true)
             == MirrorLogic.FLAKE_NEED_REFRESH,
             "prompts runtime refresh after pre-glibc.bin flake auto-upgrade");

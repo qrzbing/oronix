@@ -1,0 +1,855 @@
+package today.honkai.oronix;
+
+import android.content.Context;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.SystemClock;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.SurroundingText;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.Toast;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+/**
+ * Manages zwp_text_input_v3 state, WaylandInputConnection, manual IME toggle button,
+ * hardware-keyboard X11 IME binding, and tap-to-reshow heuristics.
+ */
+final class WaylandImeController {
+    private static final long IME_DISABLE_DEBOUNCE_MS = 150L;
+    private static final long IME_SHOW_VERIFY_MS = 450L;
+    private static final long IME_MANUAL_GRACE_MS = 500L;
+
+    private final class WaylandInputConnection extends BaseInputConnection {
+        private final StringBuilder pendCommit = new StringBuilder();
+        private String composing = "";
+        private int composingCursor = 0;
+        private int batchDepth = 0;
+        private int pendDelBeforeBytes = 0;
+        private int pendDelAfterBytes = 0;
+        private boolean dirty = false;
+        private boolean sentPreedit = false;
+
+        WaylandInputConnection(SurfaceView target) { super(target, false); }
+
+        boolean hasComposing() { return !composing.isEmpty() || sentPreedit; }
+
+        void resetLocal() {
+            composing = ""; composingCursor = 0;
+            pendCommit.setLength(0); pendDelBeforeBytes = 0; pendDelAfterBytes = 0;
+            dirty = false; sentPreedit = false; batchDepth = 0;
+        }
+
+        private void flushNow() {
+            if (!dirty || !imeEnabled || act.winId <= 0) return;
+            dirty = false;
+            String cs = pendCommit.length() > 0 ? pendCommit.toString() : null;
+            byte[] cb = cs != null ? cs.getBytes(StandardCharsets.UTF_8) : null;
+            byte[] pb = !composing.isEmpty() ? composing.getBytes(StandardCharsets.UTF_8) : null;
+            int pcur = (pb != null && composingCursor > 0)
+                ? utf16RangeByteLen(composing, 0, Math.min(composingCursor, composing.length())) : 0;
+            int db = pendDelBeforeBytes, da = pendDelAfterBytes;
+            pendCommit.setLength(0); pendDelBeforeBytes = 0; pendDelAfterBytes = 0;
+            sentPreedit = (pb != null && pb.length > 0);
+            if (cs != null && hasSurr) {
+                int s = Math.min(surrCursor, surrAnchor), e = Math.max(surrCursor, surrAnchor);
+                surrText = surrText.substring(0, s) + cs + surrText.substring(e);
+                surrCursor = surrAnchor = s + cs.length();
+            }
+            WaylandServer.imeUpdate(act.winId, db, da, cb, pb, pcur);
+        }
+
+        private void maybeFlush() {
+            if (batchDepth <= 0) flushNow();
+        }
+
+        @Override
+        public boolean beginBatchEdit() {
+            batchDepth++;
+            return true;
+        }
+
+        @Override
+        public boolean endBatchEdit() {
+            if (batchDepth > 0 && --batchDepth == 0) flushNow();
+            return batchDepth > 0;
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            String s = text != null ? text.toString() : "";
+            composing = s;
+            composingCursor = newCursorPosition > 0 ? s.length() : 0;
+            if (!imeEnabled) return true;
+            dirty = true;
+            maybeFlush();
+            return true;
+        }
+
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            String s = text != null ? text.toString() : "";
+            boolean hadComp = !composing.isEmpty() || sentPreedit;
+            composing = ""; composingCursor = 0;
+            if (!imeEnabled) {
+                sendManualText(s);
+                return true;
+            }
+            if ("\n".equals(s)) {
+                if (hadComp || pendCommit.length() > 0 || pendDelBeforeBytes > 0 || pendDelAfterBytes > 0) {
+                    dirty = true; flushNow();
+                }
+                act.input.sendSyntheticKey(28);
+                return true;
+            }
+            if (s.endsWith("\n") && s.length() > 1) {
+                pendCommit.append(s, 0, s.length() - 1);
+                dirty = true; flushNow();
+                act.input.sendSyntheticKey(28);
+                return true;
+            }
+            if (!s.isEmpty() || hadComp) {
+                pendCommit.append(s);
+                dirty = true;
+                maybeFlush();
+            }
+            return true;
+        }
+
+        @Override
+        public boolean finishComposingText() {
+            if (!imeEnabled) {
+                if (!composing.isEmpty()) {
+                    String s = composing;
+                    composing = ""; composingCursor = 0;
+                    sendManualText(s);
+                }
+                return true;
+            }
+            if (!composing.isEmpty() || sentPreedit) {
+                if (!composing.isEmpty()) pendCommit.append(composing);
+                composing = ""; composingCursor = 0;
+                dirty = true;
+                maybeFlush();
+            }
+            return true;
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+            if (beforeLength <= 0 && afterLength <= 0) return true;
+            if (!hasSurr) {
+                flushNow();
+                for (int i = 0; i < Math.min(beforeLength, 64); i++) act.input.sendSyntheticKey(14);
+                for (int i = 0; i < Math.min(afterLength, 64); i++) act.input.sendSyntheticKey(111);
+                return true;
+            }
+            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            int bStart = Math.max(0, selS - Math.max(0, beforeLength));
+            if (bStart > 0 && Character.isLowSurrogate(surrText.charAt(bStart))) bStart--;
+            int aEnd = Math.min(surrText.length(), selE + Math.max(0, afterLength));
+            if (aEnd < surrText.length() && Character.isLowSurrogate(surrText.charAt(aEnd))) aEnd++;
+            pendDelBeforeBytes += utf16RangeByteLen(surrText, bStart, selS);
+            pendDelAfterBytes += utf16RangeByteLen(surrText, selE, aEnd);
+            surrText = surrText.substring(0, bStart) + surrText.substring(aEnd);
+            surrCursor = surrAnchor = bStart;
+            dirty = true;
+            maybeFlush();
+            return true;
+        }
+
+        @Override
+        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+            if (!hasSurr) return deleteSurroundingText(beforeLength, afterLength);
+            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            int bChars = 0, aChars = 0;
+            for (int i = 0; i < beforeLength && selS - bChars > 0; i++) {
+                bChars += Character.charCount(Character.codePointBefore(surrText, selS - bChars));
+            }
+            for (int i = 0; i < afterLength && selE + aChars < surrText.length(); i++) {
+                aChars += Character.charCount(Character.codePointAt(surrText, selE + aChars));
+            }
+            return deleteSurroundingText(bChars, aChars);
+        }
+
+        @Override
+        public CharSequence getTextBeforeCursor(int n, int flags) {
+            if (!hasSurr || n <= 0) return "";
+            int selS = Math.min(surrCursor, surrAnchor);
+            return surrText.substring(Math.max(0, selS - n), selS);
+        }
+
+        @Override
+        public CharSequence getTextAfterCursor(int n, int flags) {
+            if (!hasSurr || n <= 0) return "";
+            int selE = Math.max(surrCursor, surrAnchor);
+            return surrText.substring(selE, Math.min(surrText.length(), selE + n));
+        }
+
+        @Override
+        public CharSequence getSelectedText(int flags) {
+            if (!hasSurr || surrCursor == surrAnchor) return null;
+            return surrText.substring(Math.min(surrCursor, surrAnchor), Math.max(surrCursor, surrAnchor));
+        }
+
+        @Override
+        public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
+            if (Build.VERSION.SDK_INT < 31 || !hasSurr) return null;
+            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            int start = Math.max(0, selS - Math.max(0, beforeLength));
+            int end = Math.min(surrText.length(), selE + Math.max(0, afterLength));
+            return new SurroundingText(surrText.substring(start, end), selS - start, selE - start, start);
+        }
+
+        @Override
+        public boolean performEditorAction(int editorAction) {
+            batchDepth = 0;
+            flushNow();
+            act.input.sendSyntheticKey(28);
+            return true;
+        }
+
+        @Override
+        public boolean sendKeyEvent(KeyEvent event) {
+            return event != null && (act.dispatchKeyEvent(event) || super.sendKeyEvent(event));
+        }
+
+        @Override
+        public void closeConnection() {
+            if (imeEnabled && (sentPreedit || !composing.isEmpty() || dirty)) {
+                composing = ""; composingCursor = 0; batchDepth = 0; dirty = true; flushNow();
+            } else {
+                resetLocal();
+            }
+            if (activeIc == this) activeIc = null;
+            super.closeConnection();
+        }
+    }
+
+    private final WaylandActivity act;
+    private ImageButton kbdBtn;
+    private WaylandInputConnection activeIc;
+    private boolean imeEnabled = false;
+    private boolean imeManual = false;
+    private boolean imeHwX11 = false;
+    private boolean imeSuppressAuto = false;
+    private boolean manualNonAsciiWarned = false;
+    private boolean imeWantShow = false;
+    private boolean imeWasVisible = false;
+    private boolean imeInputDirty = false;
+    private boolean imeDisablePending = false;
+    private long imeLastManualShowMs = 0L;
+    private int imeHint = 0;
+    private int imePurpose = 0;
+    private boolean hasImeCursor = false;
+    private int imeCurX, imeCurY, imeCurW, imeCurH;
+    private int imeSeq = 0, imeReshowToken = 0;
+    private boolean hasSurr = false;
+    private String surrText = "";
+    private int surrCursor = 0;
+    private int surrAnchor = 0;
+    private int kbdDragSlopSq = 1200;
+    private long longPressTimeoutMs = 400L;
+    private float kbdDownRawX, kbdDownRawY, kbdStartTx, kbdStartTy;
+    private boolean kbdDragging;
+
+    private final Runnable imeDisableTask = this::commitImeDisable;
+    private final Runnable imeShowVerifyTask = this::verifyImeShown;
+
+    WaylandImeController(WaylandActivity act) {
+        this.act = act;
+    }
+
+    void initViewConfiguration(int kbdDragSlopSq, long longPressTimeoutMs) {
+        this.kbdDragSlopSq = kbdDragSlopSq;
+        this.longPressTimeoutMs = longPressTimeoutMs;
+    }
+
+    int getImeSeq() { return imeSeq; }
+
+    boolean isTextEditor() {
+        return imeEnabled || imeManual || imeHwX11;
+    }
+
+    InputConnection createInputConnection(SurfaceView target, EditorInfo outAttrs) {
+        if (!imeEnabled && !imeManual && !imeHwX11) return null;
+        if (!imeEnabled) {
+            /* Manual/hardware fallback (e.g. Xwayland): enable CJK composing when an X11 bridge socket is available. */
+            boolean x11 = !candidateX11Sockets().isEmpty();
+            outAttrs.inputType = x11
+                ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+                : InputType.TYPE_NULL;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_FLAG_NO_ENTER_ACTION
+                | (x11 ? 0 : EditorInfo.IME_FLAG_FORCE_ASCII);
+            activeIc = new WaylandInputConnection(target);
+            return activeIc;
+        }
+        int type = InputType.TYPE_CLASS_TEXT;
+        if (imePurpose == 8 || (imeHint & 0x40) != 0) {
+            type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        } else if (imePurpose == 9) {
+            type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        } else if (imePurpose == 2 || imePurpose == 3) {
+            type = InputType.TYPE_CLASS_NUMBER;
+        } else if (imePurpose == 4) {
+            type = InputType.TYPE_CLASS_PHONE;
+        } else if (imePurpose == 5) {
+            type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI;
+        } else if (imePurpose == 6) {
+            type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
+        } else if (imePurpose == 13) {
+            /* Avoid VISIBLE_PASSWORD: fcitx5/Gboard disable CJK composing on password variants */
+            type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        } else {
+            if ((imeHint & 0x4) != 0) type |= InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+            if ((imeHint & 0x200) != 0) type |= InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+        }
+        outAttrs.inputType = type;
+        int action = (imePurpose == 5) ? EditorInfo.IME_ACTION_GO : EditorInfo.IME_ACTION_NONE;
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI | action;
+        if (hasSurr) {
+            outAttrs.initialSelStart = Math.min(surrCursor, surrAnchor);
+            outAttrs.initialSelEnd = Math.max(surrCursor, surrAnchor);
+        }
+        activeIc = new WaylandInputConnection(target);
+        return activeIc;
+    }
+
+    void commitKeyChars(String s) {
+        if (imeEnabled) WaylandServer.imeUpdate(act.winId, 0, 0, s.getBytes(StandardCharsets.UTF_8), null, 0);
+        else sendManualText(s);
+    }
+
+    void attachManualImeButton(FrameLayout root) {
+        kbdBtn = buildManualImeButton();
+        int sz = act.dp(44);
+        FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(sz, sz, Gravity.BOTTOM | Gravity.END);
+        klp.setMargins(act.dp(12), act.dp(12), act.dp(12), act.dp(72));
+        root.addView(kbdBtn, klp);
+    }
+
+    void onImeInsetsChanged(boolean imeVis) {
+        if (imeVis && act.sv != null) act.sv.removeCallbacks(imeShowVerifyTask);
+        if (imeWasVisible && !imeVis) {
+            imeWantShow = false;
+            if (imeManual && !imeEnabled) {
+                imeManual = false;
+                if (!imeHwX11 && activeIc != null) activeIc.resetLocal();
+                InputMethodManager imm = getImm();
+                if (imm != null && act.sv != null) imm.restartInput(act.sv);
+            }
+        }
+        imeWasVisible = imeVis;
+    }
+
+    void onConfigurationChanged(Configuration newConfig) {
+        syncHwX11Ime(newConfig);
+        if (imeEnabled && imeInputDirty && !imeSuppressAuto && isHardKeyboardActive(newConfig)
+                && act.sv != null && act.sv.getWindowToken() != null) {
+            imeInputDirty = false;
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(act.sv);
+        }
+        syncManualImeButton(newConfig);
+    }
+
+    void onWindowFocusGainedPost() {
+        syncHwX11Ime(act.getResources().getConfiguration());
+        syncManualImeButton();
+        if ((imeEnabled || imeManual) && imeWantShow) showIme();
+    }
+
+    void onPause() {
+        if (act.sv != null) act.sv.removeCallbacks(imeShowVerifyTask);
+        if (imeManual) setManualIme(false);
+    }
+
+    void onDestroy() {
+        cancelPendingImeDisable();
+        if (act.sv != null) act.sv.removeCallbacks(imeShowVerifyTask);
+    }
+
+    private boolean isAutoImeDisabled() {
+        return WaylandServer.isWindowAutoImeDisabled(act.winId);
+    }
+
+    private static int utf8ByteToUtf16(byte[] utf8, int byteOff) {
+        int n = Math.max(0, Math.min(byteOff, utf8.length));
+        while (n > 0 && n < utf8.length && (utf8[n] & 0xC0) == 0x80) n--;
+        return new String(utf8, 0, n, StandardCharsets.UTF_8).length();
+    }
+
+    private static int utf16RangeByteLen(String s, int start, int end) {
+        int a = Math.max(0, Math.min(start, s.length()));
+        int b = Math.max(a, Math.min(end, s.length()));
+        if (a == b) return 0;
+        return s.substring(a, b).getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    private InputMethodManager getImm() {
+        return (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+    }
+
+    private boolean showIme() {
+        if (act.sv == null || (!imeEnabled && !imeManual) || act.isFinishing() || act.isDestroyed()) return false;
+        if (!act.sv.hasFocus()) act.sv.requestFocus();
+        InputMethodManager imm = getImm();
+        if (imm != null && (imeInputDirty || activeIc == null)) {
+            imeInputDirty = false;
+            imm.restartInput(act.sv);
+        }
+        boolean ok = imm != null && imm.showSoftInput(act.sv, 0);
+        if (!ok && Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController wic = act.sv.getWindowInsetsController();
+            if (wic != null) {
+                wic.show(WindowInsets.Type.ime());
+                ok = true;
+            }
+        }
+        if (ok && Build.VERSION.SDK_INT >= 30) {
+            act.sv.removeCallbacks(imeShowVerifyTask);
+            act.sv.postDelayed(imeShowVerifyTask, IME_SHOW_VERIFY_MS);
+        }
+        return ok;
+    }
+
+    private void verifyImeShown() {
+        if (Build.VERSION.SDK_INT < 30 || act.root == null || act.isFinishing() || act.isDestroyed()) return;
+        WindowInsets rw = act.root.getRootWindowInsets();
+        boolean vis = rw != null && rw.isVisible(WindowInsets.Type.ime());
+        imeWasVisible = vis;
+        if (!vis && imeWantShow) {
+            imeWantShow = false;
+            if (imeManual && !imeEnabled) {
+                imeManual = false;
+                if (!imeHwX11 && activeIc != null) activeIc.resetLocal();
+                InputMethodManager imm = getImm();
+                if (imm != null && act.sv != null) imm.restartInput(act.sv);
+            }
+            syncManualImeButton();
+        }
+    }
+
+    private void hideIme() {
+        if (act.sv == null) return;
+        act.sv.removeCallbacks(imeShowVerifyTask);
+        InputMethodManager imm = getImm();
+        if (imm != null && act.sv.getWindowToken() != null) {
+            imm.hideSoftInputFromWindow(act.sv.getWindowToken(), 0);
+        }
+    }
+
+    private ImageButton buildManualImeButton() {
+        ImageButton btn = new ImageButton(act);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0x991C1F26);
+        bg.setStroke(act.dp(1), 0x4DFFFFFF);
+        btn.setBackground(bg);
+        btn.setImageResource(R.drawable.ic_keyboard);
+        btn.setColorFilter(Color.WHITE);
+        btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int pad = act.dp(10);
+        btn.setPadding(pad, pad, pad, pad);
+        btn.setElevation(act.dp(4));
+        btn.setFocusable(false);
+        btn.setFocusableInTouchMode(false);
+        btn.setOnClickListener(v -> onKbdButtonClick());
+        btn.setOnTouchListener((v, ev) -> {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    kbdDownRawX = ev.getRawX();
+                    kbdDownRawY = ev.getRawY();
+                    kbdStartTx = v.getTranslationX();
+                    kbdStartTy = v.getTranslationY();
+                    kbdDragging = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = ev.getRawX() - kbdDownRawX, dy = ev.getRawY() - kbdDownRawY;
+                    if (!kbdDragging && dx * dx + dy * dy > kbdDragSlopSq) kbdDragging = true;
+                    if (kbdDragging) {
+                        v.setTranslationX(kbdStartTx + dx);
+                        v.setTranslationY(kbdStartTy + dy);
+                        clampKbdButton(false);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    if (kbdDragging) clampKbdButton(true);
+                    else v.performClick();
+                    kbdDragging = false;
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    if (kbdDragging) clampKbdButton(true);
+                    kbdDragging = false;
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        return btn;
+    }
+
+    void updateKbdButtonImeMargin(int liftPx) {
+        if (kbdBtn == null || act.root == null) return;
+        ViewGroup.LayoutParams raw = kbdBtn.getLayoutParams();
+        if (!(raw instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+        int baseBottom = act.dp(72);
+        int want = liftPx > 0
+            ? Math.max(baseBottom, Math.max(0, liftPx - act.root.getPaddingBottom()) + act.dp(12))
+            : baseBottom;
+        if (lp.bottomMargin != want) {
+            lp.bottomMargin = want;
+            kbdBtn.setLayoutParams(lp);
+        }
+    }
+
+    void clampKbdButton(boolean snapEdge) {
+        if (act.root == null || kbdBtn == null || kbdBtn.getVisibility() != View.VISIBLE) return;
+        int bw = kbdBtn.getWidth(), bh = kbdBtn.getHeight();
+        int rw = act.root.getWidth(), rh = act.root.getHeight();
+        if (bw <= 0 || bh <= 0 || rw <= 0 || rh <= 0) return;
+        int m = act.dp(12);
+        int leftBound = Math.max(act.root.getPaddingLeft() + m, act.viewport.getGestureInsetLeft() + act.dp(4));
+        int rightBound = rw - Math.max(act.root.getPaddingRight() + m, act.viewport.getGestureInsetRight() + act.dp(4));
+        int padBottom = Math.max(act.root.getPaddingBottom(),
+            act.viewport.isImeOverlay() ? act.viewport.getImeInsetBottom() : 0);
+        float minTx = leftBound - kbdBtn.getLeft();
+        float maxTx = rightBound - kbdBtn.getRight();
+        float minTy = (act.root.getPaddingTop() + m) - kbdBtn.getTop();
+        float maxTy = (rh - padBottom - m) - kbdBtn.getBottom();
+        float tx = maxTx < minTx ? (minTx + maxTx) * 0.5f : Math.max(minTx, Math.min(maxTx, kbdBtn.getTranslationX()));
+        float ty = maxTy < minTy ? (minTy + maxTy) * 0.5f : Math.max(minTy, Math.min(maxTy, kbdBtn.getTranslationY()));
+        if (snapEdge && maxTx > minTx) {
+            tx = (tx - minTx < maxTx - tx) ? minTx : maxTx;
+        }
+        kbdBtn.setTranslationX(tx);
+        kbdBtn.setTranslationY(ty);
+        int l = Math.round(kbdBtn.getLeft() + tx);
+        int t = Math.round(kbdBtn.getTop() + ty);
+        act.viewport.updateGestureExclusionRects(new Rect(l, t, l + bw, t + bh));
+    }
+
+    private static boolean isHardKeyboardActive(Configuration cfg) {
+        return cfg != null
+            && cfg.keyboard != Configuration.KEYBOARD_NOKEYS
+            && cfg.keyboard != Configuration.KEYBOARD_UNDEFINED
+            && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
+    }
+
+    /* shortcut: reuses !hasTextInput && hasX11Socket (matching manual IME); upgrade to per-client Xwayland tagging
+       if a non-text-input Wayland window sharing a session with Xwayland must keep raw keys away from host IMEs. */
+    void syncHwX11Ime(Configuration cfg) {
+        boolean want = DesktopLogic.shouldBindHwX11Ime(
+            act.winId > 0, isHardKeyboardActive(cfg), imeEnabled,
+            WaylandServer.hasTextInput(act.winId), !candidateX11Sockets().isEmpty());
+        boolean changed = want != imeHwX11;
+        imeHwX11 = want;
+        if (want && imeManual) {
+            imeManual = false;
+            imeWantShow = false;
+        }
+        if (changed && !want && !imeEnabled && !imeManual && activeIc != null) {
+            activeIc.resetLocal();
+        }
+        if (act.sv != null && act.sv.getWindowToken() != null && (changed || (want && activeIc == null && act.hasWindowFocus()))) {
+            if (want && !act.sv.hasFocus()) act.sv.requestFocus();
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(act.sv);
+        }
+    }
+
+    void syncManualImeButton() {
+        syncManualImeButton(act.getResources().getConfiguration());
+    }
+
+    void syncManualImeButton(Configuration cfg) {
+        if (kbdBtn == null) return;
+        boolean hwKbd = isHardKeyboardActive(cfg);
+        boolean autoDisabled = isAutoImeDisabled();
+        boolean show = act.winId > 0 && !hwKbd
+            && (autoDisabled || (!imeEnabled && (imeManual || !WaylandServer.hasTextInput(act.winId))));
+        kbdBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) {
+            act.viewport.updateGestureExclusionRects(null);
+            return;
+        }
+        boolean active = imeEnabled ? (imeWasVisible || imeWantShow) : imeManual;
+        GradientDrawable bg = (GradientDrawable) kbdBtn.getBackground();
+        bg.setColor(active ? 0xE62563EB : (autoDisabled ? 0xCC1C1F26 : 0x991C1F26));
+        bg.setStroke(act.dp(1), active ? 0x99FFFFFF : (autoDisabled ? 0x80FFFFFF : 0x4DFFFFFF));
+        kbdBtn.setAlpha(active ? 0.96f : (autoDisabled ? 0.86f : 0.72f));
+        kbdBtn.setContentDescription(I18n.t(active ? S.wayland_ime_hide : S.wayland_ime_show));
+        if (act.root != null) act.root.post(() -> clampKbdButton(false));
+    }
+
+    private void onKbdButtonClick() {
+        if (imeEnabled) {
+            if (imeWasVisible || imeWantShow) {
+                imeWantShow = false;
+                hideIme();
+            } else {
+                imeLastManualShowMs = SystemClock.uptimeMillis();
+                imeWantShow = true;
+                imeInputDirty = true;
+                if (!showIme()) imeWantShow = false;
+            }
+            syncManualImeButton();
+        } else {
+            setManualIme(!imeManual);
+        }
+    }
+
+    private void setManualIme(boolean on) {
+        if (on && (imeEnabled || act.isFinishing() || act.isDestroyed())) return;
+        if (imeManual == on) {
+            if (on) showIme();
+            return;
+        }
+        imeManual = on;
+        imeWantShow = on;
+        if (on) imeLastManualShowMs = SystemClock.uptimeMillis();
+        if (activeIc != null) activeIc.resetLocal();
+        imeInputDirty = false;
+        if (act.sv != null) {
+            act.sv.removeCallbacks(imeShowVerifyTask);
+            if (on && !act.sv.hasFocus()) act.sv.requestFocus();
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(act.sv);
+        }
+        if (on) {
+            if (!showIme()) {
+                imeManual = false;
+                imeWantShow = false;
+            }
+        } else {
+            hideIme();
+        }
+        syncManualImeButton();
+    }
+
+    private List<String> candidateX11Sockets() {
+        String instId = act.winId > 0 ? WaylandServer.instanceIdForWindow(act.winId) : "";
+        return LinuxService.xwaylandSocketPaths(instId);
+    }
+
+    void sendManualText(String s) {
+        if (act.winId <= 0 || s == null || s.isEmpty()) return;
+        boolean hasNonAscii = DesktopLogic.containsNonAscii(s);
+        if (hasNonAscii || X11ImeBridge.isBusy()) {
+            List<String> socks = candidateX11Sockets();
+            if (!socks.isEmpty()) {
+                X11ImeBridge.submit(socks, s, () -> act.runOnUiThread(() -> {
+                    if (!act.isFinishing() && !act.isDestroyed()) sendAsciiManualText(s);
+                }));
+                return;
+            }
+        }
+        sendAsciiManualText(s);
+    }
+
+    private void sendAsciiManualText(String s) {
+        if (act.winId <= 0 || s == null || s.isEmpty()) return;
+        boolean skippedNonAscii = false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '\r' && i + 1 < s.length() && s.charAt(i + 1) == '\n') continue;
+            int code = DesktopLogic.asciiToEvdev(ch);
+            if (code != 0) {
+                act.input.sendSyntheticKey(code & 0xFF, (code & 0x100) != 0);
+            } else if (ch >= 0x20) {
+                skippedNonAscii = true;
+            }
+        }
+        if (skippedNonAscii && !manualNonAsciiWarned) {
+            manualNonAsciiWarned = true;
+            Toast.makeText(act, I18n.t(S.wayland_ime_non_ascii_hint), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void cancelPendingImeDisable() {
+        imeDisablePending = false;
+        if (act.sv != null) act.sv.removeCallbacks(imeDisableTask);
+    }
+
+    private void commitImeDisable() {
+        imeDisablePending = false;
+        if (!imeEnabled) return;
+        boolean wasActive = imeWasVisible || imeWantShow;
+        boolean hadIc = activeIc != null;
+        if (imeWantShow && (SystemClock.uptimeMillis() - imeLastManualShowMs) < IME_MANUAL_GRACE_MS) {
+            imeEnabled = false;
+            imeManual = true;
+            imeSuppressAuto = false;
+            hasImeCursor = false;
+            hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
+            if (activeIc != null) activeIc.resetLocal();
+            imeInputDirty = true;
+            if (act.hasWindowFocus()) showIme();
+            syncManualImeButton();
+            return;
+        }
+        imeEnabled = false;
+        imeManual = false;
+        imeSuppressAuto = false;
+        imeWantShow = false;
+        imeInputDirty = false;
+        hasImeCursor = false;
+        hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
+        if (activeIc != null) activeIc.resetLocal();
+        if (wasActive) hideIme();
+        if (hadIc && act.sv != null) {
+            InputMethodManager imm = getImm();
+            if (imm != null) imm.restartInput(act.sv);
+        }
+        syncHwX11Ime(act.getResources().getConfiguration());
+        syncManualImeButton();
+    }
+
+    void onImeState(int state, int hint, int purpose, boolean suppressAuto) {
+        if (state == 0) {
+            if (!imeEnabled) {
+                cancelPendingImeDisable();
+                return;
+            }
+            imeDisablePending = true;
+            if (act.sv != null) {
+                act.sv.removeCallbacks(imeDisableTask);
+                act.sv.postDelayed(imeDisableTask, IME_DISABLE_DEBOUNCE_MS);
+            } else {
+                commitImeDisable();
+            }
+            return;
+        }
+        boolean fromDebounce = imeDisablePending;
+        cancelPendingImeDisable();
+        boolean wasEnabled = imeEnabled;
+        boolean wasHwX11 = imeHwX11;
+        boolean hwKbd = isHardKeyboardActive(act.getResources().getConfiguration());
+        boolean restart = !wasEnabled || imeManual || wasHwX11 || fromDebounce || state == 2 || imeHint != hint || imePurpose != purpose;
+        boolean autoShow = !isAutoImeDisabled() && !suppressAuto;
+        imeSeq++;
+        imeEnabled = true;
+        imeManual = false;
+        imeHwX11 = false;
+        imeSuppressAuto = suppressAuto;
+        if (autoShow) {
+            imeWantShow = true;
+        } else if (suppressAuto && (imeWasVisible || imeWantShow)) {
+            imeWantShow = false;
+            hideIme();
+        }
+        if (!fromDebounce && !wasEnabled) hasImeCursor = false;
+        imeHint = hint;
+        imePurpose = purpose;
+        hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
+        if (activeIc != null) activeIc.resetLocal();
+        if (restart) {
+            if (act.sv != null && (autoShow || imeWasVisible || imeWantShow || (hwKbd && !suppressAuto))) {
+                imeInputDirty = false;
+                InputMethodManager imm = getImm();
+                if (imm != null) imm.restartInput(act.sv);
+            } else {
+                imeInputDirty = true;
+            }
+        }
+        syncManualImeButton();
+        if (act.hasWindowFocus() && (autoShow || imeWantShow)) showIme();
+    }
+
+    void onImeSurrounding(byte[] utf8, int cursorByte, int anchorByte, int cause) {
+        hasSurr = true;
+        if (imeSuppressAuto && imeEnabled) {
+            imeSuppressAuto = false;
+            if (!isAutoImeDisabled() && act.hasWindowFocus() && !imeWantShow) {
+                imeWantShow = true;
+                showIme();
+                syncManualImeButton();
+            }
+        }
+        if (utf8 != null && utf8.length > 0) {
+            surrText = new String(utf8, StandardCharsets.UTF_8);
+            surrCursor = utf8ByteToUtf16(utf8, cursorByte);
+            surrAnchor = utf8ByteToUtf16(utf8, anchorByte);
+        } else {
+            surrText = "";
+            surrCursor = surrAnchor = 0;
+        }
+        if (cause == 1 && imeEnabled && act.sv != null) {
+            imeSeq++;
+            InputMethodManager imm = getImm();
+            if (imm == null) return;
+            if (activeIc != null && activeIc.hasComposing()) {
+                activeIc.resetLocal();
+                imm.restartInput(act.sv);
+            } else {
+                imm.updateSelection(act.sv, surrCursor, surrAnchor, -1, -1);
+            }
+        }
+    }
+
+    void onImeCursor(int x, int y, int w, int h) {
+        hasImeCursor = true;
+        imeCurX = x; imeCurY = y; imeCurW = w; imeCurH = h;
+    }
+
+    void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
+                                boolean tapMoved, boolean tapWasPopupOpen, int tapDownImeSeq,
+                                MotionEvent ev) {
+        if (popupId != 0 || tapMoved || tapWasPopupOpen || act.sv == null
+            || (ev.getEventTime() - tapDownTime) >= longPressTimeoutMs) {
+            return;
+        }
+        boolean autoDisabled = isAutoImeDisabled();
+        if (!autoDisabled && imeEnabled && !imeDisablePending && !imeSuppressAuto
+            && (imePurpose == 13 || (!hasSurr && !hasImeCursor))) {
+            imeWantShow = true;
+            showIme();
+            syncManualImeButton();
+            return;
+        }
+        if (!autoDisabled && (!imeEnabled || imeSuppressAuto)) return;
+        /* Wait briefly so GUI taps that blur/open popups do not reopen a dismissed IME,
+         * and taps on an unfocused text box can receive enable + cursor_rectangle first. */
+        final float tx = tapDownX, ty = tapDownY;
+        final int seq = tapDownImeSeq, tok = ++imeReshowToken;
+        act.sv.postDelayed(() -> {
+            if (tok != imeReshowToken || !imeEnabled || imeDisablePending || imeSuppressAuto
+                || !act.hasWindowFocus() || act.popups.hasPopups()) return;
+            float d = act.getResources().getDisplayMetrics().density;
+            boolean near = hasImeCursor
+                && DesktopLogic.isTapNearImeCursor(tx, ty, imeCurX, imeCurY, imeCurW, imeCurH, d);
+            if (autoDisabled) {
+                if (near) {
+                    imeWantShow = true;
+                    if (!showIme()) imeWantShow = false;
+                    syncManualImeButton();
+                }
+            } else if (imeSeq != seq || near) {
+                imeWantShow = true;
+                if (!showIme()) imeWantShow = false;
+                syncManualImeButton();
+            }
+        }, 100L);
+    }
+}

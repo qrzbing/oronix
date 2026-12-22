@@ -1,0 +1,322 @@
+package today.honkai.oronix;
+
+import android.content.res.Configuration;
+import android.graphics.Insets;
+import android.graphics.Rect;
+import android.os.Build;
+import android.util.DisplayMetrics;
+import android.view.Choreographer;
+import android.view.Gravity;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import java.util.Collections;
+
+/**
+ * Manages WaylandActivity viewport sizing, surface attachment, window chrome,
+ * display refresh rate, and WindowInsets distribution.
+ */
+final class WaylandViewportController {
+    private final WaylandActivity act;
+    private DesktopLogic.ViewportLayout curViewportLayout;
+    private boolean pendingViewportReattach = false;
+    private int lastAvailW = 0, lastAvailH = 0;
+    private int gestureInsetLeft = 0;
+    private int gestureInsetRight = 0;
+    private int imeInsetBottom = 0;
+
+    private final Runnable viewportReattachTask = this::runViewportReattach;
+    private final Choreographer.FrameCallback viewportReattachFrameCb = this::onViewportReattachFrame;
+
+    WaylandViewportController(WaylandActivity act) {
+        this.act = act;
+    }
+
+    private void onViewportReattachFrame(long frameTimeNanos) {
+        if (pendingViewportReattach && act.sv != null && !act.isFinishing() && !act.isDestroyed()) {
+            act.sv.removeCallbacks(viewportReattachTask);
+            act.sv.post(viewportReattachTask);
+        }
+    }
+
+    int getGestureInsetLeft() { return gestureInsetLeft; }
+    int getGestureInsetRight() { return gestureInsetRight; }
+    int getImeInsetBottom() { return imeInsetBottom; }
+
+    boolean isImeOverlay() {
+        return WaylandServer.isWindowImeOverlay(act, act.winId);
+    }
+
+    void updateGestureExclusionRects(Rect rect) {
+        if (Build.VERSION.SDK_INT >= 29 && act.root != null) {
+            act.root.setSystemGestureExclusionRects(
+                rect != null ? Collections.singletonList(rect) : Collections.emptyList());
+        }
+    }
+
+    void installWindowInsets(FrameLayout root) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                boolean imeOverlay = isImeOverlay();
+                Insets sys = insets.getInsets(WindowInsets.Type.systemBars()
+                    | (imeOverlay ? 0 : WindowInsets.Type.ime()));
+                Insets imeIns = insets.getInsets(WindowInsets.Type.ime());
+                Insets gest = insets.getInsets(WindowInsets.Type.systemGestures());
+                Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
+                int maxCutDp = Distro.getCutoutMaxDp(act);
+                float density = act.getResources().getDisplayMetrics().density;
+                int left = Math.max(sys.left, DesktopLogic.effectiveCutoutInset(cut.left, maxCutDp, density));
+                int top = Math.max(sys.top, DesktopLogic.effectiveCutoutInset(cut.top, maxCutDp, density));
+                int right = Math.max(sys.right, DesktopLogic.effectiveCutoutInset(cut.right, maxCutDp, density));
+                int bottom = Math.max(sys.bottom, DesktopLogic.effectiveCutoutInset(cut.bottom, maxCutDp, density));
+                gestureInsetLeft = gest.left;
+                gestureInsetRight = gest.right;
+                boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
+                imeInsetBottom = imeVis ? imeIns.bottom : 0;
+                act.ime.onImeInsetsChanged(imeVis);
+                v.setPadding(left, top, right, bottom);
+                syncViewportLayout(false);
+                act.ime.updateKbdButtonImeMargin(imeOverlay ? imeInsetBottom : 0);
+                act.ime.syncManualImeButton();
+                return WindowInsets.CONSUMED;
+            });
+        } else {
+            root.setFitsSystemWindows(true);
+        }
+    }
+
+    void onRootLayoutChanged(View v, int l, int t, int r, int b) {
+        int aw = (r - l) - v.getPaddingLeft() - v.getPaddingRight();
+        int ah = (b - t) - v.getPaddingTop() - v.getPaddingBottom();
+        if (aw > 0 && ah > 0 && (aw != lastAvailW || ah != lastAvailH)) {
+            lastAvailW = aw;
+            lastAvailH = ah;
+            syncViewportLayout(false);
+        }
+    }
+
+    void onSurfaceLayoutChanged(int l, int t, int r, int b, int ol, int ot, int or2, int ob) {
+        if (pendingViewportReattach && (r - l) > 0 && (b - t) > 0
+                && (r - l) == (or2 - ol) && (b - t) == (ob - ot)) {
+            pendingViewportReattach = false;
+            Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
+            act.sv.removeCallbacks(viewportReattachTask);
+            act.sv.post(this::reattachSurface);
+        }
+    }
+
+    void applyDisplaySettings(boolean reattachIfUnchanged) {
+        if (act.isFinishing() || act.isDestroyed()) return;
+        applyWindowChrome(act.getResources().getConfiguration(), true);
+        if (act.root != null) act.root.requestApplyInsets();
+        syncViewportLayout(reattachIfUnchanged);
+        act.ime.syncManualImeButton();
+    }
+
+    void onClientSizeChanged(int w, int h) {
+        if (act.isFinishing() || act.isDestroyed() || act.winId <= 0) return;
+        if (DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId)).isClientSize()) {
+            syncViewportLayout(true);
+        }
+    }
+
+    private void runViewportReattach() {
+        if (!pendingViewportReattach || act.isFinishing() || act.isDestroyed() || act.sv == null) return;
+        if (act.sv.isLayoutRequested()) {
+            if (act.sv.isAttachedToWindow()) {
+                Choreographer.getInstance().postFrameCallback(viewportReattachFrameCb);
+            }
+            return;
+        }
+        pendingViewportReattach = false;
+        reattachSurface();
+    }
+
+    void cancelPendingReattach() {
+        pendingViewportReattach = false;
+        Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
+        if (act.sv != null) act.sv.removeCallbacks(viewportReattachTask);
+    }
+
+    void onDestroy() {
+        cancelPendingReattach();
+    }
+
+    private int[] computeAvailableSize() {
+        if (act.root != null) {
+            int w = act.root.getWidth() - act.root.getPaddingLeft() - act.root.getPaddingRight();
+            int h = act.root.getHeight() - act.root.getPaddingTop() - act.root.getPaddingBottom();
+            if (w > 0 && h > 0) return new int[]{ w, h };
+        }
+        DisplayMetrics dm = act.getResources().getDisplayMetrics();
+        return new int[]{ dm.widthPixels, dm.heightPixels };
+    }
+
+    void syncViewportLayout(boolean reattachIfUnchanged) {
+        if (act.sv == null || act.isFinishing() || act.isDestroyed()) return;
+        DesktopLogic.ViewportSpec spec = DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId));
+        int clientW = WaylandServer.windowClientWidth(act.winId);
+        int clientH = WaylandServer.windowClientHeight(act.winId);
+        int[] avail = computeAvailableSize();
+        if (act.root != null && act.root.getWidth() > 0 && act.root.getHeight() > 0) {
+            lastAvailW = avail[0];
+            lastAvailH = avail[1];
+        }
+        DesktopLogic.ViewportLayout vl = DesktopLogic.computeViewportLayout(spec, avail[0], avail[1], clientW, clientH);
+        curViewportLayout = vl;
+
+        int wantW = vl.fillParent ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, vl.viewW);
+        int wantH = vl.fillParent ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, vl.viewH);
+        int wantGravity = vl.fillParent
+            ? Gravity.CENTER
+            : ((isImeOverlay() && imeInsetBottom > 0)
+                ? (Gravity.TOP | Gravity.CENTER_HORIZONTAL)
+                : Gravity.CENTER);
+
+        boolean sizeChanged = applyViewportLayoutParams(act.sv, wantW, wantH, wantGravity);
+        if (act.dropOverlay != null) applyViewportLayoutParams(act.dropOverlay, wantW, wantH, wantGravity);
+
+        Surface s = act.sv.getHolder().getSurface();
+        boolean hasValidSurface = act.winId > 0 && s != null && s.isValid() && act.sv.getWidth() > 0 && act.sv.getHeight() > 0;
+        if ((sizeChanged || pendingViewportReattach) && hasValidSurface) {
+            pendingViewportReattach = true;
+            Choreographer.getInstance().removeFrameCallback(viewportReattachFrameCb);
+            Choreographer.getInstance().postFrameCallback(viewportReattachFrameCb);
+        } else if (reattachIfUnchanged && hasValidSurface) {
+            reattachSurface();
+        }
+    }
+
+    private static boolean applyViewportLayoutParams(View v, int w, int h, int gravity) {
+        ViewGroup.LayoutParams raw = v.getLayoutParams();
+        FrameLayout.LayoutParams lp = (raw instanceof FrameLayout.LayoutParams)
+            ? (FrameLayout.LayoutParams) raw
+            : new FrameLayout.LayoutParams(w, h, gravity);
+        boolean sizeChanged = !(raw instanceof FrameLayout.LayoutParams) || lp.width != w || lp.height != h;
+        boolean gravChanged = !(raw instanceof FrameLayout.LayoutParams) || lp.gravity != gravity;
+        if (sizeChanged || gravChanged) {
+            lp.width = w;
+            lp.height = h;
+            lp.gravity = gravity;
+            v.setLayoutParams(lp);
+        }
+        return sizeChanged;
+    }
+
+    @SuppressWarnings("deprecation")
+    void applyWindowChrome(Configuration cfg, boolean canTouchController) {
+        Window win = act.getWindow();
+        if (win == null) return;
+        boolean landscape = cfg != null && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean hideStatus = DesktopLogic.shouldHideStatusBar(
+            Distro.getStatusBarMode(act), landscape, act.isInMultiWindowMode());
+        if (Build.VERSION.SDK_INT >= 30) {
+            win.setDecorFitsSystemWindows(false);
+            WindowManager.LayoutParams lp = win.getAttributes();
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                win.setAttributes(lp);
+            }
+            if (canTouchController) {
+                WindowInsetsController c = win.getInsetsController();
+                if (c != null) {
+                    c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    if (hideStatus) c.hide(WindowInsets.Type.statusBars());
+                    else c.show(WindowInsets.Type.statusBars());
+                }
+            }
+        } else {
+            int wantSoft = isImeOverlay()
+                ? (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
+                : (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+            if (win.getAttributes().softInputMode != wantSoft) win.setSoftInputMode(wantSoft);
+            /* shortcut: API 26-29 lacks separate WindowInsets.Type.displayCutout; dp threshold toggles SHORT_EDGES vs DEFAULT. */
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams lp = win.getAttributes();
+                int want = Distro.getCutoutMaxDp(act) != 0
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                if (lp.layoutInDisplayCutoutMode != want) {
+                    lp.layoutInDisplayCutoutMode = want;
+                    win.setAttributes(lp);
+                }
+            }
+            if (canTouchController) {
+                int vis = hideStatus
+                    ? (View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+                    : View.SYSTEM_UI_FLAG_VISIBLE;
+                win.getDecorView().setSystemUiVisibility(vis);
+            }
+        }
+    }
+
+    void requestHighRefreshRate() {
+        Window win = act.getWindow();
+        if (win == null) return;
+        float hz = WaylandServer.targetRefreshHz();
+        int modeId = WaylandServer.preferredModeId();
+        WindowManager.LayoutParams lp = win.getAttributes();
+        boolean changed = false;
+        if (modeId > 0 && lp.preferredDisplayModeId != modeId) {
+            lp.preferredDisplayModeId = modeId;
+            changed = true;
+        }
+        if (hz > 0f && Math.abs(lp.preferredRefreshRate - hz) > 0.5f) {
+            lp.preferredRefreshRate = hz;
+            changed = true;
+        }
+        if (changed) win.setAttributes(lp);
+    }
+
+    void onSurfaceChanged(SurfaceHolder holder, int width, int height) {
+        cancelPendingReattach();
+        if (act.winId > 0 && width > 0 && height > 0) {
+            Surface s = holder.getSurface();
+            float hz = WaylandServer.targetRefreshHz();
+            if (s != null && hz > 0f) {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                                   Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+                } else if (Build.VERSION.SDK_INT >= 30) {
+                    s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+                }
+            }
+            if (act.hasWindowFocus()) WaylandServer.syncClipboardFromAndroid(act);
+            attachSurfaceForSize(s, width, height);
+        }
+    }
+
+    void reattachSurface() {
+        Surface s = act.sv != null ? act.sv.getHolder().getSurface() : null;
+        if (act.sv != null) attachSurfaceForSize(s, act.sv.getWidth(), act.sv.getHeight());
+    }
+
+    private void attachSurfaceForSize(Surface s, int width, int height) {
+        if (act.winId <= 0 || s == null || !s.isValid() || width <= 0 || height <= 0) return;
+        DesktopLogic.ViewportSpec spec = DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId));
+        int clientW = WaylandServer.windowClientWidth(act.winId);
+        int clientH = WaylandServer.windowClientHeight(act.winId);
+        int[] avail = computeAvailableSize();
+        curViewportLayout = DesktopLogic.computeViewportLayout(spec, avail[0], avail[1], clientW, clientH);
+        int virtW, virtH;
+        if (spec.isFullscreen()) {
+            virtW = 0;
+            virtH = 0;
+        } else if (spec.mode == DesktopLogic.ViewportSpec.MODE_FIXED && !spec.aspectFit) {
+            virtW = width;
+            virtH = height;
+        } else {
+            virtW = curViewportLayout.virtW;
+            virtH = curViewportLayout.virtH;
+        }
+        float density = act.getResources().getDisplayMetrics().density;
+        WaylandServer.attachSurface(act.winId, s, width, height, virtW, virtH, curViewportLayout.unmaximized, density);
+    }
+}
