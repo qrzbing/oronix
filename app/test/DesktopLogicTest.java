@@ -1191,6 +1191,76 @@ public final class DesktopLogicTest {
         check(negIdOnly.modeId == 0 && Math.abs(negIdOnly.refreshHz - 75f) < 1e-3f,
             "clamps negative current modeId to 0 and uses valid fallback");
 
+        /* 31. Hardware keyboard detection, external IME binding suppression, and soft-IME auto-show policy */
+        check(!DesktopLogic.isHardwareKeyboardActive(false, false, false),
+            "hwKbd: touch-only -> false");
+        check(DesktopLogic.isHardwareKeyboardActive(false, false, true),
+            "hwKbd: USB-C/BT config lag with external alpha keyboard -> true");
+        check(!DesktopLogic.isHardwareKeyboardActive(false, true, false),
+            "hwKbd: NOKEYS without external alpha keyboard -> false");
+        check(DesktopLogic.isHardwareKeyboardActive(false, true, true),
+            "hwKbd: NOKEYS with external alpha keyboard -> true");
+        check(!DesktopLogic.isHardwareKeyboardActive(true, false, false),
+            "hwKbd: folded tablet pogo keyboard without external alpha device -> false");
+        check(DesktopLogic.isHardwareKeyboardActive(true, false, true),
+            "hwKbd: ColorOS hardKeyboardHidden=YES override with external alpha keyboard -> true");
+        check(DesktopLogic.isHardwareKeyboardActive(true, true, false),
+            "hwKbd: standard visible config keyboard -> true");
+        check(DesktopLogic.isHardwareKeyboardActive(true, true, true),
+            "hwKbd: both config and external alpha keyboard active -> true");
+
+        String[] hwModes = { null, "", "   ", "direct", "  DIRECT ", "unknown", "android_ime", "  ANDROID_IME " };
+        for (boolean hw : new boolean[]{ false, true }) {
+            for (boolean ov : new boolean[]{ false, true }) {
+                for (String mode : hwModes) {
+                    check(!DesktopLogic.shouldSuppressAndroidImeBinding(false, hw, mode, ov),
+                        "suppressBind: single-screen always false (hw=" + hw + ", mode=" + mode + ", ov=" + ov + ")");
+                    check(!DesktopLogic.shouldSuppressAndroidImeBinding(true, false, mode, ov),
+                        "suppressBind: external touchpad-only always false (mode=" + mode + ", ov=" + ov + ")");
+                }
+            }
+        }
+        check(DesktopLogic.shouldSuppressAndroidImeBinding(true, true, ExternalDisplayLogic.HW_KBD_DIRECT, false),
+            "suppressBind: external + hwKbd + direct -> true");
+        check(DesktopLogic.shouldSuppressAndroidImeBinding(true, true, "  DIRECT ", false),
+            "suppressBind: external + hwKbd + padded DIRECT -> true");
+        check(DesktopLogic.shouldSuppressAndroidImeBinding(true, true, null, false),
+            "suppressBind: null normalizes to direct -> true");
+        check(DesktopLogic.shouldSuppressAndroidImeBinding(true, true, "", false),
+            "suppressBind: empty normalizes to direct -> true");
+        check(DesktopLogic.shouldSuppressAndroidImeBinding(true, true, "   ", false),
+            "suppressBind: blank normalizes to direct -> true");
+        check(DesktopLogic.shouldSuppressAndroidImeBinding(true, true, "unknown", false),
+            "suppressBind: unknown normalizes to direct -> true");
+        check(!DesktopLogic.shouldSuppressAndroidImeBinding(true, true, ExternalDisplayLogic.HW_KBD_DIRECT, true),
+            "suppressBind: manual override disables suppression in direct mode");
+        check(!DesktopLogic.shouldSuppressAndroidImeBinding(true, true, null, true),
+            "suppressBind: manual override disables suppression even when mode is null");
+        check(!DesktopLogic.shouldSuppressAndroidImeBinding(true, true, ExternalDisplayLogic.HW_KBD_ANDROID_IME, false),
+            "suppressBind: android_ime mode does not suppress binding");
+        check(!DesktopLogic.shouldSuppressAndroidImeBinding(true, true, "  ANDROID_IME ", false),
+            "suppressBind: padded uppercase ANDROID_IME does not suppress binding");
+        check(!DesktopLogic.shouldSuppressAndroidImeBinding(true, true, ExternalDisplayLogic.HW_KBD_ANDROID_IME, true),
+            "suppressBind: android_ime with manual override -> false");
+
+        for (boolean autoDis : new boolean[]{ false, true }) {
+            for (boolean supAuto : new boolean[]{ false, true }) {
+                for (boolean hw : new boolean[]{ false, true }) {
+                    for (boolean supBind : new boolean[]{ false, true }) {
+                        boolean expected = !autoDis && !supAuto && !hw && !supBind;
+                        boolean actual = DesktopLogic.shouldAutoShowSoftIme(autoDis, supAuto, hw, supBind);
+                        check(actual == expected,
+                            "autoShowSoftIme(" + autoDis + "," + supAuto + "," + hw + "," + supBind + ")=" + actual);
+                        if (hw) {
+                            check(!actual, "autoShowSoftIme: hwKbd ALWAYS blocks auto-show");
+                        }
+                    }
+                }
+            }
+        }
+        check(DesktopLogic.shouldAutoShowSoftIme(false, false, false, false),
+            "autoShowSoftIme: touch-only unrestricted field allows auto-show");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 
