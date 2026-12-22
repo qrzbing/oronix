@@ -22,6 +22,7 @@ import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -41,6 +42,7 @@ public final class SettingsSectionActivity extends Activity {
     static final String SECTION_LANG = "lang";
     static final String SECTION_BINDS = "binds";
     static final String SECTION_VK_ICD = "vk_icd";
+    static final String SECTION_HUD = "hud";
     static final String SECTION_STORAGE = "storage";
     static final String SECTION_RELIABILITY = "reliability";
     static final String SECTION_ABOUT = "about";
@@ -222,6 +224,7 @@ public final class SettingsSectionActivity extends Activity {
             case SECTION_LANG: renderLang(); break;
             case SECTION_BINDS: renderBinds(); break;
             case SECTION_VK_ICD: renderVkIcd(); break;
+            case SECTION_HUD: renderHud(); break;
             case SECTION_STORAGE: renderStorage(); break;
             case SECTION_RELIABILITY: ReliabilityUi.renderReliabilitySection(this, p, page, this::render); break;
             case SECTION_ABOUT: renderAbout(); break;
@@ -1077,6 +1080,47 @@ public final class SettingsSectionActivity extends Activity {
         }
 
         page.col.addView(footerNote(I18n.t(S.setsec_vk_footer)));
+    }
+
+    /* ======================== 8b. PERFORMANCE HUD ======================== */
+
+    private void renderHud() {
+        page.setTitle(I18n.t(S.main_set_hud));
+        page.setSubtitle(I18n.t(S.setsec_hud_sub));
+
+        boolean enabled = Distro.isHudEnabled(this);
+        LinearLayout toggleCard = UiKit.groupedCard(this, p);
+        Switch hudSw = new Switch(this);
+        hudSw.setChecked(enabled);
+        hudSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setHudEnabled(this, on);
+            WaylandServer.refreshDisplaySettings();
+            render();
+        });
+        toggleCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_hud_enable_title),
+            I18n.t(S.setsec_hud_enable_sub), hudSw, v -> hudSw.toggle()));
+        page.col.addView(toggleCard, UiKit.lpMatchWrap(this, 6, 0));
+
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_hud_sec_pos)));
+        String curPos = Distro.getHudPosition(this);
+        String[][] opts = {
+            { HudLogic.POS_TOP_END, I18n.t(S.distro_hud_pos_top_end), I18n.t(S.setsec_hud_pos_top_end_sub) },
+            { HudLogic.POS_TOP_START, I18n.t(S.distro_hud_pos_top_start), I18n.t(S.setsec_hud_pos_top_start_sub) }
+        };
+        LinearLayout posCard = UiKit.groupedCard(this, p);
+        for (int i = 0; i < opts.length; i++) {
+            if (i > 0) posCard.addView(UiKit.hairline(this, p, 18));
+            String key = opts[i][0];
+            posCard.addView(UiKit.optionRow(this, p, opts[i][1], opts[i][2], key.equals(curPos), () -> {
+                if (!key.equals(curPos)) {
+                    Distro.setHudPosition(this, key);
+                    WaylandServer.refreshDisplaySettings();
+                    render();
+                }
+            }));
+        }
+        page.col.addView(posCard, UiKit.lpMatchWrap(this, 0, 0));
+        page.col.addView(footerNote(I18n.t(S.setsec_hud_footer)));
     }
 
     /* ======================== 9. STORAGE & CACHE ======================== */

@@ -20,6 +20,9 @@ void wlgpu_wait_idle(void);
 int wlgpu_has_sc(void);
 int wlgpu_available(void);
 int wlgpu_has_ubwc(void);
+#define WLGPU_SYNC_FD_CAP       1
+#define WLGPU_SYNC_EXPORT_OK    2
+#define WLGPU_SYNC_POLL_FALLBK  4
 int wlgpu_has_sync_fd(void);
 const char *wlgpu_last_error(void);
 

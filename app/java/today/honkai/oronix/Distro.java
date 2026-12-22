@@ -1982,4 +1982,30 @@ final class Distro {
             }
         }
     }
+
+    /* PERFORMANCE HUD */
+    static final String KEY_HUD_ENABLED = "wayland_hud_enabled";
+    static final String KEY_HUD_POSITION = "wayland_hud_position";
+
+    static boolean isHudEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_HUD_ENABLED, false);
+    }
+
+    static void setHudEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_HUD_ENABLED, enabled).apply();
+    }
+
+    static String getHudPosition(Context ctx) {
+        return HudLogic.normalizePosition(prefs(ctx).getString(KEY_HUD_POSITION, HudLogic.POS_TOP_END));
+    }
+
+    static void setHudPosition(Context ctx, String pos) {
+        prefs(ctx).edit().putString(KEY_HUD_POSITION, HudLogic.normalizePosition(pos)).apply();
+    }
+
+    static String hudPositionLabel(String pos) {
+        return HudLogic.POS_TOP_START.equals(HudLogic.normalizePosition(pos))
+            ? I18n.t(S.distro_hud_pos_top_start)
+            : I18n.t(S.distro_hud_pos_top_end);
+    }
 }

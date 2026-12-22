@@ -233,6 +233,7 @@ int import_temp_sync_sem(VkSemaphore sem, int fd);
 
 /* wlgpu_present.c */
 void wlgpu_present_reset_sync_cache(void);
+int wlgpu_present_sync_state(void);
 
 #pragma GCC visibility pop
 

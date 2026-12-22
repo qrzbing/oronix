@@ -12,6 +12,10 @@ void wlgpu_present_reset_sync_cache(void) {
     __atomic_store_n(&g_logged_sync_path, 0, __ATOMIC_RELEASE);
 }
 
+int wlgpu_present_sync_state(void) {
+    return __atomic_load_n(&g_export_sync_state, __ATOMIC_ACQUIRE);
+}
+
 static void win_finish_free(struct wlgpu_win *gw) {
     pthread_cond_destroy(&gw->cond);
     pthread_mutex_destroy(&gw->lock);

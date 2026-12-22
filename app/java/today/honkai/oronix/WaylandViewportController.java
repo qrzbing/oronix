@@ -6,6 +6,7 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.view.Choreographer;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -30,6 +31,9 @@ final class WaylandViewportController {
     private int gestureInsetLeft = 0;
     private int gestureInsetRight = 0;
     private int imeInsetBottom = 0;
+    private int rawCutoutLeft = 0;
+    private int rawCutoutTop = 0;
+    private int rawCutoutRight = 0;
 
     private final Runnable viewportReattachTask = this::runViewportReattach;
     private final Choreographer.FrameCallback viewportReattachFrameCb = this::onViewportReattachFrame;
@@ -48,6 +52,9 @@ final class WaylandViewportController {
     int getGestureInsetLeft() { return gestureInsetLeft; }
     int getGestureInsetRight() { return gestureInsetRight; }
     int getImeInsetBottom() { return imeInsetBottom; }
+    int getRawCutoutLeft() { return rawCutoutLeft; }
+    int getRawCutoutTop() { return rawCutoutTop; }
+    int getRawCutoutRight() { return rawCutoutRight; }
 
     boolean isImeOverlay() {
         return WaylandServer.isWindowImeOverlay(act, act.winId);
@@ -69,6 +76,9 @@ final class WaylandViewportController {
                 Insets imeIns = insets.getInsets(WindowInsets.Type.ime());
                 Insets gest = insets.getInsets(WindowInsets.Type.systemGestures());
                 Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
+                rawCutoutLeft = cut.left;
+                rawCutoutTop = cut.top;
+                rawCutoutRight = cut.right;
                 int maxCutDp = Distro.getCutoutMaxDp(act);
                 float density = act.getResources().getDisplayMetrics().density;
                 int left = Math.max(sys.left, DesktopLogic.effectiveCutoutInset(cut.left, maxCutDp, density));
@@ -84,10 +94,22 @@ final class WaylandViewportController {
                 syncViewportLayout(false);
                 act.ime.updateKbdButtonImeMargin(imeOverlay ? imeInsetBottom : 0);
                 act.ime.syncManualImeButton();
+                act.hud.updateInsets();
                 return WindowInsets.CONSUMED;
             });
         } else {
             root.setFitsSystemWindows(true);
+            if (Build.VERSION.SDK_INT >= 28) {
+                root.setOnApplyWindowInsetsListener((v, insets) -> {
+                    DisplayCutout dc = insets.getDisplayCutout();
+                    rawCutoutLeft = dc != null ? dc.getSafeInsetLeft() : 0;
+                    rawCutoutTop = dc != null ? dc.getSafeInsetTop() : 0;
+                    rawCutoutRight = dc != null ? dc.getSafeInsetRight() : 0;
+                    WindowInsets out = v.onApplyWindowInsets(insets);
+                    act.hud.updateInsets();
+                    return out;
+                });
+            }
         }
     }
 

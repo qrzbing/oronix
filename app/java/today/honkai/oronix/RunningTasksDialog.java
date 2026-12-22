@@ -471,12 +471,14 @@ final class RunningTasksDialog {
         boolean canForceKill = DesktopLogic.canForceKillWindow(
             w.isX11, w.clientPid, linkedToken, selfPid, protectedPids);
 
+        boolean hudOn = Distro.isHudEnabled(act);
         PopupMenu pm = new PopupMenu(act, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_menu_front));
         pm.getMenu().add(0, 5, 1, I18n.t(S.tasks_menu_window_size));
-        pm.getMenu().add(0, 2, 2, I18n.t(S.tasks_close_win));
-        if (canForceKill) pm.getMenu().add(0, 3, 3, I18n.t(S.tasks_menu_force_kill));
-        pm.getMenu().add(0, 4, 4, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 6, 2, I18n.t(hudOn ? S.tasks_menu_hud_hide : S.tasks_menu_hud_show));
+        pm.getMenu().add(0, 2, 3, I18n.t(S.tasks_close_win));
+        if (canForceKill) pm.getMenu().add(0, 3, 4, I18n.t(S.tasks_menu_force_kill));
+        pm.getMenu().add(0, 4, 5, I18n.t(S.tasks_menu_logs));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) {
@@ -486,6 +488,9 @@ final class RunningTasksDialog {
                 }
             } else if (id == 5) {
                 showWindowSizeDialog(act, dialog, w);
+            } else if (id == 6) {
+                Distro.setHudEnabled(act, !Distro.isHudEnabled(act));
+                WaylandServer.refreshDisplaySettings();
             } else if (id == 2) {
                 WaylandServer.requestClose(w.winId);
             } else if (id == 3) {
