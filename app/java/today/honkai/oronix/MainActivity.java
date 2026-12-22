@@ -836,13 +836,12 @@ public final class MainActivity extends Activity {
             battIgnored ? I18n.t(S.rel_set_battery_on) : I18n.t(S.rel_set_battery_off),
             valueChevron(battIgnored ? I18n.t(S.rel_battery_unrestricted) : I18n.t(S.rel_battery_optimized)),
             v -> openBatterySettings()));
-        if (Build.VERSION.SDK_INT >= 31) {
-            svcCard.addView(UiKit.hairline(this, p, 18));
-            svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_phantom),
-                I18n.t(S.main_set_phantom_sub),
-                valueChevron(ReliabilityUi.phantomShortStatusLabel(this)),
-                v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_RELIABILITY))));
-        }
+        svcCard.addView(UiKit.hairline(this, p, 18));
+        svcCard.addView(UiKit.settingsRow(this, p,
+            I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom : S.rel_page_title),
+            I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom_sub : S.rel_page_sub),
+            valueChevron(ReliabilityUi.phantomShortStatusLabel(this)),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_RELIABILITY))));
         col.addView(svcCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 7. About */

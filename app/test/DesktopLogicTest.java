@@ -84,6 +84,7 @@ public final class DesktopLogicTest {
         check(vsScript.contains("--ozone-platform=wayland"), "electron wayland");
         check(vsScript.contains("--wayland-text-input-version=3"), "electron text-input v3");
         check(vsScript.contains("--use-gl=angle --use-angle=vulkan"), "electron angle vulkan");
+        check(vsScript.contains("${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}"), "electron checks both VK_DRIVER_FILES and VK_ICD_FILENAMES");
         check(!vsScript.contains("ORONIX_EGL_HIDE_SW_DEVICE"), "electron keeps EGLDevice for ANGLE");
         String vsSw = DesktopLogic.buildLaunchScript(
             "/usr/bin/code", "code", "Code", "code.desktop", "", true, true, true, "--disable-gpu", "");
@@ -146,8 +147,9 @@ public final class DesktopLogicTest {
             "paseo keeps only --no-sandbox on argv: " + paseoExec);
         check(paseoScript.contains("export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$ORONIX_PASEO_FLAGS}\"")
             && paseoScript.contains("--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3")
-            && paseoScript.contains("--use-gl=angle --use-angle=vulkan"),
-            "paseo exports Wayland/IME/ANGLE flags via PASEO_ELECTRON_FLAGS");
+            && paseoScript.contains("--use-gl=angle --use-angle=vulkan")
+            && paseoScript.contains("${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}"),
+            "paseo exports Wayland/IME/ANGLE flags via PASEO_ELECTRON_FLAGS and checks both VK env vars");
         String paseoNoSb = DesktopLogic.buildLaunchScript(
             "paseo", "paseo", "Paseo", "Paseo.desktop", DesktopLogic.RECIPE_ELECTRON, "", false, true, false, "", "");
         check("paseo".equals(DesktopLogic.extractExecLine(paseoNoSb, "")),
@@ -171,17 +173,20 @@ public final class DesktopLogicTest {
         check(zedUser.contains("QT_QPA_PLATFORM=\"${QT_QPA_PLATFORM:-wayland;xcb}\""), "qt wayland;xcb fallback");
         check(!zedUser.contains("unset MESA_LOADER_DRIVER_OVERRIDE"), "wayland app keeps zink");
 
-        /* 4c. Pure X11 recipe (WPS) and explicit X11 extraEnv strip Zink/libzinkkopper.so before extraEnv */
+        /* 4c. Pure X11 recipe (WPS) and explicit X11 extraEnv unset Zink while keeping LD_PRELOAD intact (Fix A) */
         check(DesktopLogic.matchRecipe("wps", "wpsoffice", "wps-office-prometheus.desktop") == DesktopLogic.RECIPE_X11, "wps recipe");
         check(DesktopLogic.matchRecipe("et", "et", "wps-office-et.desktop") == DesktopLogic.RECIPE_X11, "et recipe");
         String wpsScript = DesktopLogic.buildLaunchScript(
             "/usr/bin/wps", "wps", "wpsoffice", "wps-office-prometheus.desktop", "", true, true, true, "", "");
         check(wpsScript.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"), "wps unsets zink");
-        check(wpsScript.contains(DesktopLogic.ZINK_SHIM_GUEST), "wps strips zink shim");
+        check(!wpsScript.contains("LD_PRELOAD") && !wpsScript.contains(DesktopLogic.ZINK_SHIM_GUEST),
+            "Fix A: wps keeps LD_PRELOAD intact for KGSL VK_KHR_display filter");
         String x11Override = DesktopLogic.buildLaunchScript(
             "/usr/bin/ristretto", "ristretto", "Ristretto", "org.xfce.ristretto.desktop",
             "", true, true, true, "", "GDK_BACKEND=x11\nMESA_LOADER_DRIVER_OVERRIDE=llvmpipe\n");
         check(x11Override.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"), "forced x11 unsets zink");
+        check(!x11Override.contains("LD_PRELOAD") && !x11Override.contains(DesktopLogic.ZINK_SHIM_GUEST),
+            "Fix A: forced x11 keeps LD_PRELOAD intact");
         check(x11Override.indexOf("unset MESA_LOADER_DRIVER_OVERRIDE") < x11Override.indexOf("export MESA_LOADER_DRIVER_OVERRIDE='llvmpipe'"),
             "extraEnv overrides zink unset");
 
@@ -1005,6 +1010,99 @@ public final class DesktopLogicTest {
             "touchpadCaptureScale ignores non-finite values");
         check(DesktopLogic.touchpadCaptureScale(0.0f, 1200.0f, 0.0f) == 1.0f,
             "touchpadCaptureScale guards zero defaultMm");
+
+        /* 28. GPU environment parity builders (profile.d, sshd_config.d, /etc/environment) */
+        String sampleIcd = "/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+        check(DesktopLogic.buildGpuProfile("", true, true, true).isEmpty()
+            && DesktopLogic.buildGpuProfile(null, true, true, true).isEmpty(), "empty icd -> empty gpu profile");
+        String gpFull = DesktopLogic.buildGpuProfile(sampleIcd, true, true, true);
+        check(gpFull.contains("export VK_DRIVER_FILES='" + sampleIcd + "'\n")
+            && gpFull.contains("export VK_ICD_FILENAMES='" + sampleIcd + "'\n")
+            && gpFull.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
+            && gpFull.contains("LIBGL_DRIVERS_PATH")
+            && gpFull.contains("export MESA_LOADER_DRIVER_OVERRIDE=zink\n")
+            && gpFull.contains("export GALLIUM_DRIVER=zink\n")
+            && gpFull.contains("if [ -r " + DesktopLogic.ZINK_SHIM_GUEST + " ]; then")
+            && gpFull.contains("export LD_PRELOAD=\"" + DesktopLogic.ZINK_SHIM_GUEST),
+            "buildGpuProfile full zink + both VK vars + gated LD_PRELOAD");
+        String gpNoZink = DesktopLogic.buildGpuProfile(sampleIcd, false, true, true);
+        check(gpNoZink.contains("export VK_DRIVER_FILES='" + sampleIcd + "'\n")
+            && gpNoZink.contains("export VK_ICD_FILENAMES='" + sampleIcd + "'\n")
+            && !gpNoZink.contains("MESA_LOADER_DRIVER_OVERRIDE")
+            && !gpNoZink.contains("GALLIUM_DRIVER")
+            && !gpNoZink.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
+            && !gpNoZink.contains("LIBGL_DRIVERS_PATH")
+            && gpNoZink.contains("if [ -r " + DesktopLogic.ZINK_SHIM_GUEST + " ]; then"),
+            "buildGpuProfile zink=false omits zink/EGL/DRI while keeping VK vars and LD_PRELOAD guard");
+        String gpZinkNoDirs = DesktopLogic.buildGpuProfile(sampleIcd, true, false, false);
+        check(!gpZinkNoDirs.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
+            && !gpZinkNoDirs.contains("LIBGL_DRIVERS_PATH")
+            && gpZinkNoDirs.contains("export MESA_LOADER_DRIVER_OVERRIDE=zink\n"),
+            "buildGpuProfile gates EGL/DRI exports on existence flags");
+
+        String sshRoot = DesktopLogic.buildSshdGpuConf(sampleIcd, "/root");
+        check(sshRoot.startsWith(DesktopLogic.MANAGED_SH_MARKER + "\n")
+            && sshRoot.contains("SetEnv PATH=/root/.nix-profile/bin:/root/.local/state/oronix/runtime/bin:"
+                + "/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            && sshRoot.contains("VK_DRIVER_FILES=" + sampleIcd + " VK_ICD_FILENAMES=" + sampleIcd)
+            && !sshRoot.contains("LD_PRELOAD")
+            && !sshRoot.contains("MESA_LOADER_DRIVER_OVERRIDE")
+            && !sshRoot.contains("GALLIUM_DRIVER"),
+            "buildSshdGpuConf root with icd and zero LD_PRELOAD/Zink");
+        String sshDevNoIcd = DesktopLogic.buildSshdGpuConf("", "/home/dev/");
+        check(sshDevNoIcd.startsWith(DesktopLogic.MANAGED_SH_MARKER + "\n")
+            && sshDevNoIcd.contains("SetEnv PATH=/home/dev/.nix-profile/bin:/home/dev/.local/state/oronix/runtime/bin:")
+            && !sshDevNoIcd.contains("VK_DRIVER_FILES")
+            && !sshDevNoIcd.contains("VK_ICD_FILENAMES")
+            && !sshDevNoIcd.contains("LD_PRELOAD"),
+            "buildSshdGpuConf non-root without icd");
+        check(DesktopLogic.buildSshdGpuConf(sampleIcd, "bad home").contains("SetEnv PATH=/root/.nix-profile/bin:"),
+            "buildSshdGpuConf sanitizes invalid home to /root");
+        check(DesktopLogic.shouldWriteManagedFile(null, sshRoot, DesktopLogic.MANAGED_SH_MARKER)
+            && DesktopLogic.shouldWriteManagedFile(sshDevNoIcd, sshRoot, DesktopLogic.MANAGED_SH_MARKER)
+            && !DesktopLogic.shouldWriteManagedFile(sshRoot, sshRoot, DesktopLogic.MANAGED_SH_MARKER)
+            && !DesktopLogic.shouldWriteManagedFile("SetEnv FOO=bar\n", sshRoot, DesktopLogic.MANAGED_SH_MARKER),
+            "buildSshdGpuConf integrates with shouldWriteManagedFile guard");
+
+        String envFresh = DesktopLogic.updateManagedEnvBlock(null, sampleIcd);
+        check(envFresh.equals(DesktopLogic.ENV_GPU_BLOCK_START + "\n"
+                + "VK_DRIVER_FILES=" + sampleIcd + "\n"
+                + "VK_ICD_FILENAMES=" + sampleIcd + "\n"
+                + DesktopLogic.ENV_GPU_BLOCK_END + "\n")
+            && !envFresh.contains("LD_PRELOAD")
+            && !envFresh.contains("zink"),
+            "updateManagedEnvBlock creates fresh block with zero LD_PRELOAD/Zink");
+        String userEnv = "# custom env\nFOO=bar\n";
+        String envWithUser = DesktopLogic.updateManagedEnvBlock(userEnv, sampleIcd);
+        check(envWithUser.startsWith(userEnv)
+            && envWithUser.contains("VK_DRIVER_FILES=" + sampleIcd + "\nVK_ICD_FILENAMES=" + sampleIcd + "\n")
+            && envWithUser.equals(DesktopLogic.updateManagedEnvBlock(envWithUser, sampleIcd)),
+            "updateManagedEnvBlock preserves user lines and is idempotent");
+        String envUpdated = DesktopLogic.updateManagedEnvBlock(
+            "TOP=1\n" + envFresh + "BOT=2\n", "/opt/turnip/freedreno_icd.aarch64.json");
+        check(envUpdated.equals("TOP=1\n"
+            + DesktopLogic.ENV_GPU_BLOCK_START + "\n"
+            + "VK_DRIVER_FILES=/opt/turnip/freedreno_icd.aarch64.json\n"
+            + "VK_ICD_FILENAMES=/opt/turnip/freedreno_icd.aarch64.json\n"
+            + DesktopLogic.ENV_GPU_BLOCK_END + "\n"
+            + "BOT=2\n"),
+            "updateManagedEnvBlock replaces middle block in-place");
+        check("TOP=1\nBOT=2\n".equals(DesktopLogic.updateManagedEnvBlock(envUpdated, "")),
+            "updateManagedEnvBlock removes block cleanly when icd cleared");
+        check("".equals(DesktopLogic.updateManagedEnvBlock(envFresh, "")),
+            "updateManagedEnvBlock yields empty when only managed block existed");
+        check(userEnv.equals(DesktopLogic.updateManagedEnvBlock(userEnv, "")),
+            "updateManagedEnvBlock leaves unmanaged file untouched when icd empty");
+
+        /* 29. Surgical Fix B: X11 IME keycode slot reuse cooldown helper */
+        check(DesktopLogic.x11SlotReuseWaitMs(0L, 40L) == 40L, "0ms elapsed -> full 40ms guard");
+        check(DesktopLogic.x11SlotReuseWaitMs(15L, 40L) == 25L, "15ms elapsed -> 25ms remaining");
+        check(DesktopLogic.x11SlotReuseWaitMs(39L, 40L) == 1L, "39ms elapsed -> 1ms remaining");
+        check(DesktopLogic.x11SlotReuseWaitMs(40L, 40L) == 0L, "40ms elapsed -> 0ms");
+        check(DesktopLogic.x11SlotReuseWaitMs(60L, 40L) == 0L, "60ms elapsed -> 0ms");
+        check(DesktopLogic.x11SlotReuseWaitMs(-5L, 40L) == 40L, "negative elapsed clamped -> full guard");
+        check(DesktopLogic.x11SlotReuseWaitMs(10L, 0L) == 0L
+            && DesktopLogic.x11SlotReuseWaitMs(10L, -10L) == 0L, "non-positive guard -> 0ms");
 
         System.out.println("DesktopLogicTest: ALL PASSED");
     }

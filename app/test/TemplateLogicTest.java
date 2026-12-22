@@ -205,8 +205,8 @@ public final class TemplateLogicTest {
 
         assertBuiltinMatchesExpected(ai, Arrays.asList(
             "llama-cpp-vulkan", "vulkan-tools", "curl"));
-        check(Boolean.TRUE.equals(ai.zink) && ai.customApps.size() == 1 && ai.appOverrides.isEmpty(),
-            "local vulkan ai zink + 1 customApp");
+        check(Boolean.TRUE.equals(ai.zink) && ai.customApps.size() == 2 && ai.appOverrides.isEmpty(),
+            "local vulkan ai zink + 2 customApps");
         TemplateLogic.TemplateCustomApp aiApp = ai.customApps.get(0);
         check("builtin:ai-devices".equals(aiApp.key)
             && "Vulkan AI Devices".equals(aiApp.name)
@@ -215,8 +215,41 @@ public final class TemplateLogicTest {
             && aiApp.exec.contains("vulkaninfo --summary | head -n 30")
             && aiApp.exec.contains("llama-server -hf <org/repo-GGUF> --host 127.0.0.1 --port 8080"),
             "ai-devices customApp");
-        check(TemplateLogic.collectExecutableOverrides(ai).size() == 1,
-            "ai customApp detected as executable override when untrusted");
+        TemplateLogic.TemplateCustomApp aiWebUi = ai.customApps.get(1);
+        check("builtin:ai-webui".equals(aiWebUi.key)
+            && "Llama.cpp WebUI".equals(aiWebUi.name)
+            && aiWebUi.terminal
+            && aiWebUi.exec.startsWith("sh -c '")
+            && aiWebUi.exec.endsWith("' oronix-llama")
+            && aiWebUi.exec.equals(DesktopLogic.stripFieldCodes(aiWebUi.exec))
+            && aiWebUi.exec.contains("llama-server --list-devices")
+            && aiWebUi.exec.contains("/proc/meminfo")
+            && aiWebUi.exec.contains("ORONIX_LLM_MODEL")
+            && aiWebUi.exec.contains("ORONIX_LLM_PORT:-8080")
+            && aiWebUi.exec.contains("/mnt/sdcard/Models")
+            && aiWebUi.exec.contains("/mnt/sdcard/Download")
+            && aiWebUi.exec.contains("-ngl 99")
+            && aiWebUi.exec.contains("curl -fsS \"http://127.0.0.1:${PORT}/health\"")
+            && aiWebUi.exec.contains("xdg-open \"http://127.0.0.1:${PORT}\"")
+            && aiWebUi.exec.contains("INT TERM")
+            && aiWebUi.exec.contains("wait \"${SRV_PID}\""),
+            "ai-webui customApp contract");
+        String webUiLaunch = DesktopLogic.buildLaunchScript(
+            aiWebUi.exec, DesktopLogic.extractExecBase(aiWebUi.exec), "", aiWebUi.key, "", true, true, true,
+            "-hf org/repo-GGUF", "");
+        check(webUiLaunch.endsWith("' oronix-llama -hf org/repo-GGUF"),
+            "ai-webui extraArgs pass cleanly after dummy $0 oronix-llama");
+        if (new File("/bin/sh").canExecute()) {
+            Process p = new ProcessBuilder("/bin/sh", "-n", "-c", aiWebUi.exec).start();
+            check(p.waitFor() == 0, "ai-webui outer shell syntax valid");
+            int firstSq = aiWebUi.exec.indexOf('\'');
+            int lastSq = aiWebUi.exec.lastIndexOf('\'');
+            String innerBody = aiWebUi.exec.substring(firstSq + 1, lastSq);
+            Process p2 = new ProcessBuilder("/bin/sh", "-n", "-c", innerBody).start();
+            check(p2.waitFor() == 0, "ai-webui inner POSIX sh syntax valid");
+        }
+        check(TemplateLogic.collectExecutableOverrides(ai).size() == 2,
+            "ai customApps detected as executable overrides when untrusted");
 
         /* 1b. Suggested instance names & deduplication + DesktopLogic.ZED_APPS zeditor */
         check("GPU Demo".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_GPU_BENCHMARK)),
