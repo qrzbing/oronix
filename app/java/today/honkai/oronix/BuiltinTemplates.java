@@ -22,6 +22,7 @@ final class BuiltinTemplates {
     static final String ID_CREATIVE_SUITE = "builtin_creative_suite";
     static final String ID_DEV_WORKSPACE = "builtin_dev_workspace";
     static final String ID_LOCAL_VULKAN_AI = "builtin_local_vulkan_ai";
+    static final String ID_WPS_OFFICE = "builtin_wps_office";
 
     static final Set<String> BUILTIN_IDS = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
         ID_MINIMAL,
@@ -29,7 +30,8 @@ final class BuiltinTemplates {
         ID_GPU_BENCHMARK,
         ID_CREATIVE_SUITE,
         ID_DEV_WORKSPACE,
-        ID_LOCAL_VULKAN_AI
+        ID_LOCAL_VULKAN_AI,
+        ID_WPS_OFFICE
     )));
 
     private static final String OFFICIAL_AUTHOR = "Oronix";
@@ -47,7 +49,8 @@ final class BuiltinTemplates {
             buildGpuBenchmark(),
             buildCreativeSuite(),
             buildDevWorkspace(),
-            buildLocalVulkanAi()
+            buildLocalVulkanAi(),
+            buildWpsOffice()
         );
     }
 
@@ -60,6 +63,7 @@ final class BuiltinTemplates {
             case ID_CREATIVE_SUITE: return buildCreativeSuite();
             case ID_DEV_WORKSPACE: return buildDevWorkspace();
             case ID_LOCAL_VULKAN_AI: return buildLocalVulkanAi();
+            case ID_WPS_OFFICE: return buildWpsOffice();
             default: return null;
         }
     }
@@ -72,6 +76,7 @@ final class BuiltinTemplates {
             case ID_DEV_WORKSPACE: return "Dev";
             case ID_LOCAL_VULKAN_AI: return "Vulkan AI";
             case ID_KDE_DESKTOP: return "KDE Desktop";
+            case ID_WPS_OFFICE: return "WPS Office";
             default: return "";
         }
     }
@@ -265,5 +270,26 @@ final class BuiltinTemplates {
             true,
             ""));
         return ai;
+    }
+
+    private static TemplateLogic.TemplateSpec buildWpsOffice() {
+        TemplateLogic.TemplateSpec wps = baseSpec(
+            ID_WPS_OFFICE, S.tpl_builtin_wps_office_name, S.tpl_builtin_wps_office_desc);
+        wps.packages.add(new TemplateLogic.TemplatePkg(
+            NixStoreLogic.QRZ_NUR_SOURCE_ID, "wpsoffice-365", true, false,
+            Arrays.asList("aarch64-linux", "x86_64-linux")));
+        wps.packages.add(officialPkg("carlito"));
+        wps.packages.add(officialPkg("caladea"));
+        wps.packages.add(officialPkg("liberation_ttf"));
+        wps.packages.add(officialPkg("dejavu_fonts"));
+        /* WPS embeds Chromium CEF (promecefpluginhost): run unprivileged with app-sandbox compat; leave lang/zink inherited. */
+        wps.fakeRoot = Boolean.FALSE;
+        wps.username = "office";
+        wps.compatSandbox = Boolean.TRUE;
+
+        TemplateLogic.TemplateAppOverride diagOv = new TemplateLogic.TemplateAppOverride();
+        diagOv.hidden = true;
+        wps.appOverrides.put("wps-office-diagnostictool.desktop", diagOv);
+        return wps;
     }
 }

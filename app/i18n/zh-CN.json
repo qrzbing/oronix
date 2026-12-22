@@ -1623,6 +1623,8 @@
   "tpl.builtin_minimal_name": "极简默认",
   "tpl.builtin_vulkan_ai_desc": "预装 llama.cpp (Vulkan)、vulkan-tools 与 curl，默认开启 Zink 并附带一键 Vulkan AI 设备检测与 Llama.cpp WebUI 启动入口。",
   "tpl.builtin_vulkan_ai_name": "本地 Vulkan AI",
+  "tpl.builtin_wps_office_desc": "预装 WPS Office 365（来自内置 qrzbing/nur-packages）与 Office 度量兼容字体（Carlito、Caladea、Liberation、DejaVu），预设普通用户 office、沙盒兼容并隐藏诊断工具入口。",
+  "tpl.builtin_wps_office_name": "WPS Office 办公套件",
   "tpl.cache_line": "缓存 %1$s\n  公钥: %2$s",
   "tpl.copy_suffix": "%s 副本",
   "tpl.del_msg": "删除后无法撤销，但不会影响已创建的实例。",
