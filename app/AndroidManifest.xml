@@ -134,6 +134,15 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode" />
 
         <activity
+            android:name=".TouchpadControllerActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Oronix.Wayland"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|colorMode|fontScale" />
+
+        <activity
             android:name=".PortalActivity"
             android:exported="false"
             android:excludeFromRecents="true"

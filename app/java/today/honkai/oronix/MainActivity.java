@@ -55,6 +55,9 @@ public final class MainActivity extends Activity {
             if (!isFinishing() && !isDestroyed()) renderCurrentTab();
         }
     };
+    private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = () -> {
+        if (!isFinishing() && !isDestroyed()) renderCurrentTab();
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -208,6 +211,8 @@ public final class MainActivity extends Activity {
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
         ReliabilityMonitor.addIncidentListener(incidentListener);
+        ExternalDisplayController.getInstance().ensureMonitoring(this);
+        ExternalDisplayController.getInstance().addListener(extDisplayListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
             if (Distro.hasAllFilesAccess(this)) {
@@ -234,6 +239,7 @@ public final class MainActivity extends Activity {
         LinuxService.removeStateListener(stateListener);
         WaylandServer.removeWindowListener(winListener);
         ReliabilityMonitor.removeIncidentListener(incidentListener);
+        ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         super.onPause();
     }
 
@@ -242,6 +248,7 @@ public final class MainActivity extends Activity {
         LinuxService.removeStateListener(stateListener);
         WaylandServer.removeWindowListener(winListener);
         ReliabilityMonitor.removeIncidentListener(incidentListener);
+        ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         super.onDestroy();
     }
 
@@ -324,6 +331,7 @@ public final class MainActivity extends Activity {
         blp.topMargin = dp(4);
         col.addView(banner, blp);
 
+        maybeAddExternalDisplayBanner(col);
         ReliabilityUi.maybeAddIncidentCard(this, p, col, this::renderCurrentTab);
         boolean hasStorageGuide = maybeAddStorageGuide(col);
         boolean hasTurnipGuide = maybeAddTurnipGuide(col, instances.isEmpty());
@@ -456,6 +464,86 @@ public final class MainActivity extends Activity {
         bottom.addView(cta, UiKit.lpWrap(this, 8, 0, 0, 0));
         card.addView(bottom, blp);
         return card;
+    }
+
+    private void maybeAddExternalDisplayBanner(LinearLayout col) {
+        ExternalDisplayController edc = ExternalDisplayController.getInstance();
+        boolean projecting = ExternalDisplayController.isProjecting();
+        boolean connected = edc.hasAvailableDisplay();
+        if (!projecting && !connected) return;
+
+        String dispLabel = edc.connectedDisplayLabel();
+        if (dispLabel == null || dispLabel.isEmpty()) dispLabel = I18n.t(S.ext_display_generic);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.roundRect(this, p.surface, 20f));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_display);
+        icon.setImageTintList(ColorStateList.valueOf(projecting ? p.greenPillText : p.accentText));
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        icLp.setMarginEnd(dp(8));
+        head.addView(icon, icLp);
+        TextView title = UiKit.text(this, I18n.t(S.ext_banner_title), 15f, p.textPrimary, UiKit.SANS_BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(UiKit.pill(this,
+            I18n.t(projecting ? S.ext_status_projecting : S.ext_status_connected),
+            projecting ? p.greenPill : p.accentSoft,
+            projecting ? p.greenPillText : p.accentText,
+            0, 22, 11f, 999f));
+        card.addView(head);
+
+        String subTxt = projecting
+            ? I18n.t(S.ext_banner_projecting_sub, dispLabel)
+            : I18n.t(S.ext_banner_idle_sub, dispLabel);
+        TextView sub = UiKit.text(this, subTxt, 12.5f, p.textSecondary, UiKit.SANS);
+        sub.setPadding(0, dp(6), 0, dp(12));
+        card.addView(sub);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.CENTER_VERTICAL);
+        if (projecting) {
+            LinearLayout openPad = UiKit.tonalButton(this, I18n.t(S.ext_btn_open_touchpad),
+                R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
+            openPad.setOnClickListener(v -> {
+                Intent i = new Intent(this, TouchpadControllerActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(i);
+            });
+            btns.addView(openPad);
+            LinearLayout stop = UiKit.tonalButton(this, I18n.t(S.ext_btn_return_phone),
+                0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+            stop.setOnClickListener(v -> edc.stopProjection(true));
+            btns.addView(stop, UiKit.lpWrap(this, 8, 0, 0, 0));
+        } else {
+            LinearLayout start = UiKit.tonalButton(this, I18n.t(S.ext_btn_project),
+                R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
+            start.setOnClickListener(v -> edc.startProjection(this, 0, 0));
+            btns.addView(start);
+            LinearLayout cfg = UiKit.tonalButton(this, I18n.t(S.main_tab_settings),
+                0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+            cfg.setOnClickListener(v -> startActivity(
+                SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY)));
+            btns.addView(cfg, UiKit.lpWrap(this, 8, 0, 0, 0));
+        }
+        card.addView(btns);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        col.addView(card, lp);
+    }
+
+    private String extDisplaySummary() {
+        if (ExternalDisplayController.isProjecting()) return I18n.t(S.ext_status_projecting);
+        if (ExternalDisplayController.getInstance().hasAvailableDisplay()) return I18n.t(S.ext_status_connected);
+        return SettingsSectionActivity.extResolutionShortLabel(Distro.getExtResolution(this));
     }
 
     private boolean maybeAddStorageGuide(LinearLayout col) {
@@ -630,6 +718,11 @@ public final class MainActivity extends Activity {
             I18n.t(S.main_set_input_controls_sub),
             valueChevron(Distro.inputControlsSummary(this)),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_INPUT_CONTROLS))));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_ext_display),
+            I18n.t(S.main_set_ext_display_sub),
+            valueChevron(extDisplaySummary()),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY))));
         col.addView(appCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 2. Instance Defaults */

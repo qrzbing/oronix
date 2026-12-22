@@ -4,15 +4,21 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.ClipDescription;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.DragEvent;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
@@ -23,6 +29,9 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -32,9 +41,11 @@ import android.window.OnBackInvokedDispatcher;
  * Finger input emits native wl_touch, mouse/trackpad emits wl_pointer, and stylus input
  * emits native zwp_tablet_v2 (falling back to wl_pointer when the client does not bind it).
  */
-public final class WaylandActivity extends Activity implements SurfaceHolder.Callback, WaylandWindowHost {
+public final class WaylandActivity extends Activity
+    implements SurfaceHolder.Callback, WaylandWindowHost, WaylandImeHost {
     static final String EXTRA_WIN_ID = "win_id";
     private static final long DOUBLE_BACK_EXIT_MS = 2000L;
+    private static final long EXT_QUICK_PILL_MS = 6000L;
 
     final class WaylandView extends SurfaceView {
         WaylandView(Context ctx) { super(ctx); }
@@ -75,10 +86,31 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private ClipDescription dragDesc = null;
     private boolean closedByServer = false;
     private boolean hasBeenResumed = false;
+    private boolean resumed = false;
     private boolean handoffPending = false;
     private boolean vsyncScheduled = false;
     private Object backCb;
     private long lastBackCloseMs;
+    private View extQuickPill;
+    private final Runnable dismissExtPillTask = this::dismissExtQuickPill;
+    private final ExternalDisplayController.ExternalDisplayListener extDisplayListener =
+        new ExternalDisplayController.ExternalDisplayListener() {
+            @Override
+            public void onExternalStateChanged() {
+                if (isFinishing() || isDestroyed()) return;
+                syncExternalDisplayBanner();
+            }
+
+            @Override
+            public void onExternalDisplayConnected(ExternalDisplayLogic.DisplaySpec display) {
+                if (isFinishing() || isDestroyed() || !resumed) return;
+                syncExternalDisplayBanner();
+                if (display != null && !Distro.isExtAutoProjectEnabled(WaylandActivity.this)
+                        && !ExternalDisplayController.isProjecting()) {
+                    showExtQuickPill(display);
+                }
+            }
+        };
 
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         vsyncScheduled = false;
@@ -171,6 +203,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     protected void onResume() {
         super.onResume();
         hasBeenResumed = true;
+        resumed = true;
         applyDisplaySettings();
         viewport.onResume();
         ime.syncHwX11Ime(getResources().getConfiguration());
@@ -178,6 +211,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         WaylandServer.setForeground(this, true);
         input.onResume();
         hud.onResume();
+        ExternalDisplayController ext = ExternalDisplayController.getInstance();
+        ext.ensureMonitoring(this);
+        ext.addListener(extDisplayListener);
+        syncExternalDisplayBanner();
         if (hasWindowFocus()) {
             if (winId > 0) WaylandServer.setFocus(winId, true);
             input.onWindowFocusGained();
@@ -202,6 +239,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     protected void onPause() {
+        resumed = false;
+        ExternalDisplayController.getInstance().removeListener(extDisplayListener);
+        dismissExtQuickPill();
         input.onPause();
         if (winId > 0) WaylandServer.setFocus(winId, false);
         popups.onPause();
@@ -247,6 +287,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     @Override
     protected void onDestroy() {
+        resumed = false;
+        ExternalDisplayController.getInstance().removeListener(extDisplayListener);
+        dismissExtQuickPill();
         input.onDestroy();
         popups.onDestroy();
         ime.onDestroy();
@@ -339,6 +382,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     void detachForExternalProjection() {
         if (detachedForProjection) return;
         detachedForProjection = true;
+        dismissExtQuickPill();
         int oldId = winId;
         handoffPending = false;
         closedByServer = true;
@@ -412,6 +456,115 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override public void onHostImeSurrounding(int id, byte[] utf8, int cursorByte, int anchorByte, int cause) { if (id == winId) onImeSurrounding(utf8, cursorByte, anchorByte, cause); }
     @Override public void onHostImeCursor(int id, int x, int y, int w, int h) { if (id == winId) onImeCursor(x, y, w, h); }
     @Override public void onHostPointerLockChanged(int id, boolean locked) { if (id == winId) onPointerLockChanged(locked); }
+
+    /* --- WaylandImeHost --- */
+    @Override public Activity getHostActivity() { return this; }
+    @Override public int getImeWinId() { return winId; }
+    @Override public View getImeTargetView() { return sv; }
+    @Override public View getImeRootView() { return root; }
+    @Override public void sendSyntheticKey(int evdev, boolean shift) { input.sendSyntheticKey(evdev, shift); }
+    @Override public boolean hasOpenPopups() { return popups.hasPopups(); }
+    @Override public int getImeGestureInsetLeft() { return viewport.getGestureInsetLeft(); }
+    @Override public int getImeGestureInsetRight() { return viewport.getGestureInsetRight(); }
+    @Override public int getImeOverlayBottomInset() {
+        return viewport.isImeOverlay() ? viewport.getImeInsetBottom() : 0;
+    }
+    @Override public void setImeButtonExclusionRect(Rect rect) { viewport.setKbdGestureExclusionRect(rect); }
+
+    private void syncExternalDisplayBanner() {
+        boolean connected = ExternalDisplayController.getInstance().hasAvailableDisplay();
+        boolean projecting = ExternalDisplayController.isProjecting();
+        input.setExternalDisplayAvailable(connected && !projecting);
+        if (!connected || projecting) {
+            dismissExtQuickPill();
+        }
+    }
+
+    private void showExtQuickPill(ExternalDisplayLogic.DisplaySpec display) {
+        dismissExtQuickPill();
+        if (display == null || root == null || winId <= 0 || isFinishing() || isDestroyed()) return;
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setFocusable(false);
+        pill.setFocusableInTouchMode(false);
+        pill.setClickable(true);
+        pill.setElevation(dp(6));
+        pill.setPadding(dp(12), dp(8), dp(8), dp(8));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(999));
+        bg.setColor(0xE61C2029);
+        bg.setStroke(dp(1), 0x8060A5FA);
+        pill.setBackground(bg);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_display);
+        icon.setImageTintList(ColorStateList.valueOf(0xFF93C5FD));
+        icon.setFocusable(false);
+        icon.setFocusableInTouchMode(false);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        ilp.setMarginEnd(dp(8));
+        pill.addView(icon, ilp);
+
+        String label = display.shortLabel();
+        if (label == null || label.isEmpty()) label = I18n.t(S.ext_display_generic);
+        TextView tv = new TextView(this);
+        tv.setText(I18n.t(S.ext_quick_pill_prompt, label));
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setMaxWidth(dp(220));
+        tv.setFocusable(false);
+        tv.setFocusableInTouchMode(false);
+        pill.addView(tv, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ImageView close = new ImageView(this);
+        close.setImageResource(R.drawable.ic_close);
+        close.setImageTintList(ColorStateList.valueOf(0xFFD1D5DB));
+        close.setContentDescription(I18n.t(S.common_close));
+        close.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        close.setFocusable(false);
+        close.setFocusableInTouchMode(false);
+        int cpad = dp(5);
+        close.setPadding(cpad, cpad, cpad, cpad);
+        close.setOnClickListener(v -> dismissExtQuickPill());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(26), dp(26));
+        clp.setMarginStart(dp(6));
+        pill.addView(close, clp);
+
+        final int targetDisplayId = display.displayId;
+        pill.setOnClickListener(v -> {
+            dismissExtQuickPill();
+            if (winId > 0 && !isFinishing() && !isDestroyed()) {
+                ExternalDisplayController.getInstance().startProjection(
+                    WaylandActivity.this, targetDisplayId, winId);
+            }
+        });
+
+        int topMargin = dp(12) + Math.max(0, viewport.getRawCutoutTop() - root.getPaddingTop());
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lp.setMargins(dp(16), topMargin, dp(16), 0);
+        root.addView(pill, lp);
+        extQuickPill = pill;
+        root.removeCallbacks(dismissExtPillTask);
+        root.postDelayed(dismissExtPillTask, EXT_QUICK_PILL_MS);
+    }
+
+    private void dismissExtQuickPill() {
+        if (root != null) {
+            root.removeCallbacks(dismissExtPillTask);
+            if (extQuickPill != null) root.removeView(extQuickPill);
+        }
+        extQuickPill = null;
+    }
 
     void onImeState(int state, int hint, int purpose, boolean suppressAuto) {
         ime.onImeState(state, hint, purpose, suppressAuto);
