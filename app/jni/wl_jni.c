@@ -514,12 +514,31 @@ Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, j
                 if (win->configured) send_win_configure(win);
                 flush_or_wake(c);
             }
+        } else if (f) {
+            struct wl_client *c = &g_clients[win->client_idx];
+            if (c->in_use && !c->dead && c->focused_kb_surf != win->surf_id) {
+                focus_win_keyboard(win);
+                flush_or_wake(c);
+            }
         }
     }
     pthread_mutex_unlock(&g_lock);
 
     gw_list_detach_and_free(&det);
     drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(JNIEnv *env, jclass cls,
+                                                                  jint winId, jfloat refreshHz) {
+    (void)env; (void)cls;
+    float hz = (refreshHz >= 24.0f && refreshHz <= 480.0f) ? (float)refreshHz : 0.0f;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        win->refresh_hz = hz;
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT void JNICALL

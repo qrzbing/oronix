@@ -141,8 +141,15 @@ final class WaylandInputController {
     void onWindowFocusLost() {
         keyboard.resetEscapeState();
         if (railView != null) railView.cancelPendingTimers();
-        railLogic.resetAll(false);
+        railLogic.onFocusLost();
         pointer.onWindowFocusLost();
+    }
+
+    void onWindowFocusGained() {
+        int mask = railLogic.getActiveVirtualModMask();
+        if (mask != 0 && act.winId > 0) {
+            WaylandServer.setVirtualModifiers(act.winId, mask);
+        }
     }
 
     void onDestroy() {

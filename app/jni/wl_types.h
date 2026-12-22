@@ -102,7 +102,9 @@
 #define WL_VIRT_MOD_SHIFT 0x01U
 #define WL_VIRT_MOD_CTRL  0x04U
 #define WL_VIRT_MOD_ALT   0x08U
-#define WL_VIRT_MOD_MASK  0x0DU
+#define WL_VIRT_MOD_SUPER 0x40U
+#define WL_VIRT_MOD_MASK  (WL_VIRT_MOD_SHIFT | WL_VIRT_MOD_CTRL | WL_VIRT_MOD_ALT | WL_VIRT_MOD_SUPER)
+#define WL_VIRT_MOD_COUNT 4
 
 enum global_name {
     G_COMPOSITOR = 1,
@@ -361,6 +363,7 @@ struct wl_win {
     int32_t phys_w, phys_h;
     int32_t disp_w, disp_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
+    float refresh_hz; /* per-window target refresh rate; <=0 falls back to g_disp_refresh_mhz */
     int unmaximized;
     int32_t last_client_w, last_client_h;
     uint32_t last_dnd_drop_ms;
@@ -578,6 +581,7 @@ struct wl_client {
     uint32_t phys_mods_depressed;
     uint32_t virt_mods_depressed;
     uint32_t virt_keys_down;
+    uint32_t virt_wire_keys[WL_VIRT_MOD_COUNT];
     uint32_t mods_locked;
     uint32_t keys_down[32];
     int nkeys_down;

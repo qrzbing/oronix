@@ -100,6 +100,7 @@ void send_keyboard_leave(struct wl_client *c, uint32_t surf_id) {
     c->phys_mods_depressed = 0;
     c->virt_mods_depressed = 0;
     c->virt_keys_down = 0;
+    memset(c->virt_wire_keys, 0, sizeof(c->virt_wire_keys));
     c->nkeys_down = 0;
     if (!c->dead) {
         uint32_t ser = next_serial();

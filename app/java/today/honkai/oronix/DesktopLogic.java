@@ -1229,8 +1229,10 @@ final class DesktopLogic {
      * (so host IMEs can compose CJK and commit through X11ImeBridge without popping up a soft keyboard).
      */
     static boolean shouldBindHwX11Ime(boolean hasWindow, boolean hwKeyboard, boolean imeEnabled,
-                                      boolean clientHasTextInput, boolean hasX11Socket) {
-        return hasWindow && hwKeyboard && !imeEnabled && !clientHasTextInput && hasX11Socket;
+                                      boolean clientHasTextInput, boolean isX11Window,
+                                      boolean hasX11Socket) {
+        return hasWindow && hwKeyboard && !imeEnabled && !clientHasTextInput
+            && isX11Window && hasX11Socket;
     }
 
     static String normalizeStatusBarMode(String v) {
@@ -1870,6 +1872,71 @@ final class DesktopLogic {
             if (b > 0) sb.append(" · ").append(I18n.p(S.common_bg_proc_one, S.common_bg_proc_other, b));
         }
         return sb.toString();
+    }
+
+    static final float MIN_VALID_REFRESH_HZ = 24f;
+    static final float MAX_VALID_REFRESH_HZ = 480f;
+    static final float MAX_PREFERRED_REFRESH_HZ = 240.5f;
+    static final float DEFAULT_REFRESH_HZ = 60f;
+
+    static final class DisplayModeSpec {
+        final int modeId;
+        final int physW;
+        final int physH;
+        final float refreshHz;
+
+        DisplayModeSpec(int modeId, int physW, int physH, float refreshHz) {
+            this.modeId = modeId;
+            this.physW = physW;
+            this.physH = physH;
+            this.refreshHz = refreshHz;
+        }
+    }
+
+    static final class DisplayRefreshChoice {
+        final int modeId;
+        final float refreshHz;
+
+        DisplayRefreshChoice(int modeId, float refreshHz) {
+            this.modeId = modeId;
+            this.refreshHz = refreshHz;
+        }
+
+        int refreshMhz() {
+            return Math.round(refreshHz * 1000f);
+        }
+    }
+
+    private static boolean isValidRefreshHz(float hz) {
+        return Float.isFinite(hz) && hz >= MIN_VALID_REFRESH_HZ && hz <= MAX_VALID_REFRESH_HZ;
+    }
+
+    /**
+     * Selects the highest-refresh display mode matching {@code current}'s physical resolution
+     * (capped at {@value #MAX_PREFERRED_REFRESH_HZ} Hz), seeding from {@code current.refreshHz}
+     * rather than {@code Display.getRefreshRate()} so LTPO displays do not lock onto a 60 Hz mode.
+     */
+    static DisplayRefreshChoice selectPreferredDisplayMode(DisplayModeSpec current,
+                                                           DisplayModeSpec[] supported,
+                                                           float fallbackRefreshHz) {
+        float fallback = isValidRefreshHz(fallbackRefreshHz) ? fallbackRefreshHz : DEFAULT_REFRESH_HZ;
+        if (current == null) {
+            return new DisplayRefreshChoice(0, fallback);
+        }
+        int bestModeId = Math.max(0, current.modeId);
+        float bestHz = isValidRefreshHz(current.refreshHz) ? current.refreshHz : fallback;
+        if (supported != null) {
+            for (DisplayModeSpec m : supported) {
+                if (m == null || m.modeId <= 0) continue;
+                if (m.physW != current.physW || m.physH != current.physH) continue;
+                if (!isValidRefreshHz(m.refreshHz) || m.refreshHz > MAX_PREFERRED_REFRESH_HZ) continue;
+                if (m.refreshHz > bestHz + 0.5f) {
+                    bestHz = m.refreshHz;
+                    bestModeId = m.modeId;
+                }
+            }
+        }
+        return new DisplayRefreshChoice(bestModeId, bestHz);
     }
 
     static final float TOUCHPAD_CAPTURE_UNITS_PER_MM = 12.0f;

@@ -107,11 +107,17 @@ final class WaylandKeyboardController {
 
     void sendSyntheticKey(int evdev, boolean shift) {
         if (act.winId <= 0) return;
+        int savedVirt = railLogic.getActiveVirtualModMask();
+        boolean tempShift = shift && (savedVirt & ModifierRailLogic.MOD_SHIFT) == 0;
+        if (tempShift) {
+            WaylandServer.setVirtualModifiers(act.winId, savedVirt | ModifierRailLogic.MOD_SHIFT);
+        }
         int t = (int) SystemClock.uptimeMillis();
-        if (shift) WaylandServer.key(act.winId, t, 42, 1, 1, -1);
-        WaylandServer.key(act.winId, t, evdev, 1, shift ? 1 : 0, -1);
-        WaylandServer.key(act.winId, t, evdev, 0, shift ? 1 : 0, -1);
-        if (shift) WaylandServer.key(act.winId, t, 42, 0, 0, -1);
+        WaylandServer.key(act.winId, t, evdev, 1, -1, -1);
+        WaylandServer.key(act.winId, t, evdev, 0, -1, -1);
+        if (tempShift) {
+            WaylandServer.setVirtualModifiers(act.winId, savedVirt);
+        }
         if (!isModifierEvdev(evdev)) railLogic.onNonModifierKeyCompleted();
     }
 
@@ -135,8 +141,16 @@ final class WaylandKeyboardController {
             dep |= ModifierRailLogic.MOD_ALT;
             WaylandServer.key(act.winId, t, 56, 1, dep, -1);
         }
+        if ((mods & ModifierRailLogic.MOD_SUPER) != 0) {
+            dep |= ModifierRailLogic.MOD_SUPER;
+            WaylandServer.key(act.winId, t, 125, 1, dep, -1);
+        }
         WaylandServer.key(act.winId, t, evdev, 1, dep, -1);
         WaylandServer.key(act.winId, t, evdev, 0, dep, -1);
+        if ((mods & ModifierRailLogic.MOD_SUPER) != 0) {
+            dep &= ~ModifierRailLogic.MOD_SUPER;
+            WaylandServer.key(act.winId, t, 125, 0, dep, -1);
+        }
         if ((mods & ModifierRailLogic.MOD_ALT) != 0) {
             dep &= ~ModifierRailLogic.MOD_ALT;
             WaylandServer.key(act.winId, t, 56, 0, dep, -1);

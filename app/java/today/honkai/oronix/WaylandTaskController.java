@@ -570,6 +570,11 @@ final class WaylandTaskController {
                 if (ps != null) {
                     e.clientPgid = ps[0];
                     e.clientSid = ps[1];
+                    String sidXwl = ps[1] > 0 ? LinuxService.xwaylandInstanceForPid(ps[1]) : "";
+                    if (!sidXwl.isEmpty()) {
+                        e.isX11 = true;
+                        if (e.instanceId.isEmpty()) e.resolvedInstanceId = sidXwl;
+                    }
                 }
             }
             WaylandWindowRegistry.resolveWindowInstanceFast(e);

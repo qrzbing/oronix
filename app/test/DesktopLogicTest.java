@@ -515,17 +515,19 @@ public final class DesktopLogicTest {
         check(!DesktopLogic.isNonTextItemViewIme(false, 7, 0, -1, -1), "no cursor rect allowed");
 
         /* Hardware-keyboard X11 IME binding eligibility */
-        check(DesktopLogic.shouldBindHwX11Ime(true, true, false, false, true),
+        check(DesktopLogic.shouldBindHwX11Ime(true, true, false, false, true, true),
             "binds InputConnection for X11 window with hardware keyboard");
-        check(!DesktopLogic.shouldBindHwX11Ime(false, true, false, false, true),
+        check(!DesktopLogic.shouldBindHwX11Ime(false, true, false, false, true, true),
             "skips when no window");
-        check(!DesktopLogic.shouldBindHwX11Ime(true, false, false, false, true),
+        check(!DesktopLogic.shouldBindHwX11Ime(true, false, false, false, true, true),
             "skips without hardware keyboard (uses manual button)");
-        check(!DesktopLogic.shouldBindHwX11Ime(true, true, true, false, true),
+        check(!DesktopLogic.shouldBindHwX11Ime(true, true, true, false, true, true),
             "skips when native Wayland text-input is already active");
-        check(!DesktopLogic.shouldBindHwX11Ime(true, true, false, true, true),
+        check(!DesktopLogic.shouldBindHwX11Ime(true, true, false, true, true, true),
             "skips when Wayland client implements text-input-v3");
-        check(!DesktopLogic.shouldBindHwX11Ime(true, true, false, false, false),
+        check(!DesktopLogic.shouldBindHwX11Ime(true, true, false, false, false, true),
+            "skips native Wayland window even when Xwayland socket is active (coexistence)");
+        check(!DesktopLogic.shouldBindHwX11Ime(true, true, false, false, true, false),
             "skips when no Xwayland socket is running");
 
         /* 15. Stylus spherical tilt -> Wayland planar tilt_x / tilt_y conversion */
@@ -1103,6 +1105,91 @@ public final class DesktopLogicTest {
         check(DesktopLogic.x11SlotReuseWaitMs(-5L, 40L) == 40L, "negative elapsed clamped -> full guard");
         check(DesktopLogic.x11SlotReuseWaitMs(10L, 0L) == 0L
             && DesktopLogic.x11SlotReuseWaitMs(10L, -10L) == 0L, "non-positive guard -> 0ms");
+
+        /* 30. Per-display refresh mode selection (Fix 0.2) */
+        /* LTPO regression: getRefreshRate()=120f while current mode is 60f must still pick 120Hz modeId=2 */
+        DesktopLogic.DisplayRefreshChoice ltpo = DesktopLogic.selectPreferredDisplayMode(
+            new DesktopLogic.DisplayModeSpec(1, 1440, 3168, 60f),
+            new DesktopLogic.DisplayModeSpec[]{
+                new DesktopLogic.DisplayModeSpec(1, 1440, 3168, 60f),
+                new DesktopLogic.DisplayModeSpec(2, 1440, 3168, 120f),
+            },
+            120f);
+        check(ltpo.modeId == 2 && Math.abs(ltpo.refreshHz - 120f) < 1e-3f && ltpo.refreshMhz() == 120000,
+            "LTPO selects 120Hz modeId=2 instead of sticking on 60Hz modeId=1: " + ltpo.modeId + "@" + ltpo.refreshHz);
+
+        /* 4K@60 current with 1080p@120 supported must NOT downgrade resolution */
+        DesktopLogic.DisplayRefreshChoice keep4k = DesktopLogic.selectPreferredDisplayMode(
+            new DesktopLogic.DisplayModeSpec(10, 3840, 2160, 60f),
+            new DesktopLogic.DisplayModeSpec[]{
+                new DesktopLogic.DisplayModeSpec(10, 3840, 2160, 60f),
+                new DesktopLogic.DisplayModeSpec(11, 1920, 1080, 120f),
+            },
+            60f);
+        check(keep4k.modeId == 10 && Math.abs(keep4k.refreshHz - 60f) < 1e-3f && keep4k.refreshMhz() == 60000,
+            "4K@60 ignores 1080p@120: " + keep4k.modeId + "@" + keep4k.refreshHz);
+
+        /* 1440p@144 chooses highest supported same-resolution mode */
+        DesktopLogic.DisplayRefreshChoice qhd144 = DesktopLogic.selectPreferredDisplayMode(
+            new DesktopLogic.DisplayModeSpec(1, 2560, 1440, 60f),
+            new DesktopLogic.DisplayModeSpec[]{
+                new DesktopLogic.DisplayModeSpec(1, 2560, 1440, 60f),
+                new DesktopLogic.DisplayModeSpec(2, 2560, 1440, 120f),
+                new DesktopLogic.DisplayModeSpec(3, 2560, 1440, 144f),
+            },
+            60f);
+        check(qhd144.modeId == 3 && Math.abs(qhd144.refreshHz - 144f) < 1e-3f && qhd144.refreshMhz() == 144000,
+            "1440p picks 144Hz modeId=3: " + qhd144.modeId + "@" + qhd144.refreshHz);
+
+        /* 59.94 vs 60.0 stays on current mode within 0.5Hz tolerance */
+        DesktopLogic.DisplayRefreshChoice ntsc = DesktopLogic.selectPreferredDisplayMode(
+            new DesktopLogic.DisplayModeSpec(5, 1920, 1080, 59.94f),
+            new DesktopLogic.DisplayModeSpec[]{
+                new DesktopLogic.DisplayModeSpec(5, 1920, 1080, 59.94f),
+                new DesktopLogic.DisplayModeSpec(6, 1920, 1080, 60.0f),
+            },
+            60.0f);
+        check(ntsc.modeId == 5 && Math.abs(ntsc.refreshHz - 59.94f) < 1e-3f && ntsc.refreshMhz() == 59940,
+            "59.94 vs 60.0 stays on current mode within 0.5Hz tolerance");
+
+        /* 240.5Hz preferred cap ignores 360Hz and selects 240Hz */
+        DesktopLogic.DisplayRefreshChoice cap240 = DesktopLogic.selectPreferredDisplayMode(
+            new DesktopLogic.DisplayModeSpec(1, 1920, 1080, 60f),
+            new DesktopLogic.DisplayModeSpec[]{
+                new DesktopLogic.DisplayModeSpec(1, 1920, 1080, 60f),
+                new DesktopLogic.DisplayModeSpec(2, 1920, 1080, 240f),
+                new DesktopLogic.DisplayModeSpec(3, 1920, 1080, 360f),
+            },
+            60f);
+        check(cap240.modeId == 2 && Math.abs(cap240.refreshHz - 240f) < 1e-3f,
+            "240.5Hz cap selects 240Hz and skips 360Hz");
+
+        /* Null/invalid fallbacks and malformed supported entries */
+        DesktopLogic.DisplayRefreshChoice nullCur = DesktopLogic.selectPreferredDisplayMode(null, null, 90f);
+        check(nullCur.modeId == 0 && Math.abs(nullCur.refreshHz - 90f) < 1e-3f && nullCur.refreshMhz() == 90000,
+            "null current uses valid fallback");
+        DesktopLogic.DisplayRefreshChoice badFallback = DesktopLogic.selectPreferredDisplayMode(null, null, Float.NaN);
+        check(badFallback.modeId == 0 && Math.abs(badFallback.refreshHz - 60f) < 1e-3f,
+            "NaN fallback defaults to 60Hz");
+        DesktopLogic.DisplayRefreshChoice lowFallback = DesktopLogic.selectPreferredDisplayMode(null, null, 10f);
+        DesktopLogic.DisplayRefreshChoice highFallback = DesktopLogic.selectPreferredDisplayMode(null, null, 600f);
+        check(Math.abs(lowFallback.refreshHz - 60f) < 1e-3f && Math.abs(highFallback.refreshHz - 60f) < 1e-3f,
+            "out-of-range fallback defaults to 60Hz");
+        DesktopLogic.DisplayRefreshChoice badEntries = DesktopLogic.selectPreferredDisplayMode(
+            new DesktopLogic.DisplayModeSpec(-1, 1920, 1080, 0f),
+            new DesktopLogic.DisplayModeSpec[]{
+                null,
+                new DesktopLogic.DisplayModeSpec(0, 1920, 1080, 120f),
+                new DesktopLogic.DisplayModeSpec(4, 1920, 1080, Float.NaN),
+                new DesktopLogic.DisplayModeSpec(5, 1920, 1080, 90f),
+            },
+            75f);
+        check(badEntries.modeId == 5 && Math.abs(badEntries.refreshHz - 90f) < 1e-3f,
+            "skips null/invalid entries and picks valid 90Hz mode");
+        DesktopLogic.DisplayRefreshChoice negIdOnly = DesktopLogic.selectPreferredDisplayMode(
+            new DesktopLogic.DisplayModeSpec(-3, 1920, 1080, Float.POSITIVE_INFINITY), null, 75f);
+        check(negIdOnly.modeId == 0 && Math.abs(negIdOnly.refreshHz - 75f) < 1e-3f,
+            "clamps negative current modeId to 0 and uses valid fallback");
 
         System.out.println("DesktopLogicTest: ALL PASSED");
     }

@@ -165,7 +165,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         super.onResume();
         hasBeenResumed = true;
         applyDisplaySettings();
-        viewport.requestHighRefreshRate();
+        viewport.onResume();
         ime.syncHwX11Ime(getResources().getConfiguration());
         ime.syncManualImeButton();
         WaylandServer.setForeground(this, true);
@@ -173,6 +173,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         hud.onResume();
         if (hasWindowFocus()) {
             if (winId > 0) WaylandServer.setFocus(winId, true);
+            input.onWindowFocusGained();
             input.syncPointerCapture();
         }
     }
@@ -180,7 +181,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        viewport.applyWindowChrome(newConfig, true);
+        viewport.onConfigurationChanged(newConfig);
         if (root != null) root.requestApplyInsets();
         ime.onConfigurationChanged(newConfig);
     }
@@ -199,6 +200,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         popups.onPause();
         ime.onPause();
         hud.onPause();
+        viewport.onPause();
         lastBackCloseMs = 0L;
         WaylandServer.setForeground(this, false);
         super.onPause();
@@ -223,7 +225,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             input.onWindowFocusLost();
         }
         if (winId > 0) WaylandServer.setFocus(winId, hasFocus);
-        if (hasFocus) input.syncPointerCapture();
+        if (hasFocus) {
+            input.onWindowFocusGained();
+            input.syncPointerCapture();
+        }
         if (hasFocus && sv != null) {
             sv.post(() -> {
                 if (!hasWindowFocus()) return;

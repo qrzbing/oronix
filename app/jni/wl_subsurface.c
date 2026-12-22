@@ -379,7 +379,7 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
                 uint32_t snap_gen = wlgpu_win_detach_gen(gw);
                 ANativeWindow *nw = h.nw;
                 ANativeWindow_acquire(nw);
-                float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                float hz = win_target_refresh_hz(h.win);
                 struct wlgpu_buf *gbuf = buf->gpu;
 
                 pthread_mutex_unlock(&g_lock);
