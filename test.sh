@@ -4,11 +4,13 @@ set -euo pipefail
 ROOT="$(mktemp -d /tmp/lkernel-test.XXXXXX)"
 BIND_HOST="$(mktemp -d /tmp/lkernel-bind.XXXXXX)"
 BIND_SUB="$(mktemp -d /tmp/lkernel-bindsub.XXXXXX)"
+VINPUT_DIR="$(mktemp -d /tmp/lkernel-vinput.XXXXXX)"
+VINPUT_SRV_PID=""
 BIND_LINK="${BIND_HOST}-link"
 ln -s "$BIND_HOST" "$BIND_LINK"
 echo "hello-from-host" > "$BIND_HOST/hi.txt"
 echo "hello-from-sub" > "$BIND_SUB/sub.txt"
-trap 'chmod -R u+w "$ROOT/nix" 2>/dev/null || true; rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK"' EXIT
+trap '[ -n "$VINPUT_SRV_PID" ] && kill "$VINPUT_SRV_PID" 2>/dev/null || true; chmod -R u+w "$ROOT/nix" 2>/dev/null || true; rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK" "$VINPUT_DIR"' EXIT
 
 echo "[1/3] Building synthetic FHS/Arch-style glibc rootfs (with absolute symlinks)..."
 mkdir -p "$ROOT/usr/bin" "$ROOT/usr/lib" "$ROOT/etc" "$ROOT/tmp" "$ROOT/dev/shm"
@@ -115,6 +117,35 @@ static volatile int g_last_si_code;
 static volatile int g_last_si_errno;
 static volatile int g_last_si_syscall;
 static char g_last_trap_path[128];
+static volatile sig_atomic_t g_sigsuspend_ok;
+static void *g_protectdb_page;
+static volatile sig_atomic_t g_protectdb_faults;
+
+static void sigsuspend_usr1_fn(int sig) {
+    (void)sig;
+    struct stat st;
+    if (stat("/etc/os-release", &st) == 0) {
+        int fd = open("/etc/os-release", O_RDONLY);
+        if (fd >= 0) {
+            close(fd);
+            g_sigsuspend_ok = 1;
+        }
+    }
+}
+
+static void protectdb_segv_fn(int sig, siginfo_t *info, void *uctx) {
+    (void)sig;
+    (void)uctx;
+    uintptr_t addr = (uintptr_t)(info ? info->si_addr : NULL);
+    uintptr_t base = (uintptr_t)g_protectdb_page;
+    if (base && addr >= base && addr < base + 4096) {
+        if (mprotect(g_protectdb_page, 4096, PROT_READ | PROT_WRITE) == 0) {
+            g_protectdb_faults++;
+            return;
+        }
+    }
+    _exit(99);
+}
 
 static void guest_sigsys_fn(int sig, siginfo_t *info, void *uctx) {
     assert(sig == SIGSYS && info != NULL && uctx != NULL);
@@ -456,6 +487,26 @@ int main(int argc, char **argv) {
         assert(strcmp(exe, "/usr/bin/guest_check") == 0);
         printf("CHILD_OK:%s\n", exe);
         return 42;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--execveat-memfd") == 0) {
+        assert(strcmp(argv[0], "memfd_guest") == 0);
+        return 43;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--big-args") == 0) {
+        assert(argc == 2002);
+        for (int i = 0; i < 2000; i++) {
+            char exp[32];
+            snprintf(exp, sizeof(exp), "a%d", i);
+            assert(strcmp(argv[2 + i], exp) == 0);
+            char ek[32], ev[32];
+            snprintf(ek, sizeof(ek), "BIGE_%d", i);
+            snprintf(ev, sizeof(ev), "val_%d", i);
+            const char *got = getenv(ek);
+            assert(got != NULL && strcmp(got, ev) == 0);
+        }
+        return 0;
     }
 
     if (argc >= 6 && strcmp(argv[1], "--proc-child") == 0) {
@@ -1273,6 +1324,221 @@ int main(int argc, char **argv) {
         assert(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
     }
 
+    /* 6d. Part A Box64/Wine stability hardening checks */
+    {
+        /* A1. PR_SET_SYSCALL_USER_DISPATCH (59) rejected directly in BPF with -EINVAL */
+        errno = 0;
+        assert(prctl(59, 1, 0, 0, 0) == -1 && errno == EINVAL);
+        errno = 0;
+        assert(prctl(59, 0, 0, 0, 0) == -1 && errno == EINVAL);
+
+        /* A3a. Box64 protectDB / Wine PAGE_GUARD: SIGSEGV inside SIGSYS runs guest handler */
+        void *pg = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert(pg != MAP_FAILED);
+        strcpy((char *)pg, "/etc/os-release");
+        g_protectdb_page = pg;
+        g_protectdb_faults = 0;
+        struct sigaction segv_sa, segv_old;
+        memset(&segv_sa, 0, sizeof(segv_sa));
+        segv_sa.sa_sigaction = protectdb_segv_fn;
+        segv_sa.sa_flags = SA_SIGINFO;
+        assert(sigaction(SIGSEGV, &segv_sa, &segv_old) == 0);
+        assert(mprotect(pg, 4096, PROT_NONE) == 0);
+        assert(access((const char *)pg, F_OK) == 0);
+        assert(g_protectdb_faults == 1);
+        assert(sigaction(SIGSEGV, &segv_old, NULL) == 0);
+        g_protectdb_page = NULL;
+        assert(munmap(pg, 4096) == 0);
+
+        /* A3b. rt_sigsuspend with sigfillset + signal handler issuing trapped stat/openat */
+        struct sigaction u1_sa, u1_old;
+        memset(&u1_sa, 0, sizeof(u1_sa));
+        u1_sa.sa_handler = sigsuspend_usr1_fn;
+        sigfillset(&u1_sa.sa_mask);
+        assert(sigaction(SIGUSR1, &u1_sa, &u1_old) == 0);
+        sigset_t blk, prev_blk;
+        sigemptyset(&blk);
+        sigaddset(&blk, SIGUSR1);
+        assert(sigprocmask(SIG_BLOCK, &blk, &prev_blk) == 0);
+        g_sigsuspend_ok = 0;
+        pid_t parent_pid = getpid();
+        pid_t sp = fork();
+        if (sp == 0) {
+            struct timespec sl = { 0, 20000000L };
+            nanosleep(&sl, NULL);
+            kill(parent_pid, SIGUSR1);
+            _exit(0);
+        }
+        assert(sp > 0);
+        sigset_t sus_mask;
+        sigfillset(&sus_mask);
+        sigdelset(&sus_mask, SIGUSR1);
+        errno = 0;
+        assert(sigsuspend(&sus_mask) == -1 && errno == EINTR);
+        assert(g_sigsuspend_ok == 1);
+        int st = 0;
+        assert(waitpid(sp, &st, 0) == sp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        assert(sigprocmask(SIG_SETMASK, &prev_blk, NULL) == 0);
+        assert(sigaction(SIGUSR1, &u1_old, NULL) == 0);
+
+        /* A5. execveat(AT_EMPTY_PATH) (memfd + O_PATH) and AT_SYMLINK_NOFOLLOW (-ELOOP) */
+        (void)unlink("/tmp/execat_sym");
+        assert(symlink("/usr/bin/guest_check", "/tmp/execat_sym") == 0);
+        char *ea_sym[] = { "/tmp/execat_sym", "--child", NULL };
+        errno = 0;
+        assert(syscall(SYS_execveat, AT_FDCWD, "/tmp/execat_sym", ea_sym, environ, AT_SYMLINK_NOFOLLOW) == -1 && errno == ELOOP);
+        errno = 0;
+        assert(syscall(SYS_execveat, -1, "", ea_sym, environ, AT_EMPTY_PATH) == -1 && errno == EBADF);
+
+        /* Non-symlink succeeds with AT_SYMLINK_NOFOLLOW */
+        pid_t ep = fork();
+        if (ep == 0) {
+            char *ea_ok[] = { "/usr/bin/guest_check", "--child", NULL };
+            syscall(SYS_execveat, AT_FDCWD, "/usr/bin/guest_check", ea_ok, environ, AT_SYMLINK_NOFOLLOW);
+            _exit(127);
+        }
+        assert(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 42);
+
+        /* execveat(AT_EMPTY_PATH) with memfd_create */
+        ep = fork();
+        if (ep == 0) {
+            int mfd = (int)syscall(SYS_memfd_create, "exec_test", 1U /* MFD_CLOEXEC */);
+            assert(mfd >= 0);
+            int src = open("/usr/bin/guest_check", O_RDONLY);
+            assert(src >= 0);
+            char cbuf[8192];
+            ssize_t nr;
+            while ((nr = read(src, cbuf, sizeof(cbuf))) > 0) {
+                ssize_t off = 0;
+                while (off < nr) {
+                    ssize_t nw = write(mfd, cbuf + off, (size_t)(nr - off));
+                    assert(nw > 0);
+                    off += nw;
+                }
+            }
+            close(src);
+            char *ma[] = { "memfd_guest", "--execveat-memfd", NULL };
+            syscall(SYS_execveat, mfd, "", ma, environ, AT_EMPTY_PATH);
+            _exit(127);
+        }
+        assert(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 43);
+
+        /* execveat(AT_EMPTY_PATH) with O_PATH fd */
+        ep = fork();
+        if (ep == 0) {
+            int pfd = open("/usr/bin/guest_check", O_PATH | O_CLOEXEC);
+            assert(pfd >= 0);
+            char *pa[] = { "/usr/bin/guest_check", "--child", NULL };
+            syscall(SYS_execveat, pfd, "", pa, environ, AT_EMPTY_PATH);
+            _exit(127);
+        }
+        assert(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 42);
+
+        /* A6. argv/envp with 2,000 arguments + 2,000 env vars (no silent truncation) & E2BIG above 16384 */
+        ep = fork();
+        if (ep == 0) {
+            char **bargv = malloc(2003 * sizeof(char *));
+            char **benvp = malloc(2002 * sizeof(char *));
+            assert(bargv && benvp);
+            bargv[0] = "/bin/guest_check";
+            bargv[1] = "--big-args";
+            for (int i = 0; i < 2000; i++) {
+                bargv[2 + i] = malloc(16);
+                snprintf(bargv[2 + i], 16, "a%d", i);
+                benvp[i] = malloc(32);
+                snprintf(benvp[i], 32, "BIGE_%d=val_%d", i, i);
+            }
+            bargv[2002] = NULL;
+            benvp[2000] = "PATH=/usr/bin";
+            benvp[2001] = NULL;
+            execve("/bin/guest_check", bargv, benvp);
+            _exit(127);
+        }
+        assert(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        {
+            char **too_many = malloc(16387 * sizeof(char *));
+            assert(too_many != NULL);
+            too_many[0] = "/bin/guest_check";
+            for (int i = 1; i <= 16385; i++) too_many[i] = "x";
+            too_many[16386] = NULL;
+            errno = 0;
+            assert(execve("/bin/guest_check", too_many, environ) == -1 && errno == E2BIG);
+            free(too_many);
+        }
+
+        /* A7. SysV SHM: >150 segments simultaneously + dead-creator IPC_PRIVATE orphan reclamation */
+        {
+            int ids[160];
+            void *ptrs[160];
+            for (int i = 0; i < 160; i++) {
+                ids[i] = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+                assert(ids[i] >= 0);
+                ptrs[i] = shmat(ids[i], NULL, 0);
+                assert(ptrs[i] != (void *)-1);
+                ((int *)ptrs[i])[0] = i + 1000;
+            }
+            for (int i = 0; i < 160; i++) {
+                assert(((int *)ptrs[i])[0] == i + 1000);
+                assert(shmdt(ptrs[i]) == 0);
+                assert(shmctl(ids[i], IPC_RMID, NULL) == 0);
+            }
+
+            /* Dead-creator IPC_PRIVATE orphan reclamation (while keeping named & live-attached segments) */
+            int pfd[2];
+            assert(pipe(pfd) == 0);
+            pid_t op = fork();
+            if (op == 0) {
+                close(pfd[0]);
+                int out_ids[7]; /* 5 unattached IPC_PRIVATE + 1 to-be-attached IPC_PRIVATE + 1 named */
+                for (int i = 0; i < 6; i++) {
+                    out_ids[i] = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+                    assert(out_ids[i] >= 0);
+                }
+                out_ids[6] = shmget(0x55AA1234, 4096, IPC_CREAT | IPC_EXCL | 0600);
+                assert(out_ids[6] >= 0);
+                assert(write(pfd[1], out_ids, sizeof(out_ids)) == (ssize_t)sizeof(out_ids));
+                close(pfd[1]);
+                /* Wait for parent to attach out_ids[5] before exiting? No, parent attaches after reading?
+                 * Wait: attach before we die vs before reclamation: parent reads pipe before we exit! */
+                _exit(0);
+            }
+            assert(op > 0);
+            close(pfd[1]);
+            int oids[7] = {0};
+            assert(read(pfd[0], oids, sizeof(oids)) == (ssize_t)sizeof(oids));
+            close(pfd[0]);
+            assert(waitpid(op, &st, 0) == op && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+            /* Attach oids[5] BEFORE triggering reclamation so it has nattch==1 */
+            void *held = shmat(oids[5], NULL, 0);
+            assert(held != (void *)-1);
+
+            /* Trigger shmget -> must reclaim unattached dead-creator IPC_PRIVATE (oids[0..4]) */
+            int probe = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+            assert(probe >= 0);
+            assert(shmctl(probe, IPC_RMID, NULL) == 0);
+
+            struct shmid_ds sds;
+            for (int i = 0; i < 5; i++) {
+                errno = 0;
+                assert(shmctl(oids[i], IPC_STAT, &sds) == -1 && errno == EINVAL);
+            }
+            /* Attached IPC_PRIVATE (oids[5]) and named segment (oids[6]) must NOT be reclaimed! */
+            assert(shmctl(oids[5], IPC_STAT, &sds) == 0 && sds.shm_nattch == 1);
+            assert(shmctl(oids[6], IPC_STAT, &sds) == 0);
+
+            /* Once detached, next shmget reclaims oids[5] too, while named oids[6] STILL survives */
+            assert(shmdt(held) == 0);
+            probe = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+            assert(probe >= 0);
+            assert(shmctl(probe, IPC_RMID, NULL) == 0);
+            errno = 0;
+            assert(shmctl(oids[5], IPC_STAT, &sds) == -1 && errno == EINVAL);
+            assert(shmctl(oids[6], IPC_STAT, &sds) == 0);
+            assert(shmctl(oids[6], IPC_RMID, NULL) == 0);
+        }
+    }
+
     /* 7. Syscall micro-benchmark: untrapped hot path (getpid) vs trapped path (access) */
     struct timespec t0, t1, t2;
     const int N = 100000;
@@ -1413,4 +1679,759 @@ mkdir -p "$ROOT/tmp/deny_dir" && chmod 000 "$ROOT/tmp/deny_dir"
 POUT="$("$ROOT/tmp/proc_eacces_wrap" "$ROOT/tmp/deny_file" "$ROOT/tmp/deny_dir" ./lkernel "$ROOT" /bin/guest_check --proc-fallback)"
 chmod 700 "$ROOT/tmp/deny_dir" "$ROOT/tmp/deny_file"
 [ "$POUT" = "PROC_FALLBACK_OK" ] || [ "$POUT" = "SKIP" ] || { echo "FAIL (proc fallback): got '$POUT'"; exit 1; }
-echo "TEST_SUITE_OK ($OUT, $BOUT, $POUT)"
+
+echo "[6/7] Checking user-space binfmt (EM_386 -> /bin/echo, disable, loop guard, fallback)..."
+cat > "$ROOT/tmp/guest_echo.c" <<'EOF'
+#include <stdio.h>
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        printf("%s%s", i == 1 ? "" : " ", argv[i]);
+    }
+    printf("\n");
+    return 0;
+}
+EOF
+gcc -O2 -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
+    "$ROOT/tmp/guest_echo.c" -o "$ROOT/usr/bin/echo"
+
+# Synthetic 52-byte ELF32 header with e_type=ET_EXEC (2), e_machine=EM_386 (3)
+python3 -c '
+import struct, sys
+e_ident = b"\x7fELF\x01\x01\x01" + b"\x00" * 9
+ehdr = e_ident + struct.pack("<HHIIIIIHHHHHH", 2, 3, 1, 0, 0, 0, 0, 52, 0, 0, 0, 0, 0)
+open(sys.argv[1], "wb").write(ehdr)
+' "$ROOT/tmp/fake_i386"
+chmod 0755 "$ROOT/tmp/fake_i386"
+
+assert_args "/tmp/fake_i386 foo bar" \
+    "$(ORONIX_BINFMT_I386=/bin/echo ./lkernel "$ROOT" /tmp/fake_i386 foo bar)" \
+    "binfmt EM_386 via ORONIX_BINFMT_I386"
+assert_args "/tmp/fake_i386 baz" \
+    "$(env -u ORONIX_BINFMT_I386 ORONIX_BINFMT_X86_64=/bin/echo ./lkernel "$ROOT" /tmp/fake_i386 baz)" \
+    "binfmt EM_386 fallback to ORONIX_BINFMT_X86_64"
+rc_dis=0
+ORONIX_BINFMT_DISABLE=1 ORONIX_BINFMT_I386=/bin/echo ./lkernel "$ROOT" /tmp/fake_i386 foo >/dev/null 2>&1 || rc_dis=$?
+[ "$rc_dis" -ne 0 ] || { echo "FAIL: ORONIX_BINFMT_DISABLE=1 should reject EM_386"; exit 1; }
+rc_loop=0
+ORONIX_BINFMT_I386=/tmp/fake_i386 ./lkernel "$ROOT" /tmp/fake_i386 foo >/dev/null 2>&1 || rc_loop=$?
+[ "$rc_loop" -ne 0 ] || { echo "FAIL: self-referencing binfmt must fail without infinite loop"; exit 1; }
+
+echo "[7/7] Checking virtual input subsystem (10-point suite under fake-root & --no-fake-root)..."
+cat > "$ROOT/tmp/vinput_mock_srv.c" <<'EOF'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+#include "gp_proto.h"
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static int make_listener(const char *dir, const char *name) {
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un un;
+    memset(&un, 0, sizeof(un));
+    un.sun_family = AF_UNIX;
+    snprintf(un.sun_path, sizeof(un.sun_path), "%s/%s", dir, name);
+    unlink(un.sun_path);
+    if (bind(fd, (struct sockaddr *)&un, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(un.sun_path) + 1)) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (listen(fd, 64) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void touch_file(const char *path, const char *content) {
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0660);
+    if (fd >= 0) {
+        if (content) (void)write(fd, content, strlen(content));
+        close(fd);
+    }
+}
+
+static void set_bit(uint8_t *buf, size_t len, uint32_t bit) {
+    if (bit / 8 < len) buf[bit / 8] |= (uint8_t)(1U << (bit & 7U));
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    signal(SIGPIPE, SIG_IGN);
+    const char *dir = argv[1];
+    char devdir[256], pbuf[320];
+    snprintf(devdir, sizeof(devdir), "%s/dev", dir);
+    mkdir(devdir, 0755);
+    snprintf(pbuf, sizeof(pbuf), "%s/event0", devdir); touch_file(pbuf, NULL);
+    snprintf(pbuf, sizeof(pbuf), "%s/event1", devdir); touch_file(pbuf, NULL);
+    snprintf(pbuf, sizeof(pbuf), "%s/event2", devdir); touch_file(pbuf, NULL);
+    snprintf(pbuf, sizeof(pbuf), "%s/event3", devdir); unlink(pbuf);
+    snprintf(pbuf, sizeof(pbuf), "%s/regular.txt", devdir); touch_file(pbuf, "plain\n");
+
+    int l_e0  = make_listener(dir, "e0");
+    int l_e1  = make_listener(dir, "e1");
+    int l_e2  = make_listener(dir, "e2");
+    int l_ctl = make_listener(dir, "ctl");
+    if (l_e0 < 0 || l_e1 < 0 || l_e2 < 0 || l_ctl < 0) return 3;
+
+    snprintf(pbuf, sizeof(pbuf), "%s/ready", dir);
+    touch_file(pbuf, "1");
+
+    int e0_fds[64], ne0 = 0;
+    int e1_fds[64], ne1 = 0;
+    int e2_fds[64], ne2 = 0;
+    int e1_disconnected = 0;
+    struct { int fd; int64_t expire; } hung[32];
+    int nhung = 0;
+
+    for (;;) {
+        struct pollfd pfds[4 + 64 + 64 + 64];
+        int np = 0;
+        pfds[np++] = (struct pollfd){ l_e0, POLLIN, 0 };
+        pfds[np++] = (struct pollfd){ l_e1, POLLIN, 0 };
+        pfds[np++] = (struct pollfd){ l_e2, POLLIN, 0 };
+        pfds[np++] = (struct pollfd){ l_ctl, POLLIN, 0 };
+        for (int i = 0; i < ne0; i++) pfds[np++] = (struct pollfd){ e0_fds[i], POLLIN, 0 };
+        for (int i = 0; i < ne1; i++) pfds[np++] = (struct pollfd){ e1_fds[i], POLLIN, 0 };
+        for (int i = 0; i < ne2; i++) pfds[np++] = (struct pollfd){ e2_fds[i], POLLIN, 0 };
+
+        int pr = poll(pfds, (nfds_t)np, 50);
+        int64_t tnow = now_ms();
+        for (int i = 0; i < nhung; ) {
+            if (tnow >= hung[i].expire) {
+                close(hung[i].fd);
+                hung[i] = hung[--nhung];
+            } else {
+                i++;
+            }
+        }
+        if (pr <= 0) continue;
+
+        /* Accept e0 */
+        if (pfds[0].revents & POLLIN) {
+            for (;;) {
+                int c = accept4(l_e0, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if (c < 0) break;
+                /* Verify peer abstract address prefix */
+                struct sockaddr_un pun;
+                socklen_t plen = sizeof(pun);
+                if (getpeername(c, (struct sockaddr *)&pun, &plen) != 0 ||
+                    plen < 10 || pun.sun_family != AF_UNIX ||
+                    pun.sun_path[0] != '\0' || memcmp(pun.sun_path + 1, "oxvd:e0", 7) != 0) {
+                    close(c);
+                    continue;
+                }
+                struct gp_input_event ev1 = { 123, 456, GP_EV_KEY, GP_BTN_SOUTH, 1 };
+                (void)send(c, &ev1, sizeof(ev1), MSG_NOSIGNAL);
+                struct gp_input_event batch[3] = {
+                    { 123, 457, GP_EV_ABS, GP_ABS_X, 1234 },
+                    { 123, 457, GP_EV_ABS, GP_ABS_Y, -5678 },
+                    { 123, 457, GP_EV_SYN, GP_SYN_REPORT, 0 },
+                };
+                (void)send(c, batch, sizeof(batch), MSG_NOSIGNAL);
+                if (ne0 < 64) e0_fds[ne0++] = c; else close(c);
+            }
+        }
+        /* Accept e1 */
+        if (pfds[1].revents & POLLIN) {
+            for (;;) {
+                int c = accept4(l_e1, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if (c < 0) break;
+                if (e1_disconnected) { close(c); continue; }
+                if (ne1 < 64) e1_fds[ne1++] = c; else close(c);
+            }
+        }
+        /* Accept e2 */
+        if (pfds[2].revents & POLLIN) {
+            for (;;) {
+                int c = accept4(l_e2, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if (c < 0) break;
+                if (ne2 < 64) e2_fds[ne2++] = c; else close(c);
+            }
+        }
+        /* Accept ctl */
+        if (pfds[3].revents & POLLIN) {
+            for (;;) {
+                int c = accept4(l_ctl, NULL, NULL, SOCK_CLOEXEC);
+                if (c < 0) break;
+                uint8_t rbuf[sizeof(struct gp_ctl_req) + GP_MAX_IOCTL_PAYLOAD];
+                ssize_t nr = recv(c, rbuf, sizeof(rbuf), 0);
+                if (nr < (ssize_t)sizeof(struct gp_ctl_req)) { close(c); continue; }
+                struct gp_ctl_req req;
+                memcpy(&req, rbuf, sizeof(req));
+                if (req.magic != GP_CTL_MAGIC || req.version != GP_PROTO_VER) { close(c); continue; }
+
+                if (req.dev_idx == 2) {
+                    /* Hung device: intentionally do not reply so client hits 500ms timeout */
+                    if (nhung < 32) { hung[nhung].fd = c; hung[nhung].expire = now_ms() + 1500; nhung++; }
+                    else close(c);
+                    continue;
+                }
+
+                struct gp_ctl_resp resp;
+                memset(&resp, 0, sizeof(resp));
+                resp.magic = GP_CTL_MAGIC;
+                uint8_t out[GP_MAX_IOCTL_PAYLOAD];
+                memset(out, 0, sizeof(out));
+                uint32_t out_len = 0;
+
+                if (req.dev_idx == 1 && e1_disconnected) {
+                    resp.ret = -ENODEV;
+                } else if (req.cmd == GP_EVIOCGVERSION) {
+                    int32_t v = (int32_t)GP_EV_VERSION;
+                    memcpy(out, &v, 4);
+                    out_len = 4;
+                    resp.ret = 0;
+                } else if (req.cmd == GP_EVIOCGID) {
+                    struct gp_input_id id = { GP_BUS_VIRTUAL, GP_VIRTUAL_VENDOR, GP_VIRTUAL_PRODUCT, GP_VIRTUAL_VERSION };
+                    memcpy(out, &id, sizeof(id));
+                    out_len = sizeof(id);
+                    resp.ret = 0;
+                } else if (GP_IOC_NR(req.cmd) == GP_EVIOC_NR_GNAME) {
+                    const char *nm = "Oronix Virtual Gamepad";
+                    uint32_t n = (uint32_t)(strlen(nm) + 1);
+                    if (n > req.out_cap) n = req.out_cap;
+                    memcpy(out, nm, n);
+                    out_len = n;
+                    resp.ret = (int32_t)n;
+                } else if (GP_IOC_NR(req.cmd) >= GP_EVIOC_NR_GBIT_MIN && GP_IOC_NR(req.cmd) <= GP_EVIOC_NR_GBIT_MAX) {
+                    uint32_t ev = GP_IOC_NR(req.cmd) - GP_EVIOC_NR_GBIT_MIN;
+                    uint32_t n = req.out_cap;
+                    if (n > GP_MAX_IOCTL_PAYLOAD) n = GP_MAX_IOCTL_PAYLOAD;
+                    if (ev == 0) {
+                        set_bit(out, n, GP_EV_SYN); set_bit(out, n, GP_EV_KEY);
+                        set_bit(out, n, GP_EV_ABS); set_bit(out, n, GP_EV_FF);
+                    } else if (ev == GP_EV_KEY) {
+                        set_bit(out, n, GP_BTN_SOUTH); set_bit(out, n, GP_BTN_START);
+                    } else if (ev == GP_EV_ABS) {
+                        set_bit(out, n, GP_ABS_X); set_bit(out, n, GP_ABS_Y);
+                    } else if (ev == GP_EV_FF) {
+                        set_bit(out, n, GP_FF_RUMBLE);
+                    }
+                    out_len = n;
+                    resp.ret = (int32_t)n;
+                } else if (GP_IOC_NR(req.cmd) >= GP_EVIOC_NR_GABS_MIN && GP_IOC_NR(req.cmd) <= GP_EVIOC_NR_GABS_MAX) {
+                    struct gp_input_absinfo ai = { 0, -32768, 32767, 0, 128, 0 };
+                    memcpy(out, &ai, sizeof(ai));
+                    out_len = sizeof(ai);
+                    resp.ret = 0;
+                } else if (req.cmd == GP_EVIOCGEFFECTS) {
+                    int32_t effs = GP_MAX_EFFECTS;
+                    memcpy(out, &effs, 4);
+                    out_len = 4;
+                    resp.ret = 0;
+                } else if (req.cmd == GP_EVIOCSFF) {
+                    if (!(req.flags & GP_REQ_F_WRITABLE)) {
+                        resp.ret = -EACCES;
+                    } else if (req.in_len != sizeof(struct gp_ff_effect) || (size_t)nr < sizeof(req) + sizeof(struct gp_ff_effect)) {
+                        resp.ret = -EINVAL;
+                    } else {
+                        struct gp_ff_effect eff;
+                        memcpy(&eff, rbuf + sizeof(req), sizeof(eff));
+                        if (eff.id == -1) eff.id = 3;
+                        memcpy(out, &eff, sizeof(eff));
+                        out_len = sizeof(eff);
+                        resp.ret = 0;
+                    }
+                } else if (req.cmd == GP_EVIOCRMFF) {
+                    if (!(req.flags & GP_REQ_F_WRITABLE)) resp.ret = -EACCES;
+                    else if (req.in_len == 0 && req.out_cap == 0 && req.raw_arg == 3) resp.ret = 0;
+                    else resp.ret = -EINVAL;
+                } else if (req.cmd == GP_EVIOCGRAB) {
+                    if (req.in_len != 0 || req.out_cap != 0) {
+                        resp.ret = -EINVAL;
+                    } else {
+                        if (req.raw_arg == 99) {
+                            snprintf(pbuf, sizeof(pbuf), "%s/event3", devdir);
+                            touch_file(pbuf, NULL);
+                        } else if (req.raw_arg == 98) {
+                            snprintf(pbuf, sizeof(pbuf), "%s/event3", devdir);
+                            unlink(pbuf);
+                        }
+                        resp.ret = 0;
+                    }
+                } else if (req.cmd == GP_EVIOCREVOKE) {
+                    if (req.dev_idx == 1) {
+                        for (int i = 0; i < ne1; i++) close(e1_fds[i]);
+                        ne1 = 0;
+                        e1_disconnected = 1;
+                    }
+                    resp.ret = 0;
+                } else {
+                    resp.ret = -ENOTTY;
+                }
+
+                resp.out_len = out_len;
+                struct iovec iov[2] = { { &resp, sizeof(resp) }, { out, out_len } };
+                struct msghdr mh;
+                memset(&mh, 0, sizeof(mh));
+                mh.msg_iov = iov;
+                mh.msg_iovlen = out_len > 0 ? 2 : 1;
+                (void)sendmsg(c, &mh, MSG_NOSIGNAL);
+                close(c);
+            }
+        }
+
+        /* Handle incoming EV_FF writes on e0 */
+        int base = 4;
+        for (int i = 0; i < ne0; ) {
+            if (pfds[base + i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                struct gp_input_event ev;
+                ssize_t nr = recv(e0_fds[i], &ev, sizeof(ev), 0);
+                if (nr <= 0) {
+                    close(e0_fds[i]);
+                    e0_fds[i] = e0_fds[--ne0];
+                    pfds[base + i] = pfds[base + ne0];
+                    continue;
+                }
+                if (nr == (ssize_t)sizeof(ev) && ev.type == GP_EV_FF && ev.code == 3 && ev.value == 1) {
+                    struct gp_input_event ack = { 999, 111, GP_EV_KEY, GP_BTN_START, 1 };
+                    (void)send(e0_fds[i], &ack, sizeof(ack), MSG_NOSIGNAL);
+                }
+            }
+            i++;
+        }
+    }
+    return 0;
+}
+EOF
+gcc -O2 -Wall -Wextra -Iapp/jni "$ROOT/tmp/vinput_mock_srv.c" -o "$ROOT/tmp/vinput_mock_srv"
+
+cat > "$ROOT/tmp/vinput_guest_test.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include "gp_proto.h"
+
+static int g_alt_fd = -1;
+static volatile sig_atomic_t g_alt_ok = 0;
+
+static void altstack_usr1_fn(int sig) {
+    (void)sig;
+    struct stat st;
+    int ver = 0;
+    if (stat("/dev/input/event0", &st) == 0 && S_ISCHR(st.st_mode) &&
+        fstat(g_alt_fd, &st) == 0 && S_ISCHR(st.st_mode) &&
+        ioctl(g_alt_fd, GP_EVIOCGVERSION, &ver) == 0 && ver == (int)GP_EV_VERSION) {
+        g_alt_ok = 1;
+    }
+}
+
+static void *mt_ioctl_worker(void *arg) {
+    int fd = *(int *)arg;
+    for (int i = 0; i < 50; i++) {
+        struct stat st;
+        assert(fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+        int ver = 0;
+        assert(ioctl(fd, GP_EVIOCGVERSION, &ver) == 0 && ver == (int)GP_EV_VERSION);
+        struct gp_input_id id;
+        memset(&id, 0, sizeof(id));
+        assert(ioctl(fd, GP_EVIOCGID, &id) == 0 && id.vendor == GP_VIRTUAL_VENDOR);
+        char name[64] = {0};
+        long n = ioctl(fd, GP_IOC(GP_IOC_READ, 'E', GP_EVIOC_NR_GNAME, sizeof(name)), name);
+        assert(n > 0 && strcmp(name, "Oronix Virtual Gamepad") == 0);
+    }
+    return NULL;
+}
+
+static void *mt_exec_hammer(void *arg) {
+    int fd = *(int *)arg;
+    for (;;) {
+        int ver = 0;
+        (void)ioctl(fd, GP_EVIOCGVERSION, &ver);
+    }
+    return NULL;
+}
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 4 && strcmp(argv[1], "--post-exec") == 0) {
+        int keep_fd = atoi(argv[2]);
+        int closed_fd = atoi(argv[3]);
+        struct stat st;
+        assert(fstat(keep_fd, &st) == 0 && S_ISCHR(st.st_mode));
+        assert(major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+        int ver = 0;
+        assert(ioctl(keep_fd, GP_EVIOCGVERSION, &ver) == 0 && ver == (int)GP_EV_VERSION);
+        errno = 0;
+        assert(fstat(closed_fd, &st) == -1 && errno == EBADF);
+        return 0;
+    }
+
+    /* 1. stat/lstat/fstat/newfstatat(AT_EMPTY_PATH)/statx S_IFCHR (13, 64), symlink stays S_ISLNK, regular file & socket untouched */
+    struct stat st;
+    assert(stat("/dev/input/event0", &st) == 0);
+    assert(S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64 && st.st_size == 0);
+    assert(lstat("/dev/input/event0", &st) == 0);
+    assert(S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+    struct statx stx;
+    assert(statx(AT_FDCWD, "/dev/input/event0", 0, STATX_BASIC_STATS, &stx) == 0);
+    assert(S_ISCHR(stx.stx_mode) && stx.stx_rdev_major == 13 && stx.stx_rdev_minor == 64);
+
+    (void)unlink("/tmp/ev0_symlink");
+    assert(symlink("/dev/input/event0", "/tmp/ev0_symlink") == 0);
+    assert(lstat("/tmp/ev0_symlink", &st) == 0 && S_ISLNK(st.st_mode));
+    assert(stat("/tmp/ev0_symlink", &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+
+    assert(stat("/dev/input/regular.txt", &st) == 0 && S_ISREG(st.st_mode));
+    int reg_sock = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    assert(reg_sock >= 0);
+    assert(fstat(reg_sock, &st) == 0 && S_ISSOCK(st.st_mode));
+    close(reg_sock);
+
+    errno = 0;
+    assert(open("/dev/input/event9", O_RDONLY) == -1 && errno == ENOENT);
+
+    int fd0 = open("/dev/input/event0", O_RDWR | O_NONBLOCK);
+    assert(fd0 >= 0);
+    assert(fstat(fd0, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+    assert(fstatat(fd0, "", &st, AT_EMPTY_PATH) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+    assert(statx(fd0, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &stx) == 0);
+    assert(S_ISCHR(stx.stx_mode) && stx.stx_rdev_major == 13 && stx.stx_rdev_minor == 64);
+    /* Virtual FD must not leak socket identity via getsockname */
+    struct sockaddr_un gsn;
+    socklen_t gsn_len = sizeof(gsn);
+    errno = 0;
+    assert(getsockname(fd0, (struct sockaddr *)&gsn, &gsn_len) == -1 && errno == ENOTSOCK);
+
+    /* 2. read() single 24B event & batch buffer + epoll_pwait wakeup + write(EV_FF) direct delivery */
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    assert(epfd >= 0);
+    struct epoll_event eev = { .events = EPOLLIN, .data.fd = fd0 };
+    assert(epoll_ctl(epfd, EPOLL_CTL_ADD, fd0, &eev) == 0);
+    struct epoll_event out_ev;
+    assert(epoll_pwait(epfd, &out_ev, 1, 1000, NULL) == 1 && out_ev.data.fd == fd0);
+
+    struct gp_input_event ev1;
+    assert(read(fd0, &ev1, sizeof(ev1)) == (ssize_t)sizeof(ev1));
+    assert(ev1.type == GP_EV_KEY && ev1.code == GP_BTN_SOUTH && ev1.value == 1);
+
+    struct gp_input_event batch[8];
+    assert(read(fd0, batch, sizeof(batch)) == (ssize_t)(3 * sizeof(struct gp_input_event)));
+    assert(batch[0].type == GP_EV_ABS && batch[0].code == GP_ABS_X && batch[0].value == 1234);
+    assert(batch[1].type == GP_EV_ABS && batch[1].code == GP_ABS_Y && batch[1].value == -5678);
+    assert(batch[2].type == GP_EV_SYN && batch[2].code == GP_SYN_REPORT && batch[2].value == 0);
+
+    struct gp_input_event ff_play = { 0, 0, GP_EV_FF, 3, 1 };
+    assert(write(fd0, &ff_play, sizeof(ff_play)) == (ssize_t)sizeof(ff_play));
+    assert(epoll_pwait(epfd, &out_ev, 1, 1000, NULL) == 1);
+    struct gp_input_event ack;
+    assert(read(fd0, &ack, sizeof(ack)) == (ssize_t)sizeof(ack));
+    assert(ack.type == GP_EV_KEY && ack.code == GP_BTN_START && ack.value == 1);
+    close(epfd);
+
+    /* 3. All evdev ioctls + EVIOCSFF writeback + value args + invalid pointer -EFAULT */
+    int ver = 0;
+    assert(ioctl(fd0, GP_EVIOCGVERSION, &ver) == 0 && ver == (int)GP_EV_VERSION);
+    struct gp_input_id id;
+    memset(&id, 0, sizeof(id));
+    assert(ioctl(fd0, GP_EVIOCGID, &id) == 0);
+    assert(id.bustype == GP_BUS_VIRTUAL && id.vendor == GP_VIRTUAL_VENDOR &&
+           id.product == GP_VIRTUAL_PRODUCT && id.version == GP_VIRTUAL_VERSION);
+
+    char gname[64] = {0};
+    long gnr = ioctl(fd0, GP_IOC(GP_IOC_READ, 'E', GP_EVIOC_NR_GNAME, sizeof(gname)), gname);
+    assert(gnr == (long)(strlen("Oronix Virtual Gamepad") + 1));
+    assert(strcmp(gname, "Oronix Virtual Gamepad") == 0);
+
+    uint8_t evbits[8] = {0};
+    long gbr = ioctl(fd0, GP_IOC(GP_IOC_READ, 'E', GP_EVIOC_NR_GBIT_MIN + 0, sizeof(evbits)), evbits);
+    assert(gbr == (long)sizeof(evbits));
+    assert((evbits[0] & (1U << GP_EV_KEY)) && (evbits[0] & (1U << GP_EV_ABS)));
+    uint8_t keybits[96] = {0};
+    assert(ioctl(fd0, GP_IOC(GP_IOC_READ, 'E', GP_EVIOC_NR_GBIT_MIN + GP_EV_KEY, sizeof(keybits)), keybits) == (long)sizeof(keybits));
+    assert((keybits[GP_BTN_SOUTH / 8] & (1U << (GP_BTN_SOUTH & 7))) != 0);
+
+    struct gp_input_absinfo ai;
+    memset(&ai, 0, sizeof(ai));
+    assert(ioctl(fd0, GP_IOC(GP_IOC_READ, 'E', GP_EVIOC_NR_GABS_MIN + GP_ABS_X, sizeof(ai)), &ai) == 0);
+    assert(ai.minimum == -32768 && ai.maximum == 32767 && ai.flat == 128);
+
+    int neff = 0;
+    assert(ioctl(fd0, GP_EVIOCGEFFECTS, &neff) == 0 && neff == GP_MAX_EFFECTS);
+
+    struct gp_ff_effect eff;
+    memset(&eff, 0, sizeof(eff));
+    eff.type = GP_FF_RUMBLE;
+    eff.id = -1;
+    eff.replay_length = 200;
+    eff.u.rumble.strong_magnitude = 0x8000;
+    assert(ioctl(fd0, GP_EVIOCSFF, &eff) == 0 && eff.id == 3);
+    assert(ioctl(fd0, GP_EVIOCRMFF, (void *)(uintptr_t)3) == 0);
+    assert(ioctl(fd0, GP_EVIOCGRAB, (void *)(uintptr_t)1) == 0);
+    assert(ioctl(fd0, GP_EVIOCGRAB, (void *)(uintptr_t)0) == 0);
+
+    /* Read-only open rejects EVIOCSFF with EACCES */
+    int fd0_ro = open("/dev/input/event0", O_RDONLY | O_CLOEXEC);
+    assert(fd0_ro >= 0);
+    errno = 0;
+    assert(ioctl(fd0_ro, GP_EVIOCSFF, &eff) == -1 && errno == EACCES);
+    close(fd0_ro);
+
+    /* Invalid pointer must return -EFAULT without SIGSEGV */
+    errno = 0;
+    assert(ioctl(fd0, GP_EVIOCGVERSION, NULL) == -1 && errno == EFAULT);
+    errno = 0;
+    assert(ioctl(fd0, GP_EVIOCGVERSION, (void *)0x1) == -1 && errno == EFAULT);
+    errno = 0;
+    assert(ioctl(fd0, GP_EVIOCSFF, (void *)0x1) == -1 && errno == EFAULT);
+
+    /* 4. dup / fork / execve (non-O_CLOEXEC) / SCM_RIGHTS + close & FD reuse hygiene */
+    int d_fd = dup(fd0);
+    assert(d_fd >= 0);
+    assert(fstat(d_fd, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+    ver = 0;
+    assert(ioctl(d_fd, GP_EVIOCGVERSION, &ver) == 0 && ver == (int)GP_EV_VERSION);
+    close(d_fd);
+    int reused = open("/etc/os-release", O_RDONLY);
+    assert(reused == d_fd);
+    assert(fstat(reused, &st) == 0 && S_ISREG(st.st_mode));
+    close(reused);
+
+    pid_t fp = fork();
+    if (fp == 0) {
+        assert(fstat(fd0, &st) == 0 && S_ISCHR(st.st_mode));
+        int cver = 0;
+        assert(ioctl(fd0, GP_EVIOCGVERSION, &cver) == 0 && cver == (int)GP_EV_VERSION);
+        _exit(0);
+    }
+    int st_w = 0;
+    assert(fp > 0 && waitpid(fp, &st_w, 0) == fp && WIFEXITED(st_w) && WEXITSTATUS(st_w) == 0);
+
+    /* execve inherits non-O_CLOEXEC fd0, closes O_CLOEXEC fd_ce */
+    int fd_ce = open("/dev/input/event0", O_RDONLY | O_CLOEXEC);
+    assert(fd_ce >= 0);
+    fp = fork();
+    if (fp == 0) {
+        char s1[16], s2[16];
+        snprintf(s1, sizeof(s1), "%d", fd0);
+        snprintf(s2, sizeof(s2), "%d", fd_ce);
+        char *ea[] = { "/bin/vinput_guest_test", "--post-exec", s1, s2, NULL };
+        execv("/bin/vinput_guest_test", ea);
+        _exit(127);
+    }
+    assert(fp > 0 && waitpid(fp, &st_w, 0) == fp && WIFEXITED(st_w) && WEXITSTATUS(st_w) == 0);
+    close(fd_ce);
+
+    /* SCM_RIGHTS transfer preserves virtual FD identity */
+    int spair[2];
+    assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, spair) == 0);
+    char dummy = 'A';
+    struct iovec siov = { &dummy, 1 };
+    union { char buf[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } cmsg_u;
+    memset(&cmsg_u, 0, sizeof(cmsg_u));
+    struct msghdr smsg = { .msg_iov = &siov, .msg_iovlen = 1, .msg_control = cmsg_u.buf, .msg_controllen = sizeof(cmsg_u.buf) };
+    struct cmsghdr *cm = CMSG_FIRSTHDR(&smsg);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(cm), &fd0, sizeof(int));
+    assert(sendmsg(spair[0], &smsg, 0) == 1);
+
+    char rdummy = 0;
+    struct iovec riov = { &rdummy, 1 };
+    memset(&cmsg_u, 0, sizeof(cmsg_u));
+    struct msghdr rmsg = { .msg_iov = &riov, .msg_iovlen = 1, .msg_control = cmsg_u.buf, .msg_controllen = sizeof(cmsg_u.buf) };
+    assert(recvmsg(spair[1], &rmsg, 0) == 1 && rdummy == 'A');
+    cm = CMSG_FIRSTHDR(&rmsg);
+    assert(cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS);
+    int rfd = -1;
+    memcpy(&rfd, CMSG_DATA(cm), sizeof(int));
+    assert(rfd >= 0);
+    assert(fstat(rfd, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+    ver = 0;
+    assert(ioctl(rfd, GP_EVIOCGVERSION, &ver) == 0 && ver == (int)GP_EV_VERSION);
+    close(rfd);
+    close(spair[0]);
+    close(spair[1]);
+
+    /* 5. g_tcgets2_denied isolation: non-virtual FD 'E' ioctl returns ENOTTY (not EACCES) after TCGETS2 */
+    int reg_fd = open("/etc/os-release", O_RDONLY);
+    assert(reg_fd >= 0);
+    char t2buf[64];
+    (void)ioctl(reg_fd, 0x802c542aU /* TCGETS2 */, t2buf);
+    errno = 0;
+    assert(ioctl(reg_fd, GP_EVIOCGVERSION, &ver) == -1 && errno == ENOTTY);
+    close(reg_fd);
+
+    /* 6. Hotplug inotify IN_CREATE / IN_DELETE + post-disconnect ioctl -> ENODEV while fstat stays S_IFCHR */
+    int ifd = inotify_init1(IN_CLOEXEC);
+    assert(ifd >= 0);
+    assert(inotify_add_watch(ifd, "/dev/input", IN_CREATE | IN_DELETE) >= 0);
+    assert(ioctl(fd0, GP_EVIOCGRAB, (void *)(uintptr_t)99) == 0);
+    char ibuf[512];
+    ssize_t in = read(ifd, ibuf, sizeof(ibuf));
+    assert(in >= (ssize_t)sizeof(struct inotify_event));
+    struct inotify_event *ie = (struct inotify_event *)ibuf;
+    assert((ie->mask & IN_CREATE) && strcmp(ie->name, "event3") == 0);
+    assert(stat("/dev/input/event3", &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 67);
+
+    assert(ioctl(fd0, GP_EVIOCGRAB, (void *)(uintptr_t)98) == 0);
+    in = read(ifd, ibuf, sizeof(ibuf));
+    assert(in >= (ssize_t)sizeof(struct inotify_event));
+    ie = (struct inotify_event *)ibuf;
+    assert((ie->mask & IN_DELETE) && strcmp(ie->name, "event3") == 0);
+    errno = 0;
+    assert(stat("/dev/input/event3", &st) == -1 && errno == ENOENT);
+    close(ifd);
+
+    int fd1 = open("/dev/input/event1", O_RDWR | O_NONBLOCK);
+    assert(fd1 >= 0);
+    assert(ioctl(fd1, GP_EVIOCGVERSION, &ver) == 0);
+    assert(ioctl(fd1, GP_EVIOCREVOKE, (void *)(uintptr_t)0) == 0);
+    errno = 0;
+    assert(ioctl(fd1, GP_EVIOCGVERSION, &ver) == -1 && errno == ENODEV);
+    assert(fstat(fd1, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 65);
+    close(fd1);
+
+    /* 7. 32 KiB sigaltstack + multi-thread concurrent ioctl + multithreaded execve + hung-server timeout (~500ms) */
+    void *astk = mmap(NULL, 32768, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(astk != MAP_FAILED);
+    stack_t nss = { .ss_sp = astk, .ss_flags = 0, .ss_size = 32768 };
+    assert(sigaltstack(&nss, NULL) == 0);
+    g_alt_fd = fd0;
+    g_alt_ok = 0;
+    struct sigaction asa, aold;
+    memset(&asa, 0, sizeof(asa));
+    asa.sa_handler = altstack_usr1_fn;
+    asa.sa_flags = SA_ONSTACK;
+    assert(sigaction(SIGUSR1, &asa, &aold) == 0);
+    assert(raise(SIGUSR1) == 0 && g_alt_ok == 1);
+    assert(sigaction(SIGUSR1, &aold, NULL) == 0);
+    stack_t dss = { .ss_flags = SS_DISABLE };
+    assert(sigaltstack(&dss, NULL) == 0);
+    assert(munmap(astk, 32768) == 0);
+
+    pthread_t th[8];
+    for (int i = 0; i < 8; i++) assert(pthread_create(&th[i], NULL, mt_ioctl_worker, &fd0) == 0);
+    for (int i = 0; i < 8; i++) assert(pthread_join(th[i], NULL) == 0);
+
+    /* Multithreaded execve while worker threads hammer vinput ioctl */
+    int fd_ce2 = open("/dev/input/event0", O_RDONLY | O_CLOEXEC);
+    assert(fd_ce2 >= 0);
+    fp = fork();
+    if (fp == 0) {
+        pthread_t hth[4];
+        for (int i = 0; i < 4; i++) assert(pthread_create(&hth[i], NULL, mt_exec_hammer, &fd0) == 0);
+        char s1[16], s2[16];
+        snprintf(s1, sizeof(s1), "%d", fd0);
+        snprintf(s2, sizeof(s2), "%d", fd_ce2);
+        char *ea[] = { "/bin/vinput_guest_test", "--post-exec", s1, s2, NULL };
+        execv("/bin/vinput_guest_test", ea);
+        _exit(127);
+    }
+    assert(fp > 0 && waitpid(fp, &st_w, 0) == fp && WIFEXITED(st_w) && WEXITSTATUS(st_w) == 0);
+    close(fd_ce2);
+
+    /* Hung-server timeout returns error within ~500ms */
+    int fd2 = open("/dev/input/event2", O_RDONLY | O_NONBLOCK);
+    assert(fd2 >= 0);
+    int64_t t0 = now_ms();
+    errno = 0;
+    int hr = ioctl(fd2, GP_EVIOCGVERSION, &ver);
+    int64_t dt = now_ms() - t0;
+    assert(hr == -1 && (errno == ETIMEDOUT || errno == ENODEV));
+    assert(dt >= 400 && dt < 1500);
+    close(fd2);
+
+    /* 8. Nested guest seccomp filter blocking socket/connect/sendmsg/recvmsg still permits virtual openat/ioctl */
+    fp = fork();
+    if (fp == 0) {
+        struct sock_filter flt[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 3, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_connect, 2, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sendmsg, 1, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvmsg, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_fprog pr = { .len = sizeof(flt) / sizeof(flt[0]), .filter = flt };
+        assert(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr) == 0);
+        errno = 0;
+        assert(socket(AF_UNIX, SOCK_STREAM, 0) == -1 && errno == EPERM);
+        int sfd = open("/dev/input/event0", O_RDWR | O_NONBLOCK);
+        assert(sfd >= 0);
+        int sver = 0;
+        assert(ioctl(sfd, GP_EVIOCGVERSION, &sver) == 0 && sver == (int)GP_EV_VERSION);
+        assert(fstat(sfd, &st) == 0 && S_ISCHR(st.st_mode));
+        close(sfd);
+        _exit(0);
+    }
+    assert(fp > 0 && waitpid(fp, &st_w, 0) == fp && WIFEXITED(st_w) && WEXITSTATUS(st_w) == 0);
+
+    close(fd0);
+    printf("VINPUT_ALL_OK\n");
+    return 0;
+}
+EOF
+gcc -O2 -Wall -Wextra -Iapp/jni -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
+    "$ROOT/tmp/vinput_guest_test.c" -o "$ROOT/usr/bin/vinput_guest_test"
+
+run_vinput_suite() {
+    local mode="$1"
+    shift
+    rm -rf "$VINPUT_DIR"
+    mkdir -p "$VINPUT_DIR/dev"
+    "$ROOT/tmp/vinput_mock_srv" "$VINPUT_DIR" &
+    VINPUT_SRV_PID=$!
+    for _ in $(seq 1 100); do
+        [ -f "$VINPUT_DIR/ready" ] && break
+        sleep 0.01
+    done
+    [ -f "$VINPUT_DIR/ready" ] || { echo "FAIL: vinput mock server did not become ready ($mode)"; exit 1; }
+    local vout
+    vout="$(./lkernel "$@" -b "$VINPUT_DIR/dev:/dev/input" "$ROOT" /bin/vinput_guest_test)"
+    kill "$VINPUT_SRV_PID" 2>/dev/null || true
+    wait "$VINPUT_SRV_PID" 2>/dev/null || true
+    VINPUT_SRV_PID=""
+    [ "$vout" = "VINPUT_ALL_OK" ] || { echo "FAIL (vinput $mode): got '$vout'"; exit 1; }
+}
+
+run_vinput_suite "fake-root"
+run_vinput_suite "no-fake-root" --no-fake-root
+echo "TEST_SUITE_OK ($OUT, $BOUT, $POUT, VINPUT_OK)"
