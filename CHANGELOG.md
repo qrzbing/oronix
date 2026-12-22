@@ -4,6 +4,36 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### 新增功能
+- 新增免 Root、零悬浮窗权限**外接显示器单窗投屏闭环**（`WaylandPresentation` + `ExternalDisplayController` + 纯 JVM `ExternalDisplayLogic`）：支持 USB-C DP / HDMI / AR 眼镜及系统无线投屏（`DISPLAY_CATEGORY_PRESENTATION`）；按显示设备协商原生高刷新率；默认 `auto` 策略在 `≤1080p` 显示器原生 `1×` 渲染，在 2K/4K/带鱼屏（`>1080p`）自动按短边 `1080` 等比适配 `1×`（零黑边、HWC `ASurfaceControl` 零开销硬件拉伸），并支持在 **设置 → 外接显示器** 实时切换 `auto` / `原生 1×` / `原生 2×` / `1080p 适配` / `720p 适配`、自动投屏开关（默认关闭）与 OLED 暗屏开关
+- 新增纯黑 OLED **外接屏触控板与键鼠控制器**（`TouchpadControllerActivity`）：
+  - **外接键鼠支持**：在普通镜像/`Presentation` 模式下自动对物理鼠标请求 `requestPointerCapture()`（隐藏主屏光标，以 1:1 相对增量驱动外接屏 `ASurfaceControl` 硬件光标及 `zwp_locked_pointer_v1`，支持 `Ctrl+Alt+G` 释放与捕获不可用时的等比悬停回退同步），物理键盘直通中英文输入并支持 `Alt+Tab` / `Alt+Shift+Tab` 外屏切窗（自动跳过被模态框阻塞的父窗）
+  - **无键鼠 / 仅外接键盘盲操**：100% 复用 `TrackpadLogic` 相对触控板，配备横向修饰/中键栏（`Shift`/`Ctrl`/`Alt`/`Super`/`MMB`/`Esc`/`撤销`/`重做` 及指针锁定态 `解锁`）、顶部外屏分辨率/刷新率与实时 `HudLogic` GPU/FPS 遥测、底部按窗口 ID 稳定排序的切窗 Dock（点击秒切、长按管理）、可交互 OLED 极低亮暗屏模式（`screenBrightness=0.01` + 控件极暗化，触控区纯黑仍可盲操，轻点顶栏或返回键唤醒），以及抽离 `WaylandImeHost` 复用的原生中文/语音软键盘直通（只在手机端弹出，绝不挤压外接屏画面）
+- 新增多入口发现与拔线无损回迁：主页外接屏连接横幅、运行中任务弹窗单窗投屏菜单、悬浮修饰条条件显示的 `投屏` 按钮、及 `WaylandActivity` 接入外接屏时的 6 秒顶部快捷投屏胶囊；投屏期间新开子窗/模态框自动路由至外接屏而不抢占手机主屏；拔线或点击「返回手机」经所有权令牌 + `nativeDetachSurfaceIfMatch` 与 `detach_gen` 安全解绑、恢复主屏 `wl_output` 参数并无缝回迁本机 `WaylandActivity` 不丢状态
+
+#### 优化改进
+- Wayland 合成器支持非 Display 0 **外屏 VSync 脱钩**（`WIN_FLAG_EXTERNAL_VSYNC`）：外接屏窗口彻底绕开主屏 `Choreographer`（防止手机 OLED 静止被 LTPO 降频至 1–10 Hz 拖累外屏帧率），改由 SurfaceFlinger `on_tx_complete` 硬件锁存时间戳 + 按外屏 `refresh_hz` 相位锁定的无忙等定时器驱动 `wl_surface.frame`（空闲时 `poll` 超时回归 `-1`）
+- Wayland 合成器新增单 `wl_output` 热更新（`nativeUpdateDisplayInfo`，向全客户端广播 `geometry`/`mode`/`scale`/`done` 并兼容 v1/v2+/多缩放客户端），并在 `wl_jni_input.c` 补齐悬停回退硬件光标快路径同步与跨 DPI 切窗光标 `send_frac_scale` 刷新；抽离 `WaylandWindowHost`、`WaylandImeHost`、`WaylandKeyHost` 与独立 `FallbackCursorView`，并将 `ModifierRailLogic` 扩充至 `SLOT_SUPER`（5 槽）
+- 新增 `wl_external_display_test`（7 套 C 外屏 VSync/热更新/归属竞态/跨屏往返/光标同步测试）与 `ExternalDisplayLogicTest`（120 项纯 JVM 视口/选屏/路由单测），自动化测试扩充至 **9 套 C 单测 + 17 套纯 JVM 单测**
+
+### English
+
+#### Added
+- Added a rootless, zero-overlay-permission **external display single-window projection loop** (`WaylandPresentation` + `ExternalDisplayController` + pure-JVM `ExternalDisplayLogic`): works with USB-C DP / HDMI / AR glasses and system wireless displays (`DISPLAY_CATEGORY_PRESENTATION`), negotiates per-display native high refresh rates, defaults to native `1×` on `≤1080p` displays and aspect-preserving short-side `1080p` fit (`1×` desktop density + zero-bar HWC `ASurfaceControl` stretch) on `>1080p` (2K/4K/ultrawide) monitors, and adds **Settings → External Display** for live resolution switching (`auto` / `native_1x` / `native_2x` / `1080p_fit` / `720p_fit`), opt-in auto-project on connect (off by default), and OLED dim defaults
+- Added a pure-black OLED **external display touchpad & KB/mouse controller** (`TouchpadControllerActivity`):
+  - **Physical mouse & keyboard**: automatically engages `requestPointerCapture()` when a physical mouse interacts with the focused controller (hiding the phone cursor and driving the external `ASurfaceControl` hardware cursor & `zwp_locked_pointer_v1` via 1:1 raw deltas, with `Ctrl+Alt+G` escape and proportional hover fallback), routes physical keyboard + hardware CJK IME directly to the external window, and adds modal-safe `Alt+Tab` / `Alt+Shift+Tab` external window cycling
+  - **Zero-peripheral & keyboard-only operation**: reuses 100% of `TrackpadLogic`, adds a horizontal modifier & MMB bar (`Shift`/`Ctrl`/`Alt`/`Super`/`MMB`/`Esc`/`Undo`/`Redo` + `Unlock` when locked), inline external-window `HudLogic` GPU/FPS badge, stably ordered bottom window switcher Dock, interactive OLED dimming (`screenBrightness=0.01` + ultra-dim chrome while keeping the pure-black touchpad live; tap top bar or Back to wake), and full Android CJK/voice IME via extracted `WaylandImeHost` (opens on the phone without resizing the external window)
+- Added live discovery entry points (Home banner, Running Tasks per-window projection menu, conditional modifier-rail `Ext` button, and a 6-second auto-dismissing quick-project pill on `WaylandActivity`) and seamless unplug / "Return to Phone" handback: suppresses Display-0 window hijacks while projecting, safely detaches via `(surfaceOwner, surfaceGen)` + `nativeDetachSurfaceIfMatch` + `detach_gen`, restores Display 0 `wl_output` metrics, and resumes the active Linux window on the phone without closing the app
+
+#### Improved
+- Decoupled non-Display-0 **external VSync** in the C Wayland compositor (`WIN_FLAG_EXTERNAL_VSYNC`): bypasses Display 0's `Choreographer` (preventing phone LTPO 1–10 Hz downclocking from throttling external monitors) by combining SurfaceFlinger `on_tx_complete` hardware-latch timestamps with a phase-locked `refresh_hz` deadline timer that returns `poll_ms = -1` when idle
+- Added dynamic single-`wl_output` hot-updates (`nativeUpdateDisplayInfo` broadcasting `geometry`/`mode`/`scale`/`done` safely across v1/v2+ and mixed-scale clients), C hover-fallback hardware cursor fast-move sync (`wl_jni_input.c`), cross-DPI `send_frac_scale` refresh on cursor window switches, extracted `WaylandWindowHost` / `WaylandImeHost` / `WaylandKeyHost` / `FallbackCursorView`, and added `SLOT_SUPER` to `ModifierRailLogic`
+- Added `wl_external_display_test` (7 host C suites) and `ExternalDisplayLogicTest` (120 pure-JVM checks), expanding automated coverage to **9 host C test suites and 17 pure-JVM unit test suites**
+
 ## v0.3.3 (2026-12-22)
 
 ### 中文
