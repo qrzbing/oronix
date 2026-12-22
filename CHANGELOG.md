@@ -14,6 +14,14 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - Wayland 合成器实现 `xdg-dialog-v1`（`xdg_wm_dialog_v1` v1）与三态模态 Z-Order 管理，准确区分真模态对话框与非模态浮动工具面板，并在运行中任务弹窗为模态窗口显示独立「模态窗口」徽章
 - 补全内置 `MIN_XKB_KEYMAP` 与 Android 键码表的全部小键盘映射（`KP0`–`KP9`、运算符、`KP_Enter`、`Num_Lock` 及 `KEYPAD` 类型），同步 `NumLock`（`Mod2`）状态，修复 Blender 等应用的数字小键盘快捷键
 - 新增客体 Turnip 独立哈希跟踪（`.applied-turnip-sha256`）与轻量 `#opengl-driver` 驱动快速同步（增/升/删驱动无需重建整个 `#runtime` 底座）
+- 新增一键双侧（宿主 + 客体）Turnip 同版本原子安装流：按设备推荐变体严格匹配同 Tag 双资产，先双侧解压并校验 ELF 再两阶段原子提交（任一侧失败自动回滚不留半套），空闲时在后台自动重启 Wayland 并重拉 `xwayland-satellite`，安装完成后自动列出过期实例一键批量同步 `#opengl-driver`
+- 基于 `TemplateLogic` 扩充至 6 套官方内置一键样板（新增 **GPU 性能基准演示**、**Blender + Krita 创意套件**、**VSCodium + Zed 开发工作站**、**本地 Vulkan AI (`llama-cpp-vulkan`)**，全量包均为开源且命中二进制缓存），并在模板管理与新建实例向导新增「官方」徽章、基于模板新建实例入口与自动实例命名
+- 新增零热路径开销实时性能浮窗（GPU / FPS HUD，默认关闭）：关闭态不创建视图、不启定时器且 C 侧热路径零写入；开启后以穿透触摸的防打孔悬浮胶囊实时显示渲染路径（异步 Turnip `dmabuf` / `sync`/`poll` 回退 / `wl_shm`）与有效帧率（兼容主画布与子面渲染），支持右上/左上停靠及设置页与运行中任务菜单即时开关
+- 新增可选悬浮修饰键与触控/手写笔中键（MMB）条（默认完全关闭，可在 **设置 → 输入控制** 开启）：折叠式边缘微胶囊展开提供 `Ctrl`/`Shift`/`Alt`/`MMB`（点按单次、双击或长按锁定、按住组合且支持跨设备手写笔取消自动升格）、`Esc`、`撤销/重做` 与指针捕获态手指解锁；C 侧拆分物理/虚拟修饰双掩码并 1:1 去重键事件；支持触控与手写笔中键拖拽（兼容 Blender Continuous Grab）及可选三指拖动中键（默认关闭并附 OEM 截屏提示）
+- 新增 Tier 0.3 可靠性防线：
+  - `rc=137`（`SIGKILL`）智能诊断：复用 `ptybridge` `/proc` 扫描（`countLiveChildProcesses` 与 `waitPidDetailed`）结合 30 秒滑动进程峰值/最低可用内存、`Settings.Global` 幽灵监控状态、API 31/32+ 区分与 stderr 输出，诚实区分幽灵进程限制、内存不足（`lmkd`）与未知查杀，覆盖终端、GUI 应用、Xwayland/D-Bus 与 Nix 构建全退出点，并冷启动检测 `ApplicationExitInfo` 整 App 后台查杀
+  - 电池优化白名单零权限检测与引导：新增首页引导卡、**设置 → 后台防杀与进程限制** 实时诊断页（含国产系统后台策略说明）及三级降级授权跳转（直弹 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` → 电池列表 → 应用详情）
+  - 删除实例（含无剩余实例时安全清空共享 `/nix` 缓存兜底）与商店卸载软件包后的一键 `/nix/store` GC 空间回收提示，支持可取消进度框与解析 Nix 原生释放统计
 
 #### 优化改进
 - 对齐客体 glibc 指纹（同时保留 Stage-0 Alpine 与 `apk`）：原子写入 `/etc/os-release`（`ID=oronix` / `Oronix Linux`）并移除 `/etc/alpine-release` 与 `/usr/lib/os-release`，在 `flake.nix` 底座中加入 `glibc.bin`（`ldd`、`getconf` 等，旧实例自动提示刷新底座），并在底座就绪时将 `/usr/bin/ldd` 与 `/bin/sh` 原子软链至 Nix 运行时（缺失时自动回退至 musl/BusyBox）
@@ -22,7 +30,7 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - PulseAudio 音频桥（`pabridge`）支持按硬件路径分级低延迟（`AAudio` MMAP + `adjust_latency` 下端到端总延迟由 50–70 ms 降至 18–25 ms；媒体默认流保持 ~72 ms，FastMixer 与蓝牙 A2DP 维持安全缓冲）并支持 `early_requests`
 - GitHub 镜像升级为三态模式（`auto` / `direct` / `custom`，平滑迁移存量配置）；中文区无自定义代理时默认通过 `releases.atom` + `expanded_assets` 与公共镜像（`gh-proxy.com` / `ghfast.top`，带 10 分钟熔断冷却与直连回退）拉取 Turnip 发布列表，并补齐 `If-None-Match` / `304` 与 HTTP `429` / `Retry-After` 限流容错
 - 完善三星 Snapdragon 8 Gen 2 OneUI 设备的 `8G2-OneUI` 驱动推荐（通过 `SEM_PLATFORM_INT` / `ro.build.version.oneui` 探测）与变体回退链，宿主 Turnip 改用内容哈希文件名避免 Android Bionic 同路径 `dlopen` 缓存
-- 模块化拆分 `app/jni/` 原生核心（`pabridge`、`wlgpu`、`wlbridge` 系列）及 `WaylandActivity` / `WaylandServer`，并新增 5 套宿主机 C 单元测试与 `TurnipLogicTest`、`WaylandInputLogicTest` 纯 JVM 单测
+- 模块化拆分 `app/jni/` 原生核心（`pabridge`、`wlgpu`、`wlbridge` 系列）及超大 Java 文件（`WaylandActivity`、`WaylandServer`、`WaylandInputController` → 指针/键盘两块、`Distro` → `TurnipStore`/`GuestFsSync`、`TurnipActivity` → `TurnipRepo`、`InstanceDetailActivity` → `InstanceAppDialogs`/`InstanceSettingsDialog`），配套 6 套宿主机 C 单元测试与 13 套纯 JVM 单测
 
 #### Bug 修复
 - 修复 `Instance.effectiveVkIcd()` 将上游 `pkgs.mesa` 自带 DRM 版 `freedreno_icd.aarch64.json` 误判为 KGSL Turnip 导致首页/详情页虚假「Turnip + Zink」徽章及错误污染 Guest 环境变量的问题，升级为 8 态真实 GPU 状态分类；`LinuxService` 在 Wayland 就绪时无条件绑定只读 `libzinkkopper.so` 避免热同步后缺 shim
@@ -31,6 +39,9 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - 修复 Android 14+ 物理触控板双指捏合与滑动手势被误译为左键拖拽的问题
 - 全面修复 8 处手写笔防误触缺陷（按 `pointerId` 跟踪多指消除笔划飞线与独立触屏流腰斩、悬停抑制与 300 ms 抬笔冷却双指破窗、Android 13+ `ACTION_POINTER_UP | FLAG_CANCELED` 改发 `wl_touch.cancel` 杜绝误点击、跨弹窗与黑边防误触、跨弹窗悬停退出发错 `popupId`、C 侧 `nativeTouch` 活跃 `pid` 守卫与全生命周期触点清理）
 - 修复 VS Code、Zed、`detect-libc`、`rustup`、`uv` 误判 Alpine/musl 以及 `fastfetch` / `ps` / `htop` / `pgrep` 显示 `liblkernel.so` 的问题
+- 修复 `TurnipActivity` 在 UI 线程同步重启 `WaylandServer`、重启后未重拉 `xwayland-satellite`，以及 `StoreActivity` 执行 GC 后未清空共享 `/nix` 占用缓存的问题
+- 修复独立终端漏调 `waitPid` 残留僵尸进程、`RunningTasksDialog` 强杀未标记用户主动停止、`NixStoreLogic.extractError` 吞掉构建 `exit 137` 状态码，以及删除最后一个实例时调 `collectGarbage()` 报错的问题
+- 修复 `TemplateApplyHelper` 对 APK 内置官方模板误弹不可信命令警告、`TemplateLogic` 静态初始化提前调用 `I18n.t()` 竞态、持久指针锁二次拖拽跳变，以及 `WaylandViewportController` 单矩形覆盖系统手势排斥区的问题
 
 ### English
 
@@ -40,6 +51,14 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - Implemented `xdg-dialog-v1` (`xdg_wm_dialog_v1` v1) and a 3-state modal vs. non-modal Z-order policy so floating tool panels do not hijack focus from parent windows, with a dedicated `Modal` badge in the running tasks dialog
 - Added full numpad mappings to `MIN_XKB_KEYMAP` and Android `KEYMAP` (`KP0`–`KP9`, operators, `KP_Enter`, `Num_Lock`, and `KEYPAD` type) with `NumLock` (`Mod2`) synchronization for apps such as Blender
 - Added independent guest Turnip hash tracking (`.applied-turnip-sha256`) and lightweight `#opengl-driver` syncing (adding, upgrading, or removing guest Turnip no longer requires rebuilding the entire `#runtime` base)
+- Added one-tap dual-side (host + guest) Turnip same-tag transactional setup: matches the exact release tag across both assets using the device variant fallback chain, validates both ELFs before two-phase atomic commit (full rollback on any failure), restarts Wayland off the UI thread with `xwayland-satellite` recovery when idle, and offers one-tap batch `#opengl-driver` sync for stale instances
+- Expanded built-in templates in pure-JVM `BuiltinTemplates` to 6 official presets (adding **GPU Benchmark Demo**, **Blender + Krita Creative Suite**, **VSCodium + Zed Dev Workspace**, and **Local Vulkan AI** with `llama-cpp-vulkan`, all FOSS and verified binary-cache-backed), with `Official` badges, create-instance-from-template actions, and auto-suggested instance names
+- Added an opt-in zero-overhead real-time GPU/FPS HUD (disabled by default: zero views, zero timers, zero hot-path C writes when off): renders a touch-passthrough, cutout-safe capsule showing rendering path (async Turnip `dmabuf`, `sync`/`poll` fallback, `wl_shm`) and effective FPS (toplevel & subsurface aware), with top-right/top-left placement and live toggles in Settings and the running tasks menu
+- Added an opt-in collapsible floating modifier & touch/stylus MMB rail (disabled by default; enable in **Settings → Input Controls**): provides `Ctrl`, `Shift`, `Alt`, `MMB` (tap oneshot, double-tap/long-press lock, chord-hold with separate-device stylus cancel promotion), `Esc`, `Undo`/`Redo`, and a finger-tappable `Unlock` pill during pointer capture; split C physical/virtual modifier dual-masks with 1:1 key dedup, touch/stylus MMB dragging (compatible with Blender Continuous Grab), and opt-in 3-finger drag MMB
+- Added Tier 0.3 reliability defenses:
+  - Smart `rc=137` (`SIGKILL`) diagnosis combining `ptybridge` `/proc` scanning (`countLiveChildProcesses`, `waitPidDetailed`), 30-second rolling peak process/low-RAM telemetry, `Settings.Global` phantom-monitor status, API 31 vs. 32+ detection, and stderr hints across terminal, GUI, Xwayland/D-Bus, and Nix command exit paths, plus startup `ApplicationExitInfo` whole-app background-kill post-mortem
+  - Zero-permission battery optimization whitelist detection (`PowerManager.isIgnoringBatteryOptimizations`), Home guide card, unified **Settings → Background & Process Reliability** page, and 3-tier fallback system settings launch (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` → battery list → app info)
+  - Post-instance-delete (with safe empty-store wipe when 0 instances remain) and post-uninstall `/nix/store` GC reclaim prompts with cancellable progress dialogs and parsed Nix freed-space summaries
 
 #### Improved
 - Aligned guest glibc fingerprint while keeping Stage-0 Alpine/`apk` intact: atomically write `/etc/os-release` (`ID=oronix` / `Oronix Linux`), remove `/etc/alpine-release` and `/usr/lib/os-release`, include `glibc.bin` (`ldd`, `getconf`, etc.) in `flake.nix` `runtime` (with automatic refresh prompts for existing instances), and atomically symlink `/usr/bin/ldd` and `/bin/sh` to the Nix runtime with musl/BusyBox fallbacks
@@ -48,7 +67,7 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - Added hardware-aware tiered latency calculation to `pabridge` (reducing end-to-end latency on AAudio MMAP `adjust_latency` streams from 50–70 ms down to 18–25 ms while keeping ~72 ms media defaults and safe FastMixer/Bluetooth A2DP floors) and wired `early_requests`
 - Upgraded GitHub mirror configuration to 3-state `auto` / `direct` / `custom` (losslessly migrating existing preferences); for Chinese locales without a proxy in `auto` mode, Turnip release discovery defaults to `releases.atom` + `expanded_assets` over accelerated mirrors (`gh-proxy.com` / `ghfast.top` with 10-minute failure cooldown and direct fallback), alongside `If-None-Match` / `304` caching and HTTP `429` / `Retry-After` handling
 - Added Samsung Snapdragon 8 Gen 2 OneUI detection (`SEM_PLATFORM_INT` / `ro.build.version.oneui`) for `8G2-OneUI` Turnip recommendations with variant fallback chains, and switched host Turnip storage to content-hashed filenames to avoid Android Bionic same-path `dlopen` caching
-- Modularized native `app/jni/` sources (`pabridge`, `wlgpu`, `wlbridge`) and Java `WaylandActivity` / `WaylandServer`, adding 5 host C test suites plus pure-JVM `TurnipLogicTest` and `WaylandInputLogicTest`
+- Modularized native `app/jni/` sources (`pabridge`, `wlgpu`, `wlbridge`) and oversized Java classes (`WaylandActivity`, `WaylandServer`, `WaylandInputController` → pointer/keyboard split, `Distro` → `TurnipStore`/`GuestFsSync`, `TurnipActivity` → `TurnipRepo`, `InstanceDetailActivity` → `InstanceAppDialogs`/`InstanceSettingsDialog`), now backed by 6 host C test suites and 13 pure-JVM unit test suites
 
 #### Fixed
 - Fixed `Instance.effectiveVkIcd()` treating upstream `pkgs.mesa`'s DRM-only `freedreno_icd.aarch64.json` as KGSL Turnip (which caused false "Turnip + Zink" badges and polluted guest GPU env vars), replacing it with an 8-state GPU classifier; unconditionally bound read-only `libzinkkopper.so` when Wayland is active so hot-synced drivers do not miss the shim
@@ -57,6 +76,9 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - Fixed Android 14+ physical trackpad pinch and swipe gestures being misinterpreted as left-button drags
 - Fixed 8 stylus palm-rejection bugs (per-`pointerId` tracking eliminating fly-lines and cut strokes from concurrent touchscreen streams, hover suppression and 300 ms post-pen cooldown with 2-finger pinch breakout, API 33+ `ACTION_POINTER_UP | FLAG_CANCELED` emitting `wl_touch.cancel` instead of phantom clicks, cross-popup & letterbox palm filtering, wrong `popupId` on cross-popup hover exit, and C-side active-`pid` touch guards)
 - Fixed Alpine/musl misdetection in VS Code, Zed, `detect-libc`, `rustup`, and `uv`, and fixed `fastfetch`, `ps`, `htop`, and `pgrep` reporting `liblkernel.so`
+- Fixed `TurnipActivity` calling `WaylandServer.restart()` on the UI thread without respawning `xwayland-satellite`, and fixed `StoreActivity` leaving cached shared `/nix` size stale after GC
+- Fixed dedicated terminals leaking zombies by skipping `waitPid`, `RunningTasksDialog` force-kills triggering false `rc=137` alerts, `NixStoreLogic.extractError` hiding `exit 137` build errors, and `collectGarbage()` failing after deleting the last instance
+- Fixed `TemplateApplyHelper` showing untrusted-command warnings for APK-bundled official templates, `TemplateLogic` `<clinit>` calling `I18n.t()` prematurely, consecutive locked-pointer drag jumps, and single-rect system gesture exclusion overwrites in `WaylandViewportController`
 
 ## v0.3.1 (2026-12-22)
 

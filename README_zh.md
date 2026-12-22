@@ -4,7 +4,7 @@
 
 Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
-它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.0 MB，不包含任何预编译第三方 GPU 驱动。
+它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.2 MB，不包含任何预编译第三方 GPU 驱动。
 
 ---
 
@@ -24,17 +24,18 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
 - **图形化 Nix 软件商店与应用启动器**
   - 内置软件商店支持 `nixos-unstable`（单 `rev` 锁定，按需手动更新）与自定义 Flake/NUR 源，内置常见镜像源预设（NJU / CERNET / TUNA / BFSU / USTC / 官方上游及自定义）与额外二进制缓存（Attic / Cachix）。
   - 安装前执行 `nix build --dry-run` 缓存检查，默认以 `--max-jobs 0` 零编译装卸，支持显式放行 `unfree` 与本地构建确认，以及软件源与单包历史版本回滚。
-  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、按应用定制 DPI 缩放 / 窗口大小与虚拟分辨率 / 屏幕方向 / 软键盘布局与自动弹出 / 返回键行为 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
+  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、6 套内置官方一键样板（极简默认、KDE 桌面、GPU 性能基准演示、Blender + Krita 创意套件、VSCodium + Zed 开发工作站、本地 Vulkan AI `llama-cpp-vulkan`）、删除实例与卸载软件后的 `/nix/store` 一键 GC 空间回收引导、按应用定制 DPI 缩放 / 窗口大小与虚拟分辨率 / 屏幕方向 / 软键盘布局与自动弹出 / 返回键行为 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
 - **原生 Wayland 与无根 X11 GUI**
   - 内置零第三方依赖的纯 C Wayland 合成器（`libwlbridge.so`，多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务窗口（`WaylandActivity`），支持系统分屏、浮窗、最近任务，以及每窗口视口尺寸与虚拟分辨率模式（固定分辨率 1:1 居中、虚拟分辨率等比 HWC 硬件铺满与无最大化客户端自定尺寸，支持应用设置持久化或在运行中任务弹窗内实时切换）。
-  - 支持 `wl_compositor` v6（`preferred_buffer_scale` / `preferred_buffer_transform`）、`xdg_wm_base` v3、`xdg_wm_dialog_v1`（三态模态与非模态浮动工具面板 Z-Order 管理）、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、Android → Linux 分屏/多窗口拖放（文件、图片、文本，原生 Wayland `wl_data_device` v3）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、按客户端动态同步 `wl_output.scale`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针，支持鼠标前进/后退侧键）、`zwp_relative_pointer_manager_v1` + `zwp_pointer_constraints_v1` 与 Android `requestPointerCapture()` 指针捕获（1:1 原始鼠标增量、捕获态触控板归一化、`Ctrl+Alt+G` 强制逃生）、`zwp_pointer_gestures_v1` v3（Android 14+ 触控板捏合/滑动与无 `wl_touch` 客户端双指模拟捏合）、完整小键盘 XKB（`NumLock`/`Mod2` 同步）、`zwp_tablet_manager_v2` 手写笔输入与多指针防误触（压感、倾斜角、悬停距离、悬停/冷却抑制与双指破窗、API 33+ `FLAG_CANCELED`、侧键与笔/橡皮切换，支持标准尾键及 OPPO/一加手写笔笔身双击，对未绑定客户端自动回退 `wl_pointer`）、可配置窗口返回行为（优先关闭弹出菜单，默认发 `Esc`，支持 `XF86Back` / 退回后台 / 双击关闭 / 忽略）、解耦非阻塞 GPU/Binder 呈现及高刷请求。
+  - 支持 `wl_compositor` v6（`preferred_buffer_scale` / `preferred_buffer_transform`）、`xdg_wm_base` v3、`xdg_wm_dialog_v1`（三态模态与非模态浮动工具面板 Z-Order 管理）、`xdg_activation_v1`、`wl_subcompositor`、双向剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1`）、Android → Linux 分屏/多窗口拖放（文件、图片、文本，原生 Wayland `wl_data_device` v3）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、按客户端动态同步 `wl_output.scale`、`wl_touch` / `wl_pointer`（对未绑定 `wl_touch` 的客户端自动模拟指针，支持鼠标前进/后退侧键）、`zwp_relative_pointer_manager_v1` + `zwp_pointer_constraints_v1` 与 Android `requestPointerCapture()` 指针捕获（1:1 原始鼠标增量、捕获态触控板归一化、`Ctrl+Alt+G` 强制逃生）、`zwp_pointer_gestures_v1` v3（Android 14+ 触控板捏合/滑动与无 `wl_touch` 客户端双指模拟捏合）、完整小键盘 XKB（`NumLock`/`Mod2` 同步）、`zwp_tablet_manager_v2` 手写笔输入与多指针防误触（压感、倾斜角、悬停距离、悬停/冷却抑制与双指破窗、API 33+ `FLAG_CANCELED`、侧键与笔/橡皮切换，支持标准尾键及 OPPO/一加手写笔笔身双击，对未绑定客户端自动回退 `wl_pointer`）、可选零开销实时 GPU/FPS 性能浮窗（默认关闭）、可选可折叠悬浮修饰键与触控/手写笔中键条（`Ctrl`/`Shift`/`Alt`/`MMB`/`Esc`/`撤销`，C 侧物理/虚拟双掩码并兼容 Blender Continuous Grab，默认关闭）、可配置窗口返回行为（优先关闭弹出菜单，默认发 `Esc`，支持 `XF86Back` / 退回后台 / 双击关闭 / 忽略）、解耦非阻塞 GPU/Binder 呈现及高刷请求。
   - 按需自动拉起 `xwayland-satellite` + 无根 `Xwayland`，并提供 X11 Unicode/中文输入桥（`X11ImeBridge`）与宿主机侧 `XDND` v5 拖放桥（`X11DndBridge`，支持从 Android 拖放到 WPS 等 X11 应用）。
 - **可选 GPU 硬件加速（高通 Adreno）**
   - 支持基于 `/dev/kgsl-3d0` 的 Vulkan 1.4（Mesa Turnip）与 OpenGL 4.6 / GLES 3.2（Zink），通过 `zwp_linux_dmabuf_v1`（UBWC + 异步 `sync_fd`、1 槽 Mailbox 帧合并与按物理目标尺寸 `VK_FILTER_LINEAR` 降采样 Blit）零拷贝呈现至 `ASurfaceControl`。
-  - 支持在应用内下载（支持 Adreno / 三星 `8G2-OneUI` 变体推荐与回退链、三态 `auto`/`direct`/`custom` GitHub 镜像、ETag/304 缓存与 `releases.atom` 镜像回退）或本地导入（`.so` / `.zip`）宿主与客体双侧 Turnip 驱动，提供轻量 `#opengl-driver` 驱动快同步、宿主+客体真实状态分类与内容哈希宿主加载；未配置、非 Adreno 设备或加载异常时自动回退至 `wl_shm` 软渲染。
-- **音频与桌面 Portal**
+  - 支持一键双侧（宿主 + 客体）同版本原子安装（支持 Adreno / 三星 `8G2-OneUI` 变体推荐与回退链、三态 `auto`/`direct`/`custom` GitHub 镜像、ETag/304 缓存、`releases.atom` 镜像回退及存量实例批量 `#opengl-driver` 快同步）或本地导入（`.so` / `.zip`），具备 8 态宿主+客体真实状态分类与内容哈希宿主加载；未配置、非 Adreno 设备或加载异常时自动回退至 `wl_shm` 软渲染。
+- **音频、桌面 Portal 与可靠性防线**
   - 内置 PulseAudio 原生 TCP（v21）到低延迟 Android AAudio 的音频播放桥（`libpabridge.so`，无锁 SPSC 环形缓冲、按硬件路径分级低延迟：MMAP `adjust_latency` 流低至 18–25 ms 并保护 FastMixer/蓝牙 A2DP 稳定不爆音，以及原生采样率重采样），并自动配置 ALSA → PulseAudio 路由以兼容纯 ALSA 应用。
   - 按实例按需启动 `dbus-daemon` 与精简 `xdg-desktop-portal`（`OpenURI`、`FileChooser`、深浅色 `Settings`）。
+  - 内置后台可靠性诊断（**设置 → 后台防杀与进程限制**）：实时检测 Android 12+ 幽灵进程监控与 `/proc` 子进程计数，提供 `rc=137`（`SIGKILL`）智能归因诊断（区分幽灵进程限制、内存不足 `lmkd` 与后台省电查杀，附按 API 匹配的 ADB 命令一键复制）及电池优化白名单一键引导。
 
 ---
 
@@ -75,7 +76,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`pabridge_latency`）与纯 Java 单元测试（`I18n`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`MirrorLogic`、`TurnipLogic`、`NixStoreLogic`、`SshKeyLogic`、`TemplateLogic`、`WaylandInputLogic`） |
+| [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`pabridge_latency`）与纯 Java 单元测试（`I18n`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`HudLogic`、`MirrorLogic`、`ModifierRailLogic`、`TurnipLogic`、`NixStoreLogic`、`ReliabilityLogic`、`SshKeyLogic`、`TemplateLogic`、`WaylandInputLogic`） |
 | [test.sh](test.sh) | `x86_64` glibc 宿主机 `lkernel` 回归测试脚本 |
 | [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 
@@ -108,7 +109,7 @@ LinuxService（foregroundServiceType="specialUse"）
 - `glmark2-wayland -b terrain --size 1920x1080`：**51 FPS**（`wl_shm` 读回）→ **113 FPS**（线性同步 Kopper）→ **310 FPS**（UBWC + 异步 `sync_fd`）；`glmark2-es2-wayland`：**268 FPS**。
 - 引入 Mailbox 帧合并、物理尺寸降采样 Blit 与虚拟分辨率后（Turnip `v27.0.0-20261217-r2-A8xx` / Mesa `26.3.2`，`3392×2400` 原生窗口上屏）：静置 `50 Hz` 下完整 33 场景 `glmark2-wayland`（`3393×2400`）由 **146** 提升至 **1662**（ADB）；`glmark2-es2-wayland -s 800x600` 在 `client`（1:1 居中）与 `800×600@fit`（`3200×2400` 4× HWC `DEVICE` 硬件铺满）下 `terrain` 达 **803 / 796 FPS**（较全屏提升 5.5×、HWC 硬件放大零性能损耗、GPU 峰值温度降 27°C），ADB 完整 33 场景得分 **1980**。
 
-该设备上已验证的桌面应用包括 `kitty`、`foot`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`、`rnote`、`krita`、`osu!`、`veloren`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
+该设备上已验证的桌面应用包括 `kitty`、`foot`、`blender`、`vscode`、`zed`、`ghidra`、`musescore`、`wps`、`rnote`、`krita`、`osu!`、`veloren`，以及常见开发工具链（`gcc`、`git`、`python`、`nodejs`、`go`、`rust`、`tmux`、`neovim`、`openssh`、`nix shell`/`nix develop`）。
 
 ---
 
@@ -120,11 +121,11 @@ LinuxService（foregroundServiceType="specialUse"）
 - `ASurfaceControl` 图层呈现（`wl_subsurface` 与 `dmabuf` GPU 硬件加速）需要 Android 10 及以上（API 29+）。
 - 预构建 APK（正式版本与滚动 `prerelease` 构建）可在 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 获取。
 
-### Android 12+ 子进程（幽灵进程）限制
+### Android 12+ 子进程限制与电池白名单
 
-Android 12+ 默认限制后台子进程数为 32（`max_phantom_processes=32`），`liblkernel.so` 派生的子进程会计入其中，并发编译或多进程场景下可能被 `SIGKILL`。
+Android 12+ 默认限制后台子进程数为 32（`max_phantom_processes=32`），`liblkernel.so` 派生的子进程会计入其中，并发编译或多进程场景下可能被 `SIGKILL`（`rc=137`）。
 
-可在系统**开发者选项 → 停用子进程限制**中关闭，或通过 ADB 执行：
+可在 Oronix 内打开 **设置 → 后台防杀与进程限制** 查看实时幽灵监控状态、当前/峰值子进程数与电池优化白名单状态（支持一键授权与复制匹配 API 的 ADB 命令），在系统**开发者选项 → 停用子进程限制**中关闭，或通过 ADB 执行：
 
 ```bash
 adb shell "settings put global settings_enable_monitor_phantom_procs false"
@@ -134,9 +135,9 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 普通 Android 应用无法访问 `/dev/dri/renderD128`，但可直接读写 `/dev/kgsl-3d0`。由于系统自带的 Adreno Vulkan 驱动通常未暴露 `VK_EXT_external_memory_dma_buf`，Oronix 采用**双侧 Mesa Turnip** 方案（宿主侧 Bionic + 客体侧 glibc），且不在 APK 中内置第三方驱动：
 
-1. 进入 **设置 → 宿主 Turnip 驱动（Android）** 与 **客体 Turnip 驱动（共享）**（或单实例 Turnip 设置）；Adreno 设备首次进入时也会显示引导提示。
-2. 可直接从 [The412Banner/Banners-Turnip](https://github.com/The412Banner/Banners-Turnip/releases) 在线拉取（支持按 GPU/SoC/OneUI 推荐变体与回退链、双侧一键同步、HTTP 代理与 `auto`/`direct`/`custom` 三态 GitHub 镜像、ETag 缓存与 `releases.atom` 镜像回退），或通过系统文件选择器导入本地 `.so` / `.zip` 文件；导入时会校验 `aarch64` `ET_DYN` 并防止 Bionic/glibc 混选。
-3. 新增、更新或移除客体 Turnip 后，点击实例详情页的快速同步横幅（或在菜单执行**「更新/修复图形底座」**），`flake.nix` 会自动通过 `autoPatchelfHook` 修补依赖并轻量更新 `/run/opengl-driver`（无需重跑完整运行时底座）。
+1. 点击主页、新建实例页或 **设置 → 宿主/客体 Turnip 驱动** 中的 **一键双侧配置（宿主 + 客体）**，直接从 [The412Banner/Banners-Turnip](https://github.com/The412Banner/Banners-Turnip/releases) 原子下载、校验并同版本提交双侧驱动（支持按 GPU/SoC/OneUI 推荐变体与回退链、HTTP 代理与 `auto`/`direct`/`custom` 三态 GitHub 镜像、ETag 缓存与 `releases.atom` 镜像回退），也可导入本地 `.so` / `.zip` 文件。
+2. 安装后如有存量实例的客体驱动未同步，完成弹窗会直接列出过期实例支持一键批量 `#opengl-driver` 轻同步（或在实例详情页点击快速同步横幅），`flake.nix` 会自动修补依赖并更新 `/run/opengl-driver`（无需重跑完整运行时底座）。
+3. 如需直观确认硬件加速与帧率，可在 **设置 → 性能浮窗 (GPU / FPS)**（默认关闭）开启实时浮窗。
 4. 宿主 Turnip 加载带有持久化熔断保护：若初始化失败或原生崩溃，下次启动自动停用并回退到 `wl_shm` 软渲染。
 
 检测到 Vulkan ICD 后默认启用 Zink（OpenGL over Vulkan），可在全局或实例设置中关闭以排查兼容问题。非 Adreno 设备会自动使用 `wl_shm` 软渲染。
