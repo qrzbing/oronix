@@ -1303,6 +1303,19 @@ Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(JNIEnv *env, jclass c
             }
         }
     } else {
+        if (g_cursor.active_src == WL_CURSOR_SRC_TABLET && g_cursor.active_tool_id) {
+            struct wl_win *cur_win = find_win(winId);
+            if (cur_win && cur_win->in_use && cur_win->client_idx >= 0 && cur_win->client_idx < MAX_CLIENTS) {
+                struct wl_client *cur_c = &g_clients[cur_win->client_idx];
+                if (cur_c->in_use) {
+                    struct srv_obj *so = srv_obj_get(cur_c, g_cursor.active_tool_id);
+                    if (so && so->type == OBJ_TABLET_TOOL && so->tool &&
+                        so->tool->cursor_surf_id && so->tool->cursor_surf_id != cur_c->cursor_surf_id) {
+                        cursor_release_surf_dmabuf(cur_c, so->tool->cursor_surf_id);
+                    }
+                }
+            }
+        }
         g_cursor.enabled = 1;
         g_cursor.win_id = winId;
         g_cursor.active_src = WL_CURSOR_SRC_POINTER;

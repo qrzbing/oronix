@@ -552,11 +552,22 @@ public final class TouchpadControllerActivity extends Activity
             return dockCapsule != null && dockCapsule.getVisibility() == View.VISIBLE;
         }
         @Override public boolean isMmbArmed() { return railLogic != null && railLogic.isMmbActive(); }
+        @Override public boolean isGuestPointerLocked() { return guestPointerLocked; }
+        @Override public boolean isTrackpadActive() { return trackpad != null && trackpad.isActive(); }
+        @Override public boolean hasOpenPopups() { return TouchpadControllerActivity.this.hasOpenPopups(); }
+        @Override public int getImeSeq() { return ime != null ? ime.getImeSeq() : 0; }
         @Override public boolean hasWindowFocus() { return TouchpadControllerActivity.this.hasWindowFocus(); }
         @Override public boolean isActivityAlive() { return !isFinishing() && !isDestroyed(); }
 
         @Override public void onStylusCanvasActionStarted() { beginCanvasStylusAction(); }
         @Override public void onStylusCanvasActionEnded(boolean cancelled) { finishCanvasStylusAction(cancelled); }
+
+        @Override
+        public void onStylusTapCompleted(float extX, float extY, long downTimeMs, boolean moved,
+                                         boolean wasPopupOpen, int downImeSeq, long upTimeMs) {
+            if (activeWinId <= 0 || ime == null) return;
+            ime.maybeReshowImeAfterTap(0, extX, extY, downTimeMs, moved, wasPopupOpen, downImeSeq, upTimeMs);
+        }
 
         @Override
         public void onFingerDownFromLogic(long timeMs, int pid, float screenRawX, float screenRawY) {
@@ -1402,6 +1413,13 @@ public final class TouchpadControllerActivity extends Activity
         return false;
     }
 
+    private boolean isStylusNearForModifierBar(MotionEvent ev) {
+        if (hasStylusPointer(ev)) return true;
+        if (stylusController == null) return false;
+        long t = ev != null && ev.getEventTime() > 0L ? ev.getEventTime() : SystemClock.uptimeMillis();
+        return stylusController.isStylusNear(t);
+    }
+
     private boolean handleSlotTouch(int slot, MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
@@ -1418,7 +1436,7 @@ public final class TouchpadControllerActivity extends Activity
                 if (!slotTouchDown[slot]) return true;
                 slotTouchDown[slot] = false;
                 if (isCanceledEvent(ev)) {
-                    railLogic.onSlotCancel(slot, ev.getEventTime(), hasStylusPointer(ev));
+                    railLogic.onSlotCancel(slot, ev.getEventTime(), isStylusNearForModifierBar(ev));
                 } else {
                     railLogic.onSlotUp(slot, ev.getEventTime());
                 }
@@ -1427,7 +1445,7 @@ public final class TouchpadControllerActivity extends Activity
                 modBarWrap.removeCallbacks(slotLongPressTasks[slot]);
                 if (!slotTouchDown[slot]) return true;
                 slotTouchDown[slot] = false;
-                railLogic.onSlotCancel(slot, ev.getEventTime(), hasStylusPointer(ev));
+                railLogic.onSlotCancel(slot, ev.getEventTime(), isStylusNearForModifierBar(ev));
                 return true;
             default:
                 return false;

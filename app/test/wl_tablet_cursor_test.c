@@ -754,7 +754,11 @@ static void test_suite1_tablet_set_cursor_protocol(void) {
     int cbi = find_ev(301, 0);
     assert(cbi >= 0 && g_evs[cbi].args[0] == 7171);
 
+    clear_evs();
     Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, tc.win_id);
+    drain_client_out(0, tc.peer_fd);
+    assert(find_ev(tc.pen_id, 7) >= 0); /* detach cleanly emits proximity_out */
+    assert(g_cursor.active_src == WL_CURSOR_SRC_POINTER && g_cursor.active_tool_id == 0);
     clear_evs();
     vsync_before = g_cb_vsync_cnt;
     send_u32_1(0, 100, 3, 302);
@@ -765,6 +769,16 @@ static void test_suite1_tablet_set_cursor_protocol(void) {
 
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         &g_mock_env, g_cls, tc.win_id, (jobject)&nw1, 900, 600, 900, 600, 180, 0) == JNI_TRUE);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeTablet(
+        &g_mock_env, g_cls, tc.win_id, 0, 0, 0, 25, 420.0f, 310.0f, 0.0f, 0.3f, 0.0f, 0.0f, 0);
+    drain_client_out(0, tc.peer_fd);
+    pi = find_ev(tc.pen_id, 6);
+    assert(pi >= 0);
+    prox_ser = g_evs[pi].args[0];
+    assert(prox_ser != 0);
+    send_set_cursor(0, tc.pen_id, prox_ser, 100, 8, 10);
+    drain_cbs(&g_mock_env);
     assert(g_cb_vsync_cnt == vsync_before + 1);
     Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 8282);
     drain_client_out(0, tc.peer_fd);
@@ -1271,19 +1285,118 @@ static void test_suite6_lifecycle_and_fallback(void) {
     printf("  [PASS] Suite 6: lifecycle safety, multi-client isolation, zero leaks & API 26-28 fallback\n");
 }
 
+/* ============================================================================
+ * Suite 7: Detach tablet leave & redundant nativeSetSoftCursor dmabuf release
+ * ============================================================================ */
+static void test_suite7_detach_leave_and_redundant_soft_cursor(void) {
+    reset_server_state();
+    struct test_client tc = setup_tablet_client(0);
+    ANativeWindow nw1 = {1};
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, tc.win_id, (jobject)&nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
+    Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(&g_mock_env, g_cls, tc.win_id, JNI_TRUE);
+    run_pending();
+
+    /* 7a. nativeDetachSurface cleanly leaves active tablet tool (up + button release + prox_out)
+     *     and restores WL_CURSOR_SRC_POINTER without leaking queued cursor dmabuf. */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeTablet(
+        &g_mock_env, g_cls, tc.win_id, 0, 0, 0, 10, 200.0f, 180.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativeTablet(
+        &g_mock_env, g_cls, tc.win_id, 0, 1, 0, 11, 210.0f, 190.0f, 0.6f, 0.0f, 0.0f, 0.0f, 1);
+    drain_client_out(0, tc.peer_fd);
+    int pi = find_ev(tc.pen_id, 6);
+    assert(pi >= 0);
+    uint32_t prox_ser = g_evs[pi].args[0];
+
+    send_u32_1(0, 3, 0, 100);
+    create_dmabuf_buf(0, 200, 201, 24, 24);
+    send_set_cursor(0, tc.pen_id, prox_ser, 100, 2, 2);
+    send_attach_commit(0, 100, 201, 0, 0); /* queued dmabuf on active tablet cursor */
+    assert(g_cursor.active_src == WL_CURSOR_SRC_TABLET && g_cursor.active_tool_id == tc.pen_id);
+    assert(g_live_gbufs == 1);
+    pthread_mutex_lock(&g_lock);
+    struct wl_tablet_tool *pen = get_tool(0, tc.pen_id);
+    assert(pen && pen->focused_surf == 20 && pen->tip_down == 1 && pen->btns == 1);
+    pthread_mutex_unlock(&g_lock);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, tc.win_id);
+    drain_client_out(0, tc.peer_fd);
+    assert(find_ev(tc.pen_id, 9) >= 0);  /* zwp_tablet_tool_v2.up */
+    int bi = find_ev(tc.pen_id, 17);     /* zwp_tablet_tool_v2.button release */
+    assert(bi >= 0 && g_evs[bi].args[1] == 0x14bU && g_evs[bi].args[2] == 0U);
+    assert(find_ev(tc.pen_id, 7) >= 0);  /* zwp_tablet_tool_v2.proximity_out */
+    assert(find_ev(tc.pen_id, 18) >= 0); /* zwp_tablet_tool_v2.frame */
+    assert(find_ev(201, 0) >= 0);        /* wl_buffer.release on queued dmabuf */
+    assert(g_cursor.active_src == WL_CURSOR_SRC_POINTER && g_cursor.active_tool_id == 0);
+    pthread_mutex_lock(&g_lock);
+    assert(pen->focused_surf == 0 && pen->tip_down == 0 && pen->btns == 0);
+    assert(pen->prox_in_serial == 0 && pen->cursor_surf_id == 0);
+    assert(surf_get(&g_clients[0], 100)->cursor_dmabuf == NULL);
+    pthread_mutex_unlock(&g_lock);
+    send_req(0, 201, 0, NULL); /* wl_buffer.destroy */
+    run_pending();
+    assert(g_live_gbufs == 0);
+
+    /* 7b. Redundant nativeSetSoftCursor(sameWinId, true) releases queued dmabuf on active tablet cursor */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, tc.win_id, (jobject)&nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
+    run_pending();
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeTablet(
+        &g_mock_env, g_cls, tc.win_id, 0, 0, 0, 20, 320.0f, 240.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0);
+    drain_client_out(0, tc.peer_fd);
+    pi = find_ev(tc.pen_id, 6);
+    assert(pi >= 0);
+    prox_ser = g_evs[pi].args[0];
+
+    send_u32_1(0, 3, 0, 130);
+    create_dmabuf_buf(0, 230, 231, 32, 32);
+    send_set_cursor(0, tc.pen_id, prox_ser, 130, 4, 4);
+    send_attach_commit(0, 130, 231, 0, 0); /* queued dmabuf on active tablet cursor, NOT yet drained */
+    assert(g_cursor.active_src == WL_CURSOR_SRC_TABLET && g_cursor.active_tool_id == tc.pen_id);
+    assert(g_live_gbufs == 1);
+    pthread_mutex_lock(&g_lock);
+    assert(surf_get(&g_clients[0], 130)->cursor_dmabuf != NULL);
+    pthread_mutex_unlock(&g_lock);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(&g_mock_env, g_cls, tc.win_id, JNI_TRUE);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_cursor.active_src == WL_CURSOR_SRC_POINTER && g_cursor.active_tool_id == 0);
+    assert(find_ev(231, 0) >= 0); /* wl_buffer.release emitted immediately */
+    pthread_mutex_lock(&g_lock);
+    assert(surf_get(&g_clients[0], 130)->cursor_dmabuf == NULL);
+    pthread_mutex_unlock(&g_lock);
+    send_req(0, 231, 0, NULL); /* wl_buffer.destroy */
+    run_pending();
+    assert(g_live_gbufs == 0);
+    assert(g_cursor.uploaded_kind == 1); /* pointer default arrow restored */
+
+    pthread_mutex_lock(&g_lock);
+    client_destroy(0);
+    pthread_mutex_unlock(&g_lock);
+    run_pending();
+    assert(g_live_gws == 0 && g_live_gbufs == 0);
+    close(tc.peer_fd);
+    printf("  [PASS] Suite 7: detach tablet leave & redundant nativeSetSoftCursor(sameWinId, true) dmabuf release\n");
+}
+
 int main(void) {
     g_cls = (jclass)1;
     g_mid_vsync = (jmethodID)4;
 
-    printf("Running wl_tablet_cursor_test (6 suites)...\n");
+    printf("Running wl_tablet_cursor_test (7 suites)...\n");
     test_suite1_tablet_set_cursor_protocol();
     test_suite2_procedural_reticle();
     test_suite3_tablet_cursor_mode();
     test_suite4_dual_source_handoff();
     test_suite5_zero_overhead_invariant();
     test_suite6_lifecycle_and_fallback();
+    test_suite7_detach_leave_and_redundant_soft_cursor();
     reset_server_state();
     assert(g_live_gws == 0 && g_live_gbufs == 0);
-    printf("ALL wl_tablet_cursor tests passed! (6/6 suites)\n");
+    printf("ALL wl_tablet_cursor tests passed! (7/7 suites)\n");
     return 0;
 }

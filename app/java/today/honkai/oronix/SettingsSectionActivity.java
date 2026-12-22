@@ -769,6 +769,7 @@ public final class SettingsSectionActivity extends Activity {
                 if (!nextMode.equals(curTabletMode)) {
                     Distro.setExtTabletMode(this, nextMode);
                     ExternalDisplayController.getInstance().notifySettingsChanged();
+                    render();
                 }
             }));
         TextView tabletModeCap = UiKit.text(this, I18n.t(S.setsec_ext_tablet_mode_sub), 12f, p.textSecondary, UiKit.SANS);
@@ -797,10 +798,14 @@ public final class SettingsSectionActivity extends Activity {
                 areaSel = i;
             }
         }
+        final int initAreaSel = areaSel;
         tabletCard.addView(UiKit.segmentedRow(this, p, I18n.t(S.setsec_ext_tablet_area_title),
-            areaLabels, areaSel, idx -> {
-                Distro.setExtTabletAreaScale(this, GraphicsTabletLogic.AREA_SCALE_PRESETS[idx]);
-                ExternalDisplayController.getInstance().notifySettingsChanged();
+            areaLabels, initAreaSel, idx -> {
+                if (idx != initAreaSel) {
+                    Distro.setExtTabletAreaScale(this, GraphicsTabletLogic.AREA_SCALE_PRESETS[idx]);
+                    ExternalDisplayController.getInstance().notifySettingsChanged();
+                    render();
+                }
             }));
 
         tabletCard.addView(UiKit.hairline(this, p, 18));
@@ -823,6 +828,7 @@ public final class SettingsSectionActivity extends Activity {
                     Distro.setExtTabletCursorStyle(this, nextStyle);
                     WaylandServer.setTabletCursorMode(GraphicsTabletLogic.cursorStyleToNativeInt(nextStyle));
                     ExternalDisplayController.getInstance().notifySettingsChanged();
+                    render();
                 }
             }));
 

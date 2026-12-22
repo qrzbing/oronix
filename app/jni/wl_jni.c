@@ -383,6 +383,7 @@ static jboolean detach_surface_impl(JNIEnv *env, jint winId, ANativeWindow *expe
             cancel_win_touches(c, win);
             ptr_gesture_cancel_for_root(c, win->surf_id, now_ms());
             ptr_constraints_deactivate_root(c, win->surf_id, !c->dead);
+            tablet_leave_root(c, win->surf_id, !c->dead);
             if (c->focused_ptr_surf &&
                 (surf_in_root(c, c->focused_ptr_surf, win->surf_id) ||
                  find_win_idx_for_surf(c, c->focused_ptr_surf) == wi)) {

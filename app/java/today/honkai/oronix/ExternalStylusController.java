@@ -17,6 +17,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import java.util.Locale;
 
 /**
@@ -54,11 +55,17 @@ final class ExternalStylusController {
         int getDockClearancePx();
         boolean isDockLayoutVisible();
         boolean isMmbArmed();
+        boolean isGuestPointerLocked();
+        boolean isTrackpadActive();
+        boolean hasOpenPopups();
+        int getImeSeq();
         boolean hasWindowFocus();
         boolean isActivityAlive();
 
         void onStylusCanvasActionStarted();
         void onStylusCanvasActionEnded(boolean cancelled);
+        void onStylusTapCompleted(float extX, float extY, long downTimeMs, boolean moved,
+                                  boolean wasPopupOpen, int downImeSeq, long upTimeMs);
         void onFingerDownFromLogic(long timeMs, int pid, float screenRawX, float screenRawY);
         void onFingerMotionFromLogic(long timeMs, int pid, float screenRawX, float screenRawY);
         void onFingerUpFromLogic(long timeMs, int pid);
@@ -102,6 +109,7 @@ final class ExternalStylusController {
     private boolean stylusGestureNative = false;
     private boolean stylusNativeHovering = false;
     private boolean stylusPtrHovering = false;
+    private boolean stylusHoverStreamActive = false;
     private boolean mmbStylusActive = false;
     private boolean stylusHasPos = false;
     private int stylusWinId = 0;
@@ -109,6 +117,15 @@ final class ExternalStylusController {
     private int stylusPtrBtns = 0;
     private float stylusLastExtX = 0f;
     private float stylusLastExtY = 0f;
+
+    /* Short stylus tap tracking for IME reshow */
+    private final int touchSlopSq;
+    private float tapDownExtX = 0f;
+    private float tapDownExtY = 0f;
+    private long tapDownTimeMs = 0L;
+    private boolean tapMoved = false;
+    private boolean tapWasPopupOpen = false;
+    private int tapDownImeSeq = 0;
 
     /* Cached AXIS_DISTANCE range for current stylus device */
     private int cachedDistDevId = -1;
@@ -219,6 +236,8 @@ final class ExternalStylusController {
         Activity act = host.getActivity();
         float d = act != null ? act.getResources().getDisplayMetrics().density : 2f;
         this.density = (Float.isFinite(d) && d > 0f) ? d : 2f;
+        int slop = act != null ? ViewConfiguration.get(act).getScaledTouchSlop() : Math.round(8f * this.density);
+        this.touchSlopSq = slop * slop;
 
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(Math.max(1f, 1.0f * density));
@@ -389,12 +408,14 @@ final class ExternalStylusController {
         long now = SystemClock.uptimeMillis();
         boolean wasActive = GraphicsTabletLogic.isTabletInputActive(prevEffective);
         boolean nowActive = isTabletActive();
+        boolean wasPenOnly = GraphicsTabletLogic.isPenOnlyMode(prevEffective);
+        boolean nowPenOnly = isPenOnly();
         if (wasActive && !nowActive) {
             resetStylusAndLogic(now);
         } else if (!wasActive && nowActive) {
             host.onCancelActiveTrackpad(now);
         }
-        if (isPenOnly() && !GraphicsTabletLogic.isPenOnlyMode(prevEffective)) {
+        if (wasPenOnly != nowPenOnly) {
             logic.cancelAllActiveTouches(now, inputSink);
             host.onCancelActiveTrackpad(now);
         }
@@ -419,7 +440,8 @@ final class ExternalStylusController {
     String togglePenOnlyLock() {
         long now = SystemClock.uptimeMillis();
         boolean wasActive = isTabletActive();
-        if (isPenOnly()) {
+        boolean wasPenOnly = isPenOnly();
+        if (wasPenOnly) {
             penOnlyLocked = false;
             if (GraphicsTabletLogic.MODE_PEN_ONLY.equals(configuredMode)) {
                 sessionUnlockedFromPenOnly = true;
@@ -430,13 +452,15 @@ final class ExternalStylusController {
         }
         effectiveMode = computeEffectiveMode();
         boolean nowActive = isTabletActive();
+        boolean nowPenOnly = isPenOnly();
 
-        if (isPenOnly()) {
-            logic.cancelAllActiveTouches(now, inputSink);
-            host.onCancelActiveTrackpad(now);
-        } else if (wasActive && !nowActive) {
+        if (wasActive && !nowActive) {
             resetStylusAndLogic(now);
         } else if (!wasActive && nowActive) {
+            host.onCancelActiveTrackpad(now);
+        }
+        if (wasPenOnly != nowPenOnly) {
+            logic.cancelAllActiveTouches(now, inputSink);
             host.onCancelActiveTrackpad(now);
         }
 
@@ -533,6 +557,8 @@ final class ExternalStylusController {
     private void resetStylusAndLogic(long nowMs) {
         View pad = host.getPadView();
         if (pad != null) pad.removeCallbacks(stylusProxOutTask);
+        stylusHoverStreamActive = false;
+        tapMoved = true;
         logic.onLifecycleReset(nowMs, inputSink);
         int t = (int) nowMs;
         if (mmbStylusActive) {
@@ -668,6 +694,9 @@ final class ExternalStylusController {
         int n = extractPointers(ev);
         boolean fromStylus = isFromStylusSource(ev);
         boolean canceled = isEventCanceled(ev);
+        if (action == MotionEvent.ACTION_CANCEL && (fromStylus || hasStylusToolPointer(ev))) {
+            stylusHoverStreamActive = false;
+        }
         MotionEvent prev = activeMotionEvent;
         activeMotionEvent = ev;
         try {
@@ -855,13 +884,14 @@ final class ExternalStylusController {
             }
             if (stylusPtrHovering) {
                 syncStylusFallbackButtons(winId, t, 0, stylusLastExtX, stylusLastExtY);
-                WaylandServer.pointer(winId, 0, 4, t, 0f, 0f, 0);
             }
         }
         stylusGestureActive = false;
         stylusGestureNative = false;
         stylusNativeHovering = false;
         stylusPtrHovering = false;
+        stylusHoverStreamActive = false;
+        tapMoved = true;
         stylusPtrBtns = 0;
         stylusWinId = 0;
     }
@@ -869,7 +899,8 @@ final class ExternalStylusController {
     private void runStylusProxOut() {
         if (!host.isActivityAlive()) return;
         int winId = stylusWinId > 0 ? stylusWinId : host.getActiveWinId();
-        int t = (int) SystemClock.uptimeMillis();
+        long nowMs = SystemClock.uptimeMillis();
+        int t = (int) nowMs;
         boolean changed = false;
         if (stylusNativeHovering && !stylusGestureActive) {
             stylusNativeHovering = false;
@@ -882,15 +913,21 @@ final class ExternalStylusController {
         if (stylusPtrHovering && !stylusGestureActive) {
             if (winId > 0) {
                 syncStylusFallbackButtons(winId, t, 0, stylusLastExtX, stylusLastExtY);
-                WaylandServer.pointer(winId, 0, 4, t, 0f, 0f, 0);
             }
             stylusPtrHovering = false;
             changed = true;
         }
         if (!stylusGestureActive && !mmbStylusActive) {
-            penIndicatorVisible = false;
-            penIndicatorDown = false;
-            changed = true;
+            stylusHoverStreamActive = false;
+            if (logic.isStylusHovering()) {
+                logic.clearStylusHover(nowMs);
+                changed = true;
+            }
+            if (penIndicatorVisible || penIndicatorDown) {
+                penIndicatorVisible = false;
+                penIndicatorDown = false;
+                changed = true;
+            }
         }
         if (changed) {
             invalidatePad();
@@ -899,6 +936,7 @@ final class ExternalStylusController {
     }
 
     private void handleLogicStylusDown(long timeMs, int stylusIdx, int toolKind, float padX, float padY) {
+        stylusHoverStreamActive = false;
         int winId = host.getActiveWinId();
         if (winId <= 0) return;
         int extW = host.getExtDispWidth();
@@ -933,12 +971,22 @@ final class ExternalStylusController {
             stylusLastExtX = extX;
             stylusLastExtY = extY;
             stylusHasPos = true;
-            WaylandServer.pointer(winId, 0, 0, t, extX, extY, 0);
+            /* When pointer is already locked (Blender Continuous Grab), skip initial kind=0 so C re-anchors on kind=1. */
+            if (!host.isGuestPointerLocked()) {
+                WaylandServer.pointer(winId, 0, 0, t, extX, extY, 0);
+            }
             WaylandServer.pointer(winId, 0, 1, t, extX, extY, BTN_MIDDLE);
             host.onExternalCursorMoved();
             updatePenIndicator(padX, padY, true);
             return;
         }
+
+        tapDownExtX = extX;
+        tapDownExtY = extY;
+        tapDownTimeMs = timeMs;
+        tapMoved = false;
+        tapWasPopupOpen = host.hasOpenPopups();
+        tapDownImeSeq = host.getImeSeq();
 
         MotionEvent ev = activeMotionEvent;
         int btnMask = ev != null ? stylusButtonMask(ev) : 0;
@@ -1044,6 +1092,11 @@ final class ExternalStylusController {
                 stylusHasPos = true;
             }
         }
+        if (!tapMoved) {
+            float dx = stylusLastExtX - tapDownExtX;
+            float dy = stylusLastExtY - tapDownExtY;
+            if (dx * dx + dy * dy > touchSlopSq) tapMoved = true;
+        }
         host.onExternalCursorMoved();
         updatePenIndicator(padX, padY, true);
     }
@@ -1097,6 +1150,11 @@ final class ExternalStylusController {
             }
             host.onExternalCursorMoved();
         }
+        if (!tapMoved) {
+            float dx = extX - tapDownExtX;
+            float dy = extY - tapDownExtY;
+            if (dx * dx + dy * dy > touchSlopSq) tapMoved = true;
+        }
         stylusGestureActive = false;
         host.onStylusCanvasActionEnded(false);
         updatePenIndicator(padX, padY, false);
@@ -1105,9 +1163,15 @@ final class ExternalStylusController {
             pad.removeCallbacks(stylusProxOutTask);
             pad.postDelayed(stylusProxOutTask, STYLUS_PROX_OUT_DELAY_MS);
         }
+        if (!tapMoved) {
+            host.onStylusTapCompleted(tapDownExtX, tapDownExtY, tapDownTimeMs,
+                false, tapWasPopupOpen, tapDownImeSeq, timeMs);
+        }
     }
 
     private void handleLogicStylusCancel(long timeMs) {
+        stylusHoverStreamActive = false;
+        tapMoved = true;
         int t = (int) timeMs;
         if (mmbStylusActive) {
             endMmbStylus(t, true);
@@ -1128,6 +1192,8 @@ final class ExternalStylusController {
 
     private void handleLogicStylusHover(long timeMs, int stylusIdx, int toolKind, float padX, float padY) {
         if (mmbStylusActive || stylusGestureActive) return;
+        stylusHoverStreamActive = true;
+        if (host.isTrackpadActive()) return;
         int winId = host.getActiveWinId();
         if (winId <= 0) return;
         int extW = host.getExtDispWidth();
@@ -1193,6 +1259,7 @@ final class ExternalStylusController {
     }
 
     private void handleLogicStylusHoverExit() {
+        stylusHoverStreamActive = false;
         if (mmbStylusActive || stylusGestureActive) return;
         View pad = host.getPadView();
         if (pad != null) {
@@ -1204,11 +1271,18 @@ final class ExternalStylusController {
     private void handleLogicStylusButton(long timeMs, int stylusIdx, int toolKind,
                                          boolean tipDown, float padX, float padY) {
         if (mmbStylusActive) return;
+        if (tipDown && !stylusGestureActive) return;
         int winId = (tipDown && stylusWinId > 0) ? stylusWinId : host.getActiveWinId();
-        if (winId <= 0) return;
+        if (winId <= 0) {
+            if (!tipDown && !stylusHoverStreamActive) logic.clearStylusHover(timeMs);
+            return;
+        }
         int extW = host.getExtDispWidth();
         int extH = host.getExtDispHeight();
-        if (!mapToExternal(padX, padY, extW, extH)) return;
+        if (!mapToExternal(padX, padY, extW, extH)) {
+            if (!tipDown && !stylusHoverStreamActive) logic.clearStylusHover(timeMs);
+            return;
+        }
         float extX = tmpExtXY[0];
         float extY = tmpExtXY[1];
 
@@ -1219,31 +1293,59 @@ final class ExternalStylusController {
         MotionEvent ev = activeMotionEvent;
         int btnMask = ev != null ? stylusButtonMask(ev) : 0;
         boolean validIdx = ev != null && stylusIdx >= 0 && stylusIdx < ev.getPointerCount();
-        stylusLastExtX = extX;
-        stylusLastExtY = extY;
-        stylusHasPos = true;
-        stylusWinId = winId;
-        stylusToolKind = toolKind;
 
-        if (WaylandServer.hasTablet(winId)) {
-            int kind = tipDown ? TABLET_MOVE : TABLET_HOVER;
-            if (!tipDown) {
-                leaveStylusFallbackPointer(winId, t, extX, extY);
-                stylusNativeHovering = true;
+        if (tipDown) {
+            stylusLastExtX = extX;
+            stylusLastExtY = extY;
+            stylusHasPos = true;
+            stylusWinId = winId;
+            stylusToolKind = toolKind;
+            if (stylusGestureNative) {
+                float pressure = validIdx
+                    ? GraphicsTabletLogic.sanitizePressure(ev.getPressure(stylusIdx)) : 1f;
+                float tilt = validIdx ? ev.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx) : 0f;
+                float orient = validIdx ? ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx) : 0f;
+                sendNativeTabletSample(winId, TABLET_MOVE, toolKind, t, extX, extY, pressure, 0f, tilt, orient, btnMask);
+            } else {
+                WaylandServer.pointer(winId, 0, 0, t, extX, extY, 0);
+                syncStylusFallbackButtons(winId, t, 1 | (btnMask << 1), extX, extY);
             }
-            float pressure = (tipDown && validIdx)
-                ? GraphicsTabletLogic.sanitizePressure(ev.getPressure(stylusIdx)) : 0f;
-            float dist = (!tipDown && validIdx)
-                ? GraphicsTabletLogic.normalizeHoverDistance(
-                    ev.getAxisValue(MotionEvent.AXIS_DISTANCE, stylusIdx), resolveAxisDistanceMax(ev))
-                : 0f;
-            float tilt = validIdx ? ev.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx) : 0f;
-            float orient = validIdx ? ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx) : 0f;
-            sendNativeTabletSample(winId, kind, toolKind, t, extX, extY, pressure, dist, tilt, orient, btnMask);
         } else {
-            stylusPtrHovering = true;
-            WaylandServer.pointer(winId, 0, 0, t, extX, extY, 0);
-            syncStylusFallbackButtons(winId, t, (tipDown ? 1 : 0) | (btnMask << 1), extX, extY);
+            boolean useNative = WaylandServer.hasTablet(winId);
+            int prevWin = stylusWinId > 0 ? stylusWinId : winId;
+            if (useNative) {
+                leaveStylusFallbackPointer(prevWin, t, stylusLastExtX, stylusLastExtY);
+            } else if (stylusNativeHovering) {
+                stylusNativeHovering = false;
+                WaylandServer.tablet(prevWin, 0, TABLET_PROX_OUT, stylusToolKind, t,
+                    0f, 0f, 0f, 0f, 0f, 0f, 0);
+            }
+            stylusLastExtX = extX;
+            stylusLastExtY = extY;
+            stylusHasPos = true;
+            stylusWinId = winId;
+            stylusToolKind = toolKind;
+            if (useNative) {
+                stylusNativeHovering = true;
+                float dist = validIdx
+                    ? GraphicsTabletLogic.normalizeHoverDistance(
+                        ev.getAxisValue(MotionEvent.AXIS_DISTANCE, stylusIdx), resolveAxisDistanceMax(ev))
+                    : 0f;
+                float tilt = validIdx ? ev.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx) : 0f;
+                float orient = validIdx ? ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx) : 0f;
+                sendNativeTabletSample(winId, TABLET_HOVER, toolKind, t, extX, extY, 0f, dist, tilt, orient, btnMask);
+            } else {
+                stylusPtrHovering = true;
+                WaylandServer.pointer(winId, 0, 0, t, extX, extY, 0);
+                syncStylusFallbackButtons(winId, t, btnMask << 1, extX, extY);
+            }
+            if (!stylusHoverStreamActive && btnMask == 0) {
+                if (pad != null) {
+                    pad.postDelayed(stylusProxOutTask, STYLUS_PROX_OUT_DELAY_MS);
+                } else {
+                    logic.clearStylusHover(timeMs);
+                }
+            }
         }
         host.onExternalCursorMoved();
         updatePenIndicator(padX, padY, tipDown);
