@@ -192,7 +192,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                 int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
                                 ANativeWindow *nw = w->nw;
                                 ANativeWindow_acquire(nw);
-                                float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                                float hz = win_target_refresh_hz(w);
                                 int max_busy = has_frame_cb ? 4 : 2;
                                 struct wlgpu_buf *gbuf = pbuf->gpu;
 
@@ -252,7 +252,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                         uint32_t snap_geom = w->geom_gen;
                         int32_t dx, dy, dw, dh;
                         win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
-                        float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                        float hz = win_target_refresh_hz(w);
                         int used_sc = wlgpu_has_sc();
                         int rc = present_shm_unlocked(c, &w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
                                                       pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 1);

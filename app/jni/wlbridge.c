@@ -590,7 +590,7 @@ static void drain_win_mailboxes(void) {
         uint32_t snap_gen = wlgpu_win_detach_gen(gw);
         int32_t dx, dy, dw, dh;
         win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
-        float hz = (float)g_disp_refresh_mhz / 1000.0f;
+        float hz = win_target_refresh_hz(w);
         uint32_t ts_ms = w->mb_ts_ms;
         uint32_t age = (uint32_t)(now_ms() - ts_ms);
         int has_fcb = w->mb_has_frame_cb;

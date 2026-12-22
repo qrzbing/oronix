@@ -16,7 +16,8 @@ final class ModifierRailLogic {
     static final int MOD_SHIFT = 0x01;
     static final int MOD_CTRL = 0x04;
     static final int MOD_ALT = 0x08;
-    static final int MOD_MASK = 0x0D;
+    static final int MOD_SUPER = 0x40;
+    static final int MOD_MASK = MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER;
 
     static final int STATE_OFF = 0;
     static final int STATE_ONESHOT = 1;
@@ -314,6 +315,33 @@ final class ModifierRailLogic {
 
     void onUnlockTap() {
         if (listener != null) listener.onUnlockRequested();
+    }
+
+    void onFocusLost() {
+        boolean changed = false;
+        for (int s = 0; s < SLOT_COUNT; s++) {
+            boolean keepLocked = (states[s] == STATE_LOCKED && !lockedByCurrentPress[s]);
+            if (!keepLocked && states[s] != STATE_OFF) {
+                states[s] = STATE_OFF;
+                changed = true;
+            }
+            if (fingerDown[s]) {
+                fingerDown[s] = false;
+                changed = true;
+            }
+            prevStateBeforeDown[s] = STATE_OFF;
+            actedDuringHold[s] = false;
+            lockedByCurrentPress[s] = false;
+            doubleTapCandidate[s] = false;
+            lastOneshotTapMs[s] = 0L;
+        }
+        undoDown = false;
+        undoLongPressed = false;
+        activeCanvasActions = 0;
+        lastVirtModMask = getActiveVirtualModMask();
+        if (changed && listener != null) {
+            listener.onVisualStateChanged();
+        }
     }
 
     void resetAll(boolean emitCallbacks) {

@@ -74,6 +74,11 @@ static inline void wl_hud_record_frame(struct wl_win *w, int is_sub, uint32_t mo
     }
 }
 
+static inline float win_target_refresh_hz(const struct wl_win *w) {
+    if (w && w->in_use && w->refresh_hz > 0.0f) return w->refresh_hz;
+    return (float)g_disp_refresh_mhz / 1000.0f;
+}
+
 static inline uint64_t clip_now_ms(void) {
     return now_us() / 1000ULL;
 }
