@@ -673,7 +673,9 @@ final class GuestFsSync {
                 + "    *) export PATH=\"/run/user/0/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
                 + "  esac\n"
                 + "  export BROWSER=\"${BROWSER:-/run/user/0/bin/xdg-open}\"\n"
-                + "  export GTK_USE_PORTAL=\"${GTK_USE_PORTAL:-1}\"\n"
+                + "  if [ ! -e /run/user/0/portal-no-filechooser ]; then\n"
+                + "    export GTK_USE_PORTAL=\"${GTK_USE_PORTAL:-1}\"\n"
+                + "  fi\n"
                 + "fi\n");
         } catch (Throwable ignored) {}
     }
