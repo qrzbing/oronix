@@ -175,6 +175,10 @@ struct wlgpu_win {
     int detached;
     int destroyed;
     int want_wake;
+    int ext_vsync;
+    int ext_wake;
+    uint32_t tx_done_seq;
+    uint64_t tx_done_us;
     ASurfaceControl *sc;
     ANativeWindow *parent_nw;
     uint32_t sc_gen;

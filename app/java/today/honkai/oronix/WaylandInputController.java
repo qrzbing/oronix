@@ -68,13 +68,37 @@ final class WaylandInputController {
         public void onTrackpadToggleRequested() {
             WaylandInputController.this.onTrackpadToggleRequested();
         }
+
+        @Override
+        public void onExternalProjectRequested() {
+            if (act.winId > 0 && !act.isFinishing() && !act.isDestroyed()) {
+                ExternalDisplayController.getInstance().startProjection(act, 0, act.winId);
+            }
+        }
+    };
+
+    private final WaylandKeyHost keyHost = new WaylandKeyHost() {
+        @Override public int getKeyWinId() { return act.winId; }
+        @Override public boolean isImeTextEditor() { return act.ime.isTextEditor(); }
+        @Override public void commitImeKeyChars(String text) { act.ime.commitKeyChars(text); }
+        @Override public boolean isPointerLockedOrCaptured() { return pointer.isPointerLockedOrCaptured(); }
+        @Override public void onEscapePointerConstraint(long timeMs) {
+            pointer.escapePointerConstraint(timeMs);
+            Toast.makeText(act, I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
+        }
+        @Override public boolean shouldSuppressMouseNavKey(int keyCode, long nowMs) {
+            return pointer.shouldSuppressMouseNavKey(keyCode, nowMs);
+        }
+        @Override public void onStylusEraserToggle() {
+            pointer.toggleStylusEraser();
+        }
     };
 
     WaylandInputController(WaylandActivity act) {
         this.act = act;
         this.railLogic = new ModifierRailLogic(railListener);
         this.pointer = new WaylandPointerController(act, this.railLogic);
-        this.keyboard = new WaylandKeyboardController(act, this.pointer, this.railLogic);
+        this.keyboard = new WaylandKeyboardController(keyHost, this.railLogic);
     }
 
     void initViewConfiguration(int touchSlopSq, int doubleTapSlopSq, long longPressTimeoutMs, long doubleTapTimeoutMs) {
@@ -141,6 +165,10 @@ final class WaylandInputController {
 
     void clampModifierRail() {
         if (railView != null) railView.clampAndPosition(false);
+    }
+
+    void setExternalDisplayAvailable(boolean available) {
+        railLogic.setExternalDisplayAvailable(available);
     }
 
     void onViewportInsetsChanged(int imeLiftPx) {

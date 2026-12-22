@@ -5,12 +5,12 @@ import android.util.SparseIntArray;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
-import android.widget.Toast;
 
 /**
  * Translates Android keyboard events and synthetic evdev keys into Wayland seat key events
- * for WaylandActivity, coordinating with WaylandPointerController for stylus eraser keycodes,
- * Ctrl+Alt+G pointer-constraint escape, and mouse back/forward navigation suppression.
+ * for any WaylandKeyHost (WaylandActivity or TouchpadControllerActivity), coordinating
+ * ModifierRailLogic chords, Ctrl+Alt+G pointer-constraint escape, Alt+Tab switching,
+ * stylus eraser keycodes, and mouse back/forward navigation suppression.
  */
 final class WaylandKeyboardController {
     static final int EVDEV_ESC = 1;
@@ -80,14 +80,13 @@ final class WaylandKeyboardController {
         KEYMAP.put(KeyEvent.KEYCODE_FORWARD, EVDEV_FORWARD);
     }
 
-    private final WaylandActivity act;
-    private final WaylandPointerController pointer;
+    private final WaylandKeyHost host;
     private final ModifierRailLogic railLogic;
     private boolean swallowEscapeKeyUp = false;
+    private boolean swallowAltTabKeyUp = false;
 
-    WaylandKeyboardController(WaylandActivity act, WaylandPointerController pointer, ModifierRailLogic railLogic) {
-        this.act = act;
-        this.pointer = pointer;
+    WaylandKeyboardController(WaylandKeyHost host, ModifierRailLogic railLogic) {
+        this.host = host;
         this.railLogic = railLogic;
     }
 
@@ -99,6 +98,7 @@ final class WaylandKeyboardController {
 
     void resetEscapeState() {
         swallowEscapeKeyUp = false;
+        swallowAltTabKeyUp = false;
     }
 
     void sendSyntheticKey(int evdev) {
@@ -106,73 +106,80 @@ final class WaylandKeyboardController {
     }
 
     void sendSyntheticKey(int evdev, boolean shift) {
-        if (act.winId <= 0) return;
+        int wid = host.getKeyWinId();
+        if (wid <= 0) return;
         int savedVirt = railLogic.getActiveVirtualModMask();
         boolean tempShift = shift && (savedVirt & ModifierRailLogic.MOD_SHIFT) == 0;
         if (tempShift) {
-            WaylandServer.setVirtualModifiers(act.winId, savedVirt | ModifierRailLogic.MOD_SHIFT);
+            WaylandServer.setVirtualModifiers(wid, savedVirt | ModifierRailLogic.MOD_SHIFT);
         }
         int t = (int) SystemClock.uptimeMillis();
-        WaylandServer.key(act.winId, t, evdev, 1, -1, -1);
-        WaylandServer.key(act.winId, t, evdev, 0, -1, -1);
+        WaylandServer.key(wid, t, evdev, 1, -1, -1);
+        WaylandServer.key(wid, t, evdev, 0, -1, -1);
         if (tempShift) {
-            WaylandServer.setVirtualModifiers(act.winId, savedVirt);
+            WaylandServer.setVirtualModifiers(wid, savedVirt);
         }
         if (!isModifierEvdev(evdev)) railLogic.onNonModifierKeyCompleted();
     }
 
     void sendIsolatedChord(int evdev, int chordMods) {
-        if (act.winId <= 0 || evdev <= 0) return;
+        int wid = host.getKeyWinId();
+        if (wid <= 0 || evdev <= 0) return;
         railLogic.onNonModifierKeyCompleted();
         int savedVirt = railLogic.getActiveVirtualModMask();
-        if (savedVirt != 0) WaylandServer.setVirtualModifiers(act.winId, 0);
+        if (savedVirt != 0) WaylandServer.setVirtualModifiers(wid, 0);
         int t = (int) SystemClock.uptimeMillis();
         int mods = chordMods & ModifierRailLogic.MOD_MASK;
         int dep = 0;
         if ((mods & ModifierRailLogic.MOD_CTRL) != 0) {
             dep |= ModifierRailLogic.MOD_CTRL;
-            WaylandServer.key(act.winId, t, 29, 1, dep, -1);
+            WaylandServer.key(wid, t, 29, 1, dep, -1);
         }
         if ((mods & ModifierRailLogic.MOD_SHIFT) != 0) {
             dep |= ModifierRailLogic.MOD_SHIFT;
-            WaylandServer.key(act.winId, t, 42, 1, dep, -1);
+            WaylandServer.key(wid, t, 42, 1, dep, -1);
         }
         if ((mods & ModifierRailLogic.MOD_ALT) != 0) {
             dep |= ModifierRailLogic.MOD_ALT;
-            WaylandServer.key(act.winId, t, 56, 1, dep, -1);
+            WaylandServer.key(wid, t, 56, 1, dep, -1);
         }
         if ((mods & ModifierRailLogic.MOD_SUPER) != 0) {
             dep |= ModifierRailLogic.MOD_SUPER;
-            WaylandServer.key(act.winId, t, 125, 1, dep, -1);
+            WaylandServer.key(wid, t, 125, 1, dep, -1);
         }
-        WaylandServer.key(act.winId, t, evdev, 1, dep, -1);
-        WaylandServer.key(act.winId, t, evdev, 0, dep, -1);
+        WaylandServer.key(wid, t, evdev, 1, dep, -1);
+        WaylandServer.key(wid, t, evdev, 0, dep, -1);
         if ((mods & ModifierRailLogic.MOD_SUPER) != 0) {
             dep &= ~ModifierRailLogic.MOD_SUPER;
-            WaylandServer.key(act.winId, t, 125, 0, dep, -1);
+            WaylandServer.key(wid, t, 125, 0, dep, -1);
         }
         if ((mods & ModifierRailLogic.MOD_ALT) != 0) {
             dep &= ~ModifierRailLogic.MOD_ALT;
-            WaylandServer.key(act.winId, t, 56, 0, dep, -1);
+            WaylandServer.key(wid, t, 56, 0, dep, -1);
         }
         if ((mods & ModifierRailLogic.MOD_SHIFT) != 0) {
             dep &= ~ModifierRailLogic.MOD_SHIFT;
-            WaylandServer.key(act.winId, t, 42, 0, dep, -1);
+            WaylandServer.key(wid, t, 42, 0, dep, -1);
         }
         if ((mods & ModifierRailLogic.MOD_CTRL) != 0) {
             dep &= ~ModifierRailLogic.MOD_CTRL;
-            WaylandServer.key(act.winId, t, 29, 0, dep, -1);
+            WaylandServer.key(wid, t, 29, 0, dep, -1);
         }
-        if (savedVirt != 0) WaylandServer.setVirtualModifiers(act.winId, savedVirt);
+        if (savedVirt != 0) WaylandServer.setVirtualModifiers(wid, savedVirt);
     }
 
     @SuppressWarnings("deprecation")
     boolean dispatchKeyEvent(KeyEvent ev) {
         int kc = ev.getKeyCode();
         int action = ev.getAction();
+        int wid = host.getKeyWinId();
         if (kc == KEYCODE_STYLUS_BUTTON_TAIL_CODE || kc == KEYCODE_OPLUS_PENCIL_BTN1) {
-            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) pointer.toggleStylusEraser();
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) host.onStylusEraserToggle();
             return true;
+        }
+        if ((kc == KeyEvent.KEYCODE_ALT_LEFT || kc == KeyEvent.KEYCODE_ALT_RIGHT)
+                && action == KeyEvent.ACTION_UP) {
+            host.onAltKeyReleased();
         }
         if (kc == KeyEvent.KEYCODE_G) {
             if (action == KeyEvent.ACTION_UP && swallowEscapeKeyUp) {
@@ -185,20 +192,41 @@ final class WaylandKeyboardController {
             if (action == KeyEvent.ACTION_DOWN
                 && ev.isCtrlPressed() && ev.isAltPressed()
                 && !ev.isShiftPressed() && !ev.isMetaPressed()
-                && act.winId > 0
-                && (pointer.isPointerLockedOrCaptured()
-                    || WaylandServer.hasActivePointerConstraint(act.winId))) {
+                && (host.isPointerLockedOrCaptured()
+                    || (wid > 0 && WaylandServer.hasActivePointerConstraint(wid)))) {
                 if (ev.getRepeatCount() == 0) {
                     swallowEscapeKeyUp = true;
                     long t = ev.getEventTime() > 0 ? ev.getEventTime() : SystemClock.uptimeMillis();
-                    pointer.escapePointerConstraint(t);
-                    Toast.makeText(act, I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
+                    host.onEscapePointerConstraint(t);
                 }
                 return true;
             }
         }
-        if (ev.isFromSource(InputDevice.SOURCE_MOUSE)
-            && pointer.shouldSuppressMouseNavKey(kc, SystemClock.uptimeMillis())) {
+        if (kc == KeyEvent.KEYCODE_TAB) {
+            if (action == KeyEvent.ACTION_UP && swallowAltTabKeyUp) {
+                swallowAltTabKeyUp = false;
+                return true;
+            }
+            if (action == KeyEvent.ACTION_DOWN && swallowAltTabKeyUp && ev.getRepeatCount() > 0) {
+                return true;
+            }
+            int virt = railLogic.getActiveVirtualModMask();
+            boolean alt = ev.isAltPressed() || (virt & ModifierRailLogic.MOD_ALT) != 0;
+            boolean ctrl = ev.isCtrlPressed() || (virt & ModifierRailLogic.MOD_CTRL) != 0;
+            boolean meta = ev.isMetaPressed() || (virt & ModifierRailLogic.MOD_SUPER) != 0;
+            if (action == KeyEvent.ACTION_DOWN && alt && !ctrl && !meta) {
+                if (ev.getRepeatCount() == 0) {
+                    boolean reverse = ev.isShiftPressed() || (virt & ModifierRailLogic.MOD_SHIFT) != 0;
+                    if (host.onExternalAltTab(reverse)) {
+                        swallowAltTabKeyUp = true;
+                        railLogic.onNonModifierKeyCompleted();
+                        return true;
+                    }
+                }
+            }
+        }
+        if ((ev.isFromSource(InputDevice.SOURCE_MOUSE) || ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))
+            && host.shouldSuppressMouseNavKey(kc, SystemClock.uptimeMillis())) {
             return true;
         }
         if (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_VOLUME_UP
@@ -207,14 +235,14 @@ final class WaylandKeyboardController {
             || kc == KeyEvent.KEYCODE_APP_SWITCH) {
             return false;
         }
-        if (action == KeyEvent.ACTION_MULTIPLE && act.winId > 0) {
+        if (action == KeyEvent.ACTION_MULTIPLE && wid > 0) {
             String chars = ev.getCharacters();
-            if (chars != null && !chars.isEmpty() && (act.ime.isTextEditor() || DesktopLogic.containsNonAscii(chars))) {
-                act.ime.commitKeyChars(chars);
+            if (chars != null && !chars.isEmpty() && (host.isImeTextEditor() || DesktopLogic.containsNonAscii(chars))) {
+                host.commitImeKeyChars(chars);
                 return true;
             }
         }
-        if ((action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) || act.winId <= 0) {
+        if ((action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) || wid <= 0) {
             return false;
         }
         if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() > 0) return true; /* client repeats via repeat_info */
@@ -224,9 +252,9 @@ final class WaylandKeyboardController {
         if (evdev == 0) {
             if (action == KeyEvent.ACTION_DOWN) {
                 int uni = ev.getUnicodeChar();
-                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0 && (act.ime.isTextEditor() || uni > 0x7f)) {
+                if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0 && (host.isImeTextEditor() || uni > 0x7f)) {
                     String s = new String(Character.toChars(uni));
-                    act.ime.commitKeyChars(s);
+                    host.commitImeKeyChars(s);
                     return true;
                 }
             }
@@ -247,7 +275,7 @@ final class WaylandKeyboardController {
             lock |= 16;
         }
         int t = (int) (ev.getEventTime() > 0 ? ev.getEventTime() : SystemClock.uptimeMillis());
-        WaylandServer.key(act.winId, t, evdev, action == KeyEvent.ACTION_DOWN ? 1 : 0, dep, lock);
+        WaylandServer.key(wid, t, evdev, action == KeyEvent.ACTION_DOWN ? 1 : 0, dep, lock);
         if (action == KeyEvent.ACTION_UP && !isModifierEvdev(evdev)) {
             railLogic.onNonModifierKeyCompleted();
         }

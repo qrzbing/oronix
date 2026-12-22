@@ -39,6 +39,7 @@ public final class SettingsSectionActivity extends Activity {
     static final String SECTION_IME_MODE = "ime_mode";
     static final String SECTION_BACK_MODE = "back_mode";
     static final String SECTION_INPUT_CONTROLS = "input_controls";
+    static final String SECTION_EXT_DISPLAY = "ext_display";
     static final String SECTION_NETWORK = "network";
     static final String SECTION_LANG = "lang";
     static final String SECTION_BINDS = "binds";
@@ -70,6 +71,17 @@ public final class SettingsSectionActivity extends Activity {
         return i;
     }
 
+    static String extResolutionShortLabel(String mode) {
+        switch (Distro.normalizeExtResolution(mode)) {
+            case Distro.EXT_RES_NATIVE_1X: return I18n.t(S.setsec_ext_res_native_1x_short);
+            case Distro.EXT_RES_NATIVE_2X: return I18n.t(S.setsec_ext_res_native_2x_short);
+            case Distro.EXT_RES_1080P_FIT: return I18n.t(S.setsec_ext_res_1080p_short);
+            case Distro.EXT_RES_720P_FIT:  return I18n.t(S.setsec_ext_res_720p_short);
+            case Distro.EXT_RES_AUTO:
+            default:                       return I18n.t(S.setsec_ext_res_auto_short);
+        }
+    }
+
     private UiKit.Palette p;
     private int i18nVer;
     private UiKit.SubPage page;
@@ -95,6 +107,9 @@ public final class SettingsSectionActivity extends Activity {
     private boolean lastStorageGranted;
     private boolean calculatingNix;
     private UiKit.ProgressDialog activeProgress;
+    private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = () -> {
+        if (!isFinishing() && !isDestroyed() && SECTION_EXT_DISPLAY.equals(section)) render();
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -166,6 +181,10 @@ public final class SettingsSectionActivity extends Activity {
             render();
         } else if (SECTION_STORAGE.equals(section) || SECTION_RELIABILITY.equals(section)) {
             render();
+        } else if (SECTION_EXT_DISPLAY.equals(section)) {
+            ExternalDisplayController.getInstance().ensureMonitoring(this);
+            ExternalDisplayController.getInstance().addListener(extDisplayListener);
+            render();
         } else if (SECTION_CUTOUT.equals(section)) {
             page.root.post(this::refreshCutoutHint);
         }
@@ -173,12 +192,14 @@ public final class SettingsSectionActivity extends Activity {
 
     @Override
     protected void onPause() {
+        ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         WaylandServer.setForeground(this, false);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         if (activeProgress != null && activeProgress.isShowing()) activeProgress.dismiss();
         activeProgress = null;
         super.onDestroy();
@@ -222,6 +243,7 @@ public final class SettingsSectionActivity extends Activity {
             case SECTION_IME_MODE: renderImeMode(); break;
             case SECTION_BACK_MODE: renderBackMode(); break;
             case SECTION_INPUT_CONTROLS: renderInputControls(); break;
+            case SECTION_EXT_DISPLAY: renderExtDisplay(); break;
             case SECTION_NETWORK: renderNetwork(); break;
             case SECTION_LANG: renderLang(); break;
             case SECTION_BINDS: renderBinds(); break;
@@ -582,6 +604,128 @@ public final class SettingsSectionActivity extends Activity {
         page.col.addView(gestCard, UiKit.lpMatchWrap(this, 0, 0));
 
         page.col.addView(footerNote(I18n.t(S.setsec_input_footer)));
+    }
+
+    /* ======================== 4c. EXTERNAL DISPLAY ======================== */
+
+    private void renderExtDisplay() {
+        page.setTitle(I18n.t(S.main_set_ext_display));
+        page.setSubtitle(I18n.t(S.setsec_ext_sub));
+
+        ExternalDisplayController edc = ExternalDisplayController.getInstance();
+        boolean projecting = ExternalDisplayController.isProjecting();
+        boolean connected = edc.hasAvailableDisplay();
+        ExternalDisplayLogic.DisplaySpec disp = projecting
+            ? edc.getActiveDisplay()
+            : edc.getPrimaryAvailableDisplay();
+        ExternalDisplayLogic.ExternalViewport vp = projecting ? edc.getActiveViewport() : null;
+
+        /* 1. Live Connection & Projection Status Card */
+        LinearLayout statusCard = surfaceCard();
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(this, I18n.t(S.setsec_ext_status_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String statusBadge = projecting
+            ? I18n.t(S.ext_status_projecting)
+            : (connected ? I18n.t(S.ext_status_connected) : I18n.t(S.setsec_ext_status_none));
+        int statusBg = projecting ? p.greenPill : (connected ? p.accentSoft : p.surfaceMuted);
+        int statusFg = projecting ? p.greenPillText : (connected ? p.accentText : p.textSecondary);
+        head.addView(UiKit.pill(this, statusBadge, statusBg, statusFg, 0, 24, 11.5f, 999f));
+        statusCard.addView(head);
+
+        String bodyTxt;
+        if (projecting) {
+            String dispLabel = (disp != null && disp.physW > 0)
+                ? disp.shortLabel()
+                : edc.connectedDisplayLabel();
+            if (dispLabel == null || dispLabel.isEmpty()) dispLabel = I18n.t(S.ext_display_generic);
+            if (vp != null && vp.effectivePhysW() > 0 && vp.effectivePhysH() > 0) {
+                bodyTxt = dispLabel + "\n" + I18n.t(S.setsec_ext_status_viewport,
+                    vp.effectivePhysW(), vp.effectivePhysH(), vp.logicalW(), vp.logicalH());
+            } else {
+                bodyTxt = dispLabel;
+            }
+        } else if (connected) {
+            String dispLabel = (disp != null && disp.physW > 0)
+                ? disp.shortLabel()
+                : edc.connectedDisplayLabel();
+            if (dispLabel == null || dispLabel.isEmpty()) dispLabel = I18n.t(S.ext_display_generic);
+            bodyTxt = dispLabel + "\n" + I18n.t(S.setsec_ext_status_ready_sub);
+        } else {
+            bodyTxt = I18n.t(S.setsec_ext_status_none_sub);
+        }
+        TextView bodyTv = UiKit.text(this, bodyTxt, 13f, p.textSecondary, UiKit.SANS);
+        bodyTv.setPadding(0, dp(6), 0, (projecting || connected) ? dp(12) : 0);
+        statusCard.addView(bodyTv);
+
+        if (projecting || connected) {
+            LinearLayout btns = buttonRow();
+            if (projecting) {
+                LinearLayout openPad = UiKit.tonalButton(this, I18n.t(S.ext_btn_open_touchpad),
+                    R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
+                openPad.setOnClickListener(v -> {
+                    Intent i = new Intent(this, TouchpadControllerActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    startActivity(i);
+                });
+                btns.addView(openPad);
+                LinearLayout stopBtn = UiKit.tonalButton(this, I18n.t(S.ext_btn_return_phone),
+                    0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+                stopBtn.setOnClickListener(v -> edc.stopProjection(true));
+                btns.addView(stopBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+            } else {
+                LinearLayout startBtn = UiKit.tonalButton(this, I18n.t(S.ext_btn_project),
+                    R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
+                startBtn.setOnClickListener(v -> edc.startProjection(this, 0, 0));
+                btns.addView(startBtn);
+            }
+            statusCard.addView(btns);
+        }
+        page.col.addView(statusCard, UiKit.lpMatchWrap(this, 6, 0));
+
+        /* 2. Behavior Toggles */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_ext_sec_behavior)));
+        LinearLayout behCard = UiKit.groupedCard(this, p);
+        Switch autoSw = new Switch(this);
+        autoSw.setChecked(Distro.isExtAutoProjectEnabled(this));
+        autoSw.setOnCheckedChangeListener((b, on) -> Distro.setExtAutoProjectEnabled(this, on));
+        behCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_ext_auto_project_title),
+            I18n.t(S.setsec_ext_auto_project_sub), autoSw, v -> autoSw.toggle()));
+        behCard.addView(UiKit.hairline(this, p, 18));
+        Switch dimSw = new Switch(this);
+        dimSw.setChecked(Distro.isExtOledDimEnabled(this));
+        dimSw.setOnCheckedChangeListener((b, on) -> Distro.setExtOledDimEnabled(this, on));
+        behCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_ext_oled_dim_title),
+            I18n.t(S.setsec_ext_oled_dim_sub), dimSw, v -> dimSw.toggle()));
+        page.col.addView(behCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 3. Resolution & Scaling Presets */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_ext_sec_res)));
+        String curRes = Distro.getExtResolution(this);
+        String[][] resOpts = {
+            { Distro.EXT_RES_AUTO,      I18n.t(S.setsec_ext_res_auto_title),      I18n.t(S.setsec_ext_res_auto_sub) },
+            { Distro.EXT_RES_NATIVE_1X, I18n.t(S.setsec_ext_res_native_1x_title), I18n.t(S.setsec_ext_res_native_1x_sub) },
+            { Distro.EXT_RES_NATIVE_2X, I18n.t(S.setsec_ext_res_native_2x_title), I18n.t(S.setsec_ext_res_native_2x_sub) },
+            { Distro.EXT_RES_1080P_FIT, I18n.t(S.setsec_ext_res_1080p_title),     I18n.t(S.setsec_ext_res_1080p_sub) },
+            { Distro.EXT_RES_720P_FIT,  I18n.t(S.setsec_ext_res_720p_title),      I18n.t(S.setsec_ext_res_720p_sub) }
+        };
+        LinearLayout resCard = UiKit.groupedCard(this, p);
+        for (int i = 0; i < resOpts.length; i++) {
+            if (i > 0) resCard.addView(UiKit.hairline(this, p, 18));
+            String key = resOpts[i][0];
+            resCard.addView(UiKit.optionRow(this, p, resOpts[i][1], resOpts[i][2], key.equals(curRes), () -> {
+                if (!key.equals(curRes)) {
+                    Distro.setExtResolution(this, key);
+                    ExternalDisplayController.getInstance().onDisplaySettingsChanged();
+                    render();
+                }
+            }));
+        }
+        page.col.addView(resCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(footerNote(I18n.t(S.setsec_ext_footer)));
     }
 
     /* ======================== 5. NETWORK & PROXY ======================== */

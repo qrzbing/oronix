@@ -1,5 +1,6 @@
 package today.honkai.oronix;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -11,7 +12,6 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -47,7 +47,7 @@ final class WaylandImeController {
         private boolean dirty = false;
         private boolean sentPreedit = false;
 
-        WaylandInputConnection(SurfaceView target) { super(target, false); }
+        WaylandInputConnection(View target) { super(target, false); }
 
         boolean hasComposing() { return !composing.isEmpty() || sentPreedit; }
 
@@ -58,7 +58,8 @@ final class WaylandImeController {
         }
 
         private void flushNow() {
-            if (!dirty || !imeEnabled || act.winId <= 0) return;
+            int wid = winId();
+            if (!dirty || !imeEnabled || wid <= 0) return;
             dirty = false;
             String cs = pendCommit.length() > 0 ? pendCommit.toString() : null;
             byte[] cb = cs != null ? cs.getBytes(StandardCharsets.UTF_8) : null;
@@ -73,7 +74,7 @@ final class WaylandImeController {
                 surrText = surrText.substring(0, s) + cs + surrText.substring(e);
                 surrCursor = surrAnchor = s + cs.length();
             }
-            WaylandServer.imeUpdate(act.winId, db, da, cb, pb, pcur);
+            WaylandServer.imeUpdate(wid, db, da, cb, pb, pcur);
         }
 
         private void maybeFlush() {
@@ -116,13 +117,13 @@ final class WaylandImeController {
                 if (hadComp || pendCommit.length() > 0 || pendDelBeforeBytes > 0 || pendDelAfterBytes > 0) {
                     dirty = true; flushNow();
                 }
-                act.input.sendSyntheticKey(28);
+                host.sendSyntheticKey(28, false);
                 return true;
             }
             if (s.endsWith("\n") && s.length() > 1) {
                 pendCommit.append(s, 0, s.length() - 1);
                 dirty = true; flushNow();
-                act.input.sendSyntheticKey(28);
+                host.sendSyntheticKey(28, false);
                 return true;
             }
             if (!s.isEmpty() || hadComp) {
@@ -157,8 +158,8 @@ final class WaylandImeController {
             if (beforeLength <= 0 && afterLength <= 0) return true;
             if (!hasSurr) {
                 flushNow();
-                for (int i = 0; i < Math.min(beforeLength, 64); i++) act.input.sendSyntheticKey(14);
-                for (int i = 0; i < Math.min(afterLength, 64); i++) act.input.sendSyntheticKey(111);
+                for (int i = 0; i < Math.min(beforeLength, 64); i++) host.sendSyntheticKey(14, false);
+                for (int i = 0; i < Math.min(afterLength, 64); i++) host.sendSyntheticKey(111, false);
                 return true;
             }
             int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
@@ -222,13 +223,14 @@ final class WaylandImeController {
         public boolean performEditorAction(int editorAction) {
             batchDepth = 0;
             flushNow();
-            act.input.sendSyntheticKey(28);
+            host.sendSyntheticKey(28, false);
             return true;
         }
 
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
-            return event != null && (act.dispatchKeyEvent(event) || super.sendKeyEvent(event));
+            Activity a = host.getHostActivity();
+            return event != null && ((a != null && a.dispatchKeyEvent(event)) || super.sendKeyEvent(event));
         }
 
         @Override
@@ -243,7 +245,7 @@ final class WaylandImeController {
         }
     }
 
-    private final WaylandActivity act;
+    private final WaylandImeHost host;
     private ImageButton kbdBtn;
     private WaylandInputConnection activeIc;
     private boolean imeEnabled = false;
@@ -273,8 +275,41 @@ final class WaylandImeController {
     private final Runnable imeDisableTask = this::commitImeDisable;
     private final Runnable imeShowVerifyTask = this::verifyImeShown;
 
-    WaylandImeController(WaylandActivity act) {
-        this.act = act;
+    WaylandImeController(WaylandImeHost host) {
+        this.host = host;
+    }
+
+    private int winId() {
+        return host.getImeWinId();
+    }
+
+    private View targetView() {
+        return host.getImeTargetView();
+    }
+
+    private View rootView() {
+        return host.getImeRootView();
+    }
+
+    private boolean isHostAlive() {
+        Activity a = host.getHostActivity();
+        return a != null && !a.isFinishing() && !a.isDestroyed();
+    }
+
+    private boolean hasWindowFocus() {
+        Activity a = host.getHostActivity();
+        return a != null && a.hasWindowFocus();
+    }
+
+    private Configuration hostConfig() {
+        Activity a = host.getHostActivity();
+        return a != null ? a.getResources().getConfiguration() : null;
+    }
+
+    private int dp(int v) {
+        Activity a = host.getHostActivity();
+        float d = a != null ? a.getResources().getDisplayMetrics().density : 1f;
+        return Math.max(1, Math.round(v * d));
     }
 
     void initViewConfiguration(int kbdDragSlopSq, long longPressTimeoutMs) {
@@ -288,7 +323,7 @@ final class WaylandImeController {
         return imeEnabled || imeManual || imeHwX11;
     }
 
-    InputConnection createInputConnection(SurfaceView target, EditorInfo outAttrs) {
+    InputConnection createInputConnection(View target, EditorInfo outAttrs) {
         if (!imeEnabled && !imeManual && !imeHwX11) return null;
         if (!imeEnabled) {
             /* Manual/hardware fallback (e.g. Xwayland): enable CJK composing when an X11 bridge socket is available. */
@@ -335,27 +370,31 @@ final class WaylandImeController {
     }
 
     void commitKeyChars(String s) {
-        if (imeEnabled) WaylandServer.imeUpdate(act.winId, 0, 0, s.getBytes(StandardCharsets.UTF_8), null, 0);
+        int wid = winId();
+        if (wid <= 0) return;
+        if (imeEnabled) WaylandServer.imeUpdate(wid, 0, 0, s.getBytes(StandardCharsets.UTF_8), null, 0);
         else sendManualText(s);
     }
 
     void attachManualImeButton(FrameLayout root) {
+        if (root == null || host.getHostActivity() == null) return;
         kbdBtn = buildManualImeButton();
-        int sz = act.dp(44);
+        int sz = dp(44);
         FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(sz, sz, Gravity.BOTTOM | Gravity.END);
-        klp.setMargins(act.dp(12), act.dp(12), act.dp(12), act.dp(72));
+        klp.setMargins(dp(12), dp(12), dp(12), dp(72));
         root.addView(kbdBtn, klp);
     }
 
     void onImeInsetsChanged(boolean imeVis) {
-        if (imeVis && act.sv != null) act.sv.removeCallbacks(imeShowVerifyTask);
+        View target = targetView();
+        if (imeVis && target != null) target.removeCallbacks(imeShowVerifyTask);
         if (imeWasVisible && !imeVis) {
             imeWantShow = false;
             if (imeManual && !imeEnabled) {
                 imeManual = false;
                 if (!imeHwX11 && activeIc != null) activeIc.resetLocal();
                 InputMethodManager imm = getImm();
-                if (imm != null && act.sv != null) imm.restartInput(act.sv);
+                if (imm != null && target != null) imm.restartInput(target);
             }
         }
         imeWasVisible = imeVis;
@@ -363,33 +402,79 @@ final class WaylandImeController {
 
     void onConfigurationChanged(Configuration newConfig) {
         syncHwX11Ime(newConfig);
+        View target = targetView();
         if (imeEnabled && imeInputDirty && !imeSuppressAuto && isHardKeyboardActive(newConfig)
-                && act.sv != null && act.sv.getWindowToken() != null) {
+                && target != null && target.getWindowToken() != null) {
             imeInputDirty = false;
             InputMethodManager imm = getImm();
-            if (imm != null) imm.restartInput(act.sv);
+            if (imm != null) imm.restartInput(target);
         }
         syncManualImeButton(newConfig);
     }
 
     void onWindowFocusGainedPost() {
-        syncHwX11Ime(act.getResources().getConfiguration());
+        syncHwX11Ime(hostConfig());
         syncManualImeButton();
         if ((imeEnabled || imeManual) && imeWantShow) showIme();
     }
 
     void onPause() {
-        if (act.sv != null) act.sv.removeCallbacks(imeShowVerifyTask);
+        imeReshowToken++;
+        View target = targetView();
+        if (target != null) target.removeCallbacks(imeShowVerifyTask);
         if (imeManual) setManualIme(false);
     }
 
     void onDestroy() {
+        imeReshowToken++;
         cancelPendingImeDisable();
-        if (act.sv != null) act.sv.removeCallbacks(imeShowVerifyTask);
+        View target = targetView();
+        if (target != null) target.removeCallbacks(imeShowVerifyTask);
+    }
+
+    void onActiveWindowChanged(int newWinId, int cachedState, int cachedHint,
+                               int cachedPurpose, boolean cachedSuppressAuto) {
+        cancelPendingImeDisable();
+        View target = targetView();
+        if (target != null) target.removeCallbacks(imeShowVerifyTask);
+        imeReshowToken++;
+
+        boolean hadIc = activeIc != null;
+        boolean wasActive = imeWasVisible || imeWantShow;
+        if (activeIc != null) activeIc.resetLocal();
+        imeEnabled = false;
+        imeManual = false;
+        imeHwX11 = false;
+        imeSuppressAuto = false;
+        imeWantShow = false;
+        imeInputDirty = false;
+        imeHint = 0;
+        imePurpose = 0;
+        hasImeCursor = false;
+        imeCurX = imeCurY = imeCurW = imeCurH = 0;
+        hasSurr = false;
+        surrText = "";
+        surrCursor = surrAnchor = 0;
+        imeSeq++;
+
+        if (newWinId > 0 && cachedState != 0) {
+            boolean willAutoShow = !WaylandServer.isWindowAutoImeDisabled(newWinId) && !cachedSuppressAuto;
+            if (!willAutoShow && wasActive) hideIme();
+            onImeState(cachedState, cachedHint, cachedPurpose, cachedSuppressAuto);
+        } else {
+            if (wasActive) hideIme();
+            if (hadIc && target != null) {
+                InputMethodManager imm = getImm();
+                if (imm != null) imm.restartInput(target);
+            }
+            syncHwX11Ime(hostConfig());
+            syncManualImeButton();
+        }
     }
 
     private boolean isAutoImeDisabled() {
-        return WaylandServer.isWindowAutoImeDisabled(act.winId);
+        int wid = winId();
+        return wid > 0 && WaylandServer.isWindowAutoImeDisabled(wid);
     }
 
     private static int utf8ByteToUtf16(byte[] utf8, int byteOff) {
@@ -406,35 +491,38 @@ final class WaylandImeController {
     }
 
     private InputMethodManager getImm() {
-        return (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+        Activity a = host.getHostActivity();
+        return a != null ? (InputMethodManager) a.getSystemService(Context.INPUT_METHOD_SERVICE) : null;
     }
 
     private boolean showIme() {
-        if (act.sv == null || (!imeEnabled && !imeManual) || act.isFinishing() || act.isDestroyed()) return false;
-        if (!act.sv.hasFocus()) act.sv.requestFocus();
+        View target = targetView();
+        if (target == null || (!imeEnabled && !imeManual) || !isHostAlive()) return false;
+        if (!target.hasFocus()) target.requestFocus();
         InputMethodManager imm = getImm();
         if (imm != null && (imeInputDirty || activeIc == null)) {
             imeInputDirty = false;
-            imm.restartInput(act.sv);
+            imm.restartInput(target);
         }
-        boolean ok = imm != null && imm.showSoftInput(act.sv, 0);
+        boolean ok = imm != null && imm.showSoftInput(target, 0);
         if (!ok && Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController wic = act.sv.getWindowInsetsController();
+            WindowInsetsController wic = target.getWindowInsetsController();
             if (wic != null) {
                 wic.show(WindowInsets.Type.ime());
                 ok = true;
             }
         }
         if (ok && Build.VERSION.SDK_INT >= 30) {
-            act.sv.removeCallbacks(imeShowVerifyTask);
-            act.sv.postDelayed(imeShowVerifyTask, IME_SHOW_VERIFY_MS);
+            target.removeCallbacks(imeShowVerifyTask);
+            target.postDelayed(imeShowVerifyTask, IME_SHOW_VERIFY_MS);
         }
         return ok;
     }
 
     private void verifyImeShown() {
-        if (Build.VERSION.SDK_INT < 30 || act.root == null || act.isFinishing() || act.isDestroyed()) return;
-        WindowInsets rw = act.root.getRootWindowInsets();
+        View root = rootView();
+        if (Build.VERSION.SDK_INT < 30 || root == null || !isHostAlive()) return;
+        WindowInsets rw = root.getRootWindowInsets();
         boolean vis = rw != null && rw.isVisible(WindowInsets.Type.ime());
         imeWasVisible = vis;
         if (!vis && imeWantShow) {
@@ -443,37 +531,39 @@ final class WaylandImeController {
                 imeManual = false;
                 if (!imeHwX11 && activeIc != null) activeIc.resetLocal();
                 InputMethodManager imm = getImm();
-                if (imm != null && act.sv != null) imm.restartInput(act.sv);
+                View target = targetView();
+                if (imm != null && target != null) imm.restartInput(target);
             }
             syncManualImeButton();
         }
     }
 
     private void hideIme() {
-        if (act.sv == null) return;
-        act.sv.removeCallbacks(imeShowVerifyTask);
+        View target = targetView();
+        if (target == null) return;
+        target.removeCallbacks(imeShowVerifyTask);
         InputMethodManager imm = getImm();
-        if (imm != null && act.sv.getWindowToken() != null) {
-            imm.hideSoftInputFromWindow(act.sv.getWindowToken(), 0);
+        if (imm != null && target.getWindowToken() != null) {
+            imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
         }
     }
 
     private ImageButton buildManualImeButton() {
-        ImageButton btn = new ImageButton(act);
+        ImageButton btn = new ImageButton(host.getHostActivity());
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(0x991C1F26);
-        bg.setStroke(act.dp(1), 0x4DFFFFFF);
+        bg.setStroke(dp(1), 0x4DFFFFFF);
         btn.setBackground(bg);
         btn.setImageResource(R.drawable.ic_keyboard);
         btn.setColorFilter(Color.WHITE);
         btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        int pad = act.dp(10);
+        int pad = dp(10);
         btn.setPadding(pad, pad, pad, pad);
-        btn.setElevation(act.dp(4));
+        btn.setElevation(dp(4));
         btn.setFocusable(false);
         btn.setFocusableInTouchMode(false);
-        btn.setOnClickListener(v -> onKbdButtonClick());
+        btn.setOnClickListener(v -> toggleManualIme());
         btn.setOnTouchListener((v, ev) -> {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -510,13 +600,14 @@ final class WaylandImeController {
     }
 
     void updateKbdButtonImeMargin(int liftPx) {
-        if (kbdBtn == null || act.root == null) return;
+        View root = rootView();
+        if (kbdBtn == null || root == null) return;
         ViewGroup.LayoutParams raw = kbdBtn.getLayoutParams();
         if (!(raw instanceof FrameLayout.LayoutParams)) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
-        int baseBottom = act.dp(72);
+        int baseBottom = dp(72);
         int want = liftPx > 0
-            ? Math.max(baseBottom, Math.max(0, liftPx - act.root.getPaddingBottom()) + act.dp(12))
+            ? Math.max(baseBottom, Math.max(0, liftPx - root.getPaddingBottom()) + dp(12))
             : baseBottom;
         if (lp.bottomMargin != want) {
             lp.bottomMargin = want;
@@ -525,18 +616,18 @@ final class WaylandImeController {
     }
 
     void clampKbdButton(boolean snapEdge) {
-        if (act.root == null || kbdBtn == null || kbdBtn.getVisibility() != View.VISIBLE) return;
+        View root = rootView();
+        if (root == null || kbdBtn == null || kbdBtn.getVisibility() != View.VISIBLE) return;
         int bw = kbdBtn.getWidth(), bh = kbdBtn.getHeight();
-        int rw = act.root.getWidth(), rh = act.root.getHeight();
+        int rw = root.getWidth(), rh = root.getHeight();
         if (bw <= 0 || bh <= 0 || rw <= 0 || rh <= 0) return;
-        int m = act.dp(12);
-        int leftBound = Math.max(act.root.getPaddingLeft() + m, act.viewport.getGestureInsetLeft() + act.dp(4));
-        int rightBound = rw - Math.max(act.root.getPaddingRight() + m, act.viewport.getGestureInsetRight() + act.dp(4));
-        int padBottom = Math.max(act.root.getPaddingBottom(),
-            act.viewport.isImeOverlay() ? act.viewport.getImeInsetBottom() : 0);
+        int m = dp(12);
+        int leftBound = Math.max(root.getPaddingLeft() + m, host.getImeGestureInsetLeft() + dp(4));
+        int rightBound = rw - Math.max(root.getPaddingRight() + m, host.getImeGestureInsetRight() + dp(4));
+        int padBottom = Math.max(root.getPaddingBottom(), host.getImeOverlayBottomInset());
         float minTx = leftBound - kbdBtn.getLeft();
         float maxTx = rightBound - kbdBtn.getRight();
-        float minTy = (act.root.getPaddingTop() + m) - kbdBtn.getTop();
+        float minTy = (root.getPaddingTop() + m) - kbdBtn.getTop();
         float maxTy = (rh - padBottom - m) - kbdBtn.getBottom();
         float tx = maxTx < minTx ? (minTx + maxTx) * 0.5f : Math.max(minTx, Math.min(maxTx, kbdBtn.getTranslationX()));
         float ty = maxTy < minTy ? (minTy + maxTy) * 0.5f : Math.max(minTy, Math.min(maxTy, kbdBtn.getTranslationY()));
@@ -547,7 +638,7 @@ final class WaylandImeController {
         kbdBtn.setTranslationY(ty);
         int l = Math.round(kbdBtn.getLeft() + tx);
         int t = Math.round(kbdBtn.getTop() + ty);
-        act.viewport.setKbdGestureExclusionRect(new Rect(l, t, l + bw, t + bh));
+        host.setImeButtonExclusionRect(new Rect(l, t, l + bw, t + bh));
     }
 
     private static boolean isHardKeyboardActive(Configuration cfg) {
@@ -558,15 +649,17 @@ final class WaylandImeController {
     }
 
     private boolean isX11Window() {
-        return act.winId > 0 && WaylandServer.isX11Window(act.winId);
+        int wid = winId();
+        return wid > 0 && WaylandServer.isX11Window(wid);
     }
 
     void syncHwX11Ime(Configuration cfg) {
+        int wid = winId();
         boolean isX11 = isX11Window();
         boolean hasX11Sock = isX11 && !candidateX11Sockets().isEmpty();
         boolean want = DesktopLogic.shouldBindHwX11Ime(
-            act.winId > 0, isHardKeyboardActive(cfg), imeEnabled,
-            WaylandServer.hasTextInput(act.winId), isX11, hasX11Sock);
+            wid > 0, isHardKeyboardActive(cfg), imeEnabled,
+            wid > 0 && WaylandServer.hasTextInput(wid), isX11, hasX11Sock);
         boolean changed = want != imeHwX11;
         imeHwX11 = want;
         if (want && imeManual) {
@@ -576,38 +669,44 @@ final class WaylandImeController {
         if (changed && !want && !imeEnabled && !imeManual && activeIc != null) {
             activeIc.resetLocal();
         }
-        if (act.sv != null && act.sv.getWindowToken() != null && (changed || (want && activeIc == null && act.hasWindowFocus()))) {
-            if (want && !act.sv.hasFocus()) act.sv.requestFocus();
+        View target = targetView();
+        if (target != null && target.getWindowToken() != null
+                && (changed || (want && activeIc == null && hasWindowFocus()))) {
+            if (want && !target.hasFocus()) target.requestFocus();
             InputMethodManager imm = getImm();
-            if (imm != null) imm.restartInput(act.sv);
+            if (imm != null) imm.restartInput(target);
         }
     }
 
     void syncManualImeButton() {
-        syncManualImeButton(act.getResources().getConfiguration());
+        syncManualImeButton(hostConfig());
     }
 
     void syncManualImeButton(Configuration cfg) {
-        if (kbdBtn == null) return;
+        int wid = winId();
         boolean hwKbd = isHardKeyboardActive(cfg);
         boolean autoDisabled = isAutoImeDisabled();
-        boolean show = act.winId > 0 && !hwKbd
-            && (autoDisabled || (!imeEnabled && (imeManual || !WaylandServer.hasTextInput(act.winId))));
+        boolean show = wid > 0 && !hwKbd
+            && (autoDisabled || (!imeEnabled && (imeManual || !WaylandServer.hasTextInput(wid))));
+        boolean active = wid > 0 && (imeEnabled ? (imeWasVisible || imeWantShow) : imeManual);
+        host.onImeButtonStateChanged(show, active, imeEnabled, autoDisabled);
+        if (kbdBtn == null) return;
         kbdBtn.setVisibility(show ? View.VISIBLE : View.GONE);
         if (!show) {
-            act.viewport.setKbdGestureExclusionRect(null);
+            host.setImeButtonExclusionRect(null);
             return;
         }
-        boolean active = imeEnabled ? (imeWasVisible || imeWantShow) : imeManual;
         GradientDrawable bg = (GradientDrawable) kbdBtn.getBackground();
         bg.setColor(active ? 0xE62563EB : (autoDisabled ? 0xCC1C1F26 : 0x991C1F26));
-        bg.setStroke(act.dp(1), active ? 0x99FFFFFF : (autoDisabled ? 0x80FFFFFF : 0x4DFFFFFF));
+        bg.setStroke(dp(1), active ? 0x99FFFFFF : (autoDisabled ? 0x80FFFFFF : 0x4DFFFFFF));
         kbdBtn.setAlpha(active ? 0.96f : (autoDisabled ? 0.86f : 0.72f));
         kbdBtn.setContentDescription(I18n.t(active ? S.wayland_ime_hide : S.wayland_ime_show));
-        if (act.root != null) act.root.post(() -> clampKbdButton(false));
+        View root = rootView();
+        if (root != null) root.post(() -> clampKbdButton(false));
     }
 
-    private void onKbdButtonClick() {
+    void toggleManualIme() {
+        if (host.getImeWinId() <= 0 || !isHostAlive()) return;
         if (imeEnabled) {
             if (imeWasVisible || imeWantShow) {
                 imeWantShow = false;
@@ -625,7 +724,7 @@ final class WaylandImeController {
     }
 
     private void setManualIme(boolean on) {
-        if (on && (imeEnabled || act.isFinishing() || act.isDestroyed())) return;
+        if (on && (imeEnabled || !isHostAlive() || winId() <= 0)) return;
         if (imeManual == on) {
             if (on) showIme();
             return;
@@ -635,11 +734,12 @@ final class WaylandImeController {
         if (on) imeLastManualShowMs = SystemClock.uptimeMillis();
         if (activeIc != null) activeIc.resetLocal();
         imeInputDirty = false;
-        if (act.sv != null) {
-            act.sv.removeCallbacks(imeShowVerifyTask);
-            if (on && !act.sv.hasFocus()) act.sv.requestFocus();
+        View target = targetView();
+        if (target != null) {
+            target.removeCallbacks(imeShowVerifyTask);
+            if (on && !target.hasFocus()) target.requestFocus();
             InputMethodManager imm = getImm();
-            if (imm != null) imm.restartInput(act.sv);
+            if (imm != null) imm.restartInput(target);
         }
         if (on) {
             if (!showIme()) {
@@ -653,47 +753,53 @@ final class WaylandImeController {
     }
 
     private List<String> candidateX11Sockets() {
-        String instId = act.winId > 0 ? WaylandServer.instanceIdForWindow(act.winId) : "";
+        int wid = winId();
+        String instId = wid > 0 ? WaylandServer.instanceIdForWindow(wid) : "";
         return LinuxService.xwaylandSocketPaths(instId);
     }
 
     void sendManualText(String s) {
-        if (act.winId <= 0 || s == null || s.isEmpty()) return;
+        if (winId() <= 0 || s == null || s.isEmpty()) return;
         boolean hasNonAscii = DesktopLogic.containsNonAscii(s);
         if ((hasNonAscii || X11ImeBridge.isBusy()) && isX11Window()) {
             List<String> socks = candidateX11Sockets();
             if (!socks.isEmpty()) {
-                X11ImeBridge.submit(socks, s, () -> act.runOnUiThread(() -> {
-                    if (!act.isFinishing() && !act.isDestroyed()) sendAsciiManualText(s);
-                }));
-                return;
+                Activity a = host.getHostActivity();
+                if (a != null) {
+                    X11ImeBridge.submit(socks, s, () -> a.runOnUiThread(() -> {
+                        if (isHostAlive()) sendAsciiManualText(s);
+                    }));
+                    return;
+                }
             }
         }
         sendAsciiManualText(s);
     }
 
     private void sendAsciiManualText(String s) {
-        if (act.winId <= 0 || s == null || s.isEmpty()) return;
+        if (winId() <= 0 || s == null || s.isEmpty()) return;
         boolean skippedNonAscii = false;
         for (int i = 0; i < s.length(); i++) {
             char ch = s.charAt(i);
             if (ch == '\r' && i + 1 < s.length() && s.charAt(i + 1) == '\n') continue;
             int code = DesktopLogic.asciiToEvdev(ch);
             if (code != 0) {
-                act.input.sendSyntheticKey(code & 0xFF, (code & 0x100) != 0);
+                host.sendSyntheticKey(code & 0xFF, (code & 0x100) != 0);
             } else if (ch >= 0x20) {
                 skippedNonAscii = true;
             }
         }
         if (skippedNonAscii && !manualNonAsciiWarned) {
             manualNonAsciiWarned = true;
-            Toast.makeText(act, I18n.t(S.wayland_ime_non_ascii_hint), Toast.LENGTH_SHORT).show();
+            Activity a = host.getHostActivity();
+            if (a != null) Toast.makeText(a, I18n.t(S.wayland_ime_non_ascii_hint), Toast.LENGTH_SHORT).show();
         }
     }
 
     private void cancelPendingImeDisable() {
         imeDisablePending = false;
-        if (act.sv != null) act.sv.removeCallbacks(imeDisableTask);
+        View target = targetView();
+        if (target != null) target.removeCallbacks(imeDisableTask);
     }
 
     private void commitImeDisable() {
@@ -709,7 +815,7 @@ final class WaylandImeController {
             hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
             if (activeIc != null) activeIc.resetLocal();
             imeInputDirty = true;
-            if (act.hasWindowFocus()) showIme();
+            if (hasWindowFocus()) showIme();
             syncManualImeButton();
             return;
         }
@@ -722,24 +828,26 @@ final class WaylandImeController {
         hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
         if (activeIc != null) activeIc.resetLocal();
         if (wasActive) hideIme();
-        if (hadIc && act.sv != null) {
+        View target = targetView();
+        if (hadIc && target != null) {
             InputMethodManager imm = getImm();
-            if (imm != null) imm.restartInput(act.sv);
+            if (imm != null) imm.restartInput(target);
         }
-        syncHwX11Ime(act.getResources().getConfiguration());
+        syncHwX11Ime(hostConfig());
         syncManualImeButton();
     }
 
     void onImeState(int state, int hint, int purpose, boolean suppressAuto) {
+        View target = targetView();
         if (state == 0) {
             if (!imeEnabled) {
                 cancelPendingImeDisable();
                 return;
             }
             imeDisablePending = true;
-            if (act.sv != null) {
-                act.sv.removeCallbacks(imeDisableTask);
-                act.sv.postDelayed(imeDisableTask, IME_DISABLE_DEBOUNCE_MS);
+            if (target != null) {
+                target.removeCallbacks(imeDisableTask);
+                target.postDelayed(imeDisableTask, IME_DISABLE_DEBOUNCE_MS);
             } else {
                 commitImeDisable();
             }
@@ -749,7 +857,7 @@ final class WaylandImeController {
         cancelPendingImeDisable();
         boolean wasEnabled = imeEnabled;
         boolean wasHwX11 = imeHwX11;
-        boolean hwKbd = isHardKeyboardActive(act.getResources().getConfiguration());
+        boolean hwKbd = isHardKeyboardActive(hostConfig());
         boolean restart = !wasEnabled || imeManual || wasHwX11 || fromDebounce || state == 2 || imeHint != hint || imePurpose != purpose;
         boolean autoShow = !isAutoImeDisabled() && !suppressAuto;
         imeSeq++;
@@ -769,23 +877,23 @@ final class WaylandImeController {
         hasSurr = false; surrText = ""; surrCursor = surrAnchor = 0;
         if (activeIc != null) activeIc.resetLocal();
         if (restart) {
-            if (act.sv != null && (autoShow || imeWasVisible || imeWantShow || (hwKbd && !suppressAuto))) {
+            if (target != null && (autoShow || imeWasVisible || imeWantShow || (hwKbd && !suppressAuto))) {
                 imeInputDirty = false;
                 InputMethodManager imm = getImm();
-                if (imm != null) imm.restartInput(act.sv);
+                if (imm != null) imm.restartInput(target);
             } else {
                 imeInputDirty = true;
             }
         }
         syncManualImeButton();
-        if (act.hasWindowFocus() && (autoShow || imeWantShow)) showIme();
+        if (hasWindowFocus() && (autoShow || imeWantShow)) showIme();
     }
 
     void onImeSurrounding(byte[] utf8, int cursorByte, int anchorByte, int cause) {
         hasSurr = true;
         if (imeSuppressAuto && imeEnabled) {
             imeSuppressAuto = false;
-            if (!isAutoImeDisabled() && act.hasWindowFocus() && !imeWantShow) {
+            if (!isAutoImeDisabled() && hasWindowFocus() && !imeWantShow) {
                 imeWantShow = true;
                 showIme();
                 syncManualImeButton();
@@ -799,15 +907,16 @@ final class WaylandImeController {
             surrText = "";
             surrCursor = surrAnchor = 0;
         }
-        if (cause == 1 && imeEnabled && act.sv != null) {
+        View target = targetView();
+        if (cause == 1 && imeEnabled && target != null) {
             imeSeq++;
             InputMethodManager imm = getImm();
             if (imm == null) return;
             if (activeIc != null && activeIc.hasComposing()) {
                 activeIc.resetLocal();
-                imm.restartInput(act.sv);
+                imm.restartInput(target);
             } else {
-                imm.updateSelection(act.sv, surrCursor, surrAnchor, -1, -1);
+                imm.updateSelection(target, surrCursor, surrAnchor, -1, -1);
             }
         }
     }
@@ -820,8 +929,17 @@ final class WaylandImeController {
     void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
                                 boolean tapMoved, boolean tapWasPopupOpen, int tapDownImeSeq,
                                 MotionEvent ev) {
-        if (popupId != 0 || tapMoved || tapWasPopupOpen || act.sv == null
-            || (ev.getEventTime() - tapDownTime) >= longPressTimeoutMs) {
+        if (ev == null) return;
+        maybeReshowImeAfterTap(popupId, tapDownX, tapDownY, tapDownTime,
+            tapMoved, tapWasPopupOpen, tapDownImeSeq, ev.getEventTime());
+    }
+
+    void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
+                                boolean tapMoved, boolean tapWasPopupOpen, int tapDownImeSeq,
+                                long tapUpTime) {
+        View target = targetView();
+        if (popupId != 0 || tapMoved || tapWasPopupOpen || target == null
+            || (tapUpTime - tapDownTime) >= longPressTimeoutMs) {
             return;
         }
         boolean autoDisabled = isAutoImeDisabled();
@@ -837,10 +955,10 @@ final class WaylandImeController {
          * and taps on an unfocused text box can receive enable + cursor_rectangle first. */
         final float tx = tapDownX, ty = tapDownY;
         final int seq = tapDownImeSeq, tok = ++imeReshowToken;
-        act.sv.postDelayed(() -> {
+        target.postDelayed(() -> {
             if (tok != imeReshowToken || !imeEnabled || imeDisablePending || imeSuppressAuto
-                || !act.hasWindowFocus() || act.popups.hasPopups()) return;
-            float d = act.getResources().getDisplayMetrics().density;
+                || !hasWindowFocus() || host.hasOpenPopups()) return;
+            float d = host.getImeCursorDensity();
             boolean near = hasImeCursor
                 && DesktopLogic.isTapNearImeCursor(tx, ty, imeCurX, imeCurY, imeCurW, imeCurH, d);
             if (autoDisabled) {

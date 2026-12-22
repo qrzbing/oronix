@@ -104,6 +104,8 @@ uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *gw) {
 uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *gw) {
     return gw ? __atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) : 0U;
 }
+void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int e, int wk) { (void)w; (void)e; (void)wk; }
+uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *u) { (void)w; if (u) *u = 0; return 0; }
 
 int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
     assert_glock_unlocked("wlgpu_win_lock_op");
