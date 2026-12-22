@@ -55,6 +55,10 @@ void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
 
     if (kind == 5 || kind == 6) {
         /* Captured-mode button down/up without moving or warping the pointer position. */
+        if (g_cursor.enabled && g_cursor.win_id == win->win_id &&
+            g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
+            cursor_switch_to_pointer_locked(win, c);
+        }
         if (kind == 6 && !c->focused_ptr_surf) return;
         if (!c->focused_ptr_surf) ensure_pointer_enter(c, win->surf_id, 0, 0);
         if (send_ptr_button(c, timeMs, (uint32_t)arg, kind == 5 ? 1U : 0U)) {
@@ -67,6 +71,10 @@ void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
     struct wl_ptr_constraint *locked = (kind == 0 || kind == 1 || kind == 2)
                                        ? ptr_active_lock_for_win(c, wi) : NULL;
     if (locked) {
+        if (g_cursor.enabled && g_cursor.win_id == win->win_id &&
+            g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
+            cursor_switch_to_pointer_locked(win, c);
+        }
         if (kind == 0) {
             /* Locked pointer suppresses wl_pointer.motion; fallback non-captured moves still emit relative_motion. */
             if (c->ptr_view_valid && c->ptr_view_win_id == win->win_id && c->ptr_view_popup_id == popupId) {
@@ -199,6 +207,9 @@ void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
         win->last_ptr_y = (popupId > 0 && hit_pi >= 0) ? (y + (float)g_popups[hit_pi].phys_y) : y;
         win->has_last_ptr = 1;
         if (g_cursor.enabled && g_cursor.win_id == win->win_id) {
+            if (g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
+                cursor_switch_to_pointer_locked(win, c);
+            }
             if (conf) {
                 cursor_sync_from_surf_fixed(c, target, fx, fy);
             } else {
@@ -524,6 +535,7 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
     uint32_t target = 0;
     float base_x = 0.0f, base_y = 0.0f, ox = 0.0f, oy = 0.0f;
     float vx = 0.0f, vy = 0.0f;
+    float disp_x = x, disp_y = y;
     if (kind == 0 || kind == 1) {
         uint32_t root_sid = win->surf_id;
         int hit_pi = -1;
@@ -532,6 +544,8 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
             if (!p || p->win_idx != wi || !p->mapped || p->done_sent) return;
             root_sid = p->surf_id;
             hit_pi = (int)(p - g_popups);
+            disp_x = x + (float)p->phys_x;
+            disp_y = y + (float)p->phys_y;
         } else {
             int pi = find_popup_at(wi, x, y);
             if (pi >= 0) {
@@ -548,6 +562,12 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
         vx = win_d2v_x(win, x - base_x);
         vy = win_d2v_y(win, y - base_y);
         target = hit_test_root(c, root_sid, eff_s120, vx, vy, &ox, &oy);
+    } else if (popupId > 0) {
+        struct wl_popup *p = find_popup(popupId);
+        if (p && p->win_idx == wi) {
+            disp_x = x + (float)p->phys_x;
+            disp_y = y + (float)p->phys_y;
+        }
     }
 
     uint32_t p_u16 = (kind == 1 || kind == 2) ? to_u16_norm(pressure) : 0U;
@@ -555,6 +575,7 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
     int32_t tx = deg_to_fixed(tiltXDeg);
     int32_t ty = deg_to_fixed(tiltYDeg);
 
+    uint32_t active_tool_id = 0;
     for (int i = 0; i < MAX_SRV_OBJS; i++) {
         struct srv_obj *so = &c->srv_objs[i];
         if (!so->id || so->type != OBJ_TABLET_TOOL || !so->tool) continue;
@@ -572,12 +593,18 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
             }
             if (t->focused_surf != target) {
                 if (t->focused_surf) tablet_tool_leave(c, t, timeMs, 1);
+                uint32_t prox_ser = next_serial();
                 struct msg_buf pm = {.n = 0};
-                mb_u32(&pm, next_serial());
+                mb_u32(&pm, prox_ser);
                 mb_u32(&pm, t->tablet_id);
                 mb_u32(&pm, target);
                 wl_send_raw(c, t->tool_id, 6, pm.b, pm.n, -1); /* zwp_tablet_tool_v2.proximity_in */
                 t->focused_surf = target;
+                t->prox_in_serial = prox_ser;
+                t->cursor_mode = WL_CURSOR_UNSET;
+                t->cursor_surf_id = 0;
+                t->cursor_hx = 0;
+                t->cursor_hy = 0;
             }
             lx_px = vx - ox;
             ly_px = vy - oy;
@@ -591,6 +618,7 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
             ly_px = win_d2v_y(win, y) - t->grab_oy;
         }
 
+        if (!active_tool_id) active_tool_id = t->tool_id;
         int32_t fx = to_fixed(lx_px, eff_s120);
         int32_t fy = to_fixed(ly_px, eff_s120);
         {
@@ -624,6 +652,10 @@ static void dispatch_tablet_locked(struct wl_win *win, int popupId, int kind, in
         }
         wl_send_raw(c, t->tool_id, 18, &timeMs, 4, -1); /* zwp_tablet_tool_v2.frame */
     }
+    if (active_tool_id && (kind == 0 || kind == 1 || kind == 2 || kind == 3) &&
+        g_cursor.enabled && g_cursor.win_id == win->win_id) {
+        cursor_sync_from_tablet_locked(win, c, active_tool_id, disp_x, disp_y);
+    }
     flush_or_wake(c);
 }
 
@@ -641,6 +673,12 @@ Java_today_honkai_oronix_WaylandServer_nativeTablet(JNIEnv *env, jclass cls, jin
         if (c->in_use && !c->dead) {
             dispatch_tablet_locked(win, popupId, kind, toolKind, (uint32_t)timeMs,
                                    x, y, pressure, distance, tiltXDeg, tiltYDeg, (uint32_t)buttons);
+            if ((kind == 0 || kind == 1 || kind == 2 || kind == 3) &&
+                g_cursor.enabled && g_cursor.win_id == win->win_id && g_cursor.needs_move &&
+                cursor_fast_move_unlock_if_ready(win)) {
+                drain_cbs(env);
+                return;
+            }
         }
     }
     pthread_mutex_unlock(&g_lock);

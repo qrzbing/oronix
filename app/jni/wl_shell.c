@@ -219,9 +219,34 @@ void send_frac_scale(struct wl_client *c, struct wl_surf *s) {
         raw_s120 = h.raw_s120;
     } else if (s->is_cursor) {
         int cidx = (int)(c - g_clients);
-        if (c->focused_ptr_surf) {
+        if (c->srv_objs) {
+            for (int i = 0; i < MAX_SRV_OBJS; i++) {
+                struct srv_obj *so = &c->srv_objs[i];
+                if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+                    so->tool->focused_surf && so->tool->cursor_surf_id == s->id) {
+                    int wi = find_win_idx_for_surf(c, so->tool->focused_surf);
+                    if (wi >= 0 && g_wins[wi].in_use && g_wins[wi].scale120 > 0) {
+                        raw_s120 = g_wins[wi].scale120;
+                        break;
+                    }
+                }
+            }
+        }
+        if (raw_s120 <= 0 && c->focused_ptr_surf) {
             int wi = find_win_idx_for_surf(c, c->focused_ptr_surf);
             if (wi >= 0 && g_wins[wi].in_use && g_wins[wi].scale120 > 0) raw_s120 = g_wins[wi].scale120;
+        }
+        if (raw_s120 <= 0 && c->srv_objs) {
+            for (int i = 0; i < MAX_SRV_OBJS; i++) {
+                struct srv_obj *so = &c->srv_objs[i];
+                if (so->id && so->type == OBJ_TABLET_TOOL && so->tool && so->tool->focused_surf) {
+                    int wi = find_win_idx_for_surf(c, so->tool->focused_surf);
+                    if (wi >= 0 && g_wins[wi].in_use && g_wins[wi].scale120 > 0) {
+                        raw_s120 = g_wins[wi].scale120;
+                        break;
+                    }
+                }
+            }
         }
         if (raw_s120 <= 0 && g_cursor.enabled && g_cursor.win_id > 0) {
             struct wl_win *cw = find_win(g_cursor.win_id);
@@ -318,10 +343,7 @@ void on_win_eff_scale_changed(struct wl_client *c, struct wl_win *w, struct wl_s
     send_win_configure(w);
     sync_win_popups_scale(c, w, 0);
     if (root) restack_and_sync_tree(c, root, 0);
-    if (c->cursor_surf_id) {
-        struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
-        if (cs) send_frac_scale(c, cs);
-    }
+    cursor_sync_client_surfaces_locked(c, w, 1, 0);
     cursor_on_win_geom_change(w, 0, 1, 0);
 }
 
