@@ -680,6 +680,13 @@ static void test_xkb_numpad_keymap(void) {
         "key <KP3> { [ KP_Next, KP_3 ] };",
         "key <KP0> { [ KP_Insert, KP_0 ] };",
         "key <KPDL> { [ KP_Delete, KP_Decimal ] };",
+        /* Xwayland 24.1 ProcXkbGetIndicatorMap dereferences desc->indicators unconditionally */
+        "indicator 1 = \"Caps Lock\";",
+        "indicator 2 = \"Num Lock\";",
+        "indicator 3 = \"Scroll Lock\";",
+        "indicator \"Caps Lock\"",
+        "indicator \"Num Lock\"",
+        "indicator \"Scroll Lock\"",
     };
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
         assert(strstr(MIN_XKB_KEYMAP, required[i]) != NULL);
