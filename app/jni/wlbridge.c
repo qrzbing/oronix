@@ -98,17 +98,7 @@ void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms) {
             fire_tree_frames(c, surf_get(c, g_popups[i].surf_id), time_ms, 0);
         }
     }
-    if (c->cursor_surf_id) {
-        struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
-        if (cs && cs->committed_frame_cb) {
-            int vwid = cursor_find_vsync_win_id(c);
-            if (vwid == win->win_id || vwid == 0) {
-                uint32_t cb = cs->committed_frame_cb;
-                cs->committed_frame_cb = 0;
-                send_callback_done(c, cb, time_ms);
-            }
-        }
-    }
+    cursor_fire_vsync_frames_locked(c, win, time_ms);
     flush_or_wake(c);
 }
 

@@ -291,6 +291,8 @@ final class WaylandServer {
         started = ok;
         if (started) {
             lastGpuFlags = nativeGpuStatus();
+            nativeSetTabletCursorMode(
+                GraphicsTabletLogic.cursorStyleToNativeInt(Distro.getExtTabletCursorStyle(appCtx)));
             boolean wantHud;
             synchronized (HUD_LOCK) { wantHud = hudActiveCount > 0; }
             if (wantHud) nativeSetHudEnabled(true);
@@ -471,6 +473,10 @@ final class WaylandServer {
 
     static void setSoftCursor(int winId, boolean enabled) {
         if (started && winId > 0) nativeSetSoftCursor(winId, enabled);
+    }
+
+    static void setTabletCursorMode(int mode) {
+        if (started) nativeSetTabletCursorMode(mode);
     }
 
     static void pointerMoveDelta(int winId, int timeMs, float dxLog, float dyLog) {
@@ -750,6 +756,7 @@ final class WaylandServer {
         int winId, int popupId, int kind, int phase, int timeMs, int fingers,
         float x, float y, float dx, float dy, float scale, float rotation);
     private static native void nativeSetSoftCursor(int winId, boolean enabled);
+    private static native void nativeSetTabletCursorMode(int mode);
     private static native void nativePointerMoveDelta(int winId, int timeMs, float dxLog, float dyLog);
     private static native void nativePointerButtonAtCursor(int winId, int timeMs, int button, boolean down);
     private static native void nativePointerAxisAtCursor(int winId, int timeMs, float vAxisLog, float hAxisLog, int axisFlags);

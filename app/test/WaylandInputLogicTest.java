@@ -643,6 +643,55 @@ public final class WaylandInputLogicTest {
             "active guest touches capped cleanly at MAX_TOUCH_PTS (16)");
     }
 
+    private static void testClearStylusHover() {
+        WaylandInputLogic logic = new WaylandInputLogic();
+        RecordingSink sink = new RecordingSink();
+
+        /* 1. Clearing active hover updates isStylusHovering() and refreshes lastStylusActiveMs */
+        sendHover(logic, sink, 0, WaylandInputLogic.ACTION_HOVER_ENTER, 1000L, 0,
+            WaylandInputLogic.TOOL_TYPE_STYLUS, 120f, 140f, false);
+        check(logic.isStylusHovering() && !logic.isStylusDown() && logic.lastStylusActiveMs() == 1000L,
+            "hover enter activates stylusHovering");
+        logic.clearStylusHover(1250L);
+        check(!logic.isStylusHovering() && logic.lastStylusActiveMs() == 1250L,
+            "clearStylusHover clears hover and refreshes lastStylusActiveMs");
+        check(logic.isInPalmCooldown(1400L) && !logic.isInPalmCooldown(1600L),
+            "palm cooldown anchored at clearStylusHover timestamp");
+
+        /* 2. Calling clearStylusHover when idle is a no-op */
+        logic.clearStylusHover(2000L);
+        check(!logic.isStylusHovering() && logic.lastStylusActiveMs() == 1250L,
+            "clearStylusHover when not hovering does not touch lastStylusActiveMs");
+
+        /* 3. Unpaired ACTION_BUTTON_PRESS/RELEASE sticks stylusHovering until clearStylusHover clears it */
+        sink.clear();
+        sendHover(logic, sink, 0, WaylandInputLogic.ACTION_BUTTON_PRESS, 3000L, 0,
+            WaylandInputLogic.TOOL_TYPE_STYLUS, 200f, 200f, false);
+        sendHover(logic, sink, 0, WaylandInputLogic.ACTION_BUTTON_RELEASE, 3050L, 0,
+            WaylandInputLogic.TOOL_TYPE_STYLUS, 200f, 200f, false);
+        check(logic.isStylusHovering() && logic.lastStylusActiveMs() == 3050L,
+            "unpaired button press/release sets stylusHovering");
+        logic.clearStylusHover(3110L);
+        check(!logic.isStylusHovering() && logic.lastStylusActiveMs() == 3110L,
+            "clearStylusHover unsticks hover after unpaired barrel button release");
+        sink.clear();
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_DOWN, 3500L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 60f, 70f, false, false, false);
+        check(sink.events.equals(List.of("TD:0:0:60,70", "TF:0")),
+            "finger touches resume cleanly after clearStylusHover and cooldown");
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_UP, 3520L, 0,
+            WaylandInputLogic.TOOL_TYPE_FINGER, 60f, 70f, false, false, false);
+
+        /* 4. No-op while stylus tip is down */
+        sink.clear();
+        sendSingle(logic, sink, 0, WaylandInputLogic.ACTION_DOWN, 4000L, 0,
+            WaylandInputLogic.TOOL_TYPE_STYLUS, 100f, 100f, false, true, false);
+        check(logic.isStylusDown() && logic.lastStylusActiveMs() == 4000L, "stylus down active");
+        logic.clearStylusHover(4500L);
+        check(logic.isStylusDown() && !logic.isStylusHovering() && logic.lastStylusActiveMs() == 4000L,
+            "clearStylusHover is a no-op while isStylusDown() is true");
+    }
+
     public static void main(String[] args) {
         testNormalZeroLatencyFinger();
         testPalmFirstThenStylusJoins();
@@ -653,6 +702,7 @@ public final class WaylandInputLogicTest {
         testFlagCanceledAndRawPalmToolType();
         testCrossPopupAndLetterboxAndHoverTransition();
         testLockedStylusToolKindAndLifecycleReset();
+        testClearStylusHover();
         System.out.println("WaylandInputLogicTest: " + passed + " checks passed");
     }
 }

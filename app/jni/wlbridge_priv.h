@@ -115,6 +115,7 @@ struct cursor_pix *cursor_pix_alloc(uint32_t w, uint32_t h);
 void cursor_pix_ref(struct cursor_pix *p);
 void cursor_pix_unref(struct cursor_pix *p);
 void cursor_surf_clear_staging(struct wl_client *c, struct wl_surf *s);
+void cursor_release_surf_dmabuf_if_unused(struct wl_client *c, uint32_t sid);
 void cursor_on_surface_destroy(struct wl_client *c, struct wl_surf *s);
 void cursor_on_client_change(struct wl_client *c, int pixels_changed);
 void cursor_on_client_destroy(int cidx);
@@ -122,11 +123,17 @@ void cursor_on_win_destroy(int win_id);
 void cursor_on_win_focus_change(struct wl_win *win);
 void cursor_on_win_geom_change(struct wl_win *win, int nw_changed, int scale_changed, int geom_changed);
 void cursor_on_lock_change(struct wl_win *win, struct wl_client *c);
+void cursor_on_tablet_tool_gone(struct wl_client *c, uint32_t tool_id);
+void cursor_switch_to_pointer_locked(struct wl_win *win, struct wl_client *c);
+void cursor_sync_from_tablet_locked(struct wl_win *win, struct wl_client *c,
+                                    uint32_t active_tool_id, float disp_x, float disp_y);
 void cursor_collect_detach_for_nw(ANativeWindow *nw, int win_id, struct gw_list *det);
 void cursor_sync_from_surf_fixed(struct wl_client *c, uint32_t surf_id, int32_t fx, int32_t fy);
 void cursor_sync_from_disp_locked(struct wl_win *win, float disp_x, float disp_y);
 int cursor_fast_move_unlock_if_ready(struct wl_win *win);
 int cursor_find_vsync_win_id(struct wl_client *c);
+void cursor_fire_vsync_frames_locked(struct wl_client *c, struct wl_win *win, uint32_t time_ms);
+void cursor_sync_client_surfaces_locked(struct wl_client *c, struct wl_win *win, int send_scale, int check_vsync);
 void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
                            int32_t off_x, int32_t off_y, int dst_changed);
 void drain_soft_cursor(void);

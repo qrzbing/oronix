@@ -320,16 +320,7 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
                 if (ps && surf_tree_has_frame_cb(c, ps, 0)) win_request_vsync_locked(win);
             }
         }
-        if (c->cursor_surf_id) {
-            struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
-            if (cs) {
-                if (need_scale) send_frac_scale(c, cs);
-                if (nw && cs->committed_frame_cb) {
-                    int vwid = cursor_find_vsync_win_id(c);
-                    if (vwid == win->win_id || vwid == 0) win_request_vsync_locked(win);
-                }
-            }
-        }
+        cursor_sync_client_surfaces_locked(c, win, need_scale, nw != NULL);
         if (scale_changed || geom_changed) {
             sync_win_popups_scale(c, win, scale_changed);
         }
@@ -392,6 +383,7 @@ static jboolean detach_surface_impl(JNIEnv *env, jint winId, ANativeWindow *expe
             cancel_win_touches(c, win);
             ptr_gesture_cancel_for_root(c, win->surf_id, now_ms());
             ptr_constraints_deactivate_root(c, win->surf_id, !c->dead);
+            tablet_leave_root(c, win->surf_id, !c->dead);
             if (c->focused_ptr_surf &&
                 (surf_in_root(c, c->focused_ptr_surf, win->surf_id) ||
                  find_win_idx_for_surf(c, c->focused_ptr_surf) == wi)) {

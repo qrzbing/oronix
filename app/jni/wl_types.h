@@ -96,6 +96,10 @@
 #define WL_CURSOR_UNSET  0
 #define WL_CURSOR_CUSTOM 1
 #define WL_CURSOR_HIDDEN 2
+#define WL_CURSOR_SRC_POINTER 0
+#define WL_CURSOR_SRC_TABLET  1
+#define WL_TABLET_CURSOR_AUTO    0
+#define WL_TABLET_CURSOR_RETICLE 1
 #define WIN_FLAG_UNMAXIMIZED 1
 #define WIN_FLAG_EXTERNAL_VSYNC 2
 #define WL_MODAL_LEGACY_UNKNOWN 0
@@ -450,6 +454,10 @@ struct wl_tablet_tool {
     uint32_t tablet_id;
     uint8_t tool_kind; /* 0=pen, 1=eraser */
     uint32_t focused_surf;
+    uint32_t prox_in_serial;
+    uint32_t cursor_surf_id;
+    int32_t cursor_hx, cursor_hy;
+    uint8_t cursor_mode; /* WL_CURSOR_UNSET / WL_CURSOR_CUSTOM / WL_CURSOR_HIDDEN */
     int tip_down;
     uint32_t btns; /* bit0=BTN_STYLUS, bit1=BTN_STYLUS2 */
     uint32_t grab_surf;
@@ -679,9 +687,12 @@ struct wl_soft_cursor {
     int visible;
     int needs_sync;
     int needs_move;
+    int active_src;          /* WL_CURSOR_SRC_POINTER or WL_CURSOR_SRC_TABLET */
+    uint32_t active_tool_id; /* server-allocated OBJ_TABLET_TOOL id when active_src == TABLET */
+    int tablet_cursor_mode;  /* 0=AUTO, 1=FORCE_RETICLE (persists across setSoftCursor toggles; cleared on cursor_reset_on_stop) */
     struct wlgpu_win *gpu;
     ANativeWindow *attached_nw;
-    int uploaded_kind; /* 0=none, 1=default, 2=custom_pix, 3=custom_dmabuf */
+    int uploaded_kind; /* 0=none, 1=default, 2=custom_pix, 3=custom_dmabuf, 4=tablet_reticle */
     int uploaded_cidx;
     uint32_t uploaded_surf_id;
     uint32_t uploaded_ver;
@@ -689,6 +700,8 @@ struct wl_soft_cursor {
     int32_t uploaded_hx_d, uploaded_hy_d;
     struct cursor_pix *def_pix;
     int32_t def_size_px;
+    struct cursor_pix *reticle_pix;
+    int32_t reticle_size_px;
 };
 
 struct gw_list {

@@ -141,13 +141,133 @@ static struct cursor_pix *cursor_rasterize_default_arrow(int32_t sz) {
     return pix;
 }
 
+static struct cursor_pix *cursor_rasterize_tablet_reticle(int32_t sz) {
+    if (sz < 24) sz = 24;
+    if (sz > 96) sz = 96;
+    struct cursor_pix *pix = cursor_pix_alloc((uint32_t)sz, (uint32_t)sz);
+    if (!pix) return NULL;
+
+    float half = (float)(sz / 2);
+    float cx = half + 0.5f;
+    float cy = half + 0.5f;
+    float stroke_half = (float)sz * 0.032f;
+    if (stroke_half < 0.75f) stroke_half = 0.75f;
+    float halo = (float)sz * 0.042f;
+    if (halo < 1.0f) halo = 1.0f;
+    float dot_r = stroke_half * 1.25f;
+    float dot_r2 = dot_r * dot_r;
+    float dot_halo_r = dot_r + halo;
+    float dot_halo_r2 = dot_halo_r * dot_halo_r;
+    float halo2 = halo * halo;
+    float arm_in = half * 0.36f;
+    if (arm_in < dot_halo_r + 1.2f) arm_in = dot_halo_r + 1.2f;
+    float arm_out = half * 0.82f;
+    if (arm_out + halo > half - 1.5f) arm_out = half - 1.5f - halo;
+    if (arm_out < arm_in + 2.0f) arm_out = arm_in + 2.0f;
+
+    for (int32_t y = 0; y < sz; y++) {
+        uint32_t *row = pix->rgba + (size_t)y * (size_t)sz;
+        for (int32_t x = 0; x < sz; x++) {
+            uint32_t sum_rgb = 0, sum_a = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                float py = (float)y + ((float)sy + 0.5f) * 0.25f;
+                float dy = py - cy;
+                float ady = dy >= 0.0f ? dy : -dy;
+                for (int sx = 0; sx < 4; sx++) {
+                    float px = (float)x + ((float)sx + 0.5f) * 0.25f;
+                    float dx = px - cx;
+                    float adx = dx >= 0.0f ? dx : -dx;
+                    float r2 = dx * dx + dy * dy;
+                    int in_white = (r2 <= dot_r2) ||
+                                   (ady <= stroke_half && adx >= arm_in && adx <= arm_out) ||
+                                   (adx <= stroke_half && ady >= arm_in && ady <= arm_out);
+                    if (in_white) {
+                        sum_rgb += 255U;
+                        sum_a += 255U;
+                    } else {
+                        int in_halo = (r2 <= dot_halo_r2);
+                        if (!in_halo) {
+                            float qx = adx < arm_in ? (arm_in - adx)
+                                                    : (adx > arm_out ? (adx - arm_out) : 0.0f);
+                            float qy = ady > stroke_half ? (ady - stroke_half) : 0.0f;
+                            if (qx * qx + qy * qy <= halo2) in_halo = 1;
+                        }
+                        if (!in_halo) {
+                            float vx = adx > stroke_half ? (adx - stroke_half) : 0.0f;
+                            float vy = ady < arm_in ? (arm_in - ady)
+                                                    : (ady > arm_out ? (ady - arm_out) : 0.0f);
+                            if (vx * vx + vy * vy <= halo2) in_halo = 1;
+                        }
+                        if (in_halo) {
+                            sum_a += 255U; /* opaque black outline */
+                        }
+                    }
+                }
+            }
+            uint32_t c = (sum_rgb + 8U) >> 4;
+            uint32_t a = (sum_a + 8U) >> 4;
+            if (c > a) c = a; /* guarantee valid premultiplied alpha */
+            row[x] = (a << 24) | (c << 16) | (c << 8) | c;
+        }
+    }
+    return pix;
+}
+
 /* --- Cursor visibility, geometry & lifecycle helpers (caller holds g_lock) --- */
+
+static struct wl_tablet_tool *cursor_active_tablet_tool_locked(struct wl_client *c) {
+    if (!c || !c->in_use || c->dead) return NULL;
+    if (g_cursor.active_src != WL_CURSOR_SRC_TABLET || !g_cursor.active_tool_id) return NULL;
+    struct srv_obj *so = srv_obj_get(c, g_cursor.active_tool_id);
+    if (!so || so->type != OBJ_TABLET_TOOL || !so->tool) return NULL;
+    return so->tool;
+}
+
+static int cursor_surf_is_bound_locked(struct wl_client *c, uint32_t sid) {
+    if (!c || !c->in_use || !sid) return 0;
+    if (c->cursor_surf_id == sid) return 1;
+    if (c->srv_objs) {
+        for (int i = 0; i < MAX_SRV_OBJS; i++) {
+            struct srv_obj *so = &c->srv_objs[i];
+            if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+                so->tool->cursor_surf_id == sid) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int cursor_is_active_surf_locked(struct wl_client *c, uint32_t sid) {
+    if (!c || !c->in_use || !sid) return 0;
+    if (g_cursor.active_src == WL_CURSOR_SRC_TABLET) {
+        struct wl_win *cwin = (g_cursor.enabled && g_cursor.win_id > 0) ? find_win(g_cursor.win_id) : NULL;
+        if (cwin && cwin->in_use && cwin->client_idx == (int)(c - g_clients)) {
+            struct wl_tablet_tool *t = cursor_active_tablet_tool_locked(c);
+            return (t && t->cursor_mode == WL_CURSOR_CUSTOM && t->cursor_surf_id == sid) ? 1 : 0;
+        }
+    }
+    return (c->cursor_mode == WL_CURSOR_CUSTOM && c->cursor_surf_id == sid) ? 1 : 0;
+}
 
 static int cursor_compute_visible_locked(const struct wl_win *win, struct wl_client *c) {
     if (!win || !win->in_use || !c || !c->in_use || c->dead) return 0;
     if (!win->focused) return 0;
     int wi = (int)(win - g_wins);
     if (win->ptr_locked || ptr_active_lock_for_win(c, wi) != NULL) return 0;
+    if (g_cursor.active_src == WL_CURSOR_SRC_TABLET) {
+        if (g_cursor.tablet_cursor_mode == WL_TABLET_CURSOR_RETICLE) return 1;
+        struct wl_tablet_tool *t = cursor_active_tablet_tool_locked(c);
+        if (t) {
+            if (t->cursor_mode == WL_CURSOR_HIDDEN) return 0;
+            if (t->cursor_mode == WL_CURSOR_CUSTOM) {
+                struct wl_surf *s = surf_get(c, t->cursor_surf_id);
+                if (!s) return 1; /* fallback to reticle */
+                return s->cursor_has_buf ? 1 : 0;
+            }
+        }
+        return 1; /* WL_CURSOR_UNSET or vanished tool -> built-in tablet reticle */
+    }
     if (c->cursor_mode == WL_CURSOR_HIDDEN) return 0;
     if (c->cursor_mode == WL_CURSOR_CUSTOM) {
         struct wl_surf *s = surf_get(c, c->cursor_surf_id);
@@ -157,8 +277,9 @@ static int cursor_compute_visible_locked(const struct wl_win *win, struct wl_cli
     return 1; /* WL_CURSOR_UNSET -> built-in default arrow */
 }
 
-static void cursor_compute_custom_rect(const struct wl_win *win, struct wl_client *c,
-                                       const struct wl_surf *cs, int32_t eff_s120,
+static void cursor_compute_custom_rect(const struct wl_win *win,
+                                       const struct wl_surf *cs, int32_t hx, int32_t hy,
+                                       int32_t eff_s120,
                                        int32_t *out_dw, int32_t *out_dh,
                                        int32_t *out_hx_d, int32_t *out_hy_d) {
     int32_t lw = 0, lh = 0;
@@ -170,8 +291,8 @@ static void cursor_compute_custom_rect(const struct wl_win *win, struct wl_clien
     int32_t vh = log_to_phys(lh, eff_s120); if (vh < 1) vh = 1;
     int32_t dw = win_v2d_x(win, vw); if (dw < 1) dw = 1;
     int32_t dh = win_v2d_y(win, vh); if (dh < 1) dh = 1;
-    int32_t hx_d = win_v2d_x(win, log_to_phys(c->cursor_hx, eff_s120));
-    int32_t hy_d = win_v2d_y(win, log_to_phys(c->cursor_hy, eff_s120));
+    int32_t hx_d = win_v2d_x(win, log_to_phys(hx, eff_s120));
+    int32_t hy_d = win_v2d_y(win, log_to_phys(hy, eff_s120));
     *out_dw = dw;
     *out_dh = dh;
     *out_hx_d = hx_d;
@@ -234,9 +355,9 @@ static void cursor_hit_test_locked(struct wl_win *win, struct wl_client *c, floa
     *out_fy = to_fixed(vy - oy, eff_s120);
 }
 
-static void cursor_release_queued_dmabuf(struct wl_client *c) {
-    if (!c || !c->in_use || !c->cursor_surf_id) return;
-    struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
+static void cursor_release_surf_dmabuf(struct wl_client *c, uint32_t sid) {
+    if (!c || !c->in_use || !sid) return;
+    struct wl_surf *cs = surf_get(c, sid);
     if (cs && cs->cursor_dmabuf) {
         if (!c->dead) {
             release_buf_if_live(c, cs->cursor_dmabuf_id, cs->cursor_dmabuf);
@@ -245,6 +366,25 @@ static void cursor_release_queued_dmabuf(struct wl_client *c) {
         buf_unref(cs->cursor_dmabuf);
         cs->cursor_dmabuf = NULL;
         cs->cursor_dmabuf_id = 0;
+    }
+}
+
+void cursor_release_surf_dmabuf_if_unused(struct wl_client *c, uint32_t sid) {
+    if (!c || !c->in_use || !sid) return;
+    if (cursor_surf_is_bound_locked(c, sid)) return;
+    cursor_release_surf_dmabuf(c, sid);
+}
+
+static void cursor_release_queued_dmabuf(struct wl_client *c) {
+    if (!c || !c->in_use) return;
+    if (c->cursor_surf_id) cursor_release_surf_dmabuf(c, c->cursor_surf_id);
+    if (c->srv_objs) {
+        for (int i = 0; i < MAX_SRV_OBJS; i++) {
+            struct srv_obj *so = &c->srv_objs[i];
+            if (so->id && so->type == OBJ_TABLET_TOOL && so->tool && so->tool->cursor_surf_id) {
+                cursor_release_surf_dmabuf(c, so->tool->cursor_surf_id);
+            }
+        }
     }
 }
 
@@ -266,11 +406,37 @@ void cursor_surf_clear_staging(struct wl_client *c, struct wl_surf *s) {
 void cursor_on_surface_destroy(struct wl_client *c, struct wl_surf *s) {
     if (!s) return;
     cursor_surf_clear_staging(c, s);
-    if (c && c->in_use && c->cursor_surf_id == s->id) {
-        c->cursor_surf_id = 0;
-        c->cursor_hx = 0;
-        c->cursor_hy = 0;
-        c->cursor_mode = WL_CURSOR_UNSET;
+    int changed = 0;
+    if (c && c->in_use) {
+        int cidx = (int)(c - g_clients);
+        if (g_cursor.uploaded_cidx == cidx && g_cursor.uploaded_surf_id == s->id) {
+            g_cursor.uploaded_kind = 0;
+            g_cursor.uploaded_cidx = -1;
+            g_cursor.uploaded_surf_id = 0;
+            g_cursor.uploaded_ver = 0;
+        }
+        if (c->cursor_surf_id == s->id) {
+            c->cursor_surf_id = 0;
+            c->cursor_hx = 0;
+            c->cursor_hy = 0;
+            c->cursor_mode = WL_CURSOR_UNSET;
+            changed = 1;
+        }
+        if (c->srv_objs) {
+            for (int i = 0; i < MAX_SRV_OBJS; i++) {
+                struct srv_obj *so = &c->srv_objs[i];
+                if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+                    so->tool->cursor_surf_id == s->id) {
+                    so->tool->cursor_surf_id = 0;
+                    so->tool->cursor_hx = 0;
+                    so->tool->cursor_hy = 0;
+                    so->tool->cursor_mode = WL_CURSOR_UNSET;
+                    changed = 1;
+                }
+            }
+        }
+    }
+    if (changed) {
         cursor_on_client_change(c, 1);
     }
 }
@@ -311,6 +477,8 @@ void cursor_on_win_destroy(int win_id) {
     g_cursor.visible = 0;
     g_cursor.needs_sync = 0;
     g_cursor.needs_move = 0;
+    g_cursor.active_src = WL_CURSOR_SRC_POINTER;
+    g_cursor.active_tool_id = 0;
     g_cursor.attached_nw = NULL;
     g_cursor.uploaded_kind = 0;
     g_cursor.uploaded_cidx = -1;
@@ -351,6 +519,73 @@ void cursor_on_lock_change(struct wl_win *win, struct wl_client *c) {
     g_cursor.visible = cursor_compute_visible_locked(win, c);
     g_cursor.needs_sync = 1;
     wake_server();
+}
+
+void cursor_on_tablet_tool_gone(struct wl_client *c, uint32_t tool_id) {
+    if (!c || !tool_id || !g_cursor.enabled || g_cursor.win_id <= 0) return;
+    if (g_cursor.active_src != WL_CURSOR_SRC_TABLET || g_cursor.active_tool_id != tool_id) return;
+    struct wl_win *win = find_win(g_cursor.win_id);
+    int cidx = (int)(c - g_clients);
+    if (!win || !win->in_use || win->client_idx != cidx) return;
+    g_cursor.active_src = WL_CURSOR_SRC_POINTER;
+    g_cursor.active_tool_id = 0;
+    g_cursor.visible = cursor_compute_visible_locked(win, c);
+    g_cursor.needs_sync = 1;
+    wake_server();
+}
+
+void cursor_switch_to_pointer_locked(struct wl_win *win, struct wl_client *c) {
+    if (!win || !win->in_use || !g_cursor.enabled || g_cursor.win_id != win->win_id) return;
+    if (g_cursor.active_src == WL_CURSOR_SRC_POINTER && g_cursor.active_tool_id == 0) return;
+    uint32_t old_tid = g_cursor.active_tool_id;
+    g_cursor.active_src = WL_CURSOR_SRC_POINTER;
+    g_cursor.active_tool_id = 0;
+    if (old_tid && c && c->in_use) {
+        struct srv_obj *so = srv_obj_get(c, old_tid);
+        if (so && so->type == OBJ_TABLET_TOOL && so->tool &&
+            so->tool->cursor_surf_id && so->tool->cursor_surf_id != c->cursor_surf_id) {
+            cursor_release_surf_dmabuf(c, so->tool->cursor_surf_id);
+        }
+    }
+    g_cursor.visible = cursor_compute_visible_locked(win, c);
+    g_cursor.needs_sync = 1;
+    wake_server();
+}
+
+void cursor_sync_from_tablet_locked(struct wl_win *win, struct wl_client *c,
+                                    uint32_t active_tool_id, float disp_x, float disp_y) {
+    if (!win || !win->in_use || !c || !c->in_use || c->dead) return;
+    if (!g_cursor.enabled || g_cursor.win_id != win->win_id) return;
+    float bw, bh;
+    win_disp_bounds(win, &bw, &bh);
+    float max_x = bw > 1.0f ? (bw - 1.0f) : 0.0f;
+    float max_y = bh > 1.0f ? (bh - 1.0f) : 0.0f;
+    float cx = clamp_f32(disp_x, 0.0f, max_x);
+    float cy = clamp_f32(disp_y, 0.0f, max_y);
+    win->last_ptr_x = cx;
+    win->last_ptr_y = cy;
+    win->has_last_ptr = 1;
+    g_cursor.x = cx;
+    g_cursor.y = cy;
+    g_cursor.pos_init = 1;
+    g_cursor.pos_seq++;
+    if (g_cursor.active_src != WL_CURSOR_SRC_TABLET || g_cursor.active_tool_id != active_tool_id) {
+        if (g_cursor.active_src == WL_CURSOR_SRC_POINTER && c->cursor_surf_id) {
+            struct srv_obj *nso = srv_obj_get(c, active_tool_id);
+            uint32_t new_csid = (nso && nso->type == OBJ_TABLET_TOOL && nso->tool)
+                                ? nso->tool->cursor_surf_id : 0;
+            if (c->cursor_surf_id != new_csid) {
+                cursor_release_surf_dmabuf(c, c->cursor_surf_id);
+            }
+        }
+        g_cursor.active_src = WL_CURSOR_SRC_TABLET;
+        g_cursor.active_tool_id = active_tool_id;
+        g_cursor.visible = cursor_compute_visible_locked(win, c);
+        g_cursor.needs_sync = 1;
+        wake_server();
+    } else {
+        g_cursor.needs_move = 1;
+    }
 }
 
 void cursor_collect_detach_for_nw(ANativeWindow *nw, int win_id, struct gw_list *det) {
@@ -462,6 +697,15 @@ int cursor_find_vsync_win_id(struct wl_client *c) {
         int wi = find_win_idx_for_surf(c, c->focused_ptr_surf);
         if (wi >= 0 && g_wins[wi].in_use && g_wins[wi].nw) return g_wins[wi].win_id;
     }
+    if (c->srv_objs) {
+        for (int i = 0; i < MAX_SRV_OBJS; i++) {
+            struct srv_obj *so = &c->srv_objs[i];
+            if (so->id && so->type == OBJ_TABLET_TOOL && so->tool && so->tool->focused_surf) {
+                int wi = find_win_idx_for_surf(c, so->tool->focused_surf);
+                if (wi >= 0 && g_wins[wi].in_use && g_wins[wi].nw) return g_wins[wi].win_id;
+            }
+        }
+    }
     for (int i = 0; i < MAX_WINS; i++) {
         if (g_wins[i].in_use && g_wins[i].client_idx == cidx && g_wins[i].focused && g_wins[i].nw) {
             return g_wins[i].win_id;
@@ -475,16 +719,87 @@ int cursor_find_vsync_win_id(struct wl_client *c) {
     return 0;
 }
 
+static void cursor_fire_surf_frame_locked(struct wl_client *c, struct wl_win *win,
+                                          uint32_t sid, uint32_t time_ms) {
+    if (!sid) return;
+    struct wl_surf *cs = surf_get(c, sid);
+    if (cs && cs->committed_frame_cb) {
+        int vwid = cursor_find_vsync_win_id(c);
+        if (vwid == win->win_id || vwid == 0) {
+            uint32_t cb = cs->committed_frame_cb;
+            cs->committed_frame_cb = 0;
+            send_callback_done(c, cb, time_ms);
+        }
+    }
+}
+
+void cursor_fire_vsync_frames_locked(struct wl_client *c, struct wl_win *win, uint32_t time_ms) {
+    if (!c || !c->in_use || c->dead || !win || !win->in_use) return;
+    if (c->cursor_surf_id) {
+        cursor_fire_surf_frame_locked(c, win, c->cursor_surf_id, time_ms);
+    }
+    if (c->srv_objs) {
+        for (int i = 0; i < MAX_SRV_OBJS; i++) {
+            struct srv_obj *so = &c->srv_objs[i];
+            if (so->id && so->type == OBJ_TABLET_TOOL && so->tool && so->tool->cursor_surf_id) {
+                cursor_fire_surf_frame_locked(c, win, so->tool->cursor_surf_id, time_ms);
+            }
+        }
+    }
+}
+
+static void cursor_sync_one_surf_locked(struct wl_client *c, struct wl_win *win, uint32_t sid,
+                                        int send_scale, int check_vsync) {
+    if (!sid) return;
+    struct wl_surf *cs = surf_get(c, sid);
+    if (!cs) return;
+    if (send_scale) send_frac_scale(c, cs);
+    if (check_vsync && cs->committed_frame_cb) {
+        int vwid = cursor_find_vsync_win_id(c);
+        if (vwid == win->win_id || vwid == 0) win_request_vsync_locked(win);
+    }
+}
+
+void cursor_sync_client_surfaces_locked(struct wl_client *c, struct wl_win *win,
+                                        int send_scale, int check_vsync) {
+    if (!c || !c->in_use || c->dead || !win || !win->in_use) return;
+    if (c->cursor_surf_id) {
+        cursor_sync_one_surf_locked(c, win, c->cursor_surf_id, send_scale, check_vsync);
+    }
+    if (c->srv_objs) {
+        for (int i = 0; i < MAX_SRV_OBJS; i++) {
+            struct srv_obj *so = &c->srv_objs[i];
+            if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+                so->tool->cursor_surf_id && so->tool->cursor_surf_id != c->cursor_surf_id) {
+                cursor_sync_one_surf_locked(c, win, so->tool->cursor_surf_id, send_scale, check_vsync);
+            }
+        }
+    }
+}
+
 void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
                            int32_t off_x, int32_t off_y, int dst_changed) {
     if (!c || !c->in_use || c->dead || !s) return;
     uint32_t snap_sid = s->id;
     int is_cur = s->is_cursor;
-    int is_active_cur = (is_cur && c->cursor_mode == WL_CURSOR_CUSTOM && c->cursor_surf_id == snap_sid);
+    int is_active_cur = (is_cur && cursor_is_active_surf_locked(c, snap_sid));
 
-    if (is_active_cur && (off_x != 0 || off_y != 0)) {
-        c->cursor_hx -= off_x;
-        c->cursor_hy -= off_y;
+    if (is_cur && (off_x != 0 || off_y != 0)) {
+        if (c->cursor_mode == WL_CURSOR_CUSTOM && c->cursor_surf_id == snap_sid) {
+            c->cursor_hx -= off_x;
+            c->cursor_hy -= off_y;
+        }
+        if (c->srv_objs) {
+            for (int i = 0; i < MAX_SRV_OBJS; i++) {
+                struct srv_obj *so = &c->srv_objs[i];
+                if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+                    so->tool->cursor_mode == WL_CURSOR_CUSTOM &&
+                    so->tool->cursor_surf_id == snap_sid) {
+                    so->tool->cursor_hx -= off_x;
+                    so->tool->cursor_hy -= off_y;
+                }
+            }
+        }
     }
 
     if (s->has_pending_buf) {
@@ -502,7 +817,10 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
             if (is_active_cur) cursor_on_client_change(c, 1);
         } else if (pbuf->is_dmabuf) {
             struct wl_win *cwin = (g_cursor.enabled && g_cursor.win_id > 0) ? find_win(g_cursor.win_id) : NULL;
-            int can_queue_dmabuf = (is_active_cur && cwin && cwin->in_use && cwin->client_idx == cidx &&
+            int forced_reticle = (g_cursor.active_src == WL_CURSOR_SRC_TABLET &&
+                                  g_cursor.tablet_cursor_mode == WL_TABLET_CURSOR_RETICLE);
+            int can_queue_dmabuf = (is_active_cur && !forced_reticle &&
+                                    cwin && cwin->in_use && cwin->client_idx == cidx &&
                                     wlgpu_has_sc() && wlgpu_available() &&
                                     pbuf->w > 0 && pbuf->h > 0 &&
                                     pbuf->w <= MAX_CURSOR_DIM && pbuf->h <= MAX_CURSOR_DIM);
@@ -591,7 +909,7 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
                 release_buf_if_live(c, pbuf_id, pbuf);
                 buf_unref(pbuf);
                 is_cur = s->is_cursor;
-                is_active_cur = (is_cur && c->cursor_mode == WL_CURSOR_CUSTOM && c->cursor_surf_id == snap_sid);
+                is_active_cur = (is_cur && cursor_is_active_surf_locked(c, snap_sid));
                 if (is_active_cur) cursor_on_client_change(c, 1);
             } else {
                 if (is_cur) {
@@ -621,7 +939,7 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
             if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
             s->committed_frame_cb = s->pending_frame_cb;
             s->pending_frame_cb = 0;
-            if (c->cursor_surf_id == s->id) {
+            if (cursor_surf_is_bound_locked(c, s->id)) {
                 int vwid = cursor_find_vsync_win_id(c);
                 if (vwid > 0) win_request_vsync_locked(find_win(vwid));
             }
@@ -673,13 +991,28 @@ void drain_soft_cursor(void) {
         uint32_t snap_pos_seq = g_cursor.pos_seq;
         ANativeWindow *nw = win->nw;
 
-        struct wl_surf *cs = (c->cursor_mode == WL_CURSOR_CUSTOM && c->cursor_surf_id)
-                             ? surf_get(c, c->cursor_surf_id) : NULL;
+        int is_tablet = (g_cursor.active_src == WL_CURSOR_SRC_TABLET);
+        struct wl_surf *cs = NULL;
+        int32_t custom_hx = 0, custom_hy = 0;
+        if (is_tablet) {
+            if (g_cursor.tablet_cursor_mode != WL_TABLET_CURSOR_RETICLE) {
+                struct wl_tablet_tool *t = cursor_active_tablet_tool_locked(c);
+                if (t && t->cursor_mode == WL_CURSOR_CUSTOM && t->cursor_surf_id) {
+                    cs = surf_get(c, t->cursor_surf_id);
+                    custom_hx = t->cursor_hx;
+                    custom_hy = t->cursor_hy;
+                }
+            }
+        } else if (c->cursor_mode == WL_CURSOR_CUSTOM && c->cursor_surf_id) {
+            cs = surf_get(c, c->cursor_surf_id);
+            custom_hx = c->cursor_hx;
+            custom_hy = c->cursor_hy;
+        }
         int want_custom = (cs != NULL && cs->cursor_has_buf != 0);
 
         if (want_custom) {
             int32_t dw = 0, dh = 0, hx_d = 0, hy_d = 0;
-            cursor_compute_custom_rect(win, c, cs, eff_s120, &dw, &dh, &hx_d, &hy_d);
+            cursor_compute_custom_rect(win, cs, custom_hx, custom_hy, eff_s120, &dw, &dh, &hx_d, &hy_d);
             int32_t dx = round_f32(g_cursor.x) - hx_d;
             int32_t dy = round_f32(g_cursor.y) - hy_d;
             int same_uploaded = (g_cursor.gpu != NULL &&
@@ -819,14 +1152,15 @@ void drain_soft_cursor(void) {
             /* Custom surface had a dmabuf committed while disabled and already released: fall back to arrow. */
         }
 
-        /* Built-in procedural default arrow */
+        /* Built-in procedural default arrow (kind 1) or tablet reticle (kind 4) */
+        int want_kind = is_tablet ? 4 : 1;
         int32_t sz = cursor_default_size_px(win, eff_s120);
-        int32_t hx_d = cursor_default_hotspot(sz);
+        int32_t hx_d = is_tablet ? (sz / 2) : cursor_default_hotspot(sz);
         int32_t hy_d = hx_d;
         int32_t dx = round_f32(g_cursor.x) - hx_d;
         int32_t dy = round_f32(g_cursor.y) - hy_d;
 
-        if (g_cursor.gpu && g_cursor.uploaded_kind == 1 &&
+        if (g_cursor.gpu && g_cursor.uploaded_kind == want_kind &&
             g_cursor.uploaded_dw == sz && g_cursor.uploaded_dh == sz &&
             g_cursor.attached_nw == nw) {
             struct wlgpu_win *gw = g_cursor.gpu;
@@ -849,16 +1183,19 @@ void drain_soft_cursor(void) {
             continue;
         }
 
-        if (!g_cursor.def_pix || g_cursor.def_size_px != sz) {
-            struct cursor_pix *dp = cursor_rasterize_default_arrow(sz);
+        struct cursor_pix **cache_pix = is_tablet ? &g_cursor.reticle_pix : &g_cursor.def_pix;
+        int32_t *cache_sz = is_tablet ? &g_cursor.reticle_size_px : &g_cursor.def_size_px;
+        if (!*cache_pix || *cache_sz != sz) {
+            struct cursor_pix *dp = is_tablet ? cursor_rasterize_tablet_reticle(sz)
+                                              : cursor_rasterize_default_arrow(sz);
             if (!dp) return;
-            cursor_pix_unref(g_cursor.def_pix);
-            g_cursor.def_pix = dp;
-            g_cursor.def_size_px = sz;
+            cursor_pix_unref(*cache_pix);
+            *cache_pix = dp;
+            *cache_sz = sz;
         }
         struct wlgpu_win *gw = wlgpu_win_ensure(&g_cursor.gpu);
         if (!gw) return;
-        struct cursor_pix *dp = g_cursor.def_pix;
+        struct cursor_pix *dp = *cache_pix;
         cursor_pix_ref(dp);
         wlgpu_win_ref(gw);
         uint32_t snap_gen = wlgpu_win_detach_gen(gw);
@@ -876,7 +1213,7 @@ void drain_soft_cursor(void) {
         if (rc == 1 && g_cursor.enabled && g_cursor.win_id == snap_wid && g_cursor.gpu == gw &&
             wn && wn->in_use && wn->nw == nw && wlgpu_win_detach_gen(gw) == snap_gen) {
             g_cursor.attached_nw = nw;
-            g_cursor.uploaded_kind = 1;
+            g_cursor.uploaded_kind = want_kind;
             g_cursor.uploaded_cidx = -1;
             g_cursor.uploaded_surf_id = 0;
             g_cursor.uploaded_ver = 0;
@@ -897,6 +1234,7 @@ void drain_soft_cursor(void) {
 void cursor_reset_on_stop(void) {
     defer_destroy_gpu_win(&g_cursor.gpu);
     cursor_pix_unref(g_cursor.def_pix);
+    cursor_pix_unref(g_cursor.reticle_pix);
     memset(&g_cursor, 0, sizeof(g_cursor));
     g_cursor.uploaded_cidx = -1;
 }
@@ -923,6 +1261,8 @@ Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(JNIEnv *env, jclass c
         g_cursor.visible = 0;
         g_cursor.needs_sync = 0;
         g_cursor.needs_move = 0;
+        g_cursor.active_src = WL_CURSOR_SRC_POINTER;
+        g_cursor.active_tool_id = 0;
         g_cursor.attached_nw = NULL;
         g_cursor.uploaded_kind = 0;
         g_cursor.uploaded_cidx = -1;
@@ -942,6 +1282,8 @@ Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(JNIEnv *env, jclass c
         g_cursor.enabled = 1;
         g_cursor.win_id = winId;
         g_cursor.pos_init = 0;
+        g_cursor.active_src = WL_CURSOR_SRC_POINTER;
+        g_cursor.active_tool_id = 0;
         g_cursor.attached_nw = NULL;
         g_cursor.uploaded_kind = 0;
         g_cursor.uploaded_cidx = -1;
@@ -961,8 +1303,23 @@ Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(JNIEnv *env, jclass c
             }
         }
     } else {
+        if (g_cursor.active_src == WL_CURSOR_SRC_TABLET && g_cursor.active_tool_id) {
+            struct wl_win *cur_win = find_win(winId);
+            if (cur_win && cur_win->in_use && cur_win->client_idx >= 0 && cur_win->client_idx < MAX_CLIENTS) {
+                struct wl_client *cur_c = &g_clients[cur_win->client_idx];
+                if (cur_c->in_use) {
+                    struct srv_obj *so = srv_obj_get(cur_c, g_cursor.active_tool_id);
+                    if (so && so->type == OBJ_TABLET_TOOL && so->tool &&
+                        so->tool->cursor_surf_id && so->tool->cursor_surf_id != cur_c->cursor_surf_id) {
+                        cursor_release_surf_dmabuf(cur_c, so->tool->cursor_surf_id);
+                    }
+                }
+            }
+        }
         g_cursor.enabled = 1;
         g_cursor.win_id = winId;
+        g_cursor.active_src = WL_CURSOR_SRC_POINTER;
+        g_cursor.active_tool_id = 0;
     }
 
     struct wl_win *win = find_win(winId);
@@ -987,12 +1344,9 @@ Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(JNIEnv *env, jclass c
                 flush_or_wake(c);
             }
         }
-        if (c->in_use && !c->dead && c->cursor_surf_id) {
-            struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
-            if (cs) {
-                send_frac_scale(c, cs);
-                flush_or_wake(c);
-            }
+        if (c->in_use && !c->dead) {
+            cursor_sync_client_surfaces_locked(c, win, 1, 0);
+            flush_or_wake(c);
         }
         g_cursor.visible = cursor_compute_visible_locked(win, c);
     } else {
@@ -1002,6 +1356,33 @@ Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(JNIEnv *env, jclass c
     wake_server();
     pthread_mutex_unlock(&g_lock);
     drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetTabletCursorMode(JNIEnv *env, jclass cls, jint mode) {
+    (void)env; (void)cls;
+    int m = (mode == WL_TABLET_CURSOR_RETICLE) ? WL_TABLET_CURSOR_RETICLE : WL_TABLET_CURSOR_AUTO;
+    pthread_mutex_lock(&g_lock);
+    if (g_cursor.tablet_cursor_mode != m) {
+        g_cursor.tablet_cursor_mode = m;
+        if (g_cursor.enabled && g_cursor.win_id > 0 &&
+            g_cursor.active_src == WL_CURSOR_SRC_TABLET) {
+            struct wl_win *win = find_win(g_cursor.win_id);
+            if (win && win->in_use) {
+                struct wl_client *c = &g_clients[win->client_idx];
+                if (m == WL_TABLET_CURSOR_RETICLE) {
+                    struct wl_tablet_tool *t = cursor_active_tablet_tool_locked(c);
+                    if (t && t->cursor_surf_id && t->cursor_surf_id != c->cursor_surf_id) {
+                        cursor_release_surf_dmabuf(c, t->cursor_surf_id);
+                    }
+                }
+                g_cursor.visible = cursor_compute_visible_locked(win, c);
+                g_cursor.needs_sync = 1;
+                wake_server();
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT void JNICALL
@@ -1026,6 +1407,10 @@ Java_today_honkai_oronix_WaylandServer_nativePointerMoveDelta(JNIEnv *env, jclas
     }
 
     cursor_ensure_pos_locked(win);
+    if (g_cursor.enabled && g_cursor.win_id == winId &&
+        g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
+        cursor_switch_to_pointer_locked(win, c);
+    }
 
     if (ptr_active_lock_for_win(c, wi) != NULL) {
         if (g_cursor.enabled && g_cursor.win_id == winId) g_cursor.visible = 0;
@@ -1141,6 +1526,10 @@ Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(JNIEnv *env, jc
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
             cursor_ensure_pos_locked(win);
+            if (g_cursor.enabled && g_cursor.win_id == winId &&
+                g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
+                cursor_switch_to_pointer_locked(win, c);
+            }
             if (!c->focused_ptr_surf) {
                 uint32_t target = 0;
                 int32_t fx = 0, fy = 0;
@@ -1173,6 +1562,10 @@ Java_today_honkai_oronix_WaylandServer_nativePointerGestureAtCursor(
                 if (ptr_active_lock_for_win(c, wi) == NULL &&
                     (kind == PTR_GESTURE_SWIPE || kind == PTR_GESTURE_PINCH || kind == PTR_GESTURE_HOLD)) {
                     cursor_ensure_pos_locked(win);
+                    if (g_cursor.enabled && g_cursor.win_id == winId &&
+                        g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
+                        cursor_switch_to_pointer_locked(win, c);
+                    }
                     uint32_t target = 0;
                     int32_t fx = 0, fy = 0;
                     cursor_hit_test_locked(win, c, g_cursor.x, g_cursor.y, &target, &fx, &fy);

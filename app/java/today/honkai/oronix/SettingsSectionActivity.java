@@ -746,7 +746,115 @@ public final class SettingsSectionActivity extends Activity {
         }
         page.col.addView(hwKbdCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* 2c. File Dialogs While Projecting */
+        /* 2c. Graphics Tablet (Stylus) */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_ext_sec_tablet)));
+        LinearLayout tabletCard = UiKit.groupedCard(this, p);
+
+        String curTabletMode = Distro.getExtTabletMode(this);
+        String[] tabletModeLabels = {
+            I18n.t(S.setsec_ext_tablet_mode_hybrid),
+            I18n.t(S.setsec_ext_tablet_mode_pen_only),
+            I18n.t(S.setsec_ext_tablet_mode_off)
+        };
+        int tabletModeSel = 0;
+        for (int i = 0; i < GraphicsTabletLogic.MODES.length; i++) {
+            if (GraphicsTabletLogic.MODES[i].equals(curTabletMode)) {
+                tabletModeSel = i;
+                break;
+            }
+        }
+        tabletCard.addView(UiKit.segmentedRow(this, p, I18n.t(S.setsec_ext_tablet_mode_title),
+            tabletModeLabels, tabletModeSel, idx -> {
+                String nextMode = GraphicsTabletLogic.MODES[idx];
+                if (!nextMode.equals(curTabletMode)) {
+                    Distro.setExtTabletMode(this, nextMode);
+                    ExternalDisplayController.getInstance().notifySettingsChanged();
+                    render();
+                }
+            }));
+        TextView tabletModeCap = UiKit.text(this, I18n.t(S.setsec_ext_tablet_mode_sub), 12f, p.textSecondary, UiKit.SANS);
+        tabletModeCap.setPadding(dp(18), 0, dp(16), dp(12));
+        tabletCard.addView(tabletModeCap);
+
+        tabletCard.addView(UiKit.hairline(this, p, 18));
+        Switch propSw = new Switch(this);
+        propSw.setChecked(Distro.isExtTabletForceProportions(this));
+        propSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setExtTabletForceProportions(this, on);
+            ExternalDisplayController.getInstance().notifySettingsChanged();
+        });
+        tabletCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_ext_tablet_prop_title),
+            I18n.t(S.setsec_ext_tablet_prop_sub), propSw, v -> propSw.toggle()));
+
+        tabletCard.addView(UiKit.hairline(this, p, 18));
+        float curAreaScale = Distro.getExtTabletAreaScale(this);
+        String[] areaLabels = { "100%", "75%", "50%" };
+        int areaSel = 0;
+        float bestAreaDiff = Float.MAX_VALUE;
+        for (int i = 0; i < GraphicsTabletLogic.AREA_SCALE_PRESETS.length; i++) {
+            float d = Math.abs(curAreaScale - GraphicsTabletLogic.AREA_SCALE_PRESETS[i]);
+            if (d < bestAreaDiff) {
+                bestAreaDiff = d;
+                areaSel = i;
+            }
+        }
+        final int initAreaSel = areaSel;
+        tabletCard.addView(UiKit.segmentedRow(this, p, I18n.t(S.setsec_ext_tablet_area_title),
+            areaLabels, initAreaSel, idx -> {
+                if (idx != initAreaSel) {
+                    Distro.setExtTabletAreaScale(this, GraphicsTabletLogic.AREA_SCALE_PRESETS[idx]);
+                    ExternalDisplayController.getInstance().notifySettingsChanged();
+                    render();
+                }
+            }));
+
+        tabletCard.addView(UiKit.hairline(this, p, 18));
+        String curCursorStyle = Distro.getExtTabletCursorStyle(this);
+        String[] cursorLabels = {
+            I18n.t(S.setsec_ext_tablet_cursor_auto),
+            I18n.t(S.setsec_ext_tablet_cursor_reticle)
+        };
+        int cursorSel = 0;
+        for (int i = 0; i < GraphicsTabletLogic.CURSOR_STYLES.length; i++) {
+            if (GraphicsTabletLogic.CURSOR_STYLES[i].equals(curCursorStyle)) {
+                cursorSel = i;
+                break;
+            }
+        }
+        tabletCard.addView(UiKit.segmentedRow(this, p, I18n.t(S.setsec_ext_tablet_cursor_title),
+            cursorLabels, cursorSel, idx -> {
+                String nextStyle = GraphicsTabletLogic.CURSOR_STYLES[idx];
+                if (!nextStyle.equals(curCursorStyle)) {
+                    Distro.setExtTabletCursorStyle(this, nextStyle);
+                    WaylandServer.setTabletCursorMode(GraphicsTabletLogic.cursorStyleToNativeInt(nextStyle));
+                    ExternalDisplayController.getInstance().notifySettingsChanged();
+                    render();
+                }
+            }));
+
+        tabletCard.addView(UiKit.hairline(this, p, 18));
+        Switch hideDockSw = new Switch(this);
+        hideDockSw.setChecked(Distro.isExtTabletHideDockInPenOnly(this));
+        hideDockSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setExtTabletHideDockInPenOnly(this, on);
+            ExternalDisplayController.getInstance().notifySettingsChanged();
+        });
+        tabletCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_ext_tablet_hide_dock_title),
+            I18n.t(S.setsec_ext_tablet_hide_dock_sub), hideDockSw, v -> hideDockSw.toggle()));
+
+        tabletCard.addView(UiKit.hairline(this, p, 18));
+        Switch leftHandSw = new Switch(this);
+        leftHandSw.setChecked(Distro.isExtTabletLeftHanded(this));
+        leftHandSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setExtTabletLeftHanded(this, on);
+            ExternalDisplayController.getInstance().notifySettingsChanged();
+        });
+        tabletCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_ext_tablet_left_handed_title),
+            I18n.t(S.setsec_ext_tablet_left_handed_sub), leftHandSw, v -> leftHandSw.toggle()));
+
+        page.col.addView(tabletCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 2d. File Dialogs While Projecting */
         page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_ext_sec_file_dialog)));
         String curFileDlg = Distro.getExtFileDialogMode(this);
         String[][] fileDlgOpts = {

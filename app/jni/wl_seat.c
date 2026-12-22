@@ -296,13 +296,21 @@ void tablet_tool_leave(struct wl_client *c, struct wl_tablet_tool *t, uint32_t t
         wl_send_raw(c, t->tool_id, 7, NULL, 0, -1); /* zwp_tablet_tool_v2.proximity_out */
         wl_send_raw(c, t->tool_id, 18, &time_ms, 4, -1); /* zwp_tablet_tool_v2.frame */
     }
+    uint32_t old_csid = t->cursor_surf_id;
     t->focused_surf = 0;
+    t->prox_in_serial = 0;
+    t->cursor_surf_id = 0;
+    t->cursor_hx = 0;
+    t->cursor_hy = 0;
+    t->cursor_mode = WL_CURSOR_UNSET;
     t->tip_down = 0;
     t->btns = 0;
     t->grab_surf = 0;
     t->grab_ox = 0.0f;
     t->grab_oy = 0.0f;
     t->grab_popup = 0;
+    if (old_csid) cursor_release_surf_dmabuf_if_unused(c, old_csid);
+    cursor_on_tablet_tool_gone(c, t->tool_id);
 }
 
 void tablet_leave_surface(struct wl_client *c, uint32_t surf_id, int send_events) {

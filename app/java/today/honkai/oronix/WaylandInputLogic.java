@@ -660,6 +660,17 @@ final class WaylandInputLogic {
     }
 
     /**
+     * Clears hovering state when an external hover-exit timeout expires (e.g. after unpaired barrel buttons).
+     * No-op if the stylus tip is currently down or not hovering.
+     */
+    void clearStylusHover(long nowMs) {
+        if (!stylusDown && stylusHovering) {
+            stylusHovering = false;
+            lastStylusActiveMs = nowMs;
+        }
+    }
+
+    /**
      * Cancels all active guest touches and clears suppressed/held finger state.
      */
     void cancelAllActiveTouches(long nowMs, Sink sink) {
