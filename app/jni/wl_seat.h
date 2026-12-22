@@ -92,9 +92,14 @@ void dispatch_text_input(struct wl_client *c, uint32_t oid, struct wl_obj *o, ui
 void dispatch_activation(struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r);
 void dispatch_input_ext(struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r);
 
-/* wl_jni_input.c helpers shared across input/data */
+/* wl_jni_input.c helpers shared across input/data/cursor */
 int32_t to_fixed(jfloat px, int32_t scale120);
 int32_t to_fixed_raw(double v);
+void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
+                      uint32_t surf_id, float x, float y, int32_t eff_s120,
+                      int32_t *out_fx, int32_t *out_fy);
+void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
+                             uint32_t timeMs, float x, float y, int arg);
 
 #pragma GCC visibility pop
 

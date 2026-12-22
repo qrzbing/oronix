@@ -54,6 +54,8 @@ int wlgpu_present_shm(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t
     (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz; (void)opq;
     (void)px; (void)st; (void)bw; (void)bh; (void)sx; (void)sy; (void)sw; (void)sh; return 0;
 }
+int wlgpu_present_rgba(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh, int32_t z, const uint32_t *px, uint32_t wp, uint32_t hp) { (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)px; (void)wp; (void)hp; return 0; }
+void wlgpu_cursor_move(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh, int32_t z, int v) { (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v; }
 void wlgpu_win_set_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
                         int32_t z, int v) {
     (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v;

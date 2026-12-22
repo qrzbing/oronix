@@ -5,6 +5,23 @@
 
 #pragma GCC visibility push(hidden)
 
+extern struct wl_win g_wins[MAX_WINS];
+
+static inline int popup_uses_parent_sc(void) {
+    return wlgpu_has_sc() != 0;
+}
+
+static inline ANativeWindow *popup_host_nw(const struct wl_popup *p) {
+    if (!p || !p->in_use) return NULL;
+    if (popup_uses_parent_sc()) {
+        if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use) {
+            return g_wins[p->win_idx].nw;
+        }
+        return NULL;
+    }
+    return p->nw;
+}
+
 /* wl_shell.c */
 struct wl_win *find_win(int win_id);
 struct wl_popup *find_popup(int popup_id);
@@ -68,6 +85,7 @@ int dismiss_win_grabbed_popups(int win_idx, int keep_pidx);
 void raise_popup_if_occluded(int pidx);
 void destroy_popup(struct wl_popup *p, int notify_java);
 void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p, struct shm_buf *buf, uint32_t buf_id, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+void sync_win_popup_z_orders(int wi);
 void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale);
 
 /* wl_dispatch_surface.c */

@@ -238,6 +238,23 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
     return rc;
 }
 
+int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z, const uint32_t *rgba, uint32_t w_px, uint32_t h_px) {
+    (void)gw; (void)expected_gen; (void)n; (void)dx; (void)dy; (void)dw; (void)dh;
+    (void)z; (void)rgba; (void)w_px; (void)h_px;
+    assert_glock_unlocked("wlgpu_present_rgba");
+    return 1;
+}
+
+void wlgpu_cursor_move(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z, int visible) {
+    (void)gw; (void)expected_gen; (void)n; (void)dx; (void)dy; (void)dw; (void)dh;
+    (void)z; (void)visible;
+    assert_glock_unlocked("wlgpu_cursor_move");
+}
+
 void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n,
                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                         int32_t z, int visible) {
@@ -782,13 +799,13 @@ int main(void) {
     struct wl_surf *sub_surf = surf_get(&g_clients[cidx], 40);
     assert(sub_surf && sub_surf->sub_layer != NULL);
 
-    /* Window surface swap nw1 -> nw2 detaches BOTH win->gpu and sub_layer outside g_lock (one op_lock at a time) */
+    /* Window surface swap nw1 -> nw2 detaches win->gpu, sub_layer, and unified parent-SC pop->gpu outside g_lock */
     detach_before = g_cnt_detach;
     p_before = g_cnt_present_rect + g_cnt_present_try + g_cnt_present_shm;
     sr_before = g_cnt_set_rect;
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         &g_mock_env, g_cls, wid, (jobject)&fake_nw2, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
-    assert(g_cnt_detach == detach_before + 2); /* win->gpu + sub_layer detached outside g_lock */
+    assert(g_cnt_detach == detach_before + 3); /* win->gpu + sub_layer + parent-SC pop->gpu detached outside g_lock */
     assert(g_cnt_present_rect + g_cnt_present_try + g_cnt_present_shm == p_before);
     assert(g_cnt_set_rect == sr_before);
 
