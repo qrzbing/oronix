@@ -4,6 +4,40 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### 新增功能
+- Wayland 合成器实现 `wl_pointer.set_cursor` 完整协议与零开销 `ASurfaceControl` 硬件图层光标（`wl_cursor.c`、`CURSOR_Z = 100000`）：支持内置程序化 HiDPI 预乘箭头、客户端自定义 SHM/`dmabuf` 光标（兼容 Pattern A/B 提交顺序、即时 `wl_buffer.release`、`attach`/`offset` 热点偏移、HiDPI/`@fit` 等比缩放与 VSync 节流动画光标）、显式隐藏与 `zwp_locked_pointer_v1` / `zwp_confined_pointer_v1` 联动、物理鼠标无缝坐标交接，以及 API 26–28 轻量 Canvas 光标回退；未开启相对触控板时零图层零开销
+- 新增单机通用**相对触控板模式**（纯 JVM `TrackpadLogic`，零 `android.*` 依赖，默认关闭保持现有直接触控体验）：基于物理毫米速度的 3 段平滑加速曲线与 0.25 逻辑像素亚像素保真、1.6 mm 轻触防抖死区、单指轻点左键、零延迟双击按住拖动与三击、交错双指轻点右键、双指滚动与 `zwp_pointer_gestures_v1` 捏合缩放硬锁定解歧、防国产系统三指截屏冲突的安全三指轻点中键（可选三指拖动中键）、黑边留白区触控扩展、手写笔直控与实体鼠标自动隐藏软光标协同，并与悬浮修饰键条（`Ctrl`/`Shift`/`Alt`/`MMB`）深度联动；在 **设置 → 输入控制**（含灵敏度分段、自然滚动、轻触点击开关）、悬浮修饰条新增 `触控`/`Pad` 快捷按钮及运行中任务长按菜单支持零重启即时切换
+
+#### 优化改进
+- API 29+ 统一将 `xdg_popup` 弹出菜单/提示框作为父窗口 `ANativeWindow` 下的子 `ASurfaceControl` 图层渲染（按窗口活跃弹窗动态归一化 `20000 + rank * 512` 紧致 Z 序，严格位于硬件光标下方），彻底根治右键菜单遮挡硬件光标、消除 `PopupWindow` 创建延迟与重排闪烁并提前为后续外接屏 `Presentation` 扫清窗口令牌限制（API 26–28 完整保留 `PopupWindow` 降级路径）
+- 完善虚拟修饰键与硬件键盘协同：C 侧补充 `Super/Meta`（`0x40` / 键码 `125`）及右侧物理修饰键（`54`/`97`/`100`/`126`）的 1:1 键码领养去重（杜绝右修饰键与虚拟修饰交错卡键）；瞬时失焦（如通知栏/浮窗/分屏焦点切换）保留已锁定的虚拟修饰键并在重新获焦时自动重同步，切后台仍全量清零
+- 新增 `wl_cursor_test`（8 套 C 协议/Z 序/并发清理测试）与 `TrackpadLogicTest`（901 项纯 JVM 手势与加速曲线单测），覆盖率扩充至 **8 套 C 单测 + 16 套纯 JVM 单测**
+
+#### Bug 修复
+- 修复不支持 `zwp_text_input_v3` 的纯 Wayland 窗口与 `xwayland-satellite` 共存时，`WaylandImeController` 误判为 X11 窗口导致硬件键盘中文输入被吞或错发至后台 X11 窗口的问题（全面复用基于 `SO_PEERCRED` PID 与 session ID 的 `WaylandServer.isX11Window` 精准识别）
+- 修复 `WaylandViewportController` 将主屏 Display 0 的局部 `preferredDisplayModeId` 与刷新率错套用于其他屏幕及 LTPO 屏幕 `getRefreshRate()` 与当前模式不一致导致锁 60Hz 的问题，改为按当前窗口所属 `Display` 动态查询最佳模式并同步至 C 侧每窗口 `refresh_hz`
+- 修复 `WaylandKeyboardController.sendSyntheticKey` 在按住物理键盘修饰键时覆写清零 `phys_mods_depressed` 的问题，以及统一子图层弹窗下鼠标悬停离开弹窗漏发 `wl_pointer.leave` 与弹窗内按住拖出边界丢失隐式抓取的问题
+
+### English
+
+#### Added
+- Implemented full `wl_pointer.set_cursor` support and a zero-overhead `ASurfaceControl` hardware cursor layer (`wl_cursor.c`, `CURSOR_Z = 100000`): procedural premultiplied-RGBA HiDPI default arrow, client SHM/`dmabuf` cursors (Pattern A/B commit order, immediate `wl_buffer.release`, `attach`/`offset` hotspot deltas, HiDPI/`@fit` scaling, and VSync-throttled animated cursors), explicit cursor hiding and `zwp_locked_pointer_v1` / `zwp_confined_pointer_v1` coordination, seamless physical-mouse coordinate handoff, and an API 26–28 Canvas fallback overlay; zero layers and zero overhead when disabled
+- Added standalone **Relative Trackpad Mode** (pure-JVM `TrackpadLogic` with zero `android.*` dependencies; off by default to preserve existing direct-touch behavior): physical-mm 3-zone monotonic pointer acceleration with 0.25-logical-px sub-pixel remainder retention, 1.6 mm tap dead-zone, 1-finger tap left-click, zero-latency deferred double-tap-and-drag & triple-click, staggered 2-finger tap right-click, hard-locked 2-finger scroll vs. `zwp_pointer_gestures_v1` pinch disambiguation, OEM-screenshot-safe 3-finger tap middle-click (plus opt-in 3-finger drag MMB), letterbox thumb-pad forwarding, direct-pen stylus & auto-hide physical-mouse coexistence, and full `ModifierRailLogic` integration; live-toggleable in **Settings → Input Controls** (with sensitivity stops, natural scrolling, and tap-to-click), a new compact `Pad` button on the modifier rail, and the running-tasks window menu
+
+#### Improved
+- Unified API 29+ `xdg_popup` rendering as child `ASurfaceControl` layers parented to the window's `ANativeWindow` with dense per-window rank Z-ordering (`20000 + rank * 512`, strictly beneath `CURSOR_Z = 100000`), eliminating cursor occlusion over menus, `PopupWindow` creation latency, and raise-flicker while paving the way for external-display `Presentation` (API 26–28 preserves the legacy `PopupWindow` path)
+- Hardened virtual/physical modifier parity: added `Super/Meta` (`0x40`, evdev `125`) and symmetric right-side physical modifier (`54`/`97`/`100`/`126`) 1:1 wire-key adoption in C (preventing stuck modifier keycodes), and preserved released `STATE_LOCKED` rail slots across transient focus losses with automatic focus-gain resynchronization (while backgrounding still clears all locks)
+- Added `wl_cursor_test` (8 C protocol/Z-order/lifecycle suites) and `TrackpadLogicTest` (901 pure-JVM checks), expanding automated coverage to **8 host C test suites and 16 pure-JVM unit test suites**
+
+#### Fixed
+- Fixed `WaylandImeController` misidentifying non-`text_input_v3` native Wayland windows as X11 whenever `xwayland-satellite` was running in the same instance (causing swallowed or misrouted hardware-keyboard CJK), switching all three call sites to `SO_PEERCRED`/SID-backed `WaylandServer.isX11Window`
+- Fixed `WaylandViewportController` applying Display 0's local `preferredDisplayModeId` and refresh rate across displays and fixed an LTPO `getRefreshRate()` vs. `getMode()` mismatch that could lock to 60 Hz; now queries each Activity's actual `Display` via `DesktopLogic.selectPreferredDisplayMode` and propagates per-window `refresh_hz` to C
+- Fixed `WaylandKeyboardController.sendSyntheticKey` clobbering held physical `phys_mods_depressed`, plus popup `ACTION_HOVER_EXIT` (`wl_pointer.leave`) and implicit popup drag-grab behavior under unified child-`ASurfaceControl` popups
+
 ## v0.3.2 (2026-12-22)
 
 ### 中文
