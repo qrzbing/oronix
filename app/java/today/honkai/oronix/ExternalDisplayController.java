@@ -1237,8 +1237,8 @@ final class ExternalDisplayController implements WaylandWindowHost {
         if (pres == presentation && (projecting || startingProjection) && !stoppingProjection) {
             Display d = displayManager != null ? displayManager.getDisplay(externalDisplayId) : null;
             boolean disconnected = (d == null || !d.isValid());
-            if (!disconnected && PortalBridge.hasActivePicker()) {
-                return; /* Transient OEM occlusion behind PortalActivity/SAF; onControllerResumed() re-shows. */
+            if (!disconnected && (PortalBridge.hasActivePicker() || WaylandTaskController.foregroundActivity() != null)) {
+                return; /* Transient OEM occlusion behind PortalActivity/SAF or in-app Oronix Activity; onControllerResumed() re-shows. */
             }
             stopProjectionInternal(true, disconnected);
         }

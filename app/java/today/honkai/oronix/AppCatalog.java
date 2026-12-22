@@ -111,6 +111,7 @@ final class AppCatalog {
     private static final LruCache<String, Bitmap> MONOGRAM_CACHE = new LruCache<>(32);
     private static final Map<String, List<LinuxApp>> SCAN_CACHE = new HashMap<>();
     private static final ExecutorService ICON_RESOLVE_EXEC = createIconResolveExecutor();
+    private static final ExecutorService ICON_LOAD_EXEC = createIconLoadExecutor();
 
     private static ExecutorService createIconResolveExecutor() {
         ThreadPoolExecutor ex = new ThreadPoolExecutor(
@@ -122,6 +123,19 @@ final class AppCatalog {
                 return t;
             },
             new ThreadPoolExecutor.DiscardOldestPolicy());
+        ex.allowCoreThreadTimeOut(true);
+        return ex;
+    }
+
+    private static ExecutorService createIconLoadExecutor() {
+        ThreadPoolExecutor ex = new ThreadPoolExecutor(
+            2, 2, 30L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(),
+            r -> {
+                Thread t = new Thread(r, "IconLoad");
+                t.setDaemon(true);
+                return t;
+            });
         ex.allowCoreThreadTimeOut(true);
         return ex;
     }
@@ -511,17 +525,27 @@ final class AppCatalog {
 
     static void loadIconAsync(Context ctx, Instance inst, LinuxApp app, Consumer<Bitmap> onReady) {
         Context appCtx = ctx.getApplicationContext();
-        Bitmap cached = getCachedIcon(appCtx, inst, app);
+        Bitmap cached = getMemCachedIcon(inst.id, app.iconName);
         if (cached != null) {
             onReady.accept(cached);
             return;
         }
         if (app.iconName == null || app.iconName.isEmpty()) {
-            onReady.accept(makeMonogram(app.name, 128));
+            onReady.accept(getOrMakeMonogram(app.name, 128));
             return;
         }
         String ck = inst.id + "|" + app.iconName;
-        new Thread(() -> {
+        ICON_LOAD_EXEC.execute(() -> {
+            File disk = diskCacheFile(appCtx, inst.id, app.iconName);
+            if (disk.isFile()) {
+                Bitmap b = BitmapFactory.decodeFile(disk.getPath());
+                if (b != null) {
+                    MEM_ICONS.put(ck, b);
+                    Bitmap finalB = b;
+                    SvgRasterizer.MAIN.post(() -> onReady.accept(finalB));
+                    return;
+                }
+            }
             IconMatch match = findIconFile(inst.rootfsDir(), inst.effectiveHome(), app.iconName);
             Bitmap raster = null;
             if (match.rasterFile != null) {
@@ -529,7 +553,7 @@ final class AppCatalog {
             }
             if (raster != null && !match.preferSvg) {
                 MEM_ICONS.put(ck, raster);
-                saveDiskCache(diskCacheFile(appCtx, inst.id, app.iconName), raster);
+                saveDiskCache(disk, raster);
                 Bitmap finalR = raster;
                 SvgRasterizer.MAIN.post(() -> onReady.accept(finalR));
                 return;
@@ -540,21 +564,21 @@ final class AppCatalog {
             }
             if (match.svgFile != null) {
                 boolean hadRaster = raster != null;
-                Bitmap fallback = hadRaster ? raster : makeMonogram(app.name, 128);
+                Bitmap fallback = hadRaster ? raster : getOrMakeMonogram(app.name, 128);
                 SvgRasterizer.enqueue(appCtx, match.svgFile, bmp -> {
                     if (bmp != null) {
                         MEM_ICONS.put(ck, bmp);
-                        saveDiskCache(diskCacheFile(appCtx, inst.id, app.iconName), bmp);
+                        ICON_LOAD_EXEC.execute(() -> saveDiskCache(disk, bmp));
                         onReady.accept(bmp);
                     } else if (!hadRaster) {
                         onReady.accept(fallback);
                     }
                 });
             } else {
-                Bitmap mono = makeMonogram(app.name, 128);
+                Bitmap mono = getOrMakeMonogram(app.name, 128);
                 SvgRasterizer.MAIN.post(() -> onReady.accept(mono));
             }
-        }, "IconLoad").start();
+        });
     }
 
     static void resolveRealIconAsync(Context appCtx, String instId, String appKey, String appId,

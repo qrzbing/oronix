@@ -252,13 +252,32 @@ public final class TouchpadControllerActivity extends Activity
     private TrackpadView trackpadView;
     private LinearLayout emptyOverlay;
     private DockCapsuleLayout dockCapsule;
+    private LinearLayout dockContainer;
+    private LinearLayout dockLauncherTile;
+    private View dockLauncherDivider;
+    private FrameLayout dockScrollHost;
     private HorizontalScrollView dockHScroll;
     private ScrollView dockVScroll;
     private LinearLayout dockItems;
     private PopupWindow activeDockMenu;
+    private TouchpadStartMenu startMenu;
     private String dockPos = ExternalDisplayLogic.DEFAULT_DOCK_POS;
     private boolean dockLayoutInitialized = false;
     private int lastScrolledActiveWinId = 0;
+
+    private static final class PendingStartLaunch {
+        final String instId;
+        final AppCatalog.LinuxApp app;
+        final long launchedAtMs;
+
+        PendingStartLaunch(String instId, AppCatalog.LinuxApp app, long launchedAtMs) {
+            this.instId = instId;
+            this.app = app;
+            this.launchedAtMs = launchedAtMs;
+        }
+    }
+
+    private final SparseArray<PendingStartLaunch> pendingStartLaunches = new SparseArray<>();
 
     private ModifierRailLogic railLogic;
     private WaylandKeyboardController keyboard;
@@ -293,6 +312,7 @@ public final class TouchpadControllerActivity extends Activity
     private boolean captureUnavailable = false;
     private boolean captureRequestPending = false;
     private boolean restoreCaptureOnResume = false;
+    private boolean restoreCaptureOnStartMenuClose = false;
     private boolean swallowRecaptureUp = false;
     private int lastMouseButtons = 0;
     private long lastMouseBackMs = 0L;
@@ -317,6 +337,7 @@ public final class TouchpadControllerActivity extends Activity
 
     private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
         @Override public void onWindowOpened(int winId, String title, String appId, String instanceId) {
+            clearMatchedPendingStartLaunches(instanceId, appId);
             if (!isFinishing() && !isDestroyed()) refreshWindowDock();
         }
         @Override public void onWindowClosed(int winId) {
@@ -324,6 +345,48 @@ public final class TouchpadControllerActivity extends Activity
         }
         @Override public void onWindowChanged(int winId) {
             if (!isFinishing() && !isDestroyed()) refreshWindowDock();
+        }
+    };
+
+    private final Runnable linuxStateListener = () -> {
+        if (!isFinishing() && !isDestroyed() && startMenu != null && startMenu.isShowing()) {
+            startMenu.onInstanceStateChanged();
+        }
+    };
+
+    private final LinuxService.LaunchListener startMenuLaunchListener = new LinuxService.LaunchListener() {
+        @Override
+        public void onAppExited(int token, int exitCode, String tail) {
+            PendingStartLaunch psl = pendingStartLaunches.get(token);
+            if (psl == null) return;
+            pendingStartLaunches.remove(token);
+            if (isFinishing() || isDestroyed()) return;
+            if (exitCode == 0) {
+                WaylandServer.activateExistingWindow(TouchpadControllerActivity.this,
+                    psl.instId, psl.app.key, psl.app.wmClass, psl.app.execBase);
+                return;
+            }
+            String msg;
+            if (exitCode == 137) {
+                ReliabilityMonitor.Incident inc = ReliabilityMonitor.findRecentIncident(psl.instId, 10_000L);
+                msg = inc != null
+                    ? I18n.t(S.rel_launch_sigkill_summary, ReliabilityUi.verdictTitle(inc.diagnosis, inc.appExitHint))
+                    : I18n.t(S.launch_exited_early, exitCode);
+            } else {
+                msg = I18n.t(S.launch_exited_early, exitCode);
+            }
+            Toast.makeText(TouchpadControllerActivity.this, psl.app.name + ": " + msg, Toast.LENGTH_LONG).show();
+        }
+
+        @Override
+        public void onLaunchError(int token, String error) {
+            PendingStartLaunch psl = pendingStartLaunches.get(token);
+            if (psl == null) return;
+            pendingStartLaunches.remove(token);
+            if (isFinishing() || isDestroyed()) return;
+            if (error != null && !error.isEmpty()) {
+                Toast.makeText(TouchpadControllerActivity.this, error, Toast.LENGTH_LONG).show();
+            }
         }
     };
 
@@ -494,6 +557,7 @@ public final class TouchpadControllerActivity extends Activity
         }
 
         WaylandServer.addWindowListener(winListener);
+        LinuxService.addLaunchListener(startMenuLaunchListener);
         registerBackCallback();
         syncModifierBarVisuals();
         syncCaptureChip();
@@ -520,6 +584,7 @@ public final class TouchpadControllerActivity extends Activity
         ExternalDisplayController ext = ExternalDisplayController.getInstance();
         ext.onControllerResumed(this);
         ext.addListener(extSettingsListener);
+        LinuxService.addStateListener(linuxStateListener);
         if (activeWinId > 0) {
             WaylandServer.setSoftCursor(activeWinId, true);
             if (hasWindowFocus()) WaylandServer.setFocus(activeWinId, true);
@@ -550,6 +615,8 @@ public final class TouchpadControllerActivity extends Activity
     protected void onPause() {
         resumed = false;
         dismissDockMenu();
+        dismissStartMenu();
+        LinuxService.removeStateListener(linuxStateListener);
         ExternalDisplayController.getInstance().removeListener(extSettingsListener);
         restoreDefaultBrightness();
         keyboard.resetEscapeState();
@@ -613,6 +680,7 @@ public final class TouchpadControllerActivity extends Activity
         isLandscape = newConfig != null && newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
         syncTrackpadSettings();
         updateDockVisibility();
+        if (startMenu != null && startMenu.isShowing()) startMenu.onConfigurationChanged();
         ime.onConfigurationChanged(newConfig);
         if (root != null) root.requestApplyInsets();
     }
@@ -621,7 +689,12 @@ public final class TouchpadControllerActivity extends Activity
     protected void onDestroy() {
         resumed = false;
         dismissDockMenu();
+        dismissStartMenu();
+        pendingStartLaunches.clear();
         restoreCaptureOnResume = false;
+        restoreCaptureOnStartMenuClose = false;
+        LinuxService.removeStateListener(linuxStateListener);
+        LinuxService.removeLaunchListener(startMenuLaunchListener);
         ExternalDisplayController.getInstance().removeListener(extSettingsListener);
         restoreDefaultBrightness();
         WaylandServer.removeWindowListener(winListener);
@@ -644,6 +717,14 @@ public final class TouchpadControllerActivity extends Activity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
+        if (isStartMenuOpen()) {
+            if (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
+                    && ev.getAction() == KeyEvent.ACTION_DOWN) {
+                dismissStartMenu();
+                return true;
+            }
+            return super.dispatchKeyEvent(ev);
+        }
         return (keyboard != null && keyboard.dispatchKeyEvent(ev)) || super.dispatchKeyEvent(ev);
     }
 
@@ -929,13 +1010,46 @@ public final class TouchpadControllerActivity extends Activity
         dockCapsule.setVisibility(View.GONE);
         dockCapsule.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> updateDockGestureExclusion());
 
+        dockContainer = new LinearLayout(this);
+        dockContainer.setGravity(Gravity.CENTER);
+        dockContainer.setFocusable(false);
+        dockContainer.setFocusableInTouchMode(false);
+        dockCapsule.addView(dockContainer, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        dockLauncherTile = new LinearLayout(this);
+        dockLauncherTile.setGravity(Gravity.CENTER);
+        dockLauncherTile.setClickable(true);
+        dockLauncherTile.setFocusable(false);
+        dockLauncherTile.setFocusableInTouchMode(false);
+        dockLauncherTile.setContentDescription(I18n.t(S.ext_dock_apps_title));
+        dockLauncherTile.setOnClickListener(v -> {
+            dismissDockMenu();
+            if (startMenu != null) startMenu.toggle();
+        });
+        dockContainer.addView(dockLauncherTile, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        dockLauncherDivider = new View(this);
+        dockLauncherDivider.setBackgroundColor(0x2EFFFFFF);
+        dockLauncherDivider.setFocusable(false);
+        dockLauncherDivider.setVisibility(View.GONE);
+        dockContainer.addView(dockLauncherDivider);
+
+        dockScrollHost = new FrameLayout(this);
+        dockScrollHost.setFocusable(false);
+        dockScrollHost.setFocusableInTouchMode(false);
+        dockScrollHost.setVisibility(View.GONE);
+        dockContainer.addView(dockScrollHost, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         dockHScroll = new HorizontalScrollView(this);
         dockHScroll.setHorizontalScrollBarEnabled(false);
         dockHScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         dockHScroll.setFillViewport(false);
         dockHScroll.setFocusable(false);
         dockHScroll.setFocusableInTouchMode(false);
-        dockCapsule.addView(dockHScroll, new FrameLayout.LayoutParams(
+        dockScrollHost.addView(dockHScroll, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         dockVScroll = new ScrollView(this);
@@ -945,7 +1059,7 @@ public final class TouchpadControllerActivity extends Activity
         dockVScroll.setFocusable(false);
         dockVScroll.setFocusableInTouchMode(false);
         dockVScroll.setVisibility(View.GONE);
-        dockCapsule.addView(dockVScroll, new FrameLayout.LayoutParams(
+        dockScrollHost.addView(dockVScroll, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         dockItems = new LinearLayout(this);
@@ -955,6 +1069,24 @@ public final class TouchpadControllerActivity extends Activity
         trackpadFrame.addView(dockCapsule, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+
+        /* --- 5. Start Menu App Launcher Overlay (child #3 inside trackpadFrame) --- */
+        startMenu = new TouchpadStartMenu(new TouchpadStartMenu.Host() {
+            @Override public Activity getActivity() { return TouchpadControllerActivity.this; }
+            @Override public String getActiveWindowInstanceId() { return resolveActiveWindowInstanceId(); }
+            @Override public String getDockPos() { return dockPos; }
+            @Override public int getDockClearancePx() { return computeDockClearancePx(); }
+            @Override public void onStartMenuVisibilityChanged(boolean open) {
+                handleStartMenuVisibilityChanged(open);
+            }
+            @Override public void onLaunchApp(Instance inst, AppCatalog.LinuxApp app) {
+                launchAppFromStartMenu(inst, app);
+            }
+            @Override public void onOpenOronix() { openOronixMain(); }
+            @Override public void onOpenExternalDisplaySettings() { openExternalDisplaySettings(); }
+        });
+        trackpadFrame.addView(startMenu.getRootView(), new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         dockLayoutInitialized = false;
         applyDockPosition(dockPos, false);
@@ -1034,11 +1166,7 @@ public final class TouchpadControllerActivity extends Activity
         TextView openBtn = buildTopPill(I18n.t(S.ext_empty_open_oronix), 0xFF1D3461, 0xFF3B82F6, 0xFFDBEAFE);
         openBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         openBtn.setPadding(dp(16), dp(8), dp(16), dp(8));
-        openBtn.setOnClickListener(v -> {
-            Intent i = new Intent(this, MainActivity.class);
-            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        });
+        openBtn.setOnClickListener(v -> openOronixMain());
         btns.addView(openBtn, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -2140,7 +2268,10 @@ public final class TouchpadControllerActivity extends Activity
     }
 
     private void applyOledDimState() {
-        if (oledDimmed) dismissDockMenu();
+        if (oledDimmed) {
+            dismissDockMenu();
+            dismissStartMenu();
+        }
         float chromeAlpha = oledDimmed ? 0.06f : 1.0f;
         if (topBar != null) topBar.setAlpha(chromeAlpha);
         if (modBarWrap != null) modBarWrap.setAlpha(chromeAlpha);
@@ -2179,7 +2310,8 @@ public final class TouchpadControllerActivity extends Activity
         boolean changed = !dockLayoutInitialized || !norm.equals(dockPos);
         if (!changed && !forceRebuild) return;
         dockPos = norm;
-        if (dockCapsule == null || dockHScroll == null || dockVScroll == null || dockItems == null) {
+        if (dockCapsule == null || dockContainer == null || dockHScroll == null
+                || dockVScroll == null || dockItems == null) {
             return;
         }
         if (changed) dismissDockMenu();
@@ -2206,6 +2338,35 @@ public final class TouchpadControllerActivity extends Activity
         }
         dockCapsule.setLayoutParams(lp);
 
+        dockContainer.setOrientation(vert ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        dockContainer.setPadding(
+            vert ? dp(5) : dp(7),
+            vert ? dp(7) : dp(5),
+            vert ? dp(5) : dp(7),
+            vert ? dp(7) : dp(5));
+
+        if (dockLauncherDivider != null) {
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                vert ? dp(28) : Math.max(1, dp(1)),
+                vert ? Math.max(1, dp(1)) : dp(28));
+            if (vert) dlp.setMargins(0, dp(4), 0, dp(4));
+            else dlp.setMargins(dp(4), 0, dp(4), 0);
+            dockLauncherDivider.setLayoutParams(dlp);
+        }
+
+        rebuildDockLauncherTile();
+
+        if (emptyOverlay != null) {
+            int baseH = dp(24);
+            int baseV = dp(20);
+            int reserve = dp(76);
+            emptyOverlay.setPadding(
+                ExternalDisplayLogic.DOCK_POS_LEFT.equals(norm) ? baseH + reserve : baseH,
+                ExternalDisplayLogic.DOCK_POS_TOP.equals(norm) ? baseV + reserve : baseV,
+                ExternalDisplayLogic.DOCK_POS_RIGHT.equals(norm) ? baseH + reserve : baseH,
+                ExternalDisplayLogic.DOCK_POS_BOTTOM.equals(norm) ? baseV + reserve : baseV);
+        }
+
         ViewGroup wantScroll = vert ? dockVScroll : dockHScroll;
         if (dockItems.getParent() != wantScroll) {
             if (dockItems.getParent() instanceof ViewGroup) {
@@ -2213,21 +2374,117 @@ public final class TouchpadControllerActivity extends Activity
             }
             dockItems.setOrientation(vert ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
             dockItems.setGravity(Gravity.CENTER);
-            dockItems.setPadding(
-                vert ? dp(5) : dp(7),
-                vert ? dp(7) : dp(5),
-                vert ? dp(5) : dp(7),
-                vert ? dp(7) : dp(5));
+            dockItems.setPadding(0, 0, 0, 0);
             wantScroll.addView(dockItems, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         dockHScroll.setVisibility(vert ? View.GONE : View.VISIBLE);
         dockVScroll.setVisibility(vert ? View.VISIBLE : View.GONE);
 
+        if (startMenu != null) startMenu.applyDockPosition(norm);
+
         if (attachedToController) {
             refreshWindowDock();
         } else {
             updateDockVisibility();
+        }
+    }
+
+    private void rebuildDockLauncherTile() {
+        if (dockLauncherTile == null) return;
+        boolean vert = ExternalDisplayLogic.isVerticalDock(dockPos);
+        boolean active = isStartMenuOpen();
+        dockLauncherTile.removeAllViews();
+        dockLauncherTile.setOrientation(vert ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        dockLauncherTile.setGravity(Gravity.CENTER);
+        if (vert) {
+            dockLauncherTile.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            dockLauncherTile.setPadding(dp(4), dp(4), dp(4), dp(4));
+        } else {
+            dockLauncherTile.setPadding(dp(5), dp(4), dp(5), dp(4));
+        }
+        dockLauncherTile.setBackground(makeDockTileBg(active));
+
+        View activeDot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.RECTANGLE);
+        dotBg.setCornerRadius(dp(999));
+        dotBg.setColor(0xFF60A5FA);
+        activeDot.setBackground(dotBg);
+        activeDot.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+        activeDot.setFocusable(false);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
+            vert ? dp(3) : dp(10),
+            vert ? dp(10) : dp(3));
+
+        LinearLayout contentCol = new LinearLayout(this);
+        contentCol.setOrientation(LinearLayout.VERTICAL);
+        contentCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        contentCol.setFocusable(false);
+        contentCol.setFocusableInTouchMode(false);
+
+        int iconSize = dp(38);
+        int iconBoxSize = dp(40);
+        int iconStrokePx = Math.max(1, Math.round(0.5f * getResources().getDisplayMetrics().density));
+
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setFocusable(false);
+
+        FrameLayout iconFrame = new FrameLayout(this);
+        GradientDrawable frameBg = new GradientDrawable();
+        frameBg.setShape(GradientDrawable.RECTANGLE);
+        frameBg.setCornerRadius(dp(9));
+        frameBg.setColor(active ? 0x383B82F6 : 0x1EFFFFFF);
+        frameBg.setStroke(iconStrokePx, active ? 0x8060A5FA : 0x30FFFFFF);
+        iconFrame.setBackground(frameBg);
+        iconFrame.setFocusable(false);
+
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(R.drawable.ic_apps);
+        iv.setImageTintList(ColorStateList.valueOf(active ? Color.WHITE : 0xFFE5E7EB));
+        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        iv.setPadding(dp(9), dp(9), dp(9), dp(9));
+        iv.setFocusable(false);
+        iconFrame.addView(iv, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        iconBox.addView(iconFrame, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
+        contentCol.addView(iconBox, new LinearLayout.LayoutParams(iconBoxSize, iconBoxSize));
+
+        TextView tv = new TextView(this);
+        tv.setText(I18n.t(S.ext_dock_apps));
+        tv.setTextColor(active ? Color.WHITE : 0xCCCBD5E1);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        tv.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setMaxWidth(dp(50));
+        tv.setGravity(Gravity.CENTER);
+        tv.setIncludeFontPadding(false);
+        tv.setFocusable(false);
+        LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tvLp.topMargin = dp(2);
+        contentCol.addView(tv, tvLp);
+
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (ExternalDisplayLogic.DOCK_POS_TOP.equals(dockPos)) {
+            dotLp.bottomMargin = dp(3);
+            dockLauncherTile.addView(activeDot, dotLp);
+            dockLauncherTile.addView(contentCol, colLp);
+        } else if (ExternalDisplayLogic.DOCK_POS_LEFT.equals(dockPos)) {
+            dotLp.rightMargin = dp(3);
+            dockLauncherTile.addView(activeDot, dotLp);
+            dockLauncherTile.addView(contentCol, colLp);
+        } else if (ExternalDisplayLogic.DOCK_POS_RIGHT.equals(dockPos)) {
+            dotLp.leftMargin = dp(3);
+            dockLauncherTile.addView(contentCol, colLp);
+            dockLauncherTile.addView(activeDot, dotLp);
+        } else {
+            dotLp.topMargin = dp(3);
+            dockLauncherTile.addView(contentCol, colLp);
+            dockLauncherTile.addView(activeDot, dotLp);
         }
     }
 
@@ -2258,15 +2515,6 @@ public final class TouchpadControllerActivity extends Activity
         return new RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), content, mask);
     }
 
-    private Drawable makeDockPillRipple(int fillColor, int strokeColor, int rippleColor, int radiusDp) {
-        GradientDrawable mask = new GradientDrawable();
-        mask.setShape(GradientDrawable.RECTANGLE);
-        mask.setCornerRadius(dp(radiusDp));
-        mask.setColor(Color.WHITE);
-        GradientDrawable content = makeRoundBg(fillColor, strokeColor, radiusDp);
-        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
-    }
-
     private void refreshWindowDock() {
         if (dockItems == null || emptyOverlay == null) return;
         List<WaylandServer.WindowSnapshot> wins = WaylandServer.listWindows(null);
@@ -2274,6 +2522,12 @@ public final class TouchpadControllerActivity extends Activity
 
         boolean empty = wins.isEmpty();
         emptyOverlay.setVisibility(empty && activeWinId <= 0 ? View.VISIBLE : View.GONE);
+        if (dockLauncherDivider != null) {
+            dockLauncherDivider.setVisibility(empty ? View.GONE : View.VISIBLE);
+        }
+        if (dockScrollHost != null) {
+            dockScrollHost.setVisibility(empty ? View.GONE : View.VISIBLE);
+        }
 
         final boolean vert = ExternalDisplayLogic.isVerticalDock(dockPos);
         final int prevScrollX = dockHScroll != null ? dockHScroll.getScrollX() : 0;
@@ -2482,6 +2736,103 @@ public final class TouchpadControllerActivity extends Activity
         }
     }
 
+    private boolean isStartMenuOpen() {
+        return startMenu != null && startMenu.isShowing();
+    }
+
+    private int computeDockClearancePx() {
+        if (dockCapsule == null || dockCapsule.getVisibility() != View.VISIBLE) return 0;
+        boolean vert = ExternalDisplayLogic.isVerticalDock(dockPos);
+        int size = vert ? dockCapsule.getWidth() : dockCapsule.getHeight();
+        return size > 0 ? (size + dp(8)) : 0;
+    }
+
+    private void dismissStartMenu() {
+        if (startMenu != null && startMenu.isShowing()) {
+            startMenu.dismiss();
+        }
+    }
+
+    private void handleStartMenuVisibilityChanged(boolean open) {
+        rebuildDockLauncherTile();
+        if (open) {
+            dismissDockMenu();
+            if (pointerCaptureActive && !mouseCapturePaused) {
+                restoreCaptureOnStartMenuClose = true;
+                releasePointerCaptureLocally();
+            }
+        } else {
+            if (trackpadView != null && !isFinishing() && !isDestroyed()) {
+                trackpadView.requestFocus();
+            }
+            if (restoreCaptureOnStartMenuClose) {
+                restoreCaptureOnStartMenuClose = false;
+                if (resumed && hasWindowFocus() && !mouseCapturePaused && !captureUnavailable) {
+                    maybeRequestMouseCapture(false);
+                }
+            }
+        }
+    }
+
+    private String resolveActiveWindowInstanceId() {
+        if (activeWinId <= 0) return "";
+        List<WaylandServer.WindowSnapshot> wins = WaylandServer.listWindows(null);
+        for (WaylandServer.WindowSnapshot w : wins) {
+            if (w.winId == activeWinId && !w.instanceId.isEmpty()) {
+                return w.instanceId;
+            }
+        }
+        return "";
+    }
+
+    private void clearMatchedPendingStartLaunches(String instId, String appId) {
+        long now = SystemClock.uptimeMillis();
+        for (int i = pendingStartLaunches.size() - 1; i >= 0; i--) {
+            PendingStartLaunch psl = pendingStartLaunches.valueAt(i);
+            if (psl == null || (now - psl.launchedAtMs) > 30_000L) {
+                pendingStartLaunches.removeAt(i);
+                continue;
+            }
+            int score = DesktopLogic.matchWindowScore(
+                instId, "", appId, psl.instId, psl.app.key, psl.app.wmClass, psl.app.execBase);
+            if (score > 0) {
+                pendingStartLaunches.removeAt(i);
+            }
+        }
+    }
+
+    private void launchAppFromStartMenu(Instance inst, AppCatalog.LinuxApp app) {
+        if (inst == null || app == null || isFinishing() || isDestroyed()) return;
+        if (app.terminal) {
+            startActivity(TerminalActivity.buildDedicatedIntent(this, inst.id, app.key));
+            return;
+        }
+        if (WaylandServer.launchPendingBalWindow(this, inst.id, app.key, app.wmClass, app.execBase)) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        for (int i = pendingStartLaunches.size() - 1; i >= 0; i--) {
+            PendingStartLaunch stale = pendingStartLaunches.valueAt(i);
+            if (stale == null || (now - stale.launchedAtMs) > 30_000L) {
+                pendingStartLaunches.removeAt(i);
+            }
+        }
+        int token = LinuxService.nextLaunchToken();
+        pendingStartLaunches.put(token, new PendingStartLaunch(inst.id, app, now));
+        LinuxService.launchApp(this, inst.id, app.key, token);
+        Toast.makeText(this, I18n.t(S.launch_starting, app.name), Toast.LENGTH_SHORT).show();
+    }
+
+    private void openOronixMain() {
+        Intent i = new Intent(this, MainActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
+    }
+
+    private void openExternalDisplaySettings() {
+        startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY));
+    }
+
     private void dismissDockMenu() {
         PopupWindow pw = activeDockMenu;
         activeDockMenu = null;
@@ -2490,14 +2841,6 @@ public final class TouchpadControllerActivity extends Activity
                 if (pw.isShowing()) pw.dismiss();
             } catch (Throwable ignored) {}
         }
-    }
-
-    private String dockPosLabel(String pos) {
-        String norm = ExternalDisplayLogic.normalizeDockPos(pos);
-        if (ExternalDisplayLogic.DOCK_POS_TOP.equals(norm)) return I18n.t(S.ext_dock_pos_top);
-        if (ExternalDisplayLogic.DOCK_POS_LEFT.equals(norm)) return I18n.t(S.ext_dock_pos_left);
-        if (ExternalDisplayLogic.DOCK_POS_RIGHT.equals(norm)) return I18n.t(S.ext_dock_pos_right);
-        return I18n.t(S.ext_dock_pos_bottom);
     }
 
     private View makeDockMenuDivider() {
@@ -2516,16 +2859,6 @@ public final class TouchpadControllerActivity extends Activity
         }
         if (act.id == ExternalDisplayLogic.DOCK_ACT_CLOSE) {
             WaylandServer.requestClose(winId);
-            return;
-        }
-        String pos = ExternalDisplayLogic.dockPositionForAction(act.id);
-        if (pos == null && act.group == ExternalDisplayLogic.DOCK_GROUP_POSITION && !act.payload.isEmpty()) {
-            pos = ExternalDisplayLogic.normalizeDockPos(act.payload);
-        }
-        if (pos != null) {
-            Distro.setExtDockPos(this, pos);
-            applyDockPosition(pos, true);
-            ExternalDisplayController.getInstance().onDockSettingsChanged();
         }
     }
 
@@ -2623,15 +2956,10 @@ public final class TouchpadControllerActivity extends Activity
 
         /* 2. Action rows (DOCK_GROUP_WINDOW / DOCK_GROUP_DANGER), extensible loop */
         List<ExternalDisplayLogic.DockMenuAction> actions =
-            ExternalDisplayLogic.buildDockWindowActions(info, dockPos);
-        List<ExternalDisplayLogic.DockMenuAction> posActions = new ArrayList<>();
+            ExternalDisplayLogic.buildDockWindowActions(info);
         int prevGroup = -1;
         for (int i = 0; i < actions.size(); i++) {
             final ExternalDisplayLogic.DockMenuAction act = actions.get(i);
-            if (act.group == ExternalDisplayLogic.DOCK_GROUP_POSITION) {
-                posActions.add(act);
-                continue;
-            }
             String rowLabel;
             int rowIconRes;
             if (act.id == ExternalDisplayLogic.DOCK_ACT_SWITCH) {
@@ -2705,59 +3033,6 @@ public final class TouchpadControllerActivity extends Activity
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        /* 3. Position strip (DOCK_GROUP_POSITION): caption + 4 pill buttons */
-        if (!posActions.isEmpty()) {
-            card.addView(makeDockMenuDivider());
-            LinearLayout posBox = new LinearLayout(this);
-            posBox.setOrientation(LinearLayout.VERTICAL);
-            posBox.setPadding(dp(12), dp(9), dp(12), dp(11));
-
-            TextView posTitle = new TextView(this);
-            posTitle.setText(I18n.t(S.ext_dock_move_title));
-            posTitle.setTextColor(0xFF9CA3AF);
-            posTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            posTitle.setTypeface(UiKit.SANS_MED);
-            posTitle.setIncludeFontPadding(false);
-            LinearLayout.LayoutParams ptlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            ptlp.bottomMargin = dp(7);
-            posBox.addView(posTitle, ptlp);
-
-            LinearLayout pillRow = new LinearLayout(this);
-            pillRow.setOrientation(LinearLayout.HORIZONTAL);
-            pillRow.setGravity(Gravity.CENTER_VERTICAL);
-            for (int i = 0; i < posActions.size(); i++) {
-                final ExternalDisplayLogic.DockMenuAction pa = posActions.get(i);
-                TextView pill = new TextView(this);
-                pill.setText(dockPosLabel(pa.payload));
-                pill.setTextColor(pa.checked ? 0xFFDBEAFE : 0xFFCBD5E1);
-                pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-                pill.setTypeface(pa.checked ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                pill.setGravity(Gravity.CENTER);
-                pill.setSingleLine(true);
-                pill.setEllipsize(TextUtils.TruncateAt.END);
-                pill.setIncludeFontPadding(false);
-                pill.setPadding(dp(4), 0, dp(4), 0);
-                pill.setBackground(makeDockPillRipple(
-                    pa.checked ? 0x2E3B82F6 : 0x16FFFFFF,
-                    pa.checked ? 0x8060A5FA : 0x26FFFFFF,
-                    0x33FFFFFF, 999));
-                pill.setClickable(true);
-                final int targetWinId = w.winId;
-                pill.setOnClickListener(v -> {
-                    dismissDockMenu();
-                    executeDockAction(pa, targetWinId);
-                });
-                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, dp(30), 1f);
-                if (i > 0) plp.setMarginStart(dp(5));
-                pillRow.addView(pill, plp);
-            }
-            posBox.addView(pillRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            card.addView(posBox, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-
         PopupWindow pw = new PopupWindow(card, cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         pw.setFocusable(true);
         pw.setOutsideTouchable(true);
@@ -2820,10 +3095,14 @@ public final class TouchpadControllerActivity extends Activity
 
     private void updateDockVisibility() {
         if (dockCapsule == null || dockItems == null) return;
+        /* Always includes the pinned All Apps launcher tile (1 + open windows). */
         boolean show = ExternalDisplayLogic.shouldShowDock(
-            dockItems.getChildCount(), dockPos, isLandscape, imeVisible);
-        dockCapsule.setVisibility(show ? View.VISIBLE : View.GONE);
+            1 + dockItems.getChildCount(), dockPos, isLandscape, imeVisible);
+        int want = show ? View.VISIBLE : View.GONE;
+        boolean visChanged = dockCapsule.getVisibility() != want;
+        dockCapsule.setVisibility(want);
         if (!show) dismissDockMenu();
+        if (visChanged && isStartMenuOpen()) startMenu.onConfigurationChanged();
         updateDockGestureExclusion();
     }
 
@@ -2847,6 +3126,10 @@ public final class TouchpadControllerActivity extends Activity
 
     private void handleBackAction() {
         if (isFinishing() || isDestroyed()) return;
+        if (isStartMenuOpen()) {
+            dismissStartMenu();
+            return;
+        }
         if (activeDockMenu != null && activeDockMenu.isShowing()) {
             dismissDockMenu();
             return;

@@ -536,8 +536,8 @@ public final class ExternalDisplayLogicTest {
         ExternalDisplayLogic.DockWindowInfo activeWin = new ExternalDisplayLogic.DockWindowInfo(
             1, "Home \u2014 Dolphin", "org.kde.dolphin", "org.kde.dolphin.desktop", 0, false, true);
         List<ExternalDisplayLogic.DockMenuAction> acts =
-            ExternalDisplayLogic.buildDockWindowActions(activeWin, ExternalDisplayLogic.DOCK_POS_LEFT);
-        checkEq(acts.size(), 6, "6 dock actions");
+            ExternalDisplayLogic.buildDockWindowActions(activeWin);
+        checkEq(acts.size(), 2, "2 dock window actions (position configured only in Settings)");
 
         checkEq(acts.get(0).id, ExternalDisplayLogic.DOCK_ACT_SWITCH, "act[0] = SWITCH");
         checkEq(acts.get(0).group, ExternalDisplayLogic.DOCK_GROUP_WINDOW, "act[0] group WINDOW");
@@ -551,44 +551,72 @@ public final class ExternalDisplayLogicTest {
         check(acts.get(1).enabled, "act[1] enabled");
         check(acts.get(1).destructive, "act[1] destructive");
 
-        checkEq(acts.get(2).id, ExternalDisplayLogic.DOCK_ACT_MOVE_BOTTOM, "act[2] = MOVE_BOTTOM");
-        checkEq(acts.get(2).group, ExternalDisplayLogic.DOCK_GROUP_POSITION, "act[2] group POSITION");
-        check(!acts.get(2).checked, "BOTTOM not checked when LEFT");
-        checkEq(acts.get(2).payload, ExternalDisplayLogic.DOCK_POS_BOTTOM, "act[2] payload bottom");
-
-        checkEq(acts.get(3).id, ExternalDisplayLogic.DOCK_ACT_MOVE_TOP, "act[3] = MOVE_TOP");
-        check(!acts.get(3).checked, "TOP not checked when LEFT");
-        checkEq(acts.get(3).payload, ExternalDisplayLogic.DOCK_POS_TOP, "act[3] payload top");
-
-        checkEq(acts.get(4).id, ExternalDisplayLogic.DOCK_ACT_MOVE_LEFT, "act[4] = MOVE_LEFT");
-        check(acts.get(4).checked, "LEFT checked when LEFT");
-        checkEq(acts.get(4).payload, ExternalDisplayLogic.DOCK_POS_LEFT, "act[4] payload left");
-
-        checkEq(acts.get(5).id, ExternalDisplayLogic.DOCK_ACT_MOVE_RIGHT, "act[5] = MOVE_RIGHT");
-        check(!acts.get(5).checked, "RIGHT not checked when LEFT");
-        checkEq(acts.get(5).payload, ExternalDisplayLogic.DOCK_POS_RIGHT, "act[5] payload right");
-
-        /* Inactive window + bogus dock pos normalizes to bottom */
+        /* Inactive window & invalid window */
         ExternalDisplayLogic.DockWindowInfo inactiveWin = new ExternalDisplayLogic.DockWindowInfo(
             2, "Kate", "org.kde.kate", "", 0, false, false);
         List<ExternalDisplayLogic.DockMenuAction> acts2 =
-            ExternalDisplayLogic.buildDockWindowActions(inactiveWin, "invalid");
+            ExternalDisplayLogic.buildDockWindowActions(inactiveWin);
+        checkEq(acts2.size(), 2, "inactive window has 2 actions");
         check(!acts2.get(0).checked, "SWITCH unchecked when inactive");
-        check(acts2.get(2).checked, "invalid pos checks BOTTOM");
+        check(acts2.get(0).enabled, "SWITCH enabled when valid winId");
 
-        /* dockPositionForAction */
-        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_MOVE_BOTTOM),
-            ExternalDisplayLogic.DOCK_POS_BOTTOM, "pos for MOVE_BOTTOM");
-        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_MOVE_TOP),
-            ExternalDisplayLogic.DOCK_POS_TOP, "pos for MOVE_TOP");
-        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_MOVE_LEFT),
-            ExternalDisplayLogic.DOCK_POS_LEFT, "pos for MOVE_LEFT");
-        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_MOVE_RIGHT),
-            ExternalDisplayLogic.DOCK_POS_RIGHT, "pos for MOVE_RIGHT");
-        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_SWITCH),
-            null, "pos for SWITCH -> null");
-        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_CLOSE),
-            null, "pos for CLOSE -> null");
+        List<ExternalDisplayLogic.DockMenuAction> actsNull =
+            ExternalDisplayLogic.buildDockWindowActions(null);
+        checkEq(actsNull.size(), 2, "null window returns disabled actions");
+        check(!actsNull.get(0).enabled, "SWITCH disabled for null");
+        check(!actsNull.get(1).enabled, "CLOSE disabled for null");
+    }
+
+    private static void testLauncherInstanceSelection() {
+        checkEq(ExternalDisplayLogic.orderLauncherInstances(null).size(), 0, "null instances -> empty");
+        checkEq(ExternalDisplayLogic.orderLauncherInstances(Collections.emptyList()).size(), 0, "empty instances -> empty");
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(null, "a", "b"), "", "null instances -> empty id");
+
+        ExternalDisplayLogic.LauncherInstanceInfo stopped1 =
+            new ExternalDisplayLogic.LauncherInstanceInfo("dev", "Dev", false);
+        ExternalDisplayLogic.LauncherInstanceInfo running1 =
+            new ExternalDisplayLogic.LauncherInstanceInfo("nix", "Nix", true);
+        ExternalDisplayLogic.LauncherInstanceInfo stopped2 =
+            new ExternalDisplayLogic.LauncherInstanceInfo("art", "Art", false);
+        ExternalDisplayLogic.LauncherInstanceInfo running2 =
+            new ExternalDisplayLogic.LauncherInstanceInfo("work", "Work", true);
+        ExternalDisplayLogic.LauncherInstanceInfo emptyId =
+            new ExternalDisplayLogic.LauncherInstanceInfo("", "Bad", true);
+
+        List<ExternalDisplayLogic.LauncherInstanceInfo> raw =
+            Arrays.asList(stopped1, running1, null, emptyId, stopped2, running2);
+
+        /* Ordering: running first (preserving order), then stopped (preserving order), filtering invalid */
+        List<ExternalDisplayLogic.LauncherInstanceInfo> ordered =
+            ExternalDisplayLogic.orderLauncherInstances(raw);
+        checkEq(ordered.size(), 4, "ordered filters null/empty");
+        checkEq(ordered.get(0).id, "nix", "ordered[0] first running");
+        checkEq(ordered.get(1).id, "work", "ordered[1] second running");
+        checkEq(ordered.get(2).id, "dev", "ordered[2] first stopped");
+        checkEq(ordered.get(3).id, "art", "ordered[3] second stopped");
+
+        /* Default selection: prefers running active-window instance over last-selected & first-running */
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(ordered, "work", "nix"), "work",
+            "active running instance wins");
+        /* Active window instance stopped or missing -> prefers last-selected running instance */
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(ordered, "dev", "work"), "work",
+            "running last-selected beats stopped active");
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(ordered, "", "work"), "work",
+            "running last-selected when no active window");
+        /* Neither active nor last-selected is running -> first running instance */
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(ordered, "dev", "art"), "nix",
+            "first running beats stopped active & last");
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(ordered, "", ""), "nix",
+            "first running when no hints");
+
+        /* All instances stopped -> falls back to active, then last-selected, then first installed */
+        List<ExternalDisplayLogic.LauncherInstanceInfo> allStopped = Arrays.asList(stopped1, stopped2);
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(allStopped, "art", "dev"), "art",
+            "all stopped: active window instance");
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(allStopped, "", "art"), "art",
+            "all stopped: last-selected instance");
+        checkEq(ExternalDisplayLogic.selectDefaultLauncherInstanceId(allStopped, "missing", "missing2"), "dev",
+            "all stopped: first installed fallback");
     }
 
     private static void testHwKbdAndFileDialogModes() {
@@ -693,6 +721,7 @@ public final class ExternalDisplayLogicTest {
         testDockPositionAndVisibility();
         testDockLabelsAndDisambiguation();
         testDockActions();
+        testLauncherInstanceSelection();
         testHwKbdAndFileDialogModes();
         System.out.println("ExternalDisplayLogicTest: " + passed + " checks passed");
     }

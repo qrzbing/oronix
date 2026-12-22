@@ -45,14 +45,9 @@ final class ExternalDisplayLogic {
 
     static final int DOCK_ACT_SWITCH      = 1;
     static final int DOCK_ACT_CLOSE       = 2;
-    static final int DOCK_ACT_MOVE_TOP    = 10;
-    static final int DOCK_ACT_MOVE_BOTTOM = 11;
-    static final int DOCK_ACT_MOVE_LEFT   = 12;
-    static final int DOCK_ACT_MOVE_RIGHT  = 13;
 
     static final int DOCK_GROUP_WINDOW   = 0;
     static final int DOCK_GROUP_DANGER   = 1;
-    static final int DOCK_GROUP_POSITION = 2;
 
     static final int MAX_VIRT_LONG_PX = 4096;
     static final int MIN_USABLE_DISPLAY_PX = 240;
@@ -202,6 +197,18 @@ final class ExternalDisplayLogic {
             this.enabled = enabled;
             this.destructive = destructive;
             this.payload = payload != null ? payload : "";
+        }
+    }
+
+    static final class LauncherInstanceInfo {
+        final String id;
+        final String name;
+        final boolean running;
+
+        LauncherInstanceInfo(String id, String name, boolean running) {
+            this.id = id != null ? id : "";
+            this.name = name != null ? name : "";
+            this.running = running;
         }
     }
 
@@ -561,32 +568,60 @@ final class ExternalDisplayLogic {
         return res;
     }
 
-    static List<DockMenuAction> buildDockWindowActions(DockWindowInfo win, String currentDockPos) {
-        String normPos = normalizeDockPos(currentDockPos);
+    static List<DockMenuAction> buildDockWindowActions(DockWindowInfo win) {
         boolean validWin = win != null && win.winId > 0;
         boolean active = validWin && win.isActive;
-        List<DockMenuAction> out = new ArrayList<>(6);
+        List<DockMenuAction> out = new ArrayList<>(2);
         out.add(new DockMenuAction(DOCK_ACT_SWITCH, DOCK_GROUP_WINDOW, active, validWin, false, ""));
         out.add(new DockMenuAction(DOCK_ACT_CLOSE, DOCK_GROUP_DANGER, false, validWin, true, ""));
-        out.add(new DockMenuAction(DOCK_ACT_MOVE_BOTTOM, DOCK_GROUP_POSITION,
-            DOCK_POS_BOTTOM.equals(normPos), true, false, DOCK_POS_BOTTOM));
-        out.add(new DockMenuAction(DOCK_ACT_MOVE_TOP, DOCK_GROUP_POSITION,
-            DOCK_POS_TOP.equals(normPos), true, false, DOCK_POS_TOP));
-        out.add(new DockMenuAction(DOCK_ACT_MOVE_LEFT, DOCK_GROUP_POSITION,
-            DOCK_POS_LEFT.equals(normPos), true, false, DOCK_POS_LEFT));
-        out.add(new DockMenuAction(DOCK_ACT_MOVE_RIGHT, DOCK_GROUP_POSITION,
-            DOCK_POS_RIGHT.equals(normPos), true, false, DOCK_POS_RIGHT));
         return Collections.unmodifiableList(out);
     }
 
-    static String dockPositionForAction(int actionId) {
-        switch (actionId) {
-            case DOCK_ACT_MOVE_BOTTOM: return DOCK_POS_BOTTOM;
-            case DOCK_ACT_MOVE_TOP:    return DOCK_POS_TOP;
-            case DOCK_ACT_MOVE_LEFT:   return DOCK_POS_LEFT;
-            case DOCK_ACT_MOVE_RIGHT:  return DOCK_POS_RIGHT;
-            default:                   return null;
+    static List<LauncherInstanceInfo> orderLauncherInstances(List<LauncherInstanceInfo> instances) {
+        if (instances == null || instances.isEmpty()) return Collections.emptyList();
+        List<LauncherInstanceInfo> running = new ArrayList<>(instances.size());
+        List<LauncherInstanceInfo> stopped = new ArrayList<>(instances.size());
+        for (LauncherInstanceInfo inst : instances) {
+            if (inst == null || inst.id.isEmpty()) continue;
+            if (inst.running) running.add(inst);
+            else stopped.add(inst);
         }
+        running.addAll(stopped);
+        return Collections.unmodifiableList(running);
+    }
+
+    private static LauncherInstanceInfo findLauncherInstance(List<LauncherInstanceInfo> instances, String id) {
+        if (instances == null || id == null || id.isEmpty()) return null;
+        for (LauncherInstanceInfo inst : instances) {
+            if (inst != null && id.equals(inst.id)) return inst;
+        }
+        return null;
+    }
+
+    /**
+     * Picks the default instance for the Start Menu: prefers a running instance matching
+     * the active window, then last selected running instance, then the first running instance,
+     * falling back to stopped active/last-selected/first installed instance.
+     */
+    static String selectDefaultLauncherInstanceId(List<LauncherInstanceInfo> instances,
+                                                  String activeWindowInstanceId,
+                                                  String lastSelectedInstanceId) {
+        if (instances == null || instances.isEmpty()) return "";
+        LauncherInstanceInfo activeInst = findLauncherInstance(instances, activeWindowInstanceId);
+        if (activeInst != null && activeInst.running) return activeInst.id;
+
+        LauncherInstanceInfo lastInst = findLauncherInstance(instances, lastSelectedInstanceId);
+        if (lastInst != null && lastInst.running) return lastInst.id;
+
+        for (LauncherInstanceInfo inst : instances) {
+            if (inst != null && !inst.id.isEmpty() && inst.running) return inst.id;
+        }
+        if (activeInst != null) return activeInst.id;
+        if (lastInst != null) return lastInst.id;
+        for (LauncherInstanceInfo inst : instances) {
+            if (inst != null && !inst.id.isEmpty()) return inst.id;
+        }
+        return "";
     }
 
     /**
