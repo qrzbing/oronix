@@ -23,6 +23,9 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - Wayland 合成器新增单 `wl_output` 热更新（`nativeUpdateDisplayInfo`，向全客户端广播 `geometry`/`mode`/`scale`/`done` 并兼容 v1/v2+/多缩放客户端），并在 `wl_jni_input.c` 补齐悬停回退硬件光标快路径同步与跨 DPI 切窗光标 `send_frac_scale` 刷新；抽离 `WaylandWindowHost`、`WaylandImeHost`、`WaylandKeyHost` 与独立 `FallbackCursorView`，并将 `ModifierRailLogic` 扩充至 `SLOT_SUPER`（5 槽）
 - 新增 `wl_external_display_test`（7 套 C 外屏 VSync/热更新/归属竞态/跨屏往返/光标同步测试）与 `ExternalDisplayLogicTest`（255 项纯 JVM 视口/选屏/路由/Dock/外设策略单测），并扩充 `DesktopLogicTest` 与 `DbusCodecTest` 覆盖实体键盘 IME 策略与动态 `FileChooser` 门控，自动化测试维持 **9 套 C 单测 + 17 套纯 JVM 单测**全覆盖
 
+#### Bug 修复
+- 修复 Chromium（及依赖 ANGLE `libpci` 的应用）在 Android `untrusted_app` SELinux 环境下 GPU 进程循环以 `exit_code=256` 退出导致瞬间闪退的问题：在 `lkernel` 补齐 `/sys/bus/pci`、`/sys/bus/pci/devices` 与 `/proc/bus/pci` 的 `access`/`stat`/`statx`/`open` 空目录回退（及无 PCI 内核下 `/proc/bus/pci[/devices]` 的 `-ENOENT` 回退），使 `libpci` 的 `sysfs_detect` 与 `proc_detect` 均优雅返回 0 个 PCI 设备而不再触发 `pci_generic_error` 调用 `exit(1)`
+
 ### English
 
 #### Added
@@ -39,6 +42,9 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - Decoupled non-Display-0 **external VSync** in the C Wayland compositor (`WIN_FLAG_EXTERNAL_VSYNC`): bypasses Display 0's `Choreographer` (preventing phone LTPO 1–10 Hz downclocking from throttling external monitors) by combining SurfaceFlinger `on_tx_complete` hardware-latch timestamps with a phase-locked `refresh_hz` deadline timer that returns `poll_ms = -1` when idle
 - Added dynamic single-`wl_output` hot-updates (`nativeUpdateDisplayInfo` broadcasting `geometry`/`mode`/`scale`/`done` safely across v1/v2+ and mixed-scale clients), C hover-fallback hardware cursor fast-move sync (`wl_jni_input.c`), cross-DPI `send_frac_scale` refresh on cursor window switches, extracted `WaylandWindowHost` / `WaylandImeHost` / `WaylandKeyHost` / `FallbackCursorView`, and added `SLOT_SUPER` to `ModifierRailLogic`
 - Added `wl_external_display_test` (7 host C suites) and `ExternalDisplayLogicTest` (255 pure-JVM checks), plus expanded `DesktopLogicTest` and `DbusCodecTest` covering hardware-keyboard IME policy and dynamic portal `FileChooser` gating across **9 host C test suites and 17 pure-JVM unit test suites**
+
+#### Fixed
+- Fixed instant Chromium (and ANGLE/`libpci`) crashes on Android `untrusted_app` (`GPU process exited unexpectedly: exit_code=256` × 6 → `GPU process isn't usable`): added `lkernel` `access`/`stat`/`statx`/`open` empty-directory fallbacks for `/sys/bus/pci`, `/sys/bus/pci/devices`, and `/proc/bus/pci` (plus `-ENOENT` fallback for `/proc/bus/pci[/devices]` on `CONFIG_PCI=n` kernels) so `libpci`'s `sysfs_detect` and `proc_detect` cleanly enumerate zero PCI devices instead of calling `exit(1)` via `pci_generic_error`
 
 ## v0.3.3 (2026-12-22)
 

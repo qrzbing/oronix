@@ -136,6 +136,9 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef R_OK
 #define R_OK 4
 #endif
+#ifndef X_OK
+#define X_OK 1
+#endif
 #ifndef SYS_seccomp
 #define SYS_seccomp __NR_seccomp
 #endif

@@ -42,6 +42,7 @@ cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <dirent.h>
 #include <spawn.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -352,9 +353,21 @@ int main(int argc, char **argv) {
         assert(access("/proc/version", W_OK) == -1 && errno == EACCES);
 
         struct stat st;
+        assert(stat("/proc/bus/pci", &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0555 && st.st_ino != 0);
+        assert(lstat("/proc/bus/pci", &st) == 0 && S_ISDIR(st.st_mode));
+        struct statx stx;
+        assert(statx(AT_FDCWD, "/proc/bus/pci", 0, STATX_BASIC_STATS, &stx) == 0 &&
+               S_ISDIR(stx.stx_mode) && (stx.stx_mode & 0777) == 0555 && stx.stx_ino != 0);
+        assert(access("/proc/bus/pci", F_OK) == 0);
+        assert(access("/proc/bus/pci", R_OK) == 0);
+        assert(access("/proc/bus/pci", R_OK | X_OK) == 0);
+        assert(access("/proc/bus/pci", W_OK) == -1 && errno == EACCES);
+        DIR *pdir = opendir("/proc/bus/pci");
+        assert(pdir != NULL);
+        closedir(pdir);
+
         assert(stat("/proc/bus/pci/devices", &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0444 && st.st_ino != 0);
         assert(lstat("/proc/bus/pci/devices", &st) == 0 && S_ISREG(st.st_mode));
-        struct statx stx;
         assert(statx(AT_FDCWD, "/proc/bus/pci/devices", 0, STATX_BASIC_STATS, &stx) == 0 &&
                S_ISREG(stx.stx_mode) && (stx.stx_mode & 0777) == 0444 && stx.stx_ino != 0);
         assert(access("/proc/bus/pci/devices", F_OK) == 0);
@@ -364,6 +377,19 @@ int main(int argc, char **argv) {
         assert(fd >= 0 && read(fd, vbuf, 1) == 0);
         close(fd);
         assert(stat("/proc/bus/nope", &st) == -1 && errno == EACCES);
+
+        /* Verify /sys/bus/pci and /sys/bus/pci/devices EACCES fallback for libpci sysfs_detect/sysfs_scan */
+        if (getenv("TEST_SYS_PCI") != NULL) {
+            assert(stat("/sys/bus/pci", &st) == 0 && S_ISDIR(st.st_mode));
+            assert(access("/sys/bus/pci", R_OK) == 0);
+            assert(access("/sys/bus/pci", R_OK | X_OK) == 0);
+            assert(access("/sys/bus/pci", W_OK) == -1 && errno == EACCES);
+            assert(stat("/sys/bus/pci/devices", &st) == 0 && S_ISDIR(st.st_mode));
+            assert(access("/sys/bus/pci/devices", R_OK) == 0);
+            pdir = opendir("/sys/bus/pci/devices");
+            assert(pdir != NULL);
+            closedir(pdir);
+        }
         printf("PROC_FALLBACK_OK\n");
         return 0;
     }
@@ -1340,6 +1366,7 @@ cat > "$ROOT/tmp/proc_eacces_wrap.c" <<'EOF'
 #include <fcntl.h>
 #include <sched.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -1372,6 +1399,9 @@ int main(int argc, char **argv) {
         mount(argv[2], "/proc/bus", NULL, MS_BIND, NULL) != 0) {
         printf("SKIP\n");
         return 0;
+    }
+    if (mount(argv[2], "/sys/bus/pci", NULL, MS_BIND, NULL) == 0) {
+        setenv("TEST_SYS_PCI", "1", 1);
     }
     execv(argv[3], &argv[3]);
     return 127;

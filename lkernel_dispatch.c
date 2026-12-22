@@ -1014,12 +1014,29 @@ static long open_empty_sys_dir(long flags) {
     return fd >= 0 ? fd : -EACCES;
 }
 
+static int synth_pci_dir_kind(const char *hpath) {
+    if (c_strcmp(hpath, "/sys/bus/pci") == 0) return 1;
+    if (c_strcmp(hpath, "/sys/bus/pci/devices") == 0) return 2;
+    if (c_strcmp(hpath, "/proc/bus/pci") == 0) return 3;
+    return 0;
+}
+
 static long host_stat_fallback(const char *hpath, long ret, void *buf) {
-    if (ret != -EACCES) return ret;
-    /* shortcut: map -EACCES on /sys/... stat to -ENOENT so std::filesystem::exists() returns false instead of throwing (btop Net::). */
-    if (c_strncmp(hpath, "/sys/", 5) == 0) return -ENOENT;
+    int pdir = synth_pci_dir_kind(hpath);
+    if (pdir > 0 && (ret == -EACCES || (pdir == 3 && ret == -ENOENT))) {
+        if (!buf) return -EFAULT;
+        struct stat *st = (struct stat *)buf;
+        memset(st, 0, sizeof(*st));
+        st->st_ino = 0xF0000100UL + (unsigned long)pdir;
+        st->st_nlink = 2;
+        st->st_mode = S_IFDIR | 0555;
+        st->st_blksize = 4096;
+        return 0;
+    }
+    if (ret == -EACCES && c_strncmp(hpath, "/sys/", 5) == 0) return -ENOENT;
     int kind = synth_proc_kind(hpath);
     if (kind == 0) return ret;
+    if (ret != -EACCES && !(kind == 7 && ret == -ENOENT)) return ret;
     if (!buf) return -EFAULT;
     struct stat *st = (struct stat *)buf;
     memset(st, 0, sizeof(*st));
@@ -1031,10 +1048,23 @@ static long host_stat_fallback(const char *hpath, long ret, void *buf) {
 }
 
 static long host_statx_fallback(const char *hpath, long ret, void *buf) {
-    if (ret != -EACCES) return ret;
-    if (c_strncmp(hpath, "/sys/", 5) == 0) return -ENOENT;
+    int pdir = synth_pci_dir_kind(hpath);
+    if (pdir > 0 && (ret == -EACCES || (pdir == 3 && ret == -ENOENT))) {
+        if (!buf) return -EFAULT;
+        struct statx *stx = (struct statx *)buf;
+        memset(stx, 0, sizeof(*stx));
+        stx->stx_mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID | STATX_GID |
+                        STATX_INO | STATX_SIZE | STATX_BLOCKS;
+        stx->stx_blksize = 4096;
+        stx->stx_nlink = 2;
+        stx->stx_mode = S_IFDIR | 0555;
+        stx->stx_ino = 0xF0000100ULL + (unsigned long long)pdir;
+        return 0;
+    }
+    if (ret == -EACCES && c_strncmp(hpath, "/sys/", 5) == 0) return -ENOENT;
     int kind = synth_proc_kind(hpath);
     if (kind == 0) return ret;
+    if (ret != -EACCES && !(kind == 7 && ret == -ENOENT)) return ret;
     if (!buf) return -EFAULT;
     struct statx *stx = (struct statx *)buf;
     memset(stx, 0, sizeof(*stx));
@@ -1048,13 +1078,30 @@ static long host_statx_fallback(const char *hpath, long ret, void *buf) {
 }
 
 static inline long host_access_fallback(const char *hpath, long mode, long ret) {
-    if (ret == -EACCES && (mode & ~((long)R_OK)) == 0 && synth_proc_kind(hpath) > 0) return 0;
+    int pdir = synth_pci_dir_kind(hpath);
+    if (pdir > 0 && (ret == -EACCES || (pdir == 3 && ret == -ENOENT)) &&
+        (mode & ~((long)(R_OK | X_OK))) == 0) {
+        return 0;
+    }
+    int kind = synth_proc_kind(hpath);
+    if (kind > 0 && (ret == -EACCES || (kind == 7 && ret == -ENOENT)) &&
+        (mode & ~((long)R_OK)) == 0) {
+        return 0;
+    }
     return ret;
 }
 
 static long host_open_with_proc_fallback(const char *hpath, long flags, long mode) {
     long r = sc4(__NR_openat, AT_FDCWD, (long)hpath, flags, mode);
-    if (r == -EACCES && (flags & O_ACCMODE) == O_RDONLY) {
+    if ((flags & O_ACCMODE) != O_RDONLY) return r;
+    int pdir = synth_pci_dir_kind(hpath);
+    if (pdir > 0 && (r == -EACCES || (pdir == 3 && r == -ENOENT))) {
+        return open_empty_sys_dir(flags);
+    }
+    if (r == -ENOENT && !(flags & O_DIRECTORY) && synth_proc_kind(hpath) == 7) {
+        return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
+    }
+    if (r == -EACCES) {
         if (flags & O_DIRECTORY) {
             /* Android SELinux denies listing /sys dirs (e.g. btop scanning /sys/devices); return empty rootfs/sys. */
             if (c_strcmp(hpath, "/sys") == 0 || c_strncmp(hpath, "/sys/", 5) == 0) {
@@ -1063,7 +1110,7 @@ static long host_open_with_proc_fallback(const char *hpath, long flags, long mod
             return r;
         }
         /* Android SELinux denies /proc/self/ns (Nix saveMountNamespace), /proc/version (LibreOffice),
-           /proc/bus/pci/devices (libpci), /proc/diskstats, and /proc/{stat,uptime,loadavg,vmstat,net/dev} (htop/btop). */
+           /proc/bus/pci[/devices] (libpci), /proc/diskstats, and /proc/{stat,uptime,loadavg,vmstat,net/dev} (htop/btop). */
         if (c_strncmp(hpath, "/proc/self/ns/", 14) == 0 ||
             c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0) {
             return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
