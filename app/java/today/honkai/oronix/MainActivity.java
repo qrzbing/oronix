@@ -164,17 +164,16 @@ public final class MainActivity extends Activity {
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
         if (!isArm64()) { recommendedTurnip = ""; return; }
-        recommendedTurnip = MirrorLogic.recommendTurnipVariant(
-            TurnipActivity.cachedGpuRenderer(), TurnipActivity.deviceSocModel());
-        if (!allowAsyncProbe || gpuProbeStarted || TurnipActivity.isGpuProbed()
+        recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(GpuDeviceProbe.cachedGpuRenderer());
+        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
             || Distro.isTurnipHintDismissed(this)
             || (Distro.hostTurnipFile(this).isFile() && Distro.sharedTurnipFile(this).isFile())) {
             return;
         }
         gpuProbeStarted = true;
         Thread t = new Thread(() -> {
-            String gpu = TurnipActivity.probeGpuRenderer();
-            String rec = MirrorLogic.recommendTurnipVariant(gpu, TurnipActivity.deviceSocModel());
+            String gpu = GpuDeviceProbe.probeGpuRenderer();
+            String rec = GpuDeviceProbe.recommendForCurrentDevice(gpu);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (!rec.equals(recommendedTurnip)) {
@@ -276,6 +275,8 @@ public final class MainActivity extends Activity {
     private View buildHomeTab() {
         LinearLayout col = UiKit.centeredColumn(this, true);
 
+        List<Instance> instances = InstanceStore.list(this);
+
         /* Status Banner matching avfbox screenshot 1 */
         FrameLayout banner = UiKit.watermarkCard(
             this, p.greenBgStart, p.greenBgEnd, 20f, R.drawable.ic_check_badge, 0, 108, 10, 14);
@@ -285,7 +286,10 @@ public final class MainActivity extends Activity {
         bannerInner.setPadding(dp(16), dp(14), dp(64), dp(14));
         bannerInner.setMinimumHeight(dp(64));
 
-        String chipText = "lkernel · " + I18n.t(S.main_rootless) + " · " + WaylandServer.gpuShortLabel(this);
+        TurnipLogic.GpuState globalGpu = Distro.classifyGlobalGpu(this, instances);
+        String gpuLabel = TurnipLogic.globalGpuBannerLabel(
+            globalGpu, WaylandServer.isGpuAvailable(), WaylandServer.gpuShortLabel(this));
+        String chipText = "lkernel · " + I18n.t(S.main_rootless) + " · " + gpuLabel;
         bannerInner.addView(UiKit.metaChip(this, p, chipText, R.drawable.ic_chip, true));
         int running = LinuxService.runningCount();
         int totalItems = RunningTasksDialog.activeItemCount(null);
@@ -305,7 +309,6 @@ public final class MainActivity extends Activity {
         blp.topMargin = dp(4);
         col.addView(banner, blp);
 
-        List<Instance> instances = InstanceStore.list(this);
         maybeAddStorageGuide(col);
         maybeAddTurnipGuide(col, instances.isEmpty());
         col.addView(UiKit.sectionHeader(this, p, instances.isEmpty()
@@ -399,9 +402,9 @@ public final class MainActivity extends Activity {
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         chips.setGravity(Gravity.CENTER_VERTICAL);
-        boolean hasVk = !inst.effectiveVkIcd(this).isEmpty();
+        TurnipLogic.GpuState gpuState = Distro.classifyInstanceGpu(this, inst);
         chips.addView(UiKit.metaChip(this, p,
-            hasVk ? (inst.effectiveZink(this) ? "Turnip + Zink" : "Turnip") : "wl_shm",
+            TurnipLogic.gpuBadgeLabel(gpuState),
             R.drawable.ic_gpu, false));
         if (running) {
             int active = RunningTasksDialog.activeItemCount(inst.id);
@@ -624,10 +627,9 @@ public final class MainActivity extends Activity {
         defCard.addView(UiKit.hairline(this, p, 18));
 
         String proxy = Distro.getProxy(this);
-        String ghMirror = Distro.getGithubMirror(this);
         String netSub = I18n.t(S.main_set_network_sub,
             proxy.isEmpty() ? I18n.t(S.common_follow_system) : proxy,
-            ghMirror.isEmpty() ? I18n.t(S.main_net_direct) : I18n.t(S.main_net_mirrored));
+            Distro.githubMirrorSummaryLabel(this, proxy));
         defCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_network), netSub, UiKit.chevron(this, p),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK))));
 

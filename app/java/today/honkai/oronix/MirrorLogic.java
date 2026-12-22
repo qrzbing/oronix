@@ -6,8 +6,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Pure Java Nix mirror presets, config builders, and URL/path helpers (no Android deps). */
 final class MirrorLogic {
@@ -544,7 +542,8 @@ final class MirrorLogic {
         "cada2090b6fc66042d3089fbcda8d09a630b9642f496307ce97133666fabafd1",
         "9ec172df22ec9a799bf1bf82b83423cd28be84ced6f25e933506d3bf436aa70c",
         "519192c37b2996e9712233f02f1cef45bb4eb43cdd5b53e14d58a14526231a33",
-        "e70fa1b31fef6d1f1e8fff3713d914ad0ba5eabc13a5ee0cdcb6050fd59f387e"
+        "e70fa1b31fef6d1f1e8fff3713d914ad0ba5eabc13a5ee0cdcb6050fd59f387e",
+        "f10201ecd63846840bc39c6994d6cd18db3f1611a86e2fcc791eb0bd8ff831db"
     ));
 
     static boolean isKnownFlakeTemplateSha(String sha, String markerSha) {
@@ -597,38 +596,8 @@ final class MirrorLogic {
         return prefix + "/" + cleanUrl;
     }
 
-    /* shortcut: parses GL_RENDERER Adreno model first and falls back to a compact Snapdragon SoC table;
-       extend when new Adreno generations ship. */
-    private static final Pattern ADRENO_NUM = Pattern.compile("adreno[^0-9]*([6-9][0-9]{2})", Pattern.CASE_INSENSITIVE);
-    private static final List<String> SOC_A8XX = Arrays.asList("SM8750", "SM8735", "SM8850", "SM8845", "QCS8750");
-    private static final List<String> SOC_710_720 = Arrays.asList("SM6450", "SM7435", "SM7550", "SM7635", "SM7750");
-    private static final List<String> SOC_STD = Arrays.asList(
-        "SM8650", "SM8635", "SM8550", "SM8475", "SM8450", "SM8350", "SM8250", "SM8150",
-        "SM7675", "SM7475", "SM7450", "SM7325", "SM7250", "SM7150", "SM7125", "QCS8550", "QCM8550");
-
     static String recommendTurnipVariant(String gpuRenderer, String socModel) {
-        if (gpuRenderer != null && !gpuRenderer.isEmpty()) {
-            Matcher m = ADRENO_NUM.matcher(gpuRenderer);
-            if (m.find()) {
-                int num = Integer.parseInt(m.group(1));
-                if (num >= 800) return "A8xx";
-                if (num == 710 || num == 720 || num == 722) return "710-720-Test";
-                return "Standard";
-            }
-            String gl = gpuRenderer.toLowerCase(Locale.US);
-            if (gl.contains("mali") || gl.contains("immortalis") || gl.contains("xclipse")
-                || gl.contains("powervr") || gl.contains("maleoon") || gl.contains("vivante")
-                || gl.contains("swiftshader")) {
-                return "";
-            }
-        }
-        if (socModel != null && !socModel.isEmpty()) {
-            String s = socModel.trim().toUpperCase(Locale.US);
-            for (String p : SOC_A8XX) if (s.startsWith(p)) return "A8xx";
-            for (String p : SOC_710_720) if (s.startsWith(p)) return "710-720-Test";
-            for (String p : SOC_STD) if (s.startsWith(p)) return "Standard";
-        }
-        return "";
+        return TurnipLogic.recommendTurnipVariant(gpuRenderer, socModel);
     }
 
     /**

@@ -46,6 +46,7 @@
               cat > "$out/share/vulkan/icd.d/freedreno_icd.aarch64.json" <<EOF
               {"file_format_version":"1.0.0","ICD":{"library_path":"$out/lib/libvulkan_freedreno.so","api_version":"1.4.370"}}
               EOF
+              : > "$out/share/vulkan/icd.d/.oronix-turnip"
               runHook postInstall
             '';
           };

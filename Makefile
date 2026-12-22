@@ -74,13 +74,14 @@ test: lkernel
 			app/java/today/honkai/oronix/I18n.java \
 			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
 			app/java/today/honkai/oronix/DndLogic.java \
-			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/NixStoreLogic.java \
+			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/TurnipLogic.java \
+			app/java/today/honkai/oronix/NixStoreLogic.java \
 			app/java/today/honkai/oronix/SshKeyLogic.java app/java/today/honkai/oronix/TemplateLogic.java \
 			app/java/today/honkai/oronix/WaylandInputLogic.java \
 			app/test/I18nTest.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
 			app/test/DndLogicTest.java \
-			app/test/MirrorLogicTest.java app/test/NixStoreLogicTest.java \
+			app/test/MirrorLogicTest.java app/test/TurnipLogicTest.java app/test/NixStoreLogicTest.java \
 			app/test/SshKeyLogicTest.java app/test/TemplateLogicTest.java \
 			app/test/WaylandInputLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.I18nTest && \
@@ -88,6 +89,7 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TurnipLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.SshKeyLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TemplateLogicTest && \

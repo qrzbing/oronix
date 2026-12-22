@@ -215,60 +215,85 @@ final class TemplateStore {
     /** Fetches one or more templates over host Java HTTP (0 instances required, respects proxy & GitHub mirror). */
     static FetchResult fetchRemoteTemplates(Context ctx, String rawUrl, String ifNoneMatch,
                                             String ifModifiedSince, Distro.CancelToken cancel) throws IOException {
-        TemplateLogic.ResolvedRemote resolved = TemplateLogic.resolveRemoteUrl(rawUrl, Distro.getGithubMirror(ctx));
+        TemplateLogic.ResolvedRemote resolved = TemplateLogic.resolveRemoteUrl(rawUrl, "");
         if (resolved == null) {
             throw new IOException(I18n.t(S.tplstore_err_bad_url));
         }
-        Proxy proxy = Distro.parseProxy(Distro.getProxy(ctx));
-        HttpURLConnection conn = Distro.openFollowingRedirects(
-            ctx, resolved.fetchUrl, proxy, MirrorLogic.ACCEPT_ANY, ifNoneMatch, ifModifiedSince, cancel);
-        try {
-            if (conn.getResponseCode() == 304) {
-                return FetchResult.notModified(resolved.originalUrl);
-            }
-            String etag = MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag"));
-            String lastMod = MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("Last-Modified"));
-            long now = System.currentTimeMillis();
-
-            try (PushbackInputStream pb = new PushbackInputStream(new BufferedInputStream(conn.getInputStream(), 32768), 4)) {
-                byte[] magic = new byte[4];
-                int got = 0;
-                while (got < 4) {
-                    if (cancel != null) cancel.check();
-                    int r = pb.read(magic, got, 4 - got);
-                    if (r <= 0) break;
-                    got += r;
-                }
-                if (got == 0) throw new IOException(I18n.t(S.tplstore_err_remote_empty));
-                pb.unread(magic, 0, got);
-
-                List<TemplateLogic.TemplateSpec> list;
-                if (MirrorLogic.isGzipHeader(magic, got)) {
-                    list = TemplateLogic.readTemplatesFromTarGz(pb, resolved.originalUrl, etag, lastMod, now);
-                } else if (MirrorLogic.isZipHeader(magic, got)) {
-                    list = TemplateLogic.readTemplatesFromZip(pb, resolved.originalUrl, etag, lastMod, now);
-                } else if (TemplateLogic.REMOTE_KIND_ARCHIVE.equals(resolved.kind)) {
-                    throw new IOException(I18n.t(S.tplstore_err_remote_archive));
-                } else {
-                    String json = readCappedUtf8(pb, TemplateLogic.MAX_TEMPLATE_JSON_BYTES, cancel);
-                    TemplateLogic.TemplateSpec spec = TemplateLogic.parseTemplateJson(json);
-                    if (spec.name.isEmpty() || spec.nameWasDefaulted) {
-                        spec.name = resolved.suggestedName;
-                        spec.nameWasDefaulted = false;
-                    }
-                    TemplateLogic.attachRemoteMeta(spec, resolved.originalUrl, TemplateLogic.REMOTE_KIND_JSON,
-                        etag, lastMod, "", now);
-                    list = java.util.Collections.singletonList(spec);
-                }
-                return new FetchResult(false, list, resolved.originalUrl, etag, lastMod);
-            }
-        } catch (IOException e) {
-            if (cancel != null && cancel.isCancelled()) throw new Distro.CancelledException();
-            throw e;
-        } finally {
-            if (cancel != null) cancel.conn.compareAndSet(conn, null);
-            conn.disconnect();
+        String rawProxy = Distro.getProxy(ctx);
+        Proxy proxy = Distro.parseProxy(rawProxy);
+        List<TurnipLogic.CandidateUrl> candidates = Distro.githubCandidateUrls(ctx, resolved.fetchUrl, rawProxy);
+        if (candidates.isEmpty()) {
+            throw new IOException(I18n.t(S.tplstore_err_bad_url));
         }
+        IOException lastErr = null;
+        for (int ci = 0; ci < candidates.size(); ci++) {
+            TurnipLogic.CandidateUrl cand = candidates.get(ci);
+            if (cancel != null) cancel.check();
+            int connectTimeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+            HttpURLConnection conn = null;
+            try {
+                conn = Distro.openFollowingRedirects(
+                    ctx, cand.url, proxy, MirrorLogic.ACCEPT_ANY, ifNoneMatch, ifModifiedSince, connectTimeout, cancel);
+                if (conn.getResponseCode() == 304) {
+                    if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                    }
+                    return FetchResult.notModified(resolved.originalUrl);
+                }
+                String etag = MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag"));
+                String lastMod = MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("Last-Modified"));
+                long now = System.currentTimeMillis();
+
+                try (PushbackInputStream pb = new PushbackInputStream(new BufferedInputStream(conn.getInputStream(), 32768), 4)) {
+                    byte[] magic = new byte[4];
+                    int got = 0;
+                    while (got < 4) {
+                        if (cancel != null) cancel.check();
+                        int r = pb.read(magic, got, 4 - got);
+                        if (r <= 0) break;
+                        got += r;
+                    }
+                    if (got == 0) throw new IOException(I18n.t(S.tplstore_err_remote_empty));
+                    pb.unread(magic, 0, got);
+
+                    List<TemplateLogic.TemplateSpec> list;
+                    if (MirrorLogic.isGzipHeader(magic, got)) {
+                        list = TemplateLogic.readTemplatesFromTarGz(pb, resolved.originalUrl, etag, lastMod, now);
+                    } else if (MirrorLogic.isZipHeader(magic, got)) {
+                        list = TemplateLogic.readTemplatesFromZip(pb, resolved.originalUrl, etag, lastMod, now);
+                    } else if (TemplateLogic.REMOTE_KIND_ARCHIVE.equals(resolved.kind)) {
+                        throw new IOException(I18n.t(S.tplstore_err_remote_archive));
+                    } else {
+                        String json = readCappedUtf8(pb, TemplateLogic.MAX_TEMPLATE_JSON_BYTES, cancel);
+                        TemplateLogic.TemplateSpec spec = TemplateLogic.parseTemplateJson(json);
+                        if (spec.name.isEmpty() || spec.nameWasDefaulted) {
+                            spec.name = resolved.suggestedName;
+                            spec.nameWasDefaulted = false;
+                        }
+                        TemplateLogic.attachRemoteMeta(spec, resolved.originalUrl, TemplateLogic.REMOTE_KIND_JSON,
+                            etag, lastMod, "", now);
+                        list = java.util.Collections.singletonList(spec);
+                    }
+                    if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                    }
+                    return new FetchResult(false, list, resolved.originalUrl, etag, lastMod);
+                }
+            } catch (IOException e) {
+                if (cancel != null && cancel.isCancelled()) throw new Distro.CancelledException();
+                if (e instanceof Distro.CancelledException) throw e;
+                lastErr = e;
+                if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
+                    TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                }
+            } finally {
+                if (conn != null) {
+                    if (cancel != null) cancel.conn.compareAndSet(conn, null);
+                    conn.disconnect();
+                }
+            }
+        }
+        throw lastErr != null ? lastErr : new IOException(I18n.t(S.tplstore_err_bad_url));
     }
 
     static SyncResult syncRemoteTemplate(Context ctx, TemplateLogic.TemplateSpec existing,
