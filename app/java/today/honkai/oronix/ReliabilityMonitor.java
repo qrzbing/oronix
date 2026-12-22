@@ -9,9 +9,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
+import android.widget.Toast;
 import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -45,6 +47,7 @@ final class ReliabilityMonitor {
     private static final long SAMPLE_INTERVAL_MS = 2_000L;
     private static final long USER_KILL_TTL_MS = 10_000L;
     private static final long POSTMORTEM_MAX_AGE_MS = 24L * 3600_000L;
+    private static final long HEAVY_WARN_COOLDOWN_MS = 60_000L;
 
     static final class Incident {
         final long id;
@@ -99,6 +102,9 @@ final class ReliabilityMonitor {
     private static final AtomicInteger STARTED_ACTIVITIES = new AtomicInteger(0);
     private static final AtomicLong INCIDENT_SEQ = new AtomicLong(1L);
     private static final AtomicReference<Incident> LATEST_INCIDENT = new AtomicReference<>(null);
+    private static final AtomicReference<ReliabilityLogic.ComputeStatus> LATEST_COMPUTE_HEALTH =
+        new AtomicReference<>(null);
+    private static final AtomicLong LAST_HEAVY_WARN_MS = new AtomicLong(0L);
     private static final AtomicReference<String> PENDING_POST_DELETE_GC = new AtomicReference<>(null);
     private static final CopyOnWriteArrayList<Consumer<Incident>> LISTENERS = new CopyOnWriteArrayList<>();
 
@@ -277,6 +283,59 @@ final class ReliabilityMonitor {
             }
         }
         return min;
+    }
+
+    static int readThermalStatus(Context ctx) {
+        if (Build.VERSION.SDK_INT < 29) return ReliabilityLogic.THERMAL_UNKNOWN;
+        Context c = ctx != null ? ctx.getApplicationContext() : appContext;
+        if (c == null) return ReliabilityLogic.THERMAL_UNKNOWN;
+        try {
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            return pm != null ? pm.getCurrentThermalStatus() : ReliabilityLogic.THERMAL_UNKNOWN;
+        } catch (Throwable ignored) {
+            return ReliabilityLogic.THERMAL_UNKNOWN;
+        }
+    }
+
+    static ReliabilityLogic.ComputeStatus sampleComputeHealth(Context ctx) {
+        Context c = ctx != null ? ctx.getApplicationContext() : appContext;
+        MemSnapshot mem = readMemSnapshot(c);
+        int thermal = readThermalStatus(c);
+        ReliabilityLogic.ComputeStatus st = ReliabilityLogic.classifyComputeHealth(
+            thermal, mem.availBytes, mem.totalBytes, mem.lowMemThresholdBytes, mem.amLowMemory);
+        LATEST_COMPUTE_HEALTH.set(st);
+        return st;
+    }
+
+    static ReliabilityLogic.ComputeStatus latestComputeHealth() {
+        return LATEST_COMPUTE_HEALTH.get();
+    }
+
+    static void maybeWarnHeavyWorkload(Context ctx) {
+        Context c = ctx != null ? ctx.getApplicationContext() : appContext;
+        if (c == null) return;
+        ReliabilityLogic.ComputeStatus st = sampleComputeHealth(c);
+        if (st == null || !st.shouldWarn()) return;
+        long now = SystemClock.elapsedRealtime();
+        long prev = LAST_HEAVY_WARN_MS.get();
+        if (prev > 0L && (now - prev) < HEAVY_WARN_COOLDOWN_MS) return;
+        if (!LAST_HEAVY_WARN_MS.compareAndSet(prev, now)) return;
+
+        final String msg;
+        if (st.lowRam && st.thermalThrottling) {
+            String free = st.availMemBytes > 0L ? InstanceStore.formatBytes(st.availMemBytes) : "?";
+            msg = I18n.t(S.rel_warn_low_ram_and_thermal, free);
+        } else if (st.lowRam) {
+            String free = st.availMemBytes > 0L ? InstanceStore.formatBytes(st.availMemBytes) : "?";
+            msg = I18n.t(S.rel_warn_low_ram, free);
+        } else {
+            msg = I18n.t(S.rel_warn_thermal_throttling);
+        }
+        MAIN.post(() -> {
+            try {
+                Toast.makeText(c, msg, Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {}
+        });
     }
 
     static int readPhantomMonitorSetting(Context ctx) {

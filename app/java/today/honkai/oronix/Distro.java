@@ -1817,6 +1817,7 @@ final class Distro {
     /* ======================== RELIABILITY & GC ======================== */
 
     static final String KEY_BATTERY_HINT_DISMISSED = "battery_hint_dismissed";
+    static final String KEY_KEEP_CPU_AWAKE = "keep_cpu_awake";
 
     private static final AtomicInteger NIX_LOCK_DEPTH = new AtomicInteger();
     static volatile long cachedSharedNixSizeBytes = -1L;
@@ -1903,6 +1904,16 @@ final class Distro {
 
     static void setBatteryHintDismissed(Context ctx, boolean v) {
         prefs(ctx).edit().putBoolean(KEY_BATTERY_HINT_DISMISSED, v).apply();
+    }
+
+    static boolean isKeepCpuAwakeEnabled(Context ctx) {
+        return ctx != null && prefs(ctx).getBoolean(KEY_KEEP_CPU_AWAKE, false);
+    }
+
+    static void setKeepCpuAwakeEnabled(Context ctx, boolean enabled) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putBoolean(KEY_KEEP_CPU_AWAKE, enabled).apply();
+        LinuxService.syncWakeLockState();
     }
 
     static boolean isIgnoringBatteryOptimizations(Context ctx) {

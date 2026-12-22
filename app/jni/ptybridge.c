@@ -98,9 +98,40 @@ static void read_xwayland_display(char out[16], char *binds[MAX_BINDS], int nbin
     out[n] = '\0';
 }
 
+static void read_vk_icd(char out[1024], const char *rootfs) {
+    out[0] = '\0';
+    if (!rootfs || rootfs[0] != '/') return;
+    char path[PATH_MAX];
+    int plen = snprintf(path, sizeof(path), "%s/etc/oronix/vk-icd", rootfs);
+    if (plen <= 0 || (size_t)plen >= sizeof(path)) return;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return;
+    }
+    char buf[1025];
+    ssize_t n;
+    do {
+        n = read(fd, buf, sizeof(buf));
+    } while (n < 0 && errno == EINTR);
+    close(fd);
+    if (n <= 0 || n >= (ssize_t)sizeof(buf)) return;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+    if (n <= 0 || n >= 1024 || buf[0] != '/') return;
+    for (ssize_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)buf[i];
+        if (c <= 0x20 || c >= 0x7f) return;
+    }
+    memcpy(out, buf, (size_t)n);
+    out[n] = '\0';
+}
+
 static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
                        const char *cmd, char *binds[MAX_BINDS], int nbinds, int fake_root,
-                       const char *user, const char *pulse_server, int has_bus, const char *xdisplay) {
+                       const char *user, const char *pulse_server, int has_bus, const char *xdisplay,
+                       const char *vk_icd) {
     int maxfd = (int)sysconf(_SC_OPEN_MAX);
     if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
     for (int fd = 3; fd < maxfd; fd++) close(fd);
@@ -132,6 +163,13 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
         setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 0);
     } else {
         unsetenv("DISPLAY");
+    }
+    if (vk_icd && vk_icd[0] != '\0') {
+        setenv("VK_DRIVER_FILES", vk_icd, 1);
+        setenv("VK_ICD_FILENAMES", vk_icd, 1);
+    } else {
+        unsetenv("VK_DRIVER_FILES");
+        unsetenv("VK_ICD_FILENAMES");
     }
 
     char *argv[1 + 1 + 2 + MAX_BINDS * 2 + 5 + 1];
@@ -211,6 +249,8 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
     int has_bus = has_session_bus(binds, nbinds);
     char xdisplay[16];
     read_xwayland_display(xdisplay, binds, nbinds);
+    char vk_icd[1024];
+    read_vk_icd(vk_icd, rootfs);
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -223,7 +263,7 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
         dup2(slave, 1);
         dup2(slave, 2);
         if (slave > 2) close(slave);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user, pulse_srv, has_bus, xdisplay);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user, pulse_srv, has_bus, xdisplay, vk_icd);
     }
 
     free_binds(binds, nbinds);
@@ -275,6 +315,8 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
     int has_bus = has_session_bus(binds, nbinds);
     char xdisplay[16];
     read_xwayland_display(xdisplay, binds, nbinds);
+    char vk_icd[1024];
+    read_vk_icd(vk_icd, rootfs);
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -288,7 +330,7 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
         dup2(pfd[1], 1);
         dup2(pfd[1], 2);
         if (pfd[1] > 2) close(pfd[1]);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user, pulse_srv, has_bus, xdisplay);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user, pulse_srv, has_bus, xdisplay, vk_icd);
     }
 
     close(pfd[1]);

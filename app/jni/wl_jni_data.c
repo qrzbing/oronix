@@ -23,6 +23,7 @@ Java_today_honkai_oronix_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclas
     free(g_host_clip);
     g_host_clip = cp;
     g_host_clip_len = len;
+    clear_host_clip_files();
     g_sel.gen = next_serial();
     g_host_clip_gen = g_sel.gen;
     if (len > 0) {
@@ -35,6 +36,117 @@ Java_today_honkai_oronix_WaylandServer_nativeSetHostClipboard(JNIEnv *env, jclas
     }
     broadcast_selection_to_focused();
     pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetClipboardDir(JNIEnv *env, jclass cls, jstring jDir) {
+    (void)cls;
+    char dir[256];
+    dir[0] = '\0';
+    if (jDir) {
+        const char *s = (*env)->GetStringUTFChars(env, jDir, NULL);
+        if (s) {
+            size_t slen = strlen(s);
+            if (slen > 0 && slen < sizeof(dir)) {
+                memcpy(dir, s, slen + 1);
+            }
+            (*env)->ReleaseStringUTFChars(env, jDir, s);
+        }
+    }
+    size_t n = strlen(dir);
+    while (n > 1 && dir[n - 1] == '/') dir[--n] = '\0';
+    pthread_mutex_lock(&g_lock);
+    memcpy(g_clip_dir, dir, sizeof(g_clip_dir));
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jint JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSelectionGen(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_lock);
+    jint gen = (jint)g_sel.gen;
+    pthread_mutex_unlock(&g_lock);
+    return gen;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetHostClipboardRich(
+    JNIEnv *env, jclass cls, jint expectedGen, jbyteArray jUtf8,
+    jobjectArray jMimes, jobjectArray jFilePaths) {
+    (void)cls;
+    uint8_t *cp = NULL;
+    size_t len = 0;
+    if (jUtf8) {
+        jsize n = (*env)->GetArrayLength(env, jUtf8);
+        if (n > 0) {
+            len = (size_t)n > MAX_CLIP_BYTES ? MAX_CLIP_BYTES : (size_t)n;
+            cp = malloc(len);
+            if (!cp) return JNI_FALSE;
+            (*env)->GetByteArrayRegion(env, jUtf8, 0, (jsize)len, (jbyte *)cp);
+        }
+    }
+
+    struct wl_host_clip_file files[MAX_HOST_CLIP_FILES];
+    memset(files, 0, sizeof(files));
+    int nfiles = 0;
+    if (jMimes && jFilePaths) {
+        jsize nm = (*env)->GetArrayLength(env, jMimes);
+        jsize np = (*env)->GetArrayLength(env, jFilePaths);
+        jsize count = nm < np ? nm : np;
+        for (jsize i = 0; i < count && nfiles < MAX_HOST_CLIP_FILES; i++) {
+            jstring jm = (jstring)(*env)->GetObjectArrayElement(env, jMimes, i);
+            jstring jp = (jstring)(*env)->GetObjectArrayElement(env, jFilePaths, i);
+            if (jm && jp) {
+                const char *ms = (*env)->GetStringUTFChars(env, jm, NULL);
+                const char *ps = (*env)->GetStringUTFChars(env, jp, NULL);
+                if (ms && ms[0] && ps && ps[0] &&
+                    strlen(ms) < MAX_MIME_LEN && strlen(ps) < sizeof(files[0].path)) {
+                    int dup = 0;
+                    for (int k = 0; k < nfiles; k++) {
+                        if (strcmp(files[k].mime, ms) == 0) { dup = 1; break; }
+                    }
+                    if (!dup) {
+                        snprintf(files[nfiles].mime, MAX_MIME_LEN, "%s", ms);
+                        snprintf(files[nfiles].path, sizeof(files[nfiles].path), "%s", ps);
+                        nfiles++;
+                    }
+                }
+                if (ms) (*env)->ReleaseStringUTFChars(env, jm, ms);
+                if (ps) (*env)->ReleaseStringUTFChars(env, jp, ps);
+            }
+            if (jm) (*env)->DeleteLocalRef(env, jm);
+            if (jp) (*env)->DeleteLocalRef(env, jp);
+        }
+    }
+
+    pthread_mutex_lock(&g_lock);
+    if (!g_running || (expectedGen != 0 && (uint32_t)expectedGen != g_sel.gen)) {
+        pthread_mutex_unlock(&g_lock);
+        free(cp);
+        return JNI_FALSE;
+    }
+    cancel_client_selection_source();
+    clip_read_abort();
+    free(g_host_clip);
+    g_host_clip = cp;
+    g_host_clip_len = len;
+    clear_host_clip_files();
+    for (int i = 0; i < nfiles; i++) {
+        g_host_clip_files[i] = files[i];
+    }
+    g_nhost_clip_files = nfiles;
+    g_sel.gen = next_serial();
+    g_host_clip_gen = g_sel.gen;
+    if (nfiles > 0 || len > 0) {
+        g_sel.kind = 2;
+        populate_host_sel_mimes();
+    } else {
+        g_sel.kind = 0;
+        g_sel.nmimes = 0;
+    }
+    broadcast_selection_to_focused();
+    pthread_mutex_unlock(&g_lock);
+    return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL

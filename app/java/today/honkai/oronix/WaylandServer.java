@@ -266,6 +266,7 @@ final class WaylandServer {
             boolean wantHud;
             synchronized (HUD_LOCK) { wantHud = hudActiveCount > 0; }
             if (wantHud) nativeSetHudEnabled(true);
+            WaylandClipboardBridge.onServerStarted(appCtx);
             WaylandClipboardBridge.registerListener();
         }
         return started;
@@ -490,6 +491,19 @@ final class WaylandServer {
         nativeSetHostClipboard(utf8);
     }
 
+    static void setClipboardDirNative(String dir) {
+        if (started) nativeSetClipboardDir(dir);
+    }
+
+    static int selectionGen() {
+        return started ? nativeSelectionGen() : 0;
+    }
+
+    static boolean setHostClipboardRichNative(int expectedGen, byte[] utf8,
+                                              String[] mimes, String[] filePaths) {
+        return started && nativeSetHostClipboardRich(expectedGen, utf8, mimes, filePaths);
+    }
+
     static void syncClipboardFromAndroid(Context ctx) {
         WaylandClipboardBridge.syncClipboardFromAndroid(ctx);
     }
@@ -578,6 +592,10 @@ final class WaylandServer {
         WaylandClipboardBridge.onGuestClipboard(utf8);
     }
 
+    static void onGuestClipboardFile(int gen, String path, String mime) {
+        WaylandClipboardBridge.onGuestClipboardFile(gen, path, mime);
+    }
+
     static void onImeState(int winId, int state, int hint, int purpose, int curLogW, int curLogH) {
         WaylandWindowRegistry.onImeState(winId, state, hint, purpose, curLogW, curLogH);
     }
@@ -631,6 +649,10 @@ final class WaylandServer {
     private static native void nativeKey(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked);
     private static native void nativeSetVirtualModifiers(int winId, int virtMask);
     private static native void nativeSetHostClipboard(byte[] utf8);
+    private static native void nativeSetClipboardDir(String dir);
+    private static native int nativeSelectionGen();
+    private static native boolean nativeSetHostClipboardRich(int expectedGen, byte[] utf8,
+                                                             String[] mimes, String[] filePaths);
     private static native void nativeImeUpdate(int winId, int delBefore, int delAfter,
                                                byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor);
     private static native int nativeClientPid(int winId);

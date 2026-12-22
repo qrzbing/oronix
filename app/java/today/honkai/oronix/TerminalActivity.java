@@ -437,6 +437,7 @@ public final class TerminalActivity extends Activity {
     }
 
     private void startDedicatedScript(Instance inst, String script) {
+        ReliabilityMonitor.maybeWarnHeavyWorkload(this);
         LinuxService.ensureInstanceRunning(this, inst.id, ok -> {
             if (isFinishing() || isDestroyed()) return;
             if (!ok && !LinuxService.isRunning(inst.id)) {

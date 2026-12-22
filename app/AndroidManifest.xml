@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="com.oplus.ipemanager.permission.receiver.DOUBLE_CLICK" />
 
     <application
@@ -147,5 +148,22 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs user-initiated local Linux container sessions, Wayland compositor, and audio/portal bridges" />
         </service>
+
+        <provider
+            android:name=".OronixDocumentsProvider"
+            android:authorities="today.honkai.oronix.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+        <provider
+            android:name=".OronixClipProvider"
+            android:authorities="today.honkai.oronix.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -14,20 +14,155 @@ int is_host_text_mime(const char *m) {
     return 0;
 }
 
-static const char *pick_best_text_mime(const char mimes[MAX_MIMES][MAX_MIME_LEN], int n) {
-    for (size_t p = 0; p < 3; p++) {
-        for (int i = 0; i < n; i++) {
-            if (strcmp(mimes[i], HOST_CLIP_MIMES[p]) == 0) return mimes[i];
+const char *find_host_clip_file(const char *mime) {
+    if (!mime || !mime[0]) return NULL;
+    for (int i = 0; i < g_nhost_clip_files; i++) {
+        if (strcmp(g_host_clip_files[i].mime, mime) == 0 && g_host_clip_files[i].path[0]) {
+            return g_host_clip_files[i].path;
         }
     }
     return NULL;
 }
 
+void clear_host_clip_files(void) {
+    memset(g_host_clip_files, 0, sizeof(g_host_clip_files));
+    g_nhost_clip_files = 0;
+}
+
+int populate_host_sel_mimes(void) {
+    int n = 0;
+    for (int i = 0; i < g_nhost_clip_files && n < MAX_CLIP_MIMES; i++) {
+        if (g_host_clip_files[i].mime[0] && g_host_clip_files[i].path[0]) {
+            snprintf(g_sel.mimes[n++], MAX_MIME_LEN, "%s", g_host_clip_files[i].mime);
+        }
+    }
+    if (g_host_clip && g_host_clip_len > 0) {
+        int nt = (int)(sizeof(HOST_CLIP_MIMES) / sizeof(HOST_CLIP_MIMES[0]));
+        for (int i = 0; i < nt && n < MAX_CLIP_MIMES; i++) {
+            int dup = 0;
+            for (int k = 0; k < n; k++) {
+                if (strcmp(g_sel.mimes[k], HOST_CLIP_MIMES[i]) == 0) { dup = 1; break; }
+            }
+            if (!dup) snprintf(g_sel.mimes[n++], MAX_MIME_LEN, "%s", HOST_CLIP_MIMES[i]);
+        }
+    }
+    g_sel.nmimes = n;
+    return n;
+}
+
+static int ascii_ieq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb) return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+/* Matches ClipboardLogic.selectGuestSyncTarget priority exactly:
+ * returns 0=none, 1=plain text, 2=raster image. */
+static int pick_best_sync_mime(const char mimes[MAX_CLIP_MIMES][MAX_MIME_LEN], int n,
+                               const char **out_raw, const char **out_canon, const char **out_ext) {
+    int best_text_rank = 100;
+    const char *best_text_raw = NULL;
+    int best_img_rank = 100;
+    const char *best_img_raw = NULL;
+    const char *best_img_canon = NULL;
+    const char *best_img_ext = NULL;
+
+    for (int i = 0; i < n; i++) {
+        const char *m = mimes[i];
+        if (!m[0]) continue;
+
+        int tr = -1;
+        if (ascii_ieq(m, "text/plain;charset=utf-8") || ascii_ieq(m, "text/plain; charset=utf-8")) tr = 0;
+        else if (strcmp(m, "UTF8_STRING") == 0) tr = 1;
+        else if (ascii_ieq(m, "text/plain")) tr = 2;
+        if (tr >= 0) {
+            if (tr < best_text_rank) {
+                best_text_rank = tr;
+                best_text_raw = m;
+            }
+            continue;
+        }
+
+        int ir = -1;
+        const char *canon = NULL;
+        const char *ext = NULL;
+        if (ascii_ieq(m, "image/png")) { ir = 0; canon = "image/png"; ext = "png"; }
+        else if (ascii_ieq(m, "image/jpeg")) { ir = 1; canon = "image/jpeg"; ext = "jpg"; }
+        else if (ascii_ieq(m, "image/jpg")) { ir = 2; canon = "image/jpeg"; ext = "jpg"; }
+        else if (ascii_ieq(m, "image/webp")) { ir = 3; canon = "image/webp"; ext = "webp"; }
+        else if (ascii_ieq(m, "image/gif")) { ir = 4; canon = "image/gif"; ext = "gif"; }
+        else if (ascii_ieq(m, "image/bmp")) { ir = 5; canon = "image/bmp"; ext = "bmp"; }
+        else if (ascii_ieq(m, "image/x-bmp")) { ir = 6; canon = "image/bmp"; ext = "bmp"; }
+        else if (ascii_ieq(m, "image/x-ms-bmp")) { ir = 7; canon = "image/bmp"; ext = "bmp"; }
+        if (ir >= 0 && ir < best_img_rank) {
+            best_img_rank = ir;
+            best_img_raw = m;
+            best_img_canon = canon;
+            best_img_ext = ext;
+        }
+    }
+
+    if (best_text_raw) {
+        if (out_raw) *out_raw = best_text_raw;
+        if (out_canon) *out_canon = "text/plain";
+        if (out_ext) *out_ext = NULL;
+        return 1;
+    }
+    if (best_img_raw) {
+        if (out_raw) *out_raw = best_img_raw;
+        if (out_canon) *out_canon = best_img_canon;
+        if (out_ext) *out_ext = best_img_ext;
+        return 2;
+    }
+    return 0;
+}
+
+static void fill_random_hex32(char out[33]) {
+    static const char hex[] = "0123456789abcdef";
+    static uint64_t fallback_seq = 1;
+    uint8_t rnd[16];
+    size_t got = 0;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        while (got < sizeof(rnd)) {
+            ssize_t r = read(fd, rnd + got, sizeof(rnd) - got);
+            if (r > 0) { got += (size_t)r; continue; }
+            if (r < 0 && errno == EINTR) continue;
+            break;
+        }
+        close(fd);
+    }
+    if (got < sizeof(rnd)) {
+        uint64_t t = now_us();
+        uint64_t c = ((uint64_t)(uint32_t)getpid() << 32) ^ (++fallback_seq * 0x9e3779b97f4a7c15ULL);
+        uint64_t a = t ^ (c * 0xbf58476d1ce4e5b9ULL);
+        uint64_t b = (t * 0x94d049bb133111ebULL) ^ c;
+        memcpy(rnd, &a, 8);
+        memcpy(rnd + 8, &b, 8);
+    }
+    for (int i = 0; i < 16; i++) {
+        out[i * 2] = hex[rnd[i] >> 4];
+        out[i * 2 + 1] = hex[rnd[i] & 0x0f];
+    }
+    out[32] = '\0';
+}
+
 void clip_read_abort(void) {
     if (g_clip_read.fd >= 0) { close(g_clip_read.fd); g_clip_read.fd = -1; }
+    if (g_clip_read.out_fd >= 0) { close(g_clip_read.out_fd); g_clip_read.out_fd = -1; }
+    if (g_clip_read.is_file && g_clip_read.tmp_path[0]) {
+        unlink(g_clip_read.tmp_path);
+    }
     free(g_clip_read.buf);
     memset(&g_clip_read, 0, sizeof(g_clip_read));
     g_clip_read.fd = -1;
+    g_clip_read.out_fd = -1;
 }
 
 int cancel_data_src(struct wl_client *c, uint32_t src_id) {
@@ -99,22 +234,68 @@ void broadcast_selection_to_focused(void) {
 
 void maybe_start_clip_sync(void) {
     if (g_sel.kind != 1 || g_sel.sync_started) return;
-    const char *mime = pick_best_text_mime(g_sel.mimes, g_sel.nmimes);
-    if (!mime) return;
+    const char *raw_mime = NULL;
+    const char *canon_mime = NULL;
+    const char *ext = NULL;
+    int kind = pick_best_sync_mime(g_sel.mimes, g_sel.nmimes, &raw_mime, &canon_mime, &ext);
+    if (kind == 0 || !raw_mime) return;
+    if (kind == 2 && (!g_clip_dir[0] || !ext)) return;
     struct wl_client *sc = &g_clients[g_sel.src_cidx];
     if (!sc->in_use || sc->dead) return;
     struct wl_obj *so = obj_get(sc, g_sel.src_id);
     if (!so || so->type != OBJ_DATA_SRC) return;
+
+    int out_fd = -1;
+    char tmp_path[256];
+    char final_path[256];
+    tmp_path[0] = '\0';
+    final_path[0] = '\0';
+
+    if (kind == 2) {
+        static uint32_t tmp_seq = 1;
+        if (strlen(g_clip_dir) > sizeof(tmp_path) - 48) return;
+        char hex32[33];
+        fill_random_hex32(hex32);
+        int tn = snprintf(tmp_path, sizeof(tmp_path), "%s/.g-%u-%u.tmp",
+                          g_clip_dir, g_sel.gen, tmp_seq++);
+        int fn = snprintf(final_path, sizeof(final_path), "%s/g-%s.%s",
+                          g_clip_dir, hex32, ext);
+        if (tn < 0 || (size_t)tn >= sizeof(tmp_path) ||
+            fn < 0 || (size_t)fn >= sizeof(final_path)) {
+            return;
+        }
+        out_fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (out_fd < 0) return;
+    }
+
     int pfd[2];
-    if (pipe2(pfd, O_NONBLOCK | O_CLOEXEC) != 0) return;
+    if (pipe2(pfd, O_CLOEXEC) != 0) {
+        if (out_fd >= 0) { close(out_fd); unlink(tmp_path); }
+        return;
+    }
+    int rfl = fcntl(pfd[0], F_GETFL, 0);
+    if (rfl >= 0) (void)fcntl(pfd[0], F_SETFL, rfl | O_NONBLOCK);
+
     clip_read_abort();
+    uint64_t now = clip_now_ms();
     g_clip_read.fd = pfd[0];
+    g_clip_read.is_file = (kind == 2) ? 1 : 0;
+    g_clip_read.out_fd = out_fd;
     g_clip_read.gen = g_sel.gen;
+    g_clip_read.aborted = 0;
+    g_clip_read.start_ms = now;
+    g_clip_read.last_rx_ms = now;
+    if (kind == 2) {
+        snprintf(g_clip_read.mime, sizeof(g_clip_read.mime), "%s", canon_mime);
+        memcpy(g_clip_read.tmp_path, tmp_path, sizeof(g_clip_read.tmp_path));
+        memcpy(g_clip_read.final_path, final_path, sizeof(g_clip_read.final_path));
+    }
     g_sel.sync_started = 1;
     struct msg_buf m = {.n = 0};
-    mb_str(&m, mime);
-    wl_send_raw(sc, g_sel.src_id, so->aux ? 0 : 1, m.b, m.n, pfd[1]); /* send */
+    mb_str(&m, raw_mime);
+    wl_send_raw(sc, g_sel.src_id, so->aux >= 1 ? 0 : 1, m.b, m.n, pfd[1]); /* send */
     close(pfd[1]);
+    flush_or_wake(sc);
 }
 
 void clip_write_close(struct clip_write *cw) {
@@ -348,15 +529,16 @@ void dnd_reset_all(void) {
 void on_data_source_gone(int cidx, uint32_t src_id) {
     if (g_sel.kind != 1 || g_sel.src_cidx != cidx) return;
     if (src_id != 0 && g_sel.src_id != src_id) return;
-    /* Keep copied UTF-8 alive as host selection if already synced, matching Android clipboard persistence */
-    if (g_host_clip && g_host_clip_len > 0 && g_host_clip_gen == g_sel.gen) {
+    /* Keep copied UTF-8 / image alive as host selection if already synced */
+    if (g_host_clip_gen == g_sel.gen &&
+        ((g_host_clip && g_host_clip_len > 0) || g_nhost_clip_files > 0)) {
         g_sel.kind = 2;
-        g_sel.gen++;
-        g_sel.nmimes = (int)(sizeof(HOST_CLIP_MIMES) / sizeof(HOST_CLIP_MIMES[0]));
-        for (int i = 0; i < g_sel.nmimes; i++) snprintf(g_sel.mimes[i], MAX_MIME_LEN, "%s", HOST_CLIP_MIMES[i]);
+        g_sel.gen = next_serial();
+        g_host_clip_gen = g_sel.gen;
+        populate_host_sel_mimes();
     } else {
         g_sel.kind = 0;
-        g_sel.gen++;
+        g_sel.gen = next_serial();
         g_sel.nmimes = 0;
     }
     broadcast_selection_to_focused();

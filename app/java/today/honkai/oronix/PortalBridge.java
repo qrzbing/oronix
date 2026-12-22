@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -53,12 +54,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Per-instance on-demand dbus-daemon launcher and minimal xdg-desktop-portal bridge.
  *
  * Owns org.freedesktop.portal.Desktop (/org/freedesktop/portal/desktop) and serves:
- * - org.freedesktop.portal.OpenURI (v1): OpenURI (http/https/mailto/tel), SchemeSupported
+ * - org.freedesktop.portal.OpenURI (v1): OpenURI (http/https/mailto/tel + local file:// in instance home), SchemeSupported
  * - org.freedesktop.portal.FileChooser (v3): OpenFile (single/multi/directory), SaveFile
  * - org.freedesktop.portal.Settings (v2): Read, ReadOne, ReadAll, SettingChanged (color-scheme)
  *
- * shortcut: OpenURI handles URI schemes only (no OpenFile/OpenDirectory Unix FD passing);
- * negotiate D-Bus UNIX_FD + FileProvider if opening local files in Android apps is needed.
+ * shortcut: OpenURI handles URI schemes only (including local file:// inside instance home via
+ * OronixDocumentsProvider, no OpenFile/OpenDirectory Unix FD passing); negotiate D-Bus UNIX_FD
+ * passing if apps require FD-based OpenFile/OpenDirectory.
  * shortcut: SAF-staged OpenFile copies are one-way read snapshots, SaveFile syncs on
  * CLOSE_WRITE/MOVED_TO (not live FUSE), and directory=true requires a readable host bind
  * (e.g. MANAGE_EXTERNAL_STORAGE + /mnt/sdcard); replace with a FUSE document portal if needed.
@@ -103,6 +105,10 @@ final class PortalBridge {
     private static final String XDG_OPEN_SCRIPT =
         "#!/bin/sh\n"
         + "u=\"${1:-}\"\n"
+        + "if [ -n \"${_ORONIX_XDG_OPEN_ACTIVE:-}\" ]; then\n"
+        + "  echo \"xdg-open: unsupported or unavailable: $u\" >&2\n"
+        + "  exit 3\n"
+        + "fi\n"
         + "if [ -n \"${DBUS_SESSION_BUS_ADDRESS:-}\" ]; then\n"
         + "  case \"$u\" in\n"
         + "    http://*|https://*|mailto:*|tel:*)\n"
@@ -115,8 +121,47 @@ final class PortalBridge {
         + "          /org/freedesktop/portal/desktop org.freedesktop.portal.OpenURI.OpenURI \\\n"
         + "          string:\"\" \"string:$u\" dict:string:variant: >/dev/null\n"
         + "      fi ;;\n"
+        + "    file://*)\n"
+        + "      if command -v gdbus >/dev/null 2>&1; then\n"
+        + "        gdbus call --session --dest org.freedesktop.portal.Desktop \\\n"
+        + "          --object-path /org/freedesktop/portal/desktop \\\n"
+        + "          --method org.freedesktop.portal.OpenURI.OpenURI \"\" \"$u\" \"{}\" >/dev/null 2>&1 && exit 0\n"
+        + "      elif command -v dbus-send >/dev/null 2>&1; then\n"
+        + "        dbus-send --session --print-reply --dest=org.freedesktop.portal.Desktop \\\n"
+        + "          /org/freedesktop/portal/desktop org.freedesktop.portal.OpenURI.OpenURI \\\n"
+        + "          string:\"\" \"string:$u\" dict:string:variant: >/dev/null 2>&1 && exit 0\n"
+        + "      fi ;;\n"
+        + "    *)\n"
+        + "      if [ -n \"$u\" ] && { [ -e \"$u\" ] || [ -L \"$u\" ]; }; then\n"
+        + "        case \"$u\" in\n"
+        + "          /*) _p=\"$u\" ;;\n"
+        + "          *) _p=\"$(pwd)/$u\" ;;\n"
+        + "        esac\n"
+        + "        _enc=\"$({ printf '%s' \"$_p\" | od -An -v -tx1 | tr -s ' \\n\\t' '%'; echo; } | sed 's/^%//; s/%$//; s/^/%/; s/%2[fF]/\\//g')\"\n"
+        + "        if [ -n \"$_enc\" ]; then\n"
+        + "          _fu=\"file://$_enc\"\n"
+        + "          if command -v gdbus >/dev/null 2>&1; then\n"
+        + "            gdbus call --session --dest org.freedesktop.portal.Desktop \\\n"
+        + "              --object-path /org/freedesktop/portal/desktop \\\n"
+        + "              --method org.freedesktop.portal.OpenURI.OpenURI \"\" \"$_fu\" \"{}\" >/dev/null 2>&1 && exit 0\n"
+        + "          elif command -v dbus-send >/dev/null 2>&1; then\n"
+        + "            dbus-send --session --print-reply --dest=org.freedesktop.portal.Desktop \\\n"
+        + "              /org/freedesktop/portal/desktop org.freedesktop.portal.OpenURI.OpenURI \\\n"
+        + "              string:\"\" \"string:$_fu\" dict:string:variant: >/dev/null 2>&1 && exit 0\n"
+        + "          fi\n"
+        + "        fi\n"
+        + "      fi ;;\n"
         + "  esac\n"
         + "fi\n"
+        + "export _ORONIX_XDG_OPEN_ACTIVE=1\n"
+        + "case \"${BROWSER:-}\" in /run/user/0/bin/xdg-open) unset BROWSER ;; esac\n"
+        + "_np=\"\"; _op=\"${PATH:-}\"\n"
+        + "while [ -n \"$_op\" ]; do\n"
+        + "  _seg=\"${_op%%:*}\"\n"
+        + "  if [ \"$_seg\" = \"$_op\" ]; then _op=\"\"; else _op=\"${_op#*:}\"; fi\n"
+        + "  if [ -n \"$_seg\" ] && [ \"$_seg\" != \"/run/user/0/bin\" ]; then _np=\"${_np:+$_np:}$_seg\"; fi\n"
+        + "done\n"
+        + "[ -n \"$_np\" ] && export PATH=\"$_np\"\n"
         + "for _xo in /usr/bin/xdg-open /root/.nix-profile/bin/xdg-open " + Distro.RUNTIME_STATE + "/bin/xdg-open; do\n"
         + "  if [ -x \"$_xo\" ]; then exec \"$_xo\" \"$@\"; fi\n"
         + "done\n"
@@ -814,9 +859,25 @@ final class PortalBridge {
                     sendError(m, "org.freedesktop.DBus.Error.InvalidArgs", "Unsupported URI scheme");
                     return;
                 }
+                boolean ask = optBool(opts, "ask");
+                if (uri.regionMatches(true, 0, "file:", 0, 5)) {
+                    String guestPath = DocumentsLogic.parseFileUriPath(uri);
+                    Instance inst = guestPath != null ? InstanceStore.find(ctx, instanceId) : null;
+                    OronixDocumentsProvider.ResolvedDoc doc = (inst != null)
+                        ? OronixDocumentsProvider.resolveGuestFileToDocUri(ctx, inst, guestPath)
+                        : null;
+                    if (doc == null) {
+                        sendError(m, "org.freedesktop.DBus.Error.AccessDenied", "Local file access denied");
+                        return;
+                    }
+                    String handle = DbusCodec.makeRequestHandle(m.sender, optString(opts, "handle_token"),
+                        reqSeq.getAndIncrement());
+                    sendReplyObjectPath(m, handle);
+                    dispatchOpenLocalFile(handle, m.sender, doc, ask);
+                    return;
+                }
                 String handle = DbusCodec.makeRequestHandle(m.sender, optString(opts, "handle_token"),
                     reqSeq.getAndIncrement());
-                boolean ask = optBool(opts, "ask");
                 sendReplyObjectPath(m, handle);
                 dispatchOpenUri(handle, m.sender, uri, ask);
             } else if ("SchemeSupported".equals(member)) {
@@ -830,6 +891,66 @@ final class PortalBridge {
             } else {
                 sendError(m, "org.freedesktop.DBus.Error.UnknownMethod", member);
             }
+        }
+
+        private void dispatchOpenLocalFile(String handle, String sender,
+                                           OronixDocumentsProvider.ResolvedDoc doc, boolean ask) {
+            MAIN.post(() -> {
+                Intent target = new Intent(Intent.ACTION_VIEW);
+                target.setDataAndType(doc.uri, doc.mimeType);
+                target.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                target.setClipData(ClipData.newRawUri(null, doc.uri));
+
+                Intent launch;
+                if (ask) {
+                    launch = Intent.createChooser(target, I18n.t(S.portal_open_with));
+                    launch.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    launch.setClipData(ClipData.newRawUri(null, doc.uri));
+                } else {
+                    launch = target;
+                }
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+                Activity fg = WaylandServer.foregroundActivity();
+                if (fg != null && !fg.isFinishing()) {
+                    try {
+                        fg.startActivity(launch);
+                        AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
+                            "OpenURI (file): " + doc.displayName + " (" + doc.mimeType + ")");
+                        sendResponseAsync(handle, sender, 0, null);
+                        return;
+                    } catch (ActivityNotFoundException e) {
+                        if (!ask) {
+                            try {
+                                Intent chooser = Intent.createChooser(target, I18n.t(S.portal_open_with));
+                                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                chooser.setClipData(ClipData.newRawUri(null, doc.uri));
+                                fg.startActivity(chooser);
+                                AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
+                                    "OpenURI (file chooser): " + doc.displayName + " (" + doc.mimeType + ")");
+                                sendResponseAsync(handle, sender, 0, null);
+                                return;
+                            } catch (Throwable t2) {
+                                Log.w(TAG, "OpenURI file chooser failed for " + doc.displayName + ": " + t2.getMessage());
+                                sendResponseAsync(handle, sender, 2, null);
+                                return;
+                            }
+                        }
+                        Log.w(TAG, "OpenURI file failed for " + doc.displayName + ": " + e.getMessage());
+                        sendResponseAsync(handle, sender, 2, null);
+                        return;
+                    } catch (Throwable t) {
+                        Log.w(TAG, "OpenURI file failed for " + doc.displayName + ": " + t.getMessage());
+                        sendResponseAsync(handle, sender, 2, null);
+                        return;
+                    }
+                }
+                int nid = NOTIF_BASE + (NOTIF_SEQ.getAndIncrement() & 0x1ff);
+                postPortalNotif(nid, I18n.t(S.portal_open_file), doc.displayName, launch);
+                AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
+                    "Background OpenURI (file notification sent): " + doc.displayName);
+                sendResponseAsync(handle, sender, 0, null);
+            });
         }
 
         private void dispatchOpenUri(String handle, String sender, String uri, boolean ask) {
@@ -1095,7 +1216,25 @@ final class PortalBridge {
         }
 
         private String resolveDirectGuestPath(Uri uri, boolean directory, boolean needWrite) {
-            if (!"com.android.externalstorage.documents".equals(uri.getAuthority())) return null;
+            String auth = uri.getAuthority();
+            if (OronixDocumentsProvider.AUTHORITY.equals(auth)) {
+                try {
+                    String docId = directory ? DocumentsContract.getTreeDocumentId(uri)
+                        : DocumentsContract.getDocumentId(uri);
+                    DocumentsLogic.ParsedDocId parsed = DocumentsLogic.parseDocId(docId);
+                    if (parsed == null || !instanceId.equals(parsed.instanceId)) return null;
+                    Instance inst = InstanceStore.find(ctx, instanceId);
+                    if (inst == null) return null;
+                    File verified = OronixDocumentsProvider.resolveVerifiedHostFile(
+                        inst, parsed, directory, needWrite);
+                    if (verified == null) return null;
+                    String home = inst.effectiveHome();
+                    return parsed.relPath.isEmpty() ? home : (home + "/" + parsed.relPath);
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+            if (!"com.android.externalstorage.documents".equals(auth)) return null;
             try {
                 String docId = directory ? DocumentsContract.getTreeDocumentId(uri)
                     : DocumentsContract.getDocumentId(uri);

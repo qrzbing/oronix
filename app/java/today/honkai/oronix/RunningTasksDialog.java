@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.system.Os;
 import android.system.OsConstants;
@@ -22,6 +24,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
@@ -114,15 +117,66 @@ final class RunningTasksDialog {
         final String filter = (instIdFilter != null && !instIdFilter.isEmpty()) ? instIdFilter : null;
         final UiKit.Palette p = new UiKit.Palette(UiKit.isDark(act));
 
-        ScrollView scroll = UiKit.cappedScrollView(act, 0.62f);
+        LinearLayout bodyRoot = new LinearLayout(act);
+        bodyRoot.setOrientation(LinearLayout.VERTICAL);
+
+        /* Compact rounded Compute Health & WakeLock header card */
+        LinearLayout healthCard = new LinearLayout(act);
+        healthCard.setOrientation(LinearLayout.VERTICAL);
+        healthCard.setBackground(UiKit.roundRectStroke(act, p.bg, p.stroke, 1f, 14f));
+        healthCard.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 9), UiKit.dp(act, 12), UiKit.dp(act, 9));
+
+        LinearLayout healthRow = new LinearLayout(act);
+        healthRow.setOrientation(LinearLayout.HORIZONTAL);
+        healthRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView healthMetricsTv = UiKit.text(act, "", 12.5f, p.textSecondary, UiKit.SANS_MED);
+        UiKit.ellipsizeSingle(healthMetricsTv);
+        LinearLayout.LayoutParams hmlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        hmlp.setMarginEnd(UiKit.dp(act, 8));
+        healthRow.addView(healthMetricsTv, hmlp);
+        FrameLayout healthPillHost = new FrameLayout(act);
+        healthRow.addView(healthPillHost, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        healthCard.addView(healthRow);
+
+        View healthDiv = new View(act);
+        healthDiv.setBackgroundColor(p.divider);
+        LinearLayout.LayoutParams hdlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiKit.dp(act, 0.7f)));
+        hdlp.topMargin = UiKit.dp(act, 7);
+        hdlp.bottomMargin = UiKit.dp(act, 6);
+        healthCard.addView(healthDiv, hdlp);
+
+        LinearLayout wakeRow = new LinearLayout(act);
+        wakeRow.setOrientation(LinearLayout.HORIZONTAL);
+        wakeRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout wakeTexts = new LinearLayout(act);
+        wakeTexts.setOrientation(LinearLayout.VERTICAL);
+        wakeTexts.addView(UiKit.text(act, I18n.t(S.rel_wakelock_title), 13.5f, p.textPrimary, UiKit.SANS_MED));
+        TextView wakeStateTv = UiKit.text(act, "", 11.5f, p.textSecondary, UiKit.SANS);
+        UiKit.ellipsizeSingle(wakeStateTv);
+        wakeTexts.addView(wakeStateTv);
+        LinearLayout.LayoutParams wtlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        wtlp.setMarginEnd(UiKit.dp(act, 8));
+        wakeRow.addView(wakeTexts, wtlp);
+        Switch wakeSw = new Switch(act);
+        wakeRow.addView(wakeSw);
+        wakeRow.setOnClickListener(v -> wakeSw.toggle());
+        healthCard.addView(wakeRow);
+
+        bodyRoot.addView(healthCard, UiKit.lpMatchWrap(act, 0, 8));
+
+        ScrollView scroll = UiKit.cappedScrollView(act, 0.56f);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         LinearLayout list = new LinearLayout(act);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(0, UiKit.dp(act, 2), 0, UiKit.dp(act, 2));
         scroll.addView(list, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bodyRoot.addView(scroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        UiKit.StyledDialog styled = UiKit.styledDialog(act, p, buildTitle(act, filter, 0), scroll);
+        UiKit.StyledDialog styled = UiKit.styledDialog(act, p, buildTitle(act, filter, 0), bodyRoot);
         if (filter != null) {
             styled.addAction(I18n.t(S.tasks_open_terminal), p.surfaceMuted, p.textPrimary, p.surfacePressed, () -> {
                 styled.dismiss();
@@ -131,6 +185,34 @@ final class RunningTasksDialog {
         }
         styled.addAction(I18n.t(S.common_close), p.accentSoft, p.accentText, p.accentPressed, styled::dismiss);
         Dialog dialog = styled.dialog;
+
+        final Handler healthHandler = new Handler(Looper.getMainLooper());
+        final long healthRefreshMs = 3000L;
+        final boolean[] syncingSwitch = { false };
+        final Runnable updateHealthHeader = () -> {
+            if (act.isFinishing() || act.isDestroyed() || !dialog.isShowing()) return;
+            ReliabilityLogic.ComputeStatus st = ReliabilityMonitor.sampleComputeHealth(act);
+            healthMetricsTv.setText(ReliabilityUi.formatComputeHealthSummary(st, true));
+            healthPillHost.removeAllViews();
+            healthPillHost.addView(ReliabilityUi.computeHealthPill(act, p, st));
+            boolean awake = Distro.isKeepCpuAwakeEnabled(act);
+            syncingSwitch[0] = true;
+            if (wakeSw.isChecked() != awake) wakeSw.setChecked(awake);
+            syncingSwitch[0] = false;
+            wakeStateTv.setText(ReliabilityUi.wakeLockShortStatus(awake, LinuxService.isCpuWakeLockHeld()));
+        };
+        wakeSw.setOnCheckedChangeListener((b, on) -> {
+            if (syncingSwitch[0]) return;
+            Distro.setKeepCpuAwakeEnabled(act, on);
+            updateHealthHeader.run();
+        });
+
+        final Runnable[] healthTickRef = new Runnable[1];
+        healthTickRef[0] = () -> {
+            if (act.isFinishing() || act.isDestroyed() || !dialog.isShowing()) return;
+            updateHealthHeader.run();
+            healthHandler.postDelayed(healthTickRef[0], healthRefreshMs);
+        };
 
         final Runnable[] refreshRef = new Runnable[1];
         final WaylandServer.WindowListener[] winRef = new WaylandServer.WindowListener[1];
@@ -148,6 +230,7 @@ final class RunningTasksDialog {
 
         refreshRef[0] = () -> {
             if (act.isFinishing() || act.isDestroyed()) {
+                healthHandler.removeCallbacks(healthTickRef[0]);
                 LinuxService.removeStateListener(stateListener);
                 WaylandServer.removeWindowListener(winRef[0]);
                 return;
@@ -155,10 +238,12 @@ final class RunningTasksDialog {
             if (!dialog.isShowing()) return;
             Snapshot snap = collectSnapshot(filter);
             styled.setTitle(buildTitle(act, filter, snap.totalCount()));
+            updateHealthHeader.run();
             renderList(act, p, dialog, list, filter, snap);
         };
 
         dialog.setOnDismissListener(d -> {
+            healthHandler.removeCallbacks(healthTickRef[0]);
             LinuxService.removeStateListener(stateListener);
             WaylandServer.removeWindowListener(winListener);
         });
@@ -167,6 +252,7 @@ final class RunningTasksDialog {
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
         refreshRef[0].run();
+        healthHandler.postDelayed(healthTickRef[0], healthRefreshMs);
     }
 
     private static String buildTitle(Context ctx, String filter, int total) {

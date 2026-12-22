@@ -26,6 +26,11 @@ final class DesktopLogic {
     static final String RECIPE_KEY_X11 = "x11";
 
     static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
+    static final String EGL_MESA_VENDOR = "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json";
+    static final String DRI_DRIVERS_DIR = "/run/opengl-driver/lib/dri";
+    static final String MANAGED_SH_MARKER = "# Managed by Oronix";
+    static final String ENV_GPU_BLOCK_START = "# >>> oronix-gpu >>>";
+    static final String ENV_GPU_BLOCK_END = "# <<< oronix-gpu <<<";
 
     static final String[] MOZ_SANDBOX_VARS = {
         "MOZ_DISABLE_CONTENT_SANDBOX",
@@ -347,6 +352,123 @@ final class DesktopLogic {
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
+    static String buildGpuProfile(String icd, boolean zink, boolean hasEglVendor, boolean hasDriDir) {
+        String clean = icd != null ? icd.trim() : "";
+        if (clean.isEmpty()) return "";
+        String quoted = shQuote(clean);
+        StringBuilder sb = new StringBuilder();
+        sb.append("export VK_DRIVER_FILES=").append(quoted).append('\n');
+        sb.append("export VK_ICD_FILENAMES=").append(quoted).append('\n');
+        if (zink) {
+            if (hasEglVendor) {
+                sb.append("export __EGL_VENDOR_LIBRARY_FILENAMES=\"${__EGL_VENDOR_LIBRARY_FILENAMES:-")
+                    .append(EGL_MESA_VENDOR).append("}\"\n");
+            }
+            if (hasDriDir) {
+                sb.append("export LIBGL_DRIVERS_PATH=\"${LIBGL_DRIVERS_PATH:-")
+                    .append(DRI_DRIVERS_DIR).append("}\"\n");
+            }
+            sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
+            sb.append("export GALLIUM_DRIVER=zink\n");
+        }
+        /* libzinkkopper.so handles both Zink/Kopper EGL and KGSL Turnip VK_KHR_display filtering,
+         * and passes through transparently on musl; keep LD_PRELOAD strictly inside login profile. */
+        sb.append("if [ -r ").append(ZINK_SHIM_GUEST).append(" ]; then\n")
+            .append("  case \":${LD_PRELOAD:-}:\" in\n")
+            .append("    *:").append(ZINK_SHIM_GUEST).append(":*) ;;\n")
+            .append("    *) export LD_PRELOAD=\"").append(ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
+            .append("  esac\n")
+            .append("fi\n");
+        return sb.toString();
+    }
+
+    static String buildSshdGpuConf(String icd, String effectiveHome) {
+        String home = effectiveHome != null ? effectiveHome.trim() : "";
+        if (home.isEmpty() || !home.startsWith("/")) {
+            home = "/root";
+        } else {
+            for (int i = 0; i < home.length(); i++) {
+                char c = home.charAt(i);
+                if (c <= 0x20 || c == 0x7f) {
+                    home = "/root";
+                    break;
+                }
+            }
+            home = stripTrailingSlash(home);
+            if ("/".equals(home)) home = "/root";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(MANAGED_SH_MARKER).append('\n');
+        sb.append("SetEnv PATH=").append(home).append("/.nix-profile/bin:")
+            .append(home).append("/.local/state/oronix/runtime/bin:")
+            .append("/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        String normIcd = normalizeVkIcdSpec(icd);
+        if (normIcd != null && !normIcd.isEmpty()) {
+            sb.append(" VK_DRIVER_FILES=").append(normIcd)
+                .append(" VK_ICD_FILENAMES=").append(normIcd);
+        }
+        sb.append('\n');
+        return sb.toString();
+    }
+
+    static String updateManagedEnvBlock(String existingContent, String icd) {
+        String normIcd = normalizeVkIcdSpec(icd);
+        String cleanIcd = normIcd != null ? normIcd : "";
+        String existing = existingContent != null ? existingContent : "";
+        String norm = existing.indexOf('\r') >= 0
+            ? existing.replace("\r\n", "\n").replace("\r", "\n") : existing;
+        String[] rawLines = norm.isEmpty() ? new String[0] : norm.split("\n", -1);
+        int lineCount = rawLines.length;
+        if (lineCount > 0 && rawLines[lineCount - 1].isEmpty()) lineCount--;
+
+        java.util.List<String> kept = new java.util.ArrayList<>(lineCount + 4);
+        boolean foundBlock = false;
+        int insertAt = -1;
+        int i = 0;
+        while (i < lineCount) {
+            if (ENV_GPU_BLOCK_START.equals(rawLines[i].trim())) {
+                int end = -1;
+                for (int j = i + 1; j < lineCount; j++) {
+                    if (ENV_GPU_BLOCK_END.equals(rawLines[j].trim())) {
+                        end = j;
+                        break;
+                    }
+                }
+                if (end >= 0) {
+                    if (!foundBlock) insertAt = kept.size();
+                    foundBlock = true;
+                    i = end + 1;
+                    continue;
+                }
+            }
+            kept.add(rawLines[i]);
+            i++;
+        }
+
+        if (cleanIcd.isEmpty()) {
+            if (!foundBlock) return existing;
+            if (kept.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (String l : kept) sb.append(l).append('\n');
+            return sb.toString();
+        }
+
+        java.util.List<String> block = Arrays.asList(
+            ENV_GPU_BLOCK_START,
+            "VK_DRIVER_FILES=" + cleanIcd,
+            "VK_ICD_FILENAMES=" + cleanIcd,
+            ENV_GPU_BLOCK_END
+        );
+        if (insertAt >= 0 && insertAt <= kept.size()) {
+            kept.addAll(insertAt, block);
+        } else {
+            kept.addAll(block);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String l : kept) sb.append(l).append('\n');
+        return sb.toString();
+    }
+
     static String buildCompatProfile(boolean disableGlycinSandbox, boolean disableAppSandbox) {
         StringBuilder sb = new StringBuilder();
         if (disableGlycinSandbox) {
@@ -551,13 +673,13 @@ final class DesktopLogic {
                 if (!baseFlags.isEmpty() || wantAngle) {
                     sb.append("ORONIX_PASEO_FLAGS=").append(shQuote(baseFlags)).append('\n');
                     if (wantAngle) {
-                        sb.append("if [ -n \"${VK_DRIVER_FILES:-}\" ]; then ORONIX_PASEO_FLAGS=\"${ORONIX_PASEO_FLAGS:+$ORONIX_PASEO_FLAGS }--use-gl=angle --use-angle=vulkan\"; fi\n");
+                        sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_PASEO_FLAGS=\"${ORONIX_PASEO_FLAGS:+$ORONIX_PASEO_FLAGS }--use-gl=angle --use-angle=vulkan\"; fi\n");
                     }
                     sb.append("if [ -n \"$ORONIX_PASEO_FLAGS\" ]; then export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$ORONIX_PASEO_FLAGS}\"; fi\n");
                 }
             } else if (wantAngle) {
                 sb.append("ORONIX_GPU_ARGS=''\n");
-                sb.append("if [ -n \"${VK_DRIVER_FILES:-}\" ]; then ORONIX_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
+                sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
                 recipeArgs.append(" $ORONIX_GPU_ARGS");
             }
             if (compatSandbox && !containsFlag(execClean, "--no-sandbox") && !containsFlag(extraArgs, "--no-sandbox")) {
@@ -584,19 +706,9 @@ final class DesktopLogic {
             sb.append("export ELECTRON_OZONE_PLATFORM_HINT='x11'\n");
         }
         if (recipe == RECIPE_X11 || electronX11 || isForcedX11Env(extraEnv)) {
-            /* Strip Wayland-only Zink/Kopper overrides before X11-only apps run on shm Xwayland */
+            /* Unset Wayland-only Zink overrides for X11 apps on shm Xwayland; keep LD_PRELOAD so
+             * zinkkopper's KGSL VK_KHR_display filter stays active while EGL hooks go inert. */
             sb.append("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");
-            sb.append("case \":${LD_PRELOAD:-}:\" in\n");
-            sb.append("  *:").append(ZINK_SHIM_GUEST).append(":*)\n");
-            sb.append("    ORONIX_LP=''\n");
-            sb.append("    ORONIX_IFS=\"$IFS\"; IFS=':'\n");
-            sb.append("    for ORONIX_E in $LD_PRELOAD; do\n");
-            sb.append("      [ -n \"$ORONIX_E\" ] && [ \"$ORONIX_E\" != '").append(ZINK_SHIM_GUEST).append("' ] && ORONIX_LP=\"${ORONIX_LP:+$ORONIX_LP:}$ORONIX_E\"\n");
-            sb.append("    done\n");
-            sb.append("    IFS=\"$ORONIX_IFS\"\n");
-            sb.append("    if [ -n \"$ORONIX_LP\" ]; then export LD_PRELOAD=\"$ORONIX_LP\"; else unset LD_PRELOAD; fi\n");
-            sb.append("    unset ORONIX_LP ORONIX_IFS ORONIX_E ;;\n");
-            sb.append("esac\n");
         }
 
         if (extraEnv != null && !extraEnv.trim().isEmpty()) {
@@ -1176,6 +1288,13 @@ final class DesktopLogic {
             if (s.charAt(i) > 0x7f) return true;
         }
         return false;
+    }
+
+    /** Returns remaining cooldown ms before reusing a recently typed X11 keycode slot, or 0 when safe. */
+    static long x11SlotReuseWaitMs(long elapsedMs, long guardMs) {
+        if (guardMs <= 0L) return 0L;
+        long elapsed = Math.max(0L, elapsedMs);
+        return elapsed >= guardMs ? 0L : (guardMs - elapsed);
     }
 
     /** Maps a printable Unicode scalar value to its X11 keysym (Latin-1 direct, else 0x01000000 | cp). */

@@ -38,6 +38,48 @@ final class ReliabilityLogic {
         BATTERY_OR_FREEZER
     }
 
+    enum ComputeHealth {
+        OK,
+        WARM,
+        THROTTLING,
+        LOW_RAM
+    }
+
+    static final int THERMAL_UNKNOWN = -1;
+    static final int THERMAL_NONE = 0;
+    static final int THERMAL_LIGHT = 1;
+    static final int THERMAL_MODERATE = 2;
+    static final int THERMAL_SEVERE = 3;
+    static final int THERMAL_CRITICAL = 4;
+    static final int THERMAL_EMERGENCY = 5;
+    static final int THERMAL_SHUTDOWN = 6;
+
+    static final class ComputeStatus {
+        final ComputeHealth level;
+        final int thermalStatus;
+        final long availMemBytes;
+        final long totalMemBytes;
+        final boolean lowRam;
+        final boolean thermalThrottling;
+        final boolean thermalWarm;
+
+        ComputeStatus(ComputeHealth level, int thermalStatus, long availMemBytes,
+                      long totalMemBytes, boolean lowRam, boolean thermalThrottling,
+                      boolean thermalWarm) {
+            this.level = level != null ? level : ComputeHealth.OK;
+            this.thermalStatus = thermalStatus;
+            this.availMemBytes = availMemBytes;
+            this.totalMemBytes = totalMemBytes;
+            this.lowRam = lowRam;
+            this.thermalThrottling = thermalThrottling;
+            this.thermalWarm = thermalWarm;
+        }
+
+        boolean shouldWarn() {
+            return lowRam || thermalThrottling;
+        }
+    }
+
     static final int PHANTOM_SETTING_UNKNOWN = -1;
     static final int PHANTOM_SETTING_DISABLED = 0;
     static final int PHANTOM_SETTING_ENABLED_OR_DEFAULT = 1;
@@ -476,6 +518,25 @@ final class ReliabilityLogic {
         if (amLowMemory) sb.append(" · lowMem=yes");
         if (recentTrimCritical) sb.append(" · trimCrit=yes");
         return sb.toString();
+    }
+
+    static ComputeStatus classifyComputeHealth(int thermalStatus, long availMemBytes,
+                                               long totalMemBytes, long lowMemThresholdBytes,
+                                               boolean amLowMemory) {
+        boolean lowRam = amLowMemory
+            || (availMemBytes > 0L && (
+                (lowMemThresholdBytes > 0L && availMemBytes <= lowMemThresholdBytes * 2L)
+                || availMemBytes < 768L * MIB
+                || (totalMemBytes > 0L && availMemBytes * 10L < totalMemBytes)));
+        boolean thermalThrottling = thermalStatus >= THERMAL_SEVERE;
+        boolean thermalWarm = thermalStatus == THERMAL_MODERATE;
+        final ComputeHealth level;
+        if (lowRam) level = ComputeHealth.LOW_RAM;
+        else if (thermalThrottling) level = ComputeHealth.THROTTLING;
+        else if (thermalWarm) level = ComputeHealth.WARM;
+        else level = ComputeHealth.OK;
+        return new ComputeStatus(level, thermalStatus, availMemBytes, totalMemBytes,
+            lowRam, thermalThrottling, thermalWarm);
     }
 
     static AppExitHint classifyAppExitReason(int reason, int status) {

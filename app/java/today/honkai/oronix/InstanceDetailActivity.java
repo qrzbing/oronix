@@ -8,6 +8,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -670,27 +671,46 @@ public final class InstanceDetailActivity extends Activity {
 
     /* ======================== MENUS & DIALOGS ======================== */
 
+    private void openInstanceFiles(Instance inst) {
+        Uri rootUri = DocumentsContract.buildRootUri(OronixDocumentsProvider.AUTHORITY, inst.id);
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(rootUri, DocumentsContract.Root.MIME_TYPE_ITEM);
+            startActivity(view);
+            return;
+        } catch (Throwable ignored) {}
+        try {
+            Intent browse = new Intent("android.provider.action.BROWSE");
+            browse.setDataAndType(rootUri, DocumentsContract.Root.MIME_TYPE_ITEM);
+            startActivity(browse);
+            return;
+        } catch (Throwable ignored) {}
+        Toast.makeText(this, I18n.t(S.inst_err_open_files), Toast.LENGTH_SHORT).show();
+    }
+
     private void showOverflowMenu(View anchor) {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_open_terminal));
+        pm.getMenu().add(0, 13, 1, I18n.t(S.inst_menu_open_files));
         boolean hasNix = new File(inst.rootfsDir(), "usr/bin/nix").exists();
         if (hasNix) {
-            pm.getMenu().add(0, 6, 1, I18n.t(S.inst_cd_store));
-            pm.getMenu().add(0, 10, 2, I18n.t(S.inst_menu_apply_tpl));
-            pm.getMenu().add(0, 11, 3, I18n.t(S.inst_menu_export_tpl));
+            pm.getMenu().add(0, 6, 2, I18n.t(S.inst_cd_store));
+            pm.getMenu().add(0, 10, 3, I18n.t(S.inst_menu_apply_tpl));
+            pm.getMenu().add(0, 11, 4, I18n.t(S.inst_menu_export_tpl));
         }
-        pm.getMenu().add(0, 9, 4, I18n.t(S.inst_menu_update_runtime));
-        pm.getMenu().add(0, 8, 5, I18n.t(S.inst_menu_edit_config));
-        pm.getMenu().add(0, 12, 6, I18n.t(S.inst_menu_ssh_keys));
-        pm.getMenu().add(0, 2, 7, I18n.t(S.tasks_menu_logs));
-        pm.getMenu().add(0, 3, 8, I18n.t(S.inst_menu_shortcut_perm));
-        pm.getMenu().add(0, 4, 9, I18n.t(S.inst_menu_reset));
-        pm.getMenu().add(0, 5, 10, I18n.t(S.inst_menu_delete));
+        pm.getMenu().add(0, 9, 5, I18n.t(S.inst_menu_update_runtime));
+        pm.getMenu().add(0, 8, 6, I18n.t(S.inst_menu_edit_config));
+        pm.getMenu().add(0, 12, 7, I18n.t(S.inst_menu_ssh_keys));
+        pm.getMenu().add(0, 2, 8, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 3, 9, I18n.t(S.inst_menu_shortcut_perm));
+        pm.getMenu().add(0, 4, 10, I18n.t(S.inst_menu_reset));
+        pm.getMenu().add(0, 5, 11, I18n.t(S.inst_menu_delete));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
+            else if (id == 13) openInstanceFiles(inst);
             else if (id == 6) StoreActivity.open(this, inst.id);
             else if (id == 10) showApplyTemplateDialog(inst);
             else if (id == 11) showExportTemplateDialog(inst);
