@@ -95,7 +95,7 @@ public final class TemplateLogicTest {
 
     public static void main(String[] args) throws Exception {
         /* 0. Static BUILTIN_IDS check BEFORE I18n init (verifies no <clinit> I18n dependency) */
-        check(BuiltinTemplates.BUILTIN_IDS.size() == 7, "7 builtin IDs registered");
+        check(BuiltinTemplates.BUILTIN_IDS.size() == 8, "8 builtin IDs registered");
         check(TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_MINIMAL)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_KDE_DESKTOP)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_GPU_BENCHMARK)
@@ -103,6 +103,7 @@ public final class TemplateLogicTest {
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_DEV_WORKSPACE)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_LOCAL_VULKAN_AI)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_WPS_OFFICE)
+            && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_BOX64_WINE)
             && !TemplateLogic.isBuiltinId("custom")
             && !TemplateLogic.isBuiltinId("")
             && !TemplateLogic.isBuiltinId(null), "isBuiltinId works before I18n init");
@@ -113,7 +114,7 @@ public final class TemplateLogicTest {
         I18n.initFromDirectory(i18nDir, I18n.TAG_EN, Locale.US);
 
         List<TemplateLogic.TemplateSpec> builtinsEn = TemplateLogic.builtinTemplates();
-        check(builtinsEn.size() == 7, "exactly 7 built-in templates");
+        check(builtinsEn.size() == 8, "exactly 8 built-in templates");
         Set<String> seenIds = new HashSet<>();
         Map<String, TemplateLogic.TemplateSpec> byIdEn = new HashMap<>();
         for (TemplateLogic.TemplateSpec b : builtinsEn) {
@@ -132,7 +133,8 @@ public final class TemplateLogicTest {
         /* Switch to zh-CN dynamically and verify on-demand localization updates names & descriptions */
         I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
         List<TemplateLogic.TemplateSpec> builtinsZh = TemplateLogic.builtinTemplates();
-        check(builtinsZh.size() == 7, "7 built-in templates in zh-CN");
+        check(builtinsZh.size() == 8, "8 built-in templates in zh-CN");
+        Map<String, TemplateLogic.TemplateSpec> byIdZh = new HashMap<>();
         for (TemplateLogic.TemplateSpec zh : builtinsZh) {
             TemplateLogic.TemplateSpec en = byIdEn.get(zh.id);
             check(en != null, "matching en builtin for " + zh.id);
@@ -140,6 +142,7 @@ public final class TemplateLogicTest {
             check(zh.description != null && !zh.description.trim().isEmpty(), "zh-CN desc non-empty: " + zh.id);
             check(!zh.name.equals(en.name) && !zh.description.equals(en.description),
                 "zh-CN name & desc localized dynamically for " + zh.id);
+            byIdZh.put(zh.id, zh);
             assertLosslessRoundTrip(zh);
         }
         I18n.setLanguage(I18n.TAG_EN, Locale.US);
@@ -151,6 +154,8 @@ public final class TemplateLogicTest {
         TemplateLogic.TemplateSpec dev = byIdEn.get(TemplateLogic.BUILTIN_ID_DEV_WORKSPACE);
         TemplateLogic.TemplateSpec ai = byIdEn.get(TemplateLogic.BUILTIN_ID_LOCAL_VULKAN_AI);
         TemplateLogic.TemplateSpec wps = byIdEn.get(TemplateLogic.BUILTIN_ID_WPS_OFFICE);
+        TemplateLogic.TemplateSpec boxWine = byIdEn.get(TemplateLogic.BUILTIN_ID_BOX64_WINE);
+        TemplateLogic.TemplateSpec boxWineZh = byIdZh.get(TemplateLogic.BUILTIN_ID_BOX64_WINE);
 
         assertBuiltinMatchesExpected(min, Collections.emptyList());
         check(!min.hasAnythingToApply() && min.customApps.isEmpty() && min.appOverrides.isEmpty(),
@@ -328,6 +333,102 @@ public final class TemplateLogicTest {
         check(remappedHit.size() == 1 && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(remappedHit.get(0).id),
             "detects disabled honkai cache through sourceIdMap remapping");
 
+        /* 1a-wine. Built-in Box64 + Wine experimental template, local glue policy, & customApps */
+        check(boxWine != null && boxWine.builtin && "Oronix".equals(boxWine.author)
+            && boxWine.sources.isEmpty() && boxWine.extraCaches.isEmpty() && boxWine.hasAnythingToApply(),
+            "box64-wine builtin metadata and built-in-only sources/caches");
+        check(boxWine.name.contains("Experimental") && boxWine.description.contains("Experimental"),
+            "box64-wine en name & desc clearly marked Experimental");
+        check(boxWineZh != null && boxWineZh.name.contains("实验性") && boxWineZh.description.contains("实验性"),
+            "box64-wine zh-CN name & desc clearly marked 实验性");
+        check(boxWine.packages.size() == 2, "box64-wine has 2 packages (box64-wine + dejavu_fonts)");
+        TemplateLogic.TemplatePkg bwMain = boxWine.packages.get(0);
+        check(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID.equals(bwMain.sourceId)
+            && "box64-wine".equals(bwMain.attr)
+            && bwMain.isValid() && !bwMain.allowUnfree && bwMain.allowLocalBuild
+            && Collections.singletonList("aarch64-linux").equals(bwMain.systems),
+            "box64-wine uses oronix-local, allowLocalBuild=true, FOSS, aarch64-linux only");
+        TemplateLogic.TemplatePkg bwFonts = boxWine.packages.get(1);
+        check(NixStoreLogic.DEFAULT_SOURCE_ID.equals(bwFonts.sourceId)
+            && "dejavu_fonts".equals(bwFonts.attr)
+            && bwFonts.isValid() && !bwFonts.allowUnfree && !bwFonts.allowLocalBuild,
+            "box64-wine bundles lightweight dejavu_fonts");
+        check(Boolean.FALSE.equals(boxWine.fakeRoot) && "wine".equals(boxWine.username)
+            && Boolean.TRUE.equals(boxWine.zink) && Boolean.TRUE.equals(boxWine.compatSandbox),
+            "box64-wine instance settings (wine user, zink, compatSandbox)");
+        TemplateLogic.SystemFilterResult bwArm = TemplateLogic.filterPackagesForSystem(boxWine.packages, "aarch64-linux");
+        TemplateLogic.SystemFilterResult bwX64 = TemplateLogic.filterPackagesForSystem(boxWine.packages, "x86_64-linux");
+        check(bwArm.supported.size() == 2 && bwArm.skippedUnsupported.isEmpty()
+            && bwX64.supported.size() == 1 && bwX64.skippedUnsupported.size() == 1
+            && "box64-wine".equals(bwX64.skippedUnsupported.get(0).attr),
+            "box64-wine system filtering supports aarch64-linux and skips on x86_64-linux");
+
+        NixStoreLogic.SourceSpec localBuiltinSpec = NixStoreLogic.SourceSpec.oronixLocal();
+        List<String> validGlueDrvs = Arrays.asList(
+            "/nix/store/11111111111111111111111111111111-oronix-box64-0.4.4.drv",
+            "/nix/store/22222222222222222222222222222222-oronix-box64-wine.drv");
+        List<String> badUpstreamDrvs = Arrays.asList(
+            "/nix/store/22222222222222222222222222222222-oronix-box64-wine.drv",
+            "/nix/store/33333333333333333333333333333333-wine-wow64-11.0.drv");
+        check(TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, validGlueDrvs),
+            "canBuildLocalGlue allows trusted oronix-local#box64-wine with glue-only drvs");
+        check(!TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, badUpstreamDrvs),
+            "canBuildLocalGlue rejects when any upstream drv would compile locally");
+        check(!TemplateLogic.canBuildLocalGlue(bwMain, NixStoreLogic.SourceSpec.nixosUnstable(), validGlueDrvs),
+            "canBuildLocalGlue rejects non-oronix-local source");
+        check(!TemplateLogic.canBuildLocalGlue(
+                new TemplateLogic.TemplatePkg(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", false, false, null),
+                localBuiltinSpec, validGlueDrvs),
+            "canBuildLocalGlue requires explicit allowLocalBuild=true");
+        check(!TemplateLogic.canBuildLocalGlue(
+                new TemplateLogic.TemplatePkg(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "runtime", false, true, null),
+                localBuiltinSpec, validGlueDrvs),
+            "canBuildLocalGlue rejects untrusted attr even on oronix-local");
+
+        check(boxWine.customApps.size() == 4, "box64-wine has 4 customApps");
+        TemplateLogic.TemplateCustomApp wineRun = boxWine.customApps.get(0);
+        TemplateLogic.TemplateCustomApp wineCfg = boxWine.customApps.get(1);
+        TemplateLogic.TemplateCustomApp wineExp = boxWine.customApps.get(2);
+        TemplateLogic.TemplateCustomApp wineDxvk = boxWine.customApps.get(3);
+        check("builtin:wine-run".equals(wineRun.key) && wineRun.terminal
+            && wineRun.exec.startsWith("sh -c '") && wineRun.exec.endsWith("' oronix-wine-run")
+            && wineRun.exec.equals(DesktopLogic.stripFieldCodes(wineRun.exec))
+            && wineRun.exec.contains("$HOME/Windows") && wineRun.exec.contains("/mnt/sdcard/Download")
+            && wineRun.exec.contains("oronix-wine") && wineRun.exec.contains("msiexec /i"),
+            "builtin:wine-run customApp contract");
+        check("builtin:wine-cfg".equals(wineCfg.key) && !wineCfg.terminal
+            && "oronix-wine winecfg".equals(wineCfg.exec), "builtin:wine-cfg customApp");
+        check("builtin:wine-explorer".equals(wineExp.key) && !wineExp.terminal
+            && "oronix-wine winefile".equals(wineExp.exec), "builtin:wine-explorer customApp");
+        check("builtin:wine-dxvk".equals(wineDxvk.key) && wineDxvk.terminal
+            && wineDxvk.exec.startsWith("sh -c '") && wineDxvk.exec.endsWith("' oronix-wine-dxvk")
+            && wineDxvk.exec.equals(DesktopLogic.stripFieldCodes(wineDxvk.exec))
+            && wineDxvk.exec.contains("oronix-dxvk-setup status")
+            && wineDxvk.exec.contains("oronix-dxvk-setup install")
+            && wineDxvk.exec.contains("oronix-dxvk-setup uninstall")
+            && wineDxvk.exec.contains("syswow64"),
+            "builtin:wine-dxvk customApp contract");
+        for (TemplateLogic.TemplateCustomApp ca : boxWine.customApps) {
+            check(DesktopLogic.matchRecipe(DesktopLogic.extractExecBase(ca.exec), "", ca.key) == DesktopLogic.RECIPE_WINE,
+                "DesktopLogic routes " + ca.key + " to RECIPE_WINE");
+        }
+        if (new File("/bin/sh").canExecute()) {
+            for (TemplateLogic.TemplateCustomApp shApp : Arrays.asList(wineRun, wineDxvk)) {
+                Process po = new ProcessBuilder("/bin/sh", "-n", "-c", shApp.exec).start();
+                check(po.waitFor() == 0, shApp.key + " outer shell syntax valid");
+                int fsq = shApp.exec.indexOf('\'');
+                int lsq = shApp.exec.lastIndexOf('\'');
+                String inner = shApp.exec.substring(fsq + 1, lsq);
+                Process pi = new ProcessBuilder("/bin/sh", "-n", "-c", inner).start();
+                check(pi.waitFor() == 0, shApp.key + " inner POSIX sh syntax valid");
+            }
+        }
+        check(boxWine.appOverrides.size() == 1, "box64-wine has 1 app override");
+        TemplateLogic.TemplateAppOverride wineExpOv = boxWine.appOverrides.get("builtin:wine-explorer");
+        check(wineExpOv != null && DesktopLogic.ORIENT_LANDSCAPE.equals(wineExpOv.orientation)
+            && wineExpOv.disableAutoIme && wineExpOv.extraArgs.isEmpty() && wineExpOv.extraEnv.isEmpty(),
+            "box64-wine sets landscape + disableAutoIme on builtin:wine-explorer");
+
         /* 1b. Suggested instance names & deduplication + DesktopLogic.ZED_APPS zeditor */
         check("GPU Demo".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_GPU_BENCHMARK)),
             "suggested name GPU Demo");
@@ -341,6 +442,8 @@ public final class TemplateLogicTest {
             "suggested name KDE Desktop");
         check("WPS Office".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_WPS_OFFICE)),
             "suggested name WPS Office");
+        check("Windows (Box64)".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_BOX64_WINE)),
+            "suggested name Windows (Box64)");
         check("".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_MINIMAL))
             && "".equals(BuiltinTemplates.suggestedInstanceName("custom-tpl"))
             && "".equals(BuiltinTemplates.suggestedInstanceName(null)),
@@ -645,6 +748,30 @@ public final class TemplateLogicTest {
             && "other-nur-tool".equals(wpsRep.template.packages.get(1).attr)
             && NixStoreLogic.DEFAULT_SOURCE_ID.equals(wpsRep.template.packages.get(2).sourceId),
             "exportFromInstance preserves built-in qrzbing-nur-packages without exporting built-in source/cache");
+
+        /* 6c. Export with built-in oronix-local#box64-wine preserves trusted local glue pkg without exporting path: source */
+        TemplateLogic.ExportInput wineEx = new TemplateLogic.ExportInput();
+        wineEx.templateName = "My Wine";
+        wineEx.fakeRoot = false;
+        wineEx.username = "wine";
+        wineEx.zink = Boolean.TRUE;
+        wineEx.nowMs = 23456L;
+        wineEx.allSources = NixStoreLogic.builtinSources();
+        wineEx.installed = Arrays.asList(
+            new NixStoreLogic.InstalledPkg(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", "",
+                "/nix/store/44444444444444444444444444444444-oronix-box64-wine",
+                Collections.emptyList(), "box64-wine"),
+            new NixStoreLogic.InstalledPkg(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "runtime", "",
+                "/nix/store/55555555555555555555555555555555-oronix-runtime",
+                Collections.emptyList(), "runtime"));
+        TemplateLogic.ExportReport wineRep = TemplateLogic.exportFromInstance(wineEx);
+        check(wineRep.exportedPkgCount == 1 && wineRep.skippedItems.size() == 1
+            && wineRep.template.sources.isEmpty() && wineRep.template.extraCaches.isEmpty()
+            && NixStoreLogic.ORONIX_LOCAL_SOURCE_ID.equals(wineRep.template.packages.get(0).sourceId)
+            && "box64-wine".equals(wineRep.template.packages.get(0).attr)
+            && wineRep.template.packages.get(0).allowLocalBuild
+            && Collections.singletonList("aarch64-linux").equals(wineRep.template.packages.get(0).systems),
+            "exportFromInstance preserves built-in oronix-local#box64-wine and skips untrusted local attrs");
 
         /* 7. Duplicate, system filter, incremental missing selection */
         TemplateLogic.TemplateSpec dup = TemplateLogic.duplicateTemplate(kde, "kde-custom", "我的 KDE", 7777L);

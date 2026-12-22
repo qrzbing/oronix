@@ -681,7 +681,8 @@ final class MirrorLogic {
         "519192c37b2996e9712233f02f1cef45bb4eb43cdd5b53e14d58a14526231a33",
         "e70fa1b31fef6d1f1e8fff3713d914ad0ba5eabc13a5ee0cdcb6050fd59f387e",
         "f10201ecd63846840bc39c6994d6cd18db3f1611a86e2fcc791eb0bd8ff831db",
-        "ec90e80f0499ac9caf517c46e8454081fdeea37f04856b6274ad1498d0a1b775"
+        "ec90e80f0499ac9caf517c46e8454081fdeea37f04856b6274ad1498d0a1b775",
+        "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b"
     ));
 
     static boolean isKnownFlakeTemplateSha(String sha, String markerSha) {

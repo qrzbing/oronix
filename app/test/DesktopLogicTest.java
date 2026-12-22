@@ -407,6 +407,7 @@ public final class DesktopLogicTest {
             && "firefox".equals(DesktopLogic.normalizeRecipeOverride("firefox"))
             && "zed".equals(DesktopLogic.normalizeRecipeOverride("zed"))
             && "x11".equals(DesktopLogic.normalizeRecipeOverride("x11"))
+            && "wine".equals(DesktopLogic.normalizeRecipeOverride("wine"))
             && DesktopLogic.normalizeRecipeOverride("bogus").isEmpty()
             && DesktopLogic.normalizeRecipeOverride(null).isEmpty(), "normalizeRecipeOverride");
         check(DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_ELECTRON, "") == DesktopLogic.RECIPE_ELECTRON
@@ -414,7 +415,9 @@ public final class DesktopLogicTest {
             && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_NONE, "electron") == DesktopLogic.RECIPE_ELECTRON
             && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_NONE, "firefox") == DesktopLogic.RECIPE_FIREFOX
             && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_NONE, "zed") == DesktopLogic.RECIPE_ZED
-            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_ELECTRON, "x11") == DesktopLogic.RECIPE_X11,
+            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_ELECTRON, "x11") == DesktopLogic.RECIPE_X11
+            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_NONE, "wine") == DesktopLogic.RECIPE_WINE
+            && DesktopLogic.resolveRecipe(DesktopLogic.RECIPE_WINE, "none") == DesktopLogic.RECIPE_NONE,
             "resolveRecipe overrides");
         String disabledPaseo = DesktopLogic.buildLaunchScript(
             "paseo-desktop", "paseo-desktop", "Paseo", "Paseo.desktop",
@@ -1420,6 +1423,45 @@ public final class DesktopLogicTest {
          *    >slotCount wrap-around, rapid back-to-back commits ("中文" + "输入"), and MappingNotify clearing syms
          *    WITHOUT defeating slot reuse guard. */
         checkX11PacingAndSlotSimulation();
+
+        /* RECIPE_WINE matching and launch script hygiene */
+        for (String w : new String[]{
+                "wine", "wine64", "oronix-wine", "winecfg", "wineboot",
+                "explorer.exe", "regedit", "msiexec", "winefile", "notepad" }) {
+            check(DesktopLogic.matchRecipe(w, "", "") == DesktopLogic.RECIPE_WINE, "wine recipe execBase: " + w);
+            check(DesktopLogic.matchRecipe(w.toUpperCase(Locale.US), "", "") == DesktopLogic.RECIPE_WINE,
+                "wine recipe uppercase execBase: " + w);
+            check(DesktopLogic.matchRecipe("", w, "") == DesktopLogic.RECIPE_WINE, "wine recipe wmClass: " + w);
+        }
+        check(DesktopLogic.matchRecipe("sh", "", "wine-extension-txt.desktop") == DesktopLogic.RECIPE_WINE,
+            "wine- prefix desktop key matches RECIPE_WINE");
+        check(DesktopLogic.matchRecipe("sh", "", "builtin:wine-run") == DesktopLogic.RECIPE_WINE
+            && DesktopLogic.matchRecipe("sh", "", "builtin:wine-dxvk") == DesktopLogic.RECIPE_WINE
+            && DesktopLogic.matchRecipe("oronix-wine", "", "builtin:wine-cfg") == DesktopLogic.RECIPE_WINE,
+            "builtin:wine- keys match RECIPE_WINE");
+        check(DesktopLogic.matchRecipe("oronix-wine", "code", "app.desktop") == DesktopLogic.RECIPE_WINE,
+            "execBase oronix-wine wins over Electron wmClass");
+        check(DesktopLogic.matchRecipe("wineglass", "", "swine.desktop") == DesktopLogic.RECIPE_NONE
+            && DesktopLogic.matchRecipe("sh", "", "my-wine-tool.desktop") == DesktopLogic.RECIPE_NONE,
+            "non-wine names do not falsely match RECIPE_WINE");
+
+        String wineScript = DesktopLogic.buildLaunchScript(
+            "oronix-wine winecfg", "oronix-wine", "", "builtin:wine-cfg", "", false, true, true, "", "BOX64_LOG=1\n");
+        check(wineScript.contains("unset DISPLAY\n"), "wine recipe unsets DISPLAY for winewayland.drv");
+        check(wineScript.contains("export WAYLAND_DISPLAY=\"${WAYLAND_DISPLAY:-wayland-0}\"\n"),
+            "wine recipe sets WAYLAND_DISPLAY default");
+        check(wineScript.contains("export MALLOC_MMAP_THRESHOLD_=\"${MALLOC_MMAP_THRESHOLD_:-0}\"\n"),
+            "wine recipe avoids Android SELinux execheap");
+        check(wineScript.contains("export BOX64_LOG=\"${BOX64_LOG:-0}\"\n")
+            && wineScript.contains("export BOX64_NOBANNER=\"${BOX64_NOBANNER:-1}\"\n"),
+            "wine recipe sets quiet Box64 defaults");
+        check(!wineScript.contains("unset MESA_LOADER_DRIVER_OVERRIDE")
+            && !wineScript.contains("unset LD_PRELOAD")
+            && !wineScript.contains("--ozone-platform"),
+            "wine recipe preserves Zink/LD_PRELOAD and injects no Electron/X11 flags");
+        check(wineScript.indexOf("export BOX64_LOG=\"${BOX64_LOG:-0}\"") < wineScript.indexOf("export BOX64_LOG='1'"),
+            "wine recipe allows extraEnv to override default BOX64_LOG");
+        check(wineScript.endsWith("exec oronix-wine winecfg"), "wine recipe preserves exact exec line");
 
         System.out.println("DesktopLogicTest: ALL PASSED");
     }

@@ -40,17 +40,25 @@ final class TemplateApplyHelper {
         final NixStoreLogic.SourceState src;
         final NixStoreLogic.DryRunPlan plan;
         final boolean requiresUnfreeConsent;
+        final boolean allowLocalBuild;
         final int status;
         final String note;
 
         PreflightItem(TemplateLogic.TemplatePkg pkg, NixStoreLogic.SourceSpec spec,
                       NixStoreLogic.SourceState src, NixStoreLogic.DryRunPlan plan,
                       boolean requiresUnfreeConsent, int status, String note) {
+            this(pkg, spec, src, plan, requiresUnfreeConsent, false, status, note);
+        }
+
+        PreflightItem(TemplateLogic.TemplatePkg pkg, NixStoreLogic.SourceSpec spec,
+                      NixStoreLogic.SourceState src, NixStoreLogic.DryRunPlan plan,
+                      boolean requiresUnfreeConsent, boolean allowLocalBuild, int status, String note) {
             this.pkg = pkg;
             this.spec = spec;
             this.src = src;
             this.plan = plan;
             this.requiresUnfreeConsent = requiresUnfreeConsent;
+            this.allowLocalBuild = allowLocalBuild;
             this.status = status;
             this.note = note != null ? note : "";
         }
@@ -523,7 +531,9 @@ final class TemplateApplyHelper {
                     try {
                         src = fetchedSources.get(spec.id);
                         if (src == null) {
-                            if (spec.isFlake()) {
+                            if (NixStoreLogic.isBuiltinLocalSource(spec)) {
+                                src = NixStoreLogic.SourceState.defaultFor(spec.id);
+                            } else if (spec.isFlake()) {
                                 try {
                                     src = NixStoreRepo.ensureFlakeSourceFetched(app, inst, spec, cancel, onStepLine);
                                 } catch (Distro.CancelledException ce) {
@@ -557,8 +567,20 @@ final class TemplateApplyHelper {
                             items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_ERROR, plan.error));
                         } else if (!plan.toBuild.isEmpty()) {
                             int bn = plan.toBuild.size();
-                            items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_NEEDS_BUILD,
-                                I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn)));
+                            if (TemplateLogic.canBuildLocalGlue(pkg, spec, plan.toBuild)) {
+                                int fn = plan.toFetch.size();
+                                String sz = fn == 0 ? I18n.t(S.tapply_in_shared_store_nodl)
+                                    : (plan.fetchSummary.isEmpty()
+                                        ? I18n.p(S.tapply_fetch_items_one, S.tapply_fetch_items_other, fn, fn)
+                                        : plan.fetchSummary);
+                                String note = I18n.p(S.tapply_local_glue_note_one, S.tapply_local_glue_note_other, bn, bn, sz);
+                                items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, true,
+                                    needsUnfree ? STATUS_UNFREE : STATUS_READY,
+                                    needsUnfree ? I18n.t(S.tapply_unfree_note, note) : note));
+                            } else {
+                                items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_NEEDS_BUILD,
+                                    I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn)));
+                            }
                         } else if (needsUnfree) {
                             int fn = plan.toFetch.size();
                             String sz = plan.isAlreadyInStore() ? I18n.t(S.tapply_in_shared_store)
@@ -819,7 +841,8 @@ final class TemplateApplyHelper {
                     boolean allowFallback = it.plan != null && !it.plan.skippedCaches.isEmpty();
                     NixStoreRepo.installPackage(
                         app, inst, it.spec, it.src, flakeRef, it.pkg.attr, "",
-                        false /* strict --max-jobs 0 */, it.requiresUnfreeConsent,
+                        it.allowLocalBuild /* strict --max-jobs 0 except verified built-in local glue */,
+                        it.requiresUnfreeConsent,
                         primaryOnly, allowFallback, cancel,
                         line -> act.runOnUiThread(() -> {
                             if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {

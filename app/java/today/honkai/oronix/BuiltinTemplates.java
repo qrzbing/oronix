@@ -23,6 +23,7 @@ final class BuiltinTemplates {
     static final String ID_DEV_WORKSPACE = "builtin_dev_workspace";
     static final String ID_LOCAL_VULKAN_AI = "builtin_local_vulkan_ai";
     static final String ID_WPS_OFFICE = "builtin_wps_office";
+    static final String ID_BOX64_WINE = "builtin_box64_wine";
 
     static final Set<String> BUILTIN_IDS = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
         ID_MINIMAL,
@@ -31,7 +32,8 @@ final class BuiltinTemplates {
         ID_CREATIVE_SUITE,
         ID_DEV_WORKSPACE,
         ID_LOCAL_VULKAN_AI,
-        ID_WPS_OFFICE
+        ID_WPS_OFFICE,
+        ID_BOX64_WINE
     )));
 
     private static final String OFFICIAL_AUTHOR = "Oronix";
@@ -50,7 +52,8 @@ final class BuiltinTemplates {
             buildCreativeSuite(),
             buildDevWorkspace(),
             buildLocalVulkanAi(),
-            buildWpsOffice()
+            buildWpsOffice(),
+            buildBox64Wine()
         );
     }
 
@@ -64,6 +67,7 @@ final class BuiltinTemplates {
             case ID_DEV_WORKSPACE: return buildDevWorkspace();
             case ID_LOCAL_VULKAN_AI: return buildLocalVulkanAi();
             case ID_WPS_OFFICE: return buildWpsOffice();
+            case ID_BOX64_WINE: return buildBox64Wine();
             default: return null;
         }
     }
@@ -77,6 +81,7 @@ final class BuiltinTemplates {
             case ID_LOCAL_VULKAN_AI: return "Vulkan AI";
             case ID_KDE_DESKTOP: return "KDE Desktop";
             case ID_WPS_OFFICE: return "WPS Office";
+            case ID_BOX64_WINE: return "Windows (Box64)";
             default: return "";
         }
     }
@@ -291,5 +296,147 @@ final class BuiltinTemplates {
         diagOv.hidden = true;
         wps.appOverrides.put("wps-office-diagnostictool.desktop", diagOv);
         return wps;
+    }
+
+    private static TemplateLogic.TemplateSpec buildBox64Wine() {
+        TemplateLogic.TemplateSpec wine = baseSpec(
+            ID_BOX64_WINE, S.tpl_builtin_box64_wine_name, S.tpl_builtin_box64_wine_desc);
+        wine.packages.add(new TemplateLogic.TemplatePkg(
+            NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", false, true,
+            Collections.singletonList("aarch64-linux")));
+        wine.packages.add(officialPkg("dejavu_fonts"));
+        wine.fakeRoot = Boolean.FALSE;
+        wine.username = "wine";
+        wine.zink = Boolean.TRUE;
+        wine.compatSandbox = Boolean.TRUE;
+
+        wine.customApps.add(new TemplateLogic.TemplateCustomApp(
+            "builtin:wine-run",
+            "Run Windows .exe",
+            "sh -c '"
+                + "TARGET=\"\"; "
+                + "if [ $# -gt 0 ]; then "
+                + "TARGET=\"$1\"; shift; "
+                + "else "
+                + "echo \"=== Run Windows .exe / .msi (Box64 + Wine) ===\"; "
+                + "mkdir -p \"$HOME/Windows\" 2>/dev/null || true; "
+                + "TMP_LIST=\"$(mktemp /tmp/oronix-wine-list.XXXXXX 2>/dev/null || echo /tmp/oronix-wine-list.$$)\"; "
+                + ": > \"$TMP_LIST\"; "
+                + "N=0; "
+                + "for d in \"$HOME/Windows\" /mnt/sdcard/Download; do "
+                + "[ -d \"$d\" ] || continue; "
+                + "for f in \"$d\"/*.exe \"$d\"/*.EXE \"$d\"/*.msi \"$d\"/*.MSI "
+                + "\"$d\"/*/*.exe \"$d\"/*/*.EXE \"$d\"/*/*.msi \"$d\"/*/*.MSI; do "
+                + "[ -f \"$f\" ] || continue; "
+                + "N=$((N + 1)); "
+                + "printf \"%s\\n\" \"$f\" >> \"$TMP_LIST\"; "
+                + "echo \"[$N] $f\"; "
+                + "[ \"$N\" -ge 30 ] && break 2; "
+                + "done; "
+                + "done; "
+                + "if [ \"$N\" -eq 0 ]; then "
+                + "echo \"No .exe or .msi found in ~/Windows or /mnt/sdcard/Download.\"; "
+                + "fi; "
+                + "echo; "
+                + "printf \"Enter number or path to .exe / .msi (Enter to exit): \"; "
+                + "IFS= read -r INP || { rm -f \"$TMP_LIST\"; exit 0; }; "
+                + "if [ -z \"$INP\" ]; then rm -f \"$TMP_LIST\"; exit 0; fi; "
+                + "case \"$INP\" in "
+                + "*[!0-9]*) TARGET=\"$INP\" ;; "
+                + "*) "
+                + "if [ \"$INP\" -ge 1 ] && [ \"$INP\" -le \"$N\" ]; then "
+                + "I=0; "
+                + "while IFS= read -r LINE; do "
+                + "I=$((I + 1)); "
+                + "if [ \"$I\" -eq \"$INP\" ]; then TARGET=\"$LINE\"; break; fi; "
+                + "done < \"$TMP_LIST\"; "
+                + "else TARGET=\"$INP\"; fi ;; "
+                + "esac; "
+                + "rm -f \"$TMP_LIST\"; "
+                + "fi; "
+                + "case \"$TARGET\" in ~/*) TARGET=\"$HOME/${TARGET#~/}\" ;; esac; "
+                + "if [ ! -f \"$TARGET\" ]; then echo \"File not found: $TARGET\"; exit 1; fi; "
+                + "echo \"Launching: $TARGET\"; "
+                + "case \"$TARGET\" in "
+                + "*.msi|*.MSI) exec oronix-wine msiexec /i \"$TARGET\" \"$@\" ;; "
+                + "*) cd \"$(dirname \"$TARGET\")\" 2>/dev/null || true; exec oronix-wine \"$TARGET\" \"$@\" ;; "
+                + "esac"
+                + "' oronix-wine-run",
+            true,
+            ""));
+
+        wine.customApps.add(new TemplateLogic.TemplateCustomApp(
+            "builtin:wine-cfg",
+            "Wine Configuration",
+            "oronix-wine winecfg",
+            false,
+            ""));
+
+        wine.customApps.add(new TemplateLogic.TemplateCustomApp(
+            "builtin:wine-explorer",
+            "Wine File Explorer",
+            "oronix-wine winefile",
+            false,
+            ""));
+
+        wine.customApps.add(new TemplateLogic.TemplateCustomApp(
+            "builtin:wine-dxvk",
+            "Wine / DXVK Status & Setup",
+            "sh -c '"
+                + "while true; do "
+                + "PFX=\"${WINEPREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/oronix-wine/default}\"; "
+                + "echo; "
+                + "echo \"=== Oronix Wine / DXVK Status & Setup ===\"; "
+                + "oronix-dxvk-setup status \"$PFX\" || true; "
+                + "echo \"Zink: ${MESA_LOADER_DRIVER_OVERRIDE:-off}\"; "
+                + "if command -v oronix-box64 >/dev/null 2>&1; then "
+                + "printf \"Box64: \"; oronix-box64 --version 2>/dev/null | head -n 1 || true; "
+                + "fi; "
+                + "echo; "
+                + "echo \"[1] Install DXVK 3.1.1 (64-bit + 32-bit, Default)\"; "
+                + "echo \"[2] Revert to WineD3D (OpenGL / Zink)\"; "
+                + "echo \"[3] Reset Wine Prefix ($PFX)\"; "
+                + "echo \"[4] Run 64-bit + 32-bit WoW64 & DXVK Probe\"; "
+                + "echo \"[0] Exit\"; "
+                + "printf \"Select [0-4]: \"; "
+                + "IFS= read -r CH || exit 0; "
+                + "case \"$CH\" in "
+                + "1) oronix-dxvk-setup install \"$PFX\" || true ;; "
+                + "2) oronix-dxvk-setup uninstall \"$PFX\" || true ;; "
+                + "3) "
+                + "printf \"Delete and recreate %s? [y/N]: \" \"$PFX\"; "
+                + "IFS= read -r ANS || continue; "
+                + "case \"$ANS\" in "
+                + "y|Y|yes|YES) "
+                + "WINEPREFIX=\"$PFX\" wineserver -k >/dev/null 2>&1 || true; "
+                + "rm -rf \"$PFX\"; "
+                + "echo \"Re-initializing prefix...\"; "
+                + "WINEPREFIX=\"$PFX\" oronix-wine wineboot --init || true; "
+                + "WINEPREFIX=\"$PFX\" wineserver -w >/dev/null 2>&1 || true; "
+                + "echo \"Prefix reset complete.\" ;; "
+                + "*) echo \"Cancelled.\" ;; "
+                + "esac ;; "
+                + "4) "
+                + "echo \"--- 64-bit cmd.exe ---\"; "
+                + "WINEPREFIX=\"$PFX\" oronix-wine cmd.exe /c \"echo ARCH64=%PROCESSOR_ARCHITECTURE%\" || true; "
+                + "echo \"--- 32-bit syswow64 cmd.exe ---\"; "
+                + "WINEPREFIX=\"$PFX\" oronix-wine \"C:\\\\windows\\\\syswow64\\\\cmd.exe\" /c \"echo ARCH32=%PROCESSOR_ARCHITECTURE% W6432=%PROCESSOR_ARCHITEW6432%\" || true; "
+                + "echo \"--- DXVK / Vulkan Probe (64-bit + 32-bit) ---\"; "
+                + "DXVK_LOG_LEVEL=info WINEPREFIX=\"$PFX\" oronix-wine dxdiag /t /tmp/oronix-dxdiag64.txt 2>&1 | grep -E \"DXVK|Found device|Vulkan|Turnip|Adreno|err:\" | head -n 15 || true; "
+                + "DXVK_LOG_LEVEL=info WINEPREFIX=\"$PFX\" oronix-wine \"C:\\\\windows\\\\syswow64\\\\dxdiag.exe\" /t /tmp/oronix-dxdiag32.txt 2>&1 | grep -E \"DXVK|Found device|Vulkan|Turnip|Adreno|err:\" | head -n 15 || true; "
+                + "rm -f /tmp/oronix-dxdiag64.txt /tmp/oronix-dxdiag32.txt ;; "
+                + "0|\"\") exit 0 ;; "
+                + "*) echo \"Invalid option: $CH\" ;; "
+                + "esac; "
+                + "done"
+                + "' oronix-wine-dxvk",
+            true,
+            ""));
+
+        TemplateLogic.TemplateAppOverride explorerOv = new TemplateLogic.TemplateAppOverride();
+        explorerOv.orientation = DesktopLogic.ORIENT_LANDSCAPE;
+        explorerOv.disableAutoIme = true;
+        wine.appOverrides.put("builtin:wine-explorer", explorerOv);
+        return wine;
     }
 }

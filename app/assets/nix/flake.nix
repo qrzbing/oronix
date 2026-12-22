@@ -268,6 +268,345 @@
           default = runtime;
         }
         // lib.optionalAttrs hasTurnip { inherit turnip; }
+        // lib.optionalAttrs (system == "aarch64-linux") (
+          let
+            pkgsX86 = import nixpkgs { system = "x86_64-linux"; };
+
+            # Native aarch64 libraries dlopen()'d by Box64's library-wrapping layer.
+            # Baked into box64's DT_RUNPATH via patchelf (NEVER exported in LD_LIBRARY_PATH,
+            # which would crash Alpine musl tools like /usr/bin/nix).
+            box64A64Libs = pkgs.buildEnv {
+              name = "oronix-box64-a64-libs";
+              pathsToLink = [ "/lib" ];
+              ignoreCollisions = true;
+              paths = map lib.getLib (
+                with pkgs;
+                [
+                  stdenv.cc.cc
+                  zlib
+                  zstd
+                  xz
+                  bzip2
+                  expat
+                  libffi
+                  glib
+                  dbus
+                  systemdLibs
+                  libusb1
+                  libcap
+                  # Graphics / Wayland / Vulkan / EGL / X11-compat
+                  vulkan-loader
+                  wayland
+                  libxkbcommon
+                  libdrm
+                  libglvnd
+                  mesa
+                  libx11
+                  libxcb
+                  libxext
+                  libxfixes
+                  libxcursor
+                  libxi
+                  libxrandr
+                  libxrender
+                  libxinerama
+                  libxcomposite
+                  libxdamage
+                  libxxf86vm
+                  libxshmfence
+                  # Audio
+                  libpulseaudio
+                  alsa-lib
+                  libvorbis
+                  libogg
+                  mpg123
+                  # Fonts / Input / Crypto / Networking / Printing / OpenCL
+                  freetype
+                  fontconfig
+                  sdl2-compat
+                  sdl3
+                  gnutls
+                  openssl
+                  libssh
+                  krb5
+                  cups
+                  ocl-icd
+                ]
+              );
+            };
+
+            # Emulated x86_64 base C/C++ runtime libs for generic non-Nix x86_64 binaries.
+            box64X64Libs = pkgs.buildEnv {
+              name = "oronix-box64-x64-libs";
+              pathsToLink = [ "/lib" ];
+              ignoreCollisions = true;
+              paths = [
+                pkgsX86.stdenv.cc.cc.lib
+                pkgsX86.zlib
+              ];
+            };
+
+            # Patch cached upstream box64 RPATH (zero C compilation; /run/opengl-driver/lib first for Turnip).
+            box64Patched = pkgs.runCommand "oronix-box64-${pkgs.box64.version}" {
+              nativeBuildInputs = [ pkgs.patchelf ];
+            } ''
+              mkdir -p "$out/bin"
+              cp "${pkgs.box64}/bin/box64" "$out/bin/box64"
+              chmod 0755 "$out/bin/box64"
+              patchelf --add-rpath "/run/opengl-driver/lib:${box64A64Libs}/lib" "$out/bin/box64"
+            '';
+
+            wineX64 = pkgsX86.wineWow64Packages.wayland;
+            dxvk32 = pkgsX86.dxvk.dxvk32;
+            dxvk64 = pkgsX86.dxvk.dxvk64;
+
+            oronixBox64Script = pkgs.writeShellScriptBin "oronix-box64" ''
+              set -eu
+
+              BOX64_BIN="${box64Patched}/bin/box64"
+              X64_LIB_DIR="${box64X64Libs}/lib"
+              UTIL_BIN="${lib.getBin pkgs.util-linux}/bin"
+
+              # Ensure lscpu is reachable without overriding user PATH precedence.
+              case ":''${PATH:-}:" in
+                *:"$UTIL_BIN":*) ;;
+                *) export PATH="''${PATH:+$PATH:}$UTIL_BIN" ;;
+              esac
+
+              # NEVER export glibc Nix libs into LD_LIBRARY_PATH (breaks Alpine musl tools like /usr/bin/nix).
+              # Native aarch64 wrapped libs are baked into $BOX64_BIN's DT_RUNPATH.
+              case ":''${BOX64_LD_LIBRARY_PATH:-}:" in
+                *:"$X64_LIB_DIR":*) ;;
+                *) export BOX64_LD_LIBRARY_PATH="''${BOX64_LD_LIBRARY_PATH:+$BOX64_LD_LIBRARY_PATH:}$X64_LIB_DIR" ;;
+              esac
+
+              # Work around Android SELinux execheap (ptitSeb/box64#4711) by keeping glibc malloc off brk().
+              export MALLOC_MMAP_THRESHOLD_="''${MALLOC_MMAP_THRESHOLD_:-0}"
+
+              # Keep LD_PRELOAD intact so Zink/Kopper EGL stays hardware-accelerated on Turnip.
+              export BOX64_LOG="''${BOX64_LOG:-0}"
+              export BOX64_NOBANNER="''${BOX64_NOBANNER:-1}"
+
+              # Empirically verified safe Dynarec defaults on 39-bit VA ARM64 (Box64 0.4.4):
+              # NEVER set BOX64_DYNAREC_FORWARD=512 (causes cold Wine startup timeouts; keep default 128).
+              export BOX64_DYNACACHE="''${BOX64_DYNACACHE:-1}"
+              export BOX64_DYNAREC_BIGBLOCK="''${BOX64_DYNAREC_BIGBLOCK:-1}"
+              export BOX64_DYNAREC_STRONGMEM="''${BOX64_DYNAREC_STRONGMEM:-1}"
+              export BOX64_DYNAREC_SAFEFLAGS="''${BOX64_DYNAREC_SAFEFLAGS:-1}"
+              export BOX64_DYNAREC_CALLRET="''${BOX64_DYNAREC_CALLRET:-1}"
+
+              # Route child x86_64 ELF execve() inside lkernel through this RPATH-patched wrapper.
+              if [ -z "''${ORONIX_BINFMT_X86_64:-}" ]; then
+                case "$0" in
+                  /*) export ORONIX_BINFMT_X86_64="$0" ;;
+                  *)
+                    _oronix_self="$(command -v "$0" 2>/dev/null || true)"
+                    case "$_oronix_self" in
+                      /*) export ORONIX_BINFMT_X86_64="$_oronix_self" ;;
+                    esac
+                    unset _oronix_self
+                    ;;
+                esac
+              fi
+
+              # Gamepad / SDL evdev compatibility under rootless Android (no udevd / libusb).
+              export SDL_JOYSTICK_DISABLE_UDEV="''${SDL_JOYSTICK_DISABLE_UDEV:-1}"
+              export SDL_HINT_HIDAPI_LIBUSB="''${SDL_HINT_HIDAPI_LIBUSB:-0}"
+
+              # Fontconfig fallback when launched outside a login shell.
+              if [ -z "''${FONTCONFIG_FILE:-}" ]; then
+                if [ -n "''${HOME:-}" ] && [ -r "$HOME/.local/state/oronix/fonts.conf" ]; then
+                  export FONTCONFIG_FILE="$HOME/.local/state/oronix/fonts.conf"
+                elif [ -r /root/.local/state/oronix/fonts.conf ]; then
+                  export FONTCONFIG_FILE=/root/.local/state/oronix/fonts.conf
+                elif [ -r /etc/fonts/oronix-fonts.conf ]; then
+                  export FONTCONFIG_FILE=/etc/fonts/oronix-fonts.conf
+                fi
+              fi
+
+              exec "$BOX64_BIN" "$@"
+            '';
+
+            oronixDxvkSetupScript = pkgs.writeShellScriptBin "oronix-dxvk-setup" ''
+              set -eu
+
+              DXVK64_BIN="${dxvk64}/bin"
+              DXVK32_BIN="${dxvk32}/bin"
+              BOX64_WRAP="${oronixBox64Script}/bin/oronix-box64"
+              WINE_BIN="${wineX64}/bin/wine"
+              WINESERVER_BIN="${wineX64}/bin/wineserver"
+
+              ACTION="''${1:-install}"
+              PFX="''${2:-''${WINEPREFIX:-''${XDG_DATA_HOME:-$HOME/.local/share}/oronix-wine/default}}"
+              DLLS="d3d8 d3d9 d3d10core d3d11 dxgi"
+
+              export WINEPREFIX="$PFX"
+              export WINEARCH="''${WINEARCH:-win64}"
+              unset DISPLAY
+              export WAYLAND_DISPLAY="''${WAYLAND_DISPLAY:-wayland-0}"
+              export WINEDEBUG="-all"
+
+              ensure_prefix() {
+                if [ ! -d "$PFX/drive_c/windows/system32" ]; then
+                  echo "oronix-dxvk-setup: initializing Wine prefix at $PFX ..."
+                  mkdir -p "$PFX"
+                  WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
+                fi
+              }
+
+              case "$ACTION" in
+                status)
+                  echo "WINEPREFIX: $PFX"
+                  if [ -d "$PFX/drive_c/windows/system32" ]; then
+                    echo "Prefix: initialized"
+                  else
+                    echo "Prefix: not initialized yet"
+                  fi
+                  vk_icd="''${VK_DRIVER_FILES:-''${VK_ICD_FILENAMES:-}}"
+                  if [ -n "$vk_icd" ]; then
+                    echo "Vulkan ICD: $vk_icd"
+                  else
+                    echo "Vulkan ICD: (not set)"
+                  fi
+                  installed64=0
+                  installed32=0
+                  total=0
+                  for dll in $DLLS; do
+                    total=$((total + 1))
+                    if [ -f "$PFX/drive_c/windows/system32/''${dll}.dll" ] && cmp -s "$DXVK64_BIN/''${dll}.dll" "$PFX/drive_c/windows/system32/''${dll}.dll" 2>/dev/null; then
+                      installed64=$((installed64 + 1))
+                    fi
+                    if [ -f "$PFX/drive_c/windows/syswow64/''${dll}.dll" ] && cmp -s "$DXVK32_BIN/''${dll}.dll" "$PFX/drive_c/windows/syswow64/''${dll}.dll" 2>/dev/null; then
+                      installed32=$((installed32 + 1))
+                    fi
+                  done
+                  echo "DXVK 3.1.1 DLLs: 64-bit $installed64/$total, 32-bit $installed32/$total"
+                  reg_hits=0
+                  if [ -f "$PFX/user.reg" ]; then
+                    for dll in $DLLS; do
+                      if grep -q "\"$dll\"=\"native,builtin\"" "$PFX/user.reg" 2>/dev/null; then
+                        reg_hits=$((reg_hits + 1))
+                      fi
+                    done
+                  fi
+                  echo "DXVK DllOverrides: $reg_hits/$total"
+                  if [ "$installed64" -eq "$total" ] && [ "$installed32" -eq "$total" ] && [ "$reg_hits" -eq "$total" ]; then
+                    echo "Mode: DXVK 3.1.1 (Vulkan)"
+                  else
+                    echo "Mode: WineD3D (OpenGL / Zink)"
+                  fi
+                  ;;
+                install)
+                  ensure_prefix
+                  mkdir -p "$PFX/drive_c/windows/system32" "$PFX/drive_c/windows/syswow64"
+                  for dll in $DLLS; do
+                    cp -f "$DXVK64_BIN/''${dll}.dll" "$PFX/drive_c/windows/system32/''${dll}.dll"
+                    chmod 0644 "$PFX/drive_c/windows/system32/''${dll}.dll"
+                    cp -f "$DXVK32_BIN/''${dll}.dll" "$PFX/drive_c/windows/syswow64/''${dll}.dll"
+                    chmod 0644 "$PFX/drive_c/windows/syswow64/''${dll}.dll"
+                    "$BOX64_WRAP" "$WINE_BIN" reg add 'HKCU\Software\Wine\DllOverrides' /v "$dll" /d "native,builtin" /f >/dev/null
+                  done
+                  "$BOX64_WRAP" "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d wayland /f >/dev/null
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
+                  echo "DXVK 3.1.1 installed (64-bit + 32-bit) in $PFX"
+                  ;;
+                uninstall)
+                  ensure_prefix
+                  for dll in $DLLS; do
+                    "$BOX64_WRAP" "$WINE_BIN" reg delete 'HKCU\Software\Wine\DllOverrides' /v "$dll" /f >/dev/null 2>&1 || true
+                  done
+                  "$BOX64_WRAP" "$WINE_BIN" wineboot -u
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
+                  echo "DXVK overrides removed (reverted to WineD3D) in $PFX"
+                  ;;
+                *)
+                  echo "Usage: oronix-dxvk-setup [install|uninstall|status] [WINEPREFIX]" >&2
+                  exit 2
+                  ;;
+              esac
+            '';
+
+            oronixWineScript = pkgs.writeShellScriptBin "oronix-wine" ''
+              set -eu
+
+              BOX64_WRAP="${oronixBox64Script}/bin/oronix-box64"
+              WINE_BIN="${wineX64}/bin/wine"
+              WINESERVER_BIN="${wineX64}/bin/wineserver"
+              DXVK_SETUP="${oronixDxvkSetupScript}/bin/oronix-dxvk-setup"
+
+              export WINEPREFIX="''${WINEPREFIX:-''${XDG_DATA_HOME:-$HOME/.local/share}/oronix-wine/default}"
+              export WINEARCH="''${WINEARCH:-win64}"
+
+              # Force native Wayland driver (winewayland.drv); NEVER fall back to unaccelerated Xwayland.
+              unset DISPLAY
+              export WAYLAND_DISPLAY="''${WAYLAND_DISPLAY:-wayland-0}"
+              export WINEDEBUG="''${WINEDEBUG:--all}"
+
+              # Auto-bootstrap a fresh prefix on first run (headless, non-blocking, Wayland + DXVK ready).
+              if [ ! -f "$WINEPREFIX/.oronix-initialized" ]; then
+                mkdir -p "$WINEPREFIX"
+                # Suppress blocking modal Mono/Gecko GUI installers during prefix creation.
+                WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init >/dev/null 2>&1 || true
+                "$BOX64_WRAP" "$WINESERVER_BIN" -w >/dev/null 2>&1 || true
+
+                # Pin winewayland.drv in registry.
+                "$BOX64_WRAP" "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d wayland /f >/dev/null 2>&1 || true
+
+                # Auto-install DXVK 3.1.1 (64-bit + 32-bit) when a Vulkan ICD is configured unless opted out.
+                if [ "''${ORONIX_WINE_DXVK:-1}" != "0" ] && [ -n "''${VK_DRIVER_FILES:-''${VK_ICD_FILENAMES:-}}" ]; then
+                  "$DXVK_SETUP" install "$WINEPREFIX" >/dev/null 2>&1 || true
+                fi
+                "$BOX64_WRAP" "$WINESERVER_BIN" -w >/dev/null 2>&1 || true
+                if [ -d "$WINEPREFIX/drive_c/windows/system32" ]; then
+                  : > "$WINEPREFIX/.oronix-initialized"
+                fi
+              fi
+
+              # Default DXVK settings: quiet logs unless overridden; optional HUD via DXVK_HUD=fps,devinfo.
+              export DXVK_LOG_LEVEL="''${DXVK_LOG_LEVEL:-none}"
+              export DXVK_STATE_CACHE_PATH="''${DXVK_STATE_CACHE_PATH:-''${XDG_CACHE_HOME:-$HOME/.cache}/dxvk}"
+              mkdir -p "$DXVK_STATE_CACHE_PATH" 2>/dev/null || true
+
+              exec "$BOX64_WRAP" "$WINE_BIN" "$@"
+            '';
+
+            # Convenience wrapper aliases (box64, wine, winecfg, wineboot, wineserver, regedit, msiexec, winepath, wineconsole, notepad, winefile).
+            wineAliases = pkgs.runCommand "oronix-wine-aliases" { } ''
+              mkdir -p "$out/bin"
+              ln -s "${oronixBox64Script}/bin/oronix-box64" "$out/bin/box64"
+              ln -s "${oronixWineScript}/bin/oronix-wine" "$out/bin/wine"
+              for tool in winecfg wineboot regedit msiexec winepath wineconsole notepad winefile; do
+                printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "${oronixWineScript}/bin/oronix-wine" "$tool" > "$out/bin/$tool"
+                chmod 0755 "$out/bin/$tool"
+              done
+              cat > "$out/bin/wineserver" <<'EOF'
+              #!/bin/sh
+              export WINEPREFIX="''${WINEPREFIX:-''${XDG_DATA_HOME:-$HOME/.local/share}/oronix-wine/default}"
+              EOF
+              printf 'exec "%s" "%s" "$@"\n' "${oronixBox64Script}/bin/oronix-box64" "${wineX64}/bin/wineserver" >> "$out/bin/wineserver"
+              chmod 0755 "$out/bin/wineserver"
+            '';
+
+            box64-wine = pkgs.buildEnv {
+              name = "oronix-box64-wine";
+              paths = [
+                oronixBox64Script
+                oronixWineScript
+                oronixDxvkSetupScript
+                wineAliases
+                (lib.getBin pkgs.util-linux)
+              ];
+              pathsToLink = [
+                "/bin"
+                "/share/applications"
+              ];
+            };
+          in
+          {
+            inherit box64-wine;
+          }
+        )
       );
     };
 }
