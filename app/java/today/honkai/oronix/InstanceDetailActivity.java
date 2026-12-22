@@ -1572,11 +1572,10 @@ public final class InstanceDetailActivity extends Activity {
                     if (onDone != null) onDone.run();
                 });
             } catch (Throwable e) {
-                String msg = e.getMessage() != null ? e.getMessage() : e.toString();
                 runOnUiThread(() -> {
                     pd.dismiss();
                     if (!isFinishing() && !isDestroyed()) {
-                        UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_ssh_install_failed), msg, I18n.t(S.common_ok), false, null);
+                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.inst_ssh_install_failed), e, null);
                     }
                 });
             }
@@ -1619,7 +1618,10 @@ public final class InstanceDetailActivity extends Activity {
                     InstanceStore.remove(getApplicationContext(), inst.id);
                     AppCatalog.invalidate(inst.id);
                     l.onStage(I18n.t(S.inst_deleted_stage), 100);
-                }, this::finish);
+                }, () -> {
+                    ReliabilityMonitor.markPendingPostDeleteGc(inst.name);
+                    finish();
+                });
             })
             .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
@@ -1659,8 +1661,9 @@ public final class InstanceDetailActivity extends Activity {
             } catch (Throwable t) {
                 runOnUiThread(() -> {
                     if (dlg.isShowing()) dlg.dismiss();
-                    new AlertDialog.Builder(this).setTitle(I18n.t(S.inst_op_failed_short))
-                        .setMessage(t.getMessage()).setPositiveButton(I18n.t(S.common_ok), null).show();
+                    if (!isFinishing() && !isDestroyed()) {
+                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.inst_op_failed_short), t, null);
+                    }
                 });
             }
         }, "InstOp").start();

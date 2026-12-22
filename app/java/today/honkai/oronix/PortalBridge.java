@@ -441,6 +441,7 @@ final class PortalBridge {
             cancelAllPending();
             closeSocket();
             if (dbusReaped.compareAndSet(false, true) && dbusPid > 0) {
+                ReliabilityMonitor.markUserKilledPid(dbusPid);
                 PtyBridge.killGroup(dbusPid, true);
             }
             boolean flushed = closeSaveWatchers(true);
@@ -512,6 +513,7 @@ final class PortalBridge {
         private void readDbusOutput(int pipeFd) {
             byte[] buf = new byte[2048];
             StringBuilder lineBuf = new StringBuilder();
+            StringBuilder tail = new StringBuilder();
             boolean busStarted = false;
             try {
                 int n;
@@ -529,12 +531,16 @@ final class PortalBridge {
                             pt.start();
                         } else if (!line.contains("Failed to set fd limit")) {
                             AppLogStore.append(instanceId, AppLogStore.CAT_APP, "dbus", line);
+                            if (tail.length() > 1500) tail.delete(0, tail.length() - 900);
+                            if (tail.length() > 0) tail.append('\n');
+                            tail.append(line);
                         }
                     }
                 }
             } finally {
                 PtyBridge.closeFd(pipeFd);
-                int rc = dbusReaped.compareAndSet(false, true) ? PtyBridge.waitPid(dbusPid) : 0;
+                long detailed = dbusReaped.compareAndSet(false, true) ? PtyBridge.waitPidDetailed(dbusPid) : 0L;
+                int rc = PtyBridge.exitCodeOf(detailed);
                 ready = false;
                 readyLatch.countDown();
                 SESSIONS.remove(instanceId, this);
@@ -546,6 +552,10 @@ final class PortalBridge {
                     Log.w(TAG, "dbus-daemon exited for " + instanceId + " (code=" + rc + ")");
                     AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "portal",
                         "dbus-daemon exited (code=" + rc + ")");
+                    if (rc == 137 && !ReliabilityMonitor.wasRecentlyUserKilled(dbusPid)) {
+                        ReliabilityMonitor.recordSigkill(ctx, "dbus-daemon", instanceId,
+                            detailed, false, false, tail.toString());
+                    }
                 }
             }
         }

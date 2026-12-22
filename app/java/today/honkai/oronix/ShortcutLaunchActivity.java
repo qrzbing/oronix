@@ -93,7 +93,15 @@ public final class ShortcutLaunchActivity extends Activity {
                 main.postDelayed(exitZeroTask, 4000L);
                 return;
             }
-            showFailure(I18n.t(S.launch_exited_early, exitCode), tail);
+            if (exitCode == 137) {
+                ReliabilityMonitor.Incident inc = ReliabilityMonitor.findRecentIncident(instanceId, 10_000L);
+                String msg = inc != null
+                    ? I18n.t(S.rel_launch_sigkill_summary, ReliabilityUi.verdictTitle(inc.diagnosis, inc.appExitHint))
+                    : I18n.t(S.launch_exited_early, exitCode);
+                showFailure(msg, tail, inc, true);
+                return;
+            }
+            showFailure(I18n.t(S.launch_exited_early, exitCode), tail, null, false);
         }
         @Override
         public void onLaunchError(int token, String error) {
@@ -211,6 +219,10 @@ public final class ShortcutLaunchActivity extends Activity {
     }
 
     private void showFailure(String msg, String tail) {
+        showFailure(msg, tail, null, false);
+    }
+
+    private void showFailure(String msg, String tail, ReliabilityMonitor.Incident sigkillInc, boolean isSigkill) {
         finishedLaunch = true;
         main.removeCallbacks(timeoutTask);
         main.removeCallbacks(exitZeroTask);
@@ -229,6 +241,18 @@ public final class ShortcutLaunchActivity extends Activity {
             });
         }
         btnRow.removeAllViews();
+        if (isSigkill) {
+            LinearLayout diagBtn = UiKit.tonalButton(this, I18n.t(S.rel_btn_diagnose_fix), 0,
+                p.dangerSoft, p.danger, p.surfacePressed);
+            diagBtn.setOnClickListener(v -> {
+                if (sigkillInc != null) {
+                    ReliabilityUi.showSigkillDialog(this, p, sigkillInc);
+                } else {
+                    startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_RELIABILITY));
+                }
+            });
+            btnRow.addView(diagBtn);
+        }
         LinearLayout logBtn = UiKit.tonalButton(this, I18n.t(S.launch_view_logs), 0, p.accentSoft, p.accentText, p.accentPressed);
         logBtn.setOnClickListener(v -> {
             Intent i = new Intent(this, LogActivity.class);
@@ -239,8 +263,8 @@ public final class ShortcutLaunchActivity extends Activity {
         });
         LinearLayout closeBtn = UiKit.tonalButton(this, I18n.t(S.common_close), 0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
         closeBtn.setOnClickListener(v -> finish());
-        btnRow.addView(logBtn);
-        btnRow.addView(closeBtn, UiKit.lpWrap(this, 10, 0, 0, 0));
+        btnRow.addView(logBtn, UiKit.lpWrap(this, btnRow.getChildCount() > 0 ? 8 : 0, 0, 0, 0));
+        btnRow.addView(closeBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
     }
 
     @Override

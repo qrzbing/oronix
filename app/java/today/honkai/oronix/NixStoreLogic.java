@@ -306,9 +306,17 @@ final class NixStoreLogic {
         final boolean unfreeBlocked;
         final String error;
         final boolean usedFallback;
+        final int exitCode;
 
         DryRunPlan(List<String> toBuild, List<String> toFetch, List<String> skippedCaches,
                    String fetchSummary, boolean unfreeBlocked, String error, boolean usedFallback) {
+            this(toBuild, toFetch, skippedCaches, fetchSummary, unfreeBlocked, error, usedFallback,
+                (error != null && !error.isEmpty()) ? 1 : 0);
+        }
+
+        DryRunPlan(List<String> toBuild, List<String> toFetch, List<String> skippedCaches,
+                   String fetchSummary, boolean unfreeBlocked, String error, boolean usedFallback,
+                   int exitCode) {
             this.toBuild = toBuild;
             this.toFetch = toFetch;
             this.skippedCaches = skippedCaches != null ? skippedCaches : Collections.emptyList();
@@ -316,6 +324,7 @@ final class NixStoreLogic {
             this.unfreeBlocked = unfreeBlocked;
             this.error = error != null ? error : "";
             this.usedFallback = usedFallback;
+            this.exitCode = exitCode;
         }
 
         boolean isCacheHit() {
@@ -1468,13 +1477,18 @@ final class NixStoreLogic {
         if (exitCode != 0) {
             boolean unfree = clean.contains("because it has an unfree license");
             if (unfree) {
-                return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", true, "", usedFallback);
+                return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", true, "", usedFallback, exitCode);
             }
-            String err = !lastError.isEmpty() ? lastError : tailNonEmpty(clean, 300);
-            if (err.isEmpty()) err = I18n.t(S.nix_err_exit_code, exitCode);
-            return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", false, err, usedFallback);
+            String err;
+            if (exitCode == 137) {
+                err = extractError(exitCode, rawOutput);
+            } else {
+                err = !lastError.isEmpty() ? lastError : tailNonEmpty(clean, 300);
+                if (err.isEmpty()) err = I18n.t(S.nix_err_exit_code, exitCode);
+            }
+            return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", false, err, usedFallback, exitCode);
         }
-        return new DryRunPlan(toBuild, toFetch, skipped, fetchSummary, false, "", usedFallback);
+        return new DryRunPlan(toBuild, toFetch, skipped, fetchSummary, false, "", usedFallback, exitCode);
     }
 
     static List<String> extractStorePathMarkers(String rawOutput) {
@@ -1519,9 +1533,16 @@ final class NixStoreLogic {
                 if (!m.isEmpty()) lastErr = m;
             }
         }
-        if (!lastErr.isEmpty()) return lastErr;
-        String tail = tailNonEmpty(clean, 320);
-        return !tail.isEmpty() ? tail : I18n.t(S.nix_err_cmd_failed, exitCode);
+        String base = !lastErr.isEmpty() ? lastErr : tailNonEmpty(clean, 320);
+        if (exitCode == 137) {
+            String marker = "exit 137 (SIGKILL)";
+            if (base.isEmpty()) return marker;
+            if (!base.contains("137") && !base.toLowerCase(Locale.ROOT).contains("sigkill")) {
+                return marker + ": " + base;
+            }
+            return base;
+        }
+        return !base.isEmpty() ? base : I18n.t(S.nix_err_cmd_failed, exitCode);
     }
 
     private static String tailNonEmpty(String s, int maxLen) {

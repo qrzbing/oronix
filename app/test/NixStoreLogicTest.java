@@ -197,7 +197,18 @@ public final class NixStoreLogicTest {
 
         NixStoreLogic.DryRunPlan pErr = NixStoreLogic.parseDryRun(1,
             "\u001b[31;1merror:\u001b[0m flake does not provide attribute 'nope'\n", false);
-        check(!pErr.unfreeBlocked && pErr.error.contains("does not provide attribute"), "extracts error stripping ANSI");
+        check(!pErr.unfreeBlocked && pErr.error.contains("does not provide attribute") && pErr.exitCode == 1,
+            "extracts error stripping ANSI");
+
+        NixStoreLogic.DryRunPlan pKill = NixStoreLogic.parseDryRun(137, "copying path '/nix/store/abc-foo'\n", false);
+        check(pKill.exitCode == 137 && pKill.error.contains("137") && pKill.error.contains("copying path"),
+            "dry-run rc=137 preserves exitCode and SIGKILL marker");
+        String err137 = NixStoreLogic.extractError(137, "building something...\n");
+        check(err137.contains("137") && err137.contains("SIGKILL") && err137.contains("building something"),
+            "extractError(137) preserves SIGKILL marker with stdout");
+        String err137Empty = NixStoreLogic.extractError(137, "");
+        check(err137Empty.contains("137") && err137Empty.contains("SIGKILL"),
+            "extractError(137) on empty output");
 
         /* 6. Prefetch JSON & marker */
         NixStoreLogic.PrefetchResult pr = NixStoreLogic.parsePrefetchJson(

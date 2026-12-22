@@ -91,10 +91,13 @@ public final class StoreActivity extends Activity {
     private EditText searchEt;
     private ImageView clearBtn;
     private LinearLayout whitelistBar;
+    private LinearLayout reclaimBar;
     private TextView statusHint;
     private LinearLayout emptyBox;
     private ListView listView;
     private StoreAdapter adapter;
+    private int uninstalledThisSession;
+    private boolean reclaimBarDismissed;
 
     static void open(Context ctx, String instId) {
         Intent i = new Intent(ctx, StoreActivity.class);
@@ -277,6 +280,9 @@ public final class StoreActivity extends Activity {
         hlp.setMarginStart(dp(4));
         header.addView(statusHint, hlp);
 
+        reclaimBar = NixGcHelper.createUninstallReclaimBar(this, p);
+        header.addView(reclaimBar, UiKit.lpMatchWrap(this, 8, 2));
+
         root.addView(header, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -368,6 +374,7 @@ public final class StoreActivity extends Activity {
                 whitelistList = new ArrayList<>(whitelist);
                 updateHeaderMeta();
                 updateTabs();
+                refreshReclaimBar();
                 applyFilterNow();
             });
         });
@@ -696,19 +703,25 @@ public final class StoreActivity extends Activity {
             .show();
     }
 
-    private void confirmGc() {
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.store_gc_title))
-            .setMessage(I18n.t(S.store_gc_msg))
-            .setPositiveButton(I18n.t(S.store_gc_start), (d, w) -> runCancellableOp(I18n.t(S.store_op_gc), false, (cancel, onStatus) -> {
-                Distro.collectGarbage(getApplicationContext(), (msg, pct) -> onStatus.accept(msg));
-                return null;
-            }, unused -> {
-                Toast.makeText(this, I18n.t(S.store_gc_done), Toast.LENGTH_SHORT).show();
+    private void refreshReclaimBar() {
+        NixGcHelper.updateUninstallReclaimBar(this, p, reclaimBar,
+            uninstalledThisSession, reclaimBarDismissed,
+            () -> reclaimBarDismissed = true,
+            () -> {
+                uninstalledThisSession = 0;
+                reclaimBarDismissed = false;
+                refreshReclaimBar();
                 reloadStateAsync();
-            }))
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+            });
+    }
+
+    private void confirmGc() {
+        NixGcHelper.confirmAndRunGc(this, p, () -> {
+            uninstalledThisSession = 0;
+            reclaimBarDismissed = false;
+            refreshReclaimBar();
+            reloadStateAsync();
+        });
     }
 
     private void showAddWhitelistDialog() {
@@ -894,8 +907,13 @@ public final class StoreActivity extends Activity {
             } else if (!plan.error.isEmpty()) {
                 probeMsg.setTextColor(p.danger);
                 probeMsg.setText(I18n.t(S.store_probe_failed, plan.error) + skippedNote);
-                posBtn.setEnabled(false);
-                posBtn.setText(I18n.t(S.store_cannot_install));
+                if (plan.exitCode == 137) {
+                    posBtn.setEnabled(true);
+                    posBtn.setText(I18n.t(S.rel_btn_diagnose_fix));
+                } else {
+                    posBtn.setEnabled(false);
+                    posBtn.setText(I18n.t(S.store_cannot_install));
+                }
                 neuBtn.setText(I18n.t(S.store_reprobe));
             } else if (plan.isCacheHit()) {
                 probeMsg.setTextColor(p.greenPillText);
@@ -991,6 +1009,15 @@ public final class StoreActivity extends Activity {
         posBtn.setOnClickListener(v -> {
             NixStoreLogic.DryRunPlan plan = curPlan[0];
             if (plan == null) return;
+            if (!plan.error.isEmpty() && plan.exitCode == 137) {
+                ReliabilityMonitor.Incident inc = ReliabilityMonitor.findRecentIncident(instanceId, 60_000L);
+                if (inc != null) {
+                    ReliabilityUi.showSigkillDialog(this, p, inc);
+                } else {
+                    startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_RELIABILITY));
+                }
+                return;
+            }
             if (plan.isCacheHit()) {
                 dlg.dismiss();
                 startInstall(targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
@@ -1258,6 +1285,9 @@ public final class StoreActivity extends Activity {
                 return null;
             }, unused -> {
                 Toast.makeText(this, I18n.t(S.store_uninstalled, pkg.displayTitle()), Toast.LENGTH_SHORT).show();
+                uninstalledThisSession++;
+                reclaimBarDismissed = false;
+                refreshReclaimBar();
                 reloadStateAsync();
             }))
             .setNegativeButton(I18n.t(S.common_cancel), null)
@@ -1312,11 +1342,7 @@ public final class StoreActivity extends Activity {
                     activeOp.compareAndSet(tok, null);
                     if (dlg.isShowing()) dlg.dismiss();
                     if (!isFinishing() && !isDestroyed()) {
-                        new AlertDialog.Builder(this)
-                            .setTitle(I18n.t(S.turnip_op_failed))
-                            .setMessage(t.getMessage())
-                            .setPositiveButton(I18n.t(S.common_ok), null)
-                            .show();
+                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.turnip_op_failed), t, null);
                     }
                 });
             }

@@ -18,4 +18,14 @@ final class PtyBridge {
     static native void killGroup(int pid, boolean reap);
     static native int killInstanceProcesses(String rootfsPath, String runtimeDir);
     static native int waitPid(int pid);
+    static native int countLiveChildProcesses();
+    static native long waitPidDetailed(int pid);
+
+    static int exitCodeOf(long detailed) {
+        return (int) detailed;
+    }
+
+    static boolean wasSignaled(long detailed) {
+        return exitCodeOf(detailed) >= 0 && (detailed & (1L << 32)) != 0L;
+    }
 }

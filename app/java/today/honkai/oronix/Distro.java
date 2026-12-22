@@ -12,6 +12,7 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.widget.Toast;
 import android.system.ErrnoException;
@@ -27,7 +28,9 @@ import java.net.Proxy;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -1186,6 +1189,8 @@ final class Distro {
         Context app = ctx.getApplicationContext();
         File shared = sharedNixDir(app);
         synchronized (NIX_LOCK) {
+            enterNixLock();
+            try {
             if (!new File(shared, "var/nix/db").isDirectory()) {
                 File legacy = findLegacyPrivateNix(app);
                 if (legacy != null) {
@@ -1210,6 +1215,9 @@ final class Distro {
                 } else {
                     turnipDir.mkdirs();
                 }
+            }
+            } finally {
+                exitNixLock();
             }
         }
     }
@@ -1248,6 +1256,8 @@ final class Distro {
         File shared = sharedNixDir(ctx);
         String safeId = safeNixId(inst.id);
         synchronized (NIX_LOCK) {
+            enterNixLock();
+            try {
             File profDirHost = new File(shared, "var/nix/profiles/oronix/" + safeId);
             File gcDirHost = new File(shared, "var/nix/gcroots/oronix/" + safeId);
             profDirHost.mkdirs();
@@ -1300,6 +1310,9 @@ final class Distro {
                 }
             }
             if (prunedLegacyAuto) pruneLegacyAutoGcRoots(shared);
+            } finally {
+                exitNixLock();
+            }
         }
     }
 
@@ -1326,7 +1339,12 @@ final class Distro {
         if (name == null || name.isEmpty() || !NixStoreLogic.isValidStorePath(storePath)) return;
         File shared = sharedNixDir(ctx);
         synchronized (NIX_LOCK) {
-            replaceSymlink(new File(shared, "var/nix/gcroots/oronix/" + name), storePath);
+            enterNixLock();
+            try {
+                replaceSymlink(new File(shared, "var/nix/gcroots/oronix/" + name), storePath);
+            } finally {
+                exitNixLock();
+            }
         }
     }
 
@@ -1334,7 +1352,12 @@ final class Distro {
         if (name == null || name.isEmpty() || name.indexOf('/') >= 0) return;
         File shared = sharedNixDir(ctx);
         synchronized (NIX_LOCK) {
-            new File(shared, "var/nix/gcroots/oronix/" + name).delete();
+            enterNixLock();
+            try {
+                new File(shared, "var/nix/gcroots/oronix/" + name).delete();
+            } finally {
+                exitNixLock();
+            }
         }
     }
 
@@ -1343,8 +1366,13 @@ final class Distro {
         File shared = sharedNixDir(ctx);
         String safeId = safeNixId(instId);
         synchronized (NIX_LOCK) {
-            deleteRecursive(new File(shared, "var/nix/profiles/oronix/" + safeId));
-            deleteRecursive(new File(shared, "var/nix/gcroots/oronix/" + safeId));
+            enterNixLock();
+            try {
+                deleteRecursive(new File(shared, "var/nix/profiles/oronix/" + safeId));
+                deleteRecursive(new File(shared, "var/nix/gcroots/oronix/" + safeId));
+            } finally {
+                exitNixLock();
+            }
         }
     }
 
@@ -1353,23 +1381,7 @@ final class Distro {
     }
 
     static void collectGarbage(Context ctx, InstallListener listener) throws IOException {
-        List<Instance> all = InstanceStore.list(ctx);
-        synchronized (NIX_LOCK) {
-            ensureSharedNix(ctx);
-            Instance runner = null;
-            for (Instance i : all) {
-                syncInstanceNixLinks(ctx, i);
-                File rf = i.rootfsDir();
-                if (runner == null && usesSharedNix(rf) && new File(rf, "usr/bin/nix").exists()) {
-                    runner = i;
-                }
-            }
-            if (runner == null) throw new IOException(I18n.t(S.distro_err_gc_no_instance));
-            if (listener != null) listener.onStage(I18n.t(S.distro_stage_gc_running), 50);
-            runGuestCmd(ctx, runner.rootfsDir(), "", "nix-collect-garbage -d", listener, 50);
-            NixStoreRepo.pruneOrphanedIndexes(ctx);
-            if (listener != null) listener.onStage(I18n.t(S.distro_stage_gc_done), 100);
-        }
+        collectGarbageWithResult(ctx, null, listener);
     }
 
     private static final String FLAKE_TEMPLATE_MARKER = ".template-sha256";
@@ -1627,7 +1639,10 @@ final class Distro {
         if (new File(rootfs, "usr/bin/brotli").exists()) return;
         CmdResult r = runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
             "apk update && apk add --no-cache brotli", 64 * 1024, cancel, null);
-        if (r.exitCode != 0) throw new IOException(I18n.t(S.distro_err_install_brotli, NixStoreLogic.extractError(r.exitCode, r.output)));
+        if (r.exitCode != 0) {
+            throw guestCommandFailed(ctx, "apk", inst.id, r,
+                I18n.t(S.distro_err_install_brotli, NixStoreLogic.extractError(r.exitCode, r.output)));
+        }
     }
 
     static boolean hasOpensshClient(Instance inst) {
@@ -1655,42 +1670,53 @@ final class Distro {
         CmdResult r = runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
             "apk update && apk add --no-cache openssh-client-default", 64 * 1024, null, onLine);
         if (r.exitCode != 0) {
-            throw new IOException(I18n.t(S.distro_err_install_openssh, NixStoreLogic.extractError(r.exitCode, r.output)));
+            throw guestCommandFailed(ctx, "apk", inst.id, r,
+                I18n.t(S.distro_err_install_openssh, NixStoreLogic.extractError(r.exitCode, r.output)));
         }
     }
 
     static void installRuntimeBase(Context ctx, Instance inst, InstallListener listener) throws IOException {
         synchronized (NIX_LOCK) {
-            ensureSharedNix(ctx);
-            syncRuntimeConfig(ctx, inst);
-            if (!new File(inst.rootfsDir(), "usr/bin/brotli").exists()) {
-                if (listener != null) listener.onStage(I18n.t(S.distro_stage_install_brotli), 95);
-                ensureBrotli(ctx, inst);
+            enterNixLock();
+            try {
+                ensureSharedNix(ctx);
+                syncRuntimeConfig(ctx, inst);
+                if (!new File(inst.rootfsDir(), "usr/bin/brotli").exists()) {
+                    if (listener != null) listener.onStage(I18n.t(S.distro_stage_install_brotli), 95);
+                    ensureBrotli(ctx, inst);
+                }
+                if (listener != null) listener.onStage(I18n.t(S.distro_stage_install_runtime), 96);
+                runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
+                    MirrorLogic.buildRuntimeInstallCmd(safeNixId(inst.id)), listener, 96);
+                File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
+                String appliedSha = fileSha256(new File(flakeDir, "flake.nix"));
+                if (!appliedSha.isEmpty()) {
+                    writeTextIfChanged(new File(flakeDir, FLAKE_APPLIED_MARKER), appliedSha + "\n");
+                }
+                writeAppliedTurnipMarker(inst.rootfsDir());
+                syncRuntimeConfig(ctx, inst);
+            } finally {
+                exitNixLock();
             }
-            if (listener != null) listener.onStage(I18n.t(S.distro_stage_install_runtime), 96);
-            runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
-                MirrorLogic.buildRuntimeInstallCmd(safeNixId(inst.id)), listener, 96);
-            File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
-            String appliedSha = fileSha256(new File(flakeDir, "flake.nix"));
-            if (!appliedSha.isEmpty()) {
-                writeTextIfChanged(new File(flakeDir, FLAKE_APPLIED_MARKER), appliedSha + "\n");
-            }
-            writeAppliedTurnipMarker(inst.rootfsDir());
-            syncRuntimeConfig(ctx, inst);
         }
     }
 
     /** Lightweight sync rebuilding ONLY #opengl-driver (add, upgrade, or remove guest Turnip). */
     static void syncOpenGlDriver(Context ctx, Instance inst, InstallListener listener) throws IOException {
         synchronized (NIX_LOCK) {
-            ensureSharedNix(ctx);
-            syncRuntimeConfig(ctx, inst);
-            if (listener != null) listener.onStage(I18n.t(S.distro_stage_sync_opengl), 45);
-            runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
-                TurnipLogic.buildOpenGlDriverInstallCmd(safeNixId(inst.id)), listener, 50);
-            writeAppliedTurnipMarker(inst.rootfsDir());
-            syncRuntimeConfig(ctx, inst);
-            if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
+            enterNixLock();
+            try {
+                ensureSharedNix(ctx);
+                syncRuntimeConfig(ctx, inst);
+                if (listener != null) listener.onStage(I18n.t(S.distro_stage_sync_opengl), 45);
+                runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
+                    TurnipLogic.buildOpenGlDriverInstallCmd(safeNixId(inst.id)), listener, 50);
+                writeAppliedTurnipMarker(inst.rootfsDir());
+                syncRuntimeConfig(ctx, inst);
+                if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
+            } finally {
+                exitNixLock();
+            }
         }
     }
 
@@ -1798,26 +1824,31 @@ final class Distro {
     }
 
     static void reinstallInstance(Context ctx, Instance inst, InstallListener listener) throws IOException {
-        ensureSharedNix(ctx);
-        File tar = ensureBootstrapTar(ctx, false, listener);
-        File rootfs = inst.rootfsDir();
-        listener.onStage(I18n.t(S.distro_stage_clean_old), 60);
-        removeInstanceNixRoots(ctx, inst.id);
-        deleteRecursive(rootfs);
-        rootfs.mkdirs();
-        extractInto(ctx, tar, inst, listener);
-        if (!inst.sshKeyIds.isEmpty()) {
-            try {
-                SshKeyStore.syncInstanceSshKeys(ctx, inst);
-            } catch (IOException e) {
-                android.util.Log.w("Oronix.Distro", "Failed to sync SSH keys on reinstall: " + e.getMessage());
+        enterNixLock();
+        try {
+            ensureSharedNix(ctx);
+            File tar = ensureBootstrapTar(ctx, false, listener);
+            File rootfs = inst.rootfsDir();
+            listener.onStage(I18n.t(S.distro_stage_clean_old), 60);
+            removeInstanceNixRoots(ctx, inst.id);
+            deleteRecursive(rootfs);
+            rootfs.mkdirs();
+            extractInto(ctx, tar, inst, listener);
+            if (!inst.sshKeyIds.isEmpty()) {
+                try {
+                    SshKeyStore.syncInstanceSshKeys(ctx, inst);
+                } catch (IOException e) {
+                    android.util.Log.w("Oronix.Distro", "Failed to sync SSH keys on reinstall: " + e.getMessage());
+                }
             }
+            inst.cachedAppCount = -1;
+            inst.cachedSizeBytes = -1;
+            InstanceStore.upsert(ctx, inst);
+            installRuntimeBase(ctx, inst, listener);
+            listener.onStage(I18n.t(S.distro_stage_reset_done), 100);
+        } finally {
+            exitNixLock();
         }
-        inst.cachedAppCount = -1;
-        inst.cachedSizeBytes = -1;
-        InstanceStore.upsert(ctx, inst);
-        installRuntimeBase(ctx, inst, listener);
-        listener.onStage(I18n.t(S.distro_stage_reset_done), 100);
     }
 
     private static void extractInto(Context ctx, File tar, Instance inst, InstallListener listener) throws IOException {
@@ -2509,7 +2540,10 @@ final class Distro {
             HttpURLConnection c = conn.getAndSet(null);
             if (p <= 0 && c == null) return;
             Thread t = new Thread(() -> {
-                if (p > 0) PtyBridge.killGroup(p, false);
+                if (p > 0) {
+                    ReliabilityMonitor.markUserKilledPid(p);
+                    PtyBridge.killGroup(p, false);
+                }
                 if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
             }, "CancelOronixOp");
             t.setDaemon(true);
@@ -2521,11 +2555,17 @@ final class Distro {
         final int exitCode;
         final String output;
         final boolean truncated;
+        final boolean wasSignaled;
 
         CmdResult(int exitCode, String output, boolean truncated) {
+            this(exitCode, output, truncated, false);
+        }
+
+        CmdResult(int exitCode, String output, boolean truncated, boolean wasSignaled) {
             this.exitCode = exitCode;
             this.output = output;
             this.truncated = truncated;
+            this.wasSignaled = wasSignaled;
         }
     }
 
@@ -2766,7 +2806,7 @@ final class Distro {
         int cap = Math.max(4096, maxBytes);
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(cap, 16384));
         boolean[] truncated = { false };
-        int rc = runGuestCmdStream(ctx, rootfs, proxy, cmd, cancel, in -> {
+        long detailed = runGuestCmdStreamDetailed(ctx, rootfs, proxy, cmd, cancel, in -> {
             byte[] buf = new byte[8192];
             StringBuilder tail = onLine != null ? new StringBuilder() : null;
             long lastUi = 0;
@@ -2775,35 +2815,47 @@ final class Distro {
                 int remain = cap - out.size();
                 if (remain > 0) out.write(buf, 0, Math.min(n, remain));
                 if (n > remain) truncated[0] = true;
-                if (tail != null) {
+                long now = System.currentTimeMillis();
+                if (now - lastUi >= 200) {
+                    ReliabilityMonitor.sampleIfStale(ctx);
+                    if (tail != null) {
+                        tail.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                        if (tail.length() > 1536) tail.delete(0, tail.length() - 768);
+                        String line = lastStatusLine(tail);
+                        if (!line.isEmpty()) onLine.accept(line);
+                    }
+                    lastUi = now;
+                } else if (tail != null) {
                     tail.append(new String(buf, 0, n, StandardCharsets.UTF_8));
                     if (tail.length() > 1536) tail.delete(0, tail.length() - 768);
-                    long now = System.currentTimeMillis();
-                    if (now - lastUi >= 200) {
-                        String line = lastStatusLine(tail);
-                        if (!line.isEmpty()) {
-                            onLine.accept(line);
-                            lastUi = now;
-                        }
-                    }
                 }
             }
         });
-        return new CmdResult(rc, out.toString(StandardCharsets.UTF_8.name()), truncated[0]);
+        return new CmdResult(PtyBridge.exitCodeOf(detailed),
+            out.toString(StandardCharsets.UTF_8.name()), truncated[0], PtyBridge.wasSignaled(detailed));
     }
 
     static int runGuestCmdStream(Context ctx, File rootfs, String proxy, String cmd,
                                  CancelToken cancel, StreamConsumer consumer) throws IOException {
+        return PtyBridge.exitCodeOf(runGuestCmdStreamDetailed(ctx, rootfs, proxy, cmd, cancel, consumer));
+    }
+
+    static long runGuestCmdStreamDetailed(Context ctx, File rootfs, String proxy, String cmd,
+                                          CancelToken cancel, StreamConsumer consumer) throws IOException {
         if (cancel != null) cancel.check();
         int[] pair = spawnGuestPipe(ctx, rootfs, proxy, cmd);
         int fd = pair[0], pid = pair[1];
         if (cancel != null) {
             cancel.pid.set(pid);
-            if (cancel.isCancelled()) PtyBridge.killGroup(pid, false);
+            if (cancel.isCancelled()) {
+                ReliabilityMonitor.markUserKilledPid(pid);
+                PtyBridge.killGroup(pid, false);
+            }
         }
         boolean aborted = false;
         InputStream pipeIn = new InputStream() {
             private byte[] scratch;
+            private long lastSampleUi = 0L;
             @Override public int read() throws IOException {
                 byte[] one = new byte[1];
                 int n = read(one, 0, 1);
@@ -2812,6 +2864,11 @@ final class Distro {
             @Override public int read(byte[] b, int off, int len) throws IOException {
                 if (len <= 0) return 0;
                 if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+                long now = System.currentTimeMillis();
+                if (now - lastSampleUi >= 200L) {
+                    lastSampleUi = now;
+                    ReliabilityMonitor.sampleIfStale(ctx);
+                }
                 int n;
                 if (off == 0 && len == b.length) {
                     n = PtyBridge.readFd(fd, b);
@@ -2829,6 +2886,7 @@ final class Distro {
             consumer.accept(pipeIn);
         } catch (Throwable t) {
             aborted = true;
+            ReliabilityMonitor.markUserKilledPid(pid);
             PtyBridge.killGroup(pid, false);
             if (cancel != null && cancel.isCancelled()) throw new CancelledException();
             if (t instanceof IOException) throw (IOException) t;
@@ -2838,23 +2896,33 @@ final class Distro {
             PtyBridge.closeFd(fd);
             if (cancel != null) {
                 cancel.pid.compareAndSet(pid, -1);
-                if (!aborted && cancel.isCancelled()) PtyBridge.killGroup(pid, false);
+                if (!aborted && cancel.isCancelled()) {
+                    ReliabilityMonitor.markUserKilledPid(pid);
+                    PtyBridge.killGroup(pid, false);
+                }
             }
             if (aborted) PtyBridge.waitPid(pid);
         }
-        int rc = PtyBridge.waitPid(pid);
+        long detailed = PtyBridge.waitPidDetailed(pid);
         if (cancel != null && cancel.isCancelled()) throw new CancelledException();
-        return rc;
+        return detailed;
     }
 
     private static void runGuestCmd(Context ctx, File rootfs, String proxy, String cmd,
                                     InstallListener listener, int pct) throws IOException {
+        runGuestCmdWithResult(ctx, rootfs, proxy, cmd, null, listener, pct);
+    }
+
+    private static CmdResult runGuestCmdWithResult(Context ctx, File rootfs, String proxy, String cmd,
+                                                   CancelToken cancel, InstallListener listener, int pct) throws IOException {
         Consumer<String> onLine = listener != null ? (line -> listener.onStage(line, pct)) : null;
-        CmdResult r = runGuestCmdFull(ctx, rootfs, proxy, cmd, 64 * 1024, null, onLine);
+        CmdResult r = runGuestCmdFull(ctx, rootfs, proxy, cmd, 64 * 1024, cancel, onLine);
         if (r.exitCode != 0) {
             String tail = r.output.length() > 768 ? r.output.substring(r.output.length() - 768) : r.output;
-            throw new IOException("command exit " + r.exitCode + ": " + tail.trim());
+            String msg = "command exit " + r.exitCode + ": " + tail.trim();
+            throw guestCommandFailed(ctx, "guest", rootfs != null ? rootfs.getName() : "", r, msg);
         }
+        return r;
     }
 
     private static String lastStatusLine(CharSequence s) {
@@ -3102,6 +3170,208 @@ final class Distro {
         }
         try (FileOutputStream fos = new FileOutputStream(f)) {
             fos.write(bytes);
+        }
+    }
+
+    /* ======================== RELIABILITY & GC ======================== */
+
+    static final String KEY_BATTERY_HINT_DISMISSED = "battery_hint_dismissed";
+
+    private static final AtomicInteger NIX_LOCK_DEPTH = new AtomicInteger();
+    static volatile long cachedSharedNixSizeBytes = -1L;
+
+    static void enterNixLock() {
+        NIX_LOCK_DEPTH.incrementAndGet();
+    }
+
+    static void exitNixLock() {
+        int cur;
+        do {
+            cur = NIX_LOCK_DEPTH.get();
+        } while (cur > 0 && !NIX_LOCK_DEPTH.compareAndSet(cur, cur - 1));
+    }
+
+    static boolean isNixBusy() {
+        return NIX_LOCK_DEPTH.get() > 0;
+    }
+
+    static long getCachedSharedNixSize() {
+        return cachedSharedNixSizeBytes;
+    }
+
+    static void setCachedSharedNixSize(long bytes) {
+        cachedSharedNixSizeBytes = bytes;
+        SettingsSectionActivity.lastSharedNixSizeBytes = bytes;
+    }
+
+    static void clearCachedSharedNixSize() {
+        cachedSharedNixSizeBytes = -1L;
+        SettingsSectionActivity.lastSharedNixSizeBytes = -1L;
+    }
+
+    static class GuestCommandException extends IOException {
+        final int exitCode;
+        final ReliabilityLogic.Diagnosis diagnosis;
+        final ReliabilityMonitor.Incident incident;
+
+        GuestCommandException(int exitCode, String message,
+                              ReliabilityLogic.Diagnosis diagnosis,
+                              ReliabilityMonitor.Incident incident) {
+            super(message);
+            this.exitCode = exitCode;
+            this.diagnosis = diagnosis;
+            this.incident = incident;
+        }
+
+        GuestCommandException(int exitCode, String message, ReliabilityLogic.Diagnosis diagnosis) {
+            this(exitCode, message, diagnosis, null);
+        }
+    }
+
+    static ReliabilityMonitor.Incident recordGuestSigkill(Context ctx, String sourceLabel,
+                                                          String instanceId, CmdResult r) {
+        if (r == null || r.exitCode != 137) return null;
+        long detailed = (r.wasSignaled ? (1L << 32) : 0L) | (r.exitCode & 0xffffffffL);
+        return ReliabilityMonitor.recordSigkill(ctx, sourceLabel, instanceId, detailed, false, false, r.output);
+    }
+
+    static GuestCommandException guestCommandFailed(Context ctx, String sourceLabel, String instanceId,
+                                                    CmdResult r, String message) {
+        int rc = r != null ? r.exitCode : -1;
+        boolean signaled = r != null && r.wasSignaled;
+        String out = r != null ? r.output : "";
+        return guestCommandFailed(ctx, sourceLabel, instanceId, rc, signaled, out, message);
+    }
+
+    static GuestCommandException guestCommandFailed(Context ctx, String sourceLabel, String instanceId,
+                                                    int exitCode, boolean wasSignaled, String output,
+                                                    String message) {
+        ReliabilityMonitor.Incident inc = null;
+        ReliabilityLogic.Diagnosis diag = null;
+        if (exitCode == 137) {
+            long detailed = (wasSignaled ? (1L << 32) : 0L) | (exitCode & 0xffffffffL);
+            inc = ReliabilityMonitor.recordSigkill(ctx, sourceLabel, instanceId, detailed, false, false, output);
+            if (inc != null) diag = inc.diagnosis;
+        }
+        return new GuestCommandException(exitCode, message, diag, inc);
+    }
+
+    static boolean isBatteryHintDismissed(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_BATTERY_HINT_DISMISSED, false);
+    }
+
+    static void setBatteryHintDismissed(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_BATTERY_HINT_DISMISSED, v).apply();
+    }
+
+    static boolean isIgnoringBatteryOptimizations(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            PowerManager pm = (PowerManager) ctx.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static void openBatteryOptimizationSettings(Activity act) {
+        if (act == null) return;
+        String pkg = act.getPackageName();
+        try {
+            act.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + pkg)));
+            return;
+        } catch (Throwable ignored) {}
+        try {
+            act.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            Toast.makeText(act, I18n.t(S.rel_battery_settings_hint), Toast.LENGTH_LONG).show();
+            return;
+        } catch (Throwable ignored) {}
+        try {
+            act.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + pkg)));
+            Toast.makeText(act, I18n.t(S.rel_battery_app_info_hint), Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(act, I18n.t(S.rel_battery_open_failed), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    static final class GcResult {
+        final int deletedPaths;
+        final long freedBytes;
+        final String rawOutput;
+
+        GcResult(int deletedPaths, long freedBytes, String rawOutput) {
+            this.deletedPaths = deletedPaths;
+            this.freedBytes = freedBytes;
+            this.rawOutput = rawOutput != null ? rawOutput : "";
+        }
+    }
+
+    static GcResult collectGarbageWithResult(Context ctx, CancelToken cancel,
+                                             InstallListener listener) throws IOException {
+        if (cancel != null) cancel.check();
+        List<Instance> all = InstanceStore.list(ctx);
+        synchronized (NIX_LOCK) {
+            enterNixLock();
+            try {
+                if (cancel != null) cancel.check();
+                ensureSharedNix(ctx);
+                Instance runner = null;
+                for (Instance i : all) {
+                    syncInstanceNixLinks(ctx, i);
+                    File rf = i.rootfsDir();
+                    if (runner == null && usesSharedNix(rf) && new File(rf, "usr/bin/nix").exists()) {
+                        runner = i;
+                    }
+                }
+                if (runner == null) throw new IOException(I18n.t(S.distro_err_gc_no_instance));
+                if (listener != null) listener.onStage(I18n.t(S.distro_stage_gc_running), 50);
+                CmdResult r = runGuestCmdWithResult(ctx, runner.rootfsDir(), "",
+                    "nix-collect-garbage -d", cancel, listener, 50);
+                NixStoreRepo.pruneOrphanedIndexes(ctx);
+                clearCachedSharedNixSize();
+                if (listener != null) listener.onStage(I18n.t(S.distro_stage_gc_done), 100);
+                ReliabilityLogic.NixGcSummary sum = ReliabilityLogic.parseNixGcSummary(r.output);
+                return new GcResult(sum.parsed ? sum.deletedPaths : 0,
+                    sum.parsed ? sum.freedBytes : -1L, r.output);
+            } finally {
+                exitNixLock();
+            }
+        }
+    }
+
+    static boolean hasSharedNixStoreEntries(Context ctx) {
+        if (ctx == null) return false;
+        File store = new File(sharedNixDir(ctx), "store");
+        if (!store.isDirectory()) return false;
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(store.toPath())) {
+            return ds.iterator().hasNext();
+        } catch (Throwable ignored) {
+            String[] names = store.list();
+            return names != null && names.length > 0;
+        }
+    }
+
+    static boolean wipeSharedNixStore(Context ctx) {
+        if (ctx == null) return false;
+        Context app = ctx.getApplicationContext();
+        synchronized (NIX_LOCK) {
+            enterNixLock();
+            try {
+                if (!InstanceStore.list(app).isEmpty()) return false;
+                File shared = sharedNixDir(app);
+                deleteRecursive(new File(shared, "store"));
+                deleteRecursive(new File(shared, "var"));
+                new File(shared, "store").mkdirs();
+                new File(shared, "var/nix/profiles/oronix").mkdirs();
+                new File(shared, "var/nix/gcroots/oronix").mkdirs();
+                NixStoreRepo.deleteAllTsvCaches(app);
+                clearCachedSharedNixSize();
+                return true;
+            } finally {
+                exitNixLock();
+            }
         }
     }
 }

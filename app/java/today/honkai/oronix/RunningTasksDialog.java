@@ -677,6 +677,7 @@ final class RunningTasksDialog {
     }
 
     private static void forceKillPidAsync(int pid) {
+        ReliabilityMonitor.markUserKilledPid(pid);
         Thread t = new Thread(() -> {
             try { Os.kill(pid, OsConstants.SIGTERM); } catch (Throwable ignored) {}
             try { Thread.sleep(50L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }

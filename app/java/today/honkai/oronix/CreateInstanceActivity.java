@@ -492,7 +492,6 @@ public final class CreateInstanceActivity extends Activity {
                     }
                 });
             } catch (Throwable e) {
-                String msg = e.getMessage() != null ? e.getMessage() : e.toString();
                 runOnUiThread(() -> {
                     creating = false;
                     createBtn.setEnabled(true);
@@ -500,7 +499,7 @@ public final class CreateInstanceActivity extends Activity {
                     if (activeProgress == pd) activeProgress = null;
                     pd.dismiss();
                     if (!isFinishing() && !isDestroyed()) {
-                        UiKit.styledConfirmDialog(this, p, I18n.t(S.create_failed_title), msg, I18n.t(S.common_ok), false, null);
+                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.create_failed_title), e, null);
                     }
                 });
             }
