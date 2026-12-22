@@ -423,10 +423,11 @@ int handle_cmd(struct pa_client *c) {
         stream_ensure_started(s);
 
         uint64_t sink_cfg_us = s->hw_rate ? (uint64_t)s->hw_buf_frames * 1000000ULL / s->hw_rate : 30000ULL;
-        LOGI("Opened playback stream si=%u ch=%u fmt=%u rate=%u->%u perf=%d mmap=%d adj=%d early=%d burst=%u hwbuf=%u tl=%u mr=%u pb=%u corked=%d",
+        LOGI("Opened playback stream si=%u ch=%u fmt=%u rate=%u->%u perf=%d mmap=%d adj=%d early=%d burst=%u hwbuf=%u tl=%u mr=%u pb=%u corked=%d req_dev=%d actual_dev=%d fb=%u",
              s->si_idx, ss.ch, ss.fmt, ss.rate, s->hw_rate, s->hw_perf_mode, s->hw_mmap,
              s->adjust_latency, s->early_requests,
-             s->hw_burst_frames, s->hw_buf_frames, s->tlength, s->minreq, s->prebuf, corked);
+             s->hw_burst_frames, s->hw_buf_frames, s->tlength, s->minreq, s->prebuf, corked,
+             s->hw_req_device_id, s->hw_actual_device_id, (unsigned)s->hw_fell_back);
 
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
         tw_u32(&w, s->channel);
@@ -702,24 +703,72 @@ int handle_pcm(struct pa_client *c) {
     return stream_maybe_request(c, s);
 }
 
+static int kill_playback_stream(struct pa_client *c, struct pa_stream *s) {
+    uint32_t ch = s->channel;
+    stream_destroy(s);
+    struct pa_wr w;
+    tw_init(&w, CMD_PLAYBACK_STREAM_KILLED, PA_INVALID_IDX);
+    tw_u32(&w, ch);
+    return client_send(c, &w);
+}
+
 int service_streams(struct pa_client *c) {
     for (int i = 0; i < MAX_CLIENT_STREAMS; i++) {
         struct pa_stream *s = &c->streams[i];
         if (!s->in_use) continue;
-        if (__atomic_exchange_n(&s->need_reopen, 0, __ATOMIC_ACQ_REL)) {
+
+        uint32_t cur_gen = pa_audio_get_route_gen();
+        uint64_t now = now_ms();
+        int route_changed = (s->hw_route_gen != cur_gen);
+        int err_reopen = __atomic_exchange_n(&s->need_reopen, 0, __ATOMIC_ACQ_REL);
+
+        if (route_changed) {
+            s->consec_err_reopens = 0;
+            s->next_reopen_ms = 0;
             stream_close_hw(s);
-            if (stream_open_hw(s) == 0) {
+            if (stream_open_hw_ex(s, 1) == 0) {
+                stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, s->ring_cap_frames);
+                stream_ensure_started(s);
+                LOGI("Reopened stream si=%u for route change: req_dev=%d actual_dev=%d fb=%u perf=%d rate=%u",
+                     s->si_idx, s->hw_req_device_id, s->hw_actual_device_id,
+                     (unsigned)s->hw_fell_back, s->hw_perf_mode, s->hw_rate);
+            } else {
+                if (kill_playback_stream(c, s) != 0) return -1;
+                continue;
+            }
+        } else if (err_reopen || (s->next_reopen_ms > 0 && now >= s->next_reopen_ms)) {
+            if (err_reopen) {
+                if (s->hw && now > s->hw_opened_at_ms && (now - s->hw_opened_at_ms) > 2000ULL) {
+                    s->consec_err_reopens = 0;
+                }
+                s->consec_err_reopens++;
+                if (s->consec_err_reopens >= 6U) {
+                    LOGW("Killing stream si=%u after %u consecutive AAudio errors",
+                         s->si_idx, s->consec_err_reopens);
+                    if (kill_playback_stream(c, s) != 0) return -1;
+                    continue;
+                }
+                static const uint64_t backoff_ms[6] = { 0ULL, 0ULL, 0ULL, 50ULL, 150ULL, 400ULL };
+                uint64_t backoff = backoff_ms[s->consec_err_reopens];
+                if (backoff > 0ULL) {
+                    stream_close_hw(s);
+                    stream_mark_reopen_pending(s);
+                    s->next_reopen_ms = now + backoff;
+                    continue;
+                }
+            }
+            s->next_reopen_ms = 0;
+            int allow_explicit = (s->consec_err_reopens < 3U) ? 1 : 0;
+            stream_close_hw(s);
+            if (stream_open_hw_ex(s, allow_explicit) == 0) {
                 stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, s->ring_cap_frames);
                 stream_ensure_started(s);
             } else {
-                uint32_t ch = s->channel;
-                stream_destroy(s);
-                struct pa_wr w; tw_init(&w, CMD_PLAYBACK_STREAM_KILLED, PA_INVALID_IDX);
-                tw_u32(&w, ch);
-                if (client_send(c, &w) != 0) return -1;
+                if (kill_playback_stream(c, s) != 0) return -1;
                 continue;
             }
         }
+
         int started = __atomic_exchange_n(&s->notify_started, 0, __ATOMIC_ACQ_REL);
         int uflow = __atomic_exchange_n(&s->notify_underflow, 0, __ATOMIC_ACQ_REL);
         int ddone = 0;
@@ -729,6 +778,14 @@ int service_streams(struct pa_client *c) {
             ddone = 1; dtag = s->drain_tag;
             __atomic_store_n(&s->drain_pending, 0, __ATOMIC_RELEASE);
         }
+
+        if (s->hw && s->hw_started && !s->hw_verified_post_start) {
+            uint64_t t = now_ms();
+            if (started || (t >= s->hw_opened_at_ms && (t - s->hw_opened_at_ms) >= 50ULL)) {
+                stream_refresh_actual_device(s, 1);
+            }
+        }
+
         if (uflow) {
             uint64_t t = now_ms();
             if (t - s->last_underrun_log_ms >= 5000ULL) {
