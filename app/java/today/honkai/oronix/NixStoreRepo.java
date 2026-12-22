@@ -406,6 +406,56 @@ final class NixStoreRepo {
         return new RefreshResult(next, count, reused, cur.rev, !resolved.rev.equals(cur.rev));
     }
 
+    /** Locks an unfetched flake source into shared /nix + sources.json and prefetches its locked inputs from the primary mirror. */
+    static NixStoreLogic.SourceState ensureFlakeSourceFetched(Context ctx, Instance inst,
+                                                              NixStoreLogic.SourceSpec spec,
+                                                              Distro.CancelToken cancel,
+                                                              Consumer<String> onStatus) throws IOException {
+        NixStoreLogic.SourceState cur = loadSource(ctx, spec != null ? spec.id : "");
+        if (spec == null || !spec.isFlake() || spec.flakeUrl.isEmpty()) return cur;
+        if (isSourceStorePresent(ctx, cur) && NixStoreLogic.isValidNarHash(cur.narHash)) return cur;
+        Distro.ensureSharedNix(ctx);
+        NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(
+            ctx, inst, spec.flakeUrl, I18n.t(S.repo_stage_fetch_flake_meta, spec.name), cancel, onStatus);
+        if (NixStoreLogic.isValidStorePath(meta.storePath)) {
+            Distro.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id, meta.storePath);
+        }
+        NixStoreLogic.SourceState next = NixStoreLogic.pushSourceRev(cur,
+            new NixStoreLogic.SourceRev(meta.rev, meta.narHash, meta.storePath, meta.lockedUrl, System.currentTimeMillis()));
+        if (NixStoreLogic.isValidStorePath(next.storePath)) {
+            saveSource(ctx, next);
+        }
+        if (!meta.inputStorePaths.isEmpty()) {
+            synchronized (Distro.NIX_LOCK) {
+                Distro.enterNixLock();
+                try {
+                    if (cancel != null) cancel.check();
+                    prefetchFlakeInputsLocked(ctx, inst, meta.inputStorePaths, cancel, onStatus);
+                } finally {
+                    Distro.exitNixLock();
+                }
+            }
+        }
+        return next;
+    }
+
+    private static void prefetchFlakeInputsLocked(Context ctx, Instance inst, List<String> inputStorePaths,
+                                                  Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
+        if (inputStorePaths == null || inputStorePaths.isEmpty()) return;
+        List<String> missing = new ArrayList<>();
+        for (String p : inputStorePaths) {
+            if (!isLocalStorePathPresent(ctx, p)) missing.add(p);
+        }
+        if (missing.isEmpty()) return;
+        String primary = Distro.isManualMirror(ctx, inst)
+            ? "" : MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
+        String preCmd = NixStoreLogic.buildPrefetchStorePathsCmd(missing, primary);
+        if (!preCmd.isEmpty()) {
+            status(onStatus, I18n.t(S.repo_stage_prefetch_deps));
+            Distro.runGuestCmdFull(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), preCmd, 64 * 1024, cancel, onStatus);
+        }
+    }
+
     private static NixStoreLogic.FlakeMeta fetchFlakeMeta(Context ctx, Instance inst, String flakeUrl, String label,
                                                           Distro.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         synchronized (Distro.NIX_LOCK) {
@@ -490,21 +540,7 @@ final class NixStoreRepo {
                     Distro.enterNixLock();
                     try {
                         if (cancel != null) cancel.check();
-                        if (inputStorePaths != null && !inputStorePaths.isEmpty()) {
-                            List<String> missing = new ArrayList<>();
-                            for (String p : inputStorePaths) {
-                                if (!isLocalStorePathPresent(ctx, p)) missing.add(p);
-                            }
-                            if (!missing.isEmpty()) {
-                                String primary = Distro.isManualMirror(ctx, inst)
-                                    ? "" : MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
-                                String preCmd = NixStoreLogic.buildPrefetchStorePathsCmd(missing, primary);
-                                if (!preCmd.isEmpty()) {
-                                    status(onStatus, I18n.t(S.repo_stage_prefetch_deps));
-                                    Distro.runGuestCmdFull(ctx, rootfs, guestProxy, preCmd, 64 * 1024, cancel, onStatus);
-                                }
-                            }
-                        }
+                        prefetchFlakeInputsLocked(ctx, inst, inputStorePaths, cancel, onStatus);
                         if (cancel != null) cancel.check();
                         status(onStatus, I18n.t(S.repo_stage_scan_flake, spec.name));
                         Distro.CmdResult sr = Distro.runGuestCmdFull(ctx, rootfs, guestProxy,

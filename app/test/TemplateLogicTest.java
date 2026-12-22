@@ -95,13 +95,14 @@ public final class TemplateLogicTest {
 
     public static void main(String[] args) throws Exception {
         /* 0. Static BUILTIN_IDS check BEFORE I18n init (verifies no <clinit> I18n dependency) */
-        check(BuiltinTemplates.BUILTIN_IDS.size() == 6, "6 builtin IDs registered");
+        check(BuiltinTemplates.BUILTIN_IDS.size() == 7, "7 builtin IDs registered");
         check(TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_MINIMAL)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_KDE_DESKTOP)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_GPU_BENCHMARK)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_CREATIVE_SUITE)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_DEV_WORKSPACE)
             && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_LOCAL_VULKAN_AI)
+            && TemplateLogic.isBuiltinId(TemplateLogic.BUILTIN_ID_WPS_OFFICE)
             && !TemplateLogic.isBuiltinId("custom")
             && !TemplateLogic.isBuiltinId("")
             && !TemplateLogic.isBuiltinId(null), "isBuiltinId works before I18n init");
@@ -112,7 +113,7 @@ public final class TemplateLogicTest {
         I18n.initFromDirectory(i18nDir, I18n.TAG_EN, Locale.US);
 
         List<TemplateLogic.TemplateSpec> builtinsEn = TemplateLogic.builtinTemplates();
-        check(builtinsEn.size() == 6, "exactly 6 built-in templates");
+        check(builtinsEn.size() == 7, "exactly 7 built-in templates");
         Set<String> seenIds = new HashSet<>();
         Map<String, TemplateLogic.TemplateSpec> byIdEn = new HashMap<>();
         for (TemplateLogic.TemplateSpec b : builtinsEn) {
@@ -131,7 +132,7 @@ public final class TemplateLogicTest {
         /* Switch to zh-CN dynamically and verify on-demand localization updates names & descriptions */
         I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
         List<TemplateLogic.TemplateSpec> builtinsZh = TemplateLogic.builtinTemplates();
-        check(builtinsZh.size() == 6, "6 built-in templates in zh-CN");
+        check(builtinsZh.size() == 7, "7 built-in templates in zh-CN");
         for (TemplateLogic.TemplateSpec zh : builtinsZh) {
             TemplateLogic.TemplateSpec en = byIdEn.get(zh.id);
             check(en != null, "matching en builtin for " + zh.id);
@@ -149,6 +150,7 @@ public final class TemplateLogicTest {
         TemplateLogic.TemplateSpec creative = byIdEn.get(TemplateLogic.BUILTIN_ID_CREATIVE_SUITE);
         TemplateLogic.TemplateSpec dev = byIdEn.get(TemplateLogic.BUILTIN_ID_DEV_WORKSPACE);
         TemplateLogic.TemplateSpec ai = byIdEn.get(TemplateLogic.BUILTIN_ID_LOCAL_VULKAN_AI);
+        TemplateLogic.TemplateSpec wps = byIdEn.get(TemplateLogic.BUILTIN_ID_WPS_OFFICE);
 
         assertBuiltinMatchesExpected(min, Collections.emptyList());
         check(!min.hasAnythingToApply() && min.customApps.isEmpty() && min.appOverrides.isEmpty(),
@@ -251,6 +253,81 @@ public final class TemplateLogicTest {
         check(TemplateLogic.collectExecutableOverrides(ai).size() == 2,
             "ai customApps detected as executable overrides when untrusted");
 
+        /* 1a-wps. Built-in WPS Office template spec, built-in NUR/cache wiring, & system filtering */
+        check(wps != null && wps.builtin && "Oronix".equals(wps.author)
+            && wps.sources.isEmpty() && wps.extraCaches.isEmpty() && wps.hasAnythingToApply(),
+            "wps builtin metadata and built-in-only sources/caches");
+        check(wps.packages.size() == 5, "wps has 5 packages (wpsoffice-365 + 4 office fonts)");
+        TemplateLogic.TemplatePkg wpsMain = wps.packages.get(0);
+        check(NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(wpsMain.sourceId)
+            && "wpsoffice-365".equals(wpsMain.attr)
+            && wpsMain.isValid() && wpsMain.allowUnfree && !wpsMain.allowLocalBuild
+            && Arrays.asList("aarch64-linux", "x86_64-linux").equals(wpsMain.systems),
+            "wpsoffice-365 package uses built-in qrzbing-nur-packages, unfree, binary-cache-only, arm64+x86_64");
+        List<String> wpsFonts = Arrays.asList("carlito", "caladea", "liberation_ttf", "dejavu_fonts");
+        for (int i = 0; i < wpsFonts.size(); i++) {
+            TemplateLogic.TemplatePkg fp = wps.packages.get(i + 1);
+            check(NixStoreLogic.DEFAULT_SOURCE_ID.equals(fp.sourceId)
+                && wpsFonts.get(i).equals(fp.attr)
+                && fp.isValid() && !fp.allowUnfree && !fp.allowLocalBuild && fp.systems.isEmpty(),
+                "wps font pkg " + wpsFonts.get(i));
+        }
+        check(Boolean.FALSE.equals(wps.fakeRoot) && "office".equals(wps.username)
+            && Boolean.TRUE.equals(wps.compatSandbox) && wps.zink == null
+            && wps.lang.isEmpty() && wps.customApps.isEmpty(),
+            "wps instance settings (unprivileged office user, compatSandbox, inherited lang/zink)");
+        check(wps.appOverrides.size() == 1, "wps has 1 app override");
+        TemplateLogic.TemplateAppOverride wpsDiag = wps.appOverrides.get("wps-office-diagnostictool.desktop");
+        check(wpsDiag != null && wpsDiag.hidden && !wpsDiag.isEmpty()
+            && wpsDiag.extraArgs.isEmpty() && wpsDiag.extraEnv.isEmpty(),
+            "wps hides wps-office-diagnostictool.desktop via non-executable override");
+        check(TemplateLogic.collectExecutableOverrides(wps).isEmpty(),
+            "wps builtin has zero executable overrides");
+        for (String wpsDesktop : Arrays.asList("wps-office-wps", "wps-office-et", "wps-office-wpp",
+                "wps-office-pdf", "wps-office-prometheus")) {
+            check(DesktopLogic.matchRecipe(wpsDesktop, "", wpsDesktop + ".desktop") == DesktopLogic.RECIPE_X11,
+                "DesktopLogic routes " + wpsDesktop + " to X11 recipe");
+        }
+        TemplateLogic.SystemFilterResult wpsArm = TemplateLogic.filterPackagesForSystem(wps.packages, "aarch64-linux");
+        TemplateLogic.SystemFilterResult wpsX64 = TemplateLogic.filterPackagesForSystem(wps.packages, "x86_64-linux");
+        TemplateLogic.SystemFilterResult wpsRiscv = TemplateLogic.filterPackagesForSystem(wps.packages, "riscv64-linux");
+        check(wpsArm.supported.size() == 5 && wpsArm.skippedUnsupported.isEmpty()
+            && wpsX64.supported.size() == 5 && wpsX64.skippedUnsupported.isEmpty()
+            && wpsRiscv.supported.size() == 4 && wpsRiscv.skippedUnsupported.size() == 1
+            && "wpsoffice-365".equals(wpsRiscv.skippedUnsupported.get(0).attr),
+            "wps system filtering supports aarch64-linux & x86_64-linux and skips unsupported arch");
+
+        /* Disabled linked cache detection for built-in qrzbing-nur-packages -> honkai.cachix.org */
+        List<NixStoreLogic.SourceSpec> builtinSrcs = NixStoreLogic.builtinSources();
+        List<MirrorLogic.ExtraCacheSpec> defaultCaches = MirrorLogic.mergeExtraCaches(null);
+        check(TemplateLogic.collectDisabledLinkedCaches(
+                wps, "aarch64-linux", builtinSrcs, defaultCaches, Collections.emptyMap(), Collections.emptyList()).isEmpty(),
+            "fresh install default has honkai cache enabled -> no extra trust prompt");
+        MirrorLogic.ExtraCacheSpec disabledHonkai = new MirrorLogic.ExtraCacheSpec(
+            MirrorLogic.EXTRA_CACHE_ID_HONKAI, "Honkai Cachix", MirrorLogic.BUILTIN_HONKAI_CACHE.url,
+            MirrorLogic.BUILTIN_HONKAI_CACHE.publicKey, 0, false, true);
+        List<MirrorLogic.ExtraCacheSpec> disabledCaches = Collections.singletonList(disabledHonkai);
+        List<TemplateLogic.TemplateCache> needReenable = TemplateLogic.collectDisabledLinkedCaches(
+            wps, "aarch64-linux", builtinSrcs, disabledCaches, Collections.emptyMap(), Collections.emptyList());
+        check(needReenable.size() == 1
+            && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(needReenable.get(0).id)
+            && MirrorLogic.BUILTIN_HONKAI_CACHE.url.equals(needReenable.get(0).url)
+            && MirrorLogic.BUILTIN_HONKAI_CACHE.publicKey.equals(needReenable.get(0).publicKey),
+            "detects disabled built-in honkai cache when applying WPS template");
+        check(TemplateLogic.collectDisabledLinkedCaches(
+                wps, "riscv64-linux", builtinSrcs, disabledCaches, Collections.emptyMap(), Collections.emptyList()).isEmpty(),
+            "skips disabled linked cache when referencing package is unsupported on current arch");
+        check(TemplateLogic.collectDisabledLinkedCaches(
+                wps, "aarch64-linux", builtinSrcs, disabledCaches, Collections.emptyMap(), needReenable).isEmpty(),
+            "deduplicates disabled linked cache already queued in pendingCaches");
+        TemplateLogic.TemplateSpec remappedNur = new TemplateLogic.TemplateSpec();
+        remappedNur.packages.add(new TemplateLogic.TemplatePkg("alias-nur", "wpsoffice-365", true, false, null));
+        List<TemplateLogic.TemplateCache> remappedHit = TemplateLogic.collectDisabledLinkedCaches(
+            remappedNur, "aarch64-linux", builtinSrcs, disabledCaches,
+            Collections.singletonMap("alias-nur", NixStoreLogic.QRZ_NUR_SOURCE_ID), Collections.emptyList());
+        check(remappedHit.size() == 1 && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(remappedHit.get(0).id),
+            "detects disabled honkai cache through sourceIdMap remapping");
+
         /* 1b. Suggested instance names & deduplication + DesktopLogic.ZED_APPS zeditor */
         check("GPU Demo".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_GPU_BENCHMARK)),
             "suggested name GPU Demo");
@@ -262,6 +339,8 @@ public final class TemplateLogicTest {
             "suggested name Vulkan AI");
         check("KDE Desktop".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_KDE_DESKTOP)),
             "suggested name KDE Desktop");
+        check("WPS Office".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_WPS_OFFICE)),
+            "suggested name WPS Office");
         check("".equals(BuiltinTemplates.suggestedInstanceName(TemplateLogic.BUILTIN_ID_MINIMAL))
             && "".equals(BuiltinTemplates.suggestedInstanceName("custom-tpl"))
             && "".equals(BuiltinTemplates.suggestedInstanceName(null)),
@@ -532,6 +611,40 @@ public final class TemplateLogicTest {
         check(rep.template.sources.size() == 1 && "custom-nur".equals(rep.template.sources.get(0).id)
             && rep.template.extraCaches.size() == 1 && "https://alice.cachix.org".equals(rep.template.extraCaches.get(0).url),
             "exports referenced custom source & non-builtin cache");
+
+        /* 6b. Export with built-in qrzbing-nur-packages (both managed & CLI-installed) omits redundant source/cache */
+        TemplateLogic.ExportInput wpsEx = new TemplateLogic.ExportInput();
+        wpsEx.templateName = "My Office";
+        wpsEx.fakeRoot = false;
+        wpsEx.username = "office";
+        wpsEx.compatSandbox = Boolean.TRUE;
+        wpsEx.nowMs = 12345L;
+        wpsEx.allSources = NixStoreLogic.builtinSources();
+        wpsEx.allCaches = MirrorLogic.mergeExtraCaches(null);
+        wpsEx.installed = Arrays.asList(
+            new NixStoreLogic.InstalledPkg(NixStoreLogic.QRZ_NUR_SOURCE_ID, "wpsoffice-365", "e53d8ffa",
+                "/nix/store/11111111111111111111111111111111-wpsoffice-365-12.1.2.30327",
+                Collections.singletonList("wps-office-wps.desktop"), "wpsoffice-365",
+                "12.1.2.30327", "", "github:qrzbing/nur-packages/e53d8ffa", true, Collections.emptyList()),
+            new NixStoreLogic.InstalledPkg("", "wpsoffice-365-cli", "",
+                "/nix/store/22222222222222222222222222222222-wpsoffice-365-cli",
+                Collections.emptyList(), "wpsoffice-365-cli",
+                "", "", "", false, Collections.emptyList(),
+                "packages.aarch64-linux.other-nur-tool",
+                "github:qrzbing/nur-packages/1234567890abcdef1234567890abcdef12345678?narHash=sha256-x"),
+            new NixStoreLogic.InstalledPkg(NixStoreLogic.DEFAULT_SOURCE_ID, "carlito", NixStoreLogic.DEFAULT_REV,
+                "/nix/store/33333333333333333333333333333333-carlito-1.0",
+                Collections.emptyList(), "carlito"));
+        TemplateLogic.ExportReport wpsRep = TemplateLogic.exportFromInstance(wpsEx);
+        check(wpsRep.exportedPkgCount == 3 && wpsRep.skippedItems.isEmpty()
+            && wpsRep.template.sources.isEmpty() && wpsRep.template.extraCaches.isEmpty()
+            && NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(wpsRep.template.packages.get(0).sourceId)
+            && "wpsoffice-365".equals(wpsRep.template.packages.get(0).attr)
+            && wpsRep.template.packages.get(0).allowUnfree
+            && NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(wpsRep.template.packages.get(1).sourceId)
+            && "other-nur-tool".equals(wpsRep.template.packages.get(1).attr)
+            && NixStoreLogic.DEFAULT_SOURCE_ID.equals(wpsRep.template.packages.get(2).sourceId),
+            "exportFromInstance preserves built-in qrzbing-nur-packages without exporting built-in source/cache");
 
         /* 7. Duplicate, system filter, incremental missing selection */
         TemplateLogic.TemplateSpec dup = TemplateLogic.duplicateTemplate(kde, "kde-custom", "我的 KDE", 7777L);

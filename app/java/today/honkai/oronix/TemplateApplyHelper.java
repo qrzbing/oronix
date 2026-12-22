@@ -138,6 +138,12 @@ final class TemplateApplyHelper {
             pendingSources.add(ts);
         }
 
+        for (TemplateLogic.TemplateCache linked : TemplateLogic.collectDisabledLinkedCaches(
+                template, NixStoreRepo.currentSystem(), curSources, curCaches, sourceIdMap, pendingCaches)) {
+            pendingCaches.add(linked);
+            cacheReasons.add(I18n.t(S.tapply_cache_reason_reenable));
+        }
+
         boolean trustedBuiltin = template.builtin && TemplateLogic.isBuiltinId(template.id);
         List<String> execLines = trustedBuiltin
             ? Collections.emptyList()
@@ -474,9 +480,13 @@ final class TemplateApplyHelper {
                     return;
                 }
 
+                Distro.syncRuntimeConfig(app, inst);
+
                 List<NixStoreLogic.SourceSpec> allSources = NixStoreRepo.allSources(app);
                 Map<String, NixStoreLogic.SourceSpec> sourceById = new HashMap<>();
                 for (NixStoreLogic.SourceSpec s : allSources) sourceById.put(s.id, s);
+                Map<String, NixStoreLogic.SourceState> fetchedSources = new HashMap<>();
+                Map<String, String> sourceFetchErrs = new HashMap<>();
 
                 List<PreflightItem> items = new ArrayList<>();
                 int total = missRes.missing.size();
@@ -485,6 +495,11 @@ final class TemplateApplyHelper {
                     TemplateLogic.TemplatePkg pkg = missRes.missing.get(i);
                     int idx = i + 1;
                     int pct = Math.max(5, (i * 100) / total);
+                    Consumer<String> onStepLine = line -> act.runOnUiThread(() -> {
+                        if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
+                            pd.update(I18n.t(S.tapply_preflight_step_line, idx, total, pkg.attr, line), pct);
+                        }
+                    });
                     act.runOnUiThread(() -> {
                         if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
                             pd.update(I18n.t(S.tapply_preflight_step, idx, total, pkg.attr), pct);
@@ -498,26 +513,45 @@ final class TemplateApplyHelper {
                             I18n.t(S.tapply_err_source_not_found, effSid)));
                         continue;
                     }
-                    NixStoreLogic.SourceState src = NixStoreRepo.loadSource(app, spec.id);
-                    String flakeRef = NixStoreRepo.resolveFlakeRef(app, spec, src);
-                    if (flakeRef.isEmpty()) {
-                        items.add(new PreflightItem(pkg, spec, src, null, false, STATUS_ERROR,
-                            I18n.t(S.tapply_err_source_unfetched, spec.name)));
+                    String prevFetchErr = sourceFetchErrs.get(spec.id);
+                    if (prevFetchErr != null) {
+                        items.add(new PreflightItem(pkg, spec, null, null, false, STATUS_ERROR, prevFetchErr));
                         continue;
                     }
 
+                    NixStoreLogic.SourceState src = null;
                     try {
-                        NixStoreLogic.DryRunPlan plan = NixStoreRepo.probePackage(
-                            app, inst, spec, src, flakeRef, pkg.attr, false, cancel,
-                            line -> act.runOnUiThread(() -> {
-                                if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
-                                    pd.update(I18n.t(S.tapply_preflight_step_line, idx, total, pkg.attr, line), pct);
+                        src = fetchedSources.get(spec.id);
+                        if (src == null) {
+                            if (spec.isFlake()) {
+                                try {
+                                    src = NixStoreRepo.ensureFlakeSourceFetched(app, inst, spec, cancel, onStepLine);
+                                } catch (Distro.CancelledException ce) {
+                                    throw ce;
+                                } catch (Throwable fetchErr) {
+                                    String errMsg = fetchErr.getMessage() != null ? fetchErr.getMessage() : fetchErr.toString();
+                                    sourceFetchErrs.put(spec.id, errMsg);
+                                    items.add(new PreflightItem(pkg, spec, null, null, false, STATUS_ERROR, errMsg));
+                                    continue;
                                 }
-                            }));
+                            } else {
+                                src = NixStoreRepo.loadSource(app, spec.id);
+                            }
+                            fetchedSources.put(spec.id, src);
+                        }
+                        String flakeRef = NixStoreRepo.resolveFlakeRef(app, spec, src);
+                        if (flakeRef.isEmpty()) {
+                            items.add(new PreflightItem(pkg, spec, src, null, false, STATUS_ERROR,
+                                I18n.t(S.tapply_err_source_unfetched, spec.name)));
+                            continue;
+                        }
+
+                        NixStoreLogic.DryRunPlan plan = NixStoreRepo.probePackage(
+                            app, inst, spec, src, flakeRef, pkg.attr, pkg.allowUnfree, cancel, onStepLine);
                         boolean needsUnfree = plan.unfreeBlocked || pkg.allowUnfree;
-                        if (plan.unfreeBlocked) {
+                        if (plan.unfreeBlocked && !pkg.allowUnfree) {
                             plan = NixStoreRepo.probePackage(
-                                app, inst, spec, src, flakeRef, pkg.attr, true, cancel, null);
+                                app, inst, spec, src, flakeRef, pkg.attr, true, cancel, onStepLine);
                         }
                         if (!plan.error.isEmpty()) {
                             items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_ERROR, plan.error));

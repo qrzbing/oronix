@@ -31,6 +31,7 @@ final class TemplateLogic {
     static final String BUILTIN_ID_CREATIVE_SUITE = BuiltinTemplates.ID_CREATIVE_SUITE;
     static final String BUILTIN_ID_DEV_WORKSPACE = BuiltinTemplates.ID_DEV_WORKSPACE;
     static final String BUILTIN_ID_LOCAL_VULKAN_AI = BuiltinTemplates.ID_LOCAL_VULKAN_AI;
+    static final String BUILTIN_ID_WPS_OFFICE = BuiltinTemplates.ID_WPS_OFFICE;
     static final Set<String> BUILTIN_IDS = BuiltinTemplates.BUILTIN_IDS;
     static final String REMOTE_KIND_JSON = "json";
     static final String REMOTE_KIND_ARCHIVE = "archive";
@@ -342,6 +343,59 @@ final class TemplateLogic {
     static TemplateSpec findBuiltin(String id) {
         TemplateSpec b = BuiltinTemplates.find(id);
         return b != null ? copySpec(b, true) : null;
+    }
+
+    /**
+     * Finds currently disabled binary caches linked to sources referenced by this template's packages
+     * (e.g. built-in {@code qrzbing-nur-packages -> honkai}), excluding URLs already queued for approval.
+     */
+    static List<TemplateCache> collectDisabledLinkedCaches(TemplateSpec template,
+                                                           String nixSystem,
+                                                           List<NixStoreLogic.SourceSpec> curSources,
+                                                           List<MirrorLogic.ExtraCacheSpec> curCaches,
+                                                           Map<String, String> sourceIdMap,
+                                                           List<TemplateCache> alreadyPending) {
+        List<TemplateCache> out = new ArrayList<>();
+        if (template == null || curSources == null || curCaches == null) return out;
+        Map<String, NixStoreLogic.SourceSpec> sourceById = new HashMap<>();
+        for (NixStoreLogic.SourceSpec s : curSources) {
+            if (s != null && !s.id.isEmpty()) sourceById.put(s.id, s);
+        }
+        Map<String, TemplateSource> pendingSourceById = new HashMap<>();
+        for (TemplateSource ts : template.sources) {
+            if (ts != null && ts.isValid()) pendingSourceById.put(ts.id, ts);
+        }
+        Set<String> seenUrls = new HashSet<>();
+        if (alreadyPending != null) {
+            for (TemplateCache tc : alreadyPending) {
+                if (tc != null && !tc.url.isEmpty()) seenUrls.add(tc.url);
+            }
+        }
+        List<TemplatePkg> pkgs = (nixSystem != null && !nixSystem.isEmpty())
+            ? filterPackagesForSystem(template.packages, nixSystem).supported
+            : template.packages;
+        for (TemplatePkg pkg : pkgs) {
+            if (pkg == null || !pkg.isValid()) continue;
+            String effSid = (sourceIdMap != null && sourceIdMap.containsKey(pkg.sourceId))
+                ? sourceIdMap.get(pkg.sourceId) : pkg.sourceId;
+            String cacheId = "";
+            NixStoreLogic.SourceSpec spec = sourceById.get(effSid);
+            if (spec != null) {
+                cacheId = spec.cacheId;
+            } else {
+                TemplateSource ts = pendingSourceById.get(pkg.sourceId);
+                if (ts != null) cacheId = ts.cacheId;
+            }
+            if (cacheId.isEmpty()) continue;
+            MirrorLogic.ExtraCacheSpec cache = MirrorLogic.findExtraCacheById(curCaches, cacheId);
+            if (cache == null || cache.enabled || cache.url.isEmpty() || !MirrorLogic.isValidPublicKey(cache.publicKey)) {
+                continue;
+            }
+            if (!seenUrls.add(cache.url)) continue;
+            TemplateCache tc = new TemplateCache(cache.id, cache.displayName(), cache.url, cache.publicKey, cache.priority);
+            if (tc.isValid()) out.add(tc);
+        }
+        return out;
     }
 
     /** Lists launch-command overrides and custom app exec lines that require explicit user trust on non-builtin templates. */

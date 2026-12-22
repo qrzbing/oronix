@@ -1623,6 +1623,8 @@
   "tpl.builtin_minimal_name": "Minimal Default",
   "tpl.builtin_vulkan_ai_desc": "Pre-installs llama.cpp (Vulkan), vulkan-tools, and curl with Zink enabled plus one-tap Vulkan AI device inspector and Llama.cpp WebUI launchers.",
   "tpl.builtin_vulkan_ai_name": "Local Vulkan AI",
+  "tpl.builtin_wps_office_desc": "Pre-installs WPS Office 365 (from built-in qrzbing/nur-packages) and metric-compatible Office fonts (Carlito, Caladea, Liberation, DejaVu) with an unprivileged office user, sandbox compatibility, and hidden diagnostic launcher.",
+  "tpl.builtin_wps_office_name": "WPS Office Suite",
   "tpl.cache_line": "Cache %1$s\n  Key: %2$s",
   "tpl.copy_suffix": "%s Copy",
   "tpl.del_msg": "This cannot be undone, but existing instances will not be affected.",
