@@ -12,7 +12,7 @@ final class PulseServer {
     }
 
     private static int refCount = 0;
-    private static int listenPort = 0;
+    private static volatile int listenPort = 0;
 
     static synchronized int acquire(Context ctx, File runtimeDir) {
         if (listenPort > 0) {
@@ -20,8 +20,7 @@ final class PulseServer {
             return listenPort;
         }
         if (runtimeDir == null) return 0;
-        int initDev = AudioOutputController.getInstance().syncAndResolveDeviceId(ctx);
-        nativeSetOutputDeviceId(initDev);
+        AudioOutputController.getInstance().syncAndResolveDeviceId(ctx);
         String cookiePath = new File(runtimeDir, COOKIE_NAME).getAbsolutePath();
         int port = nativeStart(cookiePath);
         if (port > 0) {
@@ -40,23 +39,23 @@ final class PulseServer {
     static synchronized void release() {
         if (refCount > 0) refCount--;
         if (refCount == 0 && listenPort > 0) {
+            listenPort = 0;
             PtyBridge.setPulsePort(0);
             nativeStop();
-            listenPort = 0;
             AppLogStore.append("", AppLogStore.CAT_EVENT, "audio", "PulseAudio bridge stopped");
             AudioOutputController.getInstance().onPulseServerStateChanged(null, false);
         }
     }
 
-    static synchronized int port() { return listenPort; }
-    static synchronized boolean isRunning() { return listenPort > 0; }
+    static int port() { return listenPort; }
+    static boolean isRunning() { return listenPort > 0; }
 
-    static synchronized void setOutputDeviceId(int deviceId) {
+    static void setOutputDeviceId(int deviceId) {
         nativeSetOutputDeviceId(deviceId);
     }
 
     static AudioOutputLogic.RouteSnapshot getRouteSnapshot() {
-        if (!isRunning()) return AudioOutputLogic.RouteSnapshot.EMPTY;
+        if (listenPort <= 0) return AudioOutputLogic.RouteSnapshot.EMPTY;
         return AudioOutputLogic.RouteSnapshot.unpack(nativeGetRouteSnapshot());
     }
 

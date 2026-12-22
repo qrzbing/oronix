@@ -113,6 +113,8 @@ public final class SettingsSectionActivity extends Activity {
     private UiKit.ProgressDialog activeProgress;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private boolean audioPollActive;
+    private String lastAudioRenderSig;
+    private String lastExtAudioSummary;
     private final Runnable audioPollTick = new Runnable() {
         @Override public void run() {
             if (!audioPollActive || isFinishing() || isDestroyed() || !SECTION_AUDIO_OUTPUT.equals(section)) {
@@ -128,12 +130,7 @@ public final class SettingsSectionActivity extends Activity {
     private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = () -> {
         if (!isFinishing() && !isDestroyed() && SECTION_EXT_DISPLAY.equals(section)) render();
     };
-    private final AudioOutputController.AudioOutputListener audioOutputListener = () -> {
-        if (!isFinishing() && !isDestroyed()
-                && (SECTION_AUDIO_OUTPUT.equals(section) || SECTION_EXT_DISPLAY.equals(section))) {
-            render();
-        }
-    };
+    private final AudioOutputController.AudioOutputListener audioOutputListener = this::renderAudioSectionIfChanged;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -215,9 +212,8 @@ public final class SettingsSectionActivity extends Activity {
             render();
         } else if (SECTION_AUDIO_OUTPUT.equals(section)) {
             AudioOutputController.getInstance().addListener(this, audioOutputListener);
-            AudioOutputController.getInstance().refreshNow(this);
             startAudioPoll();
-            render();
+            renderAudioSectionIfChanged();
         } else if (SECTION_CUTOUT.equals(section)) {
             page.root.post(this::refreshCutoutHint);
         }
@@ -774,9 +770,11 @@ public final class SettingsSectionActivity extends Activity {
                 }
             }));
         behCard.addView(UiKit.hairline(this, p, 18));
+        String extAudioSummary = AudioOutputController.getInstance().currentSummaryLabel(this);
+        lastExtAudioSummary = extAudioSummary;
         behCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_audio_output),
             I18n.t(S.setsec_ext_audio_output_sub),
-            valueChevron(AudioOutputController.getInstance().currentSummaryLabel(this)),
+            valueChevron(extAudioSummary),
             v -> startActivity(SettingsSectionActivity.intent(this, SECTION_AUDIO_OUTPUT))));
         page.col.addView(behCard, UiKit.lpMatchWrap(this, 0, 0));
 
@@ -959,9 +957,61 @@ public final class SettingsSectionActivity extends Activity {
 
     /* ======================== 4d. AUDIO OUTPUT ======================== */
 
+    private String computeAudioRenderSignature() {
+        AudioOutputController aoc = AudioOutputController.getInstance();
+        AudioOutputLogic.SavedPreference pref = aoc.getSavedPreference();
+        AudioOutputLogic.ResolutionResult res = aoc.getResolution();
+        List<AudioOutputLogic.DeviceSpec> devices = aoc.getAvailableDevices();
+        boolean pulseRunning = PulseServer.isRunning();
+        boolean hasActive = res != null && res.hasActiveStreams;
+        boolean isOverridden = res != null && res.routeOverridden;
+        int status = res != null ? res.status : AudioOutputLogic.STATUS_AUTO;
+        int matchedId = (res != null && res.matchedDevice != null) ? res.matchedDevice.id : 0;
+        int actualId = (res != null && res.actualDevice != null) ? res.actualDevice.id : 0;
+        String actualLabel = aoc.currentActualRouteLabel();
+        StringBuilder sb = new StringBuilder(128);
+        sb.append(pulseRunning ? '1' : '0')
+            .append('|').append(hasActive ? '1' : '0')
+            .append('|').append(isOverridden ? '1' : '0')
+            .append('|').append(status)
+            .append('|').append(matchedId)
+            .append('|').append(actualId)
+            .append('|').append(actualLabel)
+            .append('|').append(pref != null ? pref.mode : "")
+            .append('|').append(pref != null ? pref.deviceKey : "")
+            .append('|').append(pref != null ? pref.deviceType : 0)
+            .append('|').append(pref != null ? pref.deviceLabel : "");
+        if (devices != null) {
+            sb.append('|').append(devices.size());
+            for (AudioOutputLogic.DeviceSpec d : devices) {
+                sb.append(';').append(d.id)
+                    .append(',').append(d.type)
+                    .append(',').append(AudioOutputController.devicePrimaryLabel(d))
+                    .append(',').append(AudioOutputController.deviceSubtitle(d));
+            }
+        }
+        return sb.toString();
+    }
+
+    private void renderAudioSectionIfChanged() {
+        if (isFinishing() || isDestroyed()) return;
+        if (SECTION_AUDIO_OUTPUT.equals(section)) {
+            String sig = computeAudioRenderSignature();
+            if (!sig.equals(lastAudioRenderSig)) {
+                render();
+            }
+        } else if (SECTION_EXT_DISPLAY.equals(section)) {
+            String summary = AudioOutputController.getInstance().currentSummaryLabel(this);
+            if (!summary.equals(lastExtAudioSummary)) {
+                render();
+            }
+        }
+    }
+
     private void renderAudioOutput() {
         page.setTitle(I18n.t(S.main_set_audio_output));
         page.setSubtitle(I18n.t(S.setsec_audio_sub));
+        lastAudioRenderSig = computeAudioRenderSignature();
 
         AudioOutputController aoc = AudioOutputController.getInstance();
         AudioOutputLogic.SavedPreference pref = aoc.getSavedPreference();
@@ -1036,7 +1086,7 @@ public final class SettingsSectionActivity extends Activity {
         refreshBtn.setPadding(dp(12), dp(6), dp(14), dp(6));
         refreshBtn.setOnClickListener(v -> {
             aoc.refreshNow(this);
-            render();
+            renderAudioSectionIfChanged();
         });
         statusCard.addView(refreshBtn, UiKit.lpWrap(this, 0, 12, 0, 0));
         page.col.addView(statusCard, UiKit.lpMatchWrap(this, 6, 0));
@@ -1051,7 +1101,7 @@ public final class SettingsSectionActivity extends Activity {
                     aoc.selectAuto(this);
                     Toast.makeText(this, I18n.t(S.audio_toast_switched, I18n.t(S.audio_auto_title)),
                         Toast.LENGTH_SHORT).show();
-                    render();
+                    renderAudioSectionIfChanged();
                 }
             }));
 
@@ -1068,10 +1118,12 @@ public final class SettingsSectionActivity extends Activity {
                     && res.matchedDevice.id == d.id;
                 boolean isLive = hasActive && res.actualDevice != null && res.actualDevice.id == d.id;
                 LinearLayout row = UiKit.optionRow(this, p, primary, catSub, isSelected, () -> {
-                    aoc.selectDevice(this, d);
-                    Toast.makeText(this, I18n.t(S.audio_toast_switched, primary),
-                        Toast.LENGTH_SHORT).show();
-                    render();
+                    if (!isSelected) {
+                        aoc.selectDevice(this, d);
+                        Toast.makeText(this, I18n.t(S.audio_toast_switched, primary),
+                            Toast.LENGTH_SHORT).show();
+                        renderAudioSectionIfChanged();
+                    }
                 });
                 if (isLive) {
                     LinearLayout livePill = UiKit.pill(this, I18n.t(S.audio_badge_live),

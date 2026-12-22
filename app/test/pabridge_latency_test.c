@@ -79,6 +79,7 @@ static struct {
     int32_t fail_explicit_dev;
     int fail_explicit_none_native_rate;
     int fail_all_opens;
+    int fire_err_cb_on_close;
     int close_count;
     int open_log_count;
     struct mock_open_rec open_log[32];
@@ -102,6 +103,7 @@ static void mock_hw_set(int32_t rate, int32_t burst, int32_t cap, int32_t defaul
     g_mock_hw.fail_explicit_dev = 0;
     g_mock_hw.fail_explicit_none_native_rate = 0;
     g_mock_hw.fail_all_opens = 0;
+    g_mock_hw.fire_err_cb_on_close = 0;
     g_mock_hw.close_count = 0;
     g_mock_hw.open_log_count = 0;
 }
@@ -184,6 +186,10 @@ aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder *b, AAudioStr
 }
 aaudio_result_t AAudioStreamBuilder_delete(AAudioStreamBuilder *b) { free(b); return AAUDIO_OK; }
 aaudio_result_t AAudioStream_close(AAudioStream *hw) {
+    if (g_mock_hw.fire_err_cb_on_close && hw && hw->err_cb) {
+        g_mock_hw.fire_err_cb_on_close = 0;
+        hw->err_cb(hw, hw->err_ud, AAUDIO_ERROR_INTERNAL);
+    }
     g_mock_hw.close_count++;
     if (g_mock_hw.last_opened == hw) g_mock_hw.last_opened = NULL;
     free(hw);
@@ -292,9 +298,9 @@ static int read_reply(int peer_fd, uint8_t *buf, size_t cap, uint32_t *out_len) 
     return 1;
 }
 
-static void build_create_stream_cmd(struct pa_wr *w, uint32_t tag, uint32_t rate,
-                                    uint32_t req_max, uint32_t req_tl, uint32_t req_pre, uint32_t req_min,
-                                    int adjust_latency, int early_requests) {
+static void build_create_stream_cmd_ex(struct pa_wr *w, uint32_t tag, uint32_t rate,
+                                       uint32_t req_max, uint32_t req_tl, uint32_t req_pre, uint32_t req_min,
+                                       int corked, int adjust_latency, int early_requests) {
     struct pa_cmap cm = { .ch = 2, .map = { 1, 2 } };
     struct pa_cvol cv = { .ch = 2, .val = { PA_VOL_NORM, PA_VOL_NORM } };
     tw_init(w, CMD_CREATE_PLAYBACK_STREAM, tag);
@@ -303,7 +309,7 @@ static void build_create_stream_cmd(struct pa_wr *w, uint32_t tag, uint32_t rate
     tw_u32(w, 0); /* sink_idx */
     tw_str(w, SINK_NAME);
     tw_u32(w, req_max);
-    tw_bool(w, 0); /* corked */
+    tw_bool(w, corked);
     tw_u32(w, req_tl);
     tw_u32(w, req_pre);
     tw_u32(w, req_min);
@@ -326,6 +332,13 @@ static void build_create_stream_cmd(struct pa_wr *w, uint32_t tag, uint32_t rate
     tw_bool(w, 0);
     /* v21: n_formats = 0 */
     tw_u8(w, 0);
+}
+
+static void build_create_stream_cmd(struct pa_wr *w, uint32_t tag, uint32_t rate,
+                                    uint32_t req_max, uint32_t req_tl, uint32_t req_pre, uint32_t req_min,
+                                    int adjust_latency, int early_requests) {
+    build_create_stream_cmd_ex(w, tag, rate, req_max, req_tl, req_pre, req_min, 0,
+                               adjust_latency, early_requests);
 }
 
 static void test_tier1a_mmap_game(void) {
@@ -1007,6 +1020,7 @@ static void test_route_explicit_open_failure_fallback(void) {
     uint64_t snap = pa_audio_get_route_snapshot();
     assert(snap_actual_dev(snap) == 2U);
     assert(snap_active(snap) == 1U);
+    assert(snap_mismatch(snap) == 0U); /* fallback must NOT double-count as mismatch */
     assert(snap_fallback(snap) == 1U);
     assert(snap_flags(snap) == 0U);
 
@@ -1068,6 +1082,7 @@ static void test_route_post_start_verification(void) {
     s->hw_actual_device_id = 0;
     s->hw_verified_post_start = 0;
     s->hw_opened_at_ms = g_mock_now_ms;
+    s->hw_started_at_ms = g_mock_now_ms;
     s->hw->actual_device_id = 9;
     g_mock_now_ms += 40ULL;
     assert(service_streams(&c) == 0);
@@ -1100,6 +1115,7 @@ static void test_route_post_start_verification(void) {
     s->hw->actual_device_id = 0;
     s->hw_actual_device_id = 0;
     s->hw_opened_at_ms = g_mock_now_ms;
+    s->hw_started_at_ms = g_mock_now_ms;
     g_mock_now_ms += 100ULL;
     assert(service_streams(&c) == 0);
     assert(s->hw_verified_post_start == 0);
@@ -1249,7 +1265,7 @@ static void test_route_error_backoff_fallback_and_kill(void) {
     assert(s->hw->req_device_id == AAUDIO_UNSPECIFIED);
     assert(s->hw_req_device_id == 5 && s->hw_actual_device_id == 2 && s->hw_fell_back == 1);
     snap = pa_audio_get_route_snapshot();
-    assert(snap_fallback(snap) == 1U && snap_actual_dev(snap) == 2U && snap_flags(snap) == 0U);
+    assert(snap_mismatch(snap) == 0U && snap_fallback(snap) == 1U && snap_actual_dev(snap) == 2U && snap_flags(snap) == 0U);
 
     /* Err #4: 150ms backoff */
     g_mock_now_ms = 10080ULL;
@@ -1376,6 +1392,221 @@ static void test_route_multi_stream_snapshot(void) {
     printf("[Route 9: Multi-stream snapshot (MIXED_ACTUAL, REOPEN_PENDING, destroy cleanup)] PASS\n");
 }
 
+static void test_route_corked_delayed_start_post_verify(void) {
+    g_mock_now_ms = 10000ULL;
+    pa_audio_set_output_device_id(2);
+
+    int fds[2];
+    struct pa_client c;
+    init_test_client(&c, fds, 16);
+
+    mock_hw_set(48000, 96, 1920, 768, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1);
+    g_mock_hw.explicit_low_lat_actual_dev = 0;
+
+    /* Create stream initially corked=1 */
+    struct pa_wr w;
+    build_create_stream_cmd_ex(&w, 1, 48000, PA_INVALID_IDX, ms_bytes(20, 48000, 4),
+                               0U, PA_INVALID_IDX, 1, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    struct pa_stream *s = &c.streams[0];
+    assert(s->hw != NULL && s->hw_started == 0 && s->hw_started_at_ms == 0ULL);
+    assert(s->hw_verified_post_start == 0);
+
+    /* Wait 5 seconds while corked -> must NOT prematurely verify */
+    g_mock_now_ms += 5000ULL; /* 15000 */
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw_started == 0 && s->hw_verified_post_start == 0);
+
+    /* Uncork at t=15000 -> hw_started_at_ms must anchor at 15000, NOT hw_opened_at_ms (10000) */
+    tw_init(&w, CMD_CORK_PLAYBACK_STREAM, 2);
+    tw_u32(&w, s->channel);
+    tw_bool(&w, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw_started == 1 && s->hw_started_at_ms == 15000ULL);
+    assert(s->hw_verified_post_start == 0);
+
+    /* Immediately after uncork (0ms post-start, 5000ms post-open): MUST NOT mark verified yet! */
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw_verified_post_start == 0);
+
+    /* +40ms post-start: still waiting for 50ms window */
+    g_mock_now_ms += 40ULL; /* 15040 */
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw_verified_post_start == 0);
+
+    /* +100ms post-start while live_id still 0: checked, but <250ms post-start so stays unverified */
+    g_mock_now_ms += 60ULL; /* 15100 */
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw_verified_post_start == 0);
+
+    /* Now AudioTrack updates routed device to 9 at +120ms post-start -> MUST detect mismatch! */
+    s->hw->actual_device_id = 9;
+    g_mock_now_ms += 20ULL; /* 15120 */
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw_actual_device_id == 9);
+    assert(s->hw_verified_post_start == 1);
+    uint64_t snap = pa_audio_get_route_snapshot();
+    assert(snap_actual_dev(snap) == 9U && snap_mismatch(snap) == 1U && snap_fallback(snap) == 0U);
+
+    /* Verify 250ms post-start cap when live_id remains 0 on a second delayed-uncork stream */
+    stream_destroy(s);
+    g_mock_now_ms = 20000ULL;
+    build_create_stream_cmd_ex(&w, 3, 48000, PA_INVALID_IDX, ms_bytes(20, 48000, 4),
+                               0U, PA_INVALID_IDX, 1, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    s = &c.streams[0];
+    g_mock_now_ms += 4000ULL; /* 24000 */
+    tw_init(&w, CMD_CORK_PLAYBACK_STREAM, 4);
+    tw_u32(&w, s->channel);
+    tw_bool(&w, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    g_mock_now_ms += 249ULL; /* +249ms post-start */
+    assert(service_streams(&c) == 0);
+    assert(s->hw_verified_post_start == 0);
+    g_mock_now_ms += 1ULL; /* +250ms post-start */
+    assert(service_streams(&c) == 0);
+    assert(s->hw_verified_post_start == 1);
+
+    stream_destroy(s);
+    free(c.out_buf);
+    close(fds[0]);
+    close(fds[1]);
+    pa_audio_set_output_device_id(0);
+    printf("[Route 10: Corked delayed-start post-verification anchored to hw_started_at_ms] PASS\n");
+}
+
+static void test_route_backoff_commands_and_stale_err_cb(void) {
+    g_mock_now_ms = 10000ULL;
+    pa_audio_set_output_device_id(5);
+
+    int fds[2];
+    struct pa_client c;
+    init_test_client(&c, fds, 17);
+
+    mock_hw_set(48000, 192, 1920, 768, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1);
+    g_mock_hw.explicit_low_lat_actual_dev = 5;
+    g_mock_hw.default_actual_dev = 2;
+
+    struct pa_wr w;
+    build_create_stream_cmd(&w, 1, 48000, PA_INVALID_IDX, ms_bytes(20, 48000, 4), 0U, PA_INVALID_IDX, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    struct pa_stream *s = &c.streams[0];
+
+    /* 1. Stale aaudio_err_cb firing during AAudioStream_close on route change must NOT trigger spurious reopen */
+    g_mock_hw.fire_err_cb_on_close = 1;
+    assert(pa_audio_set_output_device_id(7) == 1);
+    g_mock_hw.explicit_low_lat_actual_dev = 7;
+    int opens_before = g_mock_hw.open_log_count;
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(g_mock_hw.open_log_count == opens_before + 1);
+    assert(__atomic_load_n(&s->need_reopen, __ATOMIC_ACQUIRE) == 0);
+    assert(service_streams(&c) == 0);
+    assert(g_mock_hw.open_log_count == opens_before + 1); /* NO spurious second reopen! */
+
+    /* 2. Drive into err #3 backoff (50ms) WITH stale err_cb firing during close -> must keep backoff intact */
+    pa_audio_set_output_device_id(5);
+    g_mock_hw.explicit_low_lat_actual_dev = 5;
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+
+    for (int k = 0; k < 2; k++) {
+        g_mock_now_ms += 10ULL;
+        __atomic_store_n(&s->need_reopen, 1, __ATOMIC_RELEASE);
+        assert(service_streams(&c) == 0);
+    }
+    g_mock_now_ms += 10ULL;
+    g_mock_hw.fire_err_cb_on_close = 1;
+    __atomic_store_n(&s->need_reopen, 1, __ATOMIC_RELEASE);
+    assert(service_streams(&c) == 0);
+    assert(s->consec_err_reopens == 3U && s->hw == NULL && s->next_reopen_ms == g_mock_now_ms + 50ULL);
+    assert(__atomic_load_n(&s->need_reopen, __ATOMIC_ACQUIRE) == 0);
+    /* Immediate service_streams before deadline must NOT jump to consec_err_reopens=4 */
+    assert(service_streams(&c) == 0);
+    assert(s->consec_err_reopens == 3U && s->hw == NULL);
+
+    /* 3. Commands arriving during error-backoff (hw == NULL, next_reopen_ms > 0) must not crash or break backoff */
+    uint64_t saved_reopen_ms = s->next_reopen_ms;
+    tw_init(&w, CMD_FLUSH_PLAYBACK_STREAM, 10);
+    tw_u32(&w, s->channel);
+    assert(dispatch_cmd(&c, &w) == 0);
+    tw_init(&w, CMD_CORK_PLAYBACK_STREAM, 11);
+    tw_u32(&w, s->channel);
+    tw_bool(&w, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    tw_init(&w, CMD_CORK_PLAYBACK_STREAM, 12);
+    tw_u32(&w, s->channel);
+    tw_bool(&w, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    tw_init(&w, CMD_DRAIN_PLAYBACK_STREAM, 13);
+    tw_u32(&w, s->channel);
+    assert(dispatch_cmd(&c, &w) == 0);
+    /* PCM data arriving during backoff */
+    uint8_t pcm[32 * 4];
+    memset(pcm, 0x33, sizeof(pcm));
+    c.in_buf = pcm;
+    c.in_len = sizeof(pcm);
+    c.in_chan = s->channel;
+    c.in_flags = 0;
+    c.in_off = 0;
+    assert(handle_pcm(&c) == 0);
+    /* Sample rate update during backoff: must preserve backoff & route slot and apply rate on reopen */
+    tw_init(&w, CMD_UPDATE_PLAYBACK_STREAM_SAMPLE_RATE, 14);
+    tw_u32(&w, s->channel);
+    tw_u32(&w, 44100);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw == NULL && s->next_reopen_ms == saved_reopen_ms && s->spec.rate == 44100U);
+    uint64_t snap = pa_audio_get_route_snapshot();
+    assert(snap_active(snap) == 1U && (snap_flags(snap) & PA_ROUTE_FLAG_REOPEN_PENDING) != 0U);
+
+    /* When backoff deadline arrives, stream reopens at new rate (44100) on fallback default (2) */
+    g_mock_now_ms = saved_reopen_ms;
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw != NULL && s->spec.rate == 44100U && s->hw_fell_back == 1U);
+    snap = pa_audio_get_route_snapshot();
+    assert(snap_actual_dev(snap) == 2U && snap_fallback(snap) == 1U && snap_mismatch(snap) == 0U);
+
+    /* 4. Open failure during CMD_UPDATE_PLAYBACK_STREAM_SAMPLE_RATE must schedule recovery (no zombie) */
+    g_mock_now_ms += 3000ULL; /* reset consec_err_reopens on next error */
+    g_mock_hw.fail_all_opens = 1;
+    tw_init(&w, CMD_UPDATE_PLAYBACK_STREAM_SAMPLE_RATE, 15);
+    tw_u32(&w, s->channel);
+    tw_u32(&w, 96000);
+    assert(dispatch_cmd(&c, &w) == 0);
+    uint8_t rep[4096];
+    uint32_t rlen = 0;
+    assert(read_reply(fds[1], rep, sizeof(rep), &rlen) == 1);
+    struct pa_rd rd = { rep, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_ERROR);
+    assert(s->hw == NULL && __atomic_load_n(&s->need_reopen, __ATOMIC_ACQUIRE) == 1);
+    snap = pa_audio_get_route_snapshot();
+    assert(snap_active(snap) == 1U && (snap_flags(snap) & PA_ROUTE_FLAG_REOPEN_PENDING) != 0U);
+
+    g_mock_hw.fail_all_opens = 0;
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(s->hw != NULL && s->spec.rate == 96000U);
+
+    stream_destroy(s);
+    free(c.out_buf);
+    close(fds[0]);
+    close(fds[1]);
+    pa_audio_set_output_device_id(0);
+    printf("[Route 11: Backoff commands, rate-change recovery & stale err_cb race] PASS\n");
+}
+
 int main(void) {
     test_tier1a_mmap_game();
     test_tier1b_mmap_media();
@@ -1395,6 +1626,8 @@ int main(void) {
     test_route_live_hotswitch_and_ring_preservation();
     test_route_error_backoff_fallback_and_kill();
     test_route_multi_stream_snapshot();
+    test_route_corked_delayed_start_post_verify();
+    test_route_backoff_commands_and_stale_err_cb();
     printf("ALL pabridge_latency_test PASSED\n");
     return 0;
 }

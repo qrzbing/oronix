@@ -224,6 +224,15 @@ public final class AudioOutputLogicTest {
         checkEq(safeOnly.size(), 1, "single SPEAKER_SAFE kept when no sink BUILTIN_SPEAKER");
         checkEq(safeOnly.get(0).id, 25, "smallest SPEAKER_SAFE id kept");
         checkEq(safeOnly.get(0).type, AudioOutputLogic.TYPE_BUILTIN_SPEAKER_SAFE, "SPEAKER_SAFE type");
+
+        /* Multi-speaker with activeSystemMediaIds prefers uniquely active speaker */
+        List<AudioOutputLogic.DeviceSpec> activeSpk = AudioOutputLogic.filterAndSortDevices(
+            Arrays.asList(
+                dev(22, AudioOutputLogic.TYPE_BUILTIN_SPEAKER, "OPD2413", "0"),
+                dev(23, AudioOutputLogic.TYPE_BUILTIN_SPEAKER, "OPD2413", "0")),
+            Collections.singleton(23));
+        checkEq(activeSpk.size(), 1, "multi-speaker collapsed with active set");
+        checkEq(activeSpk.get(0).id, 23, "active BUILTIN_SPEAKER preferred over smaller inactive id");
     }
 
     private static void testBluetoothDedup() {
@@ -505,6 +514,13 @@ public final class AudioOutputLogicTest {
             prefHdmi, Arrays.asList(spk, hdmiA, hdmiLgMoved), AudioOutputLogic.RouteSnapshot.EMPTY);
         checkEq(rHdmiNamed.status, AudioOutputLogic.STATUS_MATCHED, "2 HDMI displays match named LG OLED");
         checkEq(rHdmiNamed.targetDeviceId, 65, "named HDMI matched id");
+
+        /* HDMI Tier 5a cross-type: saved TYPE_HDMI "LG OLED" prefers TYPE_HDMI_EARC "LG OLED" over unrelated TYPE_HDMI "Monitor A" */
+        AudioOutputLogic.DeviceSpec hdmiLgEarc = dev(66, AudioOutputLogic.TYPE_HDMI_EARC, "LG OLED", "earc0");
+        AudioOutputLogic.ResolutionResult rHdmiCrossType = AudioOutputLogic.resolve(
+            prefHdmi, Arrays.asList(spk, hdmiA, hdmiLgEarc), AudioOutputLogic.RouteSnapshot.EMPTY);
+        checkEq(rHdmiCrossType.status, AudioOutputLogic.STATUS_MATCHED, "HDMI cross-type productName match");
+        checkEq(rHdmiCrossType.targetDeviceId, 66, "prefers LG OLED eARC over unrelated Monitor A");
 
         /* Tier 6: Wired matches same type even with different generic name, but not different wired type */
         AudioOutputLogic.SavedPreference prefWired = AudioOutputLogic.SavedPreference.forDevice(wired, "Wired Headphones");

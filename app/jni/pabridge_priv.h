@@ -115,6 +115,7 @@ int aaudio_test_is_mmap(AAudioStream *hw);
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixPA", __VA_ARGS__)
@@ -252,6 +253,7 @@ struct pa_stream {
     uint8_t hw_verified_post_start;
     uint32_t consec_err_reopens;
     uint64_t hw_opened_at_ms;
+    uint64_t hw_started_at_ms;
     uint64_t next_reopen_ms;
 
     /* Lock-free SPSC ring & atomic control state shared between client_thread and aaudio_data_cb. */

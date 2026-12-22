@@ -59,8 +59,13 @@ public final class MainActivity extends Activity {
         if (!isFinishing() && !isDestroyed()) renderCurrentTab();
     };
     private boolean resumed = false;
+    private String lastRenderedAudioSummary;
     private final AudioOutputController.AudioOutputListener audioOutputListener = () -> {
-        if (resumed && !isFinishing() && !isDestroyed() && activeTab == 1) renderCurrentTab();
+        if (!resumed || isFinishing() || isDestroyed() || activeTab != 1) return;
+        String summary = AudioOutputController.getInstance().currentSummaryLabel(this);
+        if (!summary.equals(lastRenderedAudioSummary)) {
+            renderCurrentTab();
+        }
     };
 
     @Override
@@ -734,9 +739,11 @@ public final class MainActivity extends Activity {
             valueChevron(extDisplaySummary()),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY))));
         appCard.addView(UiKit.hairline(this, p, 18));
+        String audioSummary = AudioOutputController.getInstance().currentSummaryLabel(this);
+        lastRenderedAudioSummary = audioSummary;
         appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_audio_output),
             I18n.t(S.main_set_audio_output_sub),
-            valueChevron(AudioOutputController.getInstance().currentSummaryLabel(this)),
+            valueChevron(audioSummary),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_AUDIO_OUTPUT))));
         col.addView(appCard, UiKit.lpMatchWrap(this, 0, 0));
 

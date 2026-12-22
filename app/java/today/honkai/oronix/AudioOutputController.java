@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Coordinates Android AudioManager output enumeration, hotplug debouncing,
@@ -50,12 +51,15 @@ final class AudioOutputController {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private final CopyOnWriteArrayList<AudioOutputListener> listeners = new CopyOnWriteArrayList<>();
+    /* Disjoint leaf locks: stateLock guards cached snapshots; pushLock serializes native device pushes. */
     private final Object stateLock = new Object();
+    private final Object pushLock = new Object();
+    private final AtomicLong prefWriteSeq = new AtomicLong();
 
-    private Context appCtx;
-    private AudioManager audioManager;
+    private volatile Context appCtx;
+    private volatile AudioManager audioManager;
     private boolean callbackRegistered = false;
-    private volatile boolean pulseRunning = false;
+    private boolean lastObservedPulseRunning = false;
     private volatile boolean initialized = false;
 
     private volatile List<AudioOutputLogic.DeviceSpec> availableDevices = Collections.emptyList();
@@ -102,12 +106,14 @@ final class AudioOutputController {
 
     private void ensureContext(Context ctx) {
         if (ctx != null) {
-            appCtx = ctx.getApplicationContext();
+            Context a = ctx.getApplicationContext();
+            appCtx = a != null ? a : ctx;
         } else if (appCtx == null) {
             appCtx = WaylandServer.appContext();
         }
-        if (audioManager == null && appCtx != null) {
-            audioManager = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+        Context c = appCtx;
+        if (audioManager == null && c != null) {
+            audioManager = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
         }
     }
 
@@ -132,7 +138,7 @@ final class AudioOutputController {
     }
 
     private void runRouteVerification() {
-        if (!pulseRunning && !PulseServer.isRunning()) return;
+        if (!PulseServer.isRunning()) return;
         refreshInternal(null, false, false, false);
     }
 
@@ -142,20 +148,21 @@ final class AudioOutputController {
             return;
         }
         ensureContext(null);
-        boolean need = !listeners.isEmpty() || pulseRunning || PulseServer.isRunning();
-        if (need && !callbackRegistered && audioManager != null) {
+        AudioManager am = audioManager;
+        boolean need = !listeners.isEmpty() || PulseServer.isRunning();
+        if (need && !callbackRegistered && am != null) {
             try {
-                audioManager.registerAudioDeviceCallback(audioDeviceCallback, MAIN);
+                am.registerAudioDeviceCallback(audioDeviceCallback, MAIN);
                 callbackRegistered = true;
             } catch (Throwable t) {
                 Log.w(TAG, "registerAudioDeviceCallback failed: " + t);
             }
-        } else if (!need && callbackRegistered && audioManager != null) {
+        } else if (!need && callbackRegistered && am != null) {
             callbackRegistered = false;
             cancelPendingHotplug();
             cancelPendingVerifications();
             try {
-                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
+                am.unregisterAudioDeviceCallback(audioDeviceCallback);
             } catch (Throwable ignored) {}
         }
     }
@@ -194,39 +201,57 @@ final class AudioOutputController {
     }
 
     /**
-     * Reads persisted preference and current AudioManager devices synchronously so
-     * PulseServer.acquire() can push the resolved target device ID before nativeStart().
+     * Reads persisted preference and current AudioManager devices synchronously and
+     * pushes the resolved target device ID to native pabridge before nativeStart().
      */
     int syncAndResolveDeviceId(Context ctx) {
         ensureContext(ctx);
         cancelPendingHotplug();
-        AudioOutputLogic.SavedPreference pref = appCtx != null
-            ? Distro.getAudioOutputPref(appCtx) : savedPref;
+        long seq = prefWriteSeq.get();
+        Context c = appCtx;
+        AudioOutputLogic.SavedPreference pref = c != null
+            ? Distro.getAudioOutputPref(c) : savedPref;
         DeviceQuery dq = queryAudioDevices();
         AudioOutputLogic.RouteSnapshot snap = AudioOutputLogic.RouteSnapshot.EMPTY;
         AudioOutputLogic.ResolutionResult res = AudioOutputLogic.resolve(pref, dq.filtered, snap);
-        synchronized (stateLock) {
-            availableDevices = dq.filtered;
-            allSinkDevices = dq.allSinks;
-            savedPref = pref;
-            routeSnapshot = snap;
-            resolution = res;
-            lastAppliedDeviceId = res.targetDeviceId;
-            initialized = true;
+        int appliedId;
+        boolean appliedHere = false;
+        synchronized (pushLock) {
+            if (prefWriteSeq.get() == seq) {
+                appliedId = Math.max(0, res.targetDeviceId);
+                lastAppliedDeviceId = appliedId;
+                PulseServer.setOutputDeviceId(appliedId);
+                appliedHere = true;
+            } else {
+                appliedId = Math.max(0, lastAppliedDeviceId);
+            }
         }
-        maybeLogRouteState(pref, res, snap, true);
-        return res.targetDeviceId;
+        if (appliedHere) {
+            synchronized (stateLock) {
+                if (prefWriteSeq.get() == seq) {
+                    availableDevices = dq.filtered;
+                    allSinkDevices = dq.allSinks;
+                    savedPref = pref;
+                    routeSnapshot = snap;
+                    resolution = res;
+                    lastObservedPulseRunning = PulseServer.isRunning();
+                    initialized = true;
+                }
+            }
+            maybeLogRouteState(pref, res, snap, dq.allSinks, true);
+        }
+        return appliedId;
     }
 
     void onPulseServerStateChanged(Context ctx, boolean running) {
         ensureContext(ctx);
-        pulseRunning = running;
         MAIN.post(() -> {
-            if (!pulseRunning && !PulseServer.isRunning()) {
+            boolean live = PulseServer.isRunning();
+            if (!live) {
                 cancelPendingVerifications();
             }
             syncAudioCallback();
-            refreshInternal(appCtx, pulseRunning, true, false);
+            refreshInternal(appCtx, live, false, false);
         });
     }
 
@@ -234,9 +259,11 @@ final class AudioOutputController {
         ensureContext(ctx);
         cancelPendingHotplug();
         AudioOutputLogic.SavedPreference pref = AudioOutputLogic.SavedPreference.auto();
-        if (appCtx != null) {
-            Distro.setAudioOutputPref(appCtx, pref);
+        Context c = appCtx;
+        if (c != null) {
+            Distro.setAudioOutputPref(c, pref);
         }
+        prefWriteSeq.incrementAndGet();
         applySelection(pref);
     }
 
@@ -249,9 +276,11 @@ final class AudioOutputController {
         cancelPendingHotplug();
         AudioOutputLogic.SavedPreference pref =
             AudioOutputLogic.SavedPreference.forDevice(spec, devicePrimaryLabel(spec));
-        if (appCtx != null) {
-            Distro.setAudioOutputPref(appCtx, pref);
+        Context c = appCtx;
+        if (c != null) {
+            Distro.setAudioOutputPref(c, pref);
         }
+        prefWriteSeq.incrementAndGet();
         applySelection(pref);
     }
 
@@ -259,8 +288,8 @@ final class AudioOutputController {
         DeviceQuery dq = queryAudioDevices();
         AudioOutputLogic.ResolutionResult prelim =
             AudioOutputLogic.resolve(pref, dq.filtered, AudioOutputLogic.RouteSnapshot.EMPTY);
-        applyDeviceIdToPulse(prelim.targetDeviceId, true);
-        boolean running = pulseRunning || PulseServer.isRunning();
+        applyDeviceIdToPulse(prelim.targetDeviceId, true, -1L);
+        boolean running = PulseServer.isRunning();
         AudioOutputLogic.RouteSnapshot snap = running
             ? PulseServer.getRouteSnapshot() : AudioOutputLogic.RouteSnapshot.EMPTY;
         AudioOutputLogic.ResolutionResult res = AudioOutputLogic.resolve(pref, dq.filtered, snap);
@@ -270,10 +299,10 @@ final class AudioOutputController {
             savedPref = pref;
             routeSnapshot = snap;
             resolution = res;
-            pulseRunning = running;
+            lastObservedPulseRunning = running;
             initialized = true;
         }
-        maybeLogRouteState(pref, res, snap, true);
+        maybeLogRouteState(pref, res, snap, dq.allSinks, true);
         notifyListeners();
     }
 
@@ -285,80 +314,95 @@ final class AudioOutputController {
 
     private void refreshStateSilent(Context ctx, boolean pushIfNeeded) {
         ensureContext(ctx);
-        AudioOutputLogic.SavedPreference pref = appCtx != null
-            ? Distro.getAudioOutputPref(appCtx) : savedPref;
+        long seq = prefWriteSeq.get();
+        Context c = appCtx;
+        AudioOutputLogic.SavedPreference pref = c != null
+            ? Distro.getAudioOutputPref(c) : savedPref;
         DeviceQuery dq = queryAudioDevices();
-        boolean running = pulseRunning || PulseServer.isRunning();
+        AudioOutputLogic.ResolutionResult prelim =
+            AudioOutputLogic.resolve(pref, dq.filtered, AudioOutputLogic.RouteSnapshot.EMPTY);
+        if (pushIfNeeded) {
+            applyDeviceIdToPulse(prelim.targetDeviceId, false, seq);
+        }
+        boolean running = PulseServer.isRunning();
         AudioOutputLogic.RouteSnapshot snap = running
             ? PulseServer.getRouteSnapshot() : AudioOutputLogic.RouteSnapshot.EMPTY;
         AudioOutputLogic.ResolutionResult res = AudioOutputLogic.resolve(pref, dq.filtered, snap);
+        if (prefWriteSeq.get() != seq) return;
         synchronized (stateLock) {
+            if (prefWriteSeq.get() != seq) return;
             availableDevices = dq.filtered;
             allSinkDevices = dq.allSinks;
             savedPref = pref;
             routeSnapshot = snap;
             resolution = res;
-            pulseRunning = running;
+            lastObservedPulseRunning = running;
             initialized = true;
         }
-        if (pushIfNeeded) {
-            applyDeviceIdToPulse(res.targetDeviceId, false);
-        }
-        maybeLogRouteState(pref, res, snap, false);
+        maybeLogRouteState(pref, res, snap, dq.allSinks, false);
     }
 
     private void refreshInternal(Context ctx, boolean pushIfNeeded,
                                  boolean forceNotify, boolean fromHotplug) {
         ensureContext(ctx);
-        AudioOutputLogic.SavedPreference pref = appCtx != null
-            ? Distro.getAudioOutputPref(appCtx) : savedPref;
+        long seq = prefWriteSeq.get();
+        Context c = appCtx;
+        AudioOutputLogic.SavedPreference pref = c != null
+            ? Distro.getAudioOutputPref(c) : savedPref;
         DeviceQuery dq = queryAudioDevices();
-        boolean running = pulseRunning || PulseServer.isRunning();
+        AudioOutputLogic.ResolutionResult prelim =
+            AudioOutputLogic.resolve(pref, dq.filtered, AudioOutputLogic.RouteSnapshot.EMPTY);
+        boolean pushed = pushIfNeeded && applyDeviceIdToPulse(prelim.targetDeviceId, false, seq);
+        boolean running = PulseServer.isRunning();
         AudioOutputLogic.RouteSnapshot snap = running
             ? PulseServer.getRouteSnapshot() : AudioOutputLogic.RouteSnapshot.EMPTY;
         AudioOutputLogic.ResolutionResult res = AudioOutputLogic.resolve(pref, dq.filtered, snap);
+        if (prefWriteSeq.get() != seq) return;
 
         boolean devicesChanged;
         boolean stateChanged;
         synchronized (stateLock) {
+            if (prefWriteSeq.get() != seq) return;
             devicesChanged = !deviceListEquals(availableDevices, dq.filtered);
             stateChanged = devicesChanged
                 || !savedPref.equals(pref)
                 || !routeSnapshot.equals(snap)
                 || !resolutionEquals(resolution, res)
-                || pulseRunning != running
+                || lastObservedPulseRunning != running
                 || !initialized;
             availableDevices = dq.filtered;
             allSinkDevices = dq.allSinks;
             savedPref = pref;
             routeSnapshot = snap;
             resolution = res;
-            pulseRunning = running;
+            lastObservedPulseRunning = running;
             initialized = true;
         }
 
-        boolean pushed = pushIfNeeded && applyDeviceIdToPulse(res.targetDeviceId, false);
         if (!pushed && fromHotplug && devicesChanged && running) {
             /* Hotplug can cause Android to disconnect/reroute active streams even when targetId is unchanged. */
             scheduleRouteVerifications();
         }
-        maybeLogRouteState(pref, res, snap, false);
+        maybeLogRouteState(pref, res, snap, dq.allSinks, false);
         if (stateChanged || forceNotify) {
             notifyListeners();
         }
     }
 
-    private boolean applyDeviceIdToPulse(int targetDeviceId, boolean forcePush) {
+    private boolean applyDeviceIdToPulse(int targetDeviceId, boolean forcePush, long expectedPrefSeq) {
         int norm = Math.max(0, targetDeviceId);
-        boolean shouldPush;
-        synchronized (stateLock) {
-            shouldPush = forcePush || norm != lastAppliedDeviceId;
-            if (shouldPush) {
+        boolean pushed;
+        synchronized (pushLock) {
+            if (expectedPrefSeq >= 0L && prefWriteSeq.get() != expectedPrefSeq) {
+                return false;
+            }
+            pushed = forcePush || norm != lastAppliedDeviceId;
+            if (pushed) {
                 lastAppliedDeviceId = norm;
+                PulseServer.setOutputDeviceId(norm);
             }
         }
-        if (!shouldPush) return false;
-        PulseServer.setOutputDeviceId(norm);
+        if (!pushed) return false;
         if (PulseServer.isRunning()) {
             scheduleRouteVerifications();
         }
@@ -456,6 +500,7 @@ final class AudioOutputController {
     private void maybeLogRouteState(AudioOutputLogic.SavedPreference pref,
                                     AudioOutputLogic.ResolutionResult res,
                                     AudioOutputLogic.RouteSnapshot snap,
+                                    List<AudioOutputLogic.DeviceSpec> sinks,
                                     boolean explicitChange) {
         if (res == null) return;
         boolean reopenPending = snap != null && snap.reopenPending;
@@ -483,7 +528,7 @@ final class AudioOutputController {
         if (res.routeOverridden) {
             String reqName = res.matchedDevice != null
                 ? devicePrimaryLabel(res.matchedDevice) : savedPreferenceDisplayLabel(pref);
-            String actName = currentActualRouteLabel();
+            String actName = actualRouteLabel(res, snap, sinks);
             if (actName.isEmpty()) actName = "id=" + actualId;
             msg = "Audio route overridden by Android: requested \"" + reqName
                 + "\" (id=" + res.targetDeviceId + "), actual \"" + actName
@@ -500,7 +545,7 @@ final class AudioOutputController {
             }
         } else {
             if (activeConfirmed && actualId > 0) {
-                String actName = currentActualRouteLabel();
+                String actName = actualRouteLabel(res, snap, sinks);
                 msg = "Audio output active (Auto): \""
                     + (actName.isEmpty() ? ("id=" + actualId) : actName)
                     + "\" (id=" + actualId + ")";
@@ -598,18 +643,22 @@ final class AudioOutputController {
         return I18n.t(S.audio_summary_offline, shortenLabel(savedName, 14));
     }
 
-    String currentActualRouteLabel() {
-        AudioOutputLogic.ResolutionResult res = resolution;
+    private static String actualRouteLabel(AudioOutputLogic.ResolutionResult res,
+                                           AudioOutputLogic.RouteSnapshot snap,
+                                           List<AudioOutputLogic.DeviceSpec> sinks) {
         if (res != null && res.actualDevice != null) {
             return devicePrimaryLabel(res.actualDevice);
         }
-        AudioOutputLogic.RouteSnapshot snap = routeSnapshot;
         if (snap != null && snap.actualDeviceId > 0) {
-            AudioOutputLogic.DeviceSpec raw = AudioOutputLogic.findById(allSinkDevices, snap.actualDeviceId);
+            AudioOutputLogic.DeviceSpec raw = AudioOutputLogic.findById(sinks, snap.actualDeviceId);
             if (raw != null) {
                 return devicePrimaryLabel(raw);
             }
         }
         return "";
+    }
+
+    String currentActualRouteLabel() {
+        return actualRouteLabel(resolution, routeSnapshot, allSinkDevices);
     }
 }

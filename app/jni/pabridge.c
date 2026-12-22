@@ -35,9 +35,15 @@ void wake_fd(int efd) {
 }
 
 uint64_t now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        uint64_t ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+        return ms ? ms : 1ULL;
+    }
     struct timeval tv;
     gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)tv.tv_usec / 1000ULL;
+    uint64_t ms = (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)tv.tv_usec / 1000ULL;
+    return ms ? ms : 1ULL;
 }
 
 static void *client_thread(void *arg) {
@@ -65,7 +71,9 @@ static void *client_thread(void *arg) {
             }
         } else {
             uint64_t now = now_ms();
-            timeout = (int)(deadline > now ? deadline - now : 0);
+            uint64_t rem = (deadline > now) ? (deadline - now) : 0ULL;
+            if (rem > (uint64_t)AUTH_TIMEOUT_MS) rem = (uint64_t)AUTH_TIMEOUT_MS;
+            timeout = (int)rem;
         }
         int pr = poll(pfds, 2, timeout);
         if (pr < 0) { if (errno == EINTR) continue; break; }

@@ -515,20 +515,20 @@ final class AudioOutputLogic {
         if (valid.isEmpty()) return Collections.emptyList();
 
         /* 2. Built-in speaker collapse: drop SPEAKER_SAFE when SPEAKER present; keep at most one. */
-        DeviceSpec bestSpeaker = null;
+        List<DeviceSpec> speakers = new ArrayList<>(2);
         List<DeviceSpec> nonSpeakers = new ArrayList<>(valid.size());
         for (DeviceSpec d : valid) {
             if (d.category == CAT_SPEAKER) {
                 if (hasPrimarySpeaker && d.type == TYPE_BUILTIN_SPEAKER_SAFE) {
                     continue;
                 }
-                if (bestSpeaker == null || d.id < bestSpeaker.id) {
-                    bestSpeaker = d;
-                }
+                speakers.add(d);
             } else {
                 nonSpeakers.add(d);
             }
         }
+        DeviceSpec bestSpeaker = speakers.isEmpty()
+            ? null : pickBestByActiveThenId(speakers, activeSystemMediaIds);
 
         /* 3. Deduplicate identical stableKey among non-speakers. */
         Map<String, List<DeviceSpec>> byStableKey = new LinkedHashMap<>();
@@ -742,8 +742,8 @@ final class AudioOutputLogic {
         /* Tier 5: HDMI. */
         if (prefCat == CAT_HDMI) {
             if (!prefProd.isEmpty()) {
-                DeviceSpec sameType = findBestByTypeAndProduct(candidates, prefType, prefProd, prefAddr);
-                if (sameType != null) return sameType;
+                DeviceSpec byProd = findBestByProduct(candidates, CAT_HDMI, prefType, prefProd, prefAddr);
+                if (byProd != null) return byProd;
             }
             DeviceSpec uniqueType = findUniqueByType(candidates, prefType);
             if (uniqueType != null) return uniqueType;

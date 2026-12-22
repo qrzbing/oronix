@@ -628,11 +628,25 @@ int handle_cmd(struct pa_client *c) {
         if (!s) return send_err(c, tag, ERR_NOENTITY);
         if (rate < 8000 || rate > 192000) return send_err(c, tag, ERR_INVALID);
         if (rate != s->spec.rate) {
-            stream_close_hw(s);
             s->spec.rate = rate;
-            if (stream_open_hw(s) != 0) return send_err(c, tag, ERR_INTERNAL);
-            stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, s->ring_cap_frames);
-            stream_ensure_started(s);
+            if (!s->hw && s->next_reopen_ms > 0) {
+                /* Preserve error-backoff schedule & route slot; upcoming reopen uses new rate. */
+                stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, s->ring_cap_frames);
+            } else {
+                uint64_t now = now_ms();
+                if (s->hw && now > s->hw_opened_at_ms && (now - s->hw_opened_at_ms) > 2000ULL) {
+                    s->consec_err_reopens = 0;
+                }
+                stream_close_hw(s);
+                if (stream_open_hw(s) != 0) {
+                    stream_mark_reopen_pending(s);
+                    __atomic_store_n(&s->need_reopen, 1, __ATOMIC_RELEASE);
+                    wake_fd(c->efd);
+                    return send_err(c, tag, ERR_INTERNAL);
+                }
+                stream_compute_attr(s, s->req_max, s->req_tl, s->req_pre, s->req_min, s->ring_cap_frames);
+                stream_ensure_started(s);
+            }
         }
         return send_ack(c, tag);
     }
@@ -781,7 +795,8 @@ int service_streams(struct pa_client *c) {
 
         if (s->hw && s->hw_started && !s->hw_verified_post_start) {
             uint64_t t = now_ms();
-            if (started || (t >= s->hw_opened_at_ms && (t - s->hw_opened_at_ms) >= 50ULL)) {
+            uint64_t ref_ms = s->hw_started_at_ms ? s->hw_started_at_ms : s->hw_opened_at_ms;
+            if (started || (t >= ref_ms && (t - ref_ms) >= 50ULL)) {
                 stream_refresh_actual_device(s, 1);
             }
         }

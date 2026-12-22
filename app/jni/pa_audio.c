@@ -76,7 +76,6 @@ static void route_table_clear(const struct pa_stream *s) {
 }
 
 uint64_t pa_audio_get_route_snapshot(void) {
-    uint32_t cur_gen = __atomic_load_n(&g_route_gen, __ATOMIC_ACQUIRE);
     uint32_t active = 0;
     uint32_t mismatch = 0;
     uint32_t fallback = 0;
@@ -86,12 +85,13 @@ uint64_t pa_audio_get_route_snapshot(void) {
     int has_preferred = 0;
 
     pthread_mutex_lock(&g_route_lock);
+    uint32_t cur_gen = __atomic_load_n(&g_route_gen, __ATOMIC_ACQUIRE);
     for (int i = 0; i < MAX_GLOBAL_STREAMS; i++) {
         const struct pa_route_slot *sl = &g_route_slots[i];
         if (!sl->stream) continue;
         active++;
-        int is_mismatch = (sl->req_dev > 0 && sl->actual_dev > 0 && sl->actual_dev != sl->req_dev);
         int is_fallback = (sl->fell_back != 0);
+        int is_mismatch = (!is_fallback && sl->req_dev > 0 && sl->actual_dev > 0 && sl->actual_dev != sl->req_dev);
         if (is_mismatch) mismatch++;
         if (is_fallback) fallback++;
         if (sl->route_gen != cur_gen || sl->reopen_pending != 0) {
@@ -459,11 +459,14 @@ static void aaudio_err_cb(AAudioStream *hw, void *ud, aaudio_result_t err) {
 
 void stream_close_hw(struct pa_stream *s) {
     route_table_clear(s);
+    s->hw_started = 0;
+    s->hw_started_at_ms = 0;
     if (!s->hw) return;
     AAudioStream *hw = s->hw;
     s->hw = NULL;
-    s->hw_started = 0;
     AAudioStream_close(hw);
+    /* Discard any stale error callback queued on the closed stream before reopen/backoff. */
+    __atomic_store_n(&s->need_reopen, 0, __ATOMIC_RELEASE);
 }
 
 void stream_mark_reopen_pending(struct pa_stream *s) {
@@ -622,6 +625,7 @@ int stream_open_hw_ex(struct pa_stream *s, int allow_explicit) {
     s->hw_fell_back = fell_back;
     s->hw_verified_post_start = 0;
     s->hw_opened_at_ms = now_ms();
+    s->hw_started_at_ms = 0;
     s->next_reopen_ms = 0;
     route_table_set(s, s->hw_req_device_id, s->hw_actual_device_id,
                     s->hw_route_gen, s->hw_fell_back, 0);
@@ -642,7 +646,7 @@ void stream_refresh_actual_device(struct pa_stream *s, int mark_verified) {
         s->hw_actual_device_id = live_id;
         route_table_set(s, s->hw_req_device_id, s->hw_actual_device_id,
                         s->hw_route_gen, s->hw_fell_back, 0);
-        if (s->hw_req_device_id > 0 && live_id != s->hw_req_device_id) {
+        if (s->hw_req_device_id > 0 && live_id != s->hw_req_device_id && !s->hw_fell_back) {
             LOGW("Stream si=%u post-start route mismatch: req_dev=%d actual_dev=%d (was %d)",
                  s->si_idx, s->hw_req_device_id, live_id, prev);
         } else {
@@ -653,7 +657,8 @@ void stream_refresh_actual_device(struct pa_stream *s, int mark_verified) {
 
     if (mark_verified) {
         uint64_t now = now_ms();
-        uint64_t elapsed = (now >= s->hw_opened_at_ms) ? (now - s->hw_opened_at_ms) : 0ULL;
+        uint64_t ref_ms = s->hw_started_at_ms ? s->hw_started_at_ms : s->hw_opened_at_ms;
+        uint64_t elapsed = (now >= ref_ms) ? (now - ref_ms) : 0ULL;
         if (live_id > 0 || elapsed >= 250ULL) {
             s->hw_verified_post_start = 1U;
         }
@@ -672,6 +677,7 @@ void stream_ensure_started(struct pa_stream *s) {
     if (corked || (prebuf && avail < pb_f && !drain)) return;
     if (AAudioStream_requestStart(s->hw) == AAUDIO_OK) {
         s->hw_started = 1;
+        s->hw_started_at_ms = now_ms();
         stream_refresh_actual_device(s, 0);
     } else {
         __atomic_store_n(&s->need_reopen, 1, __ATOMIC_RELEASE);
