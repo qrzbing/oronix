@@ -498,6 +498,35 @@ static void extract_comm(const char *path, char comm[16]) {
     comm[n] = '\0';
 }
 
+static void set_proc_comm(const char comm[16]) {
+    if (!comm[0]) return;
+    (void)sc5(__NR_prctl, PR_SET_NAME, (long)comm, 0, 0, 0);
+    /* If a worker thread (tid != pid) execs, update the thread-group leader's comm too so
+     * /proc/<pid>/comm and /proc/<pid>/stat reflect the new executable. */
+    long tid = sc0(__NR_gettid);
+    long pid = sc0(__NR_getpid);
+    if (tid != pid && pid > 0) {
+        char path[64];
+        const char *pfx = "/proc/self/task/";
+        size_t pos = c_strlen(pfx);
+        memcpy(path, pfx, pos);
+        char rev[24];
+        int ri = 0;
+        long tmp = pid;
+        while (tmp > 0 && ri < (int)sizeof(rev)) {
+            rev[ri++] = (char)('0' + (tmp % 10));
+            tmp /= 10;
+        }
+        while (ri--) path[pos++] = rev[ri];
+        memcpy(path + pos, "/comm", 6);
+        int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)path, O_WRONLY | O_CLOEXEC, 0);
+        if (fd >= 0) {
+            (void)sc3(__NR_write, fd, (long)comm, (long)c_strlen(comm));
+            (void)sc1(__NR_close, fd);
+        }
+    }
+}
+
 static void update_host_cmdline(int argc, char **argv) {
     if (g_host_argv_lo == 0 || g_host_argv_hi <= g_host_argv_lo) return;
     char *dst = (char *)g_host_argv_lo;
@@ -722,7 +751,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     uintptr_t sp = build_guest_stack(argc, s_argv, envc, s_envp, &main_elf, interp_bias, g_guest_exe);
     if (!sp) return -ENOMEM;
 
-    if (comm[0]) (void)sc5(__NR_prctl, PR_SET_NAME, (long)comm, 0, 0, 0);
+    set_proc_comm(comm);
     update_host_cmdline(argc, s_argv);
 
     *out_entry = entry;

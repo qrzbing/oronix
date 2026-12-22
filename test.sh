@@ -99,9 +99,13 @@ static void *sleep_worker(void *arg) {
 }
 
 static void *exec_from_worker(void *arg) {
-    (void)arg;
-    char *a[] = { "/bin/guest_check", "--child", NULL };
-    execv("/bin/guest_check", a);
+    char **a = (char **)arg;
+    if (a && a[0]) {
+        execv(a[0], a);
+    } else {
+        char *def[] = { "/bin/guest_check", "--child", NULL };
+        execv("/bin/guest_check", def);
+    }
     _exit(127);
 }
 
@@ -211,10 +215,20 @@ static size_t high_stack_vma_bytes(void) {
     assert(mf != NULL);
     char line[512];
     size_t last_non_v = 0;
+    int skip = 0;
     while (fgets(line, sizeof(line), mf)) {
-        if (strstr(line, "[v") != NULL) continue;
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        if (skip) { skip = (nl == NULL); continue; }
+        skip = (nl == NULL);
         unsigned long lo = 0, hi = 0;
         assert(sscanf(line, "%lx-%lx", &lo, &hi) == 2 && hi > lo);
+        char *p = line;
+        for (int f = 0; f < 5 && *p; f++) {
+            while (*p && *p != ' ' && *p != '\t') p++;
+            while (*p == ' ' || *p == '\t') p++;
+        }
+        if (p[0] == '[' && p[1] == 'v') continue;
         last_non_v = (size_t)(hi - lo);
     }
     fclose(mf);
@@ -222,6 +236,15 @@ static size_t high_stack_vma_bytes(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 0) {
+        char comm[32], cmd[8192];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        assert(strcmp(comm, "child_proc") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        assert(cn >= 0);
+        for (ssize_t i = 0; i < cn; i++) assert(cmd[i] == '\0');
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "--bind") == 0) {
         char buf[64] = {0}, cwd[256] = {0};
         FILE *bf = fopen("/mnt/shared/hi.txt", "r");
@@ -391,6 +414,12 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--vma-count") == 0) {
         int vc = count_vmas();
         assert(vc < 100);
+        char comm[32], cmd[4096];
+        read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        assert(strcmp(comm, "guest_check") == 0);
+        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        const char *want[] = { "/bin/guest_check", "--vma-count" };
+        assert_cmdline_exact(cmd, cn, want, 2);
         return 0;
     }
 
@@ -434,12 +463,20 @@ int main(int argc, char **argv) {
     }
 
     if (argc >= 3 && strcmp(argv[1], "--proc-verify") == 0) {
-        char comm[32], scomm[32], cmd[8192];
+        char comm[32], tcomm[32], scomm[32], pstat[64], pscomm[32], cmd[8192];
         read_proc_comm("/proc/self/comm", comm, sizeof(comm));
+        read_proc_comm("/proc/thread-self/comm", tcomm, sizeof(tcomm));
         read_proc_stat_comm("/proc/self/stat", scomm, sizeof(scomm));
-        assert(strcmp(comm, argv[2]) == 0 && strcmp(scomm, argv[2]) == 0);
-        ssize_t cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+        snprintf(pstat, sizeof(pstat), "/proc/%d/stat", (int)getpid());
+        read_proc_stat_comm(pstat, pscomm, sizeof(pscomm));
+        assert(strcmp(comm, argv[2]) == 0 && strcmp(tcomm, argv[2]) == 0);
+        assert(strcmp(scomm, argv[2]) == 0 && strcmp(pscomm, argv[2]) == 0);
+        ssize_t cn = read_proc_cmdline("/proc/thread-self/cmdline", cmd, sizeof(cmd));
         assert_cmdline_exact(cmd, cn, (const char *const *)argv, argc);
+        if (getpid() == (pid_t)syscall(SYS_gettid)) {
+            cn = read_proc_cmdline("/proc/self/cmdline", cmd, sizeof(cmd));
+            assert_cmdline_exact(cmd, cn, (const char *const *)argv, argc);
+        }
         return 0;
     }
 
@@ -653,6 +690,25 @@ int main(int argc, char **argv) {
         if (cp == 0) {
             char *la[] = { long_z, "--proc-long-argv0", NULL };
             execv("/tmp/child_proc", la);
+            _exit(127);
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 8. Worker-thread execve() (tid != pid) updates leader's /proc/self/comm and /proc/<pid>/stat */
+        cp = fork();
+        if (cp == 0) {
+            static char *wa[] = { "/tmp/child_proc", "--proc-verify", "child_proc", "from-worker", NULL };
+            pthread_t ew;
+            assert(pthread_create(&ew, NULL, exec_from_worker, wa) == 0);
+            for (;;) pause();
+        }
+        assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 9. Empty argv ({ NULL }, argc == 0) clears /proc/self/cmdline safely */
+        cp = fork();
+        if (cp == 0) {
+            char *ea[] = { NULL };
+            execv("/tmp/child_proc", ea);
             _exit(127);
         }
         assert(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
