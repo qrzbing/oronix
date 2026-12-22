@@ -64,10 +64,20 @@ final class TrackpadLogic {
     static final float SCROLL_CROSS_GATE_LO = 0.25f;
     static final float SCROLL_CROSS_GATE_HI = 0.50f;
 
+    static final int PINCH_MODE_OFF = 0;
+    static final int PINCH_MODE_NATIVE = 1;
+    static final int PINCH_MODE_WHEEL_FALLBACK = 2;
+
     static final float PINCH_MIN_START_SPAN_MM = 6.0f;
-    static final float PINCH_COMMIT_SPAN_DELTA_MM = 3.2f;
-    static final float PINCH_SPAN_CENTROID_RATIO = 0.90f;
+    static final float PINCH_COMMIT_SPAN_DELTA_MM = 2.6f;
+    static final float PINCH_SPAN_CENTROID_RATIO = 0.75f;
     static final float PINCH_PAN_GAIN_LOG_PX_PER_MM = 6.0f;
+    static final float PINCH_PROMOTE_SPAN_DELTA_MM = 4.0f;
+    static final float PINCH_PROMOTE_MAX_SCROLL_MM = 12.0f;
+    static final long PINCH_PROMOTE_WINDOW_MS = 260L;
+    static final float PINCH_PROMOTE_SPAN_CENTROID_RATIO = 0.80f;
+    static final float PINCH_WHEEL_STEP_LOG = 0.095f;
+    static final int PINCH_WHEEL_MAX_STEPS_PER_FRAME = 4;
 
     static final float TAP_3F_MAX_MOVE_MM = 2.5f;
     static final long TAP_3F_MAX_DURATION_MS = 280L;
@@ -84,6 +94,7 @@ final class TrackpadLogic {
         void onPinchBegin(long timeMs);
         void onPinchUpdate(float dxLog, float dyLog, float scale, float rotationDeg, long timeMs);
         void onPinchEnd(boolean cancelled, long timeMs);
+        default void onPinchWheelSteps(int discreteSteps, long timeMs) {}
     }
 
     private final Sink sink;
@@ -97,7 +108,8 @@ final class TrackpadLogic {
     private boolean naturalScroll = true;
     private boolean tapClickEnabled = true;
     private boolean threeFingerMmbDrag = false;
-    private boolean pinchSupported = false;
+    private int pinchMode = PINCH_MODE_OFF;
+    private boolean twoFingerOnly = false;
 
     /* Active finger tracking (fixed arrays, zero heap allocation) */
     private final int[] pids = new int[MAX_POINTERS];
@@ -127,6 +139,14 @@ final class TrackpadLogic {
     private float prevCx = 0f, prevCy = 0f;
     private float startSpanMm = 0f;
     private float prevAngleDeg = 0f;
+    private float pinchBaseSpanMm = 0f;
+    private float pinchWheelPrevSpanMm = 0f;
+    private float pinchWheelLogAccum = 0f;
+    private long scrollEntryTimeMs = 0L;
+    private float scrollEntrySpanMm = 0f;
+    private float scrollEntryCx = 0f, scrollEntryCy = 0f;
+    private float scrollPathMm = 0f;
+    private boolean scrollPromotionLocked = false;
 
     /* Velocity EMA & sub-pixel remainder retention */
     private float emaVelMmPerSec = 0f;
@@ -139,6 +159,7 @@ final class TrackpadLogic {
     private boolean actionIsMmb = false;
     private int heldButton = 0;
     private boolean pinchActive = false;
+    private int pinchActiveMode = PINCH_MODE_OFF;
     private int scrollAxesMask = 0;
 
     TrackpadLogic(Sink sink) {
@@ -227,9 +248,26 @@ final class TrackpadLogic {
         this.threeFingerMmbDrag = enabled;
     }
 
-    void setPinchSupported(boolean supported) {
-        this.pinchSupported = supported;
+    void setPinchMode(int mode) {
+        if (mode == PINCH_MODE_NATIVE || mode == PINCH_MODE_WHEEL_FALLBACK) {
+            this.pinchMode = mode;
+        } else {
+            this.pinchMode = PINCH_MODE_OFF;
+        }
     }
+
+    int getPinchMode() { return pinchMode; }
+
+    void setPinchSupported(boolean supported) {
+        setPinchMode(supported ? PINCH_MODE_NATIVE : PINCH_MODE_OFF);
+    }
+
+    void setTwoFingerOnly(boolean twoFingerOnly) {
+        this.twoFingerOnly = twoFingerOnly;
+        if (twoFingerOnly) clearLastSingleTap();
+    }
+
+    boolean isTwoFingerOnly() { return twoFingerOnly; }
 
     float getEffectiveXDpi() { return effXDpi; }
     float getEffectiveYDpi() { return effYDpi; }
@@ -239,10 +277,19 @@ final class TrackpadLogic {
     boolean isNaturalScroll() { return naturalScroll; }
     boolean isTapClickEnabled() { return tapClickEnabled; }
     boolean isThreeFingerMmbDrag() { return threeFingerMmbDrag; }
-    boolean isPinchSupported() { return pinchSupported; }
+    boolean isPinchSupported() { return pinchMode != PINCH_MODE_OFF; }
     int getState() { return state; }
     int getPointerCount() { return ptrCount; }
     boolean isActive() { return state != STATE_IDLE || ptrCount > 0 || actionActive || heldButton != 0 || pinchActive || scrollAxesMask != 0; }
+    boolean isGestureEngaged() {
+        return actionActive
+                || state == STATE_1F_MOVE
+                || state == STATE_1F_DRAG
+                || state == STATE_MMB_DRAG
+                || state == STATE_2F_SCROLL
+                || state == STATE_2F_PINCH
+                || state == STATE_3F_MMB_DRAG;
+    }
     float getEmaVelocityMmPerSec() { return emaVelMmPerSec; }
     float getPtrRemX() { return ptrRemX; }
     float getPtrRemY() { return ptrRemY; }
@@ -280,7 +327,10 @@ final class TrackpadLogic {
                 prevY = yPx;
                 gestureStartTimeMs = timeMs;
                 motionDirty = false;
-                if (mmbArmed) {
+                if (twoFingerOnly) {
+                    clearLastSingleTap();
+                    state = STATE_1F_PENDING;
+                } else if (mmbArmed) {
                     clearLastSingleTap();
                     state = STATE_MMB_DRAG;
                     beginAction(true);
@@ -296,9 +346,13 @@ final class TrackpadLogic {
             case STATE_1F_DRAG_PENDING: {
                 clearLastSingleTap();
                 if (ptrCount == 2) {
-                    enterTwoFingerPending(true, timeMs);
+                    enterTwoFingerPending(!twoFingerOnly, timeMs);
                 } else if (ptrCount == 3) {
-                    enterThreeFingerPending(true, timeMs);
+                    if (twoFingerOnly) {
+                        enterDrain(timeMs);
+                    } else {
+                        enterThreeFingerPending(true, timeMs);
+                    }
                 } else {
                     enterDrain(timeMs);
                 }
@@ -310,7 +364,11 @@ final class TrackpadLogic {
                 if (ptrCount == 2) {
                     enterTwoFingerPending(false, timeMs);
                 } else if (ptrCount == 3) {
-                    enterThreeFingerPending(false, timeMs);
+                    if (twoFingerOnly) {
+                        enterDrain(timeMs);
+                    } else {
+                        enterThreeFingerPending(false, timeMs);
+                    }
                 } else {
                     enterDrain(timeMs);
                 }
@@ -319,7 +377,11 @@ final class TrackpadLogic {
             case STATE_2F_PENDING: {
                 clearLastSingleTap();
                 if (ptrCount == 3) {
-                    enterThreeFingerPending(twoFingerTapEligible, timeMs);
+                    if (twoFingerOnly) {
+                        enterDrain(timeMs);
+                    } else {
+                        enterThreeFingerPending(twoFingerTapEligible, timeMs);
+                    }
                 } else {
                     enterDrain(timeMs);
                 }
@@ -375,6 +437,11 @@ final class TrackpadLogic {
                 int idx = findPointer(primaryPid);
                 if (idx < 0) return;
                 float curX = xs[idx], curY = ys[idx];
+                if (twoFingerOnly) {
+                    prevX = curX;
+                    prevY = curY;
+                    return;
+                }
                 float stepDxMm = (curX - prevX) * mmPerPxX;
                 float stepDyMm = (curY - prevY) * mmPerPxY;
                 prevX = curX;
@@ -411,6 +478,11 @@ final class TrackpadLogic {
                 int idx = findPointer(primaryPid);
                 if (idx < 0) return;
                 float curX = xs[idx], curY = ys[idx];
+                if (twoFingerOnly) {
+                    prevX = curX;
+                    prevY = curY;
+                    return;
+                }
                 float stepDxMm = (curX - prevX) * mmPerPxX;
                 float stepDyMm = (curY - prevY) * mmPerPxY;
                 prevX = curX;
@@ -465,16 +537,11 @@ final class TrackpadLogic {
                 float centDeltaMm = hypotf(centDxMm, centDyMm);
 
                 /* Test pinch BEFORE scroll so intentional pinch is never stolen by scroll. */
-                if (pinchSupported && startSpanMm >= PINCH_MIN_START_SPAN_MM
+                if (pinchMode != PINCH_MODE_OFF && startSpanMm >= PINCH_MIN_START_SPAN_MM
                         && spanDeltaMm >= PINCH_COMMIT_SPAN_DELTA_MM
                         && spanDeltaMm > centDeltaMm * PINCH_SPAN_CENTROID_RATIO) {
                     twoFingerTapEligible = false;
                     clearLastSingleTap();
-                    state = STATE_2F_PINCH;
-                    pinchActive = true;
-                    beginAction(false);
-                    if (sink != null) sink.onPinchBegin(timeMs);
-                    float scale = clampPinchScale(curSpanMm / startSpanMm);
                     float angle = angleDeg(0, 1);
                     float drot = wrapAngleDeg(angle - prevAngleDeg);
                     prevAngleDeg = angle;
@@ -482,7 +549,8 @@ final class TrackpadLogic {
                     prevCy = cy;
                     float panDxLog = centDxMm * PINCH_PAN_GAIN_LOG_PX_PER_MM;
                     float panDyLog = centDyMm * PINCH_PAN_GAIN_LOG_PX_PER_MM;
-                    if (sink != null) sink.onPinchUpdate(panDxLog, panDyLog, scale, drot, timeMs);
+                    enterPinch(curSpanMm, startSpanMm, PINCH_COMMIT_SPAN_DELTA_MM,
+                            panDxLog, panDyLog, drot, timeMs);
                     return;
                 }
 
@@ -493,6 +561,12 @@ final class TrackpadLogic {
                     scrollAxesMask = 0;
                     scrollRemV = 0f;
                     scrollRemH = 0f;
+                    scrollEntryTimeMs = timeMs;
+                    scrollEntrySpanMm = curSpanMm;
+                    scrollEntryCx = cx;
+                    scrollEntryCy = cy;
+                    scrollPathMm = 0f;
+                    scrollPromotionLocked = false;
                     beginAction(false);
                     prevCx = cx;
                     prevCy = cy;
@@ -521,6 +595,41 @@ final class TrackpadLogic {
                 float cy = centroidY();
                 float dxMm = (cx - prevCx) * mmPerPxX;
                 float dyMm = (cy - prevCy) * mmPerPxY;
+                scrollPathMm += hypotf(dxMm, dyMm);
+
+                long sinceScrollEntry = timeMs - scrollEntryTimeMs;
+                if (!scrollPromotionLocked
+                        && pinchMode != PINCH_MODE_OFF
+                        && startSpanMm >= PINCH_MIN_START_SPAN_MM
+                        && sinceScrollEntry >= 0L
+                        && sinceScrollEntry <= PINCH_PROMOTE_WINDOW_MS
+                        && scrollPathMm <= PINCH_PROMOTE_MAX_SCROLL_MM) {
+                    float curSpanMm = spanMm(0, 1);
+                    float spanDelta = Math.abs(curSpanMm - scrollEntrySpanMm);
+                    float centDelta = hypotf((cx - scrollEntryCx) * mmPerPxX, (cy - scrollEntryCy) * mmPerPxY);
+                    if (spanDelta >= PINCH_PROMOTE_SPAN_DELTA_MM
+                            && spanDelta > centDelta * PINCH_PROMOTE_SPAN_CENTROID_RATIO) {
+                        if (scrollAxesMask != 0) {
+                            int mask = scrollAxesMask;
+                            scrollAxesMask = 0;
+                            if (sink != null) sink.onScrollStop(mask, timeMs);
+                        }
+                        scrollRemV = 0f;
+                        scrollRemH = 0f;
+                        scrollPathMm = 0f;
+                        scrollPromotionLocked = false;
+                        prevAngleDeg = angleDeg(0, 1);
+                        prevCx = cx;
+                        prevCy = cy;
+                        enterPinch(curSpanMm, scrollEntrySpanMm, PINCH_PROMOTE_SPAN_DELTA_MM,
+                                0f, 0f, 0f, timeMs);
+                        return;
+                    }
+                } else if (sinceScrollEntry > PINCH_PROMOTE_WINDOW_MS
+                        || scrollPathMm > PINCH_PROMOTE_MAX_SCROLL_MM) {
+                    scrollPromotionLocked = true;
+                }
+
                 prevCx = cx;
                 prevCy = cy;
                 updateVelocity(dxMm, dyMm, timeMs);
@@ -528,7 +637,7 @@ final class TrackpadLogic {
                 return;
             }
             case STATE_2F_PINCH: {
-                if (ptrCount != 2 || startSpanMm < 0.1f) return;
+                if (ptrCount != 2 || pinchBaseSpanMm < 0.1f) return;
                 float cx = centroidX();
                 float cy = centroidY();
                 float dxLog = (cx - prevCx) * mmPerPxX * PINCH_PAN_GAIN_LOG_PX_PER_MM;
@@ -536,11 +645,15 @@ final class TrackpadLogic {
                 prevCx = cx;
                 prevCy = cy;
                 float curSpanMm = spanMm(0, 1);
-                float scale = clampPinchScale(curSpanMm / startSpanMm);
-                float angle = angleDeg(0, 1);
-                float drot = wrapAngleDeg(angle - prevAngleDeg);
-                prevAngleDeg = angle;
-                if (sink != null) sink.onPinchUpdate(dxLog, dyLog, scale, drot, timeMs);
+                if (pinchActiveMode == PINCH_MODE_NATIVE) {
+                    float scale = clampPinchScale(curSpanMm / pinchBaseSpanMm);
+                    float angle = angleDeg(0, 1);
+                    float drot = wrapAngleDeg(angle - prevAngleDeg);
+                    prevAngleDeg = angle;
+                    if (sink != null) sink.onPinchUpdate(dxLog, dyLog, scale, drot, timeMs);
+                } else if (pinchActiveMode == PINCH_MODE_WHEEL_FALLBACK) {
+                    emitPinchWheelSteps(curSpanMm, timeMs);
+                }
                 return;
             }
             case STATE_3F_PENDING: {
@@ -624,9 +737,13 @@ final class TrackpadLogic {
         switch (state) {
             case STATE_1F_PENDING: {
                 if (ptrCount == 0) {
-                    long dur = timeMs - gestureStartTimeMs;
-                    if (tapClickEnabled && dur >= 0L && dur <= TAP_1F_MAX_DURATION_MS) {
-                        emitSingleLeftTap(timeMs);
+                    if (!twoFingerOnly) {
+                        long dur = timeMs - gestureStartTimeMs;
+                        if (tapClickEnabled && dur >= 0L && dur <= TAP_1F_MAX_DURATION_MS) {
+                            emitSingleLeftTap(timeMs);
+                        } else {
+                            clearLastSingleTap();
+                        }
                     } else {
                         clearLastSingleTap();
                     }
@@ -636,10 +753,14 @@ final class TrackpadLogic {
             }
             case STATE_1F_DRAG_PENDING: {
                 if (ptrCount == 0) {
-                    long dur = timeMs - gestureStartTimeMs;
-                    if (tapClickEnabled && dur >= 0L && dur <= TAP_1F_MAX_DURATION_MS) {
-                        /* Emit click and refresh tap window so triple-click works seamlessly. */
-                        emitSingleLeftTap(timeMs);
+                    if (!twoFingerOnly) {
+                        long dur = timeMs - gestureStartTimeMs;
+                        if (tapClickEnabled && dur >= 0L && dur <= TAP_1F_MAX_DURATION_MS) {
+                            /* Emit click and refresh tap window so triple-click works seamlessly. */
+                            emitSingleLeftTap(timeMs);
+                        } else {
+                            clearLastSingleTap();
+                        }
                     } else {
                         clearLastSingleTap();
                     }
@@ -756,6 +877,10 @@ final class TrackpadLogic {
             pinchActive = false;
             if (sink != null) sink.onPinchEnd(true, timeMs);
         }
+        pinchActiveMode = PINCH_MODE_OFF;
+        pinchBaseSpanMm = 0f;
+        pinchWheelPrevSpanMm = 0f;
+        pinchWheelLogAccum = 0f;
         if (scrollAxesMask != 0) {
             int mask = scrollAxesMask;
             scrollAxesMask = 0;
@@ -814,12 +939,54 @@ final class TrackpadLogic {
         if (state == STATE_IDLE) finishIdle();
     }
 
+    private void enterPinch(float curSpanMm, float refSpanMm, float deadzoneMm,
+            float panDxLog, float panDyLog, float drot, long timeMs) {
+        state = STATE_2F_PINCH;
+        pinchActiveMode = pinchMode;
+        float dir = curSpanMm >= refSpanMm ? 1.0f : -1.0f;
+        pinchBaseSpanMm = Math.max(1.0f, refSpanMm + dir * deadzoneMm);
+        beginAction(false);
+        if (pinchActiveMode == PINCH_MODE_NATIVE) {
+            pinchActive = true;
+            if (sink != null) sink.onPinchBegin(timeMs);
+            float scale = clampPinchScale(curSpanMm / pinchBaseSpanMm);
+            if (sink != null) sink.onPinchUpdate(panDxLog, panDyLog, scale, drot, timeMs);
+        } else if (pinchActiveMode == PINCH_MODE_WHEEL_FALLBACK) {
+            pinchActive = false;
+            pinchWheelPrevSpanMm = pinchBaseSpanMm;
+            pinchWheelLogAccum = 0f;
+            emitPinchWheelSteps(curSpanMm, timeMs);
+        }
+    }
+
+    private void emitPinchWheelSteps(float curSpanMm, long timeMs) {
+        if (!Float.isFinite(curSpanMm) || curSpanMm < 1.0f) return;
+        double dlog = Math.log((double) curSpanMm / (double) Math.max(1.0f, pinchWheelPrevSpanMm));
+        if (Double.isFinite(dlog)) {
+            pinchWheelLogAccum += (float) dlog;
+            pinchWheelPrevSpanMm = curSpanMm;
+        }
+        if (!Float.isFinite(pinchWheelLogAccum)) {
+            pinchWheelLogAccum = 0f;
+            return;
+        }
+        int rawSteps = -(int) (pinchWheelLogAccum / PINCH_WHEEL_STEP_LOG);
+        if (rawSteps != 0) {
+            int steps = Math.max(-PINCH_WHEEL_MAX_STEPS_PER_FRAME,
+                    Math.min(PINCH_WHEEL_MAX_STEPS_PER_FRAME, rawSteps));
+            pinchWheelLogAccum += steps * PINCH_WHEEL_STEP_LOG;
+            if (sink != null) sink.onPinchWheelSteps(steps, timeMs);
+        }
+    }
+
     private void finishScroll(long timeMs, boolean cancelled) {
         if (scrollAxesMask != 0) {
             int mask = scrollAxesMask;
             scrollAxesMask = 0;
             if (sink != null) sink.onScrollStop(mask, timeMs);
         }
+        scrollPathMm = 0f;
+        scrollPromotionLocked = false;
         endAction(cancelled);
         resetRemainders();
         resetVelocity(-1L);
@@ -830,6 +997,10 @@ final class TrackpadLogic {
             pinchActive = false;
             if (sink != null) sink.onPinchEnd(cancelled, timeMs);
         }
+        pinchActiveMode = PINCH_MODE_OFF;
+        pinchBaseSpanMm = 0f;
+        pinchWheelPrevSpanMm = 0f;
+        pinchWheelLogAccum = 0f;
         endAction(cancelled);
         resetRemainders();
         resetVelocity(-1L);
@@ -848,6 +1019,16 @@ final class TrackpadLogic {
         motionDirty = false;
         twoFingerTapEligible = false;
         threeFingerTapEligible = false;
+        pinchActiveMode = PINCH_MODE_OFF;
+        pinchBaseSpanMm = 0f;
+        pinchWheelPrevSpanMm = 0f;
+        pinchWheelLogAccum = 0f;
+        scrollEntryTimeMs = 0L;
+        scrollEntrySpanMm = 0f;
+        scrollEntryCx = 0f;
+        scrollEntryCy = 0f;
+        scrollPathMm = 0f;
+        scrollPromotionLocked = false;
         resetRemainders();
         resetVelocity(-1L);
     }
@@ -876,7 +1057,7 @@ final class TrackpadLogic {
     private void maybeEmitTwoFingerTap(long timeMs) {
         long dur = timeMs - gestureStartTimeMs;
         clearLastSingleTap();
-        if (tapClickEnabled && twoFingerTapEligible && dur >= 0L && dur <= TAP_2F_MAX_DURATION_MS) {
+        if (!twoFingerOnly && tapClickEnabled && twoFingerTapEligible && dur >= 0L && dur <= TAP_2F_MAX_DURATION_MS) {
             beginAction(false);
             if (sink != null) {
                 sink.onButton(BTN_RIGHT, true, timeMs);
@@ -889,7 +1070,7 @@ final class TrackpadLogic {
     private void maybeEmitThreeFingerTap(long timeMs) {
         long dur = timeMs - gestureStartTimeMs;
         clearLastSingleTap();
-        if (tapClickEnabled && threeFingerTapEligible && dur >= 0L && dur <= TAP_3F_MAX_DURATION_MS) {
+        if (!twoFingerOnly && tapClickEnabled && threeFingerTapEligible && dur >= 0L && dur <= TAP_3F_MAX_DURATION_MS) {
             beginAction(false);
             if (sink != null) {
                 sink.onButton(BTN_MIDDLE, true, timeMs);
