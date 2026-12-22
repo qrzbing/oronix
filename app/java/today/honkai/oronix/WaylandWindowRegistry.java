@@ -51,7 +51,10 @@ final class WaylandWindowRegistry {
         final int winId;
         final String instanceId;
         final String appKey;
-        final Bitmap icon;
+        Bitmap icon;
+        boolean iconReal;
+        String resolvedAppKey = "";
+        String iconLookupKey = "";
         final long openTimeMs = SystemClock.uptimeMillis();
         PendingLaunch launchMeta;
         String appId;
@@ -237,6 +240,245 @@ final class WaylandWindowRegistry {
         return !e.instanceId.isEmpty() ? e.instanceId : e.resolvedInstanceId;
     }
 
+    static String effectiveAppKey(WindowEntry e) {
+        if (e == null) return "";
+        return !e.appKey.isEmpty() ? e.appKey : (e.resolvedAppKey != null ? e.resolvedAppKey : "");
+    }
+
+    private static String normalizeAppId(String appId) {
+        if (appId == null) return "";
+        String s = appId.trim().toLowerCase(Locale.US);
+        if (s.length() > 8 && s.endsWith(".desktop")) {
+            s = s.substring(0, s.length() - 8).trim();
+        }
+        return s;
+    }
+
+    private static void syncLocalActivityIcon(WindowEntry e) {
+        WaylandActivity act = e != null ? e.activity : null;
+        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+            act.updateTitle(e.title);
+        }
+    }
+
+    private static boolean isDescendantOf(WindowEntry node, int ancWinId) {
+        if (node == null || ancWinId <= 0 || node.winId == ancWinId) return false;
+        int cur = node.parentWinId;
+        int[] visited = new int[8];
+        int visCount = 0;
+        for (int hop = 0; hop < 8 && cur > 0; hop++) {
+            if (cur == ancWinId) return true;
+            if (cur == node.winId) return false;
+            for (int v = 0; v < visCount; v++) {
+                if (visited[v] == cur) return false;
+            }
+            visited[visCount++] = cur;
+            WindowEntry p = WINDOWS.get(cur);
+            if (p == null) return false;
+            cur = p.parentWinId;
+        }
+        return false;
+    }
+
+    private static int siblingIconMatchRank(WindowEntry e, WindowEntry other) {
+        if (e == null || other == null || other == e) return 0;
+        String effInst = effectiveInstanceId(e);
+        String oInst = effectiveInstanceId(other);
+        if (!effInst.isEmpty() && !oInst.isEmpty() && !effInst.equals(oInst)) return 0;
+
+        String effKey = effectiveAppKey(e);
+        String oKey = effectiveAppKey(other);
+        if (!effKey.isEmpty() && effKey.equalsIgnoreCase(oKey)) return 3;
+
+        String normAid = normalizeAppId(e.appId);
+        String oAid = normalizeAppId(other.appId);
+        if (!normAid.isEmpty() && normAid.equals(oAid)) return 2;
+
+        if (e.clientPid > 0 && other.clientPid == e.clientPid && !e.isX11 && !other.isX11) {
+            boolean conflict = !normAid.isEmpty() && !oAid.isEmpty() && !normAid.equals(oAid);
+            if (!conflict) return 1;
+        }
+        return 0;
+    }
+
+    private static void propagateIconToRelatives(WindowEntry src) {
+        if (src == null || src.icon == null || !src.iconReal) return;
+        String srcKey = effectiveAppKey(src);
+        String srcAid = normalizeAppId(src.appId);
+        for (int i = 0; i < WINDOWS.size(); i++) {
+            WindowEntry other = WINDOWS.valueAt(i);
+            if (other == null || other == src || other.iconReal) continue;
+            boolean match = siblingIconMatchRank(other, src) > 0;
+            if (!match && isDescendantOf(other, src.winId)) {
+                String oAid = normalizeAppId(other.appId);
+                boolean conflict = !srcAid.isEmpty() && !oAid.isEmpty() && !srcAid.equals(oAid);
+                if (!conflict) match = true;
+            }
+            if (!match) continue;
+            other.icon = src.icon;
+            other.iconReal = true;
+            if (other.appKey.isEmpty() && other.resolvedAppKey.isEmpty() && !srcKey.isEmpty()) {
+                other.resolvedAppKey = srcKey;
+            }
+            syncLocalActivityIcon(other);
+            notifyWindowChanged(other.winId);
+        }
+    }
+
+    /**
+     * 4-tier zero-main-thread-I/O window icon resolution (must be called on the main thread).
+     * Tier 0: verify existing PendingLaunch bitmap against RAM MEM_ICONS (distinguishing cold monograms).
+     * Tier 1: walk parent chain (<= 8 hops, cycle-guarded), preferring iconReal.
+     * Tier 2: scan live siblings (same instance): effectiveAppKey > normalized appId > non-X11 clientPid.
+     * Tier 3: RAM SCAN_CACHE + MEM_ICONS fast-path; else deduped async worker resolution.
+     */
+    static void resolveWindowIcon(WindowEntry e) {
+        if (e == null) return;
+        if (e.icon != null && e.iconReal) return;
+
+        String effInst = effectiveInstanceId(e);
+        String effKey = effectiveAppKey(e);
+        if (e.icon != null && !e.iconReal && !effInst.isEmpty() && !effKey.isEmpty()) {
+            if (AppCatalog.isMemCachedIcon(effInst, effKey, e.icon)) {
+                e.iconReal = true;
+                return;
+            }
+        }
+
+        /* Tier 1: parent chain walk (<= 8 hops, cycle-guarded) preferring p.iconReal. */
+        WindowEntry bestParent = null;
+        int curParent = e.parentWinId;
+        int[] visited = new int[8];
+        int visCount = 0;
+        for (int hop = 0; hop < 8 && curParent > 0; hop++) {
+            if (curParent == e.winId) break;
+            boolean seen = false;
+            for (int v = 0; v < visCount; v++) {
+                if (visited[v] == curParent) { seen = true; break; }
+            }
+            if (seen) break;
+            visited[visCount++] = curParent;
+            WindowEntry p = WINDOWS.get(curParent);
+            if (p == null || p == e) break;
+            if (e.appKey.isEmpty() && e.resolvedAppKey.isEmpty()) {
+                String pk = effectiveAppKey(p);
+                if (!pk.isEmpty()) e.resolvedAppKey = pk;
+            }
+            if (p.icon != null) {
+                if (p.iconReal) {
+                    bestParent = p;
+                    break;
+                }
+                if (bestParent == null) bestParent = p;
+            }
+            curParent = p.parentWinId;
+        }
+        if (bestParent != null) {
+            if (e.appKey.isEmpty() && e.resolvedAppKey.isEmpty()) {
+                String pk = effectiveAppKey(bestParent);
+                if (!pk.isEmpty()) e.resolvedAppKey = pk;
+            }
+            if (bestParent.iconReal) {
+                e.icon = bestParent.icon;
+                e.iconReal = true;
+                syncLocalActivityIcon(e);
+                return;
+            } else if (e.icon == null) {
+                e.icon = bestParent.icon;
+                syncLocalActivityIcon(e);
+            }
+        }
+
+        /* Tier 2: live sibling scan (same instance if both non-empty). */
+        WindowEntry bestSibling = null;
+        int bestRank = 0;
+        for (int i = 0; i < WINDOWS.size(); i++) {
+            WindowEntry other = WINDOWS.valueAt(i);
+            if (other == null || other == e || other.icon == null) continue;
+            int rank = siblingIconMatchRank(e, other);
+            if (rank <= 0) continue;
+            boolean better = bestSibling == null
+                || (other.iconReal != bestSibling.iconReal ? other.iconReal
+                    : (rank != bestRank ? rank > bestRank
+                        : (other.lastActiveSeq != bestSibling.lastActiveSeq
+                            ? other.lastActiveSeq > bestSibling.lastActiveSeq
+                            : other.winId > bestSibling.winId)));
+            if (better) {
+                bestSibling = other;
+                bestRank = rank;
+            }
+        }
+        if (bestSibling != null) {
+            if (e.appKey.isEmpty() && e.resolvedAppKey.isEmpty()) {
+                String ok = effectiveAppKey(bestSibling);
+                if (!ok.isEmpty()) e.resolvedAppKey = ok;
+            }
+            if (bestSibling.iconReal) {
+                e.icon = bestSibling.icon;
+                e.iconReal = true;
+                syncLocalActivityIcon(e);
+                return;
+            } else if (e.icon == null) {
+                e.icon = bestSibling.icon;
+                syncLocalActivityIcon(e);
+            }
+        }
+
+        /* Tier 3: RAM SCAN_CACHE + MEM_ICONS fast-path; else deduped async worker lookup. */
+        effInst = effectiveInstanceId(e);
+        if (effInst.isEmpty()) effInst = resolveWindowInstanceFast(e);
+        if (effInst.isEmpty()) return;
+
+        effKey = effectiveAppKey(e);
+        if (effKey.isEmpty() && e.appId.isEmpty()) return;
+
+        AppCatalog.LinuxApp cachedApp = AppCatalog.findCachedAppByWindow(effInst, effKey, e.appId);
+        if (cachedApp != null) {
+            if (e.appKey.isEmpty() && e.resolvedAppKey.isEmpty()
+                    && cachedApp.key != null && !cachedApp.key.isEmpty()) {
+                e.resolvedAppKey = cachedApp.key;
+                effKey = cachedApp.key;
+            }
+            if (cachedApp.iconName != null && !cachedApp.iconName.isEmpty()) {
+                Bitmap mem = AppCatalog.getMemCachedIcon(effInst, cachedApp.iconName);
+                if (mem != null) {
+                    e.icon = mem;
+                    e.iconReal = true;
+                    propagateIconToRelatives(e);
+                    syncLocalActivityIcon(e);
+                    return;
+                }
+            }
+        }
+
+        Context appCtx = WaylandServer.appContext();
+        if (appCtx == null) return;
+        String lookupKey = effInst + "|" + effKey + "|" + normalizeAppId(e.appId);
+        if (lookupKey.equals(e.iconLookupKey)) return;
+        e.iconLookupKey = lookupKey;
+
+        final int wid = e.winId;
+        final String reqInst = effInst;
+        final String reqKey = effKey;
+        final String reqAppId = e.appId;
+        AppCatalog.resolveRealIconAsync(appCtx, reqInst, reqKey, reqAppId, bmp -> {
+            if (bmp == null) return;
+            WindowEntry latest = WINDOWS.get(wid);
+            if (latest != e || latest.iconReal) return;
+            latest.icon = bmp;
+            latest.iconReal = true;
+            if (latest.appKey.isEmpty() && latest.resolvedAppKey.isEmpty()) {
+                AppCatalog.LinuxApp matched = AppCatalog.findCachedAppByWindow(reqInst, reqKey, reqAppId);
+                if (matched != null && matched.key != null && !matched.key.isEmpty()) {
+                    latest.resolvedAppKey = matched.key;
+                }
+            }
+            propagateIconToRelatives(latest);
+            syncLocalActivityIcon(latest);
+            notifyWindowChanged(wid);
+        });
+    }
+
     /** Fast main-thread instance resolution without scanning /proc/maps; falls back to async PID lookup. */
     static String resolveWindowInstanceFast(WindowEntry e) {
         if (e == null) return "";
@@ -278,6 +520,7 @@ final class WaylandWindowRegistry {
                     if (latest != e || !latest.resolvedInstanceId.isEmpty()) return;
                     latest.resolvedInstanceId = found;
                     if (latest.appKey.isEmpty() && resolveWindowDisplay(latest)) applyWindowDisplay(latest);
+                    if (!latest.iconReal) resolveWindowIcon(latest);
                     notifyWindowChanged(wid);
                 });
             }, "WlInstResolve-" + wid);
@@ -808,6 +1051,7 @@ final class WaylandWindowRegistry {
                     applyWindowDisplay(e);
                 }
             }
+            if (!e.iconReal) resolveWindowIcon(e);
             notifyWindowChanged(winId);
         });
     }

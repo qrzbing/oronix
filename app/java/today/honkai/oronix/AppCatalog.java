@@ -24,8 +24,12 @@ import android.view.View;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
@@ -38,6 +42,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
@@ -100,7 +108,23 @@ final class AppCatalog {
     };
 
     private static final LruCache<String, Bitmap> MEM_ICONS = new LruCache<>(128);
+    private static final LruCache<String, Bitmap> MONOGRAM_CACHE = new LruCache<>(32);
     private static final Map<String, List<LinuxApp>> SCAN_CACHE = new HashMap<>();
+    private static final ExecutorService ICON_RESOLVE_EXEC = createIconResolveExecutor();
+
+    private static ExecutorService createIconResolveExecutor() {
+        ThreadPoolExecutor ex = new ThreadPoolExecutor(
+            1, 1, 30L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(64),
+            r -> {
+                Thread t = new Thread(r, "WlIconResolve");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.DiscardOldestPolicy());
+        ex.allowCoreThreadTimeOut(true);
+        return ex;
+    }
 
     private static volatile File sharedNixDir;
 
@@ -305,6 +329,53 @@ final class AppCatalog {
         return null;
     }
 
+    private static String normalizeWindowAppId(String appId) {
+        if (appId == null) return "";
+        String s = appId.trim();
+        if (s.length() > 8 && s.regionMatches(true, s.length() - 8, ".desktop", 0, 8)) {
+            s = s.substring(0, s.length() - 8).trim();
+        }
+        return s;
+    }
+
+    private static LinuxApp matchBestApp(List<LinuxApp> apps, String instId, String appKey, String appId) {
+        if (apps == null || apps.isEmpty()) return null;
+        String ak = appKey != null ? appKey.trim() : "";
+        String normAid = normalizeWindowAppId(appId);
+        if (ak.isEmpty() && normAid.isEmpty()) return null;
+        LinuxApp best = null;
+        int bestScore = 0;
+        for (LinuxApp a : apps) {
+            if (a == null) continue;
+            int sc = DesktopLogic.matchWindowScore(instId, ak, normAid, instId, a.key, a.wmClass, a.execBase);
+            if (sc <= 0) continue;
+            boolean better = sc > bestScore;
+            if (!better && sc == bestScore && best != null) {
+                boolean aHasIcon = a.iconName != null && !a.iconName.isEmpty();
+                boolean bHasIcon = best.iconName != null && !best.iconName.isEmpty();
+                if (aHasIcon != bHasIcon) {
+                    better = aHasIcon;
+                } else if (a.hiddenByDefault != best.hiddenByDefault) {
+                    better = !a.hiddenByDefault;
+                }
+            }
+            if (better) {
+                best = a;
+                bestScore = sc;
+            }
+        }
+        return best;
+    }
+
+    static LinuxApp findCachedAppByWindow(String instId, String appKey, String appId) {
+        if (instId == null || instId.isEmpty()) return null;
+        synchronized (SCAN_CACHE) {
+            List<LinuxApp> cached = SCAN_CACHE.get(instId);
+            if (cached == null || cached.isEmpty()) return null;
+            return matchBestApp(cached, instId, appKey, appId);
+        }
+    }
+
     static LinuxApp findApp(Instance inst, String appKey) {
         if (inst == null || appKey == null || appKey.isEmpty()) return null;
         for (LinuxApp a : scan(inst, false)) {
@@ -394,6 +465,34 @@ final class AppCatalog {
         return bmp;
     }
 
+    static Bitmap getOrMakeMonogram(String seed, int sizePx) {
+        int sz = Math.max(16, sizePx);
+        String norm = (seed != null && !seed.trim().isEmpty()) ? seed.trim() : "L";
+        String key = norm + "@" + sz;
+        Bitmap cached = MONOGRAM_CACHE.get(key);
+        if (cached != null && !cached.isRecycled()) return cached;
+        Bitmap created = makeMonogram(norm, sz);
+        MONOGRAM_CACHE.put(key, created);
+        return created;
+    }
+
+    static Bitmap getMemCachedIcon(String instId, String iconName) {
+        if (instId == null || instId.isEmpty() || iconName == null || iconName.isEmpty()) return null;
+        Bitmap b = MEM_ICONS.get(instId + "|" + iconName);
+        return (b != null && !b.isRecycled()) ? b : null;
+    }
+
+    static boolean isMemCachedIcon(String instId, String appKey, Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled() || instId == null || instId.isEmpty()
+                || appKey == null || appKey.isEmpty()) {
+            return false;
+        }
+        LinuxApp app = findCachedApp(instId, appKey);
+        if (app == null || app.iconName == null || app.iconName.isEmpty()) return false;
+        Bitmap cached = MEM_ICONS.get(instId + "|" + app.iconName);
+        return cached != null && cached == bmp;
+    }
+
     static Bitmap getCachedIcon(Context ctx, Instance inst, LinuxApp app) {
         String ck = inst.id + "|" + app.iconName;
         Bitmap m = MEM_ICONS.get(ck);
@@ -456,6 +555,102 @@ final class AppCatalog {
                 SvgRasterizer.MAIN.post(() -> onReady.accept(mono));
             }
         }, "IconLoad").start();
+    }
+
+    static void resolveRealIconAsync(Context appCtx, String instId, String appKey, String appId,
+                                     Consumer<Bitmap> onResolved) {
+        if (appCtx == null || onResolved == null || instId == null || instId.isEmpty()) return;
+        if ((appKey == null || appKey.isEmpty()) && (appId == null || appId.isEmpty())) return;
+        final Context ctx = appCtx.getApplicationContext();
+        ICON_RESOLVE_EXEC.execute(() -> {
+            try {
+                Instance inst = InstanceStore.find(ctx, instId);
+                if (inst == null) return;
+                List<LinuxApp> apps = scan(inst, false);
+                LinuxApp app = matchBestApp(apps, inst.id, appKey, appId);
+                if (app == null || app.iconName == null || app.iconName.isEmpty()) return;
+
+                String ck = inst.id + "|" + app.iconName;
+                Bitmap mem = MEM_ICONS.get(ck);
+                if (mem != null && !mem.isRecycled()) {
+                    Bitmap finalMem = mem;
+                    WaylandServer.MAIN.post(() -> onResolved.accept(finalMem));
+                    return;
+                }
+                File disk = diskCacheFile(ctx, inst.id, app.iconName);
+                if (disk.isFile()) {
+                    Bitmap b = BitmapFactory.decodeFile(disk.getPath());
+                    if (b != null) {
+                        MEM_ICONS.put(ck, b);
+                        Bitmap finalB = b;
+                        WaylandServer.MAIN.post(() -> onResolved.accept(finalB));
+                        return;
+                    }
+                }
+                IconMatch match = findIconFile(inst.rootfsDir(), inst.effectiveHome(), app.iconName);
+                Bitmap raster = null;
+                if (match.rasterFile != null) {
+                    raster = decodeScaled(match.rasterFile, 128);
+                }
+                if (raster != null && !match.preferSvg) {
+                    MEM_ICONS.put(ck, raster);
+                    saveDiskCache(disk, raster);
+                    Bitmap finalR = raster;
+                    WaylandServer.MAIN.post(() -> onResolved.accept(finalR));
+                    return;
+                }
+                if (match.svgFile != null) {
+                    byte[] svgBytes = readSvgFileBytes(match.svgFile);
+                    if (svgBytes != null && svgBytes.length > 0) {
+                        Bitmap fallbackRaster = raster;
+                        SvgRasterizer.enqueueBytes(ctx, svgBytes, bmp -> {
+                            Bitmap chosen = bmp != null ? bmp : fallbackRaster;
+                            if (chosen != null) {
+                                MEM_ICONS.put(ck, chosen);
+                                ICON_RESOLVE_EXEC.execute(() -> saveDiskCache(disk, chosen));
+                                WaylandServer.MAIN.post(() -> onResolved.accept(chosen));
+                            }
+                        });
+                        return;
+                    }
+                }
+                if (raster != null) {
+                    MEM_ICONS.put(ck, raster);
+                    saveDiskCache(disk, raster);
+                    Bitmap finalR = raster;
+                    WaylandServer.MAIN.post(() -> onResolved.accept(finalR));
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static byte[] readSvgFileBytes(File f) {
+        if (f == null || !f.isFile()) return null;
+        try {
+            if (f.getName().endsWith(".svgz")) {
+                try (InputStream in = Files.newInputStream(f.toPath())) {
+                    return gunzipLimited(in, 512 * 1024);
+                }
+            }
+            long len = f.length();
+            if (len <= 0L || len > 512L * 1024L) return null;
+            return Files.readAllBytes(f.toPath());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static byte[] gunzipLimited(InputStream in, int maxBytes) throws IOException {
+        try (GZIPInputStream gz = new GZIPInputStream(in)) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = gz.read(buf)) > 0) {
+                if (baos.size() + n > maxBytes) return null;
+                baos.write(buf, 0, n);
+            }
+            return baos.toByteArray();
+        }
     }
 
     private static File diskCacheFile(Context ctx, String instId, String iconName) {
@@ -571,8 +766,14 @@ final class AppCatalog {
         private static final class Job {
             final Context ctx;
             final File svg;
+            final byte[] svgBytes;
             final Consumer<Bitmap> cb;
-            Job(Context c, File s, Consumer<Bitmap> cb) { this.ctx = c; this.svg = s; this.cb = cb; }
+            Job(Context c, File s, byte[] bytes, Consumer<Bitmap> cb) {
+                this.ctx = c;
+                this.svg = s;
+                this.svgBytes = bytes;
+                this.cb = cb;
+            }
         }
 
         private static final Queue<Job> QUEUE = new ArrayDeque<>();
@@ -581,9 +782,26 @@ final class AppCatalog {
 
         static void enqueue(Context ctx, File svg, Consumer<Bitmap> cb) {
             MAIN.post(() -> {
-                QUEUE.add(new Job(ctx, svg, cb));
+                QUEUE.add(new Job(ctx, svg, null, cb));
                 if (!busy) pump();
             });
+        }
+
+        static void enqueueBytes(Context appCtx, byte[] svgOrSvgzBytes, Consumer<Bitmap> cb) {
+            if (appCtx == null || cb == null) return;
+            Context ctx = appCtx.getApplicationContext();
+            MAIN.post(() -> {
+                QUEUE.add(new Job(ctx, null, svgOrSvgzBytes, cb));
+                if (!busy) pump();
+            });
+        }
+
+        private static byte[] maybeGunzip(byte[] data) throws IOException {
+            if (data == null || data.length == 0) return null;
+            if (data.length >= 2 && (data[0] & 0xFF) == 0x1F && (data[1] & 0xFF) == 0x8B) {
+                return gunzipLimited(new ByteArrayInputStream(data), 512 * 1024);
+            }
+            return data;
         }
 
         private static void pump() {
@@ -595,18 +813,21 @@ final class AppCatalog {
             busy = true;
             try {
                 byte[] raw;
-                if (job.svg.getName().endsWith(".svgz")) {
-                    try (GZIPInputStream gz = new GZIPInputStream(Files.newInputStream(job.svg.toPath()))) {
-                        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = gz.read(buf)) > 0) baos.write(buf, 0, n);
-                        raw = baos.toByteArray();
+                if (job.svgBytes != null) {
+                    raw = maybeGunzip(job.svgBytes);
+                } else if (job.svg != null) {
+                    if (job.svg.getName().endsWith(".svgz")) {
+                        try (InputStream in = Files.newInputStream(job.svg.toPath())) {
+                            raw = gunzipLimited(in, 512 * 1024);
+                        }
+                    } else {
+                        raw = Files.readAllBytes(job.svg.toPath());
                     }
                 } else {
-                    raw = Files.readAllBytes(job.svg.toPath());
+                    finish(job, null);
+                    return;
                 }
-                if (raw.length == 0 || raw.length > 512 * 1024) {
+                if (raw == null || raw.length == 0 || raw.length > 512 * 1024) {
                     finish(job, null);
                     return;
                 }
