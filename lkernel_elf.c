@@ -236,6 +236,8 @@ static void unmap_guest_memory(void) {
     char line[512];
     uintptr_t arena_lo = (uintptr_t)g_host_arena;
     uintptr_t arena_hi = arena_lo + HOST_ARENA_SIZE;
+    uintptr_t scratch_lo = (uintptr_t)g_scratch_pool;
+    uintptr_t scratch_hi = scratch_lo + SCRATCH_POOL_SIZE;
 
     for (int pass = 0; pass < 128; pass++) {
         int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
@@ -256,6 +258,9 @@ static void unmap_guest_memory(void) {
                         int keep = 0;
                         if (lo < g_host_img_hi && hi > g_host_img_lo) keep = 1;
                         if (lo < arena_hi && hi > arena_lo) keep = 1;
+                        if (scratch_lo && lo < scratch_hi && hi > scratch_lo) keep = 1;
+                        if (g_exec_stage_lo < g_exec_stage_hi &&
+                            lo < g_exec_stage_hi && hi > g_exec_stage_lo) keep = 1;
                         if (is_guest_bpf_range(lo, hi)) keep = 1;
                         /* Keep kernel special mappings: [vdso], [vvar], [vvar_vclock], [vsyscall] */
                         for (const char *q = p; *q; q++) {
@@ -351,13 +356,23 @@ static void reset_guest_signals(void) {
     }
 }
 
+struct exec_stage {
+    char      *s_argv[MAX_EXEC_ARGS];
+    char      *s_envp[MAX_EXEC_ENVS];
+    uintptr_t  argv_ptrs[MAX_EXEC_ARGS];
+    uintptr_t  envp_ptrs[MAX_EXEC_ENVS];
+    char       strings[EXEC_STR_CAP];
+};
+
 static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
+                                   uintptr_t *argv_ptrs, uintptr_t *envp_ptrs,
                                    const struct loaded_elf *main_elf, uintptr_t interp_bias,
                                    const char *execfn) {
     long stk = sc6(__NR_mmap, 0, (long)GUEST_STACK_SIZE, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stk < 0 && stk > -4096) return 0;
 
+    uintptr_t stk_lo = (uintptr_t)stk + 4096UL;
     uintptr_t sp = (uintptr_t)stk + GUEST_STACK_SIZE;
 
     uint8_t rand16[16];
@@ -369,23 +384,21 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
     memcpy((void *)rand_addr, rand16, 16);
 
     size_t fn_len = c_strlen(execfn) + 1;
+    if (sp < stk_lo + fn_len) { (void)sc2(__NR_munmap, stk, (long)GUEST_STACK_SIZE); return 0; }
     sp -= fn_len;
     uintptr_t execfn_addr = sp;
     memcpy((void *)execfn_addr, execfn, fn_len);
 
-    uintptr_t *argv_ptrs = (uintptr_t *)(g_host_arena + STAGE_OFFSET + STAGE_SIZE - 16384);
-    uintptr_t *envp_ptrs = argv_ptrs + 1024;
-    if (argc > 1020) argc = 1020;
-    if (envc > 1020) envc = 1020;
-
     for (int i = envc - 1; i >= 0; i--) {
         size_t l = c_strlen(envp[i]) + 1;
+        if (sp < stk_lo + l) { (void)sc2(__NR_munmap, stk, (long)GUEST_STACK_SIZE); return 0; }
         sp -= l;
         memcpy((void *)sp, envp[i], l);
         envp_ptrs[i] = sp;
     }
     for (int i = argc - 1; i >= 0; i--) {
         size_t l = c_strlen(argv[i]) + 1;
+        if (sp < stk_lo + l) { (void)sc2(__NR_munmap, stk, (long)GUEST_STACK_SIZE); return 0; }
         sp -= l;
         memcpy((void *)sp, argv[i], l);
         argv_ptrs[i] = sp;
@@ -424,6 +437,10 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
     sp &= ~15UL;
     if ((words & 1UL) != 0) sp -= 8; /* Keep final RSP 16-byte aligned at _start */
 
+    if (sp < stk_lo + words * sizeof(uint64_t)) {
+        (void)sc2(__NR_munmap, stk, (long)GUEST_STACK_SIZE);
+        return 0;
+    }
     sp -= words * sizeof(uint64_t);
     uint64_t *p = (uint64_t *)sp;
     *p++ = (uint64_t)argc;
@@ -454,7 +471,7 @@ static int should_inject_no_sandbox(char *host_path, int argc, char **argv, int 
         else if (c_strncmp(envp[i], "ELECTRON_RUN_AS_NODE=", 21) == 0 &&
                  envp[i][21] != '\0' && c_strcmp(envp[i] + 21, "0") != 0) return 0;
     }
-    if (!enabled || argc <= 0 || argc >= 1020) return 0;
+    if (!enabled || argc <= 0 || argc >= MAX_EXEC_ARGS) return 0;
 
     size_t hlen = c_strlen(host_path), slash = hlen;
     while (slash > 0 && host_path[slash - 1] != '/') slash--;
@@ -552,57 +569,201 @@ static void update_host_cmdline(int argc, char **argv) {
     dst[cap - 1] = '\0';
 }
 
-/* Stage argv/envp into g_host_arena, handle #! shebangs, replace guest memory, return entry+sp. */
-static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_argv,
-                            char *const *u_envp, int unmap_old, int *committed,
-                            uintptr_t *out_entry, uintptr_t *out_sp) {
-    char *stage = (char *)(g_host_arena + STAGE_OFFSET);
-    size_t stage_cap = STAGE_SIZE - 32768; /* leave tail for pointer scratch */
-    size_t spos = 0;
+static const char *exec_env_get(int envc, char **envp, const char *key, size_t klen) {
+    for (int i = 0; i < envc; i++) {
+        if (c_strncmp(envp[i], key, klen) == 0 && envp[i][klen] == '=') {
+            return envp[i] + klen + 1;
+        }
+    }
+    return NULL;
+}
 
-    char *s_argv[1024];
-    char *s_envp[1024];
+#if TARGET_ELF_MACHINE == EM_AARCH64
+static int binfmt_probe_path(const char *cand, char *out_vpath, size_t out_sz) {
+    size_t cl = c_strlen(cand);
+    if (cl == 0 || cl + 1 > out_sz) return 0;
+    char probe_host[PATH_MAX_LEN];
+    if (resolve_guest_path(AT_FDCWD, cand, RP_FOLLOW | RP_EXIST,
+                           probe_host, sizeof(probe_host), NULL, 0) < 0) {
+        return 0;
+    }
+    struct stat st;
+    if (sc4(__NR_newfstatat, AT_FDCWD, (long)probe_host, (long)&st, 0) != 0 || !S_ISREG(st.st_mode)) {
+        return 0;
+    }
+    if (sc3(__NR_faccessat, AT_FDCWD, (long)probe_host, X_OK) != 0) return 0;
+    memcpy(out_vpath, cand, cl + 1);
+    return 1;
+}
+#endif
+
+static int find_binfmt_interp(uint16_t e_machine, int envc, char **envp, char *out_vpath, size_t out_sz) {
+    const char *dis = exec_env_get(envc, envp, "ORONIX_BINFMT_DISABLE", 21);
+    if (dis && c_strcmp(dis, "1") == 0) return 0;
+
+    const char *ov = NULL;
+    if (e_machine == EM_X86_64) {
+        ov = exec_env_get(envc, envp, "ORONIX_BINFMT_X86_64", 20);
+    } else if (e_machine == EM_386) {
+        ov = exec_env_get(envc, envp, "ORONIX_BINFMT_I386", 18);
+        if (!ov || !ov[0]) ov = exec_env_get(envc, envp, "ORONIX_BINFMT_X86_64", 20);
+    }
+    if (ov && ov[0]) {
+        size_t ol = c_strlen(ov);
+        if (ol + 1 > out_sz) return 0;
+        memcpy(out_vpath, ov, ol + 1);
+        return 1;
+    }
+
+#if TARGET_ELF_MACHINE == EM_AARCH64
+    const char *path_env = exec_env_get(envc, envp, "PATH", 4);
+    if (path_env && path_env[0]) {
+        char cand[PATH_MAX_LEN];
+        const char *p = path_env;
+        while (*p) {
+            const char *start = p;
+            while (*p && *p != ':') p++;
+            size_t dlen = (size_t)(p - start);
+            if (*p == ':') p++;
+            if (dlen == 0) continue;
+            while (dlen > 1 && start[dlen - 1] == '/') dlen--;
+            int need_slash = !(dlen == 1 && start[0] == '/');
+            if (dlen + (size_t)need_slash + 6 < sizeof(cand)) {
+                memcpy(cand, start, dlen);
+                size_t pos = dlen;
+                if (need_slash) cand[pos++] = '/';
+                memcpy(cand + pos, "box64", 6);
+                if (binfmt_probe_path(cand, out_vpath, out_sz)) return 1;
+            }
+        }
+    }
+    if (binfmt_probe_path("/usr/local/bin/box64", out_vpath, out_sz)) return 1;
+    if (binfmt_probe_path("/usr/bin/box64", out_vpath, out_sz)) return 1;
+    if (binfmt_probe_path("/root/.nix-profile/bin/box64", out_vpath, out_sz)) return 1;
+    if (binfmt_probe_path("/run/current-system/sw/bin/box64", out_vpath, out_sz)) return 1;
+#endif
+    return 0;
+}
+
+/* Stage argv/envp into dynamic mmap, handle #! shebangs & binfmt, replace guest memory, return entry+sp. */
+static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_argv,
+                            char *const *u_envp, int exec_flags, int unmap_old, int *committed,
+                            uintptr_t *out_entry, uintptr_t *out_sp) {
+    if (exec_flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) return -EINVAL;
+
+    size_t es_sz = page_up(sizeof(struct exec_stage));
+    long es_map = sc6(__NR_mmap, 0, (long)es_sz, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (es_map < 0 && es_map > -4096) return (int)es_map;
+    struct exec_stage *es = (struct exec_stage *)es_map;
+    g_exec_stage_lo = (uintptr_t)es;
+    g_exec_stage_hi = g_exec_stage_lo + es_sz;
+
+    size_t spos = 0;
     int argc = 0, envc = 0;
+    int rc = 0;
+    int preopened_fd = -1;
+    int fd = -1;
+    int ifd = -1;
 
     if (u_argv) {
-        while (u_argv[argc] && argc < 1016) {
+        while (u_argv[argc]) {
+            if (argc >= MAX_EXEC_ARGS) { rc = -E2BIG; goto out; }
             size_t l = c_strlen(u_argv[argc]) + 1;
-            if (spos + l > stage_cap) return -E2BIG;
-            memcpy(stage + spos, u_argv[argc], l);
-            s_argv[argc++] = stage + spos;
+            if (spos + l > EXEC_STR_CAP) { rc = -E2BIG; goto out; }
+            memcpy(es->strings + spos, u_argv[argc], l);
+            es->s_argv[argc++] = es->strings + spos;
             spos += l;
         }
     }
     if (u_envp) {
-        while (u_envp[envc] && envc < 1016) {
+        while (u_envp[envc]) {
+            if (envc >= MAX_EXEC_ENVS) { rc = -E2BIG; goto out; }
             size_t l = c_strlen(u_envp[envc]) + 1;
-            if (spos + l > stage_cap) return -E2BIG;
-            memcpy(stage + spos, u_envp[envc], l);
-            s_envp[envc++] = stage + spos;
+            if (spos + l > EXEC_STR_CAP) { rc = -E2BIG; goto out; }
+            memcpy(es->strings + spos, u_envp[envc], l);
+            es->s_envp[envc++] = es->strings + spos;
             spos += l;
         }
     }
 
     char cur_vpath[PATH_MAX_LEN];
     char host_path[PATH_MAX_LEN];
-    int rc = resolve_guest_path(dirfd, guest_path, 1, host_path, sizeof(host_path),
-                                cur_vpath, sizeof(cur_vpath));
-    if (rc < 0) return rc;
 
-    /* Capture initial guest path basename before #! resolution to match Linux task->comm semantics. */
+    if ((exec_flags & AT_EMPTY_PATH) && (!guest_path || !guest_path[0])) {
+        if (dirfd < 0) { rc = -EBADF; goto out; }
+        long fl = sc3(__NR_fcntl, dirfd, F_GETFL, 0);
+        if (fl < 0) { rc = (int)fl; goto out; }
+
+        char fd_path[64];
+        const char *pfx = "/proc/self/fd/";
+        size_t plen = c_strlen(pfx);
+        memcpy(fd_path, pfx, plen);
+        size_t pos = plen + fmt_u64(fd_path + plen, (uint32_t)dirfd);
+        fd_path[pos] = '\0';
+
+        long rl = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)host_path, sizeof(host_path) - 1);
+        if (rl > 0) {
+            host_path[rl] = '\0';
+            if (host_path[0] == '/' && c_strncmp(host_path, "/memfd:", 7) != 0 &&
+                strip_rootfs_prefix(host_path, cur_vpath, sizeof(cur_vpath)) == 1) {
+                /* virtual path recovered */
+            } else if (host_path[0] == '/' && c_strncmp(host_path, "/memfd:", 7) != 0 &&
+                       is_host_passthrough_nobind(host_path)) {
+                memcpy(cur_vpath, host_path, (size_t)rl + 1);
+            } else {
+                memcpy(cur_vpath, fd_path, pos + 1);
+            }
+        } else {
+            memcpy(host_path, fd_path, pos + 1);
+            memcpy(cur_vpath, fd_path, pos + 1);
+        }
+
+        if ((fl & O_PATH) || (fl & O_ACCMODE) == O_WRONLY) {
+            preopened_fd = (int)sc4(__NR_openat, AT_FDCWD, (long)fd_path, O_RDONLY, 0);
+            if (preopened_fd < 0) {
+                rc = (preopened_fd == -EACCES || (fl & O_ACCMODE) == O_WRONLY) ? -EACCES : preopened_fd;
+                goto out;
+            }
+        } else {
+            preopened_fd = (int)sc1(__NR_dup, dirfd);
+            if (preopened_fd < 0) { rc = preopened_fd; goto out; }
+        }
+
+        struct stat fst;
+        if (sc2(__NR_fstat, preopened_fd, (long)&fst) == 0 && !S_ISREG(fst.st_mode)) {
+            rc = -EACCES;
+            goto out;
+        }
+    } else {
+        int rflags = (exec_flags & AT_SYMLINK_NOFOLLOW) ? RP_EXIST : (RP_FOLLOW | RP_EXIST);
+        rc = resolve_guest_path(dirfd, guest_path, rflags, host_path, sizeof(host_path),
+                                cur_vpath, sizeof(cur_vpath));
+        if (rc < 0) goto out;
+    }
+
+    /* Capture initial guest path basename before #! / binfmt resolution to match Linux task->comm semantics. */
     char comm[16];
-    extract_comm(guest_path, comm);
+    comm[0] = '\0';
+    if (guest_path && guest_path[0]) extract_comm(guest_path, comm);
     if (!comm[0]) extract_comm(cur_vpath, comm);
 
-    int fd = -1;
-    for (int depth = 0; depth < 5; depth++) {
-        /* Opened without O_CLOEXEC so close_cloexec_fds() does not close it before load_elf_file */
-        fd = (int)sc4(__NR_openat, AT_FDCWD, (long)host_path, O_RDONLY, 0);
-        if (fd < 0) return fd;
+    int binfmt_hops = 0;
+    for (int depth = 0; depth < 6; depth++) {
+        if (depth == 0 && preopened_fd >= 0) {
+            fd = preopened_fd;
+            preopened_fd = -1;
+        } else {
+            int oflags = O_RDONLY;
+            if (depth == 0 && (exec_flags & AT_SYMLINK_NOFOLLOW)) oflags |= O_NOFOLLOW;
+            /* Opened without O_CLOEXEC so close_cloexec_fds() does not close it before load_elf_file */
+            fd = (int)sc4(__NR_openat, AT_FDCWD, (long)host_path, oflags, 0);
+            if (fd < 0) { rc = fd; goto out; }
+        }
 
         char hdr[256];
         long n = pread_all(fd, hdr, sizeof(hdr) - 1, 0);
-        if (n < 2) { sc1(__NR_close, fd); return -ENOEXEC; }
+        if (n < 2) { rc = -ENOEXEC; goto out; }
         hdr[n] = '\0';
 
         if (hdr[0] == '#' && hdr[1] == '!') {
@@ -625,40 +786,83 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
             } else {
                 *p = '\0';
             }
-            if (!*interp) return -ENOEXEC;
+            if (!*interp) { rc = -ENOEXEC; goto out; }
 
             /* Build new argv: [interp, opt?, cur_vpath, old_argv[1:]...] */
             int add = opt ? 2 : 1;
             int tail_cnt = (argc > 0) ? (argc - 1) : 0;
-            if (add + 1 + tail_cnt >= 1020) return -E2BIG;
-            for (int i = tail_cnt - 1; i >= 0; i--) s_argv[add + 1 + i] = s_argv[1 + i];
+            if (add + 1 + tail_cnt > MAX_EXEC_ARGS) { rc = -E2BIG; goto out; }
+            for (int i = tail_cnt - 1; i >= 0; i--) es->s_argv[add + 1 + i] = es->s_argv[1 + i];
 
             size_t il = c_strlen(interp) + 1;
             size_t vl = c_strlen(cur_vpath) + 1;
             size_t ol = opt ? (c_strlen(opt) + 1) : 0;
-            if (spos + il + vl + ol > stage_cap) return -E2BIG;
+            if (spos + il + vl + ol > EXEC_STR_CAP) { rc = -E2BIG; goto out; }
 
-            memcpy(stage + spos, interp, il);
-            s_argv[0] = stage + spos;
+            memcpy(es->strings + spos, interp, il);
+            es->s_argv[0] = es->strings + spos;
             spos += il;
             if (opt) {
-                memcpy(stage + spos, opt, ol);
-                s_argv[1] = stage + spos;
+                memcpy(es->strings + spos, opt, ol);
+                es->s_argv[1] = es->strings + spos;
                 spos += ol;
             }
-            memcpy(stage + spos, cur_vpath, vl);
-            s_argv[add] = stage + spos;
+            memcpy(es->strings + spos, cur_vpath, vl);
+            es->s_argv[add] = es->strings + spos;
             spos += vl;
             argc = add + 1 + tail_cnt;
 
-            rc = resolve_guest_path(AT_FDCWD, interp, 1, host_path, sizeof(host_path),
+            rc = resolve_guest_path(AT_FDCWD, interp, RP_FOLLOW | RP_EXIST, host_path, sizeof(host_path),
                                     cur_vpath, sizeof(cur_vpath));
-            if (rc < 0) return rc;
+            if (rc < 0) goto out;
             continue;
+        }
+
+        /* User-space binfmt for foreign x86_64 / i386 ELFs (e.g. box64 on arm64) */
+        if (n >= (long)sizeof(Elf32_Ehdr) &&
+            (unsigned char)hdr[EI_MAG0] == ELFMAG0 && hdr[EI_MAG1] == ELFMAG1 &&
+            hdr[EI_MAG2] == ELFMAG2 && hdr[EI_MAG3] == ELFMAG3 &&
+            (unsigned char)hdr[EI_DATA] == ELFDATA2LSB) {
+            uint16_t e_type = 0, e_machine = 0;
+            memcpy(&e_type, hdr + 16, 2);
+            memcpy(&e_machine, hdr + 18, 2);
+            uint8_t e_class = (uint8_t)hdr[EI_CLASS];
+            int is_x86_64 = (e_machine == EM_X86_64 && e_class == ELFCLASS64);
+            int is_i386   = (e_machine == EM_386 && e_class == ELFCLASS32);
+            if (e_machine != TARGET_ELF_MACHINE && (is_x86_64 || is_i386) &&
+                (e_type == ET_EXEC || e_type == ET_DYN) && binfmt_hops < 2) {
+                char interp_vpath[PATH_MAX_LEN];
+                if (find_binfmt_interp(e_machine, envc, es->s_envp, interp_vpath, sizeof(interp_vpath))) {
+                    sc1(__NR_close, fd);
+                    fd = -1;
+                    binfmt_hops++;
+
+                    int tail_cnt = (argc > 0) ? (argc - 1) : 0;
+                    if (2 + tail_cnt > MAX_EXEC_ARGS) { rc = -E2BIG; goto out; }
+                    size_t il = c_strlen(interp_vpath) + 1;
+                    size_t vl = c_strlen(cur_vpath) + 1;
+                    if (spos + il + vl > EXEC_STR_CAP) { rc = -E2BIG; goto out; }
+
+                    for (int i = tail_cnt - 1; i >= 0; i--) es->s_argv[2 + i] = es->s_argv[1 + i];
+                    memcpy(es->strings + spos, interp_vpath, il);
+                    es->s_argv[0] = es->strings + spos;
+                    spos += il;
+                    memcpy(es->strings + spos, cur_vpath, vl);
+                    es->s_argv[1] = es->strings + spos;
+                    spos += vl;
+                    argc = 2 + tail_cnt;
+
+                    rc = resolve_guest_path(AT_FDCWD, interp_vpath, RP_FOLLOW | RP_EXIST,
+                                            host_path, sizeof(host_path),
+                                            cur_vpath, sizeof(cur_vpath));
+                    if (rc < 0) goto out;
+                    continue;
+                }
+            }
         }
         break;
     }
-    if (fd < 0) return -ELOOP;
+    if (fd < 0) { rc = -ELOOP; goto out; }
 
     /* Validate ELF header + open PT_INTERP before tearing down old guest address space */
     Elf64_Ehdr probe_eh;
@@ -669,24 +873,23 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         (probe_eh.e_type != ET_EXEC && probe_eh.e_type != ET_DYN) ||
         probe_eh.e_phnum == 0 || probe_eh.e_phnum > 64 ||
         probe_eh.e_phentsize != sizeof(Elf64_Phdr)) {
-        sc1(__NR_close, fd);
-        return -ENOEXEC;
+        rc = -ENOEXEC;
+        goto out;
     }
 
-    int ifd = -1;
     for (uint16_t i = 0; i < probe_eh.e_phnum; i++) {
         Elf64_Phdr ph;
         if (pread_all(fd, &ph, sizeof(ph), (uint64_t)probe_eh.e_phoff + (uint64_t)i * sizeof(ph)) != (long)sizeof(ph)) {
-            sc1(__NR_close, fd);
-            return -ENOEXEC;
+            rc = -ENOEXEC;
+            goto out;
         }
         if (ph.p_type != PT_INTERP) continue;
         char probe_interp[PATH_MAX_LEN];
         char interp_host[PATH_MAX_LEN];
         if (ph.p_filesz == 0 || ph.p_filesz >= sizeof(probe_interp) ||
             pread_all(fd, probe_interp, ph.p_filesz, ph.p_offset) != (long)ph.p_filesz) {
-            sc1(__NR_close, fd);
-            return -ENOEXEC;
+            rc = -ENOEXEC;
+            goto out;
         }
         probe_interp[ph.p_filesz] = '\0';
         rc = resolve_guest_path(AT_FDCWD, probe_interp, 1, interp_host, sizeof(interp_host), NULL, 0);
@@ -695,19 +898,16 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
             ifd = (int)sc4(__NR_openat, AT_FDCWD, (long)interp_host, O_RDONLY, 0);
             if (ifd < 0) rc = ifd;
         }
-        if (rc < 0) {
-            sc1(__NR_close, fd);
-            return rc;
-        }
+        if (rc < 0) goto out;
         break;
     }
 
-    if (should_inject_no_sandbox(host_path, argc, s_argv, envc, s_envp)) {
+    if (should_inject_no_sandbox(host_path, argc, es->s_argv, envc, es->s_envp)) {
         const char flag[] = "--no-sandbox";
-        if (spos + sizeof(flag) <= stage_cap) {
-            for (int i = argc; i > 1; i--) s_argv[i] = s_argv[i - 1];
-            memcpy(stage + spos, flag, sizeof(flag));
-            s_argv[1] = stage + spos;
+        if (argc < MAX_EXEC_ARGS && spos + sizeof(flag) <= EXEC_STR_CAP) {
+            for (int i = argc; i > 1; i--) es->s_argv[i] = es->s_argv[i - 1];
+            memcpy(es->strings + spos, flag, sizeof(flag));
+            es->s_argv[1] = es->strings + spos;
             spos += sizeof(flag);
             argc++;
         }
@@ -716,6 +916,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     if (unmap_old) {
         if (committed) *committed = 1;
         dethread_siblings();
+        scratch_reset_all();
         sysv_on_exec();
         nl_pending_reset();
         nix_cache_invalidate();
@@ -728,10 +929,8 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     struct loaded_elf main_elf;
     rc = load_elf_file(fd, &main_elf, 1);
     sc1(__NR_close, fd);
-    if (rc < 0) {
-        if (ifd >= 0) sc1(__NR_close, ifd);
-        return rc;
-    }
+    fd = -1;
+    if (rc < 0) goto out;
 
     uintptr_t entry = main_elf.entry;
     uintptr_t interp_bias = 0;
@@ -740,7 +939,8 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         struct loaded_elf interp_elf;
         rc = load_elf_file(ifd, &interp_elf, 0);
         sc1(__NR_close, ifd);
-        if (rc < 0) return rc;
+        ifd = -1;
+        if (rc < 0) goto out;
         entry = interp_elf.entry;
         interp_bias = interp_elf.load_bias;
     }
@@ -748,15 +948,26 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     size_t vlen = c_strlen(cur_vpath) + 1;
     memcpy(g_guest_exe, cur_vpath, vlen);
 
-    uintptr_t sp = build_guest_stack(argc, s_argv, envc, s_envp, &main_elf, interp_bias, g_guest_exe);
-    if (!sp) return -ENOMEM;
+    uintptr_t sp = build_guest_stack(argc, es->s_argv, envc, es->s_envp,
+                                     es->argv_ptrs, es->envp_ptrs,
+                                     &main_elf, interp_bias, g_guest_exe);
+    if (!sp) { rc = -ENOMEM; goto out; }
 
     set_proc_comm(comm);
-    update_host_cmdline(argc, s_argv);
+    update_host_cmdline(argc, es->s_argv);
 
     *out_entry = entry;
     *out_sp = sp;
-    return 0;
+    rc = 0;
+
+out:
+    if (preopened_fd >= 0) sc1(__NR_close, preopened_fd);
+    if (fd >= 0) sc1(__NR_close, fd);
+    if (ifd >= 0) sc1(__NR_close, ifd);
+    g_exec_stage_lo = 0;
+    g_exec_stage_hi = 0;
+    (void)sc2(__NR_munmap, (long)es, (long)es_sz);
+    return rc;
 }
 
 static void patch_fake_stat(void *buf) {

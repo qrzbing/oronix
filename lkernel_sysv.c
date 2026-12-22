@@ -1,7 +1,7 @@
 /* Included by lkernel.c (single TU for -static-pie zero-relocation BPF layout). */
 
 /* --- Userspace SysV IPC emulation (Android Zygote seccomp blocks shm/sem) --- */
-/* shortcut: fixed-size IPC tables (128 shm/sem, 64 nsems, 64 undo/set, 32 att/shm, 256 local maps); raise constants if ENOSPC is hit. */
+/* shortcut: fixed-size IPC tables (1024 shm, 128 sem, 64 nsems, 64 undo/set, 32 att/shm, 1024 local maps); raise constants if ENOSPC is hit. */
 /* shortcut: fork() does not bump shm_nattch (clone(SIGCHLD) stays untrapped); trap fork if cross-fork IPC_STAT precision is needed. */
 /* shortcut: GETNCNT/GETZCNT are not decremented if a blocked waiter is SIGKILLed; store waiter PIDs if exact post-SIGKILL counts matter. */
 
@@ -10,15 +10,18 @@
 #endif
 
 #define IPC_MAGIC          0x4C4B4950U
-#define IPC_VERSION        1U
-#define IPC_MAX_SHM        128
+#define IPC_VERSION        2U
+#define IPC_MAX_SHM        1024
 #define IPC_MAX_SHM_ATT    32
-#define IPC_MAX_LOCAL_MAPS 256
+#define IPC_MAX_LOCAL_MAPS 1024
 #define IPC_MAX_SHM_SIZE   (512UL * 1024UL * 1024UL)
 #define IPC_MAX_SEM        128
 #define IPC_MAX_NSEMS      64
 #define IPC_MAX_UNDO       64
 #define IPC_MAX_SEMOPS     32
+#define IPC_ID_SHIFT       12U
+#define IPC_ID_SLOT_MASK   0xFFFU
+#define IPC_MAX_GEN        0x7FFFFU /* keeps (int32_t)(gen << 12) > 0 */
 
 struct ipc_shm_att {
     int32_t  pid;
@@ -232,13 +235,21 @@ static int ipc_lock(char *pbuf, int create) {
 
 static uint32_t ipc_next_gen(struct ipc_state *st) {
     uint32_t g = st->next_gen + 1U;
-    if (g == 0 || g > 0x7fffffU) g = 1U;
+    if (g == 0 || g > IPC_MAX_GEN) g = 1U;
     st->next_gen = g;
     return g;
 }
 
 static int32_t ipc_make_id(uint32_t gen, int idx) {
-    return (int32_t)((gen << 8) | (uint32_t)idx);
+    return (int32_t)((gen << IPC_ID_SHIFT) | ((uint32_t)idx & IPC_ID_SLOT_MASK));
+}
+
+static int ipc_id_slot(int32_t id) {
+    return (int)((uint32_t)id & IPC_ID_SLOT_MASK);
+}
+
+static uint32_t ipc_id_gen(int32_t id) {
+    return (uint32_t)id >> IPC_ID_SHIFT;
 }
 
 static int pid_is_dead(int32_t pid, int32_t self_pid) {
@@ -261,10 +272,14 @@ static int pid_is_dead(int32_t pid, int32_t self_pid) {
     return 0;
 }
 
+static int ipc_pid_alive(int32_t pid, int32_t self_pid) {
+    return !pid_is_dead(pid, self_pid);
+}
+
 static struct ipc_shm *shm_lookup(struct ipc_state *st, int32_t id, int *out_idx) {
     if (id < 0) return NULL;
-    int idx = id & 0xff;
-    uint32_t gen = (uint32_t)id >> 8;
+    int idx = ipc_id_slot(id);
+    uint32_t gen = ipc_id_gen(id);
     if (idx >= IPC_MAX_SHM || gen == 0) return NULL;
     struct ipc_shm *s = &st->shm[idx];
     if (s->in_use == 0 || s->gen != gen) return NULL;
@@ -333,8 +348,32 @@ static long __attribute__((noinline)) handle_shmget(int32_t key, size_t size, in
 
     if (size == 0 || size > IPC_MAX_SHM_SIZE) { ipc_unlock(lfd); return -EINVAL; }
     int slot = -1;
+    int32_t alive_cache[8];
+    int nalive = 0;
+    alive_cache[nalive++] = pid;
     for (int i = 0; i < IPC_MAX_SHM; i++) {
-        if (st->shm[i].in_use == 0) { slot = i; break; }
+        struct ipc_shm *s = &st->shm[i];
+        if (s->in_use == 0) {
+            if (slot < 0) slot = i;
+            continue;
+        }
+        /* Conservative orphan reclamation: only IPC_PRIVATE with dead creator and zero live attaches */
+        if (s->in_use == 1 && s->key == IPC_PRIVATE && s->cpid > 0) {
+            int known_alive = 0;
+            for (int c = 0; c < nalive; c++) {
+                if (alive_cache[c] == s->cpid) { known_alive = 1; break; }
+            }
+            if (known_alive) continue;
+            if (ipc_pid_alive(s->cpid, pid)) {
+                if (nalive < 8) alive_cache[nalive++] = s->cpid;
+            } else if (shm_prune_and_count(s, pid) == 0) {
+                if (ipc_shm_path(pbuf, ipc_make_id(s->gen, i)) == 0) {
+                    (void)sc3(__NR_unlinkat, AT_FDCWD, (long)pbuf, 0);
+                }
+                s->in_use = 0;
+                if (slot < 0) slot = i;
+            }
+        }
     }
     if (slot < 0) { ipc_unlock(lfd); return -ENOSPC; }
 
@@ -567,8 +606,8 @@ static long __attribute__((noinline)) handle_shmctl(int32_t id, int cmd, void *b
 
 static struct ipc_sem *sem_lookup(struct ipc_state *st, int32_t id, int *out_idx) {
     if (id < 0) return NULL;
-    int idx = id & 0xff;
-    uint32_t gen = (uint32_t)id >> 8;
+    int idx = ipc_id_slot(id);
+    uint32_t gen = ipc_id_gen(id);
     if (idx >= IPC_MAX_SEM || gen == 0) return NULL;
     struct ipc_sem *s = &st->sem[idx];
     if (s->in_use == 0 || s->gen != gen) return NULL;

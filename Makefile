@@ -20,7 +20,7 @@ LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -no
 	-Wl,--no-dynamic-linker -Wl,-z,max-page-size=16384
 JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
 
-LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_dispatch.c
+LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_vinput.c lkernel_dispatch.c app/jni/gp_proto.h
 WLBRIDGE_CORE_SRCS = app/jni/wl_wire.c app/jni/wlbridge.c \
 	app/jni/wl_shell.c app/jni/wl_subsurface.c app/jni/wl_popup.c \
 	app/jni/wl_seat.c app/jni/wl_pointer.c app/jni/wl_cursor.c app/jni/wl_data.c \

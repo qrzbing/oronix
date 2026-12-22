@@ -178,8 +178,26 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef PR_SET_SECCOMP
 #define PR_SET_SECCOMP 22
 #endif
+#ifndef PR_SET_SYSCALL_USER_DISPATCH
+#define PR_SET_SYSCALL_USER_DISPATCH 59
+#endif
 #ifndef SECCOMP_MODE_FILTER
 #define SECCOMP_MODE_FILTER 2
+#endif
+#ifndef SOCK_SEQPACKET
+#define SOCK_SEQPACKET 5
+#endif
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 02000000
+#endif
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0x4000
+#endif
+#ifndef SO_RCVTIMEO
+#define SO_RCVTIMEO 20
+#endif
+#ifndef SO_SNDTIMEO
+#define SO_SNDTIMEO 21
 #endif
 #define LKERNEL_TRAP_DATA 0xFFFFU
 #define LKERNEL_RET_TRAP  (SECCOMP_RET_TRAP | LKERNEL_TRAP_DATA)
@@ -195,6 +213,19 @@ _Static_assert(offsetof(siginfo_t, si_errno) == 4 && offsetof(siginfo_t, si_code
 #define STAGE_OFFSET (ALTSTACK_SIZE + EXECSTACK_SIZE)
 #define STAGE_SIZE (HOST_ARENA_SIZE - STAGE_OFFSET)
 #define GUEST_STACK_SIZE (8UL * 1024UL * 1024UL)
+#define MAX_EXEC_ARGS 16384
+#define MAX_EXEC_ENVS 16384
+#define EXEC_STR_CAP  (2UL * 1024UL * 1024UL)
+
+#define SCRATCH_SLOTS 32U
+struct scratch_slot {
+    char p1[PATH_MAX_LEN];
+    char p2[PATH_MAX_LEN];
+    char vpath[PATH_MAX_LEN];
+    char rem[PATH_MAX_LEN];
+    char target[PATH_MAX_LEN];
+};
+#define SCRATCH_POOL_SIZE (SCRATCH_SLOTS * sizeof(struct scratch_slot))
 
 static uintptr_t g_page_size = 4096UL;
 
@@ -383,6 +414,10 @@ static uintptr_t g_host_argv_hi;
 static uintptr_t g_argv_page_lo;
 static uintptr_t g_argv_page_hi;
 static uint8_t *g_host_arena;
+static struct scratch_slot *g_scratch_pool;
+static uint32_t g_scratch_mask;
+static uintptr_t g_exec_stage_lo;
+static uintptr_t g_exec_stage_hi;
 static uintptr_t g_orig_brk;
 static unsigned long g_vdso_ehdr;
 static unsigned long g_hwcap, g_hwcap2, g_clktck;
@@ -607,6 +642,31 @@ static void die(const char *msg, long err) {
 
 static uintptr_t page_down(uintptr_t v) { return v & ~(g_page_size - 1UL); }
 static uintptr_t page_up(uintptr_t v) { return (v + g_page_size - 1UL) & ~(g_page_size - 1UL); }
+
+static inline int scratch_acquire(void) {
+    if (__builtin_expect(!g_scratch_pool, 0)) return -1;
+    uint32_t cur = __atomic_load_n(&g_scratch_mask, __ATOMIC_RELAXED);
+    for (;;) {
+        uint32_t free_bits = ~cur;
+        if (__builtin_expect(free_bits == 0U, 0)) return -1;
+        int idx = __builtin_ctz(free_bits);
+        uint32_t next = cur | (1U << (unsigned)idx);
+        if (__atomic_compare_exchange_n(&g_scratch_mask, &cur, next, 1,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            return idx;
+        }
+    }
+}
+
+static inline void scratch_release(int idx) {
+    if (idx >= 0) {
+        __atomic_fetch_and(&g_scratch_mask, ~(1U << (unsigned)idx), __ATOMIC_RELEASE);
+    }
+}
+
+static inline void scratch_reset_all(void) {
+    __atomic_store_n(&g_scratch_mask, 0U, __ATOMIC_RELEASE);
+}
 
 static long pread_all(int fd, void *buf, size_t n, uint64_t off) {
     uint8_t *p = (uint8_t *)buf;
@@ -949,7 +1009,7 @@ static int strip_rootfs_prefix(const char *host, char *out, size_t out_sz) {
     return 0;
 }
 
-static int get_base_vpath(int dirfd, char *vpath, size_t vpath_sz, char *host_base, size_t host_base_sz) {
+static int __attribute__((noinline)) get_base_vpath(int dirfd, char *vpath, size_t vpath_sz, char *host_base, size_t host_base_sz) {
     if (dirfd == AT_FDCWD) {
         long r = sc2(__NR_getcwd, (long)host_base, (long)host_base_sz);
         if (r < 0) return (int)r;
@@ -985,9 +1045,11 @@ static int get_base_vpath(int dirfd, char *vpath, size_t vpath_sz, char *host_ba
  * flags: RP_FOLLOW (follow final symlink), RP_EXIST (target must exist; fast-fail ENOENT).
  * Writes host path to host_out (and optionally normalized virtual path to vpath_out).
  */
-static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
-                              char *host_out, size_t host_sz,
-                              char *vpath_out, size_t vpath_out_sz) {
+static int __attribute__((noinline)) resolve_guest_path_bufs(
+    int dirfd, const char *guest_path, int flags,
+    char *host_out, size_t host_sz,
+    char *vpath_out, size_t vpath_out_sz,
+    char *vpath, char *rem, char *target) {
     if (!guest_path) return -EFAULT;
     if (guest_path[0] == '\0') {
         if (host_sz < 1) return -ENAMETOOLONG;
@@ -999,10 +1061,8 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
     int follow_last = (flags & RP_FOLLOW) != 0;
     int must_exist = (flags & RP_EXIST) != 0;
 
-    char vpath[PATH_MAX_LEN];
-    char rem[PATH_MAX_LEN];
     size_t rlen = c_strlen(guest_path);
-    if (rlen >= sizeof(rem)) return -ENAMETOOLONG;
+    if (rlen >= PATH_MAX_LEN) return -ENAMETOOLONG;
     memcpy(rem, guest_path, rlen + 1);
 
     uint32_t cur_gen = __atomic_load_n(&g_nix_cache_gen, __ATOMIC_ACQUIRE);
@@ -1014,7 +1074,7 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
         vpath[0] = '/';
         vpath[1] = '\0';
     } else {
-        int rc = get_base_vpath(dirfd, vpath, sizeof(vpath), host_out, host_sz);
+        int rc = get_base_vpath(dirfd, vpath, PATH_MAX_LEN, host_out, host_sz);
         if (rc < 0) return rc;
         if (nix_ok && c_strncmp(vpath, "/nix/store/", 11) == 0 && vpath[11] != '\0') {
             size_t eend = 11;
@@ -1090,10 +1150,10 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
         size_t prev_vlen = vlen;
         uint64_t prev_vhash = vhash;
         if (vlen > 1) {
-            if (vlen + 1 >= sizeof(vpath)) return -ENAMETOOLONG;
+            if (vlen + 1 >= PATH_MAX_LEN) return -ENAMETOOLONG;
             vpath[vlen++] = '/';
         }
-        if (vlen + comp_len >= sizeof(vpath)) return -ENAMETOOLONG;
+        if (vlen + comp_len >= PATH_MAX_LEN) return -ENAMETOOLONG;
         memcpy(vpath + vlen, rem + comp_start, comp_len);
         vlen += comp_len;
         vpath[vlen] = '\0';
@@ -1124,12 +1184,10 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
             }
         }
 
-        /* Reuse host_out as probe buffer and shift rem in-place to keep SIGSYS stack frame <= 16 KiB */
-        char target[PATH_MAX_LEN];
         long tlen;
         if (self_exe) {
             tlen = (long)c_strlen(g_guest_exe);
-            if ((size_t)tlen >= sizeof(target)) return -ENAMETOOLONG;
+            if ((size_t)tlen >= PATH_MAX_LEN) return -ENAMETOOLONG;
             memcpy(target, g_guest_exe, (size_t)tlen);
         } else {
             int is_pass = 0;
@@ -1137,7 +1195,7 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
             if (rc < 0) return rc;
             host_valid = 1;
             if (is_pass) continue;
-            tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)host_out, (long)target, sizeof(target) - 1);
+            tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)host_out, (long)target, PATH_MAX_LEN - 1);
         }
 
         if (tlen >= 0) {
@@ -1146,7 +1204,7 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
 
             const char *tail = rem + off;
             size_t tail_len = c_strlen(tail);
-            if ((size_t)tlen + tail_len + 1 >= sizeof(rem)) return -ENAMETOOLONG;
+            if ((size_t)tlen + tail_len + 1 >= PATH_MAX_LEN) return -ENAMETOOLONG;
 
             c_memmove(rem + tlen, tail, tail_len + 1);
             memcpy(rem, target, (size_t)tlen);
@@ -1224,6 +1282,47 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
     return host_valid ? 0 : map_vpath_to_host(vpath, vlen, host_out, host_sz, NULL);
 }
 
+static int __attribute__((noinline)) resolve_guest_path_stack_fallback(
+    int dirfd, const char *guest_path, int flags,
+    char *host_out, size_t host_sz,
+    char *vpath_out, size_t vpath_out_sz) {
+    char vpath[PATH_MAX_LEN];
+    char rem[PATH_MAX_LEN];
+    char target[PATH_MAX_LEN];
+    return resolve_guest_path_bufs(dirfd, guest_path, flags, host_out, host_sz,
+                                   vpath_out, vpath_out_sz, vpath, rem, target);
+}
+
+static int __attribute__((noinline)) resolve_guest_path_slot(
+    int dirfd, const char *guest_path, int flags,
+    char *host_out, size_t host_sz,
+    char *vpath_out, size_t vpath_out_sz,
+    struct scratch_slot *sc) {
+    if (sc) {
+        return resolve_guest_path_bufs(dirfd, guest_path, flags, host_out, host_sz,
+                                       vpath_out, vpath_out_sz,
+                                       sc->vpath, sc->rem, sc->target);
+    }
+    int idx = scratch_acquire();
+    if (__builtin_expect(idx >= 0, 1)) {
+        struct scratch_slot *s = &g_scratch_pool[idx];
+        int rc = resolve_guest_path_bufs(dirfd, guest_path, flags, host_out, host_sz,
+                                         vpath_out, vpath_out_sz,
+                                         s->vpath, s->rem, s->target);
+        scratch_release(idx);
+        return rc;
+    }
+    return resolve_guest_path_stack_fallback(dirfd, guest_path, flags, host_out, host_sz,
+                                             vpath_out, vpath_out_sz);
+}
+
+static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
+                              char *host_out, size_t host_sz,
+                              char *vpath_out, size_t vpath_out_sz) {
+    return resolve_guest_path_slot(dirfd, guest_path, flags, host_out, host_sz,
+                                   vpath_out, vpath_out_sz, NULL);
+}
+
 /* Emit SECCOMP_RET_ALLOW when PC lies in [g_host_text_lo, g_host_text_hi); falls through otherwise. */
 static int emit_pc_allow(struct sock_filter *f, int n) {
     uint32_t lo_hi = (uint32_t)(g_host_text_lo >> 32);
@@ -1285,6 +1384,7 @@ static void reset_guest_sigsys(void);
 
 #include "lkernel_sysv.c"
 #include "lkernel_elf.c"
+#include "lkernel_vinput.c"
 #include "lkernel_dispatch.c"
 
 /* --- Selective reverse-range seccomp BPF installation --- */
@@ -1300,8 +1400,10 @@ static void install_seccomp_and_sigsys(void) {
     struct k_sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler_fn = (void (*)(int))(void *)sigsys_handler;
-    /* Block other guest signals (e.g. Go SIGURG, GC SIGUSR1) while inside sigsys_handler; keep SIGSYS open */
-    sa.sa_mask = ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)) | (1ULL << (SIGSYS - 1)));
+    /* Block async guest signals (e.g. Go SIGURG, GC SIGUSR1) while inside sigsys_handler;
+     * keep SIGSYS, SIGSEGV, SIGBUS unblocked so Box64 protectDB / Wine PAGE_GUARD handlers can run. */
+    sa.sa_mask = ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)) | (1ULL << (SIGSYS - 1)) |
+                   (1ULL << (SIGSEGV - 1)) | (1ULL << (SIGBUS - 1)));
 #if defined(__x86_64__)
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTORER | SA_NODEFER;
     sa.sa_restorer = sigsys_restorer;
@@ -1330,7 +1432,7 @@ static void install_seccomp_and_sigsys(void) {
 #ifdef __NR_lstat
         __NR_lstat,
 #endif
-        __NR_newfstatat, __NR_statx,
+        __NR_newfstatat, __NR_statx, __NR_fstat,
 #ifdef __NR_access
         __NR_access,
 #endif
@@ -1399,7 +1501,7 @@ static void install_seccomp_and_sigsys(void) {
 #ifdef __NR_vfork
         __NR_vfork,
 #endif
-        __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_sigaltstack,
+        __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigsuspend, __NR_sigaltstack,
         __NR_shmget, __NR_shmat, __NR_shmdt, __NR_shmctl,
         __NR_semget, __NR_semop, __NR_semtimedop, __NR_semctl,
         /* Trap cold cred setters even without --fake-root so Android Zygote seccomp cannot reject no-op setgid(getgid()). */
@@ -1407,7 +1509,7 @@ static void install_seccomp_and_sigsys(void) {
         __NR_setresuid, __NR_setresgid, __NR_setgroups,
     };
     static const uint32_t fake_root_trapped[] = {
-        __NR_fstat, __NR_fchown, __NR_sendmsg,
+        __NR_fchown, __NR_sendmsg,
         __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid,
         __NR_getresuid, __NR_getresgid, __NR_getgroups,
     };
@@ -1459,12 +1561,15 @@ static void install_seccomp_and_sigsys(void) {
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     trap_ja[n_tja++] = n++;
 
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ioctl, 0, 7);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ioctl, 0, 10);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCGETS2, 4, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETS2, 3, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSW2, 2, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSF2, 1, 0);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCGETS2, 7, 0);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETS2, 6, 0);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSW2, 5, 0);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSF2, 4, 0);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0x0000FF00U);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x00004500U, 2, 0); /* 'E' << 8 */
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x00004800U, 1, 0); /* 'H' << 8 */
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     trap_ja[n_tja++] = n++;
 
@@ -1484,8 +1589,10 @@ static void install_seccomp_and_sigsys(void) {
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     trap_ja[n_tja++] = n++;
 
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 6);
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 8);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SYSCALL_USER_DISPATCH, 0, 1);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EINVAL);
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SECCOMP, 0, 2);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_MODE_FILTER, 1, 0);
@@ -1762,15 +1869,25 @@ void c_main(unsigned long *init_sp) {
     if (arena < 0 && arena > -4096) die("mmap host arena failed", arena);
     g_host_arena = (uint8_t *)arena;
 
+    long spool = sc6(__NR_mmap, 0, (long)SCRATCH_POOL_SIZE, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (spool < 0 && spool > -4096) die("mmap scratch pool failed", spool);
+    g_scratch_pool = (struct scratch_slot *)spool;
+
     long rr = canonicalize_path(argv[argi], O_RDONLY | O_DIRECTORY, g_rootfs, sizeof(g_rootfs));
     if (rr <= 0) die("cannot open rootfs directory", rr);
     g_rootfs_len = (size_t)rr;
     long cr = sc1(__NR_chdir, (long)g_rootfs);
     if (cr < 0) die("chdir(rootfs) failed", cr);
     init_ipc_dir();
+    vinput_init();
 
     /* Provide clean default guest env and strip Android/host-path variables (e.g. Zygote TMPDIR) */
-    char *guest_env[1024];
+    size_t env_map_sz = page_up((size_t)(MAX_EXEC_ENVS + 1) * sizeof(char *));
+    long env_map = sc6(__NR_mmap, 0, (long)env_map_sz, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (env_map < 0 && env_map > -4096) die("mmap guest env failed", env_map);
+    char **guest_env = (char **)env_map;
     int ge = 0;
     char path_env[] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     char home_env[64];
@@ -1795,7 +1912,7 @@ void c_main(unsigned long *init_sp) {
         memcpy(user_env, "USER=root", 10);
     }
     int has_term = 0, has_user = 0;
-    for (int i = 0; envp[i] && ge < 1014; i++) {
+    for (int i = 0; envp[i]; i++) {
         if (c_strncmp(envp[i], "PATH=", 5) == 0) continue;
         if (c_strncmp(envp[i], "HOME=", 5) == 0) continue;
         if (c_strncmp(envp[i], "TMPDIR=", 7) == 0) continue;
@@ -1811,6 +1928,7 @@ void c_main(unsigned long *init_sp) {
         if (guest_user && (c_strncmp(envp[i], "USER=", 5) == 0 || c_strncmp(envp[i], "LOGNAME=", 8) == 0)) continue;
         if (c_strncmp(envp[i], "TERM=", 5) == 0) has_term = 1;
         if (c_strncmp(envp[i], "USER=", 5) == 0) has_user = 1;
+        if (ge >= MAX_EXEC_ENVS - 8) die("initial environment too large", -E2BIG);
         guest_env[ge++] = envp[i];
     }
     guest_env[ge++] = path_env;
@@ -1826,7 +1944,8 @@ void c_main(unsigned long *init_sp) {
     guest_env[ge] = NULL;
 
     uintptr_t entry = 0, sp = 0;
-    int rc = exec_guest_image(AT_FDCWD, argv[argi + 1], &argv[argi + 1], guest_env, 0, NULL, &entry, &sp);
+    int rc = exec_guest_image(AT_FDCWD, argv[argi + 1], &argv[argi + 1], guest_env, 0, 0, NULL, &entry, &sp);
+    (void)sc2(__NR_munmap, env_map, (long)env_map_sz);
     if (rc < 0) die("failed to load initial guest ELF", rc);
 
     install_seccomp_and_sigsys();
