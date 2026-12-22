@@ -23,6 +23,7 @@ typedef aaudio_data_callback_result_t (*AAudioStream_dataCallback)(
 typedef void (*AAudioStream_errorCallback)(
     AAudioStream *stream, void *userData, aaudio_result_t error);
 
+#define AAUDIO_UNSPECIFIED 0
 enum {
     AAUDIO_OK = 0,
     AAUDIO_ERROR_INTERNAL = -896,
@@ -63,6 +64,7 @@ enum {
 
 aaudio_result_t AAudio_createStreamBuilder(AAudioStreamBuilder **builder);
 void AAudioStreamBuilder_setDirection(AAudioStreamBuilder *builder, aaudio_direction_t dir);
+void AAudioStreamBuilder_setDeviceId(AAudioStreamBuilder *builder, int32_t deviceId);
 void AAudioStreamBuilder_setSharingMode(AAudioStreamBuilder *builder, aaudio_sharing_mode_t mode);
 void AAudioStreamBuilder_setPerformanceMode(AAudioStreamBuilder *builder, aaudio_performance_mode_t mode);
 void AAudioStreamBuilder_setSampleRate(AAudioStreamBuilder *builder, int32_t sampleRate);
@@ -79,6 +81,7 @@ aaudio_result_t AAudioStream_requestFlush(AAudioStream *stream);
 aaudio_result_t AAudioStream_waitForStateChange(AAudioStream *stream, aaudio_stream_state_t inputState,
                                                 aaudio_stream_state_t *nextState, int64_t timeoutNanoseconds);
 aaudio_stream_state_t AAudioStream_getState(AAudioStream *stream);
+int32_t AAudioStream_getDeviceId(AAudioStream *stream);
 int32_t AAudioStream_getSampleRate(AAudioStream *stream);
 int32_t AAudioStream_getFramesPerBurst(AAudioStream *stream);
 int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *stream);
@@ -112,6 +115,7 @@ int aaudio_test_is_mmap(AAudioStream *hw);
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixPA", __VA_ARGS__)
@@ -136,6 +140,9 @@ int aaudio_test_is_mmap(AAudioStream *hw);
 #define AUTH_TIMEOUT_MS    5000
 #define SINK_NAME          "oronix-sink"
 #define DEFAULT_RATE       48000U
+
+#define PA_ROUTE_FLAG_MIXED_ACTUAL   0x01U
+#define PA_ROUTE_FLAG_REOPEN_PENDING 0x02U
 
 enum {
     CMD_ERROR = 0,
@@ -239,6 +246,15 @@ struct pa_stream {
     uint32_t hw_buf_frames;
     int32_t hw_perf_mode;
     int hw_mmap;
+    uint32_t hw_route_gen;
+    int32_t hw_req_device_id;
+    int32_t hw_actual_device_id;
+    uint8_t hw_fell_back;
+    uint8_t hw_verified_post_start;
+    uint32_t consec_err_reopens;
+    uint64_t hw_opened_at_ms;
+    uint64_t hw_started_at_ms;
+    uint64_t next_reopen_ms;
 
     /* Lock-free SPSC ring & atomic control state shared between client_thread and aaudio_data_cb. */
     uint8_t *ring;
@@ -369,9 +385,16 @@ int send_ack(struct pa_client *c, uint32_t tag);
 int send_err(struct pa_client *c, uint32_t tag, uint32_t code);
 
 /* pa_audio.c */
+int pa_audio_set_output_device_id(int32_t id);
+int32_t pa_audio_get_output_device_id(void);
+uint32_t pa_audio_get_route_gen(void);
+uint64_t pa_audio_get_route_snapshot(void);
 void stream_close_hw(struct pa_stream *s);
+int stream_open_hw_ex(struct pa_stream *s, int allow_explicit);
 int stream_open_hw(struct pa_stream *s);
 void stream_ensure_started(struct pa_stream *s);
+void stream_refresh_actual_device(struct pa_stream *s, int mark_verified);
+void stream_mark_reopen_pending(struct pa_stream *s);
 void stream_destroy(struct pa_stream *s);
 void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_tl,
                          uint32_t req_pre, uint32_t req_min, uint64_t cap_frames);

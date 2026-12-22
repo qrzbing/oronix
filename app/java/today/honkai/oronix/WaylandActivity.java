@@ -11,6 +11,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -120,6 +121,7 @@ public final class WaylandActivity extends Activity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         winId = getIntent() != null ? getIntent().getIntExtra(EXTRA_WIN_ID, -1) : -1;
         String title = winId > 0 ? WaylandServer.registerActivity(winId, this) : null;
         if (title == null) {

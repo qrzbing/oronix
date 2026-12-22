@@ -35,9 +35,15 @@ void wake_fd(int efd) {
 }
 
 uint64_t now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        uint64_t ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+        return ms ? ms : 1ULL;
+    }
     struct timeval tv;
     gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)tv.tv_usec / 1000ULL;
+    uint64_t ms = (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)tv.tv_usec / 1000ULL;
+    return ms ? ms : 1ULL;
 }
 
 static void *client_thread(void *arg) {
@@ -50,7 +56,25 @@ static void *client_thread(void *arg) {
             { .fd = c->fd, .events = POLLIN | (c->out_len > c->out_off ? POLLOUT : 0) },
             { .fd = c->efd, .events = POLLIN },
         };
-        int timeout = c->authorized ? 500 : (int)(deadline > now_ms() ? deadline - now_ms() : 0);
+        int timeout;
+        if (c->authorized) {
+            timeout = 500;
+            uint64_t now = 0;
+            for (int i = 0; i < MAX_CLIENT_STREAMS; i++) {
+                struct pa_stream *s = &c->streams[i];
+                if (!s->in_use || s->next_reopen_ms == 0) continue;
+                if (now == 0) now = now_ms();
+                int rem = (s->next_reopen_ms > now)
+                    ? (int)((s->next_reopen_ms - now > 500ULL) ? 500ULL : (s->next_reopen_ms - now))
+                    : 0;
+                if (rem < timeout) timeout = rem;
+            }
+        } else {
+            uint64_t now = now_ms();
+            uint64_t rem = (deadline > now) ? (deadline - now) : 0ULL;
+            if (rem > (uint64_t)AUTH_TIMEOUT_MS) rem = (uint64_t)AUTH_TIMEOUT_MS;
+            timeout = (int)rem;
+        }
         int pr = poll(pfds, 2, timeout);
         if (pr < 0) { if (errno == EINTR) continue; break; }
         if (!c->authorized && now_ms() >= deadline) break;
@@ -314,4 +338,28 @@ Java_today_honkai_oronix_PulseServer_nativeStop(JNIEnv *env, jclass cls) {
     if (lfd >= 0) close(lfd);
     if (efd >= 0) close(efd);
     LOGI("PulseAudio TCP bridge stopped");
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_PulseServer_nativeSetOutputDeviceId(JNIEnv *env, jclass cls, jint deviceId) {
+    (void)env; (void)cls;
+    int32_t id = deviceId > 0 ? (int32_t)deviceId : 0;
+    pthread_mutex_lock(&g_srv_lock);
+    if (pa_audio_set_output_device_id(id)) {
+        int woken = 0;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            if (g_clients[i].in_use && !g_clients[i].closing && g_clients[i].efd >= 0) {
+                wake_fd(g_clients[i].efd);
+                woken++;
+            }
+        }
+        LOGI("Audio output deviceId set to %d (woke %d client(s))", id, woken);
+    }
+    pthread_mutex_unlock(&g_srv_lock);
+}
+
+JNIEXPORT jlong JNICALL
+Java_today_honkai_oronix_PulseServer_nativeGetRouteSnapshot(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return (jlong)pa_audio_get_route_snapshot();
 }

@@ -781,7 +781,7 @@ public final class LinuxService extends Service {
             wlDir.mkdirs();
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
             wlOk = WaylandServer.acquire(this, new File(wlDir, "wayland-0").getAbsolutePath());
-            paOk = wlOk && PulseServer.acquire(wlDir) > 0;
+            paOk = wlOk && PulseServer.acquire(this, wlDir) > 0;
             String[] userBinds = inst.effectiveBinds(this);
             if (!hasRuntimeBind(userBinds)) {
                 String safeId = InstanceStore.sanitizeId(inst.id);

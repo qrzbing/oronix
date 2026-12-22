@@ -1,5 +1,6 @@
 package today.honkai.oronix;
 
+import android.content.Context;
 import java.io.File;
 
 /** Reference-counted loopback PulseAudio native TCP bridge shared across running Linux instances. */
@@ -11,14 +12,15 @@ final class PulseServer {
     }
 
     private static int refCount = 0;
-    private static int listenPort = 0;
+    private static volatile int listenPort = 0;
 
-    static synchronized int acquire(File runtimeDir) {
+    static synchronized int acquire(Context ctx, File runtimeDir) {
         if (listenPort > 0) {
             refCount++;
             return listenPort;
         }
         if (runtimeDir == null) return 0;
+        AudioOutputController.getInstance().syncAndResolveDeviceId(ctx);
         String cookiePath = new File(runtimeDir, COOKIE_NAME).getAbsolutePath();
         int port = nativeStart(cookiePath);
         if (port > 0) {
@@ -27,6 +29,7 @@ final class PulseServer {
             PtyBridge.setPulsePort(port);
             AppLogStore.append("", AppLogStore.CAT_EVENT, "audio",
                 "PulseAudio bridge started (tcp:127.0.0.1:" + port + ", AAudio)");
+            AudioOutputController.getInstance().onPulseServerStateChanged(ctx, true);
         } else {
             AppLogStore.append("", AppLogStore.CAT_EVENT, "audio", "PulseAudio bridge failed to start");
         }
@@ -36,15 +39,28 @@ final class PulseServer {
     static synchronized void release() {
         if (refCount > 0) refCount--;
         if (refCount == 0 && listenPort > 0) {
+            listenPort = 0;
             PtyBridge.setPulsePort(0);
             nativeStop();
-            listenPort = 0;
             AppLogStore.append("", AppLogStore.CAT_EVENT, "audio", "PulseAudio bridge stopped");
+            AudioOutputController.getInstance().onPulseServerStateChanged(null, false);
         }
     }
 
-    static synchronized int port() { return listenPort; }
+    static int port() { return listenPort; }
+    static boolean isRunning() { return listenPort > 0; }
+
+    static void setOutputDeviceId(int deviceId) {
+        nativeSetOutputDeviceId(deviceId);
+    }
+
+    static AudioOutputLogic.RouteSnapshot getRouteSnapshot() {
+        if (listenPort <= 0) return AudioOutputLogic.RouteSnapshot.EMPTY;
+        return AudioOutputLogic.RouteSnapshot.unpack(nativeGetRouteSnapshot());
+    }
 
     private static native int nativeStart(String cookiePath);
     private static native void nativeStop();
+    private static native void nativeSetOutputDeviceId(int deviceId);
+    private static native long nativeGetRouteSnapshot();
 }

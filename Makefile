@@ -123,6 +123,7 @@ test: lkernel
 			app/java/today/honkai/oronix/ClipboardLogic.java \
 			app/java/today/honkai/oronix/ExternalDisplayLogic.java \
 			app/java/today/honkai/oronix/GraphicsTabletLogic.java \
+			app/java/today/honkai/oronix/AudioOutputLogic.java \
 			app/test/I18nTest.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
 			app/test/DocumentsLogicTest.java \
@@ -136,7 +137,8 @@ test: lkernel
 			app/test/TrackpadLogicTest.java \
 			app/test/ClipboardLogicTest.java \
 			app/test/ExternalDisplayLogicTest.java \
-			app/test/GraphicsTabletLogicTest.java && \
+			app/test/GraphicsTabletLogicTest.java \
+			app/test/AudioOutputLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
@@ -154,7 +156,8 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TrackpadLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ClipboardLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ExternalDisplayLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.GraphicsTabletLogicTest; \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.GraphicsTabletLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.AudioOutputLogicTest; \
 	fi
 
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) app/jni/hwstub.c app/jni/zinkkopper.c

@@ -15,6 +15,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -253,6 +254,8 @@ public final class TouchpadControllerActivity extends Activity
     private TextView hudLabelTv;
     private TextView capturePill;
     private TextView tabletPill;
+    private ImageButton audioBtn;
+    private boolean audioBtnSwallowingInvalid = false;
     private ImageButton dimBtn;
     private ImageButton kbdBtn;
     private TextView exitBtn;
@@ -281,6 +284,14 @@ public final class TouchpadControllerActivity extends Activity
     private ScrollView dockVScroll;
     private LinearLayout dockItems;
     private PopupWindow activeDockMenu;
+    private PopupWindow activeAudioMenu;
+    private FrameLayout activeAudioMenuCard;
+    private LinearLayout activeAudioMenuContent;
+    private String lastAudioMenuSig;
+    private int activeAudioMenuWidth = 0;
+    private int activeAudioMenuX = 0;
+    private int activeAudioMenuAnchorY = 0;
+    private int activeAudioMenuMaxH = 0;
     private TouchpadStartMenu startMenu;
     private String dockPos = ExternalDisplayLogic.DEFAULT_DOCK_POS;
     private boolean dockLayoutInitialized = false;
@@ -428,6 +439,12 @@ public final class TouchpadControllerActivity extends Activity
                 }
             }
         };
+
+    private final AudioOutputController.AudioOutputListener audioOutputListener = () -> {
+        if (isFinishing() || isDestroyed()) return;
+        syncAudioButton();
+        refreshAudioMenuIfShowing();
+    };
 
     private final ModifierRailLogic.Listener railListener = new ModifierRailLogic.Listener() {
         @Override
@@ -642,6 +659,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         configureWindow();
 
         isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
@@ -689,6 +707,7 @@ public final class TouchpadControllerActivity extends Activity
         syncModifierBarVisuals();
         syncCaptureChip();
         syncTabletPill();
+        syncAudioButton();
         syncKbdButton();
         applyOledDimState();
         refreshWindowDock();
@@ -712,6 +731,8 @@ public final class TouchpadControllerActivity extends Activity
         ExternalDisplayController ext = ExternalDisplayController.getInstance();
         ext.onControllerResumed(this);
         ext.addListener(extSettingsListener);
+        AudioOutputController.getInstance().addListener(this, audioOutputListener);
+        syncAudioButton();
         LinuxService.addStateListener(linuxStateListener);
         if (activeWinId > 0) {
             WaylandServer.setSoftCursor(activeWinId, true);
@@ -744,8 +765,10 @@ public final class TouchpadControllerActivity extends Activity
     protected void onPause() {
         resumed = false;
         dismissDockMenu();
+        dismissAudioMenu();
         dismissStartMenu();
         LinuxService.removeStateListener(linuxStateListener);
+        AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extSettingsListener);
         restoreDefaultBrightness();
         keyboard.resetEscapeState();
@@ -810,7 +833,9 @@ public final class TouchpadControllerActivity extends Activity
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         dismissDockMenu();
+        dismissAudioMenu();
         isLandscape = newConfig != null && newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        syncTopBarDensity();
         syncTrackpadSettings();
         syncTabletPill();
         updateDockVisibility();
@@ -823,12 +848,14 @@ public final class TouchpadControllerActivity extends Activity
     protected void onDestroy() {
         resumed = false;
         dismissDockMenu();
+        dismissAudioMenu();
         dismissStartMenu();
         pendingStartLaunches.clear();
         restoreCaptureOnResume = false;
         restoreCaptureOnStartMenuClose = false;
         LinuxService.removeStateListener(linuxStateListener);
         LinuxService.removeLaunchListener(startMenuLaunchListener);
+        AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extSettingsListener);
         restoreDefaultBrightness();
         WaylandServer.removeWindowListener(winListener);
@@ -1019,6 +1046,18 @@ public final class TouchpadControllerActivity extends Activity
         tplp.setMarginEnd(dp(4));
         topBar.addView(tabletPill, tplp);
 
+        audioBtn = buildTopIconButton(R.drawable.ic_audio, I18n.t(S.audio_menu_title));
+        audioBtn.setOnTouchListener((v, ev) -> handleAudioBtnTouch(v, ev));
+        audioBtn.setOnClickListener(v -> toggleAudioMenu());
+        audioBtn.setOnLongClickListener(v -> {
+            dismissAudioMenu();
+            openAudioOutputSettings();
+            return true;
+        });
+        LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        ablp.setMarginEnd(dp(4));
+        topBar.addView(audioBtn, ablp);
+
         dimBtn = buildTopIconButton(R.drawable.ic_dim, I18n.t(S.ext_dim_on));
         dimBtn.setOnClickListener(v -> {
             oledDimmed = !oledDimmed;
@@ -1037,6 +1076,7 @@ public final class TouchpadControllerActivity extends Activity
         exitBtn = buildTopPill(I18n.t(S.ext_exit_phone), 0xFF28171B, 0xFF7F1D1D, 0xFFFCA5A5);
         exitBtn.setOnClickListener(v -> ExternalDisplayController.getInstance().stopProjection(true));
         topBar.addView(exitBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+        syncTopBarDensity();
 
         root.addView(topBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1179,6 +1219,7 @@ public final class TouchpadControllerActivity extends Activity
         dockLauncherTile.setContentDescription(I18n.t(S.ext_dock_apps_title));
         dockLauncherTile.setOnClickListener(v -> {
             dismissDockMenu();
+            dismissAudioMenu();
             if (startMenu != null) startMenu.toggle();
         });
         dockContainer.addView(dockLauncherTile, new LinearLayout.LayoutParams(
@@ -2447,6 +2488,7 @@ public final class TouchpadControllerActivity extends Activity
 
     private void handleTabletPillClick() {
         if (stylusController == null) return;
+        dismissAudioMenu();
         if (tabletPill != null) {
             tabletPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         }
@@ -2487,6 +2529,99 @@ public final class TouchpadControllerActivity extends Activity
         }
     }
 
+    private boolean handleAudioBtnTouch(View v, MotionEvent ev) {
+        if (ev == null) return false;
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (isPalmActionPointer(ev) || isCanceledEvent(ev)
+                    || (!hasStylusPointer(ev) && stylusController != null
+                        && stylusController.isStylusNear(ev.getEventTime()))) {
+                audioBtnSwallowingInvalid = true;
+                return true;
+            }
+            audioBtnSwallowingInvalid = false;
+            return false;
+        }
+        if (audioBtnSwallowingInvalid) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                audioBtnSwallowingInvalid = false;
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP && isCanceledEvent(ev)) {
+            v.setPressed(false);
+            v.cancelLongPress();
+            return true;
+        }
+        return false;
+    }
+
+    private void syncTopBarDensity() {
+        if (topBar == null) return;
+        boolean narrow = !isLandscape && getResources().getConfiguration().screenWidthDp < 400;
+        topBar.setPadding(dp(narrow ? 6 : 10), dp(4), dp(narrow ? 6 : 8), dp(4));
+
+        int iconSize = dp(narrow ? 30 : 34);
+        int iconPad = dp(narrow ? 6 : 8);
+        int gap = dp(narrow ? 3 : 4);
+        int pillPadH = dp(narrow ? 7 : 10);
+
+        if (topBar.getChildCount() > 0) {
+            View info = topBar.getChildAt(0);
+            ViewGroup.LayoutParams lp = info.getLayoutParams();
+            if (lp instanceof LinearLayout.LayoutParams) {
+                ((LinearLayout.LayoutParams) lp).setMarginEnd(dp(narrow ? 4 : 6));
+                info.setLayoutParams(lp);
+            }
+        }
+        ImageButton[] iconBtns = { audioBtn, dimBtn, kbdBtn };
+        for (ImageButton b : iconBtns) {
+            if (b == null) continue;
+            b.setPadding(iconPad, iconPad, iconPad, iconPad);
+            ViewGroup.LayoutParams lp = b.getLayoutParams();
+            if (lp instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+                llp.width = iconSize;
+                llp.height = iconSize;
+                llp.setMarginEnd(gap);
+                b.setLayoutParams(llp);
+            }
+        }
+        TextView[] pills = { capturePill, tabletPill, exitBtn };
+        for (TextView pill : pills) {
+            if (pill == null) continue;
+            pill.setPadding(pillPadH, dp(4), pillPadH, dp(4));
+            if (pill != exitBtn) {
+                ViewGroup.LayoutParams lp = pill.getLayoutParams();
+                if (lp instanceof LinearLayout.LayoutParams) {
+                    ((LinearLayout.LayoutParams) lp).setMarginEnd(gap);
+                    pill.setLayoutParams(lp);
+                }
+            }
+        }
+    }
+
+    private void syncAudioButton() {
+        if (audioBtn == null) return;
+        AudioOutputController aoc = AudioOutputController.getInstance();
+        AudioOutputLogic.ResolutionResult res = aoc.getResolution();
+        GradientDrawable bg = (GradientDrawable) audioBtn.getBackground();
+        if (res != null && (res.routeOverridden || res.status == AudioOutputLogic.STATUS_FALLBACK_UNPLUGGED)) {
+            bg.setColor(0xFF3A250B);
+            bg.setStroke(dp(1), 0xFFFBBF24);
+            audioBtn.setColorFilter(0xFFFDE68A);
+        } else if (res != null && res.status == AudioOutputLogic.STATUS_MATCHED) {
+            bg.setColor(0xFF142A3A);
+            bg.setStroke(dp(1), 0xFF60A5FA);
+            audioBtn.setColorFilter(0xFF93C5FD);
+        } else {
+            bg.setColor(COLOR_BTN_OFF);
+            bg.setStroke(dp(1), COLOR_BTN_STROKE);
+            audioBtn.setColorFilter(0xFFD1D5DB);
+        }
+        audioBtn.setContentDescription(I18n.t(S.audio_btn_cd, aoc.currentSummaryLabel(this)));
+    }
+
     private void syncKbdButton() {
         if (kbdBtn == null) return;
         GradientDrawable bg = (GradientDrawable) kbdBtn.getBackground();
@@ -2506,6 +2641,7 @@ public final class TouchpadControllerActivity extends Activity
     private void applyOledDimState() {
         if (oledDimmed) {
             dismissDockMenu();
+            dismissAudioMenu();
             dismissStartMenu();
         }
         float chromeAlpha = oledDimmed ? 0.06f : 1.0f;
@@ -2994,6 +3130,7 @@ public final class TouchpadControllerActivity extends Activity
         rebuildDockLauncherTile();
         if (open) {
             dismissDockMenu();
+            dismissAudioMenu();
             if (pointerCaptureActive && !mouseCapturePaused) {
                 restoreCaptureOnStartMenuClose = true;
                 releasePointerCaptureLocally();
@@ -3070,6 +3207,398 @@ public final class TouchpadControllerActivity extends Activity
         startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY));
     }
 
+    private void openAudioOutputSettings() {
+        startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_AUDIO_OUTPUT));
+    }
+
+    private void dismissAudioMenu() {
+        PopupWindow pw = activeAudioMenu;
+        activeAudioMenu = null;
+        activeAudioMenuCard = null;
+        activeAudioMenuContent = null;
+        lastAudioMenuSig = null;
+        if (pw != null) {
+            try {
+                if (pw.isShowing()) pw.dismiss();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private String computeAudioMenuSignature() {
+        AudioOutputController aoc = AudioOutputController.getInstance();
+        AudioOutputLogic.SavedPreference pref = aoc.getSavedPreference();
+        AudioOutputLogic.ResolutionResult res = aoc.getResolution();
+        List<AudioOutputLogic.DeviceSpec> devices = aoc.getAvailableDevices();
+        boolean isOverridden = res != null && res.routeOverridden;
+        boolean isActive = res != null && res.hasActiveStreams;
+        int status = res != null ? res.status : AudioOutputLogic.STATUS_AUTO;
+        int matchedId = (res != null && res.matchedDevice != null) ? res.matchedDevice.id : 0;
+        int actualId = (res != null && res.actualDevice != null) ? res.actualDevice.id : 0;
+        String actualLabel = aoc.currentActualRouteLabel();
+        StringBuilder sb = new StringBuilder(128);
+        sb.append(isOverridden ? '1' : '0')
+            .append('|').append(isActive ? '1' : '0')
+            .append('|').append(status)
+            .append('|').append(matchedId)
+            .append('|').append(actualId)
+            .append('|').append(actualLabel)
+            .append('|').append(pref != null ? pref.mode : "")
+            .append('|').append(pref != null ? pref.deviceKey : "")
+            .append('|').append(pref != null ? pref.deviceLabel : "");
+        if (devices != null) {
+            sb.append('|').append(devices.size());
+            for (AudioOutputLogic.DeviceSpec d : devices) {
+                sb.append(';').append(d.id)
+                    .append(',').append(d.type)
+                    .append(',').append(AudioOutputController.devicePrimaryLabel(d))
+                    .append(',').append(AudioOutputController.deviceSubtitle(d));
+            }
+        }
+        return sb.toString();
+    }
+
+    private void toggleAudioMenu() {
+        if (activeAudioMenu != null && activeAudioMenu.isShowing()) {
+            dismissAudioMenu();
+            return;
+        }
+        showAudioMenu();
+    }
+
+    private void showAudioMenu() {
+        if (audioBtn == null || topBar == null || root == null
+                || !root.isAttachedToWindow() || root.getWindowToken() == null
+                || isFinishing() || isDestroyed()) {
+            return;
+        }
+        dismissDockMenu();
+        dismissStartMenu();
+        dismissAudioMenu();
+
+        AudioOutputController.getInstance().refreshNow(this);
+        syncAudioButton();
+
+        int rootW = root.getWidth() > 0 ? root.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int cardWidth = Math.min(dp(280), Math.max(dp(224), rootW - dp(24)));
+
+        View decor = getWindow() != null ? getWindow().getDecorView() : root;
+        int winW = decor.getWidth() > 0 ? decor.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int winH = decor.getHeight() > 0 ? decor.getHeight() : getResources().getDisplayMetrics().heightPixels;
+
+        int[] topLoc = new int[2];
+        topBar.getLocationInWindow(topLoc);
+        int anchorBottom = topLoc[1] + topBar.getHeight();
+        int[] btnLoc = new int[2];
+        audioBtn.getLocationInWindow(btnLoc);
+
+        int margin = dp(10);
+        int gap = dp(6);
+        int maxPopH = Math.max(dp(160), winH - root.getPaddingBottom() - anchorBottom - gap - margin);
+
+        FrameLayout card = new FrameLayout(this);
+        card.setBackground(makeRoundBg(0xF2161A24, 0x38FFFFFF, 16));
+        card.setElevation(dp(12));
+        UiKit.clipRounded(card, dp(16));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.setFocusable(false);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        lastAudioMenuSig = computeAudioMenuSignature();
+        populateAudioMenuContent(content);
+        scroll.addView(content, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(scroll, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        card.measure(
+            View.MeasureSpec.makeMeasureSpec(cardWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(maxPopH, View.MeasureSpec.AT_MOST));
+        int popH = Math.min(card.getMeasuredHeight(), maxPopH);
+
+        int x = btnLoc[0] + audioBtn.getWidth() - cardWidth;
+        int minX = root.getPaddingLeft() + margin;
+        int maxX = Math.max(minX, winW - root.getPaddingRight() - cardWidth - margin);
+        x = Math.max(minX, Math.min(maxX, x));
+        int anchorY = anchorBottom + gap;
+        int maxY = Math.max(root.getPaddingTop() + margin, winH - root.getPaddingBottom() - popH - margin);
+        int y = Math.min(anchorY, maxY);
+
+        PopupWindow pw = new PopupWindow(card, cardWidth, popH, true);
+        pw.setFocusable(true);
+        pw.setOutsideTouchable(true);
+        pw.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        pw.setElevation(dp(12));
+        pw.setOnDismissListener(() -> {
+            if (activeAudioMenu == pw) {
+                activeAudioMenu = null;
+                activeAudioMenuCard = null;
+                activeAudioMenuContent = null;
+                lastAudioMenuSig = null;
+            }
+        });
+
+        activeAudioMenu = pw;
+        activeAudioMenuCard = card;
+        activeAudioMenuContent = content;
+        activeAudioMenuWidth = cardWidth;
+        activeAudioMenuX = x;
+        activeAudioMenuAnchorY = anchorY;
+        activeAudioMenuMaxH = maxPopH;
+        try {
+            pw.showAtLocation(root, Gravity.NO_GRAVITY, x, y);
+        } catch (Throwable ignored) {
+            dismissAudioMenu();
+        }
+    }
+
+    private void refreshAudioMenuIfShowing() {
+        PopupWindow pw = activeAudioMenu;
+        if (isFinishing() || isDestroyed() || root == null || !root.isAttachedToWindow()
+                || pw == null || !pw.isShowing()
+                || activeAudioMenuCard == null || activeAudioMenuContent == null) {
+            return;
+        }
+        String sig = computeAudioMenuSignature();
+        if (sig.equals(lastAudioMenuSig)) return;
+        lastAudioMenuSig = sig;
+        populateAudioMenuContent(activeAudioMenuContent);
+        activeAudioMenuCard.measure(
+            View.MeasureSpec.makeMeasureSpec(activeAudioMenuWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(activeAudioMenuMaxH, View.MeasureSpec.AT_MOST));
+        int newPopH = Math.min(activeAudioMenuCard.getMeasuredHeight(), activeAudioMenuMaxH);
+        View decor = getWindow() != null ? getWindow().getDecorView() : root;
+        int winH = decor.getHeight() > 0 ? decor.getHeight() : getResources().getDisplayMetrics().heightPixels;
+        int margin = dp(10);
+        int maxY = Math.max(root.getPaddingTop() + margin, winH - root.getPaddingBottom() - newPopH - margin);
+        int newY = Math.min(activeAudioMenuAnchorY, maxY);
+        try {
+            pw.update(activeAudioMenuX, newY, activeAudioMenuWidth, newPopH);
+        } catch (Throwable ignored) {
+            dismissAudioMenu();
+        }
+    }
+
+    private void populateAudioMenuContent(LinearLayout content) {
+        content.removeAllViews();
+        AudioOutputController aoc = AudioOutputController.getInstance();
+        AudioOutputLogic.SavedPreference pref = aoc.getSavedPreference();
+        AudioOutputLogic.ResolutionResult res = aoc.getResolution();
+        List<AudioOutputLogic.DeviceSpec> devices = aoc.getAvailableDevices();
+        String actualLabel = aoc.currentActualRouteLabel();
+
+        boolean isOverridden = res != null && res.routeOverridden;
+        boolean isOffline = res != null && res.status == AudioOutputLogic.STATUS_FALLBACK_UNPLUGGED;
+        boolean isMatched = res != null && res.status == AudioOutputLogic.STATUS_MATCHED;
+        boolean isActive = res != null && res.hasActiveStreams;
+
+        /* 1. Header */
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        ImageView hIcon = new ImageView(this);
+        hIcon.setImageResource(R.drawable.ic_audio);
+        int iconTint = (isOverridden || isOffline) ? 0xFFFBBF24
+            : (isMatched ? 0xFF93C5FD : 0xFFE5E7EB);
+        hIcon.setImageTintList(ColorStateList.valueOf(iconTint));
+        LinearLayout.LayoutParams hilp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        hilp.setMarginEnd(dp(10));
+        header.addView(hIcon, hilp);
+
+        LinearLayout hText = new LinearLayout(this);
+        hText.setOrientation(LinearLayout.VERTICAL);
+
+        TextView hTitle = new TextView(this);
+        hTitle.setText(I18n.t(S.audio_menu_title));
+        hTitle.setTextColor(Color.WHITE);
+        hTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        hTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        hTitle.setSingleLine(true);
+        hTitle.setEllipsize(TextUtils.TruncateAt.END);
+        hTitle.setIncludeFontPadding(false);
+        hText.addView(hTitle);
+
+        String statusText;
+        int statusColor;
+        if (isOverridden) {
+            statusText = !actualLabel.isEmpty()
+                ? I18n.t(S.audio_status_overridden, actualLabel)
+                : I18n.t(S.audio_status_overridden_generic);
+            statusColor = 0xFFFBBF24;
+        } else if (isOffline) {
+            statusText = I18n.t(S.audio_status_offline_wait, AudioOutputController.savedPreferenceDisplayLabel(pref));
+            statusColor = 0xFFFBBF24;
+        } else if (isActive && !actualLabel.isEmpty()) {
+            statusText = I18n.t(S.audio_status_playing_on, actualLabel);
+            statusColor = 0xFF86EFAC;
+        } else {
+            statusText = I18n.t(S.audio_menu_instant_hint);
+            statusColor = 0xFF9CA3AF;
+        }
+        TextView hSub = new TextView(this);
+        hSub.setText(statusText);
+        hSub.setTextColor(statusColor);
+        hSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        hSub.setMaxLines(2);
+        hSub.setEllipsize(TextUtils.TruncateAt.END);
+        hSub.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hslp.topMargin = dp(3);
+        hText.addView(hSub, hslp);
+
+        header.addView(hText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        content.addView(header);
+        content.addView(makeDockMenuDivider());
+
+        /* 2. Auto (Follow System) */
+        boolean autoSelected = pref == null || pref.isAuto();
+        content.addView(buildAudioMenuOptionRow(
+            I18n.t(S.audio_auto_title), "", autoSelected, false, false, () -> {
+                aoc.selectAuto(this);
+                Toast.makeText(this, I18n.t(S.audio_toast_switched, I18n.t(S.audio_auto_title)),
+                    Toast.LENGTH_SHORT).show();
+                dismissAudioMenu();
+            }));
+
+        /* 3. Connected usable output devices (Built-in Speaker first) */
+        content.addView(makeDockMenuDivider());
+        if (devices == null || devices.isEmpty()) {
+            TextView emptyTv = new TextView(this);
+            emptyTv.setText(I18n.t(S.audio_no_devices_short));
+            emptyTv.setTextColor(0xFF9CA3AF);
+            emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            emptyTv.setPadding(dp(12), dp(10), dp(12), dp(10));
+            content.addView(emptyTv);
+        } else {
+            for (AudioOutputLogic.DeviceSpec d : devices) {
+                final String label = AudioOutputController.devicePrimaryLabel(d);
+                final String sub = AudioOutputController.deviceSubtitle(d);
+                boolean selected = !autoSelected && res != null && res.matchedDevice != null
+                    && res.matchedDevice.id == d.id;
+                boolean isLive = isActive && res.actualDevice != null && res.actualDevice.id == d.id;
+                content.addView(buildAudioMenuOptionRow(
+                    label, sub, selected, isLive, selected && isOverridden, () -> {
+                        aoc.selectDevice(this, d);
+                        Toast.makeText(this, I18n.t(S.audio_toast_switched, label),
+                            Toast.LENGTH_SHORT).show();
+                        dismissAudioMenu();
+                    }));
+            }
+        }
+
+        /* 4. Footer: Audio settings… */
+        content.addView(makeDockMenuDivider());
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setMinimumHeight(dp(40));
+        footer.setPadding(dp(12), dp(8), dp(12), dp(8));
+        footer.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, 0x26FFFFFF, 0f));
+        footer.setClickable(true);
+
+        ImageView fIcon = new ImageView(this);
+        fIcon.setImageResource(R.drawable.ic_settings);
+        fIcon.setImageTintList(ColorStateList.valueOf(0xFF9CA3AF));
+        LinearLayout.LayoutParams filp = new LinearLayout.LayoutParams(dp(15), dp(15));
+        filp.setMarginEnd(dp(10));
+        footer.addView(fIcon, filp);
+
+        TextView fLabel = new TextView(this);
+        fLabel.setText(I18n.t(S.audio_menu_settings));
+        fLabel.setTextColor(0xFFD1D5DB);
+        fLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        fLabel.setTypeface(UiKit.SANS_MED);
+        fLabel.setSingleLine(true);
+        fLabel.setEllipsize(TextUtils.TruncateAt.END);
+        fLabel.setIncludeFontPadding(false);
+        footer.addView(fLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        footer.setOnClickListener(v -> {
+            dismissAudioMenu();
+            openAudioOutputSettings();
+        });
+        content.addView(footer, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private LinearLayout buildAudioMenuOptionRow(String title, String subtitle, boolean selected,
+                                                 boolean isLive, boolean warnTint, Runnable onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(42));
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        int bgColor = selected ? (warnTint ? 0x24F59E0B : 0x223B82F6) : Color.TRANSPARENT;
+        row.setBackground(UiKit.rippleRound(this, bgColor, 0x26FFFFFF, 0f));
+        row.setClickable(true);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(selected ? Color.WHITE : 0xFFF3F4F6);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        t.setTypeface(selected ? Typeface.DEFAULT_BOLD : UiKit.SANS_MED);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setIncludeFontPadding(false);
+        texts.addView(t);
+
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = new TextView(this);
+            sub.setText(subtitle);
+            sub.setTextColor(0xFF9CA3AF);
+            sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            sub.setIncludeFontPadding(false);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(2);
+            texts.addView(sub, slp);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (isLive) {
+            TextView livePill = new TextView(this);
+            livePill.setText(I18n.t(S.audio_badge_live));
+            livePill.setTextColor(0xFFBBF7D0);
+            livePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+            livePill.setTypeface(Typeface.DEFAULT_BOLD);
+            livePill.setSingleLine(true);
+            livePill.setIncludeFontPadding(false);
+            livePill.setPadding(dp(7), dp(2), dp(7), dp(2));
+            livePill.setBackground(makeRoundBg(0x2E22C55E, 0x804ADE80, 999));
+            LinearLayout.LayoutParams lplp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lplp.setMarginStart(dp(8));
+            row.addView(livePill, lplp);
+        }
+
+        if (selected) {
+            ImageView chk = new ImageView(this);
+            chk.setImageResource(R.drawable.ic_check);
+            chk.setImageTintList(ColorStateList.valueOf(warnTint ? 0xFFFBBF24 : 0xFF60A5FA));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(16), dp(16));
+            clp.setMarginStart(dp(8));
+            row.addView(chk, clp);
+        }
+
+        row.setOnClickListener(v -> {
+            if (onClick != null) onClick.run();
+        });
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
     private void dismissDockMenu() {
         PopupWindow pw = activeDockMenu;
         activeDockMenu = null;
@@ -3106,6 +3635,7 @@ public final class TouchpadControllerActivity extends Activity
             return;
         }
         dismissDockMenu();
+        dismissAudioMenu();
 
         int rootW = root.getWidth() > 0 ? root.getWidth() : getResources().getDisplayMetrics().widthPixels;
         int cardWidth = Math.min(dp(264), Math.max(dp(208), rootW - dp(24)));
@@ -3372,6 +3902,10 @@ public final class TouchpadControllerActivity extends Activity
             dismissStartMenu();
             return;
         }
+        if (activeAudioMenu != null && activeAudioMenu.isShowing()) {
+            dismissAudioMenu();
+            return;
+        }
         if (activeDockMenu != null && activeDockMenu.isShowing()) {
             dismissDockMenu();
             return;
@@ -3399,7 +3933,11 @@ public final class TouchpadControllerActivity extends Activity
     @Override public View getImeTargetView() { return trackpadView; }
     @Override public View getImeRootView() { return root; }
     @Override public void sendSyntheticKey(int evdev, boolean shift) { keyboard.sendSyntheticKey(evdev, shift); }
-    @Override public boolean hasOpenPopups() { return ExternalDisplayController.getInstance().hasProjectedPopups(); }
+    @Override public boolean hasOpenPopups() {
+        return ExternalDisplayController.getInstance().hasProjectedPopups()
+            || (activeAudioMenu != null && activeAudioMenu.isShowing())
+            || (activeDockMenu != null && activeDockMenu.isShowing());
+    }
     @Override public float getImeCursorDensity() {
         return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx();
     }
@@ -3544,6 +4082,9 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     public void onProjectionEnded(boolean disconnected) {
         attachedToController = false;
+        dismissDockMenu();
+        dismissAudioMenu();
+        dismissStartMenu();
         if (disconnected && !isFinishing() && !isDestroyed()) {
             Toast.makeText(this, I18n.t(S.ext_toast_disconnected), Toast.LENGTH_SHORT).show();
         }
