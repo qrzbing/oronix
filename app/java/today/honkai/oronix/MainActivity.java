@@ -67,6 +67,11 @@ public final class MainActivity extends Activity {
             renderCurrentTab();
         }
     };
+    private final Runnable gamepadListener = () -> {
+        if (resumed && !isFinishing() && !isDestroyed() && activeTab == 1) {
+            renderCurrentTab();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -224,6 +229,7 @@ public final class MainActivity extends Activity {
         ExternalDisplayController.getInstance().ensureMonitoring(this);
         ExternalDisplayController.getInstance().addListener(extDisplayListener);
         AudioOutputController.getInstance().addListener(this, audioOutputListener);
+        GamepadServer.addDeviceListener(gamepadListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
             if (Distro.hasAllFilesAccess(this)) {
@@ -253,6 +259,7 @@ public final class MainActivity extends Activity {
         ReliabilityMonitor.removeIncidentListener(incidentListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         AudioOutputController.getInstance().removeListener(audioOutputListener);
+        GamepadServer.removeDeviceListener(gamepadListener);
         super.onPause();
     }
 
@@ -264,6 +271,7 @@ public final class MainActivity extends Activity {
         ReliabilityMonitor.removeIncidentListener(incidentListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         AudioOutputController.getInstance().removeListener(audioOutputListener);
+        GamepadServer.removeDeviceListener(gamepadListener);
         super.onDestroy();
     }
 
@@ -733,6 +741,11 @@ public final class MainActivity extends Activity {
             I18n.t(S.main_set_input_controls_sub),
             valueChevron(Distro.inputControlsSummary(this)),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_INPUT_CONTROLS))));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_gamepad),
+            I18n.t(S.main_set_gamepad_sub),
+            valueChevron(Distro.gamepadSummary(this)),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_GAMEPAD))));
         appCard.addView(UiKit.hairline(this, p, 18));
         appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_ext_display),
             I18n.t(S.main_set_ext_display_sub),

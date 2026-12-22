@@ -614,6 +614,8 @@ final class DesktopLogic {
         /* MuseScore / Muse Framework ignores QT_QPA_PLATFORM unless MU_QT_QPA_PLATFORM is set. */
         sb.append("export MU_QT_QPA_PLATFORM=\"${MU_QT_QPA_PLATFORM:-wayland;xcb}\"\n");
         sb.append("export SDL_VIDEODRIVER=\"${SDL_VIDEODRIVER:-wayland}\"\n");
+        sb.append("export SDL_JOYSTICK_DISABLE_UDEV=\"${SDL_JOYSTICK_DISABLE_UDEV:-1}\"\n");
+        sb.append("export SDL_HINT_HIDAPI_LIBUSB=\"${SDL_HINT_HIDAPI_LIBUSB:-0}\"\n");
         sb.append("export MOZ_ENABLE_WAYLAND=\"${MOZ_ENABLE_WAYLAND:-1}\"\n");
         sb.append("export ELECTRON_OZONE_PLATFORM_HINT=\"${ELECTRON_OZONE_PLATFORM_HINT:-auto}\"\n");
 
@@ -1650,7 +1652,7 @@ final class DesktopLogic {
     static final long SPLASH_MAX_OPEN_MS = 15_000L;
 
     static final int MAX_BINDS = 128;
-    static final int RESERVED_SYSTEM_BINDS = 5;
+    static final int RESERVED_SYSTEM_BINDS = 12;
     static final int MAX_USER_BINDS = MAX_BINDS - RESERVED_SYSTEM_BINDS;
 
     private static String bindGuestPath(String spec) {

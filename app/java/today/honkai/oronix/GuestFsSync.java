@@ -124,7 +124,9 @@ final class GuestFsSync {
         + "if [ -r " + Distro.NIX_LD_DIR + "/lib/ld.so ]; then\n"
         + "  export NIX_LD=\"${NIX_LD:-" + Distro.NIX_LD_DIR + "/lib/ld.so}\"\n"
         + "  export NIX_LD_LIBRARY_PATH=\"${NIX_LD_LIBRARY_PATH:-" + Distro.NIX_LD_DIR + "/lib}\"\n"
-        + "fi\n";
+        + "fi\n"
+        + "export SDL_JOYSTICK_DISABLE_UDEV=\"${SDL_JOYSTICK_DISABLE_UDEV:-1}\"\n"
+        + "export SDL_HINT_HIDAPI_LIBUSB=\"${SDL_HINT_HIDAPI_LIBUSB:-0}\"\n";
 
     private static final String[] GLIBC_PROBE_BINS = {
         Distro.RUNTIME_STATE + "/bin/bash",

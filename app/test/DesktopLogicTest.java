@@ -817,7 +817,11 @@ public final class DesktopLogicTest {
         check(DesktopLogic.validateBindPair("/a:b", "/mnt/a") != null, "colon in host rejected");
         check(DesktopLogic.validateBindPair("/a", "mnt/a") != null, "relative guest rejected");
         check(DesktopLogic.validateBindPair("/a", "/") != null, "root guest rejected");
-        check(DesktopLogic.MAX_BINDS == 128 && DesktopLogic.MAX_USER_BINDS == 123, "bind limits 128/123");
+        check(DesktopLogic.MAX_BINDS == 128 && DesktopLogic.MAX_USER_BINDS == 116, "bind limits 128/116");
+        check(mpvScript.contains("export SDL_JOYSTICK_DISABLE_UDEV=\"${SDL_JOYSTICK_DISABLE_UDEV:-1}\""),
+            "launch script exports SDL_JOYSTICK_DISABLE_UDEV=1");
+        check(mpvScript.contains("export SDL_HINT_HIDAPI_LIBUSB=\"${SDL_HINT_HIDAPI_LIBUSB:-0}\""),
+            "launch script exports SDL_HINT_HIDAPI_LIBUSB=0");
         java.util.List<String> sysBinds = java.util.Arrays.asList(
             "/data/nix:/nix",
             "/cache/rt:/run/user/0",

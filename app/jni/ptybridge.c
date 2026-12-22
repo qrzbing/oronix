@@ -144,6 +144,8 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
     setenv("TERM", "xterm-256color", 1);
     setenv("XDG_RUNTIME_DIR", "/run/user/0", 1);
     setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 0);
+    setenv("SDL_HINT_HIDAPI_LIBUSB", "0", 0);
     if (pulse_server && pulse_server[0] != '\0') {
         setenv("PULSE_SERVER", pulse_server, 1);
         setenv("PULSE_COOKIE", "/run/user/0/pulse-cookie", 1);

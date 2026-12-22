@@ -322,8 +322,11 @@ public final class LinuxService extends Service {
         final String username;
         final String[] binds;
         final File rtDir;
+        final File vinputDir;
         final boolean waylandAcquired;
         final boolean pulseAcquired;
+        final boolean gamepadAcquired;
+        final boolean gamepadRegistered;
         final PortalBridge.Session portal;
         final Object xwlLock = new Object();
         final Object termLock = new Object();
@@ -335,7 +338,9 @@ public final class LinuxService extends Service {
         AtomicBoolean termUserStopped;
         final List<RunningApp> apps = new ArrayList<>();
 
-        InstanceSession(Instance inst, String[] binds, File rtDir, boolean waylandAcquired, boolean pulseAcquired,
+        InstanceSession(Instance inst, String[] binds, File rtDir, File vinputDir,
+                        boolean waylandAcquired, boolean pulseAcquired,
+                        boolean gamepadAcquired, boolean gamepadRegistered,
                         PortalBridge.Session portal, XwaylandSession xwayland) {
             this.id = inst.id;
             this.label = inst.name;
@@ -345,8 +350,11 @@ public final class LinuxService extends Service {
             this.username = inst.effectiveUsername();
             this.binds = binds;
             this.rtDir = rtDir;
+            this.vinputDir = vinputDir;
             this.waylandAcquired = waylandAcquired;
             this.pulseAcquired = pulseAcquired;
+            this.gamepadAcquired = gamepadAcquired;
+            this.gamepadRegistered = gamepadRegistered;
             this.portal = portal;
             this.xwayland = xwayland;
         }
@@ -776,7 +784,38 @@ public final class LinuxService extends Service {
         return false;
     }
 
-    private String[] buildSessionBinds(Instance inst, String[] userBinds, File wlDir, File rtDir, boolean wlOk, boolean paOk) {
+    private static String shortVinputId(String instId) {
+        String raw = instId != null ? instId : "";
+        String safe = InstanceStore.sanitizeId(raw);
+        if (!safe.isEmpty() && safe.length() <= 20 && safe.equals(raw)) {
+            return safe;
+        }
+        String hex = shortSha256Hex(raw, 8);
+        if (safe.isEmpty()) return "i" + hex;
+        int keep = Math.min(safe.length(), 11);
+        while (keep > 0 && safe.charAt(keep - 1) == '-') keep--;
+        return keep > 0 ? (safe.substring(0, keep) + "-" + hex) : ("i" + hex);
+    }
+
+    private static String shortSha256Hex(String input, int chars) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] dig = md.digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(chars);
+            for (int i = 0; i < dig.length && sb.length() < chars; i++) {
+                int b = dig[i] & 0xFF;
+                sb.append(Character.forDigit(b >>> 4, 16));
+                if (sb.length() < chars) sb.append(Character.forDigit(b & 0x0F, 16));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            String h = Integer.toHexString(input.hashCode());
+            return h.length() > chars ? h.substring(0, chars) : h;
+        }
+    }
+
+    private String[] buildSessionBinds(Instance inst, String[] userBinds, File wlDir, File rtDir,
+                                       File vinputDir, boolean wlOk, boolean paOk, boolean gpOk) {
         List<String> sysBinds = new ArrayList<>();
         String nixBind = Distro.sharedNixBindSpec(this, inst.rootfsDir());
         if (nixBind != null) sysBinds.add(nixBind);
@@ -794,6 +833,14 @@ public final class LinuxService extends Service {
                 sysBinds.add(shim.getAbsolutePath() + ":" + DesktopLogic.ZINK_SHIM_GUEST);
             }
         }
+        if (gpOk && vinputDir != null) {
+            new File(inst.rootfsDir(), "run/udev/data").mkdirs();
+            sysBinds.add(new File(vinputDir, "dev").getPath() + ":/dev/input");
+            sysBinds.add(new File(vinputDir, "sys-class-input").getPath() + ":/sys/class/input");
+            sysBinds.add(new File(vinputDir, "sys-dev-input").getPath() + ":/sys/devices/virtual/input");
+            sysBinds.add(new File(vinputDir, "sys-dev-char").getPath() + ":/sys/dev/char");
+            sysBinds.add(new File(vinputDir, "udev-data").getPath() + ":/run/udev/data");
+        }
         return DesktopLogic.mergeBinds(sysBinds, userBinds);
     }
 
@@ -802,10 +849,11 @@ public final class LinuxService extends Service {
             InstanceSession existing = SESSIONS.get(inst.id);
             if (existing != null) return existing;
         }
-        boolean wlOk = false, paOk = false;
+        boolean wlOk = false, paOk = false, gpAcquired = false, gpRegistered = false;
         PortalBridge.Session portal = null;
         XwaylandSession xwl = null;
         File rtDir = null;
+        File vinputDir = null;
         try {
             File rootDir = inst.rootfsDir();
             if (!rootDir.isDirectory()) throw new IllegalStateException(I18n.t(S.svc_err_root_missing));
@@ -815,6 +863,15 @@ public final class LinuxService extends Service {
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
             wlOk = WaylandServer.acquire(this, new File(wlDir, "wayland-0").getAbsolutePath());
             paOk = wlOk && PulseServer.acquire(this, wlDir) > 0;
+            File inRoot = new File(getCacheDir(), "in");
+            inRoot.mkdirs();
+            try { Os.chmod(inRoot.getPath(), 0700); } catch (Throwable ignored) {}
+            vinputDir = new File(inRoot, shortVinputId(inst.id));
+            vinputDir.mkdirs();
+            try { Os.chmod(vinputDir.getPath(), 0700); } catch (Throwable ignored) {}
+            new File(rootDir, "run/udev/data").mkdirs();
+            gpAcquired = GamepadServer.acquire(this);
+            gpRegistered = gpAcquired && GamepadServer.registerInstance(this, inst.id, vinputDir);
             String[] userBinds = inst.effectiveBinds(this);
             if (!hasRuntimeBind(userBinds)) {
                 String safeId = InstanceStore.sanitizeId(inst.id);
@@ -827,7 +884,7 @@ public final class LinuxService extends Service {
                 Distro.deleteRecursive(new File(rtDir, ".sysv"));
                 Distro.deleteRecursive(new File(rtDir, "dnd"));
             }
-            String[] binds = buildSessionBinds(inst, userBinds, wlDir, rtDir, wlOk, paOk);
+            String[] binds = buildSessionBinds(inst, userBinds, wlDir, rtDir, vinputDir, wlOk, paOk, gpRegistered);
             String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
             boolean hasRt = rtDir != null && hasRuntimeBind(binds);
             portal = hasRt ? PortalBridge.start(this, inst, lkernel, rtDir, binds) : null;
@@ -836,17 +893,20 @@ public final class LinuxService extends Service {
                     inst.effectiveUsername(), lkernel, rtDir, binds) : null;
             boolean portalOk = portal != null && portal.awaitReady(1000);
             boolean xwlOk = xwl != null && xwl.awaitReady(1500);
-            InstanceSession sess = new InstanceSession(inst, binds, rtDir, wlOk, paOk, portal, xwl);
+            InstanceSession sess = new InstanceSession(inst, binds, rtDir, vinputDir,
+                wlOk, paOk, gpAcquired, gpRegistered, portal, xwl);
             synchronized (SESSIONS) {
                 SESSIONS.put(inst.id, sess);
             }
             syncTelemetrySampler();
             syncWakeLock();
             Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk
-                + " portal=" + portalOk + " xwl=" + xwlOk + (xwlOk ? "(" + xwl.display + ")" : ""));
+                + " gp=" + gpRegistered + " portal=" + portalOk + " xwl=" + xwlOk
+                + (xwlOk ? "(" + xwl.display + ")" : ""));
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
                 "Instance started · " + inst.name + " (" + (wlOk ? "Wayland ready" : "no Wayland")
-                + (paOk ? " · Audio ready" : "") + (portalOk ? " · Portal ready" : "")
+                + (paOk ? " · Audio ready" : "") + (gpRegistered ? " · Gamepad ready" : "")
+                + (portalOk ? " · Portal ready" : "")
                 + (xwlOk ? " · Xwayland " + xwl.display : "") + ")");
             notifyStateChanged();
             return sess;
@@ -857,6 +917,8 @@ public final class LinuxService extends Service {
                 PtyBridge.killInstanceProcesses(
                     inst.rootfsPath, rtDir != null ? rtDir.getAbsolutePath() : null);
             }
+            if (gpRegistered) GamepadServer.unregisterInstance(inst.id);
+            if (gpAcquired) GamepadServer.release();
             if (paOk) PulseServer.release();
             if (wlOk) WaylandServer.release();
             Log.e(TAG, "Failed to start instance " + inst.id, t);
@@ -949,6 +1011,8 @@ public final class LinuxService extends Service {
             Distro.deleteRecursive(new File(sess.rtDir, ".sysv"));
             Distro.deleteRecursive(new File(sess.rtDir, "dnd"));
         }
+        if (sess.gamepadRegistered) GamepadServer.unregisterInstance(sess.id);
+        if (sess.gamepadAcquired) GamepadServer.release();
         if (sess.pulseAcquired) PulseServer.release();
         if (sess.waylandAcquired) WaylandServer.release();
     }

@@ -781,6 +781,7 @@ public final class TouchpadControllerActivity extends Activity
         applyOledDimState();
         refreshWindowDock();
         if (hasWindowFocus()) {
+            syncGamepadFocus(true);
             WaylandServer.syncClipboardFromAndroid(this);
             int mask = railLogic.getActiveVirtualModMask();
             if (mask != 0 && activeWinId > 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
@@ -813,6 +814,7 @@ public final class TouchpadControllerActivity extends Activity
             restoreCaptureOnResume = true;
         }
         releasePointerCaptureLocally();
+        syncGamepadFocus(false);
         if (activeWinId > 0) WaylandServer.setFocus(activeWinId, false);
         ime.onPause();
         syncHudState(false);
@@ -824,6 +826,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        syncGamepadFocus(hasFocus);
         if (hasFocus) {
             WaylandServer.syncClipboardFromAndroid(this);
             if (activeWinId > 0) {
@@ -900,6 +903,7 @@ public final class TouchpadControllerActivity extends Activity
         releasePointerCaptureLocally();
         capturedTpScales.clear();
         if (ime != null) ime.onDestroy();
+        syncGamepadFocus(false);
         syncHudState(false);
         if (attachedToController) {
             ExternalDisplayController.getInstance().onControllerDestroyed(this, isFinishing());
@@ -908,8 +912,22 @@ public final class TouchpadControllerActivity extends Activity
         super.onDestroy();
     }
 
+    private void syncGamepadFocus(boolean hasFocus) {
+        if (hasFocus && resumed && activeWinId > 0 && !isFinishing() && !isDestroyed()) {
+            String instId = WaylandServer.resolveInstanceIdForWindow(activeWinId);
+            if (instId != null && !instId.isEmpty()) {
+                GamepadServer.setFocusedInstance(instId, activeWinId);
+                return;
+            }
+        }
+        if (activeWinId > 0) {
+            GamepadServer.clearFocusedWindow(activeWinId);
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
+        if (GamepadServer.dispatchKeyEvent(ev)) return true;
         if (isStartMenuOpen()) {
             if (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
                     && ev.getAction() == KeyEvent.ACTION_DOWN) {
@@ -919,6 +937,12 @@ public final class TouchpadControllerActivity extends Activity
             return super.dispatchKeyEvent(ev);
         }
         return (keyboard != null && keyboard.dispatchKeyEvent(ev)) || super.dispatchKeyEvent(ev);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent ev) {
+        if (GamepadServer.dispatchGenericMotionEvent(ev)) return true;
+        return super.onGenericMotionEvent(ev);
     }
 
     @SuppressWarnings("deprecation")
@@ -1935,6 +1959,7 @@ public final class TouchpadControllerActivity extends Activity
     }
 
     private boolean handleGenericMotion(MotionEvent ev) {
+        if (GamepadServer.dispatchGenericMotionEvent(ev)) return true;
         if (ev == null || ev.getPointerCount() <= 0) return false;
         if (stylusController != null && stylusController.handleGenericMotion(ev)) {
             return true;
@@ -4043,12 +4068,17 @@ public final class TouchpadControllerActivity extends Activity
         if (isFinishing() || isDestroyed()) return;
         long nowMs = SystemClock.uptimeMillis();
         int now = (int) nowMs;
+        int prevWinId = activeWinId;
         if (activeWinId > 0 && activeWinId != winId) {
             syncMouseButtons(0, now, true);
             if (stylusController != null) stylusController.onActiveWindowChanging(nowMs);
             cancelActiveTrackpadGesture(now);
+            if (winId <= 0) GamepadServer.clearFocusedWindow(prevWinId);
         }
         activeWinId = winId;
+        if (resumed && hasWindowFocus() && activeWinId > 0) {
+            syncGamepadFocus(true);
+        }
         activeTitle = (title != null && !title.isEmpty())
             ? title : (winId > 0 ? ("Linux #" + winId) : "");
         guestPointerLocked = winId > 0 && cachedPointerLocked;
