@@ -14,6 +14,7 @@ import android.widget.Toast;
  */
 final class WaylandKeyboardController {
     static final int EVDEV_ESC = 1;
+    static final int EVDEV_Z = 44;
     static final int EVDEV_BACK = 158;
     static final int EVDEV_FORWARD = 159;
     private static final int KEYCODE_STYLUS_BUTTON_TAIL_CODE = 311;
@@ -81,11 +82,19 @@ final class WaylandKeyboardController {
 
     private final WaylandActivity act;
     private final WaylandPointerController pointer;
+    private final ModifierRailLogic railLogic;
     private boolean swallowEscapeKeyUp = false;
 
-    WaylandKeyboardController(WaylandActivity act, WaylandPointerController pointer) {
+    WaylandKeyboardController(WaylandActivity act, WaylandPointerController pointer, ModifierRailLogic railLogic) {
         this.act = act;
         this.pointer = pointer;
+        this.railLogic = railLogic;
+    }
+
+    private static boolean isModifierEvdev(int evdev) {
+        return evdev == 29 || evdev == 42 || evdev == 54 || evdev == 56
+            || evdev == 58 || evdev == 69 || evdev == 97 || evdev == 100
+            || evdev == 125 || evdev == 126;
     }
 
     void resetEscapeState() {
@@ -103,6 +112,44 @@ final class WaylandKeyboardController {
         WaylandServer.key(act.winId, t, evdev, 1, shift ? 1 : 0, -1);
         WaylandServer.key(act.winId, t, evdev, 0, shift ? 1 : 0, -1);
         if (shift) WaylandServer.key(act.winId, t, 42, 0, 0, -1);
+        if (!isModifierEvdev(evdev)) railLogic.onNonModifierKeyCompleted();
+    }
+
+    void sendIsolatedChord(int evdev, int chordMods) {
+        if (act.winId <= 0 || evdev <= 0) return;
+        railLogic.onNonModifierKeyCompleted();
+        int savedVirt = railLogic.getActiveVirtualModMask();
+        if (savedVirt != 0) WaylandServer.setVirtualModifiers(act.winId, 0);
+        int t = (int) SystemClock.uptimeMillis();
+        int mods = chordMods & ModifierRailLogic.MOD_MASK;
+        int dep = 0;
+        if ((mods & ModifierRailLogic.MOD_CTRL) != 0) {
+            dep |= ModifierRailLogic.MOD_CTRL;
+            WaylandServer.key(act.winId, t, 29, 1, dep, -1);
+        }
+        if ((mods & ModifierRailLogic.MOD_SHIFT) != 0) {
+            dep |= ModifierRailLogic.MOD_SHIFT;
+            WaylandServer.key(act.winId, t, 42, 1, dep, -1);
+        }
+        if ((mods & ModifierRailLogic.MOD_ALT) != 0) {
+            dep |= ModifierRailLogic.MOD_ALT;
+            WaylandServer.key(act.winId, t, 56, 1, dep, -1);
+        }
+        WaylandServer.key(act.winId, t, evdev, 1, dep, -1);
+        WaylandServer.key(act.winId, t, evdev, 0, dep, -1);
+        if ((mods & ModifierRailLogic.MOD_ALT) != 0) {
+            dep &= ~ModifierRailLogic.MOD_ALT;
+            WaylandServer.key(act.winId, t, 56, 0, dep, -1);
+        }
+        if ((mods & ModifierRailLogic.MOD_SHIFT) != 0) {
+            dep &= ~ModifierRailLogic.MOD_SHIFT;
+            WaylandServer.key(act.winId, t, 42, 0, dep, -1);
+        }
+        if ((mods & ModifierRailLogic.MOD_CTRL) != 0) {
+            dep &= ~ModifierRailLogic.MOD_CTRL;
+            WaylandServer.key(act.winId, t, 29, 0, dep, -1);
+        }
+        if (savedVirt != 0) WaylandServer.setVirtualModifiers(act.winId, savedVirt);
     }
 
     @SuppressWarnings("deprecation")
@@ -187,6 +234,9 @@ final class WaylandKeyboardController {
         }
         int t = (int) (ev.getEventTime() > 0 ? ev.getEventTime() : SystemClock.uptimeMillis());
         WaylandServer.key(act.winId, t, evdev, action == KeyEvent.ACTION_DOWN ? 1 : 0, dep, lock);
+        if (action == KeyEvent.ACTION_UP && !isModifierEvdev(evdev)) {
+            railLogic.onNonModifierKeyCompleted();
+        }
         return true;
     }
 }

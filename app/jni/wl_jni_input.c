@@ -84,8 +84,17 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             c->ptr_view_y = y;
             c->ptr_view_win_id = win->win_id;
             c->ptr_view_popup_id = popupId;
-        } else if (send_ptr_button(c, timeMs, (uint32_t)arg, kind == 1 ? 1U : 0U)) {
-            send_pointer_frame(c);
+        } else {
+            if (kind == 1) {
+                c->ptr_view_valid = 1;
+                c->ptr_view_x = x;
+                c->ptr_view_y = y;
+                c->ptr_view_win_id = win->win_id;
+                c->ptr_view_popup_id = popupId;
+            }
+            if (send_ptr_button(c, timeMs, (uint32_t)arg, kind == 1 ? 1U : 0U)) {
+                send_pointer_frame(c);
+            }
         }
         flush_or_wake(c);
         return;
@@ -726,6 +735,40 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
     drain_cbs(env);
 }
 
+static uint32_t virt_mod_bit_for_key(uint32_t key) {
+    if (key == 42U) return WL_VIRT_MOD_SHIFT;
+    if (key == 29U) return WL_VIRT_MOD_CTRL;
+    if (key == 56U) return WL_VIRT_MOD_ALT;
+    return 0U;
+}
+
+static int client_has_phys_key(const struct wl_client *c, uint32_t key) {
+    for (int i = 0; i < c->nkeys_down; i++) {
+        if (c->keys_down[i] == key) return 1;
+    }
+    return 0;
+}
+
+static void send_kb_modifiers(struct wl_client *c, uint32_t ser) {
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type != OBJ_KEYBOARD) continue;
+        struct msg_buf mm = {.n = 0};
+        mb_u32(&mm, ser); mb_u32(&mm, c->mods_depressed); mb_u32(&mm, 0);
+        mb_u32(&mm, c->mods_locked); mb_u32(&mm, 0);
+        wl_send_raw(c, i, 4, mm.b, mm.n, -1);
+    }
+}
+
+static void send_kb_key(struct wl_client *c, uint32_t ser, uint32_t timeMs, uint32_t key, uint32_t state) {
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type != OBJ_KEYBOARD) continue;
+        struct msg_buf km = {.n = 0};
+        mb_u32(&km, ser); mb_u32(&km, timeMs);
+        mb_u32(&km, key); mb_u32(&km, state);
+        wl_send_raw(c, i, 3, km.b, km.n, -1);
+    }
+}
+
 JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint winId,
                                                  jint timeMs, jint evdevKey, jint state,
@@ -738,22 +781,18 @@ Java_today_honkai_oronix_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint w
         if (c->in_use && !c->dead) {
             focus_win_keyboard(win);
             uint32_t ser = next_serial();
-            uint32_t new_dep = (uint32_t)modsDepressed;
+            c->phys_mods_depressed = (uint32_t)modsDepressed;
+            uint32_t eff = c->phys_mods_depressed | c->virt_mods_depressed;
             uint32_t new_lock = modsLocked < 0 ? c->mods_locked : (uint32_t)modsLocked;
-            if (c->mods_depressed != new_dep || c->mods_locked != new_lock) {
-                c->mods_depressed = new_dep;
+            if (c->mods_depressed != eff || c->mods_locked != new_lock) {
+                c->mods_depressed = eff;
                 c->mods_locked = new_lock;
-                for (uint32_t i = 1; i < c->objs_hi; i++) {
-                    if (c->objs[i].type != OBJ_KEYBOARD) continue;
-                    struct msg_buf mm = {.n = 0};
-                    mb_u32(&mm, ser); mb_u32(&mm, c->mods_depressed); mb_u32(&mm, 0);
-                    mb_u32(&mm, c->mods_locked); mb_u32(&mm, 0);
-                    wl_send_raw(c, i, 4, mm.b, mm.n, -1);
-                }
+                send_kb_modifiers(c, ser);
             }
             if (evdevKey > 0) {
                 int emit_key = 1;
                 uint32_t key = (uint32_t)evdevKey;
+                uint32_t vbit = virt_mod_bit_for_key(key);
                 if (state) {
                     int found = 0;
                     for (int i = 0; i < c->nkeys_down; i++) {
@@ -762,6 +801,7 @@ Java_today_honkai_oronix_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint w
                     if (!found && c->nkeys_down < (int)(sizeof(c->keys_down) / sizeof(c->keys_down[0]))) {
                         c->keys_down[c->nkeys_down++] = key;
                     }
+                    if (vbit && (c->virt_keys_down & vbit)) emit_key = 0;
                 } else {
                     int idx = -1;
                     for (int i = 0; i < c->nkeys_down; i++) {
@@ -771,19 +811,61 @@ Java_today_honkai_oronix_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint w
                         emit_key = 0; /* Drop orphaned UP (e.g. key held across focus loss) */
                     } else {
                         c->keys_down[idx] = c->keys_down[--c->nkeys_down];
+                        if (vbit && (c->virt_keys_down & vbit)) emit_key = 0;
                     }
                 }
                 if (emit_key) {
-                    for (uint32_t i = 1; i < c->objs_hi; i++) {
-                        if (c->objs[i].type != OBJ_KEYBOARD) continue;
-                        struct msg_buf km = {.n = 0};
-                        mb_u32(&km, ser); mb_u32(&km, (uint32_t)timeMs);
-                        mb_u32(&km, key); mb_u32(&km, state ? 1U : 0U);
-                        wl_send_raw(c, i, 3, km.b, km.n, -1);
-                    }
+                    send_kb_key(c, ser, (uint32_t)timeMs, key, state ? 1U : 0U);
                 }
             }
             flush_or_wake(c);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(JNIEnv *env, jclass cls,
+                                                                 jint winId, jint virtMask) {
+    (void)cls;
+    static const struct { uint32_t bit; uint32_t key; } virt_map[3] = {
+        { WL_VIRT_MOD_CTRL,  29U },
+        { WL_VIRT_MOD_SHIFT, 42U },
+        { WL_VIRT_MOD_ALT,   56U },
+    };
+    uint32_t new_virt = (uint32_t)virtMask & WL_VIRT_MOD_MASK;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
+            if (!win->focused) {
+                if (new_virt == 0U && c->focused_kb_surf == 0U) {
+                    c->virt_mods_depressed = 0U;
+                    c->virt_keys_down = 0U;
+                }
+            } else {
+                focus_win_keyboard(win);
+                uint32_t tms = now_ms();
+                for (int m = 0; m < 3; m++) {
+                    int old_down = client_has_phys_key(c, virt_map[m].key)
+                                   || ((c->virt_keys_down & virt_map[m].bit) != 0U);
+                    int new_down = client_has_phys_key(c, virt_map[m].key)
+                                   || ((new_virt & virt_map[m].bit) != 0U);
+                    if (old_down != new_down) {
+                        send_kb_key(c, next_serial(), tms, virt_map[m].key, new_down ? 1U : 0U);
+                    }
+                }
+                c->virt_mods_depressed = new_virt;
+                c->virt_keys_down = new_virt;
+                uint32_t eff = c->phys_mods_depressed | c->virt_mods_depressed;
+                if (eff != c->mods_depressed) {
+                    c->mods_depressed = eff;
+                    send_kb_modifiers(c, next_serial());
+                }
+                flush_or_wake(c);
+            }
         }
     }
     pthread_mutex_unlock(&g_lock);

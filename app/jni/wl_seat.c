@@ -59,6 +59,8 @@ static void send_ti_leave(struct wl_client *c, uint32_t surf_id) {
 /* --- Keyboard focus & modifiers --- */
 
 static void send_keyboard_enter(struct wl_client *c, uint32_t surf_id) {
+    uint32_t eff = c->phys_mods_depressed | c->virt_mods_depressed;
+    c->mods_depressed = eff;
     uint32_t ser = next_serial();
     for (uint32_t i = 1; i < c->objs_hi; i++) {
         if (c->objs[i].type != OBJ_KEYBOARD) continue;
@@ -69,7 +71,7 @@ static void send_keyboard_enter(struct wl_client *c, uint32_t surf_id) {
         wl_send_raw(c, i, 1, m.b, m.n, -1); /* wl_keyboard.enter */
         struct msg_buf mm = {.n = 0};
         mb_u32(&mm, ser);
-        mb_u32(&mm, c->mods_depressed); mb_u32(&mm, 0);
+        mb_u32(&mm, eff); mb_u32(&mm, 0);
         mb_u32(&mm, c->mods_locked); mb_u32(&mm, 0);
         wl_send_raw(c, i, 4, mm.b, mm.n, -1); /* wl_keyboard.modifiers */
     }
@@ -79,7 +81,7 @@ static void send_keyboard_enter(struct wl_client *c, uint32_t surf_id) {
 
 void send_keyboard_leave(struct wl_client *c, uint32_t surf_id) {
     send_ti_leave(c, surf_id);
-    if (!c->dead && c->mods_depressed != 0) {
+    if (!c->dead && (c->mods_depressed | c->phys_mods_depressed | c->virt_mods_depressed) != 0U) {
         /* Clear depressed modifiers via wl_keyboard.modifiers rather than synthetic Alt/Ctrl key UP
          * so Alt+Tab focus loss never triggers client menu bars. */
         uint32_t mser = next_serial();
@@ -95,6 +97,9 @@ void send_keyboard_leave(struct wl_client *c, uint32_t surf_id) {
         }
     }
     c->mods_depressed = 0;
+    c->phys_mods_depressed = 0;
+    c->virt_mods_depressed = 0;
+    c->virt_keys_down = 0;
     c->nkeys_down = 0;
     if (!c->dead) {
         uint32_t ser = next_serial();

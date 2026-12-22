@@ -1,0 +1,324 @@
+package today.honkai.oronix;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public final class ModifierRailLogicTest {
+    private static int passed = 0;
+
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAIL: " + msg);
+        passed++;
+    }
+
+    private static final class RecordingListener implements ModifierRailLogic.Listener {
+        final List<Integer> modMasks = new ArrayList<>();
+        final List<String> events = new ArrayList<>();
+        int visualChanges = 0;
+
+        void clear() {
+            modMasks.clear();
+            events.clear();
+            visualChanges = 0;
+        }
+
+        @Override public void onVirtualModifiersChanged(int mask) {
+            modMasks.add(mask);
+            events.add("MOD:" + mask);
+        }
+        @Override public void onEscRequested() { events.add("ESC"); }
+        @Override public void onUndoRequested() { events.add("UNDO"); }
+        @Override public void onRedoRequested() { events.add("REDO"); }
+        @Override public void onUnlockRequested() { events.add("UNLOCK"); }
+        @Override public void onHapticLock() { events.add("HAPTIC"); }
+        @Override public void onVisualStateChanged() { visualChanges++; }
+    }
+
+    private static void testDefaultsAndEnableDisable() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        check(!r.isEnabled(), "default enabled is false");
+        check(!r.isUserExpanded(), "default userExpanded is false");
+        check(!r.isExpanded(), "default expanded is false");
+        check(!r.isDockRight(), "default dockRight is false (left edge)");
+        check(Math.abs(r.getYFraction() - 0.5f) < 1e-6f, "default yFraction is 0.5f");
+        check(!r.isPointerCaptured(), "default pointerCaptured is false");
+        check(r.getActiveVirtualModMask() == 0, "default mod mask is 0");
+        check(!r.isMmbActive(), "default mmb is off");
+
+        r.setEnabled(true);
+        check(r.isEnabled() && !r.isExpanded(), "enabled starts collapsed");
+        r.toggleExpanded();
+        check(r.isExpanded() && r.isUserExpanded(), "toggleExpanded opens rail");
+
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 100);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 150);
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_CTRL, "ctrl armed");
+
+        l.clear();
+        r.setEnabled(false);
+        check(!r.isEnabled() && !r.isExpanded(), "disabled collapses rail");
+        check(r.getActiveVirtualModMask() == 0, "disabling clears virtual mods");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == 0, "disabling emits mod mask 0");
+    }
+
+    private static void testTapOneshotDoubleTapAndLongPressLock() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+
+        /* Tap OFF -> HOLDING (0ms latency) -> ONESHOT */
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 1000);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_HOLDING, "immediate HOLDING on down");
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_CTRL, "0ms mod mask active on down");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == ModifierRailLogic.MOD_CTRL, "emitted MOD_CTRL");
+
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 1060);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_ONESHOT, "tap promotes to ONESHOT");
+        check(l.modMasks.size() == 1, "no redundant mod emit on HOLDING->ONESHOT");
+
+        /* Double-tap within window -> LOCKED + haptic */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 1200);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 1250);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_LOCKED, "double tap locks slot");
+        check(l.events.contains("HAPTIC"), "double tap triggers haptic");
+        check(l.modMasks.isEmpty(), "double tap keeps wire mod active without glitch");
+
+        /* Tap LOCKED -> OFF */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 1600);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 1640);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF, "tap locked turns OFF");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == 0, "unlocking emits 0");
+
+        /* Slow second tap on ONESHOT cancels to OFF */
+        r.onSlotDown(ModifierRailLogic.SLOT_ALT, 2000);
+        r.onSlotUp(ModifierRailLogic.SLOT_ALT, 2040);
+        check(r.getSlotState(ModifierRailLogic.SLOT_ALT) == ModifierRailLogic.STATE_ONESHOT, "alt oneshot");
+        r.onSlotDown(ModifierRailLogic.SLOT_ALT, 3000);
+        r.onSlotUp(ModifierRailLogic.SLOT_ALT, 3050);
+        check(r.getSlotState(ModifierRailLogic.SLOT_ALT) == ModifierRailLogic.STATE_OFF, "slow second tap cancels ONESHOT");
+
+        /* Long press 450ms -> LOCKED + haptic, stays LOCKED on up */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 4000);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_SHIFT);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_LOCKED, "long press locks");
+        check(l.events.contains("HAPTIC"), "long press triggers haptic");
+        r.onSlotUp(ModifierRailLogic.SLOT_SHIFT, 4600);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_LOCKED, "long-pressed stays LOCKED on up");
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_SHIFT, "shift remains depressed");
+    }
+
+    private static void testHoldChordAndSlowChordDemotion() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+
+        /* Normal hold + canvas action -> OFF on release (never leaks to ONESHOT) */
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 100);
+        r.onCanvasActionStarted();
+        r.onCanvasActionEnded();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_HOLDING, "still holding while thumb down");
+        r.onSlotUp(ModifierRailLogic.SLOT_SHIFT, 300);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_OFF, "acted hold releases to OFF, not ONESHOT");
+        check(r.getActiveVirtualModMask() == 0, "mask cleared");
+
+        /* Slow-chord protection: hold >= 450ms -> LOCKED, then canvas action starts BEFORE thumb lifts -> demotes to HOLDING -> OFF on up */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 1000);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_SHIFT);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_LOCKED, "temporarily locked at 450ms");
+        l.clear();
+        r.onCanvasActionStarted();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_HOLDING, "slow-chord demotes back to HOLDING");
+        check(l.modMasks.isEmpty(), "demotion does not drop wire mod");
+        check(l.visualChanges > 0, "demotion updates visuals");
+        r.onCanvasActionEnded();
+        r.onSlotUp(ModifierRailLogic.SLOT_SHIFT, 1800);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_OFF, "slow-chord releases to OFF on thumb up");
+        check(r.getActiveVirtualModMask() == 0, "mask cleared after slow-chord");
+
+        /* Long press suppressed when canvas action already active */
+        r.onCanvasActionStarted();
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 2000);
+        l.clear();
+        r.onSlotLongPress(ModifierRailLogic.SLOT_CTRL);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_HOLDING, "no lock while canvas action active");
+        check(!l.events.contains("HAPTIC"), "no haptic when long press ignored");
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 2500);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF, "ctrl off");
+        r.onCanvasActionEnded();
+    }
+
+    private static void testComboNonConsumptionAndCanvasCancel() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+
+        /* Tap Shift then tap MMB -> both remain ONESHOT (rail taps never consume each other) */
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 100);
+        r.onSlotUp(ModifierRailLogic.SLOT_SHIFT, 130);
+        r.onSlotDown(ModifierRailLogic.SLOT_MMB, 200);
+        r.onSlotUp(ModifierRailLogic.SLOT_MMB, 230);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_ONESHOT, "Shift stays ONESHOT");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_ONESHOT, "MMB is ONESHOT");
+        check(r.isMmbActive() && r.getActiveVirtualModMask() == ModifierRailLogic.MOD_SHIFT, "Shift+MMB both active");
+
+        /* Palm cancel on canvas does NOT consume ONESHOT slots */
+        r.onCanvasActionStarted();
+        r.onCanvasActionCancelled();
+        check(r.getActiveCanvasActions() == 0, "canvas actions back to 0");
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_ONESHOT, "palm cancel preserves Shift ONESHOT");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_ONESHOT, "palm cancel preserves MMB ONESHOT");
+
+        /* Non-modifier key consumes Shift ONESHOT, does NOT consume MMB ONESHOT */
+        r.onNonModifierKeyCompleted();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_OFF, "key consumes Shift ONESHOT");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_ONESHOT, "key does NOT consume MMB");
+
+        /* Arm Shift again, complete real canvas action -> consumes both Shift and MMB, leaves LOCKED Ctrl intact */
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 400);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_CTRL);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 900);
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 1000);
+        r.onSlotUp(ModifierRailLogic.SLOT_SHIFT, 1030);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_LOCKED, "Ctrl locked");
+
+        r.onCanvasActionStarted();
+        r.onCanvasActionEnded();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_OFF, "canvas end consumes Shift");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_OFF, "canvas end consumes MMB");
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_LOCKED, "canvas end preserves LOCKED Ctrl");
+    }
+
+    private static void testStylusNearCancelPromotion() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+
+        /* Separate InputDevice stylus cancels held rail button -> promote to ONESHOT */
+        r.onSlotDown(ModifierRailLogic.SLOT_ALT, 100);
+        check(r.getSlotState(ModifierRailLogic.SLOT_ALT) == ModifierRailLogic.STATE_HOLDING, "Alt holding");
+        l.clear();
+        r.onSlotCancel(ModifierRailLogic.SLOT_ALT, 180, true);
+        check(r.getSlotState(ModifierRailLogic.SLOT_ALT) == ModifierRailLogic.STATE_ONESHOT, "stylusNear cancel promotes HOLDING to ONESHOT");
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_ALT, "Alt stays active on wire");
+        check(l.modMasks.isEmpty(), "no wire drop during promotion");
+
+        /* Normal stylus stroke then consumes the promoted ONESHOT */
+        r.onCanvasActionStarted();
+        r.onCanvasActionEnded();
+        check(r.getSlotState(ModifierRailLogic.SLOT_ALT) == ModifierRailLogic.STATE_OFF, "stylus stroke consumes promoted ONESHOT");
+
+        /* Non-stylus cancel restores previous state */
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 300);
+        r.onSlotCancel(ModifierRailLogic.SLOT_SHIFT, 340, false);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_OFF, "non-stylus cancel restores OFF");
+
+        /* Non-stylus cancel on already-ONESHOT restores ONESHOT */
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 400);
+        r.onSlotUp(ModifierRailLogic.SLOT_SHIFT, 420);
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 900);
+        r.onSlotCancel(ModifierRailLogic.SLOT_SHIFT, 920, false);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_ONESHOT, "cancel restores prev ONESHOT");
+
+        /* Cancel after actedDuringHold clears to OFF even if stylusNear */
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 1000);
+        r.onCanvasActionStarted();
+        r.onSlotCancel(ModifierRailLogic.SLOT_CTRL, 1100, true);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF, "acted hold cancel goes to OFF");
+        r.onCanvasActionEnded();
+    }
+
+    private static void testInstantKeysAndUndoRedo() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+
+        /* Esc tap consumes ONESHOT keyboard mods but keeps LOCKED and MMB */
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 100);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 120);
+        r.onSlotDown(ModifierRailLogic.SLOT_MMB, 140);
+        r.onSlotUp(ModifierRailLogic.SLOT_MMB, 160);
+        l.clear();
+        r.onEscTap();
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF, "Esc consumes ONESHOT Ctrl");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_ONESHOT, "Esc preserves MMB");
+        check(l.events.contains("ESC"), "Esc callback fired");
+
+        /* Undo tap fires UNDO */
+        l.clear();
+        r.onUndoDown();
+        r.onUndoUp();
+        check(l.events.size() == 1 && "UNDO".equals(l.events.get(0)), "short tap fires UNDO");
+
+        /* Undo long-press fires REDO and suppresses UNDO on release */
+        l.clear();
+        r.onUndoDown();
+        r.onUndoLongPress();
+        check(l.events.contains("REDO") && l.events.contains("HAPTIC"), "long press fires REDO + haptic");
+        l.clear();
+        r.onUndoUp();
+        check(l.events.isEmpty(), "release after long press does NOT fire UNDO");
+
+        /* Undo cancel suppresses UNDO */
+        l.clear();
+        r.onUndoDown();
+        r.onUndoCancel();
+        r.onUndoUp();
+        check(l.events.isEmpty(), "cancelled undo emits nothing");
+
+        /* Unlock tap */
+        l.clear();
+        r.onUnlockTap();
+        check(l.events.size() == 1 && "UNLOCK".equals(l.events.get(0)), "unlock tap fires UNLOCK");
+    }
+
+    private static void testSilentVsActiveResetAndPointerCapture() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+        r.setUserExpanded(true);
+        check(r.isExpanded(), "expanded before capture");
+
+        /* Pointer capture auto-collapses while preserving userExpanded */
+        r.setPointerCaptured(true);
+        check(!r.isExpanded() && r.isUserExpanded() && r.isPointerCaptured(), "pointer capture collapses rail");
+        r.setPointerCaptured(false);
+        check(r.isExpanded(), "releasing pointer capture restores expanded rail");
+
+        /* Silent reset (focus loss): clears local state with ZERO virtual mod callbacks */
+        r.onSlotDown(ModifierRailLogic.SLOT_ALT, 100);
+        r.onSlotUp(ModifierRailLogic.SLOT_ALT, 130);
+        r.onSlotDown(ModifierRailLogic.SLOT_MMB, 140);
+        r.onSlotUp(ModifierRailLogic.SLOT_MMB, 160);
+        l.clear();
+        r.resetAll(false);
+        check(r.getActiveVirtualModMask() == 0 && !r.isMmbActive(), "silent reset clears all slots");
+        check(l.modMasks.isEmpty(), "silent reset emits ZERO mod callbacks");
+
+        /* Active reset (surface destroyed / disabled): emits 0 if non-zero, no-op if already 0 */
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 200);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 230);
+        l.clear();
+        r.resetAll(true);
+        check(r.getActiveVirtualModMask() == 0, "active reset clears ctrl");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == 0, "active reset emits 0");
+        l.clear();
+        r.resetAll(true);
+        check(l.modMasks.isEmpty(), "active reset when already 0 emits nothing");
+    }
+
+    public static void main(String[] args) {
+        testDefaultsAndEnableDisable();
+        testTapOneshotDoubleTapAndLongPressLock();
+        testHoldChordAndSlowChordDemotion();
+        testComboNonConsumptionAndCanvasCancel();
+        testStylusNearCancelPromotion();
+        testInstantKeysAndUndoRedo();
+        testSilentVsActiveResetAndPointerCapture();
+        System.out.println("ModifierRailLogicTest: " + passed + " checks passed");
+    }
+}

@@ -22,6 +22,7 @@ import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -37,6 +38,7 @@ public final class SettingsSectionActivity extends Activity {
     static final String SECTION_CUTOUT = "cutout";
     static final String SECTION_IME_MODE = "ime_mode";
     static final String SECTION_BACK_MODE = "back_mode";
+    static final String SECTION_INPUT_CONTROLS = "input_controls";
     static final String SECTION_NETWORK = "network";
     static final String SECTION_LANG = "lang";
     static final String SECTION_BINDS = "binds";
@@ -218,6 +220,7 @@ public final class SettingsSectionActivity extends Activity {
             case SECTION_CUTOUT: renderCutout(); break;
             case SECTION_IME_MODE: renderImeMode(); break;
             case SECTION_BACK_MODE: renderBackMode(); break;
+            case SECTION_INPUT_CONTROLS: renderInputControls(); break;
             case SECTION_NETWORK: renderNetwork(); break;
             case SECTION_LANG: renderLang(); break;
             case SECTION_BINDS: renderBinds(); break;
@@ -453,6 +456,64 @@ public final class SettingsSectionActivity extends Activity {
         }
         page.col.addView(card, UiKit.lpMatchWrap(this, 6, 0));
         page.col.addView(footerNote(I18n.t(S.setsec_back_footer)));
+    }
+
+    /* ======================== 4b. INPUT CONTROLS ======================== */
+
+    private void renderInputControls() {
+        page.setTitle(I18n.t(S.main_set_input_controls));
+        page.setSubtitle(I18n.t(S.setsec_input_sub));
+
+        boolean railEnabled = Distro.isModRailEnabled(this);
+        boolean dockRight = Distro.isModRailRight(this);
+        boolean mmb3Enabled = Distro.isThreeFingerMmbEnabled(this);
+
+        LinearLayout railCard = UiKit.groupedCard(this, p);
+        Switch railSw = new Switch(this);
+        railSw.setChecked(railEnabled);
+        railSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setModRailEnabled(this, on);
+            WaylandServer.refreshDisplaySettings();
+            render();
+        });
+        railCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_input_rail_title),
+            I18n.t(S.setsec_input_rail_sub), railSw, v -> railSw.toggle()));
+        page.col.addView(railCard, UiKit.lpMatchWrap(this, 6, 0));
+
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_rail_edge_sec)));
+        LinearLayout edgeCard = UiKit.groupedCard(this, p);
+        edgeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_input_rail_edge_left),
+            I18n.t(S.setsec_input_rail_edge_left_sub), !dockRight, () -> {
+                if (dockRight) {
+                    Distro.setModRailRight(this, false);
+                    WaylandServer.refreshDisplaySettings();
+                    render();
+                }
+            }));
+        edgeCard.addView(UiKit.hairline(this, p, 18));
+        edgeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_input_rail_edge_right),
+            I18n.t(S.setsec_input_rail_edge_right_sub), dockRight, () -> {
+                if (!dockRight) {
+                    Distro.setModRailRight(this, true);
+                    WaylandServer.refreshDisplaySettings();
+                    render();
+                }
+            }));
+        page.col.addView(edgeCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_gesture_sec)));
+        LinearLayout gestCard = UiKit.groupedCard(this, p);
+        Switch mmb3Sw = new Switch(this);
+        mmb3Sw.setChecked(mmb3Enabled);
+        mmb3Sw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setThreeFingerMmbEnabled(this, on);
+            WaylandServer.refreshDisplaySettings();
+        });
+        gestCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_input_three_finger_title),
+            I18n.t(S.setsec_input_three_finger_sub), mmb3Sw, v -> mmb3Sw.toggle()));
+        page.col.addView(gestCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(footerNote(I18n.t(S.setsec_input_footer)));
     }
 
     /* ======================== 5. NETWORK & PROXY ======================== */

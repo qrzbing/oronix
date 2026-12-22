@@ -459,6 +459,12 @@ final class WaylandServer {
         nativeKey(winId, timeMs, evdevKey, state, modsDepressed, modsLocked);
     }
 
+    static void setVirtualModifiers(int winId, int virtMask) {
+        if (!started || winId <= 0) return;
+        if (virtMask != 0) WaylandWindowRegistry.markInteracted(winId);
+        nativeSetVirtualModifiers(winId, virtMask);
+    }
+
     static void attachPopupSurface(int popupId, Surface surface, int w, int h) {
         nativeAttachPopupSurface(popupId, surface, w, h);
     }
@@ -615,6 +621,7 @@ final class WaylandServer {
                                             float x, float y, float pressure, float distance,
                                             float tiltXDeg, float tiltYDeg, int buttons);
     private static native void nativeKey(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked);
+    private static native void nativeSetVirtualModifiers(int winId, int virtMask);
     private static native void nativeSetHostClipboard(byte[] utf8);
     private static native void nativeImeUpdate(int winId, int delBefore, int delAfter,
                                                byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor);

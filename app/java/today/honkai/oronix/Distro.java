@@ -234,6 +234,39 @@ final class Distro {
         prefs(ctx).edit().putBoolean(KEY_STORAGE_HINT_DISMISSED, v).apply();
     }
 
+    /* MODIFIER RAIL & MMB */
+    static final String KEY_MOD_RAIL_ENABLED = "wayland_mod_rail_enabled";
+    static final String KEY_MOD_RAIL_RIGHT = "wayland_mod_rail_right";
+    static final String KEY_MOD_RAIL_Y = "wayland_mod_rail_y";
+    static final String KEY_THREE_FINGER_MMB = "wayland_three_finger_mmb";
+
+    static boolean isModRailEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_MOD_RAIL_ENABLED, false);
+    }
+    static void setModRailEnabled(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_MOD_RAIL_ENABLED, v).apply();
+    }
+    static boolean isModRailRight(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_MOD_RAIL_RIGHT, false);
+    }
+    static void setModRailRight(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_MOD_RAIL_RIGHT, v).apply();
+    }
+    static float getModRailY(Context ctx) {
+        float y = prefs(ctx).getFloat(KEY_MOD_RAIL_Y, 0.5f);
+        return Float.isFinite(y) ? Math.max(0f, Math.min(1f, y)) : 0.5f;
+    }
+    static void setModRailY(Context ctx, float y) {
+        float clamped = Float.isFinite(y) ? Math.max(0f, Math.min(1f, y)) : 0.5f;
+        prefs(ctx).edit().putFloat(KEY_MOD_RAIL_Y, clamped).apply();
+    }
+    static boolean isThreeFingerMmbEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_THREE_FINGER_MMB, false);
+    }
+    static void setThreeFingerMmbEnabled(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_THREE_FINGER_MMB, v).apply();
+    }
+
     static boolean hasAllFilesAccess(Context ctx) {
         if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
         return ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED

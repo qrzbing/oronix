@@ -1,11 +1,17 @@
 package today.honkai.oronix;
 
+import android.os.SystemClock;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.Toast;
 
 /**
- * Coordinates pointer/touch/stylus and keyboard input controllers for WaylandActivity
- * and its popups while preserving the single-entry-point API for callers.
+ * Coordinates pointer/touch/stylus, keyboard, and optional floating modifier rail controllers
+ * for WaylandActivity and its popups while preserving a single-entry-point API for callers.
  */
 final class WaylandInputController {
     static final int EVDEV_ESC = WaylandKeyboardController.EVDEV_ESC;
@@ -13,17 +19,103 @@ final class WaylandInputController {
     static final int EVDEV_FORWARD = WaylandKeyboardController.EVDEV_FORWARD;
 
     final WaylandActivity act;
+    final ModifierRailLogic railLogic;
     final WaylandPointerController pointer;
     final WaylandKeyboardController keyboard;
+    private WaylandModifierRailView railView;
+    private int lastImeLiftPx = 0;
+
+    private final ModifierRailLogic.Listener railListener = new ModifierRailLogic.Listener() {
+        @Override
+        public void onVirtualModifiersChanged(int mask) {
+            if (act.winId > 0) WaylandServer.setVirtualModifiers(act.winId, mask);
+        }
+
+        @Override
+        public void onEscRequested() {
+            keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_ESC, 0);
+        }
+
+        @Override
+        public void onUndoRequested() {
+            keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_Z, ModifierRailLogic.MOD_CTRL);
+        }
+
+        @Override
+        public void onRedoRequested() {
+            keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_Z,
+                ModifierRailLogic.MOD_CTRL | ModifierRailLogic.MOD_SHIFT);
+        }
+
+        @Override
+        public void onUnlockRequested() {
+            pointer.escapePointerConstraint(SystemClock.uptimeMillis());
+            Toast.makeText(act, I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
+        }
+
+        @Override
+        public void onHapticLock() {
+            if (railView != null) railView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            else if (act.sv != null) act.sv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+
+        @Override
+        public void onVisualStateChanged() {
+            if (railView != null) railView.syncFromLogic();
+        }
+    };
 
     WaylandInputController(WaylandActivity act) {
         this.act = act;
-        this.pointer = new WaylandPointerController(act);
-        this.keyboard = new WaylandKeyboardController(act, this.pointer);
+        this.railLogic = new ModifierRailLogic(railListener);
+        this.pointer = new WaylandPointerController(act, this.railLogic);
+        this.keyboard = new WaylandKeyboardController(act, this.pointer, this.railLogic);
     }
 
     void initViewConfiguration(int touchSlopSq, int doubleTapSlopSq, long longPressTimeoutMs, long doubleTapTimeoutMs) {
         pointer.initViewConfiguration(touchSlopSq, doubleTapSlopSq, longPressTimeoutMs, doubleTapTimeoutMs);
+    }
+
+    void attachModifierRail(FrameLayout root) {
+        syncModifierRailSettings();
+    }
+
+    void syncModifierRailSettings() {
+        boolean enabled = Distro.isModRailEnabled(act);
+        if (!enabled) {
+            if (railView != null) {
+                railView.cleanup();
+                if (act.root != null) act.root.removeView(railView);
+                railView = null;
+                act.viewport.setRailGestureExclusionRect(null);
+            }
+            railLogic.setEnabled(false);
+            return;
+        }
+        railLogic.setDockRight(Distro.isModRailRight(act));
+        railLogic.setYFraction(Distro.getModRailY(act));
+        railLogic.setEnabled(true);
+        railLogic.setPointerCaptured(pointer.isPointerCaptureRailCollapsed());
+        if (railView == null && act.root != null) {
+            railView = new WaylandModifierRailView(act, railLogic, pointer::isStylusNear);
+            railView.setImeLiftPx(lastImeLiftPx);
+            act.root.addView(railView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START));
+        }
+        if (railView != null) {
+            railView.syncFromLogic();
+            railView.clampAndPosition(false);
+        }
+    }
+
+    void clampModifierRail() {
+        if (railView != null) railView.clampAndPosition(false);
+    }
+
+    void onViewportInsetsChanged(int imeLiftPx) {
+        lastImeLiftPx = Math.max(0, imeLiftPx);
+        if (railView != null) railView.setImeLiftPx(lastImeLiftPx);
     }
 
     void registerPencilClickReceiver() {
@@ -40,21 +132,33 @@ final class WaylandInputController {
 
     void onPause() {
         keyboard.resetEscapeState();
+        if (railView != null) railView.cancelPendingTimers();
+        /* Silent reset: let nativeSetFocus(false) -> send_keyboard_leave clear Virtual Alt without menu popups. */
+        railLogic.resetAll(false);
         pointer.onPause();
     }
 
     void onWindowFocusLost() {
         keyboard.resetEscapeState();
+        if (railView != null) railView.cancelPendingTimers();
+        railLogic.resetAll(false);
         pointer.onWindowFocusLost();
     }
 
     void onDestroy() {
         keyboard.resetEscapeState();
+        if (railView != null) {
+            railView.cleanup();
+            railView = null;
+        }
+        railLogic.resetAll(false);
         pointer.onDestroy();
     }
 
     void onSurfaceDestroyed() {
         keyboard.resetEscapeState();
+        if (railView != null) railView.cancelPendingTimers();
+        railLogic.resetAll(true);
         pointer.onSurfaceDestroyed();
     }
 
@@ -104,6 +208,10 @@ final class WaylandInputController {
 
     void sendSyntheticKey(int evdev, boolean shift) {
         keyboard.sendSyntheticKey(evdev, shift);
+    }
+
+    void sendIsolatedChord(int evdev, int chordMods) {
+        keyboard.sendIsolatedChord(evdev, chordMods);
     }
 
     boolean dispatchKeyEvent(KeyEvent ev) {
