@@ -13,6 +13,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -98,28 +99,6 @@ final class TemplateApplyHelper {
 
     /* ======================== STEP 1: TRUST CONFIRMATION ======================== */
 
-    private static List<String> collectExecutableOverrides(TemplateLogic.TemplateSpec template) {
-        List<String> lines = new ArrayList<>();
-        if (template == null) return lines;
-        for (Map.Entry<String, TemplateLogic.TemplateAppOverride> e : template.appOverrides.entrySet()) {
-            TemplateLogic.TemplateAppOverride ov = e.getValue();
-            if (ov == null) continue;
-            boolean hasArgs = ov.extraArgs != null && !ov.extraArgs.trim().isEmpty();
-            boolean hasEnv = ov.extraEnv != null && !ov.extraEnv.trim().isEmpty();
-            if (!hasArgs && !hasEnv) continue;
-            StringBuilder sb = new StringBuilder(e.getKey());
-            if (hasArgs) sb.append("\n  extraArgs: ").append(ov.extraArgs.trim());
-            if (hasEnv) sb.append("\n  extraEnv: ").append(ov.extraEnv.trim().replace("\n", "; "));
-            lines.add(sb.toString());
-        }
-        for (TemplateLogic.TemplateCustomApp ca : template.customApps) {
-            if (ca == null || !ca.isValid()) continue;
-            lines.add(ca.name + " (" + ca.key + ")\n  exec: " + ca.exec
-                + (ca.workDir != null && !ca.workDir.isEmpty() ? ("\n  workDir: " + ca.workDir) : ""));
-        }
-        return lines;
-    }
-
     private static void stepTrustSourcesAndCaches(Activity act, UiKit.Palette p, Instance inst,
                                                   TemplateLogic.TemplateSpec template, boolean isNewInstance,
                                                   Consumer<Boolean> done) {
@@ -159,7 +138,10 @@ final class TemplateApplyHelper {
             pendingSources.add(ts);
         }
 
-        List<String> execLines = collectExecutableOverrides(template);
+        boolean trustedBuiltin = template.builtin && TemplateLogic.isBuiltinId(template.id);
+        List<String> execLines = trustedBuiltin
+            ? Collections.emptyList()
+            : TemplateLogic.collectExecutableOverrides(template);
         if (pendingCaches.isEmpty() && pendingSources.isEmpty() && execLines.isEmpty()) {
             stepAfterTrust(act, p, inst, template, sourceIdMap, isNewInstance, done);
             return;
