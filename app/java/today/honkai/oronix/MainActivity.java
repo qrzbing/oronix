@@ -58,6 +58,10 @@ public final class MainActivity extends Activity {
     private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = () -> {
         if (!isFinishing() && !isDestroyed()) renderCurrentTab();
     };
+    private boolean resumed = false;
+    private final AudioOutputController.AudioOutputListener audioOutputListener = () -> {
+        if (resumed && !isFinishing() && !isDestroyed() && activeTab == 1) renderCurrentTab();
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -207,12 +211,14 @@ public final class MainActivity extends Activity {
             recreate();
             return;
         }
+        resumed = true;
         WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
         ReliabilityMonitor.addIncidentListener(incidentListener);
         ExternalDisplayController.getInstance().ensureMonitoring(this);
         ExternalDisplayController.getInstance().addListener(extDisplayListener);
+        AudioOutputController.getInstance().addListener(this, audioOutputListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
             if (Distro.hasAllFilesAccess(this)) {
@@ -235,20 +241,24 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        resumed = false;
         WaylandServer.setForeground(this, false);
         LinuxService.removeStateListener(stateListener);
         WaylandServer.removeWindowListener(winListener);
         ReliabilityMonitor.removeIncidentListener(incidentListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
+        AudioOutputController.getInstance().removeListener(audioOutputListener);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        resumed = false;
         LinuxService.removeStateListener(stateListener);
         WaylandServer.removeWindowListener(winListener);
         ReliabilityMonitor.removeIncidentListener(incidentListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
+        AudioOutputController.getInstance().removeListener(audioOutputListener);
         super.onDestroy();
     }
 
@@ -723,6 +733,11 @@ public final class MainActivity extends Activity {
             I18n.t(S.main_set_ext_display_sub),
             valueChevron(extDisplaySummary()),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY))));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_audio_output),
+            I18n.t(S.main_set_audio_output_sub),
+            valueChevron(AudioOutputController.getInstance().currentSummaryLabel(this)),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_AUDIO_OUTPUT))));
         col.addView(appCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 2. Instance Defaults */

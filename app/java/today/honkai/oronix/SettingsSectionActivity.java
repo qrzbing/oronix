@@ -13,6 +13,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -40,6 +42,7 @@ public final class SettingsSectionActivity extends Activity {
     static final String SECTION_BACK_MODE = "back_mode";
     static final String SECTION_INPUT_CONTROLS = "input_controls";
     static final String SECTION_EXT_DISPLAY = "ext_display";
+    static final String SECTION_AUDIO_OUTPUT = "audio_output";
     static final String SECTION_NETWORK = "network";
     static final String SECTION_LANG = "lang";
     static final String SECTION_BINDS = "binds";
@@ -56,6 +59,7 @@ public final class SettingsSectionActivity extends Activity {
     private static final String URL_ALIPAY_QR = "https://qr.alipay.com/fkx18110zkzbgh6rypcmw45";
 
     private static final int REQ_STORAGE = 310;
+    private static final long AUDIO_POLL_INTERVAL_MS = 1500L;
 
     static volatile long lastSharedNixSizeBytes = -1L;
 
@@ -107,8 +111,28 @@ public final class SettingsSectionActivity extends Activity {
     private boolean lastStorageGranted;
     private boolean calculatingNix;
     private UiKit.ProgressDialog activeProgress;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private boolean audioPollActive;
+    private final Runnable audioPollTick = new Runnable() {
+        @Override public void run() {
+            if (!audioPollActive || isFinishing() || isDestroyed() || !SECTION_AUDIO_OUTPUT.equals(section)) {
+                audioPollActive = false;
+                return;
+            }
+            AudioOutputController.getInstance().refreshNow(SettingsSectionActivity.this);
+            if (audioPollActive && !isFinishing() && !isDestroyed()) {
+                uiHandler.postDelayed(this, AUDIO_POLL_INTERVAL_MS);
+            }
+        }
+    };
     private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = () -> {
         if (!isFinishing() && !isDestroyed() && SECTION_EXT_DISPLAY.equals(section)) render();
+    };
+    private final AudioOutputController.AudioOutputListener audioOutputListener = () -> {
+        if (!isFinishing() && !isDestroyed()
+                && (SECTION_AUDIO_OUTPUT.equals(section) || SECTION_EXT_DISPLAY.equals(section))) {
+            render();
+        }
     };
 
     @Override
@@ -129,6 +153,9 @@ public final class SettingsSectionActivity extends Activity {
 
         initDrafts();
         lastStorageGranted = Distro.hasAllFilesAccess(this);
+        if (SECTION_AUDIO_OUTPUT.equals(section)) {
+            AudioOutputController.getInstance().refreshNow(this);
+        }
 
         page = UiKit.subPageScaffold(this, p, "", "", false);
         render();
@@ -184,6 +211,12 @@ public final class SettingsSectionActivity extends Activity {
         } else if (SECTION_EXT_DISPLAY.equals(section)) {
             ExternalDisplayController.getInstance().ensureMonitoring(this);
             ExternalDisplayController.getInstance().addListener(extDisplayListener);
+            AudioOutputController.getInstance().addListener(this, audioOutputListener);
+            render();
+        } else if (SECTION_AUDIO_OUTPUT.equals(section)) {
+            AudioOutputController.getInstance().addListener(this, audioOutputListener);
+            AudioOutputController.getInstance().refreshNow(this);
+            startAudioPoll();
             render();
         } else if (SECTION_CUTOUT.equals(section)) {
             page.root.post(this::refreshCutoutHint);
@@ -192,6 +225,8 @@ public final class SettingsSectionActivity extends Activity {
 
     @Override
     protected void onPause() {
+        stopAudioPoll();
+        AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         WaylandServer.setForeground(this, false);
         super.onPause();
@@ -199,10 +234,24 @@ public final class SettingsSectionActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopAudioPoll();
+        AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         if (activeProgress != null && activeProgress.isShowing()) activeProgress.dismiss();
         activeProgress = null;
         super.onDestroy();
+    }
+
+    private void startAudioPoll() {
+        if (audioPollActive || !SECTION_AUDIO_OUTPUT.equals(section)) return;
+        audioPollActive = true;
+        uiHandler.removeCallbacks(audioPollTick);
+        uiHandler.postDelayed(audioPollTick, AUDIO_POLL_INTERVAL_MS);
+    }
+
+    private void stopAudioPoll() {
+        audioPollActive = false;
+        uiHandler.removeCallbacks(audioPollTick);
     }
 
     @Override
@@ -244,6 +293,7 @@ public final class SettingsSectionActivity extends Activity {
             case SECTION_BACK_MODE: renderBackMode(); break;
             case SECTION_INPUT_CONTROLS: renderInputControls(); break;
             case SECTION_EXT_DISPLAY: renderExtDisplay(); break;
+            case SECTION_AUDIO_OUTPUT: renderAudioOutput(); break;
             case SECTION_NETWORK: renderNetwork(); break;
             case SECTION_LANG: renderLang(); break;
             case SECTION_BINDS: renderBinds(); break;
@@ -723,6 +773,11 @@ public final class SettingsSectionActivity extends Activity {
                     render();
                 }
             }));
+        behCard.addView(UiKit.hairline(this, p, 18));
+        behCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_audio_output),
+            I18n.t(S.setsec_ext_audio_output_sub),
+            valueChevron(AudioOutputController.getInstance().currentSummaryLabel(this)),
+            v -> startActivity(SettingsSectionActivity.intent(this, SECTION_AUDIO_OUTPUT))));
         page.col.addView(behCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 2b. Physical Keyboard Input Mode */
@@ -900,6 +955,143 @@ public final class SettingsSectionActivity extends Activity {
         page.col.addView(resCard, UiKit.lpMatchWrap(this, 0, 0));
 
         page.col.addView(footerNote(I18n.t(S.setsec_ext_footer)));
+    }
+
+    /* ======================== 4d. AUDIO OUTPUT ======================== */
+
+    private void renderAudioOutput() {
+        page.setTitle(I18n.t(S.main_set_audio_output));
+        page.setSubtitle(I18n.t(S.setsec_audio_sub));
+
+        AudioOutputController aoc = AudioOutputController.getInstance();
+        AudioOutputLogic.SavedPreference pref = aoc.getSavedPreference();
+        AudioOutputLogic.ResolutionResult res = aoc.getResolution();
+        List<AudioOutputLogic.DeviceSpec> devices = aoc.getAvailableDevices();
+        boolean pulseRunning = PulseServer.isRunning();
+        boolean hasActive = res != null && res.hasActiveStreams;
+        boolean isOverridden = res != null && res.routeOverridden;
+        boolean isOffline = res != null && res.status == AudioOutputLogic.STATUS_FALLBACK_UNPLUGGED;
+        String actualLabel = aoc.currentActualRouteLabel();
+
+        /* 1. Live Status Card */
+        LinearLayout statusCard = surfaceCard();
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(this, I18n.t(S.setsec_audio_status_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String statusBadge = hasActive
+            ? I18n.t(S.audio_status_playing)
+            : (pulseRunning ? I18n.t(S.common_ready) : I18n.t(S.audio_status_idle));
+        int statusBg = hasActive ? p.greenPill : (pulseRunning ? p.accentSoft : p.surfaceMuted);
+        int statusFg = hasActive ? p.greenPillText : (pulseRunning ? p.accentText : p.textSecondary);
+        head.addView(UiKit.pill(this, statusBadge, statusBg, statusFg, 0, 24, 11.5f, 999f));
+        statusCard.addView(head);
+
+        StringBuilder bodySb = new StringBuilder();
+        if (pref == null || pref.isAuto()) {
+            bodySb.append(I18n.t(S.setsec_audio_pref_auto));
+        } else if (res != null && res.status == AudioOutputLogic.STATUS_MATCHED && res.matchedDevice != null) {
+            bodySb.append(I18n.t(S.setsec_audio_pref_device,
+                AudioOutputController.devicePrimaryLabel(res.matchedDevice)));
+        } else {
+            bodySb.append(I18n.t(S.setsec_audio_pref_offline,
+                AudioOutputController.savedPreferenceDisplayLabel(pref)));
+        }
+        if (hasActive) {
+            bodySb.append('\n');
+            bodySb.append(!actualLabel.isEmpty()
+                ? I18n.t(S.audio_status_playing_on, actualLabel)
+                : I18n.t(S.setsec_audio_playing_system));
+        }
+        TextView bodyTv = UiKit.text(this, bodySb.toString(), 13f, p.textSecondary, UiKit.SANS);
+        bodyTv.setPadding(0, dp(6), 0, 0);
+        statusCard.addView(bodyTv);
+
+        int warnBg = p.dark ? 0xFF3A250B : 0xFFFEF3C7;
+        int warnFg = p.dark ? 0xFFFDE68A : 0xFF92400E;
+        if (isOverridden) {
+            String reqLabel = (res.matchedDevice != null)
+                ? AudioOutputController.devicePrimaryLabel(res.matchedDevice)
+                : AudioOutputController.savedPreferenceDisplayLabel(pref);
+            String warnTxt = !actualLabel.isEmpty()
+                ? I18n.t(S.setsec_audio_override_warn, reqLabel, actualLabel)
+                : I18n.t(S.setsec_audio_override_warn_generic, reqLabel);
+            TextView warnTv = UiKit.text(this, warnTxt, 12.5f, warnFg, UiKit.SANS_MED);
+            warnTv.setBackground(UiKit.roundRect(this, warnBg, 12f));
+            warnTv.setPadding(dp(12), dp(9), dp(12), dp(9));
+            statusCard.addView(warnTv, UiKit.lpMatchWrap(this, 10, 0));
+        } else if (isOffline) {
+            TextView offTv = UiKit.text(this,
+                I18n.t(S.setsec_audio_offline_note, AudioOutputController.savedPreferenceDisplayLabel(pref)),
+                12.5f, warnFg, UiKit.SANS_MED);
+            offTv.setBackground(UiKit.roundRect(this, warnBg, 12f));
+            offTv.setPadding(dp(12), dp(9), dp(12), dp(9));
+            statusCard.addView(offTv, UiKit.lpMatchWrap(this, 10, 0));
+        }
+
+        LinearLayout refreshBtn = UiKit.tonalButton(this, I18n.t(S.common_refresh), R.drawable.ic_refresh,
+            p.surfaceMuted, p.textPrimary, p.surfacePressed);
+        refreshBtn.setMinimumHeight(dp(34));
+        refreshBtn.setPadding(dp(12), dp(6), dp(14), dp(6));
+        refreshBtn.setOnClickListener(v -> {
+            aoc.refreshNow(this);
+            render();
+        });
+        statusCard.addView(refreshBtn, UiKit.lpWrap(this, 0, 12, 0, 0));
+        page.col.addView(statusCard, UiKit.lpMatchWrap(this, 6, 0));
+
+        /* 2. Output Device Card */
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_audio_sec_devices)));
+        LinearLayout devCard = UiKit.groupedCard(this, p);
+        boolean autoSelected = pref == null || pref.isAuto();
+        devCard.addView(UiKit.optionRow(this, p, I18n.t(S.audio_auto_title),
+            I18n.t(S.audio_auto_sub), autoSelected, () -> {
+                if (!autoSelected) {
+                    aoc.selectAuto(this);
+                    Toast.makeText(this, I18n.t(S.audio_toast_switched, I18n.t(S.audio_auto_title)),
+                        Toast.LENGTH_SHORT).show();
+                    render();
+                }
+            }));
+
+        if (devices == null || devices.isEmpty()) {
+            devCard.addView(UiKit.hairline(this, p, 18));
+            devCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_audio_empty_title),
+                I18n.t(S.setsec_audio_empty_sub), null, null));
+        } else {
+            for (AudioOutputLogic.DeviceSpec d : devices) {
+                devCard.addView(UiKit.hairline(this, p, 18));
+                final String primary = AudioOutputController.devicePrimaryLabel(d);
+                final String catSub = AudioOutputController.deviceSubtitle(d);
+                boolean isSelected = !autoSelected && res != null && res.matchedDevice != null
+                    && res.matchedDevice.id == d.id;
+                boolean isLive = hasActive && res.actualDevice != null && res.actualDevice.id == d.id;
+                LinearLayout row = UiKit.optionRow(this, p, primary, catSub, isSelected, () -> {
+                    aoc.selectDevice(this, d);
+                    Toast.makeText(this, I18n.t(S.audio_toast_switched, primary),
+                        Toast.LENGTH_SHORT).show();
+                    render();
+                });
+                if (isLive) {
+                    LinearLayout livePill = UiKit.pill(this, I18n.t(S.audio_badge_live),
+                        p.greenPill, p.greenPillText, 0, 20, 10.5f, 999f);
+                    LinearLayout.LayoutParams lplp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (isSelected && row.getChildCount() >= 2) {
+                        lplp.setMarginEnd(dp(8));
+                        row.addView(livePill, 1, lplp);
+                    } else {
+                        row.addView(livePill, lplp);
+                    }
+                }
+                devCard.addView(row);
+            }
+        }
+        page.col.addView(devCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* 3. Footer Note */
+        page.col.addView(footerNote(I18n.t(S.setsec_audio_footer)));
     }
 
     /* ======================== 5. NETWORK & PROXY ======================== */
@@ -1867,6 +2059,17 @@ public final class SettingsSectionActivity extends Activity {
     }
 
     /* ======================== HELPERS ======================== */
+
+    private LinearLayout valueChevron(String text) {
+        LinearLayout trail = new LinearLayout(this);
+        trail.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tv = UiKit.text(this, text, 14f, p.textSecondary, UiKit.SANS);
+        UiKit.ellipsizeSingle(tv);
+        tv.setMaxWidth(dp(150));
+        trail.addView(tv);
+        trail.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 4, 0, 0, 0));
+        return trail;
+    }
 
     private LinearLayout surfaceCard() {
         LinearLayout card = new LinearLayout(this);

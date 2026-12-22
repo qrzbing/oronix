@@ -447,6 +447,34 @@ final class Distro {
         }
     }
 
+    /* AUDIO OUTPUT ROUTING */
+    static final String KEY_AUDIO_OUT_MODE = "audio_out_mode";
+    static final String KEY_AUDIO_OUT_KEY = "audio_out_key";
+    static final String KEY_AUDIO_OUT_TYPE = "audio_out_type";
+    static final String KEY_AUDIO_OUT_LABEL = "audio_out_label";
+
+    static AudioOutputLogic.SavedPreference getAudioOutputPref(Context ctx) {
+        if (ctx == null) return AudioOutputLogic.SavedPreference.auto();
+        SharedPreferences sp = prefs(ctx);
+        return AudioOutputLogic.SavedPreference.of(
+            sp.getString(KEY_AUDIO_OUT_MODE, AudioOutputLogic.DEFAULT_MODE),
+            sp.getString(KEY_AUDIO_OUT_KEY, ""),
+            sp.getInt(KEY_AUDIO_OUT_TYPE, AudioOutputLogic.TYPE_UNKNOWN),
+            sp.getString(KEY_AUDIO_OUT_LABEL, ""));
+    }
+
+    static void setAudioOutputPref(Context ctx, AudioOutputLogic.SavedPreference pref) {
+        if (ctx == null) return;
+        AudioOutputLogic.SavedPreference p = (pref != null && !pref.isAuto())
+            ? pref : AudioOutputLogic.SavedPreference.auto();
+        prefs(ctx).edit()
+            .putString(KEY_AUDIO_OUT_MODE, p.mode)
+            .putString(KEY_AUDIO_OUT_KEY, p.deviceKey)
+            .putInt(KEY_AUDIO_OUT_TYPE, p.deviceType)
+            .putString(KEY_AUDIO_OUT_LABEL, p.deviceLabel)
+            .apply();
+    }
+
     static boolean hasAllFilesAccess(Context ctx) {
         if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
         return ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
