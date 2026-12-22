@@ -259,6 +259,9 @@ final class WaylandServer {
         started = ok;
         if (started) {
             lastGpuFlags = nativeGpuStatus();
+            boolean wantHud;
+            synchronized (HUD_LOCK) { wantHud = hudActiveCount > 0; }
+            if (wantHud) nativeSetHudEnabled(true);
             WaylandClipboardBridge.registerListener();
         }
         return started;
@@ -267,6 +270,7 @@ final class WaylandServer {
     private static void stopInternal() {
         if (!started) return;
         started = false;
+        synchronized (HUD_LOCK) { hudActiveCount = 0; }
         nativeStop();
         WaylandWindowRegistry.resetWindowCount();
         MAIN.post(() -> {
@@ -624,4 +628,31 @@ final class WaylandServer {
     private static native void nativeDndLeave(int winId);
     private static native boolean nativeDndDrop(int winId, float x, float y,
                                                 String[] mimes, byte[][] payloads, String[] filePaths);
+
+    private static final Object HUD_LOCK = new Object();
+    private static volatile int hudActiveCount = 0;
+
+    static void acquireHud() {
+        int c;
+        synchronized (HUD_LOCK) {
+            c = ++hudActiveCount;
+        }
+        if (c == 1 && started) nativeSetHudEnabled(true);
+    }
+
+    static void releaseHud() {
+        int c;
+        synchronized (HUD_LOCK) {
+            if (hudActiveCount <= 0) return;
+            c = --hudActiveCount;
+        }
+        if (c == 0 && started) nativeSetHudEnabled(false);
+    }
+
+    static long windowHudStats(int winId) {
+        return started && winId > 0 ? nativeWindowHudStats(winId) : 0L;
+    }
+
+    private static native void nativeSetHudEnabled(boolean enabled);
+    private static native long nativeWindowHudStats(int winId);
 }

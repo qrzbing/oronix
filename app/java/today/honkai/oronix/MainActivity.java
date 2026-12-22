@@ -732,6 +732,13 @@ public final class MainActivity extends Activity {
             icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, Distro.DEFAULT_VK_ICD) : icd,
             UiKit.chevron(this, p),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_VK_ICD))));
+        gpuCard.addView(UiKit.hairline(this, p, 18));
+        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_hud),
+            I18n.t(S.main_set_hud_sub),
+            valueChevron(Distro.isHudEnabled(this)
+                ? Distro.hudPositionLabel(Distro.getHudPosition(this))
+                : I18n.t(S.common_disabled)),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_HUD))));
         col.addView(gpuCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 5. Compatibility & Security */

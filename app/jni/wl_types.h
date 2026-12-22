@@ -87,6 +87,12 @@
 #define WL_MODAL_LEGACY_UNKNOWN 0
 #define WL_MODAL_EXPLICIT_FALSE 1
 #define WL_MODAL_EXPLICIT_TRUE  2
+#define WL_HUD_MODE_NONE        0U
+#define WL_HUD_MODE_DMABUF      1U
+#define WL_HUD_MODE_SC_SHM      2U
+#define WL_HUD_MODE_CPU_SHM     3U
+#define WL_HUD_TOP_MODE_SHIFT   0
+#define WL_HUD_SUB_MODE_SHIFT   2
 
 enum global_name {
     G_COMPOSITOR = 1,
@@ -351,6 +357,9 @@ struct wl_win {
     char title[256];
     char app_id[128];
     struct touch_pt touches[MAX_TOUCH_PTS];
+    uint32_t hud_top_frames;
+    uint32_t hud_sub_frames;
+    uint32_t hud_mode_flags;
 };
 
 struct wl_popup {

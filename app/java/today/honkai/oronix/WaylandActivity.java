@@ -60,6 +60,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     final WaylandPopupController popups = new WaylandPopupController(this);
     final WaylandImeController ime = new WaylandImeController(this);
     final WaylandInputController input = new WaylandInputController(this);
+    final WaylandHudController hud = new WaylandHudController(this);
 
     FrameLayout root;
     WaylandView sv;
@@ -147,6 +148,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
             viewport.onRootLayoutChanged(v, l, t, r, b);
             ime.clampKbdButton(false);
+            hud.updateInsets();
         });
         ime.syncHwX11Ime(getResources().getConfiguration());
         ime.syncManualImeButton();
@@ -165,6 +167,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         ime.syncManualImeButton();
         WaylandServer.setForeground(this, true);
         input.onResume();
+        hud.onResume();
         if (hasWindowFocus()) {
             if (winId > 0) WaylandServer.setFocus(winId, true);
             input.syncPointerCapture();
@@ -192,6 +195,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         if (winId > 0) WaylandServer.setFocus(winId, false);
         popups.onPause();
         ime.onPause();
+        hud.onPause();
         lastBackCloseMs = 0L;
         WaylandServer.setForeground(this, false);
         super.onPause();
@@ -231,6 +235,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         input.onDestroy();
         popups.onDestroy();
         ime.onDestroy();
+        hud.onDestroy();
         viewport.onDestroy();
         unregisterBackCallback();
         if (vsyncScheduled) {
@@ -262,6 +267,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
     void applyDisplaySettings(boolean reattachIfUnchanged) {
         viewport.applyDisplaySettings(reattachIfUnchanged);
+        hud.syncSettings();
     }
 
     void onClientSizeChanged(int w, int h) {
