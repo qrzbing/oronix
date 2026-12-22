@@ -33,6 +33,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_SUBCOMP,    "wl_subcompositor", 1 },
                 { G_DATA_MGR,   "wl_data_device_manager", 3 },
                 { G_DATA_CTRL,  "ext_data_control_manager_v1", 1 },
+                { G_WLR_DATA_CTRL, "zwlr_data_control_manager_v1", 2 },
                 { G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1 },
                 { G_VIEWPORTER, "wp_viewporter", 1 },
                 { G_TEXT_INPUT, "zwp_text_input_manager_v3", 1 },
@@ -95,6 +96,8 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 obj_set(c, nid, OBJ_DATA_MGR, v, NULL, 0);
             } else if (name == G_DATA_CTRL) {
                 obj_set(c, nid, OBJ_DATA_MGR, v > 1 ? 1 : v, NULL, 1);
+            } else if (name == G_WLR_DATA_CTRL) {
+                obj_set(c, nid, OBJ_DATA_MGR, v > 2 ? 2 : v, NULL, 2);
             } else if (name == G_DMABUF && wlgpu_available()) {
                 if (obj_set(c, nid, OBJ_DMABUF, v, NULL, 0)) {
                     static const uint32_t fmts[] = { 0x34325258U, 0x34325241U, 0x34324258U, 0x34324241U };

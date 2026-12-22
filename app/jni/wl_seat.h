@@ -8,6 +8,9 @@
 /* wl_data.c */
 extern const char *const HOST_CLIP_MIMES[4];
 int is_host_text_mime(const char *m);
+const char *find_host_clip_file(const char *mime);
+void clear_host_clip_files(void);
+int populate_host_sel_mimes(void);
 void clip_read_abort(void);
 int cancel_data_src(struct wl_client *c, uint32_t src_id);
 void cancel_client_selection_source(void);

@@ -7,6 +7,7 @@ jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_
 jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 static jmethodID s_mid_modal;
+static jmethodID s_mid_clip_file;
 
 int g_running;
 int g_hud_enabled = 0;
@@ -33,10 +34,13 @@ struct pending_rel g_rels[MAX_PENDING_RELS];
 int g_nrels;
 
 struct wl_sel g_sel;
+char g_clip_dir[256];
+struct wl_host_clip_file g_host_clip_files[MAX_HOST_CLIP_FILES];
+int g_nhost_clip_files;
 uint8_t *g_host_clip;
 size_t g_host_clip_len;
 uint32_t g_host_clip_gen;
-struct clip_read g_clip_read = { .fd = -1 };
+struct clip_read g_clip_read = { .fd = -1, .out_fd = -1 };
 struct clip_write g_clip_writes[MAX_CLIP_WRITES];
 int g_nclip_writes;
 struct wl_dnd_hover g_dnd;
@@ -57,6 +61,10 @@ void wake_server(void) {
         ssize_t r = write(fd, &one, sizeof(one));
         (void)r;
     }
+}
+
+void wl_clear_clip_file_mid(void) {
+    __atomic_store_n(&s_mid_clip_file, NULL, __ATOMIC_RELEASE);
 }
 
 void defer_free_gpu_buf(struct wlgpu_buf *gb) {
@@ -334,6 +342,22 @@ void drain_cbs(JNIEnv *env) {
             if (mid) {
                 (*env)->CallStaticVoidMethod(env, g_cls, mid,
                                              (jint)local[i].win_id, (jint)local[i].i0);
+            }
+            break;
+        }
+        case CB_CLIP_FILE: {
+            jmethodID mid = __atomic_load_n(&s_mid_clip_file, __ATOMIC_ACQUIRE);
+            if (!mid && (*env)->GetStaticMethodID) {
+                mid = (*env)->GetStaticMethodID(env, g_cls, "onGuestClipboardFile",
+                                                "(ILjava/lang/String;Ljava/lang/String;)V");
+                if (mid) __atomic_store_n(&s_mid_clip_file, mid, __ATOMIC_RELEASE);
+            }
+            if (mid) {
+                jstring jp = (*env)->NewStringUTF(env, local[i].a);
+                jstring jm = (*env)->NewStringUTF(env, local[i].b);
+                (*env)->CallStaticVoidMethod(env, g_cls, mid, (jint)local[i].win_id, jp, jm);
+                if (jp) (*env)->DeleteLocalRef(env, jp);
+                if (jm) (*env)->DeleteLocalRef(env, jm);
             }
             break;
         }
@@ -741,6 +765,126 @@ static int has_immediate_work_locked(void) {
     return 0;
 }
 
+static void handle_clip_read_ready(short revents) {
+    uint8_t tmp[16384];
+    size_t tick_bytes = 0;
+    int done = 0;
+    while (tick_bytes < CLIP_READ_BUDGET) {
+        size_t want = sizeof(tmp);
+        if (want > CLIP_READ_BUDGET - tick_bytes) want = CLIP_READ_BUDGET - tick_bytes;
+        if (!g_clip_read.is_file) {
+            if (g_clip_read.len >= MAX_CLIP_BYTES) { done = 1; break; }
+            size_t rem_text = MAX_CLIP_BYTES - g_clip_read.len;
+            if (want > rem_text) want = rem_text;
+        }
+        ssize_t n = read(g_clip_read.fd, tmp, want);
+        if (n > 0) {
+            g_clip_read.last_rx_ms = clip_now_ms();
+            tick_bytes += (size_t)n;
+            if (g_clip_read.is_file) {
+                if (g_clip_read.len + (size_t)n > MAX_CLIP_IMG_BYTES) {
+                    g_clip_read.aborted = 1;
+                    done = 1;
+                    break;
+                }
+                size_t woff = 0;
+                while (woff < (size_t)n) {
+                    ssize_t w = write(g_clip_read.out_fd, tmp + woff, (size_t)n - woff);
+                    if (w > 0) { woff += (size_t)w; continue; }
+                    if (w < 0 && errno == EINTR) continue;
+                    g_clip_read.aborted = 1;
+                    done = 1;
+                    break;
+                }
+                if (done) break;
+                g_clip_read.len += (size_t)n;
+            } else {
+                if (g_clip_read.len + (size_t)n > g_clip_read.cap) {
+                    size_t nc = g_clip_read.cap ? g_clip_read.cap : 4096;
+                    while (nc < g_clip_read.len + (size_t)n) nc *= 2;
+                    if (nc > MAX_CLIP_BYTES) nc = MAX_CLIP_BYTES;
+                    uint8_t *nb = realloc(g_clip_read.buf, nc);
+                    if (!nb) { g_clip_read.aborted = 1; done = 1; break; }
+                    g_clip_read.buf = nb;
+                    g_clip_read.cap = nc;
+                }
+                memcpy(g_clip_read.buf + g_clip_read.len, tmp, (size_t)n);
+                g_clip_read.len += (size_t)n;
+                if (g_clip_read.len >= MAX_CLIP_BYTES) { done = 1; break; }
+            }
+            continue;
+        }
+        if (n == 0) { done = 1; break; }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        g_clip_read.aborted = 1;
+        done = 1;
+        break;
+    }
+
+    if (!done && (revents & (POLLERR | POLLNVAL))) {
+        g_clip_read.aborted = 1;
+        done = 1;
+    }
+    if (!done) return;
+
+    if (g_clip_read.is_file) {
+        if (g_clip_read.out_fd >= 0) {
+            int cr = close(g_clip_read.out_fd);
+            g_clip_read.out_fd = -1;
+            if (cr != 0) g_clip_read.aborted = 1;
+        }
+        if (!g_clip_read.aborted && g_clip_read.len > 0 &&
+            g_clip_read.tmp_path[0] && g_clip_read.final_path[0]) {
+            if (rename(g_clip_read.tmp_path, g_clip_read.final_path) == 0) {
+                g_clip_read.tmp_path[0] = '\0';
+                uint32_t cb_gen = g_clip_read.gen;
+                char cb_path[256];
+                char cb_mime[MAX_MIME_LEN];
+                memcpy(cb_path, g_clip_read.final_path, sizeof(cb_path));
+                memcpy(cb_mime, g_clip_read.mime, sizeof(cb_mime));
+
+                free(g_host_clip);
+                g_host_clip = NULL;
+                g_host_clip_len = 0;
+                clear_host_clip_files();
+                memcpy(g_host_clip_files[0].mime, cb_mime, sizeof(g_host_clip_files[0].mime));
+                memcpy(g_host_clip_files[0].path, cb_path, sizeof(g_host_clip_files[0].path));
+                g_nhost_clip_files = 1;
+                g_host_clip_gen = cb_gen;
+
+                if (g_sel.kind == 0) {
+                    g_sel.kind = 2;
+                    g_sel.gen = next_serial();
+                    g_host_clip_gen = g_sel.gen;
+                    populate_host_sel_mimes();
+                    broadcast_selection_to_focused();
+                }
+                queue_cb(CB_CLIP_FILE, (int)cb_gen, cb_path, cb_mime);
+            }
+        }
+    } else if (!g_clip_read.aborted && g_clip_read.len > 0 && g_clip_read.buf) {
+        uint8_t *hc = malloc(g_clip_read.len);
+        if (hc) {
+            memcpy(hc, g_clip_read.buf, g_clip_read.len);
+            free(g_host_clip);
+            g_host_clip = hc;
+            g_host_clip_len = g_clip_read.len;
+            clear_host_clip_files();
+            g_host_clip_gen = g_clip_read.gen;
+        }
+        if (g_sel.kind == 0 && g_host_clip && g_host_clip_len > 0) {
+            g_sel.kind = 2;
+            g_sel.gen = next_serial();
+            g_host_clip_gen = g_sel.gen;
+            populate_host_sel_mimes();
+            broadcast_selection_to_focused();
+        }
+        queue_cb_bytes(CB_CLIP_SET, 0, g_clip_read.buf, g_clip_read.len, 0, 0, 0);
+    }
+    clip_read_abort();
+}
+
 void *server_loop(void *arg) {
     (void)arg;
     JNIEnv *env = NULL;
@@ -788,6 +932,16 @@ void *server_loop(void *arg) {
             for (int i = 0; i < MAX_WINS; i++) {
                 if (g_wins[i].in_use && g_wins[i].mb_buf) { poll_ms = 50; break; }
             }
+            if (g_clip_read.fd >= 0) {
+                uint64_t now = clip_now_ms();
+                uint64_t idle_elapsed = (now >= g_clip_read.last_rx_ms) ? (now - g_clip_read.last_rx_ms) : 0;
+                uint64_t total_elapsed = (now >= g_clip_read.start_ms) ? (now - g_clip_read.start_ms) : 0;
+                uint64_t rem_idle = (idle_elapsed < CLIP_READ_IDLE_MS) ? (CLIP_READ_IDLE_MS - idle_elapsed) : 0;
+                uint64_t rem_total = (total_elapsed < CLIP_READ_TOTAL_MS) ? (CLIP_READ_TOTAL_MS - total_elapsed) : 0;
+                uint64_t rem = rem_idle < rem_total ? rem_idle : rem_total;
+                int clip_ms = (rem > (uint64_t)INT32_MAX) ? INT32_MAX : (int)rem;
+                if (poll_ms < 0 || clip_ms < poll_ms) poll_ms = clip_ms;
+            }
         }
         pthread_mutex_unlock(&g_lock);
         drain_deferred_gpu_work();
@@ -829,45 +983,13 @@ void *server_loop(void *arg) {
         drain_pending_surface_ops();
         if (cr_idx >= 0 && g_clip_read.fd >= 0 &&
             (pfds[cr_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
-            int done = 0;
-            for (;;) {
-                if (g_clip_read.len >= MAX_CLIP_BYTES) { done = 1; break; }
-                if (g_clip_read.len == g_clip_read.cap) {
-                    size_t nc = g_clip_read.cap ? g_clip_read.cap * 2 : 4096;
-                    if (nc > MAX_CLIP_BYTES) nc = MAX_CLIP_BYTES;
-                    uint8_t *nb = realloc(g_clip_read.buf, nc);
-                    if (!nb) { done = 1; break; }
-                    g_clip_read.buf = nb; g_clip_read.cap = nc;
-                }
-                ssize_t n = read(g_clip_read.fd, g_clip_read.buf + g_clip_read.len,
-                                 g_clip_read.cap - g_clip_read.len);
-                if (n > 0) { g_clip_read.len += (size_t)n; continue; }
-                if (n < 0 && errno == EINTR) continue;
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-                done = 1;
-                break;
-            }
-            if (done || (pfds[cr_idx].revents & (POLLERR | POLLNVAL))) {
-                if (!g_clip_read.aborted && g_clip_read.len > 0 && g_clip_read.buf) {
-                    uint8_t *hc = malloc(g_clip_read.len);
-                    if (hc) {
-                        memcpy(hc, g_clip_read.buf, g_clip_read.len);
-                        free(g_host_clip);
-                        g_host_clip = hc;
-                        g_host_clip_len = g_clip_read.len;
-                        g_host_clip_gen = g_clip_read.gen;
-                    }
-                    if (g_sel.kind == 0 && g_host_clip && g_host_clip_len > 0) {
-                        g_sel.kind = 2;
-                        g_sel.gen = next_serial();
-                        g_sel.nmimes = (int)(sizeof(HOST_CLIP_MIMES) / sizeof(HOST_CLIP_MIMES[0]));
-                        for (int k = 0; k < g_sel.nmimes; k++) {
-                            snprintf(g_sel.mimes[k], MAX_MIME_LEN, "%s", HOST_CLIP_MIMES[k]);
-                        }
-                        broadcast_selection_to_focused();
-                    }
-                    queue_cb_bytes(CB_CLIP_SET, 0, g_clip_read.buf, g_clip_read.len, 0, 0, 0);
-                }
+            handle_clip_read_ready(pfds[cr_idx].revents);
+        }
+        if (g_clip_read.fd >= 0) {
+            uint64_t now = clip_now_ms();
+            if ((now >= g_clip_read.last_rx_ms && now - g_clip_read.last_rx_ms >= CLIP_READ_IDLE_MS) ||
+                (now >= g_clip_read.start_ms && now - g_clip_read.start_ms >= CLIP_READ_TOTAL_MS)) {
+                LOGW("Clipboard read timed out (is_file=%d len=%zu)", g_clip_read.is_file, g_clip_read.len);
                 clip_read_abort();
             }
         }
