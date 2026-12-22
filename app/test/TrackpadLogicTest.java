@@ -27,6 +27,7 @@ public final class TrackpadLogicTest {
         final List<float[]> moves = new ArrayList<>();
         final List<float[]> scrolls = new ArrayList<>();
         final List<float[]> pinches = new ArrayList<>();
+        final List<Integer> wheelSteps = new ArrayList<>();
         int actionStarts = 0;
         int actionEnds = 0;
         int mmbStarts = 0;
@@ -34,6 +35,7 @@ public final class TrackpadLogicTest {
         int singleTapCompletions = 0;
         float sumMoveX = 0f, sumMoveY = 0f;
         float sumScrollV = 0f, sumScrollH = 0f;
+        int sumWheelSteps = 0;
         int lastScrollStopMask = 0;
         int scrollStopCount = 0;
         int pinchBeginCount = 0;
@@ -46,6 +48,7 @@ public final class TrackpadLogicTest {
             moves.clear();
             scrolls.clear();
             pinches.clear();
+            wheelSteps.clear();
             actionStarts = 0;
             actionEnds = 0;
             mmbStarts = 0;
@@ -55,6 +58,7 @@ public final class TrackpadLogicTest {
             sumMoveY = 0f;
             sumScrollV = 0f;
             sumScrollH = 0f;
+            sumWheelSteps = 0;
             lastScrollStopMask = 0;
             scrollStopCount = 0;
             pinchBeginCount = 0;
@@ -144,6 +148,13 @@ public final class TrackpadLogicTest {
             pinchEndCount++;
             lastPinchCancelled = cancelled;
             events.add("PINCH_END:" + (cancelled ? "CANCEL" : "OK"));
+        }
+
+        @Override
+        public void onPinchWheelSteps(int discreteSteps, long timeMs) {
+            wheelSteps.add(discreteSteps);
+            sumWheelSteps += discreteSteps;
+            events.add("PINCH_WHEEL:" + discreteSteps);
         }
     }
 
@@ -495,16 +506,17 @@ public final class TrackpadLogicTest {
         tp.setPinchSupported(true);
 
         /* Pinch tested BEFORE scroll: Finger 0 stays at (0,0), Finger 1 moves from (20mm,0) to (26mm,0).
-         * spanDelta = 6.0mm >= 3.2mm, centroidDelta = 3.0mm >= 2.2mm, 6.0 > 3.0 * 0.90 -> PINCH wins! */
+         * spanDelta = 6.0mm >= 2.6mm, centroidDelta = 3.0mm >= 2.2mm, 6.0 > 3.0 * 0.75 -> PINCH wins! */
         tp.onFingerDown(0, mm(0f), mm(0f), 100L);
         tp.onFingerDown(1, mm(20f), mm(0f), 105L);
         tp.onFingerMotion(1, mm(26f), mm(0f), 125L);
         tp.onFrame(125L);
-        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "pinch wins over scroll when spanDelta > 0.90*centroidDelta");
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "pinch wins over scroll when spanDelta > 0.75*centroidDelta");
         check(sink.pinchBeginCount == 1 && sink.pinches.size() == 1 && sink.scrolls.isEmpty(),
             "pinch emits begin+update and zero scroll");
         checkNear(sink.pinches.get(0)[0], 3.0f * 6.0f, 0.05f, "pinch centroid pan uses 6.0 logPx/mm");
-        checkNear(sink.pinches.get(0)[2], 26.0f / 20.0f, 1e-3f, "pinch scale == 1.3");
+        checkNear(sink.pinches.get(0)[2], 26.0f / (20.0f + TrackpadLogic.PINCH_COMMIT_SPAN_DELTA_MM), 1e-3f,
+            "pinch scale uses deadzone-subtracted baseSpan");
 
         /* Hard-lock in STATE_2F_PINCH: huge pure translation does NOT switch to scroll */
         tp.onFingerMotion(0, mm(20f), mm(10f), 145L);
@@ -537,7 +549,7 @@ public final class TrackpadLogicTest {
         tp.onFingerUp(0, 560L);
         tp.onFingerUp(1, 570L);
 
-        /* Hard-lock in STATE_2F_SCROLL: once committed to scroll, expanding span never switches to pinch */
+        /* Hard-lock in STATE_2F_SCROLL after grace window (> 260ms): expanding span never switches to pinch */
         sink.clear();
         tp.onFingerDown(0, mm(10f), mm(20f), 1000L);
         tp.onFingerDown(1, mm(25f), mm(20f), 1005L);
@@ -545,13 +557,13 @@ public final class TrackpadLogicTest {
         tp.onFingerMotion(1, mm(25f), mm(24f), 1025L);
         tp.onFrame(1025L);
         check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL, "parallel swipe commits STATE_2F_SCROLL");
-        tp.onFingerMotion(0, mm(0f), mm(24f), 1045L);
-        tp.onFingerMotion(1, mm(50f), mm(24f), 1045L);
-        tp.onFrame(1045L);
+        tp.onFingerMotion(0, mm(0f), mm(24f), 1300L);
+        tp.onFingerMotion(1, mm(50f), mm(24f), 1300L);
+        tp.onFrame(1300L);
         check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL && sink.pinchBeginCount == 0,
-            "hard-locked in STATE_2F_SCROLL despite huge span expansion");
-        tp.onFingerUp(0, 1060L);
-        tp.onFingerUp(1, 1070L);
+            "hard-locked in STATE_2F_SCROLL after grace window despite huge span expansion");
+        tp.onFingerUp(0, 1320L);
+        tp.onFingerUp(1, 1330L);
 
         /* startSpanMm < 6.0mm or pinchSupported == false never enters pinch */
         sink.clear();
@@ -819,6 +831,641 @@ public final class TrackpadLogicTest {
         check(tp.getPointerCount() == 0 && tp.getState() == TrackpadLogic.STATE_IDLE, "reset clears all pointers");
     }
 
+    /* Suite 11: Pinch mode API, clamping, tuned disambiguation, and smooth deadzone-subtracted scale */
+    private static void testPinchModeApiAndSmoothDeadzoneScale() {
+        RecordingSink sink = new RecordingSink();
+        TrackpadLogic tp = makeLogic(sink);
+
+        /* Mode constants & API compatibility */
+        check(TrackpadLogic.PINCH_MODE_OFF == 0, "PINCH_MODE_OFF == 0");
+        check(TrackpadLogic.PINCH_MODE_NATIVE == 1, "PINCH_MODE_NATIVE == 1");
+        check(TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK == 2, "PINCH_MODE_WHEEL_FALLBACK == 2");
+        check(tp.getPinchMode() == TrackpadLogic.PINCH_MODE_OFF && !tp.isPinchSupported(),
+            "default pinchMode is OFF");
+
+        tp.setPinchSupported(true);
+        check(tp.getPinchMode() == TrackpadLogic.PINCH_MODE_NATIVE && tp.isPinchSupported(),
+            "setPinchSupported(true) delegates to PINCH_MODE_NATIVE");
+        tp.setPinchSupported(false);
+        check(tp.getPinchMode() == TrackpadLogic.PINCH_MODE_OFF && !tp.isPinchSupported(),
+            "setPinchSupported(false) delegates to PINCH_MODE_OFF");
+
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK);
+        check(tp.getPinchMode() == TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK && tp.isPinchSupported(),
+            "PINCH_MODE_WHEEL_FALLBACK sets mode=2 and isPinchSupported()==true");
+        tp.setPinchMode(-1);
+        check(tp.getPinchMode() == TrackpadLogic.PINCH_MODE_OFF && !tp.isPinchSupported(),
+            "mode < 0 clamps to PINCH_MODE_OFF");
+        tp.setPinchMode(3);
+        check(tp.getPinchMode() == TrackpadLogic.PINCH_MODE_OFF, "mode > 2 clamps to PINCH_MODE_OFF");
+        tp.setPinchMode(Integer.MIN_VALUE);
+        check(tp.getPinchMode() == TrackpadLogic.PINCH_MODE_OFF, "MIN_VALUE clamps to PINCH_MODE_OFF");
+        tp.setPinchMode(Integer.MAX_VALUE);
+        check(tp.getPinchMode() == TrackpadLogic.PINCH_MODE_OFF, "MAX_VALUE clamps to PINCH_MODE_OFF");
+
+        /* Exact commit threshold spread: startSpan=20mm -> curSpan=22.6mm => scale == 1.0 (zero snap) */
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_NATIVE);
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 100L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 105L);
+        tp.onFingerMotion(0, mm(8.7f), mm(20f), 120L);
+        tp.onFingerMotion(1, mm(31.3f), mm(20f), 120L);
+        tp.onFrame(120L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "exact 2.6mm spread commits pinch");
+        check(sink.pinchBeginCount == 1 && sink.pinches.size() == 1, "emits begin+update");
+        checkNear(sink.pinches.get(0)[2], 1.0f, 1e-4f, "exact spread threshold scale == 1.0 (zero snap)");
+        /* Subsequent expansion scales smoothly from baseSpan 22.6mm */
+        tp.onFingerMotion(0, mm(6.7f), mm(20f), 140L);
+        tp.onFingerMotion(1, mm(33.3f), mm(20f), 140L);
+        tp.onFrame(140L);
+        checkNear(sink.pinches.get(1)[2], 26.6f / 22.6f, 1e-3f, "follow-up spread scale == 26.6/22.6");
+        tp.onFingerUp(0, 160L);
+        tp.onFingerUp(1, 170L);
+
+        /* Exact commit threshold pinch-in: startSpan=20mm -> curSpan=17.4mm => scale == 1.0 (zero snap) */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 300L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 305L);
+        tp.onFingerMotion(0, mm(11.3f), mm(20f), 320L);
+        tp.onFingerMotion(1, mm(28.7f), mm(20f), 320L);
+        tp.onFrame(320L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "exact 2.6mm pinch-in commits pinch");
+        checkNear(sink.pinches.get(0)[2], 1.0f, 1e-4f, "exact pinch-in threshold scale == 1.0 (zero snap)");
+        tp.onFingerUp(0, 340L);
+        tp.onFingerUp(1, 350L);
+
+        /* Large single-frame spread and pinch-in reflect exact excess above deadzone */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 500L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 505L);
+        tp.onFingerMotion(0, mm(6f), mm(20f), 520L);
+        tp.onFingerMotion(1, mm(34f), mm(20f), 520L); /* span = 28mm, baseSpan = 22.6mm */
+        tp.onFrame(520L);
+        checkNear(sink.pinches.get(0)[2], 28.0f / 22.6f, 1e-3f, "large spread step scale == 28.0/22.6");
+        tp.onFingerUp(0, 540L);
+        tp.onFingerUp(1, 550L);
+
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 700L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 705L);
+        tp.onFingerMotion(0, mm(14f), mm(20f), 720L);
+        tp.onFingerMotion(1, mm(26f), mm(20f), 720L); /* span = 12mm, baseSpan = 17.4mm */
+        tp.onFrame(720L);
+        checkNear(sink.pinches.get(0)[2], 12.0f / 17.4f, 1e-3f, "large pinch-in step scale == 12.0/17.4");
+        tp.onFingerUp(0, 740L);
+        tp.onFingerUp(1, 750L);
+
+        /* Tuned pan+pinch ratio (0.75): spanDelta=2.8mm >= 2.6mm, centDelta=3.5mm -> 2.8 > 3.5*0.75 (=2.625) -> PINCH */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 900L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 905L);
+        tp.onFingerMotion(0, mm(12.1f), mm(20f), 920L);
+        tp.onFingerMotion(1, mm(34.9f), mm(20f), 920L); /* cx moved +3.5mm, span 20 -> 22.8mm (+2.8mm) */
+        tp.onFrame(920L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "pan+pinch with ratio 2.8/3.5=0.80 > 0.75 commits pinch");
+        tp.onFingerUp(0, 940L);
+        tp.onFingerUp(1, 950L);
+
+        /* Natural scroll with slight finger drift: centDelta=4.0mm, spanDelta=2.7mm -> 2.7 <= 4.0*0.75 (=3.0) -> SCROLL */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 1100L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 1105L);
+        tp.onFingerMotion(0, mm(12.65f), mm(20f), 1120L);
+        tp.onFingerMotion(1, mm(35.35f), mm(20f), 1120L); /* cx moved +4.0mm, span 20 -> 22.7mm (+2.7mm) */
+        tp.onFrame(1120L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL, "scroll with 2.7/4.0=0.675 <= 0.75 commits scroll");
+        tp.onFingerUp(0, 1140L);
+        tp.onFingerUp(1, 1150L);
+    }
+
+    /* Suite 12: Early scroll-to-pinch grace promotion and post-window / post-distance hard-lock */
+    private static void testEarlyScrollToPinchPromotionAndHardLock() {
+        RecordingSink sink = new RecordingSink();
+        TrackpadLogic tp = makeLogic(sink);
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_NATIVE);
+
+        /* 12a. Exact threshold promotion within grace window: emits onScrollStop, keeps single balanced action */
+        tp.onFingerDown(0, mm(10f), mm(20f), 100L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 105L); /* startSpan = 15mm */
+        tp.onFingerMotion(0, mm(10f), mm(24f), 125L);
+        tp.onFingerMotion(1, mm(25f), mm(24f), 125L); /* parallel vertical scroll -> STATE_2F_SCROLL */
+        tp.onFrame(125L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL, "enters STATE_2F_SCROLL first");
+        check(sink.actionStarts == 1 && sink.actionEnds == 0 && !sink.scrolls.isEmpty(),
+            "scroll starts single action and emits scroll");
+
+        /* 40ms later, expand span by exact 4.0mm (15 -> 19mm) with zero extra centroid movement */
+        tp.onFingerMotion(0, mm(8f), mm(24f), 165L);
+        tp.onFingerMotion(1, mm(27f), mm(24f), 165L);
+        tp.onFrame(165L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "promotes early scroll to STATE_2F_PINCH");
+        check(sink.scrollStopCount == 1 && sink.lastScrollStopMask == 1,
+            "promotion emits onScrollStop for active vertical axis");
+        check(sink.actionStarts == 1 && sink.actionEnds == 0,
+            "promotion keeps actionActive continuous with ZERO duplicate action end/start");
+        check(sink.pinchBeginCount == 1 && sink.pinches.size() == 1, "promotion emits pinchBegin + initial update");
+        checkNear(sink.pinches.get(0)[0], 0f, 1e-5f, "promotion frame pan dx == 0");
+        checkNear(sink.pinches.get(0)[1], 0f, 1e-5f, "promotion frame pan dy == 0");
+        checkNear(sink.pinches.get(0)[2], 1.0f, 1e-4f, "promotion at exact 4.0mm threshold => scale == 1.0");
+        checkNear(sink.pinches.get(0)[3], 0f, 1e-5f, "promotion frame drot == 0");
+
+        /* Follow-up pinch scales smoothly from promoted baseSpan = 19.0mm */
+        tp.onFingerMotion(0, mm(6f), mm(24f), 185L);
+        tp.onFingerMotion(1, mm(29f), mm(24f), 185L); /* span = 23mm */
+        tp.onFrame(185L);
+        checkNear(sink.pinches.get(1)[2], 23.0f / 19.0f, 1e-3f, "post-promotion scale == 23/19");
+        tp.onFingerUp(0, 200L);
+        check(sink.pinchEndCount == 1 && !sink.lastPinchCancelled, "lift ends promoted pinch cleanly");
+        check(sink.actionStarts == 1 && sink.actionEnds == 1, "single balanced action start/end across scroll->pinch");
+        check(sink.scrollStopCount == 1, "no duplicate onScrollStop on lift");
+        tp.onFingerUp(1, 210L);
+
+        /* 12b. Large single-frame spread promotion reflects excess above 4.0mm deadzone */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 400L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 405L);
+        tp.onFingerMotion(0, mm(10f), mm(24f), 420L);
+        tp.onFingerMotion(1, mm(25f), mm(24f), 420L);
+        tp.onFrame(420L);
+        tp.onFingerMotion(0, mm(6f), mm(24f), 450L);
+        tp.onFingerMotion(1, mm(29f), mm(24f), 450L); /* span 15 -> 23mm, baseSpan = 19mm */
+        tp.onFrame(450L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "large jump promotes to pinch");
+        checkNear(sink.pinches.get(0)[2], 23.0f / 19.0f, 1e-3f, "large promotion excess scale == 23/19");
+        tp.onFingerUp(0, 470L);
+        tp.onFingerUp(1, 480L);
+
+        /* 12c. Pinch-in promotion uses dir = -1.0f */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 600L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 605L); /* span = 20mm */
+        tp.onFingerMotion(0, mm(10f), mm(24f), 620L);
+        tp.onFingerMotion(1, mm(30f), mm(24f), 620L);
+        tp.onFrame(620L);
+        tp.onFingerMotion(0, mm(13f), mm(24f), 650L);
+        tp.onFingerMotion(1, mm(27f), mm(24f), 650L); /* span 20 -> 14mm, baseSpan = 20 - 4 = 16mm */
+        tp.onFrame(650L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "pinch-in promotes to pinch");
+        checkNear(sink.pinches.get(0)[2], 14.0f / 16.0f, 1e-3f, "pinch-in promotion scale == 14/16");
+        tp.onFingerUp(0, 670L);
+        tp.onFingerUp(1, 680L);
+
+        /* 12d. Scroll-to-pinch promotion in PINCH_MODE_WHEEL_FALLBACK */
+        sink.clear();
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK);
+        tp.onFingerDown(0, mm(10f), mm(20f), 900L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 905L);
+        tp.onFingerMotion(0, mm(10f), mm(24f), 920L);
+        tp.onFingerMotion(1, mm(25f), mm(24f), 920L);
+        tp.onFrame(920L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL && sink.actionStarts == 1, "wheel fallback starts scroll");
+        tp.onFingerMotion(0, mm(5f), mm(24f), 950L);
+        tp.onFingerMotion(1, mm(30f), mm(24f), 950L); /* span 15 -> 25mm, baseSpan = 19mm, ln(25/19)=0.274 => -2 steps */
+        tp.onFrame(950L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "wheel fallback promotes scroll to pinch");
+        check(sink.scrollStopCount == 1 && sink.pinchBeginCount == 0 && sink.pinches.isEmpty(),
+            "wheel fallback promotion stops scroll and emits zero native pinch events");
+        check(sink.sumWheelSteps == -2, "wheel fallback promotion emits -2 zoom-in steps on entry");
+        check(sink.actionStarts == 1 && sink.actionEnds == 0, "wheel fallback promotion preserves single action");
+        tp.onFingerUp(0, 970L);
+        tp.onFingerUp(1, 980L);
+        check(sink.actionStarts == 1 && sink.actionEnds == 1 && sink.pinchEndCount == 0,
+            "wheel fallback promoted pinch closes single action with zero onPinchEnd");
+
+        /* 12e. Exact grace window boundary (dt == 260ms, scrollPathMm == 12.0mm) is STILL eligible */
+        sink.clear();
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_NATIVE);
+        tp.onFingerDown(0, mm(10f), mm(20f), 1200L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 1205L);
+        tp.onFingerMotion(0, mm(10f), mm(24f), 1220L);
+        tp.onFingerMotion(1, mm(25f), mm(24f), 1220L); /* scrollEntryTimeMs = 1220L */
+        tp.onFrame(1220L);
+        /* Scroll 12.0mm vertically -> scrollPathMm == 12.0mm, then expand span by 15mm (> 12*0.8=9.6) at dt == 260ms */
+        tp.onFingerMotion(0, mm(10f), mm(36f), 1300L);
+        tp.onFingerMotion(1, mm(25f), mm(36f), 1300L);
+        tp.onFrame(1300L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL, "12.0mm scroll still in STATE_2F_SCROLL");
+        tp.onFingerMotion(0, mm(2.5f), mm(36f), 1480L); /* dt == 260L, dx=0, dy=0 -> scrollPathMm stays 12.0mm */
+        tp.onFingerMotion(1, mm(32.5f), mm(36f), 1480L); /* span 15 -> 30mm (delta 15 > 12*0.8) */
+        tp.onFrame(1480L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH, "exact dt==260ms and scrollPath==12mm still promotes");
+        tp.onFingerUp(0, 1500L);
+        tp.onFingerUp(1, 1510L);
+
+        /* 12f. Hard-lock AFTER > 260ms (dt == 261ms, even with 0mm extra scroll) */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 2000L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 2005L);
+        tp.onFingerMotion(0, mm(10f), mm(24f), 2020L);
+        tp.onFingerMotion(1, mm(25f), mm(24f), 2020L); /* scrollEntryTimeMs = 2020L */
+        tp.onFrame(2020L);
+        tp.onFingerMotion(0, mm(0f), mm(24f), 2281L); /* dt = 261ms > 260ms */
+        tp.onFingerMotion(1, mm(35f), mm(24f), 2281L); /* huge +20mm span delta */
+        tp.onFrame(2281L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL && sink.pinchBeginCount == 0 && sink.scrollStopCount == 0,
+            "hard-locked in STATE_2F_SCROLL at dt=261ms (> 260ms)");
+        tp.onFingerUp(0, 2300L);
+        tp.onFingerUp(1, 2310L);
+
+        /* 12g. Hard-lock AFTER > 12mm scroll path (even well within 260ms window) */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 3000L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 3005L);
+        tp.onFingerMotion(0, mm(10f), mm(24f), 3020L);
+        tp.onFingerMotion(1, mm(25f), mm(24f), 3020L);
+        tp.onFrame(3020L);
+        /* Two 6.5mm scroll steps = 13.0mm > 12.0mm within 40ms */
+        tp.onFingerMotion(0, mm(10f), mm(30.5f), 3040L);
+        tp.onFingerMotion(1, mm(25f), mm(30.5f), 3040L);
+        tp.onFrame(3040L);
+        tp.onFingerMotion(0, mm(10f), mm(37.0f), 3060L);
+        tp.onFingerMotion(1, mm(25f), mm(37.0f), 3060L);
+        tp.onFrame(3060L);
+        /* Now huge +30mm span expansion at dt=60ms */
+        tp.onFingerMotion(0, mm(-5f), mm(37.0f), 3080L);
+        tp.onFingerMotion(1, mm(40f), mm(37.0f), 3080L);
+        tp.onFrame(3080L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL && sink.pinchBeginCount == 0 && sink.scrollStopCount == 0,
+            "hard-locked in STATE_2F_SCROLL after > 12mm scroll path");
+        tp.onFingerUp(0, 3100L);
+        tp.onFingerUp(1, 3110L);
+
+        /* 12h. Promotion when zero scroll was emitted yet (exact 2.2mm scroll commit) does NOT emit spurious onScrollStop */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 4000L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 4005L);
+        tp.onFingerMotion(0, mm(10f), mm(22.2f), 4020L);
+        tp.onFingerMotion(1, mm(25f), mm(22.2f), 4020L); /* exact 2.2mm -> excess=0 -> scrollAxesMask==0 */
+        tp.onFrame(4020L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL && sink.scrolls.isEmpty(),
+            "exact 2.2mm enters scroll with scrollAxesMask==0");
+        tp.onFingerMotion(0, mm(6f), mm(22.2f), 4050L);
+        tp.onFingerMotion(1, mm(29f), mm(22.2f), 4050L);
+        tp.onFrame(4050L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH && sink.scrollStopCount == 0 && sink.pinchBeginCount == 1,
+            "promotion with scrollAxesMask==0 omits spurious onScrollStop");
+        tp.onFingerUp(0, 4070L);
+        tp.onFingerUp(1, 4080L);
+
+        /* 12i. PINCH_MODE_OFF and startSpan < 6mm never promote */
+        sink.clear();
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_OFF);
+        tp.onFingerDown(0, mm(10f), mm(20f), 5000L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 5005L);
+        tp.onFingerMotion(0, mm(10f), mm(24f), 5020L);
+        tp.onFingerMotion(1, mm(25f), mm(24f), 5020L);
+        tp.onFrame(5020L);
+        tp.onFingerMotion(0, mm(0f), mm(24f), 5040L);
+        tp.onFingerMotion(1, mm(35f), mm(24f), 5040L);
+        tp.onFrame(5040L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL && sink.pinchBeginCount == 0,
+            "PINCH_MODE_OFF never promotes scroll to pinch");
+        tp.onFingerUp(0, 5060L);
+        tp.onFingerUp(1, 5070L);
+
+        sink.clear();
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_NATIVE);
+        tp.onFingerDown(0, mm(10f), mm(20f), 6000L);
+        tp.onFingerDown(1, mm(14f), mm(20f), 6005L); /* startSpan=4mm < 6mm */
+        tp.onFingerMotion(0, mm(10f), mm(24f), 6020L);
+        tp.onFingerMotion(1, mm(14f), mm(24f), 6020L);
+        tp.onFrame(6020L);
+        tp.onFingerMotion(0, mm(2f), mm(24f), 6040L);
+        tp.onFingerMotion(1, mm(22f), mm(24f), 6040L);
+        tp.onFrame(6040L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL && sink.pinchBeginCount == 0,
+            "startSpan < 6mm never promotes scroll to pinch");
+        tp.onFingerUp(0, 6060L);
+        tp.onFingerUp(1, 6070L);
+    }
+
+    /* Suite 13: PINCH_MODE_WHEEL_FALLBACK zoom in/out, direction reversal, clamping, cancel, and mode isolation */
+    private static void testPinchWheelFallbackMode() {
+        RecordingSink sink = new RecordingSink();
+        TrackpadLogic tp = makeLogic(sink);
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK);
+
+        /* 13a. Exact threshold entry emits 0 wheel steps (smooth deadzone), then zoom IN (<0) & reversal to zoom OUT (>0) */
+        tp.onFingerDown(0, mm(10f), mm(20f), 100L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 105L); /* startSpan = 20mm */
+        tp.onFingerMotion(0, mm(8.7f), mm(20f), 120L);
+        tp.onFingerMotion(1, mm(31.3f), mm(20f), 120L); /* curSpan = 22.6mm == pinchBaseSpanMm */
+        tp.onFrame(120L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH && tp.isGestureEngaged(),
+            "wheel fallback enters STATE_2F_PINCH and engages gesture");
+        check(sink.actionStarts == 1 && sink.actionEnds == 0, "wheel fallback starts action");
+        check(sink.pinchBeginCount == 0 && sink.pinches.isEmpty() && sink.pinchEndCount == 0,
+            "wheel fallback emits ZERO native pinch callbacks on entry");
+        check(sink.wheelSteps.isEmpty(), "exact deadzone threshold emits zero initial wheel steps");
+
+        /* Spread by ~10.6% (22.6 -> 25.0mm, ln(25/22.6) = 0.1009 >= 0.095) -> emits -1 (zoom IN) */
+        tp.onFingerMotion(0, mm(7.5f), mm(20f), 140L);
+        tp.onFingerMotion(1, mm(32.5f), mm(20f), 140L);
+        tp.onFrame(140L);
+        check(sink.wheelSteps.size() == 1 && sink.wheelSteps.get(0) == -1,
+            "spread ~10.6% emits discreteSteps == -1 (zoom IN)");
+
+        /* Spread further (25.0 -> 30.5mm, ln(30.5/25.0) = 0.1989 + rem 0.0059 = 0.2048 -> -2 steps) */
+        tp.onFingerMotion(0, mm(4.75f), mm(20f), 160L);
+        tp.onFingerMotion(1, mm(35.25f), mm(20f), 160L);
+        tp.onFrame(160L);
+        check(sink.wheelSteps.size() == 2 && sink.wheelSteps.get(1) == -2,
+            "continued spread emits -2 (zoom IN)");
+
+        /* Direction reversal: pinch back 30.5 -> 27.0mm (ln(27.0/30.5) = -0.1219 + rem 0.0148 = -0.1071 -> +1 step!) */
+        tp.onFingerMotion(0, mm(6.5f), mm(20f), 180L);
+        tp.onFingerMotion(1, mm(33.5f), mm(20f), 180L);
+        tp.onFrame(180L);
+        check(sink.wheelSteps.size() == 3 && sink.wheelSteps.get(2) == 1,
+            "immediate direction reversal responds with +1 (zoom OUT)");
+
+        /* Continued zoom OUT: 27.0 -> 21.0mm (ln(21.0/27.0) = -0.2513 + rem -0.0121 = -0.2634 -> +2 steps) */
+        tp.onFingerMotion(0, mm(9.5f), mm(20f), 200L);
+        tp.onFingerMotion(1, mm(30.5f), mm(20f), 200L);
+        tp.onFrame(200L);
+        check(sink.wheelSteps.size() == 4 && sink.wheelSteps.get(3) == 2,
+            "continued pinch-in emits +2 (zoom OUT)");
+
+        /* Lift: balanced actionEnded(cancelled=false), ZERO onPinchEnd */
+        tp.onFingerUp(0, 220L);
+        check(sink.actionStarts == 1 && sink.actionEnds == 1 && !sink.lastActionCancelled,
+            "wheel fallback lift closes action cleanly");
+        check(sink.pinchBeginCount == 0 && sink.pinches.isEmpty() && sink.pinchEndCount == 0,
+            "wheel fallback never emits native pinch begin/update/end on lift");
+        tp.onFingerUp(1, 230L);
+
+        /* 13b. Clamping to [-4, +4] per frame and sub-1mm span safety */
+        sink.clear();
+        tp.onFingerDown(0, mm(50f), mm(50f), 500L);
+        tp.onFingerDown(1, mm(70f), mm(50f), 505L); /* startSpan = 20mm */
+        tp.onFingerMotion(0, mm(0f), mm(50f), 520L);
+        tp.onFingerMotion(1, mm(100f), mm(50f), 520L); /* span = 100mm, ln(100/22.6)/0.095 ~= 15.6 -> clamped to -4 */
+        tp.onFrame(520L);
+        check(sink.wheelSteps.size() == 1 && sink.wheelSteps.get(0) == -4,
+            "huge single-frame spread clamped to -4 steps");
+
+        /* Cancel mid-wheel-fallback pinch: actionEnded(cancelled=true), ZERO onPinchEnd */
+        tp.cancel(540L);
+        check(sink.actionStarts == 1 && sink.actionEnds == 1 && sink.lastActionCancelled,
+            "cancel mid-wheel-fallback closes action with cancelled=true");
+        check(sink.pinchBeginCount == 0 && sink.pinches.isEmpty() && sink.pinchEndCount == 0,
+            "cancel mid-wheel-fallback emits ZERO native pinch begin/update/end");
+
+        /* Positive clamping (+4) on huge pinch-in and sub-1mm span guard */
+        sink.clear();
+        tp.onFingerDown(0, mm(0f), mm(50f), 700L);
+        tp.onFingerDown(1, mm(100f), mm(50f), 705L); /* startSpan = 100mm */
+        tp.onFingerMotion(0, mm(45f), mm(50f), 720L);
+        tp.onFingerMotion(1, mm(55f), mm(50f), 720L); /* span = 10mm, baseSpan=97.4mm, ln(10/97.4)/0.095 ~= -23.9 -> +4 */
+        tp.onFrame(720L);
+        check(sink.wheelSteps.size() == 1 && sink.wheelSteps.get(0) == 4,
+            "huge single-frame pinch-in clamped to +4 steps");
+        /* Sub-1mm span must not emit NaN or crash */
+        tp.onFingerMotion(0, mm(49.8f), mm(50f), 740L);
+        tp.onFingerMotion(1, mm(50.2f), mm(50f), 740L); /* span = 0.4mm < 1.0mm */
+        tp.onFrame(740L);
+        check(sink.wheelSteps.size() == 1, "sub-1mm span ignored cleanly in wheel fallback");
+        tp.onFingerUp(0, 760L);
+        tp.onFingerUp(1, 770L);
+
+        /* 13c. Mid-gesture setPinchMode isolation (WHEEL_FALLBACK -> NATIVE and NATIVE -> WHEEL_FALLBACK / OFF) */
+        sink.clear();
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK);
+        tp.onFingerDown(0, mm(10f), mm(20f), 1000L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 1005L);
+        tp.onFingerMotion(0, mm(8.7f), mm(20f), 1020L);
+        tp.onFingerMotion(1, mm(31.3f), mm(20f), 1020L);
+        tp.onFrame(1020L);
+        /* Switch mode to NATIVE mid-gesture: active gesture MUST stay WHEEL_FALLBACK */
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_NATIVE);
+        tp.onFingerMotion(0, mm(6f), mm(20f), 1040L);
+        tp.onFingerMotion(1, mm(34f), mm(20f), 1040L);
+        tp.onFrame(1040L);
+        tp.onFingerUp(0, 1060L);
+        tp.onFingerUp(1, 1070L);
+        check(!sink.wheelSteps.isEmpty() && sink.pinchBeginCount == 0 && sink.pinches.isEmpty() && sink.pinchEndCount == 0,
+            "mid-gesture mode switch WHEEL_FALLBACK->NATIVE does not leak native callbacks");
+        check(sink.actionStarts == 1 && sink.actionEnds == 1, "balanced action across mid-gesture switch");
+
+        /* Next gesture uses NATIVE; switch mid-gesture to WHEEL_FALLBACK -> active gesture MUST stay NATIVE */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(20f), 1200L);
+        tp.onFingerDown(1, mm(30f), mm(20f), 1205L);
+        tp.onFingerMotion(0, mm(8.7f), mm(20f), 1220L);
+        tp.onFingerMotion(1, mm(31.3f), mm(20f), 1220L);
+        tp.onFrame(1220L);
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK);
+        tp.onFingerMotion(0, mm(6f), mm(20f), 1240L);
+        tp.onFingerMotion(1, mm(34f), mm(20f), 1240L);
+        tp.onFrame(1240L);
+        tp.onFingerUp(0, 1260L);
+        tp.onFingerUp(1, 1270L);
+        check(sink.pinchBeginCount == 1 && sink.pinches.size() == 2 && sink.pinchEndCount == 1 && sink.wheelSteps.isEmpty(),
+            "mid-gesture mode switch NATIVE->WHEEL_FALLBACK keeps balanced native begin/update/end");
+        check(sink.actionStarts == 1 && sink.actionEnds == 1, "balanced action for native->wheel switch");
+    }
+
+    /* Suite 14: Two-finger-only mode (PEN_ONLY graphics tablet lock) & isGestureEngaged() */
+    private static void testTwoFingerOnlyModeAndGestureEngaged() {
+        RecordingSink sink = new RecordingSink();
+        TrackpadLogic tp = makeLogic(sink);
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_NATIVE);
+        tp.setTapClickEnabled(true);
+        tp.setThreeFingerMmbDrag(true);
+
+        check(!tp.isTwoFingerOnly(), "twoFingerOnly defaults to false");
+        check(!tp.isGestureEngaged(), "IDLE => isGestureEngaged() == false");
+
+        /* 14a. Verify isGestureEngaged() across normal (non-twoFingerOnly) states */
+        tp.onFingerDown(0, mm(10f), mm(10f), 100L);
+        check(tp.getState() == TrackpadLogic.STATE_1F_PENDING && !tp.isGestureEngaged(),
+            "1F_PENDING => not engaged");
+        tp.onFingerMotion(0, mm(15f), mm(10f), 120L);
+        tp.onFrame(120L);
+        check(tp.getState() == TrackpadLogic.STATE_1F_MOVE && tp.isGestureEngaged(),
+            "1F_MOVE => engaged");
+        tp.onFingerUp(0, 140L);
+        check(!tp.isGestureEngaged(), "back to IDLE => not engaged");
+
+        /* 1F_DRAG_PENDING -> 1F_DRAG -> DRAIN */
+        tp.onFingerDown(0, mm(10f), mm(10f), 200L);
+        tp.onFingerUp(0, 230L);
+        tp.onFingerDown(0, mm(10f), mm(10f), 300L);
+        check(tp.getState() == TrackpadLogic.STATE_1F_DRAG_PENDING && !tp.isGestureEngaged(),
+            "1F_DRAG_PENDING => not engaged");
+        tp.onFingerMotion(0, mm(13f), mm(10f), 320L);
+        tp.onFrame(320L);
+        check(tp.getState() == TrackpadLogic.STATE_1F_DRAG && tp.isGestureEngaged(),
+            "1F_DRAG => engaged");
+        tp.onFingerDown(1, mm(30f), mm(30f), 330L);
+        tp.onFingerUp(0, 340L);
+        check(tp.getState() == TrackpadLogic.STATE_DRAIN && !tp.isGestureEngaged(),
+            "DRAIN => not engaged");
+        tp.onFingerUp(1, 350L);
+
+        /* MMB_DRAG */
+        tp.onFingerDown(0, mm(10f), mm(10f), 400L, true);
+        check(tp.getState() == TrackpadLogic.STATE_MMB_DRAG && tp.isGestureEngaged(),
+            "MMB_DRAG => engaged");
+        tp.onFingerUp(0, 420L);
+
+        /* 3F_PENDING -> 3F_PENDING_RELEASE, and 3F_MMB_DRAG */
+        tp.onFingerDown(0, mm(10f), mm(10f), 500L);
+        tp.onFingerDown(1, mm(20f), mm(10f), 505L);
+        tp.onFingerDown(2, mm(30f), mm(10f), 510L);
+        check(tp.getState() == TrackpadLogic.STATE_3F_PENDING && !tp.isGestureEngaged(),
+            "3F_PENDING => not engaged");
+        tp.onFingerUp(0, 520L);
+        check(tp.getState() == TrackpadLogic.STATE_3F_PENDING_RELEASE && !tp.isGestureEngaged(),
+            "3F_PENDING_RELEASE => not engaged");
+        tp.onFingerUp(1, 530L);
+        tp.onFingerUp(2, 540L);
+
+        tp.onFingerDown(0, mm(10f), mm(10f), 600L);
+        tp.onFingerDown(1, mm(20f), mm(10f), 605L);
+        tp.onFingerDown(2, mm(30f), mm(10f), 610L);
+        tp.onFingerMotion(0, mm(15f), mm(10f), 625L);
+        tp.onFingerMotion(1, mm(25f), mm(10f), 625L);
+        tp.onFingerMotion(2, mm(35f), mm(10f), 625L);
+        tp.onFrame(625L);
+        check(tp.getState() == TrackpadLogic.STATE_3F_MMB_DRAG && tp.isGestureEngaged(),
+            "3F_MMB_DRAG => engaged");
+        tp.onFingerUp(0, 640L);
+        tp.onFingerUp(1, 645L);
+        tp.onFingerUp(2, 650L);
+
+        /* 14b. Enable twoFingerOnly == true: 1F tap, move, double-tap-drag, mmbArmed emit ZERO events */
+        /* First perform a normal 1F tap right before enabling twoFingerOnly to verify double-tap memory is ignored/cleared */
+        tp.onFingerDown(0, mm(20f), mm(20f), 900L);
+        tp.onFingerUp(0, 930L);
+        tp.setTwoFingerOnly(true);
+        check(tp.isTwoFingerOnly(), "twoFingerOnly enabled");
+        sink.clear();
+
+        /* Immediate down inside old double-tap window + huge drag motion -> ZERO events, not engaged */
+        tp.onFingerDown(0, mm(20f), mm(20f), 980L);
+        check(tp.getState() == TrackpadLogic.STATE_1F_PENDING && !tp.isGestureEngaged(),
+            "twoFingerOnly ignores prior tap memory and stays 1F_PENDING (not engaged)");
+        tp.onFingerMotion(0, mm(45f), mm(20f), 1000L);
+        tp.onFrame(1000L);
+        check(tp.getState() == TrackpadLogic.STATE_1F_PENDING && !tp.isGestureEngaged(),
+            "twoFingerOnly 1F 25mm move stays 1F_PENDING and never engages");
+        tp.onFingerUp(0, 1020L);
+        check(tp.getState() == TrackpadLogic.STATE_IDLE && !tp.isGestureEngaged(), "lift returns to IDLE");
+        check(sink.events.isEmpty() && sink.singleTapCompletions == 0,
+            "twoFingerOnly 1F move/tap emits ZERO events");
+
+        /* Rapid double-tap-drag attempt in twoFingerOnly -> ZERO events */
+        tp.onFingerDown(0, mm(20f), mm(20f), 1100L);
+        tp.onFingerUp(0, 1130L);
+        tp.onFingerDown(0, mm(20f), mm(20f), 1180L);
+        check(tp.getState() == TrackpadLogic.STATE_1F_PENDING && !tp.isGestureEngaged(),
+            "twoFingerOnly 2nd rapid tap stays 1F_PENDING (never 1F_DRAG_PENDING)");
+        tp.onFingerMotion(0, mm(30f), mm(20f), 1200L);
+        tp.onFrame(1200L);
+        tp.onFingerUp(0, 1220L);
+        check(sink.events.isEmpty() && sink.singleTapCompletions == 0,
+            "twoFingerOnly double-tap-drag emits ZERO events");
+
+        /* mmbArmed == true in twoFingerOnly -> ignored, stays 1F_PENDING, ZERO events */
+        tp.onFingerDown(0, mm(20f), mm(20f), 1400L, true);
+        check(tp.getState() == TrackpadLogic.STATE_1F_PENDING && !tp.isGestureEngaged(),
+            "twoFingerOnly ignores mmbArmed and stays 1F_PENDING");
+        tp.onFingerMotion(0, mm(30f), mm(20f), 1420L);
+        tp.onFrame(1420L);
+        tp.onFingerUp(0, 1440L);
+        check(sink.events.isEmpty(), "twoFingerOnly mmbArmed emits ZERO events");
+
+        /* 14c. 2F tap in twoFingerOnly -> ZERO right-click, never engaged */
+        tp.onFingerDown(0, mm(20f), mm(20f), 1600L);
+        tp.onFingerDown(1, mm(35f), mm(20f), 1610L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PENDING && !tp.isGestureEngaged(),
+            "twoFingerOnly 2F down enters 2F_PENDING (not engaged)");
+        tp.onFingerUp(0, 1640L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PENDING_RELEASE && !tp.isGestureEngaged(),
+            "twoFingerOnly 2F partial lift -> 2F_PENDING_RELEASE (not engaged)");
+        tp.onFingerUp(1, 1660L);
+        check(tp.getState() == TrackpadLogic.STATE_IDLE && sink.events.isEmpty(),
+            "twoFingerOnly 2F tap emits ZERO BTN_RIGHT events");
+
+        /* 14d. 3rd finger in twoFingerOnly (even with threeFingerMmbDrag == true) -> silently drains with ZERO events */
+        tp.onFingerDown(0, mm(10f), mm(20f), 1800L);
+        tp.onFingerDown(1, mm(25f), mm(20f), 1805L);
+        tp.onFingerDown(2, mm(40f), mm(20f), 1810L);
+        check(tp.getState() == TrackpadLogic.STATE_DRAIN && !tp.isGestureEngaged(),
+            "twoFingerOnly 3rd finger silently enters STATE_DRAIN (never 3F_PENDING)");
+        tp.onFingerMotion(0, mm(20f), mm(20f), 1830L);
+        tp.onFingerMotion(1, mm(35f), mm(20f), 1830L);
+        tp.onFingerMotion(2, mm(50f), mm(20f), 1830L);
+        tp.onFrame(1830L);
+        tp.onFingerUp(0, 1850L);
+        tp.onFingerUp(1, 1860L);
+        tp.onFingerUp(2, 1870L);
+        check(tp.getState() == TrackpadLogic.STATE_IDLE && sink.events.isEmpty(),
+            "twoFingerOnly 3F swipe/tap emits ZERO events");
+
+        /* 14e. Resting/drifting finger 1 + finger 2 landing -> clean 2F native pinch, 2F wheel-fallback pinch, and 2F scroll */
+        sink.clear();
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_NATIVE);
+        tp.onFingerDown(0, mm(0f), mm(20f), 2000L);
+        tp.onFingerMotion(0, mm(10f), mm(20f), 2050L); /* finger 0 drifts 10mm before finger 1 lands */
+        tp.onFrame(2050L);
+        check(sink.events.isEmpty() && !tp.isGestureEngaged(), "drifting finger 0 emits nothing");
+        tp.onFingerDown(1, mm(30f), mm(20f), 2100L); /* anchors reset to (10,20) & (30,20) -> startSpan = 20mm */
+        check(tp.getState() == TrackpadLogic.STATE_2F_PENDING && !tp.isGestureEngaged(),
+            "2nd finger lands -> 2F_PENDING not yet engaged");
+        tp.onFingerMotion(0, mm(7f), mm(20f), 2120L);
+        tp.onFingerMotion(1, mm(33f), mm(20f), 2120L); /* span 20 -> 26mm */
+        tp.onFrame(2120L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH && tp.isGestureEngaged(),
+            "twoFingerOnly 2F native pinch engages cleanly from reset anchors");
+        checkNear(sink.pinches.get(0)[2], 26.0f / 22.6f, 1e-3f,
+            "twoFingerOnly native pinch scale anchored at finger 0 drifted position");
+        tp.onFingerUp(0, 2140L);
+        check(tp.getState() == TrackpadLogic.STATE_DRAIN && !tp.isGestureEngaged(),
+            "after pinch lift, DRAIN is not engaged");
+        tp.onFingerUp(1, 2150L);
+        check(sink.pinchBeginCount == 1 && sink.pinchEndCount == 1 && sink.actionStarts == 1 && sink.actionEnds == 1,
+            "twoFingerOnly native pinch balanced");
+
+        /* 2F wheel-fallback pinch in twoFingerOnly */
+        sink.clear();
+        tp.setPinchMode(TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK);
+        tp.onFingerDown(0, mm(10f), mm(20f), 2400L);
+        tp.onFingerMotion(0, mm(15f), mm(20f), 2420L);
+        tp.onFrame(2420L);
+        tp.onFingerDown(1, mm(35f), mm(20f), 2440L); /* startSpan = 20mm */
+        tp.onFingerMotion(0, mm(11f), mm(20f), 2460L);
+        tp.onFingerMotion(1, mm(39f), mm(20f), 2460L); /* span 20 -> 28mm, baseSpan=22.6mm -> ln(28/22.6)=0.214 => -2 */
+        tp.onFrame(2460L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PINCH && tp.isGestureEngaged(),
+            "twoFingerOnly 2F wheel fallback engages cleanly");
+        check(sink.sumWheelSteps == -2 && sink.pinchBeginCount == 0 && sink.pinchEndCount == 0,
+            "twoFingerOnly wheel fallback emits -2 steps and zero native pinch events");
+        tp.onFingerUp(0, 2480L);
+        tp.onFingerUp(1, 2490L);
+        check(sink.actionStarts == 1 && sink.actionEnds == 1, "twoFingerOnly wheel fallback balanced");
+
+        /* 2F scroll in twoFingerOnly */
+        sink.clear();
+        tp.onFingerDown(0, mm(10f), mm(40f), 2700L);
+        tp.onFingerMotion(0, mm(12f), mm(42f), 2720L);
+        tp.onFrame(2720L);
+        tp.onFingerDown(1, mm(27f), mm(42f), 2740L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_PENDING && !tp.isGestureEngaged(),
+            "2F scroll pending not engaged");
+        tp.onFingerMotion(0, mm(12f), mm(36f), 2760L);
+        tp.onFingerMotion(1, mm(27f), mm(36f), 2760L);
+        tp.onFrame(2760L);
+        check(tp.getState() == TrackpadLogic.STATE_2F_SCROLL && tp.isGestureEngaged(),
+            "twoFingerOnly 2F scroll engages cleanly");
+        check(sink.sumScrollV > 0f && sink.actionStarts == 1, "twoFingerOnly 2F scroll emits scroll");
+        tp.onFingerUp(0, 2780L);
+        check(!tp.isGestureEngaged() && sink.scrollStopCount == 1 && sink.actionEnds == 1,
+            "twoFingerOnly 2F scroll ends cleanly");
+        tp.onFingerUp(1, 2790L);
+    }
+
     public static void main(String[] args) {
         testDpiNormalizationAndAccelCurve();
         testDeadZoneAndSubPixelRetention();
@@ -830,6 +1477,10 @@ public final class TrackpadLogicTest {
         testThreeFingerTapSafeSwipeAndMmbDrag();
         testRealModifierRailIntegration();
         testIdempotentCancelResetAndGuards();
+        testPinchModeApiAndSmoothDeadzoneScale();
+        testEarlyScrollToPinchPromotionAndHardLock();
+        testPinchWheelFallbackMode();
+        testTwoFingerOnlyModeAndGestureEngaged();
         System.out.println("TrackpadLogicTest: " + passed + " checks passed");
     }
 }

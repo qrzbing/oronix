@@ -59,6 +59,7 @@ int send_ptr_button(struct wl_client *c, uint32_t timeMs, uint32_t btn, uint32_t
 void release_client_ptr_buttons(struct wl_client *c, uint32_t time_ms);
 void send_pointer_leave(struct wl_client *c, uint32_t surf_id);
 void ensure_pointer_enter(struct wl_client *c, uint32_t surf_id, int32_t fx, int32_t fy);
+void ensure_pointer_at_locked(struct wl_client *c, uint32_t target, uint32_t time_ms, int32_t fx, int32_t fy);
 void ptr_clear_saved_for_root(struct wl_client *c, uint32_t root_id);
 void send_relative_motion(struct wl_client *c, uint64_t time_us,
                           int32_t dx, int32_t dy, int32_t dx_unaccel, int32_t dy_unaccel);
@@ -77,6 +78,7 @@ void ptr_constraints_on_surface_destroy(struct wl_client *c, uint32_t surf_id);
 void ptr_on_pointer_release(struct wl_client *c, uint32_t ptr_id);
 void sync_client_ptr_locks(struct wl_client *c);
 int client_has_pointer_gestures(struct wl_client *c);
+int client_has_pointer_pinch(struct wl_client *c);
 void ptr_gesture_begin(struct wl_client *c, uint8_t kind, uint32_t surf_id, uint32_t time_ms, uint32_t fingers);
 void ptr_gesture_update(struct wl_client *c, uint8_t kind, uint32_t time_ms,
                         int32_t dfx, int32_t dfy, int32_t fscale, int32_t frot);
@@ -100,6 +102,9 @@ void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
                       int32_t *out_fx, int32_t *out_fy);
 void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
                              uint32_t timeMs, float x, float y, int arg);
+int kb_temp_ctrl_begin_locked(struct wl_win *win, struct wl_client *c,
+                              uint32_t time_ms, uint32_t *out_saved_mods);
+void kb_temp_ctrl_end_locked(struct wl_client *c, uint32_t time_ms, uint32_t saved_mods);
 
 #pragma GCC visibility pop
 

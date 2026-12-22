@@ -599,6 +599,20 @@ final class WaylandInputLogic {
                                   int pointerCount, int[] pointerIds, int[] toolTypes,
                                   float[] xs, float[] ys, boolean fromStylusSource,
                                   boolean eraserToggle, Sink sink) {
+        return onStylusGenericMotion(popupId, action, nowMs, pointerCount, pointerIds, toolTypes,
+            xs, ys, fromStylusSource, eraserToggle, false, sink);
+    }
+
+    /**
+     * Processes stylus hover and barrel-button generic motion events.
+     * When {@code forceCancelSingleTouch} is true, any single active guest touch is canceled and
+     * suppressed on hover enter regardless of age (e.g. an unengaged resting palm in trackpad
+     * pending state or pen-only mode), while active multi-finger gestures remain uninterrupted.
+     */
+    boolean onStylusGenericMotion(int popupId, int action, long nowMs,
+                                  int pointerCount, int[] pointerIds, int[] toolTypes,
+                                  float[] xs, float[] ys, boolean fromStylusSource,
+                                  boolean eraserToggle, boolean forceCancelSingleTouch, Sink sink) {
         if (pointerCount <= 0 || sink == null) return false;
         int stylusIdx = findStylusIndex(pointerCount, pointerIds, toolTypes, fromStylusSource);
         if (stylusIdx < 0) return false;
@@ -615,8 +629,9 @@ final class WaylandInputLogic {
                     return true;
                 }
                 if (action == ACTION_HOVER_ENTER || !stylusHovering) {
-                    /* Cancel a freshly landed resting palm (<250ms, single finger) while letting 2-finger pinches finish. */
-                    if (activeGuestTouchCount == 1 && (nowMs - firstTouchDownMs) < HOVER_CANCEL_PALM_WINDOW_MS) {
+                    /* Cancel a resting single palm (<250ms, or forced when unengaged) while letting 2-finger pinches finish. */
+                    if (activeGuestTouchCount == 1
+                            && (forceCancelSingleTouch || (nowMs - firstTouchDownMs) < HOVER_CANCEL_PALM_WINDOW_MS)) {
                         cancelActiveTouchesToSuppressed(nowMs, sink);
                     } else if (hasCooldownHeldTouch) {
                         addSuppressed(cooldownHeldTouch.pid);

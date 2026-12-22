@@ -305,6 +305,10 @@ extern void Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *, jcla
 extern void Java_today_honkai_oronix_WaylandServer_nativeVsync(JNIEnv *, jclass, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointer(
     JNIEnv *, jclass, jint, jint, jint, jint, jfloat, jfloat, jint);
+extern void Java_today_honkai_oronix_WaylandServer_nativeKey(
+    JNIEnv *, jclass, jint, jint, jint, jint, jint, jint);
+extern void Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(
+    JNIEnv *, jclass, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(JNIEnv *, jclass, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(JNIEnv *, jclass, jint, jboolean);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointerMoveDelta(
@@ -313,6 +317,8 @@ extern void Java_today_honkai_oronix_WaylandServer_nativePointerButtonAtCursor(
     JNIEnv *, jclass, jint, jint, jint, jboolean);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(
     JNIEnv *, jclass, jint, jint, jfloat, jfloat, jint);
+extern void Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(
+    JNIEnv *, jclass, jint, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointerGestureAtCursor(
     JNIEnv *, jclass, jint, jint, jint, jint, jint, jfloat, jfloat, jfloat, jfloat);
 extern jboolean Java_today_honkai_oronix_WaylandServer_nativeGetSoftCursorPos(
@@ -1502,6 +1508,215 @@ static void test_suite8_unified_sc_popups_and_legacy(void) {
     printf("  [PASS] Suite 8: unified child-SC popups, dense Z, sub offset, drag grab, hover-exit & API 26-28 fallback\n");
 }
 
+/* ============================================================================
+ * Suite 9: Atomic Ctrl+Wheel fallback (nativePointerCtrlWheelAtCursor) & lock/version guards
+ * ============================================================================ */
+static void test_suite9_ctrl_wheel_at_cursor(void) {
+    reset_server_state();
+    struct test_client tc = setup_client(0, 6);
+    send_u32_1(0, 7, 1, 19); /* seat.get_keyboard(19) */
+    ANativeWindow nw1 = {1};
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, tc.win_id, (jobject)&nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
+    Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(&g_mock_env, g_cls, tc.win_id, JNI_TRUE);
+    run_pending();
+    /* Establish keyboard focus and CapsLock|NumLock = 18 */
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, tc.win_id, 10, 0, 0, 0, 18);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+
+    struct wl_client *c = &g_clients[0];
+
+    /* 9a. Exact atomic wire sequence for steps=-1 (wheel UP -> zoom IN) and zero client state mutation */
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 500, -1);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 8);
+    assert(g_evs[0].obj == 19 && g_evs[0].op == 3 && g_evs[0].args[1] == 500U && g_evs[0].args[2] == 29U && g_evs[0].args[3] == 1U);
+    assert(g_evs[1].obj == 19 && g_evs[1].op == 4 && g_evs[1].args[1] == WL_VIRT_MOD_CTRL && g_evs[1].args[3] == 18U);
+    assert(g_evs[2].obj == 8  && g_evs[2].op == 6 && g_evs[2].args[0] == 0U);
+    assert(g_evs[3].obj == 8  && g_evs[3].op == 8 && g_evs[3].args[0] == 0U && (int32_t)g_evs[3].args[1] == -1);
+    assert(g_evs[4].obj == 8  && g_evs[4].op == 4 && g_evs[4].args[0] == 500U && g_evs[4].args[1] == 0U && (int32_t)g_evs[4].args[2] == -3840);
+    assert(g_evs[5].obj == 8  && g_evs[5].op == 5);
+    assert(g_evs[6].obj == 19 && g_evs[6].op == 3 && g_evs[6].args[1] == 500U && g_evs[6].args[2] == 29U && g_evs[6].args[3] == 0U);
+    assert(g_evs[7].obj == 19 && g_evs[7].op == 4 && g_evs[7].args[1] == 0U && g_evs[7].args[3] == 18U);
+    assert(c->mods_depressed == 0U && c->phys_mods_depressed == 0U && c->virt_mods_depressed == 0U);
+    assert(c->virt_keys_down == 0U && c->nkeys_down == 0 && c->mods_locked == 18U);
+    for (int m = 0; m < WL_VIRT_MOD_COUNT; m++) assert(c->virt_wire_keys[m] == 0U);
+
+    /* 9b. Existing physical Shift is preserved during temporary Ctrl overlay */
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, tc.win_id, 504, 42, 1, WL_VIRT_MOD_SHIFT, 18);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 505, 1);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 8);
+    assert(g_evs[1].obj == 19 && g_evs[1].op == 4 && g_evs[1].args[1] == (WL_VIRT_MOD_SHIFT | WL_VIRT_MOD_CTRL) && g_evs[1].args[3] == 18U);
+    assert(g_evs[3].obj == 8  && g_evs[3].op == 8 && (int32_t)g_evs[3].args[1] == 1);
+    assert(g_evs[4].obj == 8  && g_evs[4].op == 4 && (int32_t)g_evs[4].args[2] == 3840);
+    assert(g_evs[7].obj == 19 && g_evs[7].op == 4 && g_evs[7].args[1] == WL_VIRT_MOD_SHIFT && g_evs[7].args[3] == 18U);
+    assert(c->mods_depressed == WL_VIRT_MOD_SHIFT && c->phys_mods_depressed == WL_VIRT_MOD_SHIFT);
+    assert(c->nkeys_down == 1 && c->keys_down[0] == 42U);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, tc.win_id, 506, 42, 0, 0, 18);
+    drain_client_out(0, tc.peer_fd);
+
+    /* 9c. Physical Left-Ctrl (29) or Right-Ctrl (97) already held -> ZERO extra Ctrl events */
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, tc.win_id, 510, 29, 1, WL_VIRT_MOD_CTRL, 18);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 511, -2);
+    drain_client_out(0, tc.peer_fd);
+    assert(count_ev(19, 3) == 0 && count_ev(19, 4) == 0);
+    assert(g_nevs == 4);
+    assert(g_evs[0].obj == 8 && g_evs[0].op == 6 && g_evs[0].args[0] == 0U);
+    assert(g_evs[1].obj == 8 && g_evs[1].op == 8 && (int32_t)g_evs[1].args[1] == -2);
+    assert(g_evs[2].obj == 8 && g_evs[2].op == 4 && (int32_t)g_evs[2].args[2] == -7680);
+    assert(g_evs[3].obj == 8 && g_evs[3].op == 5);
+    assert(c->mods_depressed == WL_VIRT_MOD_CTRL && c->phys_mods_depressed == WL_VIRT_MOD_CTRL && c->nkeys_down == 1);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, tc.win_id, 512, 29, 0, 0, 18);
+    drain_client_out(0, tc.peer_fd);
+
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, tc.win_id, 515, 97, 1, WL_VIRT_MOD_CTRL, 18);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 516, -1);
+    drain_client_out(0, tc.peer_fd);
+    assert(count_ev(19, 3) == 0 && count_ev(19, 4) == 0 && count_ev(8, 4) == 1);
+    assert(c->mods_depressed == WL_VIRT_MOD_CTRL && c->nkeys_down == 1 && c->keys_down[0] == 97U);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, tc.win_id, 517, 97, 0, 0, 18);
+    drain_client_out(0, tc.peer_fd);
+
+    /* 9d. Virtual Ctrl already held -> ZERO extra Ctrl events and virt state untouched */
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, tc.win_id, WL_VIRT_MOD_CTRL);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 520, 1);
+    drain_client_out(0, tc.peer_fd);
+    assert(count_ev(19, 3) == 0 && count_ev(19, 4) == 0 && count_ev(8, 4) == 1);
+    assert(c->virt_mods_depressed == WL_VIRT_MOD_CTRL && c->virt_keys_down == WL_VIRT_MOD_CTRL);
+    assert(c->virt_wire_keys[0] == 29U && c->mods_depressed == WL_VIRT_MOD_CTRL);
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, tc.win_id, 0);
+    drain_client_out(0, tc.peer_fd);
+
+    /* 9e. Clamping [-4, 4] and 0 no-op */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 525, 0);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 0);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 526, -10);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 8);
+    assert((int32_t)g_evs[3].args[1] == -4 && (int32_t)g_evs[4].args[2] == -15360);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 527, 9);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 8);
+    assert((int32_t)g_evs[3].args[1] == 4 && (int32_t)g_evs[4].args[2] == 15360);
+
+    /* 9f. Unfocused window does NOT steal keyboard focus or inject Ctrl */
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, tc.win_id, JNI_FALSE);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_wins[tc.win_idx].focused == 0 && c->focused_kb_surf == 0);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 530, -1);
+    drain_client_out(0, tc.peer_fd);
+    assert(c->focused_kb_surf == 0);
+    assert(count_ev(19, 1) == 0 && count_ev(19, 3) == 0 && count_ev(19, 4) == 0);
+    assert(find_ev(8, 0) >= 0); /* lazily entered pointer on surface 20 */
+    assert(count_ev(8, 8) == 1 && count_ev(8, 4) == 1);
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, tc.win_id, JNI_TRUE);
+    drain_client_out(0, tc.peer_fd);
+
+    /* 9g. Locked pointer suppresses wl_pointer.motion on AxisAtCursor & CtrlWheelAtCursor */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, tc.win_id, 0, 0, 535, 300.0f, 200.0f, 0);
+    {
+        struct msg_buf lm = {.n = 0};
+        mb_u32(&lm, 300); mb_u32(&lm, 20); mb_u32(&lm, 8); mb_u32(&lm, 0); mb_u32(&lm, PTR_LIFETIME_PERSISTENT);
+        send_req(0, 14, 1, &lm); /* lock_pointer */
+    }
+    drain_client_out(0, tc.peer_fd);
+    /* Perturb g_cursor.x/y slightly while locked to verify neither call emits wl_pointer.motion */
+    g_cursor.x = 550.0f; g_cursor.y = 450.0f;
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 540, 15.0f, 0.0f, 1);
+    drain_client_out(0, tc.peer_fd);
+    assert(count_ev(8, 2) == 0 && count_ev(8, 4) == 1);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 541, -1);
+    drain_client_out(0, tc.peer_fd);
+    assert(count_ev(8, 2) == 0 && count_ev(8, 4) == 1 && count_ev(19, 3) == 2 && count_ev(19, 4) == 2);
+    Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(&g_mock_env, g_cls, tc.win_id);
+    send_req(0, 300, 0, NULL);
+
+    /* 9g2. Non-finite / overflow values passed to nativePointerAxisAtCursor are safely ignored */
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 545, INFINITY, 0.0f, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 546, -INFINITY, 0.0f, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 547, 0.0f, INFINITY, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 548, 0.0f, -INFINITY, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 549, NAN, 0.0f, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 550, 0.0f, NAN, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 551, 1e7f, 0.0f, 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 552, 0.0f, -1e7f, 1);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 0);
+
+    /* 9h. wl_seat v4 client omits v5 axis_source, axis_discrete & frame */
+    {
+        int sv[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv) == 0);
+        pthread_mutex_lock(&g_lock);
+        struct wl_client *c1 = &g_clients[1];
+        memset(c1, 0, sizeof(*c1));
+        c1->in_use = 1; c1->fd = sv[0]; c1->next_srv_id = WL_SERVER_ID_START;
+        obj_set(c1, 1, OBJ_DISPLAY, 1, NULL, 0);
+        pthread_mutex_unlock(&g_lock);
+        send_u32_1(1, 1, 1, 2);
+        struct { uint32_t g; const char *n; uint32_t v; uint32_t id; } b4[] = {
+            { G_COMPOSITOR, "wl_compositor", 4, 3 },
+            { G_XDG_BASE,   "xdg_wm_base",   3, 5 },
+            { G_SEAT,       "wl_seat",       4, 7 },
+        };
+        for (size_t i = 0; i < 3; i++) {
+            struct msg_buf m = {.n = 0};
+            mb_u32(&m, b4[i].g); mb_str(&m, b4[i].n); mb_u32(&m, b4[i].v); mb_u32(&m, b4[i].id);
+            send_req(1, 2, 0, &m);
+        }
+        send_u32_1(1, 7, 0, 8);  /* pointer v4 */
+        send_u32_1(1, 7, 1, 19); /* keyboard v4 */
+        send_u32_1(1, 3, 0, 20);
+        send_u32_2(1, 5, 2, 21, 20);
+        send_u32_1(1, 21, 1, 22);
+        send_req(1, 20, 6, NULL);
+        int wid1 = g_wins[surf_get(&g_clients[1], 20)->win_idx].win_id;
+        ANativeWindow nw2 = {2};
+        assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+            &g_mock_env, g_cls, wid1, (jobject)&nw2, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
+        Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(&g_mock_env, g_cls, wid1, JNI_TRUE);
+        Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid1, 10, 0, 0, 0, 0);
+        drain_client_out(1, sv[1]);
+        clear_evs();
+
+        Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, wid1, 600, -1);
+        drain_client_out(1, sv[1]);
+        assert(g_nevs == 5);
+        assert(g_evs[0].obj == 19 && g_evs[0].op == 3 && g_evs[0].args[2] == 29U && g_evs[0].args[3] == 1U);
+        assert(g_evs[1].obj == 19 && g_evs[1].op == 4 && g_evs[1].args[1] == WL_VIRT_MOD_CTRL);
+        assert(g_evs[2].obj == 8  && g_evs[2].op == 4 && (int32_t)g_evs[2].args[2] == -3840);
+        assert(g_evs[3].obj == 19 && g_evs[3].op == 3 && g_evs[3].args[2] == 29U && g_evs[3].args[3] == 0U);
+        assert(g_evs[4].obj == 19 && g_evs[4].op == 4 && g_evs[4].args[1] == 0U);
+        assert(count_ev(8, 5) == 0 && count_ev(8, 6) == 0 && count_ev(8, 8) == 0);
+        close(sv[1]);
+    }
+
+    close(tc.peer_fd);
+    printf("  [PASS] Suite 9: atomic Ctrl+Wheel fallback (wire seq, mods, clamping, unfocused, lock, v4)\n");
+}
+
 int main(void) {
     g_cls = (jclass)1;
     g_mid_vsync = (jmethodID)4;
@@ -1509,7 +1724,7 @@ int main(void) {
     g_mid_popup_close = (jmethodID)6;
     g_mid_popup_raise = (jmethodID)12;
 
-    printf("Running wl_cursor_test (8 suites)...\n");
+    printf("Running wl_cursor_test (9 suites)...\n");
     test_suite1_protocol_and_roles();
     test_suite2_patterns_hotspot_offset_dmabuf();
     test_suite3_hidden_and_default_arrow();
@@ -1518,8 +1733,9 @@ int main(void) {
     test_suite6_zero_overhead_and_lifecycle();
     test_suite7_move_constraints_at_cursor_and_pos();
     test_suite8_unified_sc_popups_and_legacy();
+    test_suite9_ctrl_wheel_at_cursor();
     reset_server_state();
     assert(g_live_gws == 0 && g_live_gbufs == 0);
-    printf("ALL wl_cursor tests passed! (8/8 suites)\n");
+    printf("ALL wl_cursor tests passed! (9/9 suites)\n");
     return 0;
 }

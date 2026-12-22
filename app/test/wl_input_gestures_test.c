@@ -92,6 +92,8 @@ extern jboolean Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(
     JNIEnv *, jclass, jint);
 extern jboolean Java_today_honkai_oronix_WaylandServer_nativeHasPointerGestures(
     JNIEnv *, jclass, jint);
+extern jboolean Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(
+    JNIEnv *, jclass, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointerGesture(
     JNIEnv *, jclass, jint, jint, jint, jint, jint, jint, jfloat, jfloat, jfloat, jfloat, jfloat, jfloat);
 
@@ -417,6 +419,7 @@ static void test_pointer_gestures(void) {
     send_bind(cidx, 2, G_FRAC_SCALE,   "wp_fractional_scale_manager_v1", 1, 7);
     send_bind(cidx, 2, G_PTR_GESTURES, "zwp_pointer_gestures_v1", 3, 8);
     send_bind(cidx, 2, G_SUBCOMP,      "wl_subcompositor", 1, 9);
+    send_bind(cidx, 2, G_REL_PTR,      "zwp_relative_pointer_manager_v1", 1, 14);
 
     send_u32_1(cidx, 3, 0, 10);       /* root surface 10 */
     send_u32_2(cidx, 4, 2, 11, 10);   /* xdg_surface 11 */
@@ -436,12 +439,25 @@ static void test_pointer_gestures(void) {
     surf->c_dw = 960; surf->c_dh = 640;
 
     send_u32_1(cidx, 5, 0, 20); /* wl_pointer 20 */
+    send_u32_2(cidx, 14, 1, 26, 20); /* get_relative_pointer(26, 20) */
     assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerGestures(&g_mock_env, g_cls, wid) == JNI_FALSE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(&g_mock_env, g_cls, wid) == JNI_FALSE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(&g_mock_env, g_cls, 9999) == JNI_FALSE);
 
+    /* Swipe + hold without pinch: HasPointerGestures=TRUE, HasPointerPinch=FALSE */
     send_u32_2(cidx, 8, 0, 21, 20); /* get_swipe_gesture(21, 20) */
-    send_u32_2(cidx, 8, 1, 22, 20); /* get_pinch_gesture(22, 20) */
     send_u32_2(cidx, 8, 3, 23, 20); /* get_hold_gesture(23, 20) (v3) */
     assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerGestures(&g_mock_env, g_cls, wid) == JNI_TRUE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(&g_mock_env, g_cls, wid) == JNI_FALSE);
+
+    /* Binding pinch flips HasPointerPinch=TRUE; destroying pinch flips it back to FALSE while swipe+hold keep Gestures=TRUE */
+    send_u32_2(cidx, 8, 1, 22, 20); /* get_pinch_gesture(22, 20) */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(&g_mock_env, g_cls, wid) == JNI_TRUE);
+    send_req(cidx, 22, 0, NULL);    /* zwp_pointer_gesture_pinch_v1.destroy */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(&g_mock_env, g_cls, wid) == JNI_FALSE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerGestures(&g_mock_env, g_cls, wid) == JNI_TRUE);
+    send_u32_2(cidx, 8, 1, 22, 20); /* re-bind get_pinch_gesture(22, 20) */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(&g_mock_env, g_cls, wid) == JNI_TRUE);
 
     /* Enter pointer on surface 10 first */
     Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 10, 300.0f, 200.0f, 0);
@@ -468,6 +484,62 @@ static void test_pointer_gestures(void) {
     assert((int32_t)g_evs[pu].args[1] == 8192 && (int32_t)g_evs[pu].args[2] == 4096);
     assert((int32_t)g_evs[pu].args[3] == 384 && (int32_t)g_evs[pu].args[4] == -5760);
     assert(g_evs[pe].args[1] == 120U && (int32_t)g_evs[pe].args[2] == 0);
+
+    /* 2b. Stale pointer coordinate sync on same surface in nativePointerGesture(phase=0):
+     *     new coords emit wl_pointer.motion + frame BEFORE pinch.begin, clear ptr_view_valid so
+     *     subsequent nativePointer(kind=0) emits NO bogus relative jump; unchanged coords emit ZERO motion/frame. */
+    assert(g_clients[cidx].ptr_view_valid == 1);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerGesture(&g_mock_env, g_cls, wid, 0, PTR_GESTURE_PINCH, 0, 130, 2, 600.0f, 400.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    assert(g_clients[cidx].ptr_view_valid == 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointerGesture(&g_mock_env, g_cls, wid, 0, PTR_GESTURE_PINCH, 2, 135, 2, -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    drain_client_out(cidx, peer);
+    assert(count_ev(20, 0) == 0); /* same surface: no re-enter */
+    {
+        int pm = find_ev(20, 2, 0); /* wl_pointer.motion */
+        int pf = find_ev(20, 5, 0); /* wl_pointer.frame */
+        int pbg = find_ev(22, 0, 0); /* pinch.begin */
+        assert(pm >= 0 && pf > pm && pbg > pf);
+        assert(g_evs[pm].args[0] == 130U);
+        assert((int32_t)g_evs[pm].args[1] == 49152 && (int32_t)g_evs[pm].args[2] == 32768);
+        assert(g_clients[cidx].ptr_fx == 49152 && g_clients[cidx].ptr_fy == 32768);
+    }
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerGesture(&g_mock_env, g_cls, wid, 0, PTR_GESTURE_PINCH, 0, 140, 2, 600.0f, 400.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    Java_today_honkai_oronix_WaylandServer_nativePointerGesture(&g_mock_env, g_cls, wid, 0, PTR_GESTURE_PINCH, 2, 145, 2, -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    drain_client_out(cidx, peer);
+    assert(count_ev(20, 2) == 0 && count_ev(20, 5) == 0); /* unchanged position -> zero extra motion/frame */
+    assert(find_ev(22, 0, 0) >= 0);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 150, 610.0f, 410.0f, 0);
+    drain_client_out(cidx, peer);
+    assert(count_ev(26, 0) == 0); /* zero bogus relative_motion spike from stale (300, 200) */
+    assert(g_clients[cidx].ptr_view_valid == 1);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 155, 660.0f, 460.0f, 0);
+    drain_client_out(cidx, peer);
+    assert(count_ev(26, 0) == 1);
+    {
+        int rm = find_ev(26, 0, 0);
+        assert(rm >= 0 && (int32_t)g_evs[rm].args[2] == 4096 && (int32_t)g_evs[rm].args[3] == 4096);
+    }
+
+    /* Enter branch of ensure_pointer_at_locked also invalidates ptr_view_valid */
+    pthread_mutex_lock(&g_lock);
+    g_clients[cidx].focused_ptr_surf = 0;
+    g_clients[cidx].ptr_view_valid = 1;
+    g_clients[cidx].ptr_view_x = 10.0f;
+    g_clients[cidx].ptr_view_y = 10.0f;
+    pthread_mutex_unlock(&g_lock);
+    Java_today_honkai_oronix_WaylandServer_nativePointerGesture(&g_mock_env, g_cls, wid, 0, PTR_GESTURE_PINCH, 0, 160, 2, 700.0f, 500.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    assert(g_clients[cidx].ptr_view_valid == 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointerGesture(&g_mock_env, g_cls, wid, 0, PTR_GESTURE_PINCH, 2, 165, 2, -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    drain_client_out(cidx, peer);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 170, 710.0f, 510.0f, 0);
+    drain_client_out(cidx, peer);
+    assert(count_ev(26, 0) == 0); /* zero bogus relative_motion spike from stale (10, 10) */
 
     /* 3. Single active gesture invariant: beginning swipe cancels active pinch; hold has begin/end(op=1) only */
     clear_evs();
@@ -596,10 +668,12 @@ static void test_pointer_gestures(void) {
     he = find_ev(23, 1, 0);
     assert(he >= 0 && (int32_t)g_evs[he].args[2] == 1);
     assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerGestures(&g_mock_env, g_cls, wid) == JNI_FALSE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(&g_mock_env, g_cls, wid) == JNI_FALSE);
 
-    /* Re-acquire pointer & pinch gesture, verify cancel on OBJ_SURFACE destroy */
+    /* Re-acquire pointer & pinch gesture, verify HasPointerPinch=TRUE and cancel on OBJ_SURFACE destroy */
     send_u32_1(cidx, 5, 0, 24);     /* get_pointer(24) */
     send_u32_2(cidx, 8, 1, 25, 24); /* get_pinch_gesture(25, 24) */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(&g_mock_env, g_cls, wid) == JNI_TRUE);
     Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 360, 300.0f, 200.0f, 0);
     Java_today_honkai_oronix_WaylandServer_nativePointerGesture(&g_mock_env, g_cls, wid, 0, PTR_GESTURE_PINCH, 0, 365, 2, -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
     drain_client_out(cidx, peer);

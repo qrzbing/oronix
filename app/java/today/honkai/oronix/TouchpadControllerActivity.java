@@ -67,7 +67,6 @@ public final class TouchpadControllerActivity extends Activity
     private static final int BTN_EXTRA = 0x114;
     private static final int AXIS_FINGER = 1;
     private static final int AXIS_STOP = 2;
-    private static final int CURSOR_GESTURE_PINCH = 1;
     private static final int GESTURE_PHASE_BEGIN = 0;
     private static final int GESTURE_PHASE_UPDATE = 1;
     private static final int GESTURE_PHASE_END = 2;
@@ -509,6 +508,7 @@ public final class TouchpadControllerActivity extends Activity
         public void onScroll(float vDeltaLog, float hDeltaLog, long timeMs) {
             if (activeWinId <= 0) return;
             WaylandServer.pointerAxisAtCursor(activeWinId, (int) timeMs, vDeltaLog, hDeltaLog, AXIS_FINGER);
+            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
 
         @Override
@@ -520,23 +520,31 @@ public final class TouchpadControllerActivity extends Activity
         @Override
         public void onPinchBegin(long timeMs) {
             if (activeWinId <= 0) return;
-            WaylandServer.pointerGestureAtCursor(activeWinId, CURSOR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
+            WaylandServer.pointerGestureAtCursor(activeWinId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
                 (int) timeMs, 2, 0f, 0f, 1.0f, 0f);
+            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
 
         @Override
         public void onPinchUpdate(float dxLog, float dyLog, float scale, float rotationDeg, long timeMs) {
             if (activeWinId <= 0) return;
-            WaylandServer.pointerGestureAtCursor(activeWinId, CURSOR_GESTURE_PINCH, GESTURE_PHASE_UPDATE,
+            WaylandServer.pointerGestureAtCursor(activeWinId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_UPDATE,
                 (int) timeMs, 2, dxLog, dyLog, scale, rotationDeg);
         }
 
         @Override
         public void onPinchEnd(boolean cancelled, long timeMs) {
             if (activeWinId <= 0) return;
-            WaylandServer.pointerGestureAtCursor(activeWinId, CURSOR_GESTURE_PINCH,
+            WaylandServer.pointerGestureAtCursor(activeWinId, WaylandServer.PTR_GESTURE_PINCH,
                 cancelled ? GESTURE_PHASE_CANCEL : GESTURE_PHASE_END,
                 (int) timeMs, 2, 0f, 0f, 1.0f, 0f);
+        }
+
+        @Override
+        public void onPinchWheelSteps(int discreteSteps, long timeMs) {
+            if (activeWinId <= 0 || discreteSteps == 0) return;
+            WaylandServer.pointerCtrlWheelAtCursor(activeWinId, (int) timeMs, discreteSteps);
+            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
     };
 
@@ -553,7 +561,7 @@ public final class TouchpadControllerActivity extends Activity
         }
         @Override public boolean isMmbArmed() { return railLogic != null && railLogic.isMmbActive(); }
         @Override public boolean isGuestPointerLocked() { return guestPointerLocked; }
-        @Override public boolean isTrackpadActive() { return trackpad != null && trackpad.isActive(); }
+        @Override public boolean isTrackpadGestureEngaged() { return trackpad != null && trackpad.isGestureEngaged(); }
         @Override public boolean hasOpenPopups() { return TouchpadControllerActivity.this.hasOpenPopups(); }
         @Override public int getImeSeq() { return ime != null ? ime.getImeSeq() : 0; }
         @Override public boolean hasWindowFocus() { return TouchpadControllerActivity.this.hasWindowFocus(); }
@@ -576,7 +584,8 @@ public final class TouchpadControllerActivity extends Activity
                 tapDownTime = timeMs;
                 tapWasPopupOpen = hasOpenPopups();
                 tapDownImeSeq = ime.getImeSeq();
-                trackpad.setPinchSupported(WaylandServer.hasPointerGestures(activeWinId));
+                trackpad.setTwoFingerOnly(stylusController != null && stylusController.isPenOnly());
+                trackpad.setPinchMode(resolveTrackpadPinchMode(activeWinId));
             }
             trackpad.onFingerDown(pid, screenRawX, screenRawY, timeMs, railLogic.isMmbActive());
         }
@@ -611,6 +620,9 @@ public final class TouchpadControllerActivity extends Activity
 
         @Override
         public void onTabletUiStateChanged() {
+            if (trackpad != null && stylusController != null) {
+                trackpad.setTwoFingerOnly(stylusController.isPenOnly());
+            }
             syncTabletPill();
             updateDockVisibility();
             if (stylusController != null) {
@@ -1601,6 +1613,12 @@ public final class TouchpadControllerActivity extends Activity
         trackpad.setThreeFingerMmbDrag(Distro.isThreeFingerMmbEnabled(this));
     }
 
+    private static int resolveTrackpadPinchMode(int winId) {
+        return WaylandServer.hasPointerPinch(winId)
+            ? TrackpadLogic.PINCH_MODE_NATIVE
+            : TrackpadLogic.PINCH_MODE_WHEEL_FALLBACK;
+    }
+
     private void beginCanvasTouchAction() {
         if (!canvasTouchActionActive) {
             canvasTouchActionActive = true;
@@ -1752,7 +1770,8 @@ public final class TouchpadControllerActivity extends Activity
                 tapDownTime = timeMs;
                 tapWasPopupOpen = hasOpenPopups();
                 tapDownImeSeq = ime.getImeSeq();
-                trackpad.setPinchSupported(WaylandServer.hasPointerGestures(activeWinId));
+                trackpad.setTwoFingerOnly(false);
+                trackpad.setPinchMode(resolveTrackpadPinchMode(activeWinId));
                 addActivePadPid(pid);
                 trackpad.onFingerDown(pid, toScreenRawX(ev, actionIdx), toScreenRawY(ev, actionIdx),
                     timeMs, railLogic.isMmbActive());
@@ -1770,7 +1789,8 @@ public final class TouchpadControllerActivity extends Activity
                     tapDownTime = timeMs;
                     tapWasPopupOpen = hasOpenPopups();
                     tapDownImeSeq = ime.getImeSeq();
-                    trackpad.setPinchSupported(WaylandServer.hasPointerGestures(activeWinId));
+                    trackpad.setTwoFingerOnly(false);
+                    trackpad.setPinchMode(resolveTrackpadPinchMode(activeWinId));
                 }
                 addActivePadPid(pid);
                 trackpad.onFingerDown(pid, toScreenRawX(ev, actionIdx), toScreenRawY(ev, actionIdx),

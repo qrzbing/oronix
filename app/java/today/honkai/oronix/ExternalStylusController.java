@@ -56,7 +56,7 @@ final class ExternalStylusController {
         boolean isDockLayoutVisible();
         boolean isMmbArmed();
         boolean isGuestPointerLocked();
-        boolean isTrackpadActive();
+        boolean isTrackpadGestureEngaged();
         boolean hasOpenPopups();
         int getImeSeq();
         boolean hasWindowFocus();
@@ -168,25 +168,21 @@ final class ExternalStylusController {
     private final WaylandInputLogic.Sink inputSink = new WaylandInputLogic.Sink() {
         @Override
         public void onTouchDown(int popupId, long timeMs, int pid, float x, float y) {
-            if (isPenOnly()) return;
             host.onFingerDownFromLogic(timeMs, pid, toScreenRawX(x), toScreenRawY(y));
         }
 
         @Override
         public void onTouchMotion(int popupId, long timeMs, int pid, float x, float y) {
-            if (isPenOnly()) return;
             host.onFingerMotionFromLogic(timeMs, pid, toScreenRawX(x), toScreenRawY(y));
         }
 
         @Override
         public void onTouchUp(int popupId, long timeMs, int pid) {
-            if (isPenOnly()) return;
             host.onFingerUpFromLogic(timeMs, pid);
         }
 
         @Override
         public void onTouchFrame(int popupId, long timeMs) {
-            if (isPenOnly()) return;
             host.onFingerFrameFromLogic(timeMs);
         }
 
@@ -727,8 +723,10 @@ final class ExternalStylusController {
         MotionEvent prev = activeMotionEvent;
         activeMotionEvent = ev;
         try {
+            boolean forceCancelSingle = isPenOnly() || !host.isTrackpadGestureEngaged();
             return logic.onStylusGenericMotion(0, ev.getActionMasked(), ev.getEventTime(),
-                n, tmpPids, tmpTools, tmpXs, tmpYs, fromStylus, stylusEraserToggle, inputSink);
+                n, tmpPids, tmpTools, tmpXs, tmpYs, fromStylus, stylusEraserToggle,
+                forceCancelSingle, inputSink);
         } finally {
             activeMotionEvent = prev;
         }
@@ -1193,7 +1191,7 @@ final class ExternalStylusController {
     private void handleLogicStylusHover(long timeMs, int stylusIdx, int toolKind, float padX, float padY) {
         if (mmbStylusActive || stylusGestureActive) return;
         stylusHoverStreamActive = true;
-        if (host.isTrackpadActive()) return;
+        if (host.isTrackpadGestureEngaged()) return;
         int winId = host.getActiveWinId();
         if (winId <= 0) return;
         int extW = host.getExtDispWidth();
