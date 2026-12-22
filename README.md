@@ -255,4 +255,11 @@ If you find Oronix useful and would like to support ongoing development, you can
 
 ## License
 
-[MIT](LICENSE)
+Oronix is dual-licensed under **GNU GPLv3 (`GPL-3.0-only`)** and a **Commercial License**:
+
+- **Open-Source License (`GPL-3.0-only`)**: You are free to use, modify, and redistribute Oronix under the terms of the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). Any distribution or derivative work incorporating Oronix must also be licensed under `GPL-3.0-only` with full corresponding source code.
+- **Commercial License**: If you want to embed, bundle, preinstall, or distribute Oronix inside closed-source / proprietary products, commercial apps, or OEM device firmware without complying with `GPL-3.0-only` source-disclosure obligations, you must obtain a commercial license. For commercial licensing inquiries, please contact the author via [GitHub (@qrzbing)](https://github.com/qrzbing) or [qrzbing/oronix](https://github.com/qrzbing/oronix).
+- **Trademarks**: The **Oronix** name, logo, and branding are not granted under GPL-3.0. Modified builds or unofficial redistributions must not use the Oronix name or icon in a way that suggests official endorsement.
+- **Third-Party Assets & Prior Releases**: Bundled third-party assets (such as `xterm.js` / `xterm.css`) remain under their respective licenses (MIT). Commits and releases published prior to the license transition remain available under the MIT License at their original revisions.
+
+Contributions are welcome — please see [CONTRIBUTING.md](CONTRIBUTING.md) before submitting a pull request.

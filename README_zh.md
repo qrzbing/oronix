@@ -255,4 +255,11 @@ make clean
 
 ## 许可证
 
-[MIT](LICENSE)
+Oronix 采用 **GNU GPLv3（`GPL-3.0-only`）与商业双授权（Dual Licensing）**：
+
+- **开源协议（`GPL-3.0-only`）**：你可以遵循 [GNU General Public License v3.0](LICENSE)（`GPL-3.0-only`）自由使用、修改和分发本项目；任何包含或基于 Oronix 的衍生作品在分发时均须同样以 `GPL-3.0-only` 协议公开完整对应源码。
+- **商业授权**：如果你希望在闭源/专有软件、商业应用、或 OEM 设备固件/预装方案中集成或分发 Oronix，且不希望承担 `GPL-3.0-only` 的开源义务，必须先获取商业授权。商务合作与商业授权请联系作者：[GitHub (@qrzbing)](https://github.com/qrzbing) 或通过 [qrzbing/oronix](https://github.com/qrzbing/oronix) 联系。
+- **商标保留**：**Oronix** 名称、图标及品牌标识不包含在 GPL-3.0 代码授权范围内；未经授权的修改版或第三方重打包发行版不得使用 Oronix 名称或图标冒充官方版本。
+- **第三方资源与历史版本**：仓库内附带的第三方前端资源（如 `xterm.js` / `xterm.css`）继续遵循其原有开源协议（MIT）；协议变更前已发布的旧版 commit 与 Release 在对应历史版本中仍适用原 MIT 协议。
+
+欢迎社区贡献代码与翻译，提交 Pull Request 前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
