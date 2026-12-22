@@ -343,6 +343,19 @@ Java_today_honkai_oronix_WaylandServer_nativeHasPointerGestures(JNIEnv *env, jcl
     return has;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeHasPointerPinch(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    jboolean has = JNI_FALSE;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        has = client_has_pointer_pinch(&g_clients[win->client_idx]) ? JNI_TRUE : JNI_FALSE;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return has;
+}
+
 JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativePointerGesture(
     JNIEnv *env, jclass cls, jint winId, jint popupId, jint kind, jint phase,
@@ -394,10 +407,7 @@ Java_today_honkai_oronix_WaylandServer_nativePointerGesture(
                                 fx = to_fixed(vx - ox, eff_s120);
                                 fy = to_fixed(vy - oy, eff_s120);
                             }
-                            if (c->focused_ptr_surf != target) {
-                                ensure_pointer_enter(c, target, fx, fy);
-                                send_pointer_frame(c);
-                            }
+                            ensure_pointer_at_locked(c, target, (uint32_t)timeMs, fx, fy);
                         }
                     } else if (c->focused_ptr_surf) {
                         target = c->focused_ptr_surf;
@@ -853,6 +863,28 @@ static void send_kb_key(struct wl_client *c, uint32_t ser, uint32_t timeMs, uint
         mb_u32(&km, key); mb_u32(&km, state);
         wl_send_raw(c, i, 3, km.b, km.n, -1);
     }
+}
+
+int kb_temp_ctrl_begin_locked(struct wl_win *win, struct wl_client *c,
+                              uint32_t time_ms, uint32_t *out_saved_mods) {
+    if (!win || !win->in_use || !win->focused || !c || !c->in_use || c->dead) return 0;
+    if ((c->mods_depressed & WL_VIRT_MOD_CTRL) != 0U) return 0;
+    if (client_has_any_phys_mod(c, 0) || c->virt_wire_keys[0] != 0U) return 0;
+    focus_win_keyboard(win);
+    if ((c->mods_depressed & WL_VIRT_MOD_CTRL) != 0U) return 0;
+    uint32_t saved = c->mods_depressed;
+    if (out_saved_mods) *out_saved_mods = saved;
+    send_kb_key(c, next_serial(), time_ms, 29U /* KEY_LEFTCTRL */, 1U);
+    c->mods_depressed = saved | WL_VIRT_MOD_CTRL;
+    send_kb_modifiers(c, next_serial());
+    return 1;
+}
+
+void kb_temp_ctrl_end_locked(struct wl_client *c, uint32_t time_ms, uint32_t saved_mods) {
+    if (!c || !c->in_use || c->dead) return;
+    send_kb_key(c, next_serial(), time_ms, 29U /* KEY_LEFTCTRL */, 0U);
+    c->mods_depressed = saved_mods;
+    send_kb_modifiers(c, next_serial());
 }
 
 JNIEXPORT void JNICALL

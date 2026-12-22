@@ -289,11 +289,19 @@ extern void Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *, jcla
 extern void Java_today_honkai_oronix_WaylandServer_nativeVsync(JNIEnv *, jclass, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointer(
     JNIEnv *, jclass, jint, jint, jint, jint, jfloat, jfloat, jint);
+extern void Java_today_honkai_oronix_WaylandServer_nativeKey(
+    JNIEnv *, jclass, jint, jint, jint, jint, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(JNIEnv *, jclass, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(JNIEnv *, jclass, jint, jboolean);
 extern void Java_today_honkai_oronix_WaylandServer_nativeSetTabletCursorMode(JNIEnv *, jclass, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativePointerMoveDelta(
     JNIEnv *, jclass, jint, jint, jfloat, jfloat);
+extern void Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(
+    JNIEnv *, jclass, jint, jint, jfloat, jfloat, jint);
+extern void Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(
+    JNIEnv *, jclass, jint, jint, jint);
+extern void Java_today_honkai_oronix_WaylandServer_nativePointerGestureAtCursor(
+    JNIEnv *, jclass, jint, jint, jint, jint, jint, jfloat, jfloat, jfloat, jfloat);
 extern jboolean Java_today_honkai_oronix_WaylandServer_nativeGetSoftCursorPos(
     JNIEnv *, jclass, jint, jfloatArray);
 extern void Java_today_honkai_oronix_WaylandServer_nativeTablet(
@@ -1383,11 +1391,159 @@ static void test_suite7_detach_leave_and_redundant_soft_cursor(void) {
     printf("  [PASS] Suite 7: detach tablet leave & redundant nativeSetSoftCursor(sameWinId, true) dmabuf release\n");
 }
 
+/* ============================================================================
+ * Suite 8: Stale pointer position sync after tablet move (Gesture / Axis / CtrlWheel)
+ * ============================================================================ */
+static void test_suite8_tablet_to_gesture_axis_ctrlwheel_sync(void) {
+    reset_server_state();
+    struct test_client tc = setup_tablet_client(0);
+    /* Bind zwp_pointer_gestures_v1 (19), pinch (24), and wl_keyboard (25) */
+    {
+        struct msg_buf m = {.n = 0};
+        mb_u32(&m, G_PTR_GESTURES); mb_str(&m, "zwp_pointer_gestures_v1"); mb_u32(&m, 3); mb_u32(&m, 19);
+        send_req(0, 2, 0, &m);
+    }
+    send_u32_2(0, 19, 1, 24, 8); /* get_pinch_gesture(24, ptr=8) */
+    send_u32_1(0, 7, 1, 25);     /* seat.get_keyboard(25) */
+
+    ANativeWindow nw1 = {1};
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, tc.win_id, (jobject)&nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
+    Java_today_honkai_oronix_WaylandServer_nativeSetSoftCursor(&g_mock_env, g_cls, tc.win_id, JNI_TRUE);
+    run_pending();
+    /* Establish keyboard focus; pointer is entered on surface 20 at center (400, 300) */
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, tc.win_id, 1, 0, 0, 0, 0);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+    assert(g_clients[0].focused_ptr_surf == 20U);
+    assert(g_clients[0].ptr_fx == 400 * 256 && g_clients[0].ptr_fy == 300 * 256);
+
+    /* 8a. Stylus moves g_cursor on SAME surface 20 to (620, 410); wl_pointer stays stale at (400, 300).
+     *     nativePointerGestureAtCursor(phase=0) MUST emit wl_pointer.motion + frame BEFORE pinch.begin! */
+    Java_today_honkai_oronix_WaylandServer_nativeTablet(
+        &g_mock_env, g_cls, tc.win_id, 0, 0, 0, 10, 620.0f, 410.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0);
+    run_pending();
+    assert(g_cursor.active_src == WL_CURSOR_SRC_TABLET && g_cursor.uploaded_kind == 4);
+    assert(g_clients[0].focused_ptr_surf == 20U);
+    assert(g_clients[0].ptr_fx == 400 * 256 && g_clients[0].ptr_fy == 300 * 256);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+
+    Java_today_honkai_oronix_WaylandServer_nativePointerGestureAtCursor(
+        &g_mock_env, g_cls, tc.win_id, PTR_GESTURE_PINCH, 0, 100, 2, 0.0f, 0.0f, 1.0f, 0.0f);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_cursor.active_src == WL_CURSOR_SRC_POINTER && g_cursor.active_tool_id == 0);
+    assert(g_clients[0].ptr_fx == 620 * 256 && g_clients[0].ptr_fy == 410 * 256);
+    assert(count_ev(8, 0) == 0); /* same surface: no duplicate enter */
+    assert(g_nevs == 3);
+    assert(g_evs[0].obj == 8  && g_evs[0].op == 2 && g_evs[0].args[0] == 100U &&
+           (int32_t)g_evs[0].args[1] == 620 * 256 && (int32_t)g_evs[0].args[2] == 410 * 256);
+    assert(g_evs[1].obj == 8  && g_evs[1].op == 5);
+    assert(g_evs[2].obj == 24 && g_evs[2].op == 0 && g_evs[2].args[2] == 20U && g_evs[2].args[3] == 2U);
+    Java_today_honkai_oronix_WaylandServer_nativePointerGestureAtCursor(
+        &g_mock_env, g_cls, tc.win_id, PTR_GESTURE_PINCH, 2, 105, 2, 0.0f, 0.0f, 1.0f, 0.0f);
+    drain_client_out(0, tc.peer_fd);
+
+    /* Unchanged cursor position emits ZERO extra wl_pointer.motion / wl_pointer.frame */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerGestureAtCursor(
+        &g_mock_env, g_cls, tc.win_id, PTR_GESTURE_PINCH, 0, 110, 2, 0.0f, 0.0f, 1.0f, 0.0f);
+    Java_today_honkai_oronix_WaylandServer_nativePointerGestureAtCursor(
+        &g_mock_env, g_cls, tc.win_id, PTR_GESTURE_PINCH, 2, 115, 2, 0.0f, 0.0f, 1.0f, 0.0f);
+    drain_client_out(0, tc.peer_fd);
+    assert(count_ev(8, 2) == 0 && count_ev(8, 5) == 0 && count_ev(8, 0) == 0);
+    assert(find_ev(24, 0) >= 0 && find_ev(24, 2) >= 0);
+
+    /* 8b. Stylus moves g_cursor to (180, 520): axis_stop does NOT move pointer or switch cursor;
+     *     non-stop AxisAtCursor emits motion + frame BEFORE axis + frame; unchanged pos emits zero extra motion. */
+    Java_today_honkai_oronix_WaylandServer_nativeTablet(
+        &g_mock_env, g_cls, tc.win_id, 0, 0, 0, 120, 180.0f, 520.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0);
+    run_pending();
+    assert(g_cursor.active_src == WL_CURSOR_SRC_TABLET);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 200, 0.0f, 0.0f, 2 | 4);
+    drain_client_out(0, tc.peer_fd);
+    assert(count_ev(8, 2) == 0 && count_ev(8, 0) == 0);
+    assert(g_clients[0].ptr_fx == 620 * 256 && g_clients[0].ptr_fy == 410 * 256);
+    assert(g_cursor.active_src == WL_CURSOR_SRC_TABLET);
+    assert(find_ev(8, 7) >= 0); /* axis_stop still delivered while focused */
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 210, 12.0f, 0.0f, 1);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_cursor.active_src == WL_CURSOR_SRC_POINTER);
+    assert(g_clients[0].ptr_fx == 180 * 256 && g_clients[0].ptr_fy == 520 * 256);
+    assert(g_nevs == 5);
+    assert(g_evs[0].obj == 8 && g_evs[0].op == 2 && g_evs[0].args[0] == 210U &&
+           (int32_t)g_evs[0].args[1] == 180 * 256 && (int32_t)g_evs[0].args[2] == 520 * 256);
+    assert(g_evs[1].obj == 8 && g_evs[1].op == 5); /* frame after motion */
+    assert(g_evs[2].obj == 8 && g_evs[2].op == 6 && g_evs[2].args[0] == 1U); /* axis_source.finger */
+    assert(g_evs[3].obj == 8 && g_evs[3].op == 4 && g_evs[3].args[0] == 210U && (int32_t)g_evs[3].args[2] == 12 * 256);
+    assert(g_evs[4].obj == 8 && g_evs[4].op == 5); /* frame after axis */
+
+    /* Second axis at unchanged (180, 520) emits ZERO extra motion/frame */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 215, 10.0f, 0.0f, 1);
+    drain_client_out(0, tc.peer_fd);
+    assert(count_ev(8, 2) == 0 && count_ev(8, 5) == 1 && count_ev(8, 4) == 1);
+
+    /* axis_stop while unfocused does NOT re-enter surface or emit axis_stop */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, tc.win_id, 0, 4, 218, 0.0f, 0.0f, 0);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_clients[0].focused_ptr_surf == 0U);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(&g_mock_env, g_cls, tc.win_id, 220, 0.0f, 0.0f, 2 | 4);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 0 && g_clients[0].focused_ptr_surf == 0U);
+
+    /* 8c. nativePointerCtrlWheelAtCursor after tablet move: switches tablet->pointer, syncs coords, emits atomic Ctrl+Wheel */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, tc.win_id, 0, 0, 225, 180.0f, 520.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativeTablet(
+        &g_mock_env, g_cls, tc.win_id, 0, 0, 0, 230, 510.0f, 270.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0);
+    run_pending();
+    assert(g_cursor.active_src == WL_CURSOR_SRC_TABLET && g_cursor.uploaded_kind == 4);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 300, -1);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_cursor.active_src == WL_CURSOR_SRC_POINTER && g_cursor.active_tool_id == 0 && g_cursor.needs_sync == 1);
+    assert(g_clients[0].ptr_fx == 510 * 256 && g_clients[0].ptr_fy == 270 * 256);
+    assert(g_nevs == 10);
+    assert(g_evs[0].obj == 8  && g_evs[0].op == 2 && g_evs[0].args[0] == 300U &&
+           (int32_t)g_evs[0].args[1] == 510 * 256 && (int32_t)g_evs[0].args[2] == 270 * 256);
+    assert(g_evs[1].obj == 8  && g_evs[1].op == 5);
+    assert(g_evs[2].obj == 25 && g_evs[2].op == 3 && g_evs[2].args[2] == 29U && g_evs[2].args[3] == 1U);
+    assert(g_evs[3].obj == 25 && g_evs[3].op == 4 && g_evs[3].args[1] == WL_VIRT_MOD_CTRL);
+    assert(g_evs[4].obj == 8  && g_evs[4].op == 6 && g_evs[4].args[0] == 0U);
+    assert(g_evs[5].obj == 8  && g_evs[5].op == 8 && g_evs[5].args[0] == 0U && (int32_t)g_evs[5].args[1] == -1);
+    assert(g_evs[6].obj == 8  && g_evs[6].op == 4 && g_evs[6].args[0] == 300U && (int32_t)g_evs[6].args[2] == -3840);
+    assert(g_evs[7].obj == 8  && g_evs[7].op == 5);
+    assert(g_evs[8].obj == 25 && g_evs[8].op == 3 && g_evs[8].args[2] == 29U && g_evs[8].args[3] == 0U);
+    assert(g_evs[9].obj == 25 && g_evs[9].op == 4 && g_evs[9].args[1] == 0U);
+    run_pending();
+    assert(g_cursor.uploaded_kind == 1); /* default pointer arrow restored */
+
+    /* discreteSteps == 0 while tablet active is a strict no-op (does NOT switch cursor!) */
+    Java_today_honkai_oronix_WaylandServer_nativeTablet(
+        &g_mock_env, g_cls, tc.win_id, 0, 0, 0, 310, 600.0f, 300.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0);
+    drain_client_out(0, tc.peer_fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(&g_mock_env, g_cls, tc.win_id, 315, 0);
+    drain_client_out(0, tc.peer_fd);
+    assert(g_nevs == 0 && g_cursor.active_src == WL_CURSOR_SRC_TABLET);
+
+    close(tc.peer_fd);
+    printf("  [PASS] Suite 8: stale pointer sync after tablet move (Gesture / Axis / axis_stop / CtrlWheel)\n");
+}
+
 int main(void) {
     g_cls = (jclass)1;
     g_mid_vsync = (jmethodID)4;
 
-    printf("Running wl_tablet_cursor_test (7 suites)...\n");
+    printf("Running wl_tablet_cursor_test (8 suites)...\n");
     test_suite1_tablet_set_cursor_protocol();
     test_suite2_procedural_reticle();
     test_suite3_tablet_cursor_mode();
@@ -1395,8 +1551,9 @@ int main(void) {
     test_suite5_zero_overhead_invariant();
     test_suite6_lifecycle_and_fallback();
     test_suite7_detach_leave_and_redundant_soft_cursor();
+    test_suite8_tablet_to_gesture_axis_ctrlwheel_sync();
     reset_server_state();
     assert(g_live_gws == 0 && g_live_gbufs == 0);
-    printf("ALL wl_tablet_cursor tests passed! (7/7 suites)\n");
+    printf("ALL wl_tablet_cursor tests passed! (8/8 suites)\n");
     return 0;
 }

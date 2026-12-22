@@ -110,6 +110,25 @@ void ensure_pointer_enter(struct wl_client *c, uint32_t surf_id, int32_t fx, int
     c->ptr_fy = fy;
 }
 
+void ensure_pointer_at_locked(struct wl_client *c, uint32_t target, uint32_t time_ms, int32_t fx, int32_t fy) {
+    if (!c || !c->in_use || c->dead || !target) return;
+    if (c->focused_ptr_surf != target) {
+        ensure_pointer_enter(c, target, fx, fy);
+        send_pointer_frame(c);
+    } else if (!c->ptr_pos_valid || c->ptr_fx != fx || c->ptr_fy != fy) {
+        c->ptr_fx = fx;
+        c->ptr_fy = fy;
+        c->ptr_pos_valid = 1;
+        for (uint32_t i = 1; i < c->objs_hi; i++) {
+            if (c->objs[i].type != OBJ_POINTER) continue;
+            struct msg_buf m = {.n = 0};
+            mb_u32(&m, time_ms); mb_i32(&m, fx); mb_i32(&m, fy);
+            wl_send_raw(c, i, 2, m.b, m.n, -1); /* wl_pointer.motion */
+        }
+        send_pointer_frame(c);
+    }
+}
+
 /* --- Relative pointer & pointer constraints (zwp_relative_pointer_v1 / zwp_pointer_constraints_v1) --- */
 
 static int is_ptr_constraint_obj(const struct wl_obj *o) {
@@ -450,6 +469,18 @@ int client_has_pointer_gestures(struct wl_client *c) {
         uint8_t t = c->objs[i].type;
         if ((t == OBJ_PTR_GESTURE_SWIPE || t == OBJ_PTR_GESTURE_PINCH || t == OBJ_PTR_GESTURE_HOLD) &&
             c->objs[i].aux != 0) {
+            struct wl_obj *po = obj_get(c, c->objs[i].aux);
+            if (po && po->type == OBJ_POINTER) return 1;
+            c->objs[i].aux = 0;
+        }
+    }
+    return 0;
+}
+
+int client_has_pointer_pinch(struct wl_client *c) {
+    if (!c || !c->in_use || c->dead) return 0;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type == OBJ_PTR_GESTURE_PINCH && c->objs[i].aux != 0) {
             struct wl_obj *po = obj_get(c, c->objs[i].aux);
             if (po && po->type == OBJ_POINTER) return 1;
             c->objs[i].aux = 0;

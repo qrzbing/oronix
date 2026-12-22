@@ -1514,6 +1514,26 @@ Java_today_honkai_oronix_WaylandServer_nativePointerButtonAtCursor(JNIEnv *env, 
     drain_cbs(env);
 }
 
+static void cursor_sync_pointer_for_wheel_locked(struct wl_win *win, struct wl_client *c, uint32_t time_ms) {
+    int wi = (int)(win - g_wins);
+    if (ptr_active_lock_for_win(c, wi) == NULL) {
+        uint32_t target = 0;
+        int32_t fx = 0, fy = 0;
+        cursor_hit_test_locked(win, c, g_cursor.x, g_cursor.y, &target, &fx, &fy);
+        if (target) {
+            ensure_pointer_at_locked(c, target, time_ms, fx, fy);
+        }
+    } else if (!c->focused_ptr_surf) {
+        uint32_t target = 0;
+        int32_t fx = 0, fy = 0;
+        cursor_hit_test_locked(win, c, g_cursor.x, g_cursor.y, &target, &fx, &fy);
+        if (target) {
+            ensure_pointer_enter(c, target, fx, fy);
+            send_pointer_frame(c);
+        }
+    }
+}
+
 JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(JNIEnv *env, jclass cls,
                                                                  jint winId, jint timeMs,
@@ -1525,21 +1545,74 @@ Java_today_honkai_oronix_WaylandServer_nativePointerAxisAtCursor(JNIEnv *env, jc
     if (win && win->in_use) {
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
+            if ((axisFlags & 3) == 2) {
+                if (c->focused_ptr_surf) {
+                    dispatch_pointer_locked(win, 0, 3, (uint32_t)timeMs, vAxisLog, hAxisLog, (int)axisFlags);
+                }
+            } else if ((vAxisLog == vAxisLog && hAxisLog == hAxisLog) &&
+                       ((int32_t)(vAxisLog * 256.0) != 0 || (int32_t)(hAxisLog * 256.0) != 0)) {
+                cursor_ensure_pos_locked(win);
+                if (g_cursor.enabled && g_cursor.win_id == winId &&
+                    g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
+                    cursor_switch_to_pointer_locked(win, c);
+                }
+                cursor_sync_pointer_for_wheel_locked(win, c, (uint32_t)timeMs);
+                if (c->focused_ptr_surf) {
+                    dispatch_pointer_locked(win, 0, 3, (uint32_t)timeMs, vAxisLog, hAxisLog, (int)axisFlags);
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativePointerCtrlWheelAtCursor(
+    JNIEnv *env, jclass cls, jint winId, jint timeMs, jint discreteSteps) {
+    (void)cls;
+    int32_t steps = (int32_t)discreteSteps;
+    if (steps == 0) return;
+    if (steps < -4) steps = -4;
+    else if (steps > 4) steps = 4;
+
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
             cursor_ensure_pos_locked(win);
             if (g_cursor.enabled && g_cursor.win_id == winId &&
                 g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
                 cursor_switch_to_pointer_locked(win, c);
             }
-            if (!c->focused_ptr_surf) {
-                uint32_t target = 0;
-                int32_t fx = 0, fy = 0;
-                cursor_hit_test_locked(win, c, g_cursor.x, g_cursor.y, &target, &fx, &fy);
-                if (target) {
-                    ensure_pointer_enter(c, target, fx, fy);
-                    send_pointer_frame(c);
+            cursor_sync_pointer_for_wheel_locked(win, c, (uint32_t)timeMs);
+            if (c->focused_ptr_surf) {
+                uint32_t saved_mods = 0;
+                int injected = kb_temp_ctrl_begin_locked(win, c, (uint32_t)timeMs, &saved_mods);
+                int32_t vfixed = steps * 15 * 256;
+                for (uint32_t i = 1; i < c->objs_hi; i++) {
+                    if (c->objs[i].type != OBJ_POINTER) continue;
+                    if (c->objs[i].ver >= 5) {
+                        uint32_t src = 0U; /* wl_pointer.axis_source.wheel */
+                        wl_send_raw(c, i, 6, &src, 4, -1);
+                        struct msg_buf dm = {.n = 0};
+                        mb_u32(&dm, 0U);
+                        mb_i32(&dm, steps);
+                        wl_send_raw(c, i, 8, dm.b, dm.n, -1); /* wl_pointer.axis_discrete */
+                    }
+                    struct msg_buf am = {.n = 0};
+                    mb_u32(&am, (uint32_t)timeMs);
+                    mb_u32(&am, 0U);
+                    mb_i32(&am, vfixed);
+                    wl_send_raw(c, i, 4, am.b, am.n, -1); /* wl_pointer.axis */
                 }
+                send_pointer_frame(c);
+                if (injected) {
+                    kb_temp_ctrl_end_locked(c, (uint32_t)timeMs, saved_mods);
+                }
+                flush_or_wake(c);
             }
-            dispatch_pointer_locked(win, 0, 3, (uint32_t)timeMs, vAxisLog, hAxisLog, (int)axisFlags);
         }
     }
     pthread_mutex_unlock(&g_lock);
@@ -1570,10 +1643,7 @@ Java_today_honkai_oronix_WaylandServer_nativePointerGestureAtCursor(
                     int32_t fx = 0, fy = 0;
                     cursor_hit_test_locked(win, c, g_cursor.x, g_cursor.y, &target, &fx, &fy);
                     if (target) {
-                        if (c->focused_ptr_surf != target) {
-                            ensure_pointer_enter(c, target, fx, fy);
-                            send_pointer_frame(c);
-                        }
+                        ensure_pointer_at_locked(c, target, (uint32_t)timeMs, fx, fy);
                         uint32_t nf = fingers > 0 ? (uint32_t)fingers : 1U;
                         ptr_gesture_begin(c, (uint8_t)kind, target, (uint32_t)timeMs, nf);
                         flush_or_wake(c);
