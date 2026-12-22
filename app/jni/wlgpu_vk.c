@@ -16,6 +16,14 @@ static char g_vk_err[256];
 void (*g_wake_cb)(void);
 struct wlgpu_vk_state g_vk;
 
+/* Leaf mutex protecting Vulkan g_vk.pool / g_vk.queue / dmabuf import & free / slot Vk alloc.
+ * NEVER acquire while holding g_lock; NEVER hold across AHardwareBuffer_allocate/release,
+ * wait_sync_fd, vkWaitForFences, pick_slot, or ASurfaceTransaction_apply. */
+static pthread_mutex_t g_vk_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void wlgpu_vk_lock(void) { pthread_mutex_lock(&g_vk_lock); }
+void wlgpu_vk_unlock(void) { pthread_mutex_unlock(&g_vk_lock); }
+
 static uint32_t find_mem_type(uint32_t bits) {
     for (uint32_t i = 0; i < g_vk.mp.memoryTypeCount; i++) {
         if (bits & (1u << i)) return i;
@@ -278,11 +286,13 @@ static int vk_init_driver(const char *path) {
 
 int wlgpu_init(const char *driver_path) {
     if (g_vk.ready) return 1;
+    wlgpu_present_reset_sync_cache();
     g_vk_err[0] = '\0';
     if (!load_sc_syms()) {
         LOGI("ASurfaceControl unavailable (API < 29); dmabuf disabled");
         if (driver_path && driver_path[0]) set_vk_err("ASurfaceControl unavailable (API < 29)");
-        wlgpu_shutdown();
+        if (g_sc.and_lib) dlclose(g_sc.and_lib);
+        memset(&g_sc, 0, sizeof(g_sc));
         return 0;
     }
     if (!driver_path || !driver_path[0]) {
@@ -303,11 +313,15 @@ void wlgpu_set_wake_cb(void (*cb)(void)) {
 }
 
 void wlgpu_wait_idle(void) {
+    wlgpu_vk_lock();
     if (g_vk.ready && g_vk.queue && g_vk.queueWaitIdle) g_vk.queueWaitIdle(g_vk.queue);
+    wlgpu_vk_unlock();
 }
 
 void wlgpu_shutdown(void) {
+    wlgpu_vk_lock();
     vk_shutdown_only();
+    wlgpu_vk_unlock();
     if (g_sc.and_lib) dlclose(g_sc.and_lib);
     memset(&g_sc, 0, sizeof(g_sc));
 }
@@ -335,6 +349,8 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
     uint64_t need = (uint64_t)offset + (uint64_t)stride * (uint64_t)h;
     if (fd_sz > 0 && (uint64_t)fd_sz < need) { close(fd); return NULL; }
 
+    int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+
     VkSubresourceLayout lay = { .offset = offset, .rowPitch = stride };
     VkImageDrmFormatModifierExplicitCreateInfoEXT modci = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
@@ -352,10 +368,24 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
         .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
+
     VkImage img = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    int linear_blit = 0;
+    int log_ubwc = 0;
+
+    wlgpu_vk_lock();
+    if (!g_vk.ready) {
+        wlgpu_vk_unlock();
+        if (dup_fd >= 0) close(dup_fd);
+        close(fd);
+        return NULL;
+    }
     VkResult r = g_vk.createImage(g_vk.dev, &ici, NULL, &img);
     if (r != VK_SUCCESS) {
+        wlgpu_vk_unlock();
         LOGW("dmabuf createImage=%d (%ux%u mod=0x%llx)", r, w, h, (unsigned long long)modifier);
+        if (dup_fd >= 0) close(dup_fd);
         close(fd);
         return NULL;
     }
@@ -363,8 +393,10 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
     VkMemoryRequirements mr;
     g_vk.getImageMemoryRequirements(g_vk.dev, img, &mr);
     if (fd_sz > 0 && (VkDeviceSize)fd_sz < mr.size) {
-        LOGW("dmabuf too small (%lld < %llu)", (long long)fd_sz, (unsigned long long)mr.size);
         g_vk.destroyImage(g_vk.dev, img, NULL);
+        wlgpu_vk_unlock();
+        LOGW("dmabuf too small (%lld < %llu)", (long long)fd_sz, (unsigned long long)mr.size);
+        if (dup_fd >= 0) close(dup_fd);
         close(fd);
         return NULL;
     }
@@ -372,13 +404,14 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
     r = g_vk.getMemoryFdProps(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fdp);
     uint32_t mt = (r == VK_SUCCESS) ? find_mem_type(mr.memoryTypeBits & fdp.memoryTypeBits) : UINT32_MAX;
     if (mt == UINT32_MAX) {
-        LOGW("dmabuf mem props failed r=%d mr=0x%x fd=0x%x", r, mr.memoryTypeBits, fdp.memoryTypeBits);
         g_vk.destroyImage(g_vk.dev, img, NULL);
+        wlgpu_vk_unlock();
+        LOGW("dmabuf mem props failed r=%d mr=0x%x fd=0x%x", r, mr.memoryTypeBits, fdp.memoryTypeBits);
+        if (dup_fd >= 0) close(dup_fd);
         close(fd);
         return NULL;
     }
 
-    int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     VkDeviceSize alloc_sz = mr.size;
     if (fd_sz > 0 && (VkDeviceSize)fd_sz > alloc_sz) alloc_sz = (VkDeviceSize)fd_sz;
     VkMemoryDedicatedAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = img };
@@ -390,53 +423,75 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp,
         .allocationSize = alloc_sz, .memoryTypeIndex = mt,
     };
-    VkDeviceMemory mem = VK_NULL_HANDLE;
     r = g_vk.allocateMemory(g_vk.dev, &mai, NULL, &mem);
     if (r != VK_SUCCESS) {
+        g_vk.destroyImage(g_vk.dev, img, NULL);
+        wlgpu_vk_unlock();
         LOGW("dmabuf allocateMemory=%d (sz=%llu)", r, (unsigned long long)alloc_sz);
         if (dup_fd >= 0) close(dup_fd);
-        g_vk.destroyImage(g_vk.dev, img, NULL);
         close(fd); /* Vulkan only takes ownership on VK_SUCCESS */
         return NULL;
     }
     if (g_vk.bindImageMemory(g_vk.dev, img, mem, 0) != VK_SUCCESS) {
-        if (dup_fd >= 0) close(dup_fd);
         g_vk.destroyImage(g_vk.dev, img, NULL);
         g_vk.freeMemory(g_vk.dev, mem, NULL);
-        return NULL;
-    }
-
-    struct wlgpu_buf *b = calloc(1, sizeof(*b));
-    if (!b) {
+        wlgpu_vk_unlock();
         if (dup_fd >= 0) close(dup_fd);
-        g_vk.destroyImage(g_vk.dev, img, NULL);
-        g_vk.freeMemory(g_vk.dev, mem, NULL);
         return NULL;
     }
     if (modifier == WLGPU_MOD_QCOM_COMPRESSED && !g_vk.logged_ubwc) {
         g_vk.logged_ubwc = 1;
+        log_ubwc = 1;
+    }
+    linear_blit = (modifier == WLGPU_MOD_QCOM_COMPRESSED) ? g_vk.linear_blit_ubwc : g_vk.linear_blit_lin;
+    wlgpu_vk_unlock();
+
+    struct wlgpu_buf *b = calloc(1, sizeof(*b));
+    if (!b) {
+        wlgpu_vk_lock();
+        if (g_vk.ready) {
+            g_vk.destroyImage(g_vk.dev, img, NULL);
+            g_vk.freeMemory(g_vk.dev, mem, NULL);
+        }
+        wlgpu_vk_unlock();
+        if (dup_fd >= 0) close(dup_fd);
+        return NULL;
+    }
+    if (log_ubwc) {
         LOGI("Imported first UBWC dmabuf (%ux%u fmt=0x%x stride=%u)", w, h, drm_format, stride);
     }
     b->w = w; b->h = h; b->opaque = opaque;
-    b->linear_blit = (modifier == WLGPU_MOD_QCOM_COMPRESSED) ? g_vk.linear_blit_ubwc : g_vk.linear_blit_lin;
+    b->linear_blit = linear_blit;
     b->dmabuf_fd = dup_fd; b->img = img; b->mem = mem;
     return b;
 }
 
 void wlgpu_free_dmabuf(struct wlgpu_buf *b) {
     if (!b) return;
-    if (g_vk.ready) {
-        if (b->img) g_vk.destroyImage(g_vk.dev, b->img, NULL);
-        if (b->mem) g_vk.freeMemory(g_vk.dev, b->mem, NULL);
+    if (b->img || b->mem) {
+        wlgpu_vk_lock();
+        if (g_vk.ready) {
+            if (b->img) g_vk.destroyImage(g_vk.dev, b->img, NULL);
+            if (b->mem) g_vk.freeMemory(g_vk.dev, b->mem, NULL);
+        }
+        wlgpu_vk_unlock();
     }
     close_fd_p(&b->dmabuf_fd);
     free(b);
 }
 
 void slot_free_ahb(struct gpu_slot *s) {
-    if (g_vk.ready) {
-        if (s->img) { g_vk.destroyImage(g_vk.dev, s->img, NULL); s->img = VK_NULL_HANDLE; }
-        if (s->mem) { g_vk.freeMemory(g_vk.dev, s->mem, NULL); s->mem = VK_NULL_HANDLE; }
+    VkImage img = s->img;
+    VkDeviceMemory mem = s->mem;
+    s->img = VK_NULL_HANDLE;
+    s->mem = VK_NULL_HANDLE;
+    if (img || mem) {
+        wlgpu_vk_lock();
+        if (g_vk.ready) {
+            if (img) g_vk.destroyImage(g_vk.dev, img, NULL);
+            if (mem) g_vk.freeMemory(g_vk.dev, mem, NULL);
+        }
+        wlgpu_vk_unlock();
     }
     if (s->ahb) { AHardwareBuffer_release(s->ahb); s->ahb = NULL; }
     s->w = s->h = 0;
@@ -450,11 +505,15 @@ void slot_free_all(struct gpu_slot *s) {
     }
     close_fd_p(&s->sf_rel_fd);
     slot_free_ahb(s);
-    if (g_vk.ready) {
-        if (s->cmd) g_vk.freeCommandBuffers(g_vk.dev, g_vk.pool, 1, &s->cmd);
-        if (s->fence) g_vk.destroyFence(g_vk.dev, s->fence, NULL);
-        if (s->wait_src && g_vk.destroySemaphore) g_vk.destroySemaphore(g_vk.dev, s->wait_src, NULL);
-        if (s->wait_sf && g_vk.destroySemaphore) g_vk.destroySemaphore(g_vk.dev, s->wait_sf, NULL);
+    if (s->cmd || s->fence || s->wait_src || s->wait_sf) {
+        wlgpu_vk_lock();
+        if (g_vk.ready) {
+            if (s->cmd) g_vk.freeCommandBuffers(g_vk.dev, g_vk.pool, 1, &s->cmd);
+            if (s->fence) g_vk.destroyFence(g_vk.dev, s->fence, NULL);
+            if (s->wait_src && g_vk.destroySemaphore) g_vk.destroySemaphore(g_vk.dev, s->wait_src, NULL);
+            if (s->wait_sf && g_vk.destroySemaphore) g_vk.destroySemaphore(g_vk.dev, s->wait_sf, NULL);
+        }
+        wlgpu_vk_unlock();
     }
     memset(s, 0, sizeof(*s));
     s->blit_done_fd = -1;
@@ -462,28 +521,45 @@ void slot_free_all(struct gpu_slot *s) {
 }
 
 int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
-    if (!s->cmd) {
-        VkCommandBufferAllocateInfo cbai = {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            .commandPool = g_vk.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1,
-        };
-        if (g_vk.allocateCommandBuffers(g_vk.dev, &cbai, &s->cmd) != VK_SUCCESS) return 0;
-    }
-    if (!s->fence) {
-        VkExportFenceCreateInfo efci = {
-            .sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
-            .handleTypes = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
-        };
-        VkFenceCreateInfo fci = {
-            .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-            .pNext = g_vk.has_sync_fd ? &efci : NULL,
-        };
-        if (g_vk.createFence(g_vk.dev, &fci, NULL, &s->fence) != VK_SUCCESS) return 0;
-    }
-    if (g_vk.has_sync_fd && !s->wait_src) {
-        VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-        if (g_vk.createSemaphore(g_vk.dev, &sci, NULL, &s->wait_src) != VK_SUCCESS ||
-            g_vk.createSemaphore(g_vk.dev, &sci, NULL, &s->wait_sf) != VK_SUCCESS) return 0;
+    if (!s->cmd || !s->fence || (g_vk.has_sync_fd && (!s->wait_src || !s->wait_sf))) {
+        wlgpu_vk_lock();
+        if (!g_vk.ready) { wlgpu_vk_unlock(); return 0; }
+        if (!s->cmd) {
+            VkCommandBufferAllocateInfo cbai = {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                .commandPool = g_vk.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1,
+            };
+            if (g_vk.allocateCommandBuffers(g_vk.dev, &cbai, &s->cmd) != VK_SUCCESS) {
+                wlgpu_vk_unlock();
+                return 0;
+            }
+        }
+        if (!s->fence) {
+            VkExportFenceCreateInfo efci = {
+                .sType = VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
+                .handleTypes = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
+            };
+            VkFenceCreateInfo fci = {
+                .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+                .pNext = g_vk.has_sync_fd ? &efci : NULL,
+            };
+            if (g_vk.createFence(g_vk.dev, &fci, NULL, &s->fence) != VK_SUCCESS) {
+                wlgpu_vk_unlock();
+                return 0;
+            }
+        }
+        if (g_vk.has_sync_fd) {
+            VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+            if (!s->wait_src && g_vk.createSemaphore(g_vk.dev, &sci, NULL, &s->wait_src) != VK_SUCCESS) {
+                wlgpu_vk_unlock();
+                return 0;
+            }
+            if (!s->wait_sf && g_vk.createSemaphore(g_vk.dev, &sci, NULL, &s->wait_sf) != VK_SUCCESS) {
+                wlgpu_vk_unlock();
+                return 0;
+            }
+        }
+        wlgpu_vk_unlock();
     }
     if (s->ahb && !s->is_shm && s->w == w && s->h == h) return 1;
     slot_free_ahb(s);
@@ -510,13 +586,24 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
     VkAndroidHardwareBufferPropertiesANDROID ap = {
         .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
     };
-    if (g_vk.createImage(g_vk.dev, &ici, NULL, &s->img) != VK_SUCCESS ||
+
+    wlgpu_vk_lock();
+    if (!g_vk.ready ||
+        g_vk.createImage(g_vk.dev, &ici, NULL, &s->img) != VK_SUCCESS ||
         g_vk.getAhbProps(g_vk.dev, s->ahb, &ap) != VK_SUCCESS) {
+        if (g_vk.ready && s->img) { g_vk.destroyImage(g_vk.dev, s->img, NULL); s->img = VK_NULL_HANDLE; }
+        wlgpu_vk_unlock();
         slot_free_ahb(s);
         return 0;
     }
     uint32_t mt = find_mem_type(ap.memoryTypeBits);
-    if (mt == UINT32_MAX) { slot_free_ahb(s); return 0; }
+    if (mt == UINT32_MAX) {
+        g_vk.destroyImage(g_vk.dev, s->img, NULL);
+        s->img = VK_NULL_HANDLE;
+        wlgpu_vk_unlock();
+        slot_free_ahb(s);
+        return 0;
+    }
     VkMemoryDedicatedAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = s->img };
     VkImportAndroidHardwareBufferInfoANDROID imp = {
         .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID, .pNext = &dai, .buffer = s->ahb,
@@ -527,9 +614,13 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
     };
     if (g_vk.allocateMemory(g_vk.dev, &mai, NULL, &s->mem) != VK_SUCCESS ||
         g_vk.bindImageMemory(g_vk.dev, s->img, s->mem, 0) != VK_SUCCESS) {
+        if (s->img) { g_vk.destroyImage(g_vk.dev, s->img, NULL); s->img = VK_NULL_HANDLE; }
+        if (s->mem) { g_vk.freeMemory(g_vk.dev, s->mem, NULL); s->mem = VK_NULL_HANDLE; }
+        wlgpu_vk_unlock();
         slot_free_ahb(s);
         return 0;
     }
+    wlgpu_vk_unlock();
     s->w = w; s->h = h; s->is_shm = 0;
     return 1;
 }

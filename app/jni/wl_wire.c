@@ -122,12 +122,32 @@ uint32_t next_serial(void) {
 
 size_t align4(size_t n) { return (n + 3U) & ~3U; }
 
-/* --- Ref-counted SHM pool & buffer --- */
+/* --- Ref-counted SHM map, pool & buffer --- */
+
+struct shm_map *shm_map_new(uint8_t *data, size_t size) {
+    struct shm_map *m = calloc(1, sizeof(*m));
+    if (!m) return NULL;
+    m->refs = 1;
+    m->data = data;
+    m->size = size;
+    return m;
+}
+
+void shm_map_ref(struct shm_map *m) {
+    if (m) __atomic_fetch_add(&m->refs, 1, __ATOMIC_RELAXED);
+}
+
+void shm_map_unref(struct shm_map *m) {
+    if (!m) return;
+    if (__atomic_sub_fetch(&m->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
+    if (m->data && m->data != MAP_FAILED) munmap(m->data, m->size);
+    free(m);
+}
 
 void pool_unref(struct shm_pool *p) {
     if (!p) return;
     if (--p->refs > 0) return;
-    if (p->data && p->data != MAP_FAILED) munmap(p->data, p->size);
+    shm_map_unref(p->map);
     if (p->fd >= 0) close(p->fd);
     free(p);
 }
@@ -135,7 +155,7 @@ void pool_unref(struct shm_pool *p) {
 void buf_unref(struct shm_buf *b) {
     if (!b) return;
     if (--b->refs > 0) return;
-    if (b->is_dmabuf) wlgpu_free_dmabuf(b->gpu);
+    if (b->is_dmabuf) defer_free_gpu_buf(b->gpu);
     else pool_unref(b->pool);
     free(b);
 }
@@ -366,7 +386,8 @@ void release_buf_if_live(struct wl_client *c, uint32_t buf_id, struct shm_buf *b
     }
 }
 
-/* Single static SIGBUS guard serialized by g_lock so the signal handler never touches dynamic TLS. */
+/* Single static SIGBUS guard serialized by leaf g_shm_guard_lock so the signal handler never touches dynamic TLS. */
+static pthread_mutex_t g_shm_guard_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t g_sigbus_once = PTHREAD_ONCE_INIT;
 static struct sigaction g_old_sigbus;
 static pid_t g_shm_guard_tid;
@@ -433,11 +454,13 @@ int wl_shm_copy_bgra(uint32_t *dst_base, uint32_t dst_stride_px,
                      uint32_t w, uint32_t h, int opaque) {
     if (w == 0 || h == 0) return 1;
     pthread_once(&g_sigbus_once, install_sigbus_handler);
+    pthread_mutex_lock(&g_shm_guard_lock);
     g_shm_guard_lo = (uintptr_t)src_base;
     g_shm_guard_hi = (uintptr_t)(src_base + (size_t)(h - 1) * src_stride + (size_t)w * 4);
     pid_t tid = (pid_t)syscall(__NR_gettid);
     if (sigsetjmp(g_shm_guard_jmp, 1) != 0) {
         __atomic_store_n(&g_shm_guard_tid, 0, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_shm_guard_lock);
         return 0;
     }
     __atomic_store_n(&g_shm_guard_tid, tid, __ATOMIC_RELEASE);
@@ -445,5 +468,6 @@ int wl_shm_copy_bgra(uint32_t *dst_base, uint32_t dst_stride_px,
     copy_bgra_rows(dst_base, dst_stride_px, src_base, src_stride, w, h, opaque);
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     __atomic_store_n(&g_shm_guard_tid, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_shm_guard_lock);
     return 1;
 }

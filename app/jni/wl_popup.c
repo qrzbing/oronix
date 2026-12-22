@@ -124,7 +124,7 @@ void popup_release_held(struct wl_client *c, struct wl_popup *p) {
     p->has_held = 0;
 }
 
-void dismiss_popup_tree(int pidx) {
+void dismiss_popup_tree_collect(int pidx, struct gw_list *det) {
     if (pidx < 0 || pidx >= MAX_POPUPS || !g_popups[pidx].in_use) return;
     /* Dismiss descendant popups topmost-first per xdg-shell spec */
     for (;;) {
@@ -135,17 +135,21 @@ void dismiss_popup_tree(int pidx) {
             }
         }
         if (best < 0) break;
-        dismiss_popup_tree(best);
+        dismiss_popup_tree_collect(best, det);
     }
     struct wl_popup *p = &g_popups[pidx];
     if (p->done_sent) return;
     p->done_sent = 1;
     p->grabbed = 0;
+    p->needs_attach_flush = 0;
+    p->needs_resync = 0;
+    p->geom_gen++;
+    if (p->gpu) gw_list_push_cancel(det, p->gpu);
     struct wl_client *c = &g_clients[p->client_idx];
     if (c->in_use) {
         popup_release_held(c, p);
         struct wl_surf *s = surf_get(c, p->surf_id);
-        if (s) detach_sub_tree(c, s, 0);
+        if (s) collect_detach_sub_tree(c, s, det, 0);
         if (c->focused_ptr_surf == p->surf_id) {
             send_pointer_leave(c, p->surf_id);
             c->focused_ptr_surf = 0;
@@ -160,6 +164,10 @@ void dismiss_popup_tree(int pidx) {
         p->mapped = 0;
         queue_cb(CB_POPUP_CLOSE, p->popup_id, NULL, NULL);
     }
+}
+
+void dismiss_popup_tree(int pidx) {
+    dismiss_popup_tree_collect(pidx, NULL);
 }
 
 static int popup_is_ancestor_or_self(int pidx, int anc_idx) {
@@ -180,7 +188,7 @@ void send_popup_configure(struct wl_client *c, struct wl_popup *p) {
     wl_send_raw(c, p->xdg_surf_id, 0, sm.b, sm.n, -1); /* xdg_surface.configure */
 }
 
-int dismiss_win_grabbed_popups(int win_idx, int keep_pidx) {
+int dismiss_win_grabbed_popups_collect(int win_idx, int keep_pidx, struct gw_list *det) {
     int count = 0;
     for (;;) {
         int best = -1;
@@ -191,10 +199,14 @@ int dismiss_win_grabbed_popups(int win_idx, int keep_pidx) {
             if (best < 0 || p->order > g_popups[best].order) best = i;
         }
         if (best < 0) break;
-        dismiss_popup_tree(best);
+        dismiss_popup_tree_collect(best, det);
         count++;
     }
     return count;
+}
+
+int dismiss_win_grabbed_popups(int win_idx, int keep_pidx) {
+    return dismiss_win_grabbed_popups_collect(win_idx, keep_pidx, NULL);
 }
 
 /* Bring an occluded ungrabbed popup (and its descendants) to the front on tap/click. */
@@ -261,7 +273,7 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
         ptr_constraints_deactivate_root(c, p->surf_id, !c->dead);
         tablet_leave_root(c, p->surf_id, !c->dead);
     }
-    wlgpu_win_destroy(&p->gpu);
+    defer_destroy_gpu_win(&p->gpu);
     if (p->nw) { ANativeWindow_release(p->nw); p->nw = NULL; }
     memset(p, 0, sizeof(*p));
     if (notify_java && was_mapped) queue_cb(CB_POPUP_CLOSE, pid, NULL, NULL);
@@ -271,25 +283,62 @@ void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
                        struct shm_buf *buf, uint32_t buf_id,
                        int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
     int deferred = 0;
-    if (buf && p->nw) {
+    if (!c || !c->in_use || c->dead) return;
+    if (buf && p && p->in_use && !p->done_sent && p->nw) {
+        int pidx = (int)(p - g_popups);
+        int snap_pid = p->popup_id;
+        uint32_t snap_sid = p->surf_id;
+        uint32_t snap_geom = p->geom_gen;
         int had_gpu = (p->gpu != NULL);
         struct wl_surf *ps = surf_get(c, p->surf_id);
         struct wl_win *w = g_wins[p->win_idx].in_use ? &g_wins[p->win_idx] : NULL;
         int32_t s120 = win_eff_scale120(c, w);
         int32_t dx, dy, dw, dh;
         popup_root_disp_rect(w, p, ps, s120, &dx, &dy, &dw, &dh);
-        ANativeWindow_acquire(p->nw);
+
+        buf->refs++;
+        int rc = 0;
         if (buf->is_dmabuf) {
-            int done_fd = -1;
-            wlgpu_present_rect(&p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
-                               sx, sy, sw, sh, buf->gpu, &done_fd);
-            if (done_fd >= 0) deferred = add_pending_rel(done_fd, cidx, buf_id, buf);
+            struct wlgpu_win *gw = wlgpu_win_ensure(&p->gpu);
+            if (gw) {
+                wlgpu_win_ref(gw);
+                uint32_t snap_gen = wlgpu_win_detach_gen(gw);
+                ANativeWindow *nw = p->nw;
+                ANativeWindow_acquire(nw);
+                struct wlgpu_buf *gbuf = buf->gpu;
+
+                pthread_mutex_unlock(&g_lock);
+                int done_fd = -1;
+                rc = wlgpu_present_rect(gw, snap_gen, nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
+                                        sx, sy, sw, sh, gbuf, &done_fd);
+                ANativeWindow_release(nw);
+                wlgpu_win_unref(gw);
+                pthread_mutex_lock(&g_lock);
+
+                p = &g_popups[pidx];
+                int live = (c->in_use && !c->dead && p->in_use && p->popup_id == snap_pid && !p->done_sent);
+                if (done_fd >= 0) {
+                    deferred = add_pending_rel(done_fd, live ? cidx : -1, buf_id, buf);
+                }
+            }
         } else {
-            present_shm_layer(c, &p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
-                              buf, sx, sy, sw, sh, 1);
+            rc = present_shm_unlocked(c, &p->gpu, p->nw, dx, dy, dw, dh, DMABUF_BASE_Z, 0.0f,
+                                      buf, sx, sy, sw, sh, 1);
         }
-        ANativeWindow_release(p->nw);
-        if (!had_gpu && p->gpu && ps) restack_and_sync_tree(c, ps, 0);
+        p = &g_popups[pidx];
+        int live = (c->in_use && !c->dead && p->in_use && p->popup_id == snap_pid && !p->done_sent);
+        if (rc == 1 && live) {
+            if (p->geom_gen != snap_geom) p->needs_resync = 1;
+            if (!had_gpu && p->gpu) {
+                ps = surf_get(c, snap_sid);
+                if (ps) restack_and_sync_tree(c, ps, 0);
+            }
+        } else if (rc == WLGPU_PRESENT_ABORTED && live && p->geom_gen != snap_geom && p->nw) {
+            p->needs_resync = 1;
+        }
+        if (!deferred && c->in_use && !c->dead) release_buf_if_live(c, buf_id, buf);
+        buf_unref(buf);
+        return;
     }
     if (!deferred) release_buf_if_live(c, buf_id, buf);
 }
@@ -298,6 +347,7 @@ void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale
     if (!c || !w || !w->in_use) return;
     int wi = (int)(w - g_wins);
     int32_t eff_s120 = win_eff_scale120(c, w);
+    int any_resync = 0;
     for (int i = 0; i < MAX_POPUPS; i++) {
         struct wl_popup *p = &g_popups[i];
         if (!p->in_use || p->win_idx != wi || !p->mapped || p->done_sent) continue;
@@ -311,9 +361,13 @@ void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale
             queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
         }
         struct wl_surf *ps = surf_get(c, p->surf_id);
-        if (ps) {
-            if (send_scale) send_frac_scale(c, ps);
-            restack_and_sync_tree(c, ps, send_scale);
+        if (ps && send_scale) {
+            send_frac_scale(c, ps);
+            send_tree_frac_scale(c, ps, 0);
         }
+        p->geom_gen++;
+        p->needs_resync = 1;
+        any_resync = 1;
     }
+    if (any_resync) wake_server();
 }

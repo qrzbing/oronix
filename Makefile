@@ -60,6 +60,11 @@ test: lkernel
 		app/jni/pa_audio.c app/jni/pa_cmd.c app/jni/pa_proto.c \
 		-pthread -o build/pabridge_latency_test && \
 		./build/pabridge_latency_test
+	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -Iapp/test/stubs -Iapp/jni \
+		app/test/wl_glock_decouple_test.c \
+		$(WLBRIDGE_CORE_SRCS) \
+		-pthread -o build/wl_glock_decouple_test && \
+		./build/wl_glock_decouple_test
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
 		mkdir -p build/gen build/i18n-assets && \
 		"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \
