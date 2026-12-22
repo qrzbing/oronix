@@ -1,14 +1,202 @@
 package today.honkai.oronix;
 
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
 
 /** Standalone host unit test for Nix-only MirrorLogic (no Android/JUnit dependencies). */
 public final class MirrorLogicTest {
     private static void check(boolean cond, String msg) {
         if (!cond) throw new AssertionError("FAIL: " + msg);
+    }
+
+    private static Document parseFontsConfXml(String xml, String label) {
+        try {
+            DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+            dbf.setValidating(false);
+            dbf.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+            DocumentBuilder db = dbf.newDocumentBuilder();
+            db.setEntityResolver((pubId, sysId) -> new InputSource(new StringReader("")));
+            Document doc = db.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+            Element root = doc.getDocumentElement();
+            check(root != null && "fontconfig".equals(root.getTagName()), label + ": root is <fontconfig>");
+            return doc;
+        } catch (Exception e) {
+            throw new AssertionError("FAIL: " + label + " invalid XML: " + e.getMessage(), e);
+        }
+    }
+
+    private static List<Element> childElements(Element parent, String tagName) {
+        List<Element> out = new ArrayList<>();
+        NodeList children = parent.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            Node n = children.item(i);
+            if (n instanceof Element && (tagName == null || tagName.equals(n.getNodeName()))) {
+                out.add((Element) n);
+            }
+        }
+        return out;
+    }
+
+    private static String extractFlakeFontsConfXml(String flakeText) {
+        String marker = "fonts-conf = pkgs.writeText \"oronix-fonts.conf\" ''";
+        int start = flakeText.indexOf(marker);
+        check(start >= 0, "flake.nix defines fonts-conf");
+        int bodyStart = flakeText.indexOf('\n', start);
+        check(bodyStart >= 0, "flake.nix fonts-conf has newline");
+        int end = flakeText.indexOf("'';", bodyStart + 1);
+        check(end > bodyStart, "flake.nix fonts-conf closes multiline string");
+        String raw = flakeText.substring(bodyStart + 1, end);
+        /* Replace Nix interpolation so host XML parser inspects the exact generated document. */
+        return raw.replace("${pkgs.fontconfig.out}", "/nix/store/fontconfig-out").trim() + "\n";
+    }
+
+    private static String canonicalFontRulesSignature(Document doc) {
+        StringBuilder sb = new StringBuilder();
+        for (Element el : childElements(doc.getDocumentElement(), null)) {
+            String tag = el.getTagName();
+            if ("selectfont".equals(tag) || "alias".equals(tag) || "match".equals(tag)) {
+                appendCanonicalElement(sb, el);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static void appendCanonicalElement(StringBuilder sb, Element el) {
+        sb.append('<').append(el.getTagName());
+        List<String> attrs = new ArrayList<>();
+        for (int i = 0; i < el.getAttributes().getLength(); i++) {
+            Node a = el.getAttributes().item(i);
+            attrs.add(a.getNodeName() + "=" + a.getNodeValue());
+        }
+        Collections.sort(attrs);
+        for (String a : attrs) sb.append(' ').append(a);
+        sb.append('>');
+        NodeList kids = el.getChildNodes();
+        for (int i = 0; i < kids.getLength(); i++) {
+            Node k = kids.item(i);
+            if (k instanceof Element) {
+                appendCanonicalElement(sb, (Element) k);
+            } else if (k.getNodeType() == Node.TEXT_NODE) {
+                String t = k.getTextContent().trim();
+                if (!t.isEmpty()) sb.append(t);
+            }
+        }
+        sb.append("</").append(el.getTagName()).append('>');
+    }
+
+    private static void verifyFontsConfDocument(Document doc, String label) {
+        Element root = doc.getDocumentElement();
+        /* Verify <selectfont><rejectfont> blocks CarroisGothicSC + Android specialty/clock fonts without harming normal fonts. */
+        Set<String> rejectedGlobs = new LinkedHashSet<>();
+        Set<String> rejectedFamilies = new LinkedHashSet<>();
+        for (Element sf : childElements(root, "selectfont")) {
+            for (Element rf : childElements(sf, "rejectfont")) {
+                for (Element g : childElements(rf, "glob")) {
+                    rejectedGlobs.add(g.getTextContent().trim());
+                }
+                for (Element pat : childElements(rf, "pattern")) {
+                    for (Element pe : childElements(pat, "patelt")) {
+                        if ("family".equals(pe.getAttribute("name"))) {
+                            for (Element s : childElements(pe, "string")) {
+                                rejectedFamilies.add(s.getTextContent().trim());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (String glob : Arrays.asList(
+                "/usr/share/fonts/android/CarroisGothicSC*",
+                "/usr/share/fonts/android/AndroidClock*",
+                "/usr/share/fonts/android/Clockopia*",
+                "/usr/share/fonts/android/ComingSoon*",
+                "/usr/share/fonts/android/DancingScript*")) {
+            check(rejectedGlobs.contains(glob), label + ": rejects glob " + glob);
+        }
+        check(rejectedFamilies.contains("Carrois Gothic SC"), label + ": rejects family Carrois Gothic SC");
+        for (String g : rejectedGlobs) {
+            String base = MirrorLogic.baseName(g).toLowerCase(Locale.US);
+            check(!base.contains("roboto") && !base.contains("noto")
+                && !base.startsWith("droid") && !base.contains("emoji"),
+                label + ": does not reject normal Android font " + g);
+        }
+
+        /* Verify Windows Office metric-compatible fallback aliases use binding="same" + <accept>. */
+        Map<String, List<String>> expectedAliases = new LinkedHashMap<>();
+        expectedAliases.put("Calibri", Arrays.asList("Carlito", "Noto Sans", "Roboto", "Noto Sans CJK SC"));
+        expectedAliases.put("Cambria", Arrays.asList("Caladea", "Noto Serif", "Noto Serif CJK SC"));
+        expectedAliases.put("Arial", Arrays.asList("Liberation Sans", "Noto Sans", "Roboto", "Noto Sans CJK SC"));
+        expectedAliases.put("Helvetica", Arrays.asList("Liberation Sans", "Noto Sans", "Roboto", "Noto Sans CJK SC"));
+        expectedAliases.put("Times New Roman", Arrays.asList("Liberation Serif", "Noto Serif", "Noto Serif CJK SC"));
+        expectedAliases.put("Times", Arrays.asList("Liberation Serif", "Noto Serif", "Noto Serif CJK SC"));
+        expectedAliases.put("Courier New", Arrays.asList(
+            "Liberation Mono", "DejaVu Sans Mono", "Droid Sans Mono", "Noto Sans Mono", "Noto Sans Mono CJK SC"));
+        expectedAliases.put("Courier", Arrays.asList(
+            "Liberation Mono", "DejaVu Sans Mono", "Droid Sans Mono", "Noto Sans Mono", "Noto Sans Mono CJK SC"));
+
+        Map<String, List<String>> actualAccepts = new LinkedHashMap<>();
+        boolean hasMonospacePreferCjk = false;
+        for (Element al : childElements(root, "alias")) {
+            List<Element> fams = childElements(al, "family");
+            check(!fams.isEmpty(), label + ": alias has <family>");
+            String fam = fams.get(0).getTextContent().trim();
+            List<Element> accepts = childElements(al, "accept");
+            if (!accepts.isEmpty()) {
+                check("same".equals(al.getAttribute("binding")), label + ": alias " + fam + " uses binding=same");
+                check(childElements(al, "prefer").isEmpty(), label + ": alias " + fam + " uses <accept> not <prefer>");
+                List<String> targets = new ArrayList<>();
+                for (Element tf : childElements(accepts.get(0), "family")) {
+                    targets.add(tf.getTextContent().trim());
+                }
+                actualAccepts.put(fam, targets);
+            } else if ("monospace".equals(fam)) {
+                List<Element> prefers = childElements(al, "prefer");
+                if (!prefers.isEmpty()) {
+                    for (Element pf : childElements(prefers.get(0), "family")) {
+                        if ("Noto Sans CJK SC".equals(pf.getTextContent().trim())) hasMonospacePreferCjk = true;
+                    }
+                }
+            }
+        }
+        for (Map.Entry<String, List<String>> e : expectedAliases.entrySet()) {
+            check(e.getValue().equals(actualAccepts.get(e.getKey())),
+                label + ": alias " + e.getKey() + " -> " + e.getValue() + " (got " + actualAccepts.get(e.getKey()) + ")");
+        }
+        check(hasMonospacePreferCjk, label + ": preserves monospace CJK prefer alias");
+
+        /* Verify generic family strong-bind <match> rules remain intact. */
+        Set<String> matchedGenerics = new LinkedHashSet<>();
+        for (Element m : childElements(root, "match")) {
+            if (!"pattern".equals(m.getAttribute("target"))) continue;
+            for (Element t : childElements(m, "test")) {
+                if ("family".equals(t.getAttribute("name"))) {
+                    for (Element s : childElements(t, "string")) {
+                        matchedGenerics.add(s.getTextContent().trim());
+                    }
+                }
+            }
+        }
+        check(matchedGenerics.contains("sans-serif") && matchedGenerics.contains("serif")
+            && matchedGenerics.contains("monospace"), label + ": preserves generic family match rules");
     }
 
     public static void main(String[] args) {
@@ -453,6 +641,45 @@ public final class MirrorLogicTest {
         check(MirrorLogic.chooseRuntimeToolLink(
             false, rtBash, rtPrefix, true, "busybox", false, true, "/bin/busybox") == null,
             "sh keeps valid Stage-0 busybox symlink before Stage-1");
+
+        /* 17. Fonts fallback config (MirrorLogic + flake.nix parity, XML validity & legacy flake sha) */
+        String preFontsFlakeSha = "ec90e80f0499ac9caf517c46e8454081fdeea37f04856b6274ad1498d0a1b775";
+        check(MirrorLogic.isKnownFlakeTemplateSha(preFontsFlakeSha, ""),
+            "recognizes pre-fonts-fallback flake template sha");
+        check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, preFontsFlakeSha, "", true)
+            == MirrorLogic.FLAKE_NEED_REFRESH,
+            "prompts runtime refresh after pre-fonts-fallback flake auto-upgrade");
+
+        String defaultFontsXml = MirrorLogic.buildDefaultFontsConf("/root/.local/state/oronix/runtime");
+        Document defaultFontsDoc = parseFontsConfXml(defaultFontsXml, "MirrorLogic.buildDefaultFontsConf");
+        verifyFontsConfDocument(defaultFontsDoc, "MirrorLogic.buildDefaultFontsConf");
+        check(defaultFontsXml.equals(MirrorLogic.buildDefaultFontsConf("")),
+            "buildDefaultFontsConf falls back to default runtime state path when empty");
+
+        try {
+            File flakeFile = new File("app/assets/nix/flake.nix");
+            check(flakeFile.isFile(), "app/assets/nix/flake.nix exists");
+            String flakeText = new String(Files.readAllBytes(flakeFile.toPath()), StandardCharsets.UTF_8);
+            String flakeFontsXml = extractFlakeFontsConfXml(flakeText);
+            Document flakeFontsDoc = parseFontsConfXml(flakeFontsXml, "flake.nix fonts-conf");
+            verifyFontsConfDocument(flakeFontsDoc, "flake.nix fonts-conf");
+            check(canonicalFontRulesSignature(defaultFontsDoc).equals(canonicalFontRulesSignature(flakeFontsDoc)),
+                "GuestFsSync/MirrorLogic and flake.nix fontconfig rules stay identical");
+
+            int rtIdx = flakeText.indexOf("runtime = pkgs.buildEnv");
+            check(rtIdx >= 0, "flake.nix defines runtime");
+            String rtBlock = flakeText.substring(rtIdx);
+            check(rtBlock.contains("carlito") && rtBlock.contains("caladea") && rtBlock.contains("liberation_ttf"),
+                "flake.nix runtime bundles lightweight metric-compatible Office fonts");
+
+            File guestFsSync = new File("app/java/today/honkai/oronix/GuestFsSync.java");
+            check(guestFsSync.isFile(), "GuestFsSync.java exists");
+            String gfsText = new String(Files.readAllBytes(guestFsSync.toPath()), StandardCharsets.UTF_8);
+            check(gfsText.contains("MirrorLogic.buildDefaultFontsConf(Distro.RUNTIME_STATE)"),
+                "GuestFsSync.DEFAULT_FONTS_CONF_XML delegates to MirrorLogic.buildDefaultFontsConf");
+        } catch (Exception e) {
+            throw new AssertionError("FAIL: reading flake.nix / GuestFsSync.java: " + e.getMessage(), e);
+        }
 
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
