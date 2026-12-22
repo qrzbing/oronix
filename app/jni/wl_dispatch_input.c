@@ -106,7 +106,10 @@ void dispatch_srv_obj(int cidx, struct wl_client *c, uint32_t oid, uint16_t op, 
         if (!r->ok || fd < 0) { if (fd >= 0) close(fd); return; }
         if (so->gen != g_sel.gen) { close(fd); return; }
         if (so->is_host) {
-            if (is_host_text_mime(mime) && g_host_clip && g_host_clip_len > 0) {
+            const char *fpath = find_host_clip_file(mime);
+            if (fpath) {
+                start_clip_write_file(fd, fpath);
+            } else if (is_host_text_mime(mime) && g_host_clip && g_host_clip_len > 0) {
                 start_clip_write(fd, g_host_clip, g_host_clip_len);
             } else {
                 close(fd);
@@ -172,6 +175,7 @@ void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl
                 cancel_client_selection_source();
                 clip_read_abort();
                 free(g_host_clip); g_host_clip = NULL; g_host_clip_len = 0; g_host_clip_gen = 0;
+                clear_host_clip_files();
                 memset(&g_sel, 0, sizeof(g_sel));
                 g_sel.gen = next_serial();
                 broadcast_selection_to_focused();
@@ -209,13 +213,13 @@ void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl
         struct wl_data_src *ds = (struct wl_data_src *)o->ptr;
         if (op == 0 && ds) { /* offer(mime_type) */
             const char *mime = rd_str(r);
-            if (r->ok && mime[0] && ds->nmimes < MAX_MIMES) {
+            if (r->ok && mime[0] && ds->nmimes < MAX_CLIP_MIMES) {
                 int dup = 0;
                 for (int i = 0; i < ds->nmimes; i++) if (strcmp(ds->mimes[i], mime) == 0) { dup = 1; break; }
                 if (!dup) {
                     snprintf(ds->mimes[ds->nmimes++], MAX_MIME_LEN, "%s", mime);
                     if (g_sel.kind == 1 && g_sel.src_cidx == cidx && g_sel.src_id == oid &&
-                        g_sel.nmimes < MAX_MIMES) {
+                        g_sel.nmimes < MAX_CLIP_MIMES) {
                         snprintf(g_sel.mimes[g_sel.nmimes++], MAX_MIME_LEN, "%s", mime);
                         maybe_start_clip_sync();
                     }

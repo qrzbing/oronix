@@ -147,5 +147,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs user-initiated local Linux container sessions, Wayland compositor, and audio/portal bridges" />
         </service>
+
+        <provider
+            android:name=".OronixClipProvider"
+            android:authorities="today.honkai.oronix.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

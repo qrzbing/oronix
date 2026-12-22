@@ -73,8 +73,14 @@
 #define MAX_IN_BUF       (4 * 1024 * 1024)
 #define MAX_OUT_BUF      (4 * 1024 * 1024)
 #define MAX_MIMES        16
+#define MAX_CLIP_MIMES   64
+#define MAX_HOST_CLIP_FILES 4
 #define MAX_MIME_LEN     96
 #define MAX_CLIP_BYTES   (1024 * 1024)
+#define MAX_CLIP_IMG_BYTES (16 * 1024 * 1024)
+#define CLIP_READ_BUDGET (256 * 1024)
+#define CLIP_READ_IDLE_MS 5000U
+#define CLIP_READ_TOTAL_MS 15000U
 #define MAX_CLIP_WRITES  16
 #define CLIP_FILE_CHUNK  32768
 #define MAX_DND_DROPS    4
@@ -118,6 +124,7 @@ enum global_name {
     G_PTR_CONSTR = 17,
     G_XDG_DIALOG = 18,
     G_PTR_GESTURES = 19,
+    G_WLR_DATA_CTRL = 20,
 };
 
 enum obj_type {
@@ -396,8 +403,13 @@ struct wl_popup {
 };
 
 struct wl_data_src {
-    char mimes[MAX_MIMES][MAX_MIME_LEN];
+    char mimes[MAX_CLIP_MIMES][MAX_MIME_LEN];
     int nmimes;
+};
+
+struct wl_host_clip_file {
+    char mime[MAX_MIME_LEN];
+    char path[256];
 };
 
 struct wl_tablet_tool {
@@ -428,17 +440,24 @@ struct wl_sel {
     uint32_t gen;
     int src_cidx;
     uint32_t src_id;
-    char mimes[MAX_MIMES][MAX_MIME_LEN];
+    char mimes[MAX_CLIP_MIMES][MAX_MIME_LEN];
     int nmimes;
     int sync_started;
 };
 
 struct clip_read {
     int fd;
+    int is_file;
+    int out_fd;
     uint32_t gen;
-    int aborted;
+    uint8_t aborted;
     uint8_t *buf;
     size_t len, cap;
+    char mime[MAX_MIME_LEN];
+    char tmp_path[256];
+    char final_path[256];
+    uint64_t start_ms;
+    uint64_t last_rx_ms;
 };
 
 struct clip_write {
@@ -581,6 +600,7 @@ enum cb_kind {
     CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
     CB_PTR_LOCK = 17,
     CB_MODAL = 18,
+    CB_CLIP_FILE = 19,
 };
 struct java_cb {
     enum cb_kind kind;

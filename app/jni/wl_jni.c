@@ -156,6 +156,9 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     g_nclip_writes = 0;
     dnd_reset_all();
     free(g_host_clip); g_host_clip = NULL; g_host_clip_len = 0; g_host_clip_gen = 0;
+    clear_host_clip_files();
+    g_clip_dir[0] = '\0';
+    wl_clear_clip_file_mid();
     memset(&g_sel, 0, sizeof(g_sel));
     for (int i = 0; i < g_nrels; i++) {
         buf_unref(g_rels[i].buf);

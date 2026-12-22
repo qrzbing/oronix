@@ -42,6 +42,9 @@ extern int g_ncbs;
 extern struct pending_rel g_rels[MAX_PENDING_RELS];
 extern int g_nrels;
 extern struct wl_sel g_sel;
+extern char g_clip_dir[256];
+extern struct wl_host_clip_file g_host_clip_files[MAX_HOST_CLIP_FILES];
+extern int g_nhost_clip_files;
 extern uint8_t *g_host_clip;
 extern size_t g_host_clip_len;
 extern uint32_t g_host_clip_gen;
@@ -71,7 +74,12 @@ static inline void wl_hud_record_frame(struct wl_win *w, int is_sub, uint32_t mo
     }
 }
 
+static inline uint64_t clip_now_ms(void) {
+    return now_us() / 1000ULL;
+}
+
 void wake_server(void);
+void wl_clear_clip_file_mid(void);
 void queue_cb(enum cb_kind kind, int win_id, const char *a, const char *b);
 void queue_cb_ints(enum cb_kind kind, int win_id, int32_t i0, int32_t i1, int32_t i2, int32_t i3, int32_t i4);
 void queue_cb_bytes(enum cb_kind kind, int win_id, const uint8_t *data, size_t len, int32_t i0, int32_t i1, int32_t i2);
