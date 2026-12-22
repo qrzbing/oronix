@@ -22,6 +22,7 @@ import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -37,11 +38,14 @@ public final class SettingsSectionActivity extends Activity {
     static final String SECTION_CUTOUT = "cutout";
     static final String SECTION_IME_MODE = "ime_mode";
     static final String SECTION_BACK_MODE = "back_mode";
+    static final String SECTION_INPUT_CONTROLS = "input_controls";
     static final String SECTION_NETWORK = "network";
     static final String SECTION_LANG = "lang";
     static final String SECTION_BINDS = "binds";
     static final String SECTION_VK_ICD = "vk_icd";
+    static final String SECTION_HUD = "hud";
     static final String SECTION_STORAGE = "storage";
+    static final String SECTION_RELIABILITY = "reliability";
     static final String SECTION_ABOUT = "about";
     static final String SECTION_SPONSOR = "sponsor";
 
@@ -160,7 +164,7 @@ public final class SettingsSectionActivity extends Activity {
         if (SECTION_BINDS.equals(section) && grantedNow != lastStorageGranted) {
             lastStorageGranted = grantedNow;
             render();
-        } else if (SECTION_STORAGE.equals(section)) {
+        } else if (SECTION_STORAGE.equals(section) || SECTION_RELIABILITY.equals(section)) {
             render();
         } else if (SECTION_CUTOUT.equals(section)) {
             page.root.post(this::refreshCutoutHint);
@@ -217,11 +221,14 @@ public final class SettingsSectionActivity extends Activity {
             case SECTION_CUTOUT: renderCutout(); break;
             case SECTION_IME_MODE: renderImeMode(); break;
             case SECTION_BACK_MODE: renderBackMode(); break;
+            case SECTION_INPUT_CONTROLS: renderInputControls(); break;
             case SECTION_NETWORK: renderNetwork(); break;
             case SECTION_LANG: renderLang(); break;
             case SECTION_BINDS: renderBinds(); break;
             case SECTION_VK_ICD: renderVkIcd(); break;
+            case SECTION_HUD: renderHud(); break;
             case SECTION_STORAGE: renderStorage(); break;
+            case SECTION_RELIABILITY: ReliabilityUi.renderReliabilitySection(this, p, page, this::render); break;
             case SECTION_ABOUT: renderAbout(); break;
             case SECTION_SPONSOR: renderSponsor(); break;
             default: renderStatusBar(); break;
@@ -451,6 +458,64 @@ public final class SettingsSectionActivity extends Activity {
         }
         page.col.addView(card, UiKit.lpMatchWrap(this, 6, 0));
         page.col.addView(footerNote(I18n.t(S.setsec_back_footer)));
+    }
+
+    /* ======================== 4b. INPUT CONTROLS ======================== */
+
+    private void renderInputControls() {
+        page.setTitle(I18n.t(S.main_set_input_controls));
+        page.setSubtitle(I18n.t(S.setsec_input_sub));
+
+        boolean railEnabled = Distro.isModRailEnabled(this);
+        boolean dockRight = Distro.isModRailRight(this);
+        boolean mmb3Enabled = Distro.isThreeFingerMmbEnabled(this);
+
+        LinearLayout railCard = UiKit.groupedCard(this, p);
+        Switch railSw = new Switch(this);
+        railSw.setChecked(railEnabled);
+        railSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setModRailEnabled(this, on);
+            WaylandServer.refreshDisplaySettings();
+            render();
+        });
+        railCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_input_rail_title),
+            I18n.t(S.setsec_input_rail_sub), railSw, v -> railSw.toggle()));
+        page.col.addView(railCard, UiKit.lpMatchWrap(this, 6, 0));
+
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_rail_edge_sec)));
+        LinearLayout edgeCard = UiKit.groupedCard(this, p);
+        edgeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_input_rail_edge_left),
+            I18n.t(S.setsec_input_rail_edge_left_sub), !dockRight, () -> {
+                if (dockRight) {
+                    Distro.setModRailRight(this, false);
+                    WaylandServer.refreshDisplaySettings();
+                    render();
+                }
+            }));
+        edgeCard.addView(UiKit.hairline(this, p, 18));
+        edgeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_input_rail_edge_right),
+            I18n.t(S.setsec_input_rail_edge_right_sub), dockRight, () -> {
+                if (!dockRight) {
+                    Distro.setModRailRight(this, true);
+                    WaylandServer.refreshDisplaySettings();
+                    render();
+                }
+            }));
+        page.col.addView(edgeCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_input_gesture_sec)));
+        LinearLayout gestCard = UiKit.groupedCard(this, p);
+        Switch mmb3Sw = new Switch(this);
+        mmb3Sw.setChecked(mmb3Enabled);
+        mmb3Sw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setThreeFingerMmbEnabled(this, on);
+            WaylandServer.refreshDisplaySettings();
+        });
+        gestCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_input_three_finger_title),
+            I18n.t(S.setsec_input_three_finger_sub), mmb3Sw, v -> mmb3Sw.toggle()));
+        page.col.addView(gestCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        page.col.addView(footerNote(I18n.t(S.setsec_input_footer)));
     }
 
     /* ======================== 5. NETWORK & PROXY ======================== */
@@ -1077,6 +1142,47 @@ public final class SettingsSectionActivity extends Activity {
         page.col.addView(footerNote(I18n.t(S.setsec_vk_footer)));
     }
 
+    /* ======================== 8b. PERFORMANCE HUD ======================== */
+
+    private void renderHud() {
+        page.setTitle(I18n.t(S.main_set_hud));
+        page.setSubtitle(I18n.t(S.setsec_hud_sub));
+
+        boolean enabled = Distro.isHudEnabled(this);
+        LinearLayout toggleCard = UiKit.groupedCard(this, p);
+        Switch hudSw = new Switch(this);
+        hudSw.setChecked(enabled);
+        hudSw.setOnCheckedChangeListener((b, on) -> {
+            Distro.setHudEnabled(this, on);
+            WaylandServer.refreshDisplaySettings();
+            render();
+        });
+        toggleCard.addView(UiKit.settingsRow(this, p, I18n.t(S.setsec_hud_enable_title),
+            I18n.t(S.setsec_hud_enable_sub), hudSw, v -> hudSw.toggle()));
+        page.col.addView(toggleCard, UiKit.lpMatchWrap(this, 6, 0));
+
+        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_hud_sec_pos)));
+        String curPos = Distro.getHudPosition(this);
+        String[][] opts = {
+            { HudLogic.POS_TOP_END, I18n.t(S.distro_hud_pos_top_end), I18n.t(S.setsec_hud_pos_top_end_sub) },
+            { HudLogic.POS_TOP_START, I18n.t(S.distro_hud_pos_top_start), I18n.t(S.setsec_hud_pos_top_start_sub) }
+        };
+        LinearLayout posCard = UiKit.groupedCard(this, p);
+        for (int i = 0; i < opts.length; i++) {
+            if (i > 0) posCard.addView(UiKit.hairline(this, p, 18));
+            String key = opts[i][0];
+            posCard.addView(UiKit.optionRow(this, p, opts[i][1], opts[i][2], key.equals(curPos), () -> {
+                if (!key.equals(curPos)) {
+                    Distro.setHudPosition(this, key);
+                    WaylandServer.refreshDisplaySettings();
+                    render();
+                }
+            }));
+        }
+        page.col.addView(posCard, UiKit.lpMatchWrap(this, 0, 0));
+        page.col.addView(footerNote(I18n.t(S.setsec_hud_footer)));
+    }
+
     /* ======================== 9. STORAGE & CACHE ======================== */
 
     private void renderStorage() {
@@ -1142,9 +1248,7 @@ public final class SettingsSectionActivity extends Activity {
         opCard.addView(UiKit.hairline(this, p, 18));
         LinearLayout gcRow = UiKit.settingsRow(this, p, I18n.t(S.setsec_stor_gc_title),
             I18n.t(S.setsec_stor_gc_sub),
-            null, v -> UiKit.styledConfirmDialog(this, p, I18n.t(S.setsec_stor_gc_confirm_title),
-                I18n.t(S.setsec_stor_gc_confirm_msg),
-                I18n.t(S.setsec_stor_gc_btn), true, this::runNixGc));
+            null, v -> runNixGc());
         ((TextView) ((LinearLayout) gcRow.getChildAt(0)).getChildAt(0)).setTextColor(p.danger);
         opCard.addView(gcRow);
         page.col.addView(opCard, UiKit.lpMatchWrap(this, 0, 0));
@@ -1161,7 +1265,7 @@ public final class SettingsSectionActivity extends Activity {
             long bytes = Distro.sharedNixSizeBytes(app);
             runOnUiThread(() -> {
                 calculatingNix = false;
-                lastSharedNixSizeBytes = bytes;
+                Distro.setCachedSharedNixSize(bytes);
                 if (!isFinishing() && !isDestroyed()) render();
             });
         }, "CalcNixSize");
@@ -1180,13 +1284,7 @@ public final class SettingsSectionActivity extends Activity {
     }
 
     private void runNixGc() {
-        runProgressTask(I18n.t(S.setsec_stor_gc_prog_title), l -> {
-            Distro.collectGarbage(getApplicationContext(), l);
-            lastSharedNixSizeBytes = -1L;
-        }, () -> {
-            Toast.makeText(this, I18n.t(S.distro_stage_gc_done), Toast.LENGTH_SHORT).show();
-            render();
-        });
+        NixGcHelper.confirmAndRunGc(this, p, this::render);
     }
 
     private interface ProgressTask {
@@ -1207,13 +1305,12 @@ public final class SettingsSectionActivity extends Activity {
                     if (!isFinishing() && !isDestroyed() && onDone != null) onDone.run();
                 });
             } catch (Throwable e) {
-                String msg = e.getMessage() != null ? e.getMessage() : e.toString();
                 runOnUiThread(() -> {
                     if (activeProgress == pd) activeProgress = null;
                     pd.dismiss();
                     if (!isFinishing() && !isDestroyed()) {
                         render();
-                        UiKit.styledConfirmDialog(this, p, I18n.t(S.setsec_op_failed), msg, I18n.t(S.common_ok), false, null);
+                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.setsec_op_failed), e, null);
                     }
                 });
             }

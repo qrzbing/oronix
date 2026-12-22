@@ -305,7 +305,12 @@ int wlgpu_init(const char *driver_path) {
 int wlgpu_has_sc(void) { return g_sc.ready; }
 int wlgpu_available(void) { return g_vk.ready; }
 int wlgpu_has_ubwc(void) { return g_vk.ready && g_vk.has_ubwc; }
-int wlgpu_has_sync_fd(void) { return g_vk.ready && g_vk.has_sync_fd; }
+int wlgpu_has_sync_fd(void) {
+    if (!g_vk.ready || !g_vk.has_sync_fd) return 0;
+    int st = wlgpu_present_sync_state();
+    return WLGPU_SYNC_FD_CAP
+         | (st > 0 ? WLGPU_SYNC_EXPORT_OK : (st < 0 ? WLGPU_SYNC_POLL_FALLBK : 0));
+}
 const char *wlgpu_last_error(void) { return g_vk_err; }
 
 void wlgpu_set_wake_cb(void (*cb)(void)) {

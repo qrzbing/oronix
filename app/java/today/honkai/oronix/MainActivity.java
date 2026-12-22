@@ -12,7 +12,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Process;
-import android.provider.Settings;
 import android.system.Os;
 import android.system.StructUtsname;
 import android.view.Gravity;
@@ -27,6 +26,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
     private static final int REQ_NOTIF = 302;
@@ -45,6 +45,9 @@ public final class MainActivity extends Activity {
     private final ImageView[] navIcons = new ImageView[2];
     private final TextView[] navLabels = new TextView[2];
     private final Runnable stateListener = this::renderCurrentTab;
+    private final Consumer<ReliabilityMonitor.Incident> incidentListener = inc -> {
+        if (!isFinishing() && !isDestroyed() && activeTab == 0) renderCurrentTab();
+    };
     private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
         @Override public void onWindowOpened(int winId, String title, String appId, String instanceId) {}
         @Override public void onWindowClosed(int winId) {}
@@ -147,11 +150,13 @@ public final class MainActivity extends Activity {
 
         selectTab(activeTab);
         syncRecommendedTurnip(true);
+        ReliabilityMonitor.inspectPreviousAppExit(this);
     }
 
     private String recommendedTurnip = "";
     private boolean gpuProbeStarted;
     private boolean pendingStorageCheck;
+    private boolean pendingBatteryCheck;
 
     private boolean isArm64() {
         return "arm64-v8a".equals(Distro.deviceAbi());
@@ -202,6 +207,7 @@ public final class MainActivity extends Activity {
         WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
+        ReliabilityMonitor.addIncidentListener(incidentListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
             if (Distro.hasAllFilesAccess(this)) {
@@ -211,8 +217,15 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             }
         }
+        if (pendingBatteryCheck) {
+            pendingBatteryCheck = false;
+            if (Distro.isIgnoringBatteryOptimizations(this)) {
+                Toast.makeText(this, I18n.t(S.rel_battery_granted_toast), Toast.LENGTH_SHORT).show();
+            }
+        }
         syncRecommendedTurnip(false);
         renderCurrentTab();
+        NixGcHelper.maybePromptPendingGc(this, p, this::renderCurrentTab);
     }
 
     @Override
@@ -220,6 +233,7 @@ public final class MainActivity extends Activity {
         WaylandServer.setForeground(this, false);
         LinuxService.removeStateListener(stateListener);
         WaylandServer.removeWindowListener(winListener);
+        ReliabilityMonitor.removeIncidentListener(incidentListener);
         super.onPause();
     }
 
@@ -227,6 +241,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         LinuxService.removeStateListener(stateListener);
         WaylandServer.removeWindowListener(winListener);
+        ReliabilityMonitor.removeIncidentListener(incidentListener);
         super.onDestroy();
     }
 
@@ -309,8 +324,11 @@ public final class MainActivity extends Activity {
         blp.topMargin = dp(4);
         col.addView(banner, blp);
 
-        maybeAddStorageGuide(col);
-        maybeAddTurnipGuide(col, instances.isEmpty());
+        ReliabilityUi.maybeAddIncidentCard(this, p, col, this::renderCurrentTab);
+        boolean hasStorageGuide = maybeAddStorageGuide(col);
+        boolean hasTurnipGuide = maybeAddTurnipGuide(col, instances.isEmpty());
+        ReliabilityUi.maybeAddBatteryGuide(this, p, col, instances.size(), running,
+            hasStorageGuide, hasTurnipGuide, this::openBatterySettings, this::renderCurrentTab);
         col.addView(UiKit.sectionHeader(this, p, instances.isEmpty()
             ? I18n.t(S.main_instances_header) : I18n.t(S.main_instances_header_count, instances.size())));
 
@@ -440,10 +458,10 @@ public final class MainActivity extends Activity {
         return card;
     }
 
-    private void maybeAddStorageGuide(LinearLayout col) {
+    private boolean maybeAddStorageGuide(LinearLayout col) {
         if (Distro.hasAllFilesAccess(this) || Distro.isStorageHintDismissed(this)
             || !Distro.usesExternalStorageBinds(this, null)) {
-            return;
+            return false;
         }
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -482,6 +500,7 @@ public final class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(12);
         col.addView(card, lp);
+        return true;
     }
 
     private void openStoragePermissionSettings() {
@@ -489,8 +508,13 @@ public final class MainActivity extends Activity {
         Distro.openAllFilesAccessSettings(this, REQ_STORAGE);
     }
 
-    private void maybeAddTurnipGuide(LinearLayout col, boolean noInstances) {
-        if (!needsTurnipGuide()) return;
+    private void openBatterySettings() {
+        pendingBatteryCheck = !Distro.isIgnoringBatteryOptimizations(this);
+        Distro.openBatteryOptimizationSettings(this);
+    }
+
+    private boolean maybeAddTurnipGuide(LinearLayout col, boolean noInstances) {
+        if (!needsTurnipGuide()) return false;
         boolean hasHost = Distro.hostTurnipFile(this).isFile();
         boolean hasGuest = Distro.sharedTurnipFile(this).isFile();
         LinearLayout card = new LinearLayout(this);
@@ -519,10 +543,9 @@ public final class MainActivity extends Activity {
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setGravity(Gravity.CENTER_VERTICAL);
-        boolean openHost = !hasHost;
-        LinearLayout go = UiKit.tonalButton(this, openHost ? I18n.t(S.main_dl_host_driver) : I18n.t(S.main_dl_guest_driver),
+        LinearLayout go = UiKit.tonalButton(this, I18n.t(S.main_turnip_dual_setup_btn),
             R.drawable.ic_download, p.accentSoft, p.accentText, p.accentPressed);
-        go.setOnClickListener(v -> startActivity(TurnipActivity.intent(this, openHost, null)));
+        go.setOnClickListener(v -> startActivity(TurnipActivity.dualSetupIntent(this)));
         btns.addView(go);
         LinearLayout skip = UiKit.tonalButton(this, I18n.t(S.main_not_now), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
         skip.setOnClickListener(v -> {
@@ -536,6 +559,7 @@ public final class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(12);
         col.addView(card, lp);
+        return true;
     }
 
     private void openInstanceDetail(String instId) {
@@ -601,6 +625,12 @@ public final class MainActivity extends Activity {
             I18n.t(S.main_set_back_mode_sub),
             valueChevron(Distro.backModeLabel(Distro.getBackMode(this))),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_BACK_MODE))));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        boolean inputOn = Distro.isModRailEnabled(this) || Distro.isThreeFingerMmbEnabled(this);
+        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_input_controls),
+            I18n.t(S.main_set_input_controls_sub),
+            valueChevron(I18n.t(inputOn ? S.common_enabled : S.common_disabled)),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_INPUT_CONTROLS))));
         col.addView(appCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 2. Instance Defaults */
@@ -707,6 +737,13 @@ public final class MainActivity extends Activity {
             icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, Distro.DEFAULT_VK_ICD) : icd,
             UiKit.chevron(this, p),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_VK_ICD))));
+        gpuCard.addView(UiKit.hairline(this, p, 18));
+        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_hud),
+            I18n.t(S.main_set_hud_sub),
+            valueChevron(Distro.isHudEnabled(this)
+                ? Distro.hudPositionLabel(Distro.getHudPosition(this))
+                : I18n.t(S.common_disabled)),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_HUD))));
         col.addView(gpuCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 5. Compatibility & Security */
@@ -793,14 +830,18 @@ public final class MainActivity extends Activity {
                 valueChevron(notifOk ? I18n.t(S.main_granted) : I18n.t(S.main_not_granted)),
                 v -> requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF)));
         }
+        svcCard.addView(UiKit.hairline(this, p, 18));
+        boolean battIgnored = Distro.isIgnoringBatteryOptimizations(this);
+        svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.rel_set_battery_title),
+            battIgnored ? I18n.t(S.rel_set_battery_on) : I18n.t(S.rel_set_battery_off),
+            valueChevron(battIgnored ? I18n.t(S.rel_battery_unrestricted) : I18n.t(S.rel_battery_optimized)),
+            v -> openBatterySettings()));
         if (Build.VERSION.SDK_INT >= 31) {
             svcCard.addView(UiKit.hairline(this, p, 18));
             svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_phantom),
                 I18n.t(S.main_set_phantom_sub),
-                UiKit.chevron(this, p), v -> {
-                    try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
-                    catch (Throwable ignored) {}
-                }));
+                valueChevron(ReliabilityUi.phantomShortStatusLabel(this)),
+                v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_RELIABILITY))));
         }
         col.addView(svcCard, UiKit.lpMatchWrap(this, 0, 0));
 

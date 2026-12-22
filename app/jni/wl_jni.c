@@ -136,6 +136,7 @@ JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     (void)cls;
     pthread_mutex_lock(&g_lock);
+    __atomic_store_n(&g_hud_enabled, 0, __ATOMIC_RELEASE);
     if (!g_running) { pthread_mutex_unlock(&g_lock); return; }
     g_running = 0;
     wake_server();
@@ -567,4 +568,55 @@ Java_today_honkai_oronix_WaylandServer_nativeClientPid(JNIEnv *env, jclass cls, 
     }
     pthread_mutex_unlock(&g_lock);
     return pid;
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetHudEnabled(JNIEnv *env, jclass cls, jboolean enabled) {
+    (void)env; (void)cls;
+    int on = enabled ? 1 : 0;
+    int prev = __atomic_exchange_n(&g_hud_enabled, on, __ATOMIC_ACQ_REL);
+    if (prev == 0 && on == 1) {
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < MAX_WINS; i++) {
+            if (g_wins[i].in_use) {
+                __atomic_store_n(&g_wins[i].hud_mode_flags, 0U, __ATOMIC_RELAXED);
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    if (pthread_mutex_trylock(&g_lock) != 0) return (jlong)-1;
+    struct wl_win *w = find_win(winId);
+    if (!w) {
+        pthread_mutex_unlock(&g_lock);
+        return (jlong)0;
+    }
+    uint32_t top_f = __atomic_load_n(&w->hud_top_frames, __ATOMIC_RELAXED) & 0xFFFFFFU;
+    uint32_t sub_f = __atomic_load_n(&w->hud_sub_frames, __ATOMIC_RELAXED) & 0xFFFFFFU;
+    uint32_t mflags = __atomic_load_n(&w->hud_mode_flags, __ATOMIC_RELAXED);
+    uint32_t top_mode = mflags & 3U;
+    uint32_t sub_mode = (mflags >> WL_HUD_SUB_MODE_SHIFT) & 3U;
+    int gpu_avail = wlgpu_available() != 0;
+    int ubwc = wlgpu_has_ubwc() != 0;
+    int sync = wlgpu_has_sync_fd();
+    int sc = wlgpu_has_sc() != 0;
+    pthread_mutex_unlock(&g_lock);
+
+    uint64_t packed = (uint64_t)top_f
+                    | ((uint64_t)sub_f << 24)
+                    | ((uint64_t)top_mode << 48)
+                    | ((uint64_t)sub_mode << 50)
+                    | (gpu_avail ? (1ULL << 52) : 0ULL)
+                    | (ubwc ? (1ULL << 53) : 0ULL)
+                    | ((sync & WLGPU_SYNC_FD_CAP) ? (1ULL << 54) : 0ULL)
+                    | ((sync & WLGPU_SYNC_EXPORT_OK) ? (1ULL << 55) : 0ULL)
+                    | ((sync & WLGPU_SYNC_POLL_FALLBK) ? (1ULL << 56) : 0ULL)
+                    | (sc ? (1ULL << 57) : 0ULL)
+                    | (sub_mode != 0U ? (1ULL << 58) : 0ULL)
+                    | (1ULL << 62);
+    return (jlong)packed;
 }

@@ -87,6 +87,16 @@
 #define WL_MODAL_LEGACY_UNKNOWN 0
 #define WL_MODAL_EXPLICIT_FALSE 1
 #define WL_MODAL_EXPLICIT_TRUE  2
+#define WL_HUD_MODE_NONE        0U
+#define WL_HUD_MODE_DMABUF      1U
+#define WL_HUD_MODE_SC_SHM      2U
+#define WL_HUD_MODE_CPU_SHM     3U
+#define WL_HUD_TOP_MODE_SHIFT   0
+#define WL_HUD_SUB_MODE_SHIFT   2
+#define WL_VIRT_MOD_SHIFT 0x01U
+#define WL_VIRT_MOD_CTRL  0x04U
+#define WL_VIRT_MOD_ALT   0x08U
+#define WL_VIRT_MOD_MASK  0x0DU
 
 enum global_name {
     G_COMPOSITOR = 1,
@@ -351,6 +361,9 @@ struct wl_win {
     char title[256];
     char app_id[128];
     struct touch_pt touches[MAX_TOUCH_PTS];
+    uint32_t hud_top_frames;
+    uint32_t hud_sub_frames;
+    uint32_t hud_mode_flags;
 };
 
 struct wl_popup {
@@ -543,6 +556,9 @@ struct wl_client {
     int ptr_view_win_id;
     int ptr_view_popup_id;
     uint32_t mods_depressed;
+    uint32_t phys_mods_depressed;
+    uint32_t virt_mods_depressed;
+    uint32_t virt_keys_down;
     uint32_t mods_locked;
     uint32_t keys_down[32];
     int nkeys_down;

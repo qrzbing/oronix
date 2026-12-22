@@ -13,6 +13,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,10 +59,16 @@ final class TemplateApplyHelper {
     private static final class FailedInstall {
         final PreflightItem item;
         final String error;
+        final ReliabilityMonitor.Incident sigkillIncident;
 
         FailedInstall(PreflightItem item, String error) {
+            this(item, error, null);
+        }
+
+        FailedInstall(PreflightItem item, String error, ReliabilityMonitor.Incident sigkillIncident) {
             this.item = item;
             this.error = error != null ? error : I18n.t(S.tapply_unknown_error);
+            this.sigkillIncident = sigkillIncident;
         }
     }
 
@@ -91,28 +98,6 @@ final class TemplateApplyHelper {
     }
 
     /* ======================== STEP 1: TRUST CONFIRMATION ======================== */
-
-    private static List<String> collectExecutableOverrides(TemplateLogic.TemplateSpec template) {
-        List<String> lines = new ArrayList<>();
-        if (template == null) return lines;
-        for (Map.Entry<String, TemplateLogic.TemplateAppOverride> e : template.appOverrides.entrySet()) {
-            TemplateLogic.TemplateAppOverride ov = e.getValue();
-            if (ov == null) continue;
-            boolean hasArgs = ov.extraArgs != null && !ov.extraArgs.trim().isEmpty();
-            boolean hasEnv = ov.extraEnv != null && !ov.extraEnv.trim().isEmpty();
-            if (!hasArgs && !hasEnv) continue;
-            StringBuilder sb = new StringBuilder(e.getKey());
-            if (hasArgs) sb.append("\n  extraArgs: ").append(ov.extraArgs.trim());
-            if (hasEnv) sb.append("\n  extraEnv: ").append(ov.extraEnv.trim().replace("\n", "; "));
-            lines.add(sb.toString());
-        }
-        for (TemplateLogic.TemplateCustomApp ca : template.customApps) {
-            if (ca == null || !ca.isValid()) continue;
-            lines.add(ca.name + " (" + ca.key + ")\n  exec: " + ca.exec
-                + (ca.workDir != null && !ca.workDir.isEmpty() ? ("\n  workDir: " + ca.workDir) : ""));
-        }
-        return lines;
-    }
 
     private static void stepTrustSourcesAndCaches(Activity act, UiKit.Palette p, Instance inst,
                                                   TemplateLogic.TemplateSpec template, boolean isNewInstance,
@@ -153,7 +138,10 @@ final class TemplateApplyHelper {
             pendingSources.add(ts);
         }
 
-        List<String> execLines = collectExecutableOverrides(template);
+        boolean trustedBuiltin = template.builtin && TemplateLogic.isBuiltinId(template.id);
+        List<String> execLines = trustedBuiltin
+            ? Collections.emptyList()
+            : TemplateLogic.collectExecutableOverrides(template);
         if (pendingCaches.isEmpty() && pendingSources.isEmpty() && execLines.isEmpty()) {
             stepAfterTrust(act, p, inst, template, sourceIdMap, isNewInstance, done);
             return;
@@ -573,19 +561,11 @@ final class TemplateApplyHelper {
                     }
                 });
             } catch (Throwable t) {
-                String msg = t.getMessage() != null ? t.getMessage() : t.toString();
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (!act.isFinishing() && !act.isDestroyed()) {
-                        TextView tv = UiKit.text(act, msg, 14f, p.textSecondary, UiKit.SANS);
-                        tv.setLineSpacing(dp(act, 3), 1f);
-                        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tapply_preflight_failed), tv);
-                        sd.dialog.setCancelable(false);
-                        sd.addAction(I18n.t(S.common_ok), p.accentSoft, p.accentText, p.accentPressed, () -> {
-                            sd.dismiss();
-                            done.accept(settingsApplied);
-                        });
-                        sd.show();
+                        ReliabilityUi.showOperationErrorDialog(act, p, I18n.t(S.tapply_preflight_failed),
+                            t, () -> done.accept(settingsApplied));
                     }
                 });
             }
@@ -822,7 +802,12 @@ final class TemplateApplyHelper {
                     break;
                 } catch (Throwable t) {
                     String err = t.getMessage() != null ? t.getMessage() : t.toString();
-                    failed.add(new FailedInstall(it, err));
+                    Distro.GuestCommandException gce = ReliabilityUi.findGuestCommandException(t);
+                    ReliabilityMonitor.Incident sigInc = null;
+                    if (gce != null && gce.exitCode == 137) {
+                        sigInc = gce.incident != null ? gce.incident : ReliabilityMonitor.findRecentIncident(inst.id, 30_000L);
+                    }
+                    failed.add(new FailedInstall(it, err, sigInc));
                 }
             }
 
@@ -874,6 +859,16 @@ final class TemplateApplyHelper {
 
         UiKit.StyledDialog sd = UiKit.styledDialog(act, p, templateName, sv);
         sd.dialog.setCancelable(false);
+        ReliabilityMonitor.Incident firstSigkill = null;
+        for (FailedInstall f : failed) {
+            if (f.sigkillIncident != null) { firstSigkill = f.sigkillIncident; break; }
+        }
+        if (firstSigkill != null) {
+            final ReliabilityMonitor.Incident incRef = firstSigkill;
+            sd.addAction(I18n.t(S.rel_btn_diagnose_fix), p.dangerSoft, p.danger, p.surfacePressed, () -> {
+                ReliabilityUi.showSigkillDialog(act, p, incRef);
+            });
+        }
         if (!failed.isEmpty()) {
             sd.addAction(I18n.t(S.tapply_retry_failed), p.surfaceMuted, p.accentText, p.surfacePressed, () -> {
                 sd.dismiss();

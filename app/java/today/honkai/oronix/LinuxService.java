@@ -103,6 +103,7 @@ public final class LinuxService extends Service {
         final long startTimeMs;
         final AtomicBoolean reaped = new AtomicBoolean(false);
         final StringBuilder tail = new StringBuilder();
+        volatile boolean userStopped;
 
         RunningApp(int token, int pid, int pipeFd, String instanceId, String instanceName,
                    String appKey, String name, String wmClass, String execBase, long startTimeMs) {
@@ -146,6 +147,7 @@ public final class LinuxService extends Service {
     }
 
     private static final class XwaylandSession {
+        final Context appCtx;
         final String instanceId;
         final File rootfs;
         final File rtDir;
@@ -156,8 +158,10 @@ public final class LinuxService extends Service {
         final CountDownLatch readyLatch = new CountDownLatch(1);
         volatile String display;
         volatile boolean exited;
+        volatile boolean userStopped;
 
-        private XwaylandSession(String instanceId, File rootfs, File rtDir, File displayFile, int pid) {
+        private XwaylandSession(Context appCtx, String instanceId, File rootfs, File rtDir, File displayFile, int pid) {
+            this.appCtx = appCtx;
             this.instanceId = instanceId;
             this.rootfs = rootfs;
             this.rtDir = rtDir;
@@ -165,7 +169,7 @@ public final class LinuxService extends Service {
             this.pid = pid;
         }
 
-        static XwaylandSession start(String instanceId, File rootfs, String shell, boolean fakeRoot,
+        static XwaylandSession start(Context ctx, String instanceId, File rootfs, String shell, boolean fakeRoot,
                                      String username, String lkernel, File rtDir, String[] binds) {
             String sat = findGuestBin(rootfs, "xwayland-satellite");
             String xwl = sat != null ? findGuestBin(rootfs, "Xwayland") : null;
@@ -190,12 +194,18 @@ public final class LinuxService extends Service {
                 return null;
             }
 
-            XwaylandSession xs = new XwaylandSession(instanceId, rootfs, rtDir, displayFile, pair[1]);
+            Context app = ctx != null ? ctx.getApplicationContext() : null;
+            XwaylandSession xs = new XwaylandSession(app, instanceId, rootfs, rtDir, displayFile, pair[1]);
             int pipeFd = pair[0];
             Thread reader = new Thread(() -> xs.readLoop(pipeFd), "Xwl-" + instanceId);
             reader.setDaemon(true);
             reader.start();
             return xs;
+        }
+
+        void markUserStopped() {
+            userStopped = true;
+            if (pid > 0) ReliabilityMonitor.markUserKilledPid(pid);
         }
 
         boolean isDead() { return closed.get() || exited; }
@@ -212,6 +222,7 @@ public final class LinuxService extends Service {
         private void readLoop(int pipeFd) {
             byte[] buf = new byte[2048];
             StringBuilder lineBuf = new StringBuilder();
+            StringBuilder tail = new StringBuilder();
             try {
                 int n;
                 while ((n = PtyBridge.readFd(pipeFd, buf)) > 0) {
@@ -230,11 +241,20 @@ public final class LinuxService extends Service {
                             }
                         }
                         AppLogStore.append(instanceId, AppLogStore.CAT_APP, "xwayland", line);
+                        if (tail.length() > 1500) tail.delete(0, tail.length() - 900);
+                        if (tail.length() > 0) tail.append('\n');
+                        tail.append(line);
                     }
                 }
             } finally {
                 PtyBridge.closeFd(pipeFd);
-                if (reaped.compareAndSet(false, true) && pid > 0) PtyBridge.waitPid(pid);
+                long detailed = (reaped.compareAndSet(false, true) && pid > 0)
+                    ? PtyBridge.waitPidDetailed(pid) : 0L;
+                int rc = PtyBridge.exitCodeOf(detailed);
+                if (rc == 137 && !userStopped && !closed.get() && !ReliabilityMonitor.wasRecentlyUserKilled(pid)) {
+                    ReliabilityMonitor.recordSigkill(appCtx, "xwayland-satellite", instanceId,
+                        detailed, false, false, tail.toString());
+                }
                 cleanupFiles();
                 exited = true;
                 readyLatch.countDown();
@@ -282,6 +302,7 @@ public final class LinuxService extends Service {
         }
 
         void close() {
+            markUserStopped();
             if (!closed.compareAndSet(false, true)) return;
             exited = true;
             readyLatch.countDown();
@@ -309,6 +330,7 @@ public final class LinuxService extends Service {
         int ptyFd = -1;
         int ptyPid = -1;
         TermServer termServer;
+        AtomicBoolean termUserStopped;
         final List<RunningApp> apps = new ArrayList<>();
 
         InstanceSession(Instance inst, String[] binds, File rtDir, boolean waylandAcquired, boolean pulseAcquired,
@@ -329,6 +351,31 @@ public final class LinuxService extends Service {
     }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final long TELEMETRY_TICK_MS = 4000L;
+    private static volatile boolean telemetryScheduled;
+    private static final Runnable TELEMETRY_TICK = new Runnable() {
+        @Override public void run() {
+            LinuxService svc = instance;
+            if (svc == null || runningCount() <= 0) {
+                telemetryScheduled = false;
+                return;
+            }
+            ReliabilityMonitor.sampleIfStaleAsync(svc);
+            MAIN.postDelayed(this, TELEMETRY_TICK_MS);
+        }
+    };
+    private static void syncTelemetrySampler() {
+        if (instance != null && runningCount() > 0) {
+            if (!telemetryScheduled) {
+                telemetryScheduled = true;
+                MAIN.removeCallbacks(TELEMETRY_TICK);
+                MAIN.postDelayed(TELEMETRY_TICK, TELEMETRY_TICK_MS);
+            }
+        } else {
+            telemetryScheduled = false;
+            MAIN.removeCallbacks(TELEMETRY_TICK);
+        }
+    }
     private static final Map<String, InstanceSession> SESSIONS = new LinkedHashMap<>();
     private static final CopyOnWriteArrayList<Runnable> STATE_LISTENERS = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<LaunchListener> LAUNCH_LISTENERS = new CopyOnWriteArrayList<>();
@@ -406,15 +453,20 @@ public final class LinuxService extends Service {
         synchronized (SESSIONS) { s = SESSIONS.get(instanceId); }
         if (s == null) return false;
         TermServer ts;
+        AtomicBoolean termStop;
         int pid, fd;
         synchronized (s.termLock) {
             ts = s.termServer;
+            termStop = s.termUserStopped;
             pid = s.ptyPid;
             fd = s.ptyFd;
             s.termServer = null;
+            s.termUserStopped = null;
             s.ptyPid = -1;
             s.ptyFd = -1;
         }
+        if (termStop != null) termStop.set(true);
+        if (pid > 0) ReliabilityMonitor.markUserKilledPid(pid);
         if (ts == null && pid <= 0 && fd < 0) return false;
         TerminalActivity.closeSharedTerminalUi(instanceId);
         notifyStateChanged();
@@ -512,6 +564,8 @@ public final class LinuxService extends Service {
         }
         if (found == null) return false;
         RunningApp target = found;
+        target.userStopped = true;
+        if (target.pid > 0) ReliabilityMonitor.markUserKilledPid(target.pid);
         Thread t = new Thread(() -> {
             boolean reapHere = target.reaped.compareAndSet(false, true);
             PtyBridge.killGroup(target.pid, reapHere);
@@ -683,7 +737,7 @@ public final class LinuxService extends Service {
             boolean hasRt = rtDir != null && hasRuntimeBind(binds);
             portal = hasRt ? PortalBridge.start(this, inst, lkernel, rtDir, binds) : null;
             xwl = (wlOk && hasRt)
-                ? XwaylandSession.start(inst.id, rootDir, inst.shell, inst.fakeRoot,
+                ? XwaylandSession.start(this, inst.id, rootDir, inst.shell, inst.fakeRoot,
                     inst.effectiveUsername(), lkernel, rtDir, binds) : null;
             boolean portalOk = portal != null && portal.awaitReady(1000);
             boolean xwlOk = xwl != null && xwl.awaitReady(1500);
@@ -691,6 +745,7 @@ public final class LinuxService extends Service {
             synchronized (SESSIONS) {
                 SESSIONS.put(inst.id, sess);
             }
+            syncTelemetrySampler();
             Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk
                 + " portal=" + portalOk + " xwl=" + xwlOk + (xwlOk ? "(" + xwl.display + ")" : ""));
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
@@ -724,6 +779,7 @@ public final class LinuxService extends Service {
         }
         if (sess == null) return;
         closeSessionResources(sess);
+        syncTelemetrySampler();
         AppLogStore.append(instId, AppLogStore.CAT_EVENT, "instance", "Instance stopped · " + sess.label);
         notifyStateChanged();
     }
@@ -738,21 +794,27 @@ public final class LinuxService extends Service {
             closeSessionResources(s);
             AppLogStore.append(s.id, AppLogStore.CAT_EVENT, "instance", "Instance stopped · " + s.label);
         }
+        syncTelemetrySampler();
         notifyStateChanged();
     }
 
     private void closeSessionResources(InstanceSession sess) {
         TerminalActivity.closeSharedTerminalUi(sess.id);
         TermServer ts;
+        AtomicBoolean termStop;
         int ptyPid, ptyFd;
         synchronized (sess.termLock) {
             ts = sess.termServer;
+            termStop = sess.termUserStopped;
             sess.termServer = null;
+            sess.termUserStopped = null;
             ptyPid = sess.ptyPid;
             sess.ptyPid = -1;
             ptyFd = sess.ptyFd;
             sess.ptyFd = -1;
         }
+        if (termStop != null) termStop.set(true);
+        if (ptyPid > 0) ReliabilityMonitor.markUserKilledPid(ptyPid);
         if (ts != null) ts.close();
         if (ptyPid > 0) PtyBridge.killGroup(ptyPid, true);
         if (ptyFd >= 0) PtyBridge.closeFd(ptyFd);
@@ -763,6 +825,8 @@ public final class LinuxService extends Service {
             sess.apps.clear();
         }
         for (RunningApp ra : appsCopy) {
+            ra.userStopped = true;
+            if (ra.pid > 0) ReliabilityMonitor.markUserKilledPid(ra.pid);
             boolean reapHere = ra.reaped.compareAndSet(false, true);
             PtyBridge.killGroup(ra.pid, reapHere);
         }
@@ -791,6 +855,53 @@ public final class LinuxService extends Service {
         if (sess.waylandAcquired) WaylandServer.release();
     }
 
+    static void onWaylandRestarted() {
+        LinuxService svc = instance;
+        if (svc == null) return;
+        List<InstanceSession> sessions;
+        synchronized (SESSIONS) {
+            sessions = new ArrayList<>(SESSIONS.values());
+        }
+        List<InstanceSession> toRespawn = new ArrayList<>();
+        for (InstanceSession sess : sessions) {
+            if (sess.closed || !sess.waylandAcquired) continue;
+            XwaylandSession cur = sess.xwayland;
+            if (cur != null) {
+                cur.userStopped = true;
+                if (cur.pid > 0) ReliabilityMonitor.markUserKilledPid(cur.pid);
+            }
+            toRespawn.add(sess);
+        }
+        if (toRespawn.isEmpty()) {
+            notifyStateChanged();
+            return;
+        }
+        Thread t = new Thread(() -> {
+            for (InstanceSession sess : toRespawn) {
+                if (sess.closed) continue;
+                try {
+                    synchronized (sess.xwlLock) {
+                        if (sess.closed) continue;
+                        XwaylandSession old = sess.xwayland;
+                        if (old != null) {
+                            old.userStopped = true;
+                            if (old.pid > 0) ReliabilityMonitor.markUserKilledPid(old.pid);
+                            old.close();
+                            sess.xwayland = null;
+                        }
+                    }
+                    if (!sess.closed) svc.ensureXwayland(sess, 1500);
+                } catch (Throwable e) {
+                    Log.w(TAG, "Failed to respawn Xwayland after Wayland restart for " + sess.id, e);
+                }
+            }
+            notifyStateChanged();
+        }, "RespawnXwayland");
+        t.setDaemon(true);
+        t.start();
+        notifyStateChanged();
+    }
+
     private void ensureXwayland(InstanceSession sess, long timeoutMs) {
         if (!sess.waylandAcquired || sess.rtDir == null || !hasRuntimeBind(sess.binds)) return;
         XwaylandSession cur = sess.xwayland;
@@ -805,7 +916,7 @@ public final class LinuxService extends Service {
             if (sess.xwayland != null && !sess.xwayland.isDead()) {
                 started = sess.xwayland;
             } else {
-                started = XwaylandSession.start(sess.id, new File(sess.rootfs), sess.shell,
+                started = XwaylandSession.start(this, sess.id, new File(sess.rootfs), sess.shell,
                     sess.fakeRoot, sess.username, lkernel, sess.rtDir, sess.binds);
                 sess.xwayland = started;
             }
@@ -848,7 +959,11 @@ public final class LinuxService extends Service {
             }
             try {
                 TermServer prevTs = sess.termServer;
+                AtomicBoolean prevStop = sess.termUserStopped;
                 sess.termServer = null;
+                sess.termUserStopped = null;
+                if (prevStop != null) prevStop.set(true);
+                if (sess.ptyPid > 0) ReliabilityMonitor.markUserKilledPid(sess.ptyPid);
                 if (prevTs != null) prevTs.close();
                 if (sess.ptyPid > 0) { PtyBridge.killGroup(sess.ptyPid, true); sess.ptyPid = -1; }
                 if (sess.ptyFd >= 0) { PtyBridge.closeFd(sess.ptyFd); sess.ptyFd = -1; }
@@ -859,6 +974,8 @@ public final class LinuxService extends Service {
                 if (res == null || res.length < 2 || res[0] < 0) return null;
                 sess.ptyFd = res[0];
                 sess.ptyPid = res[1];
+                final AtomicBoolean termStop = new AtomicBoolean(false);
+                final Context appCtx = getApplicationContext();
                 TermServer ts = new TermServer(getAssets(), sess.ptyFd);
                 ts.setOnExit(() -> {
                     int pid = -1;
@@ -867,6 +984,7 @@ public final class LinuxService extends Service {
                     synchronized (sess.termLock) {
                         if (sess.termServer == ts) {
                             sess.termServer = null;
+                            sess.termUserStopped = null;
                             pid = sess.ptyPid; sess.ptyPid = -1;
                             fd = sess.ptyFd; sess.ptyFd = -1;
                             changed = true;
@@ -874,11 +992,21 @@ public final class LinuxService extends Service {
                     }
                     if (!changed) return;
                     ts.close();
-                    if (pid > 0) PtyBridge.waitPid(pid);
+                    long detailed = pid > 0 ? PtyBridge.waitPidDetailed(pid) : 0L;
                     if (fd >= 0) PtyBridge.closeFd(fd);
+                    int rc = PtyBridge.exitCodeOf(detailed);
+                    boolean userStop = termStop.get() || sess.closed || ReliabilityMonitor.wasRecentlyUserKilled(pid);
+                    if (rc == 137 && !userStop) {
+                        ReliabilityMonitor.Incident inc = ReliabilityMonitor.recordSigkill(
+                            appCtx, I18n.t(S.rel_src_terminal), instId, detailed, true, false, ts.recentTextTail(2048));
+                        if (inc != null && inc.diagnosis.verdict != ReliabilityLogic.Verdict.USER_STOPPED) {
+                            TerminalActivity.notifySharedTerminalSigkill(instId, inc);
+                        }
+                    }
                     notifyStateChanged();
                 });
                 sess.termServer = ts;
+                sess.termUserStopped = termStop;
                 AppLogStore.append(instId, AppLogStore.CAT_EVENT, "terminal", "Opened terminal session (pid=" + sess.ptyPid + ")");
                 notifyStateChanged();
                 return ts.pageUrl();
@@ -1093,11 +1221,13 @@ public final class LinuxService extends Service {
         synchronized (sess.apps) { sess.apps.add(ra); }
         notifyStateChanged();
 
+        final Context appCtx = getApplicationContext();
         Thread reader = new Thread(() -> {
             byte[] buf = new byte[4096];
             StringBuilder lineBuf = new StringBuilder();
             int n;
             while ((n = PtyBridge.readFd(ra.pipeFd, buf)) > 0) {
+                ReliabilityMonitor.sampleIfStale(appCtx);
                 String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
                 synchronized (ra.tail) {
                     ra.tail.append(chunk);
@@ -1114,12 +1244,17 @@ public final class LinuxService extends Service {
                 AppLogStore.append(inst.id, AppLogStore.CAT_APP, tag, lineBuf.toString());
             }
             PtyBridge.closeFd(ra.pipeFd);
-            int rc = ra.reaped.compareAndSet(false, true) ? PtyBridge.waitPid(ra.pid) : 0;
+            long detailed = ra.reaped.compareAndSet(false, true) ? PtyBridge.waitPidDetailed(ra.pid) : 0L;
+            int rc = PtyBridge.exitCodeOf(detailed);
             synchronized (sess.apps) { sess.apps.remove(ra); }
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, tag,
                 "App exited: " + app.name + " (code=" + rc + ")");
             String tailSnap;
             synchronized (ra.tail) { tailSnap = ra.tail.toString().trim(); }
+            boolean userStop = ra.userStopped || sess.closed || ReliabilityMonitor.wasRecentlyUserKilled(ra.pid);
+            if (rc == 137 && !userStop) {
+                ReliabilityMonitor.recordSigkill(appCtx, app.name, inst.id, detailed, false, false, tailSnap);
+            }
             for (LaunchListener l : LAUNCH_LISTENERS) {
                 MAIN.post(() -> { try { l.onAppExited(token, rc, tailSnap); } catch (Throwable ignored) {} });
             }
@@ -1217,6 +1352,7 @@ public final class LinuxService extends Service {
     public void onDestroy() {
         stopAllInternal();
         if (instance == this) instance = null;
+        syncTelemetrySampler();
         super.onDestroy();
     }
 }

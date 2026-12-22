@@ -3,6 +3,7 @@ package today.honkai.oronix;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
@@ -196,7 +197,42 @@ public final class TemplatesActivity extends Activity {
             trailing = UiKit.chevron(this, p);
         }
 
-        return UiKit.settingsRow(this, p, spec.name, sub.toString(), trailing, v -> showTemplateDetail(spec));
+        if (!spec.builtin) {
+            return UiKit.settingsRow(this, p, spec.name, sub.toString(), trailing, v -> showTemplateDetail(spec));
+        }
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(56));
+        row.setPadding(dp(18), dp(12), dp(16), dp(12));
+        row.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 0));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(v -> showTemplateDetail(spec));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleTv = UiKit.text(this, spec.name, 15.5f, p.textPrimary, UiKit.SANS_MED);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.setMarginEnd(dp(8));
+        titleRow.addView(titleTv, titleLp);
+        titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_official), p.accentSoft, p.accentText, 0, 20, 10.5f, 999f));
+        texts.addView(titleRow, UiKit.lpMatchWrap(this, 0, 0));
+
+        TextView subTv = UiKit.text(this, sub.toString(), 12.5f, p.textSecondary, UiKit.SANS);
+        subTv.setPadding(0, dp(3), 0, 0);
+        texts.addView(subTv);
+
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginEnd(dp(12));
+        row.addView(texts, tlp);
+        row.addView(trailing);
+        return row;
     }
 
     /* ======================== TEMPLATE DETAIL & ACTIONS ======================== */
@@ -209,7 +245,7 @@ public final class TemplatesActivity extends Activity {
         LinearLayout metaRow = new LinearLayout(this);
         metaRow.setOrientation(LinearLayout.HORIZONTAL);
         metaRow.setGravity(Gravity.CENTER_VERTICAL);
-        String srcLabel = I18n.t(spec.builtin ? S.tpl_badge_builtin : (spec.isRemote() ? S.tpl_badge_remote : S.tpl_badge_local));
+        String srcLabel = I18n.t(spec.builtin ? S.tpl_badge_official : (spec.isRemote() ? S.tpl_badge_remote : S.tpl_badge_local));
         metaRow.addView(UiKit.pill(this, srcLabel, p.accentSoft, p.accentText, 0, 22, 11f, 999f));
         int pkgN = spec.packages.size();
         metaRow.addView(UiKit.pill(this, I18n.p(S.tpl_pkg_count_one, S.tpl_pkg_count_other, pkgN, pkgN), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f),
@@ -298,9 +334,17 @@ public final class TemplatesActivity extends Activity {
         LinearLayout actions = UiKit.groupedCard(this, p);
         actions.setBackground(UiKit.roundRect(this, p.bg, 14f));
         final UiKit.StyledDialog[] dlgRef = { null };
-        boolean firstAct = true;
+
+        actions.addView(UiKit.settingsRow(this, p, I18n.t(S.tpl_btn_create_instance),
+            I18n.t(S.tpl_btn_create_instance_sub),
+            UiKit.chevron(this, p), v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                startActivity(CreateInstanceActivity.intentWithTemplate(this, spec.id));
+            }));
+        boolean firstAct = false;
 
         if (spec.hasAnythingToApply()) {
+            if (!firstAct) actions.addView(UiKit.hairline(this, p, 16));
             actions.addView(UiKit.settingsRow(this, p, I18n.t(S.tpl_act_apply),
                 I18n.t(S.tpl_act_apply_sub),
                 UiKit.chevron(this, p), v -> {

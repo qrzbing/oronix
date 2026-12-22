@@ -181,12 +181,16 @@ final class WaylandServer {
         }
     }
 
-    static synchronized boolean restart(Context ctx) {
-        if (refCount <= 0 || lastSocketPath == null) return false;
-        stopInternal();
-        boolean ok = startInternal(ctx, lastSocketPath);
-        AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-            ok ? "Wayland compositor restarted" : "Wayland compositor restart failed");
+    static boolean restart(Context ctx) {
+        boolean ok;
+        synchronized (WaylandServer.class) {
+            if (refCount <= 0 || lastSocketPath == null) return false;
+            stopInternal();
+            ok = startInternal(ctx, lastSocketPath);
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                ok ? "Wayland compositor restarted" : "Wayland compositor restart failed");
+        }
+        if (ok) LinuxService.onWaylandRestarted();
         return ok;
     }
 
@@ -259,6 +263,9 @@ final class WaylandServer {
         started = ok;
         if (started) {
             lastGpuFlags = nativeGpuStatus();
+            boolean wantHud;
+            synchronized (HUD_LOCK) { wantHud = hudActiveCount > 0; }
+            if (wantHud) nativeSetHudEnabled(true);
             WaylandClipboardBridge.registerListener();
         }
         return started;
@@ -267,6 +274,7 @@ final class WaylandServer {
     private static void stopInternal() {
         if (!started) return;
         started = false;
+        synchronized (HUD_LOCK) { hudActiveCount = 0; }
         nativeStop();
         WaylandWindowRegistry.resetWindowCount();
         MAIN.post(() -> {
@@ -459,6 +467,12 @@ final class WaylandServer {
         nativeKey(winId, timeMs, evdevKey, state, modsDepressed, modsLocked);
     }
 
+    static void setVirtualModifiers(int winId, int virtMask) {
+        if (!started || winId <= 0) return;
+        if (virtMask != 0) WaylandWindowRegistry.markInteracted(winId);
+        nativeSetVirtualModifiers(winId, virtMask);
+    }
+
     static void attachPopupSurface(int popupId, Surface surface, int w, int h) {
         nativeAttachPopupSurface(popupId, surface, w, h);
     }
@@ -615,6 +629,7 @@ final class WaylandServer {
                                             float x, float y, float pressure, float distance,
                                             float tiltXDeg, float tiltYDeg, int buttons);
     private static native void nativeKey(int winId, int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked);
+    private static native void nativeSetVirtualModifiers(int winId, int virtMask);
     private static native void nativeSetHostClipboard(byte[] utf8);
     private static native void nativeImeUpdate(int winId, int delBefore, int delAfter,
                                                byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor);
@@ -624,4 +639,31 @@ final class WaylandServer {
     private static native void nativeDndLeave(int winId);
     private static native boolean nativeDndDrop(int winId, float x, float y,
                                                 String[] mimes, byte[][] payloads, String[] filePaths);
+
+    private static final Object HUD_LOCK = new Object();
+    private static volatile int hudActiveCount = 0;
+
+    static void acquireHud() {
+        int c;
+        synchronized (HUD_LOCK) {
+            c = ++hudActiveCount;
+        }
+        if (c == 1 && started) nativeSetHudEnabled(true);
+    }
+
+    static void releaseHud() {
+        int c;
+        synchronized (HUD_LOCK) {
+            if (hudActiveCount <= 0) return;
+            c = --hudActiveCount;
+        }
+        if (c == 0 && started) nativeSetHudEnabled(false);
+    }
+
+    static long windowHudStats(int winId) {
+        return started && winId > 0 ? nativeWindowHudStats(winId) : 0L;
+    }
+
+    private static native void nativeSetHudEnabled(boolean enabled);
+    private static native long nativeWindowHudStats(int winId);
 }

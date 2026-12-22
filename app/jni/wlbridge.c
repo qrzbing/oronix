@@ -9,6 +9,7 @@ jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_m
 static jmethodID s_mid_modal;
 
 int g_running;
+int g_hud_enabled = 0;
 int g_listen_fd = -1;
 int g_wake_fd = -1;
 pthread_t g_thread;
@@ -626,6 +627,7 @@ static void drain_win_mailboxes(void) {
             }
             win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_win_id);
             if (win_live) {
+                wl_hud_record_frame(w, 0, WL_HUD_MODE_DMABUF);
                 s = surf_get(c, snap_surf_id);
                 if (!had_gpu && w->gpu && s && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
                     s->stack_dirty = 1;

@@ -6,6 +6,7 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.view.Choreographer;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -16,7 +17,8 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Manages WaylandActivity viewport sizing, surface attachment, window chrome,
@@ -30,6 +32,11 @@ final class WaylandViewportController {
     private int gestureInsetLeft = 0;
     private int gestureInsetRight = 0;
     private int imeInsetBottom = 0;
+    private int rawCutoutLeft = 0;
+    private int rawCutoutTop = 0;
+    private int rawCutoutRight = 0;
+    private Rect kbdExclusionRect;
+    private Rect railExclusionRect;
 
     private final Runnable viewportReattachTask = this::runViewportReattach;
     private final Choreographer.FrameCallback viewportReattachFrameCb = this::onViewportReattachFrame;
@@ -48,16 +55,37 @@ final class WaylandViewportController {
     int getGestureInsetLeft() { return gestureInsetLeft; }
     int getGestureInsetRight() { return gestureInsetRight; }
     int getImeInsetBottom() { return imeInsetBottom; }
+    int getRawCutoutLeft() { return rawCutoutLeft; }
+    int getRawCutoutTop() { return rawCutoutTop; }
+    int getRawCutoutRight() { return rawCutoutRight; }
 
     boolean isImeOverlay() {
         return WaylandServer.isWindowImeOverlay(act, act.winId);
     }
 
-    void updateGestureExclusionRects(Rect rect) {
-        if (Build.VERSION.SDK_INT >= 29 && act.root != null) {
-            act.root.setSystemGestureExclusionRects(
-                rect != null ? Collections.singletonList(rect) : Collections.emptyList());
+    void setKbdGestureExclusionRect(Rect rect) {
+        kbdExclusionRect = (rect != null && !rect.isEmpty()) ? new Rect(rect) : null;
+        applyGestureExclusionRects();
+    }
+
+    void setRailGestureExclusionRect(Rect rect) {
+        if (rect == null || rect.isEmpty()) {
+            railExclusionRect = null;
+        } else {
+            Rect clamped = new Rect(rect);
+            int maxH = act.dp(140);
+            if (clamped.height() > maxH) clamped.bottom = clamped.top + maxH;
+            railExclusionRect = clamped;
         }
+        applyGestureExclusionRects();
+    }
+
+    private void applyGestureExclusionRects() {
+        if (Build.VERSION.SDK_INT < 29 || act.root == null) return;
+        List<Rect> rects = new ArrayList<>(2);
+        if (kbdExclusionRect != null && !kbdExclusionRect.isEmpty()) rects.add(kbdExclusionRect);
+        if (railExclusionRect != null && !railExclusionRect.isEmpty()) rects.add(railExclusionRect);
+        act.root.setSystemGestureExclusionRects(rects);
     }
 
     void installWindowInsets(FrameLayout root) {
@@ -69,6 +97,9 @@ final class WaylandViewportController {
                 Insets imeIns = insets.getInsets(WindowInsets.Type.ime());
                 Insets gest = insets.getInsets(WindowInsets.Type.systemGestures());
                 Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
+                rawCutoutLeft = cut.left;
+                rawCutoutTop = cut.top;
+                rawCutoutRight = cut.right;
                 int maxCutDp = Distro.getCutoutMaxDp(act);
                 float density = act.getResources().getDisplayMetrics().density;
                 int left = Math.max(sys.left, DesktopLogic.effectiveCutoutInset(cut.left, maxCutDp, density));
@@ -84,10 +115,23 @@ final class WaylandViewportController {
                 syncViewportLayout(false);
                 act.ime.updateKbdButtonImeMargin(imeOverlay ? imeInsetBottom : 0);
                 act.ime.syncManualImeButton();
+                act.hud.updateInsets();
+                act.input.onViewportInsetsChanged(imeOverlay ? imeInsetBottom : 0);
                 return WindowInsets.CONSUMED;
             });
         } else {
             root.setFitsSystemWindows(true);
+            if (Build.VERSION.SDK_INT >= 28) {
+                root.setOnApplyWindowInsetsListener((v, insets) -> {
+                    DisplayCutout dc = insets.getDisplayCutout();
+                    rawCutoutLeft = dc != null ? dc.getSafeInsetLeft() : 0;
+                    rawCutoutTop = dc != null ? dc.getSafeInsetTop() : 0;
+                    rawCutoutRight = dc != null ? dc.getSafeInsetRight() : 0;
+                    WindowInsets out = v.onApplyWindowInsets(insets);
+                    act.hud.updateInsets();
+                    return out;
+                });
+            }
         }
     }
 
@@ -117,6 +161,7 @@ final class WaylandViewportController {
         if (act.root != null) act.root.requestApplyInsets();
         syncViewportLayout(reattachIfUnchanged);
         act.ime.syncManualImeButton();
+        act.input.syncModifierRailSettings();
     }
 
     void onClientSizeChanged(int w, int h) {

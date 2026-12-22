@@ -398,6 +398,11 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
             rc = present_shm_unlocked(c, &s->sub_layer, h.nw, px, py, pw, ph, z, 0.0f,
                                       buf, sx, sy, sw, sh, 0);
         }
+        if (rc == 1 && host_win_idx >= 0 && g_wins[host_win_idx].in_use &&
+            g_wins[host_win_idx].win_id == host_win_id) {
+            wl_hud_record_frame(&g_wins[host_win_idx], 1,
+                                buf->is_dmabuf ? WL_HUD_MODE_DMABUF : WL_HUD_MODE_SC_SHM);
+        }
         if (rc == 1 || rc == WLGPU_PRESENT_ABORTED) {
             if (host_win_idx >= 0 && g_wins[host_win_idx].in_use &&
                 g_wins[host_win_idx].win_id == host_win_id &&

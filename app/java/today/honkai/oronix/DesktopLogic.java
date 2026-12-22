@@ -72,7 +72,7 @@ final class DesktopLogic {
         "code", "code-oss", "code-insiders", "codium", "vscodium", "cursor", "windsurf"
     ));
     private static final Set<String> ZED_APPS = new HashSet<>(Arrays.asList(
-        "zed", "zed-editor", "zed-preview", "dev.zed.zed", "dev.zed.zed-preview"
+        "zed", "zeditor", "zed-editor", "zed-preview", "dev.zed.zed", "dev.zed.zed-preview"
     ));
     private static final Set<String> X11_APPS = new HashSet<>(Arrays.asList(
         "wps", "et", "wpp", "wpspdf", "wpsoffice",

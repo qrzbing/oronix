@@ -31,6 +31,8 @@ public final class TurnipLogicTest {
         testMirrorCooldown();
         testRateLimitHeaders();
         testAtomAndExpandedAssetsParsers();
+        testSelectDualTurnipPair();
+        testClassifyDualInstallAction();
 
         System.out.println("TurnipLogicTest: " + passed + " checks passed");
     }
@@ -501,5 +503,164 @@ public final class TurnipLogicTest {
         check(TurnipLogic.parseHumanSizeBytes("1024 Bytes") == 1024L, "parses Bytes");
         check(TurnipLogic.parseExpandedAssetsHtml("<html>no assets</html>", MirrorLogic.TURNIP_DEFAULT_REPO, tag, true).isEmpty(),
             "empty HTML returns empty list");
+    }
+
+    private static TurnipLogic.TurnipAsset mkAsset(String variant, boolean host, long size) {
+        String name = "Turnip-" + variant + (host ? ".zip" : "-Linux.zip");
+        return new TurnipLogic.TurnipAsset(name, variant,
+            "https://github.com/The412Banner/Banners-Turnip/releases/download/v/" + name, "", size);
+    }
+
+    private static TurnipLogic.TurnipRelease mkRel(String tag, String date, TurnipLogic.TurnipAsset... assets) {
+        return new TurnipLogic.TurnipRelease(tag, date, Arrays.asList(assets));
+    }
+
+    private static void testSelectDualTurnipPair() {
+        /* Null / empty inputs */
+        check(TurnipLogic.selectDualTurnipPair(null, null, "", "") == null, "null lists -> null");
+        check(TurnipLogic.selectDualTurnipPair(Collections.emptyList(), Collections.emptyList(), "", "Standard") == null,
+            "empty lists -> null");
+
+        TurnipLogic.TurnipRelease hNew = mkRel("v27.0.2", "2026-12-20",
+            mkAsset("Standard", true, 1_500_000L), mkAsset("Banners-AIO", true, 1_800_000L));
+        TurnipLogic.TurnipRelease hMid = mkRel("v27.0.1", "2026-12-18",
+            mkAsset("Standard", true, 1_400_000L), mkAsset("8G2-OneUI", true, 1_600_000L));
+        TurnipLogic.TurnipRelease hOld = mkRel("v27.0.0", "2026-12-15",
+            mkAsset("8G2-OneUI", true, 1_550_000L), mkAsset("Banners-AIO", true, 1_750_000L));
+
+        TurnipLogic.TurnipRelease gNew = mkRel("v27.0.2", "2026-12-20",
+            mkAsset("Standard", false, 2_100_000L));
+        TurnipLogic.TurnipRelease gMidHostOnly8g2 = mkRel("v27.0.1", "2026-12-18",
+            mkAsset("Standard", false, 2_000_000L));
+        TurnipLogic.TurnipRelease gOld = mkRel("v27.0.0", "2026-12-15",
+            mkAsset("8G2-OneUI", false, 2_200_000L), mkAsset("Banners-AIO", false, 2_300_000L));
+
+        /* 1. 8G2-OneUI recommended falls back to older tag where BOTH host and guest have 8G2-OneUI */
+        TurnipLogic.DualTurnipPair p8g2 = TurnipLogic.selectDualTurnipPair(
+            Arrays.asList(hNew, hMid, hOld),
+            Arrays.asList(gNew, gMidHostOnly8g2, gOld),
+            "", "8G2-OneUI");
+        check(p8g2 != null, "8G2-OneUI finds older matching tag pair");
+        check("v27.0.0".equals(p8g2.tag) && "2026-12-15".equals(p8g2.date), "picks v27.0.0 with matching 8G2-OneUI");
+        check("8G2-OneUI".equals(p8g2.variant) && !p8g2.usedFallbackVariant, "exact recommended variant -> usedFallbackVariant=false");
+        check(p8g2.hostAsset.name.endsWith(".zip") && !p8g2.hostAsset.name.endsWith("-Linux.zip"), "host asset matches");
+        check(p8g2.guestAsset.name.endsWith("-Linux.zip"), "guest asset matches");
+        check(p8g2.totalSize() == 1_550_000L + 2_200_000L, "totalSize sums host and guest");
+
+        /* 2. 8G2-OneUI absent on guest across all tags -> falls back to Standard on newest tag */
+        TurnipLogic.DualTurnipPair p8g2Fb = TurnipLogic.selectDualTurnipPair(
+            Arrays.asList(hNew, hMid),
+            Arrays.asList(gNew, gMidHostOnly8g2),
+            "", "8G2-OneUI");
+        check(p8g2Fb != null && "v27.0.2".equals(p8g2Fb.tag) && "Standard".equals(p8g2Fb.variant),
+            "8G2-OneUI falls back to Standard on newest tag");
+        check(p8g2Fb.usedFallbackVariant, "fallback from 8G2-OneUI to Standard sets usedFallbackVariant=true");
+
+        /* 3. A8xx fallback order prefers Banners-AIO before Standard */
+        TurnipLogic.TurnipRelease hA8 = mkRel("v27.0.3", "2026-12-21",
+            mkAsset("Standard", true, 1_000L), mkAsset("Banners-AIO", true, 2_000L), mkAsset("A8xx", true, 3_000L));
+        TurnipLogic.TurnipRelease gA8 = mkRel("v27.0.3", "2026-12-21",
+            mkAsset("Standard", false, 4_000L), mkAsset("Banners-AIO", false, 5_000L));
+        TurnipLogic.DualTurnipPair pA8Fb = TurnipLogic.selectDualTurnipPair(
+            Collections.singletonList(hA8), Collections.singletonList(gA8), "", "A8xx");
+        check(pA8Fb != null && "Banners-AIO".equals(pA8Fb.variant) && pA8Fb.usedFallbackVariant,
+            "A8xx fallback order prefers Banners-AIO over Standard");
+
+        /* 4. Mismatched tags skipped; no overlapping tag -> null */
+        TurnipLogic.TurnipRelease hOnly = mkRel("v27.9.9", "2026-12-22", mkAsset("Standard", true, 1_000L));
+        TurnipLogic.TurnipRelease gDiff = mkRel("v27.8.8", "2026-12-21", mkAsset("Standard", false, 1_000L));
+        check(TurnipLogic.selectDualTurnipPair(
+            Collections.singletonList(hOnly), Collections.singletonList(gDiff), "", "Standard") == null,
+            "disjoint tags return null");
+        TurnipLogic.DualTurnipPair pSkip = TurnipLogic.selectDualTurnipPair(
+            Arrays.asList(hOnly, hNew), Arrays.asList(gDiff, gNew), "", "Standard");
+        check(pSkip != null && "v27.0.2".equals(pSkip.tag) && "Standard".equals(pSkip.variant)
+            && !pSkip.usedFallbackVariant, "skips unmatched newer tag and pairs overlapping tag");
+
+        /* 5. Preferred variant overrides recommended when available, and sets fallback when unavailable */
+        TurnipLogic.DualTurnipPair pPref = TurnipLogic.selectDualTurnipPair(
+            Arrays.asList(hNew, hOld), Arrays.asList(gNew, gOld), "Banners-AIO", "Standard");
+        check(pPref != null && "v27.0.0".equals(pPref.tag) && "Banners-AIO".equals(pPref.variant)
+            && !pPref.usedFallbackVariant, "preferred Banners-AIO beats recommended Standard");
+        TurnipLogic.DualTurnipPair pPrefFb = TurnipLogic.selectDualTurnipPair(
+            Collections.singletonList(hNew), Collections.singletonList(gNew), "A8xx", "Standard");
+        check(pPrefFb != null && "Standard".equals(pPrefFb.variant) && pPrefFb.usedFallbackVariant,
+            "unavailable preferred A8xx falls back to Standard with usedFallbackVariant=true");
+
+        /* 6. Empty preferred and recommended -> Standard/Banners-AIO with usedFallbackVariant=false */
+        TurnipLogic.DualTurnipPair pNoRec = TurnipLogic.selectDualTurnipPair(
+            Collections.singletonList(hNew), Collections.singletonList(gNew), "", "");
+        check(pNoRec != null && "Standard".equals(pNoRec.variant) && !pNoRec.usedFallbackVariant,
+            "empty pref & rec picks Standard without fallback flag");
+
+        /* 7. Date falls back to guestRel.date when hostRel.date is empty */
+        TurnipLogic.TurnipRelease hNoDate = mkRel("v27.0.2", "", mkAsset("Standard", true, 1_000L));
+        TurnipLogic.DualTurnipPair pDateFb = TurnipLogic.selectDualTurnipPair(
+            Collections.singletonList(hNoDate), Collections.singletonList(gNew), "", "");
+        check(pDateFb != null && "2026-12-20".equals(pDateFb.date), "uses guest date if host date empty");
+
+        /* 8. Unrequested experimental variant alone returns null */
+        TurnipLogic.TurnipRelease hExp = mkRel("v27.0.2", "2026-12-20", mkAsset("710-720-Test", true, 1_000L));
+        TurnipLogic.TurnipRelease gExp = mkRel("v27.0.2", "2026-12-20", mkAsset("710-720-Test", false, 1_000L));
+        check(TurnipLogic.selectDualTurnipPair(
+            Collections.singletonList(hExp), Collections.singletonList(gExp), "", "") == null,
+            "does not auto-select unrequested 710-720-Test variant");
+    }
+
+    private static void testClassifyDualInstallAction() {
+        String repo = MirrorLogic.TURNIP_DEFAULT_REPO;
+        TurnipLogic.DualTurnipPair pair = new TurnipLogic.DualTurnipPair(
+            "v27.0.2", "2026-12-20", "Standard",
+            mkAsset("Standard", true, 1_500_000L), mkAsset("Standard", false, 2_100_000L), false);
+
+        /* Null pair */
+        check(TurnipLogic.classifyDualInstallAction(false, "", "", "", false, "", "", "", null)
+            == TurnipLogic.DualInstallAction.ALREADY_CURRENT, "null pair -> ALREADY_CURRENT");
+
+        /* Neither installed -> INSTALL_BOTH */
+        check(TurnipLogic.classifyDualInstallAction(false, "", "", "", false, "", "", "", pair)
+            == TurnipLogic.DualInstallAction.INSTALL_BOTH, "neither installed -> INSTALL_BOTH");
+        check(TurnipLogic.classifyDualInstallAction(false, null, null, null, false, null, null, null, pair)
+            == TurnipLogic.DualInstallAction.INSTALL_BOTH, "neither installed with nulls -> INSTALL_BOTH");
+
+        /* Exact match on both -> ALREADY_CURRENT */
+        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "Standard",
+                true, repo, "v27.0.2", "Standard", pair)
+            == TurnipLogic.DualInstallAction.ALREADY_CURRENT, "both match pair -> ALREADY_CURRENT");
+
+        /* Both installed and aligned on older tag -> UPDATE_BOTH */
+        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.1", "Standard",
+                true, repo, "v27.0.1", "Standard", pair)
+            == TurnipLogic.DualInstallAction.UPDATE_BOTH, "both aligned on older tag -> UPDATE_BOTH");
+        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.1", "8G2-OneUI",
+                true, repo, "v27.0.1", "8G2-OneUI", pair)
+            == TurnipLogic.DualInstallAction.UPDATE_BOTH, "both aligned on older tag with other variant -> UPDATE_BOTH");
+
+        /* Only one side installed -> ALIGN_PAIR */
+        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "Standard",
+                false, "", "", "", pair)
+            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "only host installed -> ALIGN_PAIR");
+        check(TurnipLogic.classifyDualInstallAction(false, "", "", "",
+                true, repo, "v27.0.2", "Standard", pair)
+            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "only guest installed -> ALIGN_PAIR");
+
+        /* Both installed but mismatched tags or variants -> ALIGN_PAIR */
+        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "Standard",
+                true, repo, "v27.0.1", "Standard", pair)
+            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "mismatched tags -> ALIGN_PAIR");
+        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "Standard",
+                true, repo, "v27.0.2", "A8xx", pair)
+            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "mismatched variants -> ALIGN_PAIR");
+        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "A8xx",
+                true, repo, "v27.0.2", "A8xx", pair)
+            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "same tag different target variant -> ALIGN_PAIR");
+
+        /* Custom / non-default repo builds -> ALIGN_PAIR */
+        check(TurnipLogic.classifyDualInstallAction(true, "", "", "",
+                true, repo, "v27.0.1", "Standard", pair)
+            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "custom host + default guest -> ALIGN_PAIR");
+        check(TurnipLogic.classifyDualInstallAction(true, "", "", "",
+                true, "", "", "", pair)
+            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "both custom -> ALIGN_PAIR");
     }
 }

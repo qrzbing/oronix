@@ -20,6 +20,7 @@ extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activ
 extern jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 extern int g_running;
+extern int g_hud_enabled;
 extern int g_listen_fd;
 extern int g_wake_fd;
 extern pthread_t g_thread;
@@ -51,6 +52,25 @@ extern struct wl_dnd_hover g_dnd;
 extern struct wl_dnd_drop g_dnd_drops[MAX_DND_DROPS];
 
 /* wlbridge.c */
+static inline void wl_hud_record_frame(struct wl_win *w, int is_sub, uint32_t mode) {
+    if (__builtin_expect(__atomic_load_n(&g_hud_enabled, __ATOMIC_RELAXED) == 0, 1)) return;
+    if (!w) return;
+    if (is_sub) {
+        uint32_t f = __atomic_load_n(&w->hud_sub_frames, __ATOMIC_RELAXED);
+        __atomic_store_n(&w->hud_sub_frames, f + 1U, __ATOMIC_RELAXED);
+    } else {
+        uint32_t f = __atomic_load_n(&w->hud_top_frames, __ATOMIC_RELAXED);
+        __atomic_store_n(&w->hud_top_frames, f + 1U, __ATOMIC_RELAXED);
+    }
+    uint32_t shift = is_sub ? WL_HUD_SUB_MODE_SHIFT : WL_HUD_TOP_MODE_SHIFT;
+    uint32_t mask = 3U << shift;
+    uint32_t cur = __atomic_load_n(&w->hud_mode_flags, __ATOMIC_RELAXED);
+    uint32_t next = (cur & ~mask) | ((mode & 3U) << shift);
+    if (next != cur) {
+        __atomic_store_n(&w->hud_mode_flags, next, __ATOMIC_RELAXED);
+    }
+}
+
 void wake_server(void);
 void queue_cb(enum cb_kind kind, int win_id, const char *a, const char *b);
 void queue_cb_ints(enum cb_kind kind, int win_id, int32_t i0, int32_t i1, int32_t i2, int32_t i3, int32_t i4);

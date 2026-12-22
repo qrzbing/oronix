@@ -91,6 +91,7 @@ final class TermServer {
         while (running) {
             int n = PtyBridge.readFd(ptyFd, buf);
             if (n <= 0) break;
+            ReliabilityMonitor.sampleIfStale(null);
             appendScrollback(buf, n);
             synchronized (clientLock) {
                 if (activeWsOut != null) {
@@ -134,6 +135,12 @@ final class TermServer {
         byte[] copy = new byte[scrollLen];
         System.arraycopy(scrollback, 0, copy, 0, scrollLen);
         return copy;
+    }
+
+    synchronized String recentTextTail(int maxBytes) {
+        if (scrollLen <= 0 || maxBytes <= 0) return "";
+        int len = Math.min(scrollLen, maxBytes);
+        return new String(scrollback, scrollLen - len, len, StandardCharsets.UTF_8);
     }
 
     private void acceptLoop() {

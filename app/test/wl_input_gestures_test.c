@@ -78,6 +78,8 @@ extern void Java_today_honkai_oronix_WaylandServer_nativeTouch(
     JNIEnv *, jclass, jint, jint, jint, jint, jint, jfloat, jfloat);
 extern void Java_today_honkai_oronix_WaylandServer_nativeKey(
     JNIEnv *, jclass, jint, jint, jint, jint, jint, jint);
+extern void Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(
+    JNIEnv *, jclass, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativeSetFocus(
     JNIEnv *, jclass, jint, jboolean);
 extern void Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(
@@ -680,6 +682,255 @@ static void test_xkb_numpad_keymap(void) {
     }
 }
 
+static void test_virtual_modifiers_and_locked_mmb(void) {
+    int peer = -1;
+    int cidx = setup_client(0, &peer);
+
+    send_u32_1(cidx, 1, 1, 2); /* get_registry(2) */
+    send_bind(cidx, 2, G_COMPOSITOR, "wl_compositor", 6, 3);
+    send_bind(cidx, 2, G_XDG_BASE,   "xdg_wm_base", 3, 4);
+    send_bind(cidx, 2, G_SEAT,       "wl_seat", 5, 5);
+    send_bind(cidx, 2, G_REL_PTR,    "zwp_relative_pointer_manager_v1", 1, 6);
+    send_bind(cidx, 2, G_PTR_CONSTR, "zwp_pointer_constraints_v1", 1, 7);
+
+    send_u32_1(cidx, 3, 0, 10);     /* surface 10 */
+    send_u32_2(cidx, 4, 2, 11, 10); /* xdg_surface 11 */
+    send_u32_1(cidx, 11, 1, 12);    /* toplevel 12 */
+    send_req(cidx, 10, 6, NULL);    /* commit -> maps win */
+
+    struct wl_surf *surf = surf_get(&g_clients[cidx], 10);
+    assert(surf && surf->win_idx >= 0);
+    struct wl_win *win = &g_wins[surf->win_idx];
+    int wid = win->win_id;
+    win->disp_w = 1920; win->disp_h = 1080;
+    win->phys_w = 1920; win->phys_h = 1080;
+    win->scale120 = 120;
+    win->focused = 1;
+    surf->c_dw = 1920; surf->c_dh = 1080;
+
+    send_u32_1(cidx, 5, 0, 20);     /* wl_pointer 20 */
+    send_u32_1(cidx, 5, 1, 21);     /* wl_keyboard 21 */
+    send_u32_2(cidx, 6, 1, 22, 20); /* get_relative_pointer(22, 20) */
+    drain_client_out(cidx, peer);
+    clear_evs();
+
+    /* Establish focus and CapsLock|NumLock = 18 */
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 10, 0, 0, 0, 18);
+    drain_client_out(cidx, peer);
+    clear_evs();
+
+    /* 1. Basic virtual modifiers: mask filtering, 1:1 key emission, single modifiers event */
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0xFF);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 3); /* Ctrl(29), Shift(42), Alt(56) DOWN */
+    assert(count_ev(21, 4) == 1); /* single wl_keyboard.modifiers */
+    int mi = find_ev(21, 4, 0);
+    assert(g_evs[mi].args[1] == WL_VIRT_MOD_MASK && g_evs[mi].args[3] == 18U);
+    assert(g_clients[cidx].virt_mods_depressed == WL_VIRT_MOD_MASK);
+    assert(g_clients[cidx].virt_keys_down == WL_VIRT_MOD_MASK);
+    assert(g_clients[cidx].mods_depressed == WL_VIRT_MOD_MASK);
+
+    /* Idempotent call emits zero wire events */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_MASK);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 0);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 3 && count_ev(21, 4) == 1);
+    mi = find_ev(21, 4, 0);
+    assert(g_evs[mi].args[1] == 0U && g_evs[mi].args[3] == 18U);
+
+    /* 2. All 4 phys/virt Left-Ctrl (29) interleavings maintain strict 1:1 wire_down */
+    /* 2a: Phys DOWN -> Virt DOWN -> Phys UP -> Virt UP */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 20, 29, 1, 4, 18);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 1 && g_evs[find_ev(21, 3, 0)].args[2] == 29U && g_evs[find_ev(21, 3, 0)].args[3] == 1U);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_CTRL);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 0 && count_ev(21, 4) == 0);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 21, 29, 0, 0, 18);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 0 && count_ev(21, 4) == 0);
+    assert(g_clients[cidx].mods_depressed == 4U && g_clients[cidx].nkeys_down == 0);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 1 && g_evs[find_ev(21, 3, 0)].args[2] == 29U && g_evs[find_ev(21, 3, 0)].args[3] == 0U);
+    assert(count_ev(21, 4) == 1 && g_evs[find_ev(21, 4, 0)].args[1] == 0U);
+
+    /* 2b: Virt DOWN -> Phys DOWN -> Virt UP -> Phys UP */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_CTRL);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 1 && g_evs[find_ev(21, 3, 0)].args[2] == 29U && g_evs[find_ev(21, 3, 0)].args[3] == 1U);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 22, 29, 1, 4, 18);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 0 && count_ev(21, 4) == 0 && g_clients[cidx].nkeys_down == 1);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 0 && count_ev(21, 4) == 0 && g_clients[cidx].mods_depressed == 4U);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 23, 29, 0, 0, 18);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 1 && g_evs[find_ev(21, 3, 0)].args[2] == 29U && g_evs[find_ev(21, 3, 0)].args[3] == 0U);
+    assert(count_ev(21, 4) == 1 && g_evs[find_ev(21, 4, 0)].args[1] == 0U);
+
+    /* 2c: Phys DOWN -> Virt DOWN -> Virt UP -> Phys UP */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 24, 29, 1, 4, 18);
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_CTRL);
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 25, 29, 0, 0, 18);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 2);
+    int k1 = find_ev(21, 3, 0);
+    int k2 = find_ev(21, 3, k1 + 1);
+    assert(g_evs[k1].args[2] == 29U && g_evs[k1].args[3] == 1U);
+    assert(g_evs[k2].args[2] == 29U && g_evs[k2].args[3] == 0U);
+    assert(g_clients[cidx].mods_depressed == 0U && g_clients[cidx].nkeys_down == 0);
+
+    /* 2d: Virt DOWN -> Phys DOWN -> Phys UP -> Virt UP */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_CTRL);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 26, 29, 1, 4, 18);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 27, 29, 0, 0, 18);
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 2);
+    k1 = find_ev(21, 3, 0);
+    k2 = find_ev(21, 3, k1 + 1);
+    assert(g_evs[k1].args[2] == 29U && g_evs[k1].args[3] == 1U);
+    assert(g_evs[k2].args[2] == 29U && g_evs[k2].args[3] == 0U);
+    assert(g_clients[cidx].mods_depressed == 0U && g_clients[cidx].nkeys_down == 0);
+
+    /* 3. Right-Ctrl (97) stays independent from Virtual Left-Ctrl (29) */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_CTRL);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 30, 97, 1, 4, 18);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 2); /* key 29 DOWN + key 97 DOWN */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 1 && g_evs[find_ev(21, 3, 0)].args[2] == 29U && g_evs[find_ev(21, 3, 0)].args[3] == 0U);
+    assert(count_ev(21, 4) == 0 && g_clients[cidx].mods_depressed == 4U); /* Right Ctrl still holds Ctrl mask */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 31, 97, 0, 0, 18);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 1 && g_evs[find_ev(21, 3, 0)].args[2] == 97U && g_evs[find_ev(21, 3, 0)].args[3] == 0U);
+    assert(count_ev(21, 4) == 1 && g_evs[find_ev(21, 4, 0)].args[1] == 0U);
+
+    /* 4. Synthetic Shift+A while Virtual Shift is active: zero duplicate key 42 */
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_SHIFT);
+    drain_client_out(cidx, peer);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 40, 42, 1, 1, -1);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 40, 30, 1, 1, -1);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 40, 30, 0, 1, -1);
+    Java_today_honkai_oronix_WaylandServer_nativeKey(&g_mock_env, g_cls, wid, 40, 42, 0, 0, -1);
+    drain_client_out(cidx, peer);
+    assert(count_ev(21, 3) == 2); /* ONLY key 30 DOWN + UP, zero duplicate 42 */
+    k1 = find_ev(21, 3, 0);
+    k2 = find_ev(21, 3, k1 + 1);
+    assert(g_evs[k1].args[2] == 30U && g_evs[k1].args[3] == 1U);
+    assert(g_evs[k2].args[2] == 30U && g_evs[k2].args[3] == 0U);
+    assert(count_ev(21, 4) == 0 && g_clients[cidx].mods_depressed == 1U && g_clients[cidx].mods_locked == 18U);
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0);
+    drain_client_out(cidx, peer);
+
+    /* 5. Focus-loss with Virtual Alt active: zero synthetic Alt UP + unfocused drop */
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_ALT);
+    drain_client_out(cidx, peer);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, wid, JNI_FALSE);
+    drain_client_out(cidx, peer);
+    mi = find_ev(21, 4, 0);
+    int li = find_ev(21, 2, 0);
+    assert(mi >= 0 && li > mi && g_evs[mi].args[1] == 0U && g_evs[mi].args[3] == 18U);
+    assert(count_ev(21, 3) == 0); /* ZERO synthetic Alt UP! */
+    assert(g_clients[cidx].mods_depressed == 0U && g_clients[cidx].phys_mods_depressed == 0U);
+    assert(g_clients[cidx].virt_mods_depressed == 0U && g_clients[cidx].virt_keys_down == 0U);
+    assert(g_clients[cidx].focused_kb_surf == 0U);
+
+    /* Unfocused nativeSetVirtualModifiers MUST drop without stealing focus */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_CTRL);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 0);
+    assert(g_clients[cidx].focused_kb_surf == 0U && g_clients[cidx].virt_mods_depressed == 0U);
+
+    /* Silent clear while unfocused with focused_kb_surf == 0 */
+    g_clients[cidx].virt_mods_depressed = WL_VIRT_MOD_SHIFT;
+    g_clients[cidx].virt_keys_down = WL_VIRT_MOD_SHIFT;
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, 0);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 0 && g_clients[cidx].virt_mods_depressed == 0U && g_clients[cidx].virt_keys_down == 0U);
+
+    /* Refocus */
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, wid, JNI_TRUE);
+    drain_client_out(cidx, peer);
+
+    /* 6. Locked pointer kind=1 re-anchor prevents jump delta on consecutive drags */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 100, 400.0f, 300.0f, 0);
+    send_constraint(cidx, 7, 1, 30, 10, 20, 0, PTR_LIFETIME_PERSISTENT); /* lock_pointer */
+    drain_client_out(cidx, peer);
+    assert(win->ptr_locked == 1);
+
+    /* Drag 1: press at (400,300), move to (450,320), release */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 1, 110, 400.0f, 300.0f, 0x112);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 115, 450.0f, 320.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 2, 120, 450.0f, 320.0f, 0x112);
+    drain_client_out(cidx, peer);
+    int rm1 = find_ev(22, 0, 0); /* zwp_relative_pointer_v1.relative_motion */
+    assert(rm1 >= 0);
+    assert((int32_t)g_evs[rm1].args[2] == 50 * 256 && (int32_t)g_evs[rm1].args[3] == 20 * 256);
+
+    /* Drag 2 at completely different screen coords (100,100) -> (110,105): kind=1 re-anchors -> delta (+10,+5), ZERO jump! */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 1, 130, 100.0f, 100.0f, 0x112);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 0, 135, 110.0f, 105.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid, 0, 2, 140, 110.0f, 105.0f, 0x112);
+    drain_client_out(cidx, peer);
+    assert(count_ev(22, 0) == 1);
+    int rm2 = find_ev(22, 0, 0);
+    assert((int32_t)g_evs[rm2].args[2] == 10 * 256 && (int32_t)g_evs[rm2].args[3] == 5 * 256);
+
+    /* 7. destroy_win with Virtual Alt active: zero synthetic Alt UP and all 5 fields zeroed */
+    Java_today_honkai_oronix_WaylandServer_nativeSetVirtualModifiers(&g_mock_env, g_cls, wid, WL_VIRT_MOD_ALT);
+    drain_client_out(cidx, peer);
+    clear_evs();
+    send_req(cidx, 12, 0, NULL); /* xdg_toplevel.destroy */
+    drain_client_out(cidx, peer);
+    mi = find_ev(21, 4, 0);
+    li = find_ev(21, 2, 0);
+    assert(mi >= 0 && li > mi && g_evs[mi].args[1] == 0U && g_evs[mi].args[3] == 18U);
+    assert(count_ev(21, 3) == 0);
+    assert(g_clients[cidx].mods_depressed == 0U && g_clients[cidx].phys_mods_depressed == 0U);
+    assert(g_clients[cidx].virt_mods_depressed == 0U && g_clients[cidx].virt_keys_down == 0U);
+    assert(g_clients[cidx].nkeys_down == 0);
+
+    pthread_mutex_lock(&g_lock);
+    client_destroy(cidx);
+    pthread_mutex_unlock(&g_lock);
+    drain_deferred_gpu_work();
+    close(peer);
+}
+
 int main(void) {
     g_cls = (jclass)1;
     g_mid_open = (jmethodID)1;
@@ -690,6 +941,7 @@ int main(void) {
     test_focus_and_cleanup();
     test_pointer_gestures();
     test_xkb_numpad_keymap();
+    test_virtual_modifiers_and_locked_mmb();
 
     printf("ALL wl_input_gestures tests passed!\n");
     return 0;

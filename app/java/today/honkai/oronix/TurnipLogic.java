@@ -584,8 +584,9 @@ final class TurnipLogic {
         }
 
         TurnipAsset findVariant(String variant) {
+            if (assets == null || variant == null) return null;
             for (TurnipAsset a : assets) {
-                if (a.variant.equals(variant)) return a;
+                if (a != null && variant.equals(a.variant)) return a;
             }
             return null;
         }
@@ -839,5 +840,120 @@ final class TurnipLogic {
         if (c >= 'a' && c <= 'f') return c - 'a' + 10;
         if (c >= 'A' && c <= 'F') return c - 'A' + 10;
         return -1;
+    }
+
+    /* ======================== 7. DUAL-SIDE SAME-TAG SELECTION & CLASSIFICATION ======================== */
+
+    static final class DualTurnipPair {
+        final String tag;
+        final String date;
+        final String variant;
+        final TurnipAsset hostAsset;
+        final TurnipAsset guestAsset;
+        final boolean usedFallbackVariant;
+
+        DualTurnipPair(String tag, String date, String variant,
+                       TurnipAsset hostAsset, TurnipAsset guestAsset,
+                       boolean usedFallbackVariant) {
+            this.tag = tag != null ? tag : "";
+            this.date = date != null ? date : "";
+            this.variant = variant != null ? variant : "";
+            this.hostAsset = hostAsset;
+            this.guestAsset = guestAsset;
+            this.usedFallbackVariant = usedFallbackVariant;
+        }
+
+        long totalSize() {
+            long h = hostAsset != null ? Math.max(0L, hostAsset.size) : 0L;
+            long g = guestAsset != null ? Math.max(0L, guestAsset.size) : 0L;
+            return h + g;
+        }
+    }
+
+    enum DualInstallAction {
+        INSTALL_BOTH,
+        UPDATE_BOTH,
+        ALIGN_PAIR,
+        ALREADY_CURRENT
+    }
+
+    /**
+     * Picks the newest same-tag (Host + Guest) Turnip pair matching the deduplicated variant preference
+     * chain: preferredVariant -> turnipVariantFallbackOrder(recommendedVariant) -> Standard -> Banners-AIO.
+     */
+    static DualTurnipPair selectDualTurnipPair(List<TurnipRelease> hostReleases,
+                                               List<TurnipRelease> guestReleases,
+                                               String preferredVariant,
+                                               String recommendedVariant) {
+        if (hostReleases == null || hostReleases.isEmpty()
+                || guestReleases == null || guestReleases.isEmpty()) {
+            return null;
+        }
+        Map<String, TurnipRelease> guestByTag = new HashMap<>();
+        for (TurnipRelease g : guestReleases) {
+            if (g != null && g.tag != null && !g.tag.isEmpty() && !guestByTag.containsKey(g.tag)) {
+                guestByTag.put(g.tag, g);
+            }
+        }
+        if (guestByTag.isEmpty()) return null;
+
+        String pref = preferredVariant != null ? preferredVariant.trim() : "";
+        String rec = recommendedVariant != null ? recommendedVariant.trim() : "";
+        Set<String> variantOrder = new LinkedHashSet<>();
+        if (!pref.isEmpty()) variantOrder.add(pref);
+        for (String v : turnipVariantFallbackOrder(rec)) {
+            if (v != null && !v.isEmpty()) variantOrder.add(v);
+        }
+        variantOrder.add("Standard");
+        variantOrder.add("Banners-AIO");
+
+        String primaryWant = !pref.isEmpty() ? pref : rec;
+        for (String variant : variantOrder) {
+            for (TurnipRelease hostRel : hostReleases) {
+                if (hostRel == null || hostRel.tag == null || hostRel.tag.isEmpty()) continue;
+                TurnipRelease guestRel = guestByTag.get(hostRel.tag);
+                if (guestRel == null) continue;
+                TurnipAsset hostAsset = hostRel.findVariant(variant);
+                TurnipAsset guestAsset = guestRel.findVariant(variant);
+                if (hostAsset != null && guestAsset != null) {
+                    String date = (hostRel.date != null && !hostRel.date.isEmpty())
+                        ? hostRel.date
+                        : (guestRel.date != null ? guestRel.date : "");
+                    boolean usedFallback = !primaryWant.isEmpty() && !primaryWant.equals(variant);
+                    return new DualTurnipPair(hostRel.tag, date, variant, hostAsset, guestAsset, usedFallback);
+                }
+            }
+        }
+        return null;
+    }
+
+    static DualInstallAction classifyDualInstallAction(boolean hostInstalled, String hostRepo,
+                                                       String hostTag, String hostVariant,
+                                                       boolean guestInstalled, String guestRepo,
+                                                       String guestTag, String guestVariant,
+                                                       DualTurnipPair pair) {
+        if (pair == null) return DualInstallAction.ALREADY_CURRENT;
+        if (!hostInstalled && !guestInstalled) return DualInstallAction.INSTALL_BOTH;
+        String hRepo = hostRepo != null ? hostRepo : "";
+        String hTag = hostTag != null ? hostTag : "";
+        String hVar = hostVariant != null ? hostVariant : "";
+        String gRepo = guestRepo != null ? guestRepo : "";
+        String gTag = guestTag != null ? guestTag : "";
+        String gVar = guestVariant != null ? guestVariant : "";
+        boolean hostDefault = hostInstalled && MirrorLogic.TURNIP_DEFAULT_REPO.equals(hRepo)
+            && !hTag.isEmpty() && !hVar.isEmpty();
+        boolean guestDefault = guestInstalled && MirrorLogic.TURNIP_DEFAULT_REPO.equals(gRepo)
+            && !gTag.isEmpty() && !gVar.isEmpty();
+        if (hostDefault && guestDefault
+                && pair.tag.equals(hTag) && pair.variant.equals(hVar)
+                && pair.tag.equals(gTag) && pair.variant.equals(gVar)) {
+            return DualInstallAction.ALREADY_CURRENT;
+        }
+        if (hostDefault && guestDefault
+                && hTag.equals(gTag) && hVar.equals(gVar)
+                && !pair.tag.equals(hTag)) {
+            return DualInstallAction.UPDATE_BOTH;
+        }
+        return DualInstallAction.ALIGN_PAIR;
     }
 }

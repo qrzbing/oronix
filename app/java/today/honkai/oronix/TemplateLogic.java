@@ -9,7 +9,6 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,8 +25,13 @@ import java.util.zip.ZipInputStream;
 /** Pure Java declarative install-template model, JSON codec, URL resolver, and safe archive reader (no Android deps). */
 final class TemplateLogic {
     static final int SCHEMA_VERSION = 1;
-    static final String BUILTIN_ID_MINIMAL = "builtin_minimal";
-    static final String BUILTIN_ID_KDE_DESKTOP = "builtin_kde_desktop";
+    static final String BUILTIN_ID_MINIMAL = BuiltinTemplates.ID_MINIMAL;
+    static final String BUILTIN_ID_KDE_DESKTOP = BuiltinTemplates.ID_KDE_DESKTOP;
+    static final String BUILTIN_ID_GPU_BENCHMARK = BuiltinTemplates.ID_GPU_BENCHMARK;
+    static final String BUILTIN_ID_CREATIVE_SUITE = BuiltinTemplates.ID_CREATIVE_SUITE;
+    static final String BUILTIN_ID_DEV_WORKSPACE = BuiltinTemplates.ID_DEV_WORKSPACE;
+    static final String BUILTIN_ID_LOCAL_VULKAN_AI = BuiltinTemplates.ID_LOCAL_VULKAN_AI;
+    static final Set<String> BUILTIN_IDS = BuiltinTemplates.BUILTIN_IDS;
     static final String REMOTE_KIND_JSON = "json";
     static final String REMOTE_KIND_ARCHIVE = "archive";
 
@@ -324,52 +328,43 @@ final class TemplateLogic {
 
     /* ======================== BUILT-IN TEMPLATES ======================== */
 
-    private static final List<TemplateSpec> BUILTINS = buildBuiltinTemplates();
-
-    private static List<TemplateSpec> buildBuiltinTemplates() {
-        TemplateSpec minimal = new TemplateSpec();
-        minimal.id = BUILTIN_ID_MINIMAL;
-        minimal.name = I18n.t(S.tpl_builtin_minimal_name);
-        minimal.description = I18n.t(S.tpl_builtin_minimal_desc);
-        minimal.author = "Oronix";
-        minimal.builtin = true;
-
-        TemplateSpec kde = new TemplateSpec();
-        kde.id = BUILTIN_ID_KDE_DESKTOP;
-        kde.name = I18n.t(S.tpl_builtin_kde_name);
-        kde.description = I18n.t(S.tpl_builtin_kde_desc);
-        kde.author = "Oronix";
-        kde.builtin = true;
-        kde.packages.add(new TemplatePkg(NixStoreLogic.DEFAULT_SOURCE_ID, "kdePackages.dolphin", false, false, null));
-        kde.packages.add(new TemplatePkg(NixStoreLogic.DEFAULT_SOURCE_ID, "kdePackages.kde-cli-tools", false, false, null));
-        kde.packages.add(new TemplatePkg(NixStoreLogic.DEFAULT_SOURCE_ID, "shared-mime-info", false, false, null));
-        kde.packages.add(new TemplatePkg(NixStoreLogic.DEFAULT_SOURCE_ID, "kdePackages.kio-extras", false, false, null));
-        kde.packages.add(new TemplatePkg(NixStoreLogic.DEFAULT_SOURCE_ID, "kdePackages.breeze-icons", false, false, null));
-
-        return Collections.unmodifiableList(Arrays.asList(minimal, kde));
-    }
-
     static List<TemplateSpec> builtinTemplates() {
-        List<TemplateSpec> fresh = buildBuiltinTemplates();
+        List<TemplateSpec> fresh = BuiltinTemplates.all();
         List<TemplateSpec> copies = new ArrayList<>(fresh.size());
         for (TemplateSpec b : fresh) copies.add(copySpec(b, true));
         return copies;
     }
 
     static boolean isBuiltinId(String id) {
-        if (id == null || id.isEmpty()) return false;
-        for (TemplateSpec b : BUILTINS) {
-            if (b.id.equals(id)) return true;
-        }
-        return false;
+        return BuiltinTemplates.isBuiltinId(id);
     }
 
     static TemplateSpec findBuiltin(String id) {
-        if (id == null || id.isEmpty()) return null;
-        for (TemplateSpec b : buildBuiltinTemplates()) {
-            if (b.id.equals(id)) return copySpec(b, true);
+        TemplateSpec b = BuiltinTemplates.find(id);
+        return b != null ? copySpec(b, true) : null;
+    }
+
+    /** Lists launch-command overrides and custom app exec lines that require explicit user trust on non-builtin templates. */
+    static List<String> collectExecutableOverrides(TemplateSpec template) {
+        List<String> lines = new ArrayList<>();
+        if (template == null) return lines;
+        for (Map.Entry<String, TemplateAppOverride> e : template.appOverrides.entrySet()) {
+            TemplateAppOverride ov = e.getValue();
+            if (ov == null) continue;
+            boolean hasArgs = ov.extraArgs != null && !ov.extraArgs.trim().isEmpty();
+            boolean hasEnv = ov.extraEnv != null && !ov.extraEnv.trim().isEmpty();
+            if (!hasArgs && !hasEnv) continue;
+            StringBuilder sb = new StringBuilder(e.getKey());
+            if (hasArgs) sb.append("\n  extraArgs: ").append(ov.extraArgs.trim());
+            if (hasEnv) sb.append("\n  extraEnv: ").append(ov.extraEnv.trim().replace("\n", "; "));
+            lines.add(sb.toString());
         }
-        return null;
+        for (TemplateCustomApp ca : template.customApps) {
+            if (ca == null || !ca.isValid()) continue;
+            lines.add(ca.name + " (" + ca.key + ")\n  exec: " + ca.exec
+                + (ca.workDir != null && !ca.workDir.isEmpty() ? ("\n  workDir: " + ca.workDir) : ""));
+        }
+        return lines;
     }
 
     /* ======================== ID & FIELD VALIDATION ======================== */
@@ -1533,6 +1528,7 @@ final class TemplateLogic {
         }
         if (spec.id.isEmpty() || isBuiltinId(spec.id)) {
             spec.id = safeTemplateId(spec.name);
+            if (isBuiltinId(spec.id)) spec.id = "";
         }
         return spec;
     }
