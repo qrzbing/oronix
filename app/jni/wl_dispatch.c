@@ -40,6 +40,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_TABLET_MGR, "zwp_tablet_manager_v2", 1 },
                 { G_REL_PTR,    "zwp_relative_pointer_manager_v1", 1 },
                 { G_PTR_CONSTR, "zwp_pointer_constraints_v1", 1 },
+                { G_XDG_DIALOG, "xdg_wm_dialog_v1", 1 },
                 { G_PTR_GESTURES, "zwp_pointer_gestures_v1", 3 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
@@ -128,6 +129,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 obj_set(c, nid, OBJ_REL_PTR_MGR, v > 1 ? 1 : v, NULL, 0);
             } else if (name == G_PTR_CONSTR) {
                 obj_set(c, nid, OBJ_PTR_CONSTR, v > 1 ? 1 : v, NULL, 0);
+            } else if (name == G_XDG_DIALOG) {
+                if (obj_set(c, nid, OBJ_XDG_DIALOG_MGR, v > 1 ? 1 : v, NULL, 0)) {
+                    c->has_xdg_dialog_mgr = 1;
+                }
             } else if (name == G_PTR_GESTURES) {
                 obj_set(c, nid, OBJ_PTR_GESTURE_MGR, v > 3 ? 3 : v, NULL, 0);
             }
@@ -261,6 +266,8 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
     case OBJ_XDG_SURFACE:
     case OBJ_XDG_POPUP:
     case OBJ_XDG_TOPLEVEL:
+    case OBJ_XDG_DIALOG_MGR:
+    case OBJ_XDG_DIALOG:
     case OBJ_DECO_MGR:
     case OBJ_DECO:
         dispatch_xdg(cidx, c, oid, o, op, &r);

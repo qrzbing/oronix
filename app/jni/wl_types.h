@@ -84,6 +84,9 @@
 #define MAX_SUB_DEPTH    32
 #define DMABUF_BASE_Z    1000
 #define WIN_FLAG_UNMAXIMIZED 1
+#define WL_MODAL_LEGACY_UNKNOWN 0
+#define WL_MODAL_EXPLICIT_FALSE 1
+#define WL_MODAL_EXPLICIT_TRUE  2
 
 enum global_name {
     G_COMPOSITOR = 1,
@@ -103,7 +106,7 @@ enum global_name {
     G_TABLET_MGR = 15,
     G_REL_PTR    = 16,
     G_PTR_CONSTR = 17,
-    /* G_XDG_DIALOG = 18 reserved for Wave 3B */
+    G_XDG_DIALOG = 18,
     G_PTR_GESTURES = 19,
 };
 
@@ -122,6 +125,8 @@ enum obj_type {
     OBJ_XDG_SURFACE,
     OBJ_XDG_TOPLEVEL,
     OBJ_XDG_POPUP,
+    OBJ_XDG_DIALOG_MGR,
+    OBJ_XDG_DIALOG,
     OBJ_SEAT,
     OBJ_POINTER,
     OBJ_KEYBOARD,
@@ -314,6 +319,8 @@ struct wl_win {
     uint32_t xdg_surf_id;
     uint32_t toplevel_id;
     uint32_t deco_id;
+    uint32_t dialog_id;
+    uint8_t dialog_modal;
     int mapped;      /* initial commit received, Activity requested */
     int configured;  /* first xdg_surface.configure sent */
     int focused;
@@ -547,6 +554,7 @@ struct wl_client {
     uint32_t last_sel_gen;
     int sel_sent_focused;
     int32_t last_output_scale;
+    uint8_t has_xdg_dialog_mgr;
 };
 
 /* Pending callbacks emitted after dropping g_lock */
@@ -556,6 +564,7 @@ enum cb_kind {
     CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7, CB_POPUP_RAISE = 12,
     CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
     CB_PTR_LOCK = 17,
+    CB_MODAL = 18,
 };
 struct java_cb {
     enum cb_kind kind;

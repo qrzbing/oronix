@@ -9,6 +9,7 @@
 struct wl_win *find_win(int win_id);
 struct wl_popup *find_popup(int popup_id);
 int find_win_idx_for_surf(struct wl_client *c, uint32_t sid);
+int win_effective_modal(const struct wl_client *c, const struct wl_win *w);
 int32_t win_eff_scale120(struct wl_client *c, const struct wl_win *w);
 int32_t win_v2d_x(const struct wl_win *w, int32_t v);
 int32_t win_v2d_y(const struct wl_win *w, int32_t v);

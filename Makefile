@@ -70,6 +70,11 @@ test: lkernel
 		$(WLBRIDGE_CORE_SRCS) \
 		-pthread -o build/wl_input_gestures_test && \
 		./build/wl_input_gestures_test
+	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
+		app/test/wl_xdg_dialog_test.c \
+		$(WLBRIDGE_CORE_SRCS) \
+		-pthread -o build/wl_xdg_dialog_test && \
+		./build/wl_xdg_dialog_test
 	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
 		mkdir -p build/gen build/i18n-assets && \
 		"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \

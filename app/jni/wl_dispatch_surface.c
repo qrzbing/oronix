@@ -152,6 +152,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                     if (w->parent_win_id > 0) {
                         queue_cb_ints(CB_PARENT, w->win_id, w->parent_win_id, 0, 0, 0, 0);
                     }
+                    queue_cb_ints(CB_MODAL, w->win_id, win_effective_modal(c, w), 0, 0, 0, 0);
                 }
             }
             int presented = 0;
@@ -655,6 +656,64 @@ void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o,
             if (r->ok && w && w->in_use) {
                 snprintf(w->app_id, sizeof(w->app_id), "%s", a);
                 if (w->mapped) queue_cb(CB_APP_ID, w->win_id, w->app_id, NULL);
+            }
+        }
+        break;
+    }
+
+    case OBJ_XDG_DIALOG_MGR:
+        if (op == 0) { /* destroy */
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* get_xdg_dialog(new_id id, object toplevel) */
+            uint32_t did = rd_u32(r), tid = rd_u32(r);
+            if (!r->ok || !did) return;
+            struct wl_obj *to = obj_get(c, tid);
+            struct wl_win *w = (to && to->type == OBJ_XDG_TOPLEVEL) ? (struct wl_win *)to->ptr : NULL;
+            if (!w || !w->in_use || w->client_idx != cidx || w->toplevel_id != tid) {
+                send_error(c, 1, 0, "invalid toplevel for xdg_dialog_v1");
+                return;
+            }
+            if (w->dialog_id != 0) {
+                send_error(c, oid, 0, "already_used");
+                return;
+            }
+            /* Store monotonic win_id in aux (never raw struct wl_win *) to prevent slot-reuse UAF/aliasing. */
+            if (!obj_set(c, did, OBJ_XDG_DIALOG, 1, NULL, (uint32_t)w->win_id)) return;
+            int prev_modal = win_effective_modal(c, w);
+            w->dialog_id = did;
+            w->dialog_modal = 0;
+            int new_modal = win_effective_modal(c, w);
+            if (w->mapped && new_modal != prev_modal) {
+                queue_cb_ints(CB_MODAL, w->win_id, new_modal, 0, 0, 0, 0);
+            }
+        }
+        break;
+
+    case OBJ_XDG_DIALOG: {
+        struct wl_win *w = find_win((int)o->aux);
+        if (w && (w->client_idx != cidx || w->dialog_id != oid)) w = NULL;
+        if (op == 0) { /* destroy */
+            if (w) {
+                w->dialog_id = 0;
+                w->dialog_modal = 0;
+                if (w->mapped) {
+                    queue_cb_ints(CB_MODAL, w->win_id, win_effective_modal(c, w), 0, 0, 0, 0);
+                }
+            }
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* set_modal */
+            if (w) {
+                w->dialog_modal = 1;
+                if (w->mapped) {
+                    queue_cb_ints(CB_MODAL, w->win_id, WL_MODAL_EXPLICIT_TRUE, 0, 0, 0, 0);
+                }
+            }
+        } else if (op == 2) { /* unset_modal */
+            if (w) {
+                w->dialog_modal = 0;
+                if (w->mapped) {
+                    queue_cb_ints(CB_MODAL, w->win_id, win_effective_modal(c, w), 0, 0, 0, 0);
+                }
             }
         }
         break;

@@ -68,6 +68,9 @@ final class WaylandWindowRegistry {
         int clientW;
         int clientH;
         int parentWinId;
+        int modalMode = WaylandServer.MODAL_LEGACY_UNKNOWN;
+        boolean legacyLiftDismissed;
+        long lastLegacyLiftMs;
         long lastActiveSeq;
         WaylandActivity activity;
         boolean vsyncPending;
@@ -197,7 +200,7 @@ final class WaylandWindowRegistry {
             if (instIdFilter != null && !instIdFilter.isEmpty() && !instIdFilter.equals(instId)) continue;
             boolean hasAct = e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed();
             out.add(new WaylandServer.WindowSnapshot(e.winId, e.title, e.appId, e.appKey, instId,
-                e.parentWinId, e.clientPid, e.clientPgid, e.clientSid, e.isX11,
+                e.parentWinId, e.modalMode, e.clientPid, e.clientPgid, e.clientSid, e.isX11,
                 hasAct, e.pendingBal, e.closeRequested, e.lastActiveSeq, e.icon,
                 effectiveWindowSize(e), e.clientW, e.clientH));
         }
@@ -749,6 +752,26 @@ final class WaylandWindowRegistry {
             if (e == null) return;
             e.pointerLocked = locked;
             if (e.activity != null) e.activity.onPointerLockChanged(locked);
+        });
+    }
+
+    static void onWindowModal(int winId, int modalMode) {
+        WaylandServer.MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e == null) return;
+            int mode = modalMode == WaylandServer.MODAL_EXPLICIT_TRUE
+                ? WaylandServer.MODAL_EXPLICIT_TRUE
+                : (modalMode == WaylandServer.MODAL_EXPLICIT_FALSE
+                    ? WaylandServer.MODAL_EXPLICIT_FALSE
+                    : WaylandServer.MODAL_LEGACY_UNKNOWN);
+            if (e.modalMode == mode) return;
+            e.modalMode = mode;
+            if (mode != WaylandServer.MODAL_LEGACY_UNKNOWN) {
+                e.legacyLiftDismissed = false;
+                e.lastLegacyLiftMs = 0L;
+            }
+            WaylandTaskController.onModalChanged(winId, mode);
+            notifyWindowChanged(winId);
         });
     }
 }

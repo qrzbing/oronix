@@ -1296,6 +1296,7 @@
   "tasks.badge_bg_proc": "后台进程",
   "tasks.badge_bg_win": "后台窗口",
   "tasks.badge_child_win": "子窗口",
+  "tasks.badge_modal_win": "模态窗口",
   "tasks.badge_win": "窗口",
   "tasks.close_requested": "已请求关闭，再点 × 更多",
   "tasks.close_term": "关闭终端",
@@ -1689,5 +1690,6 @@
   "wl.gpu_turnip_ready": "Turnip 就绪",
   "wl.notif_channel": "Linux 窗口",
   "wl.notif_tap_open": "点按打开 Linux 窗口",
-  "wl.toast_switched_child": "已切换至子窗口：%s"
+  "wl.toast_switched_child": "已切换至子窗口：%s",
+  "wl.toast_switched_modal": "已切换至模态对话框：%s"
 }

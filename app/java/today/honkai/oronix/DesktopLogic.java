@@ -757,13 +757,29 @@ final class DesktopLogic {
      * largest {@code seq} at each level), or 0 if none exists. Guards against parent cycles.
      */
     static int topmostChildWindow(int rootId, int[] ids, int[] parentIds, long[] seqs, int count) {
-        if (rootId <= 0 || count <= 0) return 0;
-        boolean[] visited = new boolean[count];
+        return topmostLiftableChildWindow(rootId, ids, parentIds, null, seqs, count);
+    }
+
+    /**
+     * Returns the winId of the topmost liftable descendant of {@code rootId}, traversing ONLY edges
+     * where {@code liftable == null || liftable[i] == true} (picking the child with the largest
+     * {@code seq} at each level), or 0 if none exists. Guards against parent cycles.
+     */
+    static int topmostLiftableChildWindow(int rootId, int[] ids, int[] parentIds,
+                                          boolean[] liftable, long[] seqs, int count) {
+        if (rootId <= 0 || count <= 0 || ids == null || parentIds == null || seqs == null) return 0;
+        int n = Math.min(count, Math.min(ids.length, Math.min(parentIds.length, seqs.length)));
+        if (liftable != null) n = Math.min(n, liftable.length);
+        if (n <= 0) return 0;
+        boolean[] visited = new boolean[n];
         int cur = rootId;
-        for (int depth = 0; depth < count; depth++) {
+        for (int depth = 0; depth < n; depth++) {
             int best = -1;
-            for (int i = 0; i < count; i++) {
-                if (!visited[i] && parentIds[i] == cur && ids[i] > 0 && ids[i] != cur && ids[i] != rootId) {
+            for (int i = 0; i < n; i++) {
+                if (!visited[i]
+                        && (liftable == null || liftable[i])
+                        && parentIds[i] == cur
+                        && ids[i] > 0 && ids[i] != cur && ids[i] != rootId) {
                     if (best < 0 || seqs[i] > seqs[best]) best = i;
                 }
             }

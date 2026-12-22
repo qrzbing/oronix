@@ -19,6 +19,9 @@ import java.util.List;
 final class WaylandServer {
     static final String TAG = "OronixWL";
     static final Handler MAIN = new Handler(Looper.getMainLooper());
+    static final int MODAL_LEGACY_UNKNOWN = 0;
+    static final int MODAL_EXPLICIT_FALSE = 1;
+    static final int MODAL_EXPLICIT_TRUE = 2;
 
     interface WindowListener {
         void onWindowOpened(int winId, String title, String appId, String instanceId);
@@ -34,6 +37,7 @@ final class WaylandServer {
         final String appKey;
         final String instanceId;
         final int parentWinId;
+        final int modalMode;
         final int clientPid;
         final int clientPgid;
         final int clientSid;
@@ -48,8 +52,8 @@ final class WaylandServer {
         final int clientH;
 
         WindowSnapshot(int winId, String title, String appId, String appKey, String instanceId,
-                       int parentWinId, int clientPid, int clientPgid, int clientSid, boolean isX11,
-                       boolean hasActivity, boolean pendingBal, boolean closeRequested,
+                       int parentWinId, int modalMode, int clientPid, int clientPgid, int clientSid,
+                       boolean isX11, boolean hasActivity, boolean pendingBal, boolean closeRequested,
                        long lastActiveSeq, Bitmap icon, String windowSize, int clientW, int clientH) {
             this.winId = winId;
             this.title = title != null ? title : "";
@@ -57,6 +61,7 @@ final class WaylandServer {
             this.appKey = appKey != null ? appKey : "";
             this.instanceId = instanceId != null ? instanceId : "";
             this.parentWinId = parentWinId;
+            this.modalMode = modalMode;
             this.clientPid = clientPid;
             this.clientPgid = clientPgid;
             this.clientSid = clientSid;
@@ -477,7 +482,12 @@ final class WaylandServer {
 
     /** Must be called on the main thread while fg is in the foreground. */
     static boolean bringToFront(Activity fg, int winId) {
-        return WaylandTaskController.bringToFront(fg, winId);
+        return WaylandTaskController.bringToFront(fg, winId, false);
+    }
+
+    /** Must be called on the main thread while fg is in the foreground. */
+    static boolean bringToFront(Activity fg, int winId, boolean explicitUserChoice) {
+        return WaylandTaskController.bringToFront(fg, winId, explicitUserChoice);
     }
 
     /** Must be called on the main thread while fg is in the foreground (e.g. ShortcutLaunchActivity). */
@@ -568,6 +578,10 @@ final class WaylandServer {
 
     static void onPointerLock(int winId, boolean locked) {
         WaylandWindowRegistry.onPointerLock(winId, locked);
+    }
+
+    static void onWindowModal(int winId, int modalMode) {
+        WaylandWindowRegistry.onWindowModal(winId, modalMode);
     }
 
     private static native int nativeGpuStatus();
