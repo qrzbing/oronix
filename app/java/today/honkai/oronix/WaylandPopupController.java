@@ -105,6 +105,7 @@ final class WaylandPopupController {
                 }
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                act.input.onPopupClosed(popupId, (int) SystemClock.uptimeMillis());
                 WaylandServer.detachPopupSurface(popupId);
             }
         });

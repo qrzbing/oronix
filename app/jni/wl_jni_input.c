@@ -505,6 +505,7 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
             int32_t eff_s120 = win_eff_scale120(c, win);
             uint32_t target = win->surf_id;
             float lx_px = win_d2v_x(win, x), ly_px = win_d2v_y(win, y);
+            int emit = 1;
             if (kind == 0) {
                 uint32_t root_sid = win->surf_id;
                 int hit_pi = -1;
@@ -533,55 +534,75 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
                 target = hit_test_root(c, root_sid, eff_s120, vx, vy, &ox, &oy);
                 lx_px = vx - ox;
                 ly_px = vy - oy;
+                int slot = -1;
                 for (int i = 0; i < MAX_TOUCH_PTS; i++) {
-                    if (!win->touches[i].active || win->touches[i].pid == pid) {
-                        win->touches[i] = (struct touch_pt){
-                            .active = 1, .pid = pid, .surf_id = target,
-                            .ox = win_d2v_x(win, base_x) + ox, .oy = win_d2v_y(win, base_y) + oy,
-                            .popup_id = popupId,
-                        };
+                    if (win->touches[i].active && win->touches[i].pid == pid) {
+                        slot = i;
                         break;
                     }
+                    if (slot < 0 && !win->touches[i].active) slot = i;
+                }
+                if (slot >= 0) {
+                    win->touches[slot] = (struct touch_pt){
+                        .active = 1, .pid = pid, .surf_id = target,
+                        .ox = win_d2v_x(win, base_x) + ox, .oy = win_d2v_y(win, base_y) + oy,
+                        .popup_id = popupId,
+                    };
+                } else {
+                    emit = 0;
                 }
             } else if (kind == 1) {
+                emit = 0;
                 for (int i = 0; i < MAX_TOUCH_PTS; i++) {
                     if (win->touches[i].active && win->touches[i].pid == pid && win->touches[i].popup_id == popupId) {
                         lx_px = win_d2v_x(win, x) - win->touches[i].ox;
                         ly_px = win_d2v_y(win, y) - win->touches[i].oy;
+                        emit = 1;
                         break;
                     }
                 }
             } else if (kind == 2) {
+                emit = 0;
                 for (int i = 0; i < MAX_TOUCH_PTS; i++) {
                     if (win->touches[i].active && win->touches[i].pid == pid && win->touches[i].popup_id == popupId) {
                         win->touches[i].active = 0;
+                        emit = 1;
                     }
                 }
             } else if (kind == 4) {
+                emit = 0;
+                for (int i = 0; i < MAX_TOUCH_PTS; i++) {
+                    if (win->touches[i].active) {
+                        emit = 1;
+                        break;
+                    }
+                }
                 memset(win->touches, 0, sizeof(win->touches));
             }
-            uint32_t ser = (kind == 0 || kind == 2) ? next_serial() : 0;
-            int32_t fx = to_fixed(lx_px, eff_s120), fy = to_fixed(ly_px, eff_s120);
-            for (uint32_t i = 1; i < c->objs_hi; i++) {
-                if (c->objs[i].type != OBJ_TOUCH) continue;
-                struct msg_buf m = {.n = 0};
-                if (kind == 0) {
-                    mb_u32(&m, ser); mb_u32(&m, (uint32_t)timeMs); mb_u32(&m, target);
-                    mb_i32(&m, pid); mb_i32(&m, fx); mb_i32(&m, fy);
-                    wl_send_raw(c, i, 0, m.b, m.n, -1);
-                } else if (kind == 1) {
-                    mb_u32(&m, (uint32_t)timeMs); mb_i32(&m, pid); mb_i32(&m, fx); mb_i32(&m, fy);
-                    wl_send_raw(c, i, 2, m.b, m.n, -1);
-                } else if (kind == 2) {
-                    mb_u32(&m, ser); mb_u32(&m, (uint32_t)timeMs); mb_i32(&m, pid);
-                    wl_send_raw(c, i, 1, m.b, m.n, -1);
-                } else if (kind == 3) {
-                    wl_send_raw(c, i, 3, NULL, 0, -1);
-                } else if (kind == 4) {
-                    wl_send_raw(c, i, 4, NULL, 0, -1);
+            if (emit) {
+                uint32_t ser = (kind == 0 || kind == 2) ? next_serial() : 0;
+                int32_t fx = to_fixed(lx_px, eff_s120), fy = to_fixed(ly_px, eff_s120);
+                for (uint32_t i = 1; i < c->objs_hi; i++) {
+                    if (c->objs[i].type != OBJ_TOUCH) continue;
+                    struct msg_buf m = {.n = 0};
+                    if (kind == 0) {
+                        mb_u32(&m, ser); mb_u32(&m, (uint32_t)timeMs); mb_u32(&m, target);
+                        mb_i32(&m, pid); mb_i32(&m, fx); mb_i32(&m, fy);
+                        wl_send_raw(c, i, 0, m.b, m.n, -1);
+                    } else if (kind == 1) {
+                        mb_u32(&m, (uint32_t)timeMs); mb_i32(&m, pid); mb_i32(&m, fx); mb_i32(&m, fy);
+                        wl_send_raw(c, i, 2, m.b, m.n, -1);
+                    } else if (kind == 2) {
+                        mb_u32(&m, ser); mb_u32(&m, (uint32_t)timeMs); mb_i32(&m, pid);
+                        wl_send_raw(c, i, 1, m.b, m.n, -1);
+                    } else if (kind == 3) {
+                        wl_send_raw(c, i, 3, NULL, 0, -1);
+                    } else if (kind == 4) {
+                        wl_send_raw(c, i, 4, NULL, 0, -1);
+                    }
                 }
+                flush_or_wake(c);
             }
-            flush_or_wake(c);
         }
     }
     pthread_mutex_unlock(&g_lock);
