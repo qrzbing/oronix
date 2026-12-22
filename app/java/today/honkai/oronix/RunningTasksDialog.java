@@ -558,13 +558,17 @@ final class RunningTasksDialog {
             w.isX11, w.clientPid, linkedToken, selfPid, protectedPids);
 
         boolean hudOn = Distro.isHudEnabled(act);
+        boolean trackpadOn = Distro.isTrackpadMode(act);
+        boolean railOn = Distro.isModRailEnabled(act);
         PopupMenu pm = new PopupMenu(act, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_menu_front));
         pm.getMenu().add(0, 5, 1, I18n.t(S.tasks_menu_window_size));
         pm.getMenu().add(0, 6, 2, I18n.t(hudOn ? S.tasks_menu_hud_hide : S.tasks_menu_hud_show));
-        pm.getMenu().add(0, 2, 3, I18n.t(S.tasks_close_win));
-        if (canForceKill) pm.getMenu().add(0, 3, 4, I18n.t(S.tasks_menu_force_kill));
-        pm.getMenu().add(0, 4, 5, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 7, 3, I18n.t(trackpadOn ? S.tasks_menu_touch_direct : S.tasks_menu_touch_trackpad));
+        pm.getMenu().add(0, 8, 4, I18n.t(railOn ? S.tasks_menu_rail_hide : S.tasks_menu_rail_show));
+        pm.getMenu().add(0, 2, 5, I18n.t(S.tasks_close_win));
+        if (canForceKill) pm.getMenu().add(0, 3, 6, I18n.t(S.tasks_menu_force_kill));
+        pm.getMenu().add(0, 4, 7, I18n.t(S.tasks_menu_logs));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) {
@@ -576,6 +580,14 @@ final class RunningTasksDialog {
                 showWindowSizeDialog(act, dialog, w);
             } else if (id == 6) {
                 Distro.setHudEnabled(act, !Distro.isHudEnabled(act));
+                WaylandServer.refreshDisplaySettings();
+            } else if (id == 7) {
+                boolean next = !Distro.isTrackpadMode(act);
+                Distro.setTrackpadMode(act, next);
+                WaylandServer.refreshDisplaySettings();
+                Toast.makeText(act, I18n.t(next ? S.wayland_trackpad_on : S.wayland_trackpad_off), Toast.LENGTH_SHORT).show();
+            } else if (id == 8) {
+                Distro.setModRailEnabled(act, !Distro.isModRailEnabled(act));
                 WaylandServer.refreshDisplaySettings();
             } else if (id == 2) {
                 WaylandServer.requestClose(w.winId);

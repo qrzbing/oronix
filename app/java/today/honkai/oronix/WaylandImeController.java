@@ -292,7 +292,7 @@ final class WaylandImeController {
         if (!imeEnabled && !imeManual && !imeHwX11) return null;
         if (!imeEnabled) {
             /* Manual/hardware fallback (e.g. Xwayland): enable CJK composing when an X11 bridge socket is available. */
-            boolean x11 = !candidateX11Sockets().isEmpty();
+            boolean x11 = isX11Window() && !candidateX11Sockets().isEmpty();
             outAttrs.inputType = x11
                 ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
                 : InputType.TYPE_NULL;
@@ -557,12 +557,16 @@ final class WaylandImeController {
             && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
     }
 
-    /* shortcut: reuses !hasTextInput && hasX11Socket (matching manual IME); upgrade to per-client Xwayland tagging
-       if a non-text-input Wayland window sharing a session with Xwayland must keep raw keys away from host IMEs. */
+    private boolean isX11Window() {
+        return act.winId > 0 && WaylandServer.isX11Window(act.winId);
+    }
+
     void syncHwX11Ime(Configuration cfg) {
+        boolean isX11 = isX11Window();
+        boolean hasX11Sock = isX11 && !candidateX11Sockets().isEmpty();
         boolean want = DesktopLogic.shouldBindHwX11Ime(
             act.winId > 0, isHardKeyboardActive(cfg), imeEnabled,
-            WaylandServer.hasTextInput(act.winId), !candidateX11Sockets().isEmpty());
+            WaylandServer.hasTextInput(act.winId), isX11, hasX11Sock);
         boolean changed = want != imeHwX11;
         imeHwX11 = want;
         if (want && imeManual) {
@@ -656,7 +660,7 @@ final class WaylandImeController {
     void sendManualText(String s) {
         if (act.winId <= 0 || s == null || s.isEmpty()) return;
         boolean hasNonAscii = DesktopLogic.containsNonAscii(s);
-        if (hasNonAscii || X11ImeBridge.isBusy()) {
+        if ((hasNonAscii || X11ImeBridge.isBusy()) && isX11Window()) {
             List<String> socks = candidateX11Sockets();
             if (!socks.isEmpty()) {
                 X11ImeBridge.submit(socks, s, () -> act.runOnUiThread(() -> {

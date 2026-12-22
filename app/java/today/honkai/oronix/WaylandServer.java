@@ -80,7 +80,6 @@ final class WaylandServer {
     private static Context appCtx;
     private static volatile int dispScale120 = 120;
     private static volatile float targetRefreshHz = 60f;
-    private static volatile int preferredModeId = 0;
     private static volatile boolean started = false;
     private static volatile int lastGpuFlags = -1;
     private static int refCount = 0;
@@ -116,8 +115,31 @@ final class WaylandServer {
     }
 
     static float targetRefreshHz() { return targetRefreshHz; }
-    static int preferredModeId() { return preferredModeId; }
     static boolean isRunning() { return started; }
+
+    static DesktopLogic.DisplayRefreshChoice queryDisplayRefresh(Display d) {
+        if (d == null) {
+            return DesktopLogic.selectPreferredDisplayMode(null, null, targetRefreshHz);
+        }
+        Display.Mode cur = d.getMode();
+        DesktopLogic.DisplayModeSpec curSpec = cur != null
+            ? new DesktopLogic.DisplayModeSpec(
+                cur.getModeId(), cur.getPhysicalWidth(), cur.getPhysicalHeight(), cur.getRefreshRate())
+            : null;
+        Display.Mode[] rawModes = d.getSupportedModes();
+        DesktopLogic.DisplayModeSpec[] supported = null;
+        if (rawModes != null && rawModes.length > 0) {
+            supported = new DesktopLogic.DisplayModeSpec[rawModes.length];
+            for (int i = 0; i < rawModes.length; i++) {
+                Display.Mode m = rawModes[i];
+                if (m != null) {
+                    supported[i] = new DesktopLogic.DisplayModeSpec(
+                        m.getModeId(), m.getPhysicalWidth(), m.getPhysicalHeight(), m.getRefreshRate());
+                }
+            }
+        }
+        return DesktopLogic.selectPreferredDisplayMode(curSpec, supported, d.getRefreshRate());
+    }
     static int windowCount() { return WaylandWindowRegistry.windowCount(); }
 
     static boolean hasImportedTurnip(Context ctx) {
@@ -131,6 +153,10 @@ final class WaylandServer {
 
     static boolean isGpuAvailable() {
         return started && (nativeGpuStatus() & 1) != 0;
+    }
+
+    static boolean hasSurfaceControl() {
+        return started && (nativeGpuStatus() & 8) != 0;
     }
 
     static String gpuShortLabel(Context ctx) {
@@ -207,38 +233,25 @@ final class WaylandServer {
         appCtx = ctx.getApplicationContext();
         WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
-        int w = 1920, h = 1080, modeId = 0;
-        float bestHz = 60f;
+        int w = 1920, h = 1080;
+        DesktopLogic.DisplayRefreshChoice refreshChoice =
+            DesktopLogic.selectPreferredDisplayMode(null, null, DesktopLogic.DEFAULT_REFRESH_HZ);
         if (wm != null) {
             Display d = wm.getDefaultDisplay();
             if (d != null) {
                 d.getRealMetrics(dm);
                 w = dm.widthPixels;
                 h = dm.heightPixels;
-                float hz = d.getRefreshRate();
-                if (hz >= 24f && hz <= 480f) bestHz = hz;
-                Display.Mode cur = d.getMode();
-                if (cur != null) {
-                    int pw = cur.getPhysicalWidth(), ph = cur.getPhysicalHeight();
-                    for (Display.Mode m : d.getSupportedModes()) {
-                        if (m.getPhysicalWidth() == pw && m.getPhysicalHeight() == ph
-                            && m.getRefreshRate() > bestHz + 0.5f && m.getRefreshRate() <= 240.5f) {
-                            bestHz = m.getRefreshRate();
-                            modeId = m.getModeId();
-                        }
-                    }
-                    if (modeId == 0) modeId = cur.getModeId();
-                }
+                refreshChoice = queryDisplayRefresh(d);
             }
         }
         if (dm.density <= 0f) dm = appCtx.getResources().getDisplayMetrics();
         int s120 = scale120FromDensity(dm.density);
-        int refreshMhz = Math.round(bestHz * 1000f);
+        int refreshMhz = refreshChoice.refreshMhz();
         int mmW = dm.xdpi > 0f ? Math.round(w * 25.4f / dm.xdpi) : Math.round(w * 25.4f / (dm.density * 160f));
         int mmH = dm.ydpi > 0f ? Math.round(h * 25.4f / dm.ydpi) : Math.round(h * 25.4f / (dm.density * 160f));
         dispScale120 = s120;
-        targetRefreshHz = bestHz;
-        preferredModeId = modeId;
+        targetRefreshHz = refreshChoice.refreshHz;
         Distro.HostTurnipAttempt attempt = Distro.beginHostTurnipLoad(appCtx);
         if (attempt != null && attempt.justTripped) {
             AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
@@ -358,6 +371,9 @@ final class WaylandServer {
 
     static void detachSurface(int winId) { nativeDetachSurface(winId); }
     static void setFocus(int winId, boolean focused) { nativeSetFocus(winId, focused); }
+    static void setWindowRefreshRate(int winId, float refreshHz) {
+        if (started && winId > 0) nativeSetWindowRefreshRate(winId, refreshHz);
+    }
 
     static void requestClose(int winId) {
         boolean notify = WaylandWindowRegistry.markCloseRequested(winId);
@@ -393,6 +409,39 @@ final class WaylandServer {
         if (!started || winId <= 0) return;
         if (phase == 0) WaylandWindowRegistry.markInteracted(winId);
         nativePointerGesture(winId, popupId, kind, phase, timeMs, fingers, x, y, dx, dy, scale, rotation);
+    }
+
+    static void setSoftCursor(int winId, boolean enabled) {
+        if (started && winId > 0) nativeSetSoftCursor(winId, enabled);
+    }
+
+    static void pointerMoveDelta(int winId, int timeMs, float dxLog, float dyLog) {
+        if (started && winId > 0) nativePointerMoveDelta(winId, timeMs, dxLog, dyLog);
+    }
+
+    static void pointerButtonAtCursor(int winId, int timeMs, int button, boolean down) {
+        if (!started || winId <= 0) return;
+        if (down) WaylandWindowRegistry.markInteracted(winId);
+        nativePointerButtonAtCursor(winId, timeMs, button, down);
+    }
+
+    static void pointerAxisAtCursor(int winId, int timeMs, float vAxisLog, float hAxisLog, int axisFlags) {
+        if (started && winId > 0) nativePointerAxisAtCursor(winId, timeMs, vAxisLog, hAxisLog, axisFlags);
+    }
+
+    static void pointerGestureAtCursor(int winId, int kind, int phase, int timeMs, int fingers,
+                                       float dxLog, float dyLog, float scale, float rotation) {
+        if (!started || winId <= 0) return;
+        if (phase == 0) WaylandWindowRegistry.markInteracted(winId);
+        nativePointerGestureAtCursor(winId, kind, phase, timeMs, fingers, dxLog, dyLog, scale, rotation);
+    }
+
+    static boolean getSoftCursorPos(int winId, float[] outXY) {
+        if (!started || winId <= 0) {
+            if (outXY != null && outXY.length >= 2) { outXY[0] = -1f; outXY[1] = -1f; }
+            return false;
+        }
+        return nativeGetSoftCursorPos(winId, outXY);
     }
 
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
@@ -629,6 +678,7 @@ final class WaylandServer {
     private static native void nativeDetachPopupSurface(int popupId);
     private static native boolean nativeDismissPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);
+    private static native void nativeSetWindowRefreshRate(int winId, float refreshHz);
     private static native void nativeRequestClose(int winId);
     private static native void nativeVsync(int winId, int timeMs);
     private static native void nativePointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg);
@@ -639,6 +689,14 @@ final class WaylandServer {
     private static native void nativePointerGesture(
         int winId, int popupId, int kind, int phase, int timeMs, int fingers,
         float x, float y, float dx, float dy, float scale, float rotation);
+    private static native void nativeSetSoftCursor(int winId, boolean enabled);
+    private static native void nativePointerMoveDelta(int winId, int timeMs, float dxLog, float dyLog);
+    private static native void nativePointerButtonAtCursor(int winId, int timeMs, int button, boolean down);
+    private static native void nativePointerAxisAtCursor(int winId, int timeMs, float vAxisLog, float hAxisLog, int axisFlags);
+    private static native void nativePointerGestureAtCursor(
+        int winId, int kind, int phase, int timeMs, int fingers,
+        float dxLog, float dyLog, float scale, float rotation);
+    private static native boolean nativeGetSoftCursorPos(int winId, float[] outXY);
     private static native boolean nativeHasTouch(int winId);
     private static native boolean nativeHasTextInput(int winId);
     private static native boolean nativeHasTablet(int winId);

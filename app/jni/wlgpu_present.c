@@ -696,9 +696,73 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
     return 1;
 }
 
-void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
-                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                        int32_t z_order, int visible) {
+int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z_order, const uint32_t *rgba, uint32_t w_px, uint32_t h_px) {
+    if (!g_sc.ready || !gw || !nw || !rgba || w_px == 0 || h_px == 0 || dw <= 0 || dh <= 0) return 0;
+
+    pthread_mutex_lock(&gw->op_lock);
+    if (win_aborted(gw, expected_gen)) {
+        pthread_mutex_unlock(&gw->op_lock);
+        return WLGPU_PRESENT_ABORTED;
+    }
+
+    int sc_rc = ensure_sc_op(gw, expected_gen, nw, "oronix-wl-cursor");
+    if (sc_rc != 1) {
+        pthread_mutex_unlock(&gw->op_lock);
+        return sc_rc;
+    }
+
+    int sf_rel_fd = -1;
+    int slot_idx = pick_slot(gw, expected_gen, 1, &sf_rel_fd);
+    if (slot_idx == SLOT_ABORTED) {
+        pthread_mutex_unlock(&gw->op_lock);
+        return WLGPU_PRESENT_ABORTED;
+    }
+    struct gpu_slot *s = &gw->slots[slot_idx];
+    if (s->blit_done_fd >= 0) {
+        wait_sync_fd(s->blit_done_fd, 200);
+        close_fd_p(&s->blit_done_fd);
+    }
+    if (sf_rel_fd >= 0) {
+        wait_sync_fd(sf_rel_fd, 50);
+        close_fd_p(&sf_rel_fd);
+    }
+    if (gw->last_slot == slot_idx) gw->last_slot = -1;
+    if (!slot_ensure_shm(s, w_px, h_px)) {
+        release_picked_slot(gw, s);
+        pthread_mutex_unlock(&gw->op_lock);
+        return 0;
+    }
+    void *bits = NULL;
+    if (AHardwareBuffer_lock(s->ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &bits) != 0 || !bits) {
+        release_picked_slot(gw, s);
+        pthread_mutex_unlock(&gw->op_lock);
+        return 0;
+    }
+    AHardwareBuffer_Desc ad;
+    AHardwareBuffer_describe(s->ahb, &ad);
+    uint32_t cw = w_px < ad.width ? w_px : ad.width;
+    uint32_t ch = h_px < ad.height ? h_px : ad.height;
+    uint32_t *dp = (uint32_t *)bits;
+    for (uint32_t y = 0; y < ch; y++) {
+        memcpy(dp + (size_t)y * ad.stride, rgba + (size_t)y * w_px, (size_t)cw * sizeof(uint32_t));
+    }
+    AHardwareBuffer_unlock(s->ahb, NULL);
+    if (win_aborted(gw, expected_gen)) {
+        release_picked_slot(gw, s);
+        pthread_mutex_unlock(&gw->op_lock);
+        return WLGPU_PRESENT_ABORTED;
+    }
+    ARect sr = { 0, 0, (int32_t)w_px, (int32_t)h_px };
+    commit_sc_slot(gw, slot_idx, -1, 0, &sr, dx, dy, dw, dh, z_order, 0.0f);
+    pthread_mutex_unlock(&gw->op_lock);
+    return 1;
+}
+
+static void win_set_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
+                              int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                              int32_t z_order, int visible, const char *sc_name, int pos_only_fast) {
     if (!gw || !g_sc.ready) return;
     pthread_mutex_lock(&gw->op_lock);
     if (win_aborted(gw, expected_gen)) {
@@ -721,7 +785,7 @@ void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWind
             pthread_mutex_unlock(&gw->op_lock);
             return;
         }
-        if (ensure_sc_op(gw, expected_gen, nw, "oronix-wl-sub") != 1) {
+        if (ensure_sc_op(gw, expected_gen, nw, sc_name) != 1) {
             pthread_mutex_unlock(&gw->op_lock);
             return;
         }
@@ -746,6 +810,23 @@ void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWind
         pthread_mutex_unlock(&gw->op_lock);
         return;
     }
+    if (pos_only_fast && gw->visible && gw->last_dw == dw && gw->last_dh == dh &&
+        gw->last_z == z_order && g_sc.txSetPosition && g_sc.txSetScale && g_sc.txSetCrop) {
+        int32_t sw = gw->last_sr.right - gw->last_sr.left;
+        int32_t sh = gw->last_sr.bottom - gw->last_sr.top;
+        float xs = sw > 0 ? (float)dw / (float)sw : 1.0f;
+        float ys = sh > 0 ? (float)dh / (float)sh : 1.0f;
+        int32_t px = dx - (gw->last_sr.left > 0 ? (int32_t)((float)gw->last_sr.left * xs + 0.5f) : 0);
+        int32_t py = dy - (gw->last_sr.top > 0 ? (int32_t)((float)gw->last_sr.top * ys + 0.5f) : 0);
+        ASurfaceTransaction *tx = g_sc.txCreate();
+        g_sc.txSetPosition(tx, gw->sc, px, py);
+        g_sc.txApply(tx);
+        g_sc.txDelete(tx);
+        gw->last_dx = dx;
+        gw->last_dy = dy;
+        pthread_mutex_unlock(&gw->op_lock);
+        return;
+    }
     ASurfaceTransaction *tx = g_sc.txCreate();
     apply_sc_geometry(tx, gw->sc, &gw->last_sr, dx, dy, dw, dh);
     g_sc.txSetZOrder(tx, gw->sc, z_order);
@@ -755,6 +836,18 @@ void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWind
     gw->visible = 1;
     gw->last_dx = dx; gw->last_dy = dy; gw->last_dw = dw; gw->last_dh = dh; gw->last_z = z_order;
     pthread_mutex_unlock(&gw->op_lock);
+}
+
+void wlgpu_cursor_move(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z_order, int visible) {
+    win_set_rect_impl(gw, expected_gen, nw, dx, dy, dw, dh, z_order, visible, "oronix-wl-cursor", 1);
+}
+
+void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
+                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                        int32_t z_order, int visible) {
+    win_set_rect_impl(gw, expected_gen, nw, dx, dy, dw, dh, z_order, visible, "oronix-wl-sub", 0);
 }
 
 void wlgpu_win_detach(struct wlgpu_win *gw) {

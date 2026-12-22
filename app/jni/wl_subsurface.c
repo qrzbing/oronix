@@ -116,7 +116,7 @@ static void collect_sub_geometries_rec(struct wl_client *c, struct wl_surf *s, c
                 win_rect_v2d(rh->win, &px, &py, &pw, &ph);
                 op->nw = rh->nw;
                 ANativeWindow_acquire(op->nw);
-                op->dx = px; op->dy = py; op->dw = pw; op->dh = ph;
+                op->dx = px + rh->disp_ox; op->dy = py + rh->disp_oy; op->dw = pw; op->dh = ph;
                 op->visible = 1;
             } else {
                 op->nw = NULL;
@@ -176,16 +176,17 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
         }
     } else if (host_popup_idx >= 0) {
         struct wl_popup *p = &g_popups[host_popup_idx];
+        ANativeWindow *pnw = popup_host_nw(p);
         int32_t dx, dy, dw, dh;
-        if (p->gpu && p->nw && popup_root_disp_rect(h.win, p, root, h.s120, &dx, &dy, &dw, &dh)) {
+        if (p->gpu && pnw && popup_root_disp_rect(h.win, p, root, h.s120, &dx, &dy, &dw, &dh)) {
             struct rect_op *op = &ops[nops++];
             op->gw = p->gpu;
             wlgpu_win_ref(op->gw);
             op->expected_gen = wlgpu_win_detach_gen(op->gw);
-            op->nw = p->nw;
+            op->nw = pnw;
             ANativeWindow_acquire(op->nw);
             op->dx = dx; op->dy = dy; op->dw = dw; op->dh = dh;
-            op->z = DMABUF_BASE_Z;
+            op->z = h.base_z;
             op->visible = 1;
         }
     }
@@ -210,7 +211,7 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
     } else if (host_popup_idx >= 0 && g_popups[host_popup_idx].in_use &&
                g_popups[host_popup_idx].popup_id == host_popup_id &&
                !g_popups[host_popup_idx].done_sent &&
-               g_popups[host_popup_idx].geom_gen != snap_geom && g_popups[host_popup_idx].nw) {
+               g_popups[host_popup_idx].geom_gen != snap_geom && popup_host_nw(&g_popups[host_popup_idx])) {
         g_popups[host_popup_idx].needs_resync = 1;
     }
 }
@@ -367,7 +368,9 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
         int32_t pw = log_to_phys(lw, h.s120); if (pw < 1) pw = 1;
         int32_t ph = log_to_phys(lh, h.s120); if (ph < 1) ph = 1;
         win_rect_v2d(h.win, &px, &py, &pw, &ph);
-        int32_t z = s->sub ? s->sub->z_order : 0;
+        px += h.disp_ox;
+        py += h.disp_oy;
+        int32_t z = (s->sub && s->sub->z_order != 0) ? s->sub->z_order : h.base_z;
         int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
 
         buf->refs++;
@@ -379,7 +382,7 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
                 uint32_t snap_gen = wlgpu_win_detach_gen(gw);
                 ANativeWindow *nw = h.nw;
                 ANativeWindow_acquire(nw);
-                float hz = (float)g_disp_refresh_mhz / 1000.0f;
+                float hz = win_target_refresh_hz(h.win);
                 struct wlgpu_buf *gbuf = buf->gpu;
 
                 pthread_mutex_unlock(&g_lock);
@@ -411,7 +414,7 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
             } else if (host_popup_idx >= 0 && g_popups[host_popup_idx].in_use &&
                        g_popups[host_popup_idx].popup_id == host_popup_id &&
                        !g_popups[host_popup_idx].done_sent &&
-                       g_popups[host_popup_idx].geom_gen != snap_geom && g_popups[host_popup_idx].nw) {
+                       g_popups[host_popup_idx].geom_gen != snap_geom && popup_host_nw(&g_popups[host_popup_idx])) {
                 g_popups[host_popup_idx].needs_resync = 1;
             }
         }

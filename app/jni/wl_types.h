@@ -89,6 +89,13 @@
 #define MAX_ACT_TOKENS   16
 #define MAX_SUB_DEPTH    32
 #define DMABUF_BASE_Z    1000
+#define POPUP_BASE_Z     20000
+#define POPUP_Z_STRIDE   512
+#define CURSOR_Z         100000
+#define MAX_CURSOR_DIM   256
+#define WL_CURSOR_UNSET  0
+#define WL_CURSOR_CUSTOM 1
+#define WL_CURSOR_HIDDEN 2
 #define WIN_FLAG_UNMAXIMIZED 1
 #define WL_MODAL_LEGACY_UNKNOWN 0
 #define WL_MODAL_EXPLICIT_FALSE 1
@@ -102,7 +109,9 @@
 #define WL_VIRT_MOD_SHIFT 0x01U
 #define WL_VIRT_MOD_CTRL  0x04U
 #define WL_VIRT_MOD_ALT   0x08U
-#define WL_VIRT_MOD_MASK  0x0DU
+#define WL_VIRT_MOD_SUPER 0x40U
+#define WL_VIRT_MOD_MASK  (WL_VIRT_MOD_SHIFT | WL_VIRT_MOD_CTRL | WL_VIRT_MOD_ALT | WL_VIRT_MOD_SUPER)
+#define WL_VIRT_MOD_COUNT 4
 
 enum global_name {
     G_COMPOSITOR = 1,
@@ -204,6 +213,12 @@ struct shm_buf {
     uint32_t offset;
     uint32_t w, h, stride;
     uint32_t format; /* 0 = ARGB8888, 1 = XRGB8888 */
+};
+
+struct cursor_pix {
+    int refs; /* atomic refcount */
+    uint32_t w, h;
+    uint32_t rgba[]; /* premultiplied RGBA8888, w * h pixels */
 };
 
 struct dmabuf_params {
@@ -317,6 +332,14 @@ struct wl_surf {
     struct wl_sub_list p_stack, c_stack;
     int stack_dirty;
     int has_role;
+    uint8_t is_cursor;
+    uint8_t cursor_output_entered;
+    uint8_t cursor_has_buf;
+    int32_t p_off_x, p_off_y;
+    struct cursor_pix *cursor_pix;
+    struct shm_buf *cursor_dmabuf;
+    uint32_t cursor_dmabuf_id;
+    uint32_t cursor_buf_ver;
 };
 
 struct touch_pt {
@@ -347,6 +370,8 @@ struct wl_win {
     uint32_t saved_ptr_surf;
     int32_t saved_ptr_fx, saved_ptr_fy;
     int has_saved_ptr;
+    float last_ptr_x, last_ptr_y;
+    uint8_t has_last_ptr;
     ANativeWindow *nw;
     struct wlgpu_win *gpu;
     uint32_t geom_gen;
@@ -361,6 +386,7 @@ struct wl_win {
     int32_t phys_w, phys_h;
     int32_t disp_w, disp_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
+    float refresh_hz; /* per-window target refresh rate; <=0 falls back to g_disp_refresh_mhz */
     int unmaximized;
     int32_t last_client_w, last_client_h;
     uint32_t last_dnd_drop_ms;
@@ -386,6 +412,7 @@ struct wl_popup {
     int done_sent;
     int grabbed;
     uint32_t order;
+    int32_t z_base;
     int32_t rel_x, rel_y;
     int32_t abs_x, abs_y;
     int32_t log_w, log_h;
@@ -568,6 +595,11 @@ struct wl_client {
 
     uint32_t focused_kb_surf;
     uint32_t focused_ptr_surf;
+    uint32_t ptr_enter_serial;
+    uint32_t cursor_surf_id;
+    int32_t cursor_hx, cursor_hy;
+    uint8_t cursor_mode; /* WL_CURSOR_UNSET / CUSTOM / HIDDEN */
+    int ptr_grab_popup_id;
     int ptr_pos_valid;
     int32_t ptr_fx, ptr_fy;
     int ptr_view_valid;
@@ -578,6 +610,7 @@ struct wl_client {
     uint32_t phys_mods_depressed;
     uint32_t virt_mods_depressed;
     uint32_t virt_keys_down;
+    uint32_t virt_wire_keys[WL_VIRT_MOD_COUNT];
     uint32_t mods_locked;
     uint32_t keys_down[32];
     int nkeys_down;
@@ -626,8 +659,30 @@ struct surf_host {
     int32_t raw_s120;
     int win_id;
     int32_t ox, oy; /* cumulative logical offset from root */
+    int32_t disp_ox, disp_oy; /* Display-px host origin (popup->phys_x/y for parent-SC popups, 0 otherwise) */
     int32_t base_z;
     int mapped;
+};
+
+struct wl_soft_cursor {
+    int enabled;
+    int win_id;
+    int pos_init;
+    float x, y;
+    uint32_t pos_seq;
+    int visible;
+    int needs_sync;
+    int needs_move;
+    struct wlgpu_win *gpu;
+    ANativeWindow *attached_nw;
+    int uploaded_kind; /* 0=none, 1=default, 2=custom_pix, 3=custom_dmabuf */
+    int uploaded_cidx;
+    uint32_t uploaded_surf_id;
+    uint32_t uploaded_ver;
+    int32_t uploaded_dw, uploaded_dh;
+    int32_t uploaded_hx_d, uploaded_hy_d;
+    struct cursor_pix *def_pix;
+    int32_t def_size_px;
 };
 
 struct gw_list {

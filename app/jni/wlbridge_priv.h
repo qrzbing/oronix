@@ -53,6 +53,7 @@ extern struct clip_write g_clip_writes[MAX_CLIP_WRITES];
 extern int g_nclip_writes;
 extern struct wl_dnd_hover g_dnd;
 extern struct wl_dnd_drop g_dnd_drops[MAX_DND_DROPS];
+extern struct wl_soft_cursor g_cursor;
 
 /* wlbridge.c */
 static inline void wl_hud_record_frame(struct wl_win *w, int is_sub, uint32_t mode) {
@@ -74,6 +75,11 @@ static inline void wl_hud_record_frame(struct wl_win *w, int is_sub, uint32_t mo
     }
 }
 
+static inline float win_target_refresh_hz(const struct wl_win *w) {
+    if (w && w->in_use && w->refresh_hz > 0.0f) return w->refresh_hz;
+    return (float)g_disp_refresh_mhz / 1000.0f;
+}
+
 static inline uint64_t clip_now_ms(void) {
     return now_us() / 1000ULL;
 }
@@ -91,6 +97,26 @@ void *server_loop(void *arg);
 
 /* wl_dispatch.c */
 void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, size_t plen);
+
+/* wl_cursor.c */
+struct cursor_pix *cursor_pix_alloc(uint32_t w, uint32_t h);
+void cursor_pix_ref(struct cursor_pix *p);
+void cursor_pix_unref(struct cursor_pix *p);
+void cursor_surf_clear_staging(struct wl_client *c, struct wl_surf *s);
+void cursor_on_surface_destroy(struct wl_client *c, struct wl_surf *s);
+void cursor_on_client_change(struct wl_client *c, int pixels_changed);
+void cursor_on_client_destroy(int cidx);
+void cursor_on_win_destroy(int win_id);
+void cursor_on_win_focus_change(struct wl_win *win);
+void cursor_on_win_geom_change(struct wl_win *win, int nw_changed, int scale_changed, int geom_changed);
+void cursor_on_lock_change(struct wl_win *win, struct wl_client *c);
+void cursor_collect_detach_for_nw(ANativeWindow *nw, int win_id, struct gw_list *det);
+void cursor_sync_from_surf_fixed(struct wl_client *c, uint32_t surf_id, int32_t fx, int32_t fy);
+int cursor_find_vsync_win_id(struct wl_client *c);
+void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
+                           int32_t off_x, int32_t off_y, int dst_changed);
+void drain_soft_cursor(void);
+void cursor_reset_on_stop(void);
 
 #pragma GCC visibility pop
 

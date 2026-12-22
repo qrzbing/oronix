@@ -13,7 +13,7 @@ Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) 
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     jint flags = (wlgpu_available() ? 1 : 0) | (wlgpu_has_ubwc() ? 2 : 0)
-               | (wlgpu_has_sync_fd() ? 4 : 0);
+               | (wlgpu_has_sync_fd() ? 4 : 0) | (wlgpu_has_sc() ? 8 : 0);
     pthread_mutex_unlock(&g_lock);
     return flags;
 }
@@ -149,6 +149,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     for (int i = 0; i < MAX_CLIENTS; i++) client_destroy(i);
     for (int i = 0; i < MAX_POPUPS; i++) destroy_popup(&g_popups[i], 0);
     for (int i = 0; i < MAX_WINS; i++) destroy_win(&g_wins[i], 0);
+    cursor_reset_on_stop();
     memset(g_act_tokens, 0, sizeof(g_act_tokens));
     g_act_tok_next = 0;
     clip_read_abort();
@@ -203,9 +204,22 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
     int nw_changed = (win->nw != nw);
     if (nw_changed && win->nw != NULL) {
         /* Phase 1: detach old layers OUTSIDE g_lock before installing the new ANativeWindow. */
+        int wi = (int)(win - g_wins);
         struct wl_client *oc = &g_clients[win->client_idx];
         if (!nw) win_mailbox_discard(oc, win, oc->in_use && !oc->dead);
         if (oc->in_use) collect_detach_sub_tree(oc, surf_get(oc, win->surf_id), &det, 0);
+        if (popup_uses_parent_sc()) {
+            for (int i = 0; i < MAX_POPUPS; i++) {
+                struct wl_popup *p = &g_popups[i];
+                if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+                if (oc->in_use) collect_detach_sub_tree(oc, surf_get(oc, p->surf_id), &det, 0);
+                if (p->gpu) gw_list_push_cancel(&det, p->gpu);
+                p->geom_gen++;
+                p->needs_attach_flush = 0;
+                p->needs_resync = 0;
+            }
+        }
+        cursor_collect_detach_for_nw(win->nw, win->win_id, &det);
         if (win->gpu) gw_list_push_cancel(&det, win->gpu);
         ANativeWindow *old_nw = win->nw;
         win->nw = NULL;
@@ -278,14 +292,43 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
             win->needs_resync = 1;
             if (root->committed_frame_cb) queue_cb(CB_VSYNC, win->win_id, NULL, NULL);
         }
+        if (nw && popup_uses_parent_sc()) {
+            int wi = (int)(win - g_wins);
+            for (int i = 0; i < MAX_POPUPS; i++) {
+                struct wl_popup *p = &g_popups[i];
+                if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+                p->needs_attach_flush = 1;
+                p->needs_resync = 1;
+                struct wl_surf *ps = surf_get(c, p->surf_id);
+                if (ps && ps->committed_frame_cb) queue_cb(CB_VSYNC, win->win_id, NULL, NULL);
+            }
+        }
+        if (c->cursor_surf_id) {
+            struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
+            if (cs) {
+                if (need_scale) send_frac_scale(c, cs);
+                if (nw && cs->committed_frame_cb) queue_cb(CB_VSYNC, win->win_id, NULL, NULL);
+            }
+        }
         if (scale_changed || geom_changed) {
             sync_win_popups_scale(c, win, scale_changed);
         }
+        cursor_on_win_geom_change(win, nw_changed, scale_changed, geom_changed);
         flush_or_wake(c);
         if (nw) wake_server();
     } else if (nw) {
         win->needs_attach_flush = 1;
         win->needs_resync = 1;
+        if (popup_uses_parent_sc()) {
+            int wi = (int)(win - g_wins);
+            for (int i = 0; i < MAX_POPUPS; i++) {
+                struct wl_popup *p = &g_popups[i];
+                if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+                p->needs_attach_flush = 1;
+                p->needs_resync = 1;
+            }
+        }
+        cursor_on_win_geom_change(win, nw_changed, scale_changed, geom_changed);
         wake_server();
     }
     pthread_mutex_unlock(&g_lock);
@@ -308,13 +351,26 @@ Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass c
         /* Keep ungrabbed popups (e.g. xwayland-satellite dialogs): popup_done triggers XUnmapWindow,
          * which can leave a Qt modal dialog invisibly stuck in QDialog::exec() across backgrounding. */
         dismiss_win_grabbed_popups_collect(wi, -1, &det);
+        if (popup_uses_parent_sc()) {
+            for (int i = 0; i < MAX_POPUPS; i++) {
+                struct wl_popup *p = &g_popups[i];
+                if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+                if (c->in_use) collect_detach_sub_tree(c, surf_get(c, p->surf_id), &det, 0);
+                if (p->gpu) gw_list_push_cancel(&det, p->gpu);
+                p->geom_gen++;
+                p->needs_attach_flush = 0;
+                p->needs_resync = 0;
+            }
+        }
         win->has_saved_ptr = 0;
         win->saved_ptr_surf = 0;
         if (c->in_use) {
             cancel_win_touches(c, win);
             ptr_gesture_cancel_for_root(c, win->surf_id, now_ms());
             ptr_constraints_deactivate_root(c, win->surf_id, !c->dead);
-            if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, win->surf_id)) {
+            if (c->focused_ptr_surf &&
+                (surf_in_root(c, c->focused_ptr_surf, win->surf_id) ||
+                 find_win_idx_for_surf(c, c->focused_ptr_surf) == wi)) {
                 if (!c->dead) send_pointer_leave(c, c->focused_ptr_surf);
                 else release_client_ptr_buttons(c, now_ms());
                 c->focused_ptr_surf = 0;
@@ -322,6 +378,7 @@ Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass c
         }
         win_mailbox_discard(c, win, c->in_use && !c->dead);
         if (c->in_use) collect_detach_sub_tree(c, surf_get(c, win->surf_id), &det, 0);
+        cursor_collect_detach_for_nw(win->nw, win->win_id, &det);
         if (win->gpu) gw_list_push_cancel(&det, win->gpu);
         old_nw = win->nw;
         win->nw = NULL;
@@ -343,6 +400,13 @@ JNIEXPORT jboolean JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeAttachPopupSurface(JNIEnv *env, jclass cls, jint popupId,
                                                                 jobject jSurface, jint w, jint h) {
     (void)cls;
+    if (popup_uses_parent_sc()) {
+        pthread_mutex_lock(&g_lock);
+        struct wl_popup *p = find_popup(popupId);
+        jboolean ok = (p && !p->done_sent) ? JNI_TRUE : JNI_FALSE;
+        pthread_mutex_unlock(&g_lock);
+        return ok;
+    }
     ANativeWindow *nw = wl_from_surface(env, jSurface);
     struct gw_list det;
     gw_list_init(&det);
@@ -417,7 +481,7 @@ Java_today_honkai_oronix_WaylandServer_nativeDetachPopupSurface(JNIEnv *env, jcl
 
     pthread_mutex_lock(&g_lock);
     struct wl_popup *p = find_popup(popupId);
-    if (p) {
+    if (p && (!popup_uses_parent_sc() || p->nw != NULL)) {
         struct wl_client *c = &g_clients[p->client_idx];
         if (c->in_use) collect_detach_sub_tree(c, surf_get(c, p->surf_id), &det, 0);
         if (p->gpu) gw_list_push_cancel(&det, p->gpu);
@@ -514,12 +578,32 @@ Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, j
                 if (win->configured) send_win_configure(win);
                 flush_or_wake(c);
             }
+            cursor_on_win_focus_change(win);
+        } else if (f) {
+            struct wl_client *c = &g_clients[win->client_idx];
+            if (c->in_use && !c->dead && c->focused_kb_surf != win->surf_id) {
+                focus_win_keyboard(win);
+                flush_or_wake(c);
+            }
         }
     }
     pthread_mutex_unlock(&g_lock);
 
     gw_list_detach_and_free(&det);
     drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(JNIEnv *env, jclass cls,
+                                                                  jint winId, jfloat refreshHz) {
+    (void)env; (void)cls;
+    float hz = (refreshHz >= 24.0f && refreshHz <= 480.0f) ? (float)refreshHz : 0.0f;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        win->refresh_hz = hz;
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 JNIEXPORT void JNICALL
@@ -549,8 +633,17 @@ Java_today_honkai_oronix_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint
         if (c->in_use && !c->dead) {
             fire_tree_frames(c, surf_get(c, win->surf_id), (uint32_t)timeMs, 0);
             for (int i = 0; i < MAX_POPUPS; i++) {
-                if (g_popups[i].in_use && g_popups[i].win_idx == wi && g_popups[i].nw && !g_popups[i].done_sent) {
+                if (g_popups[i].in_use && g_popups[i].win_idx == wi &&
+                    popup_host_nw(&g_popups[i]) && !g_popups[i].done_sent) {
                     fire_tree_frames(c, surf_get(c, g_popups[i].surf_id), (uint32_t)timeMs, 0);
+                }
+            }
+            if (c->cursor_surf_id) {
+                struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
+                if (cs && cs->committed_frame_cb) {
+                    uint32_t cb = cs->committed_frame_cb;
+                    cs->committed_frame_cb = 0;
+                    send_callback_done(c, cb, (uint32_t)timeMs);
                 }
             }
             flush_or_wake(c);

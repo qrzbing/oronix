@@ -63,6 +63,11 @@ final class WaylandInputController {
         public void onVisualStateChanged() {
             if (railView != null) railView.syncFromLogic();
         }
+
+        @Override
+        public void onTrackpadToggleRequested() {
+            WaylandInputController.this.onTrackpadToggleRequested();
+        }
     };
 
     WaylandInputController(WaylandActivity act) {
@@ -77,7 +82,31 @@ final class WaylandInputController {
     }
 
     void attachModifierRail(FrameLayout root) {
+        syncInputSettings();
+    }
+
+    boolean isTrackpadMode() {
+        return pointer.isTrackpadMode();
+    }
+
+    boolean isFingerTouchEvent(MotionEvent ev) {
+        return pointer.isFingerTouchEvent(ev);
+    }
+
+    void syncInputSettings() {
+        pointer.syncTrackpadSettings();
+        railLogic.setTrackpadMode(pointer.isTrackpadMode());
         syncModifierRailSettings();
+    }
+
+    void onTrackpadToggleRequested() {
+        boolean next = !Distro.isTrackpadMode(act);
+        Distro.setTrackpadMode(act, next);
+        syncInputSettings();
+        WaylandServer.refreshDisplaySettings();
+        if (railView != null) railView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        else if (act.sv != null) act.sv.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        Toast.makeText(act, I18n.t(next ? S.wayland_trackpad_on : S.wayland_trackpad_off), Toast.LENGTH_SHORT).show();
     }
 
     void syncModifierRailSettings() {
@@ -94,6 +123,7 @@ final class WaylandInputController {
         }
         railLogic.setDockRight(Distro.isModRailRight(act));
         railLogic.setYFraction(Distro.getModRailY(act));
+        railLogic.setTrackpadMode(pointer.isTrackpadMode());
         railLogic.setEnabled(true);
         railLogic.setPointerCaptured(pointer.isPointerCaptureRailCollapsed());
         if (railView == null && act.root != null) {
@@ -141,8 +171,20 @@ final class WaylandInputController {
     void onWindowFocusLost() {
         keyboard.resetEscapeState();
         if (railView != null) railView.cancelPendingTimers();
-        railLogic.resetAll(false);
+        railLogic.onFocusLost();
         pointer.onWindowFocusLost();
+    }
+
+    void onWindowFocusGained() {
+        int mask = railLogic.getActiveVirtualModMask();
+        if (mask != 0 && act.winId > 0) {
+            WaylandServer.setVirtualModifiers(act.winId, mask);
+        }
+        pointer.onWindowFocusGained();
+    }
+
+    void onSurfaceChanged() {
+        pointer.onSurfaceChanged();
     }
 
     void onDestroy() {

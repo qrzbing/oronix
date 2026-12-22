@@ -445,6 +445,7 @@ void client_destroy(int cidx) {
     struct wl_client *c = &g_clients[cidx];
     if (!c->in_use) return;
     dnd_on_client_destroy(cidx);
+    cursor_on_client_destroy(cidx);
     for (int i = 0; i < MAX_POPUPS; i++) {
         if (g_popups[i].in_use && g_popups[i].client_idx == cidx) destroy_popup(&g_popups[i], 1);
     }
@@ -474,6 +475,8 @@ void client_destroy(int cidx) {
             } else if (t == OBJ_SURFACE && p) {
                 struct wl_surf *s = (struct wl_surf *)p;
                 defer_destroy_gpu_win(&s->sub_layer);
+                cursor_pix_unref(s->cursor_pix);
+                buf_unref(s->cursor_dmabuf);
                 free(s->p_stack.ids);
                 free(s->c_stack.ids);
                 buf_unref(s->pending_buf);
@@ -590,7 +593,7 @@ static void drain_win_mailboxes(void) {
         uint32_t snap_gen = wlgpu_win_detach_gen(gw);
         int32_t dx, dy, dw, dh;
         win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
-        float hz = (float)g_disp_refresh_mhz / 1000.0f;
+        float hz = win_target_refresh_hz(w);
         uint32_t ts_ms = w->mb_ts_ms;
         uint32_t age = (uint32_t)(now_ms() - ts_ms);
         int has_fcb = w->mb_has_frame_cb;
@@ -694,7 +697,7 @@ void drain_pending_surface_ops(void) {
         int snap_pid = p->popup_id;
         if (p->needs_attach_flush) {
             p->needs_attach_flush = 0;
-            if (p->nw && p->has_held) {
+            if (popup_host_nw(p) && p->has_held) {
                 struct shm_buf *hb = p->held_buf;
                 uint32_t hbid = p->held_buf_id;
                 int32_t sx = p->held_sx, sy = p->held_sy, sw = p->held_sw, sh = p->held_sh;
@@ -704,7 +707,7 @@ void drain_pending_surface_ops(void) {
                 p = &g_popups[i];
                 if (!c->in_use || c->dead || !p->in_use || p->popup_id != snap_pid || p->done_sent) continue;
             }
-            if (p->nw) {
+            if (popup_host_nw(p)) {
                 struct wl_surf *root = surf_get(c, p->surf_id);
                 if (root) flush_attached_subs(c, cidx, root, 0);
                 p = &g_popups[i];
@@ -751,10 +754,14 @@ void drain_pending_surface_ops(void) {
 
     /* 3. Drain coalesced window dmabuf mailboxes. */
     drain_win_mailboxes();
+
+    /* 4. Sync/move hardware cursor ASurfaceControl layer off UI thread. */
+    drain_soft_cursor();
 }
 
 static int has_immediate_work_locked(void) {
     if (g_ndead_detach_wins > 0 || g_ndead_gpu_wins > 0 || g_ndead_gpu_bufs > 0) return 1;
+    if (g_cursor.needs_sync || g_cursor.needs_move) return 1;
     for (int i = 0; i < MAX_WINS; i++) {
         if (g_wins[i].in_use && (g_wins[i].needs_attach_flush || g_wins[i].needs_resync)) return 1;
     }

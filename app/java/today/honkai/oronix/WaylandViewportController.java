@@ -1,11 +1,14 @@
 package today.honkai.oronix;
 
+import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.view.Choreographer;
+import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.Surface;
@@ -37,9 +40,24 @@ final class WaylandViewportController {
     private int rawCutoutRight = 0;
     private Rect kbdExclusionRect;
     private Rect railExclusionRect;
+    private float targetRefreshHz = 0f;
+    private float appliedSurfaceHz = 0f;
+    private DisplayManager displayManager;
+    private boolean displayListenerRegistered = false;
 
     private final Runnable viewportReattachTask = this::runViewportReattach;
     private final Choreographer.FrameCallback viewportReattachFrameCb = this::onViewportReattachFrame;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) {
+            if (act.isFinishing() || act.isDestroyed()) return;
+            Display d = resolveActivityDisplay();
+            if (d == null || d.getDisplayId() == displayId) {
+                requestHighRefreshRate();
+            }
+        }
+    };
 
     WaylandViewportController(WaylandActivity act) {
         this.act = act;
@@ -161,7 +179,7 @@ final class WaylandViewportController {
         if (act.root != null) act.root.requestApplyInsets();
         syncViewportLayout(reattachIfUnchanged);
         act.ime.syncManualImeButton();
-        act.input.syncModifierRailSettings();
+        act.input.syncInputSettings();
     }
 
     void onClientSizeChanged(int w, int h) {
@@ -189,8 +207,43 @@ final class WaylandViewportController {
         if (act.sv != null) act.sv.removeCallbacks(viewportReattachTask);
     }
 
+    void onResume() {
+        registerDisplayListener();
+        requestHighRefreshRate();
+    }
+
+    void onPause() {
+        unregisterDisplayListener();
+    }
+
+    void onConfigurationChanged(Configuration newConfig) {
+        applyWindowChrome(newConfig, true);
+        requestHighRefreshRate();
+    }
+
     void onDestroy() {
+        unregisterDisplayListener();
         cancelPendingReattach();
+    }
+
+    private void registerDisplayListener() {
+        if (displayListenerRegistered || act.isFinishing() || act.isDestroyed()) return;
+        DisplayManager dm = (DisplayManager) act.getSystemService(Context.DISPLAY_SERVICE);
+        if (dm != null) {
+            displayManager = dm;
+            dm.registerDisplayListener(displayListener, WaylandServer.MAIN);
+            displayListenerRegistered = true;
+        }
+    }
+
+    private void unregisterDisplayListener() {
+        if (!displayListenerRegistered) return;
+        displayListenerRegistered = false;
+        if (displayManager != null) {
+            try {
+                displayManager.unregisterDisplayListener(displayListener);
+            } catch (Throwable ignored) {}
+        }
     }
 
     private int[] computeAvailableSize() {
@@ -302,37 +355,66 @@ final class WaylandViewportController {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private Display resolveActivityDisplay() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Display d = act.getDisplay();
+                if (d != null) return d;
+            } catch (Throwable ignored) {}
+        }
+        WindowManager wm = act.getWindowManager();
+        return wm != null ? wm.getDefaultDisplay() : null;
+    }
+
+    private DesktopLogic.DisplayRefreshChoice resolveDisplayRefresh() {
+        return WaylandServer.queryDisplayRefresh(resolveActivityDisplay());
+    }
+
+    private void applySurfaceFrameRate(Surface s, float hz, boolean force) {
+        if (s == null || !s.isValid() || hz <= 0f) return;
+        if (!force && Math.abs(appliedSurfaceHz - hz) <= 0.5f) return;
+        if (Build.VERSION.SDK_INT >= 31) {
+            s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                           Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+            appliedSurfaceHz = hz;
+        } else if (Build.VERSION.SDK_INT >= 30) {
+            s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            appliedSurfaceHz = hz;
+        }
+    }
+
     void requestHighRefreshRate() {
+        DesktopLogic.DisplayRefreshChoice choice = resolveDisplayRefresh();
+        targetRefreshHz = choice.refreshHz;
         Window win = act.getWindow();
-        if (win == null) return;
-        float hz = WaylandServer.targetRefreshHz();
-        int modeId = WaylandServer.preferredModeId();
-        WindowManager.LayoutParams lp = win.getAttributes();
-        boolean changed = false;
-        if (modeId > 0 && lp.preferredDisplayModeId != modeId) {
-            lp.preferredDisplayModeId = modeId;
-            changed = true;
+        if (win != null) {
+            WindowManager.LayoutParams lp = win.getAttributes();
+            boolean changed = false;
+            if (lp.preferredDisplayModeId != choice.modeId) {
+                lp.preferredDisplayModeId = choice.modeId;
+                changed = true;
+            }
+            if (choice.refreshHz > 0f && Math.abs(lp.preferredRefreshRate - choice.refreshHz) > 0.5f) {
+                lp.preferredRefreshRate = choice.refreshHz;
+                changed = true;
+            }
+            if (changed) win.setAttributes(lp);
         }
-        if (hz > 0f && Math.abs(lp.preferredRefreshRate - hz) > 0.5f) {
-            lp.preferredRefreshRate = hz;
-            changed = true;
+        if (act.winId > 0) {
+            WaylandServer.setWindowRefreshRate(act.winId, targetRefreshHz);
         }
-        if (changed) win.setAttributes(lp);
+        if (act.sv != null && Math.abs(appliedSurfaceHz - targetRefreshHz) > 0.5f) {
+            applySurfaceFrameRate(act.sv.getHolder().getSurface(), targetRefreshHz, false);
+        }
     }
 
     void onSurfaceChanged(SurfaceHolder holder, int width, int height) {
         cancelPendingReattach();
         if (act.winId > 0 && width > 0 && height > 0) {
+            requestHighRefreshRate();
             Surface s = holder.getSurface();
-            float hz = WaylandServer.targetRefreshHz();
-            if (s != null && hz > 0f) {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                                   Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
-                } else if (Build.VERSION.SDK_INT >= 30) {
-                    s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
-                }
-            }
+            applySurfaceFrameRate(s, targetRefreshHz, true);
             if (act.hasWindowFocus()) WaylandServer.syncClipboardFromAndroid(act);
             attachSurfaceForSize(s, width, height);
         }
@@ -363,5 +445,6 @@ final class WaylandViewportController {
         }
         float density = act.getResources().getDisplayMetrics().density;
         WaylandServer.attachSurface(act.winId, s, width, height, virtW, virtH, curViewportLayout.unmaximized, density);
+        act.input.onSurfaceChanged();
     }
 }

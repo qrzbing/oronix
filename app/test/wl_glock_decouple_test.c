@@ -68,6 +68,7 @@ static int g_live_gbufs = 0;
 static struct wlgpu_win *g_last_rect_gw = NULL;
 static int32_t g_last_rect_dx, g_last_rect_dy, g_last_rect_dw, g_last_rect_dh, g_last_rect_z;
 static int g_last_rect_vis;
+static float g_last_present_hz = 0.0f;
 
 typedef int (*present_try_hook_fn)(struct wlgpu_win *gw, uint32_t expected_gen, int *out_done_fd);
 typedef int (*present_shm_hook_fn)(struct wlgpu_win *gw, uint32_t expected_gen,
@@ -165,7 +166,7 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
                        int32_t x, int32_t y, int32_t dw, int32_t dh,
                        int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                        struct wlgpu_buf *b, int *out_done_fd) {
-    (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
+    (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z;
     (void)sx; (void)sy; (void)sw; (void)sh; (void)b;
     assert_glock_unlocked("wlgpu_present_rect");
     if (out_done_fd) *out_done_fd = -1;
@@ -176,6 +177,7 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
         __atomic_load_n(&gw->destroyed, __ATOMIC_ACQUIRE) != 0) {
         rc = WLGPU_PRESENT_ABORTED;
     } else {
+        g_last_present_hz = hz;
         gw->attached = 1;
         rc = g_stub_present_rect_rc;
     }
@@ -187,7 +189,7 @@ int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeW
                            int32_t x, int32_t y, int32_t dw, int32_t dh,
                            int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                            struct wlgpu_buf *b, int mb, int *out_done_fd) {
-    (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
+    (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z;
     (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)mb;
     assert_glock_unlocked("wlgpu_present_rect_try");
     if (out_done_fd) *out_done_fd = -1;
@@ -198,8 +200,10 @@ int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeW
         __atomic_load_n(&gw->destroyed, __ATOMIC_ACQUIRE) != 0) {
         rc = WLGPU_PRESENT_ABORTED;
     } else if (g_present_try_hook) {
+        g_last_present_hz = hz;
         rc = g_present_try_hook(gw, expected_gen, out_done_fd);
     } else {
+        g_last_present_hz = hz;
         gw->attached = 1;
         rc = g_stub_present_try_rc;
     }
@@ -213,7 +217,7 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
                       const uint8_t *src_base, uint32_t src_stride,
                       uint32_t bw, uint32_t bh,
                       int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
-    (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
+    (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z;
     (void)sx; (void)sy; (void)sw; (void)sh;
     assert_glock_unlocked("wlgpu_present_shm");
     __atomic_fetch_add(&g_cnt_present_shm, 1, __ATOMIC_RELAXED);
@@ -223,13 +227,32 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
         __atomic_load_n(&gw->destroyed, __ATOMIC_ACQUIRE) != 0) {
         rc = WLGPU_PRESENT_ABORTED;
     } else if (g_present_shm_hook) {
+        g_last_present_hz = hz;
         rc = g_present_shm_hook(gw, expected_gen, src_base, src_stride, bw, bh, opaque);
     } else {
+        g_last_present_hz = hz;
         gw->attached = 1;
         rc = g_stub_present_shm_rc;
     }
     leave_op_lock(gw);
     return rc;
+}
+
+int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z, const uint32_t *rgba, uint32_t w_px, uint32_t h_px) {
+    (void)gw; (void)expected_gen; (void)n; (void)dx; (void)dy; (void)dw; (void)dh;
+    (void)z; (void)rgba; (void)w_px; (void)h_px;
+    assert_glock_unlocked("wlgpu_present_rgba");
+    return 1;
+}
+
+void wlgpu_cursor_move(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n,
+                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t z, int visible) {
+    (void)gw; (void)expected_gen; (void)n; (void)dx; (void)dy; (void)dw; (void)dh;
+    (void)z; (void)visible;
+    assert_glock_unlocked("wlgpu_cursor_move");
 }
 
 void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n,
@@ -284,6 +307,8 @@ extern void Java_today_honkai_oronix_WaylandServer_nativeDetachPopupSurface(
     JNIEnv *, jclass, jint);
 extern jboolean Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(
     JNIEnv *, jclass, jint);
+extern void Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(
+    JNIEnv *, jclass, jint, jfloat);
 
 /* --- Mock JNI environment --- */
 static void mock_call_static_void(JNIEnv *e, jclass c, jmethodID m, ...) {
@@ -774,13 +799,13 @@ int main(void) {
     struct wl_surf *sub_surf = surf_get(&g_clients[cidx], 40);
     assert(sub_surf && sub_surf->sub_layer != NULL);
 
-    /* Window surface swap nw1 -> nw2 detaches BOTH win->gpu and sub_layer outside g_lock (one op_lock at a time) */
+    /* Window surface swap nw1 -> nw2 detaches win->gpu, sub_layer, and unified parent-SC pop->gpu outside g_lock */
     detach_before = g_cnt_detach;
     p_before = g_cnt_present_rect + g_cnt_present_try + g_cnt_present_shm;
     sr_before = g_cnt_set_rect;
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         &g_mock_env, g_cls, wid, (jobject)&fake_nw2, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
-    assert(g_cnt_detach == detach_before + 2); /* win->gpu + sub_layer detached outside g_lock */
+    assert(g_cnt_detach == detach_before + 3); /* win->gpu + sub_layer + parent-SC pop->gpu detached outside g_lock */
     assert(g_cnt_present_rect + g_cnt_present_try + g_cnt_present_shm == p_before);
     assert(g_cnt_set_rect == sr_before);
 
@@ -844,6 +869,68 @@ int main(void) {
         g_nrels = 0;
         pthread_mutex_unlock(&g_lock);
         assert(dummy_buf.refs == 1);
+    }
+
+    /* 7b. Per-window refresh_hz propagation across toplevel dmabuf, mailbox drain, toplevel SHM, subsurface dmabuf, and out-of-range fallback */
+    {
+        /* Default (refresh_hz == 0) falls back to g_disp_refresh_mhz / 1000.0f (60 Hz) */
+        assert(win->refresh_hz == 0.0f);
+        g_last_present_hz = 0.0f;
+        g_stub_present_try_rc = 1;
+        attach_and_commit(cidx, 10, 200);
+        drain_client_out(cidx, peer);
+        assert(g_last_present_hz == 60.0f);
+
+        /* Toplevel dmabuf direct commit */
+        Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 144.0f);
+        assert(win->refresh_hz == 144.0f);
+        g_last_present_hz = 0.0f;
+        attach_and_commit(cidx, 10, 200);
+        drain_client_out(cidx, peer);
+        assert(g_last_present_hz == 144.0f);
+
+        /* Mailbox drain */
+        g_stub_present_try_rc = WLGPU_PRESENT_BUSY;
+        attach_and_commit(cidx, 10, 201);
+        drain_client_out(cidx, peer);
+        assert(win->mb_buf != NULL && win->mb_buf_id == 201);
+        Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 120.0f);
+        g_stub_present_try_rc = 1;
+        g_last_present_hz = 0.0f;
+        run_server_pending_ops();
+        drain_client_out(cidx, peer);
+        assert(win->mb_buf == NULL);
+        assert(g_last_present_hz == 120.0f);
+
+        /* Toplevel SHM */
+        Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 90.0f);
+        g_last_present_hz = 0.0f;
+        attach_and_commit(cidx, 10, 301);
+        drain_client_out(cidx, peer);
+        assert(g_last_present_hz == 90.0f);
+
+        /* Subsurface dmabuf */
+        Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 165.0f);
+        g_last_present_hz = 0.0f;
+        int pr_before = g_cnt_present_rect;
+        attach_and_commit(cidx, 40, 200); /* cached on synced subsurface 40 */
+        send_req(cidx, 10, 6, NULL);      /* parent commit flushes subsurface dmabuf */
+        drain_client_out(cidx, peer);
+        assert(g_cnt_present_rect == pr_before + 1);
+        assert(g_last_present_hz == 165.0f);
+
+        /* Out-of-range / NaN / Inf values reset win->refresh_hz to 0 and fall back to g_disp_refresh_mhz */
+        float bad_vals[] = { 0.0f, -60.0f, 23.9f, 480.1f, strtof("nan", NULL), strtof("inf", NULL) };
+        for (size_t bi = 0; bi < sizeof(bad_vals) / sizeof(bad_vals[0]); bi++) {
+            Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 144.0f);
+            assert(win->refresh_hz == 144.0f);
+            Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, bad_vals[bi]);
+            assert(win->refresh_hz == 0.0f);
+        }
+        g_last_present_hz = 0.0f;
+        attach_and_commit(cidx, 10, 200);
+        drain_client_out(cidx, peer);
+        assert(g_last_present_hz == 60.0f);
     }
 
     /* 8. Deferred wlgpu_win_destroy & wlgpu_free_dmabuf: NEVER called under g_lock, drained outside g_lock */

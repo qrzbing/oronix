@@ -583,6 +583,9 @@ final class WaylandWindowRegistry {
         if (e != null && e.isX11) return true;
         int pid = (e != null && e.clientPid > 0) ? e.clientPid : WaylandServer.clientPid(winId);
         boolean x11 = pid > 0 && !LinuxService.xwaylandInstanceForPid(pid).isEmpty();
+        if (!x11 && e != null && e.clientSid > 0) {
+            x11 = !LinuxService.xwaylandInstanceForPid(e.clientSid).isEmpty();
+        }
         if (e != null && x11) e.isX11 = true;
         return x11;
     }

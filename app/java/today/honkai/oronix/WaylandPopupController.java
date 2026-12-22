@@ -3,6 +3,7 @@ package today.honkai.oronix;
 import android.graphics.PixelFormat;
 import android.os.SystemClock;
 import android.util.SparseArray;
+import android.util.SparseBooleanArray;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -30,6 +31,7 @@ final class WaylandPopupController {
 
     private final WaylandActivity act;
     private final SparseArray<PopupEntry> popups = new SparseArray<>();
+    private final SparseBooleanArray scPopups = new SparseBooleanArray();
     private final ArrayList<Integer> pendingPopupRaises = new ArrayList<>();
     private int activePopupGesture = 0;
     private final Runnable flushPopupRaisesTask = this::flushPopupRaises;
@@ -39,7 +41,7 @@ final class WaylandPopupController {
     }
 
     boolean hasPopups() {
-        return popups.size() > 0;
+        return popups.size() > 0 || scPopups.size() > 0;
     }
 
     void beginPopupGesture(int popupId) {
@@ -88,12 +90,17 @@ final class WaylandPopupController {
             try { if (pe.pw.isShowing()) pe.pw.dismiss(); } catch (Throwable ignored) {}
         }
         popups.clear();
+        scPopups.clear();
     }
 
     void openPopup(int popupId, int x, int y, int w, int h) {
         closePopup(popupId);
         clearPendingPopupRaises();
         if (act.sv == null || act.isFinishing() || act.isDestroyed()) return;
+        if (WaylandServer.hasSurfaceControl()) {
+            scPopups.put(popupId, true);
+            return;
+        }
         SurfaceView psv = new SurfaceView(act);
         psv.setZOrderOnTop(true);
         psv.getHolder().setFormat(PixelFormat.TRANSLUCENT);
@@ -177,6 +184,7 @@ final class WaylandPopupController {
     }
 
     void closePopup(int popupId) {
+        scPopups.delete(popupId);
         int now = (int) SystemClock.uptimeMillis();
         act.input.onPopupClosed(popupId, now);
         if (activePopupGesture == popupId) activePopupGesture = 0;

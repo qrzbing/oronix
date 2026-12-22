@@ -32,11 +32,15 @@ public final class ModifierRailLogicTest {
         @Override public void onUnlockRequested() { events.add("UNLOCK"); }
         @Override public void onHapticLock() { events.add("HAPTIC"); }
         @Override public void onVisualStateChanged() { visualChanges++; }
+        @Override public void onTrackpadToggleRequested() { events.add("TRACKPAD_TOGGLE"); }
     }
 
     private static void testDefaultsAndEnableDisable() {
         RecordingListener l = new RecordingListener();
         ModifierRailLogic r = new ModifierRailLogic(l);
+        check(ModifierRailLogic.MOD_SUPER == 0x40, "MOD_SUPER constant is 0x40");
+        check(ModifierRailLogic.MOD_MASK == 0x4D, "MOD_MASK includes Shift|Ctrl|Alt|Super (0x4D)");
+        check(ModifierRailLogic.SLOT_COUNT == 4, "SLOT_COUNT remains compact at 4");
         check(!r.isEnabled(), "default enabled is false");
         check(!r.isUserExpanded(), "default userExpanded is false");
         check(!r.isExpanded(), "default expanded is false");
@@ -311,6 +315,121 @@ public final class ModifierRailLogicTest {
         check(l.modMasks.isEmpty(), "active reset when already 0 emits nothing");
     }
 
+    private static void testOnFocusLostPreservesReleasedLocks() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+
+        /* Ctrl: already-released LOCKED (survives onFocusLost) */
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 100);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_CTRL);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 600);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_LOCKED, "Ctrl locked and released");
+
+        /* Shift: ONESHOT (cleared by onFocusLost) */
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 700);
+        r.onSlotUp(ModifierRailLogic.SLOT_SHIFT, 740);
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_ONESHOT, "Shift oneshot");
+
+        /* Alt: HOLDING with finger down (cleared by onFocusLost) */
+        r.onSlotDown(ModifierRailLogic.SLOT_ALT, 800);
+        check(r.getSlotState(ModifierRailLogic.SLOT_ALT) == ModifierRailLogic.STATE_HOLDING, "Alt holding");
+
+        /* MMB: LOCKED by current press with finger STILL down (cleared by onFocusLost) */
+        r.onSlotDown(ModifierRailLogic.SLOT_MMB, 900);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_MMB);
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_LOCKED, "MMB locked while finger down");
+
+        l.clear();
+        r.onFocusLost();
+        check(l.modMasks.isEmpty(), "onFocusLost emits ZERO virtual modifier callbacks");
+        check(l.visualChanges == 1, "onFocusLost fires visual change once when slots cleared");
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_LOCKED,
+            "onFocusLost preserves already-released LOCKED Ctrl");
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_OFF,
+            "onFocusLost clears ONESHOT Shift");
+        check(r.getSlotState(ModifierRailLogic.SLOT_ALT) == ModifierRailLogic.STATE_OFF,
+            "onFocusLost clears HOLDING Alt");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_OFF,
+            "onFocusLost clears LOCKED-by-current-press MMB");
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_CTRL,
+            "active mask retains surviving LOCKED Ctrl for refocus re-sync");
+
+        /* Second onFocusLost when only already-released LOCKED Ctrl remains: no-op visual */
+        l.clear();
+        r.onFocusLost();
+        check(l.modMasks.isEmpty() && l.visualChanges == 0,
+            "idempotent onFocusLost emits neither mod nor visual callbacks");
+
+        /* After refocus re-sync, unlocking Ctrl emits 0 (proves lastVirtModMask stayed MOD_CTRL) */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 2000);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 2050);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF, "Ctrl unlocked cleanly");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == 0, "unlocking Ctrl after onFocusLost emits 0");
+
+        /* Already-released LOCKED MMB survives onFocusLost, but resetAll(false) clears all LOCKED slots */
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 2100);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_CTRL);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 2600);
+        r.onSlotDown(ModifierRailLogic.SLOT_MMB, 2700);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_MMB);
+        r.onSlotUp(ModifierRailLogic.SLOT_MMB, 3200);
+        /* Touch down on already-locked Ctrl then lose focus -> finger cleared, lock preserved */
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 3300);
+        l.clear();
+        r.onFocusLost();
+        check(l.modMasks.isEmpty() && l.visualChanges == 1, "finger cleared triggers visual change, zero mod cb");
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_LOCKED
+            && r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_LOCKED,
+            "both released LOCKED slots survive onFocusLost");
+
+        /* Contrast with resetAll(false): wipes even already-released LOCKED slots silently */
+        l.clear();
+        r.resetAll(false);
+        check(l.modMasks.isEmpty() && l.visualChanges == 1, "resetAll(false) clears silently with visual change");
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF
+            && r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_OFF
+            && r.getActiveVirtualModMask() == 0,
+            "resetAll(false) wipes LOCKED slots");
+    }
+
+    private static void testTrackpadModeAndToggle() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        check(!r.isTrackpadMode(), "default trackpadMode is false");
+
+        l.clear();
+        r.setTrackpadMode(true);
+        check(r.isTrackpadMode(), "setTrackpadMode(true) enables flag");
+        check(l.visualChanges == 1, "setTrackpadMode fires visual change");
+
+        l.clear();
+        r.setTrackpadMode(true);
+        check(l.visualChanges == 0, "idempotent setTrackpadMode emits no visual change");
+
+        /* Tap pad button fires listener request without mutating local state or consuming armed mods */
+        r.setEnabled(true);
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 100);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 120);
+        l.clear();
+        r.onTrackpadToggleTap();
+        check(l.events.size() == 1 && "TRACKPAD_TOGGLE".equals(l.events.get(0)),
+            "onTrackpadToggleTap notifies listener");
+        check(r.isTrackpadMode(), "onTrackpadToggleTap delegates state flip to listener");
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_ONESHOT,
+            "onTrackpadToggleTap preserves armed oneshot modifier");
+
+        /* onFocusLost and resetAll preserve persistent trackpadMode preference */
+        r.onFocusLost();
+        check(r.isTrackpadMode(), "onFocusLost preserves trackpadMode");
+        r.resetAll(false);
+        check(r.isTrackpadMode(), "resetAll preserves trackpadMode");
+
+        r.setTrackpadMode(false);
+        check(!r.isTrackpadMode(), "setTrackpadMode(false) disables flag");
+    }
+
     public static void main(String[] args) {
         testDefaultsAndEnableDisable();
         testTapOneshotDoubleTapAndLongPressLock();
@@ -319,6 +438,8 @@ public final class ModifierRailLogicTest {
         testStylusNearCancelPromotion();
         testInstantKeysAndUndoRedo();
         testSilentVsActiveResetAndPointerCapture();
+        testOnFocusLostPreservesReleasedLocks();
+        testTrackpadModeAndToggle();
         System.out.println("ModifierRailLogicTest: " + passed + " checks passed");
     }
 }
