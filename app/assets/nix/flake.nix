@@ -75,6 +75,91 @@
               <cachedir prefix="xdg">fontconfig</cachedir>
               <cachedir>/root/.cache/fontconfig</cachedir>
               <include ignore_missing="yes">${pkgs.fontconfig.out}/etc/fonts/conf.d</include>
+              <!-- Reject Android specialty/clock/small-caps fonts so missing-font fallbacks never render ALL CAPS or clock glyphs. -->
+              <selectfont>
+                <rejectfont>
+                  <glob>/usr/share/fonts/android/CarroisGothicSC*</glob>
+                  <glob>/usr/share/fonts/android/AndroidClock*</glob>
+                  <glob>/usr/share/fonts/android/Clockopia*</glob>
+                  <glob>/usr/share/fonts/android/ComingSoon*</glob>
+                  <glob>/usr/share/fonts/android/DancingScript*</glob>
+                  <pattern>
+                    <patelt name="family"><string>Carrois Gothic SC</string></patelt>
+                  </pattern>
+                </rejectfont>
+              </selectfont>
+              <!-- Metric-compatible and Android fallbacks for common Windows Office fonts. -->
+              <alias binding="same">
+                <family>Calibri</family>
+                <accept>
+                  <family>Carlito</family>
+                  <family>Noto Sans</family>
+                  <family>Roboto</family>
+                  <family>Noto Sans CJK SC</family>
+                </accept>
+              </alias>
+              <alias binding="same">
+                <family>Cambria</family>
+                <accept>
+                  <family>Caladea</family>
+                  <family>Noto Serif</family>
+                  <family>Noto Serif CJK SC</family>
+                </accept>
+              </alias>
+              <alias binding="same">
+                <family>Arial</family>
+                <accept>
+                  <family>Liberation Sans</family>
+                  <family>Noto Sans</family>
+                  <family>Roboto</family>
+                  <family>Noto Sans CJK SC</family>
+                </accept>
+              </alias>
+              <alias binding="same">
+                <family>Helvetica</family>
+                <accept>
+                  <family>Liberation Sans</family>
+                  <family>Noto Sans</family>
+                  <family>Roboto</family>
+                  <family>Noto Sans CJK SC</family>
+                </accept>
+              </alias>
+              <alias binding="same">
+                <family>Times New Roman</family>
+                <accept>
+                  <family>Liberation Serif</family>
+                  <family>Noto Serif</family>
+                  <family>Noto Serif CJK SC</family>
+                </accept>
+              </alias>
+              <alias binding="same">
+                <family>Times</family>
+                <accept>
+                  <family>Liberation Serif</family>
+                  <family>Noto Serif</family>
+                  <family>Noto Serif CJK SC</family>
+                </accept>
+              </alias>
+              <alias binding="same">
+                <family>Courier New</family>
+                <accept>
+                  <family>Liberation Mono</family>
+                  <family>DejaVu Sans Mono</family>
+                  <family>Droid Sans Mono</family>
+                  <family>Noto Sans Mono</family>
+                  <family>Noto Sans Mono CJK SC</family>
+                </accept>
+              </alias>
+              <alias binding="same">
+                <family>Courier</family>
+                <accept>
+                  <family>Liberation Mono</family>
+                  <family>DejaVu Sans Mono</family>
+                  <family>Droid Sans Mono</family>
+                  <family>Noto Sans Mono</family>
+                  <family>Noto Sans Mono CJK SC</family>
+                </accept>
+              </alias>
               <!-- Strong-bind generic families so fontconfig picks Latin + SC instead of defaulting to CJK KR. -->
               <match target="pattern">
                 <test qual="any" name="family"><string>sans-serif</string></test>
@@ -159,6 +244,10 @@
               xwayland
               xwayland-satellite
               fontconfig
+              # Lightweight metric-compatible Office Latin fonts (~7 MiB total, zero extra runtime deps).
+              carlito
+              caladea
+              liberation_ttf
               glibc.bin
               glibcLocales
               tzdata.out

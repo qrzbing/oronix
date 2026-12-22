@@ -54,33 +54,7 @@ final class GuestFsSync {
     };
 
     private static final String DEFAULT_FONTS_CONF_XML =
-        "<?xml version=\"1.0\"?>\n"
-        + "<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n"
-        + "<fontconfig>\n"
-        + "  <dir>/usr/share/fonts/android</dir>\n"
-        + "  <dir>/root/.nix-profile/share/fonts</dir>\n"
-        + "  <dir>" + Distro.RUNTIME_STATE + "/share/fonts</dir>\n"
-        + "  <dir>/usr/share/fonts</dir>\n"
-        + "  <dir>/root/.local/share/fonts</dir>\n"
-        + "  <dir prefix=\"xdg\">fonts</dir>\n"
-        + "  <cachedir prefix=\"xdg\">fontconfig</cachedir>\n"
-        + "  <cachedir>/root/.cache/fontconfig</cachedir>\n"
-        + "  <include ignore_missing=\"yes\">/root/.nix-profile/etc/fonts/conf.d</include>\n"
-        + "  <include ignore_missing=\"yes\">" + Distro.RUNTIME_STATE + "/etc/fonts/conf.d</include>\n"
-        /* Strong-bind generic families so fontconfig picks Latin + SC instead of defaulting to CJK KR. */
-        + "  <match target=\"pattern\"><test qual=\"any\" name=\"family\"><string>sans-serif</string></test>"
-        + "<edit name=\"family\" mode=\"prepend\" binding=\"strong\">"
-        + "<string>Noto Sans</string><string>Roboto</string><string>Noto Sans CJK SC</string></edit></match>\n"
-        + "  <match target=\"pattern\"><test qual=\"any\" name=\"family\"><string>serif</string></test>"
-        + "<edit name=\"family\" mode=\"prepend\" binding=\"strong\">"
-        + "<string>Noto Serif</string><string>Noto Serif CJK SC</string></edit></match>\n"
-        /* Strong-bind monospace families so LANG=zh_CN does not promote proportional Noto Sans CJK SC ahead of them. */
-        + "  <match target=\"pattern\"><test qual=\"any\" name=\"family\"><string>monospace</string></test>"
-        + "<edit name=\"family\" mode=\"prepend\" binding=\"strong\">"
-        + "<string>JetBrains Mono</string><string>Droid Sans Mono</string>"
-        + "<string>Noto Sans Mono</string><string>Noto Sans Mono CJK SC</string></edit></match>\n"
-        + "  <alias><family>monospace</family><prefer><family>Noto Sans CJK SC</family></prefer></alias>\n"
-        + "</fontconfig>\n";
+        MirrorLogic.buildDefaultFontsConf(Distro.RUNTIME_STATE);
 
     private static final String NIX_PROFILE_SH =
         "export NIX_REMOTE=\n"
