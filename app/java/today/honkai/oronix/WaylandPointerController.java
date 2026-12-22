@@ -53,14 +53,35 @@ final class WaylandPointerController {
     private static final int TABLET_PROX_OUT = 4;
     private static final int TABLET_CANCEL = 5;
     private static final long STYLUS_PROX_OUT_DELAY_MS = 60L;
+    private static final long STYLUS_NEAR_WINDOW_MS = 500L;
+    private static final long MMB_CAPTURE_GRACE_MS = 120L;
+    private static final int MMB_NONE = 0;
+    private static final int MMB_TOUCH = 1;
+    private static final int MMB_STYLUS = 2;
+    private static final int MMB_3F = 3;
     private static final String ACTION_OPLUS_PENCIL_DOUBLE_CLICK = "com.oplus.ipemanager.action.PENCIL_DOUBLE_CLICK";
     private static final String ACTION_OPLUS_PENCIL_SINGLE_CLICK = "com.oplus.ipemanager.action.PENCIL_SINGLE_CLICK";
 
     private final WaylandActivity act;
+    private final ModifierRailLogic railLogic;
     private int lastButtonState = 0;
     private boolean resumed = false;
     private boolean pointerLocked = false;
     private boolean pointerCaptureActive = false;
+    private boolean canvasTouchActionActive = false;
+    private boolean canvasStylusActionActive = false;
+    private boolean canvasMouseActionActive = false;
+    private boolean mmbDragActive = false;
+    private boolean mmb3Draining = false;
+    private boolean mmb3MotionDirty = false;
+    private int mmbMode = MMB_NONE;
+    private int mmbTouchPid = -1;
+    private float mmbLastX = 0f, mmbLastY = 0f;
+    private long mmbEndedUptimeMs = 0L;
+    private final int[] touchPosPids = new int[WaylandInputLogic.MAX_TOUCH_PTS];
+    private final float[] touchPosXs = new float[WaylandInputLogic.MAX_TOUCH_PTS];
+    private final float[] touchPosYs = new float[WaylandInputLogic.MAX_TOUCH_PTS];
+    private int touchPosCount = 0;
     private boolean capturedTpValid = false;
     private int capturedTpDeviceId = -1;
     private float capturedTpX, capturedTpY;
@@ -178,9 +199,162 @@ final class WaylandPointerController {
 
     private final Runnable emuLongPressTask = this::runEmuLongPress;
     private final Runnable stylusProxOutTask = this::runStylusProxOut;
+    private final Runnable mmbPostUpSyncTask = this::runMmbPostUpSync;
 
-    WaylandPointerController(WaylandActivity act) {
+    WaylandPointerController(WaylandActivity act, ModifierRailLogic railLogic) {
         this.act = act;
+        this.railLogic = railLogic;
+    }
+
+    private void runMmbPostUpSync() {
+        mmbEndedUptimeMs = 0L;
+        if (act.isFinishing() || act.isDestroyed()) return;
+        syncPointerCapture();
+    }
+
+    boolean isStylusNear(long nowMs) {
+        return logic.isStylusDown() || logic.isStylusHovering()
+            || stylusGestureActive || stylusNativeHovering || stylusPtrHovering
+            || (logic.lastStylusActiveMs() > 0L && (nowMs - logic.lastStylusActiveMs()) < STYLUS_NEAR_WINDOW_MS);
+    }
+
+    boolean isPointerCaptureRailCollapsed() {
+        if (mmbDragActive) return false;
+        if (mmbEndedUptimeMs > 0L
+            && (SystemClock.uptimeMillis() - mmbEndedUptimeMs) < MMB_CAPTURE_GRACE_MS) {
+            return false;
+        }
+        return pointerLocked || pointerCaptureActive;
+    }
+
+    private void updateRailPointerCaptureState() {
+        railLogic.setPointerCaptured(isPointerCaptureRailCollapsed());
+    }
+
+    private void beginCanvasTouchAction() {
+        if (!canvasTouchActionActive) {
+            canvasTouchActionActive = true;
+            railLogic.onCanvasActionStarted();
+        }
+    }
+
+    private void finishCanvasTouchAction(boolean cancelled) {
+        if (canvasTouchActionActive) {
+            canvasTouchActionActive = false;
+            if (cancelled) railLogic.onCanvasActionCancelled();
+            else railLogic.onCanvasActionEnded();
+        }
+    }
+
+    private void beginCanvasStylusAction() {
+        if (!canvasStylusActionActive) {
+            canvasStylusActionActive = true;
+            railLogic.onCanvasActionStarted();
+        }
+    }
+
+    private void finishCanvasStylusAction(boolean cancelled) {
+        if (canvasStylusActionActive) {
+            canvasStylusActionActive = false;
+            if (cancelled) railLogic.onCanvasActionCancelled();
+            else railLogic.onCanvasActionEnded();
+        }
+    }
+
+    private void beginCanvasMouseAction() {
+        if (!canvasMouseActionActive) {
+            canvasMouseActionActive = true;
+            railLogic.onCanvasActionStarted();
+        }
+    }
+
+    private void finishCanvasMouseAction(boolean cancelled) {
+        if (canvasMouseActionActive) {
+            canvasMouseActionActive = false;
+            if (cancelled) railLogic.onCanvasActionCancelled();
+            else railLogic.onCanvasActionEnded();
+        }
+    }
+
+    private void touchPosPut(int pid, float x, float y) {
+        for (int i = 0; i < touchPosCount; i++) {
+            if (touchPosPids[i] == pid) {
+                touchPosXs[i] = x;
+                touchPosYs[i] = y;
+                return;
+            }
+        }
+        if (touchPosCount < touchPosPids.length) {
+            touchPosPids[touchPosCount] = pid;
+            touchPosXs[touchPosCount] = x;
+            touchPosYs[touchPosCount] = y;
+            touchPosCount++;
+        }
+    }
+
+    private void touchPosRemove(int pid) {
+        for (int i = 0; i < touchPosCount; i++) {
+            if (touchPosPids[i] == pid) {
+                for (int j = i + 1; j < touchPosCount; j++) {
+                    touchPosPids[j - 1] = touchPosPids[j];
+                    touchPosXs[j - 1] = touchPosXs[j];
+                    touchPosYs[j - 1] = touchPosYs[j];
+                }
+                touchPosCount--;
+                return;
+            }
+        }
+    }
+
+    private float touchPosCentroid(boolean isY) {
+        if (touchPosCount <= 0) return 0f;
+        float sum = 0f;
+        for (int i = 0; i < touchPosCount; i++) {
+            sum += isY ? touchPosYs[i] : touchPosXs[i];
+        }
+        return sum / touchPosCount;
+    }
+
+    private void startMmbDrag(int mode, int touchPid, int t, float x, float y) {
+        mmbDragActive = true;
+        mmbMode = mode;
+        mmbTouchPid = touchPid;
+        mmbLastX = x;
+        mmbLastY = y;
+        mmbEndedUptimeMs = 0L;
+        if (act.sv != null) act.sv.removeCallbacks(mmbPostUpSyncTask);
+        if (pointerCaptureActive) releasePointerCaptureLocally();
+        updateRailPointerCaptureState();
+        if (act.winId > 0) {
+            /* When pointer is already locked (Blender Continuous Grab), skip initial kind=0 so C re-anchors on kind=1. */
+            if (!pointerLocked) WaylandServer.pointer(act.winId, 0, 0, t, x, y, 0);
+            WaylandServer.pointer(act.winId, 0, 1, t, x, y, BTN_MIDDLE);
+        }
+    }
+
+    private void endMmbDrag(int t, boolean isStylus, boolean cancelled, boolean fromLifecycle) {
+        if (mmbMode == MMB_NONE && !mmbDragActive) return;
+        if (act.winId > 0) {
+            WaylandServer.pointer(act.winId, 0, 2, t, mmbLastX, mmbLastY, BTN_MIDDLE);
+        }
+        mmbMode = MMB_NONE;
+        mmbTouchPid = -1;
+        mmb3MotionDirty = false;
+        mmbDragActive = false;
+        if (isStylus) finishCanvasStylusAction(cancelled);
+        else finishCanvasTouchAction(cancelled);
+        if (fromLifecycle) {
+            mmbEndedUptimeMs = 0L;
+            if (act.sv != null) act.sv.removeCallbacks(mmbPostUpSyncTask);
+            updateRailPointerCaptureState();
+        } else {
+            mmbEndedUptimeMs = SystemClock.uptimeMillis();
+            if (act.sv != null) {
+                act.sv.removeCallbacks(mmbPostUpSyncTask);
+                act.sv.postDelayed(mmbPostUpSyncTask, MMB_CAPTURE_GRACE_MS);
+            }
+            syncPointerCapture();
+        }
     }
 
     private void onPencilClickReceive(Intent intent) {
@@ -301,9 +475,10 @@ final class WaylandPointerController {
 
     void escapePointerConstraint(long timeMs) {
         int t = (int) timeMs;
-        if (lastButtonState != 0 && act.winId > 0) syncMouseButtons(0, t, 0, 0f, 0f, true);
+        if (lastButtonState != 0 && act.winId > 0) syncMouseButtons(0, t, 0, 0f, 0f, true, true);
         releasePointerCaptureLocally();
         if (act.winId > 0) WaylandServer.unlockPointer(act.winId);
+        updateRailPointerCaptureState();
     }
 
     boolean shouldSuppressMouseNavKey(int keyCode, long nowMs) {
@@ -328,11 +503,17 @@ final class WaylandPointerController {
 
     void cancelAllActiveTouches(int now) {
         logic.cancelAllActiveTouches(now, inputSink);
+        if (mmbMode == MMB_TOUCH || mmbMode == MMB_3F) {
+            endMmbDrag(now, false, true, true);
+        }
+        mmb3Draining = false;
+        touchPosCount = 0;
         cancelEmuTouch(now);
         if (nativeTouchActive) {
             if (act.winId > 0) WaylandServer.touch(act.winId, touchPopupGestureId, 4, now, 0, 0f, 0f);
             nativeTouchActive = false;
         }
+        finishCanvasTouchAction(true);
         endTouchPopupGesture();
     }
 
@@ -344,40 +525,53 @@ final class WaylandPointerController {
     void onPause() {
         resumed = false;
         unregisterPencilClickReceiver();
+        mmbEndedUptimeMs = 0L;
+        if (act.sv != null) act.sv.removeCallbacks(mmbPostUpSyncTask);
         int now = (int) SystemClock.uptimeMillis();
-        syncPointerCapture();
-        if (lastButtonState != 0 && act.winId > 0) syncMouseButtons(0, now, 0, 0f, 0f, true);
+        if (lastButtonState != 0 && act.winId > 0) syncMouseButtons(0, now, 0, 0f, 0f, true, true);
         cancelActiveGestures(now);
+        syncPointerCapture();
     }
 
     void onWindowFocusLost() {
+        mmbEndedUptimeMs = 0L;
+        if (act.sv != null) act.sv.removeCallbacks(mmbPostUpSyncTask);
         int now = (int) SystemClock.uptimeMillis();
-        syncPointerCapture();
-        if (lastButtonState != 0 && act.winId > 0) syncMouseButtons(0, now, 0, 0f, 0f, true);
+        if (lastButtonState != 0 && act.winId > 0) syncMouseButtons(0, now, 0, 0f, 0f, true, true);
         cancelActiveGestures(now);
+        syncPointerCapture();
     }
 
     void onDestroy() {
         resumed = false;
         unregisterPencilClickReceiver();
+        mmbEndedUptimeMs = 0L;
+        if (act.sv != null) act.sv.removeCallbacks(mmbPostUpSyncTask);
         capturedTpScales.clear();
         int now = (int) SystemClock.uptimeMillis();
-        syncPointerCapture();
         cancelActiveGestures(now);
+        syncPointerCapture();
     }
 
     void onSurfaceDestroyed() {
+        mmbEndedUptimeMs = 0L;
+        if (act.sv != null) act.sv.removeCallbacks(mmbPostUpSyncTask);
         int t = (int) SystemClock.uptimeMillis();
         releasePointerCaptureLocally();
         cancelActiveGestures(t);
+        updateRailPointerCaptureState();
     }
 
     void onPopupClosed(int popupId, int now) {
         logic.onPopupClosed(popupId, now, inputSink);
-        if (emuActive && emuPopup == popupId) cancelEmuTouch(now);
+        if (emuActive && emuPopup == popupId) {
+            cancelEmuTouch(now);
+            finishCanvasTouchAction(true);
+        }
         if (touchPopupGestureActive && touchPopupGestureId == popupId) endTouchPopupGesture();
         if ((stylusGestureActive || stylusNativeHovering || stylusPtrHovering) && stylusPopup == popupId) {
             cancelStylus(now);
+            finishCanvasStylusAction(true);
         }
         if (tpGestureMode != TP_GESTURE_NONE && tpGesturePopup == popupId) {
             cancelTrackpadGesture(now);
@@ -386,6 +580,11 @@ final class WaylandPointerController {
 
     void cancelActiveGestures(int now) {
         logic.onLifecycleReset(now, inputSink);
+        if (mmbDragActive || mmbMode != MMB_NONE) {
+            endMmbDrag(now, mmbMode == MMB_STYLUS, true, true);
+        }
+        mmb3Draining = false;
+        touchPosCount = 0;
         cancelEmuTouch(now);
         if (nativeTouchActive) {
             if (act.winId > 0) WaylandServer.touch(act.winId, touchPopupGestureId, 4, now, 0, 0f, 0f);
@@ -394,6 +593,9 @@ final class WaylandPointerController {
         endTouchPopupGesture();
         cancelStylus(now);
         cancelTrackpadGesture(now);
+        finishCanvasTouchAction(true);
+        finishCanvasStylusAction(true);
+        finishCanvasMouseAction(true);
     }
 
     private static boolean hasStylusPointer(MotionEvent ev) {
@@ -448,7 +650,11 @@ final class WaylandPointerController {
 
     void onPointerLockChanged(boolean locked) {
         pointerLocked = locked;
-        if (act.isFinishing() || act.isDestroyed() || act.sv == null) return;
+        if (act.isFinishing() || act.isDestroyed()) return;
+        if (act.sv == null) {
+            updateRailPointerCaptureState();
+            return;
+        }
         syncPointerCapture();
     }
 
@@ -460,14 +666,21 @@ final class WaylandPointerController {
     }
 
     void syncPointerCapture() {
-        if (act.sv == null) return;
-        boolean want = pointerLocked && resumed && act.hasWindowFocus() && !act.isFinishing() && !act.isDestroyed();
+        if (act.sv == null) {
+            updateRailPointerCaptureState();
+            return;
+        }
+        boolean inGrace = mmbEndedUptimeMs > 0L
+            && (SystemClock.uptimeMillis() - mmbEndedUptimeMs) < MMB_CAPTURE_GRACE_MS;
+        boolean want = pointerLocked && !mmbDragActive && !inGrace
+            && resumed && act.hasWindowFocus() && !act.isFinishing() && !act.isDestroyed();
         if (want) {
             if (!act.sv.hasFocus()) act.sv.requestFocus();
             if (!act.sv.hasPointerCapture()) act.sv.requestPointerCapture();
         } else {
             releasePointerCaptureLocally();
         }
+        updateRailPointerCaptureState();
     }
 
     void handlePointerCaptureChange(boolean hasCapture) {
@@ -476,14 +689,16 @@ final class WaylandPointerController {
         capturedTpValid = false;
         capturedTpDeviceId = -1;
         if (hasCapture) {
-            if (!pointerLocked || !resumed || !act.hasWindowFocus() || act.isFinishing() || act.isDestroyed()) {
+            if (!pointerLocked || mmbDragActive || !resumed || !act.hasWindowFocus()
+                || act.isFinishing() || act.isDestroyed()) {
                 if (act.sv != null && act.sv.hasPointerCapture()) act.sv.releasePointerCapture();
                 pointerCaptureActive = false;
             }
-        } else if (wasActive && pointerLocked && resumed && act.hasWindowFocus() && act.winId > 0) {
+        } else if (wasActive && pointerLocked && !mmbDragActive && resumed && act.hasWindowFocus() && act.winId > 0) {
             /* Capture was revoked while focused (e.g. system release shortcut): notify client so user is never trapped. */
             WaylandServer.unlockPointer(act.winId);
         }
+        updateRailPointerCaptureState();
     }
 
     private float[] touchpadCaptureScaleFor(MotionEvent ev) {
@@ -563,7 +778,8 @@ final class WaylandPointerController {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     capturedTpValid = false;
-                    syncMouseButtons(0, t, action == MotionEvent.ACTION_UP ? ev.getButtonState() : 0, 0f, 0f, true);
+                    syncMouseButtons(0, t, action == MotionEvent.ACTION_UP ? ev.getButtonState() : 0, 0f, 0f, true,
+                        action == MotionEvent.ACTION_CANCEL);
                     return true;
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_POINTER_UP:
@@ -607,7 +823,7 @@ final class WaylandPointerController {
                 return true;
             }
             case MotionEvent.ACTION_CANCEL:
-                syncMouseButtons(0, t, 0, 0f, 0f, true);
+                syncMouseButtons(0, t, 0, 0f, 0f, true, true);
                 return true;
             case MotionEvent.ACTION_SCROLL: {
                 float vs = -ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * 15f;
@@ -621,8 +837,14 @@ final class WaylandPointerController {
     }
 
     private void syncMouseButtons(int popupId, int t, int state, float x, float y, boolean relative) {
-        int diff = state ^ lastButtonState;
+        syncMouseButtons(popupId, t, state, x, y, relative, false);
+    }
+
+    private void syncMouseButtons(int popupId, int t, int state, float x, float y, boolean relative, boolean cancelled) {
+        int prev = lastButtonState;
+        int diff = state ^ prev;
         if (diff == 0) return;
+        if (prev == 0 && state != 0) beginCanvasMouseAction();
         int down = relative ? 5 : 1;
         int up = relative ? 6 : 2;
         if ((diff & MotionEvent.BUTTON_PRIMARY) != 0) {
@@ -643,6 +865,7 @@ final class WaylandPointerController {
             WaylandServer.pointer(act.winId, popupId, (state & MotionEvent.BUTTON_FORWARD) != 0 ? down : up, t, x, y, BTN_EXTRA);
         }
         lastButtonState = state;
+        if (prev != 0 && state == 0) finishCanvasMouseAction(cancelled);
     }
 
     private static float clampPinchScale(float s) {
@@ -676,6 +899,7 @@ final class WaylandPointerController {
         tpGestureMode = TP_GESTURE_NONE;
         tpPinchScale = 1.0f;
         tpScrollAxes = 0;
+        if (lastButtonState == 0) finishCanvasMouseAction(true);
     }
 
     private void emitTrackpadScrollSample(int t, float sx, float sy, float ox, float oy, float curX, float curY) {
@@ -735,6 +959,7 @@ final class WaylandPointerController {
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
                     cancelTrackpadGesture(t);
+                    beginCanvasMouseAction();
                     tpGestureMode = TP_GESTURE_PINCH;
                     tpGesturePopup = popupId;
                     tpPinchScale = 1.0f;
@@ -779,6 +1004,7 @@ final class WaylandPointerController {
                             t, 2, -1f, -1f, 0f, 0f, tpPinchScale, 0f);
                         tpGestureMode = TP_GESTURE_NONE;
                         tpPinchScale = 1.0f;
+                        if (lastButtonState == 0) finishCanvasMouseAction(cancelled);
                     }
                     return true;
                 default:
@@ -790,6 +1016,7 @@ final class WaylandPointerController {
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
                     cancelTrackpadGesture(t);
+                    beginCanvasMouseAction();
                     tpGestureMode = TP_GESTURE_TWO_FINGER_SWIPE;
                     tpGesturePopup = popupId;
                     tpScrollAxes = 0;
@@ -834,6 +1061,7 @@ final class WaylandPointerController {
                         }
                         tpGestureMode = TP_GESTURE_NONE;
                         tpScrollAxes = 0;
+                        if (lastButtonState == 0) finishCanvasMouseAction(action == MotionEvent.ACTION_CANCEL || isEventCanceled(ev));
                     }
                     return true;
                 default:
@@ -845,6 +1073,7 @@ final class WaylandPointerController {
             switch (action) {
                 case MotionEvent.ACTION_DOWN: {
                     cancelTrackpadGesture(t);
+                    beginCanvasMouseAction();
                     int fingers = Math.round(ev.getAxisValue(AXIS_GESTURE_SWIPE_FINGER_COUNT));
                     if (fingers < 3) fingers = 3;
                     tpGestureMode = TP_GESTURE_MULTI_FINGER_SWIPE;
@@ -893,6 +1122,7 @@ final class WaylandPointerController {
                             cancelled ? GESTURE_PHASE_CANCEL : GESTURE_PHASE_END,
                             t, tpSwipeFingers, -1f, -1f, 0f, 0f, 0f, 0f);
                         tpGestureMode = TP_GESTURE_NONE;
+                        if (lastButtonState == 0) finishCanvasMouseAction(cancelled);
                     }
                     return true;
                 default:
@@ -915,6 +1145,7 @@ final class WaylandPointerController {
                     tpGestureMode = TP_GESTURE_NONE;
                     tpPinchScale = 1.0f;
                     tpScrollAxes = 0;
+                    if (lastButtonState == 0) finishCanvasMouseAction(false);
                 } else {
                     cancelTrackpadGesture(t);
                 }
@@ -1186,6 +1417,26 @@ final class WaylandPointerController {
 
     private void handleLogicTouchDown(int popupId, long timeMs, int pid, float x, float y) {
         int t = (int) timeMs;
+        if (mmb3Draining) return;
+        if (mmbMode == MMB_TOUCH || mmbMode == MMB_3F) return;
+        touchPosPut(pid, x, y);
+        beginCanvasTouchAction();
+        if (popupId == 0 && logic.activeGuestTouchCount() == 3 && Distro.isThreeFingerMmbEnabled(act)) {
+            if (emuActive) cancelEmuTouch(t);
+            if (nativeTouchActive) {
+                if (act.winId > 0) WaylandServer.touch(act.winId, 0, 4, t, 0, 0f, 0f);
+                nativeTouchActive = false;
+            }
+            tapMoved = true;
+            mmb3MotionDirty = false;
+            startMmbDrag(MMB_3F, -1, t, touchPosCentroid(false), touchPosCentroid(true));
+            return;
+        }
+        if (popupId == 0 && !nativeTouchActive && !emuActive && railLogic.isMmbActive()) {
+            tapMoved = true;
+            startMmbDrag(MMB_TOUCH, pid, t, x, y);
+            return;
+        }
         if (!touchPopupGestureActive && popupId > 0) {
             touchPopupGestureActive = true;
             touchPopupGestureId = popupId;
@@ -1216,6 +1467,29 @@ final class WaylandPointerController {
     }
 
     private void handleLogicTouchMotion(int popupId, long timeMs, int pid, float x, float y) {
+        if (mmb3Draining) return;
+        touchPosPut(pid, x, y);
+        if (mmbMode == MMB_TOUCH) {
+            if (pid == mmbTouchPid && act.winId > 0) {
+                MotionEvent ev = activeMotionEvent;
+                int ptrIdx = ev != null ? ev.findPointerIndex(pid) : -1;
+                if (ev != null && ptrIdx >= 0) {
+                    int hist = ev.getHistorySize();
+                    for (int h = 0; h < hist; h++) {
+                        WaylandServer.pointer(act.winId, 0, 0, (int) ev.getHistoricalEventTime(h),
+                            ev.getHistoricalX(ptrIdx, h), ev.getHistoricalY(ptrIdx, h), 0);
+                    }
+                }
+                WaylandServer.pointer(act.winId, 0, 0, (int) timeMs, x, y, 0);
+                mmbLastX = x;
+                mmbLastY = y;
+            }
+            return;
+        }
+        if (mmbMode == MMB_3F) {
+            mmb3MotionDirty = true;
+            return;
+        }
         if (emuActive) {
             emuOnMotion(pid, x, y);
             return;
@@ -1229,9 +1503,37 @@ final class WaylandPointerController {
     }
 
     private void handleLogicTouchUp(int popupId, long timeMs, int pid) {
+        touchPosRemove(pid);
+        if (mmb3Draining) {
+            if (logic.activeGuestTouchCount() == 0) {
+                mmb3Draining = false;
+                touchPosCount = 0;
+            }
+            return;
+        }
+        if (mmbMode == MMB_TOUCH) {
+            if (pid == mmbTouchPid) {
+                endMmbDrag((int) timeMs, false, false, false);
+                if (logic.activeGuestTouchCount() > 0) mmb3Draining = true;
+                else touchPosCount = 0;
+            } else if (logic.activeGuestTouchCount() == 0) {
+                touchPosCount = 0;
+            }
+            return;
+        }
+        if (mmbMode == MMB_3F) {
+            if (logic.activeGuestTouchCount() < 3) {
+                endMmbDrag((int) timeMs, false, false, false);
+                if (logic.activeGuestTouchCount() > 0) mmb3Draining = true;
+                else touchPosCount = 0;
+            }
+            return;
+        }
         if (emuActive) {
             emuOnUp(popupId, timeMs, pid);
             if (logic.activeGuestTouchCount() == 0) {
+                touchPosCount = 0;
+                finishCanvasTouchAction(false);
                 endTouchPopupGesture();
                 if (activeMotionEvent != null) {
                     act.ime.maybeReshowImeAfterTap(popupId, tapDownX, tapDownY, tapDownTime,
@@ -1244,12 +1546,51 @@ final class WaylandPointerController {
             WaylandServer.touch(act.winId, popupId, 2, (int) timeMs, pid, 0f, 0f);
         }
         if (logic.activeGuestTouchCount() == 0) {
+            touchPosCount = 0;
             endTouchPopupGesture();
         }
     }
 
     private void handleLogicTouchFrame(int popupId, long timeMs) {
         int t = (int) timeMs;
+        if (mmb3Draining) {
+            if (logic.activeGuestTouchCount() == 0) {
+                mmb3Draining = false;
+                touchPosCount = 0;
+            }
+            return;
+        }
+        if (mmbMode == MMB_TOUCH) return;
+        if (mmbMode == MMB_3F) {
+            if (mmb3MotionDirty && touchPosCount >= 3 && act.winId > 0) {
+                mmb3MotionDirty = false;
+                MotionEvent ev = activeMotionEvent;
+                if (ev != null) {
+                    int hist = ev.getHistorySize();
+                    for (int h = 0; h < hist; h++) {
+                        float sx = 0f, sy = 0f;
+                        int cnt = 0;
+                        for (int i = 0; i < touchPosCount; i++) {
+                            int idx = ev.findPointerIndex(touchPosPids[i]);
+                            if (idx >= 0) {
+                                sx += ev.getHistoricalX(idx, h);
+                                sy += ev.getHistoricalY(idx, h);
+                                cnt++;
+                            }
+                        }
+                        if (cnt >= 3) {
+                            WaylandServer.pointer(act.winId, 0, 0, (int) ev.getHistoricalEventTime(h),
+                                sx / cnt, sy / cnt, 0);
+                        }
+                    }
+                }
+                float cx = touchPosCentroid(false), cy = touchPosCentroid(true);
+                WaylandServer.pointer(act.winId, 0, 0, t, cx, cy, 0);
+                mmbLastX = cx;
+                mmbLastY = cy;
+            }
+            return;
+        }
         if (emuActive) {
             emuOnFrame(t);
             return;
@@ -1259,6 +1600,7 @@ final class WaylandPointerController {
         }
         if (nativeTouchActive && logic.activeGuestTouchCount() == 0) {
             nativeTouchActive = false;
+            finishCanvasTouchAction(false);
             if (activeMotionEvent != null) {
                 act.ime.maybeReshowImeAfterTap(popupId, tapDownX, tapDownY, tapDownTime,
                     tapMoved, tapWasPopupOpen, tapDownImeSeq, activeMotionEvent);
@@ -1269,12 +1611,19 @@ final class WaylandPointerController {
     private void handleLogicTouchCancel(int popupId, long timeMs) {
         int t = (int) timeMs;
         tapMoved = true;
+        touchPosCount = 0;
+        mmb3Draining = false;
+        if (mmbMode == MMB_TOUCH || mmbMode == MMB_3F) {
+            endMmbDrag(t, false, true, false);
+            return;
+        }
         if (emuActive) {
             cancelEmuTouch(t);
         } else if (nativeTouchActive) {
             if (act.winId > 0) WaylandServer.touch(act.winId, popupId, 4, t, 0, 0f, 0f);
             nativeTouchActive = false;
         }
+        finishCanvasTouchAction(true);
         endTouchPopupGesture();
     }
 
@@ -1346,7 +1695,35 @@ final class WaylandPointerController {
         if (act.sv != null) act.sv.removeCallbacks(stylusProxOutTask);
         int t = (int) timeMs;
         if (emuActive) cancelEmuTouch(t);
+        if (mmbDragActive) endMmbDrag(t, mmbMode == MMB_STYLUS, true, false);
         if (stylusGestureActive) cancelStylus(t);
+        beginCanvasStylusAction();
+        if (popupId == 0 && railLogic.isMmbActive()) {
+            tapMoved = true;
+            if (stylusNativeHovering) {
+                stylusNativeHovering = false;
+                if (act.winId > 0) {
+                    WaylandServer.tablet(act.winId, stylusPopup, TABLET_PROX_OUT, stylusToolKind, t,
+                        0f, 0f, 0f, 0f, 0f, 0f, 0);
+                }
+            }
+            if (stylusPtrHovering) {
+                if (stylusPopup != 0) leaveOldStylusFallbackPointer(stylusPopup, t, stylusLastX, stylusLastY);
+                else {
+                    syncStylusFallbackButtons(0, t, 0, stylusLastX, stylusLastY);
+                    stylusPtrHovering = false;
+                }
+            }
+            stylusPopup = 0;
+            stylusToolKind = toolKind;
+            stylusLastX = x;
+            stylusLastY = y;
+            stylusMainX = x;
+            stylusMainY = y;
+            stylusHasPos = true;
+            startMmbDrag(MMB_STYLUS, -1, t, x, y);
+            return;
+        }
         if (popupId > 0) act.popups.beginPopupGesture(popupId);
         if (popupId == 0) {
             tapDownX = x; tapDownY = y;
@@ -1384,6 +1761,28 @@ final class WaylandPointerController {
     }
 
     private void handleLogicStylusMove(int popupId, long timeMs, int stylusIdx, int toolKind, float x, float y) {
+        if (mmbMode == MMB_STYLUS) {
+            if (act.sv != null) act.sv.removeCallbacks(stylusProxOutTask);
+            int t = (int) timeMs;
+            if (act.winId > 0) {
+                MotionEvent ev = activeMotionEvent;
+                boolean validIdx = ev != null && stylusIdx >= 0 && stylusIdx < ev.getPointerCount();
+                int hist = validIdx ? ev.getHistorySize() : 0;
+                for (int h = 0; h < hist; h++) {
+                    WaylandServer.pointer(act.winId, 0, 0, (int) ev.getHistoricalEventTime(h),
+                        ev.getHistoricalX(stylusIdx, h), ev.getHistoricalY(stylusIdx, h), 0);
+                }
+                WaylandServer.pointer(act.winId, 0, 0, t, x, y, 0);
+            }
+            mmbLastX = x;
+            mmbLastY = y;
+            stylusLastX = x;
+            stylusLastY = y;
+            stylusMainX = x;
+            stylusMainY = y;
+            stylusHasPos = true;
+            return;
+        }
         if (!stylusGestureActive) return;
         if (act.sv != null) act.sv.removeCallbacks(stylusProxOutTask);
         int t = (int) timeMs;
@@ -1422,6 +1821,21 @@ final class WaylandPointerController {
     }
 
     private void handleLogicStylusUp(int popupId, long timeMs, int stylusIdx, int toolKind, float x, float y) {
+        if (mmbMode == MMB_STYLUS) {
+            int t = (int) timeMs;
+            if (act.winId > 0 && (x != mmbLastX || y != mmbLastY)) {
+                WaylandServer.pointer(act.winId, 0, 0, t, x, y, 0);
+            }
+            mmbLastX = x;
+            mmbLastY = y;
+            stylusLastX = x;
+            stylusLastY = y;
+            stylusMainX = x;
+            stylusMainY = y;
+            stylusHasPos = true;
+            endMmbDrag(t, true, false, false);
+            return;
+        }
         if (!stylusGestureActive) return;
         int t = (int) timeMs;
         MotionEvent ev = activeMotionEvent;
@@ -1440,6 +1854,7 @@ final class WaylandPointerController {
         }
         int liftedPopup = stylusPopup;
         stylusGestureActive = false;
+        finishCanvasStylusAction(false);
         if (act.sv != null) act.sv.postDelayed(stylusProxOutTask, STYLUS_PROX_OUT_DELAY_MS);
         if (liftedPopup > 0) act.popups.endPopupGesture(liftedPopup);
         if (ev != null) {
@@ -1450,13 +1865,19 @@ final class WaylandPointerController {
 
     private void handleLogicStylusCancel(int popupId, long timeMs) {
         tapMoved = true;
+        if (mmbMode == MMB_STYLUS) {
+            endMmbDrag((int) timeMs, true, true, false);
+            return;
+        }
         boolean wasActive = stylusGestureActive;
         int cancelPopup = stylusGestureActive ? stylusPopup : popupId;
         cancelStylus((int) timeMs);
+        finishCanvasStylusAction(true);
         if (wasActive && cancelPopup > 0) act.popups.endPopupGesture(cancelPopup);
     }
 
     private void handleLogicStylusHover(int popupId, long timeMs, int stylusIdx, int toolKind, float x, float y) {
+        if (mmbMode == MMB_STYLUS) return;
         if (act.sv != null) act.sv.removeCallbacks(stylusProxOutTask);
         if (stylusGestureActive) return;
         int t = (int) timeMs;
@@ -1498,6 +1919,7 @@ final class WaylandPointerController {
     }
 
     private void handleLogicStylusHoverExit() {
+        if (mmbMode == MMB_STYLUS) return;
         /* Delay proximity_out briefly because Android emits HOVER_EXIT right before ACTION_DOWN. */
         if (!stylusGestureActive && act.sv != null) {
             act.sv.removeCallbacks(stylusProxOutTask);
@@ -1507,6 +1929,7 @@ final class WaylandPointerController {
 
     private void handleLogicStylusButton(int popupId, long timeMs, int stylusIdx, int toolKind,
                                          boolean tipDown, float x, float y) {
+        if (mmbMode == MMB_STYLUS) return;
         if (act.sv != null) act.sv.removeCallbacks(stylusProxOutTask);
         int t = (int) timeMs;
         int oldPopup = stylusPopup;
@@ -1562,7 +1985,8 @@ final class WaylandPointerController {
             int bs = ev.getButtonState();
             if (bs == 0 && action == MotionEvent.ACTION_DOWN) bs = MotionEvent.BUTTON_PRIMARY;
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) bs = 0;
-            syncMouseButtons(popupId, t, bs, x, y, false);
+            syncMouseButtons(popupId, t, bs, x, y, false,
+                action == MotionEvent.ACTION_CANCEL || isEventCanceled(ev));
             if (popupId > 0 && bs == 0 && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
                 act.popups.endPopupGesture(popupId);
             }

@@ -104,6 +104,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         ime.initViewConfiguration(kbdSlop * kbdSlop, longPressTimeoutMs);
 
         root = new FrameLayout(this);
+        root.setMotionEventSplittingEnabled(true);
         root.setBackgroundColor(Color.BLACK);
         root.setOnTouchListener((v, ev) -> {
             if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && winId > 0 && popups.hasPopups()
@@ -145,10 +146,12 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
 
         viewport.syncViewportLayout(false);
         ime.attachManualImeButton(root);
+        input.attachModifierRail(root);
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
             viewport.onRootLayoutChanged(v, l, t, r, b);
             ime.clampKbdButton(false);
             hud.updateInsets();
+            input.clampModifierRail();
         });
         ime.syncHwX11Ime(getResources().getConfiguration());
         ime.syncManualImeButton();
@@ -416,10 +419,10 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             return;
         }
         if (DesktopLogic.BACK_MODE_NAV_BACK.equals(mode)) {
-            input.sendSyntheticKey(WaylandInputController.EVDEV_BACK);
+            input.sendIsolatedChord(WaylandInputController.EVDEV_BACK, 0);
             return;
         }
-        input.sendSyntheticKey(WaylandInputController.EVDEV_ESC);
+        input.sendIsolatedChord(WaylandInputController.EVDEV_ESC, 0);
     }
 
     private void setDropHighlight(boolean visible) {

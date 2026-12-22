@@ -625,6 +625,12 @@ public final class MainActivity extends Activity {
             I18n.t(S.main_set_back_mode_sub),
             valueChevron(Distro.backModeLabel(Distro.getBackMode(this))),
             v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_BACK_MODE))));
+        appCard.addView(UiKit.hairline(this, p, 18));
+        boolean inputOn = Distro.isModRailEnabled(this) || Distro.isThreeFingerMmbEnabled(this);
+        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_input_controls),
+            I18n.t(S.main_set_input_controls_sub),
+            valueChevron(I18n.t(inputOn ? S.common_enabled : S.common_disabled)),
+            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_INPUT_CONTROLS))));
         col.addView(appCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 2. Instance Defaults */

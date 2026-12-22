@@ -97,6 +97,7 @@ test: lkernel
 			app/java/today/honkai/oronix/SshKeyLogic.java \
 			app/java/today/honkai/oronix/BuiltinTemplates.java app/java/today/honkai/oronix/TemplateLogic.java \
 			app/java/today/honkai/oronix/WaylandInputLogic.java \
+			app/java/today/honkai/oronix/ModifierRailLogic.java \
 			app/test/I18nTest.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
 			app/test/DndLogicTest.java \
@@ -104,7 +105,8 @@ test: lkernel
 			app/test/MirrorLogicTest.java app/test/TurnipLogicTest.java app/test/NixStoreLogicTest.java \
 			app/test/ReliabilityLogicTest.java \
 			app/test/SshKeyLogicTest.java app/test/TemplateLogicTest.java \
-			app/test/WaylandInputLogicTest.java && \
+			app/test/WaylandInputLogicTest.java \
+			app/test/ModifierRailLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
@@ -116,7 +118,8 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ReliabilityLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.SshKeyLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TemplateLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.WaylandInputLogicTest; \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.WaylandInputLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ModifierRailLogicTest; \
 	fi
 
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) app/jni/hwstub.c app/jni/zinkkopper.c

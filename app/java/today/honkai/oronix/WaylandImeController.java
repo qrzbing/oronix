@@ -547,7 +547,7 @@ final class WaylandImeController {
         kbdBtn.setTranslationY(ty);
         int l = Math.round(kbdBtn.getLeft() + tx);
         int t = Math.round(kbdBtn.getTop() + ty);
-        act.viewport.updateGestureExclusionRects(new Rect(l, t, l + bw, t + bh));
+        act.viewport.setKbdGestureExclusionRect(new Rect(l, t, l + bw, t + bh));
     }
 
     private static boolean isHardKeyboardActive(Configuration cfg) {
@@ -591,7 +591,7 @@ final class WaylandImeController {
             && (autoDisabled || (!imeEnabled && (imeManual || !WaylandServer.hasTextInput(act.winId))));
         kbdBtn.setVisibility(show ? View.VISIBLE : View.GONE);
         if (!show) {
-            act.viewport.updateGestureExclusionRects(null);
+            act.viewport.setKbdGestureExclusionRect(null);
             return;
         }
         boolean active = imeEnabled ? (imeWasVisible || imeWantShow) : imeManual;
