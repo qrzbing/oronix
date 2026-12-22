@@ -7,6 +7,14 @@ int32_t to_fixed(jfloat px, int32_t scale120) {
     return (int32_t)((double)px * 120.0 / s * 256.0);
 }
 
+int32_t to_fixed_raw(double v) {
+    if (!(v == v)) return 0;
+    double f = v * 256.0;
+    if (f >= (double)INT32_MAX - 0.5) return INT32_MAX;
+    if (f <= (double)INT32_MIN + 0.5) return INT32_MIN;
+    return (int32_t)(f >= 0.0 ? f + 0.5 : f - 0.5);
+}
+
 static int32_t to_fixed_delta(double vpx, int32_t scale120) {
     if (!(vpx == vpx)) return 0;
     double s = scale120 > 0 ? (double)scale120 : 120.0;
@@ -14,17 +22,6 @@ static int32_t to_fixed_delta(double vpx, int32_t scale120) {
     if (f > 2147483647.0) return INT32_MAX;
     if (f < -2147483647.0) return -INT32_MAX;
     return (int32_t)(f >= 0.0 ? f + 0.5 : f - 0.5);
-}
-
-static void send_ptr_button(struct wl_client *c, uint32_t timeMs, uint32_t btn, uint32_t state) {
-    uint32_t ser = next_serial();
-    for (uint32_t i = 1; i < c->objs_hi; i++) {
-        if (c->objs[i].type != OBJ_POINTER) continue;
-        struct msg_buf m = {.n = 0};
-        mb_u32(&m, ser); mb_u32(&m, timeMs);
-        mb_u32(&m, btn); mb_u32(&m, state);
-        wl_send_raw(c, i, 3, m.b, m.n, -1); /* wl_pointer.button */
-    }
 }
 
 static void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
@@ -58,10 +55,12 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
 
     if (kind == 5 || kind == 6) {
         /* Captured-mode button down/up without moving or warping the pointer position. */
+        if (kind == 6 && !c->focused_ptr_surf) return;
         if (!c->focused_ptr_surf) ensure_pointer_enter(c, win->surf_id, 0, 0);
-        send_ptr_button(c, timeMs, (uint32_t)arg, kind == 5 ? 1U : 0U);
-        send_pointer_frame(c);
-        flush_or_wake(c);
+        if (send_ptr_button(c, timeMs, (uint32_t)arg, kind == 5 ? 1U : 0U)) {
+            send_pointer_frame(c);
+            flush_or_wake(c);
+        }
         return;
     }
 
@@ -85,8 +84,7 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             c->ptr_view_y = y;
             c->ptr_view_win_id = win->win_id;
             c->ptr_view_popup_id = popupId;
-        } else {
-            send_ptr_button(c, timeMs, (uint32_t)arg, kind == 1 ? 1U : 0U);
+        } else if (send_ptr_button(c, timeMs, (uint32_t)arg, kind == 1 ? 1U : 0U)) {
             send_pointer_frame(c);
         }
         flush_or_wake(c);
@@ -108,6 +106,10 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
         }
     }
     if (kind == 4) {
+        if (popupId == 0 || (win->has_saved_ptr && win->saved_ptr_surf && surf_in_root(c, win->saved_ptr_surf, root_sid))) {
+            win->has_saved_ptr = 0;
+            win->saved_ptr_surf = 0;
+        }
         if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, root_sid)) {
             send_pointer_leave(c, c->focused_ptr_surf);
             c->focused_ptr_surf = 0;
@@ -164,6 +166,7 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             ptr_constraint_clamp_pos(c, conf, &fx, &fy);
         } else {
             if (kind == 1) {
+                win->ptr_constr_inhibited = 0;
                 dismiss_win_grabbed_popups(wi, hit_pi);
                 raise_popup_if_occluded(hit_pi);
             }
@@ -230,9 +233,10 @@ Java_today_honkai_oronix_WaylandServer_nativePointerRelative(JNIEnv *env, jclass
         if (c->in_use && !c->dead) {
             c->ptr_view_valid = 0;
             if (c->focused_ptr_surf) {
-                int32_t eff_s120 = win_eff_scale120(c, win);
-                int32_t dfx = to_fixed_delta(win_d2v_x(win, dx), eff_s120);
-                int32_t dfy = to_fixed_delta(win_d2v_y(win, dy), eff_s120);
+                /* Raw logical relative counts (1:1 for captured mouse, mm-normalized for captured touchpad):
+                 * never attenuate by virtual-resolution ratio or HiDPI fractional scale. */
+                int32_t dfx = to_fixed_raw((double)dx);
+                int32_t dfy = to_fixed_raw((double)dy);
                 if (dfx != 0 || dfy != 0) {
                     uint64_t tus = timeUs > 0 ? (uint64_t)timeUs : now_us();
                     send_relative_motion(c, tus, dfx, dfy, dfx, dfy);
@@ -257,6 +261,119 @@ Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(JNIEnv *env, jclass c
         if (c->in_use && !c->dead) {
             ptr_constraints_unlock_win(c, wi, 1, 1);
             flush_or_wake(c);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    jboolean has = JNI_FALSE;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use && (win->ptr_locked || win->ptr_constrained)) {
+        has = JNI_TRUE;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return has;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeHasPointerGestures(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    jboolean has = JNI_FALSE;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        has = client_has_pointer_gestures(&g_clients[win->client_idx]) ? JNI_TRUE : JNI_FALSE;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return has;
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativePointerGesture(
+    JNIEnv *env, jclass cls, jint winId, jint popupId, jint kind, jint phase,
+    jint timeMs, jint fingers, jfloat x, jfloat y, jfloat dx, jfloat dy,
+    jfloat scale, jfloat rotation) {
+    (void)cls;
+    /* kind: 1=swipe, 2=pinch, 3=hold; phase: 0=begin, 1=update, 2=end, 3=cancel */
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        int wi = (int)(win - g_wins);
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
+            if (phase == 0) {
+                if (ptr_active_lock_for_win(c, wi) == NULL &&
+                    (kind == PTR_GESTURE_SWIPE || kind == PTR_GESTURE_PINCH || kind == PTR_GESTURE_HOLD)) {
+                    uint32_t target = 0;
+                    int ok = 1;
+                    if (x >= 0.0f && y >= 0.0f) {
+                        uint32_t root_sid = win->surf_id;
+                        float rx = x, ry = y;
+                        if (popupId > 0) {
+                            struct wl_popup *p = find_popup(popupId);
+                            if (!p || p->win_idx != wi || !p->mapped || p->done_sent) {
+                                ok = 0;
+                            } else {
+                                root_sid = p->surf_id;
+                            }
+                        } else {
+                            int pi = find_popup_at(wi, x, y);
+                            if (pi >= 0) {
+                                root_sid = g_popups[pi].surf_id;
+                                rx = x - (float)g_popups[pi].phys_x;
+                                ry = y - (float)g_popups[pi].phys_y;
+                            }
+                        }
+                        if (ok) {
+                            int32_t eff_s120 = win_eff_scale120(c, win);
+                            struct wl_ptr_constraint *conf = ptr_active_confine_for_win(c, wi);
+                            int32_t fx, fy;
+                            if (conf) {
+                                target = conf->surf_id;
+                                surf_local_fixed(c, win, popupId, target, x, y, eff_s120, &fx, &fy);
+                                ptr_constraint_clamp_pos(c, conf, &fx, &fy);
+                            } else {
+                                float vx = win_d2v_x(win, rx), vy = win_d2v_y(win, ry);
+                                float ox = 0.0f, oy = 0.0f;
+                                target = hit_test_root(c, root_sid, eff_s120, vx, vy, &ox, &oy);
+                                fx = to_fixed(vx - ox, eff_s120);
+                                fy = to_fixed(vy - oy, eff_s120);
+                            }
+                            if (c->focused_ptr_surf != target) {
+                                ensure_pointer_enter(c, target, fx, fy);
+                                send_pointer_frame(c);
+                            }
+                        }
+                    } else if (c->focused_ptr_surf) {
+                        target = c->focused_ptr_surf;
+                    } else {
+                        target = win->surf_id;
+                        ensure_pointer_enter(c, target, 0, 0);
+                        send_pointer_frame(c);
+                    }
+                    if (ok && target) {
+                        uint32_t nf = fingers > 0 ? (uint32_t)fingers : 1U;
+                        ptr_gesture_begin(c, (uint8_t)kind, target, (uint32_t)timeMs, nf);
+                        flush_or_wake(c);
+                    }
+                }
+            } else if (phase == 1) {
+                int32_t eff_s120 = win_eff_scale120(c, win);
+                int32_t dfx = to_fixed_delta(win_d2v_x(win, dx), eff_s120);
+                int32_t dfy = to_fixed_delta(win_d2v_y(win, dy), eff_s120);
+                int32_t fscale = to_fixed_raw((double)scale);
+                int32_t frot = to_fixed_raw((double)rotation);
+                ptr_gesture_update(c, (uint8_t)kind, (uint32_t)timeMs, dfx, dfy, fscale, frot);
+                flush_or_wake(c);
+            } else if (phase == 2 || phase == 3) {
+                ptr_gesture_end(c, (uint8_t)kind, (uint32_t)timeMs, phase == 3 ? 1 : 0);
+                flush_or_wake(c);
+            }
         }
     }
     pthread_mutex_unlock(&g_lock);
@@ -621,9 +738,11 @@ Java_today_honkai_oronix_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint w
         if (c->in_use && !c->dead) {
             focus_win_keyboard(win);
             uint32_t ser = next_serial();
-            if (c->mods_depressed != (uint32_t)modsDepressed || c->mods_locked != (uint32_t)modsLocked) {
-                c->mods_depressed = (uint32_t)modsDepressed;
-                c->mods_locked = (uint32_t)modsLocked;
+            uint32_t new_dep = (uint32_t)modsDepressed;
+            uint32_t new_lock = modsLocked < 0 ? c->mods_locked : (uint32_t)modsLocked;
+            if (c->mods_depressed != new_dep || c->mods_locked != new_lock) {
+                c->mods_depressed = new_dep;
+                c->mods_locked = new_lock;
                 for (uint32_t i = 1; i < c->objs_hi; i++) {
                     if (c->objs[i].type != OBJ_KEYBOARD) continue;
                     struct msg_buf mm = {.n = 0};
@@ -633,12 +752,35 @@ Java_today_honkai_oronix_WaylandServer_nativeKey(JNIEnv *env, jclass cls, jint w
                 }
             }
             if (evdevKey > 0) {
-                for (uint32_t i = 1; i < c->objs_hi; i++) {
-                    if (c->objs[i].type != OBJ_KEYBOARD) continue;
-                    struct msg_buf km = {.n = 0};
-                    mb_u32(&km, ser); mb_u32(&km, (uint32_t)timeMs);
-                    mb_u32(&km, (uint32_t)evdevKey); mb_u32(&km, state ? 1U : 0U);
-                    wl_send_raw(c, i, 3, km.b, km.n, -1);
+                int emit_key = 1;
+                uint32_t key = (uint32_t)evdevKey;
+                if (state) {
+                    int found = 0;
+                    for (int i = 0; i < c->nkeys_down; i++) {
+                        if (c->keys_down[i] == key) { found = 1; break; }
+                    }
+                    if (!found && c->nkeys_down < (int)(sizeof(c->keys_down) / sizeof(c->keys_down[0]))) {
+                        c->keys_down[c->nkeys_down++] = key;
+                    }
+                } else {
+                    int idx = -1;
+                    for (int i = 0; i < c->nkeys_down; i++) {
+                        if (c->keys_down[i] == key) { idx = i; break; }
+                    }
+                    if (idx < 0) {
+                        emit_key = 0; /* Drop orphaned UP (e.g. key held across focus loss) */
+                    } else {
+                        c->keys_down[idx] = c->keys_down[--c->nkeys_down];
+                    }
+                }
+                if (emit_key) {
+                    for (uint32_t i = 1; i < c->objs_hi; i++) {
+                        if (c->objs[i].type != OBJ_KEYBOARD) continue;
+                        struct msg_buf km = {.n = 0};
+                        mb_u32(&km, ser); mb_u32(&km, (uint32_t)timeMs);
+                        mb_u32(&km, key); mb_u32(&km, state ? 1U : 0U);
+                        wl_send_raw(c, i, 3, km.b, km.n, -1);
+                    }
                 }
             }
             flush_or_wake(c);

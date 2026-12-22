@@ -304,7 +304,18 @@ Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(JNIEnv *env, jclass c
         /* Keep ungrabbed popups (e.g. xwayland-satellite dialogs): popup_done triggers XUnmapWindow,
          * which can leave a Qt modal dialog invisibly stuck in QDialog::exec() across backgrounding. */
         dismiss_win_grabbed_popups_collect(wi, -1, &det);
-        if (c->in_use) ptr_constraints_deactivate_root(c, win->surf_id, !c->dead);
+        win->has_saved_ptr = 0;
+        win->saved_ptr_surf = 0;
+        if (c->in_use) {
+            cancel_win_touches(c, win);
+            ptr_gesture_cancel_for_root(c, win->surf_id, now_ms());
+            ptr_constraints_deactivate_root(c, win->surf_id, !c->dead);
+            if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, win->surf_id)) {
+                if (!c->dead) send_pointer_leave(c, c->focused_ptr_surf);
+                else release_client_ptr_buttons(c, now_ms());
+                c->focused_ptr_surf = 0;
+            }
+        }
         win_mailbox_discard(c, win, c->in_use && !c->dead);
         if (c->in_use) collect_detach_sub_tree(c, surf_get(c, win->surf_id), &det, 0);
         if (win->gpu) gw_list_push_cancel(&det, win->gpu);
@@ -450,18 +461,46 @@ Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *env, jclass cls, j
     if (win && win->in_use) {
         int wi = (int)(win - g_wins);
         int f = focused ? 1 : 0;
+        if (!f) win->ptr_constr_inhibited = 0;
         if (win->focused != f) {
             win->focused = f;
             struct wl_client *c = &g_clients[win->client_idx];
             if (c->in_use && !c->dead) {
                 if (f) {
                     focus_win_keyboard(win);
+                    if (!c->focused_ptr_surf && win->has_saved_ptr &&
+                        win->saved_ptr_surf && surf_get(c, win->saved_ptr_surf) &&
+                        surf_in_root(c, win->saved_ptr_surf, win->surf_id)) {
+                        uint32_t sid = win->saved_ptr_surf;
+                        int32_t fx = win->saved_ptr_fx;
+                        int32_t fy = win->saved_ptr_fy;
+                        win->has_saved_ptr = 0;
+                        win->saved_ptr_surf = 0;
+                        ensure_pointer_enter(c, sid, fx, fy);
+                        send_pointer_frame(c);
+                    } else {
+                        win->has_saved_ptr = 0;
+                        win->saved_ptr_surf = 0;
+                    }
                     if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, win->surf_id)) {
                         ptr_constraints_maybe_activate_for_surf(c, c->focused_ptr_surf);
                     }
                 } else {
                     dismiss_win_grabbed_popups_collect(wi, -1, &det);
+                    cancel_win_touches(c, win);
+                    ptr_gesture_cancel_for_root(c, win->surf_id, now_ms());
                     ptr_constraints_deactivate_root(c, win->surf_id, 1);
+                    if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, win->surf_id)) {
+                        win->saved_ptr_surf = c->focused_ptr_surf;
+                        win->saved_ptr_fx = c->ptr_pos_valid ? c->ptr_fx : 0;
+                        win->saved_ptr_fy = c->ptr_pos_valid ? c->ptr_fy : 0;
+                        win->has_saved_ptr = 1;
+                        send_pointer_leave(c, c->focused_ptr_surf);
+                        c->focused_ptr_surf = 0;
+                    } else if (c->focused_ptr_surf && find_win_idx_for_surf(c, c->focused_ptr_surf) == wi) {
+                        send_pointer_leave(c, c->focused_ptr_surf);
+                        c->focused_ptr_surf = 0;
+                    }
                     if (c->focused_kb_surf == win->surf_id) {
                         send_keyboard_leave(c, win->surf_id);
                         c->focused_kb_surf = 0;

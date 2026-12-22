@@ -943,6 +943,26 @@ public final class DesktopLogicTest {
         check("/lib/ld-musl-aarch64.so.1".equals(DesktopLogic.resolveVirtualPath("/usr/bin/ldd", guestLinks::get)),
             "resolves relative Stage-0 /usr/bin/ldd -> musl loader");
 
+        /* 27. Captured touchpad delta normalization */
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(24.0f, 2400.0f, 100.0f) - 0.5f) < 1e-5f,
+            "touchpadCaptureScale prefers positive resolution (12/res)");
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(12.0f, 0.0f, 100.0f) - 1.0f) < 1e-5f,
+            "touchpadCaptureScale 12 units/mm yields 1.0x");
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(0.0f, 2400.0f, DesktopLogic.TOUCHPAD_DEFAULT_WIDTH_MM) - 0.5f) < 1e-5f,
+            "touchpadCaptureScale falls back to range/defaultMm for X (100mm)");
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(0.0f, 1300.0f, DesktopLogic.TOUCHPAD_DEFAULT_HEIGHT_MM) - 0.6f) < 1e-5f,
+            "touchpadCaptureScale falls back to range/defaultMm for Y (65mm)");
+        check(DesktopLogic.touchpadCaptureScale(0.0f, 0.0f, 100.0f) == 1.0f,
+            "touchpadCaptureScale defaults to 1.0f when res and range absent");
+        check(DesktopLogic.touchpadCaptureScale(-5.0f, -10.0f, 100.0f) == 1.0f,
+            "touchpadCaptureScale defaults to 1.0f on negative values");
+        check(Math.abs(DesktopLogic.touchpadCaptureScale(Float.NaN, 1200.0f, 100.0f) - 1.0f) < 1e-5f,
+            "touchpadCaptureScale ignores NaN res and uses range");
+        check(DesktopLogic.touchpadCaptureScale(Float.POSITIVE_INFINITY, Float.NaN, 100.0f) == 1.0f,
+            "touchpadCaptureScale ignores non-finite values");
+        check(DesktopLogic.touchpadCaptureScale(0.0f, 1200.0f, 0.0f) == 1.0f,
+            "touchpadCaptureScale guards zero defaultMm");
+
         System.out.println("DesktopLogicTest: ALL PASSED");
     }
 
