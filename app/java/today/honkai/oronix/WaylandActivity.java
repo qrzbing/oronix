@@ -6,10 +6,7 @@ import android.content.ClipDescription;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,7 +32,7 @@ import android.window.OnBackInvokedDispatcher;
  * Finger input emits native wl_touch, mouse/trackpad emits wl_pointer, and stylus input
  * emits native zwp_tablet_v2 (falling back to wl_pointer when the client does not bind it).
  */
-public final class WaylandActivity extends Activity implements SurfaceHolder.Callback {
+public final class WaylandActivity extends Activity implements SurfaceHolder.Callback, WaylandWindowHost {
     static final String EXTRA_WIN_ID = "win_id";
     private static final long DOUBLE_BACK_EXIT_MS = 2000L;
 
@@ -71,53 +68,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     private FallbackCursorView fallbackCursorOverlay;
     private final float[] fallbackCursorXY = new float[2];
     int winId = -1;
-
-    private final class FallbackCursorView extends View {
-        private final Path arrow = new Path();
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private float cursorX = -1f, cursorY = -1f;
-
-        FallbackCursorView(Context ctx) {
-            super(ctx);
-            setClickable(false);
-            setFocusable(false);
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            float d = Math.max(1f, ctx.getResources().getDisplayMetrics().density);
-            arrow.moveTo(0f, 0f);
-            arrow.lineTo(0f, 17f * d);
-            arrow.lineTo(4.2f * d, 13.0f * d);
-            arrow.lineTo(7.2f * d, 19.2f * d);
-            arrow.lineTo(9.8f * d, 18.0f * d);
-            arrow.lineTo(6.8f * d, 11.8f * d);
-            arrow.lineTo(12.2f * d, 11.8f * d);
-            arrow.close();
-            fill.setStyle(Paint.Style.FILL);
-            fill.setColor(Color.WHITE);
-            stroke.setStyle(Paint.Style.STROKE);
-            stroke.setColor(Color.BLACK);
-            stroke.setStrokeWidth(Math.max(1.5f, 1.4f * d));
-            stroke.setStrokeJoin(Paint.Join.MITER);
-            stroke.setStrokeCap(Paint.Cap.ROUND);
-        }
-
-        void update(float x, float y) {
-            cursorX = x;
-            cursorY = y;
-            if (getVisibility() != View.VISIBLE) setVisibility(View.VISIBLE);
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            if (sv == null || cursorX < 0f || cursorY < 0f) return;
-            canvas.save();
-            canvas.translate(sv.getLeft() - getLeft() + cursorX, sv.getTop() - getTop() + cursorY);
-            canvas.drawPath(arrow, fill);
-            canvas.drawPath(arrow, stroke);
-            canvas.restore();
-        }
-    }
+    private boolean detachedForProjection = false;
     private boolean dragActive = false;
     private boolean dragEnteredSent = false;
     private boolean dragDropDispatched = false;
@@ -355,7 +306,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
             return;
         }
         if (fallbackCursorOverlay == null) {
-            fallbackCursorOverlay = new FallbackCursorView(this);
+            fallbackCursorOverlay = new FallbackCursorView(this, sv);
             int idx = dropOverlay != null ? root.indexOfChild(dropOverlay) + 1 : root.getChildCount();
             root.addView(fallbackCursorOverlay, idx, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -378,6 +329,31 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         handoffPending = false;
         closedByServer = true;
         finishAndRemoveTask();
+    }
+
+    /**
+     * Cleanly hands off this window to external Presentation projection without closing
+     * the Linux client or allowing stale Display-0 pause/surfaceDestroyed callbacks to
+     * clobber external focus, soft cursor, or ANativeWindow ownership.
+     */
+    void detachForExternalProjection() {
+        if (detachedForProjection) return;
+        detachedForProjection = true;
+        int oldId = winId;
+        handoffPending = false;
+        closedByServer = true;
+        viewport.cancelPendingReattach();
+        if (vsyncScheduled) {
+            Choreographer.getInstance().removeFrameCallback(frameCb);
+            vsyncScheduled = false;
+        }
+        winId = -1;
+        if (oldId > 0) {
+            WaylandServer.unregisterActivity(oldId, this);
+        }
+        if (!isFinishing() && !isDestroyed()) {
+            finishAndRemoveTask();
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -418,8 +394,24 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     public void surfaceDestroyed(SurfaceHolder holder) {
         viewport.cancelPendingReattach();
         input.onSurfaceDestroyed();
-        if (winId > 0) WaylandServer.detachSurface(winId);
+        if (winId > 0 && !detachedForProjection) {
+            WaylandServer.detachSurfaceIfMatch(winId, holder != null ? holder.getSurface() : null);
+        }
     }
+
+    @Override public boolean isHostAlive() { return !detachedForProjection && !isFinishing() && !isDestroyed() && winId > 0; }
+    @Override public boolean isExternalHost() { return false; }
+    @Override public void onHostTitleChanged(int id, String title) { if (id == winId) updateTitle(title); }
+    @Override public void onHostClientSizeChanged(int id, int w, int h) { if (id == winId) onClientSizeChanged(w, h); }
+    @Override public void onHostRequestVsync(int id) { if (id == winId) scheduleVsync(); }
+    @Override public void onHostPopupOpen(int id, int popupId, int x, int y, int w, int h) { if (id == winId) openPopup(popupId, x, y, w, h); }
+    @Override public void onHostPopupUpdate(int id, int popupId, int x, int y, int w, int h) { if (id == winId) updatePopup(popupId, x, y, w, h); }
+    @Override public void onHostPopupRaise(int id, int popupId) { if (id == winId) raisePopup(popupId); }
+    @Override public void onHostPopupClose(int id, int popupId) { if (id == winId) closePopup(popupId); }
+    @Override public void onHostImeState(int id, int state, int hint, int purpose, boolean suppressAuto) { if (id == winId) onImeState(state, hint, purpose, suppressAuto); }
+    @Override public void onHostImeSurrounding(int id, byte[] utf8, int cursorByte, int anchorByte, int cause) { if (id == winId) onImeSurrounding(utf8, cursorByte, anchorByte, cause); }
+    @Override public void onHostImeCursor(int id, int x, int y, int w, int h) { if (id == winId) onImeCursor(x, y, w, h); }
+    @Override public void onHostPointerLockChanged(int id, boolean locked) { if (id == winId) onPointerLockChanged(locked); }
 
     void onImeState(int state, int hint, int purpose, boolean suppressAuto) {
         ime.onImeState(state, hint, purpose, suppressAuto);

@@ -321,6 +321,38 @@ final class Distro {
         prefs(ctx).edit().putBoolean(KEY_THREE_FINGER_MMB, v).apply();
     }
 
+    /* EXTERNAL DISPLAY */
+    static final String EXT_RES_AUTO = ExternalDisplayLogic.MODE_AUTO;
+    static final String EXT_RES_NATIVE_1X = ExternalDisplayLogic.MODE_NATIVE_1X;
+    static final String EXT_RES_NATIVE_2X = ExternalDisplayLogic.MODE_NATIVE_2X;
+    static final String EXT_RES_1080P_FIT = ExternalDisplayLogic.MODE_1080P_FIT;
+    static final String EXT_RES_720P_FIT = ExternalDisplayLogic.MODE_720P_FIT;
+    static final String KEY_EXT_AUTO_PROJECT = "ext_display_auto_project";
+    static final String KEY_EXT_RESOLUTION = "ext_display_resolution";
+    static final String KEY_EXT_OLED_DIM = "ext_display_oled_dim";
+
+    static boolean isExtAutoProjectEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_EXT_AUTO_PROJECT, false);
+    }
+    static void setExtAutoProjectEnabled(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_EXT_AUTO_PROJECT, v).apply();
+    }
+    static String normalizeExtResolution(String raw) {
+        return ExternalDisplayLogic.normalizeResMode(raw);
+    }
+    static String getExtResolution(Context ctx) {
+        return normalizeExtResolution(prefs(ctx).getString(KEY_EXT_RESOLUTION, EXT_RES_AUTO));
+    }
+    static void setExtResolution(Context ctx, String mode) {
+        prefs(ctx).edit().putString(KEY_EXT_RESOLUTION, normalizeExtResolution(mode)).apply();
+    }
+    static boolean isExtOledDimEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_EXT_OLED_DIM, false);
+    }
+    static void setExtOledDimEnabled(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_EXT_OLED_DIM, v).apply();
+    }
+
     static boolean hasAllFilesAccess(Context ctx) {
         if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
         return ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED

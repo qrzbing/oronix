@@ -260,6 +260,8 @@ final class WaylandWindowRegistry {
         }
     }
 
+    static void onServerStarted() {}
+
     static void clearAllOnStop() {
         POPUP_WIN.clear();
         for (int i = 0; i < WINDOWS.size(); i++) {

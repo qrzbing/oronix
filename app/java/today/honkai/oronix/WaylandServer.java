@@ -3,6 +3,7 @@ package today.honkai.oronix;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
@@ -22,6 +23,8 @@ final class WaylandServer {
     static final int MODAL_LEGACY_UNKNOWN = 0;
     static final int MODAL_EXPLICIT_FALSE = 1;
     static final int MODAL_EXPLICIT_TRUE = 2;
+    static final int WIN_FLAG_UNMAXIMIZED = 1;
+    static final int WIN_FLAG_EXTERNAL_VSYNC = 2;
 
     interface WindowListener {
         void onWindowOpened(int winId, String title, String appId, String instanceId);
@@ -43,6 +46,7 @@ final class WaylandServer {
         final int clientSid;
         final boolean isX11;
         final boolean hasActivity;
+        final boolean projected;
         final boolean pendingBal;
         final boolean closeRequested;
         final long lastActiveSeq;
@@ -55,6 +59,16 @@ final class WaylandServer {
                        int parentWinId, int modalMode, int clientPid, int clientPgid, int clientSid,
                        boolean isX11, boolean hasActivity, boolean pendingBal, boolean closeRequested,
                        long lastActiveSeq, Bitmap icon, String windowSize, int clientW, int clientH) {
+            this(winId, title, appId, appKey, instanceId, parentWinId, modalMode, clientPid,
+                clientPgid, clientSid, isX11, hasActivity, false, pendingBal, closeRequested,
+                lastActiveSeq, icon, windowSize, clientW, clientH);
+        }
+
+        WindowSnapshot(int winId, String title, String appId, String appKey, String instanceId,
+                       int parentWinId, int modalMode, int clientPid, int clientPgid, int clientSid,
+                       boolean isX11, boolean hasActivity, boolean projected, boolean pendingBal,
+                       boolean closeRequested, long lastActiveSeq, Bitmap icon, String windowSize,
+                       int clientW, int clientH) {
             this.winId = winId;
             this.title = title != null ? title : "";
             this.appId = appId != null ? appId : "";
@@ -67,6 +81,7 @@ final class WaylandServer {
             this.clientSid = clientSid;
             this.isX11 = isX11;
             this.hasActivity = hasActivity;
+            this.projected = projected;
             this.pendingBal = pendingBal;
             this.closeRequested = closeRequested;
             this.lastActiveSeq = lastActiveSeq;
@@ -281,6 +296,7 @@ final class WaylandServer {
             if (wantHud) nativeSetHudEnabled(true);
             WaylandClipboardBridge.onServerStarted(appCtx);
             WaylandClipboardBridge.registerListener();
+            WaylandWindowRegistry.onServerStarted();
         }
         return started;
     }
@@ -370,6 +386,48 @@ final class WaylandServer {
     }
 
     static void detachSurface(int winId) { nativeDetachSurface(winId); }
+
+    static boolean detachSurfaceIfMatch(int winId, Surface expectedSurface) {
+        return started && winId > 0 && expectedSurface != null && nativeDetachSurfaceIfMatch(winId, expectedSurface);
+    }
+
+    static void updateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz) {
+        if (started && w > 0 && h > 0) {
+            nativeUpdateDisplayInfo(w, h, mmW, mmH, scale120, refreshMhz);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    static void restoreDefaultDisplayInfo() {
+        Context ctx = appCtx;
+        if (!started || ctx == null) return;
+        Display d = null;
+        DisplayManager dm = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+        if (dm != null) d = dm.getDisplay(Display.DEFAULT_DISPLAY);
+        if (d == null) {
+            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) d = wm.getDefaultDisplay();
+        }
+        DisplayMetrics metrics = new DisplayMetrics();
+        int w = 1920, h = 1080;
+        DesktopLogic.DisplayRefreshChoice refreshChoice =
+            DesktopLogic.selectPreferredDisplayMode(null, null, DesktopLogic.DEFAULT_REFRESH_HZ);
+        if (d != null) {
+            d.getRealMetrics(metrics);
+            w = metrics.widthPixels;
+            h = metrics.heightPixels;
+            refreshChoice = queryDisplayRefresh(d);
+        }
+        if (metrics.density <= 0f) metrics = ctx.getResources().getDisplayMetrics();
+        int s120 = scale120FromDensity(metrics.density);
+        int refreshMhz = refreshChoice.refreshMhz();
+        int mmW = metrics.xdpi > 0f ? Math.round(w * 25.4f / metrics.xdpi) : Math.round(w * 25.4f / (metrics.density * 160f));
+        int mmH = metrics.ydpi > 0f ? Math.round(h * 25.4f / metrics.ydpi) : Math.round(h * 25.4f / (metrics.density * 160f));
+        dispScale120 = s120;
+        targetRefreshHz = refreshChoice.refreshHz;
+        nativeUpdateDisplayInfo(w, h, mmW, mmH, s120, refreshMhz);
+    }
+
     static void setFocus(int winId, boolean focused) { nativeSetFocus(winId, focused); }
     static void setWindowRefreshRate(int winId, float refreshHz) {
         if (started && winId > 0) nativeSetWindowRefreshRate(winId, refreshHz);
@@ -674,6 +732,8 @@ final class WaylandServer {
         int winId, Surface surface, int dispW, int dispH,
         int virtW, int virtH, int scale120, int flags);
     private static native void nativeDetachSurface(int winId);
+    private static native boolean nativeDetachSurfaceIfMatch(int winId, Surface expectedSurface);
+    private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native boolean nativeAttachPopupSurface(int popupId, Surface surface, int w, int h);
     private static native void nativeDetachPopupSurface(int popupId);
     private static native boolean nativeDismissPopups(int winId);
