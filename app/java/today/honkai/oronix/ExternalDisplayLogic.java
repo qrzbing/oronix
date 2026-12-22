@@ -43,6 +43,17 @@ final class ExternalDisplayLogic {
     static final String FILE_DIALOG_ANDROID_SAF  = "android_saf";
     static final String DEFAULT_FILE_DIALOG_MODE = FILE_DIALOG_LINUX_NATIVE;
 
+    static final int DOCK_ACT_SWITCH      = 1;
+    static final int DOCK_ACT_CLOSE       = 2;
+    static final int DOCK_ACT_MOVE_TOP    = 10;
+    static final int DOCK_ACT_MOVE_BOTTOM = 11;
+    static final int DOCK_ACT_MOVE_LEFT   = 12;
+    static final int DOCK_ACT_MOVE_RIGHT  = 13;
+
+    static final int DOCK_GROUP_WINDOW   = 0;
+    static final int DOCK_GROUP_DANGER   = 1;
+    static final int DOCK_GROUP_POSITION = 2;
+
     static final int MAX_VIRT_LONG_PX = 4096;
     static final int MIN_USABLE_DISPLAY_PX = 240;
     static final int MIN_PHYSICAL_MM = 100;
@@ -154,6 +165,46 @@ final class ExternalDisplayLogic {
         }
     }
 
+    static final class DockWindowInfo {
+        final int winId;
+        final String title;
+        final String appId;
+        final String appKey;
+        final int parentWinId;
+        final boolean isModal;
+        final boolean isActive;
+
+        DockWindowInfo(int winId, String title, String appId, String appKey,
+                       int parentWinId, boolean isModal, boolean isActive) {
+            this.winId = winId;
+            this.title = title != null ? title : "";
+            this.appId = appId != null ? appId : "";
+            this.appKey = appKey != null ? appKey : "";
+            this.parentWinId = Math.max(0, parentWinId);
+            this.isModal = isModal;
+            this.isActive = isActive;
+        }
+    }
+
+    static final class DockMenuAction {
+        final int id;
+        final int group;
+        final boolean checked;
+        final boolean enabled;
+        final boolean destructive;
+        final String payload;
+
+        DockMenuAction(int id, int group, boolean checked, boolean enabled,
+                       boolean destructive, String payload) {
+            this.id = id;
+            this.group = group;
+            this.checked = checked;
+            this.enabled = enabled;
+            this.destructive = destructive;
+            this.payload = payload != null ? payload : "";
+        }
+    }
+
     static String normalizeResMode(String raw) {
         if (raw == null) return DEFAULT_MODE;
         String s = raw.trim().toLowerCase(Locale.US);
@@ -193,6 +244,349 @@ final class ExternalDisplayLogic {
 
     static boolean shouldHidePortalFileChooser(boolean projecting, String mode) {
         return projecting && FILE_DIALOG_LINUX_NATIVE.equals(normalizeFileDialogMode(mode));
+    }
+
+    static boolean isVerticalDock(String pos) {
+        String norm = normalizeDockPos(pos);
+        return DOCK_POS_LEFT.equals(norm) || DOCK_POS_RIGHT.equals(norm);
+    }
+
+    static boolean shouldShowDock(int windowCount, String dockPos, boolean isLandscape, boolean imeVisible) {
+        if (windowCount <= 0) return false;
+        if (!imeVisible) return true;
+        if (isLandscape) return false;
+        return !DOCK_POS_BOTTOM.equals(normalizeDockPos(dockPos));
+    }
+
+    private static final String SEP_EM_DASH = " \u2014 ";
+    private static final String SEP_EN_DASH = " \u2013 ";
+    private static final String SEP_HYPHEN  = " - ";
+    private static final String SEP_COLON   = ": ";
+
+    private static final class TitleSplit {
+        final String left;
+        final String right;
+        final boolean colon;
+
+        TitleSplit(String left, String right, boolean colon) {
+            this.left = left;
+            this.right = right;
+            this.colon = colon;
+        }
+    }
+
+    private static TitleSplit splitLastSep(String s, String sep) {
+        int from = s.length();
+        while (from > 0) {
+            int idx = s.lastIndexOf(sep, from - 1);
+            if (idx < 0) return null;
+            String left = s.substring(0, idx).trim();
+            String right = s.substring(idx + sep.length()).trim();
+            if (!left.isEmpty() && !right.isEmpty()) {
+                return new TitleSplit(left, right, false);
+            }
+            from = idx;
+        }
+        return null;
+    }
+
+    private static TitleSplit splitFirstColon(String s) {
+        int from = 0;
+        while (from < s.length()) {
+            int idx = s.indexOf(SEP_COLON, from);
+            if (idx < 0) return null;
+            String left = s.substring(0, idx).trim();
+            String right = s.substring(idx + SEP_COLON.length()).trim();
+            if (!left.isEmpty() && !right.isEmpty()) {
+                return new TitleSplit(left, right, true);
+            }
+            from = idx + SEP_COLON.length();
+        }
+        return null;
+    }
+
+    private static TitleSplit splitDashOnly(String s) {
+        if (s == null || s.isEmpty()) return null;
+        TitleSplit sp = splitLastSep(s, SEP_EM_DASH);
+        if (sp != null) return sp;
+        sp = splitLastSep(s, SEP_EN_DASH);
+        if (sp != null) return sp;
+        return splitLastSep(s, SEP_HYPHEN);
+    }
+
+    private static TitleSplit splitTitle(String title) {
+        if (title == null) return null;
+        String s = title.trim();
+        if (s.isEmpty()) return null;
+        TitleSplit dash = splitDashOnly(s);
+        if (dash != null) return dash;
+        return splitFirstColon(s);
+    }
+
+    private static String normalizeAppToken(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (s.length() > 8 && s.endsWith(".desktop")) {
+            s = s.substring(0, s.length() - 8).trim();
+        }
+        return s;
+    }
+
+    private static String prettifyAppId(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        if (s.length() > 8 && s.regionMatches(true, s.length() - 8, ".desktop", 0, 8)) {
+            s = s.substring(0, s.length() - 8).trim();
+        }
+        if (s.isEmpty()) return "";
+        String[] parts = s.split("\\.");
+        String seg = "";
+        for (int i = parts.length - 1; i >= 0; i--) {
+            String p = parts[i].trim();
+            if (!p.isEmpty()) {
+                seg = p;
+                break;
+            }
+        }
+        if (seg.isEmpty()) return "";
+        int cp = seg.codePointAt(0);
+        int upper = Character.toUpperCase(cp);
+        if (upper != cp) {
+            return new String(Character.toChars(upper)) + seg.substring(Character.charCount(cp));
+        }
+        return seg;
+    }
+
+    private static boolean hasAlphaNum(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            if (Character.isLetterOrDigit(cp)) return true;
+            i += Character.charCount(cp);
+        }
+        return false;
+    }
+
+    private static String fallbackAppLabel(DockWindowInfo win) {
+        String pretty = prettifyAppId(win.appId);
+        if (!pretty.isEmpty()) return pretty;
+        pretty = prettifyAppId(win.appKey);
+        if (!pretty.isEmpty()) return pretty;
+        return "#" + win.winId;
+    }
+
+    private static String singleWindowLabel(DockWindowInfo win) {
+        if (win == null) return "";
+        String t = win.title.trim();
+        if (!t.isEmpty()) {
+            TitleSplit sp = splitTitle(t);
+            if (sp != null) {
+                return sp.colon ? sp.left : sp.right;
+            }
+            if ((t.equalsIgnoreCase(win.appId) || t.equalsIgnoreCase(win.appKey)) && t.indexOf('.') >= 0) {
+                String pretty = prettifyAppId(t);
+                if (!pretty.isEmpty()) return pretty;
+            }
+            return t;
+        }
+        return fallbackAppLabel(win);
+    }
+
+    static String dockMonogramSeed(DockWindowInfo win) {
+        if (win == null) return "L";
+        String t = win.title.trim();
+        if (!t.isEmpty()) {
+            TitleSplit sp = splitTitle(t);
+            if (sp != null) {
+                String appSide = sp.colon ? sp.left : sp.right;
+                if (hasAlphaNum(appSide)) return appSide;
+            }
+        }
+        String fromId = prettifyAppId(win.appId);
+        if (!fromId.isEmpty() && hasAlphaNum(fromId)) return fromId;
+        String fromKey = prettifyAppId(win.appKey);
+        if (!fromKey.isEmpty() && hasAlphaNum(fromKey)) return fromKey;
+        if (!t.isEmpty() && !t.startsWith("/") && !t.startsWith("~") && hasAlphaNum(t)) {
+            return t;
+        }
+        return win.winId > 0 ? ("#" + win.winId) : "L";
+    }
+
+    private static String resolveGroupKey(int idx, List<DockWindowInfo> windows,
+                                          Map<Integer, Integer> idToIndex,
+                                          String[] memo, Set<Integer> visiting) {
+        if (memo[idx] != null) return memo[idx];
+        DockWindowInfo w = windows.get(idx);
+        if (w == null) {
+            memo[idx] = "#null:" + idx;
+            return memo[idx];
+        }
+        String aid = normalizeAppToken(w.appId);
+        if (!aid.isEmpty()) {
+            memo[idx] = "a:" + aid;
+            return memo[idx];
+        }
+        String ak = normalizeAppToken(w.appKey);
+        if (!ak.isEmpty()) {
+            memo[idx] = "a:" + ak;
+            return memo[idx];
+        }
+        if (w.parentWinId > 0) {
+            Integer pIdx = idToIndex.get(w.parentWinId);
+            if (pIdx != null && pIdx != idx && visiting.add(idx)) {
+                try {
+                    String pk = resolveGroupKey(pIdx, windows, idToIndex, memo, visiting);
+                    if (pk != null && !pk.isEmpty()) {
+                        memo[idx] = pk;
+                        return pk;
+                    }
+                } finally {
+                    visiting.remove(idx);
+                }
+            }
+        }
+        TitleSplit sp = splitTitle(w.title);
+        if (sp != null) {
+            String token = (sp.colon ? sp.left : sp.right).toLowerCase(Locale.US);
+            memo[idx] = (sp.colon ? "c:" : "t:") + token;
+            return memo[idx];
+        }
+        memo[idx] = "#w:" + w.winId;
+        return memo[idx];
+    }
+
+    private static void stripSharedTrailingDashSuffix(List<Integer> subsetIndices, String[] labels) {
+        if (subsetIndices.size() < 2) return;
+        for (int iter = 0; iter < 4; iter++) {
+            String sharedRight = null;
+            String[] nextLefts = new String[subsetIndices.size()];
+            boolean allMatch = true;
+            for (int j = 0; j < subsetIndices.size(); j++) {
+                String cur = labels[subsetIndices.get(j)];
+                TitleSplit sp = splitDashOnly(cur);
+                if (sp == null) {
+                    allMatch = false;
+                    break;
+                }
+                if (sharedRight == null) {
+                    sharedRight = sp.right;
+                } else if (!sharedRight.equalsIgnoreCase(sp.right)) {
+                    allMatch = false;
+                    break;
+                }
+                nextLefts[j] = sp.left;
+            }
+            if (!allMatch || sharedRight == null) break;
+            for (int j = 0; j < subsetIndices.size(); j++) {
+                labels[subsetIndices.get(j)] = nextLefts[j];
+            }
+        }
+    }
+
+    static List<String> computeDockLabels(List<DockWindowInfo> windows) {
+        if (windows == null || windows.isEmpty()) return Collections.emptyList();
+        int n = windows.size();
+        Map<Integer, Integer> idToIndex = new HashMap<>(n * 2);
+        for (int i = 0; i < n; i++) {
+            DockWindowInfo w = windows.get(i);
+            if (w != null && w.winId > 0 && !idToIndex.containsKey(w.winId)) {
+                idToIndex.put(w.winId, i);
+            }
+        }
+
+        String[] groupKeys = new String[n];
+        Set<Integer> visiting = new HashSet<>();
+        Map<String, List<Integer>> groups = new HashMap<>();
+        for (int i = 0; i < n; i++) {
+            String gk = resolveGroupKey(i, windows, idToIndex, groupKeys, visiting);
+            groups.computeIfAbsent(gk, k -> new ArrayList<>()).add(i);
+        }
+
+        String[] out = new String[n];
+        for (List<Integer> grp : groups.values()) {
+            if (grp.size() == 1) {
+                int idx = grp.get(0);
+                out[idx] = singleWindowLabel(windows.get(idx));
+                continue;
+            }
+            List<Integer> nonModal = new ArrayList<>(grp.size());
+            for (int idx : grp) {
+                DockWindowInfo w = windows.get(idx);
+                if (w == null) {
+                    out[idx] = "";
+                    continue;
+                }
+                String t = w.title.trim();
+                if (t.isEmpty()) {
+                    out[idx] = fallbackAppLabel(w);
+                } else {
+                    TitleSplit sp = splitTitle(t);
+                    out[idx] = sp != null ? (sp.colon ? sp.right : sp.left) : t;
+                }
+                if (!w.isModal) nonModal.add(idx);
+            }
+            if (nonModal.size() >= 2) {
+                stripSharedTrailingDashSuffix(nonModal, out);
+            } else {
+                stripSharedTrailingDashSuffix(grp, out);
+            }
+
+            Map<String, Integer> seenCount = new HashMap<>();
+            Set<String> usedLabels = new HashSet<>();
+            for (int idx : grp) {
+                String base = out[idx] != null ? out[idx] : "";
+                int count = seenCount.getOrDefault(base, 0) + 1;
+                seenCount.put(base, count);
+                if (count == 1 && !usedLabels.contains(base)) {
+                    usedLabels.add(base);
+                    out[idx] = base;
+                } else {
+                    int suffix = Math.max(2, count);
+                    String cand = base + " #" + suffix;
+                    while (usedLabels.contains(cand)) {
+                        suffix++;
+                        cand = base + " #" + suffix;
+                    }
+                    usedLabels.add(cand);
+                    out[idx] = cand;
+                }
+            }
+        }
+
+        List<String> res = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            res.add(out[i] != null ? out[i] : "");
+        }
+        return res;
+    }
+
+    static List<DockMenuAction> buildDockWindowActions(DockWindowInfo win, String currentDockPos) {
+        String normPos = normalizeDockPos(currentDockPos);
+        boolean validWin = win != null && win.winId > 0;
+        boolean active = validWin && win.isActive;
+        List<DockMenuAction> out = new ArrayList<>(6);
+        out.add(new DockMenuAction(DOCK_ACT_SWITCH, DOCK_GROUP_WINDOW, active, validWin, false, ""));
+        out.add(new DockMenuAction(DOCK_ACT_CLOSE, DOCK_GROUP_DANGER, false, validWin, true, ""));
+        out.add(new DockMenuAction(DOCK_ACT_MOVE_BOTTOM, DOCK_GROUP_POSITION,
+            DOCK_POS_BOTTOM.equals(normPos), true, false, DOCK_POS_BOTTOM));
+        out.add(new DockMenuAction(DOCK_ACT_MOVE_TOP, DOCK_GROUP_POSITION,
+            DOCK_POS_TOP.equals(normPos), true, false, DOCK_POS_TOP));
+        out.add(new DockMenuAction(DOCK_ACT_MOVE_LEFT, DOCK_GROUP_POSITION,
+            DOCK_POS_LEFT.equals(normPos), true, false, DOCK_POS_LEFT));
+        out.add(new DockMenuAction(DOCK_ACT_MOVE_RIGHT, DOCK_GROUP_POSITION,
+            DOCK_POS_RIGHT.equals(normPos), true, false, DOCK_POS_RIGHT));
+        return Collections.unmodifiableList(out);
+    }
+
+    static String dockPositionForAction(int actionId) {
+        switch (actionId) {
+            case DOCK_ACT_MOVE_BOTTOM: return DOCK_POS_BOTTOM;
+            case DOCK_ACT_MOVE_TOP:    return DOCK_POS_TOP;
+            case DOCK_ACT_MOVE_LEFT:   return DOCK_POS_LEFT;
+            case DOCK_ACT_MOVE_RIGHT:  return DOCK_POS_RIGHT;
+            default:                   return null;
+        }
     }
 
     /**

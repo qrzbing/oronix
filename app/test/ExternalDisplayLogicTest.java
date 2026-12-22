@@ -376,6 +376,312 @@ public final class ExternalDisplayLogicTest {
         checkEq(ExternalDisplayLogic.cycleProjectedWindow(order, 99, true), 4, "unknown current reverse -> last");
     }
 
+    private static void testDockPositionAndVisibility() {
+        /* Normalization */
+        checkEq(ExternalDisplayLogic.normalizeDockPos(null), ExternalDisplayLogic.DOCK_POS_BOTTOM, "null dockPos -> bottom");
+        checkEq(ExternalDisplayLogic.normalizeDockPos(""), ExternalDisplayLogic.DOCK_POS_BOTTOM, "empty dockPos -> bottom");
+        checkEq(ExternalDisplayLogic.normalizeDockPos("  TOP "), ExternalDisplayLogic.DOCK_POS_TOP, "trim/lower top");
+        checkEq(ExternalDisplayLogic.normalizeDockPos("Left"), ExternalDisplayLogic.DOCK_POS_LEFT, "case left");
+        checkEq(ExternalDisplayLogic.normalizeDockPos("RIGHT"), ExternalDisplayLogic.DOCK_POS_RIGHT, "case right");
+        checkEq(ExternalDisplayLogic.normalizeDockPos("bottom"), ExternalDisplayLogic.DOCK_POS_BOTTOM, "bottom");
+        checkEq(ExternalDisplayLogic.normalizeDockPos("diagonal"), ExternalDisplayLogic.DOCK_POS_BOTTOM, "unknown -> bottom");
+
+        /* Vertical vs horizontal */
+        check(!ExternalDisplayLogic.isVerticalDock(ExternalDisplayLogic.DOCK_POS_BOTTOM), "bottom not vertical");
+        check(!ExternalDisplayLogic.isVerticalDock(ExternalDisplayLogic.DOCK_POS_TOP), "top not vertical");
+        check(!ExternalDisplayLogic.isVerticalDock(null), "null (bottom) not vertical");
+        check(ExternalDisplayLogic.isVerticalDock(ExternalDisplayLogic.DOCK_POS_LEFT), "left vertical");
+        check(ExternalDisplayLogic.isVerticalDock(ExternalDisplayLogic.DOCK_POS_RIGHT), "right vertical");
+        check(ExternalDisplayLogic.isVerticalDock("  LEFT "), "trimmed left vertical");
+
+        /* shouldShowDock: windowCount <= 0 always hidden across all 4 edges */
+        for (String pos : ExternalDisplayLogic.DOCK_POSITIONS) {
+            check(!ExternalDisplayLogic.shouldShowDock(0, pos, false, false), "0 wins portrait no-ime " + pos);
+            check(!ExternalDisplayLogic.shouldShowDock(-1, pos, true, false), "-1 wins landscape no-ime " + pos);
+            check(!ExternalDisplayLogic.shouldShowDock(0, pos, false, true), "0 wins portrait ime " + pos);
+            check(!ExternalDisplayLogic.shouldShowDock(0, pos, true, true), "0 wins landscape ime " + pos);
+        }
+
+        /* shouldShowDock: IME hidden -> shown on all 4 edges in both portrait & landscape */
+        for (String pos : ExternalDisplayLogic.DOCK_POSITIONS) {
+            check(ExternalDisplayLogic.shouldShowDock(1, pos, false, false), "portrait no-ime " + pos);
+            check(ExternalDisplayLogic.shouldShowDock(3, pos, true, false), "landscape no-ime " + pos);
+        }
+
+        /* shouldShowDock: landscape + IME -> hidden on ALL 4 edges */
+        for (String pos : ExternalDisplayLogic.DOCK_POSITIONS) {
+            check(!ExternalDisplayLogic.shouldShowDock(2, pos, true, true), "landscape + ime hides " + pos);
+        }
+
+        /* shouldShowDock: portrait + IME -> hides ONLY bottom (and invalid/null), keeps top/left/right */
+        check(!ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_BOTTOM, false, true),
+            "portrait + ime hides bottom");
+        check(!ExternalDisplayLogic.shouldShowDock(2, null, false, true),
+            "portrait + ime hides null (normalized bottom)");
+        check(ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_TOP, false, true),
+            "portrait + ime keeps top");
+        check(ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_LEFT, false, true),
+            "portrait + ime keeps left");
+        check(ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_RIGHT, false, true),
+            "portrait + ime keeps right");
+    }
+
+    private static void testDockLabelsAndDisambiguation() {
+        checkEq(ExternalDisplayLogic.computeDockLabels(null).size(), 0, "null list -> empty");
+        checkEq(ExternalDisplayLogic.computeDockLabels(Collections.emptyList()).size(), 0, "empty list -> empty");
+
+        /* Single Dolphin window -> clean app name */
+        ExternalDisplayLogic.DockWindowInfo dolphin1 = new ExternalDisplayLogic.DockWindowInfo(
+            1, "Home \u2014 Dolphin", "org.kde.dolphin", "org.kde.dolphin.desktop", 0, false, true);
+        List<String> singleDolphin = ExternalDisplayLogic.computeDockLabels(Collections.singletonList(dolphin1));
+        checkEq(singleDolphin.size(), 1, "single dolphin size");
+        checkEq(singleDolphin.get(0), "Dolphin", "single dolphin extracts app name");
+        checkEq(ExternalDisplayLogic.dockMonogramSeed(dolphin1), "Dolphin", "monogram seed single dolphin");
+
+        /* Multi Dolphin where win #2 has missing appKey -> same group via normalized appId! */
+        ExternalDisplayLogic.DockWindowInfo dolphin2 = new ExternalDisplayLogic.DockWindowInfo(
+            2, "/ \u2014 Dolphin", "org.kde.dolphin", "", 0, false, false);
+        List<String> multiDolphin = ExternalDisplayLogic.computeDockLabels(Arrays.asList(dolphin1, dolphin2));
+        checkEq(multiDolphin.size(), 2, "multi dolphin size");
+        checkEq(multiDolphin.get(0), "Home", "multi dolphin[0]");
+        checkEq(multiDolphin.get(1), "/", "multi dolphin[1]");
+        checkEq(ExternalDisplayLogic.dockMonogramSeed(dolphin2), "Dolphin", "monogram seed for '/ — Dolphin' is Dolphin, never '/'");
+
+        /* Raw '/' title with appId fallback -> monogram seed never raw '/' */
+        ExternalDisplayLogic.DockWindowInfo rawSlashWithId = new ExternalDisplayLogic.DockWindowInfo(
+            3, "/", "org.kde.dolphin", "", 0, false, false);
+        checkEq(ExternalDisplayLogic.dockMonogramSeed(rawSlashWithId), "Dolphin", "raw slash falls back to appId");
+        ExternalDisplayLogic.DockWindowInfo rawSlashNoId = new ExternalDisplayLogic.DockWindowInfo(
+            4, "/", "", "", 0, false, false);
+        check(!"/".equals(ExternalDisplayLogic.dockMonogramSeed(rawSlashNoId)), "raw slash without appId never '/'");
+
+        /* VS Code shared workspace strip */
+        ExternalDisplayLogic.DockWindowInfo code1 = new ExternalDisplayLogic.DockWindowInfo(
+            10, "Main.java - wmdroid - Visual Studio Code", "code", "code.desktop", 0, false, true);
+        ExternalDisplayLogic.DockWindowInfo code2 = new ExternalDisplayLogic.DockWindowInfo(
+            11, "Test.java - wmdroid - Visual Studio Code", "code", "", 0, false, false);
+        List<String> codeLabels = ExternalDisplayLogic.computeDockLabels(Arrays.asList(code1, code2));
+        checkEq(codeLabels.get(0), "Main.java", "vscode shared workspace stripped[0]");
+        checkEq(codeLabels.get(1), "Test.java", "vscode shared workspace stripped[1]");
+        checkEq(ExternalDisplayLogic.dockMonogramSeed(code1), "Visual Studio Code", "vscode monogram seed");
+
+        /* En-dash separator (single & multi) */
+        ExternalDisplayLogic.DockWindowInfo kate1 = new ExternalDisplayLogic.DockWindowInfo(
+            20, "Notes \u2013 Kate", "org.kde.kate", "org.kde.kate.desktop", 0, false, true);
+        ExternalDisplayLogic.DockWindowInfo kate2 = new ExternalDisplayLogic.DockWindowInfo(
+            21, "TODO \u2013 Kate", "org.kde.kate.desktop", "", 0, false, false);
+        checkEq(ExternalDisplayLogic.computeDockLabels(Collections.singletonList(kate1)).get(0), "Kate", "en-dash single");
+        List<String> kateLabels = ExternalDisplayLogic.computeDockLabels(Arrays.asList(kate1, kate2));
+        checkEq(kateLabels.get(0), "Notes", "en-dash multi[0]");
+        checkEq(kateLabels.get(1), "TODO", "en-dash multi[1]");
+
+        /* Colon prefix (single & multi) */
+        ExternalDisplayLogic.DockWindowInfo termSingle = new ExternalDisplayLogic.DockWindowInfo(
+            30, "Terminal: /home/user", "org.gnome.Terminal", "", 0, false, true);
+        checkEq(ExternalDisplayLogic.computeDockLabels(Collections.singletonList(termSingle)).get(0),
+            "Terminal", "colon single extracts app name");
+        checkEq(ExternalDisplayLogic.dockMonogramSeed(termSingle), "Terminal", "colon monogram seed");
+        ExternalDisplayLogic.DockWindowInfo term1 = new ExternalDisplayLogic.DockWindowInfo(
+            31, "Terminal: ~", "foot", "", 0, false, true);
+        ExternalDisplayLogic.DockWindowInfo term2 = new ExternalDisplayLogic.DockWindowInfo(
+            32, "Terminal: /etc", "foot", "", 0, false, false);
+        List<String> termLabels = ExternalDisplayLogic.computeDockLabels(Arrays.asList(term1, term2));
+        checkEq(termLabels.get(0), "~", "colon multi[0]");
+        checkEq(termLabels.get(1), "/etc", "colon multi[1]");
+
+        /* Identical title collision fallback appends " #2", " #3" */
+        ExternalDisplayLogic.DockWindowInfo dup1 = new ExternalDisplayLogic.DockWindowInfo(
+            40, "Home \u2014 Dolphin", "org.kde.dolphin", "org.kde.dolphin.desktop", 0, false, true);
+        ExternalDisplayLogic.DockWindowInfo dup2 = new ExternalDisplayLogic.DockWindowInfo(
+            41, "Home \u2014 Dolphin", "org.kde.dolphin", "", 0, false, false);
+        ExternalDisplayLogic.DockWindowInfo dup3 = new ExternalDisplayLogic.DockWindowInfo(
+            42, "Home \u2014 Dolphin", "org.kde.dolphin", "", 0, false, false);
+        List<String> dupLabels = ExternalDisplayLogic.computeDockLabels(Arrays.asList(dup1, dup2, dup3));
+        checkEq(dupLabels.get(0), "Home", "collision[0]");
+        checkEq(dupLabels.get(1), "Home #2", "collision[1] -> #2");
+        checkEq(dupLabels.get(2), "Home #3", "collision[2] -> #3");
+
+        /* Empty title fallbacks: appId last dot-segment -> appKey last dot-segment -> #winId */
+        ExternalDisplayLogic.DockWindowInfo emptyWithId = new ExternalDisplayLogic.DockWindowInfo(
+            50, "", "org.kde.dolphin", "", 0, false, false);
+        ExternalDisplayLogic.DockWindowInfo emptyWithKey = new ExternalDisplayLogic.DockWindowInfo(
+            51, "", "", "org.kde.konsole.desktop", 0, false, false);
+        ExternalDisplayLogic.DockWindowInfo emptyBare = new ExternalDisplayLogic.DockWindowInfo(
+            52, "", "", "", 0, false, false);
+        List<String> emptyLabels = ExternalDisplayLogic.computeDockLabels(
+            Arrays.asList(emptyWithId, emptyWithKey, emptyBare));
+        checkEq(emptyLabels.get(0), "Dolphin", "empty title -> prettified appId");
+        checkEq(emptyLabels.get(1), "Konsole", "empty title -> prettified appKey");
+        checkEq(emptyLabels.get(2), "#52", "empty title bare -> #winId");
+
+        /* Parent group inheritance + trailing dash fallback without appId/appKey */
+        ExternalDisplayLogic.DockWindowInfo parentWin = new ExternalDisplayLogic.DockWindowInfo(
+            60, "Home \u2014 Dolphin", "org.kde.dolphin", "org.kde.dolphin.desktop", 0, false, false);
+        ExternalDisplayLogic.DockWindowInfo childModal = new ExternalDisplayLogic.DockWindowInfo(
+            61, "Open File", "", "", 60, true, true);
+        List<String> pcLabels = ExternalDisplayLogic.computeDockLabels(Arrays.asList(parentWin, childModal));
+        checkEq(pcLabels.get(0), "Home", "parent grouped with child dialog");
+        checkEq(pcLabels.get(1), "Open File", "child modal keeps dialog title");
+
+        ExternalDisplayLogic.DockWindowInfo dashOnly1 = new ExternalDisplayLogic.DockWindowInfo(
+            70, "Report.odt \u2014 LibreOffice", "", "", 0, false, true);
+        ExternalDisplayLogic.DockWindowInfo dashOnly2 = new ExternalDisplayLogic.DockWindowInfo(
+            71, "Budget.ods \u2014 LibreOffice", "", "", 0, false, false);
+        List<String> dashLabels = ExternalDisplayLogic.computeDockLabels(Arrays.asList(dashOnly1, dashOnly2));
+        checkEq(dashLabels.get(0), "Report.odt", "trailing dash group fallback[0]");
+        checkEq(dashLabels.get(1), "Budget.ods", "trailing dash group fallback[1]");
+    }
+
+    private static void testDockActions() {
+        ExternalDisplayLogic.DockWindowInfo activeWin = new ExternalDisplayLogic.DockWindowInfo(
+            1, "Home \u2014 Dolphin", "org.kde.dolphin", "org.kde.dolphin.desktop", 0, false, true);
+        List<ExternalDisplayLogic.DockMenuAction> acts =
+            ExternalDisplayLogic.buildDockWindowActions(activeWin, ExternalDisplayLogic.DOCK_POS_LEFT);
+        checkEq(acts.size(), 6, "6 dock actions");
+
+        checkEq(acts.get(0).id, ExternalDisplayLogic.DOCK_ACT_SWITCH, "act[0] = SWITCH");
+        checkEq(acts.get(0).group, ExternalDisplayLogic.DOCK_GROUP_WINDOW, "act[0] group WINDOW");
+        check(acts.get(0).checked, "act[0] checked when active");
+        check(acts.get(0).enabled, "act[0] enabled");
+        check(!acts.get(0).destructive, "act[0] not destructive");
+
+        checkEq(acts.get(1).id, ExternalDisplayLogic.DOCK_ACT_CLOSE, "act[1] = CLOSE");
+        checkEq(acts.get(1).group, ExternalDisplayLogic.DOCK_GROUP_DANGER, "act[1] group DANGER");
+        check(!acts.get(1).checked, "act[1] not checked");
+        check(acts.get(1).enabled, "act[1] enabled");
+        check(acts.get(1).destructive, "act[1] destructive");
+
+        checkEq(acts.get(2).id, ExternalDisplayLogic.DOCK_ACT_MOVE_BOTTOM, "act[2] = MOVE_BOTTOM");
+        checkEq(acts.get(2).group, ExternalDisplayLogic.DOCK_GROUP_POSITION, "act[2] group POSITION");
+        check(!acts.get(2).checked, "BOTTOM not checked when LEFT");
+        checkEq(acts.get(2).payload, ExternalDisplayLogic.DOCK_POS_BOTTOM, "act[2] payload bottom");
+
+        checkEq(acts.get(3).id, ExternalDisplayLogic.DOCK_ACT_MOVE_TOP, "act[3] = MOVE_TOP");
+        check(!acts.get(3).checked, "TOP not checked when LEFT");
+        checkEq(acts.get(3).payload, ExternalDisplayLogic.DOCK_POS_TOP, "act[3] payload top");
+
+        checkEq(acts.get(4).id, ExternalDisplayLogic.DOCK_ACT_MOVE_LEFT, "act[4] = MOVE_LEFT");
+        check(acts.get(4).checked, "LEFT checked when LEFT");
+        checkEq(acts.get(4).payload, ExternalDisplayLogic.DOCK_POS_LEFT, "act[4] payload left");
+
+        checkEq(acts.get(5).id, ExternalDisplayLogic.DOCK_ACT_MOVE_RIGHT, "act[5] = MOVE_RIGHT");
+        check(!acts.get(5).checked, "RIGHT not checked when LEFT");
+        checkEq(acts.get(5).payload, ExternalDisplayLogic.DOCK_POS_RIGHT, "act[5] payload right");
+
+        /* Inactive window + bogus dock pos normalizes to bottom */
+        ExternalDisplayLogic.DockWindowInfo inactiveWin = new ExternalDisplayLogic.DockWindowInfo(
+            2, "Kate", "org.kde.kate", "", 0, false, false);
+        List<ExternalDisplayLogic.DockMenuAction> acts2 =
+            ExternalDisplayLogic.buildDockWindowActions(inactiveWin, "invalid");
+        check(!acts2.get(0).checked, "SWITCH unchecked when inactive");
+        check(acts2.get(2).checked, "invalid pos checks BOTTOM");
+
+        /* dockPositionForAction */
+        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_MOVE_BOTTOM),
+            ExternalDisplayLogic.DOCK_POS_BOTTOM, "pos for MOVE_BOTTOM");
+        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_MOVE_TOP),
+            ExternalDisplayLogic.DOCK_POS_TOP, "pos for MOVE_TOP");
+        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_MOVE_LEFT),
+            ExternalDisplayLogic.DOCK_POS_LEFT, "pos for MOVE_LEFT");
+        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_MOVE_RIGHT),
+            ExternalDisplayLogic.DOCK_POS_RIGHT, "pos for MOVE_RIGHT");
+        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_SWITCH),
+            null, "pos for SWITCH -> null");
+        checkEq(ExternalDisplayLogic.dockPositionForAction(ExternalDisplayLogic.DOCK_ACT_CLOSE),
+            null, "pos for CLOSE -> null");
+    }
+
+    private static void testHwKbdAndFileDialogModes() {
+        /* normalizeHwKbdMode */
+        checkEq(ExternalDisplayLogic.normalizeHwKbdMode(null), ExternalDisplayLogic.HW_KBD_DIRECT, "null hwKbd -> direct");
+        checkEq(ExternalDisplayLogic.normalizeHwKbdMode(""), ExternalDisplayLogic.HW_KBD_DIRECT, "empty hwKbd -> direct");
+        checkEq(ExternalDisplayLogic.normalizeHwKbdMode("DIRECT"), ExternalDisplayLogic.HW_KBD_DIRECT, "direct");
+        checkEq(ExternalDisplayLogic.normalizeHwKbdMode("  ANDROID_IME "), ExternalDisplayLogic.HW_KBD_ANDROID_IME,
+            "trim/lower android_ime");
+        checkEq(ExternalDisplayLogic.normalizeHwKbdMode("bogus"), ExternalDisplayLogic.HW_KBD_DIRECT, "bogus -> direct");
+
+        /* normalizeFileDialogMode */
+        checkEq(ExternalDisplayLogic.normalizeFileDialogMode(null), ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE,
+            "null fileDialog -> linux_native");
+        checkEq(ExternalDisplayLogic.normalizeFileDialogMode("  LINUX_NATIVE "), ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE,
+            "trim/lower linux_native");
+        checkEq(ExternalDisplayLogic.normalizeFileDialogMode("android_saf"), ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF,
+            "android_saf");
+        checkEq(ExternalDisplayLogic.normalizeFileDialogMode("  ANDROID_SAF "), ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF,
+            "trim/lower android_saf");
+        checkEq(ExternalDisplayLogic.normalizeFileDialogMode("unknown"), ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE,
+            "unknown -> linux_native");
+
+        /* shouldHidePortalFileChooser */
+        check(ExternalDisplayLogic.shouldHidePortalFileChooser(true, ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE),
+            "projecting + linux_native hides portal FileChooser");
+        check(ExternalDisplayLogic.shouldHidePortalFileChooser(true, null),
+            "projecting + null (default linux_native) hides portal FileChooser");
+        check(!ExternalDisplayLogic.shouldHidePortalFileChooser(true, ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF),
+            "projecting + android_saf keeps portal FileChooser");
+        check(!ExternalDisplayLogic.shouldHidePortalFileChooser(false, ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE),
+            "phone mode + linux_native keeps portal FileChooser");
+        check(!ExternalDisplayLogic.shouldHidePortalFileChooser(false, ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF),
+            "phone mode + android_saf keeps portal FileChooser");
+
+        /* Modal file-dialog lifting matrix for GTK4, Qt6, GTK3, and Chromium/Electron */
+        ExternalDisplayLogic.WindowNode unrelatedHighMru = new ExternalDisplayLogic.WindowNode(
+            99, 0, ExternalDisplayLogic.MODAL_EXPLICIT_FALSE, 999, false, 1000);
+
+        /* 1. GTK4 (Wayland xdg-dialog-v1 window-modal: parentWinId=main, MODAL_EXPLICIT_TRUE) */
+        ExternalDisplayLogic.WindowNode gtk4Main = new ExternalDisplayLogic.WindowNode(
+            101, 0, ExternalDisplayLogic.MODAL_EXPLICIT_FALSE, 1001, false, 10);
+        ExternalDisplayLogic.WindowNode gtk4Dlg = new ExternalDisplayLogic.WindowNode(
+            102, 101, ExternalDisplayLogic.MODAL_EXPLICIT_TRUE, 1001, false, 20);
+        List<ExternalDisplayLogic.WindowNode> gtk4Nodes = Arrays.asList(gtk4Main, gtk4Dlg, unrelatedHighMru);
+        checkEq(ExternalDisplayLogic.resolveProjectionTarget(gtk4Nodes, 101), 102, "GTK4 file dialog lifts parent");
+        check(ExternalDisplayLogic.shouldAutoProjectNewWindow(gtk4Nodes, 101, gtk4Dlg, false, false),
+            "GTK4 file dialog auto-projects");
+        checkEq(ExternalDisplayLogic.selectNextProjectedWindow(Arrays.asList(gtk4Main, unrelatedHighMru), 101), 101,
+            "GTK4 dialog close returns to main window over higher-MRU unrelated");
+
+        /* 2. Qt6 (Wayland app-modal QFileDialog: parentWinId=0, same PID, !isX11, MODAL_EXPLICIT_TRUE) */
+        ExternalDisplayLogic.WindowNode qt6Main = new ExternalDisplayLogic.WindowNode(
+            201, 0, ExternalDisplayLogic.MODAL_EXPLICIT_FALSE, 2001, false, 10);
+        ExternalDisplayLogic.WindowNode qt6AppModal = new ExternalDisplayLogic.WindowNode(
+            202, 0, ExternalDisplayLogic.MODAL_EXPLICIT_TRUE, 2001, false, 20);
+        List<ExternalDisplayLogic.WindowNode> qt6Nodes = Arrays.asList(qt6Main, qt6AppModal, unrelatedHighMru);
+        checkEq(ExternalDisplayLogic.resolveProjectionTarget(qt6Nodes, 201), 202, "Qt6 app-modal QFileDialog lifts parent");
+        check(ExternalDisplayLogic.shouldAutoProjectNewWindow(qt6Nodes, 201, qt6AppModal, false, false),
+            "Qt6 app-modal QFileDialog auto-projects");
+
+        /* 3. GTK3 (Wayland child without xdg-dialog-v1: parentWinId=main, MODAL_LEGACY_UNKNOWN) */
+        ExternalDisplayLogic.WindowNode gtk3Main = new ExternalDisplayLogic.WindowNode(
+            301, 0, ExternalDisplayLogic.MODAL_LEGACY_UNKNOWN, 3001, false, 10);
+        ExternalDisplayLogic.WindowNode gtk3Dlg = new ExternalDisplayLogic.WindowNode(
+            302, 301, ExternalDisplayLogic.MODAL_LEGACY_UNKNOWN, 3001, false, 20);
+        List<ExternalDisplayLogic.WindowNode> gtk3Nodes = Arrays.asList(gtk3Main, gtk3Dlg, unrelatedHighMru);
+        check(ExternalDisplayLogic.shouldAutoProjectNewWindow(gtk3Nodes, 301, gtk3Dlg, false, false),
+            "GTK3 child file dialog auto-projects");
+        checkEq(ExternalDisplayLogic.resolveProjectionTarget(gtk3Nodes, 301), 301,
+            "GTK3 legacy child allows explicit switch back to parent");
+        checkEq(ExternalDisplayLogic.selectNextProjectedWindow(Arrays.asList(gtk3Main, unrelatedHighMru), 301), 301,
+            "GTK3 dialog close returns to parent");
+
+        /* 4. Chromium/Electron (both Wayland & X11 window-modal lift parent; unrelated X11 sharing xwayland PID never cross-blocks) */
+        ExternalDisplayLogic.WindowNode chromeMain = new ExternalDisplayLogic.WindowNode(
+            401, 0, ExternalDisplayLogic.MODAL_EXPLICIT_FALSE, 4001, true, 10);
+        ExternalDisplayLogic.WindowNode chromeDlg = new ExternalDisplayLogic.WindowNode(
+            402, 401, ExternalDisplayLogic.MODAL_EXPLICIT_TRUE, 4001, true, 20);
+        ExternalDisplayLogic.WindowNode otherX11App = new ExternalDisplayLogic.WindowNode(
+            403, 0, ExternalDisplayLogic.MODAL_EXPLICIT_FALSE, 4001, true, 15);
+        ExternalDisplayLogic.WindowNode otherX11AppModal = new ExternalDisplayLogic.WindowNode(
+            404, 0, ExternalDisplayLogic.MODAL_EXPLICIT_TRUE, 4001, true, 25);
+        List<ExternalDisplayLogic.WindowNode> chromeNodes = Arrays.asList(
+            chromeMain, chromeDlg, otherX11App, otherX11AppModal);
+        checkEq(ExternalDisplayLogic.resolveProjectionTarget(chromeNodes, 401), 402,
+            "Chromium X11 window-modal file dialog lifts its parent");
+        check(ExternalDisplayLogic.shouldAutoProjectNewWindow(chromeNodes, 401, chromeDlg, false, false),
+            "Chromium X11 window-modal file dialog auto-projects");
+        checkEq(ExternalDisplayLogic.resolveProjectionTarget(chromeNodes, 403), 403,
+            "Unrelated X11 window sharing xwayland PID is never hijacked by parentless X11 modal");
+    }
+
     public static void main(String[] args) {
         testViewportPolicy();
         testDisplaySelection();
@@ -384,6 +690,10 @@ public final class ExternalDisplayLogicTest {
         testSelectNextProjectedWindow();
         testAutoProjectNewWindow();
         testCycleOrderAndAltTab();
+        testDockPositionAndVisibility();
+        testDockLabelsAndDisambiguation();
+        testDockActions();
+        testHwKbdAndFileDialogModes();
         System.out.println("ExternalDisplayLogicTest: " + passed + " checks passed");
     }
 }

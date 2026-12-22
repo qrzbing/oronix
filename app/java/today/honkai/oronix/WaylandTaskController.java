@@ -615,6 +615,7 @@ final class WaylandTaskController {
             }
             WaylandWindowRegistry.resolveWindowInstanceFast(e);
             WaylandWindowRegistry.resolveWindowDisplay(e);
+            WaylandWindowRegistry.resolveWindowIcon(e);
             WaylandWindowRegistry.WINDOWS.put(winId, e);
             WaylandWindowRegistry.syncWindowCount();
             String logInst = WaylandWindowRegistry.effectiveInstanceId(e);
@@ -709,6 +710,9 @@ final class WaylandTaskController {
             if (parentWinId > 0 && (parentWinId == winId || isAncestor(winId, windows.get(parentWinId)))) return;
             e.parentWinId = Math.max(0, parentWinId);
             if (e.instanceId.isEmpty() && e.resolvedInstanceId.isEmpty()) WaylandWindowRegistry.resolveWindowInstanceFast(e);
+            if (!e.iconReal && e.parentWinId > 0) {
+                WaylandWindowRegistry.resolveWindowIcon(e);
+            }
             if (e.appKey.isEmpty() && e.parentWinId > 0) {
                 WaylandWindowRegistry.WindowEntry p = windows.get(e.parentWinId);
                 if (p != null) {
