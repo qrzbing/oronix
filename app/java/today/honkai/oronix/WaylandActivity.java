@@ -518,7 +518,7 @@ public final class WaylandActivity extends Activity
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setMaxWidth(dp(220));
+        tv.setMaxWidth(dp(300));
         tv.setFocusable(false);
         tv.setFocusableInTouchMode(false);
         pill.addView(tv, new LinearLayout.LayoutParams(
@@ -547,7 +547,7 @@ public final class WaylandActivity extends Activity
             }
         });
 
-        int topMargin = dp(12) + Math.max(0, viewport.getRawCutoutTop() - root.getPaddingTop());
+        int topMargin = dp(24) + Math.max(0, viewport.getRawCutoutTop() - root.getPaddingTop());
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP | Gravity.CENTER_HORIZONTAL);
