@@ -56,16 +56,18 @@ final class InstanceStore {
     static void upsert(Context ctx, Instance inst) {
         synchronized (LOCK) {
             if (cache == null) cache = loadAndMigrate(ctx.getApplicationContext());
+            boolean replaced = false;
             for (int i = 0; i < cache.size(); i++) {
                 if (cache.get(i).id.equals(inst.id)) {
                     cache.set(i, inst);
-                    saveLocked(ctx);
-                    return;
+                    replaced = true;
+                    break;
                 }
             }
-            cache.add(inst);
+            if (!replaced) cache.add(inst);
             saveLocked(ctx);
         }
+        OronixDocumentsProvider.notifyRootsChanged(ctx);
     }
 
     static void remove(Context ctx, String id) {
@@ -74,6 +76,7 @@ final class InstanceStore {
             cache.removeIf(i -> i.id.equals(id));
             saveLocked(ctx);
         }
+        OronixDocumentsProvider.notifyRootsChanged(ctx);
     }
 
     static void save(Context ctx) {

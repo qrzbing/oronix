@@ -89,6 +89,7 @@ test: lkernel
 			build/gen/today/honkai/oronix/S.java \
 			app/java/today/honkai/oronix/I18n.java \
 			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
+			app/java/today/honkai/oronix/DocumentsLogic.java \
 			app/java/today/honkai/oronix/DndLogic.java \
 			app/java/today/honkai/oronix/HudLogic.java \
 			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/TurnipLogic.java \
@@ -100,6 +101,7 @@ test: lkernel
 			app/java/today/honkai/oronix/ModifierRailLogic.java \
 			app/test/I18nTest.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
+			app/test/DocumentsLogicTest.java \
 			app/test/DndLogicTest.java \
 			app/test/HudLogicTest.java \
 			app/test/MirrorLogicTest.java app/test/TurnipLogicTest.java app/test/NixStoreLogicTest.java \
@@ -110,6 +112,7 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DocumentsLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.HudLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \

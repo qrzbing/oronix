@@ -643,7 +643,8 @@ final class DbusCodec {
     static boolean isAllowedUriScheme(String scheme) {
         if (scheme == null) return false;
         String s = scheme.toLowerCase(Locale.US);
-        return "http".equals(s) || "https".equals(s) || "mailto".equals(s) || "tel".equals(s);
+        return "http".equals(s) || "https".equals(s) || "mailto".equals(s)
+            || "tel".equals(s) || "file".equals(s);
     }
 
     static boolean isAllowedOpenUri(String uri) {
@@ -664,6 +665,20 @@ final class DbusCodec {
         if (!isAllowedUriScheme(scheme)) return false;
         if ("http".equals(scheme) || "https".equals(scheme)) {
             return uri.regionMatches(colon, "://", 0, 3) && uri.length() > colon + 3;
+        }
+        if ("file".equals(scheme)) {
+            if (!uri.regionMatches(colon, "://", 0, 3)) return false;
+            int end = uri.length();
+            int q = uri.indexOf('?', colon + 3);
+            if (q >= 0 && q < end) end = q;
+            int h = uri.indexOf('#', colon + 3);
+            if (h >= 0 && h < end) end = h;
+            String rest = uri.substring(colon + 3, end);
+            if (rest.startsWith("/")) return rest.length() > 1;
+            int slash = rest.indexOf('/');
+            if (slash <= 0) return false;
+            String host = rest.substring(0, slash);
+            return "localhost".equalsIgnoreCase(host) && rest.length() > slash + 1;
         }
         return uri.length() > colon + 1;
     }
