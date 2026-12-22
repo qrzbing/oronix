@@ -39,6 +39,8 @@ void wlgpu_win_ref(struct wlgpu_win *w);
 void wlgpu_win_unref(struct wlgpu_win *w);
 uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w);
 uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w);
+void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int ext_vsync, int wake);
+uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *out_us);
 
 /* Per-layer op serializer for API 26-28 ANativeWindow blits (NEVER call while holding g_lock).
  * Returns 1 with op_lock held if detach_gen == expected_gen and !destroyed; 0 if aborted. */

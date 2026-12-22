@@ -63,6 +63,128 @@ void wake_server(void) {
     }
 }
 
+void win_request_vsync_locked(struct wl_win *w) {
+    if (!w || !w->in_use || !w->nw) return;
+    if (!w->external_vsync) {
+        queue_cb(CB_VSYNC, w->win_id, NULL, NULL);
+        return;
+    }
+    if (w->gpu) wlgpu_win_set_tx_wake(w->gpu, 1, 1);
+    if (!w->ext_vsync_armed) {
+        uint64_t now = now_us();
+        uint64_t period = win_vsync_period_us(w);
+        w->ext_vsync_armed = 1;
+        if (w->ext_vsync_last_us > 0 && w->ext_vsync_last_us + period > now) {
+            w->ext_vsync_next_us = w->ext_vsync_last_us + period;
+        } else if (w->ext_vsync_last_us > 0 && now >= w->ext_vsync_last_us) {
+            uint64_t k = (now - w->ext_vsync_last_us) / period + 1ULL;
+            w->ext_vsync_next_us = w->ext_vsync_last_us + k * period;
+        } else {
+            w->ext_vsync_next_us = now + period;
+        }
+    }
+    wake_server();
+}
+
+void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms) {
+    if (!win || !win->in_use || !win->nw) return;
+    int wi = (int)(win - g_wins);
+    struct wl_client *c = &g_clients[win->client_idx];
+    if (!c->in_use || c->dead) return;
+    fire_tree_frames(c, surf_get(c, win->surf_id), time_ms, 0);
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        if (g_popups[i].in_use && g_popups[i].win_idx == wi &&
+            popup_host_nw(&g_popups[i]) && !g_popups[i].done_sent) {
+            fire_tree_frames(c, surf_get(c, g_popups[i].surf_id), time_ms, 0);
+        }
+    }
+    if (c->cursor_surf_id) {
+        struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
+        if (cs && cs->committed_frame_cb) {
+            int vwid = cursor_find_vsync_win_id(c);
+            if (vwid == win->win_id || vwid == 0) {
+                uint32_t cb = cs->committed_frame_cb;
+                cs->committed_frame_cb = 0;
+                send_callback_done(c, cb, time_ms);
+            }
+        }
+    }
+    flush_or_wake(c);
+}
+
+void drain_external_vsyncs_locked(uint64_t now) {
+    for (int i = 0; i < MAX_WINS; i++) {
+        struct wl_win *w = &g_wins[i];
+        if (!w->in_use || !w->external_vsync) continue;
+        if (!w->nw) {
+            if (w->ext_vsync_armed) {
+                w->ext_vsync_armed = 0;
+                w->ext_vsync_next_us = 0;
+                if (w->gpu) wlgpu_win_set_tx_wake(w->gpu, 1, 0);
+            }
+            continue;
+        }
+        if (!w->ext_vsync_armed) {
+            if (w->gpu) w->ext_tx_seen_seq = wlgpu_win_tx_done_seq(w->gpu, NULL);
+            continue;
+        }
+        uint64_t period = win_vsync_period_us(w);
+        int fire = 0;
+        int from_latch = 0;
+        uint64_t fire_us = now;
+        if (w->gpu) {
+            uint64_t tx_us = 0;
+            uint32_t seq = wlgpu_win_tx_done_seq(w->gpu, &tx_us);
+            if (seq != w->ext_tx_seen_seq) {
+                w->ext_tx_seen_seq = seq;
+                uint64_t latch_us = tx_us > 0 ? tx_us : now;
+                uint64_t elapsed = (w->ext_vsync_last_us > 0 && latch_us >= w->ext_vsync_last_us)
+                                   ? (latch_us - w->ext_vsync_last_us) : 0ULL;
+                uint64_t min_interval = (period * 5ULL) / 8ULL;
+                if (w->ext_vsync_last_us == 0 || elapsed >= min_interval) {
+                    fire = 1;
+                    from_latch = 1;
+                    fire_us = latch_us;
+                } else {
+                    wlgpu_win_set_tx_wake(w->gpu, 1, 1);
+                }
+            }
+        }
+        uint64_t next_us = w->ext_vsync_next_us;
+        if (!fire && next_us > 0 && now + 500ULL >= next_us) {
+            fire = 1;
+            fire_us = now;
+        }
+        if (fire) {
+            w->ext_vsync_armed = 0;
+            w->ext_vsync_next_us = 0;
+            w->ext_vsync_last_us = from_latch ? fire_us : ((now >= next_us) ? now : next_us);
+            if (w->gpu) wlgpu_win_set_tx_wake(w->gpu, 1, 0);
+            fire_win_vsync_locked(w, (uint32_t)(fire_us / 1000ULL));
+        }
+    }
+}
+
+int ext_vsync_poll_timeout_locked(uint64_t now) {
+    int min_ms = -1;
+    for (int i = 0; i < MAX_WINS; i++) {
+        struct wl_win *w = &g_wins[i];
+        if (!w->in_use || !w->external_vsync || !w->nw || !w->ext_vsync_armed) continue;
+        if (w->gpu) {
+            uint64_t tx_us = 0;
+            uint32_t seq = wlgpu_win_tx_done_seq(w->gpu, &tx_us);
+            if (seq != w->ext_tx_seen_seq) return 0;
+        }
+        if (w->ext_vsync_next_us == 0 || now + 500ULL >= w->ext_vsync_next_us) return 0;
+        uint64_t rem_us = w->ext_vsync_next_us - now;
+        uint64_t ms = (rem_us + 500ULL) / 1000ULL;
+        if (ms < 1ULL) ms = 1ULL;
+        int ims = (ms > (uint64_t)INT32_MAX) ? INT32_MAX : (int)ms;
+        if (min_ms < 0 || ims < min_ms) min_ms = ims;
+    }
+    return min_ms;
+}
+
 void wl_clear_clip_file_mid(void) {
     __atomic_store_n(&s_mid_clip_file, NULL, __ATOMIC_RELEASE);
 }
@@ -589,6 +711,7 @@ static void drain_win_mailboxes(void) {
             client_flush(c);
             continue;
         }
+        if (w->external_vsync) wlgpu_win_set_tx_wake(gw, 1, w->ext_vsync_armed);
         wlgpu_win_ref(gw);
         uint32_t snap_gen = wlgpu_win_detach_gen(gw);
         int32_t dx, dy, dw, dh;
@@ -939,6 +1062,8 @@ void *server_loop(void *arg) {
             for (int i = 0; i < MAX_WINS; i++) {
                 if (g_wins[i].in_use && g_wins[i].mb_buf) { poll_ms = 50; break; }
             }
+            int ext_ms = ext_vsync_poll_timeout_locked(now_us());
+            if (ext_ms >= 0 && (poll_ms < 0 || ext_ms < poll_ms)) poll_ms = ext_ms;
             if (g_clip_read.fd >= 0) {
                 uint64_t now = clip_now_ms();
                 uint64_t idle_elapsed = (now >= g_clip_read.last_rx_ms) ? (now - g_clip_read.last_rx_ms) : 0;
@@ -988,6 +1113,7 @@ void *server_loop(void *arg) {
             g_rels[ri] = g_rels[--g_nrels];
         }
         drain_pending_surface_ops();
+        drain_external_vsyncs_locked(now_us());
         if (cr_idx >= 0 && g_clip_read.fd >= 0 &&
             (pfds[cr_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
             handle_clip_read_ready(pfds[cr_idx].revents);
@@ -1041,6 +1167,7 @@ void *server_loop(void *arg) {
             if (g_clients[ci].dead) client_destroy(ci);
         }
         drain_pending_surface_ops();
+        drain_external_vsyncs_locked(now_us());
         pthread_mutex_unlock(&g_lock);
         drain_deferred_gpu_work();
         drain_cbs(env);

@@ -420,7 +420,7 @@ int blit_shm_to_window(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
     return copied ? 1 : -1;
 }
 
-void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
+static void send_output_geom_mode(struct wl_client *c, uint32_t oid) {
     struct msg_buf gm = {.n = 0};
     mb_i32(&gm, 0); mb_i32(&gm, 0);
     mb_i32(&gm, g_disp_mm_w); mb_i32(&gm, g_disp_mm_h);
@@ -434,6 +434,10 @@ void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
     mb_i32(&mm, g_disp_w); mb_i32(&mm, g_disp_h);
     mb_i32(&mm, g_disp_refresh_mhz);
     wl_send_raw(c, oid, 1, mm.b, mm.n, -1); /* mode */
+}
+
+void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
+    send_output_geom_mode(c, oid);
 
     if (ver >= 4) {
         struct msg_buf nm = {.n = 0};
@@ -451,5 +455,43 @@ void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver) {
         wl_send_raw(c, oid, 3, sm.b, sm.n, -1); /* scale */
         wl_send_raw(c, oid, 2, NULL, 0, -1);    /* done */
         c->last_output_scale = sc;
+    }
+}
+
+void broadcast_output_info_locked(int scale_changed) {
+    for (int ci = 0; ci < MAX_CLIENTS; ci++) {
+        struct wl_client *c = &g_clients[ci];
+        if (!c->in_use || c->dead) continue;
+        int sent = 0;
+        int32_t agreed = client_agreed_output_scale(c);
+        int sent_scale = 0;
+        for (uint32_t i = 1; i < c->objs_hi; i++) {
+            if (c->objs[i].type != OBJ_OUTPUT) continue;
+            send_output_geom_mode(c, i);
+            if (c->objs[i].ver >= 2) {
+                if (agreed > 0) {
+                    struct msg_buf sm = {.n = 0};
+                    mb_i32(&sm, agreed);
+                    wl_send_raw(c, i, 3, sm.b, sm.n, -1); /* wl_output.scale */
+                    sent_scale = 1;
+                }
+                wl_send_raw(c, i, 2, NULL, 0, -1); /* wl_output.done */
+            }
+            sent = 1;
+        }
+        if (sent_scale) c->last_output_scale = agreed;
+        if (scale_changed) {
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type != OBJ_SURFACE || !c->objs[i].ptr) continue;
+                struct wl_surf *s = (struct wl_surf *)c->objs[i].ptr;
+                if (s->win_idx < 0 && s->popup_idx < 0 && !s->sub &&
+                    (s->last_frac_scale != 0 || s->last_pref_scale != 0)) {
+                    size_t before = c->out_len;
+                    send_frac_scale(c, s);
+                    if (c->out_len != before) sent = 1;
+                }
+            }
+        }
+        if (sent) flush_or_wake(c);
     }
 }

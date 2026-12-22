@@ -37,6 +37,8 @@ void wlgpu_win_ref(struct wlgpu_win *w) { if (w) w->refs++; }
 void wlgpu_win_unref(struct wlgpu_win *w) { if (w && --w->refs == 0) free(w); }
 uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w) { return w ? ++w->detach_gen : 0; }
 uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w) { return w ? w->detach_gen : 0; }
+void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int e, int wk) { (void)w; (void)e; (void)wk; }
+uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *u) { (void)w; if (u) *u = 0; return 0; }
 int wlgpu_win_lock_op(struct wlgpu_win *w, uint32_t g) { return w && w->detach_gen == g; }
 void wlgpu_win_unlock_op(struct wlgpu_win *w) { (void)w; }
 int wlgpu_present_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,

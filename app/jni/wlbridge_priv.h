@@ -80,11 +80,23 @@ static inline float win_target_refresh_hz(const struct wl_win *w) {
     return (float)g_disp_refresh_mhz / 1000.0f;
 }
 
+static inline uint64_t win_vsync_period_us(const struct wl_win *w) {
+    float hz = win_target_refresh_hz(w);
+    if (!(hz >= 24.0f)) hz = 24.0f;
+    if (hz > 480.0f) hz = 480.0f;
+    uint64_t p = (uint64_t)(1000000.0 / (double)hz + 0.5);
+    return p > 0 ? p : 16667ULL;
+}
+
 static inline uint64_t clip_now_ms(void) {
     return now_us() / 1000ULL;
 }
 
 void wake_server(void);
+void win_request_vsync_locked(struct wl_win *w);
+void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms);
+void drain_external_vsyncs_locked(uint64_t now);
+int ext_vsync_poll_timeout_locked(uint64_t now);
 void wl_clear_clip_file_mid(void);
 void queue_cb(enum cb_kind kind, int win_id, const char *a, const char *b);
 void queue_cb_ints(enum cb_kind kind, int win_id, int32_t i0, int32_t i1, int32_t i2, int32_t i3, int32_t i4);
@@ -112,6 +124,8 @@ void cursor_on_win_geom_change(struct wl_win *win, int nw_changed, int scale_cha
 void cursor_on_lock_change(struct wl_win *win, struct wl_client *c);
 void cursor_collect_detach_for_nw(ANativeWindow *nw, int win_id, struct gw_list *det);
 void cursor_sync_from_surf_fixed(struct wl_client *c, uint32_t surf_id, int32_t fx, int32_t fy);
+void cursor_sync_from_disp_locked(struct wl_win *win, float disp_x, float disp_y);
+int cursor_fast_move_unlock_if_ready(struct wl_win *win);
 int cursor_find_vsync_win_id(struct wl_client *c);
 void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
                            int32_t off_x, int32_t off_y, int dst_changed);
