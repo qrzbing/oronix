@@ -32,6 +32,7 @@ public final class ModifierRailLogicTest {
         @Override public void onUnlockRequested() { events.add("UNLOCK"); }
         @Override public void onHapticLock() { events.add("HAPTIC"); }
         @Override public void onVisualStateChanged() { visualChanges++; }
+        @Override public void onTrackpadToggleRequested() { events.add("TRACKPAD_TOGGLE"); }
     }
 
     private static void testDefaultsAndEnableDisable() {
@@ -393,6 +394,42 @@ public final class ModifierRailLogicTest {
             "resetAll(false) wipes LOCKED slots");
     }
 
+    private static void testTrackpadModeAndToggle() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        check(!r.isTrackpadMode(), "default trackpadMode is false");
+
+        l.clear();
+        r.setTrackpadMode(true);
+        check(r.isTrackpadMode(), "setTrackpadMode(true) enables flag");
+        check(l.visualChanges == 1, "setTrackpadMode fires visual change");
+
+        l.clear();
+        r.setTrackpadMode(true);
+        check(l.visualChanges == 0, "idempotent setTrackpadMode emits no visual change");
+
+        /* Tap pad button fires listener request without mutating local state or consuming armed mods */
+        r.setEnabled(true);
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 100);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 120);
+        l.clear();
+        r.onTrackpadToggleTap();
+        check(l.events.size() == 1 && "TRACKPAD_TOGGLE".equals(l.events.get(0)),
+            "onTrackpadToggleTap notifies listener");
+        check(r.isTrackpadMode(), "onTrackpadToggleTap delegates state flip to listener");
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_ONESHOT,
+            "onTrackpadToggleTap preserves armed oneshot modifier");
+
+        /* onFocusLost and resetAll preserve persistent trackpadMode preference */
+        r.onFocusLost();
+        check(r.isTrackpadMode(), "onFocusLost preserves trackpadMode");
+        r.resetAll(false);
+        check(r.isTrackpadMode(), "resetAll preserves trackpadMode");
+
+        r.setTrackpadMode(false);
+        check(!r.isTrackpadMode(), "setTrackpadMode(false) disables flag");
+    }
+
     public static void main(String[] args) {
         testDefaultsAndEnableDisable();
         testTapOneshotDoubleTapAndLongPressLock();
@@ -402,6 +439,7 @@ public final class ModifierRailLogicTest {
         testInstantKeysAndUndoRedo();
         testSilentVsActiveResetAndPointerCapture();
         testOnFocusLostPreservesReleasedLocks();
+        testTrackpadModeAndToggle();
         System.out.println("ModifierRailLogicTest: " + passed + " checks passed");
     }
 }

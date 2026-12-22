@@ -6,7 +6,10 @@ import android.content.ClipDescription;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -65,7 +68,56 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     FrameLayout root;
     WaylandView sv;
     View dropOverlay;
+    private FallbackCursorView fallbackCursorOverlay;
+    private final float[] fallbackCursorXY = new float[2];
     int winId = -1;
+
+    private final class FallbackCursorView extends View {
+        private final Path arrow = new Path();
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float cursorX = -1f, cursorY = -1f;
+
+        FallbackCursorView(Context ctx) {
+            super(ctx);
+            setClickable(false);
+            setFocusable(false);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            float d = Math.max(1f, ctx.getResources().getDisplayMetrics().density);
+            arrow.moveTo(0f, 0f);
+            arrow.lineTo(0f, 17f * d);
+            arrow.lineTo(4.2f * d, 13.0f * d);
+            arrow.lineTo(7.2f * d, 19.2f * d);
+            arrow.lineTo(9.8f * d, 18.0f * d);
+            arrow.lineTo(6.8f * d, 11.8f * d);
+            arrow.lineTo(12.2f * d, 11.8f * d);
+            arrow.close();
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(Color.WHITE);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setColor(Color.BLACK);
+            stroke.setStrokeWidth(Math.max(1.5f, 1.4f * d));
+            stroke.setStrokeJoin(Paint.Join.MITER);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        void update(float x, float y) {
+            cursorX = x;
+            cursorY = y;
+            if (getVisibility() != View.VISIBLE) setVisibility(View.VISIBLE);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (sv == null || cursorX < 0f || cursorY < 0f) return;
+            canvas.save();
+            canvas.translate(sv.getLeft() - getLeft() + cursorX, sv.getTop() - getTop() + cursorY);
+            canvas.drawPath(arrow, fill);
+            canvas.drawPath(arrow, stroke);
+            canvas.restore();
+        }
+    }
     private boolean dragActive = false;
     private boolean dragEnteredSent = false;
     private boolean dragDropDispatched = false;
@@ -107,6 +159,9 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         root.setMotionEventSplittingEnabled(true);
         root.setBackgroundColor(Color.BLACK);
         root.setOnTouchListener((v, ev) -> {
+            if (input.isTrackpadMode() && input.isFingerTouchEvent(ev)) {
+                return input.handleTouchOrMouse(0, ev);
+            }
             if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && winId > 0 && popups.hasPopups()
                 && !input.shouldSuppressLetterboxTouch(ev)) {
                 WaylandServer.dismissPopups(winId);
@@ -128,6 +183,7 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
         sv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
             popups.onHostLayoutChanged(l, t, r, b, ol, ot, or2, ob);
             viewport.onSurfaceLayoutChanged(l, t, r, b, ol, ot, or2, ob);
+            if (fallbackCursorOverlay != null) updateFallbackCursorOverlay();
         });
         root.addView(sv, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -276,6 +332,35 @@ public final class WaylandActivity extends Activity implements SurfaceHolder.Cal
     void applyDisplaySettings(boolean reattachIfUnchanged) {
         viewport.applyDisplaySettings(reattachIfUnchanged);
         hud.syncSettings();
+    }
+
+    void updateFallbackCursorOverlay() {
+        if (WaylandServer.hasSurfaceControl()) {
+            if (fallbackCursorOverlay != null && fallbackCursorOverlay.getVisibility() != View.GONE) {
+                fallbackCursorOverlay.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (winId <= 0 || root == null || sv == null || isFinishing() || isDestroyed()) {
+            if (fallbackCursorOverlay != null && fallbackCursorOverlay.getVisibility() != View.GONE) {
+                fallbackCursorOverlay.setVisibility(View.GONE);
+            }
+            return;
+        }
+        boolean visible = WaylandServer.getSoftCursorPos(winId, fallbackCursorXY);
+        if (!visible || fallbackCursorXY[0] < 0f || fallbackCursorXY[1] < 0f) {
+            if (fallbackCursorOverlay != null && fallbackCursorOverlay.getVisibility() != View.GONE) {
+                fallbackCursorOverlay.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (fallbackCursorOverlay == null) {
+            fallbackCursorOverlay = new FallbackCursorView(this);
+            int idx = dropOverlay != null ? root.indexOfChild(dropOverlay) + 1 : root.getChildCount();
+            root.addView(fallbackCursorOverlay, idx, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        fallbackCursorOverlay.update(fallbackCursorXY[0], fallbackCursorXY[1]);
     }
 
     void onClientSizeChanged(int w, int h) {

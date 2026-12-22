@@ -179,7 +179,7 @@ final class WaylandViewportController {
         if (act.root != null) act.root.requestApplyInsets();
         syncViewportLayout(reattachIfUnchanged);
         act.ime.syncManualImeButton();
-        act.input.syncModifierRailSettings();
+        act.input.syncInputSettings();
     }
 
     void onClientSizeChanged(int w, int h) {
@@ -445,5 +445,6 @@ final class WaylandViewportController {
         }
         float density = act.getResources().getDisplayMetrics().density;
         WaylandServer.attachSurface(act.winId, s, width, height, virtW, virtH, curViewportLayout.unmaximized, density);
+        act.input.onSurfaceChanged();
     }
 }

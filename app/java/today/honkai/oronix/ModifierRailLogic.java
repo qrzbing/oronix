@@ -35,6 +35,7 @@ final class ModifierRailLogic {
         void onUnlockRequested();
         void onHapticLock();
         void onVisualStateChanged();
+        default void onTrackpadToggleRequested() {}
     }
 
     private final Listener listener;
@@ -51,6 +52,7 @@ final class ModifierRailLogic {
     private boolean dockRight = false;
     private float yFraction = 0.5f;
     private boolean pointerCaptured = false;
+    private boolean trackpadMode = false;
 
     private int activeCanvasActions = 0;
     private int lastVirtModMask = 0;
@@ -76,6 +78,7 @@ final class ModifierRailLogic {
     boolean isDockRight() { return dockRight; }
     float getYFraction() { return yFraction; }
     boolean isPointerCaptured() { return pointerCaptured; }
+    boolean isTrackpadMode() { return trackpadMode; }
     int getActiveCanvasActions() { return activeCanvasActions; }
 
     int getSlotState(int slot) {
@@ -138,6 +141,12 @@ final class ModifierRailLogic {
     void setPointerCaptured(boolean captured) {
         if (this.pointerCaptured == captured) return;
         this.pointerCaptured = captured;
+        if (listener != null) listener.onVisualStateChanged();
+    }
+
+    void setTrackpadMode(boolean trackpadMode) {
+        if (this.trackpadMode == trackpadMode) return;
+        this.trackpadMode = trackpadMode;
         if (listener != null) listener.onVisualStateChanged();
     }
 
@@ -315,6 +324,10 @@ final class ModifierRailLogic {
 
     void onUnlockTap() {
         if (listener != null) listener.onUnlockRequested();
+    }
+
+    void onTrackpadToggleTap() {
+        if (listener != null) listener.onTrackpadToggleRequested();
     }
 
     void onFocusLost() {

@@ -104,6 +104,7 @@ test: lkernel
 			app/java/today/honkai/oronix/BuiltinTemplates.java app/java/today/honkai/oronix/TemplateLogic.java \
 			app/java/today/honkai/oronix/WaylandInputLogic.java \
 			app/java/today/honkai/oronix/ModifierRailLogic.java \
+			app/java/today/honkai/oronix/TrackpadLogic.java \
 			app/java/today/honkai/oronix/ClipboardLogic.java \
 			app/test/I18nTest.java \
 			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
@@ -115,6 +116,7 @@ test: lkernel
 			app/test/SshKeyLogicTest.java app/test/TemplateLogicTest.java \
 			app/test/WaylandInputLogicTest.java \
 			app/test/ModifierRailLogicTest.java \
+			app/test/TrackpadLogicTest.java \
 			app/test/ClipboardLogicTest.java && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
@@ -130,6 +132,7 @@ test: lkernel
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TemplateLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.WaylandInputLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ModifierRailLogicTest && \
+		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TrackpadLogicTest && \
 		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ClipboardLogicTest; \
 	fi
 
