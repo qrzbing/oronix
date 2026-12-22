@@ -7,6 +7,7 @@
 #include <assert.h>
 
 /* --- Minimal wlgpu stubs for host-side testing --- */
+struct wlgpu_win { int refs; uint32_t detach_gen; };
 int wlgpu_init(const char *p) { (void)p; return 0; }
 void wlgpu_shutdown(void) {}
 int wlgpu_available(void) { return 0; }
@@ -19,30 +20,50 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h, uint32_t o
     (void)fd; (void)w; (void)h; (void)o; (void)s; (void)f; (void)m; return NULL;
 }
 void wlgpu_free_dmabuf(struct wlgpu_buf *b) { (void)b; }
-int wlgpu_present_rect(struct wlgpu_win **w, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
+struct wlgpu_win *wlgpu_win_ensure(struct wlgpu_win **winp) {
+    if (!winp) return NULL;
+    if (!*winp) {
+        *winp = calloc(1, sizeof(**winp));
+        if (*winp) (*winp)->refs = 1;
+    }
+    return *winp;
+}
+void wlgpu_win_ref(struct wlgpu_win *w) { if (w) w->refs++; }
+void wlgpu_win_unref(struct wlgpu_win *w) { if (w && --w->refs == 0) free(w); }
+uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w) { return w ? ++w->detach_gen : 0; }
+uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w) { return w ? w->detach_gen : 0; }
+int wlgpu_win_lock_op(struct wlgpu_win *w, uint32_t g) { return w && w->detach_gen == g; }
+void wlgpu_win_unlock_op(struct wlgpu_win *w) { (void)w; }
+int wlgpu_present_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
                        int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                        struct wlgpu_buf *b, int *fd) {
-    (void)w; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
+    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
     (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)fd; return 0;
 }
-int wlgpu_present_rect_try(struct wlgpu_win **w, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
+int wlgpu_present_rect_try(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
                            int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                            struct wlgpu_buf *b, int mb, int *fd) {
-    (void)w; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
+    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
     (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)mb; (void)fd; return 0;
 }
-int wlgpu_present_shm(struct wlgpu_win **w, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
+int wlgpu_present_shm(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
                       int32_t z, float hz, int opq, const uint8_t *px, uint32_t st, uint32_t bw, uint32_t bh,
                       int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
-    (void)w; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz; (void)opq;
+    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz; (void)opq;
     (void)px; (void)st; (void)bw; (void)bh; (void)sx; (void)sy; (void)sw; (void)sh; return 0;
 }
-void wlgpu_win_set_rect(struct wlgpu_win *w, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
+void wlgpu_win_set_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
                         int32_t z, int v) {
-    (void)w; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v;
+    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v;
 }
 void wlgpu_win_detach(struct wlgpu_win *w) { (void)w; }
-void wlgpu_win_destroy(struct wlgpu_win **w) { (void)w; }
+void wlgpu_win_destroy(struct wlgpu_win **w) {
+    if (w && *w) {
+        struct wlgpu_win *gw = *w;
+        *w = NULL;
+        wlgpu_win_unref(gw);
+    }
+}
 void wlgpu_wait_idle(void) {}
 
 /* --- JNI exports from wl_jni.c we call directly --- */
@@ -135,7 +156,9 @@ static void clear_evs(void) { g_nevs = 0; }
 static void clear_lock_cbs(void) { g_nlock_cbs = 0; }
 
 static void send_req(int cidx, uint32_t oid, uint16_t op, const struct msg_buf *m) {
+    pthread_mutex_lock(&g_lock);
     dispatch_msg(cidx, oid, op, m ? m->b : NULL, m ? m->n : 0);
+    pthread_mutex_unlock(&g_lock);
     drain_cbs(&g_mock_env);
 }
 
@@ -444,7 +467,10 @@ int main(void) {
     drain_client_out(cidx, peer);
     assert(find_ev(35, 1, 0) >= 0 && g_nlock_cbs == 1 && g_lock_cbs[0].locked == 0);
     send_req(cidx, 35, 0, NULL); /* destroy inert locked_ptr */
+    pthread_mutex_lock(&g_lock);
     client_destroy(cidx);
+    pthread_mutex_unlock(&g_lock);
+    drain_deferred_gpu_work();
     close(peer);
 
     /* 9. already_constrained protocol error (error code 1 on zwp_pointer_constraints_v1) */
@@ -464,7 +490,10 @@ int main(void) {
     int ei = find_ev(1, 0, 0); /* wl_display.error */
     assert(ei >= 0 && g_evs[ei].args[0] == 7U && g_evs[ei].args[1] == 1U);
     assert(g_clients[cidx2].dead == 1);
+    pthread_mutex_lock(&g_lock);
     client_destroy(cidx2);
+    pthread_mutex_unlock(&g_lock);
+    drain_deferred_gpu_work();
     close(peer2);
 
     printf("ALL wl_pointer_constraints tests passed!\n");

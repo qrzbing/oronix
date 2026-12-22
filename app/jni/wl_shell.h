@@ -26,15 +26,27 @@ void send_win_configure(struct wl_win *w);
 void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release);
 void on_win_eff_scale_changed(struct wl_client *c, struct wl_win *w, struct wl_surf *root);
 void destroy_win(struct wl_win *w, int notify_java);
-int blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+int blit_shm_to_window(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
+                       const uint8_t *src_base, uint32_t src_stride,
+                       uint32_t bw, uint32_t bh, int opaque,
+                       int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver);
+
+/* wlbridge.c */
+int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
+                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                         int32_t z_order, float hz, struct shm_buf *b,
+                         int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                         int allow_nw_fallback);
 
 /* wl_subsurface.c */
 void slist_remove(struct wl_sub_list *l, uint32_t id);
 int slist_find(const struct wl_sub_list *l, uint32_t id);
 int slist_insert(struct wl_sub_list *l, int pos, uint32_t id);
 int sub_is_eff_sync(struct wl_client *c, struct wl_surf *s);
+void send_tree_frac_scale(struct wl_client *c, struct wl_surf *s, int depth);
 void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_scale);
+void collect_detach_sub_tree(struct wl_client *c, struct wl_surf *s, struct gw_list *out, int depth);
 void detach_sub_tree(struct wl_client *c, struct wl_surf *s, int depth);
 void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
 void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms, int depth);
@@ -47,8 +59,10 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
 int popup_root_disp_rect(const struct wl_win *w, const struct wl_popup *p, const struct wl_surf *ps, int32_t s120, int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh);
 void place_popup(struct wl_popup *p, const struct xdg_pos *pos);
 void popup_release_held(struct wl_client *c, struct wl_popup *p);
+void dismiss_popup_tree_collect(int pidx, struct gw_list *det);
 void dismiss_popup_tree(int pidx);
 void send_popup_configure(struct wl_client *c, struct wl_popup *p);
+int dismiss_win_grabbed_popups_collect(int win_idx, int keep_pidx, struct gw_list *det);
 int dismiss_win_grabbed_popups(int win_idx, int keep_pidx);
 void raise_popup_if_occluded(int pidx);
 void destroy_popup(struct wl_popup *p, int notify_java);

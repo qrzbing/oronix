@@ -6,7 +6,8 @@
 
 #define WLGPU_MOD_LINEAR 0ULL
 #define WLGPU_MOD_QCOM_COMPRESSED 0x0500000000000001ULL
-#define WLGPU_PRESENT_BUSY (-1)
+#define WLGPU_PRESENT_BUSY    (-1)
+#define WLGPU_PRESENT_ABORTED (-2)
 
 struct wlgpu_buf;
 struct wlgpu_win;
@@ -22,25 +23,41 @@ int wlgpu_has_ubwc(void);
 int wlgpu_has_sync_fd(void);
 const char *wlgpu_last_error(void);
 
-/* Takes ownership of dmabuf fd on both success and failure (closes on failure). */
+/* Takes ownership of dmabuf fd on both success and failure (closes on failure).
+ * Must be called without holding g_lock. */
 struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
                                       uint32_t offset, uint32_t stride,
                                       uint32_t drm_format, uint64_t modifier);
 void wlgpu_free_dmabuf(struct wlgpu_buf *b);
 
+/* Lightweight layer lifecycle helpers safe while holding g_lock (zero Vulkan/Binder). */
+struct wlgpu_win *wlgpu_win_ensure(struct wlgpu_win **winp);
+void wlgpu_win_ref(struct wlgpu_win *w);
+void wlgpu_win_unref(struct wlgpu_win *w);
+uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w);
+uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w);
+
+/* Per-layer op serializer for API 26-28 ANativeWindow blits (NEVER call while holding g_lock).
+ * Returns 1 with op_lock held if detach_gen == expected_gen and !destroyed; 0 if aborted. */
+int wlgpu_win_lock_op(struct wlgpu_win *w, uint32_t expected_gen);
+void wlgpu_win_unlock_op(struct wlgpu_win *w);
+
 /* Blit imported dmabuf (optional src crop when sw>0 && sh>0) into a pooled AHardwareBuffer
  * and present via child ASurfaceControl at (dx,dy,dw,dh) with relative z_order.
+ * Must be called without holding g_lock. Returns 1 on present, WLGPU_PRESENT_ABORTED (-2)
+ * if detach_gen != expected_gen or destroyed, or 0 on error.
  * When async sync_fd is active and the blit is still in flight, *out_done_fd receives a
  * sync_file fd (caller closes) signaling read completion; otherwise *out_done_fd is -1. */
-int wlgpu_present_rect(struct wlgpu_win **winp, ANativeWindow *nw,
+int wlgpu_present_rect(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                        int32_t z_order, float target_hz,
                        int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                        struct wlgpu_buf *b, int *out_done_fd);
 
-/* Non-blocking variant for mailbox frame coalescing. Returns 1 on present,
- * WLGPU_PRESENT_BUSY (-1) if >= max_busy slots are in flight or no slot is ready, or 0 on error. */
-int wlgpu_present_rect_try(struct wlgpu_win **winp, ANativeWindow *nw,
+/* Non-blocking variant for mailbox frame coalescing. Must be called without holding g_lock.
+ * Returns 1 on present, WLGPU_PRESENT_BUSY (-1) if >= max_busy slots are in flight or no
+ * slot is ready, WLGPU_PRESENT_ABORTED (-2) if cancelled/destroyed, or 0 on error. */
+int wlgpu_present_rect_try(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
                            int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                            int32_t z_order, float target_hz,
                            int32_t sx, int32_t sy, int32_t sw, int32_t sh,
@@ -48,25 +65,30 @@ int wlgpu_present_rect_try(struct wlgpu_win **winp, ANativeWindow *nw,
 
 /* Upload a wl_shm ARGB8888/XRGB8888 buffer (optional src crop) to a child ASurfaceControl.
  * Works on API 29+ even when Turnip Vulkan is unavailable (for wl_subsurface layers).
- * Returns 1 on success, 0 on transient/setup failure, -1 if reading src triggered SIGBUS. */
-int wlgpu_present_shm(struct wlgpu_win **winp, ANativeWindow *nw,
+ * Must be called without holding g_lock.
+ * Returns 1 on success, 0 on transient/setup failure, -1 if reading src triggered SIGBUS,
+ * or WLGPU_PRESENT_ABORTED (-2) if detach_gen != expected_gen or destroyed. */
+int wlgpu_present_shm(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
                       int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                       int32_t z_order, float target_hz, int opaque,
                       const uint8_t *src_base, uint32_t src_stride,
                       uint32_t bw, uint32_t bh,
                       int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 
-/* SIGBUS-guarded BGRA/BGRX -> RGBA/RGBX copy implemented in wlbridge.c (caller holds g_lock).
+/* SIGBUS-guarded BGRA/BGRX -> RGBA/RGBX copy (internally serialized by g_shm_guard_lock).
  * Returns 1 on success, 0 if reading src_base raised SIGBUS (e.g. truncated memfd). */
 int wl_shm_copy_bgra(uint32_t *dst_base, uint32_t dst_stride_px,
                      const uint8_t *src_base, uint32_t src_stride,
                      uint32_t w, uint32_t h, int opaque);
 
-/* Update geometry, z-order, and visibility of an existing layer (reattaches last buffer if nw changed). */
-void wlgpu_win_set_rect(struct wlgpu_win *w, ANativeWindow *nw,
+/* Update geometry, z-order, and visibility of an existing layer (reattaches last buffer if nw changed).
+ * Must be called without holding g_lock. Aborts if detach_gen != expected_gen or destroyed. */
+void wlgpu_win_set_rect(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                         int32_t z_order, int visible);
+/* Detach ASurfaceControl under per-layer op_lock. Must be called without holding g_lock. */
 void wlgpu_win_detach(struct wlgpu_win *w);
+/* Detach and release all GPU slots under op_lock, then drop owner ref. Must be called without holding g_lock. */
 void wlgpu_win_destroy(struct wlgpu_win **winp);
 
 #endif

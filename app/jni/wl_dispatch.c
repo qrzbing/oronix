@@ -193,9 +193,11 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 send_error(c, oid, 2, "mmap shm pool failed");
                 return;
             }
+            struct shm_map *map = shm_map_new(data, (size_t)sz);
+            if (!map) { munmap(data, (size_t)sz); close(fd); send_error(c, 1, 2, "oom"); return; }
             struct shm_pool *p = calloc(1, sizeof(*p));
-            if (!p) { munmap(data, (size_t)sz); close(fd); send_error(c, 1, 2, "oom"); return; }
-            p->refs = 1; p->fd = fd; p->size = (size_t)sz; p->data = data;
+            if (!p) { shm_map_unref(map); close(fd); send_error(c, 1, 2, "oom"); return; }
+            p->refs = 1; p->fd = fd; p->map = map;
             if (!obj_set(c, pid, OBJ_SHM_POOL, 1, p, 0)) pool_unref(p);
         } else if (op == 1) {
             obj_del(c, oid, 1);
@@ -208,8 +210,9 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             uint32_t bid = rd_u32(&r);
             int32_t off = rd_i32(&r), w = rd_i32(&r), h = rd_i32(&r), st = rd_i32(&r);
             uint32_t fmt = rd_u32(&r);
-            if (!r.ok || (fmt != 0 && fmt != 1) || off < 0 || w <= 0 || h <= 0 ||
-                (uint64_t)st < (uint64_t)w * 4 || (uint64_t)off + (uint64_t)st * (uint64_t)h > (uint64_t)p->size) {
+            size_t psz = (p && p->map) ? p->map->size : 0;
+            if (!r.ok || !p || !p->map || (fmt != 0 && fmt != 1) || off < 0 || w <= 0 || h <= 0 ||
+                (uint64_t)st < (uint64_t)w * 4 || (uint64_t)off + (uint64_t)st * (uint64_t)h > (uint64_t)psz) {
                 send_error(c, oid, 1, "invalid shm buffer");
                 return;
             }
@@ -224,13 +227,16 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             obj_del(c, oid, 1);
         } else if (op == 2) { /* resize(size) */
             int32_t nsz = rd_i32(&r);
-            if (!r.ok || nsz < (int32_t)p->size) { send_error(c, oid, 1, "invalid pool resize"); return; }
-            if ((size_t)nsz > p->size) {
+            size_t cur_sz = (p && p->map) ? p->map->size : 0;
+            if (!r.ok || !p || nsz < 0 || (size_t)nsz < cur_sz) { send_error(c, oid, 1, "invalid pool resize"); return; }
+            if ((size_t)nsz > cur_sz) {
                 uint8_t *nd = mmap(NULL, (size_t)nsz, PROT_READ, MAP_SHARED, p->fd, 0);
                 if (nd == MAP_FAILED) { send_error(c, oid, 2, "remap failed"); return; }
-                munmap(p->data, p->size);
-                p->data = nd;
-                p->size = (size_t)nsz;
+                struct shm_map *nm = shm_map_new(nd, (size_t)nsz);
+                if (!nm) { munmap(nd, (size_t)nsz); send_error(c, 1, 2, "oom"); return; }
+                struct shm_map *old = p->map;
+                p->map = nm;
+                shm_map_unref(old);
             }
         }
         break;
@@ -353,11 +359,19 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 return;
             }
             int fd = dp->fd; dp->fd = -1;
+            uint32_t off = dp->offset, st = dp->stride;
+            uint64_t mod = dp->modifier;
+            pthread_mutex_unlock(&g_lock);
             struct wlgpu_buf *gb = wlgpu_import_dmabuf(fd, (uint32_t)w, (uint32_t)h,
-                                                       dp->offset, dp->stride, fmt, dp->modifier);
+                                                       off, st, fmt, mod);
+            pthread_mutex_lock(&g_lock);
+            if (!c->in_use || c->dead) {
+                if (gb) defer_free_gpu_buf(gb);
+                return;
+            }
             if (!gb) { send_error(c, oid, 3, "dmabuf import failed"); return; }
             struct shm_buf *b = calloc(1, sizeof(*b));
-            if (!b) { wlgpu_free_dmabuf(gb); send_error(c, 1, 2, "oom"); return; }
+            if (!b) { defer_free_gpu_buf(gb); send_error(c, 1, 2, "oom"); return; }
             b->refs = 1; b->is_dmabuf = 1; b->gpu = gb; b->w = (uint32_t)w; b->h = (uint32_t)h;
             if (!obj_set(c, bid, OBJ_BUFFER, 1, b, 0)) buf_unref(b);
         }
@@ -386,7 +400,9 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         break;
     case OBJ_FRAC_SCALE:
         if (op == 0) {
-            struct wl_obj *so = obj_get(c, o->aux);
+            uint32_t sid = o->aux;
+            obj_del(c, oid, 1);
+            struct wl_obj *so = obj_get(c, sid);
             if (so && so->type == OBJ_SURFACE && so->ptr) {
                 struct wl_surf *s = (struct wl_surf *)so->ptr;
                 if (s->frac_scale_id == oid) {
@@ -399,7 +415,6 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                     }
                 }
             }
-            obj_del(c, oid, 1);
         }
         break;
     case OBJ_VIEWPORTER:

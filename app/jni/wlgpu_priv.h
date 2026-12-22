@@ -167,9 +167,11 @@ struct gpu_slot {
 };
 
 struct wlgpu_win {
-    int refs;
-    pthread_mutex_t lock;
+    int refs;                 /* atomic general lifecycle refcount */
+    pthread_mutex_t op_lock;  /* per-layer GPU/Binder serializer (never acquired under g_lock) */
+    pthread_mutex_t lock;     /* leaf mutex for slot busy/rel_fd, sc/sc_gen, detach/destroy, cond */
     pthread_cond_t cond;
+    uint32_t detach_gen;      /* atomic generation bumped by wlgpu_win_cancel_wait() */
     int detached;
     int destroyed;
     int want_wake;
@@ -221,11 +223,16 @@ extern struct wlgpu_vk_state g_vk;
 extern void (*g_wake_cb)(void);
 
 /* wlgpu_vk.c */
+void wlgpu_vk_lock(void);
+void wlgpu_vk_unlock(void);
 void slot_free_ahb(struct gpu_slot *s);
 void slot_free_all(struct gpu_slot *s);
 int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h);
 int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h);
 int import_temp_sync_sem(VkSemaphore sem, int fd);
+
+/* wlgpu_present.c */
+void wlgpu_present_reset_sync_cache(void);
 
 #pragma GCC visibility pop
 

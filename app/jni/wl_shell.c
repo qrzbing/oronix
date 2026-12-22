@@ -277,9 +277,10 @@ void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release
 
 void on_win_eff_scale_changed(struct wl_client *c, struct wl_win *w, struct wl_surf *root) {
     if (!c || !c->in_use || c->dead || !w || !w->in_use || !w->configured) return;
+    w->geom_gen++;
     send_win_configure(w);
-    if (root) restack_and_sync_tree(c, root, 0);
     sync_win_popups_scale(c, w, 0);
+    if (root) restack_and_sync_tree(c, root, 0);
 }
 
 void destroy_win(struct wl_win *w, int notify_java) {
@@ -292,7 +293,7 @@ void destroy_win(struct wl_win *w, int notify_java) {
     int was_mapped = w->mapped;
     struct wl_client *c = &g_clients[w->client_idx];
     win_mailbox_discard(c, w, c->in_use && !c->dead);
-    wlgpu_win_destroy(&w->gpu);
+    defer_destroy_gpu_win(&w->gpu);
     if (w->nw) {
         ANativeWindow_release(w->nw);
         w->nw = NULL;
@@ -340,33 +341,44 @@ void destroy_win(struct wl_win *w, int notify_java) {
     if (notify_java && was_mapped) queue_cb(CB_CLOSE, wid, NULL, NULL);
 }
 
-int blit_shm_to_window(ANativeWindow *nw, struct shm_buf *b,
+/* API 26-28 fallback: called OUTSIDE g_lock, serialized against nativeDetachSurface by gw->op_lock + expected_gen.
+ * Returns 1 on success, 0 on transient error, -1 on SIGBUS, WLGPU_PRESENT_ABORTED if cancelled/destroyed. */
+int blit_shm_to_window(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
+                       const uint8_t *src_base, uint32_t src_stride,
+                       uint32_t bw, uint32_t bh, int opaque,
                        int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
-    if (!nw || !b || !b->pool || !b->pool->data) return 0;
-    if ((uint64_t)b->offset + (uint64_t)b->stride * (uint64_t)b->h > (uint64_t)b->pool->size) return 0;
+    if (!gw || !nw || !src_base || bw == 0 || bh == 0) return 0;
 
-    int32_t bw = (int32_t)b->w, bh = (int32_t)b->h;
-    int32_t cx = 0, cy = 0, rw = bw, rh = bh;
-    if (sw > 0 && sh > 0 && sx < bw && sy < bh) {
+    int32_t ibw = (int32_t)bw, ibh = (int32_t)bh;
+    int32_t cx = 0, cy = 0, rw = ibw, rh = ibh;
+    if (sw > 0 && sh > 0 && sx < ibw && sy < ibh) {
         cx = sx > 0 ? sx : 0;
         cy = sy > 0 ? sy : 0;
-        rw = (sx + sw < bw ? sx + sw : bw) - cx;
-        rh = (sy + sh < bh ? sy + sh : bh) - cy;
-        if (rw <= 0 || rh <= 0) { cx = cy = 0; rw = bw; rh = bh; }
+        rw = (sx + sw < ibw ? sx + sw : ibw) - cx;
+        rh = (sy + sh < ibh ? sy + sh : ibh) - cy;
+        if (rw <= 0 || rh <= 0) { cx = cy = 0; rw = ibw; rh = ibh; }
     }
+    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     if (ANativeWindow_getWidth(nw) != rw || ANativeWindow_getHeight(nw) != rh ||
         ANativeWindow_getFormat(nw) != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) {
-        if (ANativeWindow_setBuffersGeometry(nw, rw, rh, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) return 0;
+        if (ANativeWindow_setBuffersGeometry(nw, rw, rh, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) != 0) {
+            wlgpu_win_unlock_op(gw);
+            return 0;
+        }
     }
     ANativeWindow_Buffer out;
-    if (ANativeWindow_lock(nw, &out, NULL) != 0) return 0;
+    if (ANativeWindow_lock(nw, &out, NULL) != 0) {
+        wlgpu_win_unlock_op(gw);
+        return 0;
+    }
 
     uint32_t cw = (uint32_t)(out.width < rw ? out.width : rw);
     uint32_t ch = (uint32_t)(out.height < rh ? out.height : rh);
-    const uint8_t *src_base = b->pool->data + b->offset + (size_t)cy * b->stride + (size_t)cx * 4;
-    uint32_t *dst_base = (uint32_t *)out.bits;
-    int copied = wl_shm_copy_bgra(dst_base, (uint32_t)out.stride, src_base, b->stride, cw, ch, b->format == 1);
+    const uint8_t *sp = src_base + (size_t)cy * src_stride + (size_t)cx * 4;
+    uint32_t *dp = (uint32_t *)out.bits;
+    int copied = wl_shm_copy_bgra(dp, (uint32_t)out.stride, sp, src_stride, cw, ch, opaque);
     ANativeWindow_unlockAndPost(nw);
+    wlgpu_win_unlock_op(gw);
     return copied ? 1 : -1;
 }
 

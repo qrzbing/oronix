@@ -156,11 +156,16 @@ enum obj_type {
     OBJ_CONFINED_PTR,
 };
 
+struct shm_map {
+    int refs;
+    uint8_t *data;
+    size_t size;
+};
+
 struct shm_pool {
     int refs;
     int fd;
-    size_t size;
-    uint8_t *data;
+    struct shm_map *map;
 };
 
 struct shm_buf {
@@ -304,6 +309,10 @@ struct wl_win {
     int ptr_locked;  /* active zwp_locked_pointer_v1 targeting this window */
     ANativeWindow *nw;
     struct wlgpu_win *gpu;
+    uint32_t geom_gen;
+    uint32_t attach_seq;
+    int needs_attach_flush;
+    int needs_resync;
     struct shm_buf *mb_buf;
     uint32_t mb_buf_id;
     int32_t mb_sx, mb_sy, mb_sw, mb_sh;
@@ -340,6 +349,10 @@ struct wl_popup {
     int32_t phys_x, phys_y, phys_w, phys_h;
     ANativeWindow *nw;
     struct wlgpu_win *gpu;
+    uint32_t geom_gen;
+    uint32_t attach_seq;
+    int needs_attach_flush;
+    int needs_resync;
     int has_held;
     struct shm_buf *held_buf;
     uint32_t held_buf_id;
@@ -547,6 +560,12 @@ struct surf_host {
     int32_t ox, oy; /* cumulative logical offset from root */
     int32_t base_z;
     int mapped;
+};
+
+struct gw_list {
+    struct wlgpu_win *inline_buf[64];
+    struct wlgpu_win **items;
+    int n, cap;
 };
 
 #endif
