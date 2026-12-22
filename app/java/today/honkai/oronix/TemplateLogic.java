@@ -32,6 +32,7 @@ final class TemplateLogic {
     static final String BUILTIN_ID_DEV_WORKSPACE = BuiltinTemplates.ID_DEV_WORKSPACE;
     static final String BUILTIN_ID_LOCAL_VULKAN_AI = BuiltinTemplates.ID_LOCAL_VULKAN_AI;
     static final String BUILTIN_ID_WPS_OFFICE = BuiltinTemplates.ID_WPS_OFFICE;
+    static final String BUILTIN_ID_BOX64_WINE = BuiltinTemplates.ID_BOX64_WINE;
     static final Set<String> BUILTIN_IDS = BuiltinTemplates.BUILTIN_IDS;
     static final String REMOTE_KIND_JSON = "json";
     static final String REMOTE_KIND_ARCHIVE = "archive";
@@ -541,6 +542,18 @@ final class TemplateLogic {
         return out;
     }
 
+    /**
+     * Permits {@code --max-jobs 1} ONLY for trusted zero-compile glue packages (e.g. {@code box64-wine})
+     * declared in Oronix's built-in {@code /etc/oronix/flake} when dry-run confirms every build item is
+     * local Oronix glue (upstream deps 100% substituted from binary cache).
+     */
+    static boolean canBuildLocalGlue(TemplatePkg pkg, NixStoreLogic.SourceSpec spec, List<String> toBuild) {
+        if (pkg == null || !pkg.allowLocalBuild || !pkg.isValid()) return false;
+        if (!NixStoreLogic.isBuiltinLocalSource(spec)) return false;
+        if (!NixStoreLogic.isTrustedLocalGlueAttr(pkg.attr)) return false;
+        return NixStoreLogic.isOnlyLocalGlueBuilds(toBuild);
+    }
+
     static MissingFilterResult selectMissingPackages(List<TemplatePkg> desired, Set<String> installedAttrs) {
         List<TemplatePkg> missing = new ArrayList<>();
         List<TemplatePkg> already = new ArrayList<>();
@@ -615,7 +628,15 @@ final class TemplateLogic {
                 String attr = NixStoreLogic.stripSystemAttrPrefix(pkg.attr);
                 NixStoreLogic.SourceSpec srcSpec = sourceById.get(pkg.sourceId);
                 if (srcSpec != null && srcSpec.isFlake() && srcSpec.flakeUrl.startsWith("path:")) {
-                    skipped.add(I18n.t(S.tpl_skip_local_source, attr, srcSpec.flakeUrl));
+                    if (NixStoreLogic.isBuiltinLocalSource(srcSpec) && NixStoreLogic.isTrustedLocalGlueAttr(attr)) {
+                        if (pkgKeys.add(srcSpec.id + "#" + attr)) {
+                            List<String> sys = "box64-wine".equals(attr)
+                                ? Collections.singletonList("aarch64-linux") : null;
+                            spec.packages.add(new TemplatePkg(srcSpec.id, attr, pkg.unfree, true, sys));
+                        }
+                    } else {
+                        skipped.add(I18n.t(S.tpl_skip_local_source, attr, srcSpec.flakeUrl));
+                    }
                     continue;
                 }
                 if (!NixStoreLogic.isValidAttr(attr)) {

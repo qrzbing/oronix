@@ -23,6 +23,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.IntConsumer;
 
 /** Pure Java Nix store logic: source locks, streaming packages.json trimmer, TSV search, and CLI parsers. */
@@ -31,6 +32,12 @@ final class NixStoreLogic {
     static final String QRZ_NUR_SOURCE_ID = "qrzbing-nur-packages";
     static final String QRZ_NUR_SOURCE_NAME = "qrzbing/nur-packages";
     static final String QRZ_NUR_FLAKE_URL = "github:qrzbing/nur-packages";
+    static final String ORONIX_LOCAL_SOURCE_ID = "oronix-local";
+    static final String ORONIX_LOCAL_SOURCE_NAME = "Oronix Local Flake";
+    static final String ORONIX_LOCAL_FLAKE_URL = "path:" + MirrorLogic.FLAKE_DIR_PATH;
+    static final int MAX_LOCAL_GLUE_BUILDS = 16;
+    private static final Set<String> TRUSTED_LOCAL_GLUE_ATTRS = Collections.unmodifiableSet(
+        new HashSet<>(Arrays.asList("box64-wine")));
     static final String SOURCE_TYPE_CHANNEL = "channel";
     static final String SOURCE_TYPE_FLAKE = "flake";
     /* Keep in sync with app/assets/nix/flake.lock (verified by NixStoreLogicTest). */
@@ -99,12 +106,44 @@ final class NixStoreLogic {
             return new SourceSpec(QRZ_NUR_SOURCE_ID, QRZ_NUR_SOURCE_NAME, SOURCE_TYPE_FLAKE,
                 QRZ_NUR_FLAKE_URL, "", "", MirrorLogic.EXTRA_CACHE_ID_HONKAI, true);
         }
+
+        static SourceSpec oronixLocal() {
+            return new SourceSpec(ORONIX_LOCAL_SOURCE_ID, ORONIX_LOCAL_SOURCE_NAME, SOURCE_TYPE_FLAKE,
+                ORONIX_LOCAL_FLAKE_URL, "", "", "", true);
+        }
     }
 
     static List<SourceSpec> builtinSources() {
         return Collections.unmodifiableList(Arrays.asList(
             SourceSpec.nixosUnstable(),
-            SourceSpec.qrzNur()));
+            SourceSpec.qrzNur(),
+            SourceSpec.oronixLocal()));
+    }
+
+    static boolean isBuiltinLocalSource(SourceSpec spec) {
+        return spec != null && spec.builtin && spec.isFlake()
+            && ORONIX_LOCAL_SOURCE_ID.equals(spec.id)
+            && ORONIX_LOCAL_FLAKE_URL.equals(spec.flakeUrl);
+    }
+
+    static boolean isTrustedLocalGlueAttr(String attr) {
+        if (attr == null || attr.isEmpty()) return false;
+        return TRUSTED_LOCAL_GLUE_ATTRS.contains(stripSystemAttrPrefix(attr.trim()));
+    }
+
+    /**
+     * Returns true when every derivation in {@code toBuild} is a lightweight built-in Oronix glue
+     * derivation (prefixed with {@code oronix-}, plus nixpkgs's {@code builder.pl} helper), guarding
+     * against accidental on-device C/C++ builds on binary-cache misses.
+     */
+    static boolean isOnlyLocalGlueBuilds(List<String> toBuild) {
+        if (toBuild == null || toBuild.isEmpty() || toBuild.size() > MAX_LOCAL_GLUE_BUILDS) return false;
+        for (String drv : toBuild) {
+            String name = drvDisplayName(drv);
+            if (name.isEmpty()) return false;
+            if (!name.startsWith("oronix-") && !"builder.pl".equals(name)) return false;
+        }
+        return true;
     }
 
     static boolean isBuiltinSourceId(String id) {

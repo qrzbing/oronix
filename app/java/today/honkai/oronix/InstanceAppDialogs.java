@@ -32,7 +32,8 @@ final class InstanceAppDialogs {
 
     private static final String[] RECIPE_KEYS = {
         "", DesktopLogic.RECIPE_KEY_NONE, DesktopLogic.RECIPE_KEY_ELECTRON,
-        DesktopLogic.RECIPE_KEY_FIREFOX, DesktopLogic.RECIPE_KEY_ZED, DesktopLogic.RECIPE_KEY_X11
+        DesktopLogic.RECIPE_KEY_FIREFOX, DesktopLogic.RECIPE_KEY_ZED, DesktopLogic.RECIPE_KEY_X11,
+        DesktopLogic.RECIPE_KEY_WINE
     };
 
     private InstanceAppDialogs() {}
@@ -433,6 +434,7 @@ final class InstanceAppDialogs {
         if (recipe == DesktopLogic.RECIPE_FIREFOX) return "Firefox";
         if (recipe == DesktopLogic.RECIPE_ZED) return "Zed";
         if (recipe == DesktopLogic.RECIPE_X11) return "X11";
+        if (recipe == DesktopLogic.RECIPE_WINE) return "Wine";
         return I18n.t(S.common_none);
     }
 
@@ -455,6 +457,9 @@ final class InstanceAppDialogs {
         if (r == DesktopLogic.RECIPE_ZED) {
             return I18n.t(S.inst_recipe_desc_zed, src);
         }
+        if (r == DesktopLogic.RECIPE_WINE) {
+            return I18n.t(S.inst_recipe_desc_wine, src);
+        }
         return I18n.t(S.inst_recipe_desc_x11, src);
     }
 
@@ -463,7 +468,10 @@ final class InstanceAppDialogs {
         String auto = (app.recipe != DesktopLogic.RECIPE_NONE && app.recipeAutoDetected)
             ? I18n.t(S.inst_recipe_auto_detected_opt, rName)
             : I18n.t(S.inst_recipe_auto_opt, rName);
-        String[] opts = { auto, I18n.t(S.inst_recipe_disable_opt), "Electron / Chromium", "Firefox", "Zed", I18n.t(S.inst_recipe_x11_opt) };
+        String[] opts = {
+            auto, I18n.t(S.inst_recipe_disable_opt), "Electron / Chromium", "Firefox", "Zed",
+            I18n.t(S.inst_recipe_x11_opt), I18n.t(S.inst_recipe_wine_opt)
+        };
         int sel = 0;
         for (int i = 1; i < RECIPE_KEYS.length; i++) {
             if (RECIPE_KEYS[i].equals(cur)) { sel = i; break; }

@@ -644,8 +644,11 @@ public final class MirrorLogicTest {
 
         /* 17. Fonts fallback config (MirrorLogic + flake.nix parity, XML validity & legacy flake sha) */
         String preFontsFlakeSha = "ec90e80f0499ac9caf517c46e8454081fdeea37f04856b6274ad1498d0a1b775";
+        String preBox64WineFlakeSha = "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b";
         check(MirrorLogic.isKnownFlakeTemplateSha(preFontsFlakeSha, ""),
             "recognizes pre-fonts-fallback flake template sha");
+        check(MirrorLogic.isKnownFlakeTemplateSha(preBox64WineFlakeSha, ""),
+            "recognizes pre-box64-wine flake template sha");
         check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, preFontsFlakeSha, "", true)
             == MirrorLogic.FLAKE_NEED_REFRESH,
             "prompts runtime refresh after pre-fonts-fallback flake auto-upgrade");

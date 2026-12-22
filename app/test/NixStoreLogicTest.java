@@ -307,26 +307,57 @@ public final class NixStoreLogicTest {
             "[{\"id\":\"legacy\",\"name\":\"Old\",\"flakeUrl\":\"github:a/b\"}]");
         check(csOld.size() == 1 && csOld.get(0).cacheId.isEmpty(), "parses legacy custom source without cacheId");
 
-        /* 8b. Built-in sources (nixos-unstable + qrzbing/nur-packages) */
+        /* 8b. Built-in sources (nixos-unstable + qrzbing/nur-packages + oronix-local) */
         List<NixStoreLogic.SourceSpec> builtins = NixStoreLogic.builtinSources();
-        check(builtins.size() == 2
+        check(builtins.size() == 3
             && NixStoreLogic.DEFAULT_SOURCE_ID.equals(builtins.get(0).id) && builtins.get(0).isChannel()
             && NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(builtins.get(1).id)
             && "qrzbing/nur-packages".equals(builtins.get(1).name)
             && "github:qrzbing/nur-packages".equals(builtins.get(1).flakeUrl)
             && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(builtins.get(1).cacheId)
-            && builtins.get(1).isFlake() && builtins.get(1).builtin,
-            "built-in sources include nixos-unstable and qrzbing/nur-packages linked to honkai cache");
+            && builtins.get(1).isFlake() && builtins.get(1).builtin
+            && NixStoreLogic.ORONIX_LOCAL_SOURCE_ID.equals(builtins.get(2).id)
+            && NixStoreLogic.ORONIX_LOCAL_FLAKE_URL.equals(builtins.get(2).flakeUrl)
+            && builtins.get(2).cacheId.isEmpty()
+            && builtins.get(2).isFlake() && builtins.get(2).builtin,
+            "built-in sources include nixos-unstable, qrzbing/nur-packages, and oronix-local");
         check(NixStoreLogic.isValidSourceId(NixStoreLogic.QRZ_NUR_SOURCE_ID)
+            && NixStoreLogic.isValidSourceId(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID)
             && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.DEFAULT_SOURCE_ID)
             && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.QRZ_NUR_SOURCE_ID)
+            && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID)
             && !NixStoreLogic.isBuiltinSourceId("custom-nur"),
             "isBuiltinSourceId guards built-in source IDs");
+        check(NixStoreLogic.isBuiltinLocalSource(builtins.get(2))
+            && !NixStoreLogic.isBuiltinLocalSource(builtins.get(0))
+            && !NixStoreLogic.isBuiltinLocalSource(builtins.get(1))
+            && !NixStoreLogic.isBuiltinLocalSource(new NixStoreLogic.SourceSpec(
+                NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "Spoof", NixStoreLogic.SOURCE_TYPE_FLAKE,
+                NixStoreLogic.ORONIX_LOCAL_FLAKE_URL, "", "", "", false)),
+            "isBuiltinLocalSource requires builtin oronix-local path:/etc/oronix/flake");
+        check(NixStoreLogic.isTrustedLocalGlueAttr("box64-wine")
+            && NixStoreLogic.isTrustedLocalGlueAttr("packages.aarch64-linux.box64-wine")
+            && !NixStoreLogic.isTrustedLocalGlueAttr("firefox")
+            && !NixStoreLogic.isTrustedLocalGlueAttr("runtime")
+            && !NixStoreLogic.isTrustedLocalGlueAttr("")
+            && !NixStoreLogic.isTrustedLocalGlueAttr(null),
+            "isTrustedLocalGlueAttr allows only audited local glue attrs");
+        check(NixStoreLogic.isOnlyLocalGlueBuilds(Arrays.asList(
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-0.4.4.drv",
+                "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-box64-wine.drv",
+                "/nix/store/cccccccccccccccccccccccccccccccc-builder.pl.drv"))
+            && !NixStoreLogic.isOnlyLocalGlueBuilds(Collections.emptyList())
+            && !NixStoreLogic.isOnlyLocalGlueBuilds(null)
+            && !NixStoreLogic.isOnlyLocalGlueBuilds(Arrays.asList(
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-wine.drv",
+                "/nix/store/dddddddddddddddddddddddddddddddd-wine-wow64-11.0.drv")),
+            "isOnlyLocalGlueBuilds permits only oronix-* + builder.pl and rejects upstream builds");
         List<NixStoreLogic.SourceSpec> csBuiltin = NixStoreLogic.parseCustomSourcesJson(
             "[{\"id\":\"" + NixStoreLogic.QRZ_NUR_SOURCE_ID + "\",\"name\":\"Shadow\",\"flakeUrl\":\"github:evil/repo\"},"
+            + "{\"id\":\"" + NixStoreLogic.ORONIX_LOCAL_SOURCE_ID + "\",\"name\":\"ShadowLocal\",\"flakeUrl\":\"path:/tmp\"},"
             + "{\"id\":\"ok\",\"name\":\"OK\",\"flakeUrl\":\"github:a/b\"}]");
         check(csBuiltin.size() == 1 && "ok".equals(csBuiltin.get(0).id),
-            "parseCustomSourcesJson rejects built-in flake source ID");
+            "parseCustomSourcesJson rejects built-in flake source IDs");
         check(NixStoreLogic.serializeCustomSourcesJson(builtins).equals("[]"),
             "serializeCustomSourcesJson skips built-in sources");
 

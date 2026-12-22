@@ -67,6 +67,9 @@ final class NixStoreRepo {
     }
 
     static String resolveFlakeRef(Context ctx, NixStoreLogic.SourceSpec spec, NixStoreLogic.SourceState st) {
+        if (NixStoreLogic.isBuiltinLocalSource(spec)) {
+            return spec.flakeUrl;
+        }
         if (spec == null || spec.isChannel()) {
             return st != null ? st.flakeRef(isSourceStorePresent(ctx, st)) : "";
         }
@@ -412,7 +415,7 @@ final class NixStoreRepo {
                                                               Distro.CancelToken cancel,
                                                               Consumer<String> onStatus) throws IOException {
         NixStoreLogic.SourceState cur = loadSource(ctx, spec != null ? spec.id : "");
-        if (spec == null || !spec.isFlake() || spec.flakeUrl.isEmpty()) return cur;
+        if (spec == null || !spec.isFlake() || spec.flakeUrl.isEmpty() || NixStoreLogic.isBuiltinLocalSource(spec)) return cur;
         if (isSourceStorePresent(ctx, cur) && NixStoreLogic.isValidNarHash(cur.narHash)) return cur;
         Distro.ensureSharedNix(ctx);
         NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(
@@ -627,7 +630,8 @@ final class NixStoreRepo {
 
     private static String primarySubstituterIfFastPath(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec) {
         if (Distro.isManualMirror(ctx, inst)) return "";
-        if (spec != null && spec.isFlake() && Distro.hasEnabledExtraCache(ctx)) return "";
+        if (spec != null && spec.isFlake() && !NixStoreLogic.isBuiltinLocalSource(spec)
+                && Distro.hasEnabledExtraCache(ctx)) return "";
         return MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
     }
 
@@ -655,7 +659,10 @@ final class NixStoreRepo {
                     Distro.CmdResult r1 = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd1, MAX_CMD_BYTES, cancel, onStatus);
                     if (r1.exitCode == 137) Distro.recordGuestSigkill(ctx, "nix", inst.id, r1);
                     NixStoreLogic.DryRunPlan p1 = NixStoreLogic.parseDryRun(r1.exitCode, r1.output, false);
-                    if (p1.isCacheHit() || p1.unfreeBlocked || !p1.error.isEmpty()) return p1;
+                    boolean localGlueOnly = NixStoreLogic.isBuiltinLocalSource(effSpec)
+                        && p1.error.isEmpty() && !p1.unfreeBlocked
+                        && NixStoreLogic.isOnlyLocalGlueBuilds(p1.toBuild);
+                    if (p1.isCacheHit() || localGlueOnly || p1.unfreeBlocked || !p1.error.isEmpty()) return p1;
 
                     status(onStatus, I18n.t(S.repo_stage_check_fallback_cache));
                     String cmd2 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);

@@ -18,12 +18,14 @@ final class DesktopLogic {
     static final int RECIPE_ELECTRON = 2;
     static final int RECIPE_ZED = 3;
     static final int RECIPE_X11 = 4;
+    static final int RECIPE_WINE = 5;
 
     static final String RECIPE_KEY_NONE = "none";
     static final String RECIPE_KEY_FIREFOX = "firefox";
     static final String RECIPE_KEY_ELECTRON = "electron";
     static final String RECIPE_KEY_ZED = "zed";
     static final String RECIPE_KEY_X11 = "x11";
+    static final String RECIPE_KEY_WINE = "wine";
 
     static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
     static final String EGL_MESA_VENDOR = "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json";
@@ -82,6 +84,10 @@ final class DesktopLogic {
     private static final Set<String> X11_APPS = new HashSet<>(Arrays.asList(
         "wps", "et", "wpp", "wpspdf", "wpsoffice",
         "wps-office-wps", "wps-office-et", "wps-office-wpp", "wps-office-pdf", "wps-office-prometheus"
+    ));
+    private static final Set<String> WINE_APPS = new HashSet<>(Arrays.asList(
+        "wine", "wine64", "oronix-wine", "winecfg", "wineboot",
+        "explorer.exe", "regedit", "msiexec", "winefile", "notepad"
     ));
 
     static final class ParsedEntry {
@@ -301,6 +307,10 @@ final class DesktopLogic {
             if (ELECTRON_APPS.contains(c)) return RECIPE_ELECTRON;
             if (ZED_APPS.contains(c)) return RECIPE_ZED;
             if (X11_APPS.contains(c)) return RECIPE_X11;
+            if (WINE_APPS.contains(c)) return RECIPE_WINE;
+        }
+        if (cands[2].startsWith("wine-") || cands[2].startsWith("builtin:wine-")) {
+            return RECIPE_WINE;
         }
         return RECIPE_NONE;
     }
@@ -311,6 +321,7 @@ final class DesktopLogic {
         if (RECIPE_KEY_ELECTRON.equals(v)) return RECIPE_KEY_ELECTRON;
         if (RECIPE_KEY_ZED.equals(v)) return RECIPE_KEY_ZED;
         if (RECIPE_KEY_X11.equals(v)) return RECIPE_KEY_X11;
+        if (RECIPE_KEY_WINE.equals(v)) return RECIPE_KEY_WINE;
         return "";
     }
 
@@ -320,6 +331,7 @@ final class DesktopLogic {
         if (RECIPE_KEY_ELECTRON.equals(overrideKey)) return RECIPE_ELECTRON;
         if (RECIPE_KEY_ZED.equals(overrideKey)) return RECIPE_ZED;
         if (RECIPE_KEY_X11.equals(overrideKey)) return RECIPE_X11;
+        if (RECIPE_KEY_WINE.equals(overrideKey)) return RECIPE_WINE;
         return detectedRecipe;
     }
 
@@ -697,6 +709,14 @@ final class DesktopLogic {
             if (!containsFlag(execClean, "--foreground") && !containsFlag(extraArgs, "--foreground")) {
                 recipeArgs.append(" --foreground");
             }
+        } else if (recipe == RECIPE_WINE) {
+            /* Force winewayland.drv (never unaccelerated Xwayland) and avoid SELinux execheap;
+             * keep LD_PRELOAD and MESA_LOADER_DRIVER_OVERRIDE=zink intact for Zink/Turnip OpenGL. */
+            sb.append("unset DISPLAY\n");
+            sb.append("export WAYLAND_DISPLAY=\"${WAYLAND_DISPLAY:-wayland-0}\"\n");
+            sb.append("export MALLOC_MMAP_THRESHOLD_=\"${MALLOC_MMAP_THRESHOLD_:-0}\"\n");
+            sb.append("export BOX64_LOG=\"${BOX64_LOG:-0}\"\n");
+            sb.append("export BOX64_NOBANNER=\"${BOX64_NOBANNER:-1}\"\n");
         }
 
         if (recipe == RECIPE_X11) {
