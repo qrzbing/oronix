@@ -153,6 +153,9 @@ enum gp_cmd_type {
     CMD_NEUTRALIZE_SLOT,
     CMD_STOP_ALL_RUMBLE,
     CMD_SYNC_BARRIER,
+#ifdef GPBRIDGE_HOST_TEST
+    CMD_TEST_PAUSE,
+#endif
 };
 
 struct gp_sync_waiter {
@@ -211,6 +214,10 @@ typedef void (*gp_rumble_cb_t)(int slot, int strong_mag, int weak_mag, int durat
 static pthread_mutex_t g_cb_lock = PTHREAD_MUTEX_INITIALIZER;
 static gp_rumble_cb_t  g_rumble_cb = NULL;
 static void           *g_rumble_ud = NULL;
+static pthread_mutex_t g_pause_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_pause_cv = PTHREAD_COND_INITIALIZER;
+static int             g_pause_req = 0;
+static int             g_worker_paused = 0;
 
 void gp_test_set_rumble_cb(gp_rumble_cb_t cb, void *ud) {
     pthread_mutex_lock(&g_cb_lock);
@@ -1786,6 +1793,19 @@ static void exec_command(struct gp_cmd *cmd, gp_jni_env_t env) {
         case CMD_SYNC_BARRIER:
             res = 1;
             break;
+#ifdef GPBRIDGE_HOST_TEST
+        case CMD_TEST_PAUSE:
+            pthread_mutex_lock(&g_pause_lock);
+            g_worker_paused = 1;
+            pthread_cond_broadcast(&g_pause_cv);
+            while (g_pause_req && __atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+                pthread_cond_wait(&g_pause_cv, &g_pause_lock);
+            }
+            g_worker_paused = 0;
+            pthread_cond_broadcast(&g_pause_cv);
+            pthread_mutex_unlock(&g_pause_lock);
+            break;
+#endif
     }
 
     if (cmd->waiter) {
@@ -1819,6 +1839,18 @@ static void drain_cmd_ring(gp_jni_env_t env) {
 
         if (overflowed) mark_all_focused_clients_dropped();
         exec_command(&cmd, env);
+        if (cmd.waiter
+#ifdef GPBRIDGE_HOST_TEST
+            || cmd.type == CMD_TEST_PAUSE
+#endif
+        ) {
+            int more;
+            pthread_mutex_lock(&g_q_lock);
+            more = (g_q_count > 0 || g_input_ring_overflow);
+            pthread_mutex_unlock(&g_q_lock);
+            if (more) wake_worker();
+            break;
+        }
     }
 }
 
@@ -1924,9 +1956,6 @@ static void *worker_thread_main(void *arg) {
     uint8_t ctl_rx[sizeof(struct gp_ctl_req) + GP_MAX_IOCTL_PAYLOAD];
 
     while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
-        drain_cmd_ring(env);
-        if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
-
         int nfds = 0;
         pfds[nfds].fd = g_wake_efd;
         pfds[nfds].events = POLLIN;
@@ -2206,6 +2235,12 @@ GP_API int gp_start(void) {
     memset(g_data_clients, 0, sizeof(g_data_clients));
     memset(g_ctl_clients, 0, sizeof(g_ctl_clients));
     g_focused_inst_id[0] = '\0';
+#ifdef GPBRIDGE_HOST_TEST
+    pthread_mutex_lock(&g_pause_lock);
+    g_pause_req = 0;
+    g_worker_paused = 0;
+    pthread_mutex_unlock(&g_pause_lock);
+#endif
 
     __atomic_store_n(&g_wake_efd, efd, __ATOMIC_RELEASE);
     __atomic_store_n(&g_running, 1, __ATOMIC_RELEASE);
@@ -2228,6 +2263,12 @@ GP_API void gp_stop(void) {
         return;
     }
     __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
+#ifdef GPBRIDGE_HOST_TEST
+    pthread_mutex_lock(&g_pause_lock);
+    g_pause_req = 0;
+    pthread_cond_broadcast(&g_pause_cv);
+    pthread_mutex_unlock(&g_pause_lock);
+#endif
     pthread_mutex_lock(&g_q_lock);
     pthread_cond_broadcast(&g_q_space_cv);
     pthread_mutex_unlock(&g_q_lock);
@@ -2363,10 +2404,43 @@ GP_API void gp_stop_all_rumble(void) {
 
 #ifdef GPBRIDGE_HOST_TEST
 void gp_test_sync(void) {
+    /* Two consecutive barriers ensure one full poll() + Pass 3..6 cycle completes. */
+    for (int i = 0; i < 2; i++) {
+        struct gp_cmd cmd;
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.type = CMD_SYNC_BARRIER;
+        (void)enqueue_sync(&cmd, 0);
+    }
+}
+
+void gp_test_pause(void) {
+    pthread_mutex_lock(&g_pause_lock);
+    g_pause_req = 1;
+    pthread_mutex_unlock(&g_pause_lock);
     struct gp_cmd cmd;
     memset(&cmd, 0, sizeof(cmd));
-    cmd.type = CMD_SYNC_BARRIER;
-    (void)enqueue_sync(&cmd, 0);
+    cmd.type = CMD_TEST_PAUSE;
+    if (!enqueue_async(&cmd, 0)) {
+        pthread_mutex_lock(&g_pause_lock);
+        g_pause_req = 0;
+        pthread_mutex_unlock(&g_pause_lock);
+        return;
+    }
+    pthread_mutex_lock(&g_pause_lock);
+    while (!g_worker_paused && __atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+        pthread_cond_wait(&g_pause_cv, &g_pause_lock);
+    }
+    pthread_mutex_unlock(&g_pause_lock);
+}
+
+void gp_test_resume(void) {
+    pthread_mutex_lock(&g_pause_lock);
+    g_pause_req = 0;
+    pthread_cond_broadcast(&g_pause_cv);
+    while (g_worker_paused && __atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+        pthread_cond_wait(&g_pause_cv, &g_pause_lock);
+    }
+    pthread_mutex_unlock(&g_pause_lock);
 }
 #endif
 

@@ -2249,7 +2249,9 @@ assert_args "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 ./lker
 mkdir -p "$ROOT/dev/shm/.sysv"
 dd if=/dev/zero of="$ROOT/dev/shm/.sysv/state" bs=4096 count=1 status=none
 assert_args "SYSV_V1_UPGRADE_OK" "$(./lkernel "$ROOT" /bin/guest_check --sysv-v1-upgrade)" "SysV .sysv/state v1->v2 upgrade returns ENOENT/EINVAL (not EIO)"
-assert_args "$("$ROOT/usr/bin/guest_check" --auxv)" "$(./lkernel "$ROOT" /bin/guest_check --auxv)" "forwards AT_HWCAP/AT_HWCAP2/AT_CLKTCK"
+HOST_AUXV="$("$LD_HOST" --library-path "$ROOT/usr/lib" "$ROOT/usr/bin/guest_check" --auxv)"
+[ -n "$HOST_AUXV" ] || { echo "FAIL: failed to read host auxv via $LD_HOST"; exit 1; }
+assert_args "$HOST_AUXV" "$(./lkernel "$ROOT" /bin/guest_check --auxv)" "forwards AT_HWCAP/AT_HWCAP2/AT_CLKTCK"
 assert_args "PROC_IDENTITY_OK" "$(./lkernel "$ROOT" /bin/guest_check --proc-identity arg1 arg2)" "proc identity (comm/stat/cmdline, execve, shebang, failed exec, truncation)"
 assert_args "PROC_IDENTITY_OK" "$(./lkernel "${MANY_BINDS[@]}" "$ROOT" /bin/guest_check --proc-identity arg1 arg2)" "proc identity with multi-page host argv"
 printf '#!/bin/guest_check --init-sc\n' > "$ROOT/tmp/init_script.sh"
@@ -2429,7 +2431,10 @@ static int make_listener(const char *dir, const char *name) {
 static void touch_file(const char *path, const char *content) {
     int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0660);
     if (fd >= 0) {
-        if (content) (void)write(fd, content, strlen(content));
+        if (content) {
+            ssize_t wr = write(fd, content, strlen(content));
+            (void)wr;
+        }
         close(fd);
     }
 }

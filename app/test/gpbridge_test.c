@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -39,6 +40,8 @@ typedef void (*gp_rumble_cb_t)(int slot, int strong_mag, int weak_mag, int durat
 void gp_test_set_rumble_cb(gp_rumble_cb_t cb, void *ud);
 void gp_test_set_watchdog_ms(uint64_t ms);
 void gp_test_sync(void);
+void gp_test_pause(void);
+void gp_test_resume(void);
 int  gp_start(void);
 void gp_stop(void);
 int  gp_register_instance(const char *inst_id, const char *vinput_dir);
@@ -175,12 +178,10 @@ static int connect_ctl_client(const char *vinput_dir) {
     return fd;
 }
 
-static struct gp_ctl_resp do_ctl_rpc(int ctl_fd, uint8_t dev_idx, uint64_t cookie, uint32_t cmd,
-                                     uint32_t flags, uint64_t raw_arg,
-                                     const void *in_buf, uint32_t in_len,
-                                     void *out_buf, uint32_t out_cap) {
+static void send_ctl_req(int ctl_fd, uint8_t dev_idx, uint64_t cookie, uint32_t cmd,
+                         uint32_t flags, uint64_t raw_arg,
+                         const void *in_buf, uint32_t in_len, uint32_t out_cap) {
     uint8_t tx[sizeof(struct gp_ctl_req) + GP_MAX_IOCTL_PAYLOAD];
-    uint8_t rx[sizeof(struct gp_ctl_resp) + GP_MAX_IOCTL_PAYLOAD];
     struct gp_ctl_req req;
     memset(&req, 0, sizeof(req));
     req.magic = GP_CTL_MAGIC;
@@ -198,7 +199,10 @@ static struct gp_ctl_resp do_ctl_rpc(int ctl_fd, uint8_t dev_idx, uint64_t cooki
 
     ssize_t sn = send(ctl_fd, tx, sizeof(req) + in_len, MSG_NOSIGNAL);
     assert(sn == (ssize_t)(sizeof(req) + in_len));
+}
 
+static struct gp_ctl_resp recv_ctl_resp(int ctl_fd, void *out_buf, uint32_t out_cap) {
+    uint8_t rx[sizeof(struct gp_ctl_resp) + GP_MAX_IOCTL_PAYLOAD];
     struct pollfd pfd = { .fd = ctl_fd, .events = POLLIN };
     int pr = poll(&pfd, 1, 2000);
     assert(pr == 1 && (pfd.revents & POLLIN));
@@ -214,6 +218,14 @@ static struct gp_ctl_resp do_ctl_rpc(int ctl_fd, uint8_t dev_idx, uint64_t cooki
         memcpy(out_buf, rx + sizeof(resp), resp.out_len);
     }
     return resp;
+}
+
+static struct gp_ctl_resp do_ctl_rpc(int ctl_fd, uint8_t dev_idx, uint64_t cookie, uint32_t cmd,
+                                     uint32_t flags, uint64_t raw_arg,
+                                     const void *in_buf, uint32_t in_len,
+                                     void *out_buf, uint32_t out_cap) {
+    send_ctl_req(ctl_fd, dev_idx, cookie, cmd, flags, raw_arg, in_buf, in_len, out_cap);
+    return recv_ctl_resp(ctl_fd, out_buf, out_cap);
 }
 
 static int recv_ev_timeout(int fd, struct gp_input_event *out, int timeout_ms) {
@@ -1247,8 +1259,7 @@ static void *flood_sender_thread(void *arg) {
             break;
         }
         if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            struct pollfd pfd = { .fd = fc->fd, .events = POLLOUT };
-            (void)poll(&pfd, 1, 5);
+            sched_yield();
         }
     }
     return NULL;
@@ -1295,24 +1306,44 @@ static void test_bounded_flood_drain(void) {
     assert(recv_ev_timeout(dGood, &ev, 1000) == 1 && ev.type == GP_EV_KEY && ev.code == GP_BTN_SOUTH);
     assert(recv_ev_timeout(dGood, &ev, 1000) == 1 && ev.type == GP_EV_SYN);
 
-    /* Part B: ctl RPC on flooding cookie exceeds linearizing cap (>256) and disconnects abuser */
-    struct gp_ctl_resp r;
-    int disconnected = 0;
-    for (int attempt = 0; attempt < 10; attempt++) {
-        r = do_ctl_rpc(ctl, 0, cFlood, GP_EVIOCGVERSION, 0, 0, NULL, 0, &ver, 4);
-        if (r.ret == -ENODEV) {
-            disconnected = 1;
-            break;
-        }
-        nanosleep(&ts, NULL);
+    __atomic_store_n(&fc.stop, 1, __ATOMIC_RELEASE);
+    pthread_join(th, NULL);
+    gp_test_sync();
+
+    /* Part B: Deterministic ctl linearize cap (256 packets allowed; >256 disconnects abuser).
+     * Pause worker while queuing a fresh client's burst + ctl RPC so scheduling/wmem_max
+     * cannot race ahead of Pass 4's drain_client_data_rx(dc, GP_MAX_LINEARIZE_RX, 1). */
+    struct gp_input_event ff_gain = { 0, 0, GP_EV_FF, GP_FF_GAIN, 0xFFFF };
+    uint64_t cBoundary = 0x14000003ULL;
+    gp_test_pause();
+    int dBoundary = connect_data_client(dir, 0, 1, cBoundary);
+    (void)setsockopt(dBoundary, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    for (int i = 0; i < 256; i++) {
+        assert(send(dBoundary, &ff_gain, sizeof(ff_gain), MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)sizeof(ff_gain));
     }
-    assert(disconnected == 1);
+    send_ctl_req(ctl, 0, cBoundary, GP_EVIOCGVERSION, 0, 0, NULL, 0, 4);
+    gp_test_resume();
+    assert(recv_ctl_resp(ctl, &ver, 4).ret == 0);
+    close(dBoundary);
+    gp_test_sync();
+
+    uint64_t cAbuser = 0x14000004ULL;
+    gp_test_pause();
+    int dAbuser = connect_data_client(dir, 0, 1, cAbuser);
+    (void)setsockopt(dAbuser, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    for (int i = 0; i < 280; i++) {
+        assert(send(dAbuser, &ff_gain, sizeof(ff_gain), MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)sizeof(ff_gain));
+    }
+    send_ctl_req(ctl, 0, cAbuser, GP_EVIOCGVERSION, 0, 0, NULL, 0, 4);
+    gp_test_resume();
+    assert(recv_ctl_resp(ctl, &ver, 4).ret == -ENODEV);
+    /* Server closed dAbuser peer socket */
+    assert(recv_ev_timeout(dAbuser, &ev, 500) == -1);
+    close(dAbuser);
 
     /* Healthy client still works cleanly */
     assert(do_ctl_rpc(ctl, 0, cGood, GP_EVIOCGVERSION, 0, 0, NULL, 0, &ver, 4).ret == 0);
 
-    __atomic_store_n(&fc.stop, 1, __ATOMIC_RELEASE);
-    pthread_join(th, NULL);
     close(dFlood);
     close(dGood);
     close(ctl);
