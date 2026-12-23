@@ -138,7 +138,8 @@ cleanup() {
 trap cleanup EXIT
 
 setup_rootfs() {
-    mkdir -p "$ROOT/usr/bin" "$ROOT/usr/lib" "$ROOT/etc" "$ROOT/tmp" "$ROOT/dev/shm" "$ROOT/home/alice" "$ROOT/mnt/shared/sub"
+    mkdir -p "$ROOT/usr/bin" "$ROOT/usr/lib" "$ROOT/usr/share/d1/d2/d3/d4" "$ROOT/etc" "$ROOT/tmp" "$ROOT/dev/shm" "$ROOT/home/alice" "$ROOT/mnt/shared/sub"
+    echo "deep-ok" > "$ROOT/usr/share/d1/d2/d3/d4/deep.txt"
     ln -s /usr/bin "$ROOT/bin"
     ln -s /usr/lib "$ROOT/lib"
     ln -s /usr/lib "$ROOT/lib64"
@@ -148,11 +149,14 @@ setup_rootfs() {
 NAME="Synthetic Oronix Test RootFS"
 ID=oronix-test
 EOF
-    mkdir -p "$ROOT/nix/store/ro-pkg/share/icons" "$ROOT/nix/store/ro-pkg/share/empty" "$ROOT/nix/store/rw-pkg"
+    mkdir -p "$ROOT/nix/store/ro-pkg/share/icons" "$ROOT/nix/store/ro-pkg/share/empty" "$ROOT/nix/store/ro-pkg/share/bound" \
+             "$ROOT/nix/store/ro-pkg2/share" "$ROOT/nix/store/rw-pkg"
     echo "ok" > "$ROOT/nix/store/ro-pkg/share/icons/ok.txt"
+    echo "ok2" > "$ROOT/nix/store/ro-pkg2/share/ok2.txt"
     ln -s /etc "$ROOT/nix/store/ro-pkg/share/link_to_etc"
     chmod 0555 "$ROOT/nix/store/ro-pkg/share/empty" "$ROOT/nix/store/ro-pkg/share/icons" \
-               "$ROOT/nix/store/ro-pkg/share" "$ROOT/nix/store/ro-pkg"
+               "$ROOT/nix/store/ro-pkg/share/bound" "$ROOT/nix/store/ro-pkg/share" "$ROOT/nix/store/ro-pkg" \
+               "$ROOT/nix/store/ro-pkg2/share" "$ROOT/nix/store/ro-pkg2"
 }
 
 assert_eq() {
@@ -179,6 +183,8 @@ suite_fs() {
     cp "$BUILD_DIR/test_fs_path" "$ROOT/usr/bin/test_fs_path"
 
     assert_eq "FS_PATH_OK" "$("$JANUX_BIN" "$ROOT" /bin/test_fs_path)" "fs/path core checks"
+    assert_eq "NIX_BIND_OK" "$("$JANUX_BIN" -b "$BIND_SUB:/nix/store/ro-pkg/share/bound" "$ROOT" /bin/test_fs_path --nix-bind)" "per-entry nix_cache child-bind safety"
+    assert_eq "NOFAKEROOT_FSTAT_OK" "$("$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_fs_path --no-fake-root-fstat)" "--no-fake-root untrapped fstat"
     assert_eq "BIND_OK" "$("$JANUX_BIN" -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/test_fs_path --bind)" "bind mounts"
     assert_eq "guest-ok" "$(cat "$BIND_HOST/from_guest.txt")" "bind write visible on host"
     assert_eq "BIND_OK" "$("$JANUX_BIN" "${MANY_BINDS[@]}" -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/test_fs_path --bind)" "128 bind mounts"

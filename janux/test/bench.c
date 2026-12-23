@@ -97,6 +97,41 @@ static struct bench_result bench_open_close(int iters) {
     return make_result("open_close", "path_trapped", iters, dt);
 }
 
+static struct bench_result bench_stat_deep(int iters) {
+    struct stat st;
+    TEST_ASSERT(stat("/usr/share/d1/d2/d3/d4/deep.txt", &st) == 0);
+    int64_t t0 = test_now_ns();
+    for (int i = 0; i < iters; i++) {
+        TEST_ASSERT(stat("/usr/share/d1/d2/d3/d4/deep.txt", &st) == 0);
+    }
+    int64_t dt = test_now_ns() - t0;
+    return make_result("stat_deep", "path_trapped", iters, dt);
+}
+
+static struct bench_result bench_access_deep(int iters) {
+    TEST_ASSERT(access("/usr/share/d1/d2/d3/d4/deep.txt", F_OK) == 0);
+    int64_t t0 = test_now_ns();
+    for (int i = 0; i < iters; i++) {
+        TEST_ASSERT(access("/usr/share/d1/d2/d3/d4/deep.txt", F_OK) == 0);
+    }
+    int64_t dt = test_now_ns() - t0;
+    return make_result("access_deep", "path_trapped", iters, dt);
+}
+
+static struct bench_result bench_open_deep(int iters) {
+    int fd = open("/usr/share/d1/d2/d3/d4/deep.txt", O_RDONLY);
+    TEST_ASSERT(fd >= 0);
+    close(fd);
+    int64_t t0 = test_now_ns();
+    for (int i = 0; i < iters; i++) {
+        fd = open("/usr/share/d1/d2/d3/d4/deep.txt", O_RDONLY);
+        TEST_ASSERT(fd >= 0);
+        close(fd);
+    }
+    int64_t dt = test_now_ns() - t0;
+    return make_result("open_deep", "path_trapped", iters, dt);
+}
+
 static struct bench_result bench_nix_cache_hit(int iters) {
     /* Prime immutable /nix/store/ro-pkg cache */
     TEST_ASSERT(access("/nix/store/ro-pkg/share/icons/ok.txt", F_OK) == 0);
@@ -255,13 +290,16 @@ int main(int argc, char **argv) {
         }
     }
 
-    struct bench_result res[12];
+    struct bench_result res[16];
     int nres = 0;
     res[nres++] = bench_getpid(200000);
     res[nres++] = bench_pipe_rw(100000);
     res[nres++] = bench_stat(20000);
     res[nres++] = bench_access(20000);
     res[nres++] = bench_open_close(10000);
+    res[nres++] = bench_stat_deep(20000);
+    res[nres++] = bench_access_deep(20000);
+    res[nres++] = bench_open_deep(10000);
     res[nres++] = bench_nix_cache_hit(20000);
     res[nres++] = bench_nix_cache_enoent_hit(20000);
     res[nres++] = bench_nix_cache_miss(10000);
