@@ -268,6 +268,7 @@ suite_sig() {
     cp "$BUILD_DIR/test_sig_seccomp" "$ROOT/usr/bin/test_sig_seccomp"
 
     assert_eq "SIG_SECCOMP_OK" "$("$JANUX_BIN" "$ROOT" /bin/test_sig_seccomp)" "sig/seccomp core checks"
+    assert_eq "PTRACE_ALLOW_OK" "$(ORONIX_ALLOW_PTRACE_ATTACH=1 "$JANUX_BIN" "$ROOT" /bin/test_sig_seccomp --ptrace-allow)" "ORONIX_ALLOW_PTRACE_ATTACH=1 initial env"
     assert_eq "VINPUT_BPF_BYPASS_OK" "$("$JANUX_BIN" "$ROOT" /bin/test_sig_seccomp --vinput-bpf-bypass)" "vinput BPF bypass (runtime disabled)"
 
     local novinput_bin="$BUILD_DIR/janux_novinput"
@@ -310,6 +311,21 @@ suite_execmod() {
     assert_eq "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 "$JANUX_BIN" "$ROOT" /bin/test_execmod_elf --execmod-fallback)" "forced execmod fallback"
 }
 
+find_host_lsof() {
+    if [ -n "${LSOF_BIN:-}" ] && [ -x "$LSOF_BIN" ]; then
+        echo "$LSOF_BIN"; return 0
+    fi
+    if command -v lsof >/dev/null 2>&1; then
+        command -v lsof; return 0
+    fi
+    local cand
+    cand="$(ls -d /nix/store/*-lsof-*/bin/lsof 2>/dev/null | head -n 1 || true)"
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+        echo "$cand"; return 0
+    fi
+    echo ""
+}
+
 suite_android() {
     build_guest test_android_sim "$SCRIPT_DIR/test_android_sim.c"
     build_host wrap_android_eacces "$SCRIPT_DIR/wrap_android_eacces.c"
@@ -346,6 +362,54 @@ suite_android() {
         "Zygote SECCOMP_RET_TRAP set_robust_list/get_robust_list fallback"
     assert_eq "" "$(cat "$rerr")" \
         "Zygote robust_list fallback stderr must be empty"
+
+    assert_eq "PROC_NET_TCP_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-proc-net-tcp "$JANUX_BIN" "$ROOT" /bin/test_android_sim --proc-net-tcp)" \
+        "SELinux /proc/net/tcp[6] fallback (fake-root)"
+    assert_eq "PROC_NET_TCP_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-proc-net-tcp "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_android_sim --proc-net-tcp)" \
+        "SELinux /proc/net/tcp[6] fallback (no-fake-root)"
+
+    local lsof_host
+    lsof_host="$(find_host_lsof)"
+    if [ -n "$lsof_host" ]; then
+        local lsof_binds=()
+        local lsof_seen=""
+        local raw x d
+        for raw in $(ldd "$lsof_host" 2>/dev/null | grep -o '/nix/store/[^ )]*' | sort -u) "$lsof_host"; do
+            for x in "$raw" "$(readlink -f "$raw")"; do
+                case "$x" in
+                    /nix/store/*)
+                        d="$(echo "$x" | sed 's|^\(/nix/store/[^/]*\).*|\1|')"
+                        case " $lsof_seen " in
+                            *" $d "*) ;;
+                            *)
+                                lsof_seen="$lsof_seen $d"
+                                mkdir -p "$ROOT$d"
+                                lsof_binds+=(-b "$d:$d")
+                                ;;
+                        esac
+                        ;;
+                esac
+            done
+        done
+        local lsof_guest="$lsof_host"
+        if [ "${lsof_host#/nix/store/}" = "$lsof_host" ]; then
+            cp -L "$lsof_host" "$ROOT/usr/bin/lsof"
+            lsof_guest="/usr/bin/lsof"
+            for raw in $(ldd "$lsof_host" 2>/dev/null | awk '/=> \// {print $3}'); do
+                [ -r "$raw" ] && cp -Ln "$raw" "$ROOT/usr/lib/" 2>/dev/null || true
+            done
+        fi
+        assert_eq "PROC_NET_LSOF_OK" \
+            "$("$BUILD_DIR/wrap_android_eacces" --deny-proc-net-tcp "$JANUX_BIN" "${lsof_binds[@]}" "$ROOT" /bin/test_android_sim --proc-net-lsof "$lsof_guest")" \
+            "real lsof over synthetic /proc/net/tcp under SELinux EACCES (fake-root)"
+        assert_eq "PROC_NET_LSOF_OK" \
+            "$("$BUILD_DIR/wrap_android_eacces" --deny-proc-net-tcp "$JANUX_BIN" --no-fake-root "${lsof_binds[@]}" "$ROOT" /bin/test_android_sim --proc-net-lsof "$lsof_guest")" \
+            "real lsof over synthetic /proc/net/tcp under SELinux EACCES (no-fake-root)"
+    else
+        printf '[INFO] android: real lsof not found on host; skipping real-lsof subtests\n'
+    fi
 }
 
 run_vinput_mode() {
@@ -446,16 +510,21 @@ suite_mount() {
 
     # Stage bwrap + its shared library closure into $ROOT/nix/store via per-store-path -b binds
     local bwrap_binds=()
+    local bwrap_seen=""
     local raw x d
     for raw in $(ldd "$bwrap_host" 2>/dev/null | grep -o '/nix/store/[^ )]*' | sort -u) "$bwrap_host"; do
         for x in "$raw" "$(readlink -f "$raw")"; do
             case "$x" in
                 /nix/store/*)
                     d="$(echo "$x" | sed 's|^\(/nix/store/[^/]*\).*|\1|')"
-                    if [ ! -d "$ROOT$d" ]; then
-                        mkdir -p "$ROOT$d"
-                        bwrap_binds+=(-b "$d:$d")
-                    fi
+                    case " $bwrap_seen " in
+                        *" $d "*) ;;
+                        *)
+                            bwrap_seen="$bwrap_seen $d"
+                            mkdir -p "$ROOT$d"
+                            bwrap_binds+=(-b "$d:$d")
+                            ;;
+                    esac
                     ;;
             esac
         done

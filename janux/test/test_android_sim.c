@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "harness.h"
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <ifaddrs.h>
 #include <linux/filter.h>
@@ -9,6 +10,8 @@
 #include <linux/rtnetlink.h>
 #include <linux/seccomp.h>
 #include <net/if.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -27,6 +30,9 @@
 #define SIM_TCSETSW2 0x402c542cU
 #define SIM_TCSETSF2 0x402c542dU
 #define SIM_EVIOCGVERSION 0x80044501U
+#ifndef NETLINK_SOCK_DIAG
+#define NETLINK_SOCK_DIAG 4
+#endif
 
 struct sim_termios2 {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
@@ -898,6 +904,551 @@ static int run_robust_list_fallback(void) {
     return 0;
 }
 
+static ssize_t read_entire_file(const char *path, char *buf, size_t cap) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    size_t total = 0;
+    while (total + 1 < cap) {
+        ssize_t n = read(fd, buf + total, cap - 1 - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+    }
+    buf[total] = '\0';
+    close(fd);
+    return (ssize_t)total;
+}
+
+static int proc_tcp_find_row(const char *content, const char *local_hex, const char *rem_hex,
+                             unsigned want_state, unsigned want_uid, unsigned long long want_ino) {
+    const char *p = content;
+    /* Skip header line */
+    const char *nl = strchr(p, '\n');
+    if (!nl) return 0;
+    p = nl + 1;
+    while (*p) {
+        const char *end = strchr(p, '\n');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        char line[512];
+        if (len >= sizeof(line)) len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = '\0';
+
+        unsigned sl = 0, st = 0, uid = 0;
+        unsigned long long ino = 0;
+        char laddr[64] = {0}, raddr[64] = {0};
+        if (sscanf(line, " %u: %63s %63s %x %*s %*s %*s %u %*u %llu",
+                   &sl, laddr, raddr, &st, &uid, &ino) == 6) {
+            if (ino == want_ino &&
+                strcmp(laddr, local_hex) == 0 &&
+                strcmp(raddr, rem_hex) == 0 &&
+                st == want_state &&
+                uid == want_uid) {
+                return 1;
+            }
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    return 0;
+}
+
+static int proc_tcp_has_ino(const char *content, unsigned long long want_ino) {
+    const char *p = strchr(content, '\n');
+    if (!p) return 0;
+    p++;
+    while (*p) {
+        const char *end = strchr(p, '\n');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        char line[512];
+        if (len >= sizeof(line)) len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = '\0';
+        unsigned sl = 0, st = 0, uid = 0;
+        unsigned long long ino = 0;
+        char laddr[64] = {0}, raddr[64] = {0};
+        if (sscanf(line, " %u: %63s %63s %x %*s %*s %*s %u %*u %llu",
+                   &sl, laddr, raddr, &st, &uid, &ino) == 6 && ino == want_ino) {
+            return 1;
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    return 0;
+}
+
+static unsigned long long fd_ino(int fd) {
+    struct stat st;
+    TEST_ASSERT(fstat(fd, &st) == 0 && S_ISSOCK(st.st_mode) && st.st_ino != 0);
+    return (unsigned long long)st.st_ino;
+}
+
+static int run_proc_net_post_exec(void) {
+    char buf[32768];
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(strstr(buf, "local_address") != NULL);
+
+    int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(s >= 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT(bind(s, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    TEST_ASSERT(listen(s, 4) == 0);
+    socklen_t slen = sizeof(sa);
+    TEST_ASSERT(getsockname(s, (struct sockaddr *)&sa, &slen) == 0);
+    uint16_t port = ntohs(sa.sin_port);
+    unsigned long long ino = fd_ino(s);
+    char lhex[32];
+    snprintf(lhex, sizeof(lhex), "0100007F:%04X", (unsigned)port);
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, lhex, "00000000:0000", 0x0A, (unsigned)getuid(), ino) == 1);
+    close(s);
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_has_ino(buf, ino) == 0);
+    return 0;
+}
+
+static int run_proc_net_tcp_fallback(void) {
+    /* Exercised under wrap_android_eacces --deny-proc-net-tcp in both fake-root & --no-fake-root modes. */
+    unsigned uid = (unsigned)getuid();
+    char buf[65536];
+
+    /* 1. Positive controls: NETLINK_SOCK_DIAG, /proc/net/udp, and write access to /proc/net/tcp return EACCES */
+    TEST_ASSERT_ERRNO(socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG), EACCES);
+    TEST_ASSERT_ERRNO(open("/proc/net/udp", O_RDONLY | O_CLOEXEC), EACCES);
+    TEST_ASSERT_ERRNO(open("/proc/net/tcp", O_WRONLY | O_CLOEXEC), EACCES);
+    TEST_ASSERT_ERRNO(open("/proc/net/tcp6", O_WRONLY | O_CLOEXEC), EACCES);
+
+    /* 2. stat / lstat / statx / access fallbacks on /proc/net/tcp, /proc/net/tcp6, /proc/self/net/tcp, /proc/<pid>/net/tcp */
+    char pid_tcp[64], pid_tcp6[64];
+    snprintf(pid_tcp, sizeof(pid_tcp), "/proc/%d/net/tcp", (int)getpid());
+    snprintf(pid_tcp6, sizeof(pid_tcp6), "/proc/%d/net/tcp6", (int)getpid());
+    const char *tcp_paths[] = {
+        "/proc/net/tcp", "/proc/net/tcp6", "/proc/self/net/tcp", "/proc/self/net/tcp6",
+        pid_tcp, pid_tcp6
+    };
+    for (size_t i = 0; i < sizeof(tcp_paths) / sizeof(tcp_paths[0]); i++) {
+        struct stat st;
+        struct statx stx;
+        TEST_ASSERT(stat(tcp_paths[i], &st) == 0 && S_ISREG(st.st_mode) &&
+                    (st.st_mode & 0777) == 0444 && st.st_ino != 0);
+        TEST_ASSERT(lstat(tcp_paths[i], &st) == 0 && S_ISREG(st.st_mode));
+        TEST_ASSERT(statx(AT_FDCWD, tcp_paths[i], 0, STATX_BASIC_STATS, &stx) == 0 &&
+                    S_ISREG(stx.stx_mode) && (stx.stx_mode & 0777) == 0444 && stx.stx_ino != 0);
+        TEST_ASSERT(access(tcp_paths[i], F_OK) == 0);
+        TEST_ASSERT(access(tcp_paths[i], R_OK) == 0);
+        TEST_ASSERT_ERRNO(access(tcp_paths[i], W_OK), EACCES);
+    }
+
+    /* 3. IPv4 bind (07 TCP_CLOSE) -> listen (0A TCP_LISTEN) */
+    int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(srv >= 0);
+    struct sockaddr_in srv_sa;
+    memset(&srv_sa, 0, sizeof(srv_sa));
+    srv_sa.sin_family = AF_INET;
+    srv_sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT(bind(srv, (struct sockaddr *)&srv_sa, sizeof(srv_sa)) == 0);
+    socklen_t slen = sizeof(srv_sa);
+    TEST_ASSERT(getsockname(srv, (struct sockaddr *)&srv_sa, &slen) == 0);
+    uint16_t srv_port = ntohs(srv_sa.sin_port);
+    TEST_ASSERT(srv_port > 0);
+    unsigned long long srv_ino = fd_ino(srv);
+
+    char srv_hex[32];
+    snprintf(srv_hex, sizeof(srv_hex), "0100007F:%04X", (unsigned)srv_port);
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, srv_hex, "00000000:0000", 0x07, uid, srv_ino) == 1);
+
+    TEST_ASSERT(listen(srv, 16) == 0);
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, srv_hex, "00000000:0000", 0x0A, uid, srv_ino) == 1);
+    TEST_ASSERT(read_entire_file("/proc/self/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, srv_hex, "00000000:0000", 0x0A, uid, srv_ino) == 1);
+    TEST_ASSERT(read_entire_file(pid_tcp, buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, srv_hex, "00000000:0000", 0x0A, uid, srv_ino) == 1);
+
+    /* 4. Blocking connect + accept4 (both state 01 TCP_ESTABLISHED) */
+    int cli = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(cli >= 0);
+    TEST_ASSERT(connect(cli, (struct sockaddr *)&srv_sa, sizeof(srv_sa)) == 0);
+    int acc = accept4(srv, NULL, NULL, SOCK_CLOEXEC);
+    TEST_ASSERT(acc >= 0);
+
+    struct sockaddr_in cli_sa;
+    socklen_t clen = sizeof(cli_sa);
+    TEST_ASSERT(getsockname(cli, (struct sockaddr *)&cli_sa, &clen) == 0);
+    uint16_t cli_port = ntohs(cli_sa.sin_port);
+    unsigned long long cli_ino = fd_ino(cli);
+    unsigned long long acc_ino = fd_ino(acc);
+    char cli_hex[32];
+    snprintf(cli_hex, sizeof(cli_hex), "0100007F:%04X", (unsigned)cli_port);
+
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, cli_hex, srv_hex, 0x01, uid, cli_ino) == 1);
+    TEST_ASSERT(proc_tcp_find_row(buf, srv_hex, cli_hex, 0x01, uid, acc_ino) == 1);
+
+    /* 5. Non-blocking O_NONBLOCK connect (CEF/Chromium/Steam EINPROGRESS path!) + legacy accept() */
+    int nb_cli = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(nb_cli >= 0);
+    int cr = connect(nb_cli, (struct sockaddr *)&srv_sa, sizeof(srv_sa));
+    TEST_ASSERT(cr == 0 || (cr == -1 && errno == EINPROGRESS));
+    struct sockaddr_in nb_sa;
+    socklen_t nblen = sizeof(nb_sa);
+    TEST_ASSERT(getsockname(nb_cli, (struct sockaddr *)&nb_sa, &nblen) == 0);
+    uint16_t nb_port = ntohs(nb_sa.sin_port);
+    unsigned long long nb_ino = fd_ino(nb_cli);
+    char nb_hex[32];
+    snprintf(nb_hex, sizeof(nb_hex), "0100007F:%04X", (unsigned)nb_port);
+
+    /* Immediately visible even before accept() completes (state 01 or 02) */
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, nb_hex, srv_hex, 0x01, uid, nb_ino) == 1 ||
+                proc_tcp_find_row(buf, nb_hex, srv_hex, 0x02, uid, nb_ino) == 1);
+
+    int nb_acc = accept(srv, NULL, NULL);
+    TEST_ASSERT(nb_acc >= 0);
+    struct pollfd pfd = { .fd = nb_cli, .events = POLLOUT, .revents = 0 };
+    TEST_ASSERT(poll(&pfd, 1, 2000) == 1);
+    struct sockaddr_in peer_sa;
+    socklen_t plen = sizeof(peer_sa);
+    TEST_ASSERT(getpeername(nb_cli, (struct sockaddr *)&peer_sa, &plen) == 0);
+    unsigned long long nb_acc_ino = fd_ino(nb_acc);
+
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, nb_hex, srv_hex, 0x01, uid, nb_ino) == 1);
+    TEST_ASSERT(proc_tcp_find_row(buf, srv_hex, nb_hex, 0x01, uid, nb_acc_ino) == 1);
+
+    /* 6. UDP SOCK_DGRAM must NOT be recorded in /proc/net/tcp */
+    int udp = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(udp >= 0);
+    struct sockaddr_in usa;
+    memset(&usa, 0, sizeof(usa));
+    usa.sin_family = AF_INET;
+    usa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT(bind(udp, (struct sockaddr *)&usa, sizeof(usa)) == 0);
+    TEST_ASSERT(connect(udp, (struct sockaddr *)&srv_sa, sizeof(srv_sa)) == 0);
+    unsigned long long udp_ino = fd_ino(udp);
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_has_ino(buf, udp_ino) == 0);
+    close(udp);
+
+    /* 7. dup2() + close-original survival AND close() pruning */
+    int dup_fd = dup2(cli, 55);
+    TEST_ASSERT(dup_fd == 55);
+    close(cli);
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_find_row(buf, cli_hex, srv_hex, 0x01, uid, cli_ino) == 1);
+
+    close(dup_fd);
+    close(acc);
+    close(nb_cli);
+    close(nb_acc);
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_has_ino(buf, cli_ino) == 0);
+    TEST_ASSERT(proc_tcp_has_ino(buf, acc_ino) == 0);
+    TEST_ASSERT(proc_tcp_has_ino(buf, nb_ino) == 0);
+    TEST_ASSERT(proc_tcp_has_ino(buf, nb_acc_ino) == 0);
+    /* Listening socket still live */
+    TEST_ASSERT(proc_tcp_find_row(buf, srv_hex, "00000000:0000", 0x0A, uid, srv_ino) == 1);
+
+    /* 8. Cross-process visibility (child connects -> third process reads /proc/net/tcp) + dead-PID pruning */
+    int info_pipe[2], hold_pipe[2];
+    TEST_ASSERT(pipe(info_pipe) == 0 && pipe(hold_pipe) == 0);
+    pid_t c1 = fork();
+    if (c1 == 0) {
+        close(srv);
+        close(info_pipe[0]);
+        close(hold_pipe[1]);
+        int cs = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (cs < 0) _exit(10);
+        if (connect(cs, (struct sockaddr *)&srv_sa, sizeof(srv_sa)) != 0) _exit(11);
+        struct sockaddr_in lsa;
+        socklen_t lsz = sizeof(lsa);
+        if (getsockname(cs, (struct sockaddr *)&lsa, &lsz) != 0) _exit(12);
+        struct stat cst;
+        if (fstat(cs, &cst) != 0) _exit(13);
+        struct { uint16_t port; uint64_t ino; } msg = { ntohs(lsa.sin_port), (uint64_t)cst.st_ino };
+        if (write(info_pipe[1], &msg, sizeof(msg)) != (ssize_t)sizeof(msg)) _exit(14);
+        close(info_pipe[1]);
+        char b = 0;
+        (void)read(hold_pipe[0], &b, 1);
+        close(hold_pipe[0]);
+        _exit(0);
+    }
+    TEST_ASSERT(c1 > 0);
+    close(info_pipe[1]);
+    close(hold_pipe[0]);
+    int c1_acc = accept4(srv, NULL, NULL, SOCK_CLOEXEC);
+    TEST_ASSERT(c1_acc >= 0);
+    struct { uint16_t port; uint64_t ino; } c1_msg = { 0, 0 };
+    TEST_ASSERT(read(info_pipe[0], &c1_msg, sizeof(c1_msg)) == (ssize_t)sizeof(c1_msg));
+    close(info_pipe[0]);
+    char c1_hex[32];
+    snprintf(c1_hex, sizeof(c1_hex), "0100007F:%04X", (unsigned)c1_msg.port);
+
+    /* Third process reads /proc/net/tcp and verifies c1's socket is visible */
+    pid_t c2 = fork();
+    if (c2 == 0) {
+        char b2[65536];
+        if (read_entire_file("/proc/net/tcp", b2, sizeof(b2)) <= 0) _exit(21);
+        if (proc_tcp_find_row(b2, c1_hex, srv_hex, 0x01, uid, (unsigned long long)c1_msg.ino) != 1) _exit(22);
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(c2 > 0 && waitpid(c2, &st, 0) == c2 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* Terminate c1 and verify dead-PID pruning removes c1's socket */
+    close(hold_pipe[1]);
+    TEST_ASSERT(waitpid(c1, &st, 0) == c1 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    close(c1_acc);
+    TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+    TEST_ASSERT(proc_tcp_has_ino(buf, (unsigned long long)c1_msg.ino) == 0);
+    close(srv);
+
+    /* 9. IPv6 /proc/net/tcp6 (::1 + dual-stack ::ffff:127.0.0.1 if host supports IPv6) */
+    int srv6 = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (srv6 >= 0) {
+        struct sockaddr_in6 s6;
+        memset(&s6, 0, sizeof(s6));
+        s6.sin6_family = AF_INET6;
+        s6.sin6_addr = in6addr_loopback;
+        if (bind(srv6, (struct sockaddr *)&s6, sizeof(s6)) == 0 && listen(srv6, 8) == 0) {
+            socklen_t s6len = sizeof(s6);
+            TEST_ASSERT(getsockname(srv6, (struct sockaddr *)&s6, &s6len) == 0);
+            uint16_t p6 = ntohs(s6.sin6_port);
+            unsigned long long srv6_ino = fd_ino(srv6);
+            char l6hex[48];
+            snprintf(l6hex, sizeof(l6hex), "00000000000000000000000001000000:%04X", (unsigned)p6);
+            TEST_ASSERT(read_entire_file("/proc/net/tcp6", buf, sizeof(buf)) > 0);
+            TEST_ASSERT(proc_tcp_find_row(buf, l6hex, "00000000000000000000000000000000:0000",
+                                          0x0A, uid, srv6_ino) == 1);
+            /* Must NOT leak into IPv4 /proc/net/tcp */
+            TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+            TEST_ASSERT(proc_tcp_has_ino(buf, srv6_ino) == 0);
+
+            int cli6 = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            TEST_ASSERT(cli6 >= 0);
+            TEST_ASSERT(connect(cli6, (struct sockaddr *)&s6, sizeof(s6)) == 0);
+            int acc6 = accept4(srv6, NULL, NULL, SOCK_CLOEXEC);
+            TEST_ASSERT(acc6 >= 0);
+            struct sockaddr_in6 c6;
+            socklen_t c6len = sizeof(c6);
+            TEST_ASSERT(getsockname(cli6, (struct sockaddr *)&c6, &c6len) == 0);
+            char c6hex[48];
+            snprintf(c6hex, sizeof(c6hex), "00000000000000000000000001000000:%04X",
+                     (unsigned)ntohs(c6.sin6_port));
+            unsigned long long cli6_ino = fd_ino(cli6);
+            unsigned long long acc6_ino = fd_ino(acc6);
+            TEST_ASSERT(read_entire_file("/proc/net/tcp6", buf, sizeof(buf)) > 0);
+            TEST_ASSERT(proc_tcp_find_row(buf, c6hex, l6hex, 0x01, uid, cli6_ino) == 1);
+            TEST_ASSERT(proc_tcp_find_row(buf, l6hex, c6hex, 0x01, uid, acc6_ino) == 1);
+            close(cli6);
+            close(acc6);
+        }
+        close(srv6);
+
+        /* Dual-stack [::] accepting IPv4 127.0.0.1 -> ::ffff:127.0.0.1 in /proc/net/tcp6 */
+        int ds = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (ds >= 0) {
+            int off = 0;
+            (void)setsockopt(ds, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof(off));
+            struct sockaddr_in6 dsa;
+            memset(&dsa, 0, sizeof(dsa));
+            dsa.sin6_family = AF_INET6;
+            dsa.sin6_addr = in6addr_any;
+            if (bind(ds, (struct sockaddr *)&dsa, sizeof(dsa)) == 0 && listen(ds, 4) == 0) {
+                socklen_t dlen = sizeof(dsa);
+                TEST_ASSERT(getsockname(ds, (struct sockaddr *)&dsa, &dlen) == 0);
+                uint16_t dport = ntohs(dsa.sin6_port);
+                struct sockaddr_in v4dst;
+                memset(&v4dst, 0, sizeof(v4dst));
+                v4dst.sin_family = AF_INET;
+                v4dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                v4dst.sin_port = htons(dport);
+                int v4c = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                if (v4c >= 0 && connect(v4c, (struct sockaddr *)&v4dst, sizeof(v4dst)) == 0) {
+                    int ds_acc = accept4(ds, NULL, NULL, SOCK_CLOEXEC);
+                    TEST_ASSERT(ds_acc >= 0);
+                    struct sockaddr_in v4loc;
+                    socklen_t v4len = sizeof(v4loc);
+                    TEST_ASSERT(getsockname(v4c, (struct sockaddr *)&v4loc, &v4len) == 0);
+                    char ds_lhex[48], ds_rhex[48];
+                    snprintf(ds_lhex, sizeof(ds_lhex), "0000000000000000FFFF00000100007F:%04X", (unsigned)dport);
+                    snprintf(ds_rhex, sizeof(ds_rhex), "0000000000000000FFFF00000100007F:%04X",
+                             (unsigned)ntohs(v4loc.sin_port));
+                    TEST_ASSERT(read_entire_file("/proc/net/tcp6", buf, sizeof(buf)) > 0);
+                    TEST_ASSERT(proc_tcp_find_row(buf, ds_lhex, ds_rhex, 0x01, uid, fd_ino(ds_acc)) == 1);
+                    close(ds_acc);
+                }
+                if (v4c >= 0) close(v4c);
+            }
+            close(ds);
+        }
+    }
+
+    /* 10. execve() hygiene: unmap/re-map net_tcp SHM cleanly across execve */
+    pid_t ep = fork();
+    if (ep == 0) {
+        char *ea[] = { "/bin/test_android_sim", "--proc-net-post-exec", NULL };
+        execv("/bin/test_android_sim", ea);
+        _exit(127);
+    }
+    TEST_ASSERT(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    printf("PROC_NET_TCP_OK\n");
+    return 0;
+}
+
+static int run_proc_net_lsof(const char *lsof_path) {
+    /* Steam GetIPCConnectionDetails end-to-end reproduction under --deny-proc-net-tcp:
+     * Child opens non-blocking TCP connection to parent's loopback listener; parent runs
+     * real `lsof -P -F upnR -i TCP@127.0.0.1:<client_port>` and verifies RC==0 + p/R/u/port match. */
+    TEST_ASSERT_ERRNO(socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG), EACCES);
+    TEST_ASSERT_ERRNO(open("/proc/net/udp", O_RDONLY | O_CLOEXEC), EACCES);
+
+    int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(srv >= 0);
+    struct sockaddr_in srv_sa;
+    memset(&srv_sa, 0, sizeof(srv_sa));
+    srv_sa.sin_family = AF_INET;
+    srv_sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT(bind(srv, (struct sockaddr *)&srv_sa, sizeof(srv_sa)) == 0);
+    TEST_ASSERT(listen(srv, 8) == 0);
+    socklen_t slen = sizeof(srv_sa);
+    TEST_ASSERT(getsockname(srv, (struct sockaddr *)&srv_sa, &slen) == 0);
+    uint16_t srv_port = ntohs(srv_sa.sin_port);
+
+    int info_p[2], hold_p[2];
+    TEST_ASSERT(pipe(info_p) == 0 && pipe(hold_p) == 0);
+    pid_t parent_pid = getpid();
+    unsigned want_uid = (unsigned)getuid();
+
+    pid_t ch = fork();
+    if (ch == 0) {
+        close(srv);
+        close(info_p[0]);
+        close(hold_p[1]);
+        int cs = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (cs < 0) _exit(10);
+        int cr = connect(cs, (struct sockaddr *)&srv_sa, sizeof(srv_sa));
+        if (cr != 0 && errno != EINPROGRESS) _exit(11);
+        struct pollfd pfd = { .fd = cs, .events = POLLOUT, .revents = 0 };
+        if (poll(&pfd, 1, 2000) != 1) _exit(12);
+        struct sockaddr_in csa;
+        socklen_t cslen = sizeof(csa);
+        if (getsockname(cs, (struct sockaddr *)&csa, &cslen) != 0) _exit(13);
+        uint16_t cport = ntohs(csa.sin_port);
+        if (write(info_p[1], &cport, sizeof(cport)) != (ssize_t)sizeof(cport)) _exit(14);
+        close(info_p[1]);
+        char b = 0;
+        (void)read(hold_p[0], &b, 1);
+        close(hold_p[0]);
+        close(cs);
+        _exit(0);
+    }
+    TEST_ASSERT(ch > 0);
+    close(info_p[1]);
+    close(hold_p[0]);
+
+    int acc = accept4(srv, NULL, NULL, SOCK_CLOEXEC);
+    TEST_ASSERT(acc >= 0);
+    uint16_t cli_port = 0;
+    TEST_ASSERT(read(info_p[0], &cli_port, sizeof(cli_port)) == (ssize_t)sizeof(cli_port));
+    close(info_p[0]);
+    TEST_ASSERT(cli_port > 0);
+
+    int out_p[2];
+    TEST_ASSERT(pipe(out_p) == 0);
+    char target[64];
+    snprintf(target, sizeof(target), "TCP@127.0.0.1:%u", (unsigned)cli_port);
+
+    pid_t lp = fork();
+    if (lp == 0) {
+        close(out_p[0]);
+        dup2(out_p[1], STDOUT_FILENO);
+        close(out_p[1]);
+        char *largv[] = { (char *)lsof_path, "-P", "-F", "upnR", "-i", target, NULL };
+        execv(lsof_path, largv);
+        _exit(127);
+    }
+    TEST_ASSERT(lp > 0);
+    close(out_p[1]);
+
+    char lout[16384];
+    size_t ltot = 0;
+    while (ltot + 1 < sizeof(lout)) {
+        ssize_t n = read(out_p[0], lout + ltot, sizeof(lout) - 1 - ltot);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        ltot += (size_t)n;
+    }
+    lout[ltot] = '\0';
+    close(out_p[0]);
+
+    int lst = 0;
+    TEST_ASSERT(waitpid(lp, &lst, 0) == lp);
+    if (!WIFEXITED(lst) || WEXITSTATUS(lst) != 0) {
+        fprintf(stderr, "lsof failed: status=%d out=[\n%s\n]\n", lst, lout);
+        TEST_ASSERT(0);
+    }
+
+    /* Parse lsof -F upnR stanzas: each process block begins with p<pid> */
+    char want_port_str[64];
+    snprintf(want_port_str, sizeof(want_port_str), "127.0.0.1:%u", (unsigned)cli_port);
+    char want_srv_str[64];
+    snprintf(want_srv_str, sizeof(want_srv_str), "127.0.0.1:%u", (unsigned)srv_port);
+
+    int cur_pid = -1, cur_ppid = -1;
+    unsigned cur_uid = ~0U;
+    int matched_child = 0;
+    for (char *p = lout; *p; ) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = '\0';
+        if (p[0] == 'p') {
+            cur_pid = atoi(p + 1);
+            cur_ppid = -1;
+            cur_uid = ~0U;
+        } else if (p[0] == 'R') {
+            cur_ppid = atoi(p + 1);
+        } else if (p[0] == 'u') {
+            cur_uid = (unsigned)strtoul(p + 1, NULL, 10);
+        } else if (p[0] == 'n') {
+            if (cur_pid == (int)ch &&
+                cur_ppid == (int)parent_pid &&
+                cur_uid == want_uid &&
+                strstr(p + 1, want_port_str) != NULL &&
+                strstr(p + 1, want_srv_str) != NULL) {
+                matched_child = 1;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (!matched_child) {
+        fprintf(stderr, "lsof output did not match child pid=%d ppid=%d uid=%u port=%u->%u\n",
+                (int)ch, (int)parent_pid, want_uid, (unsigned)cli_port, (unsigned)srv_port);
+        TEST_ASSERT(0);
+    }
+
+    close(hold_p[1]);
+    int cst = 0;
+    TEST_ASSERT(waitpid(ch, &cst, 0) == ch && WIFEXITED(cst) && WEXITSTATUS(cst) == 0);
+    close(acc);
+    close(srv);
+
+    printf("PROC_NET_LSOF_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--proc-fallback") == 0) return run_proc_fallback();
     if (argc >= 2 && strcmp(argv[1], "--linkat-fallback") == 0) return run_linkat_fallback();
@@ -906,5 +1457,8 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--netlink-getlink32") == 0) return run_netlink_getlink32();
     if (argc >= 2 && strcmp(argv[1], "--robust-list-fallback") == 0) return run_robust_list_fallback();
     if (argc >= 3 && strcmp(argv[1], "--robust-post-exec") == 0) return run_robust_post_exec(argv[2]);
+    if (argc >= 2 && strcmp(argv[1], "--proc-net-tcp") == 0) return run_proc_net_tcp_fallback();
+    if (argc >= 2 && strcmp(argv[1], "--proc-net-post-exec") == 0) return run_proc_net_post_exec();
+    if (argc >= 3 && strcmp(argv[1], "--proc-net-lsof") == 0) return run_proc_net_lsof(argv[2]);
     return run_baseline();
 }

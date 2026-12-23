@@ -4,15 +4,24 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stddef.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <ucontext.h>
+
+#ifndef PTRACE_SEIZE
+#define PTRACE_SEIZE 0x4206
+#endif
+#ifndef CLONE_UNTRACED
+#define CLONE_UNTRACED 0x00800000
+#endif
 
 static volatile sig_atomic_t g_got_sigsys;
 static volatile int g_last_si_code;
@@ -150,9 +159,194 @@ static int run_vinput_bpf_bypass(void) {
     return 0;
 }
 
+struct breakpad_ctx {
+    volatile int ready;
+    volatile int stop;
+    volatile pid_t main_tid;
+    volatile pid_t worker_tid;
+};
+
+static void *breakpad_sigprocmask_worker(void *arg) {
+    struct breakpad_ctx *ctx = (struct breakpad_ctx *)arg;
+    __atomic_store_n(&ctx->worker_tid, (pid_t)syscall(SYS_gettid), __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->ready, 1, __ATOMIC_RELEASE);
+    sigset_t oldset;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        (void)syscall(SYS_rt_sigprocmask, SIG_BLOCK, NULL, &oldset, 8);
+    }
+    return NULL;
+}
+
+static int breakpad_dumper_child(void *arg) {
+    struct breakpad_ctx *ctx = (struct breakpad_ctx *)arg;
+    errno = 0;
+    if (syscall(SYS_ptrace, PTRACE_ATTACH, (long)ctx->main_tid, 0, 0) != -1 || errno != EPERM) {
+        _exit(31);
+    }
+    errno = 0;
+    if (syscall(SYS_ptrace, PTRACE_ATTACH, (long)ctx->worker_tid, 0, 0) != -1 || errno != EPERM) {
+        _exit(32);
+    }
+    errno = 0;
+    if (syscall(SYS_ptrace, PTRACE_SEIZE, (long)ctx->worker_tid, 0, 0) != -1 || errno != EPERM) {
+        _exit(33);
+    }
+    _exit(0);
+}
+
+static void verify_ptrace_attach_allowed(void) {
+    /* Non-existent PID: janux forwarding to host kernel yields ESRCH (not janux's default EPERM). */
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, 99999999L, 0, 0), ESRCH);
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, 99999999L, 0, 0), ESRCH);
+
+    /* Real PTRACE_ATTACH + PTRACE_DETACH on our own child process (permitted under Yama scope 0/1). */
+    int pfd[2];
+    TEST_ASSERT(pipe(pfd) == 0);
+    pid_t ch = fork();
+    if (ch == 0) {
+        close(pfd[1]);
+        char c = 0;
+        (void)read(pfd[0], &c, 1);
+        close(pfd[0]);
+        _exit(0);
+    }
+    TEST_ASSERT(ch > 0);
+    close(pfd[0]);
+    long pr = syscall(SYS_ptrace, PTRACE_ATTACH, (long)ch, 0, 0);
+    if (pr == 0) {
+        int st = 0;
+        TEST_ASSERT(waitpid(ch, &st, __WALL) == ch && WIFSTOPPED(st));
+        TEST_ASSERT(syscall(SYS_ptrace, PTRACE_DETACH, (long)ch, 0, 0) == 0);
+    } else {
+        /* If host container blocks ptrace globally (e.g. CAP_SYS_PTRACE/seccomp), ESRCH test above still proved passthrough. */
+        TEST_ASSERT(errno == EPERM);
+    }
+    close(pfd[1]);
+    int st = 0;
+    TEST_ASSERT(waitpid(ch, &st, 0) == ch && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+static int run_ptrace_allow_mode(int is_dynamic) {
+    verify_ptrace_attach_allowed();
+    if (is_dynamic) {
+        /* Verify failed execve does NOT clear g_allow_ptrace_attach */
+        char *bad[] = { "/nonexistent-ptrace-bin", NULL };
+        TEST_ASSERT_ERRNO(execv("/nonexistent-ptrace-bin", bad), ENOENT);
+        TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, 99999999L, 0, 0), ESRCH);
+
+        /* execve without ORONIX_ALLOW_PTRACE_ATTACH=1 must reset guard back to default EPERM */
+        TEST_ASSERT(unsetenv("ORONIX_ALLOW_PTRACE_ATTACH") == 0);
+        char *ea[] = { "/bin/test_sig_seccomp", "--ptrace-denied-after-unset", NULL };
+        execv("/bin/test_sig_seccomp", ea);
+        _exit(127);
+    }
+    printf("PTRACE_ALLOW_OK\n");
+    return 0;
+}
+
+static void run_breakpad_ptrace_tests(void) {
+    /* 1. Default: PTRACE_ATTACH and PTRACE_SEIZE return -EPERM */
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, (long)getpid(), 0, 0), EPERM);
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, 99999999L, 0, 0), EPERM);
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, (long)getpid(), 0, 0), EPERM);
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, 99999999L, 0, 0), EPERM);
+
+    /* 2. Exact Breakpad crashhandler.so pattern: clone(CLONE_FS|CLONE_FILES|CLONE_UNTRACED)
+     * attempting PTRACE_ATTACH while parent thread hammers trapped rt_sigprocmask -> zero freeze. */
+    void *cstk = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    TEST_ASSERT(cstk != MAP_FAILED);
+    struct breakpad_ctx bctx;
+    memset(&bctx, 0, sizeof(bctx));
+    bctx.main_tid = (pid_t)syscall(SYS_gettid);
+    pthread_t bth;
+    TEST_ASSERT(pthread_create(&bth, NULL, breakpad_sigprocmask_worker, &bctx) == 0);
+    while (!__atomic_load_n(&bctx.ready, __ATOMIC_ACQUIRE)) sched_yield();
+
+    for (int round = 0; round < 5; round++) {
+        pid_t dp = clone(breakpad_dumper_child, (char *)cstk + 65536,
+                         CLONE_FS | CLONE_FILES | CLONE_UNTRACED | SIGCHLD, &bctx);
+        TEST_ASSERT(dp > 0);
+        int dst = 0;
+        TEST_ASSERT(waitpid(dp, &dst, __WALL) == dp && WIFEXITED(dst) && WEXITSTATUS(dst) == 0);
+    }
+    __atomic_store_n(&bctx.stop, 1, __ATOMIC_RELEASE);
+    TEST_ASSERT(pthread_join(bth, NULL) == 0);
+    TEST_ASSERT(munmap(cstk, 65536) == 0);
+
+    /* 3. PTRACE_TRACEME still works AND triggers 0 SIGSYS traps (0xAA sigaltstack canary),
+     * while PTRACE_ATTACH/SEIZE DO trap (positive control). */
+    pid_t tp = fork();
+    if (tp == 0) {
+        unsigned char *astk = mmap(NULL, 32768, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        TEST_ASSERT(astk != MAP_FAILED);
+        stack_t nss = { .ss_sp = astk, .ss_flags = 0, .ss_size = 32768 };
+        TEST_ASSERT(sigaltstack(&nss, NULL) == 0);
+
+        /* Positive control (untraced): PTRACE_ATTACH and PTRACE_SEIZE MUST trap via SIGSYS -> EPERM */
+        memset(astk, 0xAA, 32768);
+        TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, 99999999L, 0, 0), EPERM);
+        size_t touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (astk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched > 0);
+
+        memset(astk, 0xAA, 32768);
+        touched = 0;
+        TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, 99999999L, 0, 0), EPERM);
+        for (size_t i = 0; i < 32768; i++) {
+            if (astk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched > 0);
+
+        /* Negative control: PTRACE_TRACEME and PTRACE_PEEKDATA must NOT trap (0 bytes touched) */
+        memset(astk, 0xAA, 32768);
+        TEST_ASSERT(syscall(SYS_ptrace, PTRACE_TRACEME, 0, 0, 0) == 0);
+        TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_PEEKDATA, -1L, 0, 0), ESRCH);
+
+        touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (astk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched == 0);
+
+        /* Hand control to parent tracer via SIGSTOP; parent resumes with PTRACE_CONT */
+        TEST_ASSERT(raise(SIGSTOP) == 0);
+        _exit(77);
+    }
+    TEST_ASSERT(tp > 0);
+    int tst = 0;
+    TEST_ASSERT(waitpid(tp, &tst, 0) == tp && WIFSTOPPED(tst) && WSTOPSIG(tst) == SIGSTOP);
+    TEST_ASSERT(syscall(SYS_ptrace, PTRACE_CONT, (long)tp, 0, 0) == 0);
+    TEST_ASSERT(waitpid(tp, &tst, 0) == tp && WIFEXITED(tst) && WEXITSTATUS(tst) == 77);
+
+    /* 4. Dynamic opt-in via ORONIX_ALLOW_PTRACE_ATTACH=1 across execve, then reset on unset */
+    pid_t dp = fork();
+    if (dp == 0) {
+        TEST_ASSERT(setenv("ORONIX_ALLOW_PTRACE_ATTACH", "1", 1) == 0);
+        char *ea[] = { "/bin/test_sig_seccomp", "--ptrace-allow-dynamic", NULL };
+        execv("/bin/test_sig_seccomp", ea);
+        _exit(127);
+    }
+    int dst = 0;
+    TEST_ASSERT(dp > 0 && waitpid(dp, &dst, 0) == dp && WIFEXITED(dst) && WEXITSTATUS(dst) == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--vinput-bpf-bypass") == 0) {
         return run_vinput_bpf_bypass();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--ptrace-allow") == 0) {
+        return run_ptrace_allow_mode(0);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--ptrace-allow-dynamic") == 0) {
+        return run_ptrace_allow_mode(1);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--ptrace-denied-after-unset") == 0) {
+        TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, 99999999L, 0, 0), EPERM);
+        TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, 99999999L, 0, 0), EPERM);
+        return 0;
     }
 
     if (argc >= 2 && strcmp(argv[1], "--child") == 0) {
@@ -466,6 +660,9 @@ int main(int argc, char **argv) {
         TEST_ASSERT(sigprocmask(SIG_SETMASK, &prev_blk, NULL) == 0);
         TEST_ASSERT(sigaction(SIGUSR1, &u1_old, NULL) == 0);
     }
+
+    /* 8. Breakpad PTRACE_ATTACH/SEIZE SIGSYS-deadlock guard + PTRACE_TRACEME + dynamic env opt-in */
+    run_breakpad_ptrace_tests();
 
     printf("SIG_SECCOMP_OK\n");
     return 0;
