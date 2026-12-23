@@ -709,28 +709,8 @@ final class WaylandTaskController {
             if (!e.iconReal && e.parentWinId > 0) {
                 WaylandWindowRegistry.resolveWindowIcon(e);
             }
-            if (e.appKey.isEmpty() && e.parentWinId > 0) {
-                WaylandWindowRegistry.WindowEntry p = windows.get(e.parentWinId);
-                if (p != null) {
-                    int ns = p.scale120 > 0 ? p.scale120 : e.scale120;
-                    int nas = p.appScale120 > 0 ? p.appScale120 : e.appScale120;
-                    String no = !p.orientation.isEmpty() ? p.orientation : e.orientation;
-                    String ni = !p.imeMode.isEmpty() ? p.imeMode : e.imeMode;
-                    boolean nna = p.disableAutoIme || e.disableAutoIme;
-                    String nws = !p.windowSize.isEmpty() ? p.windowSize : e.windowSize;
-                    if (e.backMode.isEmpty() && !p.backMode.isEmpty()) e.backMode = p.backMode;
-                    if (ns != e.scale120 || nas != e.appScale120 || !no.equals(e.orientation)
-                            || !ni.equals(e.imeMode) || nna != e.disableAutoIme || !nws.equals(e.windowSize)) {
-                        e.scale120 = ns;
-                        e.appScale120 = nas;
-                        e.orientation = no;
-                        e.imeMode = ni;
-                        e.disableAutoIme = nna;
-                        e.windowSize = nws;
-                        WaylandWindowRegistry.applyWindowDisplay(e);
-                    }
-                }
-            }
+            WindowDisplayOverrides.resolveOnParentAssigned(
+                e, windows, WaylandWindowRegistry::applyWindowDisplay);
             if (ExternalDisplayController.isProjecting()) {
                 if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE) {
                     ExternalDisplayController.getInstance().onWindowHierarchyOrModalChanged(winId, true);
