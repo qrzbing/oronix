@@ -4,11 +4,8 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
-import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -22,12 +19,11 @@ import android.widget.TextView;
  * Collapsible floating edge modifier & MMB rail for WaylandActivity.
  * Strictly non-focusable so it never steals focus or IME from WaylandView,
  * supports multi-touch motion splitting for simultaneous rail-hold + canvas drag,
- * filters palm & FLAG_CANCELED events, and reports its gesture-exclusion rect.
+ * delegates slot/instant button touch & palm filtering to ModifierBarTouchBinder,
+ * and reports its gesture-exclusion rect.
  */
 final class WaylandModifierRailView extends FrameLayout {
-    interface StylusNearProbe {
-        boolean isStylusNear(long nowMs);
-    }
+    interface StylusNearProbe extends ModifierBarTouchBinder.StylusNearProbe {}
 
     private static final int RAIL_SLOT_COUNT = 4; /* Compact phone rail: Ctrl / Shift / Alt / MMB */
 
@@ -37,11 +33,6 @@ final class WaylandModifierRailView extends FrameLayout {
     private static final int COLOR_STROKE_IDLE = 0x4DFFFFFF;
     private static final int COLOR_BTN_OFF = 0x33FFFFFF;
     private static final int COLOR_BTN_PRESSED = 0x66FFFFFF;
-    private static final int COLOR_BTN_ONESHOT = 0xCC2563EB;
-    private static final int COLOR_BTN_HOLDING = 0xE61D4ED8;
-    private static final int COLOR_BTN_LOCKED = 0xE6D97706;
-    private static final int COLOR_STROKE_ONESHOT = 0xCC93C5FD;
-    private static final int COLOR_STROKE_LOCKED = 0xFFFDE68A;
     private static final int COLOR_DOT_ONESHOT = 0xFF60A5FA;
     private static final int COLOR_DOT_LOCKED = 0xFFFBBF24;
     private static final int COLOR_BTN_PAD_ON = 0xCC0D9488;
@@ -52,7 +43,7 @@ final class WaylandModifierRailView extends FrameLayout {
 
     private final WaylandActivity act;
     private final ModifierRailLogic logic;
-    private final StylusNearProbe stylusNearProbe;
+    private final ModifierBarTouchBinder binder;
     private final int dragSlopSq;
 
     private final LinearLayout collapsedPill;
@@ -62,20 +53,9 @@ final class WaylandModifierRailView extends FrameLayout {
     private final LinearLayout expandedStrip;
     private final TextView expandedHandle;
     private final ScrollView buttonScroll;
-    private final TextView[] slotBtns = new TextView[RAIL_SLOT_COUNT];
-    private final TextView escBtn;
-    private final TextView undoBtn;
     private final TextView padBtn;
     private final TextView extBtn;
     private final TextView unlockPill;
-
-    private final boolean[] slotTouchDown = new boolean[RAIL_SLOT_COUNT];
-    private final Runnable[] slotLongPressTasks = new Runnable[RAIL_SLOT_COUNT];
-    private boolean escTouchDown = false;
-    private boolean undoTouchDown = false;
-    private boolean padTouchDown = false;
-    private boolean extTouchDown = false;
-    private final Runnable undoLongPressTask;
 
     private int imeLiftPx = 0;
     private boolean dragActive = false;
@@ -86,7 +66,10 @@ final class WaylandModifierRailView extends FrameLayout {
         super(act);
         this.act = act;
         this.logic = logic;
-        this.stylusNearProbe = stylusNearProbe;
+        this.binder = new ModifierBarTouchBinder(
+            this, logic, stylusNearProbe,
+            COLOR_BTN_OFF, 0x33FFFFFF, COLOR_BTN_PRESSED,
+            act.dp(1), act.dp(2));
         int slop = ViewConfiguration.get(act).getScaledTouchSlop();
         int minSlop = act.dp(8);
         this.dragSlopSq = Math.max(slop * slop, minSlop * minSlop);
@@ -95,16 +78,6 @@ final class WaylandModifierRailView extends FrameLayout {
         setFocusableInTouchMode(false);
         setMotionEventSplittingEnabled(true);
         setElevation(act.dp(6));
-
-        for (int s = 0; s < RAIL_SLOT_COUNT; s++) {
-            final int slot = s;
-            slotLongPressTasks[s] = () -> {
-                if (slotTouchDown[slot]) logic.onSlotLongPress(slot);
-            };
-        }
-        undoLongPressTask = () -> {
-            if (undoTouchDown) logic.onUndoLongPress();
-        };
 
         /* --- 1. Collapsed 22dp x 48dp edge pill --- */
         collapsedPill = new LinearLayout(act);
@@ -186,10 +159,8 @@ final class WaylandModifierRailView extends FrameLayout {
 
         int[] slotLabelIds = { S.wl_rail_ctrl, S.wl_rail_shift, S.wl_rail_alt, S.wl_rail_mmb };
         for (int s = 0; s < RAIL_SLOT_COUNT; s++) {
-            final int slot = s;
             TextView btn = buildRailButton(I18n.t(slotLabelIds[s]), 11.5f);
-            btn.setOnTouchListener((v, ev) -> handleSlotTouch(slot, ev));
-            slotBtns[s] = btn;
+            binder.bindSlotButton(s, btn);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(act.dp(40), act.dp(38));
             blp.topMargin = act.dp(3);
             buttonCol.addView(btn, blp);
@@ -203,28 +174,31 @@ final class WaylandModifierRailView extends FrameLayout {
         divLp.bottomMargin = act.dp(2);
         buttonCol.addView(divider, divLp);
 
-        escBtn = buildRailButton(I18n.t(S.wl_rail_esc), 11f);
-        escBtn.setOnTouchListener((v, ev) -> handleEscTouch(ev));
+        TextView escBtn = buildRailButton(I18n.t(S.wl_rail_esc), 11f);
+        binder.bindInstantButton(escBtn, logic::onEscTap);
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
         elp.topMargin = act.dp(3);
         buttonCol.addView(escBtn, elp);
 
-        undoBtn = buildRailButton(I18n.t(S.wl_rail_undo), 10.5f);
-        undoBtn.setOnTouchListener((v, ev) -> handleUndoTouch(ev));
+        TextView undoBtn = buildRailButton(I18n.t(S.wl_rail_undo), 10.5f);
+        binder.bindUndoButton(undoBtn);
         LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
         ulp.topMargin = act.dp(3);
         buttonCol.addView(undoBtn, ulp);
 
         padBtn = buildRailButton(I18n.t(S.wl_rail_pad), 10.5f);
         padBtn.setContentDescription(I18n.t(S.wl_rail_pad_cd));
-        padBtn.setOnTouchListener((v, ev) -> handlePadTouch(ev));
+        binder.bindInstantButton(padBtn, logic::onTrackpadToggleTap, (b, pressed) -> {
+            if (pressed) binder.setInstantPressed(b, true);
+            else stylePadButton(logic.isTrackpadMode());
+        });
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
         plp.topMargin = act.dp(3);
         buttonCol.addView(padBtn, plp);
 
         extBtn = buildRailButton(I18n.t(S.wl_rail_ext), 10.5f);
         extBtn.setContentDescription(I18n.t(S.wl_rail_ext_cd));
-        extBtn.setOnTouchListener((v, ev) -> handleExtTouch(ev));
+        binder.bindInstantButton(extBtn, logic::onExternalProjectTap, (b, pressed) -> styleExtButton(pressed));
         extBtn.setVisibility(View.GONE);
         LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
         xlp.topMargin = act.dp(3);
@@ -280,149 +254,6 @@ final class WaylandModifierRailView extends FrameLayout {
         return bg;
     }
 
-    private static boolean isCanceledEvent(MotionEvent ev) {
-        return Build.VERSION.SDK_INT >= 33 && (ev.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
-    }
-
-    private static boolean isPalmActionPointer(MotionEvent ev) {
-        int idx = ev.getActionIndex();
-        return idx >= 0 && idx < ev.getPointerCount()
-            && WaylandInputLogic.isPalmToolType(ev.getToolType(idx));
-    }
-
-    private boolean isStylusNear(MotionEvent ev) {
-        if (ev != null) {
-            if (ev.isFromSource(InputDevice.SOURCE_STYLUS)) return true;
-            for (int i = 0; i < ev.getPointerCount(); i++) {
-                if (WaylandInputLogic.isStylusToolType(ev.getToolType(i))) return true;
-            }
-        }
-        if (stylusNearProbe == null) return false;
-        long t = ev != null && ev.getEventTime() > 0L ? ev.getEventTime() : SystemClock.uptimeMillis();
-        return stylusNearProbe.isStylusNear(t);
-    }
-
-    private boolean handleSlotTouch(int slot, MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) return false;
-                slotTouchDown[slot] = true;
-                logic.onSlotDown(slot, ev.getEventTime());
-                removeCallbacks(slotLongPressTasks[slot]);
-                postDelayed(slotLongPressTasks[slot], ModifierRailLogic.LONG_PRESS_MS);
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                return slotTouchDown[slot];
-            case MotionEvent.ACTION_UP:
-                removeCallbacks(slotLongPressTasks[slot]);
-                if (!slotTouchDown[slot]) return true;
-                slotTouchDown[slot] = false;
-                if (isCanceledEvent(ev)) {
-                    logic.onSlotCancel(slot, ev.getEventTime(), isStylusNear(ev));
-                } else {
-                    logic.onSlotUp(slot, ev.getEventTime());
-                }
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-                removeCallbacks(slotLongPressTasks[slot]);
-                if (!slotTouchDown[slot]) return true;
-                slotTouchDown[slot] = false;
-                logic.onSlotCancel(slot, ev.getEventTime(), isStylusNear(ev));
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private boolean handleEscTouch(MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) return false;
-                escTouchDown = true;
-                setInstantButtonPressed(escBtn, true);
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                return escTouchDown;
-            case MotionEvent.ACTION_UP:
-                setInstantButtonPressed(escBtn, false);
-                if (!escTouchDown) return true;
-                escTouchDown = false;
-                if (!isCanceledEvent(ev)) logic.onEscTap();
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-                setInstantButtonPressed(escBtn, false);
-                escTouchDown = false;
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private boolean handleUndoTouch(MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) return false;
-                undoTouchDown = true;
-                setInstantButtonPressed(undoBtn, true);
-                logic.onUndoDown();
-                removeCallbacks(undoLongPressTask);
-                postDelayed(undoLongPressTask, ModifierRailLogic.LONG_PRESS_MS);
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                return undoTouchDown;
-            case MotionEvent.ACTION_UP:
-                removeCallbacks(undoLongPressTask);
-                setInstantButtonPressed(undoBtn, false);
-                if (!undoTouchDown) return true;
-                undoTouchDown = false;
-                if (isCanceledEvent(ev)) logic.onUndoCancel();
-                else logic.onUndoUp();
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-                removeCallbacks(undoLongPressTask);
-                setInstantButtonPressed(undoBtn, false);
-                if (undoTouchDown) {
-                    undoTouchDown = false;
-                    logic.onUndoCancel();
-                }
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private void setInstantButtonPressed(TextView btn, boolean pressed) {
-        GradientDrawable bg = (GradientDrawable) btn.getBackground();
-        bg.setColor(pressed ? COLOR_BTN_PRESSED : COLOR_BTN_OFF);
-    }
-
-    private boolean handlePadTouch(MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) return false;
-                padTouchDown = true;
-                setInstantButtonPressed(padBtn, true);
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                return padTouchDown;
-            case MotionEvent.ACTION_UP:
-                if (!padTouchDown) {
-                    stylePadButton(logic.isTrackpadMode());
-                    return true;
-                }
-                padTouchDown = false;
-                stylePadButton(logic.isTrackpadMode());
-                if (!isCanceledEvent(ev)) logic.onTrackpadToggleTap();
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-                padTouchDown = false;
-                stylePadButton(logic.isTrackpadMode());
-                return true;
-            default:
-                return false;
-        }
-    }
-
     private void stylePadButton(boolean active) {
         GradientDrawable bg = (GradientDrawable) padBtn.getBackground();
         if (active) {
@@ -436,33 +267,9 @@ final class WaylandModifierRailView extends FrameLayout {
         }
     }
 
-    private boolean handleExtTouch(MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) return false;
-                extTouchDown = true;
-                styleExtButton(true);
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                return extTouchDown;
-            case MotionEvent.ACTION_UP:
-                styleExtButton(false);
-                if (!extTouchDown) return true;
-                extTouchDown = false;
-                if (!isCanceledEvent(ev)) logic.onExternalProjectTap();
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-                extTouchDown = false;
-                styleExtButton(false);
-                return true;
-            default:
-                return false;
-        }
-    }
-
     private void styleExtButton(boolean pressed) {
         GradientDrawable bg = (GradientDrawable) extBtn.getBackground();
-        bg.setColor(pressed ? COLOR_BTN_HOLDING : COLOR_BTN_EXT);
+        bg.setColor(pressed ? ModifierBarTouchBinder.COLOR_BTN_HOLDING : COLOR_BTN_EXT);
         bg.setStroke(act.dp(1), pressed ? Color.WHITE : COLOR_STROKE_EXT);
         extBtn.setTextColor(Color.WHITE);
     }
@@ -471,7 +278,8 @@ final class WaylandModifierRailView extends FrameLayout {
         handle.setOnTouchListener((v, ev) -> {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    if (isPalmActionPointer(ev) || isCanceledEvent(ev)) return false;
+                    if (ModifierBarTouchBinder.isPalmActionPointer(ev)
+                            || ModifierBarTouchBinder.isCanceledEvent(ev)) return false;
                     dragActive = true;
                     dragging = false;
                     dragDownRawX = ev.getRawX();
@@ -495,7 +303,7 @@ final class WaylandModifierRailView extends FrameLayout {
                     if (dragging) {
                         dragging = false;
                         finishDragSnap();
-                    } else if (!isCanceledEvent(ev)) {
+                    } else if (!ModifierBarTouchBinder.isCanceledEvent(ev)) {
                         onTap.run();
                     }
                     return true;
@@ -558,19 +366,7 @@ final class WaylandModifierRailView extends FrameLayout {
     }
 
     void cancelPendingTimers() {
-        for (int s = 0; s < RAIL_SLOT_COUNT; s++) {
-            removeCallbacks(slotLongPressTasks[s]);
-            slotTouchDown[s] = false;
-        }
-        removeCallbacks(undoLongPressTask);
-        undoTouchDown = false;
-        escTouchDown = false;
-        padTouchDown = false;
-        extTouchDown = false;
-        setInstantButtonPressed(escBtn, false);
-        setInstantButtonPressed(undoBtn, false);
-        stylePadButton(logic.isTrackpadMode());
-        styleExtButton(false);
+        binder.cancelPendingTimers();
         dragActive = false;
         dragging = false;
     }
@@ -617,37 +413,11 @@ final class WaylandModifierRailView extends FrameLayout {
                 GradientDrawable dbg = (GradientDrawable) slotDots[s].getBackground();
                 dbg.setColor(st == ModifierRailLogic.STATE_LOCKED ? COLOR_DOT_LOCKED : COLOR_DOT_ONESHOT);
             }
-            styleSlotButton(slotBtns[s], st);
         }
+        binder.syncSlotVisuals();
         collapsedPill.setAlpha((anyActive || padOn) ? 0.94f : 0.78f);
 
         post(() -> clampAndPosition(false));
-    }
-
-    private void styleSlotButton(TextView btn, int state) {
-        GradientDrawable bg = (GradientDrawable) btn.getBackground();
-        switch (state) {
-            case ModifierRailLogic.STATE_ONESHOT:
-                bg.setColor(COLOR_BTN_ONESHOT);
-                bg.setStroke(act.dp(1), COLOR_STROKE_ONESHOT);
-                btn.setTextColor(Color.WHITE);
-                break;
-            case ModifierRailLogic.STATE_HOLDING:
-                bg.setColor(COLOR_BTN_HOLDING);
-                bg.setStroke(act.dp(1), Color.WHITE);
-                btn.setTextColor(Color.WHITE);
-                break;
-            case ModifierRailLogic.STATE_LOCKED:
-                bg.setColor(COLOR_BTN_LOCKED);
-                bg.setStroke(act.dp(2), COLOR_STROKE_LOCKED);
-                btn.setTextColor(Color.WHITE);
-                break;
-            default:
-                bg.setColor(COLOR_BTN_OFF);
-                bg.setStroke(act.dp(1), 0x33FFFFFF);
-                btn.setTextColor(0xFFE5E7EB);
-                break;
-        }
     }
 
     @Override
