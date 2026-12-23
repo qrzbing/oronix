@@ -61,10 +61,12 @@ public final class TemplateApplyHelper {
         final boolean allowLocalBuild;
         final int status;
         final String note;
+        final boolean greenLightEligible;
 
         PreflightItem(TemplateLogic.TemplatePkg pkg, NixStoreLogic.SourceSpec spec,
                       NixStoreLogic.SourceState src, NixStoreLogic.DryRunPlan plan,
-                      boolean requiresUnfreeConsent, boolean allowLocalBuild, int status, String note) {
+                      boolean requiresUnfreeConsent, boolean allowLocalBuild, int status, String note,
+                      boolean greenLightEligible) {
             this.pkg = pkg;
             this.spec = spec;
             this.src = src;
@@ -73,6 +75,7 @@ public final class TemplateApplyHelper {
             this.allowLocalBuild = allowLocalBuild;
             this.status = status;
             this.note = note != null ? note : "";
+            this.greenLightEligible = greenLightEligible;
         }
     }
 
@@ -356,12 +359,12 @@ public final class TemplateApplyHelper {
                     NixStoreLogic.SourceSpec spec = sourceById.get(pkg.sourceId);
                     if (spec == null) {
                         items.add(new PreflightItem(pkg, null, null, null, false, false, STATUS_ERROR,
-                            I18n.t(S.tapply_err_source_not_found, pkg.sourceId)));
+                            I18n.t(S.tapply_err_source_not_found, pkg.sourceId), false));
                         continue;
                     }
                     String prevFetchErr = sourceFetchErrs.get(spec.id);
                     if (prevFetchErr != null) {
-                        items.add(new PreflightItem(pkg, spec, null, null, false, false, STATUS_ERROR, prevFetchErr));
+                        items.add(new PreflightItem(pkg, spec, null, null, false, false, STATUS_ERROR, prevFetchErr, false));
                         continue;
                     }
 
@@ -377,7 +380,7 @@ public final class TemplateApplyHelper {
                                 } catch (Throwable fetchErr) {
                                     String errMsg = fetchErr.getMessage() != null ? fetchErr.getMessage() : fetchErr.toString();
                                     sourceFetchErrs.put(spec.id, errMsg);
-                                    items.add(new PreflightItem(pkg, spec, null, null, false, false, STATUS_ERROR, errMsg));
+                                    items.add(new PreflightItem(pkg, spec, null, null, false, false, STATUS_ERROR, errMsg, false));
                                     continue;
                                 }
                             } else {
@@ -388,7 +391,7 @@ public final class TemplateApplyHelper {
                         String flakeRef = NixStoreRepo.resolveFlakeRef(app, spec, src);
                         if (flakeRef.isEmpty()) {
                             items.add(new PreflightItem(pkg, spec, src, null, false, false, STATUS_ERROR,
-                                I18n.t(S.tapply_err_source_unfetched, spec.name)));
+                                I18n.t(S.tapply_err_source_unfetched, spec.name), false));
                             continue;
                         }
 
@@ -404,13 +407,27 @@ public final class TemplateApplyHelper {
                         throw ce;
                     } catch (Throwable t) {
                         items.add(new PreflightItem(pkg, spec, src, null, false, false, STATUS_ERROR,
-                            t.getMessage() != null ? t.getMessage() : t.toString()));
+                            t.getMessage() != null ? t.getMessage() : t.toString(), false));
                     }
                 }
 
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (act.isFinishing() || act.isDestroyed()) return;
+                    int greenReadyCnt = 0, unfreeCnt = 0, needsBuildCnt = 0, errorCnt = 0;
+                    for (PreflightItem it : items) {
+                        if (it.status == STATUS_READY && it.greenLightEligible) greenReadyCnt++;
+                        else if (it.status == STATUS_UNFREE) unfreeCnt++;
+                        else if (it.status == STATUS_NEEDS_BUILD) needsBuildCnt++;
+                        else errorCnt++;
+                    }
+                    boolean hasBlockingWarnings = !missRes.alreadyInstalled.isEmpty();
+                    if (TemplateLogic.isGreenLightAutoInstall(isNewInstance, items.size(), greenReadyCnt,
+                            unfreeCnt, needsBuildCnt, errorCnt, sysRes.skippedUnsupported.size(), hasBlockingWarnings)) {
+                        executeBatchInstall(act, p, inst, template.name, items, new ArrayList<>(),
+                            new ArrayList<>(), settingsApplied, false, true, done);
+                        return;
+                    }
                     showPreflightDialog(act, p, inst, template, items,
                         missRes.alreadyInstalled, sysRes.skippedUnsupported, isNewInstance, settingsApplied, done);
                 });
@@ -440,12 +457,12 @@ public final class TemplateApplyHelper {
                                                    NixStoreLogic.SourceState src, NixStoreLogic.DryRunPlan plan,
                                                    boolean needsUnfree) {
         if (!plan.error.isEmpty()) {
-            return new PreflightItem(pkg, spec, src, plan, needsUnfree, false, STATUS_ERROR, plan.error);
+            return new PreflightItem(pkg, spec, src, plan, needsUnfree, false, STATUS_ERROR, plan.error, false);
         }
         if (plan.truncated) {
             int bn = Math.max(plan.declaredBuildCount, Math.max(1, plan.toBuild.size()));
             return new PreflightItem(pkg, spec, src, plan, needsUnfree, false, STATUS_NEEDS_BUILD,
-                I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn));
+                I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn), false);
         }
         if (!plan.toBuild.isEmpty()) {
             int bn = plan.toBuild.size();
@@ -456,16 +473,17 @@ public final class TemplateApplyHelper {
                         ? I18n.p(S.tapply_fetch_items_one, S.tapply_fetch_items_other, fn, fn)
                         : plan.fetchSummary);
                 String note = I18n.p(S.tapply_local_glue_note_one, S.tapply_local_glue_note_other, bn, bn, sz);
+                boolean green = TemplateLogic.isGreenLightItem(pkg, plan, needsUnfree, true);
                 return new PreflightItem(pkg, spec, src, plan, needsUnfree, true,
                     needsUnfree ? STATUS_UNFREE : STATUS_READY,
-                    needsUnfree ? I18n.t(S.tapply_unfree_note, note) : note);
+                    needsUnfree ? I18n.t(S.tapply_unfree_note, note) : note, green);
             }
             return new PreflightItem(pkg, spec, src, plan, needsUnfree, false, STATUS_NEEDS_BUILD,
-                I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn));
+                I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn), false);
         }
         if (!plan.isCacheHit()) {
             return new PreflightItem(pkg, spec, src, plan, needsUnfree, false, STATUS_ERROR,
-                I18n.t(S.tapply_unknown_error));
+                I18n.t(S.tapply_unknown_error), false);
         }
         int fn = plan.toFetch.size();
         String fetchText = plan.fetchSummary.isEmpty()
@@ -474,11 +492,12 @@ public final class TemplateApplyHelper {
         if (needsUnfree) {
             String sz = plan.isAlreadyInStore() ? I18n.t(S.tapply_in_shared_store) : fetchText;
             return new PreflightItem(pkg, spec, src, plan, true, false, STATUS_UNFREE,
-                I18n.t(S.tapply_unfree_note, sz));
+                I18n.t(S.tapply_unfree_note, sz), false);
         }
         String sz = plan.isAlreadyInStore() ? I18n.t(S.tapply_in_shared_store_nodl)
             : I18n.t(S.tapply_cache_hit_note, fetchText);
-        return new PreflightItem(pkg, spec, src, plan, false, false, STATUS_READY, sz);
+        boolean green = TemplateLogic.isGreenLightItem(pkg, plan, false, false);
+        return new PreflightItem(pkg, spec, src, plan, false, false, STATUS_READY, sz, green);
     }
 
     private static void showPreflightDialog(Activity act, UiKit.Palette p, Instance inst,
@@ -645,7 +664,7 @@ public final class TemplateApplyHelper {
                 return;
             }
             executeBatchInstall(act, p, inst, template.name, toInstall, new ArrayList<>(), skipped,
-                settingsApplied || applySet, false, done);
+                settingsApplied || applySet, false, false, done);
         });
         if (unfreeCb != null) unfreeCb.setOnCheckedChangeListener((b, c) -> syncBtn.run());
         if (mergeSettingsCb != null) mergeSettingsCb.setOnCheckedChangeListener((b, c) -> syncBtn.run());
@@ -658,7 +677,8 @@ public final class TemplateApplyHelper {
     private static void executeBatchInstall(Activity act, UiKit.Palette p, Instance inst, String templateName,
                                             List<PreflightItem> queue, List<String> prevSucceeded,
                                             List<String> skipped, boolean settingsApplied,
-                                            boolean reprobeBeforeInstall, Consumer<Boolean> done) {
+                                            boolean reprobeBeforeInstall, boolean greenLightAutoInstall,
+                                            Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
         HttpClient.CancelToken cancel = new HttpClient.CancelToken();
         int qSize = queue.size();
@@ -764,6 +784,12 @@ public final class TemplateApplyHelper {
             act.runOnUiThread(() -> {
                 pd.dismiss();
                 if (act.isFinishing() || act.isDestroyed()) return;
+                if (TemplateLogic.shouldSkipSummaryDialog(greenLightAutoInstall, wasCancelled,
+                        succeeded.size(), failed.size(), skipped.size())) {
+                    Toast.makeText(act, I18n.t(S.tapply_auto_done_toast, templateName), Toast.LENGTH_SHORT).show();
+                    done.accept(true);
+                    return;
+                }
                 showSummaryDialog(act, p, inst, templateName, succeeded, skipped, failed, wasCancelled, settingsApplied, done);
             });
         }, "TemplateBatchInstall");
@@ -819,7 +845,7 @@ public final class TemplateApplyHelper {
                 List<PreflightItem> retryQueue = new ArrayList<>(failed.size());
                 for (FailedInstall f : failed) retryQueue.add(f.item);
                 executeBatchInstall(act, p, inst, templateName, retryQueue, succeeded, skipped,
-                    settingsApplied, true /* re-run preflight on Retry */, done);
+                    settingsApplied, true /* re-run preflight on Retry */, false, done);
             });
         }
         sd.addAction(I18n.t(S.tapply_done_btn), p.accentSoft, p.accentText, p.accentPressed, () -> {

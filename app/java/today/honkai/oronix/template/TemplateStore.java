@@ -30,6 +30,7 @@ import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.distro.DesktopEntryLogic;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.store.NixStoreRepo;
 
 /** Official presets catalog cache (<filesDir>/presets-index.json) seeded from APK assets and refreshed over HTTP. */
 public final class TemplateStore {
@@ -62,9 +63,19 @@ public final class TemplateStore {
 
     public static List<TemplateLogic.TemplateSpec> listAll(Context ctx) {
         List<TemplateLogic.TemplateSpec> out = new ArrayList<>();
-        out.add(BuiltinTemplates.buildMinimal());
         out.addAll(loadOfficialPresets(ctx, I18n.isChinese()));
+        out.add(BuiltinTemplates.buildMinimal());
         return out;
+    }
+
+    public static String defaultPresetId(Context ctx) {
+        return TemplateLogic.selectDefaultPresetId(
+            loadOfficialPresets(ctx, I18n.isChinese()), NixStoreRepo.currentSystem());
+    }
+
+    public static List<TemplateLogic.TemplateSpec> listQuickStartPresets(Context ctx, int limit) {
+        return TemplateLogic.selectQuickStartPresets(
+            loadOfficialPresets(ctx, I18n.isChinese()), NixStoreRepo.currentSystem(), limit);
     }
 
     public static TemplateLogic.TemplateSpec find(Context ctx, String id) {

@@ -87,6 +87,23 @@ public final class InstanceStore {
         }
     }
 
+    public static void save(Context ctx, Instance inst) {
+        if (inst == null) {
+            save(ctx);
+            return;
+        }
+        synchronized (LOCK) {
+            if (cache == null) cache = loadAndMigrate(ctx.getApplicationContext());
+            for (int i = 0; i < cache.size(); i++) {
+                if (cache.get(i).id.equals(inst.id)) {
+                    cache.set(i, inst);
+                    break;
+                }
+            }
+            saveLocked(ctx);
+        }
+    }
+
     static String uniqueId(Context ctx, String desired) {
         String base = sanitizeId(desired);
         if (base.isEmpty()) base = "nix";

@@ -130,7 +130,7 @@ public final class Instance {
     public String username = ""; /* empty = root; kept empty on legacy JSON load so /root stays intact */
     public boolean sharedSsh;
 
-    long cachedSizeBytes = -1L;
+    public volatile long cachedSizeBytes = -1L;
     public int cachedAppCount = -1;
 
     public final Map<String, AppOverride> appOverrides = new LinkedHashMap<>();
