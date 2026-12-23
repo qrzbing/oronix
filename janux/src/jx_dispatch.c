@@ -224,19 +224,61 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         break;
 #endif
     case __NR_clone: {
-        /* Only trapped when CLONE_VFORK is set (e.g. glibc posix_spawn).
-         * Strip CLONE_VM|CLONE_VFORK so userspace execve won't tear down parent VM or deadlock. */
+        /* Trapped on CLONE_VFORK and (when JANUX_ENABLE_DYN_MOUNT) CLONE_NEW* namespace flags.
+         * Honestly reject unsupported namespaces (CLONE_NEWNET) with -EPERM.
+         * Strip CLONE_VM|CLONE_VFORK (for userspace execve safety) and supported virtual ns bits. */
+        unsigned long uflags = (unsigned long)a1;
+        if (uflags & (unsigned long)DMNT_VNS_UNSUPPORTED) {
+            ret = -EPERM;
+            break;
+        }
+        uint32_t ns_flags = (uint32_t)(uflags & (unsigned long)DMNT_VNS_SUPPORTED);
         release_slot_now(slot_idx);
-        long flags = a1 & ~(long)(CLONE_VM | CLONE_VFORK);
-        long r = sc5(__NR_clone, flags, 0, a3, a4, a5);
+        unsigned long real_flags = uflags & ~(unsigned long)DMNT_VNS_SUPPORTED;
+        if (real_flags & (unsigned long)CLONE_VFORK) {
+            real_flags &= ~(unsigned long)(CLONE_VM | CLONE_VFORK);
+        }
+        long r = sc5(__NR_clone, (long)real_flags, 0, a3, a4, a5);
         if (r == 0) {
             scratch_reset_all();
             robust_list_reset();
+            dmnt_on_clone_child(ns_flags);
             if (a2 != 0) uc_set_sp(uc, (uintptr_t)a2);
         }
         ret = r;
         break;
     }
+    case __NR_mount:
+        ret = handle_mount_syscall((const char *)a1, (const char *)a2, (const char *)a3,
+                                   (unsigned long)a4, (const void *)a5, sc);
+        break;
+    case __NR_umount2:
+        ret = handle_umount2_syscall((const char *)a1, (int)a2, sc);
+        break;
+    case __NR_pivot_root:
+        ret = handle_pivot_root_syscall((const char *)a1, (const char *)a2, sc);
+        break;
+    case __NR_unshare:
+        ret = handle_unshare_syscall((unsigned long)a1);
+        break;
+    case __NR_mount_setattr:
+        ret = handle_mount_setattr_syscall((int)a1, (const char *)a2, (unsigned int)a3,
+                                           (const struct k_mount_attr *)a4, (size_t)a5, sc);
+        break;
+    case __NR_capset:
+        ret = handle_capset_syscall(a1, a2);
+        break;
+    case __NR_sethostname:
+        ret = handle_sethostname_syscall((const char *)a1, a2);
+        break;
+    case __NR_dup:
+        ret = sc1(__NR_dup, a1);
+        if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) dmnt_dfd_dup((int)a1, (int)ret);
+        break;
+    case __NR_dup3:
+        ret = sc3(__NR_dup3, a1, a2, a3);
+        if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) dmnt_dfd_dup((int)a1, (int)ret);
+        break;
     case __NR_sigaltstack:
         ret = handle_sigaltstack_syscall(a1, a2, uc);
         break;
@@ -246,9 +288,13 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             : sc3(SYS_seccomp, a1, a2, a3);
         break;
     case __NR_prctl:
-        ret = (a1 == PR_SET_SECCOMP && a2 == SECCOMP_MODE_FILTER)
-            ? handle_install_guest_bpf(1, 0, (const struct sock_fprog *)a3)
-            : sc5(__NR_prctl, a1, a2, a3, a4, a5);
+        if (a1 == PR_SET_SECCOMP && a2 == SECCOMP_MODE_FILTER) {
+            ret = handle_install_guest_bpf(1, 0, (const struct sock_fprog *)a3);
+        } else if (a1 == PR_CAPBSET_DROP) {
+            ret = handle_prctl_capbset_drop(a2);
+        } else {
+            ret = sc5(__NR_prctl, a1, a2, a3, a4, a5);
+        }
         break;
     case __NR_rt_sigaction:
         ret = handle_rt_sigaction_syscall(a1, a2, a3, a4);
@@ -399,6 +445,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             ret = fl < 0 ? fl : a2;
         } else {
             ret = sc3(__NR_dup3, a1, a2, 0);
+            if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) dmnt_dfd_dup((int)a1, (int)ret);
         }
         break;
 #endif

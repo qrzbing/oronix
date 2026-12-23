@@ -26,6 +26,12 @@
 #ifndef SECCOMP_SET_MODE_FILTER
 #define SECCOMP_SET_MODE_FILTER 1
 #endif
+#ifndef SYS_mount_setattr
+#define SYS_mount_setattr 442
+#endif
+#ifndef PR_CAPBSET_DROP
+#define PR_CAPBSET_DROP 24
+#endif
 
 #define WRAP_TCGETS2  0x802c542aU
 #define WRAP_TCSETS2  0x402c542bU
@@ -86,15 +92,69 @@ static int run_proc_mount(int argc, char **argv) {
     return 127;
 }
 
+static int run_android_sandbox(int argc, char **argv) {
+    /* Usage: --android-sandbox <deny_file> <cmd...>
+     * Simulates Android 10-16 untrusted_app Zygote seccomp + SELinux:
+     * 1. Optionally bind-mounts a chmod-000 file over /proc/sys/kernel/overflow{u,g}id when host allows userns.
+     * 2. Installs a parent seccomp filter that TRAPs host mount/umount2/pivot_root/unshare/mount_setattr/
+     *    sethostname/PR_CAPBSET_DROP (so any host call from janux triggers a loud stderr error & -ENOSYS)
+     *    and returns EPERM on capset. */
+    if (argc < 4) return 2;
+    const char *deny_file = argv[2];
+    if (deny_file[0] && strcmp(deny_file, "-") != 0) {
+        uid_t uid = getuid();
+        gid_t gid = getgid();
+        if (unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0) {
+            char umap[64], gmap[64];
+            snprintf(umap, sizeof(umap), "1000 %u 1\n", (unsigned)uid);
+            snprintf(gmap, sizeof(gmap), "1000 %u 1\n", (unsigned)gid);
+            if (wr_str("/proc/self/setgroups", "deny") == 0 &&
+                wr_str("/proc/self/uid_map", umap) == 0 &&
+                wr_str("/proc/self/gid_map", gmap) == 0) {
+                (void)mount(deny_file, "/proc/sys/kernel/overflowuid", NULL, MS_BIND, NULL);
+                (void)mount(deny_file, "/proc/sys/kernel/overflowgid", NULL, MS_BIND, NULL);
+            }
+        }
+    }
+
+    struct sock_filter flt[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_AUDIT_ARCH, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mount, 9, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_umount2, 8, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_pivot_root, 7, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_unshare, 6, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mount_setattr, 5, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sethostname, 4, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_capset, 4, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_prctl, 0, 4),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_CAPBSET_DROP, 0, 2),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    int rc = install_filter(flt, sizeof(flt) / sizeof(flt[0]));
+    if (rc != 0) return rc;
+    execv(argv[3], &argv[3]);
+    perror("execv");
+    return 127;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <--proc-mount|--deny-linkat|--deny-tcgets2|--deny-netlink-all|--deny-netlink-getlink32|--trap-robust-list> ...\n",
+        fprintf(stderr, "usage: %s <--proc-mount|--deny-linkat|--deny-tcgets2|--deny-netlink-all|--deny-netlink-getlink32|--trap-robust-list|--android-sandbox> ...\n",
                 argc > 0 ? argv[0] : "wrap_android_eacces");
         return 2;
     }
 
     if (strcmp(argv[1], "--proc-mount") == 0) {
         return run_proc_mount(argc, argv);
+    }
+    if (strcmp(argv[1], "--android-sandbox") == 0) {
+        return run_android_sandbox(argc, argv);
     }
 
     if (strcmp(argv[1], "--deny-linkat") == 0) {

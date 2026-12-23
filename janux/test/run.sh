@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do
         -h|--help)
             cat <<'EOF'
 Usage: janux/test/run.sh [--suite <name>] [--bench [--json|--markdown]]
-Suites: fs, proc, sig, sysv, execmod, android, vinput, all (default)
+Suites: fs, proc, sig, sysv, execmod, android, vinput, mount, all (default)
 Env:    CC, JANUX_BIN, JANUX_SRC, BUILD_DIR, SUITE
 EOF
             exit 0
@@ -383,10 +383,168 @@ suite_vinput() {
     assert_eq "UEVENT_DENIED_OK" "$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" -b "$BIND_HOST:/dev/input" "$ROOT" /bin/vinput_guest_test --uevent-denied-no-vinput)" "non-/dev bind without ctl keeps vinput disabled"
 }
 
+find_host_bwrap() {
+    if [ -n "${BWRAP_BIN:-}" ] && [ -x "$BWRAP_BIN" ]; then
+        echo "$BWRAP_BIN"; return 0
+    fi
+    if command -v bwrap >/dev/null 2>&1; then
+        command -v bwrap; return 0
+    fi
+    local cand
+    cand="$(ls -d /nix/store/*-bubblewrap-*/bin/bwrap 2>/dev/null | head -n 1 || true)"
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+        echo "$cand"; return 0
+    fi
+    echo ""
+}
+
+suite_mount() {
+    build_guest test_mount "$SCRIPT_DIR/test_mount.c"
+    build_host wrap_android_eacces "$SCRIPT_DIR/wrap_android_eacces.c"
+    cp "$BUILD_DIR/test_mount" "$ROOT/usr/bin/test_mount"
+
+    # 1. Pure C unit/API tests (always run, zero external deps)
+    assert_eq "MOUNT_UNIT_OK" "$("$JANUX_BIN" "$ROOT" /bin/test_mount)" "dynamic mount unit tests (fake-root)"
+    assert_eq "MOUNT_UNIT_OK" "$("$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_mount)" "dynamic mount unit tests (no-fake-root)"
+
+    # 2. Android Zygote/SELinux simulation on unit tests (no host mount/unshare/pivot_root/PR_CAPBSET_DROP)
+    touch "$ROOT/tmp/deny_overflow" && chmod 000 "$ROOT/tmp/deny_overflow"
+    local uerr="$ROOT/tmp/mount_unit.stderr"
+    local uout
+    uout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_mount 2>"$uerr")"
+    assert_eq "MOUNT_UNIT_OK" "$uout" "dynamic mount unit tests under Android Zygote/SELinux simulation"
+    assert_eq "" "$(cat "$uerr")" "Android Zygote simulation unit stderr must be empty"
+
+    # 3. Real bubblewrap (bwrap) & buildFHSEnv-fidelity end-to-end tests
+    local bwrap_host
+    bwrap_host="$(find_host_bwrap)"
+    if [ -z "$bwrap_host" ]; then
+        printf '[INFO] mount: real bwrap not found on host; skipping real-bwrap subtests\n'
+        chmod 700 "$ROOT/tmp/deny_overflow"
+        return 0
+    fi
+
+    # Prepare buildFHSEnv test fixtures inside $ROOT/nix/store/ro-pkg/etc & $ROOT/etc
+    chmod u+w "$ROOT/nix/store/ro-pkg"
+    mkdir -p "$ROOT/nix/store/ro-pkg/etc"
+    echo "portmapper 100000 portmap sunrpc" > "$ROOT/nix/store/ro-pkg/etc/rpc"
+    chmod 0555 "$ROOT/nix/store/ro-pkg/etc" "$ROOT/nix/store/ro-pkg"
+    echo "/usr/lib" > "$ROOT/etc/ld.so.conf"
+
+    # Stage bwrap + its shared library closure into $ROOT/nix/store via per-store-path -b binds
+    local bwrap_binds=()
+    local raw x d
+    for raw in $(ldd "$bwrap_host" 2>/dev/null | grep -o '/nix/store/[^ )]*' | sort -u) "$bwrap_host"; do
+        for x in "$raw" "$(readlink -f "$raw")"; do
+            case "$x" in
+                /nix/store/*)
+                    d="$(echo "$x" | sed 's|^\(/nix/store/[^/]*\).*|\1|')"
+                    if [ ! -d "$ROOT$d" ]; then
+                        mkdir -p "$ROOT$d"
+                        bwrap_binds+=(-b "$d:$d")
+                    fi
+                    ;;
+            esac
+        done
+    done
+    local bwrap_guest="$bwrap_host"
+    if [ "${bwrap_host#/nix/store/}" = "$bwrap_host" ]; then
+        cp -L "$bwrap_host" "$ROOT/usr/bin/bwrap"
+        bwrap_guest="/usr/bin/bwrap"
+        for raw in $(ldd "$bwrap_host" 2>/dev/null | awk '/=> \// {print $3}'); do
+            [ -r "$raw" ] && cp -Ln "$raw" "$ROOT/usr/lib/" 2>/dev/null || true
+        done
+    fi
+
+    # Test 3a: Real bwrap basic (--ro-bind, --dev, --proc, --tmpfs, --symlink, --bind) in fake-root & no-fake-root
+    local bw_basic_args=(
+        --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp
+        --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64
+        --bind /nix /nix -- /bin/test_mount --bwrap-basic
+    )
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_basic_args[@]}")" \
+        "real bwrap basic (fake-root)"
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_basic_args[@]}")" \
+        "real bwrap basic (no-fake-root)"
+
+    # Test 3b: Real nixpkgs buildFHSEnv-equivalent invocation (tmpfs inside /nix/store/ro-pkg/etc + symlink + file ro-bind + remount-ro)
+    assert_eq "BWRAP_FHS_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --dev-bind /dev /dev --proc /proc --bind /nix /nix --tmpfs /tmp \
+            --tmpfs /nix/store/ro-pkg/etc \
+            --tmpfs /etc \
+            --symlink /etc/ld.so.conf /nix/store/ro-pkg/etc/ld.so.conf \
+            --symlink /etc/ld.so.cache /nix/store/ro-pkg/etc/ld.so.cache \
+            --ro-bind /etc/os-release /etc/os-release \
+            --ro-bind /etc/ld.so.conf /etc/ld.so.conf \
+            --ro-bind /nix/store/ro-pkg/etc/rpc /nix/store/ro-pkg/etc/rpc \
+            --remount-ro /nix/store/ro-pkg/etc \
+            --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64 \
+            --die-with-parent -- /bin/test_mount --bwrap-fhs)" \
+        "real bwrap buildFHSEnv-fidelity"
+
+    # Test 3c: Nested bwrap inside bwrap
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp \
+            --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64 \
+            --bind /nix /nix -- "$bwrap_guest" "${bw_basic_args[@]}")" \
+        "real nested bwrap inside bwrap"
+
+    # Test 3d: Real bwrap --unshare-pid (+ --unshare-user --unshare-uts --hostname --unshare-ipc --unshare-cgroup --die-with-parent)
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --unshare-pid --unshare-user --unshare-uts --hostname jx-box --unshare-ipc --unshare-cgroup --die-with-parent \
+            "${bw_basic_args[@]}")" \
+        "real bwrap --unshare-pid + all virtual namespaces"
+
+    # Test 3e: Real bwrap under simulated Android Zygote seccomp + SELinux (overflow{u,g}id EACCES + trapped mount/unshare/pivot_root/mount_setattr/PR_CAPBSET_DROP)
+    local aerr="$ROOT/tmp/bwrap_android.stderr"
+    local aout
+    aout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+        --unshare-pid --unshare-user --unshare-uts --hostname android-box --unshare-ipc --unshare-cgroup --die-with-parent \
+        "${bw_basic_args[@]}" 2>"$aerr")"
+    assert_eq "BWRAP_BASIC_OK" "$aout" "real bwrap under Android Zygote/SELinux simulation"
+    assert_eq "" "$(cat "$aerr")" "Android Zygote bwrap stderr must be empty"
+
+    # Test 3f: Real bwrap --unshare-net must fail honestly with EPERM
+    local net_rc=0
+    "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+        --unshare-net "${bw_basic_args[@]}" >/dev/null 2>&1 || net_rc=$?
+    [ "$net_rc" -ne 0 ] || { echo "FAIL: bwrap --unshare-net must fail honestly" >&2; exit 1; }
+
+    # Test 3g: vinput /dev/input + selective /sys/dev/char preserved across bwrap --dev-bind /dev /dev --ro-bind /sys /sys
+    if [ "${JANUX_ENABLE_VINPUT:-1}" != "0" ] && LC_ALL=C grep -aq 'oxue:' "$JANUX_BIN"; then
+        rm -rf "$VINPUT_DIR"
+        mkdir -p "$VINPUT_DIR/dev" "$VINPUT_DIR/sys-dev-char"
+        touch "$VINPUT_DIR/dev/event0" "$VINPUT_DIR/ctl"
+        ln -s "../../devices/virtual/input/input0/event0" "$VINPUT_DIR/sys-dev-char/13:64"
+        assert_eq "VINPUT_DYN_OK" \
+            "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" \
+                -b "$VINPUT_DIR/dev:/dev/input" -b "$VINPUT_DIR/sys-dev-char:/sys/dev/char" \
+                "$ROOT" "$bwrap_guest" \
+                --dev-bind /dev /dev --ro-bind /sys /sys --proc /proc --tmpfs /tmp \
+                --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64 \
+                --bind /nix /nix -- /bin/test_mount --vinput-dyn)" \
+            "vinput preserved across bwrap --dev-bind /dev /dev --ro-bind /sys /sys"
+    fi
+
+    chmod 700 "$ROOT/tmp/deny_overflow"
+}
+
 run_suite() {
     local name="$1" t0 t1 dt
     if [ "$name" = "vinput" ] && { [ "${JANUX_ENABLE_VINPUT:-1}" = "0" ] || ! LC_ALL=C grep -aq 'oxue:' "$JANUX_BIN"; }; then
         printf '[SKIP] %-8s (JANUX_ENABLE_VINPUT=0)\n' "$name"
+        SKIPPED+=("$name")
+        return 0
+    fi
+    if [ "$name" = "mount" ] && { [ "${JANUX_ENABLE_DYN_MOUNT:-1}" = "0" ] || ! LC_ALL=C grep -aq 'jx-idmap' "$JANUX_BIN"; }; then
+        printf '[SKIP] %-8s (JANUX_ENABLE_DYN_MOUNT=0)\n' "$name"
         SKIPPED+=("$name")
         return 0
     fi
@@ -398,7 +556,7 @@ run_suite() {
     PASSED+=("$name")
 }
 
-ALL_SUITES=(fs proc sig sysv execmod android vinput)
+ALL_SUITES=(fs proc sig sysv execmod android vinput mount)
 PASSED=()
 SKIPPED=()
 
@@ -409,7 +567,7 @@ if [ "$SUITE" = "all" ]; then
     done
 else
     case "$SUITE" in
-        fs|proc|sig|sysv|execmod|android|vinput) run_suite "$SUITE" ;;
+        fs|proc|sig|sysv|execmod|android|vinput|mount) run_suite "$SUITE" ;;
         *) echo "ERROR: unknown SUITE='$SUITE' (valid: all, ${ALL_SUITES[*]})" >&2; exit 2 ;;
     esac
 fi

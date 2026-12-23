@@ -123,6 +123,9 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef __NR_fchmodat2
 #define __NR_fchmodat2 452
 #endif
+#ifndef __NR_mount_setattr
+#define __NR_mount_setattr 442
+#endif
 #ifndef __NR_io_uring_setup
 #define __NR_io_uring_setup 425
 #endif
@@ -166,8 +169,44 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef R_OK
 #define R_OK 4
 #endif
+#ifndef W_OK
+#define W_OK 2
+#endif
 #ifndef X_OK
 #define X_OK 1
+#endif
+#ifndef AT_RECURSIVE
+#define AT_RECURSIVE 0x8000
+#endif
+#ifndef CLONE_NEWTIME
+#define CLONE_NEWTIME 0x00000080
+#endif
+#ifndef CLONE_NEWNS
+#define CLONE_NEWNS 0x00020000
+#endif
+#ifndef CLONE_NEWCGROUP
+#define CLONE_NEWCGROUP 0x02000000
+#endif
+#ifndef CLONE_NEWUTS
+#define CLONE_NEWUTS 0x04000000
+#endif
+#ifndef CLONE_NEWIPC
+#define CLONE_NEWIPC 0x08000000
+#endif
+#ifndef CLONE_NEWUSER
+#define CLONE_NEWUSER 0x10000000
+#endif
+#ifndef CLONE_NEWPID
+#define CLONE_NEWPID 0x20000000
+#endif
+#ifndef CLONE_NEWNET
+#define CLONE_NEWNET 0x40000000
+#endif
+#ifndef PR_CAPBSET_READ
+#define PR_CAPBSET_READ 23
+#endif
+#ifndef PR_CAPBSET_DROP
+#define PR_CAPBSET_DROP 24
 #endif
 #ifndef SYS_seccomp
 #define SYS_seccomp __NR_seccomp
@@ -266,6 +305,54 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define K_MSG_TRUNC              0x20U
 #define K_SIOCGIFNAME            0x8910U
 #define K_SIOCGIFFLAGS           0x8913U
+
+#define K_MS_RDONLY              1UL
+#define K_MS_NOSUID              2UL
+#define K_MS_NODEV               4UL
+#define K_MS_NOEXEC              8UL
+#define K_MS_REMOUNT             32UL
+#define K_MS_BIND                4096UL
+#define K_MS_MOVE                8192UL
+#define K_MS_REC                 16384UL
+#define K_MS_SILENT              32768UL
+#define K_MS_UNBINDABLE          (1UL << 17)
+#define K_MS_PRIVATE             (1UL << 18)
+#define K_MS_SLAVE               (1UL << 19)
+#define K_MS_SHARED              (1UL << 20)
+#define K_MS_MGC_MSK             0xffff0000UL
+#define K_MS_MGC_VAL             0xc0ed0000UL
+#define K_MNT_FORCE              1
+#define K_MNT_DETACH             2
+#define K_MNT_EXPIRE             4
+#define K_UMOUNT_NOFOLLOW        8
+
+#define K_MOUNT_ATTR_RDONLY      0x00000001ULL
+#define K_MOUNT_ATTR_NOSUID      0x00000002ULL
+#define K_MOUNT_ATTR_NODEV       0x00000004ULL
+#define K_MOUNT_ATTR_NOEXEC      0x00000008ULL
+#define K_MOUNT_ATTR_IDMAP       0x00100000ULL
+
+#define K_LINUX_CAPABILITY_VERSION_1 0x19980330U
+#define K_LINUX_CAPABILITY_VERSION_2 0x20071026U
+#define K_LINUX_CAPABILITY_VERSION_3 0x20080522U
+
+struct k_mount_attr {
+    uint64_t attr_set;
+    uint64_t attr_clr;
+    uint64_t propagation;
+    uint64_t userns_fd;
+};
+
+struct k_cap_user_header {
+    uint32_t version;
+    int32_t  pid;
+};
+
+struct k_cap_user_data {
+    uint32_t effective;
+    uint32_t permitted;
+    uint32_t inheritable;
+};
 
 struct k_iovec {
     void  *iov_base;
@@ -387,6 +474,10 @@ _Static_assert(sizeof(struct robust_list_head) == 24 &&
                offsetof(struct robust_list_head, futex_offset) == 8 &&
                offsetof(struct robust_list_head, list_op_pending) == 16,
                "struct robust_list_head ABI layout mismatch");
+_Static_assert(sizeof(struct k_mount_attr) == 32 &&
+               sizeof(struct k_cap_user_header) == 8 &&
+               sizeof(struct k_cap_user_data) == 12,
+               "mount_setattr/cap ABI layout mismatch");
 #if defined(__aarch64__)
 _Static_assert(sizeof(struct semid64_ds) == 88 && offsetof(struct semid64_ds, sem_nsems) == 64,
                "aarch64 semid64_ds layout mismatch");

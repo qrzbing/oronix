@@ -58,6 +58,7 @@ static int tail_child_depth(const char *s) {
 }
 
 static int has_child_bind(const char *vpath, size_t vlen) {
+    if (__builtin_expect(dyn_mnt_active(), 0)) return dmnt_has_child(vpath, vlen, 0);
     if (g_nbinds == 0 || vlen >= g_max_bind_guest_len) return 0;
     for (int i = 0; i < g_nbinds; i++) {
         if (g_binds[i].guest_len > vlen && path_prefix_match(g_binds[i].guest, vpath, vlen)) {
@@ -68,6 +69,7 @@ static int has_child_bind(const char *vpath, size_t vlen) {
 }
 
 static int nix_entry_has_bind(const char *vpath, size_t eend) {
+    if (__builtin_expect(dyn_mnt_active(), 0)) return dmnt_has_child(vpath, eend, 1);
     if (g_nbinds == 0 || eend > g_max_bind_guest_len) return 0;
     for (int i = 0; i < g_nbinds; i++) {
         if (g_binds[i].guest_len >= eend && path_prefix_match(g_binds[i].guest, vpath, eend)) {
@@ -170,6 +172,9 @@ static int is_host_passthrough_nobind(const char *vpath) {
 }
 
 static int map_vpath_to_host(const char *vpath, size_t vlen, char *out, size_t out_sz, int *is_pass_out) {
+    if (__builtin_expect(dyn_mnt_active(), 0)) {
+        return dmnt_map_vpath(vpath, vlen, out, out_sz, is_pass_out, NULL);
+    }
     int bi = find_bind_by_guest(vpath);
     if (vinput_is_enabled() && bi >= 0 && g_binds[bi].guest_len == 13 &&
         c_strcmp(g_binds[bi].guest, "/sys/dev/char") == 0 &&
@@ -217,6 +222,7 @@ static int map_vpath_to_host(const char *vpath, size_t vlen, char *out, size_t o
 }
 
 static int strip_rootfs_prefix(const char *host, char *out, size_t out_sz) {
+    if (__builtin_expect(dyn_mnt_active(), 0)) return dmnt_strip_prefix(host, out, out_sz);
     /* Pick the longest matching host prefix among bind mounts and rootfs */
     int best_bind = -1;
     size_t best_len = 0;
@@ -266,6 +272,10 @@ static int __attribute__((noinline)) get_base_vpath(int dirfd, char *vpath, size
     if (dirfd == AT_FDCWD) {
         long r = sc2(__NR_getcwd, (long)host_base, (long)host_base_sz);
         if (r < 0) return (int)r;
+        if (__builtin_expect(dyn_mnt_active(), 0) &&
+            dmnt_cwd_lookup(host_base, vpath, vpath_sz)) {
+            return 0;
+        }
     } else {
         if (dirfd < 0) return -EBADF;
         char fd_path[64];
@@ -273,6 +283,10 @@ static int __attribute__((noinline)) get_base_vpath(int dirfd, char *vpath, size
         long r = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)host_base, (long)(host_base_sz - 1));
         if (r < 0) return (int)r;
         host_base[r] = '\0';
+        if (__builtin_expect(dyn_mnt_active(), 0) &&
+            dmnt_dfd_lookup(dirfd, host_base, vpath, vpath_sz)) {
+            return 0;
+        }
     }
     int stripped = strip_rootfs_prefix(host_base, vpath, vpath_sz);
     if (stripped < 0) return stripped;
@@ -633,7 +647,12 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
         if (vlen + 1 > vpath_out_sz) return -ENAMETOOLONG;
         memcpy(vpath_out, vpath, vlen + 1);
     }
-    return host_valid ? 0 : map_vpath_to_host(vpath, vlen, host_out, host_sz, NULL);
+    int map_rc = host_valid ? 0 : map_vpath_to_host(vpath, vlen, host_out, host_sz, NULL);
+    if (map_rc < 0) return map_rc;
+    if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE)) && dyn_mnt_active(), 0)) {
+        return dmnt_check_path_ro(host_out, vpath, vlen, (flags & RP_CHECK_RO_CREATE) != 0);
+    }
+    return 0;
 }
 
 static int __attribute__((noinline)) resolve_guest_path_stack_fallback(
@@ -805,6 +824,7 @@ static int __attribute__((noinline)) fast_prepare_leaf_op(
 
 static inline int try_fast_prepare_leaf_op(const char *guest_path, char *p1, struct scratch_slot *sc,
                                            int *op_dirfd_out, const char **op_path_out) {
+    if (__builtin_expect(dyn_mnt_active(), 0)) return FAST_NONE;
     if (!sc || !guest_path || guest_path[0] != '/' ||
         is_virtual_fs_path(guest_path) || is_nix_store_path(guest_path)) {
         return FAST_NONE;
@@ -876,7 +896,7 @@ static void add_bind_mount(const char *spec) {
     g_nbinds++;
 }
 
-#if JANUX_ENABLE_SYSV || JANUX_ENABLE_DIR_CACHE
+#if JANUX_ENABLE_SYSV || JANUX_ENABLE_DIR_CACHE || JANUX_ENABLE_DYN_MOUNT
 static void init_ipc_dir(void) {
     g_ipc_dir[0] = '\0';
     g_ipc_dir_len = 0;

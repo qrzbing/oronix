@@ -19,6 +19,10 @@
 #define JANUX_ENABLE_DIR_CACHE 1
 #endif
 
+#ifndef JANUX_ENABLE_DYN_MOUNT
+#define JANUX_ENABLE_DYN_MOUNT 1
+#endif
+
 #ifndef JANUX_ENABLE_TEST_HOOKS
 #define JANUX_ENABLE_TEST_HOOKS 1
 #endif

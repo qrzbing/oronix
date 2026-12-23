@@ -19,9 +19,11 @@
 #define MAX_EXEC_ENVS    16384
 #define EXEC_STR_CAP     (2UL * 1024UL * 1024UL)
 
-#define RP_FOLLOW        1
-#define RP_EXIST         2
-#define RP_DEFER_LEAF    4
+#define RP_FOLLOW          1
+#define RP_EXIST           2
+#define RP_DEFER_LEAF      4
+#define RP_CHECK_RO        8
+#define RP_CHECK_RO_CREATE 16
 
 #define SCRATCH_SLOTS    32U
 #define MAX_BINDS        128
@@ -97,7 +99,7 @@ static struct bind_mount g_binds[MAX_BINDS];
 static int g_nbinds;
 static size_t g_max_bind_guest_len;
 static char g_guest_exe[PATH_MAX_LEN];
-#if JANUX_ENABLE_SYSV || JANUX_ENABLE_DIR_CACHE
+#if JANUX_ENABLE_SYSV || JANUX_ENABLE_DIR_CACHE || JANUX_ENABLE_DYN_MOUNT
 static char g_ipc_dir[PATH_MAX_LEN];
 static size_t g_ipc_dir_len;
 #endif
@@ -148,6 +150,14 @@ static int g_test_force_execmod;
 #endif
 #if JANUX_ENABLE_VINPUT
 static int g_vinput_enabled;
+#endif
+#if JANUX_ENABLE_DYN_MOUNT
+static int g_dyn_mnt_active;
+static inline int dyn_mnt_active(void) {
+    return __atomic_load_n(&g_dyn_mnt_active, __ATOMIC_ACQUIRE);
+}
+#else
+static inline int dyn_mnt_active(void) { return 0; }
 #endif
 
 #endif /* JANUX_STATE_H */

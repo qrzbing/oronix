@@ -205,6 +205,28 @@ static int synth_proc_kind(const char *hpath) {
     if (c_strcmp(p, "version") == 0) return 6;
     if (c_strcmp(p, "bus/pci/devices") == 0) return 7;
     if (c_strcmp(p, "diskstats") == 0) return 8;
+    if (c_strcmp(p, "sys/kernel/overflowuid") == 0) return 9;
+    if (c_strcmp(p, "sys/kernel/overflowgid") == 0) return 10;
+    return 0;
+}
+
+/* Match /proc/(self|thread-self|<pid>)/ns (returns 1) or .../ns/<type> (returns 2). */
+static int synth_proc_ns_kind(const char *hpath) {
+    if (c_strncmp(hpath, "/proc/", 6) != 0) return 0;
+    const char *p = hpath + 6;
+    if (c_strncmp(p, "self/", 5) == 0) {
+        p += 5;
+    } else if (c_strncmp(p, "thread-self/", 12) == 0) {
+        p += 12;
+    } else if (*p >= '0' && *p <= '9') {
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p != '/') return 0;
+        p++;
+    } else {
+        return 0;
+    }
+    if (c_strcmp(p, "ns") == 0) return 1;
+    if (c_strncmp(p, "ns/", 3) == 0 && p[3] != '\0') return 2;
     return 0;
 }
 
@@ -213,7 +235,7 @@ static int synth_proc_kind(const char *hpath) {
 static long __attribute__((noinline)) synth_proc_fd(const char *hpath, long flags) {
     int kind = synth_proc_kind(hpath);
     if (kind == 0) return -EACCES;
-    if (kind >= 7) {
+    if (kind == 7 || kind == 8) {
         return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
     }
 
@@ -265,6 +287,8 @@ static long __attribute__((noinline)) synth_proc_fd(const char *hpath, long flag
         } else {
             pb_str(&pb, "Linux version 6.6.0 (oronix@android) #1 SMP\n");
         }
+    } else if (kind == 9 || kind == 10) {
+        pb_str(&pb, "65534\n");
     }
     pb_flush(&pb);
     (void)sc3(__NR_lseek, fd, 0, 0);
@@ -303,6 +327,19 @@ static long __attribute__((noinline)) host_stat_fallback(const char *hpath, long
         st->st_blksize = 4096;
         return 0;
     }
+    if (ret == -EACCES) {
+        int nsk = synth_proc_ns_kind(hpath);
+        if (nsk > 0) {
+            if (!buf) return -EFAULT;
+            struct stat *st = (struct stat *)buf;
+            memset(st, 0, sizeof(*st));
+            st->st_ino = 0xF0000200UL + (unsigned long)nsk;
+            st->st_nlink = (nsk == 1) ? 2 : 1;
+            st->st_mode = (nsk == 1) ? (S_IFDIR | 0555) : (S_IFREG | 0444);
+            st->st_blksize = 4096;
+            return 0;
+        }
+    }
     if (ret == -EACCES && c_strncmp(hpath, "/sys/", 5) == 0) return -ENOENT;
     int kind = synth_proc_kind(hpath);
     if (kind == 0) return ret;
@@ -330,6 +367,21 @@ static long __attribute__((noinline)) host_statx_fallback(const char *hpath, lon
         stx->stx_mode = S_IFDIR | 0555;
         stx->stx_ino = 0xF0000100ULL + (unsigned long long)pdir;
         return 0;
+    }
+    if (ret == -EACCES) {
+        int nsk = synth_proc_ns_kind(hpath);
+        if (nsk > 0) {
+            if (!buf) return -EFAULT;
+            struct statx *stx = (struct statx *)buf;
+            memset(stx, 0, sizeof(*stx));
+            stx->stx_mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID | STATX_GID |
+                            STATX_INO | STATX_SIZE | STATX_BLOCKS;
+            stx->stx_blksize = 4096;
+            stx->stx_nlink = (nsk == 1) ? 2 : 1;
+            stx->stx_mode = (nsk == 1) ? (S_IFDIR | 0555) : (S_IFREG | 0444);
+            stx->stx_ino = 0xF0000200ULL + (unsigned long long)nsk;
+            return 0;
+        }
     }
     if (ret == -EACCES && c_strncmp(hpath, "/sys/", 5) == 0) return -ENOENT;
     int kind = synth_proc_kind(hpath);
@@ -379,11 +431,17 @@ static long __attribute__((noinline)) host_open_with_proc_fallback(const char *h
             }
             return r;
         }
-        /* Android SELinux denies /proc/self/ns (Nix saveMountNamespace), /proc/version (LibreOffice),
-           /proc/bus/pci[/devices] (libpci), /proc/diskstats, and /proc/{stat,uptime,loadavg,vmstat,net/dev} (htop/btop). */
-        if (c_strncmp(hpath, "/proc/self/ns/", 14) == 0 ||
-            c_strncmp(hpath, "/proc/thread-self/ns/", 21) == 0) {
-            return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null", (flags & O_CLOEXEC) | O_RDONLY, 0);
+        /* Android SELinux denies /proc/<pid>/ns (bwrap, Nix saveMountNamespace), /proc/version (LibreOffice),
+           /proc/bus/pci[/devices] (libpci), /proc/diskstats, /proc/sys/kernel/overflow{u,g}id (bwrap),
+           and /proc/{stat,uptime,loadavg,vmstat,net/dev} (htop/btop). */
+        int nsk = synth_proc_ns_kind(hpath);
+        if (nsk == 1) {
+            return sc4(__NR_openat, AT_FDCWD, (long)g_rootfs,
+                       (flags & (O_CLOEXEC | O_PATH)) | O_RDONLY | O_DIRECTORY, 0);
+        }
+        if (nsk == 2) {
+            return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null",
+                       (flags & (O_CLOEXEC | O_PATH)) | O_RDONLY, 0);
         }
         return synth_proc_fd(hpath, flags);
     }

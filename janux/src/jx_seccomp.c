@@ -495,6 +495,14 @@ static void install_seccomp_and_sigsys(void) {
         __NR_shmget, __NR_shmat, __NR_shmdt, __NR_shmctl,
         __NR_semget, __NR_semop, __NR_semtimedop, __NR_semctl,
 #endif
+#if JANUX_ENABLE_DYN_MOUNT
+        __NR_mount, __NR_umount2, __NR_pivot_root, __NR_unshare,
+        __NR_mount_setattr, __NR_capset, __NR_sethostname,
+        __NR_dup, __NR_dup3,
+#ifdef __NR_dup2
+        __NR_dup2,
+#endif
+#endif
         /* Trap cold cred setters even without --fake-root so Android Zygote seccomp cannot reject no-op setgid(getgid()). */
         __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
         __NR_setresuid, __NR_setresgid, __NR_setgroups,
@@ -581,7 +589,13 @@ static void install_seccomp_and_sigsys(void) {
 
     BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4));
     BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+#if JANUX_ENABLE_DYN_MOUNT
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K,
+                      (uint32_t)(CLONE_VFORK | CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID |
+                                 CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP), 1, 0));
+#else
     BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_VFORK, 1, 0));
+#endif
     BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
     BPF_EMIT_TRAP_JA();
 
@@ -632,6 +646,18 @@ static void install_seccomp_and_sigsys(void) {
     BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
     BPF_EMIT_TRAP_JA();
 
+#if JANUX_ENABLE_DYN_MOUNT
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 9));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SYSCALL_USER_DISPATCH, 0, 1));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EINVAL));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_CAPBSET_DROP, 4, 0));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SECCOMP, 0, 2));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_MODE_FILTER, 1, 0));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    BPF_EMIT_TRAP_JA();
+#else
     BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 8));
     BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
     BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SYSCALL_USER_DISPATCH, 0, 1));
@@ -641,6 +667,7 @@ static void install_seccomp_and_sigsys(void) {
     BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_MODE_FILTER, 1, 0));
     BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
     BPF_EMIT_TRAP_JA();
+#endif
 
 #undef BPF_EMIT_TRAP_JA
 #undef BPF_EMIT

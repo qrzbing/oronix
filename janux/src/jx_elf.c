@@ -642,7 +642,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
                 strip_rootfs_prefix(host_path, cur_vpath, sizeof(cur_vpath)) == 1) {
                 /* virtual path recovered */
             } else if (host_path[0] == '/' && !is_unlinked &&
-                       is_host_passthrough_nobind(host_path)) {
+                       !dyn_mnt_active() && is_host_passthrough_nobind(host_path)) {
                 memcpy(cur_vpath, host_path, (size_t)rl + 1);
             } else {
                 memcpy(cur_vpath, fd_path, pos + 1);
@@ -823,6 +823,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         __atomic_clear(&g_altstack_lock, __ATOMIC_RELEASE);
         scratch_reset_all();
         sysv_on_exec();
+        dmnt_on_exec();
         nl_pending_reset();
         robust_list_reset();
         nix_cache_invalidate();

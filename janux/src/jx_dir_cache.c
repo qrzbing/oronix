@@ -79,6 +79,7 @@ static inline void dir_cache_bump_epoch(void) {
 }
 
 static inline int dir_cache_begin(uint64_t *sgen_out, uint32_t *lgen_out) {
+    if (__builtin_expect(dyn_mnt_active(), 0)) return 0;
     uint64_t *gp = __atomic_load_n(&g_shared_dir_gen, __ATOMIC_ACQUIRE);
     if (__builtin_expect(!gp, 0)) return 0;
     uint64_t sg = __atomic_load_n(gp, __ATOMIC_ACQUIRE);
@@ -139,6 +140,7 @@ static inline void dir_cache_commit_pending(struct scratch_slot *sc, long leaf_r
     if (!sc || sc->dc_pending_len == 0) return;
     uint32_t plen = sc->dc_pending_len;
     sc->dc_pending_len = 0;
+    if (__builtin_expect(dyn_mnt_active(), 0)) return;
     if (leaf_ret != -ENOTDIR &&
         (leaf_ret >= 0 || leaf_ret == -ENOENT || leaf_ret == -EACCES || leaf_ret == -ELOOP)) {
         dir_cache_put(sc->dc_sgen, sc->dc_lgen, sc->vpath, (size_t)plen);

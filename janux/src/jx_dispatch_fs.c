@@ -88,6 +88,15 @@ static long __attribute__((noinline)) handle_readlinkat(int dirfd, const char *p
         size_t n = (size_t)r < PATH_MAX_LEN - 1 ? (size_t)r : PATH_MAX_LEN - 1;
         memcpy(host, buf, n);
         host[n] = '\0';
+        int pfd = -1;
+        if (__builtin_expect(dyn_mnt_active(), 0) &&
+            dmnt_parse_proc_self_fd(vpath, &pfd) &&
+            dmnt_dfd_lookup(pfd, host, vpath, PATH_MAX_LEN)) {
+            size_t sl = c_strlen(vpath);
+            size_t copy = sl < bufsiz ? sl : bufsiz;
+            memcpy(buf, vpath, copy);
+            return (long)copy;
+        }
         if (strip_rootfs_prefix(host, vpath, PATH_MAX_LEN) == 1) {
             size_t sl = c_strlen(vpath);
             size_t copy = sl < bufsiz ? sl : bufsiz;
@@ -167,15 +176,23 @@ static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const s
 
 static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char *path, long flags, long mode,
                                                           char *p1, char *p2, struct scratch_slot *sc) {
+    long ret = 0;
+    int dyn_on = dyn_mnt_active();
+    int vuser_on = dyn_mnt_in_vuserns();
+    if (__builtin_expect(dirfd >= 0 && (dyn_on || vuser_on), 0)) {
+        if (dmnt_try_open_proc_dirfd(dirfd, path, flags, mode, p1, p2, &ret)) return ret;
+    }
+
     int excl_creat = (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
     int follow = !(flags & O_NOFOLLOW) && !excl_creat;
-    int need_vp = vinput_is_enabled();
+    int need_vp = vinput_is_enabled() || dyn_on || vuser_on;
+
     if (follow && !(flags & O_PATH)) {
         int op_dfd = AT_FDCWD;
         const char *op_path = NULL;
         int fast = try_fast_prepare_leaf_op(path, p1, sc, &op_dfd, &op_path);
         if (fast != FAST_NONE) {
-            long ret = sc4(__NR_openat, op_dfd, (long)op_path, flags | O_NOFOLLOW, mode);
+            ret = sc4(__NR_openat, op_dfd, (long)op_path, flags | O_NOFOLLOW, mode);
             if (fast == FAST_OPATH_ANCHOR) (void)sc1(__NR_close, op_dfd);
             if (ret >= 0) {
                 if (flags & O_CREAT) nix_cache_invalidate_path(p1);
@@ -190,33 +207,59 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
             int rc = resolve_guest_path_slot(dirfd, path, rflags, p1, PATH_MAX_LEN,
                                              need_vp ? p2 : NULL, need_vp ? PATH_MAX_LEN : 0, sc);
             if (rc < 0) return rc;
-            long ret = 0;
-            if (need_vp && !(flags & O_DIRECTORY) && vinput_try_open(p1, p2, flags, &ret)) {
-                return ret;
+            int ro_defer_symlink = 0;
+            if (__builtin_expect(dyn_on || vuser_on, 0)) {
+                if (dmnt_try_open_resolved_special(p2, flags, &ret)) return ret;
+                if (dyn_on) {
+                    long ro = dmnt_check_open_ro(p1, p2, flags, 1);
+                    if (ro == -ELOOP) {
+                        ro_defer_symlink = 1;
+                    } else if (ro < 0) {
+                        return ro;
+                    }
+                }
             }
-            ret = host_open_with_proc_fallback(p1, flags | O_NOFOLLOW, mode);
-            dir_cache_commit_pending(sc, ret);
-            if (ret >= 0) {
-                if (flags & O_CREAT) nix_cache_invalidate_path(p1);
-                return ret;
-            }
-            if (ret != -ELOOP && !((flags & O_DIRECTORY) && ret == -ENOTDIR)) {
-                if (ret == -ENOENT && !(flags & O_CREAT) && sc && sc->nix_immut_deferred) nix_cache_note_enoent(p1);
-                return ret;
+            if (!ro_defer_symlink) {
+                if (vinput_is_enabled() && !(flags & O_DIRECTORY) && vinput_try_open(p1, p2, flags, &ret)) {
+                    return ret;
+                }
+                ret = host_open_with_proc_fallback(p1, flags | O_NOFOLLOW, mode);
+                dir_cache_commit_pending(sc, ret);
+                if (ret >= 0) {
+                    if (__builtin_expect(dyn_on, 0)) dmnt_record_open_fd((int)ret, p1, p2);
+                    if (flags & O_CREAT) nix_cache_invalidate_path(p1);
+                    return ret;
+                }
+                if (ret != -ELOOP && !((flags & O_DIRECTORY) && ret == -ENOTDIR)) {
+                    if (ret == -ENOENT && !(flags & O_CREAT) && sc && sc->nix_immut_deferred) {
+                        nix_cache_note_enoent(p1);
+                    }
+                    return ret;
+                }
             }
             /* Leaf is a symlink -> fall through to full RP_FOLLOW */
         }
     }
+
     int rflags = (follow ? RP_FOLLOW : 0) | ((flags & O_CREAT) ? 0 : RP_EXIST);
     int rc = resolve_guest_path_slot(dirfd, path, rflags, p1, PATH_MAX_LEN,
                                      need_vp ? p2 : NULL, need_vp ? PATH_MAX_LEN : 0, sc);
     if (rc < 0) return rc;
-    long ret = 0;
-    if (need_vp && !(flags & (O_PATH | O_DIRECTORY)) && vinput_try_open(p1, p2, flags, &ret)) {
+    if (__builtin_expect(dyn_on || vuser_on, 0)) {
+        if (dmnt_try_open_resolved_special(p2, flags, &ret)) return ret;
+        if (dyn_on) {
+            long ro = dmnt_check_open_ro(p1, p2, flags, 0);
+            if (ro < 0) return ro;
+        }
+    }
+    if (vinput_is_enabled() && !(flags & (O_PATH | O_DIRECTORY)) && vinput_try_open(p1, p2, flags, &ret)) {
         return ret;
     }
     ret = host_open_with_proc_fallback(p1, flags, mode);
-    if ((flags & O_CREAT) && ret >= 0) nix_cache_invalidate_path(p1);
+    if (ret >= 0) {
+        if (__builtin_expect(dyn_on, 0)) dmnt_record_open_fd((int)ret, p1, p2);
+        if (flags & O_CREAT) nix_cache_invalidate_path(p1);
+    }
     return ret;
 }
 
@@ -376,21 +419,25 @@ static long __attribute__((noinline)) handle_access_syscall(int dirfd, const cha
             }
         }
     }
-    int rflags = (!(flags & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
+    int rflags = (!(flags & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST |
+                 ((mode & W_OK) ? RP_CHECK_RO : 0);
     int rc = resolve_guest_path_slot(dirfd, path, rflags, p1, PATH_MAX_LEN, NULL, 0, sc);
     /* Android Zygote seccomp blocks faccessat2 (439); always forward via faccessat */
     return rc < 0 ? rc : host_access_fallback(p1, mode, sc3(__NR_faccessat, AT_FDCWD, (long)p1, mode));
 }
 
-static long __attribute__((noinline)) handle_chroot_syscall(const char *path, char *p1,
+static long __attribute__((noinline)) handle_chroot_syscall(const char *path, char *p1, char *p2,
                                                             struct scratch_slot *sc) {
     if (g_fake_root && g_euid != 0) return -EPERM;
-    int rc = resolve_guest_path_slot(AT_FDCWD, path, RP_FOLLOW | RP_EXIST, p1, PATH_MAX_LEN, NULL, 0, sc);
+    int dyn_on = dyn_mnt_active();
+    int rc = resolve_guest_path_slot(AT_FDCWD, path, RP_FOLLOW | RP_EXIST, p1, PATH_MAX_LEN,
+                                     dyn_on ? p2 : NULL, dyn_on ? PATH_MAX_LEN : 0, sc);
     if (rc < 0) return rc;
     if (!g_fake_root) {
         /* Forward real chroot (e.g. CAP_SYS_CHROOT inside CLONE_NEWUSER); kernel owns the new root. */
         long ret = sc1(__NR_chroot, (long)p1);
         if (ret == 0) {
+            if (dyn_on) dmnt_reset_all();
             g_rootfs[0] = '/';
             g_rootfs[1] = '\0';
             g_rootfs_len = 1;
@@ -407,6 +454,7 @@ static long __attribute__((noinline)) handle_chroot_syscall(const char *path, ch
     long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st, 0);
     if (sr < 0) return sr;
     if (!S_ISDIR(st.st_mode)) return -ENOTDIR;
+    if (dyn_on) return dmnt_handle_chroot(p1, p2);
     long cr = canonicalize_path(p1, O_PATH | O_DIRECTORY, g_rootfs, sizeof(g_rootfs));
     if (cr > 0) {
         g_rootfs_len = (size_t)cr;
@@ -528,9 +576,15 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #endif
 #ifdef __NR_creat
     case __NR_creat: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int dyn_on = dyn_mnt_active();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN,
+                                         dyn_on ? p2 : NULL, dyn_on ? PATH_MAX_LEN : 0, sc);
         ret = rc < 0 ? rc : sc4(__NR_openat, AT_FDCWD, (long)p1, O_CREAT | O_WRONLY | O_TRUNC, a2);
-        if (ret >= 0) nix_cache_invalidate_path(p1);
+        if (ret >= 0) {
+            if (__builtin_expect(dyn_on, 0)) dmnt_dfd_set((int)ret, p1, p2);
+            nix_cache_invalidate_path(p1);
+        }
         break;
     }
 #endif
@@ -590,7 +644,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         break;
 #ifdef __NR_symlink
     case __NR_symlink: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a2, 0, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (rc < 0) {
             ret = rc;
         } else {
@@ -602,7 +656,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #endif
     case __NR_symlinkat: {
-        int rc = resolve_guest_path_slot((int)a2, (const char *)a3, 0, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot((int)a2, (const char *)a3, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (rc < 0) {
             ret = rc;
         } else {
@@ -615,7 +669,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #ifdef __NR_link
     case __NR_link: {
         int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
-        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, 0, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
         } else {
@@ -629,7 +683,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     case __NR_linkat: {
         int follow = (a5 & AT_SYMLINK_FOLLOW) != 0;
         int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, follow ? RP_FOLLOW : 0, p1, PATH_MAX_LEN, NULL, 0, sc);
-        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, 0, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
         } else {
@@ -641,8 +695,8 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #ifdef __NR_rename
     case __NR_rename: {
-        int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
-        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, 0, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
         } else {
@@ -657,8 +711,8 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     case __NR_renameat:
 #endif
     case __NR_renameat2: {
-        int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
-        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, 0, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
         } else {
@@ -671,14 +725,14 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #ifdef __NR_unlink
     case __NR_unlink: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, 0);
         if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
     case __NR_unlinkat: {
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         if (rc < 0) {
             ret = rc;
         } else {
@@ -693,7 +747,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #ifdef __NR_rmdir
     case __NR_rmdir: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         if (rc < 0) {
             ret = rc;
         } else {
@@ -706,28 +760,28 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #endif
 #ifdef __NR_mkdir
     case __NR_mkdir: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a2);
         if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
     case __NR_mkdirat: {
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a3);
         if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #ifdef __NR_mknod
     case __NR_mknod: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a2, a3);
         if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
 #endif
     case __NR_mknodat: {
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a3, a4);
         if (ret == 0) nix_cache_invalidate_path(p1);
         break;
@@ -736,7 +790,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     /* --- Metadata / Cwd / Statfs / Xattr / Inotify --- */
 #ifdef __NR_chmod
     case __NR_chmod: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a2);
         if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
         if (ret == 0) nix_cache_invalidate_path(p1);
@@ -744,7 +798,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #endif
     case __NR_fchmodat: {
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_FOLLOW | RP_EXIST, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_FOLLOW | RP_EXIST | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a3);
         if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
         if (ret == 0) nix_cache_invalidate_path(p1);
@@ -753,7 +807,9 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #if defined(__NR_chown) || defined(__NR_lchown)
     case __NR_chown:
     case __NR_lchown: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, nr == __NR_chown, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1,
+                                         (nr == __NR_chown ? RP_FOLLOW : 0) | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN, NULL, 0, sc);
         if (rc < 0) ret = rc;
         else if (g_fake_root) {
             /* Use AT_SYMLINK_NOFOLLOW for lchown so dangling symlinks during pacman extract succeed */
@@ -772,7 +828,9 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
             ret = g_fake_root ? 0 : sc5(__NR_fchownat, a1, a2, a3, a4, a5);
         } else {
             int follow = !(a5 & AT_SYMLINK_NOFOLLOW);
-            int rc = resolve_guest_path_slot((int)a1, (const char *)a2, follow, p1, PATH_MAX_LEN, NULL, 0, sc);
+            int rc = resolve_guest_path_slot((int)a1, (const char *)a2,
+                                             (follow ? RP_FOLLOW : 0) | RP_CHECK_RO,
+                                             p1, PATH_MAX_LEN, NULL, 0, sc);
             if (rc < 0) ret = rc;
             else if (g_fake_root) ret = 0;
             else ret = sc5(__NR_fchownat, AT_FDCWD, (long)p1, a3, a4, a5);
@@ -783,13 +841,13 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         ret = g_fake_root ? 0 : sc3(__NR_fchown, a1, a2, a3);
         break;
     case __NR_truncate: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 1, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc2(__NR_truncate, (long)p1, a2);
         break;
     }
 #ifdef __NR_utime
     case __NR_utime: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 1, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         if (rc < 0) { ret = rc; break; }
         struct k_timespec ts[2];
         if (a2) {
@@ -807,7 +865,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         int dfd = (nr == __NR_utimes) ? AT_FDCWD : (int)a1;
         const char *upath = (nr == __NR_utimes) ? (const char *)a1 : (const char *)a2;
         const struct k_timeval *tv = (const struct k_timeval *)((nr == __NR_utimes) ? a2 : a3);
-        int rc = resolve_guest_path_slot(dfd, upath, 1, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(dfd, upath, RP_FOLLOW | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         if (rc < 0) { ret = rc; break; }
         struct k_timespec ts[2];
         if (tv) {
@@ -823,25 +881,34 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
             ret = sc4(__NR_utimensat, a1, 0, a3, a4);
         } else {
             int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
-            int rc = resolve_guest_path_slot((int)a1, (const char *)a2, follow, p1, PATH_MAX_LEN, NULL, 0, sc);
+            int rc = resolve_guest_path_slot((int)a1, (const char *)a2,
+                                             (follow ? RP_FOLLOW : 0) | RP_CHECK_RO,
+                                             p1, PATH_MAX_LEN, NULL, 0, sc);
             ret = rc < 0 ? rc : sc4(__NR_utimensat, AT_FDCWD, (long)p1, a3, a4);
         }
         break;
     }
     case __NR_chdir: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 1, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int dyn_on = dyn_mnt_active();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW, p1, PATH_MAX_LEN,
+                                         dyn_on ? p2 : NULL, dyn_on ? PATH_MAX_LEN : 0, sc);
         ret = rc < 0 ? rc : sc1(__NR_chdir, (long)p1);
+        if (ret == 0 && __builtin_expect(dyn_on, 0)) dmnt_cwd_set(p1, p2);
         break;
     }
     case __NR_chroot:
-        ret = handle_chroot_syscall((const char *)a1, p1, sc);
+        ret = handle_chroot_syscall((const char *)a1, p1, p2, sc);
         break;
     case __NR_getcwd: {
         long r = sc2(__NR_getcwd, (long)p1, PATH_MAX_LEN);
         if (r < 0) {
             ret = r;
         } else {
-            if (strip_rootfs_prefix(p1, p2, PATH_MAX_LEN) != 1) {
+            int resolved = 0;
+            if (__builtin_expect(dyn_mnt_active(), 0)) {
+                resolved = dmnt_cwd_lookup(p1, p2, PATH_MAX_LEN);
+            }
+            if (!resolved && strip_rootfs_prefix(p1, p2, PATH_MAX_LEN) != 1) {
                 size_t l = c_strlen(p1);
                 memcpy(p2, p1, l + 1);
             }
@@ -870,13 +937,17 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
     case __NR_setxattr:
     case __NR_lsetxattr: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, nr == __NR_setxattr, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1,
+                                         (nr == __NR_setxattr ? RP_FOLLOW : 0) | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc5(nr, (long)p1, a2, a3, a4, a5);
         break;
     }
     case __NR_removexattr:
     case __NR_lremovexattr: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, nr == __NR_removexattr, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1,
+                                         (nr == __NR_removexattr ? RP_FOLLOW : 0) | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN, NULL, 0, sc);
         ret = rc < 0 ? rc : sc2(nr, (long)p1, a2);
         break;
     }
