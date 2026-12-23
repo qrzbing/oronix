@@ -4,6 +4,18 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## [Unreleased]
+
+### 中文
+
+#### Bug 修复
+- **Android Zygote seccomp 下 `set_robust_list` / `get_robust_list` 导致客体崩溃（如 ARM64 Steam `steamclient.so` 触发 `SIGSEGV`）**：在 `janux` 新增纯被动兜底模块 `src/jx_robust.c`（原生 Linux 保持零 `SIGSYS` 开销与内核原生 `exit_robust_list()`；仅在 Android Zygote 拦截 `nr=99/100` 时接管）。内置 4096 槽静态 `.bss` 哈希表（Knuth 后移删除、动态 `tgkill(..., 0)` 死 TID 回收、跨未拦截 `fork()` 抗死锁 PID 标记自旋锁、`execve`/`vfork` 复位与释放锁后再写客体内存以兼容 `PAGE_GUARD`/`protectDB`），并在 `janux/test` 中新增 `--trap-robust-list` 模拟与 9 项回归测试
+
+### English
+
+#### Fixed
+- **Guest crashes under Android Zygote seccomp blocking `set_robust_list` / `get_robust_list` (e.g., ARM64 Steam `steamclient.so` `SIGSEGV`)**: added a pure passive fallback module `src/jx_robust.c` in `janux` (zero `SIGSYS` overhead and native kernel `exit_robust_list()` preserved on Linux; activated only when Android Zygote traps `nr=99/100`). Uses a process-private 4096-slot `.bss` hash table with Knuth backward-shift deletion, dynamic `tgkill(..., 0)` dead-TID reaping, a PID-tagged fork-safe spinlock, `execve`/`vfork` resets, and lock-free guest-memory writes compatible with `PAGE_GUARD`/`protectDB`, covered by a new `--trap-robust-list` harness mode and 9 regression tests in `janux/test`
+
 ## v0.4.4 (2026-12-23)
 
 ### 中文

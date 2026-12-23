@@ -14,6 +14,10 @@
   2. Only trapped syscalls jump to the shared tail that compares `instruction_pointer` against `[g_host_text_lo, g_host_text_hi)` (derived from linker symbols `__executable_start` and `_etext`).
   3. Raw syscalls issued inside `janux`'s own `.text` execute directly in the host kernel; guest syscalls outside that range trap with `SECCOMP_RET_TRAP` (`SIGSYS`) into `sigsys_handler` on `janux`'s protected `sigaltstack` arena.
   4. Nested guest `seccomp` filters are transparently wrapped with the same host-text `ALLOW` prefix and dry-run in an in-process cBPF VM for trapped syscalls.
+- **Passive Android Zygote `robust_list` Fallback (`src/jx_robust.c`)**:
+  - `janux`'s own BPF intentionally does **not** trap `set_robust_list` or `get_robust_list`: on native Linux both stay in the kernel constant-action allow bitmap (zero `SIGSYS` overhead, zero `.bss` pages faulted, full kernel `exit_robust_list()` preserved).
+  - Under Android Zygote's `app_seccomp_filter` (`SECCOMP_RET_TRAP` on `nr=99/100`), `jx_robust.c` stores per-TID `struct robust_list_head *` pointers in a process-private 4096-slot `.bss` hash table (Knuth backward-shift deletion, dynamic `tgkill(..., 0)` dead-TID reaping, PID-tagged fork-safe spinlock, `execve` reset, and lock-free guest memory writes compatible with `PAGE_GUARD`/`protectDB`).
+  - **Scope & limits**: supports up to 4095 simultaneously live threads with non-NULL heads, satisfies glibc NPTL and Steam (`steamclient.so`) IPC robust-list checks, and returns `-EPERM` for cross-process `get_robust_list`; because Zygote prevents `set_robust_list` from reaching the kernel, ungraceful thread death (`SIGKILL`/crash) while holding a `PTHREAD_MUTEX_ROBUST` lock cannot trigger kernel `FUTEX_OWNER_DIED` / `EOWNERDEAD` recovery.
 
 ### Module Layout
 
