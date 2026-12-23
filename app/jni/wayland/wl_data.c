@@ -1,5 +1,19 @@
 #include "wlbridge_priv.h"
 
+/* --- Clipboard & Drag-and-Drop global state --- */
+struct wl_sel g_sel;
+char g_clip_dir[256];
+struct wl_host_clip_file g_host_clip_files[MAX_HOST_CLIP_FILES];
+int g_nhost_clip_files;
+uint8_t *g_host_clip;
+size_t g_host_clip_len;
+uint32_t g_host_clip_gen;
+struct clip_read g_clip_read = { .fd = -1, .out_fd = -1 };
+struct clip_write g_clip_writes[MAX_CLIP_WRITES];
+int g_nclip_writes;
+struct wl_dnd_hover g_dnd;
+struct wl_dnd_drop g_dnd_drops[MAX_DND_DROPS];
+
 /* --- Clipboard (wl_data_device_manager) helpers --- */
 
 const char *const HOST_CLIP_MIMES[4] = {
@@ -543,4 +557,138 @@ void on_data_source_gone(int cidx, uint32_t src_id) {
         g_sel.nmimes = 0;
     }
     broadcast_selection_to_focused();
+}
+
+void handle_clip_read_ready(short revents) {
+    uint8_t tmp[16384];
+    size_t tick_bytes = 0;
+    int done = 0;
+    while (tick_bytes < CLIP_READ_BUDGET) {
+        size_t want = sizeof(tmp);
+        if (want > CLIP_READ_BUDGET - tick_bytes) want = CLIP_READ_BUDGET - tick_bytes;
+        if (!g_clip_read.is_file) {
+            if (g_clip_read.len >= MAX_CLIP_BYTES) { done = 1; break; }
+            size_t rem_text = MAX_CLIP_BYTES - g_clip_read.len;
+            if (want > rem_text) want = rem_text;
+        }
+        ssize_t n = read(g_clip_read.fd, tmp, want);
+        if (n > 0) {
+            g_clip_read.last_rx_ms = clip_now_ms();
+            tick_bytes += (size_t)n;
+            if (g_clip_read.is_file) {
+                if (g_clip_read.len + (size_t)n > MAX_CLIP_IMG_BYTES) {
+                    g_clip_read.aborted = 1;
+                    done = 1;
+                    break;
+                }
+                size_t woff = 0;
+                while (woff < (size_t)n) {
+                    ssize_t w = write(g_clip_read.out_fd, tmp + woff, (size_t)n - woff);
+                    if (w > 0) { woff += (size_t)w; continue; }
+                    if (w < 0 && errno == EINTR) continue;
+                    g_clip_read.aborted = 1;
+                    done = 1;
+                    break;
+                }
+                if (done) break;
+                g_clip_read.len += (size_t)n;
+            } else {
+                if (g_clip_read.len + (size_t)n > g_clip_read.cap) {
+                    size_t nc = g_clip_read.cap ? g_clip_read.cap : 4096;
+                    while (nc < g_clip_read.len + (size_t)n) nc *= 2;
+                    if (nc > MAX_CLIP_BYTES) nc = MAX_CLIP_BYTES;
+                    uint8_t *nb = realloc(g_clip_read.buf, nc);
+                    if (!nb) { g_clip_read.aborted = 1; done = 1; break; }
+                    g_clip_read.buf = nb;
+                    g_clip_read.cap = nc;
+                }
+                memcpy(g_clip_read.buf + g_clip_read.len, tmp, (size_t)n);
+                g_clip_read.len += (size_t)n;
+                if (g_clip_read.len >= MAX_CLIP_BYTES) { done = 1; break; }
+            }
+            continue;
+        }
+        if (n == 0) { done = 1; break; }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        g_clip_read.aborted = 1;
+        done = 1;
+        break;
+    }
+
+    if (!done && (revents & (POLLERR | POLLNVAL))) {
+        g_clip_read.aborted = 1;
+        done = 1;
+    }
+    if (!done) return;
+
+    if (g_clip_read.is_file) {
+        if (g_clip_read.out_fd >= 0) {
+            int cr = close(g_clip_read.out_fd);
+            g_clip_read.out_fd = -1;
+            if (cr != 0) g_clip_read.aborted = 1;
+        }
+        if (!g_clip_read.aborted && g_clip_read.len > 0 &&
+            g_clip_read.tmp_path[0] && g_clip_read.final_path[0]) {
+            if (rename(g_clip_read.tmp_path, g_clip_read.final_path) == 0) {
+                g_clip_read.tmp_path[0] = '\0';
+                uint32_t cb_gen = g_clip_read.gen;
+                char cb_path[256];
+                char cb_mime[MAX_MIME_LEN];
+                memcpy(cb_path, g_clip_read.final_path, sizeof(cb_path));
+                memcpy(cb_mime, g_clip_read.mime, sizeof(cb_mime));
+
+                free(g_host_clip);
+                g_host_clip = NULL;
+                g_host_clip_len = 0;
+                clear_host_clip_files();
+                memcpy(g_host_clip_files[0].mime, cb_mime, sizeof(g_host_clip_files[0].mime));
+                memcpy(g_host_clip_files[0].path, cb_path, sizeof(g_host_clip_files[0].path));
+                g_nhost_clip_files = 1;
+                g_host_clip_gen = cb_gen;
+
+                if (g_sel.kind == 0) {
+                    g_sel.kind = 2;
+                    g_sel.gen = next_serial();
+                    g_host_clip_gen = g_sel.gen;
+                    populate_host_sel_mimes();
+                    broadcast_selection_to_focused();
+                }
+                queue_cb(CB_CLIP_FILE, (int)cb_gen, cb_path, cb_mime);
+            }
+        }
+    } else if (!g_clip_read.aborted && g_clip_read.len > 0 && g_clip_read.buf) {
+        uint8_t *hc = malloc(g_clip_read.len);
+        if (hc) {
+            memcpy(hc, g_clip_read.buf, g_clip_read.len);
+            free(g_host_clip);
+            g_host_clip = hc;
+            g_host_clip_len = g_clip_read.len;
+            clear_host_clip_files();
+            g_host_clip_gen = g_clip_read.gen;
+        }
+        if (g_sel.kind == 0 && g_host_clip && g_host_clip_len > 0) {
+            g_sel.kind = 2;
+            g_sel.gen = next_serial();
+            g_host_clip_gen = g_sel.gen;
+            populate_host_sel_mimes();
+            broadcast_selection_to_focused();
+        }
+        queue_cb_bytes(CB_CLIP_SET, 0, g_clip_read.buf, g_clip_read.len, 0, 0, 0);
+    }
+    clip_read_abort();
+}
+
+void data_reset_on_stop(void) {
+    clip_read_abort();
+    for (int i = 0; i < g_nclip_writes; i++) clip_write_close(&g_clip_writes[i]);
+    g_nclip_writes = 0;
+    dnd_reset_all();
+    free(g_host_clip);
+    g_host_clip = NULL;
+    g_host_clip_len = 0;
+    g_host_clip_gen = 0;
+    clear_host_clip_files();
+    g_clip_dir[0] = '\0';
+    memset(&g_sel, 0, sizeof(g_sel));
 }

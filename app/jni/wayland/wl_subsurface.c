@@ -378,27 +378,17 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
         buf->refs++;
         int rc = 0;
         if (buf->is_dmabuf) {
-            struct wlgpu_win *gw = wlgpu_win_ensure(&s->sub_layer);
-            if (gw) {
-                wlgpu_win_ref(gw);
-                uint32_t snap_gen = wlgpu_win_detach_gen(gw);
-                ANativeWindow *nw = h.nw;
-                ANativeWindow_acquire(nw);
-                float hz = win_target_refresh_hz(h.win);
-                struct wlgpu_buf *gbuf = buf->gpu;
-
-                pthread_mutex_unlock(&g_lock);
-                int done_fd = -1;
-                rc = wlgpu_present_rect(gw, snap_gen, nw, px, py, pw, ph, z, hz,
-                                        sx, sy, sw, sh, gbuf, &done_fd);
-                ANativeWindow_release(nw);
-                wlgpu_win_unref(gw);
-                pthread_mutex_lock(&g_lock);
-
-                if (done_fd >= 0) {
-                    deferred = add_pending_rel(done_fd, (c->in_use && !c->dead) ? cidx : -1, buf_id, buf);
-                }
-            }
+            struct dmabuf_present_req req = {
+                .c = c, .cidx = cidx, .layer = &s->sub_layer, .nw = h.nw,
+                .buf = buf, .buf_id = buf_id,
+                .dx = px, .dy = py, .dw = pw, .dh = ph,
+                .z_order = z, .hz = win_target_refresh_hz(h.win),
+                .sx = sx, .sy = sy, .sw = sw, .sh = sh,
+                .nonblock = 0, .flush_on_release = 0,
+                .live_win_idx = -1, .live_popup_idx = -1,
+            };
+            rc = present_dmabuf_unlocked(&req);
+            deferred = req.out_released;
         } else {
             rc = present_shm_unlocked(c, &s->sub_layer, h.nw, px, py, pw, ph, z, 0.0f,
                                       buf, sx, sy, sw, sh);

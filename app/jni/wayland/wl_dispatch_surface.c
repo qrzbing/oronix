@@ -193,68 +193,51 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                         } else {
                             int had_gpu = (w->gpu != NULL);
                             uint32_t snap_geom = w->geom_gen;
-                            struct wlgpu_win *gw = wlgpu_win_ensure(&w->gpu);
-                            if (gw) {
-                                if (w->external_vsync) wlgpu_win_set_tx_wake(gw, 1, w->ext_vsync_armed);
-                                wlgpu_win_ref(gw);
-                                uint32_t snap_gen = wlgpu_win_detach_gen(gw);
-                                int32_t dx, dy, dw, dh;
-                                win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
-                                int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
-                                ANativeWindow *nw = w->nw;
-                                ANativeWindow_acquire(nw);
-                                float hz = win_target_refresh_hz(w);
-                                int max_busy = has_frame_cb ? 4 : 2;
-                                struct wlgpu_buf *gbuf = pbuf->gpu;
+                            int32_t dx, dy, dw, dh;
+                            win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
+                            int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
+                            struct dmabuf_present_req req = {
+                                .c = c, .cidx = cidx, .layer = &w->gpu, .nw = w->nw,
+                                .buf = pbuf, .buf_id = pbuf_id,
+                                .dx = dx, .dy = dy, .dw = dw, .dh = dh,
+                                .z_order = DMABUF_BASE_Z, .hz = win_target_refresh_hz(w),
+                                .sx = sx, .sy = sy, .sw = sw, .sh = sh,
+                                .nonblock = 1, .max_busy = has_frame_cb ? 4 : 2,
+                                .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
+                                .flush_on_release = 0, .skip_release_on_busy = 1,
+                                .live_win_idx = snap_wi, .live_popup_idx = -1, .live_id = snap_wid,
+                            };
+                            int rc = present_dmabuf_unlocked(&req);
+                            deferred = req.out_released;
 
-                                pthread_mutex_unlock(&g_lock);
-                                int done_fd = -1;
-                                int rc = wlgpu_present_rect_try(gw, snap_gen, nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
-                                                                sx, sy, sw, sh, gbuf, max_busy, &done_fd);
-                                ANativeWindow_release(nw);
-                                wlgpu_win_unref(gw);
-                                pthread_mutex_lock(&g_lock);
-
-                                w = &g_wins[snap_wi];
-                                int win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
-                                if (rc == 1) {
-                                    if (done_fd >= 0) {
-                                        deferred = add_pending_rel(done_fd, win_live ? cidx : -1, pbuf_id, pbuf);
+                            w = &g_wins[snap_wi];
+                            int win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
+                            if (rc == 1) {
+                                s = win_live ? surf_get(c, snap_sid) : NULL;
+                                if (win_live && s) {
+                                    wl_hud_record_frame(w, 0, WL_HUD_MODE_DMABUF);
+                                    presented = 1;
+                                    if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
+                                        s->stack_dirty = 1;
                                     }
-                                    win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
-                                    s = win_live ? surf_get(c, snap_sid) : NULL;
-                                    if (win_live && s) {
-                                        wl_hud_record_frame(w, 0, WL_HUD_MODE_DMABUF);
-                                        presented = 1;
-                                        if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
-                                            s->stack_dirty = 1;
-                                        }
-                                        if (w->geom_gen != snap_geom) {
-                                            w->needs_resync = 1;
-                                        }
-                                    }
-                                } else if (rc == WLGPU_PRESENT_BUSY) {
-                                    if (done_fd >= 0) close(done_fd);
-                                    if (win_live && w->nw) {
-                                        win_mailbox_discard(c, w, 1);
-                                        w->mb_buf = pbuf;
-                                        w->mb_buf->refs++;
-                                        w->mb_buf_id = pbuf_id;
-                                        w->mb_sx = sx; w->mb_sy = sy;
-                                        w->mb_sw = sw; w->mb_sh = sh;
-                                        w->mb_has_frame_cb = has_frame_cb;
-                                        w->mb_ts_ms = now_ms();
-                                        deferred = 1;
-                                    }
-                                } else {
-                                    if (done_fd >= 0) {
-                                        deferred = add_pending_rel(done_fd, win_live ? cidx : -1, pbuf_id, pbuf);
-                                    }
-                                    win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
-                                    if (rc == WLGPU_PRESENT_ABORTED && win_live && w->geom_gen != snap_geom && w->nw) {
+                                    if (w->geom_gen != snap_geom) {
                                         w->needs_resync = 1;
                                     }
                                 }
+                            } else if (rc == WLGPU_PRESENT_BUSY) {
+                                if (win_live && w->nw) {
+                                    win_mailbox_discard(c, w, 1);
+                                    w->mb_buf = pbuf;
+                                    w->mb_buf->refs++;
+                                    w->mb_buf_id = pbuf_id;
+                                    w->mb_sx = sx; w->mb_sy = sy;
+                                    w->mb_sw = sw; w->mb_sh = sh;
+                                    w->mb_has_frame_cb = has_frame_cb;
+                                    w->mb_ts_ms = now_ms();
+                                    deferred = 1;
+                                }
+                            } else if (rc == WLGPU_PRESENT_ABORTED && win_live && w->geom_gen != snap_geom && w->nw) {
+                                w->needs_resync = 1;
                             }
                         }
                     } else {

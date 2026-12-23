@@ -37,6 +37,8 @@ void dnd_on_win_destroy(int win_idx, int send_leave);
 void dnd_on_surface_destroy(int cidx, uint32_t surf_id, int send_leave);
 void dnd_reset_all(void);
 void on_data_source_gone(int cidx, uint32_t src_id);
+void handle_clip_read_ready(short revents);
+void data_reset_on_stop(void);
 
 /* wl_seat.c */
 size_t utf8_clamp(const uint8_t *s, size_t len, size_t max);
@@ -94,17 +96,12 @@ void dispatch_text_input(struct wl_client *c, uint32_t oid, struct wl_obj *o, ui
 void dispatch_activation(struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r);
 void dispatch_input_ext(struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r);
 
-/* wl_jni_input.c helpers shared across input/data/cursor */
+/* wl_jni_input.c helpers shared with wl_jni_data.c / host tests */
 int32_t to_fixed(jfloat px, int32_t scale120);
 int32_t to_fixed_raw(double v);
 void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
                       uint32_t surf_id, float x, float y, int32_t eff_s120,
                       int32_t *out_fx, int32_t *out_fy);
-void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
-                             uint32_t timeMs, float x, float y, int arg);
-int kb_temp_ctrl_begin_locked(struct wl_win *win, struct wl_client *c,
-                              uint32_t time_ms, uint32_t *out_saved_mods);
-void kb_temp_ctrl_end_locked(struct wl_client *c, uint32_t time_ms, uint32_t saved_mods);
 
 /* wl_cursor.c fast-move snapshot (symmetric lock protocol: prepare under g_lock, exec after unlock) */
 struct cursor_fast_move_snap {
