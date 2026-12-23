@@ -1,0 +1,635 @@
+package today.honkai.oronix.core;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.regex.Pattern;
+import today.honkai.oronix.I18n;
+import today.honkai.oronix.S;
+
+/**
+ * Pure-JVM guest configuration generation, validation, shell quoting, bind management,
+ * and chroot-clamped virtual path resolution (zero Android dependencies).
+ */
+public final class GuestConfigLogic {
+    public static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
+    static final String EGL_MESA_VENDOR = "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json";
+    static final String DRI_DRIVERS_DIR = "/run/opengl-driver/lib/dri";
+    public static final String MANAGED_SH_MARKER = "# Managed by Oronix";
+    static final String ENV_GPU_BLOCK_START = "# >>> oronix-gpu >>>";
+    static final String ENV_GPU_BLOCK_END = "# <<< oronix-gpu <<<";
+
+    public static final String[] MOZ_SANDBOX_VARS = {
+        "MOZ_DISABLE_CONTENT_SANDBOX",
+        "MOZ_DISABLE_RDD_SANDBOX",
+        "MOZ_DISABLE_GMP_SANDBOX",
+        "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX",
+        "MOZ_DISABLE_UTILITY_SANDBOX",
+        "MOZ_DISABLE_GPU_SANDBOX",
+    };
+    public static final String[] APP_SANDBOX_VARS = {
+        "ELECTRON_DISABLE_SANDBOX",
+        "QTWEBENGINE_DISABLE_SANDBOX",
+        "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",
+        "ORONIX_NO_SANDBOX",
+    };
+
+    public static final String DEFAULT_LANG = "en_US.UTF-8";
+    public static final String FALLBACK_LANG = "C.UTF-8";
+    public static final String DEFAULT_USERNAME = "user";
+
+    static final int MAX_BINDS = 128;
+    static final int RESERVED_SYSTEM_BINDS = 12;
+    public static final int MAX_USER_BINDS = MAX_BINDS - RESERVED_SYSTEM_BINDS;
+
+    public static final String MANAGED_MENU_MARKER = "<!-- Managed by Oronix -->";
+    public static final String DEFAULT_APPLICATIONS_MENU_XML =
+        "<?xml version=\"1.0\"?>\n"
+        + "<!DOCTYPE Menu PUBLIC \"-//freedesktop//DTD Menu 1.0//EN\"\n"
+        + " \"http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd\">\n"
+        + MANAGED_MENU_MARKER + "\n"
+        + "<Menu>\n"
+        + "  <Name>Applications</Name>\n"
+        + "  <DefaultAppDirs/>\n"
+        + "  <DefaultDirectoryDirs/>\n"
+        + "  <DefaultMergeDirs/>\n"
+        + "  <Menu>\n"
+        + "    <Name>Development</Name>\n"
+        + "    <Include><Category>Development</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Games</Name>\n"
+        + "    <Include><Category>Game</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Graphics</Name>\n"
+        + "    <Include><Category>Graphics</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Internet</Name>\n"
+        + "    <Include><Category>Network</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Multimedia</Name>\n"
+        + "    <Include>\n"
+        + "      <Or>\n"
+        + "        <Category>AudioVideo</Category>\n"
+        + "        <Category>Audio</Category>\n"
+        + "        <Category>Video</Category>\n"
+        + "      </Or>\n"
+        + "    </Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Office</Name>\n"
+        + "    <Include><Category>Office</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>System</Name>\n"
+        + "    <Include><Category>System</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Utilities</Name>\n"
+        + "    <Include><Category>Utility</Category></Include>\n"
+        + "  </Menu>\n"
+        + "  <Menu>\n"
+        + "    <Name>Other</Name>\n"
+        + "    <OnlyUnallocated/>\n"
+        + "    <Include><All/></Include>\n"
+        + "  </Menu>\n"
+        + "</Menu>\n";
+
+    private static final Pattern LANG_VALUE = Pattern.compile("^[A-Za-z][A-Za-z0-9._@-]{0,63}$");
+    private static final Pattern TIMEZONE_ID = Pattern.compile("^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$");
+    private static final Pattern USERNAME = Pattern.compile("^[a-z_][a-z0-9_-]{0,31}$");
+    private static final Set<String> RESERVED_USERS = new HashSet<>(Arrays.asList(
+        "root", "bin", "daemon", "adm", "lp", "sync", "shutdown", "halt", "mail", "news",
+        "uucp", "operator", "man", "postmaster", "cron", "ftp", "sshd", "at", "squid", "xfs",
+        "games", "postgres", "cyrus", "vpopmail", "ntp", "smmsp", "guest", "nobody", "nogroup",
+        "users", "wheel", "tty", "disk", "kmem", "floppy", "audio", "cdrom", "dialout", "video",
+        "input", "kvm", "render", "shadow", "utmp", "www-data", "messagebus", "dbus"
+    ));
+
+    private GuestConfigLogic() {}
+
+    public static String shQuote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+
+    public static String buildGpuProfile(String icd, boolean zink, boolean hasEglVendor, boolean hasDriDir) {
+        String clean = icd != null ? icd.trim() : "";
+        if (clean.isEmpty()) return "";
+        String quoted = shQuote(clean);
+        StringBuilder sb = new StringBuilder();
+        sb.append("export VK_DRIVER_FILES=").append(quoted).append('\n');
+        sb.append("export VK_ICD_FILENAMES=").append(quoted).append('\n');
+        if (zink) {
+            if (hasEglVendor) {
+                sb.append("export __EGL_VENDOR_LIBRARY_FILENAMES=\"${__EGL_VENDOR_LIBRARY_FILENAMES:-")
+                    .append(EGL_MESA_VENDOR).append("}\"\n");
+            }
+            if (hasDriDir) {
+                sb.append("export LIBGL_DRIVERS_PATH=\"${LIBGL_DRIVERS_PATH:-")
+                    .append(DRI_DRIVERS_DIR).append("}\"\n");
+            }
+            sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
+            sb.append("export GALLIUM_DRIVER=zink\n");
+        }
+        /* libzinkkopper.so handles both Zink/Kopper EGL and KGSL Turnip VK_KHR_display filtering,
+         * and passes through transparently on musl; keep LD_PRELOAD strictly inside login profile. */
+        sb.append("if [ -r ").append(ZINK_SHIM_GUEST).append(" ]; then\n")
+            .append("  case \":${LD_PRELOAD:-}:\" in\n")
+            .append("    *:").append(ZINK_SHIM_GUEST).append(":*) ;;\n")
+            .append("    *) export LD_PRELOAD=\"").append(ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
+            .append("  esac\n")
+            .append("fi\n");
+        return sb.toString();
+    }
+
+    public static String buildSshdGpuConf(String icd, String effectiveHome) {
+        String home = effectiveHome != null ? effectiveHome.trim() : "";
+        if (home.isEmpty() || !home.startsWith("/")) {
+            home = "/root";
+        } else {
+            for (int i = 0; i < home.length(); i++) {
+                char c = home.charAt(i);
+                if (c <= 0x20 || c == 0x7f) {
+                    home = "/root";
+                    break;
+                }
+            }
+            home = stripTrailingSlash(home);
+            if ("/".equals(home)) home = "/root";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(MANAGED_SH_MARKER).append('\n');
+        sb.append("SetEnv PATH=").append(home).append("/.nix-profile/bin:")
+            .append(home).append("/.local/state/oronix/runtime/bin:")
+            .append("/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        String normIcd = normalizeVkIcdSpec(icd);
+        if (normIcd != null && !normIcd.isEmpty()) {
+            sb.append(" VK_DRIVER_FILES=").append(normIcd)
+                .append(" VK_ICD_FILENAMES=").append(normIcd);
+        }
+        sb.append('\n');
+        return sb.toString();
+    }
+
+    public static String updateManagedEnvBlock(String existingContent, String icd) {
+        String normIcd = normalizeVkIcdSpec(icd);
+        String cleanIcd = normIcd != null ? normIcd : "";
+        String existing = existingContent != null ? existingContent : "";
+        String norm = existing.indexOf('\r') >= 0
+            ? existing.replace("\r\n", "\n").replace("\r", "\n") : existing;
+        String[] rawLines = norm.isEmpty() ? new String[0] : norm.split("\n", -1);
+        int lineCount = rawLines.length;
+        if (lineCount > 0 && rawLines[lineCount - 1].isEmpty()) lineCount--;
+
+        List<String> kept = new ArrayList<>(lineCount + 4);
+        boolean foundBlock = false;
+        int insertAt = -1;
+        int i = 0;
+        while (i < lineCount) {
+            if (ENV_GPU_BLOCK_START.equals(rawLines[i].trim())) {
+                int end = -1;
+                for (int j = i + 1; j < lineCount; j++) {
+                    if (ENV_GPU_BLOCK_END.equals(rawLines[j].trim())) {
+                        end = j;
+                        break;
+                    }
+                }
+                if (end >= 0) {
+                    if (!foundBlock) insertAt = kept.size();
+                    foundBlock = true;
+                    i = end + 1;
+                    continue;
+                }
+            }
+            kept.add(rawLines[i]);
+            i++;
+        }
+
+        if (cleanIcd.isEmpty()) {
+            if (!foundBlock) return existing;
+            if (kept.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (String l : kept) sb.append(l).append('\n');
+            return sb.toString();
+        }
+
+        List<String> block = Arrays.asList(
+            ENV_GPU_BLOCK_START,
+            "VK_DRIVER_FILES=" + cleanIcd,
+            "VK_ICD_FILENAMES=" + cleanIcd,
+            ENV_GPU_BLOCK_END
+        );
+        if (insertAt >= 0 && insertAt <= kept.size()) {
+            kept.addAll(insertAt, block);
+        } else {
+            kept.addAll(block);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String l : kept) sb.append(l).append('\n');
+        return sb.toString();
+    }
+
+    public static String buildCompatProfile(boolean disableGlycinSandbox, boolean disableAppSandbox) {
+        StringBuilder sb = new StringBuilder();
+        if (disableGlycinSandbox) {
+            /* Unrooted Android SELinux blocks /proc/sys/kernel/overflowuid, breaking glycin's bwrap probe fallback */
+            sb.append("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks\n");
+        }
+        if (disableAppSandbox) {
+            /* Also cover Firefox/Electron/Chromium/QtWebEngine/WebKitGTK launched outside buildLaunchScript */
+            for (String v : MOZ_SANDBOX_VARS) sb.append("export ").append(v).append("=1\n");
+            for (String v : APP_SANDBOX_VARS) sb.append("export ").append(v).append("=1\n");
+        }
+        return sb.toString();
+    }
+
+    public static String sanitizeLang(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("LANG=")) s = s.substring(5).trim();
+        return LANG_VALUE.matcher(s).matches() ? s : "";
+    }
+
+    public static String buildLocaleProfile(String lang) {
+        String clean = sanitizeLang(lang);
+        return clean.isEmpty() ? "" : ("export LANG=" + shQuote(clean) + "\n");
+    }
+
+    /** Default guest locale profile: uses en_US.UTF-8 when glibcLocales is present, else falls back to C.UTF-8. */
+    public static String buildDefaultLocaleProfile(String runtimeState) {
+        String rt = (runtimeState != null && !runtimeState.isEmpty())
+            ? runtimeState : "/root/.local/state/oronix/runtime";
+        return "if [ -n \"${LOCALE_ARCHIVE:-}\" ] || [ -r /root/.nix-profile/lib/locale/locale-archive ] || [ -r "
+            + shQuote(rt + "/lib/locale/locale-archive") + " ]; then\n"
+            + "  export LANG=" + shQuote(DEFAULT_LANG) + "\n"
+            + "else\n"
+            + "  export LANG=" + shQuote(FALLBACK_LANG) + "\n"
+            + "fi\n";
+    }
+
+    /** Validates an IANA timezone ID (e.g. Asia/Shanghai, UTC, Etc/GMT+8) against path traversal. */
+    public static String sanitizeTimezone(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 64 || !TIMEZONE_ID.matcher(s).matches()) return "";
+        for (String seg : s.split("/")) {
+            if (".".equals(seg) || "..".equals(seg)) return "";
+        }
+        return s;
+    }
+
+    /** Formats a fixed-offset POSIX TZ fallback (e.g. UTC+8 -> {@code <+08>-8}) when tzdata is absent. */
+    public static String posixTzForOffsetMs(int offsetMs) {
+        int totalSec = offsetMs / 1000;
+        if (totalSec == 0 || Math.abs(totalSec) > 24 * 3600) return "UTC0";
+        boolean east = totalSec > 0;
+        int abs = Math.abs(totalSec);
+        int h = abs / 3600;
+        int m = (abs % 3600) / 60;
+        int s = abs % 60;
+        StringBuilder sb = new StringBuilder();
+        sb.append('<').append(east ? '+' : '-').append(String.format(Locale.US, "%02d", h));
+        if (m != 0 || s != 0) sb.append(String.format(Locale.US, "%02d", m));
+        if (s != 0) sb.append(String.format(Locale.US, "%02d", s));
+        sb.append('>');
+        /* POSIX TZ offsets have inverted sign relative to ISO-8601 (east of UTC is negative). */
+        if (east) sb.append('-');
+        sb.append(h);
+        if (m != 0 || s != 0) sb.append(':').append(String.format(Locale.US, "%02d", m));
+        if (s != 0) sb.append(':').append(String.format(Locale.US, "%02d", s));
+        return sb.toString();
+    }
+
+    public static String buildTimezoneProfile(String tzValue, String tzDir) {
+        if (tzValue == null || tzValue.isEmpty() || tzValue.indexOf('\n') >= 0 || tzValue.indexOf('\r') >= 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("export TZ=").append(shQuote(tzValue)).append('\n');
+        if (tzDir != null && tzDir.startsWith("/") && tzDir.indexOf('\n') < 0 && tzDir.indexOf('\r') < 0) {
+            sb.append("export TZDIR=").append(shQuote(tzDir)).append('\n');
+        }
+        return sb.toString();
+    }
+
+    public static String sanitizeUsername(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        return USERNAME.matcher(s).matches() && !RESERVED_USERS.contains(s) ? s : "";
+    }
+
+    /**
+     * Upserts a single passwd/group entry for {@code id}, replacing prior entries with the same ID
+     * or same name in Android's app-UID range (after APK reinstall). Returns {@code null} on conflict.
+     */
+    public static String upsertIdEntry(String content, String name, int id, String newLine) {
+        if (name == null || name.isEmpty() || id <= 0 || newLine == null || newLine.isEmpty()) return null;
+        String idStr = Integer.toString(id);
+        StringBuilder out = new StringBuilder();
+        boolean replaced = false;
+        if (content != null && !content.isEmpty()) {
+            for (String line : content.split("\\r?\\n")) {
+                if (line.isEmpty()) continue;
+                String[] f = line.split(":", -1);
+                if (f.length >= 3) {
+                    boolean sameName = name.equals(f[0]);
+                    boolean sameId = idStr.equals(f[2]);
+                    if (sameName && !sameId) {
+                        int existingId = -1;
+                        try { existingId = Integer.parseInt(f[2]); } catch (NumberFormatException ignored) {}
+                        if (existingId < 10000 || existingId == 65533 || existingId == 65534) return null;
+                    }
+                    if (sameName || sameId) {
+                        if (!replaced) {
+                            out.append(newLine).append('\n');
+                            replaced = true;
+                        }
+                        continue;
+                    }
+                }
+                out.append(line).append('\n');
+            }
+        }
+        if (!replaced) out.append(newLine).append('\n');
+        return out.toString();
+    }
+
+    /**
+     * Resolves a virtual path (and any symlinks returned by readlink) strictly inside rootfs '/'.
+     * Returns normalized virtual path starting with '/', or null on symlink loop.
+     */
+    public static String resolveVirtualPath(String vpath, Function<String, String> readlink) {
+        if (vpath == null || vpath.isEmpty()) return "/";
+        Deque<String> queue = new ArrayDeque<>();
+        pushParts(queue, vpath, false);
+        Deque<String> cur = new ArrayDeque<>();
+        int hops = 0;
+
+        while (!queue.isEmpty()) {
+            String part = queue.pollFirst();
+            if (part.isEmpty() || ".".equals(part)) continue;
+            if ("..".equals(part)) {
+                if (!cur.isEmpty()) cur.pollLast();
+                continue;
+            }
+            cur.addLast(part);
+            String joined = joinParts(cur);
+            String target = readlink != null ? readlink.apply(joined) : null;
+            if (target != null && !target.isEmpty()) {
+                if (++hops > 16) return null;
+                cur.pollLast();
+                if (target.startsWith("/")) cur.clear();
+                pushParts(queue, target, true);
+            }
+        }
+        return joinParts(cur);
+    }
+
+    private static String bindGuestPath(String spec) {
+        if (spec == null) return null;
+        int c = spec.indexOf(':');
+        if (c <= 0 || c >= spec.length() - 1) return null;
+        String guest = stripTrailingSlash(spec.substring(c + 1).trim());
+        return guest.startsWith("/") && !"/".equals(guest) ? guest : null;
+    }
+
+    /** Places system binds first so user binds cannot crowd them out, deduplicating system guest paths. */
+    public static String[] mergeBinds(List<String> systemBinds, String[] userBinds) {
+        List<String> out = new ArrayList<>();
+        Set<String> reservedGuests = new HashSet<>();
+        if (systemBinds != null) {
+            for (String b : systemBinds) {
+                if (out.size() >= MAX_BINDS) break;
+                if (b == null || b.isEmpty()) continue;
+                String guest = bindGuestPath(b);
+                if (guest == null || !reservedGuests.add(guest)) continue;
+                out.add(b);
+            }
+        }
+        if (userBinds != null) {
+            for (String b : userBinds) {
+                if (out.size() >= MAX_BINDS) break;
+                if (b == null || b.isEmpty()) continue;
+                String guest = bindGuestPath(b);
+                if (guest == null || reservedGuests.contains(guest)) continue;
+                out.add(b);
+            }
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** Returns true if any parsed "host:guest" bind targets Android external storage. */
+    public static boolean usesExternalStorageBind(String[] binds, String extRoot) {
+        if (binds == null || binds.length == 0) return false;
+        String normRoot = stripTrailingSlash(extRoot);
+        for (String spec : binds) {
+            if (spec == null) continue;
+            int sep = spec.indexOf(':');
+            if (sep <= 0) continue;
+            String host = stripTrailingSlash(spec.substring(0, sep).trim());
+            if (host.isEmpty()) continue;
+            if ((!normRoot.isEmpty() && (host.equals(normRoot) || host.startsWith(normRoot + "/")))
+                || host.equals("/sdcard") || host.startsWith("/sdcard/")
+                || host.equals("/storage/self/primary") || host.startsWith("/storage/self/primary/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static class BindEntry {
+        public final String host;
+        public final String guest;
+
+        public BindEntry(String host, String guest) {
+            this.host = host;
+            this.guest = guest;
+        }
+    }
+
+    public static List<BindEntry> parseBindEntries(String raw) {
+        List<BindEntry> out = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) return out;
+        for (String line : raw.split("\\r?\\n")) {
+            String s = line.trim();
+            if (s.isEmpty() || s.startsWith("#")) continue;
+            int c = s.indexOf(':');
+            if (c <= 0 || c >= s.length() - 1) continue;
+            String host = s.substring(0, c).trim();
+            String guest = s.substring(c + 1).trim();
+            if (host.isEmpty() || !guest.startsWith("/")) continue;
+            out.add(new BindEntry(host, guest));
+        }
+        return out;
+    }
+
+    public static String formatBindEntries(List<? extends BindEntry> entries) {
+        if (entries == null || entries.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (BindEntry e : entries) {
+            if (e == null || e.host == null || e.guest == null) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(e.host).append(':').append(e.guest);
+        }
+        return sb.toString();
+    }
+
+    public static class BindValidationError {
+        public final boolean hostField;
+        public final String message;
+
+        public BindValidationError(boolean hostField, String message) {
+            this.hostField = hostField;
+            this.message = message;
+        }
+    }
+
+    public static BindValidationError validateBindPairDetailed(String hostRaw, String guestRaw) {
+        String host = hostRaw != null ? hostRaw.trim() : "";
+        String guest = guestRaw != null ? guestRaw.trim() : "";
+        if (host.isEmpty()) return new BindValidationError(true, I18n.t(S.desktop_bind_err_host_empty));
+        if (!host.startsWith("/")) return new BindValidationError(true, I18n.t(S.desktop_bind_err_host_abs));
+        if (host.indexOf(':') >= 0 || host.indexOf('\n') >= 0 || host.indexOf('\r') >= 0 || host.indexOf('\0') >= 0) {
+            return new BindValidationError(true, I18n.t(S.desktop_bind_err_host_chars));
+        }
+        if (guest.isEmpty()) return new BindValidationError(false, I18n.t(S.desktop_bind_err_guest_empty));
+        if (!guest.startsWith("/")) return new BindValidationError(false, I18n.t(S.desktop_bind_err_guest_abs));
+        if ("/".equals(stripTrailingSlash(guest))) return new BindValidationError(false, I18n.t(S.desktop_bind_err_guest_root));
+        if (guest.indexOf(':') >= 0 || guest.indexOf('\n') >= 0 || guest.indexOf('\r') >= 0 || guest.indexOf('\0') >= 0) {
+            return new BindValidationError(false, I18n.t(S.desktop_bind_err_guest_chars));
+        }
+        return null;
+    }
+
+    static String validateBindPair(String hostRaw, String guestRaw) {
+        BindValidationError err = validateBindPairDetailed(hostRaw, guestRaw);
+        return err != null ? err.message : null;
+    }
+
+    public static boolean containsBind(List<? extends BindEntry> entries, String host, String guest) {
+        if (entries == null || host == null || guest == null) return false;
+        String nh = stripTrailingSlash(host.trim());
+        String ng = stripTrailingSlash(guest.trim());
+        for (BindEntry e : entries) {
+            if (e != null && stripTrailingSlash(e.host).equals(nh) && stripTrailingSlash(e.guest).equals(ng)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Normalizes an HTTP proxy spec (host:port or http(s)://host:port). Returns "" if empty, null if invalid. */
+    public static String normalizeProxySpec(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '"' || c == '\'' || c == '#') return null;
+        }
+        String scheme = "";
+        String rest = s;
+        int sep = s.indexOf("://");
+        if (sep >= 0) {
+            scheme = s.substring(0, sep + 3).toLowerCase(Locale.US);
+            if (!"http://".equals(scheme) && !"https://".equals(scheme)) return null;
+            rest = s.substring(sep + 3);
+        }
+        while (rest.endsWith("/")) rest = rest.substring(0, rest.length() - 1);
+        if (rest.isEmpty() || rest.indexOf('/') >= 0 || rest.indexOf('?') >= 0) return null;
+        int colon = rest.lastIndexOf(':');
+        if (colon <= 0 || colon >= rest.length() - 1) return null;
+        String host = rest.substring(0, colon);
+        String portStr = rest.substring(colon + 1);
+        if (host.isEmpty()) return null;
+        if (host.startsWith("[")) {
+            if (!host.endsWith("]") || host.length() <= 2) return null;
+        } else if (host.indexOf(':') >= 0) {
+            return null;
+        }
+        int port;
+        try {
+            port = Integer.parseInt(portStr);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (port < 1 || port > 65535) return null;
+        return scheme + host + ":" + port;
+    }
+
+    /** Validates a guest VK_DRIVER_FILES path (or colon-separated paths). Returns "" if empty, null if invalid. */
+    public static String normalizeVkIcdSpec(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return null;
+        }
+        String[] parts = s.split(":", -1);
+        for (String part : parts) {
+            if (part.isEmpty() || !part.startsWith("/") || "/".equals(part) || part.endsWith("/")) return null;
+        }
+        return s;
+    }
+
+    /**
+     * Returns true when a managed config file should be written: either missing ({@code existing == null})
+     * or previously written by Oronix (contains {@code marker}) with different content.
+     */
+    public static boolean shouldWriteManagedFile(String existing, String desired, String marker) {
+        if (desired == null) return false;
+        if (existing == null) return true;
+        return marker != null && !marker.isEmpty() && existing.contains(marker) && !desired.equals(existing);
+    }
+
+    /** Appends Oronix Nix and /etc/xdg entries to XDG_CONFIG_DIRS without clobbering or duplicating existing paths. */
+    public static String buildXdgConfigDirsProfile(String runtimeState) {
+        String rt = (runtimeState != null && !runtimeState.isEmpty()) ? runtimeState : "/root/.local/state/oronix/runtime";
+        return "for _oronix_cd in /root/.nix-profile/etc/xdg " + shQuote(rt + "/etc/xdg")
+            + " /nix/var/nix/profiles/default/etc/xdg /etc/xdg; do\n"
+            + "  case \":${XDG_CONFIG_DIRS:-}:\" in\n"
+            + "    *:\"$_oronix_cd\":*) ;;\n"
+            + "    *) export XDG_CONFIG_DIRS=\"${XDG_CONFIG_DIRS:+$XDG_CONFIG_DIRS:}$_oronix_cd\" ;;\n"
+            + "  esac\n"
+            + "done\n"
+            + "unset _oronix_cd\n";
+    }
+
+    private static String stripTrailingSlash(String path) {
+        if (path == null) return "";
+        int end = path.length();
+        while (end > 1 && path.charAt(end - 1) == '/') end--;
+        return path.substring(0, end);
+    }
+
+    private static void pushParts(Deque<String> q, String path, boolean front) {
+        String[] parts = path.split("/");
+        if (front) {
+            for (int i = parts.length - 1; i >= 0; i--) {
+                if (!parts[i].isEmpty()) q.addFirst(parts[i]);
+            }
+        } else {
+            for (String p : parts) {
+                if (!p.isEmpty()) q.addLast(p);
+            }
+        }
+    }
+
+    private static String joinParts(Deque<String> parts) {
+        if (parts.isEmpty()) return "/";
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) sb.append('/').append(p);
+        return sb.toString();
+    }
+}

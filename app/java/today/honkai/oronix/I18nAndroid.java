@@ -5,12 +5,15 @@ import android.content.res.AssetManager;
 import android.content.res.Configuration;
 import android.os.LocaleList;
 import java.util.Locale;
+import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.distro.AppCatalog;
+import today.honkai.oronix.portal.PortalBridge;
 
 /** Android lifecycle bridge for {@link I18n}. */
-final class I18nAndroid {
+public final class I18nAndroid {
     private I18nAndroid() {}
 
-    static void init(Context ctx) {
+    public static void init(Context ctx) {
         Context app = ctx.getApplicationContext();
         AssetManager am = app.getAssets();
         String saved = PrefsStore.getAppLang(app);
@@ -18,7 +21,7 @@ final class I18nAndroid {
         I18n.init(name -> am.open("i18n/" + name), saved, sys);
     }
 
-    static boolean setAppLang(Context ctx, String tag) {
+    public static boolean setAppLang(Context ctx, String tag) {
         Context app = ctx.getApplicationContext();
         String norm = I18n.normalizeConfiguredTag(tag);
         PrefsStore.setAppLang(app, norm);
@@ -28,7 +31,7 @@ final class I18nAndroid {
         return changed;
     }
 
-    static void onSystemConfigChanged(Context ctx, Configuration newConfig) {
+    public static void onSystemConfigChanged(Context ctx, Configuration newConfig) {
         Context app = ctx.getApplicationContext();
         if (I18n.onSystemLocaleChanged(systemLocale(newConfig))) {
             onEffectiveLanguageChanged(app);
@@ -42,7 +45,7 @@ final class I18nAndroid {
         PortalBridge.refreshNotificationChannel(app);
     }
 
-    static Locale systemLocale(Configuration cfg) {
+    public static Locale systemLocale(Configuration cfg) {
         if (cfg != null) {
             LocaleList list = cfg.getLocales();
             if (list != null && !list.isEmpty()) return list.get(0);

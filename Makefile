@@ -189,6 +189,7 @@ test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO)
 	done
 
 test-java:
+	./tools/check-arch.sh
 	@if [ "$(SKIP_JAVA_TESTS)" = "1" ]; then \
 		echo "Skipping Java tests (SKIP_JAVA_TESTS=1)"; \
 	else \
@@ -209,69 +210,82 @@ test-java:
 		"$$JAVAC_BIN" --release 11 -Xlint:deprecation -d build/test-classes \
 			build/gen/today/honkai/oronix/S.java \
 			app/java/today/honkai/oronix/I18n.java \
-			app/java/today/honkai/oronix/DesktopEntryLogic.java app/java/today/honkai/oronix/GuestConfigLogic.java \
-			app/java/today/honkai/oronix/ViewportLayoutLogic.java app/java/today/honkai/oronix/WindowTaskMatcher.java \
-			app/java/today/honkai/oronix/ImePolicyLogic.java app/java/today/honkai/oronix/X11WireCodec.java \
-			app/java/today/honkai/oronix/DbusCodec.java \
-			app/java/today/honkai/oronix/DocumentsLogic.java \
-			app/java/today/honkai/oronix/DndLogic.java app/java/today/honkai/oronix/XdndClientSession.java \
-			app/java/today/honkai/oronix/HudLogic.java \
-			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/GithubMirrorPolicy.java app/java/today/honkai/oronix/TurnipLogic.java \
-			app/java/today/honkai/oronix/NixStoreLogic.java \
-			app/java/today/honkai/oronix/ReliabilityLogic.java \
-			app/java/today/honkai/oronix/BuiltinTemplates.java app/java/today/honkai/oronix/TemplateLogic.java \
-			app/java/today/honkai/oronix/WaylandInputLogic.java \
-			app/java/today/honkai/oronix/ModifierRailLogic.java \
-			app/java/today/honkai/oronix/TrackpadLogic.java \
-			app/java/today/honkai/oronix/ClipboardLogic.java \
-			app/java/today/honkai/oronix/ExternalDisplayLogic.java \
-			app/java/today/honkai/oronix/GraphicsTabletLogic.java \
-			app/java/today/honkai/oronix/AudioOutputLogic.java \
-			app/java/today/honkai/oronix/GamepadLogic.java \
-			app/test/I18nTest.java \
-			app/test/DesktopEntryLogicTest.java app/test/GuestConfigLogicTest.java \
-			app/test/ViewportLayoutLogicTest.java app/test/WindowTaskMatcherTest.java \
-			app/test/ImePolicyLogicTest.java app/test/X11WireCodecTest.java \
-			app/test/DbusCodecTest.java \
-			app/test/DocumentsLogicTest.java \
-			app/test/DndLogicTest.java \
-			app/test/HudLogicTest.java \
-			app/test/MirrorLogicTest.java app/test/GithubMirrorPolicyTest.java app/test/TurnipLogicTest.java app/test/NixStoreLogicTest.java \
-			app/test/ReliabilityLogicTest.java \
-			app/test/TemplateLogicTest.java \
-			app/test/WaylandInputLogicTest.java \
-			app/test/ModifierRailLogicTest.java \
-			app/test/TrackpadLogicTest.java \
-			app/test/ClipboardLogicTest.java \
-			app/test/ExternalDisplayLogicTest.java \
-			app/test/GraphicsTabletLogicTest.java \
-			app/test/AudioOutputLogicTest.java \
-			app/test/GamepadLogicTest.java && \
+			app/java/today/honkai/oronix/core/GithubMirrorPolicy.java \
+			app/java/today/honkai/oronix/core/GuestConfigLogic.java \
+			app/java/today/honkai/oronix/core/MirrorLogic.java \
+			app/java/today/honkai/oronix/distro/DesktopEntryLogic.java \
+			app/java/today/honkai/oronix/store/NixStoreLogic.java \
+			app/java/today/honkai/oronix/template/BuiltinTemplates.java \
+			app/java/today/honkai/oronix/template/TemplateLogic.java \
+			app/java/today/honkai/oronix/gpu/TurnipLogic.java \
+			app/java/today/honkai/oronix/platform/ReliabilityLogic.java \
+			app/java/today/honkai/oronix/portal/DbusCodec.java \
+			app/java/today/honkai/oronix/portal/DocumentsLogic.java \
+			app/java/today/honkai/oronix/x11/ClipboardLogic.java \
+			app/java/today/honkai/oronix/x11/DndLogic.java \
+			app/java/today/honkai/oronix/x11/X11WireCodec.java \
+			app/java/today/honkai/oronix/x11/XdndClientSession.java \
+			app/java/today/honkai/oronix/input/GamepadLogic.java \
+			app/java/today/honkai/oronix/input/GraphicsTabletLogic.java \
+			app/java/today/honkai/oronix/input/ImePolicyLogic.java \
+			app/java/today/honkai/oronix/input/ModifierRailLogic.java \
+			app/java/today/honkai/oronix/input/TrackpadLogic.java \
+			app/java/today/honkai/oronix/input/WaylandInputLogic.java \
+			app/java/today/honkai/oronix/display/AudioOutputLogic.java \
+			app/java/today/honkai/oronix/display/ExternalDisplayLogic.java \
+			app/java/today/honkai/oronix/display/HudLogic.java \
+			app/java/today/honkai/oronix/display/ViewportLayoutLogic.java \
+			app/java/today/honkai/oronix/display/WindowTaskMatcher.java \
+			app/test/today/honkai/oronix/I18nTest.java \
+			app/test/today/honkai/oronix/core/GithubMirrorPolicyTest.java \
+			app/test/today/honkai/oronix/core/GuestConfigLogicTest.java \
+			app/test/today/honkai/oronix/core/MirrorLogicTest.java \
+			app/test/today/honkai/oronix/distro/DesktopEntryLogicTest.java \
+			app/test/today/honkai/oronix/store/NixStoreLogicTest.java \
+			app/test/today/honkai/oronix/template/TemplateLogicTest.java \
+			app/test/today/honkai/oronix/gpu/TurnipLogicTest.java \
+			app/test/today/honkai/oronix/platform/ReliabilityLogicTest.java \
+			app/test/today/honkai/oronix/portal/DbusCodecTest.java \
+			app/test/today/honkai/oronix/portal/DocumentsLogicTest.java \
+			app/test/today/honkai/oronix/x11/ClipboardLogicTest.java \
+			app/test/today/honkai/oronix/x11/DndLogicTest.java \
+			app/test/today/honkai/oronix/x11/X11WireCodecTest.java \
+			app/test/today/honkai/oronix/input/GamepadLogicTest.java \
+			app/test/today/honkai/oronix/input/GraphicsTabletLogicTest.java \
+			app/test/today/honkai/oronix/input/ImePolicyLogicTest.java \
+			app/test/today/honkai/oronix/input/ModifierRailLogicTest.java \
+			app/test/today/honkai/oronix/input/TrackpadLogicTest.java \
+			app/test/today/honkai/oronix/input/WaylandInputLogicTest.java \
+			app/test/today/honkai/oronix/display/AudioOutputLogicTest.java \
+			app/test/today/honkai/oronix/display/ExternalDisplayLogicTest.java \
+			app/test/today/honkai/oronix/display/HudLogicTest.java \
+			app/test/today/honkai/oronix/display/ViewportLayoutLogicTest.java \
+			app/test/today/honkai/oronix/display/WindowTaskMatcherTest.java && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.I18nTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DesktopEntryLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.GuestConfigLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ViewportLayoutLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.WindowTaskMatcherTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ImePolicyLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.X11WireCodecTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DocumentsLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.HudLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.GithubMirrorPolicyTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.TurnipLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ReliabilityLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.TemplateLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.WaylandInputLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ModifierRailLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.TrackpadLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ClipboardLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ExternalDisplayLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.GraphicsTabletLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.AudioOutputLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.GamepadLogicTest; \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GithubMirrorPolicyTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GuestConfigLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.MirrorLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.distro.DesktopEntryLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.store.NixStoreLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.template.TemplateLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.gpu.TurnipLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.platform.ReliabilityLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.portal.DbusCodecTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.portal.DocumentsLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.x11.ClipboardLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.x11.DndLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.x11.X11WireCodecTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.GamepadLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.GraphicsTabletLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.ImePolicyLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.ModifierRailLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.TrackpadLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.WaylandInputLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.AudioOutputLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ExternalDisplayLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.HudLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ViewportLayoutLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.WindowTaskMatcherTest; \
 	fi
 
 test:
@@ -311,10 +325,10 @@ apk: android-bins
 		--manifest app/AndroidManifest.xml -A app/assets -A build/i18n-assets --java build/gen build/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/classes \
-		app/java/today/honkai/oronix/*.java build/gen/today/honkai/oronix/R.java build/gen/today/honkai/oronix/S.java
+		$$(find app/java -name '*.java' | sort) build/gen/today/honkai/oronix/R.java build/gen/today/honkai/oronix/S.java
 	@rm -f build/classes/today/honkai/oronix/S.class
 	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 29 \
-		--lib "$(ANDROID_JAR)" --output build/dex build/classes/today/honkai/oronix/*.class
+		--lib "$(ANDROID_JAR)" --output build/dex $$(find build/classes -name '*.class' | sort)
 	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)
 	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)
 	"$(BUILD_TOOLS)/zipalign" -f -p 4 build/base.apk build/aligned.apk

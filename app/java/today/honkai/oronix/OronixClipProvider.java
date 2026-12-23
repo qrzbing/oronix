@@ -18,13 +18,14 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import today.honkai.oronix.x11.ClipboardLogic;
 
 /**
  * Read-only ContentProvider serving guest-to-Android clipboard image files from <cacheDir>/clip.
  * Enforces strict filename validation, canonical containment, non-symlink lstat, and O_NOFOLLOW.
  */
 public final class OronixClipProvider extends ContentProvider {
-    static final String AUTHORITY = "today.honkai.oronix.clipboard";
+    public static final String AUTHORITY = "today.honkai.oronix.clipboard";
 
     private static final String[] DEFAULT_PROJECTION = {
         OpenableColumns.DISPLAY_NAME,
@@ -32,7 +33,7 @@ public final class OronixClipProvider extends ContentProvider {
         MediaStore.MediaColumns.MIME_TYPE,
     };
 
-    static Uri buildUri(String fileName) {
+    public static Uri buildUri(String fileName) {
         return new Uri.Builder()
             .scheme("content")
             .authority(AUTHORITY)
@@ -41,7 +42,7 @@ public final class OronixClipProvider extends ContentProvider {
             .build();
     }
 
-    static File clipDir(Context ctx) {
+    public static File clipDir(Context ctx) {
         File dir = new File(ctx.getCacheDir(), "clip");
         if (!dir.exists()) {
             dir.mkdirs();

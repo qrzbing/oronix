@@ -20,6 +20,19 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.GuestPathResolver;
+import today.honkai.oronix.display.WindowTaskMatcher;
+import today.honkai.oronix.distro.AppCatalog;
+import today.honkai.oronix.distro.DesktopEntryLogic;
+import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.platform.ReliabilityMonitor;
+import today.honkai.oronix.platform.ReliabilityUi;
+import today.honkai.oronix.platform.TerminalActivity;
+import today.honkai.oronix.ui.LogActivity;
+import today.honkai.oronix.ui.SettingsSectionActivity;
+import today.honkai.oronix.ui.UiKit;
 
 /**
  * Exported entry point for pinned desktop shortcuts and in-app launches.
@@ -27,9 +40,9 @@ import java.io.File;
  * Accepts only instanceId + appKey identifiers (never arbitrary shell commands).
  */
 public final class ShortcutLaunchActivity extends Activity {
-    static final String ACTION_LAUNCH = "today.honkai.oronix.LAUNCH_APP";
-    static final String EXTRA_INSTANCE_ID = "instance_id";
-    static final String EXTRA_APP_KEY = "app_key";
+    public static final String ACTION_LAUNCH = "today.honkai.oronix.LAUNCH_APP";
+    public static final String EXTRA_INSTANCE_ID = "instance_id";
+    public static final String EXTRA_APP_KEY = "app_key";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private int launchToken;

@@ -1,0 +1,516 @@
+package today.honkai.oronix.ui;
+
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import today.honkai.oronix.I18n;
+import today.honkai.oronix.R;
+import today.honkai.oronix.S;
+import today.honkai.oronix.core.GuestConfigLogic;
+import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceProvisioner;
+import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.gpu.GpuDeviceProbe;
+import today.honkai.oronix.gpu.TurnipStore;
+import today.honkai.oronix.store.NixStoreRepo;
+import today.honkai.oronix.template.BuiltinTemplates;
+import today.honkai.oronix.template.TemplateApplyHelper;
+import today.honkai.oronix.template.TemplateLogic;
+import today.honkai.oronix.template.TemplateStore;
+import today.honkai.oronix.template.TemplatesActivity;
+
+/** Dedicated sub-page wizard for creating a new Nix instance. */
+public final class CreateInstanceActivity extends OronixActivity {
+    static final String EXTRA_PRESET_ID = "preset_id";
+    static final String EXTRA_TEMPLATE_ID = "template_id";
+
+    private static final String STATE_NAME = "inst_name";
+    private static final String STATE_USE_ROOT = "use_root";
+    private static final String STATE_USERNAME = "username";
+    private static final String STATE_SHARED_SSH = "shared_ssh";
+    private static final String STATE_TEMPLATE_ID = "template_id";
+    private static final String STATE_USER_EDITED_NAME = "user_edited_name";
+    private static final String STATE_LAST_SUGGESTED_NAME = "last_suggested_name";
+    private static final String STATE_USER_EDITED_USER_MODE = "user_edited_user_mode";
+    private static final String STATE_USER_APPLIED_FROM_TPL = "user_applied_from_tpl";
+
+    public static Intent intentWithPreset(Context ctx, String presetId) {
+        Intent i = new Intent(ctx, CreateInstanceActivity.class);
+        if (presetId != null && !presetId.trim().isEmpty()) {
+            i.putExtra(EXTRA_PRESET_ID, presetId.trim());
+        }
+        return i;
+    }
+
+    private LinearLayout turnipGuideHost;
+    private UiKit.InputField nameField;
+    private LinearLayout userModeCard;
+    private LinearLayout usernameBox;
+    private UiKit.InputField usernameField;
+    private LinearLayout extraSectionsHost;
+    private LinearLayout templateCard;
+    private LinearLayout createBtn;
+
+    private boolean useRoot;
+    private boolean sharedSsh;
+    private boolean userEditedName;
+    private boolean programmaticNameSync;
+    private String lastSuggestedName = "";
+    private boolean userEditedUserMode;
+    private boolean programmaticUserSync;
+    private boolean userAppliedFromTemplate;
+    private String selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
+    private List<TemplateLogic.TemplateSpec> templates = Collections.emptyList();
+    private String recommendedTurnip = "";
+    private boolean gpuProbeStarted;
+    private boolean creating;
+
+    @Override
+    protected boolean canAutoRecreate() {
+        return !creating && !hasActiveProgress();
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (!InstanceProvisioner.isSupportedAbi()) {
+            Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, InstanceProvisioner.deviceAbi()), Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+
+        String initName = "";
+        String initUsername = GuestConfigLogic.DEFAULT_USERNAME;
+        if (savedInstanceState != null) {
+            initName = savedInstanceState.getString(STATE_NAME, "");
+            useRoot = savedInstanceState.getBoolean(STATE_USE_ROOT, false);
+            initUsername = savedInstanceState.getString(STATE_USERNAME, GuestConfigLogic.DEFAULT_USERNAME);
+            sharedSsh = savedInstanceState.getBoolean(STATE_SHARED_SSH, false);
+            selectedTemplateId = savedInstanceState.getString(STATE_TEMPLATE_ID, TemplateLogic.BUILTIN_ID_MINIMAL);
+            userEditedName = savedInstanceState.getBoolean(STATE_USER_EDITED_NAME, false);
+            lastSuggestedName = savedInstanceState.getString(STATE_LAST_SUGGESTED_NAME, "");
+            userEditedUserMode = savedInstanceState.getBoolean(STATE_USER_EDITED_USER_MODE, false);
+            userAppliedFromTemplate = savedInstanceState.getBoolean(STATE_USER_APPLIED_FROM_TPL, false);
+        } else {
+            Intent intent = getIntent();
+            String extraTpl = intent != null ? intent.getStringExtra(EXTRA_PRESET_ID) : null;
+            if (extraTpl == null || extraTpl.trim().isEmpty()) {
+                extraTpl = intent != null ? intent.getStringExtra(EXTRA_TEMPLATE_ID) : null;
+            }
+            if (extraTpl != null && !extraTpl.trim().isEmpty()) {
+                selectedTemplateId = extraTpl.trim();
+            }
+        }
+
+        initSubPage(I18n.t(S.create_title), I18n.t(S.create_subtitle), false);
+
+        /* Conditional Turnip guide host (refreshed in onResume without disturbing form state) */
+        turnipGuideHost = new LinearLayout(this);
+        turnipGuideHost.setOrientation(LinearLayout.VERTICAL);
+
+        final String startName = initName;
+        FormBuilder.into(this, p, page.col)
+            .addView(turnipGuideHost, 0)
+            .header(I18n.t(S.create_sec_basic))
+            .surfaceCard(0, infoCard -> {
+                nameField = UiKit.inputField(this, p, I18n.t(S.create_name_label), I18n.t(S.create_name_hint), startName, false);
+                nameField.onTextChanged(s -> {
+                    if (programmaticNameSync) return;
+                    String cur = s.trim();
+                    if (cur.isEmpty()) {
+                        userEditedName = false;
+                        lastSuggestedName = "";
+                    } else {
+                        userEditedName = true;
+                    }
+                });
+                infoCard.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 0));
+
+                TextView nameHint = UiKit.text(this, I18n.t(S.create_name_note), 12f, p.textTertiary, UiKit.SANS);
+                nameHint.setPadding(dp(2), dp(8), dp(2), 0);
+                infoCard.addView(nameHint);
+            })
+            .header(I18n.t(S.create_sec_user));
+
+        /* User Mode Card */
+        userModeCard = UiKit.groupedCard(this, p);
+        usernameBox = new LinearLayout(this);
+        usernameBox.setOrientation(LinearLayout.VERTICAL);
+        usernameBox.addView(UiKit.hairline(this, p, 18));
+        LinearLayout usernamePad = new LinearLayout(this);
+        usernamePad.setOrientation(LinearLayout.VERTICAL);
+        usernamePad.setPadding(dp(16), dp(14), dp(16), dp(16));
+        usernameField = UiKit.inputField(this, p, I18n.t(S.create_username_label), GuestConfigLogic.DEFAULT_USERNAME, initUsername, false);
+        usernameField.setMonospace();
+        usernameField.onTextChanged(s -> {
+            if (!programmaticUserSync) userEditedUserMode = true;
+            validateUsernameInline(false);
+        });
+        usernamePad.addView(usernameField.root, UiKit.lpMatchWrap(this, 0, 0));
+        TextView userHint = UiKit.text(this, I18n.t(S.create_username_note), 11.5f, p.textTertiary, UiKit.SANS);
+        userHint.setPadding(dp(2), dp(6), dp(2), 0);
+        usernamePad.addView(userHint);
+        usernameBox.addView(usernamePad, UiKit.lpMatchWrap(this, 0, 0));
+
+        renderUserModeOptions();
+        page.col.addView(userModeCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        extraSectionsHost = new LinearLayout(this);
+        extraSectionsHost.setOrientation(LinearLayout.VERTICAL);
+        buildTemplateSection();
+        if (savedInstanceState == null) {
+            TemplateLogic.TemplateSpec initialSpec = findLoadedTemplate(selectedTemplateId);
+            if (initialSpec != null && !TemplateLogic.BUILTIN_ID_MINIMAL.equals(initialSpec.id)) {
+                applyTemplateNameSuggestion(initialSpec);
+                applyTemplateUserSuggestion(initialSpec, false);
+            }
+        }
+        FormBuilder.into(this, p, extraSectionsHost)
+            .section(I18n.t(S.create_sec_ssh), card -> card
+                .toggle(I18n.t(S.ssh_shared_title), I18n.t(S.ssh_shared_sub), sharedSsh, on -> sharedSsh = on));
+        page.col.addView(extraSectionsHost, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* Sticky bottom CTA bar */
+        createBtn = UiKit.tonalButton(this, I18n.t(S.main_create_instance), R.drawable.ic_add,
+            p.accent, p.dark ? 0xFF0E1013 : Color.WHITE, p.accentPressed);
+        createBtn.setMinimumHeight(dp(46));
+        createBtn.setOnClickListener(v -> submitCreate());
+        page.bottomBar.addView(createBtn, UiKit.lpMatchWrap(this, 0, 0));
+        page.setBottomBarVisible(true);
+
+        syncRecommendedTurnip(true);
+        refreshTurnipGuide();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (nameField != null) out.putString(STATE_NAME, nameField.getText());
+        out.putBoolean(STATE_USE_ROOT, useRoot);
+        if (usernameField != null) out.putString(STATE_USERNAME, usernameField.getText());
+        out.putBoolean(STATE_SHARED_SSH, sharedSsh);
+        out.putString(STATE_TEMPLATE_ID, selectedTemplateId);
+        out.putBoolean(STATE_USER_EDITED_NAME, userEditedName);
+        out.putString(STATE_LAST_SUGGESTED_NAME, lastSuggestedName);
+        out.putBoolean(STATE_USER_EDITED_USER_MODE, userEditedUserMode);
+        out.putBoolean(STATE_USER_APPLIED_FROM_TPL, userAppliedFromTemplate);
+    }
+
+    @Override
+    protected void onOronixResume() {
+        syncRecommendedTurnip(false);
+        refreshTurnipGuide();
+        refreshTemplatesSection();
+    }
+
+    private void renderUserModeOptions() {
+        /* Detach usernameBox before rebuilding option rows so EditText text/focus stays intact. */
+        if (usernameBox.getParent() == userModeCard) userModeCard.removeView(usernameBox);
+        userModeCard.removeAllViews();
+
+        new FormBuilder.CardBuilder(this, p, userModeCard)
+            .option(I18n.t(S.create_user_normal), I18n.t(S.create_user_normal_sub), !useRoot, () -> {
+                userEditedUserMode = true;
+                if (useRoot) {
+                    useRoot = false;
+                    renderUserModeOptions();
+                }
+            })
+            .option("root (fake-root)", I18n.t(S.create_user_root_sub), useRoot, () -> {
+                userEditedUserMode = true;
+                if (!useRoot) {
+                    useRoot = true;
+                    usernameField.setError(null);
+                    renderUserModeOptions();
+                }
+            });
+
+        usernameBox.setVisibility(useRoot ? View.GONE : View.VISIBLE);
+        userModeCard.addView(usernameBox, UiKit.lpMatchWrap(this, 0, 0));
+    }
+
+    private boolean validateUsernameInline(boolean requireNonEmpty) {
+        if (useRoot) {
+            usernameField.setError(null);
+            return true;
+        }
+        String raw = usernameField.getTrimmed();
+        if (raw.isEmpty()) {
+            if (requireNonEmpty) {
+                usernameField.setError(I18n.t(S.create_err_username_empty));
+                return false;
+            }
+            usernameField.setError(null);
+            return true;
+        }
+        if (GuestConfigLogic.sanitizeUsername(raw).isEmpty()) {
+            usernameField.setError(I18n.t(S.create_err_username_invalid));
+            return false;
+        }
+        usernameField.setError(null);
+        return true;
+    }
+
+    private boolean isArm64() {
+        return "arm64-v8a".equals(InstanceProvisioner.deviceAbi());
+    }
+
+    private void syncRecommendedTurnip(boolean allowAsyncProbe) {
+        if (!isArm64()) { recommendedTurnip = ""; return; }
+        recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(this, GpuDeviceProbe.cachedGpuRenderer());
+        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
+            || TurnipStore.hostTurnipFile(this).isFile()) {
+            return;
+        }
+        gpuProbeStarted = true;
+        Context app = getApplicationContext();
+        AsyncActionRunner.runAsync(this, () -> {
+            String gpu = GpuDeviceProbe.probeGpuRenderer();
+            return GpuDeviceProbe.recommendForCurrentDevice(app, gpu);
+        }, rec -> {
+            if (!rec.equals(recommendedTurnip)) {
+                recommendedTurnip = rec;
+                refreshTurnipGuide();
+            }
+        }, null);
+    }
+
+    private void refreshTurnipGuide() {
+        turnipGuideHost.removeAllViews();
+        if (!isArm64() || recommendedTurnip.isEmpty() || TurnipStore.hostTurnipFile(this).isFile()) {
+            return;
+        }
+        turnipGuideHost.addView(GuideBanners.turnipGuideCard(this, p, recommendedTurnip, false, null),
+            UiKit.lpMatchWrap(this, 6, 0));
+    }
+
+    private void buildTemplateSection() {
+        LinearLayout hdrRow = new LinearLayout(this);
+        hdrRow.setOrientation(LinearLayout.HORIZONTAL);
+        hdrRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.setMargins(dp(4), dp(18), dp(2), dp(8));
+
+        TextView hdr = UiKit.text(this, I18n.t(S.main_set_templates), 13f, p.textSecondary, UiKit.SANS_MED);
+        hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView manageBtn = UiKit.text(this, I18n.t(S.create_tpl_manage), 12.5f, p.accentText, UiKit.SANS_MED);
+        manageBtn.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 8f));
+        manageBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        manageBtn.setClickable(true);
+        manageBtn.setFocusable(true);
+        manageBtn.setOnClickListener(v -> startActivity(new Intent(this, TemplatesActivity.class)));
+        hdrRow.addView(manageBtn);
+
+        extraSectionsHost.addView(hdrRow, hlp);
+        templateCard = UiKit.groupedCard(this, p);
+        extraSectionsHost.addView(templateCard, UiKit.lpMatchWrap(this, 0, 0));
+        refreshTemplatesSection();
+    }
+
+    private void refreshTemplatesSection() {
+        if (templateCard == null) return;
+        templates = TemplateStore.listAll(this);
+        boolean found = false;
+        for (TemplateLogic.TemplateSpec s : templates) {
+            if (s.id.equals(selectedTemplateId)) { found = true; break; }
+        }
+        if (!found) selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
+
+        templateCard.removeAllViews();
+        FormBuilder.CardBuilder card = new FormBuilder.CardBuilder(this, p, templateCard);
+        for (TemplateLogic.TemplateSpec spec : templates) {
+            card.custom(buildTemplateOptionRow(spec, spec.id.equals(selectedTemplateId)));
+        }
+    }
+
+    private TemplateLogic.TemplateSpec findLoadedTemplate(String id) {
+        if (id == null || id.isEmpty()) return null;
+        for (TemplateLogic.TemplateSpec s : templates) {
+            if (id.equals(s.id)) return s;
+        }
+        return null;
+    }
+
+    private View buildTemplateOptionRow(TemplateLogic.TemplateSpec spec, boolean selected) {
+        String sub = TemplateLogic.formatPackageSummary(spec)
+            + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
+        Runnable onPick = () -> {
+            if (!spec.id.equals(selectedTemplateId)) {
+                selectedTemplateId = spec.id;
+                applyTemplateNameSuggestion(spec);
+                applyTemplateUserSuggestion(spec, true);
+                refreshTemplatesSection();
+            }
+        };
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(56));
+        row.setPadding(dp(18), dp(12), dp(16), dp(12));
+        row.setBackground(selected
+            ? UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 0)
+            : UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 0));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(v -> onPick.run());
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleTv = UiKit.text(this, spec.name, 15.5f, p.textPrimary, UiKit.SANS_MED);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.setMarginEnd(dp(8));
+        titleRow.addView(titleTv, titleLp);
+        String currentSys = NixStoreRepo.currentSystem();
+        boolean arm64Only = spec.systems.size() == 1 && "aarch64-linux".equals(spec.systems.get(0));
+        if (!spec.supportsSystem(currentSys)) {
+            titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_unsupported_arch),
+                p.dangerSoft, p.danger, 0, 20, 10.5f, 999f));
+        } else if (arm64Only) {
+            titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_arm64_only),
+                p.surfaceMuted, p.textSecondary, 0, 20, 10.5f, 999f));
+        } else {
+            titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_official),
+                selected ? p.accentPressed : p.accentSoft, p.accentText, 0, 20, 10.5f, 999f));
+        }
+        texts.addView(titleRow, UiKit.lpMatchWrap(this, 0, 0));
+
+        TextView subTv = UiKit.text(this, sub, 12.5f, p.textSecondary, UiKit.SANS);
+        subTv.setPadding(0, dp(3), 0, 0);
+        texts.addView(subTv);
+
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginEnd(dp(12));
+        row.addView(texts, tlp);
+
+        if (selected) row.addView(UiKit.checkmark(this, p));
+        return row;
+    }
+
+    private void applyTemplateNameSuggestion(TemplateLogic.TemplateSpec spec) {
+        if (nameField == null || spec == null) return;
+        String cur = nameField.getTrimmed();
+        boolean canReplace = !userEditedName || cur.isEmpty()
+            || (!lastSuggestedName.isEmpty() && cur.equals(lastSuggestedName));
+        if (!canReplace) return;
+        String base = spec.suggestedName != null ? spec.suggestedName.trim() : "";
+        String next = base.isEmpty() ? "" : deduplicateSuggestedName(base);
+        if (next.equals(nameField.getText())) {
+            lastSuggestedName = next;
+            return;
+        }
+        programmaticNameSync = true;
+        try {
+            nameField.setText(next);
+            lastSuggestedName = next;
+            userEditedName = false;
+        } finally {
+            programmaticNameSync = false;
+        }
+    }
+
+    private String deduplicateSuggestedName(String base) {
+        List<Instance> existing = InstanceStore.list(this);
+        List<String> names = new ArrayList<>(existing.size());
+        for (Instance inst : existing) {
+            if (inst != null && inst.name != null) names.add(inst.name);
+        }
+        return BuiltinTemplates.deduplicateInstanceName(base, names);
+    }
+
+    private void applyTemplateUserSuggestion(TemplateLogic.TemplateSpec spec, boolean showToast) {
+        if (userEditedUserMode || spec == null) return;
+        boolean hasSuggestion = spec.fakeRoot != null || (spec.username != null && !spec.username.isEmpty());
+        if (!hasSuggestion) {
+            if (!userAppliedFromTemplate) return;
+            programmaticUserSync = true;
+            try {
+                useRoot = false;
+                usernameField.setText(GuestConfigLogic.DEFAULT_USERNAME);
+                usernameField.setError(null);
+                userAppliedFromTemplate = false;
+                renderUserModeOptions();
+            } finally {
+                programmaticUserSync = false;
+            }
+            return;
+        }
+        programmaticUserSync = true;
+        try {
+            if (Boolean.TRUE.equals(spec.fakeRoot)) {
+                useRoot = true;
+                usernameField.setError(null);
+                userAppliedFromTemplate = true;
+                renderUserModeOptions();
+                if (showToast) Toast.makeText(this, I18n.t(S.create_tpl_suggest_root), Toast.LENGTH_SHORT).show();
+            } else if (spec.username != null && !spec.username.isEmpty()) {
+                useRoot = false;
+                usernameField.setText(spec.username);
+                userAppliedFromTemplate = true;
+                renderUserModeOptions();
+                if (showToast) Toast.makeText(this, I18n.t(S.create_tpl_suggest_user, spec.username), Toast.LENGTH_SHORT).show();
+            }
+        } finally {
+            programmaticUserSync = false;
+        }
+    }
+
+    private void submitCreate() {
+        if (creating) return;
+        if (!validateUsernameInline(true)) {
+            usernameField.edit.requestFocus();
+            return;
+        }
+        String name = nameField.getTrimmed();
+        String user = useRoot ? "" : GuestConfigLogic.sanitizeUsername(usernameField.getTrimmed());
+        boolean mountSharedSsh = sharedSsh;
+        TemplateLogic.TemplateSpec chosenTemplate = TemplateStore.find(getApplicationContext(), selectedTemplateId);
+
+        creating = true;
+        createBtn.setEnabled(false);
+        createBtn.setAlpha(0.6f);
+
+        Context app = getApplicationContext();
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.create_progress_title),
+            I18n.t(S.common_preparing), false, I18n.t(S.create_failed_title),
+            (cancel, progress) -> InstanceProvisioner.createInstance(app, name, user, mountSharedSsh, progress),
+            created -> {
+                creating = false;
+                Runnable openDetail = () -> {
+                    if (!isAlive()) return;
+                    Intent detail = new Intent(this, InstanceDetailActivity.class);
+                    detail.putExtra(InstanceDetailActivity.EXTRA_INSTANCE_ID, created.id);
+                    startActivity(detail);
+                    finish();
+                };
+                if (chosenTemplate != null && chosenTemplate.hasAnythingToApply()) {
+                    TemplateApplyHelper.apply(this, p, created, chosenTemplate, true, openDetail);
+                } else {
+                    openDetail.run();
+                }
+            },
+            null,
+            e -> {
+                creating = false;
+                createBtn.setEnabled(true);
+                createBtn.setAlpha(1f);
+                AsyncActionRunner.showError(this, p, I18n.t(S.create_failed_title), e);
+            });
+    }
+}

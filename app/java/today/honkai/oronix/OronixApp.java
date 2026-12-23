@@ -2,6 +2,8 @@ package today.honkai.oronix;
 
 import android.app.Application;
 import android.content.res.Configuration;
+import today.honkai.oronix.distro.SharedNixStore;
+import today.honkai.oronix.platform.ReliabilityMonitor;
 
 public final class OronixApp extends Application {
     @Override

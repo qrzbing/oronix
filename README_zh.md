@@ -68,12 +68,13 @@ LinuxService（foregroundServiceType="specialUse"）
 | :--- | :--- |
 | [janux/](janux/) | 零 Android/JDK 依赖的独立 freestanding `static-pie` 运行时（[README](janux/README.md)）：单翻译单元入口 `janux.c`、头文件 `include/jx_*.h`（含 `jx_vinput_proto.h`）、模块化子系统 `src/jx_*.c`、共享 `janux.mk` 与独立 `Makefile` |
 | [app/jni/](app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[wayland/](app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[gpu/](app/jni/gpu/)（Turnip/ASurfaceControl 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片与 `hwstub.c`）、[audio/](app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[pty/](app/jni/pty/)（`ptybridge.c`）与 [gamepad/](app/jni/gamepad/)（`gp_proto.h`、`gpbridge.c`） |
-| [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层（纯 Java 11，无 AndroidX/Compose）：实例管理、Nix 商店与源管理、镜像与 Turnip 管理、模块化 Wayland/X11/Portal/音频/终端服务 |
+| [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | 模块化 Android 应用层（纯 Java 11，无 AndroidX/Compose）：根包 Manifest/JNI/i18n 锚点（`OronixApp`、`MainActivity`、`LinuxService`、`WaylandServer`、`PulseServer`、`PtyBridge`、`GamepadServer`、`I18n` 等）与 11 个业务子包（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`ui/`） |
 | [app/i18n/](app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 10 个模块文件，及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
+| [tools/check-arch.sh](tools/check-arch.sh) | 零依赖静态架构边界门禁脚本：校验子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界以及零 AndroidX/旧控件约束 |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wlgpu_sc`、`pabridge_latency`、`ptybridge`）与纯 Java 单元测试（`I18n`、`AudioOutputLogic`、`ClipboardLogic`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`DocumentsLogic`、`ExternalDisplayLogic`、`GraphicsTabletLogic`、`HudLogic`、`MirrorLogic`、`ModifierRailLogic`、`TrackpadLogic`、`TurnipLogic`、`NixStoreLogic`、`ReliabilityLogic`、`TemplateLogic`、`WaylandInputLogic`） |
+| [app/test/](app/test/) | 13 套宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wlgpu_sc`、`pabridge_latency`、`ptybridge`、`gpbridge`）与位于 [app/test/today/honkai/oronix/](app/test/today/honkai/oronix/) 下与业务子包一一对应的 25 套纯 JVM Java 单元测试 |
 | [janux/test/](janux/test/) | 模块化双架构（`x86_64` / `aarch64`）`janux` C 回归测试与微基准套件（`janux/test/run.sh`） |
 | [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `janux`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 
