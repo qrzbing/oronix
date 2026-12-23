@@ -4,6 +4,54 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## v0.4.4 (2026-12-23)
+
+### 中文
+
+#### Bug 修复
+- **关键回归修复（`libzinkkopper.so` 导致 Guest 进程 `SIGSEGV` / `code=139`）**：修复 `v0.4.3` 将 `minSdk` 升至 29 后，Android NDK 29 Clang 自动向 `ld.lld` 注入 `--use-android-relr-tags --pack-dyn-relocs=relr`、将 `.init_array` 写入 Android 私有标签 `DT_ANDROID_RELR`（`0x6fffe000`）的问题——该标签不被 Linux 客体 glibc / musl 动态链接器识别，导致所有预加载 `/run/user/0/libzinkkopper.so` 的客体进程在进入 `main()` 前立即空基址跳转触发 `SIGSEGV`（`code=139`）。现为 `libzinkkopper.so` 追加 `-Wl,--pack-dyn-relocs=none -fno-sanitize=shadow-call-stack -mbranch-protection=none` 恢复标准 `R_AARCH64_RELATIVE` 重定位，并在 `Makefile` 与 CI 中新增 `readelf -d/-S` 防回归门禁拦截任何 Android 私有重定位与 `RELR` 段
+
+#### 优化改进
+- **独立运行时正式更名为 `janux` 并完成全栈模块化**：
+  - 将 freestanding `static-pie` 进程内 Linux 运行时由 `lkernel` 更名为 **`janux`**（`lkernel/` → `janux/`、`liblkernel.so` → `libjanux.so`、`include/jx_*.h`、`src/jx_*.c`、`JANUX_ENABLE_*`），重构为零 Android / 零 JDK 依赖的 Unity Build 独立子引擎（16 个拓扑分层模块、独立 `Makefile` / `janux.mk` 编译特性门控与 `janux/README.md`）
+  - 以模块化 7 套件 C 回归测试与微基准（`janux/test/run.sh`：覆盖 `fs`、`proc`、`sig`、`sysv`、`execmod`、`android`、`vinput`）替换旧版单文件 `test.sh`，并在 ARM64 CI 中加入 `gcc` / `clang` 与多组合特性门控 `-Werror` 构建矩阵
+- **原生 JNI 与多语言资源模块化**：
+  - 将 `app/jni/` 重组为 `wayland/`、`gpu/`、`audio/`、`pty/`、`gamepad/` 5 个子系统（`wlbridge` 拆为 16 个 C 模块，`wlgpu` 拆为 3 模块，`pabridge` 拆为 5 模块），统一 Wayland 宿主测试脚手架与 `.o`/`.d` 增量构建缓存，新增 `wlgpu_sc_test` 与 `ptybridge_test`（共 **13 套宿主 C 单测**）
+  - 将 `app/i18n/` 单文件翻译拆分为按语种与业务域组织的 `<tag>/_meta.json` + 10 个模块 JSON 文件，升级 `I18nCompiler.java` 校验跨文件重键与格式占位符，并确保跨子包 `public final class S` 编译期内联后在 `classes.dex` 仍保持 **0 字节**
+- **Android Java 层全量架构重构、微型 UI DSL 与子包边界锁死**：
+  - 抽离 8 个跨屏共享输入/显示引擎（`StylusSessionController`、`CapturedMouseController`、`TrackpadSessionAdapter`、`TouchEmulationController`、`TrackpadGestureController`、`ModifierBarTouchBinder`、`OplusPencilReceiver`、`HudPoller`），解体 `TouchpadControllerActivity`（4,196 → 883 行）、`WaylandPointerController`、`ExternalStylusController`、`WaylandImeController`、`ExternalDisplayController`（以单一 5 态 `enum State` 取代 4 布尔值）与 `WaylandWindowRegistry`（统一 7 字段 4 级继承优先级的 `WindowDisplayOverrides` 与异步 `WindowIconResolver`）
+  - 解体 `Distro`、`DesktopLogic`、`LinuxService`（将独立 CLI PTY 收回 `TerminalSessionManager` 彻底消除对 `TerminalActivity` 的反向依赖）、`PortalBridge`（与 `DndBridge` 共享 `SafPathResolver`）及 `DndLogic`/`X11ImeBridge`（共享纯 JVM `X11WireCodec` 与 `XdndClientSession`），并移除全部临时转发壳（净删 1,200+ 行），纯 JVM 单测扩充至 **25 套**
+  - 搭建纯 Java 11 零 AndroidX 微型 UI DSL 底座（`OronixActivity`、`FormBuilder`、`SelectionDialog`、`AsyncActionRunner`、`GuideBanners`、`WindowSizePickerView`），将 `SettingsSectionActivity`（2,291 → 193 行）拆为 5 个独立设置控制器，并将全应用标准页面与弹窗（含 `StoreActivity` 拆出带 `ViewHolder` 的 `StoreListAdapter` 与 `StorePackageDialog`，完整保留 NixStore 回滚/探针能力）全部迁移，**清零全仓 62 处遗留 `AlertDialog` 与 `Spinner`**
+  - 将全部 150 个 Java 类划入根包（12 个 Manifest / JNI / i18n 锚点，保障老版本覆盖安装图标、桌面快捷方式与 SAF 零损耗）与 **11 个业务子包**（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`ui/`），收紧 **47 个内部协作类为包私有**，并新增零依赖静态架构门禁 `tools/check-arch.sh` 接入 `make test-java` 与 CI，强制锁死 `core/` 边界、`store/`（NixStore）独立隔离、28 个纯 JVM 类零 `android.*` 与零 AndroidX 约束
+
+#### 破坏性变更
+- **仅影响源码构建与翻译贡献者（Android APK 覆盖升级 100% 兼容无损）**：
+  - 独立运行时目录、构建目标与编译开关由 `lkernel` 更名为 `janux`（`lkernel/` → `janux/`、`liblkernel.so` → `libjanux.so`、`make lkernel` / `test-lkernel` / `bench-lkernel` / `LKERNEL_ENABLE_*` → `make janux` / `test-janux` / `bench-janux` / `JANUX_ENABLE_*`）
+  - `app/i18n/` 移除旧版单文件 `<tag>.json` 支持，翻译贡献需采用 `<tag>/_meta.json` + `<tag>/<module>.json` 模块化目录结构
+
+### English
+
+#### Fixed
+- **Critical regression fix (`libzinkkopper.so` causing `SIGSEGV` / `code=139` in Linux guests)**: fixed a `v0.4.3` binary regression introduced when raising `minSdk` to 29—Android NDK 29 Clang automatically passed `--use-android-relr-tags --pack-dyn-relocs=relr` to `ld.lld`, emitting `DT_ANDROID_RELR` (`0x6fffe000`) for `.init_array`. Because Linux guest glibc/musl dynamic linkers ignore Android-private RELR tags, every guest process with `LD_PRELOAD=/run/user/0/libzinkkopper.so` jumped to an un-rebased offset before `main()` and crashed with `SIGSEGV` (`code=139`). Added `-Wl,--pack-dyn-relocs=none -fno-sanitize=shadow-call-stack -mbranch-protection=none` to restore standard `R_AARCH64_RELATIVE` relocations and added `readelf -d/-S` build/CI gates rejecting any `ANDROID_REL`/`RELR` tags or sections
+
+#### Improved
+- **Renamed freestanding runtime `lkernel` → `janux` with full standalone modularization**:
+  - Renamed `lkernel` to **`janux`** across the codebase (`lkernel/` → `janux/`, `liblkernel.so` → `libjanux.so`, `include/jx_*.h`, `src/jx_*.c`, `JANUX_ENABLE_*`) and reorganized it into a self-contained, zero-Android/zero-JDK Unity Build engine (16 topologically layered C modules, standalone `Makefile` / `janux.mk` feature gates, and `janux/README.md`)
+  - Replaced the monolithic `test.sh` with a modular 7-suite C regression runner and microbenchmark (`janux/test/run.sh`: `fs`, `proc`, `sig`, `sysv`, `execmod`, `android`, `vinput`) and added a native ARM64 CI build matrix covering `gcc`/`clang` and feature-gate `-Werror` builds
+- **Modularized native JNI subsystems and i18n assets**:
+  - Reorganized `app/jni/` into 5 subsystems (`wayland/`, `gpu/`, `audio/`, `pty/`, `gamepad/`, decomposing `wlbridge` into 16 modules, `wlgpu` into 3, and `pabridge` into 5), unified the host Wayland test harness with cached `.o`/`.d` compilation, and added `wlgpu_sc_test` and `ptybridge_test` (**13 host C test suites**)
+  - Split `app/i18n/` into per-language modular directories (`<tag>/_meta.json` + 10 domain JSON files) with cross-file duplicate key checks in `I18nCompiler.java`, while keeping `public final class S` compile-time inlined at **0 bytes** in `classes.dex` across all subpackages
+- **Full Android Java modularization, zero-AndroidX Micro UI DSL, and enforced package boundaries**:
+  - Extracted 8 shared cross-screen input/display engines (`StylusSessionController`, `CapturedMouseController`, `TrackpadSessionAdapter`, `TouchEmulationController`, `TrackpadGestureController`, `ModifierBarTouchBinder`, `OplusPencilReceiver`, `HudPoller`) and decomposed `TouchpadControllerActivity` (4,196 → 883 lines), `WaylandPointerController`, `ExternalStylusController`, `WaylandImeController`, `ExternalDisplayController` (single 5-state `enum State` replacing 4 booleans), and `WaylandWindowRegistry` (unified 7-field `WindowDisplayOverrides` inheritance and async `WindowIconResolver`)
+  - Decomposed `Distro`, `DesktopLogic`, `LinuxService` (moving standalone CLI PTY management into `TerminalSessionManager` to eliminate the reverse dependency on `TerminalActivity`), `PortalBridge` (sharing `SafPathResolver` with `DndBridge`), and `DndLogic`/`X11ImeBridge` (sharing pure-JVM `X11WireCodec` and `XdndClientSession`), then removed all temporary compatibility facades (−1,200+ net lines) and expanded pure-JVM unit tests to **25 suites**
+  - Built a pure Java 11, zero-AndroidX Micro UI DSL (`OronixActivity`, `FormBuilder`, `SelectionDialog`, `AsyncActionRunner`, `GuideBanners`, `WindowSizePickerView`), split `SettingsSectionActivity` (2,291 → 193 lines) into 5 focused section controllers, and migrated all standard pages and dialogs (including `StoreActivity` with `ViewHolder`-backed `StoreListAdapter` and `StorePackageDialog`, preserving all NixStore rollback/probe capabilities), **eliminating all 62 legacy `AlertDialog` and `Spinner` usages**
+  - Organized all 150 Java classes into root Manifest/JNI/i18n anchors (12 classes kept in `today.honkai.oronix` for lossless in-place upgrades of icons, shortcuts, and SAF mounts) plus **11 domain subpackages** (`core/`, `distro/`, `store/`, `template/`, `gpu/`, `platform/`, `portal/`, `x11/`, `input/`, `display/`, `ui/`), tightened **47 internal collaborators to package-private**, and added a zero-dependency static architecture boundary gate (`tools/check-arch.sh`, wired into `make test-java` & CI) enforcing `core/` boundaries, `store/` (NixStore) isolation, 28 pure-JVM zero-Android classes, and zero AndroidX/legacy widgets
+
+#### Breaking Changes
+- **Source builders & translation contributors only (in-place Android APK upgrades from `v0.4.3` remain 100% compatible)**:
+  - Renamed the standalone runtime directory, Make targets, and feature flags from `lkernel` to `janux` (`lkernel/` → `janux/`, `liblkernel.so` → `libjanux.so`, `make lkernel` / `test-lkernel` / `bench-lkernel` / `LKERNEL_ENABLE_*` → `make janux` / `test-janux` / `bench-janux` / `JANUX_ENABLE_*`)
+  - Dropped legacy single-file `app/i18n/<tag>.json` translations in favor of modular `<tag>/_meta.json` + `<tag>/<module>.json` directories
+
 ## v0.4.3 (2026-12-23)
 
 ### 中文
