@@ -87,20 +87,22 @@ LinuxService（foregroundServiceType="specialUse"）
 
 ### `janux` vs `proot` vs `native chroot`
 
-测试设备：**OPD2413**（`SM8750P` / Android 16 / Linux `6.6.118` / `aarch64` / SELinux Enforcing），通过 `adb shell` 单次未锁频运行。四组共享同一份 `archarm` rootfs，对比 Termux `proot 5.1.107.105`：
+测试设备：**OPD2413**（`SM8750P` / Android 16 / Linux `6.6.118` / `aarch64` / SELinux Enforcing），通过 `adb shell` **锁频实测**（`policy6` 设为 `performance` 并锁定 `3.072 GHz`，`taskset 80` 严格绑定单颗超大核 `CPU 7`，每轮前后校验 `cpuinfo_cur_freq` 恒为 `3072000 kHz` 零降频；热页缓存后 3 轮交错运行取中位数）。四组共享同一份 Oronix Nix glibc rootfs（`gcc 16.2.0`、`git 2.56.1`、`python 3.14.10`、`coreutils 9.12`），对比 `libjanux.so`（`v0.4.5`）与 Termux `proot 5.1.107.105`：
 
 | 测试项 | `native chroot` | **`janux`** | `proot` (seccomp) | `proot` (no-seccomp) | `janux` vs `proot(seccomp)` | `janux` vs 原生 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `getpid` × 200k | 36.4 ms | **38.0 ms** | 45.8 ms | 35,798.7 ms | **1.2×** | 1.04× |
-| `pipe` r/w × 100k | 51.5 ms | **42.4 ms** | 52.9 ms | 37,236.7 ms | **1.2×** | 0.82×\* |
-| `access` × 20k | 13.0 ms | **112.3 ms** | 3,092.2 ms | 4,738.7 ms | **27.5×** | 8.6× |
-| `open+close` × 10k | 16.0 ms | **73.9 ms** | 1,610.1 ms | 4,587.1 ms | **21.8×** | 4.6× |
-| `/bin/true` 启动 × 200 | 410.6 ms | **613.7 ms** | 1,139.2 ms | 3,090.4 ms | **1.86×** | 1.49× |
-| `git status`（500 文件）× 20 | 212.9 ms | **304.5 ms** | 3,850.1 ms | 3,477.8 ms | **12.6×** | 1.43× |
-| `gcc -O2` × 5 | 4,450.5 ms | **4,536.2 ms** | 6,318.0 ms | 8,663.0 ms | **1.39×** | **1.02×** |
-| `python3` 启动导入 × 10 | 406.8 ms | **371.1 ms** | 1,471.7 ms | 3,555.7 ms | **3.97×** | 0.91×\* |
+| `getpid` × 200k | 19.8 ms | **22.2 ms** | 22.1 ms | 4,148.5 ms | 1.00× *(vs no-sc **187×**)* | **1.12×** |
+| `pipe` r/w × 100k | 46.7 ms | **49.1 ms** | 49.0 ms | 4,275.3 ms | 1.00× *(vs no-sc **87×**)* | **1.05×** |
+| `access` × 20k (`/etc/os-release`) | 9.9 ms | **32.4 ms** | 323.2 ms | 537.4 ms | **10.0×** | **3.28×** |
+| `open+close` × 10k (`/etc/os-release`) | 13.9 ms | **25.6 ms** | 163.4 ms | 445.3 ms | **6.38×** | **1.84×** |
+| `access` 深路径（depth=6）× 20k | 13.9 ms | **38.1 ms** | 449.8 ms | 673.9 ms | **11.8×** | **2.74×** |
+| `/nix/store` 路径命中（depth=6）× 20k | 16.0 ms | **43.9 ms** | 734.3 ms | 950.7 ms | **16.7×** | **2.75×** |
+| `true` 启动 × 200 (glibc) | 96.3 ms | **151.2 ms** | 256.1 ms | 514.1 ms | **1.69×** | **1.57×** |
+| `git status`（500 文件）× 20 | 30.8 ms | **69.5 ms** | 399.8 ms | 494.1 ms | **5.75×** | **2.26×** |
+| `gcc -O2` × 5 | 4,936.3 ms | **4,973.3 ms** | 5,435.3 ms | 5,702.9 ms | **1.09×** | **1.01×** |
+| `python3` 启动导入 × 10 | 238.1 ms | **252.9 ms** | 428.8 ms | 563.4 ms | **1.70×** | **1.06×** |
 
-\* 略快于 `native chroot` 为单次未锁频场景下的移动 SoC 调频与页缓存波动。
+\* 单核锁频可消除调频抖动，同时让 `proot` 的 tracer/tracee 同核共享 L1/L2 缓存（即 `proot` 的理论最佳下界）。在常规多核调度下（即便在同锁 `3.072 GHz` 的双超大核 `taskset c0` 上），跨核 `ptrace` 核间中断会让 `proot` 系统调用延迟翻倍，`janux` 领先 `proot(seccomp)` 进一步扩大至 `access` **21×**、`/nix/store` 命中 **30×**、`git status` **12.6×**。
 
 ### GPU 硬件加速（Adreno 830 / Turnip + Zink）
 

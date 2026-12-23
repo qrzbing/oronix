@@ -87,20 +87,22 @@ LinuxService (foregroundServiceType="specialUse")
 
 ### `janux` vs `proot` vs `native chroot`
 
-Measured on an **OPD2413** (`SM8750P` / Android 16 / Linux `6.6.118` / `aarch64` / SELinux Enforcing) in a single unlocked-frequency `adb shell` run. All four setups used the same `archarm` rootfs, compared against Termux `proot 5.1.107.105`:
+Measured on an **OPD2413** (`SM8750P` / Android 16 / Linux `6.6.118` / `aarch64` / SELinux Enforcing) via `adb shell`, **frequency-locked** (`policy6` set to `performance` at `3.072 GHz`, pinned to a single prime core `CPU 7` via `taskset 80` with `cpuinfo_cur_freq` verified at `3072000 kHz` before and after every run, 3 interleaved warm-cache rounds, median reported). All four setups share the same Oronix Nix glibc rootfs (`gcc 16.2.0`, `git 2.56.1`, `python 3.14.10`, `coreutils 9.12`), comparing `libjanux.so` (`v0.4.5`) against Termux `proot 5.1.107.105`:
 
 | Benchmark | `native chroot` | **`janux`** | `proot` (seccomp) | `proot` (no-seccomp) | `janux` vs `proot(seccomp)` | `janux` vs native |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `getpid` × 200k | 36.4 ms | **38.0 ms** | 45.8 ms | 35,798.7 ms | **1.2×** | 1.04× |
-| `pipe` r/w × 100k | 51.5 ms | **42.4 ms** | 52.9 ms | 37,236.7 ms | **1.2×** | 0.82×\* |
-| `access` × 20k | 13.0 ms | **112.3 ms** | 3,092.2 ms | 4,738.7 ms | **27.5×** | 8.6× |
-| `open+close` × 10k | 16.0 ms | **73.9 ms** | 1,610.1 ms | 4,587.1 ms | **21.8×** | 4.6× |
-| `/bin/true` spawn × 200 | 410.6 ms | **613.7 ms** | 1,139.2 ms | 3,090.4 ms | **1.86×** | 1.49× |
-| `git status` (500 files) × 20 | 212.9 ms | **304.5 ms** | 3,850.1 ms | 3,477.8 ms | **12.6×** | 1.43× |
-| `gcc -O2` × 5 | 4,450.5 ms | **4,536.2 ms** | 6,318.0 ms | 8,663.0 ms | **1.39×** | **1.02×** |
-| `python3` startup + import × 10 | 406.8 ms | **371.1 ms** | 1,471.7 ms | 3,555.7 ms | **3.97×** | 0.91×\* |
+| `getpid` × 200k | 19.8 ms | **22.2 ms** | 22.1 ms | 4,148.5 ms | 1.00× *(vs no-sc **187×**)* | **1.12×** |
+| `pipe` r/w × 100k | 46.7 ms | **49.1 ms** | 49.0 ms | 4,275.3 ms | 1.00× *(vs no-sc **87×**)* | **1.05×** |
+| `access` × 20k (`/etc/os-release`) | 9.9 ms | **32.4 ms** | 323.2 ms | 537.4 ms | **10.0×** | **3.28×** |
+| `open+close` × 10k (`/etc/os-release`) | 13.9 ms | **25.6 ms** | 163.4 ms | 445.3 ms | **6.38×** | **1.84×** |
+| `access` deep (depth=6) × 20k | 13.9 ms | **38.1 ms** | 449.8 ms | 673.9 ms | **11.8×** | **2.74×** |
+| `/nix/store` hit (depth=6) × 20k | 16.0 ms | **43.9 ms** | 734.3 ms | 950.7 ms | **16.7×** | **2.75×** |
+| `true` spawn × 200 (glibc) | 96.3 ms | **151.2 ms** | 256.1 ms | 514.1 ms | **1.69×** | **1.57×** |
+| `git status` (500 files) × 20 | 30.8 ms | **69.5 ms** | 399.8 ms | 494.1 ms | **5.75×** | **2.26×** |
+| `gcc -O2` × 5 | 4,936.3 ms | **4,973.3 ms** | 5,435.3 ms | 5,702.9 ms | **1.09×** | **1.01×** |
+| `python3` startup + import × 10 | 238.1 ms | **252.9 ms** | 428.8 ms | 563.4 ms | **1.70×** | **1.06×** |
 
-\* Slightly faster than `native chroot` is due to single-run mobile SoC frequency scaling and page cache variance.
+\* Pinning to a single locked core eliminates DVFS jitter and gives `proot` optimal tracer/tracee L1/L2 cache locality (best-case lower bound for `proot`). Under normal multi-core scheduling (even on two prime cores locked at the same `3.072 GHz`, `taskset c0`), cross-core `ptrace` IPIs roughly double `proot`'s syscall latency (`janux` leads `proot(seccomp)` by **21×** on `access`, **30×** on `/nix/store` hit, and **12.6×** on `git status`).
 
 ### GPU Acceleration (Adreno 830 / Turnip + Zink)
 
