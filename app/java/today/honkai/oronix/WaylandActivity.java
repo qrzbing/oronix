@@ -78,8 +78,6 @@ public final class WaylandActivity extends Activity
     FrameLayout root;
     WaylandView sv;
     View dropOverlay;
-    private FallbackCursorView fallbackCursorOverlay;
-    private final float[] fallbackCursorXY = new float[2];
     int winId = -1;
     private boolean detachedForProjection = false;
     private boolean dragActive = false;
@@ -166,11 +164,8 @@ public final class WaylandActivity extends Activity
         sv.setOnGenericMotionListener((v, ev) -> input.handleGenericMotion(0, ev));
         sv.setOnCapturedPointerListener((v, ev) -> input.handleCapturedPointer(ev));
         sv.setOnDragListener((v, ev) -> handleDrag(ev));
-        sv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
-            popups.onHostLayoutChanged(l, t, r, b, ol, ot, or2, ob);
-            viewport.onSurfaceLayoutChanged(l, t, r, b, ol, ot, or2, ob);
-            if (fallbackCursorOverlay != null) updateFallbackCursorOverlay();
-        });
+        sv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) ->
+            viewport.onSurfaceLayoutChanged(l, t, r, b, ol, ot, or2, ob));
         root.addView(sv, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -248,7 +243,6 @@ public final class WaylandActivity extends Activity
         input.onPause();
         syncGamepadFocus(false);
         if (winId > 0) WaylandServer.setFocus(winId, false);
-        popups.onPause();
         ime.onPause();
         hud.onPause();
         viewport.onPause();
@@ -334,35 +328,6 @@ public final class WaylandActivity extends Activity
         hud.syncSettings();
     }
 
-    void updateFallbackCursorOverlay() {
-        if (WaylandServer.hasSurfaceControl()) {
-            if (fallbackCursorOverlay != null && fallbackCursorOverlay.getVisibility() != View.GONE) {
-                fallbackCursorOverlay.setVisibility(View.GONE);
-            }
-            return;
-        }
-        if (winId <= 0 || root == null || sv == null || isFinishing() || isDestroyed()) {
-            if (fallbackCursorOverlay != null && fallbackCursorOverlay.getVisibility() != View.GONE) {
-                fallbackCursorOverlay.setVisibility(View.GONE);
-            }
-            return;
-        }
-        boolean visible = WaylandServer.getSoftCursorPos(winId, fallbackCursorXY);
-        if (!visible || fallbackCursorXY[0] < 0f || fallbackCursorXY[1] < 0f) {
-            if (fallbackCursorOverlay != null && fallbackCursorOverlay.getVisibility() != View.GONE) {
-                fallbackCursorOverlay.setVisibility(View.GONE);
-            }
-            return;
-        }
-        if (fallbackCursorOverlay == null) {
-            fallbackCursorOverlay = new FallbackCursorView(this, sv);
-            int idx = dropOverlay != null ? root.indexOfChild(dropOverlay) + 1 : root.getChildCount();
-            root.addView(fallbackCursorOverlay, idx, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        }
-        fallbackCursorOverlay.update(fallbackCursorXY[0], fallbackCursorXY[1]);
-    }
-
     void onClientSizeChanged(int w, int h) {
         viewport.onClientSizeChanged(w, h);
     }
@@ -412,11 +377,7 @@ public final class WaylandActivity extends Activity
         setTitle(title);
         Bitmap icon = winId > 0 ? WaylandServer.getWindowIcon(winId) : null;
         if (icon != null) {
-            if (Build.VERSION.SDK_INT >= 28) {
-                setTaskDescription(new ActivityManager.TaskDescription(title, icon, Color.BLACK));
-            } else {
-                setTaskDescription(new ActivityManager.TaskDescription(title, icon));
-            }
+            setTaskDescription(new ActivityManager.TaskDescription(title, icon, Color.BLACK));
         } else {
             setTaskDescription(new ActivityManager.TaskDescription(title));
         }
@@ -456,8 +417,6 @@ public final class WaylandActivity extends Activity
     @Override public void onHostClientSizeChanged(int id, int w, int h) { if (id == winId) onClientSizeChanged(w, h); }
     @Override public void onHostRequestVsync(int id) { if (id == winId) scheduleVsync(); }
     @Override public void onHostPopupOpen(int id, int popupId, int x, int y, int w, int h) { if (id == winId) openPopup(popupId, x, y, w, h); }
-    @Override public void onHostPopupUpdate(int id, int popupId, int x, int y, int w, int h) { if (id == winId) updatePopup(popupId, x, y, w, h); }
-    @Override public void onHostPopupRaise(int id, int popupId) { if (id == winId) raisePopup(popupId); }
     @Override public void onHostPopupClose(int id, int popupId) { if (id == winId) closePopup(popupId); }
     @Override public void onHostImeState(int id, int state, int hint, int purpose, boolean suppressAuto) { if (id == winId) onImeState(state, hint, purpose, suppressAuto); }
     @Override public void onHostImeSurrounding(int id, byte[] utf8, int cursorByte, int anchorByte, int cause) { if (id == winId) onImeSurrounding(utf8, cursorByte, anchorByte, cause); }
@@ -587,14 +546,6 @@ public final class WaylandActivity extends Activity
 
     void openPopup(int popupId, int x, int y, int w, int h) {
         popups.openPopup(popupId, x, y, w, h);
-    }
-
-    void updatePopup(int popupId, int x, int y, int w, int h) {
-        popups.updatePopup(popupId, x, y, w, h);
-    }
-
-    void raisePopup(int popupId) {
-        popups.raisePopup(popupId);
     }
 
     void closePopup(int popupId) {

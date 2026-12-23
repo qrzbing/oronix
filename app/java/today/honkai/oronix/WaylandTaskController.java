@@ -10,7 +10,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
@@ -349,7 +348,6 @@ final class WaylandTaskController {
         return bringEntryToFront(fg, e);
     }
 
-    @SuppressWarnings("deprecation")
     private static boolean bringEntryToFront(Activity fg, WaylandWindowRegistry.WindowEntry e) {
         if (fg == null || fg.isFinishing() || fg.isDestroyed() || e == null) return false;
         e.lastActiveSeq = ++activeSeq;
@@ -362,7 +360,7 @@ final class WaylandTaskController {
                 if (am != null && tid > 0) {
                     for (ActivityManager.AppTask task : am.getAppTasks()) {
                         ActivityManager.RecentTaskInfo info = task.getTaskInfo();
-                        int id = info != null ? (Build.VERSION.SDK_INT >= 29 ? info.taskId : info.id) : -1;
+                        int id = info != null ? info.taskId : -1;
                         if (id == tid) {
                             WaylandClipboardBridge.syncClipboardFromAndroid(fg);
                             task.moveToFront();
@@ -469,7 +467,7 @@ final class WaylandTaskController {
     static void refreshNotificationChannel(Context ctx) {
         try {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null && Build.VERSION.SDK_INT >= 26) {
+            if (nm != null) {
                 nm.createNotificationChannel(new NotificationChannel(
                     BAL_CHANNEL_ID, I18n.t(S.wl_notif_channel), NotificationManager.IMPORTANCE_HIGH));
             }
@@ -480,10 +478,8 @@ final class WaylandTaskController {
         try {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                nm.createNotificationChannel(new NotificationChannel(
-                    BAL_CHANNEL_ID, I18n.t(S.wl_notif_channel), NotificationManager.IMPORTANCE_HIGH));
-            }
+            nm.createNotificationChannel(new NotificationChannel(
+                BAL_CHANNEL_ID, I18n.t(S.wl_notif_channel), NotificationManager.IMPORTANCE_HIGH));
             Intent intent = buildWindowIntent(ctx, e.winId);
             PendingIntent pi = PendingIntent.getActivity(
                 ctx, e.winId, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

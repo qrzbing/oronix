@@ -13,7 +13,6 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.system.Os;
@@ -935,13 +934,11 @@ final class AppCatalog {
                 webView.setWebViewClient(new WebViewClient() {
                     @Override public void onPageFinished(WebView view, String url) {
                         if (done[0]) return;
-                        if (Build.VERSION.SDK_INT >= 23) {
-                            view.postVisualStateCallback(1L, new WebView.VisualStateCallback() {
-                                @Override public void onComplete(long reqId) {
-                                    MAIN.postDelayed(capture, 40);
-                                }
-                            });
-                        }
+                        view.postVisualStateCallback(1L, new WebView.VisualStateCallback() {
+                            @Override public void onComplete(long reqId) {
+                                MAIN.postDelayed(capture, 40);
+                            }
+                        });
                         MAIN.postDelayed(capture, 260);
                     }
                 });

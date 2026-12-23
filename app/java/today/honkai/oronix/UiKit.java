@@ -176,7 +176,7 @@ final class UiKit {
     }
 
     static String detectCutoutHint(Activity act) {
-        if (act == null || Build.VERSION.SDK_INT < 28 || act.getWindow() == null) return "";
+        if (act == null || act.getWindow() == null) return "";
         WindowInsets wi = act.getWindow().getDecorView().getRootWindowInsets();
         android.view.DisplayCutout dc = wi != null ? wi.getDisplayCutout() : null;
         if (dc == null) return "";

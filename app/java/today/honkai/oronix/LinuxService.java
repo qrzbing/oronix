@@ -761,8 +761,7 @@ public final class LinuxService extends Service {
     }
 
     private static void startFg(Context ctx, Intent i) {
-        if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
-        else ctx.startService(i);
+        ctx.startForegroundService(i);
     }
 
     @Override
@@ -1600,7 +1599,7 @@ public final class LinuxService extends Service {
     static void refreshLocale(Context ctx) {
         try {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null && Build.VERSION.SDK_INT >= 26) {
+            if (nm != null) {
                 nm.createNotificationChannel(new NotificationChannel(
                     CHANNEL_ID, I18n.t(S.svc_notif_channel), NotificationManager.IMPORTANCE_LOW));
             }
@@ -1617,7 +1616,7 @@ public final class LinuxService extends Service {
 
     private void updateForegroundNotif() {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm != null && Build.VERSION.SDK_INT >= 26) {
+        if (nm != null) {
             nm.createNotificationChannel(new NotificationChannel(
                 CHANNEL_ID, I18n.t(S.svc_notif_channel), NotificationManager.IMPORTANCE_LOW));
         }

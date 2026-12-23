@@ -11,7 +11,6 @@ final class HudLogic {
     static final int MODE_NONE = 0;
     static final int MODE_DMABUF = 1;
     static final int MODE_SC_SHM = 2;
-    static final int MODE_CPU_SHM = 3;
 
     static final long FRAME_MASK = 0xFFFFFFL;
     static final int TOP_FRAMES_SHIFT = 0;
@@ -105,7 +104,7 @@ final class HudLogic {
         if (effectiveMode == MODE_DMABUF) {
             return (syncFdCap && !syncPollFallback) ? TONE_GPU_FAST : TONE_GPU_WARN;
         }
-        if (effectiveMode == MODE_SC_SHM || effectiveMode == MODE_CPU_SHM) {
+        if (effectiveMode == MODE_SC_SHM) {
             return TONE_SHM;
         }
         if (gpuAvailable) {
@@ -156,14 +155,8 @@ final class HudLogic {
             }
         } else if (s.effectiveMode == MODE_SC_SHM) {
             sb.append(s.gpuAvailable ? "Turnip · shm" : "wl_shm");
-        } else if (s.effectiveMode == MODE_CPU_SHM) {
-            sb.append(s.gpuAvailable ? "Turnip · shm (cpu)" : "wl_shm (cpu)");
         } else {
-            if (s.gpuAvailable) {
-                sb.append("Turnip");
-            } else {
-                sb.append(s.hasSc ? "wl_shm" : "wl_shm (cpu)");
-            }
+            sb.append(s.gpuAvailable ? "Turnip" : "wl_shm");
         }
         sb.append(" · ");
         if (s.fps < 0) {

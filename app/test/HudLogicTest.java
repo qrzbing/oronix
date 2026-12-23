@@ -24,7 +24,7 @@ public final class HudLogicTest {
             | HudLogic.FLAG_SYNC_POLL_FB
             | HudLogic.FLAG_HAS_SC
             | HudLogic.FLAG_SUB_ACTIVE;
-        long packed = HudLogic.pack(0xABCDEF, 0x123456, HudLogic.MODE_CPU_SHM, HudLogic.MODE_DMABUF, allFlags);
+        long packed = HudLogic.pack(0xABCDEF, 0x123456, HudLogic.MODE_SC_SHM, HudLogic.MODE_DMABUF, allFlags);
         check(packed > 0L, "packed stats must be strictly positive (bit 63 clear)");
         check(HudLogic.isValid(packed), "packed sample is valid");
         check(!HudLogic.isValid(0L), "0L is invalid");
@@ -32,7 +32,7 @@ public final class HudLogicTest {
         check(!HudLogic.isValid(HudLogic.FLAG_GPU_AVAILABLE), "missing FLAG_VALID is invalid");
         checkEq(0xABCDEF, HudLogic.topFrames(packed), "topFrames unpacked");
         checkEq(0x123456, HudLogic.subFrames(packed), "subFrames unpacked");
-        checkEq(HudLogic.MODE_CPU_SHM, HudLogic.topMode(packed), "topMode unpacked");
+        checkEq(HudLogic.MODE_SC_SHM, HudLogic.topMode(packed), "topMode unpacked");
         checkEq(HudLogic.MODE_DMABUF, HudLogic.subMode(packed), "subMode unpacked");
         check(HudLogic.hasFlag(packed, HudLogic.FLAG_GPU_AVAILABLE), "FLAG_GPU_AVAILABLE");
         check(HudLogic.hasFlag(packed, HudLogic.FLAG_UBWC), "FLAG_UBWC");
@@ -196,22 +196,12 @@ public final class HudLogicTest {
         checkEq("wl_shm · 30 FPS", HudLogic.formatBadge(sShm), "wl_shm badge");
         checkEq(HudLogic.TONE_SHM, sShm.tone, "wl_shm tone");
 
-        // 5e. wl_shm (cpu) · 30 FPS (API 26-28 CPU blit, no Turnip, no ASurfaceControl) -> TONE_SHM
-        HudLogic.Tracker tCpu = new HudLogic.Tracker();
-        tCpu.sample(HudLogic.pack(0, 0, HudLogic.MODE_CPU_SHM, HudLogic.MODE_NONE, 0L), 1000L);
-        HudLogic.Sample sCpu = tCpu.sample(HudLogic.pack(15, 0, HudLogic.MODE_CPU_SHM, HudLogic.MODE_NONE, 0L), 1500L);
-        checkEq("wl_shm (cpu) · 30 FPS", HudLogic.formatBadge(sCpu), "wl_shm cpu badge");
-        checkEq(HudLogic.TONE_SHM, sCpu.tone, "wl_shm cpu tone");
-
-        // 5f. Warmup without Turnip (with/without SC)
+        // 5e. Warmup without Turnip (API 29+ ASurfaceControl)
         HudLogic.Tracker tNoGpuWarm = new HudLogic.Tracker();
         HudLogic.Sample sWarmSc = tNoGpuWarm.sample(HudLogic.pack(0, 0, HudLogic.MODE_NONE, HudLogic.MODE_NONE, scShmFlags), 1000L);
         checkEq("wl_shm · -- FPS", HudLogic.formatBadge(sWarmSc), "no-GPU SC warmup badge");
-        HudLogic.Tracker tNoScWarm = new HudLogic.Tracker();
-        HudLogic.Sample sWarmCpu = tNoScWarm.sample(HudLogic.pack(0, 0, HudLogic.MODE_NONE, HudLogic.MODE_NONE, 0L), 1000L);
-        checkEq("wl_shm (cpu) · -- FPS", HudLogic.formatBadge(sWarmCpu), "no-GPU CPU warmup badge");
 
-        // 5g. formatBadge(null) safety
+        // 5f. formatBadge(null) safety
         checkEq("", HudLogic.formatBadge(null), "formatBadge(null) empty");
 
         /* 6. normalizePosition */

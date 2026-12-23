@@ -1130,26 +1130,6 @@ final class WaylandWindowRegistry {
         });
     }
 
-    static void onPopupUpdate(int popupId, int x, int y, int w, int h) {
-        WaylandServer.MAIN.post(() -> {
-            Integer wid = POPUP_WIN.get(popupId);
-            if (wid == null) return;
-            WindowEntry e = WINDOWS.get(wid);
-            WaylandWindowHost host = resolveHost(e);
-            if (host != null) host.onHostPopupUpdate(wid, popupId, x, y, w, h);
-        });
-    }
-
-    static void onPopupRaise(int popupId) {
-        WaylandServer.MAIN.post(() -> {
-            Integer wid = POPUP_WIN.get(popupId);
-            if (wid == null) return;
-            WindowEntry e = WINDOWS.get(wid);
-            WaylandWindowHost host = resolveHost(e);
-            if (host != null) host.onHostPopupRaise(wid, popupId);
-        });
-    }
-
     static void onImeState(int winId, int state, int hint, int purpose, int curLogW, int curLogH) {
         WaylandServer.MAIN.post(() -> {
             WindowEntry e = WINDOWS.get(winId);

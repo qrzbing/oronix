@@ -309,7 +309,6 @@ final class ReliabilityMonitor {
     }
 
     static int readThermalStatus(Context ctx) {
-        if (Build.VERSION.SDK_INT < 29) return ReliabilityLogic.THERMAL_UNKNOWN;
         Context c = ctx != null ? ctx.getApplicationContext() : appContext;
         if (c == null) return ReliabilityLogic.THERMAL_UNKNOWN;
         try {

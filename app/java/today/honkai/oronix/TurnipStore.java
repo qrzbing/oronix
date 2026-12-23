@@ -2,7 +2,6 @@ package today.honkai.oronix;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.os.Build;
 import android.system.ErrnoException;
 import android.system.Os;
 import java.io.BufferedOutputStream;
@@ -675,22 +674,14 @@ final class TurnipStore {
         return TurnipLogic.isOronixTurnipIcd(false, icd.getPath(), json);
     }
 
-    static TurnipLogic.HostGpuState probeHostGpuState(Context ctx, boolean hasGuestTurnip) {
+    static TurnipLogic.HostGpuState probeHostGpuState(Context ctx) {
         File hostFile = hostTurnipFile(ctx);
         boolean hasHost = hostFile.isFile() && !Distro.isSymlink(hostFile) && hostFile.length() > 0;
         if (WaylandServer.isRunning()) {
             if (WaylandServer.isGpuAvailable()) return TurnipLogic.HostGpuState.ACTIVE_DMABUF;
-            if (Build.VERSION.SDK_INT < 29) {
-                return (hasHost || hasGuestTurnip)
-                    ? TurnipLogic.HostGpuState.API_UNSUPPORTED
-                    : TurnipLogic.HostGpuState.MISSING;
-            }
             if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
             if (!hostTurnipBlockedError(ctx).isEmpty()) return TurnipLogic.HostGpuState.BLOCKED;
             return TurnipLogic.HostGpuState.RUNTIME_FAILED;
-        }
-        if (Build.VERSION.SDK_INT < 29 && (hasHost || hasGuestTurnip)) {
-            return TurnipLogic.HostGpuState.API_UNSUPPORTED;
         }
         if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
         if (!hostTurnipBlockedError(ctx).isEmpty()) return TurnipLogic.HostGpuState.BLOCKED;
@@ -746,8 +737,7 @@ final class TurnipStore {
         TurnipLogic.TurnipSyncState sync = (guest == TurnipLogic.GuestTurnipSource.CUSTOM_ICD)
             ? TurnipLogic.TurnipSyncState.CLEAN
             : checkGuestTurnipSyncState(ctx, inst);
-        boolean hasAnyGuest = guest != TurnipLogic.GuestTurnipSource.NONE || builtIn;
-        TurnipLogic.HostGpuState host = probeHostGpuState(ctx, hasAnyGuest);
+        TurnipLogic.HostGpuState host = probeHostGpuState(ctx);
         return TurnipLogic.classifyInstanceGpu(host, guest, builtIn, sync.isDirty(), inst.effectiveZink(ctx));
     }
 
@@ -757,29 +747,23 @@ final class TurnipStore {
         boolean hasGlobalCustom = !Distro.getVkIcd(ctx).isEmpty();
         boolean anyReady = false;
         boolean anyDirty = false;
-        boolean anyInstGuest = false;
         if (instances != null) {
             for (Instance inst : instances) {
                 TurnipLogic.GuestTurnipSource src = probeGuestTurnipSource(ctx, inst);
                 boolean builtIn = hasBuiltInGuestTurnip(ctx, inst.rootfsDir());
                 if (src == TurnipLogic.GuestTurnipSource.CUSTOM_ICD) {
                     anyReady = true;
-                    anyInstGuest = true;
                 } else {
                     TurnipLogic.TurnipSyncState sync = checkGuestTurnipSyncState(ctx, inst);
                     if (sync.isDirty()) {
                         anyDirty = true;
-                        anyInstGuest = true;
                     } else if (builtIn) {
                         anyReady = true;
-                        anyInstGuest = true;
-                    } else if (src != TurnipLogic.GuestTurnipSource.NONE) {
-                        anyInstGuest = true;
                     }
                 }
             }
         }
-        TurnipLogic.HostGpuState host = probeHostGpuState(ctx, hasShared || hasGlobalCustom || anyInstGuest);
+        TurnipLogic.HostGpuState host = probeHostGpuState(ctx);
         return TurnipLogic.classifyGlobalGpu(host, hasShared, hasGlobalCustom, anyReady, anyDirty, Distro.isZinkEnabled(ctx));
     }
 

@@ -8,7 +8,7 @@ import android.view.InputDevice;
 /**
  * Isolated API 31+ dual-motor gamepad vibration helper.
  *
- * Oronix compiles with javac --release 11 + d8 --min-api 26 without R8 API outlining,
+ * Oronix compiles with javac --release 11 + d8 --min-api 29 without R8 API outlining,
  * so ALL API 31+ classes (VibratorManager, CombinedVibration, InputDevice.getVibratorManager)
  * live strictly in this class and are only called under Build.VERSION.SDK_INT >= 31 guards.
  */
