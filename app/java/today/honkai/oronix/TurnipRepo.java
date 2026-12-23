@@ -70,7 +70,7 @@ final class TurnipRepo {
         boolean isChinese = I18n.isChinese();
         File cache = new File(app.getCacheDir(), CACHE_FILE);
         File etagFile = new File(app.getCacheDir(), ETAG_FILE);
-        boolean preferAtom = TurnipLogic.shouldPreferCnAtomListing(mirrorMode, isChinese, effProxy);
+        boolean preferAtom = GithubMirrorPolicy.shouldPreferCnMirror(mirrorMode, isChinese, effProxy);
         if (preferAtom) {
             return fetchReleasesViaAtom(
                 app, proxy, effProxy, mirrorMode, customMirror, isChinese, hostSide, cache, etagFile, cancel);
@@ -100,12 +100,12 @@ final class TurnipRepo {
                                                        List<TurnipLogic.TurnipRelease> cachedOther,
                                                        Distro.CancelToken cancel) throws Exception {
         String savedEtag = (cached != null && !cached.isEmpty()) ? readTrimmedFile(etagFile) : "";
-        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
             try {
-                String mUrl = MirrorLogic.applyGithubMirror(MirrorLogic.TURNIP_RELEASES_URL, customMirror);
+                String mUrl = GithubMirrorPolicy.applyGithubMirror(MirrorLogic.TURNIP_RELEASES_URL, customMirror);
                 Distro.FetchTextResult mr = Distro.fetchSmallTextConditional(
                     app, mUrl, proxy, "application/vnd.github+json", savedEtag,
-                    MAX_RELEASES_JSON, TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS, cancel);
+                    MAX_RELEASES_JSON, GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS, cancel);
                 if (mr.notModified && cached != null && !cached.isEmpty()) {
                     cache.setLastModified(System.currentTimeMillis());
                     if (!mr.etag.isEmpty()) writeFileUtf8Atomic(etagFile, mr.etag + "\n");
@@ -143,36 +143,36 @@ final class TurnipRepo {
                                                     String mirrorMode, String customMirror, boolean isChinese,
                                                     boolean hostSide, File cache, File etagFile,
                                                     Distro.CancelToken cancel) throws Exception {
-        List<TurnipLogic.CandidateUrl> atomCands = TurnipLogic.buildGithubCandidateUrls(
+        List<GithubMirrorPolicy.CandidateUrl> atomCands = GithubMirrorPolicy.buildGithubCandidateUrls(
             TurnipLogic.TURNIP_RELEASES_ATOM_URL, mirrorMode, customMirror, isChinese, effProxy,
-            TurnipLogic.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+            GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
         List<TurnipLogic.AtomReleaseEntry> entries = null;
         String winningMirror = "";
         Throwable lastErr = null;
-        for (TurnipLogic.CandidateUrl cand : atomCands) {
+        for (GithubMirrorPolicy.CandidateUrl cand : atomCands) {
             if (cancel != null) cancel.check();
-            int timeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+            int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
             try {
                 Distro.FetchTextResult res = Distro.fetchSmallTextConditional(
                     app, cand.url, proxy, "application/atom+xml, application/xml;q=0.9, */*;q=0.8",
                     null, MAX_RELEASES_JSON, timeout, cancel);
                 List<TurnipLogic.AtomReleaseEntry> parsed = TurnipLogic.parseReleasesAtom(res.body, ATOM_MAX_RELEASES);
                 if (!parsed.isEmpty()) {
-                    if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                    if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
                     }
                     winningMirror = cand.mirrorPrefix;
                     entries = parsed;
                     break;
                 }
-                if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                    TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                    GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
                 }
             } catch (Throwable e) {
                 if (e instanceof Distro.CancelledException || (cancel != null && cancel.isCancelled())) throw e;
                 lastErr = e;
-                if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                    TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                    GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
                 }
             }
         }
@@ -190,13 +190,13 @@ final class TurnipRepo {
             if (cancel != null) cancel.check();
             String expUrl = TurnipLogic.turnipExpandedAssetsUrl(entry.tag);
             if (expUrl.isEmpty()) continue;
-            List<TurnipLogic.CandidateUrl> cands = orderedCandidatesWithPreferred(
+            List<GithubMirrorPolicy.CandidateUrl> cands = orderedCandidatesWithPreferred(
                 expUrl, winningMirror, mirrorMode, customMirror, isChinese, effProxy);
             List<TurnipLogic.TurnipAsset> hAssets = null;
             List<TurnipLogic.TurnipAsset> gAssets = null;
-            for (TurnipLogic.CandidateUrl cand : cands) {
+            for (GithubMirrorPolicy.CandidateUrl cand : cands) {
                 if (cancel != null) cancel.check();
-                int timeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+                int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
                 try {
                     Distro.FetchTextResult res = Distro.fetchSmallTextConditional(
                         app, cand.url, proxy, "text/html, */*;q=0.8", null, MAX_RELEASES_JSON, timeout, cancel);
@@ -205,8 +205,8 @@ final class TurnipRepo {
                     List<TurnipLogic.TurnipAsset> ga = TurnipLogic.parseExpandedAssetsHtml(
                         res.body, MirrorLogic.TURNIP_DEFAULT_REPO, entry.tag, false);
                     if (!ha.isEmpty() || !ga.isEmpty()) {
-                        if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                            TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                        if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                            GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
                         }
                         winningMirror = cand.mirrorPrefix;
                         hAssets = ha;
@@ -217,14 +217,14 @@ final class TurnipRepo {
                         /* Direct GitHub succeeded with 200 but this release simply has no matching assets. */
                         break;
                     }
-                    if (TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                    if (GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
                     }
                 } catch (Throwable e) {
                     if (e instanceof Distro.CancelledException || (cancel != null && cancel.isCancelled())) throw e;
                     assetErr = e;
-                    if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                    if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
                     }
                 }
             }
@@ -256,18 +256,18 @@ final class TurnipRepo {
         return new FetchBundle(target, other, true);
     }
 
-    private static List<TurnipLogic.CandidateUrl> orderedCandidatesWithPreferred(
+    private static List<GithubMirrorPolicy.CandidateUrl> orderedCandidatesWithPreferred(
             String targetUrl, String preferredMirror, String mirrorMode,
             String customMirror, boolean isChinese, String effProxy) {
-        List<TurnipLogic.CandidateUrl> base = TurnipLogic.buildGithubCandidateUrls(
+        List<GithubMirrorPolicy.CandidateUrl> base = GithubMirrorPolicy.buildGithubCandidateUrls(
             targetUrl, mirrorMode, customMirror, isChinese, effProxy,
-            TurnipLogic.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+            GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
         if (preferredMirror == null || preferredMirror.isEmpty()) return base;
-        List<TurnipLogic.CandidateUrl> out = new ArrayList<>(base.size() + 1);
-        for (TurnipLogic.CandidateUrl c : base) {
+        List<GithubMirrorPolicy.CandidateUrl> out = new ArrayList<>(base.size() + 1);
+        for (GithubMirrorPolicy.CandidateUrl c : base) {
             if (preferredMirror.equals(c.mirrorPrefix)) out.add(c);
         }
-        for (TurnipLogic.CandidateUrl c : base) {
+        for (GithubMirrorPolicy.CandidateUrl c : base) {
             if (!preferredMirror.equals(c.mirrorPrefix)) out.add(c);
         }
         return out;
@@ -336,14 +336,14 @@ final class TurnipRepo {
         return out;
     }
 
-    private static List<TurnipLogic.CandidateUrl> prioritizeMirror(
-            List<TurnipLogic.CandidateUrl> base, String preferredMirror) {
+    private static List<GithubMirrorPolicy.CandidateUrl> prioritizeMirror(
+            List<GithubMirrorPolicy.CandidateUrl> base, String preferredMirror) {
         if (preferredMirror == null || base.size() <= 1) return base;
-        List<TurnipLogic.CandidateUrl> out = new ArrayList<>(base.size());
-        for (TurnipLogic.CandidateUrl c : base) {
+        List<GithubMirrorPolicy.CandidateUrl> out = new ArrayList<>(base.size());
+        for (GithubMirrorPolicy.CandidateUrl c : base) {
             if (preferredMirror.equals(c.mirrorPrefix)) out.add(c);
         }
-        for (TurnipLogic.CandidateUrl c : base) {
+        for (GithubMirrorPolicy.CandidateUrl c : base) {
             if (!preferredMirror.equals(c.mirrorPrefix)) out.add(c);
         }
         return out;
@@ -369,12 +369,12 @@ final class TurnipRepo {
             throw new IOException(I18n.t(S.turnip_err_too_large));
         }
         Proxy proxy = Distro.parseProxy(effProxy);
-        List<TurnipLogic.CandidateUrl> candidates = prioritizeMirror(
+        List<GithubMirrorPolicy.CandidateUrl> candidates = prioritizeMirror(
             Distro.githubCandidateUrls(app, asset.downloadUrl, effProxy), preferredMirror);
         IOException lastErr = null;
         String winningMirror = null;
         Distro.CancelToken effCancel = cancel != null ? cancel : new Distro.CancelToken();
-        for (TurnipLogic.CandidateUrl cand : candidates) {
+        for (GithubMirrorPolicy.CandidateUrl cand : candidates) {
             if (cancel != null) cancel.check();
             dstZip.delete();
             if (progress != null) {
@@ -383,7 +383,7 @@ final class TurnipRepo {
                         I18n.t(cand.isMirrored() ? S.turnip_stage_connect_mirror : S.turnip_stage_connect_gh)),
                     pctStart);
             }
-            int timeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+            int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
             final boolean[] tooLarge = { false };
             try {
                 Distro.downloadWithRedirects(app, cand.url, dstZip, proxy, timeout, effCancel, (done, total) -> {
@@ -419,8 +419,8 @@ final class TurnipRepo {
                         throw new IOException(I18n.t(S.turnip_err_sha256));
                     }
                 }
-                if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                    TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                    GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
                 }
                 winningMirror = cand.mirrorPrefix;
                 break;
@@ -430,8 +430,8 @@ final class TurnipRepo {
             } catch (IOException ioe) {
                 dstZip.delete();
                 lastErr = ioe;
-                if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                    TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                    GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
                 }
             }
         }

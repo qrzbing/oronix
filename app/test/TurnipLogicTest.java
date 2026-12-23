@@ -27,9 +27,7 @@ public final class TurnipLogicTest {
         testGuestTurnipSyncStateMachine();
         testOpenGlDriverCmdAndHostFileName();
         testSamsung8G2OneUiAndFallback();
-        testGithubMirrorMigrationAndCandidates();
-        testMirrorCooldown();
-        testRateLimitHeaders();
+        testTurnipExpandedAssetsUrl();
         testAtomAndExpandedAssetsParsers();
         testSelectDualTurnipPair();
         testClassifyDualInstallAction();
@@ -292,122 +290,11 @@ public final class TurnipLogicTest {
             "preserves installed variant when present");
     }
 
-    private static void testGithubMirrorMigrationAndCandidates() {
-        /* 3-state migration */
-        check(TurnipLogic.GH_MIRROR_MODE_AUTO.equals(
-            TurnipLogic.migrateGithubMirrorMode(false, "", false, null)),
-            "fresh install -> auto");
-        check(TurnipLogic.GH_MIRROR_MODE_AUTO.equals(
-            TurnipLogic.migrateGithubMirrorMode(false, "", true, null)),
-            "legacy null -> auto");
-        check(TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(
-            TurnipLogic.migrateGithubMirrorMode(false, "", true, "")),
-            "legacy empty string -> direct");
-        check(TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(
-            TurnipLogic.migrateGithubMirrorMode(false, "", true, "https://gh.example.com")),
-            "legacy custom URL -> custom");
-        check(TurnipLogic.GH_MIRROR_MODE_AUTO.equals(
-            TurnipLogic.migrateGithubMirrorMode(true, "auto", true, "https://gh.example.com")),
-            "explicit auto overrides old custom url");
-        check(TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(
-            TurnipLogic.migrateGithubMirrorMode(true, "direct", false, null)),
-            "explicit direct stays direct");
-        check(TurnipLogic.GH_MIRROR_MODE_AUTO.equals(
-            TurnipLogic.migrateGithubMirrorMode(true, "custom", true, "")),
-            "custom mode with empty url falls back to auto");
-
-        /* CN Atom preference */
-        check(TurnipLogic.shouldPreferCnAtomListing(TurnipLogic.GH_MIRROR_MODE_AUTO, true, ""),
-            "auto + zh + no proxy -> prefer Atom");
-        check(!TurnipLogic.shouldPreferCnAtomListing(TurnipLogic.GH_MIRROR_MODE_AUTO, true, "127.0.0.1:7890"),
-            "auto + zh + proxy -> REST API via proxy");
-        check(!TurnipLogic.shouldPreferCnAtomListing(TurnipLogic.GH_MIRROR_MODE_AUTO, false, ""),
-            "auto + en + no proxy -> REST API");
-        check(!TurnipLogic.shouldPreferCnAtomListing(TurnipLogic.GH_MIRROR_MODE_DIRECT, true, ""),
-            "direct + zh -> REST API");
-        check(!TurnipLogic.shouldPreferCnAtomListing(TurnipLogic.GH_MIRROR_MODE_CUSTOM, true, ""),
-            "custom + zh -> REST API");
-
-        /* Candidate URLs */
-        String dl = "https://github.com/The412Banner/Banners-Turnip/releases/download/v1/Turnip-v1.zip";
-        TurnipLogic.MirrorCooldown cd = new TurnipLogic.MirrorCooldown();
-        List<TurnipLogic.CandidateUrl> cnAuto = TurnipLogic.buildGithubCandidateUrls(
-            dl, TurnipLogic.GH_MIRROR_MODE_AUTO, "", true, "", cd, 1000L);
-        check(cnAuto.size() == 3
-            && cnAuto.get(0).url.equals("https://gh-proxy.com/" + dl)
-            && cnAuto.get(1).url.equals("https://ghfast.top/" + dl)
-            && cnAuto.get(2).url.equals(dl) && !cnAuto.get(2).isMirrored(),
-            "CN auto candidates: gh-proxy -> ghfast -> direct");
-
-        List<TurnipLogic.CandidateUrl> enAuto = TurnipLogic.buildGithubCandidateUrls(
-            dl, TurnipLogic.GH_MIRROR_MODE_AUTO, "", false, "", cd, 1000L);
-        check(enAuto.size() == 1 && enAuto.get(0).url.equals(dl), "EN auto -> direct only");
-
-        List<TurnipLogic.CandidateUrl> cnProxy = TurnipLogic.buildGithubCandidateUrls(
-            dl, TurnipLogic.GH_MIRROR_MODE_AUTO, "", true, "127.0.0.1:7890", cd, 1000L);
-        check(cnProxy.size() == 1 && cnProxy.get(0).url.equals(dl), "CN auto with proxy -> direct only");
-
-        List<TurnipLogic.CandidateUrl> direct = TurnipLogic.buildGithubCandidateUrls(
-            dl, TurnipLogic.GH_MIRROR_MODE_DIRECT, "https://custom.mirror", true, "", cd, 1000L);
-        check(direct.size() == 1 && direct.get(0).url.equals(dl), "direct mode -> direct only");
-
-        List<TurnipLogic.CandidateUrl> custom = TurnipLogic.buildGithubCandidateUrls(
-            dl, TurnipLogic.GH_MIRROR_MODE_CUSTOM, "https://custom.mirror/", false, "", cd, 1000L);
-        check(custom.size() == 2
-            && custom.get(0).url.equals("https://custom.mirror/" + dl)
-            && custom.get(1).url.equals(dl),
-            "custom mode -> custom mirror then direct fallback");
-
-        List<TurnipLogic.CandidateUrl> nonGh = TurnipLogic.buildGithubCandidateUrls(
-            "https://example.org/file.json", TurnipLogic.GH_MIRROR_MODE_AUTO, "", true, "", cd, 1000L);
-        check(nonGh.size() == 1 && nonGh.get(0).url.equals("https://example.org/file.json"),
-            "non-GitHub URL untouched");
-
+    private static void testTurnipExpandedAssetsUrl() {
         check("https://github.com/The412Banner/Banners-Turnip/releases/expanded_assets/v27.0.0-20261217"
             .equals(TurnipLogic.turnipExpandedAssetsUrl("v27.0.0-20261217")),
             "builds expanded_assets url");
         check(TurnipLogic.turnipExpandedAssetsUrl("../evil").isEmpty(), "rejects traversal in tag");
-    }
-
-    private static void testMirrorCooldown() {
-        TurnipLogic.MirrorCooldown cd = new TurnipLogic.MirrorCooldown();
-        String m1 = "https://gh-proxy.com";
-        String m2 = "https://ghfast.top";
-        String dl = TurnipLogic.TURNIP_RELEASES_ATOM_URL;
-        long t0 = 1_000_000L;
-
-        check(!cd.isInCooldown(m1, t0), "initially healthy");
-        cd.recordFailure(m1, t0);
-        check(cd.isInCooldown(m1, t0 + 5L * 60L * 1000L), "in cooldown at +5m");
-        check(!cd.isInCooldown(m2, t0 + 5L * 60L * 1000L), "other mirror unaffected");
-
-        List<TurnipLogic.CandidateUrl> during = TurnipLogic.buildGithubCandidateUrls(
-            dl, TurnipLogic.GH_MIRROR_MODE_AUTO, "", true, "", cd, t0 + 5L * 60L * 1000L);
-        check(during.size() == 2 && during.get(0).mirrorPrefix.equals(m2) && !during.get(1).isMirrored(),
-            "skips cooled-down mirror");
-
-        check(!cd.isInCooldown(m1, t0 + TurnipLogic.MIRROR_COOLDOWN_MS), "cooldown expires at +10m");
-        List<TurnipLogic.CandidateUrl> after = TurnipLogic.buildGithubCandidateUrls(
-            dl, TurnipLogic.GH_MIRROR_MODE_AUTO, "", true, "", cd, t0 + TurnipLogic.MIRROR_COOLDOWN_MS);
-        check(after.size() == 3 && after.get(0).mirrorPrefix.equals(m1), "restores mirror after 10m");
-
-        cd.recordFailure(m2, t0);
-        cd.recordSuccess(m2);
-        check(!cd.isInCooldown(m2, t0 + 1000L), "recordSuccess clears cooldown immediately");
-    }
-
-    private static void testRateLimitHeaders() {
-        check(TurnipLogic.isRateLimitedResponse(429, null, null), "429 is rate-limited");
-        check(TurnipLogic.isRateLimitedResponse(403, "0", null), "403 remaining=0 is rate-limited");
-        check(TurnipLogic.isRateLimitedResponse(403, "50", "120"), "403 with Retry-After is rate-limited");
-        check(!TurnipLogic.isRateLimitedResponse(403, "50", ""), "403 with remaining>0 and no Retry-After is not");
-        check(!TurnipLogic.isRateLimitedResponse(404, "0", "10"), "404 is not rate-limited");
-
-        check(TurnipLogic.parseRateLimitWaitSeconds("45", "9999999999", 1000L) == 45L, "prefers Retry-After");
-        check(TurnipLogic.parseRateLimitWaitSeconds("", "1600", 1000L) == 600L, "uses X-RateLimit-Reset diff");
-        check(TurnipLogic.parseRateLimitWaitSeconds("bad", "900", 1000L) == 0L, "past reset yields 0");
-        check("45s".equals(TurnipLogic.formatWaitDuration(45L)), "formats seconds");
-        check("10m".equals(TurnipLogic.formatWaitDuration(600L)), "formats minutes");
     }
 
     private static void testAtomAndExpandedAssetsParsers() {

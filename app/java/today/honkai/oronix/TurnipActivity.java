@@ -383,9 +383,9 @@ public final class TurnipActivity extends Activity {
         String effProxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
         String mirrorMode = Distro.getGithubMirrorMode(this);
         if (!effProxy.isEmpty()) tagSb.append(I18n.t(S.turnip_tag_proxy));
-        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode)) {
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode)) {
             tagSb.append(I18n.t(S.turnip_tag_mirror));
-        } else if (TurnipLogic.shouldPreferCnAtomListing(mirrorMode, I18n.isChinese(), effProxy)) {
+        } else if (GithubMirrorPolicy.shouldPreferCnMirror(mirrorMode, I18n.isChinese(), effProxy)) {
             tagSb.append(I18n.t(S.turnip_tag_auto_mirror));
         }
         if (loading) tagSb.append(I18n.t(S.turnip_tag_fetching));
@@ -688,9 +688,9 @@ public final class TurnipActivity extends Activity {
         if (!asset.sha256.isEmpty()) {
             msg.append("SHA-256: ").append(asset.sha256.substring(0, 12)).append("…\n");
         }
-        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
             msg.append(I18n.t(S.turnip_dl_mirror, customMirror)).append('\n');
-        } else if (TurnipLogic.shouldPreferCnAtomListing(mirrorMode, I18n.isChinese(), effProxy)) {
+        } else if (GithubMirrorPolicy.shouldPreferCnMirror(mirrorMode, I18n.isChinese(), effProxy)) {
             msg.append(I18n.t(S.turnip_dl_mirror_auto)).append('\n');
         }
         msg.append('\n').append(I18n.t(targetIsHost ? S.turnip_dl_disclaimer_host : S.turnip_dl_disclaimer_guest,
@@ -887,9 +887,9 @@ public final class TurnipActivity extends Activity {
         msg.append(I18n.t(S.turnip_dual_confirm_host_file, pair.hostAsset.name, formatSize(pair.hostAsset.size))).append('\n')
             .append(I18n.t(S.turnip_dual_confirm_guest_file, pair.guestAsset.name, formatSize(pair.guestAsset.size))).append('\n')
             .append(I18n.t(S.turnip_dual_confirm_total, formatSize(pair.totalSize()))).append('\n');
-        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
             msg.append(I18n.t(S.turnip_dl_mirror, customMirror)).append('\n');
-        } else if (TurnipLogic.shouldPreferCnAtomListing(mirrorMode, I18n.isChinese(), effProxy)) {
+        } else if (GithubMirrorPolicy.shouldPreferCnMirror(mirrorMode, I18n.isChinese(), effProxy)) {
             msg.append(I18n.t(S.turnip_dl_mirror_auto)).append('\n');
         }
         msg.append('\n').append(I18n.t(S.turnip_dual_confirm_disclaimer, MirrorLogic.TURNIP_DEFAULT_REPO));
@@ -1422,12 +1422,12 @@ public final class TurnipActivity extends Activity {
         String custom = Distro.getGithubCustomMirror(this);
         String pTxt = proxy.isEmpty() ? I18n.t(S.turnip_net_proxy_default) : I18n.t(S.turnip_net_proxy_val, proxy);
         String mTxt;
-        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mode) && !custom.isEmpty()) {
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mode) && !custom.isEmpty()) {
             mTxt = I18n.t(S.turnip_net_mirror_val, custom);
-        } else if (TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(mode)) {
+        } else if (GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(mode)) {
             mTxt = I18n.t(S.turnip_net_mirror_direct);
         } else {
-            mTxt = TurnipLogic.shouldPreferCnAtomListing(mode, I18n.isChinese(), proxy)
+            mTxt = GithubMirrorPolicy.shouldPreferCnMirror(mode, I18n.isChinese(), proxy)
                 ? I18n.t(S.turnip_net_mirror_auto_cn)
                 : I18n.t(S.turnip_net_mirror_auto_direct);
         }
@@ -1455,9 +1455,9 @@ public final class TurnipActivity extends Activity {
         box.addView(modeLbl);
 
         String[] modeKeys = {
-            TurnipLogic.GH_MIRROR_MODE_AUTO,
-            TurnipLogic.GH_MIRROR_MODE_DIRECT,
-            TurnipLogic.GH_MIRROR_MODE_CUSTOM
+            GithubMirrorPolicy.GH_MIRROR_MODE_AUTO,
+            GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT,
+            GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM
         };
         String[] modeOpts = {
             I18n.t(S.setsec_net_gh_auto_title),
@@ -1477,7 +1477,7 @@ public final class TurnipActivity extends Activity {
         customBox.setOrientation(LinearLayout.VERTICAL);
         EditText mirrorEt = MirrorsActivity.addField(this, p, customBox, I18n.t(S.turnip_field_mirror),
             I18n.t(S.turnip_field_mirror_hint), oldMirror, true);
-        customBox.setVisibility(TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(oldMode) ? View.VISIBLE : View.GONE);
+        customBox.setVisibility(GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(oldMode) ? View.VISIBLE : View.GONE);
         box.addView(customBox);
 
         modeSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -1500,10 +1500,10 @@ public final class TurnipActivity extends Activity {
                 String newMode = modeKeys[Math.max(0, Math.min(modeKeys.length - 1, modeSpin.getSelectedItemPosition()))];
                 String rawMirror = mirrorEt.getText().toString().trim();
                 String newMirror = "";
-                if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(newMode)) {
+                if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(newMode)) {
                     newMirror = MirrorLogic.normalizeUrl(rawMirror);
                     if (rawMirror.isEmpty()) {
-                        newMode = TurnipLogic.GH_MIRROR_MODE_DIRECT;
+                        newMode = GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT;
                     } else if (newMirror.isEmpty()) {
                         Toast.makeText(this, I18n.t(S.turnip_err_mirror_invalid), Toast.LENGTH_LONG).show();
                         return;

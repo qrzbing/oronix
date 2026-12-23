@@ -879,14 +879,14 @@ public final class StoreActivity extends Activity {
 
         final Distro.CancelToken[] probeTok = { null };
         final NixStoreLogic.DryRunPlan[] curPlan = { null };
-        final boolean[] curLocalGlue = { false };
+        final boolean[] curOronixGlue = { false };
         final boolean[] curAllowUnfree = { false };
         final NixStoreLogic.InstalledPkg existing = explicitExisting != null ? explicitExisting : installedByAttr.get(row.attr);
 
         Runnable syncButtons = () -> {
             NixStoreLogic.DryRunPlan plan = curPlan[0];
             boolean inWl = whitelist.contains(row.attr);
-            boolean isLocalGlue = curLocalGlue[0];
+            boolean isOronixGlue = curOronixGlue[0];
             preview.setVisibility(View.GONE);
             if (plan == null) {
                 probeMsg.setPadding(dp(8), 0, 0, 0);
@@ -944,7 +944,7 @@ public final class StoreActivity extends Activity {
                     posBtn.setText(I18n.t(plan.isAlreadyInStore() ? S.store_install_cached : S.common_install));
                 }
                 neuBtn.setText(I18n.t(existing != null ? S.common_uninstall : S.store_reprobe));
-            } else if (isLocalGlue) {
+            } else if (isOronixGlue) {
                 probeMsg.setTextColor(p.greenPillText);
                 int bn = plan.toBuild.size();
                 int fn = plan.toFetch.size();
@@ -1014,7 +1014,7 @@ public final class StoreActivity extends Activity {
             Distro.CancelToken tok = new Distro.CancelToken();
             probeTok[0] = tok;
             curPlan[0] = null;
-            curLocalGlue[0] = false;
+            curOronixGlue[0] = false;
             curAllowUnfree[0] = allowUnfree;
             pb.setVisibility(View.VISIBLE);
             probeMsg.setTextColor(p.textSecondary);
@@ -1028,12 +1028,11 @@ public final class StoreActivity extends Activity {
                         msg -> main.post(() -> {
                             if (dlg.isShowing() && probeTok[0] == tok && curPlan[0] == null) probeMsg.setText(msg);
                         }));
-                    boolean verifiedGlue = NixStoreRepo.canBuildVerifiedLocalGlue(
-                        app, instance, targetSpec, row.attr, plan);
+                    boolean verifiedGlue = NixStoreRepo.canBuildVerifiedOronixGlue(targetSpec, row.attr, plan);
                     main.post(() -> {
                         if (!dlg.isShowing() || probeTok[0] != tok) return;
                         curPlan[0] = plan;
-                        curLocalGlue[0] = verifiedGlue;
+                        curOronixGlue[0] = verifiedGlue;
                         syncButtons.run();
                     });
                 } catch (Distro.CancelledException ignored) {
@@ -1043,7 +1042,7 @@ public final class StoreActivity extends Activity {
                         curPlan[0] = new NixStoreLogic.DryRunPlan(
                             Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
                             "", false, t.getMessage(), false);
-                        curLocalGlue[0] = false;
+                        curOronixGlue[0] = false;
                         syncButtons.run();
                     });
                 }
@@ -1071,7 +1070,7 @@ public final class StoreActivity extends Activity {
                 dlg.dismiss();
                 startInstall(targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
                     false, false, null, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
-            } else if (curLocalGlue[0]) {
+            } else if (curOronixGlue[0]) {
                 dlg.dismiss();
                 startInstall(targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
                     true, true, plan.toFetch, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
@@ -1085,7 +1084,7 @@ public final class StoreActivity extends Activity {
             NixStoreLogic.DryRunPlan plan = curPlan[0];
             if (plan != null && plan.unfreeBlocked) {
                 startProbe.accept(true);
-            } else if (plan != null && (plan.isCacheHit() || curLocalGlue[0]) && existing != null) {
+            } else if (plan != null && (plan.isCacheHit() || curOronixGlue[0]) && existing != null) {
                 dlg.dismiss();
                 confirmRemove(existing);
             } else {

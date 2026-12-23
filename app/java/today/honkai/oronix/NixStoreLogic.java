@@ -32,14 +32,15 @@ final class NixStoreLogic {
     static final String QRZ_NUR_SOURCE_ID = "qrzbing-nur-packages";
     static final String QRZ_NUR_SOURCE_NAME = "qrzbing/nur-packages";
     static final String QRZ_NUR_FLAKE_URL = "github:qrzbing/nur-packages";
-    static final String ORONIX_LOCAL_SOURCE_ID = "oronix-local";
-    static final String ORONIX_LOCAL_SOURCE_NAME = "Oronix Local Flake";
-    static final String ORONIX_LOCAL_FLAKE_URL = "path:" + MirrorLogic.FLAKE_DIR_PATH;
-    static final int MAX_LOCAL_GLUE_BUILDS = 16;
-    private static final Set<String> TRUSTED_LOCAL_GLUE_ATTRS = Collections.unmodifiableSet(
-        new HashSet<>(Arrays.asList("box64-wine")));
-    /* Closed allowlist of lightweight built-in glue derivations from bundled app/assets/nix/flake.nix. */
-    private static final Set<String> LOCAL_GLUE_DRV_NAMES = Collections.unmodifiableSet(
+    static final String ORONIX_PACKAGES_SOURCE_ID = "oronix-packages";
+    static final String ORONIX_PACKAGES_SOURCE_NAME = "Oronix Packages";
+    static final String ORONIX_PACKAGES_FLAKE_URL = "github:qrzbing/oronix-packages";
+    static final String ORONIX_PACKAGES_RAW_BASE = "https://raw.githubusercontent.com/qrzbing/oronix-packages/master";
+    static final int MAX_ORONIX_GLUE_BUILDS = 24;
+    private static final Set<String> TRUSTED_ORONIX_GLUE_ATTRS = Collections.unmodifiableSet(
+        new HashSet<>(Arrays.asList("box64-wine", "fonts-conf", "gpu-tools", "ai-tools")));
+    /* Closed allowlist of zero-compilation glue derivations from built-in github:qrzbing/oronix-packages. */
+    private static final Set<String> ORONIX_GLUE_DRV_NAMES = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList(
             "oronix-box64-wine",
             "oronix-box64-a64-libs",
@@ -48,6 +49,14 @@ final class NixStoreLogic {
             "oronix-wine",
             "oronix-dxvk-setup",
             "oronix-wine-aliases",
+            "oronix-wine-run",
+            "oronix-wine-dxvk",
+            "oronix-gpu-tools",
+            "oronix-gpu-info",
+            "oronix-ai-tools",
+            "oronix-ai-devices",
+            "oronix-llama-webui",
+            "oronix-fonts.conf",
             "builder.pl")));
     static final String SOURCE_TYPE_CHANNEL = "channel";
     static final String SOURCE_TYPE_FLAKE = "flake";
@@ -118,33 +127,48 @@ final class NixStoreLogic {
                 QRZ_NUR_FLAKE_URL, "", "", MirrorLogic.EXTRA_CACHE_ID_HONKAI, true);
         }
 
-        static SourceSpec oronixLocal() {
-            return new SourceSpec(ORONIX_LOCAL_SOURCE_ID, ORONIX_LOCAL_SOURCE_NAME, SOURCE_TYPE_FLAKE,
-                ORONIX_LOCAL_FLAKE_URL, "", "", "", true);
+        static SourceSpec oronixPackages() {
+            return new SourceSpec(ORONIX_PACKAGES_SOURCE_ID, ORONIX_PACKAGES_SOURCE_NAME, SOURCE_TYPE_FLAKE,
+                ORONIX_PACKAGES_FLAKE_URL, "", "", MirrorLogic.EXTRA_CACHE_ID_HONKAI, true);
         }
     }
 
     static List<SourceSpec> builtinSources() {
         return Collections.unmodifiableList(Arrays.asList(
             SourceSpec.nixosUnstable(),
-            SourceSpec.qrzNur(),
-            SourceSpec.oronixLocal()));
+            SourceSpec.oronixPackages(),
+            SourceSpec.qrzNur()));
     }
 
-    static boolean isBuiltinLocalSource(SourceSpec spec) {
+    static boolean isBuiltinOronixPackagesSource(SourceSpec spec) {
         return spec != null && spec.builtin && spec.isFlake()
-            && ORONIX_LOCAL_SOURCE_ID.equals(spec.id)
-            && ORONIX_LOCAL_FLAKE_URL.equals(spec.flakeUrl);
+            && ORONIX_PACKAGES_SOURCE_ID.equals(spec.id)
+            && ORONIX_PACKAGES_FLAKE_URL.equals(spec.flakeUrl);
     }
 
-    static boolean isTrustedLocalGlueAttr(String attr) {
+    private static boolean isValidPresetSlug(String s, String prefix, int maxLen) {
+        if (s == null || !s.startsWith(prefix) || s.length() <= prefix.length() || s.length() > maxLen) {
+            return false;
+        }
+        for (int i = prefix.length(); i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    static boolean isTrustedOronixGlueAttr(String attr) {
         if (attr == null || attr.isEmpty()) return false;
-        return TRUSTED_LOCAL_GLUE_ATTRS.contains(stripSystemAttrPrefix(attr.trim()));
+        String base = stripSystemAttrPrefix(attr.trim());
+        if (TRUSTED_ORONIX_GLUE_ATTRS.contains(base)) return true;
+        return isValidPresetSlug(base, "preset-", 64);
     }
 
-    private static boolean isAllowedLocalGlueDrvName(String name) {
+    private static boolean isAllowedOronixGlueDrvName(String name) {
         if (name == null || name.isEmpty()) return false;
-        if (LOCAL_GLUE_DRV_NAMES.contains(name)) return true;
+        if (ORONIX_GLUE_DRV_NAMES.contains(name)) return true;
+        if (isValidPresetSlug(name, "oronix-preset-", 71)) return true;
         if (name.startsWith("oronix-box64-")) {
             String ver = name.substring("oronix-box64-".length());
             if (ver.isEmpty() || ver.length() > 64) return false;
@@ -163,20 +187,20 @@ final class NixStoreLogic {
 
     /**
      * Returns true when every derivation in {@code toBuild} is a valid {@code .drv} store path
-     * matching our closed allowlist of bundled local glue derivations (plus nixpkgs's {@code builder.pl}),
-     * guarding against accidental or tampered on-device C/C++ builds.
+     * matching our closed allowlist of official zero-compile Oronix glue derivations (plus nixpkgs's
+     * {@code builder.pl}), guarding against accidental or tampered on-device C/C++ builds.
      */
-    static boolean isOnlyLocalGlueBuilds(List<String> toBuild) {
-        if (toBuild == null || toBuild.isEmpty() || toBuild.size() > MAX_LOCAL_GLUE_BUILDS) return false;
+    static boolean isOnlyOronixGlueBuilds(List<String> toBuild) {
+        if (toBuild == null || toBuild.isEmpty() || toBuild.size() > MAX_ORONIX_GLUE_BUILDS) return false;
         for (String drv : toBuild) {
             if (!isValidStorePath(drv) || !drv.endsWith(".drv")) return false;
-            if (!isAllowedLocalGlueDrvName(drvDisplayName(drv))) return false;
+            if (!isAllowedOronixGlueDrvName(drvDisplayName(drv))) return false;
         }
         return true;
     }
 
-    static boolean isOnlyLocalGlueBuilds(DryRunPlan plan) {
-        return plan != null && plan.isOnlyLocalGlueBuilds();
+    static boolean isOnlyOronixGlueBuilds(DryRunPlan plan) {
+        return plan != null && plan.isOnlyOronixGlueBuilds();
     }
 
     static boolean isBuiltinSourceId(String id) {
@@ -414,9 +438,9 @@ final class NixStoreLogic {
             return error.isEmpty() && !unfreeBlocked && !truncated && toBuild.isEmpty();
         }
 
-        boolean isOnlyLocalGlueBuilds() {
+        boolean isOnlyOronixGlueBuilds() {
             return error.isEmpty() && !unfreeBlocked && !truncated
-                && NixStoreLogic.isOnlyLocalGlueBuilds(toBuild);
+                && NixStoreLogic.isOnlyOronixGlueBuilds(toBuild);
         }
 
         boolean isAlreadyInStore() {
@@ -612,9 +636,6 @@ final class NixStoreLogic {
         if (state.rev.isEmpty() || state.rev.equals(pkg.rev)) return true;
         String srcSp = pkg.immutableSourceStorePath();
         if (!srcSp.isEmpty() && !state.storePath.isEmpty() && srcSp.equals(state.storePath)) {
-            return true;
-        }
-        if (isBuiltinLocalSource(spec) && !pkg.storePath.isEmpty() && pkg.storePath.equals(state.storePath)) {
             return true;
         }
         return false;

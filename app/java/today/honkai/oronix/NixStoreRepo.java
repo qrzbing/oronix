@@ -67,9 +67,6 @@ final class NixStoreRepo {
     }
 
     static String resolveFlakeRef(Context ctx, NixStoreLogic.SourceSpec spec, NixStoreLogic.SourceState st) {
-        if (NixStoreLogic.isBuiltinLocalSource(spec)) {
-            return spec.flakeUrl;
-        }
         if (spec == null || spec.isChannel()) {
             return st != null ? st.flakeRef(isSourceStorePresent(ctx, st)) : "";
         }
@@ -415,7 +412,7 @@ final class NixStoreRepo {
                                                               Distro.CancelToken cancel,
                                                               Consumer<String> onStatus) throws IOException {
         NixStoreLogic.SourceState cur = loadSource(ctx, spec != null ? spec.id : "");
-        if (spec == null || !spec.isFlake() || spec.flakeUrl.isEmpty() || NixStoreLogic.isBuiltinLocalSource(spec)) return cur;
+        if (spec == null || !spec.isFlake() || spec.flakeUrl.isEmpty()) return cur;
         if (isSourceStorePresent(ctx, cur) && NixStoreLogic.isValidNarHash(cur.narHash)) return cur;
         Distro.ensureSharedNix(ctx);
         NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(
@@ -630,19 +627,17 @@ final class NixStoreRepo {
 
     private static String primarySubstituterIfFastPath(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec) {
         if (Distro.isManualMirror(ctx, inst)) return "";
-        if (spec != null && spec.isFlake() && !NixStoreLogic.isBuiltinLocalSource(spec)
-                && Distro.hasEnabledExtraCache(ctx)) return "";
+        if (spec != null && spec.isFlake() && Distro.hasEnabledExtraCache(ctx)) return "";
         return MirrorLogic.nixPrimarySubstituter(Distro.effectiveMirror(ctx, inst));
     }
 
-    /** Shared guard for built-in local-glue installs (Store UI + Templates): verifies bundled flake SHA-256 and closed glue list. */
-    static boolean canBuildVerifiedLocalGlue(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
-                                             String attr, NixStoreLogic.DryRunPlan plan) {
-        if (ctx == null || inst == null || plan == null) return false;
-        if (!NixStoreLogic.isBuiltinLocalSource(spec)) return false;
-        if (!NixStoreLogic.isTrustedLocalGlueAttr(attr)) return false;
-        if (!plan.isOnlyLocalGlueBuilds()) return false;
-        return Distro.isBundledFlakeUntouched(ctx, inst);
+    /** Shared guard for official zero-compile glue installs from built-in oronix-packages (Store UI + Templates). */
+    static boolean canBuildVerifiedOronixGlue(NixStoreLogic.SourceSpec spec,
+                                              String attr, NixStoreLogic.DryRunPlan plan) {
+        if (plan == null) return false;
+        if (!NixStoreLogic.isBuiltinOronixPackagesSource(spec)) return false;
+        if (!NixStoreLogic.isTrustedOronixGlueAttr(attr)) return false;
+        return plan.isOnlyOronixGlueBuilds();
     }
 
     /** Two-stage dry-run: probe only the chosen mirror first to avoid ~15s timeout on unreachable cache.nixos.org. */
@@ -669,10 +664,10 @@ final class NixStoreRepo {
                     Distro.CmdResult r1 = Distro.runGuestCmdFull(ctx, rootfs, proxy, cmd1, MAX_CMD_BYTES, cancel, onStatus);
                     if (r1.exitCode == 137) Distro.recordGuestSigkill(ctx, "nix", inst.id, r1);
                     NixStoreLogic.DryRunPlan p1 = NixStoreLogic.parseDryRun(r1.exitCode, r1.output, false);
-                    boolean localGlueOnly = NixStoreLogic.isBuiltinLocalSource(effSpec)
-                        && NixStoreLogic.isTrustedLocalGlueAttr(attr)
-                        && p1.isOnlyLocalGlueBuilds();
-                    if (p1.isCacheHit() || localGlueOnly || p1.unfreeBlocked || !p1.error.isEmpty()) return p1;
+                    boolean oronixGlueOnly = NixStoreLogic.isBuiltinOronixPackagesSource(effSpec)
+                        && NixStoreLogic.isTrustedOronixGlueAttr(attr)
+                        && p1.isOnlyOronixGlueBuilds();
+                    if (p1.isCacheHit() || oronixGlueOnly || p1.unfreeBlocked || !p1.error.isEmpty()) return p1;
 
                     status(onStatus, I18n.t(S.repo_stage_check_fallback_cache));
                     String cmd2 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);
@@ -721,12 +716,11 @@ final class NixStoreRepo {
             Distro.enterNixLock();
             try {
                 if (cancel != null) cancel.check();
-                boolean twoPhaseLocalGlue = allowLocalBuild && localGlueOffline;
-                if (twoPhaseLocalGlue) {
-                    if (!NixStoreLogic.isBuiltinLocalSource(effSpec)
-                            || !NixStoreLogic.isTrustedLocalGlueAttr(attr)
-                            || !Distro.isBundledFlakeUntouched(ctx, inst)) {
-                        throw new IOException(I18n.t(S.distro_err_read_flake));
+                boolean twoPhaseOronixGlue = allowLocalBuild && localGlueOffline;
+                if (twoPhaseOronixGlue) {
+                    if (!NixStoreLogic.isBuiltinOronixPackagesSource(effSpec)
+                            || !NixStoreLogic.isTrustedOronixGlueAttr(attr)) {
+                        throw new IOException("Untrusted Oronix glue build target: " + attr);
                     }
                 }
                 Distro.syncInstanceNixLinks(ctx, inst);
@@ -737,7 +731,7 @@ final class NixStoreRepo {
                 String existingSp = prev != null ? prev.storePath : "";
                 status(onStatus, allowLocalBuild ? I18n.t(S.repo_stage_local_build_install) : I18n.t(S.repo_stage_cache_dl_install));
                 String cmd = NixStoreLogic.buildInstallCmd(
-                    safeId, flakeRef, attr, allowLocalBuild, twoPhaseLocalGlue, preFetchPaths,
+                    safeId, flakeRef, attr, allowLocalBuild, twoPhaseOronixGlue, preFetchPaths,
                     allowUnfree, subs, allowFallback, replaceKey, existingSp);
                 Distro.CmdResult r = Distro.runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
                     cmd, MAX_CMD_BYTES, cancel, onStatus);
@@ -755,27 +749,6 @@ final class NixStoreRepo {
                 List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : builtPaths;
                 List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
                 String sourceRef = flakeRef.startsWith("path:/nix/store/") ? flakeRef : "";
-                if (NixStoreLogic.isBuiltinLocalSource(effSpec)) {
-                    try {
-                        Distro.CmdResult mr = Distro.runGuestCmdFull(ctx, rootfs, "",
-                            NixStoreLogic.buildOfflineFlakeMetadataCmd(effSpec.flakeUrl), 64 * 1024, cancel, null);
-                        if (mr.exitCode == 0) {
-                            NixStoreLogic.FlakeMeta lmeta = NixStoreLogic.parseFlakeMetadataJson(mr.output);
-                            if (!lmeta.rev.isEmpty()) rev = lmeta.rev;
-                            if (NixStoreLogic.isValidStorePath(lmeta.storePath) && NixStoreLogic.isValidNarHash(lmeta.narHash)) {
-                                sourceRef = "path:" + lmeta.storePath + "?narHash=" + NixStoreLogic.encodeQueryValue(lmeta.narHash);
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                    if (rev.isEmpty()) {
-                        NixStoreLogic.SourceState curSt = loadSource(ctx, sid);
-                        if (!curSt.rev.isEmpty()) rev = curSt.rev;
-                        if (sourceRef.isEmpty() && NixStoreLogic.isValidStorePath(curSt.storePath)
-                                && NixStoreLogic.isValidNarHash(curSt.narHash)) {
-                            sourceRef = curSt.flakeRef(true);
-                        }
-                    }
-                }
                 String lockedUrl = effSpec.isFlake()
                     ? (!flakeRef.startsWith("path:") ? flakeRef : (src != null ? src.lockedUrl : ""))
                     : "";

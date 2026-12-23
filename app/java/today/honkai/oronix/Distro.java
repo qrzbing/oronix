@@ -121,7 +121,7 @@ final class Distro {
     }
     static String getGithubMirrorMode(Context ctx) {
         SharedPreferences sp = prefs(ctx);
-        return TurnipLogic.migrateGithubMirrorMode(
+        return GithubMirrorPolicy.migrateGithubMirrorMode(
             sp.contains(KEY_GITHUB_MIRROR_MODE),
             sp.getString(KEY_GITHUB_MIRROR_MODE, ""),
             sp.contains(KEY_GITHUB_MIRROR),
@@ -134,27 +134,28 @@ final class Distro {
 
     static String getGithubMirror(Context ctx) {
         String mode = getGithubMirrorMode(ctx);
-        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mode)) {
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mode)) {
             return getGithubCustomMirror(ctx);
         }
-        if (TurnipLogic.GH_MIRROR_MODE_AUTO.equals(mode) && I18n.isChinese() && getProxy(ctx).isEmpty()) {
-            return TurnipLogic.firstHealthyPublicMirror(TurnipLogic.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_AUTO.equals(mode) && I18n.isChinese() && getProxy(ctx).isEmpty()) {
+            return GithubMirrorPolicy.firstHealthyPublicMirror(
+                GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
         }
         return "";
     }
 
-    static List<TurnipLogic.CandidateUrl> githubCandidateUrls(Context ctx, String targetUrl, String effectiveProxy) {
-        return TurnipLogic.buildGithubCandidateUrls(
+    static List<GithubMirrorPolicy.CandidateUrl> githubCandidateUrls(Context ctx, String targetUrl, String effectiveProxy) {
+        return GithubMirrorPolicy.buildGithubCandidateUrls(
             targetUrl, getGithubMirrorMode(ctx), getGithubCustomMirror(ctx),
             I18n.isChinese(), effectiveProxy,
-            TurnipLogic.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+            GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
     }
 
     static String githubMirrorSummaryLabel(Context ctx, String effectiveProxy) {
         String mode = getGithubMirrorMode(ctx);
-        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mode)) return I18n.t(S.main_net_mirrored);
-        if (TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(mode)) return I18n.t(S.main_net_direct);
-        return TurnipLogic.shouldPreferCnAtomListing(mode, I18n.isChinese(), effectiveProxy)
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mode)) return I18n.t(S.main_net_mirrored);
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(mode)) return I18n.t(S.main_net_direct);
+        return GithubMirrorPolicy.shouldPreferCnMirror(mode, I18n.isChinese(), effectiveProxy)
             ? I18n.t(S.main_net_auto_mirror)
             : I18n.t(S.main_net_auto_direct);
     }
@@ -193,20 +194,20 @@ final class Distro {
     }
     static void setGithubMirrorConfig(Context ctx, String mode, String customUrl) {
         SharedPreferences.Editor ed = prefs(ctx).edit();
-        if (TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mode)) {
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mode)) {
             String norm = MirrorLogic.normalizeUrl(customUrl);
             if (!norm.isEmpty()) {
-                ed.putString(KEY_GITHUB_MIRROR_MODE, TurnipLogic.GH_MIRROR_MODE_CUSTOM)
+                ed.putString(KEY_GITHUB_MIRROR_MODE, GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM)
                     .putString(KEY_GITHUB_MIRROR, norm);
             } else {
-                ed.putString(KEY_GITHUB_MIRROR_MODE, TurnipLogic.GH_MIRROR_MODE_DIRECT)
+                ed.putString(KEY_GITHUB_MIRROR_MODE, GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT)
                     .putString(KEY_GITHUB_MIRROR, "");
             }
-        } else if (TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(mode)) {
-            ed.putString(KEY_GITHUB_MIRROR_MODE, TurnipLogic.GH_MIRROR_MODE_DIRECT)
+        } else if (GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(mode)) {
+            ed.putString(KEY_GITHUB_MIRROR_MODE, GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT)
                 .putString(KEY_GITHUB_MIRROR, "");
         } else {
-            ed.putString(KEY_GITHUB_MIRROR_MODE, TurnipLogic.GH_MIRROR_MODE_AUTO);
+            ed.putString(KEY_GITHUB_MIRROR_MODE, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO);
         }
         ed.apply();
     }
@@ -214,7 +215,7 @@ final class Distro {
     static void setGithubMirror(Context ctx, String v) {
         String norm = MirrorLogic.normalizeUrl(v);
         setGithubMirrorConfig(ctx,
-            norm.isEmpty() ? TurnipLogic.GH_MIRROR_MODE_DIRECT : TurnipLogic.GH_MIRROR_MODE_CUSTOM,
+            norm.isEmpty() ? GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT : GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM,
             norm);
     }
     static void setStatusBarMode(Context ctx, String v) {
@@ -1122,22 +1123,6 @@ final class Distro {
     static TurnipLogic.GpuState classifyInstanceGpu(Context ctx, Instance inst) { return TurnipStore.classifyInstanceGpu(ctx, inst); }
     static TurnipLogic.GpuState classifyGlobalGpu(Context ctx, List<Instance> instances) { return TurnipStore.classifyGlobalGpu(ctx, instances); }
 
-    /** Verifies on-disk /etc/oronix/flake/flake.nix is a regular file whose SHA-256 matches the bundled APK asset. */
-    static boolean isBundledFlakeUntouched(Context ctx, Instance inst) {
-        return inst != null && isBundledFlakeUntouched(ctx, inst.rootfsDir());
-    }
-
-    static boolean isBundledFlakeUntouched(Context ctx, File rootfs) {
-        if (ctx == null || rootfs == null) return false;
-        byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
-        if (assetBytes == null) return false;
-        String assetSha = sha256Hex(assetBytes);
-        if (assetSha.isEmpty()) return false;
-        File flakeFile = new File(rootfs, MirrorLogic.FLAKE_NIX_PATH.substring(1));
-        String curSha = fileSha256(flakeFile);
-        return !curSha.isEmpty() && assetSha.equals(curSha);
-    }
-
     /** Installs or upgrades an untouched flake.lock while preserving any user-edited lock file. */
     static void syncBundledFlakeLock(Context ctx, File flakeDir) {
         if (ctx == null || flakeDir == null) return;
@@ -1674,11 +1659,11 @@ final class Distro {
                 String retryAfter = conn.getHeaderField("Retry-After");
                 conn.disconnect();
                 if (cancel != null) cancel.conn.compareAndSet(conn, null);
-                if (TurnipLogic.isRateLimitedResponse(code, rateRem, retryAfter)) {
-                    long waitSec = TurnipLogic.parseRateLimitWaitSeconds(
+                if (GithubMirrorPolicy.isRateLimitedResponse(code, rateRem, retryAfter)) {
+                    long waitSec = GithubMirrorPolicy.parseRateLimitWaitSeconds(
                         retryAfter, rateReset, System.currentTimeMillis() / 1000L);
                     String waitPart = waitSec > 0L
-                        ? I18n.t(S.distro_err_rate_limit_wait, TurnipLogic.formatWaitDuration(waitSec))
+                        ? I18n.t(S.distro_err_rate_limit_wait, GithubMirrorPolicy.formatWaitDuration(waitSec))
                         : "";
                     throw new RateLimitException(code, waitSec,
                         I18n.t(S.distro_err_github_rate_limit, code, waitPart));

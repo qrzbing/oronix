@@ -170,7 +170,7 @@ public final class NixStoreLogicTest {
             && inst1.contains("nix profile remove --profile \"$PROF\" 'unrar'"),
             "local-build upgrade cmd never combines --max-jobs 1 with --option fallback true");
 
-        String instGlue = NixStoreLogic.buildInstallCmd("nix", NixStoreLogic.ORONIX_LOCAL_FLAKE_URL, "box64-wine",
+        String instGlue = NixStoreLogic.buildInstallCmd("nix", NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, "box64-wine",
             true, true, Arrays.asList(
                 "/nix/store/11111111111111111111111111111111-wine-wow64-11.0",
                 "/nix/store/22222222222222222222222222222222-should-ignore.drv",
@@ -183,14 +183,14 @@ public final class NixStoreLogicTest {
             && !instGlue.contains("should-ignore.drv") && !instGlue.contains("bad/path")
             && instGlue.substring(fetchIdx, glueBuildIdx).contains("--option fallback true")
             && !instGlue.substring(glueBuildIdx).contains("--option fallback true"),
-            "two-phase local-glue install pre-realizes upstream with --max-jobs 0 then builds glue with --max-jobs 1 --offline");
+            "two-phase oronix-glue install pre-realizes upstream with --max-jobs 0 then builds glue with --max-jobs 1 --offline");
 
-        String instGlueNoFetch = NixStoreLogic.buildInstallCmd("nix", NixStoreLogic.ORONIX_LOCAL_FLAKE_URL, "box64-wine",
+        String instGlueNoFetch = NixStoreLogic.buildInstallCmd("nix", NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, "box64-wine",
             true, true, Collections.emptyList(), false, null, true, "", "");
         check(!instGlueNoFetch.contains("nix-store -r")
             && instGlueNoFetch.contains("nix build --max-jobs 1 --offline")
             && !instGlueNoFetch.contains("--option fallback true"),
-            "two-phase local-glue install skips nix-store -r when toFetch is empty");
+            "two-phase oronix-glue install skips nix-store -r when toFetch is empty");
 
         String pluralOut = "these 4 paths will be fetched (0.46 MiB download, 1.52 MiB unpacked):\n"
             + "  /nix/store/7sqwgvr7lqp57k9nq6jkzynvydhdxrjp-fcft-3.3.3\n"
@@ -219,30 +219,30 @@ public final class NixStoreLogicTest {
             + "  /nix/store/cccccccccccccccccccccccccccccccc-box64-0.4.4\n";
         NixStoreLogic.DryRunPlan pGlueOk = NixStoreLogic.parseDryRun(0, glueCompleteOut, false);
         check(!pGlueOk.truncated && pGlueOk.declaredBuildCount == 2
-            && !pGlueOk.isCacheHit() && pGlueOk.isOnlyLocalGlueBuilds(),
-            "complete glue dry-run passes declared count & isOnlyLocalGlueBuilds");
+            && !pGlueOk.isCacheHit() && pGlueOk.isOnlyOronixGlueBuilds(),
+            "complete glue dry-run passes declared count & isOnlyOronixGlueBuilds");
 
         String glueTruncOut = "these 3 derivations will be built:\n"
             + "  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-0.4.4.drv\n"
             + "  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-box64-wine.drv\n";
         NixStoreLogic.DryRunPlan pGlueTrunc = NixStoreLogic.parseDryRun(0, glueTruncOut, false);
         check(pGlueTrunc.truncated && pGlueTrunc.declaredBuildCount == 3
-            && !pGlueTrunc.isCacheHit() && !pGlueTrunc.isOnlyLocalGlueBuilds()
-            && !NixStoreLogic.isOnlyLocalGlueBuilds(pGlueTrunc),
-            "truncated build list fails closed for both isCacheHit and isOnlyLocalGlueBuilds");
+            && !pGlueTrunc.isCacheHit() && !pGlueTrunc.isOnlyOronixGlueBuilds()
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(pGlueTrunc),
+            "truncated build list fails closed for both isCacheHit and isOnlyOronixGlueBuilds");
 
         String interleavedWarnOut = "these 2 derivations will be built:\n"
             + "warning: interrupted cache probe\n"
             + "  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-wine.drv\n";
         NixStoreLogic.DryRunPlan pInterleaved = NixStoreLogic.parseDryRun(0, interleavedWarnOut, false);
         check(pInterleaved.truncated && pInterleaved.declaredBuildCount == 2 && pInterleaved.toBuild.isEmpty()
-            && !pInterleaved.isCacheHit() && !pInterleaved.isOnlyLocalGlueBuilds(),
+            && !pInterleaved.isCacheHit() && !pInterleaved.isOnlyOronixGlueBuilds(),
             "interleaved warning causing 0 parsed builds fails closed");
 
         String malformedHdrOut = "these ??? derivations will be built:\n"
             + "  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-wine.drv\n";
         NixStoreLogic.DryRunPlan pMalformedHdr = NixStoreLogic.parseDryRun(0, malformedHdrOut, false);
-        check(pMalformedHdr.truncated && !pMalformedHdr.isCacheHit() && !pMalformedHdr.isOnlyLocalGlueBuilds(),
+        check(pMalformedHdr.truncated && !pMalformedHdr.isCacheHit() && !pMalformedHdr.isOnlyOronixGlueBuilds(),
             "malformed build count header fails closed");
 
         NixStoreLogic.DryRunPlan pCached = NixStoreLogic.parseDryRun(0, "\n", false);
@@ -364,42 +364,62 @@ public final class NixStoreLogicTest {
             "[{\"id\":\"legacy\",\"name\":\"Old\",\"flakeUrl\":\"github:a/b\"}]");
         check(csOld.size() == 1 && csOld.get(0).cacheId.isEmpty(), "parses legacy custom source without cacheId");
 
-        /* 8b. Built-in sources (nixos-unstable + qrzbing/nur-packages + oronix-local) */
+        /* 8b. Built-in sources (nixos-unstable + oronix-packages + qrzbing/nur-packages) */
         List<NixStoreLogic.SourceSpec> builtins = NixStoreLogic.builtinSources();
         check(builtins.size() == 3
             && NixStoreLogic.DEFAULT_SOURCE_ID.equals(builtins.get(0).id) && builtins.get(0).isChannel()
-            && NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(builtins.get(1).id)
-            && "qrzbing/nur-packages".equals(builtins.get(1).name)
-            && "github:qrzbing/nur-packages".equals(builtins.get(1).flakeUrl)
+            && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(builtins.get(1).id)
+            && NixStoreLogic.ORONIX_PACKAGES_SOURCE_NAME.equals(builtins.get(1).name)
+            && NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL.equals(builtins.get(1).flakeUrl)
             && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(builtins.get(1).cacheId)
             && builtins.get(1).isFlake() && builtins.get(1).builtin
-            && NixStoreLogic.ORONIX_LOCAL_SOURCE_ID.equals(builtins.get(2).id)
-            && NixStoreLogic.ORONIX_LOCAL_FLAKE_URL.equals(builtins.get(2).flakeUrl)
-            && builtins.get(2).cacheId.isEmpty()
+            && NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(builtins.get(2).id)
+            && "qrzbing/nur-packages".equals(builtins.get(2).name)
+            && "github:qrzbing/nur-packages".equals(builtins.get(2).flakeUrl)
+            && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(builtins.get(2).cacheId)
             && builtins.get(2).isFlake() && builtins.get(2).builtin,
-            "built-in sources include nixos-unstable, qrzbing/nur-packages, and oronix-local");
+            "built-in sources include nixos-unstable, oronix-packages, and qrzbing/nur-packages");
+        check("https://raw.githubusercontent.com/qrzbing/oronix-packages/master".equals(
+                NixStoreLogic.ORONIX_PACKAGES_RAW_BASE),
+            "ORONIX_PACKAGES_RAW_BASE points to master raw base");
         check(NixStoreLogic.isValidSourceId(NixStoreLogic.QRZ_NUR_SOURCE_ID)
-            && NixStoreLogic.isValidSourceId(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID)
+            && NixStoreLogic.isValidSourceId(NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID)
             && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.DEFAULT_SOURCE_ID)
+            && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID)
             && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.QRZ_NUR_SOURCE_ID)
-            && NixStoreLogic.isBuiltinSourceId(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID)
             && !NixStoreLogic.isBuiltinSourceId("custom-nur"),
             "isBuiltinSourceId guards built-in source IDs");
-        check(NixStoreLogic.isBuiltinLocalSource(builtins.get(2))
-            && !NixStoreLogic.isBuiltinLocalSource(builtins.get(0))
-            && !NixStoreLogic.isBuiltinLocalSource(builtins.get(1))
-            && !NixStoreLogic.isBuiltinLocalSource(new NixStoreLogic.SourceSpec(
-                NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "Spoof", NixStoreLogic.SOURCE_TYPE_FLAKE,
-                NixStoreLogic.ORONIX_LOCAL_FLAKE_URL, "", "", "", false)),
-            "isBuiltinLocalSource requires builtin oronix-local path:/etc/oronix/flake");
-        check(NixStoreLogic.isTrustedLocalGlueAttr("box64-wine")
-            && NixStoreLogic.isTrustedLocalGlueAttr("packages.aarch64-linux.box64-wine")
-            && !NixStoreLogic.isTrustedLocalGlueAttr("firefox")
-            && !NixStoreLogic.isTrustedLocalGlueAttr("runtime")
-            && !NixStoreLogic.isTrustedLocalGlueAttr("")
-            && !NixStoreLogic.isTrustedLocalGlueAttr(null),
-            "isTrustedLocalGlueAttr allows only audited local glue attrs");
-        check(NixStoreLogic.isOnlyLocalGlueBuilds(Arrays.asList(
+        check(NixStoreLogic.isBuiltinOronixPackagesSource(builtins.get(1))
+            && !NixStoreLogic.isBuiltinOronixPackagesSource(builtins.get(0))
+            && !NixStoreLogic.isBuiltinOronixPackagesSource(builtins.get(2))
+            && !NixStoreLogic.isBuiltinOronixPackagesSource(new NixStoreLogic.SourceSpec(
+                NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "Spoof", NixStoreLogic.SOURCE_TYPE_FLAKE,
+                NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, "", "", "", false))
+            && !NixStoreLogic.isBuiltinOronixPackagesSource(new NixStoreLogic.SourceSpec(
+                NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "EvilUrl", NixStoreLogic.SOURCE_TYPE_FLAKE,
+                "github:evil/oronix-packages", "", "", "", true)),
+            "isBuiltinOronixPackagesSource requires builtin oronix-packages github:qrzbing/oronix-packages");
+        String longPreset = "preset-" + "a".repeat(58);
+        check(NixStoreLogic.isTrustedOronixGlueAttr("box64-wine")
+            && NixStoreLogic.isTrustedOronixGlueAttr("packages.aarch64-linux.box64-wine")
+            && NixStoreLogic.isTrustedOronixGlueAttr("fonts-conf")
+            && NixStoreLogic.isTrustedOronixGlueAttr("gpu-tools")
+            && NixStoreLogic.isTrustedOronixGlueAttr("ai-tools")
+            && NixStoreLogic.isTrustedOronixGlueAttr("preset-kde")
+            && NixStoreLogic.isTrustedOronixGlueAttr("packages.x86_64-linux.preset-gpu-benchmark")
+            && NixStoreLogic.isTrustedOronixGlueAttr("preset-box64-wine")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("preset-")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("preset-Bad")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("preset-foo_bar")
+            && !NixStoreLogic.isTrustedOronixGlueAttr(longPreset)
+            && !NixStoreLogic.isTrustedOronixGlueAttr("turnip-standard")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("opengl-driver-turnip-standard")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("firefox")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("runtime")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("")
+            && !NixStoreLogic.isTrustedOronixGlueAttr(null),
+            "isTrustedOronixGlueAttr allows only audited zero-compile Oronix glue & preset-* attrs");
+        check(NixStoreLogic.isOnlyOronixGlueBuilds(Arrays.asList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-0.4.4.drv",
                 "/nix/store/11111111111111111111111111111111-oronix-box64.drv",
                 "/nix/store/22222222222222222222222222222222-oronix-box64-a64-libs.drv",
@@ -407,27 +427,45 @@ public final class NixStoreLogicTest {
                 "/nix/store/44444444444444444444444444444444-oronix-wine.drv",
                 "/nix/store/55555555555555555555555555555555-oronix-dxvk-setup.drv",
                 "/nix/store/66666666666666666666666666666666-oronix-wine-aliases.drv",
+                "/nix/store/77777777777777777777777777777777-oronix-wine-run.drv",
+                "/nix/store/88888888888888888888888888888888-oronix-wine-dxvk.drv",
                 "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-box64-wine.drv",
+                "/nix/store/99999999999999999999999999999999-oronix-gpu-tools.drv",
+                "/nix/store/dddddddddddddddddddddddddddddddd-oronix-gpu-info.drv",
+                "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-oronix-ai-tools.drv",
+                "/nix/store/ffffffffffffffffffffffffffffffff-oronix-ai-devices.drv",
+                "/nix/store/00000000000000000000000000000001-oronix-llama-webui.drv",
+                "/nix/store/00000000000000000000000000000002-oronix-fonts.conf.drv",
+                "/nix/store/00000000000000000000000000000003-oronix-preset-kde.drv",
+                "/nix/store/00000000000000000000000000000004-oronix-preset-box64-wine.drv",
                 "/nix/store/cccccccccccccccccccccccccccccccc-builder.pl.drv"))
-            && !NixStoreLogic.isOnlyLocalGlueBuilds(Collections.emptyList())
-            && !NixStoreLogic.isOnlyLocalGlueBuilds((List<String>) null)
-            && !NixStoreLogic.isOnlyLocalGlueBuilds(Arrays.asList(
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.emptyList())
+            && !NixStoreLogic.isOnlyOronixGlueBuilds((List<String>) null)
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Arrays.asList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-wine.drv",
                 "/nix/store/dddddddddddddddddddddddddddddddd-wine-wow64-11.0.drv"))
-            && !NixStoreLogic.isOnlyLocalGlueBuilds(Collections.singletonList(
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-evil-compiler.drv"))
-            && !NixStoreLogic.isOnlyLocalGlueBuilds(Collections.singletonList(
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-evil.drv"))
-            && !NixStoreLogic.isOnlyLocalGlueBuilds(Collections.singletonList(
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-preset-.drv"))
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-preset-Bad.drv"))
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-turnip-oronix-standard-v27.0.0.drv"))
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-opengl-driver-turnip-standard-v27.0.0.drv"))
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-wine"))
-            && !NixStoreLogic.isOnlyLocalGlueBuilds(Collections.singletonList(
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/tmp/oronix-box64-wine.drv"))
-            && !NixStoreLogic.isOnlyLocalGlueBuilds(Collections.singletonList(
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/nix/store/short-oronix-box64-wine.drv")),
-            "isOnlyLocalGlueBuilds enforces strict store-path .drv validation and closed glue allowlist");
+            "isOnlyOronixGlueBuilds enforces strict store-path .drv validation and closed glue allowlist");
         List<NixStoreLogic.SourceSpec> csBuiltin = NixStoreLogic.parseCustomSourcesJson(
             "[{\"id\":\"" + NixStoreLogic.QRZ_NUR_SOURCE_ID + "\",\"name\":\"Shadow\",\"flakeUrl\":\"github:evil/repo\"},"
-            + "{\"id\":\"" + NixStoreLogic.ORONIX_LOCAL_SOURCE_ID + "\",\"name\":\"ShadowLocal\",\"flakeUrl\":\"path:/tmp\"},"
+            + "{\"id\":\"" + NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID + "\",\"name\":\"ShadowOronix\",\"flakeUrl\":\"github:evil/oronix-packages\"},"
             + "{\"id\":\"ok\",\"name\":\"OK\",\"flakeUrl\":\"github:a/b\"}]");
         check(csBuiltin.size() == 1 && "ok".equals(csBuiltin.get(0).id),
             "parseCustomSourcesJson rejects built-in flake source IDs");
@@ -506,37 +544,37 @@ public final class NixStoreLogicTest {
         check(fmLocal.rev.equals("lm1797402201") && fmLocal.inputStorePaths.isEmpty(),
             "derives lastModified rev for local path flake");
 
-        /* Refresh flag, offline metadata cmd, local rev-diff suppression, source history, package history, batch TSV lookup, and restore commands */
+        /* Refresh flag, offline metadata cmd, rev-diff suppression, source history, package history, batch TSV lookup, and restore commands */
         String metaCmd = NixStoreLogic.buildFlakeMetadataCmd("github:qrzbing/nur-packages");
         check(metaCmd.contains("nix flake metadata --refresh "), "buildFlakeMetadataCmd passes --refresh");
-        String offMetaCmd = NixStoreLogic.buildOfflineFlakeMetadataCmd(NixStoreLogic.ORONIX_LOCAL_FLAKE_URL);
+        String offMetaCmd = NixStoreLogic.buildOfflineFlakeMetadataCmd("path:" + MirrorLogic.FLAKE_DIR_PATH);
         check(offMetaCmd.contains("nix flake metadata --offline --json ")
             && offMetaCmd.contains("'path:/etc/oronix/flake'"), "buildOfflineFlakeMetadataCmd passes --offline");
-        NixStoreLogic.SourceSpec localSpec = NixStoreLogic.SourceSpec.oronixLocal();
-        NixStoreLogic.SourceState localState = new NixStoreLogic.SourceState(
-            NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "lm1797999999",
+        NixStoreLogic.SourceSpec oronixSpec = NixStoreLogic.SourceSpec.oronixPackages();
+        NixStoreLogic.SourceState oronixState = new NixStoreLogic.SourceState(
+            NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "1234567890abcdef1234567890abcdef12345678",
             "sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=",
             "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source", 100L);
-        NixStoreLogic.InstalledPkg localSameRev = new NixStoreLogic.InstalledPkg(
-            NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", "lm1797999999",
+        NixStoreLogic.InstalledPkg oronixSameRev = new NixStoreLogic.InstalledPkg(
+            NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "box64-wine", "1234567890abcdef1234567890abcdef12345678",
             "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-box64-wine",
             Collections.emptyList(), "box64-wine");
-        NixStoreLogic.InstalledPkg localSameSourceSp = new NixStoreLogic.InstalledPkg(
-            NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", "lm1797000001",
+        NixStoreLogic.InstalledPkg oronixSameSourceSp = new NixStoreLogic.InstalledPkg(
+            NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "box64-wine", "0000000000000000000000000000000000000001",
             "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-box64-wine",
             Collections.emptyList(), "box64-wine", "",
             "path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source?narHash=sha256-HdEanAha7Eka0V3X9gimwgH%2BrRwNQfgO/2MKego1Xoc%3D",
             "", false, Collections.emptyList());
-        NixStoreLogic.InstalledPkg localOldSourceSp = new NixStoreLogic.InstalledPkg(
-            NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", "lm1797000001",
+        NixStoreLogic.InstalledPkg oronixOldSourceSp = new NixStoreLogic.InstalledPkg(
+            NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "box64-wine", "0000000000000000000000000000000000000001",
             "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-box64-wine",
             Collections.emptyList(), "box64-wine", "",
             "path:/nix/store/cccccccccccccccccccccccccccccccc-source?narHash=sha256-HdEanAha7Eka0V3X9gimwgH%2BrRwNQfgO/2MKego1Xoc%3D",
             "", false, Collections.emptyList());
-        check(NixStoreLogic.shouldSkipRevDiffUpdate(localSameRev, localSpec, localState)
-            && NixStoreLogic.shouldSkipRevDiffUpdate(localSameSourceSp, localSpec, localState)
-            && !NixStoreLogic.shouldSkipRevDiffUpdate(localOldSourceSp, localSpec, localState),
-            "shouldSkipRevDiffUpdate suppresses spurious local rev-diff when rev or source storePath matches");
+        check(NixStoreLogic.shouldSkipRevDiffUpdate(oronixSameRev, oronixSpec, oronixState)
+            && NixStoreLogic.shouldSkipRevDiffUpdate(oronixSameSourceSp, oronixSpec, oronixState)
+            && !NixStoreLogic.shouldSkipRevDiffUpdate(oronixOldSourceSp, oronixSpec, oronixState),
+            "shouldSkipRevDiffUpdate suppresses spurious rev-diff when rev or source storePath matches");
         check(!NixStoreLogic.normalizeFlakeUrl("tarball+https://example.com/a.tar.gz?narHash=sha256-abc").isEmpty(),
             "accepts tarball+https lockedUrl");
 

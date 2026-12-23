@@ -535,9 +535,7 @@ final class TemplateApplyHelper {
                     try {
                         src = fetchedSources.get(spec.id);
                         if (src == null) {
-                            if (NixStoreLogic.isBuiltinLocalSource(spec)) {
-                                src = NixStoreRepo.loadSource(app, spec.id);
-                            } else if (spec.isFlake()) {
+                            if (spec.isFlake()) {
                                 try {
                                     src = NixStoreRepo.ensureFlakeSourceFetched(app, inst, spec, cancel, onStepLine);
                                 } catch (Distro.CancelledException ce) {
@@ -575,9 +573,7 @@ final class TemplateApplyHelper {
                                 I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn)));
                         } else if (!plan.toBuild.isEmpty()) {
                             int bn = plan.toBuild.size();
-                            boolean flakeVerified = NixStoreLogic.isBuiltinLocalSource(spec)
-                                && Distro.isBundledFlakeUntouched(app, inst);
-                            if (TemplateLogic.canBuildLocalGlue(pkg, spec, plan, flakeVerified)) {
+                            if (TemplateLogic.canBuildOronixGlue(pkg, spec, plan)) {
                                 int fn = plan.toFetch.size();
                                 String sz = fn == 0 ? I18n.t(S.tapply_in_shared_store_nodl)
                                     : (plan.fetchSummary.isEmpty()
@@ -867,10 +863,6 @@ final class TemplateApplyHelper {
                     String flakeRef = NixStoreRepo.resolveFlakeRef(app, it.spec, effSrc);
 
                     if (reprobeBeforeInstall) {
-                        if (NixStoreLogic.isBuiltinLocalSource(it.spec)) {
-                            effSrc = NixStoreRepo.loadSource(app, it.spec.id);
-                            flakeRef = NixStoreRepo.resolveFlakeRef(app, it.spec, effSrc);
-                        }
                         effPlan = NixStoreRepo.probePackage(
                             app, inst, it.spec, effSrc, flakeRef, it.pkg.attr, it.requiresUnfreeConsent, cancel, onStepLine);
                         if (!effPlan.error.isEmpty()) {
@@ -888,9 +880,7 @@ final class TemplateApplyHelper {
                             continue;
                         }
                         if (!effPlan.toBuild.isEmpty()) {
-                            boolean flakeVerified = NixStoreLogic.isBuiltinLocalSource(it.spec)
-                                && Distro.isBundledFlakeUntouched(app, inst);
-                            if (TemplateLogic.canBuildLocalGlue(it.pkg, it.spec, effPlan, flakeVerified)) {
+                            if (TemplateLogic.canBuildOronixGlue(it.pkg, it.spec, effPlan)) {
                                 effAllowLocal = true;
                             } else {
                                 int bn = effPlan.toBuild.size();

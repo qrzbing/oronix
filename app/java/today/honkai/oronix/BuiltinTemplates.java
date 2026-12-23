@@ -302,7 +302,7 @@ final class BuiltinTemplates {
         TemplateLogic.TemplateSpec wine = baseSpec(
             ID_BOX64_WINE, S.tpl_builtin_box64_wine_name, S.tpl_builtin_box64_wine_desc);
         wine.packages.add(new TemplateLogic.TemplatePkg(
-            NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", false, true,
+            NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "box64-wine", false, true,
             Collections.singletonList("aarch64-linux")));
         wine.packages.add(officialPkg("dejavu_fonts"));
         wine.fakeRoot = Boolean.FALSE;
