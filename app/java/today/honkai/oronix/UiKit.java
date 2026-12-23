@@ -36,6 +36,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 final class UiKit {
@@ -452,8 +453,65 @@ final class UiKit {
         return lp;
     }
 
-    static LinearLayout settingsRow(Context ctx, Palette p, String title, String subtitle,
-                                    View trailing, View.OnClickListener onClick) {
+    static final class SettingsRowViews {
+        final LinearLayout row;
+        final LinearLayout texts;
+        final TextView titleView;
+        TextView subtitleView;
+        final View trailingView;
+        private final Context ctx;
+        private final Palette p;
+
+        SettingsRowViews(Context ctx, Palette p, LinearLayout row, LinearLayout texts,
+                         TextView titleView, TextView subtitleView, View trailingView) {
+            this.ctx = ctx;
+            this.p = p;
+            this.row = row;
+            this.texts = texts;
+            this.titleView = titleView;
+            this.subtitleView = subtitleView;
+            this.trailingView = trailingView;
+        }
+
+        SettingsRowViews setTitleColor(int color) {
+            titleView.setTextColor(color);
+            return this;
+        }
+
+        SettingsRowViews setTitleSizeSp(float sp) {
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+            return this;
+        }
+
+        SettingsRowViews setSubtitle(String subtitle) {
+            boolean has = subtitle != null && !subtitle.isEmpty();
+            if (subtitleView == null) {
+                if (!has) return this;
+                subtitleView = text(ctx, subtitle, 12.5f, p.textSecondary, SANS);
+                subtitleView.setPadding(0, dp(ctx, 2), 0, 0);
+                texts.addView(subtitleView);
+            } else {
+                subtitleView.setText(has ? subtitle : "");
+                subtitleView.setVisibility(has ? View.VISIBLE : View.GONE);
+            }
+            return this;
+        }
+
+        SettingsRowViews setOnLongClick(Runnable onLongClick) {
+            if (onLongClick == null) {
+                row.setOnLongClickListener(null);
+            } else {
+                row.setOnLongClickListener(v -> {
+                    onLongClick.run();
+                    return true;
+                });
+            }
+            return this;
+        }
+    }
+
+    static SettingsRowViews settingsRowViews(Context ctx, Palette p, String title, String subtitle,
+                                             View trailing, View.OnClickListener onClick) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -469,8 +527,9 @@ final class UiKit {
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = text(ctx, title, 15.5f, p.textPrimary, SANS_MED);
         texts.addView(t);
+        TextView sub = null;
         if (subtitle != null && !subtitle.isEmpty()) {
-            TextView sub = text(ctx, subtitle, 12.5f, p.textSecondary, SANS);
+            sub = text(ctx, subtitle, 12.5f, p.textSecondary, SANS);
             sub.setPadding(0, dp(ctx, 2), 0, 0);
             texts.addView(sub);
         }
@@ -478,7 +537,12 @@ final class UiKit {
         tlp.setMarginEnd(dp(ctx, 12));
         row.addView(texts, tlp);
         if (trailing != null) row.addView(trailing);
-        return row;
+        return new SettingsRowViews(ctx, p, row, texts, t, sub, trailing);
+    }
+
+    static LinearLayout settingsRow(Context ctx, Palette p, String title, String subtitle,
+                                    View trailing, View.OnClickListener onClick) {
+        return settingsRowViews(ctx, p, title, subtitle, trailing, onClick).row;
     }
 
     static ImageView chevron(Context ctx, Palette p) {
@@ -533,24 +597,147 @@ final class UiKit {
         return card;
     }
 
-    static LinearLayout optionRow(Context ctx, Palette p, String title, String subtitle,
-                                  boolean selected, Runnable onClick) {
+    static SettingsRowViews optionRowViews(Context ctx, Palette p, String title, String subtitle,
+                                           boolean selected, View extraTrailing, Runnable onClick) {
         View trailing = null;
-        if (selected) {
-            ImageView chk = new ImageView(ctx);
-            chk.setImageResource(R.drawable.ic_check);
-            chk.setImageTintList(ColorStateList.valueOf(p.accent));
-            chk.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20)));
-            trailing = chk;
+        if (selected && extraTrailing != null) {
+            LinearLayout trailBox = new LinearLayout(ctx);
+            trailBox.setOrientation(LinearLayout.HORIZONTAL);
+            trailBox.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elp.setMarginEnd(dp(ctx, 8));
+            trailBox.addView(extraTrailing, elp);
+            trailBox.addView(checkmark(ctx, p));
+            trailing = trailBox;
+        } else if (selected) {
+            trailing = checkmark(ctx, p);
+        } else if (extraTrailing != null) {
+            trailing = extraTrailing;
         }
-        LinearLayout row = settingsRow(ctx, p, title, subtitle, trailing,
+        SettingsRowViews views = settingsRowViews(ctx, p, title, subtitle, trailing,
             onClick != null ? v -> onClick.run() : null);
         if (selected) {
-            row.setBackground(onClick != null
+            views.row.setBackground(onClick != null
                 ? rippleRound(ctx, p.accentSoft, p.accentPressed, 0)
                 : roundRect(ctx, p.accentSoft, 0));
         }
+        return views;
+    }
+
+    static LinearLayout optionRow(Context ctx, Palette p, String title, String subtitle,
+                                  boolean selected, Runnable onClick) {
+        return optionRowViews(ctx, p, title, subtitle, selected, null, onClick).row;
+    }
+
+    static ImageView checkmark(Context ctx, Palette p) {
+        ImageView chk = new ImageView(ctx);
+        chk.setImageResource(R.drawable.ic_check);
+        chk.setImageTintList(ColorStateList.valueOf(p.accent));
+        chk.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20)));
+        return chk;
+    }
+
+    static LinearLayout surfaceCard(Context ctx, Palette p) {
+        return surfaceCard(ctx, p, 20f, 16, 16);
+    }
+
+    static LinearLayout surfaceCard(Context ctx, Palette p, float radiusDp, int padHDp, int padVDp) {
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(ctx, p.surface, radiusDp));
+        card.setPadding(dp(ctx, padHDp), dp(ctx, padVDp), dp(ctx, padHDp), dp(ctx, padVDp));
+        return card;
+    }
+
+    static LinearLayout buttonRow(Context ctx) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         return row;
+    }
+
+    static LinearLayout compactTonalButton(Context ctx, String label, int iconRes, int bg, int fg, int ripple) {
+        LinearLayout btn = tonalButton(ctx, label, iconRes, bg, fg, ripple);
+        btn.setMinimumHeight(dp(ctx, 34));
+        btn.setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, iconRes != 0 ? 14 : 12), dp(ctx, 6));
+        return btn;
+    }
+
+    static TextView footerNote(Context ctx, Palette p, String text) {
+        TextView tv = text(ctx, text, 12f, p.textTertiary, SANS);
+        tv.setLineSpacing(dp(ctx, 2.5f), 1f);
+        tv.setPadding(dp(ctx, 4), dp(ctx, 14), dp(ctx, 4), dp(ctx, 8));
+        return tv;
+    }
+
+    static LinearLayout valueChevron(Context ctx, Palette p, String text) {
+        return valueChevron(ctx, p, text, 150);
+    }
+
+    static LinearLayout valueChevron(Context ctx, Palette p, String text, int maxWidthDp) {
+        LinearLayout trail = new LinearLayout(ctx);
+        trail.setOrientation(LinearLayout.HORIZONTAL);
+        trail.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tv = text(ctx, text != null ? text : "", 14f, p.textSecondary, SANS);
+        ellipsizeSingle(tv);
+        if (maxWidthDp > 0) tv.setMaxWidth(dp(ctx, maxWidthDp));
+        trail.addView(tv);
+        trail.addView(chevron(ctx, p), lpWrap(ctx, 4, 0, 0, 0));
+        return trail;
+    }
+
+    static TextView bannerBox(Context ctx, String text, int bg, int fg) {
+        TextView tv = text(ctx, text != null ? text : "", 12.5f, fg, SANS_MED);
+        tv.setBackground(roundRect(ctx, bg, 12f));
+        tv.setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10));
+        return tv;
+    }
+
+    static LinearLayout emptyStateCard(Context ctx, Palette p, int iconRes, String title, String subtitle,
+                                       String actionLabel, int actionIconRes, Runnable onAction) {
+        LinearLayout empty = new LinearLayout(ctx);
+        empty.setOrientation(LinearLayout.VERTICAL);
+        empty.setGravity(Gravity.CENTER_HORIZONTAL);
+        empty.setBackground(roundRect(ctx, p.surface, 20f));
+        empty.setPadding(dp(ctx, 24), dp(ctx, 36), dp(ctx, 24), dp(ctx, 32));
+
+        if (iconRes != 0) {
+            ImageView iv = new ImageView(ctx);
+            iv.setImageResource(iconRes);
+            iv.setImageTintList(ColorStateList.valueOf(p.textTertiary));
+            empty.addView(iv, new LinearLayout.LayoutParams(dp(ctx, 38), dp(ctx, 38)));
+        }
+        if (title != null && !title.isEmpty()) {
+            TextView et = text(ctx, title, 16f, p.textPrimary, SANS_BOLD);
+            et.setGravity(Gravity.CENTER);
+            et.setPadding(0, dp(ctx, iconRes != 0 ? 12 : 0), 0, dp(ctx, 4));
+            empty.addView(et);
+        }
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView es = text(ctx, subtitle, 13f, p.textSecondary, SANS);
+            es.setGravity(Gravity.CENTER);
+            es.setPadding(0, 0, 0, dp(ctx, onAction != null ? 18 : 0));
+            empty.addView(es);
+        }
+        if (actionLabel != null && !actionLabel.isEmpty() && onAction != null) {
+            LinearLayout btn = tonalButton(ctx, actionLabel, actionIconRes, p.accentSoft, p.accentText, p.accentPressed);
+            btn.setOnClickListener(v -> onAction.run());
+            empty.addView(btn);
+        }
+        return empty;
+    }
+
+    static TextWatcher watchText(EditText edit, Consumer<String> onText) {
+        TextWatcher tw = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (onText != null) onText.accept(s != null ? s.toString() : "");
+            }
+        };
+        edit.addTextChangedListener(tw);
+        return tw;
     }
 
     static final class InputField {
@@ -639,6 +826,10 @@ final class UiKit {
         void setMonospace() {
             edit.setTypeface(Typeface.MONOSPACE);
             edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        }
+
+        void onTextChanged(Consumer<String> listener) {
+            watchText(edit, listener);
         }
 
         private void updateStroke() {
@@ -967,6 +1158,18 @@ final class UiKit {
             actionsRow.addView(btn, lp);
             actionsScroll.setVisibility(View.VISIBLE);
             return btn;
+        }
+
+        LinearLayout addPrimaryAction(Palette p, String label, Runnable onClick) {
+            return addAction(label, p.accentSoft, p.accentText, p.accentPressed, onClick);
+        }
+
+        LinearLayout addSecondaryAction(Palette p, String label, Runnable onClick) {
+            return addAction(label, p.surfaceMuted, p.textSecondary, p.surfacePressed, onClick);
+        }
+
+        LinearLayout addDangerAction(Palette p, String label, Runnable onClick) {
+            return addAction(label, p.dangerSoft, p.danger, p.surfacePressed, onClick);
         }
 
         void show() {
