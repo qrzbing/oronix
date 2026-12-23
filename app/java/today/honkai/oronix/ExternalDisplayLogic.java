@@ -22,10 +22,6 @@ final class ExternalDisplayLogic {
     static final String MODE_720P_FIT  = "720p_fit";
     static final String DEFAULT_MODE   = MODE_AUTO;
 
-    static final String[] RES_MODES = {
-        MODE_AUTO, MODE_NATIVE_1X, MODE_NATIVE_2X, MODE_1080P_FIT, MODE_720P_FIT
-    };
-
     static final String DOCK_POS_BOTTOM  = "bottom";
     static final String DOCK_POS_TOP     = "top";
     static final String DOCK_POS_LEFT    = "left";

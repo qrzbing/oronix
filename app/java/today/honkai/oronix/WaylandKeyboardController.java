@@ -101,10 +101,6 @@ final class WaylandKeyboardController {
         swallowAltTabKeyUp = false;
     }
 
-    void sendSyntheticKey(int evdev) {
-        sendSyntheticKey(evdev, false);
-    }
-
     void sendSyntheticKey(int evdev, boolean shift) {
         int wid = host.getKeyWinId();
         if (wid <= 0) return;
@@ -176,10 +172,6 @@ final class WaylandKeyboardController {
         if (kc == KEYCODE_STYLUS_BUTTON_TAIL_CODE || kc == KEYCODE_OPLUS_PENCIL_BTN1) {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) host.onStylusEraserToggle();
             return true;
-        }
-        if ((kc == KeyEvent.KEYCODE_ALT_LEFT || kc == KeyEvent.KEYCODE_ALT_RIGHT)
-                && action == KeyEvent.ACTION_UP) {
-            host.onAltKeyReleased();
         }
         if (kc == KeyEvent.KEYCODE_G) {
             if (action == KeyEvent.ACTION_UP && swallowEscapeKeyUp) {

@@ -16,7 +16,6 @@ import android.widget.Toast;
 final class WaylandInputController {
     static final int EVDEV_ESC = WaylandKeyboardController.EVDEV_ESC;
     static final int EVDEV_BACK = WaylandKeyboardController.EVDEV_BACK;
-    static final int EVDEV_FORWARD = WaylandKeyboardController.EVDEV_FORWARD;
 
     final WaylandActivity act;
     final ModifierRailLogic railLogic;
@@ -177,14 +176,6 @@ final class WaylandInputController {
         if (railView != null) railView.setImeLiftPx(lastImeLiftPx);
     }
 
-    void registerPencilClickReceiver() {
-        pointer.registerPencilClickReceiver();
-    }
-
-    void unregisterPencilClickReceiver() {
-        pointer.unregisterPencilClickReceiver();
-    }
-
     void onResume() {
         pointer.onResume();
     }
@@ -237,10 +228,6 @@ final class WaylandInputController {
         pointer.onPopupClosed(popupId, now);
     }
 
-    void cancelAllActiveTouches(int now) {
-        pointer.cancelAllActiveTouches(now);
-    }
-
     void cancelActiveGestures(int now) {
         pointer.cancelActiveGestures(now);
     }
@@ -271,10 +258,6 @@ final class WaylandInputController {
 
     boolean handleGenericMotion(int popupId, MotionEvent ev) {
         return pointer.handleGenericMotion(popupId, ev);
-    }
-
-    void sendSyntheticKey(int evdev) {
-        keyboard.sendSyntheticKey(evdev);
     }
 
     void sendSyntheticKey(int evdev, boolean shift) {
