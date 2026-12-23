@@ -206,6 +206,28 @@ public class JsonStream {
         return 0L;
     }
 
+    public double readDoubleOrSkip() throws IOException {
+        int b = peekNonWs();
+        if ((b >= '0' && b <= '9') || b == '-') {
+            StringBuilder sb = new StringBuilder(24);
+            while (true) {
+                int c = peekNonWsRaw();
+                if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+                    sb.append((char) c);
+                    pos++;
+                } else break;
+            }
+            try {
+                double d = Double.parseDouble(sb.toString());
+                return Double.isFinite(d) ? d : 0.0;
+            } catch (NumberFormatException e) {
+                return 0.0;
+            }
+        }
+        skipValue(0);
+        return 0.0;
+    }
+
     private int peekNonWsRaw() throws IOException {
         if (pos >= len) {
             len = in.read(io, 0, io.length);

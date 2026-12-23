@@ -31,7 +31,7 @@ import today.honkai.oronix.core.PrefsStore;
  */
 public final class WakeLockController {
     private static final String TAG = "Oronix";
-    static final String CHANNEL_ID = "oronix_session";
+    public static final String CHANNEL_ID = "oronix_session";
     static final int NOTIF_ID = 1001;
     private static final long TELEMETRY_TICK_MS = 4000L;
 

@@ -21,7 +21,7 @@ import today.honkai.oronix.display.WaylandWindowRegistry;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
-import today.honkai.oronix.platform.CastProbeServer;
+import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.x11.DndLogic;
 import today.honkai.oronix.x11.WaylandClipboardBridge;
 
@@ -311,7 +311,7 @@ public final class WaylandServer {
 
     private static void stopInternal() {
         if (!started) return;
-        CastProbeServer.stop();
+        CastServer.stop();
         started = false;
         synchronized (HUD_LOCK) { hudActiveCount = 0; }
         nativeStop();
@@ -402,25 +402,29 @@ public final class WaylandServer {
         return started && winId > 0 && expectedSurface != null && nativeDetachSurfaceIfMatch(winId, expectedSurface);
     }
 
-    public static int firstWindowId() {
-        return started ? nativeFirstWindowId() : 0;
+    public static boolean isWindowImeActive(int winId) {
+        return WaylandWindowRegistry.isWindowImeActive(winId);
     }
 
-    public static boolean attachStreamSurface(int winId, Surface encSurface, int width, int height, int fps) {
-        return started && winId > 0 && encSurface != null && encSurface.isValid()
-            && nativeAttachStreamSurface(winId, encSurface, width, height, fps);
+    public static boolean openStreamSink(Surface encSurface, int width, int height, int fps) {
+        return started && encSurface != null && encSurface.isValid() && width > 0 && height > 0 && fps > 0
+            && nativeStreamSinkOpen(encSurface, width, height, fps);
     }
-
-    public static void detachStreamSurface(int winId) {
-        if (started && winId > 0) nativeDetachStreamSurface(winId);
+    public static void closeStreamSink() {
+        if (started) nativeStreamSinkClose();
     }
-
-    public static long streamSubmittedCount(int winId) {
-        return started && winId > 0 ? nativeStreamSubmittedCount(winId) : 0L;
+    public static boolean setStreamLayout(int layoutEpoch, int[] winIds, int[] tileRects, int[] logicalSizes, int[] scales120) {
+        return started && winIds != null && tileRects != null && logicalSizes != null && scales120 != null
+            && nativeStreamSetLayout(layoutEpoch, winIds, tileRects, logicalSizes, scales120);
     }
-
-    public static void reattachLocalWindow(int winId) {
-        if (winId > 0) WaylandWindowRegistry.reattachLocalWindow(winId);
+    public static void streamResubmitLast() {
+        if (started) nativeStreamResubmitLast();
+    }
+    public static long streamSubmittedCount() {
+        return started ? nativeStreamSubmittedCount() : 0L;
+    }
+    public static boolean lookupStreamFrameMeta(long ptsUs, long[] outMeta) {
+        return started && outMeta != null && outMeta.length >= 2 && nativeStreamLookupMeta(ptsUs, outMeta);
     }
 
     public static void updateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz) {
@@ -771,10 +775,12 @@ public final class WaylandServer {
         int virtW, int virtH, int scale120, int flags);
     private static native void nativeDetachSurface(int winId);
     private static native boolean nativeDetachSurfaceIfMatch(int winId, Surface expectedSurface);
-    private static native int nativeFirstWindowId();
-    private static native boolean nativeAttachStreamSurface(int winId, Surface encSurface, int width, int height, int fps);
-    private static native void nativeDetachStreamSurface(int winId);
-    private static native long nativeStreamSubmittedCount(int winId);
+    private static native boolean nativeStreamSinkOpen(Surface encSurface, int width, int height, int fps);
+    private static native void nativeStreamSinkClose();
+    private static native boolean nativeStreamSetLayout(int layoutEpoch, int[] winIds, int[] tileRects, int[] logicalSizes, int[] scales120);
+    private static native void nativeStreamResubmitLast();
+    private static native long nativeStreamSubmittedCount();
+    private static native boolean nativeStreamLookupMeta(long ptsUs, long[] outMeta);
     private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native boolean nativeDismissPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);

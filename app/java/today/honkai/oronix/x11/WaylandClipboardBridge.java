@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import today.honkai.oronix.OronixClipProvider;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.display.ExternalDisplayController;
@@ -63,6 +64,11 @@ public final class WaylandClipboardBridge {
 
     private static final AtomicInteger hostSyncSeq = new AtomicInteger(0);
     private static final AtomicInteger latestGuestGen = new AtomicInteger(0);
+    private static volatile Consumer<String> castClipboardListener;
+
+    public static void setCastClipboardListener(Consumer<String> listener) {
+        castClipboardListener = listener;
+    }
 
     private static final class BoundedOutputStream extends OutputStream {
         private final OutputStream out;
@@ -523,6 +529,11 @@ public final class WaylandClipboardBridge {
     public static void onGuestClipboard(byte[] utf8) {
         hostSyncSeq.incrementAndGet();
         latestGuestGen.set(WaylandServer.selectionGen());
+        Consumer<String> castCb = castClipboardListener;
+        if (castCb != null && WaylandServer.isRunning() && utf8 != null && utf8.length > 0) {
+            String text = new String(utf8, StandardCharsets.UTF_8);
+            try { castCb.accept(text); } catch (Throwable ignored) {}
+        }
         WaylandServer.MAIN.post(() -> {
             Context appCtx = WaylandServer.appContext();
             if (!WaylandServer.isRunning() || utf8 == null || utf8.length == 0 || appCtx == null) return;

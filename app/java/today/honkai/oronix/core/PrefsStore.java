@@ -19,6 +19,8 @@ import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.platform.AudioFocusLogic;
+import today.honkai.oronix.platform.CastAtlasLogic;
+import today.honkai.oronix.platform.CastProtocolLogic;
 
 /**
  * Core {@link SharedPreferences} keys, getters, setters, and display summaries grouped by domain
@@ -87,6 +89,9 @@ public final class PrefsStore {
     public static final String EXT_FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
     public static final String EXT_FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
     static final String KEY_EXT_FILE_DIALOG = "ext_display_file_dialog";
+    static final String KEY_CAST_CODEC = "aquicast_codec";
+    static final String KEY_CAST_RES_CAP = "aquicast_res_cap";
+    static final String KEY_CAST_ALLOW_PROXY = "aquicast_allow_proxy";
 
     /* --- Input / Trackpad / Modifier Rail / Tablet / Gamepad --- */
     public static final String TOUCH_MODE_DIRECT = "direct";
@@ -510,6 +515,32 @@ public final class PrefsStore {
     }
     public static void setExtFileDialogMode(Context ctx, String mode) {
         prefs(ctx).edit().putString(KEY_EXT_FILE_DIALOG, ExternalDisplayLogic.normalizeFileDialogMode(mode)).apply();
+    }
+
+    public static String getCastCodec(Context ctx) {
+        return ctx != null
+            ? CastProtocolLogic.normalizeCodecPref(prefs(ctx).getString(KEY_CAST_CODEC, CastProtocolLogic.CODEC_PREF_AUTO))
+            : CastProtocolLogic.CODEC_PREF_AUTO;
+    }
+    public static void setCastCodec(Context ctx, String v) {
+        if (ctx != null) prefs(ctx).edit().putString(KEY_CAST_CODEC, CastProtocolLogic.normalizeCodecPref(v)).apply();
+    }
+    public static String getCastResCap(Context ctx) {
+        return ctx != null
+            ? CastAtlasLogic.normalizeResCap(prefs(ctx).getString(KEY_CAST_RES_CAP, CastAtlasLogic.RES_CAP_AUTO))
+            : CastAtlasLogic.RES_CAP_AUTO;
+    }
+    public static void setCastResCap(Context ctx, String v) {
+        if (ctx != null) prefs(ctx).edit().putString(KEY_CAST_RES_CAP, CastAtlasLogic.normalizeResCap(v)).apply();
+    }
+    public static boolean isCastAllow4k(Context ctx) {
+        return CastAtlasLogic.RES_CAP_4K.equals(getCastResCap(ctx));
+    }
+    public static boolean isCastAllowRemoteProxy(Context ctx) {
+        return ctx != null && prefs(ctx).getBoolean(KEY_CAST_ALLOW_PROXY, false);
+    }
+    public static void setCastAllowRemoteProxy(Context ctx, boolean v) {
+        if (ctx != null) prefs(ctx).edit().putBoolean(KEY_CAST_ALLOW_PROXY, v).apply();
     }
 
     /* ======================== INPUT / TRACKPAD / TABLET / GAMEPAD / AUDIO ======================== */

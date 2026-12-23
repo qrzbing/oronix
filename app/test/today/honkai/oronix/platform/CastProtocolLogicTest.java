@@ -1,0 +1,375 @@
+package today.honkai.oronix.platform;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import today.honkai.oronix.core.JsonStream;
+
+public final class CastProtocolLogicTest {
+    private static int passed = 0;
+
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAIL: " + msg);
+        passed++;
+    }
+
+    private static void checkEq(Object expected, Object actual, String msg) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError("FAIL: " + msg + " (expected=" + expected + ", actual=" + actual + ")");
+        }
+        passed++;
+    }
+
+    private static String toHex(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte v : b) sb.append(String.format("%02x", v & 0xff));
+        return sb.toString();
+    }
+
+    private static void testBinaryHeaders() {
+        byte[] h1 = CastProtocolLogic.encodeBinaryHeader(1, 0, 1, 0L, 0L, 0L, 0L);
+        checkEq("010000010000000000000000000000000000000000000000", toHex(h1), "vector config_h264_stream1");
+        CastProtocolLogic.BinaryHeader d1 = CastProtocolLogic.decodeBinaryHeader(h1, 0, h1.length);
+        check(d1 != null && d1.type == 1 && d1.flags == 0 && d1.streamId == 1 && d1.seq == 0L && d1.ptsUs == 0L, "decode h1");
+
+        byte[] h2 = CastProtocolLogic.encodeBinaryHeader(2, 3, 1, 42L, 3L, 15800L, 1234567890123L);
+        checkEq("020300010000002a0000000300003db80000011f71fb04cb", toHex(h2), "vector keyframe_discontinuity_inline_config");
+        CastProtocolLogic.BinaryHeader d2 = CastProtocolLogic.decodeBinaryHeader(h2, 0, h2.length);
+        check(d2 != null, "decode h2 non-null");
+        checkEq(2, d2.type, "h2.type");
+        checkEq(3, d2.flags, "h2.flags");
+        checkEq(1, d2.streamId, "h2.streamId");
+        checkEq(42L, d2.seq, "h2.seq");
+        checkEq(3L, d2.layoutEpoch, "h2.layoutEpoch");
+        checkEq(15800L, d2.encLatUs, "h2.encLatUs");
+        checkEq(1234567890123L, d2.ptsUs, "h2.ptsUs");
+
+        byte[] h3 = CastProtocolLogic.encodeBinaryHeader(3, 0, 258, 100000L, 9L, 19250L, 9007199254740991L);
+        checkEq("03000102000186a00000000900004b32001fffffffffffff", toHex(h3), "vector delta_frame_high_pts_and_stream");
+
+        /* Unsigned 32-bit high values & short buffer rejection */
+        byte[] h4 = CastProtocolLogic.encodeBinaryHeader(3, 1, 65535, 0xffffffffL, 0x80000001L, 0xfffffffeL, Long.MAX_VALUE);
+        CastProtocolLogic.BinaryHeader d4 = CastProtocolLogic.decodeBinaryHeader(h4, 0, h4.length);
+        checkEq(65535, d4.streamId, "max u16 streamId");
+        checkEq(0xffffffffL, d4.seq, "max u32 seq");
+        checkEq(0x80000001L, d4.layoutEpoch, "high u32 epoch");
+        checkEq(0xfffffffeL, d4.encLatUs, "high u32 encLatUs");
+        checkEq(Long.MAX_VALUE, d4.ptsUs, "max signed ptsUs");
+        check(CastProtocolLogic.decodeBinaryHeader(new byte[23], 0, 23) == null, "reject <24B header");
+        check(CastProtocolLogic.decodeBinaryHeader(null, 0, 24) == null, "reject null header");
+    }
+
+    private static void testOriginChecks() {
+        check(CastProtocolLogic.isAllowedCastWsOrigin(null, "127.0.0.1:18765", false), "null origin allowed");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("", "127.0.0.1:18765", false), "blank origin allowed");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:18765", "127.0.0.1:18765", false), "same loopback 18765");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:19999", "127.0.0.1:19999", false), "adb forward cross-port 127.0.0.1");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("http://localhost:19999", "localhost:19999", false), "adb forward cross-port localhost");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("https://localhost:19999", "localhost:19999", false), "https loopback allowed");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("HTTP://LocalHost:18765", "LOCALHOST:18765", false), "case-insensitive host/scheme");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:18765", "127.0.0.1:19999", false), "port mismatch rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("null", "127.0.0.1:18765", false), "literal null rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("NULL", "127.0.0.1:18765", true), "uppercase NULL rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://evil.com", "127.0.0.1:18765", false), "evil origin rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("https://pad.tailnet.ts.net", "pad.tailnet.ts.net", false), "remote rejected when proxy off");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("https://pad.tailnet.ts.net", "pad.tailnet.ts.net", true), "remote https allowed when proxy on");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("https://pad.tailnet.ts.net:8443", "pad.tailnet.ts.net:8443", true), "remote https with port allowed");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://pad.tailnet.ts.net", "pad.tailnet.ts.net", true), "remote http rejected even when proxy on");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:018765", "127.0.0.1:018765", false), "leading-zero port rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:0", "127.0.0.1:0", false), "port 0 rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:70000", "127.0.0.1:70000", false), "port >65535 rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:18765/", "127.0.0.1:18765/", false), "trailing slash rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://user@127.0.0.1:18765", "user@127.0.0.1:18765", false), "userinfo rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:18765\r\nX: 1", "127.0.0.1:18765", false), "CRLF rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("ws://127.0.0.1:18765", "127.0.0.1:18765", false), "ws scheme rejected");
+    }
+
+    private static void testAuthWsAndProfileNegotiation() {
+        check(CastProtocolLogic.constantTimeEquals("0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef"), "ct eq match");
+        check(!CastProtocolLogic.constantTimeEquals("0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdee"), "ct eq diff last");
+        check(!CastProtocolLogic.constantTimeEquals("short", "longer"), "ct eq diff len");
+        check(!CastProtocolLogic.constantTimeEquals(null, "abc"), "ct eq null");
+
+        /* RFC 6455 §1.3 official test vector */
+        checkEq("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+            CastProtocolLogic.computeWsAccept("dGhlIHNhbXBsZSBub25jZQ=="), "RFC 6455 Sec-WebSocket-Accept");
+
+        checkEq(2, CastProtocolLogic.encodeWsFrameHeader(0x82, 125).length, "ws hdr <126");
+        byte[] h126 = CastProtocolLogic.encodeWsFrameHeader(0x82, 300);
+        checkEq(4, h126.length, "ws hdr 126");
+        checkEq(126, h126[1] & 0xff, "ws hdr 126 marker");
+        byte[] hBig = CastProtocolLogic.encodeWsFrameHeader(0x82, 70000);
+        checkEq(10, hBig.length, "ws hdr 127");
+        checkEq(127, hBig[1] & 0xff, "ws hdr 127 marker");
+
+        byte[] closePayload = CastProtocolLogic.encodeWsClosePayload(4003, "superseded");
+        checkEq(4003, ((closePayload[0] & 0xff) << 8) | (closePayload[1] & 0xff), "ws close code 4003");
+
+        /* Profile negotiation */
+        List<String> both = Arrays.asList("atlas-hevc", "atlas-h264");
+        checkEq("atlas-hevc", CastProtocolLogic.negotiateProfile(both, true), "auto prefers client order hevc");
+        checkEq("atlas-h264", CastProtocolLogic.negotiateProfile(both, false), "auto falls back h264 when no hw hevc");
+        checkEq("atlas-h264", CastProtocolLogic.negotiateProfile(both, true, CastProtocolLogic.CODEC_PREF_H264), "h264 pref forces h264");
+        checkEq("atlas-hevc", CastProtocolLogic.negotiateProfile(Arrays.asList("atlas-h264", "atlas-hevc"), true, CastProtocolLogic.CODEC_PREF_HEVC), "hevc pref picks hevc");
+        checkEq("atlas-h264", CastProtocolLogic.negotiateProfile(Collections.singletonList("atlas-h264"), true, CastProtocolLogic.CODEC_PREF_HEVC), "hevc pref falls back h264 if client h264 only");
+        check(CastProtocolLogic.negotiateProfile(Collections.singletonList("per-window-av1"), true) == null, "unsupported profile -> null");
+        checkEq("avc1.640033", CastProtocolLogic.codecStringForProfile("atlas-h264"), "h264 rfc6381");
+        checkEq("hvc1.1.6.L123.B0", CastProtocolLogic.codecStringForProfile("atlas-hevc"), "hevc rfc6381");
+    }
+
+    private static void testControlMessages() {
+        /* 1. client_hello */
+        CastProtocolLogic.ControlMessage m = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"0123456789abcdef0123456789abcdef\",\"profiles\":[\"atlas-hevc\",\"atlas-h264\"],\"maxStreams\":4,\"maxTexSize\":4096,\"maxFps\":60,\"unknownFuture\":{\"a\":[1,2]}}");
+        check(m != null && "client_hello".equals(m.t) && m.v == 1, "parse client_hello");
+        checkEq("0123456789abcdef0123456789abcdef", m.auth, "client_hello.auth");
+        checkEq(Arrays.asList("atlas-hevc", "atlas-h264"), m.profiles, "client_hello.profiles");
+        checkEq(4, m.maxStreams, "client_hello.maxStreams");
+
+        /* 2. server_hello */
+        String sh = CastProtocolLogic.buildServerHelloJson("atlas-h264", CastProtocolLogic.DEFAULT_FEATURES);
+        CastProtocolLogic.ControlMessage shParsed = CastProtocolLogic.parseMessage(sh);
+        check(shParsed != null && "server_hello".equals(shParsed.t) && "oronix".equals(shParsed.emitter), "roundtrip server_hello");
+        checkEq("atlas-h264", shParsed.profile, "server_hello.profile");
+        checkEq(4, shParsed.features.size(), "server_hello.features");
+
+        /* 3. error */
+        String err = CastProtocolLogic.buildErrorJson(4001, "invalid_auth");
+        CastProtocolLogic.ControlMessage errParsed = CastProtocolLogic.parseMessage(err);
+        check(errParsed != null && "error".equals(errParsed.t) && errParsed.code == 4001 && "invalid_auth".equals(errParsed.msg), "roundtrip error");
+
+        /* 4. layout */
+        CastAtlasLogic.AtlasLayout lay = CastAtlasLogic.pack(1,
+            Collections.singletonList(new CastAtlasLogic.WindowSpec(1, "foot \"hi\"", "foot", 0, true, false)),
+            null, "avc1.640033", 60, false);
+        String layJson = CastProtocolLogic.buildLayoutJson(lay);
+        check(layJson.contains("\"t\":\"layout\"") && layJson.contains("\"epoch\":1") && layJson.contains("\"gutter\":64"), "layout fields");
+        check(layJson.contains("\"title\":\"foot \\\"hi\\\"\""), "layout escapes quotes");
+        CastProtocolLogic.ControlMessage layParsed = CastProtocolLogic.parseMessage(layJson);
+        check(layParsed != null && "layout".equals(layParsed.t) && layParsed.epoch == 1 && layParsed.gutter == 64, "parse layout");
+
+        /* 5. win_meta */
+        String wm = CastProtocolLogic.buildWinMetaJson(7, "nvim", Boolean.TRUE);
+        CastProtocolLogic.ControlMessage wmParsed = CastProtocolLogic.parseMessage(wm);
+        check(wmParsed != null && "win_meta".equals(wmParsed.t) && wmParsed.winId == 7 && "nvim".equals(wmParsed.title) && Boolean.TRUE.equals(wmParsed.imeActive), "roundtrip win_meta");
+        String wmTitleOnly = CastProtocolLogic.buildWinMetaJson(7, "bash", null);
+        check(!wmTitleOnly.contains("imeActive"), "win_meta omits null imeActive");
+
+        /* 6. win_ctrl */
+        CastProtocolLogic.ControlMessage wc = CastProtocolLogic.parseMessage(
+            "{\"t\":\"win_ctrl\",\"winId\":2,\"op\":\"resize\",\"w\":1200,\"h\":800,\"scale\":1.5}");
+        check(wc != null && "win_ctrl".equals(wc.t) && wc.winId == 2 && "resize".equals(wc.op) && wc.w == 1200 && wc.h == 800 && Math.abs(wc.scale - 1.5) < 1e-6, "parse win_ctrl resize");
+
+        /* 7. keyframe_req */
+        CastProtocolLogic.ControlMessage kf = CastProtocolLogic.parseMessage(
+            "{\"t\":\"keyframe_req\",\"streamId\":1,\"reason\":\"stall\"}");
+        check(kf != null && "keyframe_req".equals(kf.t) && kf.streamId == 1 && "stall".equals(kf.reason), "parse keyframe_req");
+
+        /* 8. pointer */
+        CastProtocolLogic.ControlMessage ptr = CastProtocolLogic.parseMessage(
+            "{\"t\":\"pointer\",\"winId\":1,\"op\":\"down\",\"x\":320.5,\"y\":140.0,\"btn\":272,\"src\":\"mouse\",\"ts\":12345}");
+        check(ptr != null && "pointer".equals(ptr.t) && "down".equals(ptr.op) && ptr.btn == 272 && Math.abs(ptr.x - 320.5) < 1e-6, "parse pointer");
+
+        /* 9. wheel */
+        CastProtocolLogic.ControlMessage wh = CastProtocolLogic.parseMessage(
+            "{\"t\":\"wheel\",\"winId\":1,\"x\":320.0,\"y\":140.0,\"dx\":0.0,\"dy\":15.0,\"discrete\":true,\"ts\":12345}");
+        check(wh != null && "wheel".equals(wh.t) && wh.discrete && Math.abs(wh.dy - 15.0) < 1e-6, "parse wheel");
+
+        /* 10. key (explicit + omitted mods/locked default -1) */
+        CastProtocolLogic.ControlMessage k1 = CastProtocolLogic.parseMessage(
+            "{\"t\":\"key\",\"winId\":1,\"code\":30,\"down\":true,\"mods\":4,\"locked\":2,\"ts\":12345}");
+        check(k1 != null && "key".equals(k1.t) && k1.code == 30 && k1.down && k1.mods == 4 && k1.locked == 2, "parse key explicit");
+        CastProtocolLogic.ControlMessage k2 = CastProtocolLogic.parseMessage(
+            "{\"t\":\"key\",\"winId\":1,\"code\":28,\"down\":false}");
+        check(k2 != null && k2.mods == -1 && k2.locked == -1, "key omitted mods/locked default -1");
+
+        /* 11. ime */
+        CastProtocolLogic.ControlMessage ime = CastProtocolLogic.parseMessage(
+            "{\"t\":\"ime\",\"winId\":1,\"commit\":\"你好\",\"preedit\":\"ni\",\"cursor\":2,\"delBefore\":1,\"delAfter\":0}");
+        check(ime != null && "ime".equals(ime.t) && "你好".equals(ime.commit) && "ni".equals(ime.preedit) && ime.cursor == 2 && ime.delBefore == 1, "parse ime UTF-8");
+
+        /* 12. clipboard */
+        String clipJson = CastProtocolLogic.buildClipboardJson("line1\n\"quoted\"\\中文", 9);
+        CastProtocolLogic.ControlMessage clip = CastProtocolLogic.parseMessage(clipJson);
+        check(clip != null && "clipboard".equals(clip.t) && "line1\n\"quoted\"\\中文".equals(clip.text) && clip.seq == 9L, "roundtrip clipboard");
+
+        /* 13 & 14. ping / pong */
+        String pingJson = CastProtocolLogic.buildPingJson(1710000000123L);
+        CastProtocolLogic.ControlMessage ping = CastProtocolLogic.parseMessage(pingJson);
+        check(ping != null && "ping".equals(ping.t) && ping.t0 == 1710000000123L, "roundtrip ping");
+
+        String pongWithStats = CastProtocolLogic.buildPongJson(1710000000123L, 987654321L,
+            new CastProtocolLogic.Stats(420, 419, 1, 15800));
+        CastProtocolLogic.ControlMessage pong = CastProtocolLogic.parseMessage(pongWithStats);
+        check(pong != null && "pong".equals(pong.t) && pong.t0 == 1710000000123L && pong.serverUs == 987654321L, "roundtrip pong");
+        check(pong.stats != null && pong.stats.submitted == 420 && pong.stats.dropped == 1 && pong.stats.encLatUs == 15800, "roundtrip pong.stats");
+        String pongNoStats = CastProtocolLogic.buildPongJson(123L, 456L, null);
+        check(!pongNoStats.contains("stats"), "pong omits null stats");
+
+        /* Malformed JSON rejected */
+        check(CastProtocolLogic.parseMessage("not json") == null, "reject non-json");
+        check(CastProtocolLogic.parseMessage("{\"v\":1}") == null, "reject missing t");
+        check(CastProtocolLogic.parseMessage("{\"t\":\"ping\",\"t0\":1} trailing") == null, "reject trailing garbage");
+    }
+
+    private static void testOutboundQueueDropToNextIdr() {
+        CastProtocolLogic.OutboundQueue q = new CastProtocolLogic.OutboundQueue(8, 2 * 1024 * 1024);
+        byte[] small = new byte[128];
+
+        check(q.offerText("{\"t\":\"layout\",\"epoch\":1}"), "enqueue text");
+        check(q.offerVideo(CastProtocolLogic.TYPE_CONFIG, 0, 1, 0, 0, 0, 0, new byte[]{0, 0, 0, 1, 0x67}, 0, 5).enqueued, "enqueue config");
+        for (int i = 1; i <= 8; i++) {
+            CastProtocolLogic.OfferResult r = q.offerVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, i, 1, 1000, i * 16666L, small, 0, small.length);
+            check(r.enqueued && !r.dropped && !r.requestSync, "delta " + i + " fits");
+        }
+        checkEq(8, q.queuedVideoFrames(), "8 video frames queued");
+
+        /* 9th DELTA overflows -> purges all 8 DELTAs + drops incoming, preserves JSON + CONFIG */
+        CastProtocolLogic.OfferResult ov = q.offerVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, 9, 1, 1000, 9 * 16666L, small, 0, small.length);
+        check(!ov.enqueued && ov.dropped && ov.requestSync, "9th delta triggers drop-to-next-IDR");
+        check(q.isWaitingForKey(), "waitingForKey set");
+        checkEq(0, q.queuedVideoFrames(), "all queued deltas purged");
+        checkEq(9L, q.droppedFrames(), "9 deltas counted as dropped");
+        checkEq(2, q.size(), "JSON + CONFIG preserved");
+
+        /* Subsequent DELTA while waitingForKey dropped without spamming requestSync */
+        CastProtocolLogic.OfferResult d10 = q.offerVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, 10, 1, 1000, 10 * 16666L, small, 0, small.length);
+        check(!d10.enqueued && d10.dropped && !d10.requestSync, "10th delta dropped without extra sync req");
+        checkEq(10L, q.droppedFrames(), "10 dropped");
+
+        /* Next KEY clears waitingForKey and stamps FLAG_DISCONTINUITY */
+        CastProtocolLogic.OfferResult k11 = q.offerVideo(CastProtocolLogic.TYPE_KEY, 0, 1, 11, 2, 15000, 11 * 16666L, small, 0, small.length);
+        check(k11.enqueued && !k11.dropped && !q.isWaitingForKey(), "KEY resumes stream");
+
+        /* Verify exact FIFO order: TEXT -> CONFIG -> KEY(DISCONTINUITY) */
+        CastProtocolLogic.OutboundFrame f1 = q.poll();
+        CastProtocolLogic.OutboundFrame f2 = q.poll();
+        CastProtocolLogic.OutboundFrame f3 = q.poll();
+        check(f1 != null && f1.wsFirstByte == 0x81, "first out is preserved JSON");
+        check(f2 != null && f2.videoType == CastProtocolLogic.TYPE_CONFIG, "second out is preserved CONFIG");
+        check(f3 != null && f3.videoType == CastProtocolLogic.TYPE_KEY, "third out is recovery KEY");
+        CastProtocolLogic.BinaryHeader kh = CastProtocolLogic.decodeBinaryHeader(f3.header, 0, f3.header.length);
+        check(kh != null && (kh.flags & CastProtocolLogic.FLAG_DISCONTINUITY) != 0, "KEY stamped with FLAG_DISCONTINUITY");
+        checkEq(11L, kh.seq, "KEY seq 11");
+
+        /* Byte-cap overflow (2 MiB) */
+        byte[] huge = new byte[1_200_000];
+        check(q.offerVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, 12, 2, 1000, 12, huge, 0, huge.length).enqueued, "1.2MB delta fits");
+        CastProtocolLogic.OfferResult ov2 = q.offerVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, 13, 2, 1000, 13, huge, 0, huge.length);
+        check(ov2.dropped && ov2.requestSync && q.isWaitingForKey(), "2.4MB triggers byte cap drop");
+
+        /* Slow write callback */
+        CastProtocolLogic.OutboundQueue q2 = new CastProtocolLogic.OutboundQueue();
+        q2.offerVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, 1, 1, 100, 100, small, 0, small.length);
+        check(q2.onSlowWrite(), "slow write triggers sync once");
+        check(!q2.onSlowWrite(), "repeated slow write while waitingForKey does not spam sync");
+        checkEq(0, q2.queuedVideoFrames(), "slow write purges deltas");
+    }
+
+    private static void testExternalVectorsFileIfPresent() throws IOException {
+        Path p = Paths.get("/home/hack/dev/aquicast/spec/vectors/vectors.json");
+        if (!Files.isRegularFile(p)) return;
+        byte[] data = Files.readAllBytes(p);
+        JsonStream js = new JsonStream(new ByteArrayInputStream(data));
+        js.expect('{');
+        int binChecked = 0, originChecked = 0, msgChecked = 0;
+        while (!js.tryConsume('}')) {
+            String key = js.readString();
+            js.expect(':');
+            if ("binaryHeaders".equals(key)) {
+                js.expect('[');
+                while (!js.tryConsume(']')) {
+                    js.expect('{');
+                    int type = 0, flags = 0, streamId = 0;
+                    long seq = 0, epoch = 0, encLat = 0, pts = 0;
+                    String hex = "", name = "";
+                    while (!js.tryConsume('}')) {
+                        String fk = js.readString();
+                        js.expect(':');
+                        switch (fk) {
+                            case "name":        name = js.readString(); break;
+                            case "type":        type = (int) js.readLongOrSkip(); break;
+                            case "flags":       flags = (int) js.readLongOrSkip(); break;
+                            case "streamId":    streamId = (int) js.readLongOrSkip(); break;
+                            case "seq":         seq = js.readLongOrSkip(); break;
+                            case "layoutEpoch": epoch = js.readLongOrSkip(); break;
+                            case "encLatUs":    encLat = js.readLongOrSkip(); break;
+                            case "ptsUs":       pts = js.readLongOrSkip(); break;
+                            case "hex":         hex = js.readString(); break;
+                            default:            js.skipValue(0); break;
+                        }
+                        if (!js.tryConsume(',')) { js.expect('}'); break; }
+                    }
+                    byte[] enc = CastProtocolLogic.encodeBinaryHeader(type, flags, streamId, seq, epoch, encLat, pts);
+                    checkEq(hex, toHex(enc), "vectors.json binaryHeader " + name);
+                    binChecked++;
+                    if (!js.tryConsume(',')) { js.expect(']'); break; }
+                }
+            } else if ("originChecks".equals(key)) {
+                js.expect('[');
+                while (!js.tryConsume(']')) {
+                    js.expect('{');
+                    String origin = null, host = null;
+                    boolean allowProxy = false, allowed = false;
+                    while (!js.tryConsume('}')) {
+                        String fk = js.readString();
+                        js.expect(':');
+                        switch (fk) {
+                            case "origin":     origin = js.peekNonWs() == '"' ? js.readString() : skipNull(js); break;
+                            case "host":       host = js.peekNonWs() == '"' ? js.readString() : skipNull(js); break;
+                            case "allowProxy": allowProxy = js.readBooleanOrSkip(); break;
+                            case "allowed":    allowed = js.readBooleanOrSkip(); break;
+                            default:           js.skipValue(0); break;
+                        }
+                        if (!js.tryConsume(',')) { js.expect('}'); break; }
+                    }
+                    checkEq(allowed, CastProtocolLogic.isAllowedCastWsOrigin(origin, host, allowProxy),
+                        "vectors.json originCheck " + origin + " vs " + host + " proxy=" + allowProxy);
+                    originChecked++;
+                    if (!js.tryConsume(',')) { js.expect(']'); break; }
+                }
+            } else {
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) { js.expect('}'); break; }
+        }
+        /* Also parse every line in controlMessages block from raw file */
+        String raw = new String(data, StandardCharsets.UTF_8);
+        int idx = raw.indexOf("\"controlMessages\"");
+        check(idx > 0, "vectors.json has controlMessages");
+        int arrStart = raw.indexOf('[', idx);
+        int arrEnd = raw.lastIndexOf(']');
+        for (String line : raw.substring(arrStart + 1, arrEnd).split("\n")) {
+            String s = line.trim();
+            if (s.isEmpty()) continue;
+            if (s.endsWith(",")) s = s.substring(0, s.length() - 1).trim();
+            CastProtocolLogic.ControlMessage cm = CastProtocolLogic.parseMessage(s);
+            check(cm != null && !cm.t.isEmpty(), "vectors.json controlMessage parses: " + s);
+            msgChecked++;
+        }
+        checkEq(3, binChecked, "vectors.json binaryHeaders count");
+        checkEq(10, originChecked, "vectors.json originChecks count");
+        checkEq(14, msgChecked, "vectors.json controlMessages count");
+    }
+
+    private static String skipNull(JsonStream js) throws IOException {
+        js.skipValue(0);
+        return null;
+    }
+
+    public static void main(String[] args) throws Exception {
+        testBinaryHeaders();
+        testOriginChecks();
+        testAuthWsAndProfileNegotiation();
+        testControlMessages();
+        testOutboundQueueDropToNextIdr();
+        testExternalVectorsFileIfPresent();
+        System.out.println("CastProtocolLogicTest: all " + passed + " checks passed");
+    }
+}

@@ -77,6 +77,8 @@
   "main.set_all_logs_sub": "App output, Wayland logcat, and event logs",
   "main.set_app_lang": "App Language",
   "main.set_app_lang_sub": "Change Oronix UI language independently from system or guest locale",
+  "main.set_aquicast": "Aquicast",
+  "main.set_aquicast_sub": "Stream up to 4 Linux windows to a browser over USB or local loopback (zero overhead when off)",
   "main.set_audio_focus": "Audio Focus",
   "main.set_audio_focus_sub": "Control how Linux audio responds to calls, other apps, and headphone disconnect",
   "main.set_back_mode": "Window Back Action",

@@ -1,5 +1,8 @@
 package today.honkai.oronix;
 
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -18,12 +21,13 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.AppProcessRunner;
 import today.honkai.oronix.platform.AudioFocusController;
-import today.honkai.oronix.platform.CastProbeServer;
+import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.platform.ProcInstanceMapper;
 import today.honkai.oronix.platform.SessionManager;
 import today.honkai.oronix.platform.TerminalSessionManager;
 import today.honkai.oronix.platform.WakeLockController;
 import today.honkai.oronix.portal.PortalBridge;
+import today.honkai.oronix.ui.SettingsSectionActivity;
 
 /**
  * Thin Android foreground {@link Service} shell coordinating instance commands, worker serialization,
@@ -39,9 +43,11 @@ public final class LinuxService extends Service {
     private static final String ACTION_STOP_ALL = "today.honkai.oronix.STOP_ALL";
     private static final String ACTION_LAUNCH_APP = "today.honkai.oronix.LAUNCH_APP";
     private static final String ACTION_RESTORE_AUDIO = "today.honkai.oronix.RESTORE_AUDIO";
-    private static final String ACTION_CAST_PROBE_START = "today.honkai.oronix.CAST_PROBE_START";
-    private static final String ACTION_CAST_PROBE_STOP = "today.honkai.oronix.CAST_PROBE_STOP";
-    private static final String ACTION_CAST_PROBE_STATUS = "today.honkai.oronix.CAST_PROBE_STATUS";
+    private static final String ACTION_CAST_START = "today.honkai.oronix.CAST_START";
+    private static final String ACTION_CAST_STOP = "today.honkai.oronix.CAST_STOP";
+    private static final int NOTIF_ID_CAST = 1003;
+    private static final int REQ_CAST_OPEN = 3;
+    private static final int REQ_CAST_STOP = 4;
     private static final String EXTRA_INSTANCE_ID = "instance_id";
     private static final String EXTRA_APP_KEY = "app_key";
     private static final String EXTRA_LAUNCH_TOKEN = "launch_token";
@@ -98,6 +104,7 @@ public final class LinuxService extends Service {
 
     private final WakeLockController wakeLocks = new WakeLockController();
     private final AudioFocusController audioFocus = new AudioFocusController();
+    private final Runnable castStatusListener = this::syncCastNotification;
     private ExecutorService worker;
     private volatile boolean destroyed;
     private int inFlightCommands;
@@ -167,6 +174,11 @@ public final class LinuxService extends Service {
     public static void stopInstance(Context ctx, String instanceId) { if (instance != null) dispatchAction(ctx, ACTION_STOP, instanceId, false); }
     public static void restartInstance(Context ctx, String instanceId) { dispatchAction(ctx, ACTION_RESTART, instanceId, true); }
     static void stopAll(Context ctx) { if (instance != null) dispatchAction(ctx, ACTION_STOP_ALL, null, false); }
+    public static void startCast(Context ctx) { dispatchAction(ctx, ACTION_CAST_START, null, true); }
+    public static void stopCast(Context ctx) {
+        if (instance != null) dispatchAction(ctx, ACTION_CAST_STOP, null, false);
+        else CastServer.stop();
+    }
 
     public static void launchApp(Context ctx, String instanceId, String appKey, int token) {
         Intent i = new Intent(ctx, LinuxService.class)
@@ -222,6 +234,7 @@ public final class LinuxService extends Service {
                     if (instance == svc) {
                         svc.updateForegroundNotif();
                         svc.audioFocus.refreshLocale();
+                        svc.syncCastNotification();
                     }
                 } catch (Throwable ignored) {}
             });
@@ -234,6 +247,7 @@ public final class LinuxService extends Service {
     public void onCreate() {
         super.onCreate();
         audioFocus.attach(this, ACTION_RESTORE_AUDIO);
+        CastServer.addStatusListener(castStatusListener);
         worker = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "OronixSvcWorker");
             t.setDaemon(true);
@@ -300,6 +314,44 @@ public final class LinuxService extends Service {
             this, SessionManager.snapshotRunningLabels(), ACTION_STOP_ALL);
     }
 
+    private void syncCastNotification() {
+        if (destroyed || instance != this) return;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (!CastServer.isRunning()) {
+                nm.cancel(NOTIF_ID_CAST);
+                return;
+            }
+            WakeLockController.refreshChannel(this);
+            Intent openIntent = SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_AQUICAST);
+            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent openPi = PendingIntent.getActivity(
+                this, REQ_CAST_OPEN, openIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            Intent stopIntent = new Intent(this, LinuxService.class).setAction(ACTION_CAST_STOP);
+            PendingIntent stopPi = PendingIntent.getService(
+                this, REQ_CAST_STOP, stopIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            int port = CastServer.activePort();
+            String body = CastServer.isClientConnected()
+                ? I18n.t(S.svc_notif_cast_connected, port)
+                : I18n.t(S.svc_notif_cast_listening, port);
+            Notification notif = new Notification.Builder(this, WakeLockController.CHANNEL_ID)
+                .setContentTitle(I18n.t(S.svc_notif_cast_title))
+                .setContentText(body)
+                .setSmallIcon(R.drawable.ic_display)
+                .setContentIntent(openPi)
+                .addAction(new Notification.Action.Builder(null, I18n.t(S.svc_notif_cast_stop), stopPi).build())
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build();
+            nm.notify(NOTIF_ID_CAST, notif);
+        } catch (Throwable t) {
+            Log.w(TAG, "syncCastNotification failed: " + t.getMessage());
+        }
+    }
+
     private SessionManager.InstanceSession startSessionFor(Instance inst) {
         SessionManager.InstanceSession sess =
             SessionManager.startInstance(this, inst, () -> !destroyed && instance == this);
@@ -315,7 +367,7 @@ public final class LinuxService extends Service {
         String instId = intent != null ? intent.getStringExtra(EXTRA_INSTANCE_ID) : null;
 
         if (ACTION_START.equals(action) || ACTION_RESTART.equals(action)
-                || ACTION_LAUNCH_APP.equals(action) || ACTION_CAST_PROBE_START.equals(action)) {
+                || ACTION_LAUNCH_APP.equals(action) || ACTION_CAST_START.equals(action)) {
             updateForegroundNotif();
         }
 
@@ -324,27 +376,16 @@ public final class LinuxService extends Service {
             maybeStopOrRefreshNotif();
             return START_NOT_STICKY;
         }
-        if (ACTION_CAST_PROBE_START.equals(action)) {
-            int winId = intent != null ? intent.getIntExtra("win_id", -1) : -1;
-            int width = intent != null ? intent.getIntExtra("width", CastProbeServer.DEFAULT_WIDTH) : CastProbeServer.DEFAULT_WIDTH;
-            int height = intent != null ? intent.getIntExtra("height", CastProbeServer.DEFAULT_HEIGHT) : CastProbeServer.DEFAULT_HEIGHT;
-            int fps = intent != null ? intent.getIntExtra("fps", CastProbeServer.DEFAULT_FPS) : CastProbeServer.DEFAULT_FPS;
-            int bitrate = intent != null ? intent.getIntExtra("bitrate", CastProbeServer.DEFAULT_BITRATE) : CastProbeServer.DEFAULT_BITRATE;
-            String codec = intent != null ? intent.getStringExtra("codec") : "avc";
-            int port = intent != null ? intent.getIntExtra("port", CastProbeServer.DEFAULT_PORT) : CastProbeServer.DEFAULT_PORT;
-            enqueueOrAbort(() -> CastProbeServer.start(this, winId, width, height, fps, bitrate, codec, port), null);
+        if (ACTION_CAST_START.equals(action)) {
+            enqueueOrAbort(() -> CastServer.start(this), null);
             return START_NOT_STICKY;
         }
-        if (ACTION_CAST_PROBE_STOP.equals(action)) {
-            enqueueOrAbort(CastProbeServer::stop, null);
-            return START_NOT_STICKY;
-        }
-        if (ACTION_CAST_PROBE_STATUS.equals(action)) {
-            enqueueOrAbort(CastProbeServer::logStatus, null);
+        if (ACTION_CAST_STOP.equals(action)) {
+            enqueueOrAbort(CastServer::stop, null);
             return START_NOT_STICKY;
         }
         if (ACTION_STOP_ALL.equals(action)) {
-            enqueueOrAbort(() -> { CastProbeServer.stop(); SessionManager.stopAll(); syncRuntimeControllers(); }, null);
+            enqueueOrAbort(() -> { CastServer.stop(); SessionManager.stopAll(); syncRuntimeControllers(); }, null);
             return START_NOT_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
@@ -402,7 +443,12 @@ public final class LinuxService extends Service {
 
     @Override
     public void onDestroy() {
-        CastProbeServer.stop();
+        CastServer.removeStatusListener(castStatusListener);
+        CastServer.stop();
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(NOTIF_ID_CAST);
+        } catch (Throwable ignored) {}
         List<SessionManager.InstanceSession> leftover = SessionManager.detachAllForDestroy(() -> {
             destroyed = true;
             if (instance == this) { instance = null; return true; }

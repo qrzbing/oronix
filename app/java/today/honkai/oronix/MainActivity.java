@@ -40,6 +40,7 @@ import today.honkai.oronix.gpu.GpuDeviceProbe;
 import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
+import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.platform.ReliabilityMonitor;
 import today.honkai.oronix.platform.ReliabilityUi;
 import today.honkai.oronix.portal.PortalBridge;
@@ -91,6 +92,11 @@ public final class MainActivity extends OronixActivity {
     };
     private boolean resumed = false;
     private final Runnable gamepadListener = () -> {
+        if (resumed && isAlive() && activeTab == 1) {
+            renderCurrentTab();
+        }
+    };
+    private final Runnable castStatusListener = () -> {
         if (resumed && isAlive() && activeTab == 1) {
             renderCurrentTab();
         }
@@ -252,6 +258,7 @@ public final class MainActivity extends OronixActivity {
         ExternalDisplayController.getInstance().ensureMonitoring(this);
         ExternalDisplayController.getInstance().addListener(extDisplayListener);
         GamepadServer.addDeviceListener(gamepadListener);
+        CastServer.addStatusListener(castStatusListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
             if (SystemSettingsIntents.hasAllFilesAccess(this)) {
@@ -290,6 +297,7 @@ public final class MainActivity extends OronixActivity {
         ReliabilityMonitor.removeIncidentListener(incidentListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         GamepadServer.removeDeviceListener(gamepadListener);
+        CastServer.removeStatusListener(castStatusListener);
     }
 
     private void selectTab(int idx) {
@@ -557,6 +565,13 @@ public final class MainActivity extends OronixActivity {
         return SettingsSectionActivity.extResolutionShortLabel(PrefsStore.getExtResolution(this));
     }
 
+    private String aquicastSummary() {
+        if (!CastServer.isRunning()) return I18n.t(S.common_disabled);
+        return CastServer.isClientConnected()
+            ? I18n.t(S.setsec_cast_state_connected)
+            : I18n.t(S.setsec_cast_state_listening, CastServer.activePort());
+    }
+
     private void openStoragePermissionSettings() {
         pendingStorageCheck = !SystemSettingsIntents.hasAllFilesAccess(this);
         SystemSettingsIntents.openAllFilesAccessSettings(this, REQ_STORAGE);
@@ -684,7 +699,10 @@ public final class MainActivity extends OronixActivity {
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD))
                 .nav(I18n.t(S.main_set_ext_display), I18n.t(S.main_set_ext_display_sub),
                     extDisplaySummary(),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_EXT_DISPLAY)))
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_EXT_DISPLAY))
+                .nav(I18n.t(S.main_set_aquicast), I18n.t(S.main_set_aquicast_sub),
+                    aquicastSummary(),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_AQUICAST)))
             /* 2. Instance Defaults */
             .section(I18n.t(S.main_sec_defaults), card -> card
                 .nav(I18n.t(S.main_set_binds), bindSub, () -> openSettingsSection(SettingsSectionActivity.SECTION_BINDS))

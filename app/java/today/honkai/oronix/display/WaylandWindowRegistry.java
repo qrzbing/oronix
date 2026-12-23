@@ -7,9 +7,12 @@ import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.Surface;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,7 +50,7 @@ public final class WaylandWindowRegistry {
     });
 
     private static volatile int openWindowCount = 0;
-    private static volatile int streamingWinId = -1;
+    private static final Set<Integer> STREAMING_WIN_IDS = ConcurrentHashMap.newKeySet();
     private static long nextSurfaceGen = 0L;
 
     static final class PendingLaunch {
@@ -81,7 +84,8 @@ public final class WaylandWindowRegistry {
         boolean legacyLiftDismissed, vsyncPending, pendingBal, userInteracted, closeRequested;
         boolean isX11, instLookupStarted, imeSuppressAuto, pointerLocked;
         long lastLegacyLiftMs, lastActiveSeq, surfaceGen;
-        int clientPid, clientPgid, clientSid, imeState, imeHint, imePurpose;
+        int clientPid, clientPgid, clientSid, imeHint, imePurpose;
+        volatile int imeState;
         WaylandActivity activity;
         WaylandWindowHost externalHost, surfaceOwner;
         Runnable launchWatchdog;
@@ -123,6 +127,7 @@ public final class WaylandWindowRegistry {
     public static void applyOrientation(Activity act, String orient, boolean allowReset) { WindowDisplayOverrides.applyOrientation(act, orient, allowReset); }
     static void applyWindowDisplay(WindowEntry e) { WindowDisplayOverrides.applyWindowDisplay(e); }
     public static boolean isWindowImeOverlay(Context ctx, int winId) { return WindowDisplayOverrides.isWindowImeOverlay(ctx, getWindowEntry(winId)); }
+    public static boolean isWindowImeActive(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.imeState > 0; }
     public static boolean isWindowAutoImeDisabled(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.display.disableAutoIme; }
     public static String windowBackMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowBackMode(ctx, getWindowEntry(winId)); }
     public static void markInteracted(int winId) { WindowEntry e = WINDOWS.get(winId); if (e != null) e.userInteracted = true; }
@@ -366,6 +371,7 @@ public final class WaylandWindowRegistry {
     }
 
     public static void clearAllOnStop() {
+        STREAMING_WIN_IDS.clear();
         ExternalDisplayController.getInstance().onWaylandServerStopped();
         ICON_RESOLVER.clearCache();
         POPUP_WIN.clear();
@@ -411,23 +417,42 @@ public final class WaylandWindowRegistry {
         notifyWindowChanged(winId);
     }
 
-    public static void setStreamingWinId(int winId) {
-        streamingWinId = winId;
+    public static void setStreamingWindows(Collection<Integer> winIds) {
+        STREAMING_WIN_IDS.clear();
+        if (winIds != null) {
+            for (Integer id : winIds) {
+                if (id != null && id > 0) STREAMING_WIN_IDS.add(id);
+            }
+        }
     }
 
-    public static void reattachLocalWindow(int winId) {
+    public static void clearStreamingWindows() {
+        STREAMING_WIN_IDS.clear();
+    }
+
+    public static boolean isStreamingWindow(int winId) {
+        return winId > 0 && STREAMING_WIN_IDS.contains(winId);
+    }
+
+    public static void reattachLocalWindows(Collection<Integer> winIds) {
+        if (winIds == null || winIds.isEmpty()) return;
+        List<Integer> copy = new ArrayList<>(winIds);
         WaylandServer.MAIN.post(() -> {
-            WindowEntry e = WINDOWS.get(winId);
-            if (e == null || e.externalHost != null || winId == streamingWinId) return;
-            WaylandActivity act = e.activity;
-            if (act != null && act.isHostAlive()) act.reattachSurface();
+            for (int winId : copy) {
+                WindowEntry e = WINDOWS.get(winId);
+                if (e == null || e.externalHost != null || isStreamingWindow(winId)) continue;
+                WaylandServer.dismissPopups(winId);
+                clearPopupsForWindow(winId);
+                WaylandActivity act = e.activity;
+                if (act != null && act.isHostAlive()) act.reattachSurface();
+            }
         });
     }
 
     public static void attachSurface(int winId, Surface surface, int dispW, int dispH,
                               int virtW, int virtH, boolean unmaximized, float density) {
         WindowEntry e = WINDOWS.get(winId);
-        if (e == null || e.externalHost != null || winId == streamingWinId) return;
+        if (e == null || e.externalHost != null || isStreamingWindow(winId)) return;
         e.surfaceOwner = e.activity;
         e.surfaceGen = ++nextSurfaceGen;
         WaylandServer.attachSurfaceNative(winId, surface, dispW, dispH, virtW, virtH,
@@ -560,12 +585,15 @@ public final class WaylandWindowRegistry {
             int st = state & 3;
             boolean suppressAuto = st != 0
                 && ImePolicyLogic.isNonTextItemViewIme((state & 4) != 0, hint, purpose, curLogW, curLogH);
-            e.imeState = st == 0 ? 0 : 1;
+            int nextState = st == 0 ? 0 : 1;
+            boolean changed = e.imeState != nextState;
+            e.imeState = nextState;
             e.imeHint = hint;
             e.imePurpose = purpose;
             e.imeSuppressAuto = suppressAuto;
             WaylandWindowHost host = resolveHost(e);
             if (host != null) host.onHostImeState(winId, st, hint, purpose, suppressAuto);
+            if (changed && isStreamingWindow(winId)) notifyWindowChanged(winId);
         });
     }
 

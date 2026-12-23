@@ -1,0 +1,1389 @@
+package today.honkai.oronix.platform;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Surface;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.display.WaylandWindowRegistry;
+import today.honkai.oronix.x11.WaylandClipboardBridge;
+
+/**
+ * Production Aquicast v1 emitter:
+ * 127.0.0.1 HTTP/WebSocket server + dynamic 1..4 window atlas MediaCodec encoder (H.264/HEVC)
+ * + non-blocking CastWriter (8 frames / 2 MiB Drop-to-Next-IDR) + per-window input/IME/clipboard.
+ * Zero threads and zero MediaCodec/EGL resources while stopped.
+ */
+public final class CastServer {
+    public static final String TAG = "OronixCast";
+    public static final int DEFAULT_PORT = CastProtocolLogic.DEFAULT_PORT;
+
+    private static final int SO_SNDBUF_BYTES = 262144;
+    private static final long SLOW_WRITE_NS = 100_000_000L;
+    private static final long STALL_DISCONNECT_NS = 3_000_000_000L;
+    private static final long CLIP_ECHO_WINDOW_NS = 2_000_000_000L;
+    private static final long SYNC_COOLDOWN_MS = 250L;
+    private static final String CSP_HEADER =
+        "default-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:;";
+    private static final byte[] FALLBACK_HTML = (
+        "<!doctype html><meta charset=\"utf-8\"><title>Aquicast</title>"
+        + "<style>body{font:15px/1.5 system-ui,sans-serif;background:#111;color:#eee;padding:24px}</style>"
+        + "<h2>Aquicast v1 Emitter Ready</h2>"
+        + "<p>Web client asset <code>assets/cast/index.html</code> is not bundled in this build.</p>"
+    ).getBytes(StandardCharsets.UTF_8);
+
+    private static final Object INST_LOCK = new Object();
+    private static final CopyOnWriteArrayList<Runnable> STATUS_LISTENERS = new CopyOnWriteArrayList<>();
+    private static volatile CastServer active;
+
+    private final Context appCtx;
+    private final AssetManager assets;
+    private final String token;
+    private final ServerSocket server;
+    private final int boundPort;
+    private final boolean hevcSupported;
+    private final ExecutorService ctrlExec;
+    private final Thread acceptThread;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private volatile boolean running = true;
+
+    private final Object clientLock = new Object();
+    private volatile ClientSession activeClient;
+
+    private final Object encoderLock = new Object();
+    private MediaCodec codec;
+    private Surface inputSurface;
+    private Thread drainThread;
+    private long encoderGen;
+    private String curProfile;
+    private int curCanvasW;
+    private int curCanvasH;
+    private int curFps;
+    private volatile byte[] cachedConfig;
+    private final CastAtlasLogic.Planner atlasPlanner = new CastAtlasLogic.Planner();
+    private volatile CastAtlasLogic.AtlasLayout curLayout;
+    private final Set<Integer> streamingWinIds = new HashSet<>();
+
+    private final AtomicLong encodedFrames = new AtomicLong(0L);
+    private final AtomicLong streamSeq = new AtomicLong(0L);
+    private volatile long lastEncLatUs;
+    private volatile long lastSyncReqMs;
+    private volatile long lastKeyframeReqMs;
+
+    private final Object inputLock = new Object();
+    private final Map<Integer, Set<Integer>> pressedKeysByWin = new HashMap<>();
+    private int focusedWinId;
+    private int lastWheelWinId;
+    private float lastWheelPx = Float.NaN;
+    private float lastWheelPy = Float.NaN;
+
+    private final Object resizeLock = new Object();
+    private final Map<Integer, PendingResize> pendingResizes = new HashMap<>();
+    private final Runnable applyResizesOnMain = this::flushPendingResizesFromMain;
+
+    private final Object clipLock = new Object();
+    private long clipSeq;
+    private String lastClientClipText;
+    private long lastClientClipNs;
+    private String lastGuestClipText;
+    private long lastGuestClipNs;
+
+    private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
+        @Override public void onWindowOpened(int id, String title, String appId, String instanceId) {
+            dispatchWindowReconcileFromMain();
+        }
+        @Override public void onWindowClosed(int id) {
+            releasePressedKeys(id);
+            dispatchWindowReconcileFromMain();
+        }
+        @Override public void onWindowChanged(int id) {
+            dispatchWindowReconcileFromMain();
+        }
+    };
+
+    private static final class PendingResize {
+        final int w;
+        final int h;
+        final double scale;
+        PendingResize(int w, int h, double scale) { this.w = w; this.h = h; this.scale = scale; }
+    }
+
+    private static final class WsFrame {
+        final boolean fin;
+        final int opcode;
+        final byte[] payload;
+        WsFrame(boolean fin, int opcode, byte[] payload) {
+            this.fin = fin;
+            this.opcode = opcode;
+            this.payload = payload;
+        }
+    }
+
+    private final class ClientSession {
+        final Socket sock;
+        final OutputStream out;
+        final String profile;
+        final CastProtocolLogic.OutboundQueue queue = new CastProtocolLogic.OutboundQueue();
+        volatile boolean alive = true;
+        volatile long writeStartNs;
+        volatile long lastRxMs = SystemClock.uptimeMillis();
+        volatile long lastPingTxMs = SystemClock.uptimeMillis();
+        private Thread writerThread;
+
+        ClientSession(Socket sock, OutputStream out, String profile) {
+            this.sock = sock;
+            this.out = out;
+            this.profile = profile;
+        }
+
+        void startWriter() {
+            writerThread = new Thread(this::writeLoop, "Cast-Writer");
+            writerThread.setDaemon(true);
+            writerThread.start();
+        }
+
+        boolean isWriteStalled(long nowNs) {
+            long start = writeStartNs;
+            return start > 0L && (nowNs - start) > STALL_DISCONNECT_NS;
+        }
+
+        void closeNow() {
+            alive = false;
+            queue.close();
+            try { sock.close(); } catch (IOException ignored) {}
+        }
+
+        private void writeLoop() {
+            try {
+                while (running && alive) {
+                    CastProtocolLogic.OutboundFrame f = queue.pollWait(500L);
+                    if (f == null) {
+                        if (queue.isClosed()) break;
+                        continue;
+                    }
+                    long t0 = System.nanoTime();
+                    writeStartNs = t0;
+                    byte[] wsHdr = CastProtocolLogic.encodeWsFrameHeader(f.wsFirstByte, f.totalPayloadLen());
+                    out.write(wsHdr);
+                    if (f.header != null && f.header.length > 0) out.write(f.header);
+                    if (f.payload != null && f.payload.length > 0) out.write(f.payload);
+                    out.flush();
+                    long dt = System.nanoTime() - t0;
+                    writeStartNs = 0L;
+                    if (f.closeAfter) break;
+                    if (dt > SLOW_WRITE_NS && queue.onSlowWrite()) {
+                        requestSyncAndResubmitAsync();
+                    }
+                }
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } catch (IOException ignored) {
+            } finally {
+                writeStartNs = 0L;
+                closeNow();
+            }
+        }
+    }
+
+    /* ======================== PUBLIC STATIC API ======================== */
+
+    public static void addStatusListener(Runnable listener) {
+        if (listener != null) STATUS_LISTENERS.addIfAbsent(listener);
+    }
+
+    public static void removeStatusListener(Runnable listener) {
+        if (listener != null) STATUS_LISTENERS.remove(listener);
+    }
+
+    private static void notifyStatusListeners() {
+        WaylandServer.MAIN.post(() -> {
+            for (Runnable r : STATUS_LISTENERS) {
+                try { r.run(); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    public static boolean start(Context ctx) {
+        if (ctx == null) return false;
+        stop();
+        if (!WaylandServer.isRunning()) {
+            logWarn("Cannot start Aquicast: WaylandServer is not running");
+            return false;
+        }
+        ServerSocket ss = null;
+        try {
+            ss = bindLoopback(DEFAULT_PORT);
+            CastServer srv = new CastServer(ctx.getApplicationContext(), ss);
+            synchronized (INST_LOCK) {
+                active = srv;
+            }
+            WaylandServer.addWindowListener(srv.winListener);
+            WaylandClipboardBridge.setCastClipboardListener(srv::onGuestClipboardText);
+            srv.acceptThread.start();
+            logInfo("Aquicast listening on 127.0.0.1:" + srv.boundPort
+                + " (hevc=" + srv.hevcSupported + ")");
+            notifyStatusListeners();
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to start Aquicast", t);
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast",
+                "Failed to start Aquicast: " + t.getMessage());
+            if (ss != null) { try { ss.close(); } catch (IOException ignored) {} }
+            notifyStatusListeners();
+            return false;
+        }
+    }
+
+    public static void stop() {
+        CastServer prev;
+        synchronized (INST_LOCK) {
+            prev = active;
+            active = null;
+        }
+        if (prev != null) {
+            prev.close();
+            notifyStatusListeners();
+        }
+    }
+
+    public static boolean isRunning() {
+        CastServer cur = active;
+        return cur != null && cur.running;
+    }
+
+    public static int activePort() {
+        CastServer cur = active;
+        return (cur != null && cur.running) ? cur.boundPort : 0;
+    }
+
+    public static boolean isClientConnected() {
+        CastServer cur = active;
+        if (cur == null || !cur.running) return false;
+        ClientSession s = cur.activeClient;
+        return s != null && s.alive;
+    }
+
+    public static int activeWindowCount() {
+        CastServer cur = active;
+        if (cur == null || !cur.running) return 0;
+        CastAtlasLogic.AtlasLayout lay = cur.curLayout;
+        return lay != null ? lay.tiles.size() : 0;
+    }
+
+    public static void onSettingsChanged() {
+        CastServer cur = active;
+        if (cur != null && cur.running) {
+            WaylandServer.MAIN.post(cur::dispatchWindowReconcileFromMain);
+        }
+    }
+
+    public static String launchUrl() {
+        CastServer cur = active;
+        if (cur == null || !cur.running) return "";
+        return "http://127.0.0.1:" + cur.boundPort + "/#token=" + cur.token;
+    }
+
+    public static String statusSummary() {
+        CastServer cur = active;
+        if (cur == null || !cur.running) return "Idle";
+        ClientSession s = cur.activeClient;
+        if (s == null || !s.alive) {
+            return "127.0.0.1:" + cur.boundPort + " · Waiting for client";
+        }
+        CastAtlasLogic.AtlasLayout lay = cur.curLayout;
+        int wins = lay != null ? lay.tiles.size() : 0;
+        String res = lay != null ? (lay.canvasW + "x" + lay.canvasH) : "idle";
+        double latMs = cur.lastEncLatUs / 1000.0;
+        return String.format(Locale.US, "127.0.0.1:%d · %s · %s · %d win · %.1f ms",
+            cur.boundPort, s.profile, res, wins, latMs);
+    }
+
+    /* ======================== INSTANCE LIFECYCLE ======================== */
+
+    private CastServer(Context appCtx, ServerSocket server) {
+        this.appCtx = appCtx;
+        this.assets = appCtx.getAssets();
+        this.server = server;
+        this.boundPort = server.getLocalPort();
+        this.token = generateHexToken128();
+        this.hevcSupported = detectHardwareHevcEncoder();
+        this.ctrlExec = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "Cast-Ctrl");
+            t.setDaemon(true);
+            return t;
+        });
+        this.acceptThread = new Thread(this::acceptLoop, "Cast-Accept");
+        this.acceptThread.setDaemon(true);
+    }
+
+    private void close() {
+        if (!closed.compareAndSet(false, true)) return;
+        running = false;
+        WaylandServer.removeWindowListener(winListener);
+        WaylandClipboardBridge.setCastClipboardListener(null);
+        WaylandServer.MAIN.removeCallbacks(applyResizesOnMain);
+        try { server.close(); } catch (IOException ignored) {}
+
+        ClientSession prevClient;
+        synchronized (clientLock) {
+            prevClient = activeClient;
+            activeClient = null;
+        }
+        if (prevClient != null) prevClient.closeNow();
+
+        releaseAllPressedKeys();
+        List<Integer> toRestore;
+        synchronized (encoderLock) {
+            toRestore = new ArrayList<>(streamingWinIds);
+            closeEncoderLocked();
+            streamingWinIds.clear();
+            curLayout = null;
+            atlasPlanner.reset();
+        }
+        WaylandWindowRegistry.clearStreamingWindows();
+        WaylandWindowRegistry.reattachLocalWindows(toRestore);
+        ctrlExec.shutdownNow();
+        logInfo("Aquicast stopped (encoded=" + encodedFrames.get() + ")");
+    }
+
+    /* ======================== ACCEPT & HTTP / WS HANDSHAKE ======================== */
+
+    private void acceptLoop() {
+        while (running) {
+            try {
+                Socket sock = server.accept();
+                sock.setTcpNoDelay(true);
+                try { sock.setSendBufferSize(SO_SNDBUF_BYTES); } catch (IOException ignored) {}
+                Thread t = new Thread(() -> handleClient(sock), "Cast-Client");
+                t.setDaemon(true);
+                t.start();
+            } catch (IOException e) {
+                if (!running) break;
+            }
+        }
+    }
+
+    private void handleClient(Socket sock) {
+        ClientSession session = null;
+        try {
+            sock.setSoTimeout(5000);
+            InputStream in = new BufferedInputStream(sock.getInputStream());
+            OutputStream out = sock.getOutputStream();
+
+            String reqLine = readLine(in);
+            if (reqLine == null) return;
+            String[] parts = reqLine.split(" ");
+            if (parts.length < 2) return;
+            String rawTarget = parts[1];
+            int q = rawTarget.indexOf('?');
+            String path = q >= 0 ? rawTarget.substring(0, q) : rawTarget;
+
+            Map<String, String> headers = new HashMap<>();
+            boolean duplicateOrigin = false;
+            String line;
+            while ((line = readLine(in)) != null && !line.isEmpty()) {
+                int c = line.indexOf(':');
+                if (c > 0) {
+                    String k = line.substring(0, c).trim().toLowerCase(Locale.ROOT);
+                    String v = line.substring(c + 1).trim();
+                    if ("origin".equals(k) && headers.containsKey(k)) duplicateOrigin = true;
+                    headers.put(k, v);
+                }
+            }
+
+            if ("/".equals(path) || "/index.html".equals(path)) {
+                serveViewerHtml(out);
+                return;
+            }
+            if (!"/ws".equals(path)) {
+                sendHttp(out, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8), false);
+                return;
+            }
+
+            boolean allowProxy = PrefsStore.isCastAllowRemoteProxy(appCtx);
+            if (duplicateOrigin || !CastProtocolLogic.isAllowedCastWsOrigin(
+                    headers.get("origin"), headers.get("host"), allowProxy)) {
+                sendHttp(out, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8), false);
+                return;
+            }
+            String wsKey = headers.get("sec-websocket-key");
+            if (wsKey == null || wsKey.isEmpty()) {
+                sendHttp(out, 400, "text/plain", "bad request".getBytes(StandardCharsets.UTF_8), false);
+                return;
+            }
+
+            String upgradeResp = "HTTP/1.1 101 Switching Protocols\r\n"
+                + "Upgrade: websocket\r\n"
+                + "Connection: Upgrade\r\n"
+                + "Sec-WebSocket-Accept: " + CastProtocolLogic.computeWsAccept(wsKey) + "\r\n\r\n";
+            out.write(upgradeResp.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            /* Authenticate via client_hello within AUTH_TIMEOUT_MS BEFORE touching any active session. */
+            sock.setSoTimeout(CastProtocolLogic.AUTH_TIMEOUT_MS);
+            WsFrame first;
+            try {
+                first = readWsFrame(in, CastProtocolLogic.MAX_CONTROL_BYTES);
+            } catch (SocketTimeoutException timeout) {
+                writeDirectErrorAndClose(out, CastProtocolLogic.ERR_AUTH, "auth_timeout");
+                return;
+            }
+            if (first == null) return;
+            if (!first.fin) {
+                writeDirectErrorAndClose(out, CastProtocolLogic.ERR_PROTOCOL, "fragmented_frame");
+                return;
+            }
+            if (first.opcode != 0x1) {
+                writeDirectErrorAndClose(out, CastProtocolLogic.ERR_PROTOCOL, "expected_text");
+                return;
+            }
+            String helloText = new String(first.payload, StandardCharsets.UTF_8);
+            CastProtocolLogic.ControlMessage hello = CastProtocolLogic.parseMessage(helloText);
+            if (hello == null || !"client_hello".equals(hello.t)) {
+                writeDirectErrorAndClose(out, CastProtocolLogic.ERR_AUTH, "expected_client_hello");
+                return;
+            }
+            if (hello.v != CastProtocolLogic.PROTOCOL_VERSION) {
+                writeDirectErrorAndClose(out, CastProtocolLogic.ERR_PROTOCOL, "unsupported_version");
+                return;
+            }
+            if (!CastProtocolLogic.constantTimeEquals(token, hello.auth)) {
+                writeDirectErrorAndClose(out, CastProtocolLogic.ERR_AUTH, "invalid_auth");
+                return;
+            }
+            String codecPref = PrefsStore.getCastCodec(appCtx);
+            String profile = CastProtocolLogic.negotiateProfile(hello.profiles, hevcSupported, codecPref);
+            if (profile == null) {
+                writeDirectErrorAndClose(out, CastProtocolLogic.ERR_PROTOCOL, "unsupported_profile");
+                return;
+            }
+
+            /* Auth succeeded: install new session and preempt previous client (4003). */
+            session = new ClientSession(sock, out, profile);
+            ClientSession superseded;
+            synchronized (clientLock) {
+                if (!running) {
+                    writeDirectErrorAndClose(out, CastProtocolLogic.ERR_PROTOCOL, "server_stopping");
+                    return;
+                }
+                superseded = activeClient;
+                activeClient = session;
+            }
+            if (superseded != null) {
+                releaseAllPressedKeys();
+                superseded.queue.offerText(CastProtocolLogic.buildErrorJson(
+                    CastProtocolLogic.ERR_SUPERSEDED, "superseded"));
+                superseded.queue.offerClose(CastProtocolLogic.ERR_SUPERSEDED, "superseded");
+                superseded.queue.close();
+            }
+
+            session.startWriter();
+            session.queue.offerText(CastProtocolLogic.buildServerHelloJson(
+                profile, CastProtocolLogic.DEFAULT_FEATURES));
+
+            List<CastAtlasLogic.WindowSpec> initialWins = snapshotWindowsBlocking();
+            activateSessionEncoder(session, initialWins);
+            logInfo("Client authenticated (profile=" + profile + ", wins=" + initialWins.size() + ")");
+            notifyStatusListeners();
+
+            wsReadLoop(session, in);
+        } catch (Throwable ignored) {
+        } finally {
+            if (session != null) {
+                session.closeNow();
+                boolean wasActive;
+                synchronized (clientLock) {
+                    wasActive = (activeClient == session);
+                    if (wasActive) activeClient = null;
+                }
+                if (wasActive) {
+                    releaseAllPressedKeys();
+                    onAllClientsDisconnected();
+                    notifyStatusListeners();
+                }
+            } else {
+                try { sock.close(); } catch (IOException ignored2) {}
+            }
+        }
+    }
+
+    private void wsReadLoop(ClientSession session, InputStream in) throws IOException {
+        session.sock.setSoTimeout(1000);
+        while (running && session.alive) {
+            WsFrame frame;
+            try {
+                frame = readWsFrame(in, CastProtocolLogic.MAX_CLIPBOARD_BYTES);
+            } catch (SocketTimeoutException tick) {
+                long nowNs = System.nanoTime();
+                long nowMs = SystemClock.uptimeMillis();
+                if (session.isWriteStalled(nowNs)) {
+                    logWarn("CastWriter stalled >3s; disconnecting client");
+                    break;
+                }
+                if (nowMs - session.lastRxMs > CastProtocolLogic.PING_TIMEOUT_MS) {
+                    logWarn("Client keepalive timeout; disconnecting");
+                    break;
+                }
+                if (nowMs - session.lastPingTxMs >= CastProtocolLogic.PING_INTERVAL_MS) {
+                    session.lastPingTxMs = nowMs;
+                    session.queue.offerText(CastProtocolLogic.buildPingJson(System.currentTimeMillis()));
+                }
+                continue;
+            }
+            if (frame == null) break;
+            session.lastRxMs = SystemClock.uptimeMillis();
+            if (!frame.fin) {
+                session.queue.offerText(CastProtocolLogic.buildErrorJson(
+                    CastProtocolLogic.ERR_PROTOCOL, "fragmented_frame"));
+                session.queue.offerClose(CastProtocolLogic.ERR_PROTOCOL, "fragmented_frame");
+                break;
+            }
+            if (frame.opcode == 0x8) break;
+            if (frame.opcode == 0x9) {
+                session.queue.offerWsPong(frame.payload);
+                continue;
+            }
+            if (frame.opcode == 0xA) continue;
+            if (frame.opcode == 0x1 && frame.payload.length > 0) {
+                String json = new String(frame.payload, StandardCharsets.UTF_8);
+                CastProtocolLogic.ControlMessage msg = CastProtocolLogic.parseMessage(json);
+                if (msg == null) continue;
+                if (frame.payload.length > CastProtocolLogic.MAX_CONTROL_BYTES && !"clipboard".equals(msg.t)) {
+                    session.queue.offerText(CastProtocolLogic.buildErrorJson(
+                        CastProtocolLogic.ERR_PROTOCOL, "frame_too_large"));
+                    session.queue.offerClose(CastProtocolLogic.ERR_PROTOCOL, "frame_too_large");
+                    break;
+                }
+                handleClientMessage(session, msg);
+            }
+        }
+    }
+
+    /* ======================== CONTROL MESSAGE DISPATCH ======================== */
+
+    private void handleClientMessage(ClientSession session, CastProtocolLogic.ControlMessage msg) {
+        switch (msg.t) {
+            case "ping": {
+                long submitted = WaylandServer.streamSubmittedCount();
+                CastProtocolLogic.Stats stats = new CastProtocolLogic.Stats(
+                    submitted, encodedFrames.get(), session.queue.droppedFrames(), lastEncLatUs);
+                session.queue.offerText(CastProtocolLogic.buildPongJson(
+                    msg.t0, System.nanoTime() / 1000L, stats));
+                break;
+            }
+            case "pong":
+                break;
+            case "keyframe_req": {
+                long nowMs = SystemClock.uptimeMillis();
+                if (nowMs - lastKeyframeReqMs >= CastProtocolLogic.KEYFRAME_REQ_MIN_INTERVAL_MS) {
+                    lastKeyframeReqMs = nowMs;
+                    requestSyncAndResubmitAsync();
+                }
+                break;
+            }
+            case "win_ctrl":
+                handleWinCtrl(msg);
+                break;
+            case "pointer":
+                handlePointer(msg);
+                break;
+            case "wheel":
+                handleWheel(msg);
+                break;
+            case "key":
+                handleKey(msg);
+                break;
+            case "ime":
+                handleIme(msg);
+                break;
+            case "clipboard":
+                handleClientClipboard(msg.text);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void handleWinCtrl(CastProtocolLogic.ControlMessage msg) {
+        int winId = msg.winId;
+        if (winId <= 0) return;
+        switch (msg.op) {
+            case "resize":
+                synchronized (resizeLock) {
+                    pendingResizes.put(winId, new PendingResize(msg.w, msg.h, msg.scale));
+                }
+                WaylandServer.MAIN.removeCallbacks(applyResizesOnMain);
+                WaylandServer.MAIN.postDelayed(applyResizesOnMain, CastAtlasLogic.RESIZE_DEBOUNCE_MS);
+                break;
+            case "focus":
+                synchronized (inputLock) {
+                    if (msg.focused) {
+                        if (focusedWinId > 0 && focusedWinId != winId) {
+                            releasePressedKeysLocked(focusedWinId);
+                            WaylandServer.setFocus(focusedWinId, false);
+                        }
+                        focusedWinId = winId;
+                        WaylandServer.setFocus(winId, true);
+                    } else {
+                        releasePressedKeysLocked(winId);
+                        WaylandServer.setFocus(winId, false);
+                        if (focusedWinId == winId) focusedWinId = 0;
+                    }
+                }
+                break;
+            case "close":
+                releasePressedKeys(winId);
+                WaylandServer.requestClose(winId);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private float tileScaleFor(int winId) {
+        CastAtlasLogic.AtlasLayout lay = curLayout;
+        if (lay != null) {
+            CastAtlasLogic.Tile t = lay.findTile(winId);
+            if (t != null) return (float) t.scale();
+        }
+        return 1.0f;
+    }
+
+    private int eventTimeMs(long ts) {
+        return ts > 0L ? (int) (ts & 0xffffffffL) : (int) (SystemClock.uptimeMillis() & 0xffffffffL);
+    }
+
+    private void handlePointer(CastProtocolLogic.ControlMessage msg) {
+        int winId = msg.winId;
+        if (winId <= 0) return;
+        int ts = eventTimeMs(msg.ts);
+        float sc = tileScaleFor(winId);
+        float px = (float) (msg.x * sc);
+        float py = (float) (msg.y * sc);
+        switch (msg.op) {
+            case "move":
+                WaylandServer.pointer(winId, 0, 0, ts, px, py, 0);
+                break;
+            case "down":
+                synchronized (inputLock) {
+                    if (focusedWinId <= 0) {
+                        focusedWinId = winId;
+                        WaylandServer.setFocus(winId, true);
+                    }
+                }
+                WaylandServer.pointer(winId, 0, 1, ts, px, py, msg.btn);
+                break;
+            case "up":
+                WaylandServer.pointer(winId, 0, 2, ts, px, py, msg.btn);
+                break;
+            case "leave":
+                WaylandServer.pointer(winId, 0, 4, ts, 0f, 0f, 0);
+                break;
+            case "rel":
+                WaylandServer.pointerRelative(winId, (float) msg.dx, (float) msg.dy,
+                    msg.ts > 0L ? msg.ts * 1000L : System.nanoTime() / 1000L);
+                break;
+            case "touch_down":
+                WaylandServer.touch(winId, 0, 0, ts, msg.id, px, py);
+                WaylandServer.touch(winId, 0, 3, ts, 0, 0f, 0f);
+                break;
+            case "touch_move":
+                WaylandServer.touch(winId, 0, 1, ts, msg.id, px, py);
+                WaylandServer.touch(winId, 0, 3, ts, 0, 0f, 0f);
+                break;
+            case "touch_up":
+                WaylandServer.touch(winId, 0, 2, ts, msg.id, 0f, 0f);
+                WaylandServer.touch(winId, 0, 3, ts, 0, 0f, 0f);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void handleWheel(CastProtocolLogic.ControlMessage msg) {
+        int winId = msg.winId;
+        if (winId <= 0) return;
+        int ts = eventTimeMs(msg.ts);
+        if (msg.hasPos) {
+            float sc = tileScaleFor(winId);
+            float px = (float) (msg.x * sc);
+            float py = (float) (msg.y * sc);
+            synchronized (inputLock) {
+                if (lastWheelWinId != winId || px != lastWheelPx || py != lastWheelPy) {
+                    lastWheelWinId = winId;
+                    lastWheelPx = px;
+                    lastWheelPy = py;
+                    WaylandServer.pointer(winId, 0, 0, ts, px, py, 0);
+                }
+            }
+        }
+        /* wl_jni_input.c kind=3 expects x=vertical(dy), y=horizontal(dx), arg=(discrete?0:1). */
+        WaylandServer.pointer(winId, 0, 3, ts, (float) msg.dy, (float) msg.dx, msg.discrete ? 0 : 1);
+    }
+
+    private void handleKey(CastProtocolLogic.ControlMessage msg) {
+        int winId = msg.winId;
+        if (winId <= 0) return;
+        int ts = eventTimeMs(msg.ts);
+        synchronized (inputLock) {
+            if (msg.code > 0) {
+                if (msg.down) {
+                    pressedKeysByWin.computeIfAbsent(winId, k -> new HashSet<>()).add(msg.code);
+                } else {
+                    Set<Integer> s = pressedKeysByWin.get(winId);
+                    if (s != null) {
+                        s.remove(msg.code);
+                        if (s.isEmpty()) pressedKeysByWin.remove(winId);
+                    }
+                }
+            }
+        }
+        WaylandServer.key(winId, ts, msg.code, msg.down ? 1 : 0, msg.mods, msg.locked);
+    }
+
+    private void handleIme(CastProtocolLogic.ControlMessage msg) {
+        if (msg.winId <= 0) return;
+        byte[] commit = !msg.commit.isEmpty() ? msg.commit.getBytes(StandardCharsets.UTF_8) : null;
+        byte[] preedit = !msg.preedit.isEmpty() ? msg.preedit.getBytes(StandardCharsets.UTF_8) : null;
+        WaylandServer.imeUpdate(msg.winId, Math.max(0, msg.delBefore), Math.max(0, msg.delAfter),
+            commit, preedit, Math.max(0, msg.cursor));
+    }
+
+    private void handleClientClipboard(String text) {
+        if (text == null) return;
+        byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+        if (utf8.length > CastProtocolLogic.MAX_CLIPBOARD_BYTES) return;
+        synchronized (clipLock) {
+            lastClientClipText = text;
+            lastClientClipNs = System.nanoTime();
+        }
+        WaylandServer.setHostClipboardNative(utf8.length == 0 ? null : utf8);
+    }
+
+    private void onGuestClipboardText(String text) {
+        if (!running || text == null) return;
+        ClientSession s = activeClient;
+        if (s == null || !s.alive) return;
+        if (text.getBytes(StandardCharsets.UTF_8).length > CastProtocolLogic.MAX_CLIPBOARD_BYTES) return;
+        long now = System.nanoTime();
+        long seq;
+        synchronized (clipLock) {
+            if (text.equals(lastClientClipText) && (now - lastClientClipNs) < CLIP_ECHO_WINDOW_NS) return;
+            if (text.equals(lastGuestClipText) && (now - lastGuestClipNs) < 500_000_000L) return;
+            lastGuestClipText = text;
+            lastGuestClipNs = now;
+            seq = ++clipSeq;
+        }
+        s.queue.offerText(CastProtocolLogic.buildClipboardJson(text, seq));
+    }
+
+    private void releasePressedKeys(int winId) {
+        synchronized (inputLock) {
+            releasePressedKeysLocked(winId);
+        }
+    }
+
+    private void releasePressedKeysLocked(int winId) {
+        Set<Integer> keys = pressedKeysByWin.remove(winId);
+        if (keys == null || keys.isEmpty()) return;
+        int ts = (int) (SystemClock.uptimeMillis() & 0xffffffffL);
+        for (int code : keys) {
+            WaylandServer.key(winId, ts, code, 0, 0, -1);
+        }
+    }
+
+    private void releaseAllPressedKeys() {
+        synchronized (inputLock) {
+            int ts = (int) (SystemClock.uptimeMillis() & 0xffffffffL);
+            for (Map.Entry<Integer, Set<Integer>> e : pressedKeysByWin.entrySet()) {
+                int winId = e.getKey();
+                for (int code : e.getValue()) {
+                    WaylandServer.key(winId, ts, code, 0, 0, -1);
+                }
+            }
+            pressedKeysByWin.clear();
+            focusedWinId = 0;
+            lastWheelWinId = 0;
+            lastWheelPx = Float.NaN;
+            lastWheelPy = Float.NaN;
+        }
+    }
+
+    /* ======================== LAYOUT, ENCODER & DRAIN ======================== */
+
+    private List<CastAtlasLogic.WindowSpec> snapshotWindowsOnMain() {
+        List<WaylandServer.WindowSnapshot> raw = WaylandServer.listWindows(null);
+        if (raw == null || raw.isEmpty()) return Collections.emptyList();
+        int curFocus;
+        synchronized (inputLock) { curFocus = focusedWinId; }
+        List<CastAtlasLogic.WindowSpec> out = new ArrayList<>(raw.size());
+        for (int i = 0; i < raw.size(); i++) {
+            WaylandServer.WindowSnapshot w = raw.get(i);
+            boolean focused = (curFocus > 0) ? (w.winId == curFocus) : (i == 0);
+            boolean ime = WaylandServer.isWindowImeActive(w.winId);
+            out.add(new CastAtlasLogic.WindowSpec(w.winId, w.title, w.appId, w.parentWinId, focused, ime));
+        }
+        return out;
+    }
+
+    private List<CastAtlasLogic.WindowSpec> snapshotWindowsBlocking() {
+        if (Looper.myLooper() == Looper.getMainLooper()) return snapshotWindowsOnMain();
+        AtomicReference<List<CastAtlasLogic.WindowSpec>> box = new AtomicReference<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        WaylandServer.MAIN.post(() -> {
+            try {
+                box.set(snapshotWindowsOnMain());
+            } finally {
+                latch.countDown();
+            }
+        });
+        try { latch.await(500L, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        List<CastAtlasLogic.WindowSpec> out = box.get();
+        return out != null ? out : Collections.emptyList();
+    }
+
+    private void dispatchWindowReconcileFromMain() {
+        if (!running || activeClient == null) return;
+        List<CastAtlasLogic.WindowSpec> specs = snapshotWindowsOnMain();
+        try {
+            ctrlExec.execute(() -> reconcileWindows(specs));
+        } catch (Throwable ignored) {}
+    }
+
+    private void flushPendingResizesFromMain() {
+        if (!running || activeClient == null) return;
+        Map<Integer, PendingResize> batch;
+        synchronized (resizeLock) {
+            if (pendingResizes.isEmpty()) return;
+            batch = new HashMap<>(pendingResizes);
+            pendingResizes.clear();
+        }
+        List<CastAtlasLogic.WindowSpec> specs = snapshotWindowsOnMain();
+        try {
+            ctrlExec.execute(() -> {
+                synchronized (encoderLock) {
+                    for (Map.Entry<Integer, PendingResize> e : batch.entrySet()) {
+                        PendingResize r = e.getValue();
+                        atlasPlanner.setResizeRequest(e.getKey(), r.w, r.h, r.scale);
+                    }
+                }
+                reconcileWindows(specs);
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void activateSessionEncoder(ClientSession session, List<CastAtlasLogic.WindowSpec> specs) {
+        synchronized (encoderLock) {
+            if (!running || activeClient != session) return;
+            boolean allow4k = PrefsStore.isCastAllow4k(appCtx);
+            String codecStr = CastProtocolLogic.codecStringForProfile(session.profile);
+            CastAtlasLogic.AtlasLayout next = atlasPlanner.reconcile(
+                specs, codecStr, CastAtlasLogic.DEFAULT_FPS, allow4k);
+            curLayout = next;
+
+            boolean needOpen = (codec == null)
+                || !session.profile.equals(curProfile)
+                || next.canvasW != curCanvasW
+                || next.canvasH != curCanvasH
+                || next.fps != curFps;
+            if (needOpen) {
+                openEncoderLocked(session.profile, next.canvasW, next.canvasH, next.fps);
+            }
+            applyStreamLayoutLocked(next);
+            session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
+            byte[] cfg = cachedConfig;
+            if (!needOpen && cfg != null && cfg.length > 0) {
+                session.queue.offerVideo(CastProtocolLogic.TYPE_CONFIG, 0,
+                    CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg, 0, cfg.length);
+            }
+            if (!next.tiles.isEmpty()) {
+                requestSyncFrameLocked();
+                WaylandServer.streamResubmitLast();
+            }
+        }
+    }
+
+    private void reconcileWindows(List<CastAtlasLogic.WindowSpec> specs) {
+        synchronized (encoderLock) {
+            ClientSession session = activeClient;
+            if (!running || session == null || !session.alive) return;
+            boolean allow4k = PrefsStore.isCastAllow4k(appCtx);
+            String codecStr = CastProtocolLogic.codecStringForProfile(session.profile);
+            CastAtlasLogic.AtlasLayout prev = atlasPlanner.currentLayout();
+            int prevEpoch = prev != null ? prev.epoch : 0;
+            CastAtlasLogic.AtlasLayout next = atlasPlanner.reconcile(
+                specs, codecStr, CastAtlasLogic.DEFAULT_FPS, allow4k);
+            curLayout = next;
+
+            if (next.epoch != prevEpoch) {
+                boolean needReopen = (codec == null)
+                    || !session.profile.equals(curProfile)
+                    || next.canvasW != curCanvasW
+                    || next.canvasH != curCanvasH
+                    || next.fps != curFps;
+                if (needReopen) {
+                    openEncoderLocked(session.profile, next.canvasW, next.canvasH, next.fps);
+                }
+                applyStreamLayoutLocked(next);
+                session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
+                if (!next.tiles.isEmpty()) {
+                    requestSyncFrameLocked();
+                    WaylandServer.streamResubmitLast();
+                }
+                notifyStatusListeners();
+            } else if (prev != null) {
+                /* Emit lightweight win_meta without bumping layout.epoch. */
+                for (CastAtlasLogic.Tile t : next.tiles) {
+                    CastAtlasLogic.Tile old = prev.findTile(t.winId);
+                    if (old == null) continue;
+                    boolean titleChanged = !t.title.equals(old.title);
+                    boolean imeChanged = t.imeActive != old.imeActive;
+                    if (titleChanged || imeChanged) {
+                        session.queue.offerText(CastProtocolLogic.buildWinMetaJson(
+                            t.winId,
+                            titleChanged ? t.title : null,
+                            imeChanged ? Boolean.valueOf(t.imeActive) : null));
+                    }
+                }
+            }
+        }
+    }
+
+    private void onAllClientsDisconnected() {
+        List<Integer> toRestore;
+        synchronized (encoderLock) {
+            if (activeClient != null) return;
+            toRestore = new ArrayList<>(streamingWinIds);
+            closeEncoderLocked();
+            streamingWinIds.clear();
+            curLayout = null;
+        }
+        WaylandWindowRegistry.clearStreamingWindows();
+        WaylandWindowRegistry.reattachLocalWindows(toRestore);
+    }
+
+    private void applyStreamLayoutLocked(CastAtlasLogic.AtlasLayout layout) {
+        Set<Integer> nextIds = new HashSet<>(layout.tiles.size());
+        for (CastAtlasLogic.Tile t : layout.tiles) nextIds.add(t.winId);
+        List<Integer> removed = new ArrayList<>();
+        for (int oldId : streamingWinIds) {
+            if (!nextIds.contains(oldId)) removed.add(oldId);
+        }
+        streamingWinIds.clear();
+        streamingWinIds.addAll(nextIds);
+        WaylandWindowRegistry.setStreamingWindows(streamingWinIds);
+        WaylandServer.setStreamLayout(layout.epoch,
+            layout.winIdsArray(), layout.tileRectsArray(),
+            layout.logicalSizesArray(), layout.scales120Array());
+        if (!removed.isEmpty()) {
+            WaylandWindowRegistry.reattachLocalWindows(removed);
+        }
+    }
+
+    private void openEncoderLocked(String profile, int w, int h, int fps) {
+        closeEncoderLocked();
+        boolean hevc = CastProtocolLogic.isHevcProfile(profile);
+        String mime = hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
+        int bitrate = CastAtlasLogic.recommendedBitrate(w, h, hevc);
+        MediaCodec mc = null;
+        Surface surf = null;
+        try {
+            mc = MediaCodec.createEncoderByType(mime);
+            configureEncoder(mc, mime, w, h, fps, bitrate);
+            surf = mc.createInputSurface();
+            mc.start();
+            if (!WaylandServer.openStreamSink(surf, w, h, fps)) {
+                throw new IOException("openStreamSink failed for " + w + "x" + h + "@" + fps);
+            }
+            long gen = ++encoderGen;
+            codec = mc;
+            inputSurface = surf;
+            curProfile = profile;
+            curCanvasW = w;
+            curCanvasH = h;
+            curFps = fps;
+            cachedConfig = null;
+            final MediaCodec activeMc = mc;
+            Thread dt = new Thread(() -> drainLoop(activeMc, gen), "Cast-EncDrain");
+            dt.setDaemon(true);
+            drainThread = dt;
+            dt.start();
+            logInfo("Encoder opened: " + profile + " " + w + "x" + h + "@" + fps + " br=" + bitrate);
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to open encoder " + profile + " " + w + "x" + h, t);
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast",
+                "Encoder open failed: " + t.getMessage());
+            WaylandServer.closeStreamSink();
+            if (mc != null) {
+                try { mc.stop(); } catch (Throwable ignored) {}
+                try { mc.release(); } catch (Throwable ignored) {}
+            }
+            if (surf != null) { try { surf.release(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private void closeEncoderLocked() {
+        encoderGen++;
+        MediaCodec mc = codec;
+        Surface surf = inputSurface;
+        Thread dt = drainThread;
+        codec = null;
+        inputSurface = null;
+        drainThread = null;
+        curProfile = null;
+        curCanvasW = 0;
+        curCanvasH = 0;
+        curFps = 0;
+        cachedConfig = null;
+        /* Always close EGL/GLES stream sink BEFORE stopping MediaCodec or releasing inputSurface. */
+        WaylandServer.closeStreamSink();
+        if (dt != null) {
+            try { dt.join(500); } catch (InterruptedException ignored) {}
+        }
+        if (mc != null) {
+            try { mc.stop(); } catch (Throwable ignored) {}
+            try { mc.release(); } catch (Throwable ignored) {}
+        }
+        if (surf != null) {
+            try { surf.release(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void requestSyncFrameLocked() {
+        MediaCodec mc = codec;
+        if (!running || mc == null) return;
+        try {
+            Bundle b = new Bundle();
+            b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            mc.setParameters(b);
+        } catch (Throwable ignored) {}
+    }
+
+    private void requestSyncAndResubmitAsync() {
+        long nowMs = SystemClock.uptimeMillis();
+        if (nowMs - lastSyncReqMs < SYNC_COOLDOWN_MS) return;
+        lastSyncReqMs = nowMs;
+        try {
+            ctrlExec.execute(() -> {
+                synchronized (encoderLock) {
+                    if (!running || codec == null) return;
+                    requestSyncFrameLocked();
+                    WaylandServer.streamResubmitLast();
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void drainLoop(MediaCodec mc, long gen) {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        byte[] tmp = new byte[65536];
+        long[] meta = new long[2];
+
+        while (running && gen == encoderGen) {
+            int idx;
+            try {
+                idx = mc.dequeueOutputBuffer(info, 20_000L);
+            } catch (IllegalStateException e) {
+                if (running && gen == encoderGen) logWarn("Encoder dequeue aborted: " + e.getMessage());
+                break;
+            }
+            if (idx >= 0) {
+                long encDoneUs = System.nanoTime() / 1000L;
+                int size = info.size;
+                int flags = info.flags;
+                long ptsUs = info.presentationTimeUs;
+                if (size > 0) {
+                    if (size > tmp.length) tmp = new byte[Math.max(size, tmp.length * 2)];
+                    ByteBuffer bb = mc.getOutputBuffer(idx);
+                    if (bb != null) {
+                        bb.position(info.offset);
+                        bb.limit(info.offset + size);
+                        bb.get(tmp, 0, size);
+                    } else {
+                        size = 0;
+                    }
+                }
+                try {
+                    mc.releaseOutputBuffer(idx, false);
+                } catch (IllegalStateException ignored) {
+                    break;
+                }
+                if (size > 0 && gen == encoderGen) {
+                    boolean isConfig = (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+                    boolean isKey = (flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                    ClientSession s = activeClient;
+                    if (isConfig) {
+                        byte[] cfg = Arrays.copyOf(tmp, size);
+                        if (cfg.length <= 4096) cachedConfig = cfg;
+                        if (s != null && s.alive) {
+                            s.queue.offerVideo(CastProtocolLogic.TYPE_CONFIG, 0,
+                                CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg, 0, cfg.length);
+                        }
+                    } else {
+                        encodedFrames.incrementAndGet();
+                        long seq = streamSeq.incrementAndGet();
+                        CastAtlasLogic.AtlasLayout lay = curLayout;
+                        long epoch = lay != null ? lay.epoch : 0L;
+                        long submitUs = ptsUs;
+                        if (WaylandServer.lookupStreamFrameMeta(ptsUs, meta)) {
+                            if (meta[0] > 0L) epoch = meta[0];
+                            if (meta[1] > 0L) submitUs = meta[1];
+                        }
+                        long latUs = encDoneUs - submitUs;
+                        if (latUs < 0L || latUs >= 5_000_000L) latUs = 0L;
+                        lastEncLatUs = latUs;
+                        if (s != null && s.alive) {
+                            CastProtocolLogic.OfferResult res = s.queue.offerVideo(
+                                isKey ? CastProtocolLogic.TYPE_KEY : CastProtocolLogic.TYPE_DELTA,
+                                0, CastAtlasLogic.STREAM_ID_ATLAS, seq, epoch, latUs, ptsUs, tmp, 0, size);
+                            if (res.requestSync) {
+                                requestSyncAndResubmitAsync();
+                            }
+                        }
+                    }
+                }
+            } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && gen == encoderGen) {
+                try {
+                    captureCsdFromFormat(mc.getOutputFormat());
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private void captureCsdFromFormat(MediaFormat fmt) {
+        if (fmt == null) return;
+        ByteBuffer csd0 = fmt.getByteBuffer("csd-0");
+        ByteBuffer csd1 = fmt.getByteBuffer("csd-1");
+        if (csd0 == null && csd1 == null) return;
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
+        appendByteBuffer(baos, csd0);
+        appendByteBuffer(baos, csd1);
+        byte[] cfg = baos.toByteArray();
+        if (cfg.length > 0 && cfg.length <= 4096 && cachedConfig == null) {
+            cachedConfig = cfg;
+            ClientSession s = activeClient;
+            if (s != null && s.alive) {
+                s.queue.offerVideo(CastProtocolLogic.TYPE_CONFIG, 0,
+                    CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg, 0, cfg.length);
+            }
+        }
+    }
+
+    private static void appendByteBuffer(ByteArrayOutputStream baos, ByteBuffer bb) {
+        if (bb == null) return;
+        ByteBuffer dup = bb.duplicate();
+        byte[] b = new byte[dup.remaining()];
+        dup.get(b);
+        baos.write(b, 0, b.length);
+    }
+
+    private static void configureEncoder(MediaCodec mc, String mime, int w, int h, int fps, int bitrate) {
+        RuntimeException last = null;
+        for (int tier = 0; tier < 3; tier++) {
+            MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
+            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            if (tier <= 1) {
+                fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, fps);
+                fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+                fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+                fmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+            }
+            if (tier == 0) {
+                fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    fmt.setInteger(MediaFormat.KEY_LATENCY, 1);
+                }
+            }
+            try {
+                mc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                return;
+            } catch (RuntimeException e) {
+                last = e;
+            }
+        }
+        throw last;
+    }
+
+    private static boolean detectHardwareHevcEncoder() {
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.isEncoder() || !info.isHardwareAccelerated()) continue;
+                for (String type : info.getSupportedTypes()) {
+                    if (MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(type)) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    /* ======================== HTTP / WS WIRE HELPERS ======================== */
+
+    private void serveViewerHtml(OutputStream out) throws IOException {
+        try (InputStream is = assets.open("cast/index.html")) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(16384);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+            sendHttp(out, 200, "text/html; charset=utf-8", baos.toByteArray(), true);
+        } catch (IOException missing) {
+            sendHttp(out, 200, "text/html; charset=utf-8", FALLBACK_HTML, true);
+        }
+    }
+
+    private static void sendHttp(OutputStream out, int code, String mime, byte[] body, boolean withCsp)
+            throws IOException {
+        String status = code == 200 ? "OK"
+            : (code == 400 ? "Bad Request" : (code == 403 ? "Forbidden" : "Not Found"));
+        StringBuilder hdr = new StringBuilder(256);
+        hdr.append("HTTP/1.1 ").append(code).append(' ').append(status).append("\r\n")
+           .append("Content-Type: ").append(mime).append("\r\n")
+           .append("Content-Length: ").append(body.length).append("\r\n")
+           .append("Cache-Control: no-store\r\n");
+        if (withCsp) hdr.append("Content-Security-Policy: ").append(CSP_HEADER).append("\r\n");
+        hdr.append("Connection: close\r\n\r\n");
+        out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
+        out.write(body);
+        out.flush();
+    }
+
+    private static void writeDirectErrorAndClose(OutputStream out, int code, String msg) {
+        try {
+            byte[] err = CastProtocolLogic.buildErrorJson(code, msg).getBytes(StandardCharsets.UTF_8);
+            out.write(CastProtocolLogic.encodeWsFrameHeader(0x81, err.length));
+            out.write(err);
+            byte[] cls = CastProtocolLogic.encodeWsClosePayload(code, msg);
+            out.write(CastProtocolLogic.encodeWsFrameHeader(0x88, cls.length));
+            out.write(cls);
+            out.flush();
+        } catch (IOException ignored) {}
+    }
+
+    private static WsFrame readWsFrame(InputStream in, int maxPayloadBytes) throws IOException {
+        int b0 = in.read();
+        if (b0 < 0) return null;
+        int b1 = in.read();
+        if (b1 < 0) return null;
+        boolean fin = (b0 & 0x80) != 0;
+        int opcode = b0 & 0x0f;
+        boolean masked = (b1 & 0x80) != 0;
+        long len = b1 & 0x7f;
+        if (len == 126) {
+            int hi = in.read(), lo = in.read();
+            if (hi < 0 || lo < 0) return null;
+            len = ((hi & 0xff) << 8) | (lo & 0xff);
+        } else if (len == 127) {
+            len = 0L;
+            for (int i = 0; i < 8; i++) {
+                int v = in.read();
+                if (v < 0) return null;
+                len = (len << 8) | (v & 0xff);
+            }
+        }
+        if (len < 0L || len > maxPayloadBytes) return null;
+        byte[] mask = new byte[4];
+        if (masked && !readExact(in, mask, 4)) return null;
+        byte[] payload = new byte[(int) len];
+        if (len > 0 && !readExact(in, payload, (int) len)) return null;
+        if (masked) {
+            for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+        }
+        return new WsFrame(fin, opcode, payload);
+    }
+
+    private static ServerSocket bindLoopback(int port) throws IOException {
+        InetAddress lo = InetAddress.getByName("127.0.0.1");
+        if (port > 0) {
+            try {
+                return new ServerSocket(port, 8, lo);
+            } catch (IOException busy) {
+                logWarn("Port " + port + " busy (" + busy.getMessage() + "); using ephemeral port");
+            }
+        }
+        return new ServerSocket(0, 8, lo);
+    }
+
+    private static String generateHexToken128() {
+        byte[] rnd = new byte[16];
+        new SecureRandom().nextBytes(rnd);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : rnd) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
+        int b;
+        while ((b = in.read()) >= 0) {
+            if (b == '\n') break;
+            if (b != '\r') baos.write(b);
+            if (baos.size() > 8192) throw new IOException("Header line too long");
+        }
+        if (b < 0 && baos.size() == 0) return null;
+        return baos.toString("UTF-8");
+    }
+
+    private static boolean readExact(InputStream in, byte[] buf, int len) throws IOException {
+        int off = 0;
+        while (off < len) {
+            int n = in.read(buf, off, len - off);
+            if (n < 0) return false;
+            off += n;
+        }
+        return true;
+    }
+
+    private static void logInfo(String msg) {
+        Log.i(TAG, msg);
+        AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast", msg);
+    }
+
+    private static void logWarn(String msg) {
+        Log.w(TAG, msg);
+        AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast", msg);
+    }
+}
