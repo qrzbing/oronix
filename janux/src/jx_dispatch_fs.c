@@ -115,8 +115,10 @@ static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const s
         if (r == -EACCES) {
             struct k_sockaddr_nl sa;
             memcpy(&sa, addr, sizeof(sa));
-            /* Android 11+ SELinux denies anonymous netlink_route bind (Bionic skips bind and relies on sendto auto-bind) */
-            if (sa.nl_pid == 0 && sa.nl_groups == 0) {
+            /* Android 11+ SELinux denies netlink_route bind (Bionic skips bind and relies on sendto auto-bind);
+             * in virtual CLONE_NEWNET, bwrap binds NETLINK_ROUTE with nl_pid=getpid(), nl_groups=0. */
+            if (sa.nl_groups == 0 &&
+                (sa.nl_pid == 0 || (dyn_mnt_in_vnetns() && sa.nl_pid == (uint32_t)sc0(__NR_getpid)))) {
                 __atomic_store_n(&g_nl_bind_denied, 1, __ATOMIC_RELEASE);
                 return 0;
             }
@@ -500,6 +502,22 @@ static long __attribute__((noinline)) handle_getsockname_syscall(long fd, long a
             return 0;
         }
     }
+    uint32_t vack_npid = 0;
+    if (nl_vack_lookup((int)fd, &vack_npid)) {
+        if (!addr || !addrlen) return -EFAULT;
+        int32_t ulen = 0;
+        memcpy(&ulen, (const void *)addrlen, sizeof(ulen));
+        if (ulen < 0) return -EINVAL;
+        struct k_sockaddr_nl sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.nl_family = K_AF_NETLINK;
+        sa.nl_pid = vack_npid;
+        uint32_t copy = ((uint32_t)ulen < (uint32_t)sizeof(sa)) ? (uint32_t)ulen : (uint32_t)sizeof(sa);
+        if (copy > 0) memcpy((void *)addr, &sa, copy);
+        uint32_t out_len = (uint32_t)sizeof(sa);
+        memcpy((void *)addrlen, &out_len, sizeof(out_len));
+        return 0;
+    }
     long ret = sc3(__NR_getsockname, fd, addr, addrlen);
     if (ret == 0 && addr && addrlen) {
         uint32_t alen = *(uint32_t *)addrlen;
@@ -533,6 +551,29 @@ static long __attribute__((noinline)) handle_ioctl_syscall(long fd, long req, lo
         long vret = 0;
         if (vinput_try_ioctl((int)fd, cmd, (unsigned long)arg, &vret)) return vret;
         return sc3(__NR_ioctl, fd, req, arg);
+    }
+
+    if (cmd == K_SIOCGIFINDEX && arg != 0) {
+        long ret = sc3(__NR_ioctl, fd, req, arg);
+        /* Android 10-16 SELinux unpriv_unix_sock_ioctls denies SIOCGIFINDEX on AF_UNIX SOCK_DGRAM
+         * (used by glibc if_nametoindex("lo") in bwrap loopback_setup), while AF_INET UDP allows it. */
+        if (ret == -EACCES) {
+            int sfd = (int)sc3(__NR_socket, 2 /* AF_INET */, 2 /* SOCK_DGRAM */ | SOCK_CLOEXEC, 0);
+            if (sfd >= 0) {
+                ret = sc3(__NR_ioctl, sfd, req, arg);
+                (void)sc1(__NR_close, sfd);
+            }
+            if (ret == -EACCES || ret == -EPERM) {
+                char ifname[16];
+                memcpy(ifname, (const void *)arg, sizeof(ifname));
+                if (ifname[0] == 'l' && ifname[1] == 'o' && ifname[2] == '\0') {
+                    int32_t idx = 1;
+                    memcpy((char *)arg + 16, &idx, sizeof(idx));
+                    return 0;
+                }
+            }
+        }
+        return ret;
     }
 
     int is_tc2 = (cmd == K_TCGETS2 || cmd == K_TCSETS2 ||

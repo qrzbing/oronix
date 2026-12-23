@@ -24,8 +24,8 @@
   - **Layer 3 (`JANUX_ENABLE_DIR_CACHE=1`)**: caches verified non-symlink directories inside `g_rootfs` in a lock-free 512×2 `.bss` seqlock table keyed by a 1-page `MAP_SHARED` epoch (`<ipc_dir>/dirgen`), bumped on `symlink*`/`link*`/`rename*`/`rmdir`/`chroot`/mount mutations and automatically bypassed in dynamic mount mode or on read-only rootfs.
 - **In-Process Dynamic Mount Table & Virtual Namespaces (`src/jx_mount.c`, `JANUX_ENABLE_DYN_MOUNT=1`)**:
   - Zero overhead in static mode; lazily promotes `/`, `-b` binds, and implicit `/proc`/`/sys`/`/dev`/`/dev/shm` into a 512-entry `.bss` mount table (256 KiB string arena, seqlock readers, fork-safe spinlock writer, compaction GC) on the first `clone(CLONE_NEW*)`/`unshare`/`mount`/`pivot_root`/`mount_setattr`.
-  - Supports real `bwrap` and Nix `buildFHSEnv` without host mount/userns syscalls or `close()`/`write()` traps (`MS_BIND`/`MS_REC`, single-file binds, `tmpfs` under `<ipc_dir>/mnt/<pid>-<seq>`, `proc`/`devpts`/`sysfs`, `MS_REMOUNT`, `MS_MOVE`, `mount_setattr`, `umount2(MNT_DETACH)`, classic and stacked `.`/`.` two-stage `pivot_root`, `DMNT_RDONLY` `-EROFS` enforcement, live-verified `fd -> vpath` cache, `memfd`-backed `uid_map`/`gid_map`/`setgroups`, synthetic `/proc/self/mountinfo`, and Android SELinux `/proc/sys/kernel/overflow{u,g}id` fallbacks).
-  - **Scope & limits**: `CLONE_NEWNET`, `unshare(CLONE_NEWTIME)`, and unsupported kernel filesystems (`overlay`/`ext4`/`fuse`/`squashfs`) honestly return `-EPERM`; `CLONE_NEWPID` is stripped for `bwrap --unshare-pid` compatibility without kernel PID isolation.
+  - Supports real `bwrap` (including `--unshare-net`, `--unshare-all`, and `--seccomp <fd>`) and Nix `buildFHSEnv` without host mount/userns syscalls or `close()`/`write()`/`recvfrom()` traps (`MS_BIND`/`MS_REC`, single-file binds, `tmpfs` under `<ipc_dir>/mnt/<pid>-<seq>`, `proc`/`devpts`/`sysfs`, `MS_REMOUNT`, `MS_MOVE`, `mount_setattr`, `umount2(MNT_DETACH)`, classic and stacked `.`/`.` two-stage `pivot_root`, `DMNT_RDONLY` `-EROFS` enforcement, live-verified `fd -> vpath` cache, `memfd`-backed `uid_map`/`gid_map`/`setgroups`, synthetic `/proc/self/mountinfo`, virtual `CLONE_NEWNET` Netlink loopback ACK swap + Android `SIOCGIFINDEX` `AF_INET` fallback, and Android SELinux `/proc/sys/kernel/overflow{u,g}id` fallbacks).
+  - **Scope & limits**: `unshare(CLONE_NEWTIME)` and unsupported kernel filesystems (`overlay`/`ext4`/`fuse`/`squashfs`) honestly return `-EPERM`; `CLONE_NEWPID` and `CLONE_NEWNET` are emulated in-process for `bwrap --unshare-pid`/`--unshare-net`/`--unshare-all` compatibility without kernel PID or network isolation (and without mutating host network interfaces).
 
 ### Module Layout
 
@@ -49,7 +49,7 @@ janux/
 │   ├── jx_path.c          # Virtual rootfs, -b bind mounts, layered fast-path & symlink-jailing resolver
 │   ├── jx_procfs.c        # Unified jx_maps_iter() /proc/self/maps parser & /proc,/sys fallbacks
 │   ├── jx_mount.c         # In-process dynamic mount table & virtual namespace engine (bwrap/buildFHSEnv)
-│   ├── jx_netlink.c       # Android SELinux AF_NETLINK RTM_GETLINK synthetic fallback
+│   ├── jx_netlink.c       # Android SELinux RTM_GETLINK fallback & virtual CLONE_NEWNET loopback ACK
 │   ├── jx_cred.c          # Fake-root virtual credentials, stat/SCM_CREDENTIALS/SO_PEERCRED
 │   ├── jx_sysv.c          # Userspace SysV shm*/sem* IPC emulation
 │   ├── jx_robust.c        # Passive Android Zygote set_robust_list/get_robust_list fallback

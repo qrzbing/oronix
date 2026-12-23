@@ -299,12 +299,16 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define K_NLMSG_DONE             3
 #define K_NLM_F_REQUEST          1U
 #define K_NLM_F_MULTI            2U
+#define K_NLM_F_ACK              4U
+#define K_NLM_F_CAPPED           0x100U
 #define K_ARPHRD_LOOPBACK        772
 #define K_IFLA_IFNAME            3
 #define K_MSG_PEEK               2
 #define K_MSG_TRUNC              0x20U
+#define K_MSG_DONTWAIT           0x40U
 #define K_SIOCGIFNAME            0x8910U
 #define K_SIOCGIFFLAGS           0x8913U
+#define K_SIOCGIFINDEX           0x8933U
 
 #define K_MS_RDONLY              1UL
 #define K_MS_NOSUID              2UL

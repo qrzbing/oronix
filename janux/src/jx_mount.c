@@ -1,5 +1,5 @@
 /* Included by janux/janux.c (Unity Build).
- * In-process dynamic mount table & virtual mount/user/UTS/IPC/cgroup/PID namespace engine.
+ * In-process dynamic mount table & virtual mount/user/UTS/IPC/cgroup/PID/net namespace engine.
  * Gated by JANUX_ENABLE_DYN_MOUNT; compiles to zero-cost inline stubs when disabled.
  *
  * Zero-cost static mode: until a process invokes clone(CLONE_NEW*), unshare(CLONE_NEW*),
@@ -28,9 +28,10 @@
 #define DMNT_FS_SYSFS        (1U << 10)
 
 #define DMNT_VNS_SUPPORTED         ((uint32_t)(CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | \
-                                               CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP))
-#define DMNT_VNS_CLONE_UNSUPPORTED ((uint32_t)CLONE_NEWNET)
-#define DMNT_VNS_UNSUPPORTED       ((uint32_t)(CLONE_NEWNET | CLONE_NEWTIME))
+                                               CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP | \
+                                               CLONE_NEWNET))
+#define DMNT_VNS_CLONE_UNSUPPORTED 0U
+#define DMNT_VNS_UNSUPPORTED       ((uint32_t)CLONE_NEWTIME)
 
 struct dmnt_entry {
     uint32_t host_off;
@@ -106,6 +107,10 @@ static inline int dyn_mnt_in_vuserns(void) {
 
 static inline uint32_t dyn_mnt_vns_mask(void) {
     return __atomic_load_n(&g_vns_mask, __ATOMIC_ACQUIRE);
+}
+
+static inline int dyn_mnt_in_vnetns(void) {
+    return (dyn_mnt_vns_mask() & (uint32_t)CLONE_NEWNET) != 0;
 }
 
 /* --- Fork-safe PID-tagged writer lock & lock-free seqlock --- */
@@ -1765,6 +1770,7 @@ static void dmnt_reset_all(void) {
 
 static inline int dyn_mnt_in_vuserns(void) { return 0; }
 static inline uint32_t dyn_mnt_vns_mask(void) { return 0U; }
+static inline int dyn_mnt_in_vnetns(void) { return 0; }
 static inline int dmnt_holds_lock(uint64_t self_id) { (void)self_id; return 0; }
 static inline void dmnt_dfd_set(int fd, const char *h, const char *v) { (void)fd; (void)h; (void)v; }
 static inline void dmnt_record_open_fd(int fd, char *p1, const char *p2) { (void)fd; (void)p1; (void)p2; }

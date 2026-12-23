@@ -1,11 +1,17 @@
 /* Included by janux/janux.c (Unity Build).
- * Android 11+ SELinux AF_NETLINK RTM_GETLINK synthetic fallback.
+ * Android 11+ SELinux AF_NETLINK RTM_GETLINK synthetic fallback and
+ * virtual CLONE_NEWNET loopback ACK emulation (socketpair swap, zero recvfrom trap).
  *
  * Android 11+ SELinux denies AF_NETLINK RTM_GETLINK dumps (EACCES) to hide MAC addresses,
  * causing glibc if_nameindex() to return NULL (crashing callers like WPS libkccservice.so) and
  * getifaddrs() to spin retrying if RTM_GETADDR returns an ifindex absent from RTM_GETLINK.
  * Mirror Bionic's ifaddrs approach: collect ifindexes from RTM_GETADDR + SIOCGIFNAME/SIOCGIFFLAGS
  * (no IFLA_ADDRESS / MAC) and synthesize RTM_NEWLINK + NLMSG_DONE when the kernel denies it.
+ *
+ * In virtual CLONE_NEWNET (bwrap --unshare-net / --unshare-all), intercept NETLINK_ROUTE
+ * RTM_NEWADDR / RTM_NEWLINK requests BEFORE hitting the host kernel and swap the fd onto an
+ * AF_UNIX SOCK_DGRAM socketpair preloaded with the 36-byte NLMSG_ERROR ACK so recv() succeeds
+ * directly in-kernel with zero __NR_recvfrom BPF trap and zero leaked FDs.
  * shortcut: covers sendto(addrlen=12)+recvmsg dumps (glibc); extend to sendmsg/recvfrom if needed.
  */
 
@@ -17,6 +23,192 @@ static struct {
     uint32_t nl_pid;
 } g_nl_pending[NL_PENDING_MAX];
 static int g_nl_pending_cnt;
+
+#if JANUX_ENABLE_DYN_MOUNT
+#define NL_VACK_MAX 8
+
+struct nl_vack_pkt {
+    struct k_nlmsghdr hdr;
+    int32_t           error;
+    struct k_nlmsghdr req;
+};
+_Static_assert(sizeof(struct nl_vack_pkt) == 36, "nl_vack_pkt size mismatch");
+
+static struct {
+    uint64_t key;    /* ((uint64_t)pid << 32) | (uint32_t)fd; 0 = empty, 1 = locked */
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t nl_pid;
+} g_nl_vack[NL_VACK_MAX];
+static int g_nl_vack_cnt;
+
+static int __attribute__((noinline)) nl_vack_lookup(int fd, uint32_t *nl_pid_out) {
+    if (fd < 0 || __atomic_load_n(&g_nl_vack_cnt, __ATOMIC_ACQUIRE) <= 0) return 0;
+    uint32_t pid = (uint32_t)sc0(__NR_getpid);
+    uint64_t want = ((uint64_t)pid << 32) | (uint32_t)fd;
+    for (int i = 0; i < NL_VACK_MAX; i++) {
+        uint64_t cur = __atomic_load_n(&g_nl_vack[i].key, __ATOMIC_ACQUIRE);
+        if (cur != want) continue;
+        if (!__atomic_compare_exchange_n(&g_nl_vack[i].key, &cur, 1ULL, 0,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            continue;
+        }
+        uint64_t dev = g_nl_vack[i].dev;
+        uint64_t ino = g_nl_vack[i].ino;
+        uint32_t npid = g_nl_vack[i].nl_pid;
+        struct stat st;
+        int match = (sc2(__NR_fstat, fd, (long)&st) == 0 &&
+                     S_ISSOCK(st.st_mode) &&
+                     (uint64_t)st.st_dev == dev &&
+                     (uint64_t)st.st_ino == ino);
+        if (match) {
+            __atomic_store_n(&g_nl_vack[i].key, want, __ATOMIC_RELEASE);
+            if (nl_pid_out) *nl_pid_out = npid;
+            return 1;
+        }
+        g_nl_vack[i].dev = 0;
+        g_nl_vack[i].ino = 0;
+        g_nl_vack[i].nl_pid = 0;
+        __atomic_store_n(&g_nl_vack[i].key, 0ULL, __ATOMIC_RELEASE);
+        __atomic_sub_fetch(&g_nl_vack_cnt, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    return 0;
+}
+
+static void __attribute__((noinline)) nl_vack_put(uint32_t pid, int fd, uint64_t dev, uint64_t ino,
+                                                  uint32_t nl_pid) {
+    if (fd < 0) return;
+    uint64_t want = ((uint64_t)pid << 32) | (uint32_t)fd;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int i = 0; i < NL_VACK_MAX; i++) {
+            uint64_t cur = __atomic_load_n(&g_nl_vack[i].key, __ATOMIC_ACQUIRE);
+            if (cur == 1ULL) continue;
+            int ok = 0;
+            if (pass == 0) ok = (cur == want);
+            else if (pass == 1) ok = (cur == 0ULL);
+            else ok = (cur != 0ULL && (uint32_t)(cur >> 32) != pid);
+            if (!ok && pass == 2 && cur != 0ULL) {
+                /* Also reclaim closed/reused fds from the same PID so table never fills */
+                if (__atomic_compare_exchange_n(&g_nl_vack[i].key, &cur, 1ULL, 0,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                    struct stat st;
+                    int alive = (sc2(__NR_fstat, (int)(uint32_t)cur, (long)&st) == 0 &&
+                                 S_ISSOCK(st.st_mode) &&
+                                 (uint64_t)st.st_dev == g_nl_vack[i].dev &&
+                                 (uint64_t)st.st_ino == g_nl_vack[i].ino);
+                    if (!alive) {
+                        g_nl_vack[i].dev = dev;
+                        g_nl_vack[i].ino = ino;
+                        g_nl_vack[i].nl_pid = nl_pid;
+                        __atomic_store_n(&g_nl_vack[i].key, want, __ATOMIC_RELEASE);
+                        return;
+                    }
+                    __atomic_store_n(&g_nl_vack[i].key, cur, __ATOMIC_RELEASE);
+                }
+                continue;
+            }
+            if (!ok) continue;
+            if (__atomic_compare_exchange_n(&g_nl_vack[i].key, &cur, 1ULL, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                g_nl_vack[i].dev = dev;
+                g_nl_vack[i].ino = ino;
+                g_nl_vack[i].nl_pid = nl_pid;
+                if (cur == 0ULL) __atomic_add_fetch(&g_nl_vack_cnt, 1, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_nl_vack[i].key, want, __ATOMIC_RELEASE);
+                return;
+            }
+        }
+    }
+}
+
+static int __attribute__((noinline)) nl_try_vnetns_sendto(long fd, const void *buf, size_t len,
+                                                          const void *addr, long *ret_out) {
+    struct k_sockaddr_nl dst;
+    struct k_nlmsghdr nh;
+    memcpy(&dst, addr, sizeof(dst));
+    memcpy(&nh, buf, sizeof(nh));
+    if (dst.nl_family != K_AF_NETLINK || dst.nl_pid != 0 ||
+        !(nh.nlmsg_flags & K_NLM_F_REQUEST) ||
+        nh.nlmsg_len < sizeof(struct k_nlmsghdr) || nh.nlmsg_len > len ||
+        (nh.nlmsg_type != K_RTM_NEWADDR && nh.nlmsg_type != K_RTM_NEWLINK)) {
+        return 0;
+    }
+
+    uint32_t pid = (uint32_t)sc0(__NR_getpid);
+    uint32_t local_nl_pid = 0;
+    int is_vack = nl_vack_lookup((int)fd, &local_nl_pid);
+    if (!is_vack) {
+        struct k_sockaddr_nl local;
+        uint32_t llen = sizeof(local);
+        memset(&local, 0, sizeof(local));
+        if (sc3(__NR_getsockname, fd, (long)&local, (long)&llen) != 0 ||
+            llen < 12U || local.nl_family != K_AF_NETLINK) {
+            return 0;
+        }
+        local_nl_pid = local.nl_pid;
+        if (local_nl_pid == 0 && __atomic_load_n(&g_nl_bind_denied, __ATOMIC_ACQUIRE)) {
+            local_nl_pid = pid;
+        }
+    }
+
+    uint32_t npid = nh.nlmsg_pid ? nh.nlmsg_pid : (local_nl_pid ? local_nl_pid : pid);
+    long fdflags = sc3(__NR_fcntl, fd, F_GETFD, 0);
+    long flflags = sc3(__NR_fcntl, fd, F_GETFL, 0);
+    int cloexec = (fdflags >= 0 && (fdflags & FD_CLOEXEC)) != 0;
+    int nonblock = (flflags >= 0 && (flflags & O_NONBLOCK)) != 0;
+
+    int sv[2] = { -1, -1 };
+    long sr = sc4(__NR_socketpair, AF_UNIX,
+                  SOCK_DGRAM | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0),
+                  0, (long)sv);
+    if (sr < 0) {
+        *ret_out = sr;
+        return 1;
+    }
+
+    if (is_vack) {
+        uint8_t qbuf[128];
+        for (int q = 0; q < 4; q++) {
+            long qn = sc6(__NR_recvfrom, fd, (long)qbuf, (long)sizeof(qbuf), K_MSG_DONTWAIT, 0, 0);
+            if (qn <= 0) break;
+            (void)sc6(__NR_sendto, sv[1], (long)qbuf, qn, K_MSG_DONTWAIT | MSG_NOSIGNAL, 0, 0);
+        }
+    }
+
+    if (nh.nlmsg_flags & K_NLM_F_ACK) {
+        struct nl_vack_pkt ack;
+        ack.hdr.nlmsg_len = (uint32_t)sizeof(ack);
+        ack.hdr.nlmsg_type = K_NLMSG_ERROR;
+        ack.hdr.nlmsg_flags = K_NLM_F_CAPPED;
+        ack.hdr.nlmsg_seq = nh.nlmsg_seq;
+        ack.hdr.nlmsg_pid = npid;
+        ack.error = 0;
+        ack.req = nh;
+        (void)sc6(__NR_sendto, sv[1], (long)&ack, (long)sizeof(ack),
+                  K_MSG_DONTWAIT | MSG_NOSIGNAL, 0, 0);
+    }
+
+    (void)sc1(__NR_close, sv[1]);
+    long dr = sc3(__NR_dup3, sv[0], fd, cloexec ? O_CLOEXEC : 0);
+    (void)sc1(__NR_close, sv[0]);
+    if (dr < 0) {
+        *ret_out = dr;
+        return 1;
+    }
+
+    struct stat st;
+    if (sc2(__NR_fstat, fd, (long)&st) == 0) {
+        nl_vack_put(pid, (int)fd, (uint64_t)st.st_dev, (uint64_t)st.st_ino, npid);
+    }
+    *ret_out = (long)len;
+    return 1;
+}
+#else
+static inline int nl_vack_lookup(int fd, uint32_t *nl_pid_out) {
+    (void)fd; (void)nl_pid_out; return 0;
+}
+#endif
 
 static void nl_pending_put(uint32_t pid, int fd, uint32_t seq, uint32_t nl_pid) {
     if (fd < 0) return;
@@ -59,10 +251,21 @@ static int nl_pending_take(uint32_t pid, int fd, int peek, uint32_t *seq, uint32
 static void nl_pending_reset(void) {
     memset(g_nl_pending, 0, sizeof(g_nl_pending));
     __atomic_store_n(&g_nl_pending_cnt, 0, __ATOMIC_RELEASE);
+#if JANUX_ENABLE_DYN_MOUNT
+    memset(g_nl_vack, 0, sizeof(g_nl_vack));
+    __atomic_store_n(&g_nl_vack_cnt, 0, __ATOMIC_RELEASE);
+#endif
 }
 
 static long __attribute__((noinline)) handle_sendto_nl(long fd, const void *buf, size_t len,
                                                        long flags, const void *addr, long addrlen) {
+#if JANUX_ENABLE_DYN_MOUNT
+    if (__builtin_expect(dyn_mnt_in_vnetns(), 0) &&
+        buf && len >= sizeof(struct k_nlmsghdr) && addr && addrlen == 12) {
+        long vret = 0;
+        if (nl_try_vnetns_sendto(fd, buf, len, addr, &vret)) return vret;
+    }
+#endif
     long ret = sc6(__NR_sendto, fd, (long)buf, (long)len, flags, (long)addr, addrlen);
     if (ret == -EACCES && buf && len >= sizeof(struct k_nlmsghdr) && addr && addrlen == 12) {
         struct k_sockaddr_nl dst;
@@ -190,7 +393,26 @@ static size_t __attribute__((noinline)) nl_build_links(uint8_t *out, size_t cap,
     return pos;
 }
 
-static long __attribute__((noinline)) try_recvmsg_nl(long fd, struct k_msghdr *msg, long flags, char *pbuf) {
+static long __attribute__((noinline)) try_recvmsg_nl(long fd, struct k_msghdr *msg, long flags,
+                                                     char *pbuf, int *slot_idx, int *handled) {
+#if JANUX_ENABLE_DYN_MOUNT
+    if (nl_vack_lookup((int)fd, NULL)) {
+        uint32_t orig_namelen = (msg && msg->msg_name) ? msg->msg_namelen : 0U;
+        release_slot_now(slot_idx);
+        long ret = sc3(__NR_recvmsg, fd, (long)msg, flags);
+        if (ret >= 0 && msg && msg->msg_name && orig_namelen >= 12U) {
+            struct k_sockaddr_nl from;
+            memset(&from, 0, sizeof(from));
+            from.nl_family = K_AF_NETLINK;
+            memcpy(msg->msg_name, &from, sizeof(from));
+            msg->msg_namelen = sizeof(from);
+        }
+        *handled = 1;
+        return ret;
+    }
+#else
+    (void)slot_idx;
+#endif
     if (__atomic_load_n(&g_nl_pending_cnt, __ATOMIC_ACQUIRE) <= 0) return -1;
     uint32_t seq = 0, nl_pid = 0;
     uint32_t pid = (uint32_t)sc0(__NR_getpid);
@@ -227,5 +449,6 @@ static long __attribute__((noinline)) try_recvmsg_nl(long fd, struct k_msghdr *m
         msg->msg_controllen = 0;
         msg->msg_flags = rem > 0 ? K_MSG_TRUNC : 0;
     }
+    *handled = 1;
     return (((uint32_t)flags & K_MSG_TRUNC) != 0) ? (long)total : (long)copied;
 }

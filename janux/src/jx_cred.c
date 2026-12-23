@@ -152,8 +152,9 @@ static long __attribute__((noinline)) handle_sendmsg(long fd, const struct k_msg
 
 static long __attribute__((noinline)) handle_recvmsg(long fd, struct k_msghdr *msg, long flags,
                                                      char *pbuf, int *slot_idx) {
-    long nl_ret = try_recvmsg_nl(fd, msg, flags, pbuf);
-    if (nl_ret >= 0) return nl_ret;
+    int nl_handled = 0;
+    long nl_ret = try_recvmsg_nl(fd, msg, flags, pbuf, slot_idx, &nl_handled);
+    if (nl_handled) return nl_ret;
     release_slot_now(slot_idx);
     long ret = sc3(__NR_recvmsg, fd, (long)msg, flags);
     if (ret < 0 || !g_fake_root || !msg || !msg->msg_control ||

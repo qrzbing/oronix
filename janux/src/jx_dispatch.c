@@ -225,7 +225,6 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
 #endif
     case __NR_clone: {
         /* Trapped on CLONE_VFORK and (when JANUX_ENABLE_DYN_MOUNT) CLONE_NEW* namespace flags.
-         * Honestly reject unsupported namespaces (CLONE_NEWNET) with -EPERM.
          * Strip CLONE_VM|CLONE_VFORK (for userspace execve safety) and supported virtual ns bits. */
         unsigned long uflags = (unsigned long)a1;
         if (uflags & (unsigned long)DMNT_VNS_CLONE_UNSUPPORTED) {
