@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+CC="${CC:-gcc}"
+ARCH="$(uname -m)"
 ROOT="$(mktemp -d /tmp/lkernel-test.XXXXXX)"
 BIND_HOST="$(mktemp -d /tmp/lkernel-bind.XXXXXX)"
 BIND_SUB="$(mktemp -d /tmp/lkernel-bindsub.XXXXXX)"
@@ -19,17 +21,21 @@ ln -s /usr/lib "$ROOT/lib"
 ln -s /usr/lib "$ROOT/lib64"
 
 # Copy host glibc + dynamic linker into virtual /usr/lib so guest sees standard Arch/FHS paths
-LD_HOST="$(ldd /bin/sh | awk '/ld-linux-x86-64\.so\.2/ {print $1; exit}')"
+LD_HOST="$(readelf -l /bin/sh | sed -n 's/.*\[Requesting program interpreter: \(.*\)\].*/\1/p' | head -n 1)"
+LD_NAME="$(basename "$LD_HOST")"
 LIBC_HOST="$(ldd /bin/sh | awk '/libc\.so\.6/ {print $3; exit}')"
-cp -L "$LD_HOST" "$ROOT/usr/lib/ld-linux-x86-64.so.2"
+[ -n "$LD_HOST" ] && [ -r "$LD_HOST" ] || { echo "ERROR: cannot detect dynamic linker from /bin/sh"; exit 1; }
+[ -n "$LIBC_HOST" ] && [ -r "$LIBC_HOST" ] || { echo "ERROR: cannot detect libc.so.6 from /bin/sh"; exit 1; }
+cp -L "$LD_HOST" "$ROOT/usr/lib/$LD_NAME"
 cp -L "$LIBC_HOST" "$ROOT/usr/lib/libc.so.6"
+GUEST_LD="/lib64/$LD_NAME"
 
 cat > "$ROOT/etc/os-release" <<'EOF'
 NAME="Synthetic Oronix Test RootFS"
 ID=oronix-test
 EOF
 
-# Build a guest helper binary linked against standard /lib64/ld-linux-x86-64.so.2 (NOT /nix/store)
+# Build a guest helper binary linked against standard /lib64/<ld-linux> (NOT /nix/store)
 cat > "$ROOT/tmp/guest_check.c" <<'EOF'
 #define _GNU_SOURCE
 #include <assert.h>
@@ -160,16 +166,35 @@ static void guest_sigsys_fn(int sig, siginfo_t *info, void *uctx) {
     assert(syscall(SYS_rt_sigprocmask, SIG_BLOCK, &m, NULL, 8) == 0);
     if (info->si_code == 1 /* SYS_SECCOMP */) {
         ucontext_t *uc = (ucontext_t *)uctx;
+#if defined(__x86_64__)
         long nr = uc->uc_mcontext.gregs[REG_RAX];
+        const char *openat_path = (const char *)uc->uc_mcontext.gregs[REG_RSI];
+#elif defined(__aarch64__)
+        long nr = (long)uc->uc_mcontext.regs[8];
+        const char *openat_path = (const char *)uc->uc_mcontext.regs[1];
+#else
+#error "Unsupported architecture"
+#endif
+        long ret_val = 0;
+        int set_ret = 0;
         if (nr == SYS_openat) {
-            const char *p = (const char *)uc->uc_mcontext.gregs[REG_RSI];
-            strncpy(g_last_trap_path, p ? p : "", sizeof(g_last_trap_path) - 1);
+            strncpy(g_last_trap_path, openat_path ? openat_path : "", sizeof(g_last_trap_path) - 1);
             g_last_trap_path[sizeof(g_last_trap_path) - 1] = '\0';
-            uc->uc_mcontext.gregs[REG_RAX] = 1234;
+            ret_val = 1234;
+            set_ret = 1;
         } else if (nr == SYS_unlinkat) {
-            uc->uc_mcontext.gregs[REG_RAX] = -EACCES;
+            ret_val = -EACCES;
+            set_ret = 1;
         } else if (nr == SYS_mkdirat) {
-            uc->uc_mcontext.gregs[REG_RAX] = -100 - (info->si_errno & 0xFF);
+            ret_val = -100 - (info->si_errno & 0xFF);
+            set_ret = 1;
+        }
+        if (set_ret) {
+#if defined(__x86_64__)
+            uc->uc_mcontext.gregs[REG_RAX] = ret_val;
+#elif defined(__aarch64__)
+            uc->uc_mcontext.regs[0] = (uint64_t)ret_val;
+#endif
         }
     }
 }
@@ -297,11 +322,60 @@ static int find_vma_info(uintptr_t addr, char perms_out[5], char path_out[256]) 
     return found;
 }
 
+#if defined(__x86_64__)
+#define TEST_ELF_MACHINE 62  /* EM_X86_64 */
+#elif defined(__aarch64__)
+#define TEST_ELF_MACHINE 183 /* EM_AARCH64 */
+#else
+#error "Unsupported architecture"
+#endif
+
 static void write_ret_imm32_code(unsigned char *dst, uint32_t val) {
+#if defined(__x86_64__)
     /* x86_64: mov $val, %eax; ret */
     dst[0] = 0xb8;
     memcpy(dst + 1, &val, 4);
     dst[5] = 0xc3;
+#elif defined(__aarch64__)
+    /* aarch64: movz w0, #(val & 0xffff); movk w0, #(val >> 16), lsl #16; ret */
+    uint32_t insns[3] = {
+        0x52800000U | ((val & 0xffffU) << 5),
+        0x72a00000U | (((val >> 16) & 0xffffU) << 5),
+        0xd65f03c0U,
+    };
+    memcpy(dst, insns, sizeof(insns));
+    __builtin___clear_cache((char *)dst, (char *)(dst + sizeof(insns)));
+#else
+#error "Unsupported architecture"
+#endif
+}
+
+static uintptr_t detect_host_va_bound(size_t pgsz) {
+    uintptr_t max_hi = 0;
+    FILE *mf = fopen("/proc/self/maps", "r");
+    if (mf) {
+        char line[512];
+        while (fgets(line, sizeof(line), mf)) {
+            unsigned long lo = 0, hi = 0;
+            if (sscanf(line, "%lx-%lx", &lo, &hi) == 2 && hi > lo) {
+                if ((uintptr_t)hi < (1ULL << 57) && (uintptr_t)hi > max_hi) {
+                    max_hi = (uintptr_t)hi;
+                }
+            }
+        }
+        fclose(mf);
+    }
+    uintptr_t lim = 1ULL << 39;
+    while (lim < max_hi && lim < (1ULL << 56)) lim <<= 1;
+    while (lim < (1ULL << 56)) {
+        void *p = mmap((void *)lim, pgsz, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) return lim;
+        int below = ((uintptr_t)p < lim);
+        munmap(p, pgsz);
+        if (below) return lim;
+        lim <<= 1;
+    }
+    return 0;
 }
 
 static void write_synth_et_exec(const char *path, uint64_t vaddr, uint64_t memsz, uint64_t entry) {
@@ -309,8 +383,8 @@ static void write_synth_et_exec(const char *path, uint64_t vaddr, uint64_t memsz
     memset(elf, 0, sizeof(elf));
     elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
     elf[4] = 2; elf[5] = 1; elf[6] = 1;
-    uint16_t e_type = 2;     /* ET_EXEC */
-    uint16_t e_machine = 62; /* EM_X86_64 */
+    uint16_t e_type = 2; /* ET_EXEC */
+    uint16_t e_machine = TEST_ELF_MACHINE;
     uint32_t e_ver = 1;
     uint64_t e_phoff = 64;
     uint16_t e_ehsize = 64, e_phentsize = 56, e_phnum = 1;
@@ -552,6 +626,48 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (argc >= 2 && strcmp(argv[1], "--vinput-bpf-bypass") == 0) {
+        /* When vinput is disabled, BPF must NOT trap 'E'/'H' ioctls or NETLINK_KOBJECT_UEVENT sockets.
+         * Install a 32 KiB sigaltstack filled with sentinel 0xAA: any SIGSYS trap writes a signal frame
+         * into it, while SECCOMP_RET_ALLOW leaves every byte intact. */
+        int reg_fd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+        assert(reg_fd >= 0);
+        unsigned char *astk = mmap(NULL, 32768, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert(astk != MAP_FAILED);
+        stack_t nss = { .ss_sp = astk, .ss_flags = 0, .ss_size = 32768 };
+        assert(sigaltstack(&nss, NULL) == 0);
+
+        memset(astk, 0xAA, 32768);
+        int ver = 0;
+        errno = 0;
+        assert(syscall(SYS_ioctl, reg_fd, 0x80044501U /* EVIOCGVERSION ('E') */, &ver) == -1 && errno == ENOTTY);
+        errno = 0;
+        assert(syscall(SYS_ioctl, reg_fd, 0x80044801U /* HIDIOCGRDESCSIZE ('H') */, &ver) == -1 && errno == ENOTTY);
+        long ufd = syscall(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 15 /* NETLINK_KOBJECT_UEVENT */);
+        if (ufd >= 0) (void)syscall(SYS_close, ufd);
+
+        size_t touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (astk[i] != 0xAA) touched++;
+        }
+        assert(touched == 0);
+
+        /* Positive control: a genuinely trapped syscall MUST write a SIGSYS frame onto astk */
+        assert(syscall(SYS_faccessat, AT_FDCWD, "/etc/os-release", F_OK) == 0);
+        for (size_t i = 0; i < 32768; i++) {
+            if (astk[i] != 0xAA) touched++;
+        }
+        assert(touched > 0);
+
+        stack_t dss = { .ss_flags = SS_DISABLE };
+        assert(sigaltstack(&dss, NULL) == 0);
+        assert(munmap(astk, 32768) == 0);
+        close(reg_fd);
+        printf("VINPUT_BPF_BYPASS_OK\n");
+        return 0;
+    }
+
     if (argc >= 2 && strcmp(argv[1], "--bad-interp") == 0) {
         /* execve on an ELF with a missing PT_INTERP must return ENOENT without killing the caller */
         unsigned char elf[160];
@@ -559,7 +675,8 @@ int main(int argc, char **argv) {
         elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
         elf[4] = 2; elf[5] = 1; elf[6] = 1;
         elf[16] = 3; /* ET_DYN */
-        elf[18] = 62; /* EM_X86_64 */
+        uint16_t em = TEST_ELF_MACHINE;
+        memcpy(elf + 18, &em, 2);
         elf[20] = 1;
         elf[32] = 64; /* e_phoff */
         elf[54] = 56; /* e_phentsize */
@@ -2012,18 +2129,13 @@ int main(int argc, char **argv) {
             errno = 0;
             assert(execv("/tmp/high_va_exec", ha) == -1 && errno == ENOMEM);
 
-            /* Tight host VA boundary check (e.g. 48-bit VA on 47-bit 4-level x86_64 host) */
-            void *va_probe = mmap((void *)0x0000800000000000ULL, pgsz, PROT_NONE,
-                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (va_probe != MAP_FAILED) {
-                int is_47bit = ((uintptr_t)va_probe < 0x0000800000000000ULL);
-                munmap(va_probe, pgsz);
-                if (is_47bit) {
-                    write_synth_et_exec("/tmp/va48_exec", 0x0000800000000000ULL, 4096, 0x0000800000000000ULL);
-                    char *ba48[] = { "/tmp/va48_exec", NULL };
-                    errno = 0;
-                    assert(execv("/tmp/va48_exec", ba48) == -1 && errno == ENOMEM);
-                }
+            /* Adaptive tight host VA boundary check (39-bit / 47-bit / 48-bit / 52-bit kernels) */
+            uintptr_t va_bound = detect_host_va_bound(pgsz);
+            if (va_bound != 0) {
+                write_synth_et_exec("/tmp/va_bound_exec", (uint64_t)va_bound, pgsz, (uint64_t)va_bound);
+                char *bab[] = { "/tmp/va_bound_exec", NULL };
+                errno = 0;
+                assert(execv("/tmp/va_bound_exec", bab) == -1 && errno == ENOMEM);
             }
 
             /* Wrap-around p_vaddr + p_memsz also returns -ENOMEM pre-commit */
@@ -2054,7 +2166,7 @@ int main(int argc, char **argv) {
 }
 EOF
 
-gcc -O2 -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
+"$CC" -O2 -Wl,--dynamic-linker="$GUEST_LD" -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
     "$ROOT/tmp/guest_check.c" -o "$ROOT/usr/bin/guest_check"
 
 mkdir -p "$ROOT/nix/store/ro-pkg/share/icons" "$ROOT/nix/store/ro-pkg/share/empty" "$ROOT/nix/store/rw-pkg"
@@ -2118,6 +2230,21 @@ assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /bin/guest_c
 touch "$ROOT/opt/fake-chr/libcef.so"
 assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
 assert_args "BAD_INTERP_ENOENT_OK" "$(./lkernel "$ROOT" /bin/guest_check --bad-interp)" "missing PT_INTERP returns ENOENT"
+assert_args "VINPUT_BPF_BYPASS_OK" "$(./lkernel "$ROOT" /bin/guest_check --vinput-bpf-bypass)" "vinput disabled bypasses BPF for E/H ioctl and uevent socket"
+LKERNEL_NOVINPUT_ARCH_FLAGS=()
+if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+    LKERNEL_NOVINPUT_ARCH_FLAGS=(-mno-outline-atomics -mbranch-protection=none)
+fi
+"$CC" -O2 -Wall -Wextra -Werror -DLKERNEL_ENABLE_VINPUT=0 -fvisibility=hidden -ffreestanding -nostdlib \
+    -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE "${LKERNEL_NOVINPUT_ARCH_FLAGS[@]}" \
+    -static-pie -Wl,--no-dynamic-linker -o "$ROOT/tmp/lkernel_novinput" lkernel.c
+if readelf -r "$ROOT/tmp/lkernel_novinput" | grep -qE 'R_(X86_64|AARCH64)_'; then
+    echo "FAIL: relocations in LKERNEL_ENABLE_VINPUT=0 build"; exit 1
+fi
+if readelf -l "$ROOT/tmp/lkernel_novinput" | grep -q 'INTERP'; then
+    echo "FAIL: PT_INTERP in LKERNEL_ENABLE_VINPUT=0 build"; exit 1
+fi
+assert_args "VINPUT_BPF_BYPASS_OK" "$("$ROOT/tmp/lkernel_novinput" "$ROOT" /bin/guest_check --vinput-bpf-bypass)" "LKERNEL_ENABLE_VINPUT=0 build bypasses BPF and runs cleanly"
 assert_args "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 ./lkernel "$ROOT" /bin/guest_check --execmod-fallback)" "SELinux execmod mprotect fallback (atomic mremap, concurrent threads, past-EOF, execute-only, PROT_NONE, reject shared/heap)"
 mkdir -p "$ROOT/dev/shm/.sysv"
 dd if=/dev/zero of="$ROOT/dev/shm/.sysv/state" bs=4096 count=1 status=none
@@ -2176,7 +2303,7 @@ int main(int argc, char **argv) {
     return 127;
 }
 EOF
-gcc -O2 "$ROOT/tmp/proc_eacces_wrap.c" -o "$ROOT/tmp/proc_eacces_wrap"
+"$CC" -O2 "$ROOT/tmp/proc_eacces_wrap.c" -o "$ROOT/tmp/proc_eacces_wrap"
 touch "$ROOT/tmp/deny_file" && chmod 000 "$ROOT/tmp/deny_file"
 mkdir -p "$ROOT/tmp/deny_dir" && chmod 000 "$ROOT/tmp/deny_dir"
 POUT="$("$ROOT/tmp/proc_eacces_wrap" "$ROOT/tmp/deny_file" "$ROOT/tmp/deny_dir" ./lkernel "$ROOT" /bin/guest_check --proc-fallback)"
@@ -2194,17 +2321,37 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-gcc -O2 -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
+"$CC" -O2 -Wl,--dynamic-linker="$GUEST_LD" -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
     "$ROOT/tmp/guest_echo.c" -o "$ROOT/usr/bin/echo"
 
-# Synthetic 52-byte ELF32 header with e_type=ET_EXEC (2), e_machine=EM_386 (3)
-python3 -c '
-import struct, sys
-e_ident = b"\x7fELF\x01\x01\x01" + b"\x00" * 9
-ehdr = e_ident + struct.pack("<HHIIIIIHHHHHH", 2, 3, 1, 0, 0, 0, 0, 52, 0, 0, 0, 0, 0)
-open(sys.argv[1], "wb").write(ehdr)
-' "$ROOT/tmp/fake_i386"
-chmod 0755 "$ROOT/tmp/fake_i386"
+# Generate synthetic foreign ELFs with pure C (zero python3 dependency)
+cat > "$ROOT/tmp/mk_foreign_elf.c" <<'EOF'
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+static int emit_elf(const char *path, uint8_t cls, uint16_t mach) {
+    uint8_t b[64];
+    memset(b, 0, sizeof(b));
+    b[0] = 0x7f; b[1] = 'E'; b[2] = 'L'; b[3] = 'F';
+    b[4] = cls; b[5] = 1; b[6] = 1;
+    uint16_t ty = 2; uint32_t ver = 1; uint16_t eh = (cls == 1) ? 52 : 64;
+    memcpy(b + 16, &ty, 2); memcpy(b + 18, &mach, 2); memcpy(b + 20, &ver, 4);
+    memcpy(b + (cls == 1 ? 40 : 52), &eh, 2);
+    FILE *f = fopen(path, "wb");
+    if (!f) return 1;
+    size_t n = fwrite(b, 1, eh, f);
+    fclose(f);
+    return n != eh;
+}
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    return emit_elf(argv[1], 1 /* ELFCLASS32 */, 3 /* EM_386 */) ||
+           emit_elf(argv[2], 2 /* ELFCLASS64 */, 62 /* EM_X86_64 */);
+}
+EOF
+"$CC" -O2 "$ROOT/tmp/mk_foreign_elf.c" -o "$ROOT/tmp/mk_foreign_elf"
+"$ROOT/tmp/mk_foreign_elf" "$ROOT/tmp/fake_i386" "$ROOT/tmp/fake_x86_64"
+chmod 0755 "$ROOT/tmp/fake_i386" "$ROOT/tmp/fake_x86_64"
 
 assert_args "/tmp/fake_i386 foo bar" \
     "$(ORONIX_BINFMT_I386=/bin/echo ./lkernel "$ROOT" /tmp/fake_i386 foo bar)" \
@@ -2224,6 +2371,17 @@ ORONIX_BINFMT_DISABLE=1 ORONIX_BINFMT_I386=/bin/echo ./lkernel "$ROOT" /tmp/fake
 rc_loop=0
 ORONIX_BINFMT_I386=/tmp/fake_i386 ./lkernel "$ROOT" /tmp/fake_i386 foo >/dev/null 2>&1 || rc_loop=$?
 [ "$rc_loop" -ne 0 ] || { echo "FAIL: self-referencing binfmt must fail without infinite loop"; exit 1; }
+if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+    assert_args "/tmp/fake_x86_64 x64arg" \
+        "$(ORONIX_BINFMT_X86_64=/bin/echo ./lkernel "$ROOT" /tmp/fake_x86_64 x64arg)" \
+        "binfmt EM_X86_64 on aarch64 via ORONIX_BINFMT_X86_64"
+    rc_x64_dis=0
+    ORONIX_BINFMT_DISABLE=1 ORONIX_BINFMT_X86_64=/bin/echo ./lkernel "$ROOT" /tmp/fake_x86_64 x64arg >/dev/null 2>&1 || rc_x64_dis=$?
+    [ "$rc_x64_dis" -ne 0 ] || { echo "FAIL: ORONIX_BINFMT_DISABLE=1 should reject EM_X86_64 on aarch64"; exit 1; }
+    rc_x64_loop=0
+    ORONIX_BINFMT_X86_64=/tmp/fake_x86_64 ./lkernel "$ROOT" /tmp/fake_x86_64 x64arg >/dev/null 2>&1 || rc_x64_loop=$?
+    [ "$rc_x64_loop" -ne 0 ] || { echo "FAIL: self-referencing EM_X86_64 binfmt must fail without loop"; exit 1; }
+fi
 
 echo "[7/7] Checking virtual input subsystem (10-point suite under fake-root & --no-fake-root)..."
 cat > "$ROOT/tmp/vinput_mock_srv.c" <<'EOF'
@@ -2520,7 +2678,7 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-gcc -O2 -Wall -Wextra -Iapp/jni "$ROOT/tmp/vinput_mock_srv.c" -o "$ROOT/tmp/vinput_mock_srv"
+"$CC" -O2 -Wall -Wextra -Iapp/jni "$ROOT/tmp/vinput_mock_srv.c" -o "$ROOT/tmp/vinput_mock_srv"
 
 cat > "$ROOT/tmp/vinput_guest_test.c" <<'EOF'
 #define _GNU_SOURCE
@@ -3058,7 +3216,7 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-gcc -O2 -Wall -Wextra -Iapp/jni -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
+"$CC" -O2 -Wall -Wextra -Iapp/jni -Wl,--dynamic-linker="$GUEST_LD" -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
     "$ROOT/tmp/vinput_guest_test.c" -o "$ROOT/usr/bin/vinput_guest_test"
 
 cat > "$ROOT/tmp/uevent_eacces_wrap.c" <<'EOF'
@@ -3094,7 +3252,7 @@ int main(int argc, char **argv) {
     return 127;
 }
 EOF
-gcc -O2 -Wall -Wextra "$ROOT/tmp/uevent_eacces_wrap.c" -o "$ROOT/tmp/uevent_eacces_wrap"
+"$CC" -O2 -Wall -Wextra "$ROOT/tmp/uevent_eacces_wrap.c" -o "$ROOT/tmp/uevent_eacces_wrap"
 
 run_vinput_suite() {
     local mode="$1"
