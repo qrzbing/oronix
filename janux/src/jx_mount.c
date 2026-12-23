@@ -27,9 +27,10 @@
 #define DMNT_FS_DEVPTS       (1U << 9)
 #define DMNT_FS_SYSFS        (1U << 10)
 
-#define DMNT_VNS_SUPPORTED   ((uint32_t)(CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | \
-                                         CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP))
-#define DMNT_VNS_UNSUPPORTED ((uint32_t)(CLONE_NEWNET | CLONE_NEWTIME))
+#define DMNT_VNS_SUPPORTED         ((uint32_t)(CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | \
+                                               CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP))
+#define DMNT_VNS_CLONE_UNSUPPORTED ((uint32_t)CLONE_NEWNET)
+#define DMNT_VNS_UNSUPPORTED       ((uint32_t)(CLONE_NEWNET | CLONE_NEWTIME))
 
 struct dmnt_entry {
     uint32_t host_off;
@@ -57,6 +58,7 @@ struct dmnt_table {
 
 struct dmnt_dfd_slot {
     uint32_t seq;
+    uint32_t epoch;
     uint16_t host_len;
     uint16_t vpath_len;
     char     host[DMNT_DFD_PATH_MAX];
@@ -65,6 +67,7 @@ struct dmnt_dfd_slot {
 
 struct dmnt_cwd_slot {
     uint32_t seq;
+    uint32_t epoch;
     uint16_t host_len;
     uint16_t vpath_len;
     char     host[PATH_MAX_LEN];
@@ -77,6 +80,8 @@ static char                 g_dmnt_gc_arena[DMNT_ARENA_SIZE];
 static struct dmnt_entry    g_dmnt_gc_mounts[DMNT_MAX_MOUNTS];
 static struct dmnt_dfd_slot g_dfd_cache[DMNT_DFD_SLOTS];
 static struct dmnt_cwd_slot g_cwd_cache;
+static uint32_t             g_dfd_epoch = 1;
+static uint32_t             g_cwd_epoch = 1;
 
 /* Writer-locked scratch buffers (keeps SIGSYS stack frames tiny for Go's 32 KiB gsignal stack). */
 static char g_dmnt_wbuf1[PATH_MAX_LEN];
@@ -129,6 +134,10 @@ static void dmnt_write_lock(void) {
     }
 }
 
+static inline int dmnt_holds_lock(uint64_t self_id) {
+    return __atomic_load_n(&g_dmnt.lock, __ATOMIC_ACQUIRE) == self_id;
+}
+
 static void dmnt_write_unlock(void) {
     __atomic_store_n(&g_dmnt.lock, 0ULL, __ATOMIC_RELEASE);
 }
@@ -154,6 +163,8 @@ static uint32_t dmnt_read_begin(void) {
             if (owner != 0ULL && (uint32_t)(owner >> 32) != pid) {
                 dmnt_write_lock();
                 dmnt_write_unlock();
+            } else {
+                (void)sc0(__NR_sched_yield);
             }
             spins = 0;
         }
@@ -165,6 +176,7 @@ static uint32_t dmnt_read_begin(void) {
 
 static void dmnt_dfd_set(int fd, const char *host, const char *vpath) {
     if (fd < 0 || fd >= DMNT_DFD_SLOTS || !host || !vpath) return;
+    uint32_t ep = __atomic_load_n(&g_dfd_epoch, __ATOMIC_ACQUIRE);
     size_t hlen = c_strlen(host);
     size_t vlen = c_strlen(vpath);
     struct dmnt_dfd_slot *s = &g_dfd_cache[fd];
@@ -174,11 +186,13 @@ static void dmnt_dfd_set(int fd, const char *host, const char *vpath) {
         return;
     }
     if (hlen > 0 && hlen < DMNT_DFD_PATH_MAX && vlen > 0 && vlen < DMNT_DFD_PATH_MAX) {
+        s->epoch = ep;
         s->host_len = (uint16_t)hlen;
         s->vpath_len = (uint16_t)vlen;
         memcpy(s->host, host, hlen + 1);
         memcpy(s->vpath, vpath, vlen + 1);
     } else {
+        s->epoch = 0;
         s->host_len = 0;
         s->vpath_len = 0;
     }
@@ -199,14 +213,16 @@ static int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_out, siz
     if (fd < 0 || fd >= DMNT_DFD_SLOTS || !host_actual || !vpath_out || vpath_sz == 0) return 0;
     size_t alen = c_strlen(host_actual);
     if (alen == 0 || alen >= DMNT_DFD_PATH_MAX) return 0;
+    uint32_t ep = __atomic_load_n(&g_dfd_epoch, __ATOMIC_ACQUIRE);
     const struct dmnt_dfd_slot *s = &g_dfd_cache[fd];
     for (int tries = 0; tries < 4; tries++) {
         uint32_t v1 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
         if (v1 & 1U) { cpu_relax(); continue; }
+        uint32_t sep = s->epoch;
         uint16_t hl = s->host_len;
         uint16_t vl = s->vpath_len;
         int ok = 0;
-        if (hl == (uint16_t)alen && vl > 0 && (size_t)vl + 1 <= vpath_sz &&
+        if (sep == ep && hl == (uint16_t)alen && vl > 0 && (size_t)vl + 1 <= vpath_sz &&
             c_strncmp(s->host, host_actual, alen) == 0) {
             memcpy(vpath_out, s->vpath, (size_t)vl + 1);
             ok = 1;
@@ -224,7 +240,7 @@ static void dmnt_dfd_dup(int oldfd, int newfd) {
         dmnt_dfd_set(newfd, "", "");
         return;
     }
-    /* Copy slot safely using a small local copy only if sizes fit? Avoid 2 KiB stack -> copy directly via lockless read into dst. */
+    uint32_t ep = __atomic_load_n(&g_dfd_epoch, __ATOMIC_ACQUIRE);
     const struct dmnt_dfd_slot *src = &g_dfd_cache[oldfd];
     struct dmnt_dfd_slot *dst = &g_dfd_cache[newfd];
     uint32_t dseq = __atomic_load_n(&dst->seq, __ATOMIC_RELAXED);
@@ -236,15 +252,18 @@ static void dmnt_dfd_dup(int oldfd, int newfd) {
     for (int tries = 0; tries < 4; tries++) {
         uint32_t s1 = __atomic_load_n(&src->seq, __ATOMIC_ACQUIRE);
         if (s1 & 1U) { cpu_relax(); continue; }
+        uint32_t sep = src->epoch;
         uint16_t hl = src->host_len;
         uint16_t vl = src->vpath_len;
-        if (hl > 0 && hl < DMNT_DFD_PATH_MAX && vl > 0 && vl < DMNT_DFD_PATH_MAX) {
+        if (sep == ep && hl > 0 && hl < DMNT_DFD_PATH_MAX && vl > 0 && vl < DMNT_DFD_PATH_MAX) {
             memcpy(dst->host, src->host, (size_t)hl + 1);
             memcpy(dst->vpath, src->vpath, (size_t)vl + 1);
+            dst->epoch = ep;
             dst->host_len = hl;
             dst->vpath_len = vl;
             copied = 1;
         } else {
+            dst->epoch = 0;
             dst->host_len = 0;
             dst->vpath_len = 0;
             copied = 1;
@@ -254,27 +273,21 @@ static void dmnt_dfd_dup(int oldfd, int newfd) {
         copied = 0;
     }
     if (!copied) {
+        dst->epoch = 0;
         dst->host_len = 0;
         dst->vpath_len = 0;
     }
     __atomic_store_n(&dst->seq, dseq + 2U, __ATOMIC_RELEASE);
 }
 
-static void dmnt_dfd_clear_all(void) {
-    for (int i = 0; i < DMNT_DFD_SLOTS; i++) {
-        struct dmnt_dfd_slot *s = &g_dfd_cache[i];
-        uint32_t seq = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
-        if (seq & 1U) continue;
-        if (__atomic_compare_exchange_n(&s->seq, &seq, seq + 1U, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-            s->host_len = 0;
-            s->vpath_len = 0;
-            __atomic_store_n(&s->seq, seq + 2U, __ATOMIC_RELEASE);
-        }
-    }
+static inline void dmnt_dfd_clear_all(void) {
+    uint32_t next = __atomic_add_fetch(&g_dfd_epoch, 1U, __ATOMIC_RELEASE);
+    if (__builtin_expect(next == 0U, 0)) __atomic_add_fetch(&g_dfd_epoch, 1U, __ATOMIC_RELEASE);
 }
 
 static void dmnt_cwd_set(const char *host, const char *vpath) {
     if (!host || !vpath) return;
+    uint32_t ep = __atomic_load_n(&g_cwd_epoch, __ATOMIC_ACQUIRE);
     size_t hlen = c_strlen(host);
     size_t vlen = c_strlen(vpath);
     struct dmnt_cwd_slot *c = &g_cwd_cache;
@@ -284,11 +297,13 @@ static void dmnt_cwd_set(const char *host, const char *vpath) {
         return;
     }
     if (hlen > 0 && hlen < PATH_MAX_LEN && vlen > 0 && vlen < PATH_MAX_LEN) {
+        c->epoch = ep;
         c->host_len = (uint16_t)hlen;
         c->vpath_len = (uint16_t)vlen;
         memcpy(c->host, host, hlen + 1);
         memcpy(c->vpath, vpath, vlen + 1);
     } else {
+        c->epoch = 0;
         c->host_len = 0;
         c->vpath_len = 0;
     }
@@ -299,14 +314,16 @@ static int dmnt_cwd_lookup(const char *host_actual, char *vpath_out, size_t vpat
     if (!host_actual || !vpath_out || vpath_sz == 0) return 0;
     size_t alen = c_strlen(host_actual);
     if (alen == 0 || alen >= PATH_MAX_LEN) return 0;
+    uint32_t ep = __atomic_load_n(&g_cwd_epoch, __ATOMIC_ACQUIRE);
     const struct dmnt_cwd_slot *c = &g_cwd_cache;
     for (int tries = 0; tries < 4; tries++) {
         uint32_t v1 = __atomic_load_n(&c->seq, __ATOMIC_ACQUIRE);
         if (v1 & 1U) { cpu_relax(); continue; }
+        uint32_t cep = c->epoch;
         uint16_t hl = c->host_len;
         uint16_t vl = c->vpath_len;
         int ok = 0;
-        if (hl == (uint16_t)alen && vl > 0 && (size_t)vl + 1 <= vpath_sz &&
+        if (cep == ep && hl == (uint16_t)alen && vl > 0 && (size_t)vl + 1 <= vpath_sz &&
             c_strncmp(c->host, host_actual, alen) == 0) {
             memcpy(vpath_out, c->vpath, (size_t)vl + 1);
             ok = 1;
@@ -318,8 +335,9 @@ static int dmnt_cwd_lookup(const char *host_actual, char *vpath_out, size_t vpat
     return 0;
 }
 
-static void dmnt_cwd_clear(void) {
-    dmnt_cwd_set("", "");
+static inline void dmnt_cwd_clear(void) {
+    uint32_t next = __atomic_add_fetch(&g_cwd_epoch, 1U, __ATOMIC_RELEASE);
+    if (__builtin_expect(next == 0U, 0)) __atomic_add_fetch(&g_cwd_epoch, 1U, __ATOMIC_RELEASE);
 }
 
 /* --- Mount table arena management (writer-locked, inside dmnt_seq_begin/end) --- */
@@ -554,8 +572,8 @@ static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) {
             const struct dmnt_entry *m = &g_dmnt.mounts[i];
             const char *mh = g_dmnt.arena + m->host_off;
             size_t hl = (size_t)m->host_len;
-            if ((m->flags & DMNT_FILE) && host[hl] != '\0') continue;
             if (!path_prefix_match(host, mh, hl)) continue;
+            if ((m->flags & DMNT_FILE) && host[hl] != '\0') continue;
             const char *mg = g_dmnt.arena + m->guest_off;
             int is_old = path_prefix_match(mg, "/oldroot", 8);
             if (hl > best_len ||
@@ -825,12 +843,27 @@ static long __attribute__((noinline)) dmnt_check_open_ro(const char *host, const
 /* Enforce MNT_RDONLY on path creation/mutation (called from resolve_guest_path_bufs). */
 static int __attribute__((noinline)) dmnt_check_path_ro(const char *host, const char *vpath,
                                                         size_t vlen, int check_create) {
-    if (!dmnt_is_ro(vpath, vlen)) return 0;
+    if (vlen == 0 || !dmnt_is_ro(vpath, vlen)) return 0;
     if (check_create) {
         struct stat st;
         if (sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st, AT_SYMLINK_NOFOLLOW) == 0) {
             return -EEXIST;
         }
+    }
+    return -EROFS;
+}
+
+/* Enforce MNT_RDONLY on access(W_OK), exempting char/blk/fifo/sock devices like Linux inode_permission. */
+static long __attribute__((noinline)) dmnt_check_access_w_ro(const char *host, const char *vpath,
+                                                             int nofollow) {
+    if (!vpath || vpath[0] == '\0') return 0;
+    if (!dmnt_is_ro(vpath, c_strlen(vpath))) return 0;
+    struct stat st;
+    if (sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st,
+            nofollow ? AT_SYMLINK_NOFOLLOW : 0) == 0 &&
+        (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
+         S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode))) {
+        return 0;
     }
     return -EROFS;
 }
@@ -884,7 +917,7 @@ static void __attribute__((noinline)) dmnt_reap_stale_tmpfs(const char *mnt_base
                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
     if (dfd < 0) return;
 
-    char dbuf[512];
+    char dbuf[256];
     for (;;) {
         long n = sc3(__NR_getdents64, dfd, (long)dbuf, (long)sizeof(dbuf));
         if (n <= 0) break;
@@ -1122,8 +1155,10 @@ static long __attribute__((noinline)) handle_mount_syscall(
             ret = dmnt_append_locked(g_dmnt_wbuf1, shlen, g_dmnt_wbuf4, dvlen, base_fl);
         }
 
-        /* Recursive bind (MS_REC): clone all strict child mounts under src_vpath onto dst_vpath/<rel> */
-        if (ret == 0 && (mflags & K_MS_REC) && S_ISDIR(src_st.st_mode)) {
+        /* Recursive bind (MS_REC): clone strict child mounts under src_vpath onto dst_vpath/<rel>.
+         * Skip redundant child cloning on self-bind (mount(X, X, MS_BIND|MS_REC)) to avoid duplicating mounts. */
+        int is_self_bind = (svlen == dvlen && c_strcmp(g_dmnt_wbuf2, g_dmnt_wbuf4) == 0);
+        if (ret == 0 && (mflags & K_MS_REC) && S_ISDIR(src_st.st_mode) && !is_self_bind) {
             for (int i = 0; i < orig_count; i++) {
                 struct dmnt_entry cm = g_dmnt.mounts[i];
                 size_t cgl = (size_t)cm.guest_len;
@@ -1194,13 +1229,23 @@ static long __attribute__((noinline)) handle_mount_syscall(
                 size_t rlen = c_strlen(rel);
                 size_t ngl = (dvlen == 1 && rlen > 0) ? rlen : (dvlen + rlen);
                 if (ngl < PATH_MAX_LEN) {
-                    if (dvlen == 1 && rlen > 0) {
-                        memcpy(g_dmnt_wbuf1, rel, rlen + 1);
+                    if (dvlen == 1 && rlen == 0) {
+                        size_t mhl = (size_t)m->host_len;
+                        memcpy(g_dmnt.root, mh, mhl + 1);
+                        g_dmnt.root_len = mhl;
+                        g_dmnt.root_flags = m->flags & ~DMNT_FILE;
+                        memcpy(g_rootfs, mh, mhl + 1);
+                        g_rootfs_len = mhl;
+                        g_rootfs_canon = 0;
                     } else {
-                        memcpy(g_dmnt_wbuf1, g_dmnt_wbuf4, dvlen);
-                        memcpy(g_dmnt_wbuf1 + dvlen, rel, rlen + 1);
+                        if (dvlen == 1 && rlen > 0) {
+                            memcpy(g_dmnt_wbuf1, rel, rlen + 1);
+                        } else {
+                            memcpy(g_dmnt_wbuf1, g_dmnt_wbuf4, dvlen);
+                            memcpy(g_dmnt_wbuf1 + dvlen, rel, rlen + 1);
+                        }
+                        (void)dmnt_append_locked(mh, (size_t)m->host_len, g_dmnt_wbuf1, ngl, m->flags);
                     }
-                    (void)dmnt_append_locked(mh, (size_t)m->host_len, g_dmnt_wbuf1, ngl, m->flags);
                 }
             } else {
                 (void)dmnt_append_locked(mh, (size_t)m->host_len, mg, (size_t)m->guest_len, m->flags);
@@ -1269,7 +1314,10 @@ static long __attribute__((noinline)) handle_mount_syscall(
         ret = dmnt_append_locked(mhost, mhlen, g_dmnt_wbuf2, dvlen, fl);
     }
     dmnt_seq_end();
-    dmnt_invalidate_caches();
+    if (ret < 0 && fs_kind == 1) {
+        (void)sc3(__NR_unlinkat, AT_FDCWD, (long)g_dmnt_wbuf3, AT_REMOVEDIR);
+    }
+    if (ret == 0) dmnt_invalidate_caches();
     dmnt_write_unlock();
     return ret;
 }
@@ -1595,17 +1643,21 @@ static long __attribute__((noinline)) handle_capset_syscall(long hdrp, long data
         return 0;
     }
 
+    int all_zero = 1;
+    const struct k_cap_user_data *d = (const struct k_cap_user_data *)datap;
+    for (int i = 0; i < nwords; i++) {
+        struct k_cap_user_data w;
+        memcpy(&w, &d[i], sizeof(w));
+        if (w.effective || w.permitted || w.inheritable) { all_zero = 0; break; }
+    }
+    if (all_zero && g_real_uid != 0 && (hdr.pid == 0 || (long)hdr.pid == sc0(__NR_getpid))) {
+        /* Dropping all capabilities to zero is a safe no-op for unprivileged processes (avoids host capset). */
+        return 0;
+    }
+
     long r = sc2(__NR_capset, hdrp, datap);
-    if (r == -EPERM) {
-        /* Dropping all capabilities to zero is an honest no-op when unprivileged (e.g. bwrap parent). */
-        int all_zero = 1;
-        const struct k_cap_user_data *d = (const struct k_cap_user_data *)datap;
-        for (int i = 0; i < nwords; i++) {
-            struct k_cap_user_data w;
-            memcpy(&w, &d[i], sizeof(w));
-            if (w.effective || w.permitted || w.inheritable) { all_zero = 0; break; }
-        }
-        if (all_zero && (hdr.pid == 0 || (long)hdr.pid == sc0(__NR_getpid))) return 0;
+    if (r == -EPERM && all_zero && (hdr.pid == 0 || (long)hdr.pid == sc0(__NR_getpid))) {
+        return 0;
     }
     return r;
 }
@@ -1616,6 +1668,8 @@ static long __attribute__((noinline)) handle_prctl_capbset_drop(long cap) {
         (g_fake_root && g_euid == 0)) {
         return 0;
     }
+    /* Avoid issuing host PR_CAPBSET_DROP when unprivileged (Android Zygote seccomp may TRAP it). */
+    if (g_real_uid != 0) return -EPERM;
     return sc5(__NR_prctl, PR_CAPBSET_DROP, cap, 0, 0, 0);
 }
 
@@ -1667,6 +1721,7 @@ static long __attribute__((noinline)) dmnt_handle_chroot(const char *host_p1, co
     memcpy(g_rootfs, host_p1, nl);
     g_rootfs[nl] = '\0';
     g_rootfs_len = nl;
+    g_rootfs_canon = 0;
 
     for (int i = 0; i < old_count; i++) {
         const struct dmnt_entry *m = &g_dmnt_gc_mounts[i];
@@ -1704,16 +1759,13 @@ static void dmnt_reset_all(void) {
 
 #else /* !JANUX_ENABLE_DYN_MOUNT */
 
-#define DMNT_VNS_SUPPORTED   0U
-#define DMNT_VNS_UNSUPPORTED 0U
-
-static inline void dmnt_invalidate_caches(void) {
-    nix_cache_reset_root();
-    dir_cache_bump_epoch();
-}
+#define DMNT_VNS_SUPPORTED         0U
+#define DMNT_VNS_CLONE_UNSUPPORTED 0U
+#define DMNT_VNS_UNSUPPORTED       0U
 
 static inline int dyn_mnt_in_vuserns(void) { return 0; }
 static inline uint32_t dyn_mnt_vns_mask(void) { return 0U; }
+static inline int dmnt_holds_lock(uint64_t self_id) { (void)self_id; return 0; }
 static inline void dmnt_dfd_set(int fd, const char *h, const char *v) { (void)fd; (void)h; (void)v; }
 static inline void dmnt_record_open_fd(int fd, char *p1, const char *p2) { (void)fd; (void)p1; (void)p2; }
 static inline void dmnt_dfd_dup(int oldfd, int newfd) { (void)oldfd; (void)newfd; }
@@ -1727,6 +1779,9 @@ static inline int dmnt_try_open_resolved_special(const char *v, long f, long *r)
 }
 static inline long dmnt_check_open_ro(const char *h, const char *v, long f, int d) {
     (void)h; (void)v; (void)f; (void)d; return 0;
+}
+static inline long dmnt_check_access_w_ro(const char *h, const char *v, int nf) {
+    (void)h; (void)v; (void)nf; return 0;
 }
 static inline long handle_mount_syscall(const char *s, const char *t, const char *fs,
                                         unsigned long mf, const void *d, struct scratch_slot *sc) {

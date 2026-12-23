@@ -517,6 +517,14 @@ suite_mount() {
         --unshare-net "${bw_basic_args[@]}" >/dev/null 2>&1 || net_rc=$?
     [ "$net_rc" -ne 0 ] || { echo "FAIL: bwrap --unshare-net must fail honestly" >&2; exit 1; }
 
+    # Test 3f2: Real bwrap symlink jail escape attempts inside --tmpfs /etc
+    assert_eq "BWRAP_JAIL_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --tmpfs /etc --tmpfs /tmp --dev /dev --proc /proc \
+            --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64 \
+            --bind /nix /nix -- /bin/test_mount --bwrap-jail)" \
+        "real bwrap symlink jail escape attempts"
+
     # Test 3g: vinput /dev/input + selective /sys/dev/char preserved across bwrap --dev-bind /dev /dev --ro-bind /sys /sys
     if [ "${JANUX_ENABLE_VINPUT:-1}" != "0" ] && LC_ALL=C grep -aq 'oxue:' "$JANUX_BIN"; then
         rm -rf "$VINPUT_DIR"

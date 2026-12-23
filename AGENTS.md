@@ -25,7 +25,7 @@ Android UI (Java 11, UiKit + FormBuilder, no AndroidX/Compose)
 
 | Path | Role |
 | :--- | :--- |
-| `janux/` | Standalone, zero-Android, zero-libc `static-pie` Linux runtime. Unity Build driver `janux.c` `#include`s `include/jx_*.h` and `src/jx_*.c` in topological order (`jx_arch`, `jx_base`, `jx_nix_cache`, `jx_vinput`, `jx_path`, `jx_procfs`, `jx_netlink`, `jx_cred`, `jx_sysv`, `jx_robust`, `jx_seccomp`, `jx_execmod`, `jx_binfmt`, `jx_elf`, `jx_dispatch_fs`, `jx_dispatch`, `jx_main`). |
+| `janux/` | Standalone, zero-Android, zero-libc `static-pie` Linux runtime. Unity Build driver `janux.c` `#include`s `include/jx_*.h` and `src/jx_*.c` in topological order (`jx_arch`, `jx_base`, `jx_nix_cache`, `jx_dir_cache`, `jx_vinput`, `jx_path`, `jx_procfs`, `jx_mount`, `jx_netlink`, `jx_cred`, `jx_sysv`, `jx_robust`, `jx_seccomp`, `jx_execmod`, `jx_binfmt`, `jx_elf`, `jx_dispatch_fs`, `jx_dispatch`, `jx_main`). |
 | `app/jni/wayland/` | Modular rootless Wayland compositor (`libwlbridge.so` core): `wl_types.h`, `wlbridge_priv.h`, `wlbridge.c`, `wl_wire.c`, `wl_cb.c`, `wl_present.c`, `wl_shell.c`, `wl_subsurface.c`, `wl_popup.c`, `wl_seat.c`, `wl_pointer.c`, `wl_cursor*.c`, `wl_data.c`, `wl_dispatch*.c`, `wl_jni*.c`. |
 | `app/jni/gpu/` | Adreno Turnip + `ASurfaceControl` presenter (`wlgpu_vk.c`, `wlgpu_sc.c`, `wlgpu_present.c` linked into `libwlbridge.so`), `zinkkopper.c` (`libzinkkopper.so` preload shim), and `hwstub.c` (`libhardware.so`). |
 | `app/jni/audio/` | PulseAudio native TCP v21 → AAudio playback bridge (`libpabridge.so`: `pabridge.c`, `pa_proto.c`, `pa_aaudio.c`, `pa_dsp.c`, `pa_cmd.c`). |
@@ -108,7 +108,7 @@ make test-java
 # Host C bridge tests (9 Wayland + wlgpu_sc + pabridge + ptybridge + gpbridge + host libzinkkopper.so)
 make test-jni
 
-# Host janux build + full C regression suite (or filter: SUITE=fs|proc|sig|sysv|execmod|android|vinput)
+# Host janux build + full C regression suite (or filter: SUITE=fs|proc|sig|sysv|execmod|android|vinput|mount)
 make test-janux
 make -C janux test SUITE=fs
 

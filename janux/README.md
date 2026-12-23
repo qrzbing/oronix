@@ -36,9 +36,11 @@ janux/
 │   ├── jx_arch.c          # x86_64 / aarch64 raw syscalls, icache/TLS, stack pivot, _start
 │   ├── jx_base.c          # Freestanding libc, fmt_u64/fmt_proc_fd, scratch pool
 │   ├── jx_nix_cache.c     # Lock-free 2-way seqlock cache for read-only /nix/store paths
+│   ├── jx_dir_cache.c     # Cross-process coherent rootfs directory non-symlink cache (Layer 3)
 │   ├── jx_vinput.c        # Virtual /dev/input/event*, /dev/hidraw*, uevent fallback
-│   ├── jx_path.c          # Virtual rootfs, -b bind mounts, symlink-jailing resolver
+│   ├── jx_path.c          # Virtual rootfs, -b bind mounts, layered fast-path & symlink-jailing resolver
 │   ├── jx_procfs.c        # Unified jx_maps_iter() /proc/self/maps parser & /proc,/sys fallbacks
+│   ├── jx_mount.c         # In-process dynamic mount table & virtual namespace engine (bwrap/buildFHSEnv)
 │   ├── jx_netlink.c       # Android SELinux AF_NETLINK RTM_GETLINK synthetic fallback
 │   ├── jx_cred.c          # Fake-root virtual credentials, stat/SCM_CREDENTIALS/SO_PEERCRED
 │   ├── jx_sysv.c          # Userspace SysV shm*/sem* IPC emulation
@@ -62,6 +64,8 @@ Pass overrides via `EXTRA_CFLAGS="-D..."`:
 | `JANUX_ENABLE_SYSV` | `1` | Userspace SysV `shm*`/`sem*` IPC emulation (`0` compiles stubs returning `-ENOSYS` and omits SysV BPF traps) |
 | `JANUX_ENABLE_BINFMT` | `1` | Foreign-arch ELF binfmt (`ORONIX_BINFMT_*` / `box64`) and `ORONIX_NO_SANDBOX=1` Chromium hook |
 | `JANUX_ENABLE_VINPUT` | `1` | Virtual `/dev/input/event*`, `/dev/hidraw*`, and `NETLINK_KOBJECT_UEVENT` subsystem |
+| `JANUX_ENABLE_DIR_CACHE` | `1` | Cross-process coherent rootfs directory non-symlink cache (`MAP_SHARED` epoch `<ipc_dir>/dirgen`) |
+| `JANUX_ENABLE_DYN_MOUNT` | `1` | In-process dynamic mount table & virtual namespaces (`mount`/`umount2`/`pivot_root`/`unshare`/`mount_setattr`) |
 | `JANUX_ENABLE_TEST_HOOKS` | `1` | Enables `ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1` test hook (disabled in Android NDK builds) |
 
 ## Standalone Build, Test & Benchmark
@@ -75,7 +79,7 @@ make -C janux
 # Build with feature flags / strict warnings
 make -C janux clean && make -C janux EXTRA_CFLAGS="-DJANUX_ENABLE_VINPUT=0 -Werror"
 
-# Run full regression suite (or a single suite: fs, proc, sig, sysv, execmod, android, vinput)
+# Run full regression suite (or a single suite: fs, proc, sig, sysv, execmod, android, vinput, mount)
 make -C janux test
 make -C janux test SUITE=fs
 

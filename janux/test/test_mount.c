@@ -2,6 +2,8 @@
 #include "harness.h"
 
 #include <dirent.h>
+#include <linux/stat.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/mount.h>
@@ -148,7 +150,54 @@ static int run_bwrap_fhs_check(void) {
     TEST_ASSERT(nfd >= 0 && write(nfd, "z", 1) == 1);
     close(nfd);
 
+    /* Verify sibling /nix/store/ro-pkg2 (without child mounts) still resolves & caches cleanly */
+    read_file_str("/nix/store/ro-pkg2/share/ok2.txt", buf, sizeof(buf));
+    TEST_ASSERT(strncmp(buf, "ok2", 3) == 0);
+    TEST_ASSERT(access("/nix/store/ro-pkg2/share/ok2.txt", F_OK) == 0);
+    TEST_ASSERT_ERRNO(access("/nix/store/ro-pkg2/share/no_such.txt", F_OK), ENOENT);
+    TEST_ASSERT_ERRNO(access("/nix/store/ro-pkg2/share/no_such.txt", F_OK), ENOENT);
+
     printf("BWRAP_FHS_OK\n");
+    return 0;
+}
+
+static int run_bwrap_jail_check(void) {
+    /* Running inside bwrap --tmpfs /etc --tmpfs /tmp: /etc must be empty tmpfs, NOT host or outer rootfs /etc */
+    struct stat st;
+    struct statx stx;
+    TEST_ASSERT_ERRNO(stat("/etc/os-release", &st), ENOENT);
+    TEST_ASSERT_ERRNO(open("/etc/os-release", O_RDONLY), ENOENT);
+
+    /* Adversarial symlink escape attempts: mid-path, leaf, and deep component-4 */
+    TEST_ASSERT(symlink("/etc", "/tmp/esc_dir") == 0);
+    TEST_ASSERT(symlink("/etc/os-release", "/tmp/esc_file") == 0);
+    TEST_ASSERT(mkdir("/tmp/j1", 0755) == 0);
+    TEST_ASSERT(mkdir("/tmp/j1/j2", 0755) == 0);
+    TEST_ASSERT(mkdir("/tmp/j1/j2/j3", 0755) == 0);
+    TEST_ASSERT(symlink("/etc", "/tmp/j1/j2/j3/esc") == 0);
+
+    TEST_ASSERT_ERRNO(stat("/tmp/esc_dir/os-release", &st), ENOENT);
+    TEST_ASSERT_ERRNO(access("/tmp/esc_dir/os-release", F_OK), ENOENT);
+    TEST_ASSERT_ERRNO(open("/tmp/esc_dir/os-release", O_RDONLY), ENOENT);
+    TEST_ASSERT(syscall(SYS_statx, AT_FDCWD, "/tmp/esc_dir/os-release", 0, STATX_BASIC_STATS, &stx) == -1 &&
+                errno == ENOENT);
+
+    TEST_ASSERT_ERRNO(stat("/tmp/esc_file", &st), ENOENT);
+    TEST_ASSERT_ERRNO(access("/tmp/esc_file", F_OK), ENOENT);
+    TEST_ASSERT_ERRNO(open("/tmp/esc_file", O_RDONLY), ENOENT);
+
+    TEST_ASSERT_ERRNO(stat("/tmp/j1/j2/j3/esc/os-release", &st), ENOENT);
+    TEST_ASSERT_ERRNO(open("/tmp/j1/j2/j3/esc/os-release", O_RDONLY), ENOENT);
+
+    /* Confirm the symlinks DO resolve into bwrap's own tmpfs /etc */
+    create_file_str("/etc/inside.txt", "jailed-tmpfs");
+    char buf[64] = {0};
+    read_file_str("/tmp/esc_dir/inside.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "jailed-tmpfs") == 0);
+    read_file_str("/tmp/j1/j2/j3/esc/inside.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "jailed-tmpfs") == 0);
+
+    printf("BWRAP_JAIL_OK\n");
     return 0;
 }
 
@@ -497,6 +546,226 @@ static void test_overflow_id_fallback(void) {
     TEST_ASSERT(atoi(ubuf) == 65534 && atoi(gbuf) == 65534);
 }
 
+/* Red-team Test A: RP_DEFER_LEAF + DMNT_RDONLY symlink crossings, O_CREAT|O_EXCL precedence, RO char dev */
+static void test_ro_symlinks_and_excl(void) {
+    pid_t p = fork();
+    if (p == 0) {
+        TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0);
+        TEST_ASSERT(mkdir("/tmp/rt_ro", 0755) == 0 || errno == EEXIST);
+        TEST_ASSERT(mkdir("/tmp/rt_rw", 0755) == 0 || errno == EEXIST);
+        TEST_ASSERT(mount("tmpfs", "/tmp/rt_ro", "tmpfs", 0, "mode=0755") == 0);
+        TEST_ASSERT(mount("tmpfs", "/tmp/rt_rw", "tmpfs", 0, "mode=0755") == 0);
+
+        create_file_str("/tmp/rt_ro/reg.txt", "ro-orig");
+        create_file_str("/tmp/rt_rw/target.txt", "rw-orig");
+        TEST_ASSERT(symlink("/tmp/rt_rw/target.txt", "/tmp/rt_ro/link_to_rw") == 0);
+        TEST_ASSERT(symlink("/tmp/rt_rw/created_via_ro.txt", "/tmp/rt_ro/link_to_rw_new") == 0);
+        TEST_ASSERT(symlink("/tmp/rt_ro/does_not_exist", "/tmp/rt_ro/dangle_ro") == 0);
+        TEST_ASSERT(symlink("/tmp/rt_ro/reg.txt", "/tmp/rt_rw/link_to_ro") == 0);
+        TEST_ASSERT(symlink("/tmp/rt_ro/blocked_new.txt", "/tmp/rt_rw/link_to_ro_new") == 0);
+
+        /* Single-file bind /dev/null inside /tmp/rt_ro before remounting RO */
+        create_file_str("/tmp/rt_ro/devnull", "");
+        TEST_ASSERT(mount("/dev/null", "/tmp/rt_ro/devnull", NULL, MS_BIND, NULL) == 0);
+
+        /* Remount /tmp/rt_ro (and its child /tmp/rt_ro/devnull) read-only */
+        int rofd = open("/tmp/rt_ro", O_RDONLY | O_PATH | O_CLOEXEC);
+        TEST_ASSERT(rofd >= 0);
+        struct test_mount_attr attr = { .attr_set = MOUNT_ATTR_RDONLY, .attr_clr = 0, .propagation = 0, .userns_fd = 0 };
+        TEST_ASSERT(syscall(__NR_mount_setattr, rofd, "", AT_EMPTY_PATH | AT_RECURSIVE, &attr, sizeof(attr)) == 0);
+        close(rofd);
+
+        /* 1. Symlink on RO mount -> RW target MUST be writable! */
+        int fd = open("/tmp/rt_ro/link_to_rw", O_WRONLY | O_TRUNC);
+        TEST_ASSERT(fd >= 0 && write(fd, "updated-ok", 10) == 10);
+        close(fd);
+        char buf[64] = {0};
+        read_file_str("/tmp/rt_rw/target.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "updated-ok") == 0);
+        TEST_ASSERT(access("/tmp/rt_ro/link_to_rw", W_OK) == 0);
+
+        /* 2. Dangling symlink on RO mount -> RW target with O_CREAT MUST create target on RW mount! */
+        fd = open("/tmp/rt_ro/link_to_rw_new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        TEST_ASSERT(fd >= 0 && write(fd, "created-ok", 10) == 10);
+        close(fd);
+        read_file_str("/tmp/rt_rw/created_via_ro.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "created-ok") == 0);
+
+        /* 3. Symlink on RW mount -> RO target MUST fail with EROFS! */
+        TEST_ASSERT_ERRNO(open("/tmp/rt_rw/link_to_ro", O_WRONLY), EROFS);
+        TEST_ASSERT_ERRNO(open("/tmp/rt_rw/link_to_ro_new", O_WRONLY | O_CREAT, 0644), EROFS);
+        TEST_ASSERT_ERRNO(access("/tmp/rt_rw/link_to_ro", W_OK), EROFS);
+
+        /* 4. O_CREAT|O_EXCL precedence on RO mount: existing file/dangling symlink -> EEXIST, missing -> EROFS */
+        TEST_ASSERT_ERRNO(open("/tmp/rt_ro/reg.txt", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST);
+        TEST_ASSERT_ERRNO(open("/tmp/rt_ro/dangle_ro", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST);
+        TEST_ASSERT_ERRNO(open("/tmp/rt_ro/brand_new.txt", O_WRONLY | O_CREAT | O_EXCL, 0644), EROFS);
+
+        /* 5. O_RDONLY|O_CREAT on existing RO file succeeds; O_RDONLY|O_TRUNC and missing O_CREAT fail EROFS */
+        fd = open("/tmp/rt_ro/reg.txt", O_RDONLY | O_CREAT, 0644);
+        TEST_ASSERT(fd >= 0);
+        close(fd);
+        TEST_ASSERT_ERRNO(open("/tmp/rt_ro/reg.txt", O_RDONLY | O_TRUNC), EROFS);
+        TEST_ASSERT_ERRNO(open("/tmp/rt_ro/brand_new.txt", O_RDONLY | O_CREAT, 0644), EROFS);
+
+        /* 6. Char device (/dev/null) on RO mount allows open(O_WRONLY) and access(W_OK) */
+        fd = open("/tmp/rt_ro/devnull", O_WRONLY);
+        TEST_ASSERT(fd >= 0 && write(fd, "x", 1) == 1);
+        close(fd);
+        TEST_ASSERT(access("/tmp/rt_ro/devnull", W_OK) == 0);
+
+        /* 7. Regression for dmnt_strip_prefix OOB read on DMNT_FILE with long host path vs short host cwd */
+        TEST_ASSERT(mkdir("/tmp/rt_rw/longdir_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0755) == 0);
+        create_file_str("/tmp/rt_rw/longdir_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/long_bind_file.txt", "hi");
+        create_file_str("/tmp/rt_rw/short_target", "");
+        TEST_ASSERT(mount("/tmp/rt_rw/longdir_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/long_bind_file.txt",
+                          "/tmp/rt_rw/short_target", NULL, MS_BIND, NULL) == 0);
+        TEST_ASSERT(chdir("/") == 0);
+        char cwd[128] = {0};
+        TEST_ASSERT(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, "/") == 0);
+
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+/* Red-team Test B & C: Layer 3 dir_cache isolation in dynamic child + cross-boundary invalidation to static parent */
+static void test_dir_cache_dyn_isolation(void) {
+    struct stat st;
+    struct statx stx;
+    char buf[256] = {0};
+
+    /* Prime Layer 3 dir_cache in parent on /etc/os-release and deep /usr/share/d1/d2/d3/d4/deep.txt */
+    for (int i = 0; i < 3; i++) {
+        TEST_ASSERT(stat("/etc/os-release", &st) == 0);
+        TEST_ASSERT(stat("/usr/share/d1/d2/d3/d4/deep.txt", &st) == 0);
+        read_file_str("/etc/os-release", buf, sizeof(buf));
+        TEST_ASSERT(strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+    }
+
+    /* Fork child -> unshare + tmpfs over /etc and deep dir -> must NOT see parent's cached rootfs files */
+    pid_t p = fork();
+    if (p == 0) {
+        TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0);
+        TEST_ASSERT(mount("tmpfs", "/etc", "tmpfs", 0, "mode=0755") == 0);
+        TEST_ASSERT(mount("tmpfs", "/usr/share/d1/d2/d3/d4", "tmpfs", 0, "mode=0755") == 0);
+
+        TEST_ASSERT_ERRNO(stat("/etc/os-release", &st), ENOENT);
+        TEST_ASSERT_ERRNO(access("/etc/os-release", F_OK), ENOENT);
+        TEST_ASSERT_ERRNO(open("/etc/os-release", O_RDONLY), ENOENT);
+        TEST_ASSERT(syscall(SYS_statx, AT_FDCWD, "/etc/os-release", 0, STATX_BASIC_STATS, &stx) == -1 &&
+                    errno == ENOENT);
+
+        TEST_ASSERT_ERRNO(stat("/usr/share/d1/d2/d3/d4/deep.txt", &st), ENOENT);
+        TEST_ASSERT_ERRNO(access("/usr/share/d1/d2/d3/d4/deep.txt", F_OK), ENOENT);
+        TEST_ASSERT_ERRNO(open("/usr/share/d1/d2/d3/d4/deep.txt", O_RDONLY), ENOENT);
+
+        create_file_str("/etc/child_only.txt", "child-tmpfs");
+        read_file_str("/etc/child_only.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "child-tmpfs") == 0);
+        _exit(0);
+    }
+    int st_w = 0;
+    TEST_ASSERT(p > 0 && waitpid(p, &st_w, 0) == p && WIFEXITED(st_w) && WEXITSTATUS(st_w) == 0);
+
+    /* Parent must still see original /etc/os-release and deep.txt, and NOT child_only.txt */
+    read_file_str("/etc/os-release", buf, sizeof(buf));
+    TEST_ASSERT(strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+    read_file_str("/usr/share/d1/d2/d3/d4/deep.txt", buf, sizeof(buf));
+    TEST_ASSERT(strncmp(buf, "deep-ok", 7) == 0);
+    TEST_ASSERT_ERRNO(stat("/etc/child_only.txt", &st), ENOENT);
+
+    /* Cross-boundary invalidation: static parent warms dir_cache on /tmp/dyn_inv_dir,
+     * dynamic-mode child replaces it with symlink -> /etc, static parent must stay jailed! */
+    (void)unlink("/tmp/dyn_inv_dir");
+    (void)unlink("/tmp/dyn_inv_dir/f");
+    (void)rmdir("/tmp/dyn_inv_dir");
+    TEST_ASSERT(mkdir("/tmp/dyn_inv_dir", 0755) == 0);
+    create_file_str("/tmp/dyn_inv_dir/f", "plain");
+    TEST_ASSERT(stat("/tmp/dyn_inv_dir/f", &st) == 0);
+    TEST_ASSERT(stat("/tmp/dyn_inv_dir/f", &st) == 0);
+
+    p = fork();
+    if (p == 0) {
+        TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0);
+        TEST_ASSERT(unlink("/tmp/dyn_inv_dir/f") == 0);
+        TEST_ASSERT(rmdir("/tmp/dyn_inv_dir") == 0);
+        TEST_ASSERT(symlink("/etc", "/tmp/dyn_inv_dir") == 0);
+        _exit(0);
+    }
+    TEST_ASSERT(p > 0 && waitpid(p, &st_w, 0) == p && WIFEXITED(st_w) && WEXITSTATUS(st_w) == 0);
+
+    TEST_ASSERT(stat("/tmp/dyn_inv_dir/os-release", &st) == 0 && S_ISREG(st.st_mode));
+    read_file_str("/tmp/dyn_inv_dir/os-release", buf, sizeof(buf));
+    TEST_ASSERT(strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+    TEST_ASSERT(unlink("/tmp/dyn_inv_dir") == 0);
+}
+
+/* Red-team Test F: Multithreaded seqlock reader/writer stress + self-bind MS_REC dedup */
+static volatile int g_mt_stop;
+
+static void *mt_seqlock_reader(void *arg) {
+    (void)arg;
+    struct stat st;
+    char cwd[128];
+    int iters = 0;
+    while (!__atomic_load_n(&g_mt_stop, __ATOMIC_ACQUIRE) && iters < 4000) {
+        int r = stat("/tmp/mt_target/f", &st);
+        if (r == 0) {
+            TEST_ASSERT(S_ISREG(st.st_mode));
+        } else {
+            TEST_ASSERT(errno == ENOENT);
+        }
+        int fd = open("/etc/os-release", O_RDONLY);
+        TEST_ASSERT(fd >= 0);
+        close(fd);
+        TEST_ASSERT(access("/etc/os-release", F_OK) == 0);
+        TEST_ASSERT(getcwd(cwd, sizeof(cwd)) != NULL);
+        iters++;
+    }
+    return NULL;
+}
+
+static void test_mt_seqlock_stress(void) {
+    pid_t p = fork();
+    if (p == 0) {
+        TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0);
+        TEST_ASSERT(mkdir("/tmp/mt_src", 0755) == 0 || errno == EEXIST);
+        TEST_ASSERT(mkdir("/tmp/mt_target", 0755) == 0 || errno == EEXIST);
+        TEST_ASSERT(mount("tmpfs", "/tmp/mt_src", "tmpfs", 0, "mode=0755") == 0);
+        create_file_str("/tmp/mt_src/f", "mt-ok");
+
+        /* Self-bind MS_BIND|MS_REC with child mounts must NOT exponentially duplicate entries */
+        TEST_ASSERT(mkdir("/tmp/mt_self", 0755) == 0 || errno == EEXIST);
+        TEST_ASSERT(mount("tmpfs", "/tmp/mt_self", "tmpfs", 0, "mode=0755") == 0);
+        TEST_ASSERT(mkdir("/tmp/mt_self/sub", 0755) == 0);
+        TEST_ASSERT(mount("tmpfs", "/tmp/mt_self/sub", "tmpfs", 0, "mode=0755") == 0);
+        for (int i = 0; i < 20; i++) {
+            TEST_ASSERT(mount("/tmp/mt_self", "/tmp/mt_self", NULL, MS_BIND | MS_REC, NULL) == 0);
+            TEST_ASSERT(mount("/", "/", NULL, MS_BIND | MS_REC, NULL) == 0);
+        }
+
+        __atomic_store_n(&g_mt_stop, 0, __ATOMIC_RELEASE);
+        pthread_t th[4];
+        for (int i = 0; i < 4; i++) {
+            TEST_ASSERT(pthread_create(&th[i], NULL, mt_seqlock_reader, NULL) == 0);
+        }
+        for (int i = 0; i < 150; i++) {
+            TEST_ASSERT(mount("/tmp/mt_src", "/tmp/mt_target", NULL, MS_BIND, NULL) == 0);
+            TEST_ASSERT(mount(NULL, "/tmp/mt_target", NULL, MS_REMOUNT | MS_BIND | MS_RDONLY, NULL) == 0);
+            TEST_ASSERT(umount2("/tmp/mt_target", 0) == 0);
+        }
+        __atomic_store_n(&g_mt_stop, 1, __ATOMIC_RELEASE);
+        for (int i = 0; i < 4; i++) {
+            TEST_ASSERT(pthread_join(th[i], NULL) == 0);
+        }
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--post-exec") == 0) {
         return run_post_exec_check();
@@ -506,6 +775,9 @@ int main(int argc, char **argv) {
     }
     if (argc >= 2 && strcmp(argv[1], "--bwrap-fhs") == 0) {
         return run_bwrap_fhs_check();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--bwrap-jail") == 0) {
+        return run_bwrap_jail_check();
     }
     if (argc >= 2 && strcmp(argv[1], "--vinput-dyn") == 0) {
         return run_vinput_dyn_check();
@@ -523,6 +795,9 @@ int main(int argc, char **argv) {
     test_chroot_dynamic_compat();
     test_stacked_gc_and_reap();
     test_overflow_id_fallback();
+    test_ro_symlinks_and_excl();
+    test_dir_cache_dyn_isolation();
+    test_mt_seqlock_stress();
 
     printf("MOUNT_UNIT_OK\n");
     return 0;

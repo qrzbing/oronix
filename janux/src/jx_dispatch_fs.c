@@ -394,7 +394,7 @@ static long __attribute__((noinline)) handle_statx_syscall(int dirfd, const char
 }
 
 static long __attribute__((noinline)) handle_access_syscall(int dirfd, const char *path, long mode, long flags,
-                                                            char *p1, struct scratch_slot *sc) {
+                                                            char *p1, char *p2, struct scratch_slot *sc) {
     if (mode == F_OK && !(flags & AT_SYMLINK_NOFOLLOW)) {
         int op_dfd = AT_FDCWD;
         const char *op_path = NULL;
@@ -419,11 +419,18 @@ static long __attribute__((noinline)) handle_access_syscall(int dirfd, const cha
             }
         }
     }
-    int rflags = (!(flags & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST |
-                 ((mode & W_OK) ? RP_CHECK_RO : 0);
-    int rc = resolve_guest_path_slot(dirfd, path, rflags, p1, PATH_MAX_LEN, NULL, 0, sc);
+    int nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
+    int check_ro = (mode & W_OK) && dyn_mnt_active();
+    int rflags = (!nofollow ? RP_FOLLOW : 0) | RP_EXIST;
+    int rc = resolve_guest_path_slot(dirfd, path, rflags, p1, PATH_MAX_LEN,
+                                     check_ro ? p2 : NULL, check_ro ? PATH_MAX_LEN : 0, sc);
+    if (rc < 0) return rc;
+    if (__builtin_expect(check_ro, 0)) {
+        long ro = dmnt_check_access_w_ro(p1, p2, nofollow);
+        if (ro < 0) return ro;
+    }
     /* Android Zygote seccomp blocks faccessat2 (439); always forward via faccessat */
-    return rc < 0 ? rc : host_access_fallback(p1, mode, sc3(__NR_faccessat, AT_FDCWD, (long)p1, mode));
+    return host_access_fallback(p1, mode, sc3(__NR_faccessat, AT_FDCWD, (long)p1, mode));
 }
 
 static long __attribute__((noinline)) handle_chroot_syscall(const char *path, char *p1, char *p2,
@@ -623,14 +630,14 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         break;
 #ifdef __NR_access
     case __NR_access:
-        ret = handle_access_syscall(AT_FDCWD, (const char *)a1, a2, 0, p1, sc);
+        ret = handle_access_syscall(AT_FDCWD, (const char *)a1, a2, 0, p1, p2, sc);
         break;
 #endif
     case __NR_faccessat:
-        ret = handle_access_syscall((int)a1, (const char *)a2, a3, 0, p1, sc);
+        ret = handle_access_syscall((int)a1, (const char *)a2, a3, 0, p1, p2, sc);
         break;
     case __NR_faccessat2:
-        ret = handle_access_syscall((int)a1, (const char *)a2, a3, a4, p1, sc);
+        ret = handle_access_syscall((int)a1, (const char *)a2, a3, a4, p1, p2, sc);
         break;
 
     /* --- Readlink / Symlink / Link / Rename / Unlink / Dir --- */
