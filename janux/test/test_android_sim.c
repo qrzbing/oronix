@@ -1292,7 +1292,71 @@ static int run_proc_net_tcp_fallback(void) {
         }
     }
 
-    /* 10. execve() hygiene: unmap/re-map net_tcp SHM cleanly across execve */
+    /* 10. Stale odd-seq slot + dead-PID lock left by a SIGKILL'd writer with NO subsequent writer:
+     * reader opening /proc/net/tcp MUST steal/repair the odd-seq slot instead of skipping forever. */
+    {
+        int live_s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        TEST_ASSERT(live_s >= 0);
+        struct sockaddr_in lsa;
+        memset(&lsa, 0, sizeof(lsa));
+        lsa.sin_family = AF_INET;
+        lsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        TEST_ASSERT(bind(live_s, (struct sockaddr *)&lsa, sizeof(lsa)) == 0);
+        TEST_ASSERT(listen(live_s, 4) == 0);
+        socklen_t lslen = sizeof(lsa);
+        TEST_ASSERT(getsockname(live_s, (struct sockaddr *)&lsa, &lslen) == 0);
+        unsigned long long live_ino = fd_ino(live_s);
+        char live_hex[32];
+        snprintf(live_hex, sizeof(live_hex), "0100007F:%04X", (unsigned)ntohs(lsa.sin_port));
+
+        /* Obtain a guaranteed-dead PID */
+        pid_t dead_p = fork();
+        if (dead_p == 0) _exit(0);
+        TEST_ASSERT(dead_p > 0 && waitpid(dead_p, &st, 0) == dead_p);
+
+        int shm_fd = open("/dev/shm/.sysv/net_tcp", O_RDWR | O_CLOEXEC);
+        TEST_ASSERT(shm_fd >= 0);
+        struct stat sst;
+        TEST_ASSERT(fstat(shm_fd, &sst) == 0 && sst.st_size >= 64 + 512 * 64);
+        uint8_t *shm = mmap(NULL, (size_t)sst.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+        close(shm_fd);
+        TEST_ASSERT(shm != MAP_FAILED);
+
+        /* Find an empty slot, simulate a SIGKILL'd writer holding shm->lock with odd seq and non-zero ino */
+        int bad_idx = -1;
+        for (int i = 0; i < 512; i++) {
+            uint64_t sino = 0;
+            memcpy(&sino, shm + 64 + (size_t)i * 64, 8);
+            if (sino == 0) { bad_idx = i; break; }
+        }
+        TEST_ASSERT(bad_idx >= 0);
+        uint64_t bogus_ino = 0x123456789ABCDEF0ULL;
+        uint32_t odd_seq = 7U;
+        uint64_t dead_lock = ((uint64_t)(uint32_t)dead_p << 32) | (uint32_t)dead_p;
+        memcpy(shm + 64 + (size_t)bad_idx * 64, &bogus_ino, 8);
+        memcpy(shm + 64 + (size_t)bad_idx * 64 + 8, &odd_seq, 4);
+        memcpy(shm + 8, &dead_lock, 8);
+        __sync_synchronize();
+
+        /* Read /proc/net/tcp directly (NO writer runs first!) -> must repair lock + odd slot and emit live_s */
+        TEST_ASSERT(read_entire_file("/proc/net/tcp", buf, sizeof(buf)) > 0);
+        TEST_ASSERT(proc_tcp_find_row(buf, live_hex, "00000000:0000", 0x0A, uid, live_ino) == 1);
+        TEST_ASSERT(proc_tcp_has_ino(buf, bogus_ino) == 0);
+
+        uint64_t lock_after = 1, ino_after = 1;
+        uint32_t seq_after = 1;
+        memcpy(&lock_after, shm + 8, 8);
+        memcpy(&ino_after, shm + 64 + (size_t)bad_idx * 64, 8);
+        memcpy(&seq_after, shm + 64 + (size_t)bad_idx * 64 + 8, 4);
+        TEST_ASSERT(lock_after == 0ULL);
+        TEST_ASSERT(ino_after == 0ULL);
+        TEST_ASSERT((seq_after & 1U) == 0U);
+
+        TEST_ASSERT(munmap(shm, (size_t)sst.st_size) == 0);
+        close(live_s);
+    }
+
+    /* 11. execve() hygiene: unmap/re-map net_tcp SHM cleanly across execve */
     pid_t ep = fork();
     if (ep == 0) {
         char *ea[] = { "/bin/test_android_sim", "--proc-net-post-exec", NULL };
@@ -1305,64 +1369,8 @@ static int run_proc_net_tcp_fallback(void) {
     return 0;
 }
 
-static int run_proc_net_lsof(const char *lsof_path) {
-    /* Steam GetIPCConnectionDetails end-to-end reproduction under --deny-proc-net-tcp:
-     * Child opens non-blocking TCP connection to parent's loopback listener; parent runs
-     * real `lsof -P -F upnR -i TCP@127.0.0.1:<client_port>` and verifies RC==0 + p/R/u/port match. */
-    TEST_ASSERT_ERRNO(socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG), EACCES);
-    TEST_ASSERT_ERRNO(open("/proc/net/udp", O_RDONLY | O_CLOEXEC), EACCES);
-
-    int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    TEST_ASSERT(srv >= 0);
-    struct sockaddr_in srv_sa;
-    memset(&srv_sa, 0, sizeof(srv_sa));
-    srv_sa.sin_family = AF_INET;
-    srv_sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    TEST_ASSERT(bind(srv, (struct sockaddr *)&srv_sa, sizeof(srv_sa)) == 0);
-    TEST_ASSERT(listen(srv, 8) == 0);
-    socklen_t slen = sizeof(srv_sa);
-    TEST_ASSERT(getsockname(srv, (struct sockaddr *)&srv_sa, &slen) == 0);
-    uint16_t srv_port = ntohs(srv_sa.sin_port);
-
-    int info_p[2], hold_p[2];
-    TEST_ASSERT(pipe(info_p) == 0 && pipe(hold_p) == 0);
-    pid_t parent_pid = getpid();
-    unsigned want_uid = (unsigned)getuid();
-
-    pid_t ch = fork();
-    if (ch == 0) {
-        close(srv);
-        close(info_p[0]);
-        close(hold_p[1]);
-        int cs = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (cs < 0) _exit(10);
-        int cr = connect(cs, (struct sockaddr *)&srv_sa, sizeof(srv_sa));
-        if (cr != 0 && errno != EINPROGRESS) _exit(11);
-        struct pollfd pfd = { .fd = cs, .events = POLLOUT, .revents = 0 };
-        if (poll(&pfd, 1, 2000) != 1) _exit(12);
-        struct sockaddr_in csa;
-        socklen_t cslen = sizeof(csa);
-        if (getsockname(cs, (struct sockaddr *)&csa, &cslen) != 0) _exit(13);
-        uint16_t cport = ntohs(csa.sin_port);
-        if (write(info_p[1], &cport, sizeof(cport)) != (ssize_t)sizeof(cport)) _exit(14);
-        close(info_p[1]);
-        char b = 0;
-        (void)read(hold_p[0], &b, 1);
-        close(hold_p[0]);
-        close(cs);
-        _exit(0);
-    }
-    TEST_ASSERT(ch > 0);
-    close(info_p[1]);
-    close(hold_p[0]);
-
-    int acc = accept4(srv, NULL, NULL, SOCK_CLOEXEC);
-    TEST_ASSERT(acc >= 0);
-    uint16_t cli_port = 0;
-    TEST_ASSERT(read(info_p[0], &cli_port, sizeof(cli_port)) == (ssize_t)sizeof(cli_port));
-    close(info_p[0]);
-    TEST_ASSERT(cli_port > 0);
-
+static void run_lsof_expect_match(const char *lsof_path, uint16_t cli_port, uint16_t srv_port,
+                                  pid_t expect_pid, pid_t expect_ppid, unsigned want_uid) {
     int out_p[2];
     TEST_ASSERT(pipe(out_p) == 0);
     char target[64];
@@ -1401,15 +1409,13 @@ static int run_proc_net_lsof(const char *lsof_path) {
         TEST_ASSERT(0);
     }
 
-    /* Parse lsof -F upnR stanzas: each process block begins with p<pid> */
-    char want_port_str[64];
+    char want_port_str[64], want_srv_str[64];
     snprintf(want_port_str, sizeof(want_port_str), "127.0.0.1:%u", (unsigned)cli_port);
-    char want_srv_str[64];
     snprintf(want_srv_str, sizeof(want_srv_str), "127.0.0.1:%u", (unsigned)srv_port);
 
     int cur_pid = -1, cur_ppid = -1;
     unsigned cur_uid = ~0U;
-    int matched_child = 0;
+    int matched = 0;
     for (char *p = lout; *p; ) {
         char *nl = strchr(p, '\n');
         if (nl) *nl = '\0';
@@ -1422,27 +1428,179 @@ static int run_proc_net_lsof(const char *lsof_path) {
         } else if (p[0] == 'u') {
             cur_uid = (unsigned)strtoul(p + 1, NULL, 10);
         } else if (p[0] == 'n') {
-            if (cur_pid == (int)ch &&
-                cur_ppid == (int)parent_pid &&
+            if (cur_pid == (int)expect_pid &&
+                cur_ppid == (int)expect_ppid &&
                 cur_uid == want_uid &&
                 strstr(p + 1, want_port_str) != NULL &&
                 strstr(p + 1, want_srv_str) != NULL) {
-                matched_child = 1;
+                matched = 1;
             }
         }
         if (!nl) break;
         p = nl + 1;
     }
-    if (!matched_child) {
-        fprintf(stderr, "lsof output did not match child pid=%d ppid=%d uid=%u port=%u->%u\n",
-                (int)ch, (int)parent_pid, want_uid, (unsigned)cli_port, (unsigned)srv_port);
+    if (!matched) {
+        fprintf(stderr, "lsof output did not match pid=%d ppid=%d uid=%u port=%u->%u\n",
+                (int)expect_pid, (int)expect_ppid, want_uid, (unsigned)cli_port, (unsigned)srv_port);
         TEST_ASSERT(0);
+    }
+}
+
+static int run_proc_net_lsof(const char *lsof_path) {
+    /* Steam GetIPCConnectionDetails end-to-end reproduction under --deny-proc-net-tcp:
+     * 1. Direct child non-blocking connect (tested in BOTH 01 ESTABLISHED and forced 02 SYN_SENT states).
+     * 2. Steam-like 3-level hierarchy: server (steam) -> mid_parent (steamwebhelper) -> grandchild
+     *    (NetworkService, ppid == mid_parent != server_pid), where grandchild connects non-blocking
+     *    WITHOUT calling getsockname/getpeername and server gets peer port from accept4(). */
+    TEST_ASSERT_ERRNO(socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG), EACCES);
+    TEST_ASSERT_ERRNO(open("/proc/net/udp", O_RDONLY | O_CLOEXEC), EACCES);
+
+    int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(srv >= 0);
+    struct sockaddr_in srv_sa;
+    memset(&srv_sa, 0, sizeof(srv_sa));
+    srv_sa.sin_family = AF_INET;
+    srv_sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT(bind(srv, (struct sockaddr *)&srv_sa, sizeof(srv_sa)) == 0);
+    TEST_ASSERT(listen(srv, 8) == 0);
+    socklen_t slen = sizeof(srv_sa);
+    TEST_ASSERT(getsockname(srv, (struct sockaddr *)&srv_sa, &slen) == 0);
+    uint16_t srv_port = ntohs(srv_sa.sin_port);
+
+    int info_p[2], hold_p[2];
+    TEST_ASSERT(pipe(info_p) == 0 && pipe(hold_p) == 0);
+    pid_t parent_pid = getpid();
+    unsigned want_uid = (unsigned)getuid();
+
+    pid_t ch = fork();
+    if (ch == 0) {
+        close(srv);
+        close(info_p[0]);
+        close(hold_p[1]);
+        int cs = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (cs < 0) _exit(10);
+        int cr = connect(cs, (struct sockaddr *)&srv_sa, sizeof(srv_sa));
+        if (cr != 0 && errno != EINPROGRESS) _exit(11);
+        struct pollfd pfd = { .fd = cs, .events = POLLOUT, .revents = 0 };
+        if (poll(&pfd, 1, 2000) != 1) _exit(12);
+        struct sockaddr_in csa;
+        socklen_t cslen = sizeof(csa);
+        if (getsockname(cs, (struct sockaddr *)&csa, &cslen) != 0) _exit(13);
+        struct stat cst;
+        if (fstat(cs, &cst) != 0) _exit(14);
+        struct { uint16_t port; uint64_t ino; } msg = { ntohs(csa.sin_port), (uint64_t)cst.st_ino };
+        if (write(info_p[1], &msg, sizeof(msg)) != (ssize_t)sizeof(msg)) _exit(15);
+        close(info_p[1]);
+        char b = 0;
+        (void)read(hold_p[0], &b, 1);
+        close(hold_p[0]);
+        close(cs);
+        _exit(0);
+    }
+    TEST_ASSERT(ch > 0);
+    close(info_p[1]);
+    close(hold_p[0]);
+
+    int acc = accept4(srv, NULL, NULL, SOCK_CLOEXEC);
+    TEST_ASSERT(acc >= 0);
+    struct { uint16_t port; uint64_t ino; } cmsg = { 0, 0 };
+    TEST_ASSERT(read(info_p[0], &cmsg, sizeof(cmsg)) == (ssize_t)sizeof(cmsg));
+    close(info_p[0]);
+    TEST_ASSERT(cmsg.port > 0 && cmsg.ino != 0);
+
+    /* 1a. Real lsof in 01 ESTABLISHED state */
+    run_lsof_expect_match(lsof_path, cmsg.port, srv_port, ch, parent_pid, want_uid);
+
+    /* 1b. Real lsof when client slot is explicitly in 02 (K_TCP_SYN_SENT) state in /proc/net/tcp */
+    {
+        int shm_fd = open("/dev/shm/.sysv/net_tcp", O_RDWR | O_CLOEXEC);
+        TEST_ASSERT(shm_fd >= 0);
+        struct stat sst;
+        TEST_ASSERT(fstat(shm_fd, &sst) == 0 && sst.st_size >= 64 + 512 * 64);
+        uint8_t *shm = mmap(NULL, (size_t)sst.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+        close(shm_fd);
+        TEST_ASSERT(shm != MAP_FAILED);
+        int found = 0;
+        for (int i = 0; i < 512; i++) {
+            uint64_t sino = 0;
+            memcpy(&sino, shm + 64 + (size_t)i * 64, 8);
+            if (sino == cmsg.ino) {
+                shm[64 + (size_t)i * 64 + 29] = 2; /* K_TCP_SYN_SENT (02) */
+                found = 1;
+                break;
+            }
+        }
+        __sync_synchronize();
+        TEST_ASSERT(found == 1);
+        char tbuf[32768], chex[32], shex[32];
+        snprintf(chex, sizeof(chex), "0100007F:%04X", (unsigned)cmsg.port);
+        snprintf(shex, sizeof(shex), "0100007F:%04X", (unsigned)srv_port);
+        TEST_ASSERT(read_entire_file("/proc/net/tcp", tbuf, sizeof(tbuf)) > 0);
+        TEST_ASSERT(proc_tcp_find_row(tbuf, chex, shex, 0x02, want_uid, (unsigned long long)cmsg.ino) == 1);
+        run_lsof_expect_match(lsof_path, cmsg.port, srv_port, ch, parent_pid, want_uid);
+        TEST_ASSERT(munmap(shm, (size_t)sst.st_size) == 0);
     }
 
     close(hold_p[1]);
     int cst = 0;
     TEST_ASSERT(waitpid(ch, &cst, 0) == ch && WIFEXITED(cst) && WEXITSTATUS(cst) == 0);
     close(acc);
+
+    /* 2. Steam-like 3-level hierarchy: server -> mid_parent -> grandchild (ppid != server_pid) */
+    int gc_info[2], gc_hold[2];
+    TEST_ASSERT(pipe(gc_info) == 0 && pipe(gc_hold) == 0);
+    pid_t mid = fork();
+    if (mid == 0) {
+        close(srv);
+        close(gc_info[0]);
+        close(gc_hold[1]);
+        pid_t gc = fork();
+        if (gc == 0) {
+            /* Grandchild (NetworkService): non-blocking connect, NO getsockname/getpeername */
+            int gs = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            if (gs < 0) _exit(20);
+            int cr = connect(gs, (struct sockaddr *)&srv_sa, sizeof(srv_sa));
+            if (cr != 0 && errno != EINPROGRESS) _exit(21);
+            struct pollfd pfd = { .fd = gs, .events = POLLOUT, .revents = 0 };
+            if (poll(&pfd, 1, 2000) != 1) _exit(22);
+            struct { pid_t gc_pid; pid_t mid_pid; } ginfo = { getpid(), getppid() };
+            if (write(gc_info[1], &ginfo, sizeof(ginfo)) != (ssize_t)sizeof(ginfo)) _exit(23);
+            close(gc_info[1]);
+            char b = 0;
+            (void)read(gc_hold[0], &b, 1);
+            close(gc_hold[0]);
+            close(gs);
+            _exit(0);
+        }
+        close(gc_info[1]);
+        close(gc_hold[0]);
+        int gst = 0;
+        if (gc <= 0 || waitpid(gc, &gst, 0) != gc || !WIFEXITED(gst) || WEXITSTATUS(gst) != 0) _exit(24);
+        _exit(0);
+    }
+    TEST_ASSERT(mid > 0);
+    close(gc_info[1]);
+    close(gc_hold[0]);
+
+    struct sockaddr_in peer_sa;
+    socklen_t peer_len = sizeof(peer_sa);
+    memset(&peer_sa, 0, sizeof(peer_sa));
+    int gc_acc = accept4(srv, (struct sockaddr *)&peer_sa, &peer_len, SOCK_CLOEXEC);
+    TEST_ASSERT(gc_acc >= 0 && peer_sa.sin_family == AF_INET);
+    uint16_t gc_port = ntohs(peer_sa.sin_port);
+    TEST_ASSERT(gc_port > 0);
+
+    struct { pid_t gc_pid; pid_t mid_pid; } ginfo = { 0, 0 };
+    TEST_ASSERT(read(gc_info[0], &ginfo, sizeof(ginfo)) == (ssize_t)sizeof(ginfo));
+    close(gc_info[0]);
+    TEST_ASSERT(ginfo.gc_pid > 0 && ginfo.mid_pid == mid && ginfo.mid_pid != parent_pid);
+
+    run_lsof_expect_match(lsof_path, gc_port, srv_port, ginfo.gc_pid, ginfo.mid_pid, want_uid);
+
+    close(gc_hold[1]);
+    int mst = 0;
+    TEST_ASSERT(waitpid(mid, &mst, 0) == mid && WIFEXITED(mst) && WEXITSTATUS(mst) == 0);
+    close(gc_acc);
     close(srv);
 
     printf("PROC_NET_LSOF_OK\n");

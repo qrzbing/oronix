@@ -199,6 +199,16 @@ static struct net_tcp_shm * __attribute__((noinline)) net_tcp_ensure_mapped(int 
     return s;
 }
 
+static void net_tcp_repair_odd_slots_locked(struct net_tcp_shm *shm) {
+    for (uint32_t i = 0; i < NET_TCP_MAX_SLOTS; i++) {
+        uint32_t s = __atomic_load_n(&shm->slots[i].seq, __ATOMIC_RELAXED);
+        if (s & 1U) {
+            shm->slots[i].ino = 0;
+            __atomic_store_n(&shm->slots[i].seq, s + 1U, __ATOMIC_RELEASE);
+        }
+    }
+}
+
 static int __attribute__((noinline)) net_tcp_lock_acquire(struct net_tcp_shm *shm,
                                                           uint32_t cur_pid, uint32_t cur_tid) {
     uint32_t stid = cur_tid ? cur_tid : 1U;
@@ -228,13 +238,7 @@ static int __attribute__((noinline)) net_tcp_lock_acquire(struct net_tcp_shm *sh
         if (dead) {
             if (__atomic_compare_exchange_n(&shm->lock, &cur, self, 0,
                                             __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-                for (uint32_t i = 0; i < NET_TCP_MAX_SLOTS; i++) {
-                    uint32_t s = __atomic_load_n(&shm->slots[i].seq, __ATOMIC_RELAXED);
-                    if (s & 1U) {
-                        shm->slots[i].ino = 0;
-                        __atomic_store_n(&shm->slots[i].seq, s + 1U, __ATOMIC_RELEASE);
-                    }
-                }
+                net_tcp_repair_odd_slots_locked(shm);
                 return 1;
             }
             continue;
@@ -282,6 +286,7 @@ static void net_tcp_clear_slot_locked(struct net_tcp_slot *s) {
     __atomic_store_n(&s->seq, seq + 2U, __ATOMIC_RELEASE);
 }
 
+/* Returns 1 if a consistent non-empty slot was read, 0 if empty, -1 if odd-seq/contended. */
 static int net_tcp_read_slot(const struct net_tcp_slot *s, struct net_tcp_slot *out) {
     for (int tries = 0; tries < 8; tries++) {
         uint32_t v1 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
@@ -293,9 +298,9 @@ static int net_tcp_read_slot(const struct net_tcp_slot *s, struct net_tcp_slot *
         *out = *s;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         uint32_t v2 = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);
-        if (v1 == v2 && out->ino != 0) return 1;
+        if (v1 == v2) return out->ino != 0 ? 1 : 0;
     }
-    return 0;
+    return -1;
 }
 
 static size_t net_tcp_fmt_sock_target(char out[32], uint64_t ino) {
@@ -334,7 +339,7 @@ static int __attribute__((noinline)) net_tcp_scan_proc_fd(uint32_t pid, const ch
     if (dfd == -ENOENT || dfd == -ESRCH) return -1;
     if (dfd < 0) return -2;
 
-    char dbuf[384];
+    char dbuf[256];
     char lbuf[48];
     int scanned = 0;
     int found = -1;
@@ -412,6 +417,28 @@ static void __attribute__((noinline)) net_tcp_upsert(const struct net_tcp_entry 
     uint32_t cur_pid = (uint32_t)sc0(__NR_getpid);
     uint32_t cur_tid = (uint32_t)sc0(__NR_gettid);
     if (!net_tcp_lock_acquire(shm, cur_pid, cur_tid)) return;
+
+    /* If recording an ESTABLISHED loopback peer (e.g. accept4), opportunistically promote a matching
+     * reverse-endpoint SYN_SENT client slot so readers see ESTABLISHED even without getsockname(). */
+    if (ent->state == K_TCP_ESTABLISHED && ent->local_port != 0 && ent->rem_port != 0) {
+        size_t alen = (ent->family == K_AF_INET6) ? 16U : 4U;
+        for (uint32_t i = 0; i < NET_TCP_MAX_SLOTS; i++) {
+            struct net_tcp_slot *ps = &shm->slots[i];
+            if (ps->ino != 0 && ps->ino != ent->ino && ps->state == K_TCP_SYN_SENT &&
+                ps->family == ent->family &&
+                ps->local_port == ent->rem_port && ps->rem_port == ent->local_port &&
+                c_memeq((const char *)ps->local_addr, (const char *)ent->rem_addr, alen) &&
+                c_memeq((const char *)ps->rem_addr, (const char *)ent->local_addr, alen)) {
+                uint32_t s = __atomic_load_n(&ps->seq, __ATOMIC_RELAXED);
+                if (s & 1U) s++;
+                __atomic_store_n(&ps->seq, s + 1U, __ATOMIC_RELEASE);
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                ps->state = K_TCP_ESTABLISHED;
+                __atomic_store_n(&ps->seq, s + 2U, __ATOMIC_RELEASE);
+                break;
+            }
+        }
+    }
 
     int empty = -1;
     for (uint32_t i = 0; i < NET_TCP_MAX_SLOTS; i++) {
@@ -601,7 +628,7 @@ static void __attribute__((noinline)) net_tcp_on_sock_query(int fd, int is_peer)
     int found = 0;
     for (uint32_t i = 0; i < NET_TCP_MAX_SLOTS; i++) {
         if (__atomic_load_n(&shm->slots[i].ino, __ATOMIC_RELAXED) == ino &&
-            net_tcp_read_slot(&shm->slots[i], &snap) && snap.ino == ino) {
+            net_tcp_read_slot(&shm->slots[i], &snap) == 1 && snap.ino == ino) {
             found = 1;
             break;
         }
@@ -672,7 +699,8 @@ static size_t net_tcp_fmt_u64_pad(char *out, uint64_t v, int width) {
     return pos + len;
 }
 
-static size_t net_tcp_format_row(char *line, uint32_t sl, const struct net_tcp_slot *s, int is_v6) {
+static size_t __attribute__((noinline)) net_tcp_format_row(char *line, uint32_t sl,
+                                                           const struct net_tcp_slot *s, int is_v6) {
     size_t pos = net_tcp_fmt_u64_pad(line, sl, 4);
     line[pos++] = ':';
     line[pos++] = ' ';
@@ -720,6 +748,62 @@ static size_t net_tcp_format_row(char *line, uint32_t sl, const struct net_tcp_s
     return pos;
 }
 
+static int __attribute__((noinline)) net_tcp_maybe_upgrade_syn(
+    struct net_tcp_slot *snap, uint32_t self_pid, int live_fd, uint8_t want_fam) {
+    if (snap->state != K_TCP_SYN_SENT || snap->pid != self_pid || live_fd < 0) return 0;
+    uint8_t rsa[32];
+    uint32_t rlen = (uint32_t)sizeof(rsa);
+    uint8_t rfam = 0;
+    uint8_t raddr[16];
+    uint16_t rport = 0;
+    if (sc3(__NR_getpeername, live_fd, (long)rsa, (long)&rlen) == 0 &&
+        net_tcp_parse_sa(rsa, rlen, &rfam, raddr, &rport) &&
+        rfam == want_fam) {
+        snap->state = K_TCP_ESTABLISHED;
+        memcpy(snap->rem_addr, raddr, 16);
+        snap->rem_port = rport;
+        return 1;
+    }
+    return 0;
+}
+
+static void __attribute__((noinline)) net_tcp_persist_slot(
+    struct net_tcp_shm *shm, uint32_t idx, const struct net_tcp_slot *snap,
+    uint32_t self_pid, uint32_t self_tid) {
+    if (!net_tcp_lock_acquire(shm, self_pid, self_tid)) return;
+    if (shm->slots[idx].ino == snap->ino && shm->slots[idx].pid == snap->pid) {
+        struct net_tcp_entry upd;
+        upd.ino = snap->ino;
+        upd.pid = snap->pid;
+        upd.hint_fd = snap->hint_fd;
+        upd.uid = snap->uid;
+        upd.local_port = snap->local_port;
+        upd.rem_port = snap->rem_port;
+        upd.family = snap->family;
+        upd.state = snap->state;
+        memcpy(upd.local_addr, snap->local_addr, 16);
+        memcpy(upd.rem_addr, snap->rem_addr, 16);
+        net_tcp_write_slot_locked(&shm->slots[idx], &upd);
+    }
+    net_tcp_lock_release(shm);
+}
+
+static int __attribute__((noinline)) net_tcp_read_slot_recover(
+    struct net_tcp_shm *shm, uint32_t idx, struct net_tcp_slot *out,
+    uint32_t self_pid, uint32_t self_tid) {
+    int rr = net_tcp_read_slot(&shm->slots[idx], out);
+    if (rr >= 0) return rr;
+    /* Contended or SIGKILL'd writer left seq odd: yield briefly, then synchronize/repair via lock. */
+    (void)sc0(__NR_sched_yield);
+    rr = net_tcp_read_slot(&shm->slots[idx], out);
+    if (rr >= 0) return rr;
+    if (net_tcp_lock_acquire(shm, self_pid, self_tid)) {
+        net_tcp_repair_odd_slots_locked(shm);
+        net_tcp_lock_release(shm);
+    }
+    return net_tcp_read_slot(&shm->slots[idx], out) == 1 ? 1 : 0;
+}
+
 static void __attribute__((noinline)) net_tcp_emit_proc(int out_fd, int is_v6) {
     static const char hdr4[] =
         "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
@@ -738,9 +822,11 @@ static void __attribute__((noinline)) net_tcp_emit_proc(int out_fd, int is_v6) {
     uint32_t sl = 0;
 
     for (uint32_t i = 0; i < NET_TCP_MAX_SLOTS; i++) {
-        if (__atomic_load_n(&shm->slots[i].ino, __ATOMIC_RELAXED) == 0) continue;
+        uint64_t raw_ino = __atomic_load_n(&shm->slots[i].ino, __ATOMIC_RELAXED);
+        uint32_t raw_seq = __atomic_load_n(&shm->slots[i].seq, __ATOMIC_RELAXED);
+        if (raw_ino == 0 && !(raw_seq & 1U)) continue;
         struct net_tcp_slot snap;
-        if (!net_tcp_read_slot(&shm->slots[i], &snap)) continue;
+        if (net_tcp_read_slot_recover(shm, i, &snap, self_pid, self_tid) != 1) continue;
         if (snap.family != want_fam) continue;
 
         int live_fd = net_tcp_verify_slot_live(snap.pid, snap.hint_fd, snap.ino);
@@ -756,41 +842,8 @@ static void __attribute__((noinline)) net_tcp_emit_proc(int out_fd, int is_v6) {
 
         int need_persist = (live_fd != snap.hint_fd);
         if (need_persist) snap.hint_fd = live_fd;
-
-        /* If owned by current process and recorded as SYN_SENT, opportunistically check completion. */
-        if (snap.state == K_TCP_SYN_SENT && snap.pid == self_pid && live_fd >= 0) {
-            uint8_t rsa[32];
-            uint32_t rlen = (uint32_t)sizeof(rsa);
-            uint8_t rfam = 0;
-            uint8_t raddr[16];
-            uint16_t rport = 0;
-            if (sc3(__NR_getpeername, live_fd, (long)rsa, (long)&rlen) == 0 &&
-                net_tcp_parse_sa(rsa, rlen, &rfam, raddr, &rport) &&
-                rfam == want_fam) {
-                snap.state = K_TCP_ESTABLISHED;
-                memcpy(snap.rem_addr, raddr, 16);
-                snap.rem_port = rport;
-                need_persist = 1;
-            }
-        }
-
-        if (need_persist && net_tcp_lock_acquire(shm, self_pid, self_tid)) {
-            if (shm->slots[i].ino == snap.ino && shm->slots[i].pid == snap.pid) {
-                struct net_tcp_entry upd;
-                upd.ino = snap.ino;
-                upd.pid = snap.pid;
-                upd.hint_fd = snap.hint_fd;
-                upd.uid = snap.uid;
-                upd.local_port = snap.local_port;
-                upd.rem_port = snap.rem_port;
-                upd.family = snap.family;
-                upd.state = snap.state;
-                memcpy(upd.local_addr, snap.local_addr, 16);
-                memcpy(upd.rem_addr, snap.rem_addr, 16);
-                net_tcp_write_slot_locked(&shm->slots[i], &upd);
-            }
-            net_tcp_lock_release(shm);
-        }
+        if (net_tcp_maybe_upgrade_syn(&snap, self_pid, live_fd, want_fam)) need_persist = 1;
+        if (need_persist) net_tcp_persist_slot(shm, i, &snap, self_pid, self_tid);
 
         char line[256];
         size_t n = net_tcp_format_row(line, sl++, &snap, is_v6);

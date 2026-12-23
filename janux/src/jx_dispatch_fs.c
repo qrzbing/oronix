@@ -261,6 +261,7 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
     int rc = resolve_guest_path_slot(dirfd, path, rflags, p1, PATH_MAX_LEN,
                                      need_vp ? p2 : NULL, need_vp ? PATH_MAX_LEN : 0, sc);
     if (rc < 0) return rc;
+    int ovl_opened_fd = -1;
     if (__builtin_expect(dyn_on || vuser_on, 0)) {
         if (dmnt_try_open_resolved_special(p2, flags, &ret)) return ret;
         if (dyn_on) {
@@ -268,14 +269,18 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
             if (ro < 0) return ro;
         }
         if (__builtin_expect(ovl_on && want_write, 0)) {
-            long ov = ovl_prepare_open(p2, flags, p1, PATH_MAX_LEN);
+            long ov = ovl_prepare_open(p2, flags, mode, p1, PATH_MAX_LEN, &ovl_opened_fd);
             if (ov < 0) return ov;
         }
     }
-    if (vinput_is_enabled() && !(flags & (O_PATH | O_DIRECTORY)) && vinput_try_open(p1, p2, flags, &ret)) {
-        return ret;
+    if (ovl_opened_fd >= 0) {
+        ret = ovl_opened_fd;
+    } else {
+        if (vinput_is_enabled() && !(flags & (O_PATH | O_DIRECTORY)) && vinput_try_open(p1, p2, flags, &ret)) {
+            return ret;
+        }
+        ret = host_open_with_proc_fallback(p1, flags, mode);
     }
-    ret = host_open_with_proc_fallback(p1, flags, mode);
     if (ret >= 0) {
         if (__builtin_expect(dyn_on, 0)) dmnt_record_open_fd((int)ret, p1, p2);
         if (__builtin_expect(ovl_on, 0) && !(flags & O_PATH)) ovl_on_open_fd((int)ret, p2);
@@ -658,17 +663,20 @@ static long __attribute__((noinline)) handle_ovl_link_syscall(
                                                    p2, PATH_MAX_LEN, os->p2, PATH_MAX_LEN, sc);
     if (r2 < 0) { scratch_release(sidx); return r2; }
 
-    long ov = 0;
+    long ov = 1;
     if (sc) {
         memcpy(sc->vpath, os->p1, c_strlen(os->p1) + 1);
         memcpy(sc->rem, os->p2, c_strlen(os->p2) + 1);
         scratch_release(sidx);
-        ov = ovl_prepare_link(sc->vpath, sc->rem, p1, PATH_MAX_LEN, p2, PATH_MAX_LEN);
+        ov = ovl_handle_link(sc->vpath, sc->rem, flags, p1, PATH_MAX_LEN, p2, PATH_MAX_LEN);
     } else {
-        ov = ovl_prepare_link(os->p1, os->p2, p1, PATH_MAX_LEN, p2, PATH_MAX_LEN);
+        ov = ovl_handle_link(os->p1, os->p2, flags, p1, PATH_MAX_LEN, p2, PATH_MAX_LEN);
         scratch_release(sidx);
     }
-    if (ov < 0) return ov;
+    if (ov != 1) {
+        if (ov == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p2); }
+        return ov;
+    }
     dir_cache_bump_epoch();
     long ret = host_linkat_or_copy(p1, p2, flags);
     if (ret == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p2); }

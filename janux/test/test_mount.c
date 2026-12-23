@@ -20,6 +20,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -2127,6 +2128,417 @@ static int run_bwrap_ro_overlay_check(void) {
     return 0;
 }
 
+static int run_ovl_exec_check(const char *expect_exe) {
+    char exe[256] = {0};
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    TEST_ASSERT(n > 0 && strcmp(exe, expect_exe) == 0);
+    return 0;
+}
+
+static int run_ovl_post_unmount_exec(void) {
+    /* Mount a fresh overlay after execve() from a process that unmounted its last overlay
+     * while g_ovl_dirs held allocated buffers -> proves ovl_on_exec() left zero dangling pointers. */
+    TEST_ASSERT(mkdir("/tmp/ovl_pe", 0755) == 0 || errno == EEXIST);
+    TEST_ASSERT(mount("tmpfs", "/tmp/ovl_pe", "tmpfs", 0, "mode=0755") == 0);
+    TEST_ASSERT(mkdir("/tmp/ovl_pe/lo", 0755) == 0);
+    TEST_ASSERT(mkdir("/tmp/ovl_pe/up", 0755) == 0);
+    TEST_ASSERT(mkdir("/tmp/ovl_pe/wk", 0755) == 0);
+    TEST_ASSERT(mkdir("/tmp/ovl_pe/mnt", 0755) == 0);
+    create_file_str("/tmp/ovl_pe/lo/a.txt", "post-exec-ovl");
+    TEST_ASSERT(mount("overlay", "/tmp/ovl_pe/mnt", "overlay", 0,
+                      "lowerdir=/tmp/ovl_pe/lo,upperdir=/tmp/ovl_pe/up,workdir=/tmp/ovl_pe/wk") == 0);
+    TEST_ASSERT(dir_has_entry("/tmp/ovl_pe/mnt", "a.txt", NULL, NULL) == 1);
+    TEST_ASSERT(umount2("/tmp/ovl_pe/mnt", 0) == 0);
+    return 0;
+}
+
+static void copy_file_bin(const char *src, const char *dst) {
+    int ifd = open(src, O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(ifd >= 0);
+    int ofd = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
+    TEST_ASSERT(ofd >= 0);
+    char buf[8192];
+    for (;;) {
+        ssize_t n = read(ifd, buf, sizeof(buf));
+        TEST_ASSERT(n >= 0);
+        if (n == 0) break;
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(ofd, buf + off, (size_t)(n - off));
+            TEST_ASSERT(w > 0);
+            off += w;
+        }
+    }
+    close(ifd);
+    close(ofd);
+}
+
+struct ovl_mt_dethread_ctx {
+    volatile int ready;
+    volatile int stop;
+};
+
+static void *ovl_dethread_worker(void *arg) {
+    struct ovl_mt_dethread_ctx *ctx = (struct ovl_mt_dethread_ctx *)arg;
+    __atomic_fetch_add(&ctx->ready, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        DIR *d = opendir("/tmp/ovl_dt/mnt");
+        if (d) {
+            while (readdir(d) != NULL) {}
+            closedir(d);
+        }
+        int fd = open("/tmp/ovl_dt/mnt/f.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            (void)write(fd, "x", 1);
+            close(fd);
+        }
+        (void)unlink("/tmp/ovl_dt/mnt/f.txt");
+    }
+    return NULL;
+}
+
+/* Red-team OverlayFS hardening regressions: symlink jail across multi-lower/pre-populated upper,
+ * whiteout non-resurrection on failed O_CREAT, O_RDONLY|O_TRUNC, O_RDONLY dir open + 64B streaming,
+ * same-path/opaque-dir/cross-bind rename, overlay execve (lower & copied-up), atomic multi-proc copy-up,
+ * post-unmount execve dir-buffer hygiene, and concurrent unmount+dethread execve. */
+static void test_overlay_redteam_edges(void) {
+    pid_t p = fork();
+    if (p == 0) {
+        TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt", 0755) == 0 || errno == EEXIST);
+        TEST_ASSERT(mount("tmpfs", "/tmp/ovl_rt", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755") == 0);
+
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo1", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo2", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/up", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/wk", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/mnt", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/mnt2", 0755) == 0);
+
+        /* 1. Multi-lower symlink jail escape & dir-over-file fixtures */
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo1/esc_dir", 0755) == 0);
+        TEST_ASSERT(symlink("/etc", "/tmp/ovl_rt/lo2/esc_dir") == 0);
+
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo1/nest", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo1/nest/d", 0755) == 0);
+        TEST_ASSERT(symlink("/etc", "/tmp/ovl_rt/lo2/nest") == 0);
+
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo1/dir_over_reg", 0755) == 0);
+        create_file_str("/tmp/ovl_rt/lo2/dir_over_reg", "regular-in-lo2");
+
+        /* Pre-populated upper dir over lower symlink (no opaque marker!) */
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/up/pre_dir", 0755) == 0);
+        TEST_ASSERT(symlink("/etc", "/tmp/ovl_rt/lo1/pre_dir") == 0);
+
+        /* Lower dir to be replaced by upper symlink; lower symlink to be replaced by upper dir */
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo1/sym_over_dir", 0755) == 0);
+        create_file_str("/tmp/ovl_rt/lo1/sym_over_dir/secret.txt", "lo-secret");
+        TEST_ASSERT(symlink("/etc", "/tmp/ovl_rt/lo1/dir_over_sym") == 0);
+
+        /* Dangling symlinks, whiteout resurrection, O_RDONLY|O_TRUNC, rename, symlink metadata, exec */
+        TEST_ASSERT(symlink("/tmp/ovl_rt/mnt/never_exists", "/tmp/ovl_rt/lo1/dang_unlink") == 0);
+        TEST_ASSERT(symlink("/tmp/ovl_rt/mnt/created_by_dang", "/tmp/ovl_rt/lo1/dang_creat") == 0);
+        create_file_str("/tmp/ovl_rt/lo1/ghost.txt", "do-not-resurrect");
+        create_file_str("/tmp/ovl_rt/lo1/ro_trunc.txt", "keep-in-lower");
+        create_file_str("/tmp/ovl_rt/lo1/same.txt", "same-data");
+        create_file_str("/tmp/ovl_rt/lo1/ov_dst.txt", "old-lower-dst");
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo1/wh_dir", 0755) == 0);
+        create_file_str("/tmp/ovl_rt/lo1/wh_dir/old_hidden.txt", "must-stay-hidden");
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo1/sub", 0755) == 0);
+        create_file_str("/tmp/ovl_rt/lo1/sub/f1.txt", "1");
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/lo2/sub", 0755) == 0);
+        create_file_str("/tmp/ovl_rt/lo2/sub/f2.txt", "2");
+        TEST_ASSERT(symlink("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/lo1/lo_sym") == 0);
+        copy_file_bin("/bin/test_mount", "/tmp/ovl_rt/lo1/bin_lo");
+        copy_file_bin("/bin/test_mount", "/tmp/ovl_rt/lo1/bin_up");
+        /* 64 KiB file for multi-process atomic copy-up race test */
+        {
+            int bfd = open("/tmp/ovl_rt/lo1/race64k.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            TEST_ASSERT(bfd >= 0);
+            char blk[4096];
+            memset(blk, 'Z', sizeof(blk));
+            for (int i = 0; i < 16; i++) TEST_ASSERT(write(bfd, blk, sizeof(blk)) == (ssize_t)sizeof(blk));
+            close(bfd);
+        }
+
+        TEST_ASSERT(mount("overlay", "/tmp/ovl_rt/mnt", "overlay", MS_NOSUID | MS_NODEV,
+                          "lowerdir=/tmp/ovl_rt/lo1:/tmp/ovl_rt/lo2,"
+                          "upperdir=/tmp/ovl_rt/up,workdir=/tmp/ovl_rt/wk,userxattr") == 0);
+
+        struct stat st;
+        char buf[256] = {0};
+        int tot = 0, dups = 0;
+
+        /* Verify ZERO host jail escape & ZERO spurious ENOTDIR on multi-lower dir-over-symlink/file */
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_rt/mnt/esc_dir/passwd", O_RDONLY), ENOENT);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_rt/mnt/esc_dir/os-release", &st), ENOENT);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_rt/mnt/esc_dir", "passwd", &tot, &dups) == 0 && tot == 2 && dups == 0);
+        TEST_ASSERT(rmdir("/tmp/ovl_rt/mnt/esc_dir") == 0);
+
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_rt/mnt/nest/d/passwd", O_RDONLY), ENOENT);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_rt/mnt/nest/d", "passwd", &tot, &dups) == 0 && tot == 2 && dups == 0);
+
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_rt/mnt/dir_over_reg/missing", &st), ENOENT);
+        create_file_str("/tmp/ovl_rt/mnt/dir_over_reg/new.txt", "created-in-dir");
+        read_file_str("/tmp/ovl_rt/mnt/dir_over_reg/new.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "created-in-dir") == 0);
+
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_rt/mnt/pre_dir/os-release", &st), ENOENT);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_rt/mnt/pre_dir", "os-release", &tot, &dups) == 0 && tot == 2 && dups == 0);
+
+        /* Upper symlink shadowing lower dir, and upper dir shadowing lower symlink */
+        TEST_ASSERT(unlink("/tmp/ovl_rt/mnt/sym_over_dir/secret.txt") == 0);
+        TEST_ASSERT(rmdir("/tmp/ovl_rt/mnt/sym_over_dir") == 0);
+        TEST_ASSERT(symlink("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/mnt/sym_over_dir") == 0);
+        read_file_str("/tmp/ovl_rt/mnt/sym_over_dir", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "same-data") == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_rt/mnt/sym_over_dir/secret.txt", &st), ENOTDIR);
+
+        TEST_ASSERT(unlink("/tmp/ovl_rt/mnt/dir_over_sym") == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/mnt/dir_over_sym", 0755) == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_rt/mnt/dir_over_sym/os-release", &st), ENOENT);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_rt/mnt/dir_over_sym", "os-release", &tot, &dups) == 0 && tot == 2);
+
+        /* Dangling symlink unlink + O_CREAT / O_CREAT|O_EXCL */
+        TEST_ASSERT(unlink("/tmp/ovl_rt/mnt/dang_unlink") == 0);
+        TEST_ASSERT_ERRNO(lstat("/tmp/ovl_rt/mnt/dang_unlink", &st), ENOENT);
+        TEST_ASSERT(lstat("/tmp/ovl_rt/lo1/dang_unlink", &st) == 0 && S_ISLNK(st.st_mode));
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_rt/mnt/dang_creat", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST);
+        int dc = open("/tmp/ovl_rt/mnt/dang_creat", O_WRONLY | O_CREAT, 0644);
+        TEST_ASSERT(dc >= 0 && write(dc, "via-dang", 8) == 8);
+        close(dc);
+        read_file_str("/tmp/ovl_rt/mnt/created_by_dang", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "via-dang") == 0);
+
+        /* Whiteout non-resurrection on failing open(O_CREAT|O_DIRECTORY) -> then O_CREAT|O_EXCL succeeds */
+        TEST_ASSERT(unlink("/tmp/ovl_rt/mnt/ghost.txt") == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_rt/mnt/ghost.txt", &st), ENOENT);
+        int bad_oc = open("/tmp/ovl_rt/mnt/ghost.txt", O_WRONLY | O_CREAT | O_DIRECTORY, 0644);
+        TEST_ASSERT(bad_oc < 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_rt/mnt/ghost.txt", &st), ENOENT);
+        int good_oc = open("/tmp/ovl_rt/mnt/ghost.txt", O_WRONLY | O_CREAT | O_EXCL, 0644);
+        TEST_ASSERT(good_oc >= 0 && write(good_oc, "reborn-ok", 9) == 9);
+        close(good_oc);
+        read_file_str("/tmp/ovl_rt/mnt/ghost.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "reborn-ok") == 0);
+
+        /* O_RDONLY | O_TRUNC copies up truncated 0-byte file without mutating lower */
+        int rtfd = open("/tmp/ovl_rt/mnt/ro_trunc.txt", O_RDONLY | O_TRUNC);
+        TEST_ASSERT(rtfd >= 0);
+        close(rtfd);
+        TEST_ASSERT(stat("/tmp/ovl_rt/mnt/ro_trunc.txt", &st) == 0 && st.st_size == 0);
+        read_file_str("/tmp/ovl_rt/lo1/ro_trunc.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "keep-in-lower") == 0);
+
+        /* openat(dir, O_RDONLY) WITHOUT O_DIRECTORY + 64B multi-call getdents64 + dup2/dup3 + fchdir + getcwd */
+        create_file_str("/tmp/ovl_rt/mnt/sub/f3.txt", "3");
+        int dfd = openat(AT_FDCWD, "/tmp/ovl_rt/mnt/sub", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(dfd >= 0);
+        int d2 = dup2(dfd, 48);
+        TEST_ASSERT(d2 == 48);
+        int d3 = dup3(d2, 49, O_CLOEXEC);
+        TEST_ASSERT(d3 == 49);
+        int seen_f1 = 0, seen_f2 = 0, seen_f3 = 0, total_ents = 0, calls = 0;
+        for (;;) {
+            char small[64];
+            long nr = syscall(SYS_getdents64, d3, small, sizeof(small));
+            TEST_ASSERT(nr >= 0);
+            if (nr == 0) break;
+            calls++;
+            for (long off = 0; off < nr; ) {
+                struct { uint64_t ino; int64_t doff; uint16_t reclen; uint8_t type; char name[]; } *de =
+                    (void *)(small + off);
+                total_ents++;
+                if (strcmp(de->name, "f1.txt") == 0) seen_f1++;
+                if (strcmp(de->name, "f2.txt") == 0) seen_f2++;
+                if (strcmp(de->name, "f3.txt") == 0) seen_f3++;
+                off += de->reclen;
+            }
+        }
+        TEST_ASSERT(calls >= 2 && total_ents == 5 && seen_f1 == 1 && seen_f2 == 1 && seen_f3 == 1);
+        TEST_ASSERT(fchdir(d2) == 0);
+        char cwd[256] = {0};
+        TEST_ASSERT(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, "/tmp/ovl_rt/mnt/sub") == 0);
+        int rf = openat(d2, "f2.txt", O_RDONLY);
+        TEST_ASSERT(rf >= 0);
+        memset(buf, 0, sizeof(buf));
+        TEST_ASSERT(read(rf, buf, sizeof(buf) - 1) == 1 && buf[0] == '2');
+        close(rf);
+        TEST_ASSERT(chdir("/") == 0);
+        close(d3);
+        close(d2);
+        close(dfd);
+
+        /* Rename edge cases: same-path, overwrite lower, upper-only dir over whited-out lower dir, cross-bind EXDEV */
+        TEST_ASSERT(rename("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/mnt/same.txt") == 0);
+        TEST_ASSERT_ERRNO(syscall(SYS_renameat2, AT_FDCWD, "/tmp/ovl_rt/mnt/same.txt",
+                                  AT_FDCWD, "/tmp/ovl_rt/mnt/same.txt", 1 /* RENAME_NOREPLACE */), EEXIST);
+        create_file_str("/tmp/ovl_rt/mnt/ov_src.txt", "new-over-lower");
+        TEST_ASSERT(rename("/tmp/ovl_rt/mnt/ov_src.txt", "/tmp/ovl_rt/mnt/ov_dst.txt") == 0);
+        read_file_str("/tmp/ovl_rt/mnt/ov_dst.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "new-over-lower") == 0);
+        read_file_str("/tmp/ovl_rt/lo1/ov_dst.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "old-lower-dst") == 0);
+
+        TEST_ASSERT(unlink("/tmp/ovl_rt/mnt/wh_dir/old_hidden.txt") == 0);
+        TEST_ASSERT(rmdir("/tmp/ovl_rt/mnt/wh_dir") == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_rt/mnt/up_src_dir", 0755) == 0);
+        create_file_str("/tmp/ovl_rt/mnt/up_src_dir/fresh.txt", "from-up");
+        TEST_ASSERT(rename("/tmp/ovl_rt/mnt/up_src_dir", "/tmp/ovl_rt/mnt/wh_dir") == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_rt/mnt/wh_dir/old_hidden.txt", &st), ENOENT);
+        read_file_str("/tmp/ovl_rt/mnt/wh_dir/fresh.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "from-up") == 0);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_rt/mnt/wh_dir", "old_hidden.txt", &tot, &dups) == 0 && tot == 3);
+
+        TEST_ASSERT(mount("/tmp/ovl_rt/mnt", "/tmp/ovl_rt/mnt2", NULL, MS_BIND, NULL) == 0);
+        TEST_ASSERT_ERRNO(rename("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/mnt2/same_x.txt"), EXDEV);
+        TEST_ASSERT_ERRNO(link("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/mnt2/same_l.txt"), EXDEV);
+        TEST_ASSERT_ERRNO(rename("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/outside.txt"), EXDEV);
+        TEST_ASSERT(umount2("/tmp/ovl_rt/mnt2", 0) == 0);
+
+        /* utimensat(AT_SYMLINK_NOFOLLOW) and lchown on lower symlink copy up without mutating lower */
+        struct stat lst_before;
+        TEST_ASSERT(lstat("/tmp/ovl_rt/lo1/lo_sym", &lst_before) == 0);
+        struct timespec sts[2] = { { 1111111, 0 }, { 1111111, 0 } };
+        TEST_ASSERT(utimensat(AT_FDCWD, "/tmp/ovl_rt/mnt/lo_sym", sts, AT_SYMLINK_NOFOLLOW) == 0);
+        TEST_ASSERT(lstat("/tmp/ovl_rt/mnt/lo_sym", &st) == 0 && S_ISLNK(st.st_mode) && st.st_mtime == 1111111);
+        TEST_ASSERT(lstat("/tmp/ovl_rt/lo1/lo_sym", &st) == 0 && st.st_mtime == lst_before.st_mtime);
+        TEST_ASSERT(lchown("/tmp/ovl_rt/mnt/lo_sym", getuid(), getgid()) == 0);
+
+        /* execve() of lower-only binary AND copied-up upper binary inside overlay */
+        pid_t ex1 = fork();
+        if (ex1 == 0) {
+            char *ea[] = { "/tmp/ovl_rt/mnt/bin_lo", "--ovl-exec-check", "/tmp/ovl_rt/mnt/bin_lo", NULL };
+            execv("/tmp/ovl_rt/mnt/bin_lo", ea);
+            _exit(127);
+        }
+        int est = 0;
+        TEST_ASSERT(ex1 > 0 && waitpid(ex1, &est, 0) == ex1 && WIFEXITED(est) && WEXITSTATUS(est) == 0);
+
+        TEST_ASSERT(chmod("/tmp/ovl_rt/mnt/bin_up", 0755) == 0); /* forces copy-up to upper */
+        TEST_ASSERT(stat("/tmp/ovl_rt/up/bin_up", &st) == 0);
+        pid_t ex2 = fork();
+        if (ex2 == 0) {
+            char *ea[] = { "/tmp/ovl_rt/mnt/bin_up", "--ovl-exec-check", "/tmp/ovl_rt/mnt/bin_up", NULL };
+            execv("/tmp/ovl_rt/mnt/bin_up", ea);
+            _exit(127);
+        }
+        TEST_ASSERT(ex2 > 0 && waitpid(ex2, &est, 0) == ex2 && WIFEXITED(est) && WEXITSTATUS(est) == 0);
+
+        /* Multi-process concurrent copy-up race on 64 KiB lower file (atomic workdir staging) */
+        pid_t kids[4];
+        for (int i = 0; i < 4; i++) {
+            kids[i] = fork();
+            if (kids[i] == 0) {
+                int rfd = open("/tmp/ovl_rt/mnt/race64k.bin", O_WRONLY | O_APPEND);
+                if (rfd < 0) _exit(40 + i);
+                if (write(rfd, "A", 1) != 1) _exit(50 + i);
+                close(rfd);
+                _exit(0);
+            }
+            TEST_ASSERT(kids[i] > 0);
+        }
+        for (int i = 0; i < 4; i++) {
+            TEST_ASSERT(waitpid(kids[i], &est, 0) == kids[i] && WIFEXITED(est) && WEXITSTATUS(est) == 0);
+        }
+        TEST_ASSERT(stat("/tmp/ovl_rt/mnt/race64k.bin", &st) == 0 && st.st_size == 65536 + 4);
+        TEST_ASSERT(stat("/tmp/ovl_rt/lo1/race64k.bin", &st) == 0 && st.st_size == 65536);
+
+        assert_upper_clean_rec("/tmp/ovl_rt/up");
+
+        /* Post-unmount execve() with allocated g_ovl_dirs[i].buf still present -> zero dangling munmap */
+        pid_t pu = fork();
+        if (pu == 0) {
+            int keep_dfd = open("/tmp/ovl_rt/mnt/sub", O_RDONLY);
+            TEST_ASSERT(keep_dfd >= 0);
+            char gbuf[256];
+            TEST_ASSERT(syscall(SYS_getdents64, keep_dfd, gbuf, sizeof(gbuf)) > 0);
+            TEST_ASSERT(umount2("/tmp/ovl_rt/mnt", 0) == 0);
+            char *ea[] = { "/bin/test_mount", "--ovl-post-unmount-exec", NULL };
+            execv("/bin/test_mount", ea);
+            _exit(127);
+        }
+        TEST_ASSERT(pu > 0 && waitpid(pu, &est, 0) == pu && WIFEXITED(est) && WEXITSTATUS(est) == 0);
+
+        TEST_ASSERT(umount2("/tmp/ovl_rt/mnt", 0) == 0);
+
+        /* Multithreaded unmount + dethread_siblings() execve (ovl_holds_lock() safety) */
+        pid_t dt = fork();
+        if (dt == 0) {
+            TEST_ASSERT(mkdir("/tmp/ovl_dt", 0755) == 0 || errno == EEXIST);
+            TEST_ASSERT(mount("tmpfs", "/tmp/ovl_dt", "tmpfs", 0, "mode=0755") == 0);
+            TEST_ASSERT(mkdir("/tmp/ovl_dt/lo", 0755) == 0);
+            TEST_ASSERT(mkdir("/tmp/ovl_dt/up", 0755) == 0);
+            TEST_ASSERT(mkdir("/tmp/ovl_dt/wk", 0755) == 0);
+            TEST_ASSERT(mkdir("/tmp/ovl_dt/mnt", 0755) == 0);
+            create_file_str("/tmp/ovl_dt/lo/a.txt", "a");
+            TEST_ASSERT(mount("overlay", "/tmp/ovl_dt/mnt", "overlay", 0,
+                              "lowerdir=/tmp/ovl_dt/lo,upperdir=/tmp/ovl_dt/up,workdir=/tmp/ovl_dt/wk") == 0);
+            struct ovl_mt_dethread_ctx dctx = { 0, 0 };
+            pthread_t th[3];
+            for (int i = 0; i < 3; i++) TEST_ASSERT(pthread_create(&th[i], NULL, ovl_dethread_worker, &dctx) == 0);
+            while (__atomic_load_n(&dctx.ready, __ATOMIC_ACQUIRE) < 3) sched_yield();
+            struct timespec ts = { 0, 5000000L };
+            nanosleep(&ts, NULL);
+            TEST_ASSERT(umount2("/tmp/ovl_dt/mnt", MNT_DETACH) == 0);
+            char *ea[] = { "/bin/test_mount", "--ovl-post-unmount-exec", NULL };
+            execv("/bin/test_mount", ea);
+            _exit(127);
+        }
+        TEST_ASSERT(dt > 0 && waitpid(dt, &est, 0) == dt && WIFEXITED(est) && WEXITSTATUS(est) == 0);
+
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+static int run_bwrap_overlay_steam_combo(void) {
+    /* Combined end-to-end inside real bwrap --unshare-all --tmp-overlay under --deny-proc-net-tcp:
+     * verify OverlayFS + synthetic /proc/net/tcp + Breakpad PTRACE_ATTACH/SEIZE guard coexist cleanly. */
+    char buf[256] = {0};
+    read_file_str("/mnt/shared.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "lo1-wins") == 0);
+    create_file_str("/mnt/combo_up.txt", "combo-ok");
+    TEST_ASSERT(unlink("/mnt/only1.txt") == 0);
+    struct stat st;
+    TEST_ASSERT_ERRNO(stat("/mnt/only1.txt", &st), ENOENT);
+
+    /* Breakpad ptrace guard active inside overlay container */
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, 99999999L, 0, 0), EPERM);
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, 99999999L, 0, 0), EPERM);
+
+    /* Synthetic /proc/net/tcp active under --deny-proc-net-tcp inside bwrap --unshare-all --tmp-overlay */
+    TEST_ASSERT_ERRNO(open("/proc/net/udp", O_RDONLY | O_CLOEXEC), EACCES);
+    int srv = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(srv >= 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT(bind(srv, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    TEST_ASSERT(listen(srv, 4) == 0);
+    socklen_t slen = sizeof(sa);
+    TEST_ASSERT(getsockname(srv, (struct sockaddr *)&sa, &slen) == 0);
+    uint16_t port = ntohs(sa.sin_port);
+    int cli = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(cli >= 0 && connect(cli, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    int acc = accept4(srv, NULL, NULL, SOCK_CLOEXEC);
+    TEST_ASSERT(acc >= 0);
+
+    char tbuf[32768] = {0};
+    read_file_str("/proc/net/tcp", tbuf, sizeof(tbuf));
+    char want[32];
+    snprintf(want, sizeof(want), "0100007F:%04X", (unsigned)port);
+    TEST_ASSERT(strstr(tbuf, want) != NULL);
+
+    close(acc);
+    close(cli);
+    close(srv);
+    printf("BWRAP_OVERLAY_STEAM_COMBO_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--post-exec") == 0) {
         return run_post_exec_check();
@@ -2178,6 +2590,15 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--bwrap-ro-overlay") == 0) {
         return run_bwrap_ro_overlay_check();
     }
+    if (argc >= 3 && strcmp(argv[1], "--ovl-exec-check") == 0) {
+        return run_ovl_exec_check(argv[2]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--ovl-post-unmount-exec") == 0) {
+        return run_ovl_post_unmount_exec();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--bwrap-overlay-steam-combo") == 0) {
+        return run_bwrap_overlay_steam_combo();
+    }
 
     test_userns_and_caps();
     test_vnetns_netlink_and_zero_trap();
@@ -2192,6 +2613,7 @@ int main(int argc, char **argv) {
     test_dir_cache_dyn_isolation();
     test_mt_seqlock_stress();
     test_overlay_unit();
+    test_overlay_redteam_edges();
 
     printf("MOUNT_UNIT_OK\n");
     return 0;

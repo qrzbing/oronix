@@ -646,7 +646,7 @@ static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) {
                                (best_len == root_match_len && !best_is_oldroot))) {
             const struct dmnt_entry *m = &g_dmnt.mounts[best_bind];
             const char *mg = g_dmnt.arena + m->guest_off;
-            const char *rest = best_host_is_slash ? host : (host + best_len);
+            const char *rest = best_host_is_slash ? (host[1] == '\0' ? "" : host) : (host + best_len);
             size_t rlen = c_strlen(rest);
             if ((size_t)m->guest_len == 1 && mg[0] == '/' && rlen > 0) {
                 if (rlen + 1 > out_sz) rc = -ERANGE;

@@ -11,7 +11,7 @@
 
 #define DMNT_MAX_OVERLAYS   32
 #define DMNT_OVL_MAX_LOWERS 16
-#define OVL_DIR_SLOTS       32
+#define OVL_DIR_SLOTS       64
 
 struct ovl_slot {
     uint32_t seq;
@@ -57,10 +57,12 @@ struct ovl_dir_slot {
 static struct ovl_slot     g_ovl_table[DMNT_MAX_OVERLAYS];
 static struct ovl_slot     g_ovl_stage; /* guarded by dmnt_write_lock() */
 static uint32_t            g_ovl_gen_seq;
+static uint32_t            g_ovl_copyup_seq;
 static volatile uint64_t   g_ovl_lock;
 static volatile uint64_t   g_ovl_dir_lock;
 static struct ovl_dir_slot g_ovl_dirs[OVL_DIR_SLOTS];
 static uint64_t            g_ovl_dir_tick;
+static int                 g_ovl_dir_used;
 
 /* --- Fork-safe PID-tagged spinlocks --- */
 
@@ -90,7 +92,7 @@ static inline void ovl_lock_release(volatile uint64_t *lk) {
 }
 
 static int ovl_holds_lock(uint64_t self_id) {
-    if (!dyn_mnt_has_overlay()) return 0;
+    /* Always check lock owners even if another thread concurrently unmounted the last overlay. */
     return __atomic_load_n(&g_ovl_lock, __ATOMIC_ACQUIRE) == self_id ||
            __atomic_load_n(&g_ovl_dir_lock, __ATOMIC_ACQUIRE) == self_id;
 }
@@ -481,6 +483,156 @@ static int __attribute__((noinline)) ovl_lower_blocked_at(
     return 0;
 }
 
+/* --- Symlink-jail-safe layer traversal helpers --- */
+
+/* Stat `rel` inside `layer` (0=upper, 1..N=lower[layer-1]) without following symlinks at ANY
+ * intermediate component (preventing host jail escape via symlinks in shadowed lower layers).
+ * Returns:
+ *   1 if leaf exists (writes lstat to *st_out if non-NULL, full host path to path_buf)
+ *   0 if missing (-ENOENT) at leaf or an intermediate component
+ *  -ENOTDIR if an intermediate component is a non-dir or symlink (sets *bad_depth_out to
+ *           1-based component depth and *bad_is_lnk_out to 1 if symlink)
+ *  other <0 on hard error.
+ * Always updates *dir_depth_out to the count of leading ancestor components proven to be S_ISDIR. */
+static int __attribute__((noinline)) ovl_layer_stat_rel(
+    int16_t ovl_id, uint32_t ovl_gen, int layer,
+    const char *rel, size_t rel_len,
+    char *path_buf, size_t path_buf_sz,
+    struct stat *st_out, int *dir_depth_out, int *bad_depth_out, int *bad_is_lnk_out) {
+    if (dir_depth_out) *dir_depth_out = 0;
+    if (bad_depth_out) *bad_depth_out = 0;
+    if (bad_is_lnk_out) *bad_is_lnk_out = 0;
+
+    int has_slash = 0;
+    for (size_t i = 0; i < rel_len; i++) {
+        if (rel[i] == '/') { has_slash = 1; break; }
+    }
+    if (!has_slash) {
+        int plen = ovl_join_layer(ovl_id, ovl_gen, layer, rel, rel_len, path_buf, path_buf_sz);
+        if (plen < 0) return plen;
+        struct stat st;
+        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)path_buf, (long)&st, AT_SYMLINK_NOFOLLOW);
+        if (sr == 0) {
+            if (st_out) *st_out = st;
+            return 1;
+        }
+        return (sr == -ENOENT) ? 0 : (int)sr;
+    }
+
+    int blen = ovl_join_layer(ovl_id, ovl_gen, layer, "", 0, path_buf, path_buf_sz);
+    if (blen < 0) return blen;
+    int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)path_buf, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+    if (dfd < 0) return (dfd == -ENOENT) ? 0 : dfd;
+
+    char comp[256];
+    size_t off = 0;
+    int depth = 0;
+    while (off < rel_len) {
+        size_t cs = off;
+        while (off < rel_len && rel[off] != '/') off++;
+        size_t cl = off - cs;
+        int is_last = (off >= rel_len);
+        if (!is_last) off++;
+        if (cl == 0 || cl >= sizeof(comp)) {
+            (void)sc1(__NR_close, dfd);
+            return -ENAMETOOLONG;
+        }
+        memcpy(comp, rel + cs, cl);
+        comp[cl] = '\0';
+
+        if (!is_last) {
+            depth++;
+            int nfd = (int)sc4(__NR_openat, dfd, (long)comp,
+                               O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+            if (nfd >= 0) {
+                (void)sc1(__NR_close, dfd);
+                dfd = nfd;
+                if (dir_depth_out) *dir_depth_out = depth;
+                continue;
+            }
+            if (nfd == -ENOTDIR || nfd == -ELOOP) {
+                int is_lnk = (nfd == -ELOOP);
+                struct stat ast;
+                if (sc4(__NR_newfstatat, dfd, (long)comp, (long)&ast, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISLNK(ast.st_mode)) {
+                    is_lnk = 1;
+                }
+                (void)sc1(__NR_close, dfd);
+                if (bad_depth_out) *bad_depth_out = depth;
+                if (bad_is_lnk_out) *bad_is_lnk_out = is_lnk;
+                return -ENOTDIR;
+            }
+            (void)sc1(__NR_close, dfd);
+            return (nfd == -ENOENT) ? 0 : nfd;
+        } else {
+            struct stat st;
+            long sr = sc4(__NR_newfstatat, dfd, (long)comp, (long)&st, AT_SYMLINK_NOFOLLOW);
+            (void)sc1(__NR_close, dfd);
+            if (sr == 0) {
+                int plen = ovl_join_layer(ovl_id, ovl_gen, layer, rel, rel_len, path_buf, path_buf_sz);
+                if (plen < 0) return plen;
+                if (st_out) *st_out = st;
+                return 1;
+            }
+            return (sr == -ENOENT) ? 0 : (int)sr;
+        }
+    }
+    (void)sc1(__NR_close, dfd);
+    return 0;
+}
+
+/* Open directory `rel` inside `layer` without following symlinks at any component. */
+static int __attribute__((noinline)) ovl_layer_open_dir_rel(
+    int16_t ovl_id, uint32_t ovl_gen, int layer,
+    const char *rel, size_t rel_len, char *path_buf, size_t path_buf_sz) {
+    if (rel_len == 0) {
+        int blen = ovl_join_layer(ovl_id, ovl_gen, layer, "", 0, path_buf, path_buf_sz);
+        if (blen < 0) return blen;
+        int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)path_buf,
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+        return (fd == -ELOOP) ? -ENOTDIR : fd;
+    }
+    int has_slash = 0;
+    for (size_t i = 0; i < rel_len; i++) {
+        if (rel[i] == '/') { has_slash = 1; break; }
+    }
+    if (!has_slash) {
+        int plen = ovl_join_layer(ovl_id, ovl_gen, layer, rel, rel_len, path_buf, path_buf_sz);
+        if (plen < 0) return plen;
+        int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)path_buf,
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+        return (fd == -ELOOP) ? -ENOTDIR : fd;
+    }
+    int blen = ovl_join_layer(ovl_id, ovl_gen, layer, "", 0, path_buf, path_buf_sz);
+    if (blen < 0) return blen;
+    int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)path_buf, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+    if (dfd < 0) return dfd;
+
+    char comp[256];
+    size_t off = 0;
+    while (off < rel_len) {
+        size_t cs = off;
+        while (off < rel_len && rel[off] != '/') off++;
+        size_t cl = off - cs;
+        int is_last = (off >= rel_len);
+        if (!is_last) off++;
+        if (cl == 0 || cl >= sizeof(comp)) {
+            (void)sc1(__NR_close, dfd);
+            return -ENAMETOOLONG;
+        }
+        memcpy(comp, rel + cs, cl);
+        comp[cl] = '\0';
+        int ofl = is_last
+            ? (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            : (O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int nfd = (int)sc4(__NR_openat, dfd, (long)comp, ofl, 0);
+        (void)sc1(__NR_close, dfd);
+        if (nfd < 0) return (nfd == -ELOOP) ? -ENOTDIR : nfd;
+        dfd = nfd;
+    }
+    return dfd;
+}
+
 /* --- Path resolution & merged lookup --- */
 
 /* Resolve overlay relative path to host path (used by dmnt_map_vpath). */
@@ -500,42 +652,55 @@ static int __attribute__((noinline)) ovl_resolve_path(
     if (sidx < 0) return -ENOMEM;
     struct scratch_slot *os = &g_scratch_pool[sidx];
     int ret = 0;
+    int max_dir_depth = 0;
 
-    int ulen = -ENOENT;
     if (has_upper) {
-        ulen = ovl_join_layer(ovl_id, ovl_gen, 0, rel, rel_len, os->p1, PATH_MAX_LEN);
-        if (ulen < 0) { ret = ulen; goto out; }
-        struct stat st;
-        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)os->p1, (long)&st, AT_SYMLINK_NOFOLLOW);
-        if (sr == 0 || sr == -ENOTDIR) {
-            if ((size_t)ulen + 1 > out_sz) ret = -ENAMETOOLONG;
-            else memcpy(out, os->p1, (size_t)ulen + 1);
+        int ddepth = 0, bdepth = 0, blink = 0;
+        int sr = ovl_layer_stat_rel(ovl_id, ovl_gen, 0, rel, rel_len, os->p1, PATH_MAX_LEN,
+                                    NULL, &ddepth, &bdepth, &blink);
+        if (ddepth > max_dir_depth) max_dir_depth = ddepth;
+        if (sr == 1) {
+            size_t ulen = c_strlen(os->p1);
+            if (ulen + 1 > out_sz) ret = -ENAMETOOLONG;
+            else memcpy(out, os->p1, ulen + 1);
             goto out;
         }
+        if (sr == -ENOTDIR) {
+            ret = blink ? -ENOENT : -ENOTDIR;
+            goto out;
+        }
+        if (sr < 0) { ret = sr; goto out; }
         int blk = ovl_lower_blocked_at(ovl_id, ovl_gen, rel, rel_len, 1, 0, os->p2, os->vpath);
         if (blk < 0) { ret = blk; goto out; }
         if (blk == 1) {
-            if ((size_t)ulen + 1 > out_sz) ret = -ENAMETOOLONG;
-            else memcpy(out, os->p1, (size_t)ulen + 1);
+            int ulen = ovl_join_layer(ovl_id, ovl_gen, 0, rel, rel_len, out, out_sz);
+            if (ulen < 0) ret = ulen;
             goto out;
         }
     }
 
     for (int k = 0; k < nlowers; k++) {
-        int llen = ovl_join_layer(ovl_id, ovl_gen, k + 1, rel, rel_len, os->p2, PATH_MAX_LEN);
-        if (llen < 0) { ret = llen; goto out; }
-        struct stat st;
-        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)os->p2, (long)&st, AT_SYMLINK_NOFOLLOW);
-        if (sr == 0 || sr == -ENOTDIR) {
-            if ((size_t)llen + 1 > out_sz) ret = -ENAMETOOLONG;
-            else memcpy(out, os->p2, (size_t)llen + 1);
+        int ddepth = 0, bdepth = 0, blink = 0;
+        int sr = ovl_layer_stat_rel(ovl_id, ovl_gen, k + 1, rel, rel_len, os->p2, PATH_MAX_LEN,
+                                    NULL, &ddepth, &bdepth, &blink);
+        if (ddepth > max_dir_depth) max_dir_depth = ddepth;
+        if (sr == 1) {
+            size_t llen = c_strlen(os->p2);
+            if (llen + 1 > out_sz) ret = -ENAMETOOLONG;
+            else memcpy(out, os->p2, llen + 1);
             goto out;
         }
+        if (sr == -ENOTDIR) {
+            if (bdepth <= max_dir_depth) break; /* non-dir shadowed by higher dir; stop deeper lowers */
+            ret = blink ? -ENOENT : -ENOTDIR;
+            goto out;
+        }
+        if (sr < 0) { ret = sr; goto out; }
     }
 
     if (has_upper) {
-        if ((size_t)ulen + 1 > out_sz) ret = -ENAMETOOLONG;
-        else memcpy(out, os->p1, (size_t)ulen + 1);
+        int ulen = ovl_join_layer(ovl_id, ovl_gen, 0, rel, rel_len, out, out_sz);
+        if (ulen < 0) ret = ulen;
     } else {
         int llen = ovl_join_layer(ovl_id, ovl_gen, 1, rel, rel_len, out, out_sz);
         if (llen < 0) ret = llen;
@@ -557,42 +722,52 @@ static int __attribute__((noinline)) ovl_lookup_merged_bufs(
     int rc = ovl_slot_meta(ovl_id, ovl_gen, &has_upper, &nlowers);
     if (rc < 0) return rc;
     *layer_out = -1;
+    int max_dir_depth = 0;
 
     if (has_upper) {
-        int ulen = ovl_join_layer(ovl_id, ovl_gen, 0, rel, rel_len, t1, PATH_MAX_LEN);
-        if (ulen < 0) return ulen;
         struct stat st;
-        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)t1, (long)&st, AT_SYMLINK_NOFOLLOW);
-        if (sr == 0) {
+        int ddepth = 0, bdepth = 0, blink = 0;
+        int sr = ovl_layer_stat_rel(ovl_id, ovl_gen, 0, rel, rel_len, t1, PATH_MAX_LEN,
+                                    &st, &ddepth, &bdepth, &blink);
+        if (ddepth > max_dir_depth) max_dir_depth = ddepth;
+        if (sr == 1) {
             *layer_out = 0;
             if (st_out) *st_out = st;
             if (host_out) {
-                if ((size_t)ulen + 1 > host_sz) return -ENAMETOOLONG;
-                memcpy(host_out, t1, (size_t)ulen + 1);
+                size_t ulen = c_strlen(t1);
+                if (ulen + 1 > host_sz) return -ENAMETOOLONG;
+                memcpy(host_out, t1, ulen + 1);
             }
             return 0;
         }
-        if (sr == -ENOTDIR) return -ENOTDIR;
+        if (sr == -ENOTDIR) return blink ? 0 : -ENOTDIR;
+        if (sr < 0) return sr;
         int blk = ovl_lower_blocked_at(ovl_id, ovl_gen, rel, rel_len, 1, 0, t2, t3);
         if (blk < 0) return blk;
         if (blk == 1) return 0;
     }
 
     for (int k = 0; k < nlowers; k++) {
-        int llen = ovl_join_layer(ovl_id, ovl_gen, k + 1, rel, rel_len, t2, PATH_MAX_LEN);
-        if (llen < 0) return llen;
         struct stat st;
-        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)t2, (long)&st, AT_SYMLINK_NOFOLLOW);
-        if (sr == 0) {
+        int ddepth = 0, bdepth = 0, blink = 0;
+        int sr = ovl_layer_stat_rel(ovl_id, ovl_gen, k + 1, rel, rel_len, t2, PATH_MAX_LEN,
+                                    &st, &ddepth, &bdepth, &blink);
+        if (ddepth > max_dir_depth) max_dir_depth = ddepth;
+        if (sr == 1) {
             *layer_out = k + 1;
             if (st_out) *st_out = st;
             if (host_out) {
-                if ((size_t)llen + 1 > host_sz) return -ENAMETOOLONG;
-                memcpy(host_out, t2, (size_t)llen + 1);
+                size_t llen = c_strlen(t2);
+                if (llen + 1 > host_sz) return -ENAMETOOLONG;
+                memcpy(host_out, t2, llen + 1);
             }
             return 0;
         }
-        if (sr == -ENOTDIR) return -ENOTDIR;
+        if (sr == -ENOTDIR) {
+            if (bdepth <= max_dir_depth) return 0;
+            return blink ? 0 : -ENOTDIR;
+        }
+        if (sr < 0) return sr;
     }
     return 0;
 }
@@ -609,16 +784,16 @@ static int __attribute__((noinline)) ovl_lower_has_entry_bufs(
     if (blk < 0) return blk;
     if (blk == 1) return 0;
     for (int k = 0; k < nlowers; k++) {
-        int llen = ovl_join_layer(ovl_id, ovl_gen, k + 1, rel, rel_len, t1, PATH_MAX_LEN);
-        if (llen < 0) return llen;
         struct stat st;
-        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)t1, (long)&st, AT_SYMLINK_NOFOLLOW);
-        if (sr == 0) {
+        int sr = ovl_layer_stat_rel(ovl_id, ovl_gen, k + 1, rel, rel_len, t1, PATH_MAX_LEN,
+                                    &st, NULL, NULL, NULL);
+        if (sr == 1) {
             if (layer_out) *layer_out = k + 1;
             if (st_out) *st_out = st;
             return 1;
         }
         if (sr == -ENOTDIR) return 0;
+        if (sr < 0) return sr;
     }
     return 0;
 }
@@ -709,7 +884,7 @@ static int __attribute__((noinline)) ovl_copy_up_locked(
         if (tl < 0) return (int)tl;
         os->rem[tl] = '\0';
         long sr = sc3(__NR_symlinkat, (long)os->rem, AT_FDCWD, (long)os->p1);
-        if (sr < 0) return (int)sr;
+        if (sr < 0) return (sr == -EEXIST) ? 0 : (int)sr;
         (void)sc4(__NR_utimensat, AT_FDCWD, (long)os->p1, (long)ts, AT_SYMLINK_NOFOLLOW);
         return 0;
     }
@@ -726,12 +901,31 @@ static int __attribute__((noinline)) ovl_copy_up_locked(
         if (in_fd < 0) return in_fd;
     }
 
+    /* Stage regular-file copy-up in workdir and publish atomically via renameat2(RENAME_NOREPLACE)
+     * so concurrent processes never observe a half-copied file or race with -EEXIST. */
     uint32_t create_mode = (uint32_t)((st.st_mode & 0777U) | 0600U);
-    int out_fd = (int)sc4(__NR_openat, AT_FDCWD, (long)os->p1,
+    int use_stage = 0;
+    int out_fd = -1;
+    int wblen = ovl_join_layer(ovl_id, ovl_gen, -1, ".jx_cu", 6, os->p2, PATH_MAX_LEN);
+    if (wblen > 0 && (size_t)wblen + 48 < PATH_MAX_LEN) {
+        size_t pos = (size_t)wblen;
+        os->p2[pos++] = '_';
+        pos += fmt_u64(os->p2 + pos, (uint32_t)sc0(__NR_getpid));
+        os->p2[pos++] = '_';
+        pos += fmt_u64(os->p2 + pos, (uint32_t)sc0(__NR_gettid));
+        os->p2[pos++] = '_';
+        pos += fmt_u64(os->p2 + pos, __atomic_add_fetch(&g_ovl_copyup_seq, 1U, __ATOMIC_RELAXED));
+        out_fd = (int)sc4(__NR_openat, AT_FDCWD, (long)os->p2,
                           O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (long)create_mode);
-    if (out_fd < 0) {
-        if (in_fd >= 0) (void)sc1(__NR_close, in_fd);
-        return out_fd;
+        if (out_fd >= 0) use_stage = 1;
+    }
+    if (!use_stage) {
+        out_fd = (int)sc4(__NR_openat, AT_FDCWD, (long)os->p1,
+                          O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (long)create_mode);
+        if (out_fd < 0) {
+            if (in_fd >= 0) (void)sc1(__NR_close, in_fd);
+            return (out_fd == -EEXIST) ? 0 : out_fd;
+        }
     }
 
     long err = 0;
@@ -766,8 +960,62 @@ static int __attribute__((noinline)) ovl_copy_up_locked(
     if (in_fd >= 0) (void)sc1(__NR_close, in_fd);
     (void)sc1(__NR_close, out_fd);
     if (err < 0) {
-        (void)sc3(__NR_unlinkat, AT_FDCWD, (long)os->p1, 0);
+        (void)sc3(__NR_unlinkat, AT_FDCWD, (long)(use_stage ? os->p2 : os->p1), 0);
         return (int)err;
+    }
+    if (use_stage) {
+        long rr = sc5(__NR_renameat2, AT_FDCWD, (long)os->p2, AT_FDCWD, (long)os->p1, K_RENAME_NOREPLACE);
+        if (rr == -EINVAL || rr == -ENOSYS || rr == -EOPNOTSUPP) {
+            struct stat ust;
+            if (sc4(__NR_newfstatat, AT_FDCWD, (long)os->p1, (long)&ust, AT_SYMLINK_NOFOLLOW) == 0) {
+                rr = -EEXIST;
+            } else {
+                rr = sc5(__NR_renameat2, AT_FDCWD, (long)os->p2, AT_FDCWD, (long)os->p1, 0);
+            }
+        }
+        if (rr < 0) {
+            (void)sc3(__NR_unlinkat, AT_FDCWD, (long)os->p2, 0);
+            if (rr == -EEXIST) return 0; /* sibling process completed copy-up first */
+            if (rr == -EXDEV) {
+                /* Workdir on a different host FS than upperdir: fall back to direct copy-up into upper. */
+                int ifd2 = skip_data ? -1 : (int)sc4(__NR_openat, AT_FDCWD, (long)os->target,
+                                                     O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0);
+                if (!skip_data && ifd2 < 0) return ifd2;
+                int ofd2 = (int)sc4(__NR_openat, AT_FDCWD, (long)os->p1,
+                                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (long)create_mode);
+                if (ofd2 < 0) {
+                    if (ifd2 >= 0) (void)sc1(__NR_close, ifd2);
+                    return (ofd2 == -EEXIST) ? 0 : ofd2;
+                }
+                long err2 = 0;
+                if (!skip_data) {
+                    for (;;) {
+                        long nr = sc3(__NR_read, ifd2, (long)os->rem, PATH_MAX_LEN);
+                        if (nr == 0) break;
+                        if (nr < 0) { if (nr == -EINTR) continue; err2 = nr; break; }
+                        long woff = 0;
+                        while (woff < nr) {
+                            long nw = sc3(__NR_write, ofd2, (long)(os->rem + woff), nr - woff);
+                            if (nw < 0) { if (nw == -EINTR) continue; err2 = nw; break; }
+                            woff += nw;
+                        }
+                        if (err2 < 0) break;
+                    }
+                }
+                if (err2 == 0) {
+                    (void)sc2(__NR_fchmod, ofd2, (long)(st.st_mode & 07777U));
+                    (void)sc4(__NR_utimensat, ofd2, 0, (long)ts, 0);
+                }
+                if (ifd2 >= 0) (void)sc1(__NR_close, ifd2);
+                (void)sc1(__NR_close, ofd2);
+                if (err2 < 0) {
+                    (void)sc3(__NR_unlinkat, AT_FDCWD, (long)os->p1, 0);
+                    return (int)err2;
+                }
+                return 0;
+            }
+            return (int)rr;
+        }
     }
     return 0;
 }
@@ -783,10 +1031,7 @@ static int __attribute__((noinline)) ovl_dir_is_empty_bufs(
 
     /* 1. Check upper directory (any entry besides "." / ".." means non-empty). */
     if (has_upper) {
-        int ulen = ovl_join_layer(ovl_id, ovl_gen, 0, rel, rel_len, os->p1, PATH_MAX_LEN);
-        if (ulen < 0) return ulen;
-        int ufd = (int)sc4(__NR_openat, AT_FDCWD, (long)os->p1,
-                           O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+        int ufd = ovl_layer_open_dir_rel(ovl_id, ovl_gen, 0, rel, rel_len, os->p1, PATH_MAX_LEN);
         if (ufd >= 0) {
             int non_empty = 0;
             for (;;) {
@@ -823,12 +1068,9 @@ static int __attribute__((noinline)) ovl_dir_is_empty_bufs(
 
     int empty = 1;
     for (int k = 0; k < nlowers && empty; k++) {
-        int llen = ovl_join_layer(ovl_id, ovl_gen, k + 1, rel, rel_len, os->p1, PATH_MAX_LEN);
-        if (llen < 0) { if (wh_dfd >= 0) (void)sc1(__NR_close, wh_dfd); return llen; }
-        int lfd = (int)sc4(__NR_openat, AT_FDCWD, (long)os->p1,
-                           O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+        int lfd = ovl_layer_open_dir_rel(ovl_id, ovl_gen, k + 1, rel, rel_len, os->p1, PATH_MAX_LEN);
         if (lfd < 0) {
-            if (lfd == -ENOTDIR) break; /* non-dir shadows deeper lowers */
+            if (lfd == -ENOTDIR) break; /* non-dir/symlink shadows deeper lowers */
             continue;
         }
         for (;;) {
@@ -1092,10 +1334,13 @@ static long __attribute__((noinline)) handle_mount_overlay(
 
 /* --- Syscall mutation hooks (called only when dyn_mnt_has_overlay() != 0) --- */
 
-/* Prepare mutating open/openat on a fully-resolved overlay vpath (RO already enforced).
- * Updates host_buf to upper/<rel> when creating or after copy-up. */
+/* Prepare (or execute on O_CREAT creation) mutating open/openat on a fully-resolved overlay vpath.
+ * Sets *opened_fd_out >= 0 when this helper directly created & opened the file under g_ovl_lock
+ * (guaranteeing whiteouts are cleared ONLY after openat succeeds, with zero ghost window).
+ * Otherwise sets *opened_fd_out = -1 and updates host_buf to upper/<rel> after any copy-up. */
 static long __attribute__((noinline)) ovl_prepare_open(
-    const char *vpath, long flags, char *host_buf, size_t host_sz) {
+    const char *vpath, long flags, long mode, char *host_buf, size_t host_sz, int *opened_fd_out) {
+    if (opened_fd_out) *opened_fd_out = -1;
     if (flags & O_PATH) return 0;
     int acc = (int)(flags & O_ACCMODE);
     int want_write = (acc != O_RDONLY) || ((flags & (O_CREAT | O_TRUNC)) != 0);
@@ -1155,11 +1400,15 @@ static long __attribute__((noinline)) ovl_prepare_open(
         rc = ovl_ensure_upper_parents_bufs(loc.ovl_id, loc.ovl_gen, rel, rel_len,
                                            os->p1, os->p2, os->vpath);
         if (rc < 0) { ret = rc; goto out; }
+        int ulen = ovl_join_layer(loc.ovl_id, loc.ovl_gen, 0, rel, rel_len, host_buf, host_sz);
+        if (ulen < 0) { ret = ulen; goto out; }
+        long fd = sc4(__NR_openat, AT_FDCWD, (long)host_buf, flags, mode);
+        if (fd < 0) { ret = fd; goto out; }
         ovl_clear_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'w', os->p1, PATH_MAX_LEN);
         ovl_clear_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'o', os->p1, PATH_MAX_LEN);
         ovl_rm_wh_subtree(loc.ovl_id, loc.ovl_gen, rel, rel_len, os->p1, PATH_MAX_LEN);
-        int ulen = ovl_join_layer(loc.ovl_id, loc.ovl_gen, 0, rel, rel_len, host_buf, host_sz);
-        if (ulen < 0) ret = ulen;
+        if (opened_fd_out) *opened_fd_out = (int)fd;
+        else (void)sc1(__NR_close, fd);
     }
 
 out:
@@ -1236,17 +1485,18 @@ static long __attribute__((noinline)) ovl_handle_mkdir(const char *vpath, long m
     int ulen = ovl_join_layer(loc.ovl_id, loc.ovl_gen, 0, rel, rel_len, os->target, PATH_MAX_LEN);
     if (ulen < 0) { ret = ulen; goto out; }
 
+    /* Set opaque marker BEFORE mkdirat so concurrent readers never see lower children. */
+    int need_opq = (had_wh || has_lower > 0);
+    if (need_opq) {
+        int orc = ovl_set_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'o', os->p1, PATH_MAX_LEN);
+        if (orc < 0) { ret = orc; goto out; }
+    }
     ret = sc3(__NR_mkdirat, AT_FDCWD, (long)os->target, mode);
     if (ret == 0) {
         ovl_clear_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'w', os->p1, PATH_MAX_LEN);
         ovl_rm_wh_subtree(loc.ovl_id, loc.ovl_gen, rel, rel_len, os->p1, PATH_MAX_LEN);
-        if (had_wh || has_lower > 0) {
-            int orc = ovl_set_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'o', os->p1, PATH_MAX_LEN);
-            if (orc < 0) {
-                (void)sc3(__NR_unlinkat, AT_FDCWD, (long)os->target, AT_REMOVEDIR);
-                ret = orc;
-            }
-        }
+    } else if (need_opq) {
+        ovl_clear_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'o', os->p1, PATH_MAX_LEN);
     }
 
 out:
@@ -1290,19 +1540,31 @@ static long __attribute__((noinline)) ovl_handle_unlink(const char *vpath, int r
                                              NULL, NULL, os->p1, os->p2);
     if (has_lower < 0) { ret = has_lower; goto out; }
 
+    /* Set whiteout BEFORE unlinking upper so concurrent readers never observe lower resurrecting. */
+    int set_wh = 0;
+    if (has_lower > 0) {
+        int wrc = ovl_set_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'w', os->p1, PATH_MAX_LEN);
+        if (wrc < 0) { ret = wrc; goto out; }
+        set_wh = 1;
+    }
+
     if (layer == 0) {
         int ulen = ovl_join_layer(loc.ovl_id, loc.ovl_gen, 0, rel, rel_len, os->target, PATH_MAX_LEN);
-        if (ulen < 0) { ret = ulen; goto out; }
+        if (ulen < 0) {
+            if (set_wh) ovl_clear_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'w', os->p1, PATH_MAX_LEN);
+            ret = ulen;
+            goto out;
+        }
         ret = sc3(__NR_unlinkat, AT_FDCWD, (long)os->target, remove_dir ? AT_REMOVEDIR : 0);
-        if (ret < 0) goto out;
+        if (ret < 0) {
+            if (set_wh) ovl_clear_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'w', os->p1, PATH_MAX_LEN);
+            goto out;
+        }
     }
 
     if (remove_dir) {
         ovl_clear_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'o', os->p1, PATH_MAX_LEN);
         ovl_rm_wh_subtree(loc.ovl_id, loc.ovl_gen, rel, rel_len, os->p1, PATH_MAX_LEN);
-    }
-    if (has_lower > 0) {
-        ret = ovl_set_wh_marker(loc.ovl_id, loc.ovl_gen, rel, rel_len, 'w', os->p1, PATH_MAX_LEN);
     }
 
 out:
@@ -1356,14 +1618,19 @@ out:
     return ret;
 }
 
-static long __attribute__((noinline)) ovl_prepare_link(
-    const char *src_vpath, const char *dst_vpath,
+/* Execute link/linkat inside an overlay under g_ovl_lock, clearing whiteouts ONLY on success.
+ * Returns 1 if neither path is in an overlay, 0 on success, <0 on error. */
+static long __attribute__((noinline)) ovl_handle_link(
+    const char *src_vpath, const char *dst_vpath, long flags,
     char *src_host, size_t src_host_sz, char *dst_host, size_t dst_host_sz) {
     struct ovl_loc sloc, dloc;
     int in_src = ovl_find_mount(src_vpath, c_strlen(src_vpath), &sloc);
     int in_dst = ovl_find_mount(dst_vpath, c_strlen(dst_vpath), &dloc);
-    if (!in_src && !in_dst) return 0;
-    if (in_src != in_dst || sloc.ovl_id != dloc.ovl_id) return -EXDEV;
+    if (!in_src && !in_dst) return 1;
+    if (in_src != in_dst || sloc.ovl_id != dloc.ovl_id ||
+        sloc.mnt_len != dloc.mnt_len || !c_memeq(src_vpath, dst_vpath, sloc.mnt_len)) {
+        return -EXDEV;
+    }
     if (dloc.mnt_flags & DMNT_RDONLY) return -EROFS;
 
     const char *srel = src_vpath + sloc.rel_off;
@@ -1397,6 +1664,7 @@ static long __attribute__((noinline)) ovl_prepare_link(
     if (rc < 0) { ret = rc; goto out; }
 
     if (slayer > 0) {
+        if (!S_ISREG(sst.st_mode) && !S_ISLNK(sst.st_mode)) { ret = -EXDEV; goto out; }
         rc = ovl_copy_up_locked(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 0, os);
         if (rc < 0) { ret = rc; goto out; }
     }
@@ -1405,9 +1673,12 @@ static long __attribute__((noinline)) ovl_prepare_link(
     int dl = sl < 0 ? sl : ovl_join_layer(dloc.ovl_id, dloc.ovl_gen, 0, drel, drel_len, dst_host, dst_host_sz);
     if (dl < 0) { ret = dl; goto out; }
 
-    ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'w', os->p1, PATH_MAX_LEN);
-    ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN);
-    ovl_rm_wh_subtree(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, os->p1, PATH_MAX_LEN);
+    ret = host_linkat_or_copy(src_host, dst_host, flags);
+    if (ret == 0) {
+        ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'w', os->p1, PATH_MAX_LEN);
+        ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN);
+        ovl_rm_wh_subtree(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, os->p1, PATH_MAX_LEN);
+    }
 
 out:
     ovl_lock_release(&g_ovl_lock);
@@ -1421,7 +1692,10 @@ static long __attribute__((noinline)) ovl_handle_rename(
     int in_src = ovl_find_mount(src_vpath, c_strlen(src_vpath), &sloc);
     int in_dst = ovl_find_mount(dst_vpath, c_strlen(dst_vpath), &dloc);
     if (!in_src && !in_dst) return 1; /* neither in overlay */
-    if (in_src != in_dst || sloc.ovl_id != dloc.ovl_id) return -EXDEV;
+    if (in_src != in_dst || sloc.ovl_id != dloc.ovl_id ||
+        sloc.mnt_len != dloc.mnt_len || !c_memeq(src_vpath, dst_vpath, sloc.mnt_len)) {
+        return -EXDEV;
+    }
     if (dloc.mnt_flags & DMNT_RDONLY) return -EROFS;
 
     if (flags & ~(unsigned long)(K_RENAME_NOREPLACE | K_RENAME_EXCHANGE)) return -EINVAL;
@@ -1466,10 +1740,12 @@ static long __attribute__((noinline)) ovl_handle_rename(
             goto out;
         }
         if (slayer > 0) {
+            if (!S_ISREG(smode) && !S_ISLNK(smode)) { ret = -EXDEV; goto out; }
             int rc = ovl_copy_up_locked(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 0, os);
             if (rc < 0) { ret = rc; goto out; }
         }
         if (dlayer > 0) {
+            if (!S_ISREG(dmode) && !S_ISLNK(dmode)) { ret = -EXDEV; goto out; }
             int rc = ovl_copy_up_locked(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 0, os);
             if (rc < 0) { ret = rc; goto out; }
         }
@@ -1513,15 +1789,32 @@ static long __attribute__((noinline)) ovl_handle_rename(
                                                      NULL, NULL, os->p1, os->p2);
         if (dst_has_lower < 0) { ret = dst_has_lower; goto out; }
 
-        int sl = ovl_join_layer(sloc.ovl_id, sloc.ovl_gen, 0, srel, srel_len, os->p1, PATH_MAX_LEN);
-        int dl = sl < 0 ? sl : ovl_join_layer(dloc.ovl_id, dloc.ovl_gen, 0, drel, drel_len, os->p2, PATH_MAX_LEN);
-        if (dl < 0) { ret = dl; goto out; }
-
-        ret = sc5(__NR_renameat2, AT_FDCWD, (long)os->p1, AT_FDCWD, (long)os->p2, 0);
-        if (ret < 0) goto out;
-
         int src_was_opaque = (ovl_fmt_wh(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 'o', os->p1, PATH_MAX_LEN) >= 0) &&
                              ovl_wh_exists_path(os->p1);
+        int dst_had_opaque = (ovl_fmt_wh(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN) >= 0) &&
+                             ovl_wh_exists_path(os->p1);
+        int need_dst_opq = (dst_has_lower > 0 || src_was_opaque);
+        int set_dst_opq = 0;
+        if (need_dst_opq && !dst_had_opaque) {
+            int orc = ovl_set_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN);
+            if (orc < 0) { ret = orc; goto out; }
+            set_dst_opq = 1;
+        }
+
+        int sl = ovl_join_layer(sloc.ovl_id, sloc.ovl_gen, 0, srel, srel_len, os->p1, PATH_MAX_LEN);
+        int dl = sl < 0 ? sl : ovl_join_layer(dloc.ovl_id, dloc.ovl_gen, 0, drel, drel_len, os->p2, PATH_MAX_LEN);
+        if (dl < 0) {
+            if (set_dst_opq) ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN);
+            ret = dl;
+            goto out;
+        }
+
+        ret = sc5(__NR_renameat2, AT_FDCWD, (long)os->p1, AT_FDCWD, (long)os->p2, 0);
+        if (ret < 0) {
+            if (set_dst_opq) ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN);
+            goto out;
+        }
+
         ovl_clear_wh_marker(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 'o', os->p1, PATH_MAX_LEN);
         ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'w', os->p1, PATH_MAX_LEN);
         ovl_rm_wh_subtree(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, os->p1, PATH_MAX_LEN);
@@ -1534,9 +1827,7 @@ static long __attribute__((noinline)) ovl_handle_rename(
                 (void)sc5(__NR_renameat2, AT_FDCWD, (long)os->p1, AT_FDCWD, (long)os->p2, 0);
             }
         }
-        if (dst_has_lower > 0 || src_was_opaque) {
-            (void)ovl_set_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN);
-        } else {
+        if (!need_dst_opq) {
             ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN);
         }
     } else {
@@ -1546,23 +1837,35 @@ static long __attribute__((noinline)) ovl_handle_rename(
         if (rc < 0) { ret = rc; goto out; }
 
         if (slayer > 0) {
+            if (!S_ISREG(smode) && !S_ISLNK(smode)) { ret = -EXDEV; goto out; }
             rc = ovl_copy_up_locked(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 0, os);
             if (rc < 0) { ret = rc; goto out; }
         }
 
+        int set_src_wh = 0;
+        if (src_has_lower > 0) {
+            int wrc = ovl_set_wh_marker(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 'w', os->p1, PATH_MAX_LEN);
+            if (wrc < 0) { ret = wrc; goto out; }
+            set_src_wh = 1;
+        }
+
         int sl = ovl_join_layer(sloc.ovl_id, sloc.ovl_gen, 0, srel, srel_len, os->p1, PATH_MAX_LEN);
         int dl = sl < 0 ? sl : ovl_join_layer(dloc.ovl_id, dloc.ovl_gen, 0, drel, drel_len, os->p2, PATH_MAX_LEN);
-        if (dl < 0) { ret = dl; goto out; }
+        if (dl < 0) {
+            if (set_src_wh) ovl_clear_wh_marker(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 'w', os->p1, PATH_MAX_LEN);
+            ret = dl;
+            goto out;
+        }
 
         ret = sc5(__NR_renameat2, AT_FDCWD, (long)os->p1, AT_FDCWD, (long)os->p2, 0);
-        if (ret < 0) goto out;
+        if (ret < 0) {
+            if (set_src_wh) ovl_clear_wh_marker(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 'w', os->p1, PATH_MAX_LEN);
+            goto out;
+        }
 
         ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'w', os->p1, PATH_MAX_LEN);
         ovl_clear_wh_marker(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, 'o', os->p1, PATH_MAX_LEN);
         ovl_rm_wh_subtree(dloc.ovl_id, dloc.ovl_gen, drel, drel_len, os->p1, PATH_MAX_LEN);
-        if (src_has_lower > 0) {
-            ret = ovl_set_wh_marker(sloc.ovl_id, sloc.ovl_gen, srel, srel_len, 'w', os->p1, PATH_MAX_LEN);
-        }
     }
 
 out:
@@ -1574,21 +1877,26 @@ out:
 /* --- Merged directory listing (__NR_getdents64) with zero lseek trap --- */
 
 static void ovl_dir_free_buf(struct ovl_dir_slot *s) {
-    if (s->buf && s->buf_cap > 0) {
-        (void)sc2(__NR_munmap, (long)s->buf, (long)s->buf_cap);
-    }
-    s->buf = NULL;
-    s->buf_cap = 0;
+    uint8_t *b = s->buf;
+    size_t cap = s->buf_cap;
+    /* Clear buf before munmap so lockless range checks and untrapped fork() never see a dangling VMA. */
+    __atomic_store_n(&s->buf, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->buf_cap, 0, __ATOMIC_RELEASE);
     s->buf_len = 0;
     s->cursor = 0;
+    if (b && cap > 0) {
+        (void)sc2(__NR_munmap, (long)b, (long)cap);
+    }
 }
 
 static int ovl_is_dir_buf_range(uintptr_t lo, uintptr_t hi) {
-    if (!dyn_mnt_has_overlay()) return 0;
+    /* Gate on g_ovl_dir_used (not dyn_mnt_has_overlay) so live buffers stay protected after unmount. */
+    if (!__atomic_load_n(&g_ovl_dir_used, __ATOMIC_ACQUIRE)) return 0;
     for (int i = 0; i < OVL_DIR_SLOTS; i++) {
         uint8_t *b = __atomic_load_n(&g_ovl_dirs[i].buf, __ATOMIC_ACQUIRE);
+        if (!b) continue;
         size_t cap = __atomic_load_n(&g_ovl_dirs[i].buf_cap, __ATOMIC_ACQUIRE);
-        if (b && cap > 0 && ranges_overlap(lo, hi, (uintptr_t)b, (uintptr_t)b + cap)) {
+        if (cap > 0 && ranges_overlap(lo, hi, (uintptr_t)b, (uintptr_t)b + cap)) {
             return 1;
         }
     }
@@ -1598,19 +1906,25 @@ static int ovl_is_dir_buf_range(uintptr_t lo, uintptr_t hi) {
 static void ovl_on_exec(void) {
     __atomic_store_n(&g_ovl_lock, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ovl_dir_lock, 0ULL, __ATOMIC_RELEASE);
-    if (!dyn_mnt_has_overlay()) return;
+    if (!__atomic_load_n(&g_ovl_dir_used, __ATOMIC_ACQUIRE)) return;
+    int any_live = 0;
     for (int i = 0; i < OVL_DIR_SLOTS; i++) {
         struct ovl_dir_slot *s = &g_ovl_dirs[i];
-        if (!s->in_use) continue;
+        if (!s->in_use && !s->buf) continue;
         ovl_dir_free_buf(s);
+        if (!s->in_use) continue;
         long fl = sc3(__NR_fcntl, s->fd, F_GETFD, 0);
         struct stat st;
         if (fl < 0 || (fl & FD_CLOEXEC) ||
+            ovl_slot_gen(s->ovl_id) != s->ovl_gen ||
             sc2(__NR_fstat, s->fd, (long)&st) != 0 ||
             (uint64_t)st.st_dev != s->st_dev || (uint64_t)st.st_ino != s->st_ino) {
             s->in_use = 0;
+        } else {
+            any_live = 1;
         }
     }
+    if (!any_live) __atomic_store_n(&g_ovl_dir_used, 0, __ATOMIC_RELEASE);
 }
 
 static void __attribute__((noinline)) ovl_on_open_fd(int fd, const char *vpath) {
@@ -1643,8 +1957,8 @@ static void __attribute__((noinline)) ovl_on_open_fd(int fd, const char *vpath) 
     if (slot < 0) slot = (dead >= 0) ? dead : lru;
 
     struct ovl_dir_slot *s = &g_ovl_dirs[slot];
+    __atomic_store_n(&s->in_use, 0, __ATOMIC_RELEASE);
     ovl_dir_free_buf(s);
-    s->in_use = 1;
     s->fd = fd;
     s->st_dev = (uint64_t)st.st_dev;
     s->st_ino = (uint64_t)st.st_ino;
@@ -1654,6 +1968,8 @@ static void __attribute__((noinline)) ovl_on_open_fd(int fd, const char *vpath) 
     if (loc.rel_len > 0) memcpy(s->rel, vpath + loc.rel_off, loc.rel_len);
     s->rel[loc.rel_len] = '\0';
     s->last_use = ++g_ovl_dir_tick;
+    __atomic_store_n(&g_ovl_dir_used, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->in_use, 1, __ATOMIC_RELEASE);
     ovl_lock_release(&g_ovl_dir_lock);
 }
 
@@ -1674,8 +1990,8 @@ static void __attribute__((noinline)) ovl_dir_dup(int oldfd, int newfd) {
     }
 
     if (dst_idx >= 0) {
+        __atomic_store_n(&g_ovl_dirs[dst_idx].in_use, 0, __ATOMIC_RELEASE);
         ovl_dir_free_buf(&g_ovl_dirs[dst_idx]);
-        g_ovl_dirs[dst_idx].in_use = 0;
     }
     if (src_idx >= 0) {
         struct ovl_dir_slot *src = &g_ovl_dirs[src_idx];
@@ -1685,8 +2001,8 @@ static void __attribute__((noinline)) ovl_dir_dup(int oldfd, int newfd) {
             int pick = (dst_idx >= 0) ? dst_idx : ((free_idx >= 0) ? free_idx : lru);
             if (pick != src_idx) {
                 struct ovl_dir_slot *dst = &g_ovl_dirs[pick];
+                __atomic_store_n(&dst->in_use, 0, __ATOMIC_RELEASE);
                 ovl_dir_free_buf(dst);
-                dst->in_use = 1;
                 dst->fd = newfd;
                 dst->st_dev = src->st_dev;
                 dst->st_ino = src->st_ino;
@@ -1700,12 +2016,14 @@ static void __attribute__((noinline)) ovl_dir_dup(int oldfd, int newfd) {
                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                     if (!(m < 0 && m > -4096)) {
                         memcpy((void *)m, src->buf, src->buf_len);
-                        dst->buf = (uint8_t *)m;
-                        dst->buf_cap = src->buf_cap;
                         dst->buf_len = src->buf_len;
                         dst->cursor = src->cursor;
+                        __atomic_store_n(&dst->buf_cap, src->buf_cap, __ATOMIC_RELEASE);
+                        __atomic_store_n(&dst->buf, (uint8_t *)m, __ATOMIC_RELEASE);
                     }
                 }
+                __atomic_store_n(&g_ovl_dir_used, 1, __ATOMIC_RELEASE);
+                __atomic_store_n(&dst->in_use, 1, __ATOMIC_RELEASE);
             }
         }
     }
@@ -1817,25 +2135,21 @@ static int __attribute__((noinline)) ovl_build_dir_stream(
 
     /* 1. Emit entries from upper layer first (highest priority, never filtered by whiteouts). */
     if (has_upper) {
-        int ulen = ovl_join_layer(s->ovl_id, s->ovl_gen, 0, s->rel, s->rel_len, os->p1, PATH_MAX_LEN);
-        if (ulen >= 0) {
-            int ufd = (int)sc4(__NR_openat, AT_FDCWD, (long)os->p1,
-                               O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
-            if (ufd >= 0) {
-                for (;;) {
-                    long n = sc3(__NR_getdents64, ufd, (long)os->rem, PATH_MAX_LEN);
-                    if (n <= 0) break;
-                    for (long pos = 0; pos < n; ) {
-                        struct linux_dirent64 *d = (struct linux_dirent64 *)(os->rem + pos);
-                        if (d->d_reclen == 0) break;
-                        size_t nl = c_strlen(d->d_name);
-                        rc = ovl_dir_builder_add(&b, d->d_ino, d->d_type, d->d_name, nl);
-                        if (rc < 0) { (void)sc1(__NR_close, ufd); goto fail; }
-                        pos += d->d_reclen;
-                    }
+        int ufd = ovl_layer_open_dir_rel(s->ovl_id, s->ovl_gen, 0, s->rel, s->rel_len, os->p1, PATH_MAX_LEN);
+        if (ufd >= 0) {
+            for (;;) {
+                long n = sc3(__NR_getdents64, ufd, (long)os->rem, PATH_MAX_LEN);
+                if (n <= 0) break;
+                for (long pos = 0; pos < n; ) {
+                    struct linux_dirent64 *d = (struct linux_dirent64 *)(os->rem + pos);
+                    if (d->d_reclen == 0) break;
+                    size_t nl = c_strlen(d->d_name);
+                    rc = ovl_dir_builder_add(&b, d->d_ino, d->d_type, d->d_name, nl);
+                    if (rc < 0) { (void)sc1(__NR_close, ufd); goto fail; }
+                    pos += d->d_reclen;
                 }
-                (void)sc1(__NR_close, ufd);
             }
+            (void)sc1(__NR_close, ufd);
         }
     }
 
@@ -1850,13 +2164,10 @@ static int __attribute__((noinline)) ovl_build_dir_stream(
                               O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
         }
         for (int k = 0; k < nlowers; k++) {
-            int llen = ovl_join_layer(s->ovl_id, s->ovl_gen, k + 1, s->rel, s->rel_len,
-                                      os->p1, PATH_MAX_LEN);
-            if (llen < 0) continue;
-            int lfd = (int)sc4(__NR_openat, AT_FDCWD, (long)os->p1,
-                               O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+            int lfd = ovl_layer_open_dir_rel(s->ovl_id, s->ovl_gen, k + 1, s->rel, s->rel_len,
+                                             os->p1, PATH_MAX_LEN);
             if (lfd < 0) {
-                if (lfd == -ENOTDIR) break; /* non-dir shadows deeper lowers */
+                if (lfd == -ENOTDIR) break; /* non-dir/symlink shadows deeper lowers */
                 continue;
             }
             for (;;) {
@@ -1897,10 +2208,10 @@ static int __attribute__((noinline)) ovl_build_dir_stream(
         (void)sc2(__NR_munmap, (long)b.htab, (long)page_up(b.htab_cap * sizeof(uint32_t)));
     }
     ovl_dir_free_buf(s);
-    s->buf = b.buf;
-    s->buf_cap = b.buf_cap;
     s->buf_len = b.buf_len;
     s->cursor = 0;
+    __atomic_store_n(&s->buf_cap, b.buf_cap, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->buf, b.buf, __ATOMIC_RELEASE);
     return 0;
 
 fail:
@@ -1983,8 +2294,8 @@ static long __attribute__((noinline)) ovl_handle_getdents64(int fd, void *dirp, 
 
 #else /* !JANUX_ENABLE_DYN_MOUNT */
 
-static inline long ovl_prepare_open(const char *v, long f, char *h, size_t sz) {
-    (void)v; (void)f; (void)h; (void)sz; return 0;
+static inline long ovl_prepare_open(const char *v, long f, long m, char *h, size_t sz, int *fd_out) {
+    (void)v; (void)f; (void)m; (void)h; (void)sz; if (fd_out) *fd_out = -1; return 0;
 }
 static inline long ovl_prepare_mutate_existing(const char *v, int sd, char *h, size_t sz) {
     (void)v; (void)sd; (void)h; (void)sz; return 0;
@@ -1994,8 +2305,8 @@ static inline long ovl_handle_unlink(const char *v, int rd) { (void)v; (void)rd;
 static inline long ovl_handle_create_node(const char *v, int s, const char *t, long m, long d) {
     (void)v; (void)s; (void)t; (void)m; (void)d; return 1;
 }
-static inline long ovl_prepare_link(const char *sv, const char *dv, char *sh, size_t ssz, char *dh, size_t dsz) {
-    (void)sv; (void)dv; (void)sh; (void)ssz; (void)dh; (void)dsz; return 0;
+static inline long ovl_handle_link(const char *sv, const char *dv, long f, char *sh, size_t ssz, char *dh, size_t dsz) {
+    (void)sv; (void)dv; (void)f; (void)sh; (void)ssz; (void)dh; (void)dsz; return 1;
 }
 static inline long ovl_handle_rename(const char *sv, const char *dv, unsigned long f) {
     (void)sv; (void)dv; (void)f; return 1;

@@ -5,6 +5,7 @@
 
 static int find_bind_by_guest(const char *vpath);
 static int strip_rootfs_prefix(const char *host, char *out, size_t out_sz);
+static long host_linkat_or_copy(const char *src, const char *dst, long flags);
 static void sigsys_handler(int sig, siginfo_t *info, void *ucontext);
 
 #if JANUX_ENABLE_DYN_MOUNT

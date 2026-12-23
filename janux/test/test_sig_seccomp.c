@@ -215,7 +215,14 @@ static void verify_ptrace_attach_allowed(void) {
     long pr = syscall(SYS_ptrace, PTRACE_ATTACH, (long)ch, 0, 0);
     if (pr == 0) {
         int st = 0;
-        TEST_ASSERT(waitpid(ch, &st, __WALL) == ch && WIFSTOPPED(st));
+        /* Properly consume the SIGSTOP queued by PTRACE_ATTACH (forwarding any prior SIGSYS stop
+         * just like gdb/strace do when ORONIX_ALLOW_PTRACE_ATTACH=1 is enabled). */
+        for (;;) {
+            TEST_ASSERT(waitpid(ch, &st, __WALL) == ch && WIFSTOPPED(st));
+            int sig = WSTOPSIG(st);
+            if (sig == SIGSTOP) break;
+            TEST_ASSERT(syscall(SYS_ptrace, PTRACE_CONT, (long)ch, 0, (long)sig) == 0);
+        }
         TEST_ASSERT(syscall(SYS_ptrace, PTRACE_DETACH, (long)ch, 0, 0) == 0);
     } else {
         /* If host container blocks ptrace globally (e.g. CAP_SYS_PTRACE/seccomp), ESRCH test above still proved passthrough. */
@@ -245,11 +252,22 @@ static int run_ptrace_allow_mode(int is_dynamic) {
 }
 
 static void run_breakpad_ptrace_tests(void) {
-    /* 1. Default: PTRACE_ATTACH and PTRACE_SEIZE return -EPERM */
+    /* 1. Default: PTRACE_ATTACH and PTRACE_SEIZE return -EPERM; 64-bit spoofed upper bits forward to kernel (never -EPERM) */
     TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, (long)getpid(), 0, 0), EPERM);
     TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, 99999999L, 0, 0), EPERM);
     TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, (long)getpid(), 0, 0), EPERM);
     TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, 99999999L, 0, 0), EPERM);
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, (long)(0x100000000ULL | (unsigned long)PTRACE_ATTACH), 99999999L, 0, 0), ESRCH);
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, (long)(0x100000000ULL | (unsigned long)PTRACE_SEIZE), 99999999L, 0, 0), ESRCH);
+
+    /* 1b. Pre-commit failed execve with ORONIX_ALLOW_PTRACE_ATTACH=1 must NOT enable attach in caller */
+    {
+        char *bad_argv[] = { "/nonexistent-ptrace-enable", NULL };
+        char *bad_envp[] = { "ORONIX_ALLOW_PTRACE_ATTACH=1", NULL };
+        TEST_ASSERT_ERRNO(execve("/nonexistent-ptrace-enable", bad_argv, bad_envp), ENOENT);
+        TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_ATTACH, 99999999L, 0, 0), EPERM);
+        TEST_ASSERT_ERRNO(syscall(SYS_ptrace, PTRACE_SEIZE, 99999999L, 0, 0), EPERM);
+    }
 
     /* 2. Exact Breakpad crashhandler.so pattern: clone(CLONE_FS|CLONE_FILES|CLONE_UNTRACED)
      * attempting PTRACE_ATTACH while parent thread hammers trapped rt_sigprocmask -> zero freeze. */
@@ -318,6 +336,9 @@ static void run_breakpad_ptrace_tests(void) {
     TEST_ASSERT(tp > 0);
     int tst = 0;
     TEST_ASSERT(waitpid(tp, &tst, 0) == tp && WIFSTOPPED(tst) && WSTOPSIG(tst) == SIGSTOP);
+    /* 64-bit spoofed upper bits on a live stopped tracee reach arch_ptrace() and return -EIO (never -EPERM) */
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, (long)(0x100000000ULL | (unsigned long)PTRACE_ATTACH), (long)tp, 0, 0), EIO);
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, (long)(0x100000000ULL | (unsigned long)PTRACE_SEIZE), (long)tp, 0, 0), EIO);
     TEST_ASSERT(syscall(SYS_ptrace, PTRACE_CONT, (long)tp, 0, 0) == 0);
     TEST_ASSERT(waitpid(tp, &tst, 0) == tp && WIFEXITED(tst) && WEXITSTATUS(tst) == 77);
 

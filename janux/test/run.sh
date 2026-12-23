@@ -743,6 +743,15 @@ suite_mount() {
     assert_eq "BWRAP_TMP_OVERLAY_OK" "$ovl_aout" "real bwrap --unshare-all --tmp-overlay under Android Zygote+SELinux vnetns simulation"
     assert_eq "" "$(cat "$ovl_aerr")" "Android Zygote+SELinux bwrap --tmp-overlay stderr must be empty"
 
+    # Test 3i: Combined scenario: real bwrap --unshare-all --tmp-overlay + synthetic /proc/net/tcp + Breakpad ptrace guard
+    assert_eq "BWRAP_OVERLAY_STEAM_COMBO_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-proc-net-tcp \
+            "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --unshare-all "${bw_ovl_base[@]}" \
+            --overlay-src /tmp/ovl_bw/lo2 --overlay-src /tmp/ovl_bw/lo1 --tmp-overlay /mnt \
+            -- /bin/test_mount --bwrap-overlay-steam-combo)" \
+        "combined bwrap --unshare-all --tmp-overlay + /proc/net/tcp EACCES + ptrace guard"
+
     chmod 700 "$ROOT/tmp/deny_overflow"
 }
 
