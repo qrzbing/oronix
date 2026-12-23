@@ -752,6 +752,52 @@ int main(int argc, char **argv) {
         assert(munmap(xo, pgsz) == 0);
         unlink("/tmp/execmod_xo.bin");
 
+        /* 9. Worker-thread execmod promotion must not leak PROT_NONE guard pages */
+        {
+            int none_before = 0, none_after = 0;
+            FILE *mf = fopen("/proc/self/maps", "r");
+            assert(mf != NULL);
+            char mline[512];
+            while (fgets(mline, sizeof(mline), mf)) {
+                unsigned long lo = 0, hi = 0;
+                char mp[8] = {0};
+                if (sscanf(mline, "%lx-%lx %4s", &lo, &hi, mp) == 3 &&
+                    strcmp(mp, "---p") == 0 && hi - lo == pgsz) none_before++;
+            }
+            fclose(mf);
+
+            for (int iter = 0; iter < 8; iter++) {
+                fd = open("/tmp/execmod_guard.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+                assert(fd >= 0 && ftruncate(fd, (off_t)(pgsz * 2)) == 0);
+                unsigned char *gb = mmap(NULL, pgsz * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+                assert(gb != MAP_FAILED);
+                close(fd);
+                write_ret_imm32_code(gb, 80 + iter);
+                struct execmod_mt_ctx gctx;
+                assert(pthread_barrier_init(&gctx.bar, NULL, 1) == 0);
+                gctx.base = gb;
+                gctx.len = pgsz * 2;
+                pthread_t gth;
+                assert(pthread_create(&gth, NULL, execmod_mprotect_worker, &gctx) == 0);
+                assert(pthread_join(gth, NULL) == 0);
+                pthread_barrier_destroy(&gctx.bar);
+                assert(((int (*)(void))gb)() == 80 + iter);
+                assert(munmap(gb, pgsz * 2) == 0);
+                unlink("/tmp/execmod_guard.bin");
+            }
+
+            mf = fopen("/proc/self/maps", "r");
+            assert(mf != NULL);
+            while (fgets(mline, sizeof(mline), mf)) {
+                unsigned long lo = 0, hi = 0;
+                char mp[8] = {0};
+                if (sscanf(mline, "%lx-%lx %4s", &lo, &hi, mp) == 3 &&
+                    strcmp(mp, "---p") == 0 && hi - lo == pgsz) none_after++;
+            }
+            fclose(mf);
+            assert(none_after <= none_before + 1);
+        }
+
         printf("EXECMOD_FALLBACK_OK\n");
         return 0;
     }

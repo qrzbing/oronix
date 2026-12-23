@@ -314,6 +314,8 @@
                   libxdamage
                   libxxf86vm
                   libxshmfence
+                  libva
+                  numactl
                   # Audio
                   libpulseaudio
                   alsa-lib
@@ -386,6 +388,8 @@
               # Keep LD_PRELOAD intact so Zink/Kopper EGL stays hardware-accelerated on Turnip.
               export BOX64_LOG="''${BOX64_LOG:-0}"
               export BOX64_NOBANNER="''${BOX64_NOBANNER:-1}"
+              # Emulate ffmpeg/gstreamer helper libs whose Box64 0.4.4 native wrappers lack newer glibc/API symbols.
+              export BOX64_EMULATED_LIBS="''${BOX64_EMULATED_LIBS:-libmpg123.so.0:libgomp.so.1:libmvec.so.1:libOpenCL.so.1}"
 
               # Empirically verified safe Dynarec defaults on 39-bit VA ARM64 (Box64 0.4.4):
               # NEVER set BOX64_DYNAREC_FORWARD=512 (causes cold Wine startup timeouts; keep default 128).
@@ -479,8 +483,8 @@
                 if [ ! -d "$PFX/drive_c/windows/system32" ]; then
                   echo "oronix-dxvk-setup: initializing Wine prefix at $PFX ..."
                   mkdir -p "$PFX"
-                  WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init
-                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
+                  WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init 9>&-
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w 9>&-
                 fi
                 detect_prefix_arch
               }
@@ -489,7 +493,7 @@
                 _reg_name="$1"
                 _reg_file="$PFX/drive_c/windows/temp/$_reg_name"
                 _rc=0
-                WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" regedit /S "C:\\windows\\temp\\$_reg_name" || _rc=$?
+                WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" regedit /S "C:\\windows\\temp\\$_reg_name" 9>&- || _rc=$?
                 rm -f "$_reg_file"
                 return "$_rc"
               }
@@ -613,7 +617,7 @@
                     exec 9>&-
                     exit 1
                   fi
-                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w 9>&-
                   exec 9>&-
                   if [ "$PREFIX_ARCH" = "win32" ]; then
                     echo "DXVK $DXVK_VER installed (32-bit, win32 prefix) in $PFX"
@@ -645,8 +649,8 @@
                     exec 9>&-
                     exit 1
                   fi
-                  WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot -u
-                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
+                  WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot -u 9>&-
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w 9>&-
                   exec 9>&-
                   echo "DXVK $DXVK_VER removed (reverted to WineD3D) in $PFX"
                   ;;
@@ -688,12 +692,12 @@
                 "$FLOCK_BIN" 9
                 if [ ! -f "$WINEPREFIX/.oronix-initialized" ]; then
                   # Suppress blocking modal Mono/Gecko GUI installers during prefix creation.
-                  if ! WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init; then
+                  if ! WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init 9>&-; then
                     echo "oronix-wine: wineboot --init failed for $WINEPREFIX" >&2
                     exec 9>&-
                     exit 1
                   fi
-                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w 9>&-
 
                   if [ ! -d "$WINEPREFIX/drive_c/windows/system32" ]; then
                     echo "oronix-wine: prefix initialization incomplete (missing system32) in $WINEPREFIX" >&2
@@ -753,14 +757,14 @@
                       done
                     fi
                   } > "$_reg_file"
-                  if ! WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" regedit /S "C:\\windows\\temp\\$_reg_name"; then
+                  if ! WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" regedit /S "C:\\windows\\temp\\$_reg_name" 9>&-; then
                     rm -f "$_reg_file"
                     echo "oronix-wine: registry configuration failed for $WINEPREFIX" >&2
                     exec 9>&-
                     exit 1
                   fi
                   rm -f "$_reg_file"
-                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w 9>&-
                   : > "$WINEPREFIX/.oronix-initialized"
                   _oronix_bootstrapped=1
                 fi

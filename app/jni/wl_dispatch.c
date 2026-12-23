@@ -45,6 +45,11 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_PTR_GESTURES, "zwp_pointer_gestures_v1", 3 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
+                /* Box64 0.4.4 does not wrap zwlr_data_control_* or ext_data_control_offer/source
+                 * listeners; omitting them makes Wine fall back safely to wl_data_device_manager. */
+                if (c->is_box64 && (globs[i].id == G_WLR_DATA_CTRL || globs[i].id == G_DATA_CTRL)) {
+                    continue;
+                }
                 struct msg_buf m = {.n = 0};
                 mb_u32(&m, globs[i].id); mb_str(&m, globs[i].name); mb_u32(&m, globs[i].ver);
                 wl_send_raw(c, reg, 0, m.b, m.n, -1);
@@ -94,9 +99,9 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 obj_set(c, nid, OBJ_SUBCOMP, v, NULL, 0);
             } else if (name == G_DATA_MGR) {
                 obj_set(c, nid, OBJ_DATA_MGR, v, NULL, 0);
-            } else if (name == G_DATA_CTRL) {
+            } else if (name == G_DATA_CTRL && !c->is_box64) {
                 obj_set(c, nid, OBJ_DATA_MGR, v > 1 ? 1 : v, NULL, 1);
-            } else if (name == G_WLR_DATA_CTRL) {
+            } else if (name == G_WLR_DATA_CTRL && !c->is_box64) {
                 obj_set(c, nid, OBJ_DATA_MGR, v > 2 ? 2 : v, NULL, 2);
             } else if (name == G_DMABUF && wlgpu_available()) {
                 if (obj_set(c, nid, OBJ_DMABUF, v, NULL, 0)) {

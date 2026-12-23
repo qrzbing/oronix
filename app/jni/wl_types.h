@@ -637,6 +637,7 @@ struct wl_client {
     int sel_sent_focused;
     int32_t last_output_scale;
     uint8_t has_xdg_dialog_mgr;
+    uint8_t is_box64; /* Box64 0.4.4 omits zwlr/ext data-control & wl_data_source listeners */
 };
 
 /* Pending callbacks emitted after dropping g_lock */

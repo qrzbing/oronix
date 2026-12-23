@@ -561,6 +561,52 @@ int main(void) {
     drain_deferred_gpu_work();
     close(peer2);
 
+    /* 10. Box64 client omits unwrapped data-control globals and suppresses wl_data_source callbacks */
+    int peer3 = -1;
+    int cidx3 = setup_client(2, &peer3);
+    g_clients[cidx3].is_box64 = 1;
+    clear_evs();
+    send_u32_1(cidx3, 1, 1, 2); /* wl_display.get_registry(2) */
+    drain_client_out(cidx3, peer3);
+    int saw_data_mgr = 0, saw_ext_dc = 0, saw_wlr_dc = 0;
+    for (int i = 0; i < g_nevs; i++) {
+        if (g_evs[i].obj == 2 && g_evs[i].op == 0) {
+            uint32_t gid = g_evs[i].args[0];
+            if (gid == G_DATA_MGR) saw_data_mgr = 1;
+            if (gid == G_DATA_CTRL) saw_ext_dc = 1;
+            if (gid == G_WLR_DATA_CTRL) saw_wlr_dc = 1;
+        }
+    }
+    assert(saw_data_mgr == 1 && saw_ext_dc == 0 && saw_wlr_dc == 0);
+    /* Binding core wl_data_device_manager and setting selection must not emit wl_data_source.send/cancelled */
+    send_bind(cidx3, 2, G_COMPOSITOR, "wl_compositor", 6, 3);
+    send_bind(cidx3, 2, G_SEAT,       "wl_seat", 5, 5);
+    send_bind(cidx3, 2, G_DATA_MGR,   "wl_data_device_manager", 3, 8);
+    send_u32_1(cidx3, 3, 0, 10); /* create_surface(10) */
+    g_clients[cidx3].focused_kb_surf = 10;
+    send_u32_2(cidx3, 8, 1, 11, 5); /* get_data_device(11, seat=5) */
+    send_u32_1(cidx3, 8, 0, 12);    /* create_data_source(12) */
+    {
+        struct msg_buf m = {.n = 0};
+        mb_str(&m, "text/plain;charset=utf-8");
+        send_req(cidx3, 12, 0, &m); /* wl_data_source.offer */
+    }
+    drain_client_out(cidx3, peer3);
+    clear_evs();
+    send_u32_2(cidx3, 11, 1, 12, 1); /* wl_data_device.set_selection(src=12, serial=1) */
+    drain_client_out(cidx3, peer3);
+    assert(find_ev(12, 1, 0) < 0); /* no wl_data_source.send */
+    assert(find_ev(12, 2, 0) < 0); /* no wl_data_source.cancelled */
+    clear_evs();
+    send_u32_2(cidx3, 11, 1, 0, 2); /* clear selection -> must not emit cancelled to Box64 client */
+    drain_client_out(cidx3, peer3);
+    assert(find_ev(12, 2, 0) < 0);
+    pthread_mutex_lock(&g_lock);
+    client_destroy(cidx3);
+    pthread_mutex_unlock(&g_lock);
+    drain_deferred_gpu_work();
+    close(peer3);
+
     printf("ALL wl_pointer_constraints tests passed!\n");
     return 0;
 }

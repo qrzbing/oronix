@@ -178,7 +178,7 @@ void dispatch_srv_obj(int cidx, struct wl_client *c, uint32_t oid, uint16_t op, 
             }
         } else if (so->src_cidx >= 0 && so->src_cidx < MAX_CLIENTS) {
             struct wl_client *sc = &g_clients[so->src_cidx];
-            struct wl_obj *src_o = (sc->in_use && !sc->dead) ? obj_get(sc, so->src_id) : NULL;
+            struct wl_obj *src_o = (sc->in_use && !sc->dead && !sc->is_box64) ? obj_get(sc, so->src_id) : NULL;
             if (src_o && src_o->type == OBJ_DATA_SRC && g_sel.kind == 1 &&
                 g_sel.src_cidx == so->src_cidx && g_sel.src_id == so->src_id) {
                 struct msg_buf m = {.n = 0};

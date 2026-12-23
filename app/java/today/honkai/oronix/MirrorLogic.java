@@ -686,7 +686,8 @@ final class MirrorLogic {
         "ec90e80f0499ac9caf517c46e8454081fdeea37f04856b6274ad1498d0a1b775",
         "f4c299d3fb5a857d5bc2afec25e648be7846e6e9e8a37de690de4960b2288429",
         "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b",
-        "1fd3c6ed1c5fa78ec7a127ead5b4738c5b3eec1d03ffee8795ba617a33238bdc"
+        "1fd3c6ed1c5fa78ec7a127ead5b4738c5b3eec1d03ffee8795ba617a33238bdc",
+        "8f069ceb519cf3ea44454382729096593e49dd5c416ec03160e38b349f0a0f2e"
     ));
     /* SHA-256 digests of previously shipped app/assets/nix/flake.lock templates (for untouched-file detection). */
     private static final List<String> LEGACY_FLAKE_LOCK_SHAS = Collections.unmodifiableList(Arrays.asList(

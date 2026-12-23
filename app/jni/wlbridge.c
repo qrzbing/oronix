@@ -54,6 +54,22 @@ static int g_ndead_gpu_wins, g_dead_gpu_wins_cap;
 static struct wlgpu_win **g_dead_detach_wins;
 static int g_ndead_detach_wins, g_dead_detach_wins_cap;
 
+static uint8_t detect_box64_pid(pid_t pid) {
+    if (pid <= 0) return 0;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    char buf[1024];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    const char *base = strrchr(buf, '/');
+    base = base ? base + 1 : buf;
+    return (strcmp(base, "box64") == 0 || strcmp(base, "oronix-box64") == 0) ? 1 : 0;
+}
+
 void wake_server(void) {
     int fd = __atomic_load_n(&g_wake_fd, __ATOMIC_ACQUIRE);
     if (fd >= 0) {
@@ -1143,6 +1159,7 @@ void *server_loop(void *arg) {
                 if (getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0 &&
                     clen == sizeof(cred) && cred.pid > 0) {
                     g_clients[slot].pid = cred.pid;
+                    g_clients[slot].is_box64 = detect_box64_pid(cred.pid);
                 }
                 g_clients[slot].next_srv_id = WL_SERVER_ID_START;
                 obj_set(&g_clients[slot], 1, OBJ_DISPLAY, 1, NULL, 0);

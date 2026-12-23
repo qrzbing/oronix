@@ -19,6 +19,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
 
 /**
  * Exported entry point for pinned desktop shortcuts and in-app launches.
@@ -35,6 +36,7 @@ public final class ShortcutLaunchActivity extends Activity {
     private String instanceId;
     private AppCatalog.LinuxApp launchApp;
     private String exitZeroTail = "";
+    private long launchTimeoutMs = 25000L;
     private boolean finishedLaunch;
     private ProgressBar spinner;
     private TextView statusText;
@@ -44,7 +46,10 @@ public final class ShortcutLaunchActivity extends Activity {
 
     private final Runnable timeoutTask = () -> {
         if (finishedLaunch || isFinishing()) return;
-        showFailure(I18n.t(S.launch_timeout), "");
+        String msg = launchTimeoutMs == 25000L
+            ? I18n.t(S.launch_timeout)
+            : I18n.t(S.launch_timeout_sec, (int) (launchTimeoutMs / 1000L));
+        showFailure(msg, "");
     };
 
     private final Runnable exitZeroTask = () -> {
@@ -166,7 +171,17 @@ public final class ShortcutLaunchActivity extends Activity {
         title.setPadding(0, dp(16), 0, dp(4));
         card.addView(title);
 
-        statusText = UiKit.text(this, inst.name + " · " + inst.id, 13f, p.textSecondary, UiKit.SANS);
+        boolean isWine = inst.effectiveAppRecipe(app.key, app.recipe) == DesktopLogic.RECIPE_WINE;
+        launchTimeoutMs = isWine ? 180_000L : 25_000L;
+        String initialStatus = inst.name + " · " + inst.id;
+        if (isWine) {
+            File initMarker = AppCatalog.resolveGuestPath(inst.rootfsDir(),
+                inst.effectiveHome() + "/.local/share/oronix-wine/default/.oronix-initialized");
+            if (initMarker == null || !initMarker.isFile()) {
+                initialStatus = I18n.t(S.launch_wine_init_hint);
+            }
+        }
+        statusText = UiKit.text(this, initialStatus, 13f, p.textSecondary, UiKit.SANS);
         statusText.setGravity(Gravity.CENTER);
         card.addView(statusText);
 
@@ -215,7 +230,7 @@ public final class ShortcutLaunchActivity extends Activity {
         LinuxService.addLaunchListener(launchListener);
         WaylandServer.setForeground(this, true);
         LinuxService.launchApp(this, inst.id, app.key, launchToken);
-        main.postDelayed(timeoutTask, 25000L);
+        main.postDelayed(timeoutTask, launchTimeoutMs);
     }
 
     private void showFailure(String msg, String tail) {

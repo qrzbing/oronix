@@ -166,6 +166,7 @@ void clip_read_abort(void) {
 }
 
 int cancel_data_src(struct wl_client *c, uint32_t src_id) {
+    if (!c || c->is_box64) return 0; /* Box64 0.4.4 does not wrap wl_data_source_listener */
     struct wl_obj *so = obj_get(c, src_id);
     if (!so || so->type != OBJ_DATA_SRC) return 0;
     wl_send_raw(c, src_id, so->aux ? 1 : 2, NULL, 0, -1); /* ext_data_control_source/wl_data_source.cancelled */
@@ -241,7 +242,7 @@ void maybe_start_clip_sync(void) {
     if (kind == 0 || !raw_mime) return;
     if (kind == 2 && (!g_clip_dir[0] || !ext)) return;
     struct wl_client *sc = &g_clients[g_sel.src_cidx];
-    if (!sc->in_use || sc->dead) return;
+    if (!sc->in_use || sc->dead || sc->is_box64) return;
     struct wl_obj *so = obj_get(sc, g_sel.src_id);
     if (!so || so->type != OBJ_DATA_SRC) return;
 

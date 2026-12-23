@@ -1415,9 +1415,20 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
         goto unlock;
     }
 
-    long tmp = sc6(__NR_mmap, 0, (long)plen, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (tmp < 0 && tmp > -4096) goto unlock;
+    /* Surround tmp with two PROT_NONE guard pages so the kernel's vma_merge() cannot coalesce
+     * tmp into an adjacent rw-p pthread stack or [heap] VMA. Otherwise selinux_file_mprotect()
+     * evaluates vma_is_stack_for_current(vma) before splitting the VMA and rejects
+     * mprotect(tmp, PROT_EXEC) with -EACCES (PROCESS__EXECSTACK) on worker threads. */
+    size_t alloc_len = plen + 2UL * g_page_size;
+    long tmp_raw = sc6(__NR_mmap, 0, (long)alloc_len, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tmp_raw < 0 && tmp_raw > -4096) goto unlock;
+    uintptr_t tmp = (uintptr_t)tmp_raw + g_page_size;
+    long mrw = sc3(__NR_mprotect, (long)tmp, (long)plen, PROT_READ | PROT_WRITE);
+    if (mrw < 0) {
+        (void)sc2(__NR_munmap, tmp_raw, (long)alloc_len);
+        goto unlock;
+    }
 
     int made_limit = 0;
     if (!all_readable) {
@@ -1427,7 +1438,7 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
                               PROT_READ | (vmas[i].prot & PROT_WRITE));
                 if (mr < 0) {
                     restore_execmod_prots(vmas, made_limit);
-                    (void)sc2(__NR_munmap, tmp, (long)plen);
+                    (void)sc2(__NR_munmap, tmp_raw, (long)alloc_len);
                     goto unlock;
                 }
             }
@@ -1440,12 +1451,12 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
         if (vmas[i].need_probe) {
             if (!probe_vma_copy_end(pfd, vmas[i].lo, vmas[i].hi, &cend)) {
                 restore_execmod_prots(vmas, made_limit);
-                (void)sc2(__NR_munmap, tmp, (long)plen);
+                (void)sc2(__NR_munmap, tmp_raw, (long)alloc_len);
                 goto unlock;
             }
         }
         if (cend > vmas[i].lo) {
-            copy_pages((void *)((uintptr_t)tmp + (vmas[i].lo - start)),
+            copy_pages((void *)(tmp + (vmas[i].lo - start)),
                        (const void *)vmas[i].lo, cend - vmas[i].lo);
         }
     }
@@ -1457,32 +1468,37 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
 
     if (prot & PROT_READ) {
         /* Apply final prot to tmp BEFORE mremap so SELinux execmem failure aborts without touching [start, end). */
-        flush_icache((uintptr_t)tmp, (uintptr_t)tmp + plen);
-        long mp = sc3(__NR_mprotect, tmp, (long)plen, prot);
+        flush_icache(tmp, tmp + plen);
+        long mp = sc3(__NR_mprotect, (long)tmp, (long)plen, prot);
         if (mp < 0) {
             restore_execmod_prots(vmas, made_limit);
-            (void)sc2(__NR_munmap, tmp, (long)plen);
+            (void)sc2(__NR_munmap, tmp_raw, (long)alloc_len);
             ret = mp;
             goto unlock;
         }
-        long mm = sc5(__NR_mremap, tmp, (long)plen, (long)plen,
+        long mm = sc5(__NR_mremap, (long)tmp, (long)plen, (long)plen,
                       MREMAP_MAYMOVE | MREMAP_FIXED, (long)start);
         if (mm < 0 && mm > -4096) {
             restore_execmod_prots(vmas, made_limit);
-            (void)sc2(__NR_munmap, tmp, (long)plen);
+            (void)sc2(__NR_munmap, tmp_raw, (long)alloc_len);
             goto unlock;
         }
+        /* Unmap ONLY the two guard pages; [tmp, tmp + plen) was atomically relocated to start. */
+        (void)sc2(__NR_munmap, tmp_raw, (long)g_page_size);
+        (void)sc2(__NR_munmap, (long)(tmp + plen), (long)g_page_size);
         flush_icache(start, end);
         ret = 0;
     } else {
         /* Execute-only (!(prot & PROT_READ)): move populated RW tmp onto start, flush icache while readable, then mprotect. */
-        long mm = sc5(__NR_mremap, tmp, (long)plen, (long)plen,
+        long mm = sc5(__NR_mremap, (long)tmp, (long)plen, (long)plen,
                       MREMAP_MAYMOVE | MREMAP_FIXED, (long)start);
         if (mm < 0 && mm > -4096) {
             restore_execmod_prots(vmas, made_limit);
-            (void)sc2(__NR_munmap, tmp, (long)plen);
+            (void)sc2(__NR_munmap, tmp_raw, (long)alloc_len);
             goto unlock;
         }
+        (void)sc2(__NR_munmap, tmp_raw, (long)g_page_size);
+        (void)sc2(__NR_munmap, (long)(tmp + plen), (long)g_page_size);
         flush_icache(start, end);
         ret = sc3(__NR_mprotect, (long)start, (long)plen, prot);
     }
