@@ -4,15 +4,9 @@ import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ContentResolver;
 import android.content.Context;
-import android.database.Cursor;
 import android.net.Uri;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.DocumentsContract;
-import android.provider.OpenableColumns;
-import android.system.Os;
-import android.system.OsConstants;
 import android.util.Log;
 import android.view.DragAndDropPermissions;
 import android.view.DragEvent;
@@ -108,16 +102,6 @@ final class DndBridge {
             this.clipMimes = clipMimes;
             this.items = items;
             this.hasUris = hasUris;
-        }
-    }
-
-    private static final class DirectMatch {
-        final File hostFile;
-        final String guestPath;
-
-        DirectMatch(File hostFile, String guestPath) {
-            this.hostFile = hostFile;
-            this.guestPath = guestPath;
         }
     }
 
@@ -265,7 +249,7 @@ final class DndBridge {
                 for (Uri uri : uris) {
                     idx++;
                     String mime = resolveUriMime(cr, uri, snap.clipMimes);
-                    DirectMatch direct = resolveDirectFile(uri, binds);
+                    SafPathResolver.DirectMatch direct = SafPathResolver.resolveDirectFile(uri, binds);
                     File hostFile;
                     String guestPath;
                     if (direct != null) {
@@ -283,10 +267,10 @@ final class DndBridge {
                                 break;
                             }
                         }
-                        String rawName = queryDisplayName(cr, uri);
+                        String rawName = SafPathResolver.queryDisplayName(cr, uri);
                         String baseName = DndLogic.ensureFileExtension(
                             rawName, mime, MimeTypeMap.getSingleton()::getExtensionFromMimeType, "drop-" + idx);
-                        File dest = uniqueChild(stageDir, baseName);
+                        File dest = SafPathResolver.uniqueChild(stageDir, baseName);
                         if (!copyUriToFile(cr, uri, dest)) continue;
                         hostFile = dest;
                         guestPath = GUEST_DND_DIR + "/" + batchId + "/" + dest.getName();
@@ -306,7 +290,7 @@ final class DndBridge {
                 }
 
                 if (stageDir != null && !usedStagedCopy) {
-                    Distro.deleteRecursive(stageDir);
+                    PosixFs.deleteRecursive(stageDir);
                     stageDir = null;
                 }
                 if (dndRoot != null && usedStagedCopy) {
@@ -372,49 +356,6 @@ final class DndBridge {
         }
     }
 
-    private static DirectMatch resolveDirectFile(Uri uri, String[] binds) {
-        if (uri == null || binds == null || binds.length == 0) return null;
-        String scheme = uri.getScheme();
-        try {
-            if ("file".equals(scheme)) {
-                String path = uri.getPath();
-                if (path == null || path.isEmpty() || path.charAt(0) != '/' || path.indexOf('\0') >= 0) {
-                    return null;
-                }
-                for (String seg : path.split("/")) {
-                    if ("..".equals(seg)) return null;
-                }
-                File f = new File(path);
-                if (!OsConstants.S_ISREG(Os.lstat(f.getPath()).st_mode)) return null;
-                File canon = f.getCanonicalFile();
-                if (!canon.isFile() || !canon.canRead()) return null;
-                String guest = DbusCodec.mapHostToGuest(canon.getAbsolutePath(), binds);
-                if (guest == null) guest = DbusCodec.mapHostToGuest(f.getAbsolutePath(), binds);
-                return guest != null ? new DirectMatch(canon, guest) : null;
-            }
-            if ("content".equals(scheme) && "com.android.externalstorage.documents".equals(uri.getAuthority())) {
-                String docId = DocumentsContract.getDocumentId(uri);
-                if (docId == null || !docId.startsWith("primary:")) return null;
-                String rel = docId.substring(8);
-                if (rel.isEmpty() || rel.indexOf('\0') >= 0) return null;
-                for (String seg : rel.split("/")) {
-                    if ("..".equals(seg)) return null;
-                }
-                File extRoot = Environment.getExternalStorageDirectory();
-                File hostFile = new File(extRoot, rel);
-                String rootCanon = extRoot.getCanonicalPath();
-                File hostCanonFile = hostFile.getCanonicalFile();
-                String hostCanon = hostCanonFile.getPath();
-                if (!hostCanon.startsWith(rootCanon + "/")) return null;
-                if (!hostCanonFile.isFile() || !hostCanonFile.canRead()) return null;
-                String guest = DbusCodec.mapHostToGuest(hostFile.getAbsolutePath(), binds);
-                if (guest == null) guest = DbusCodec.mapHostToGuest(hostCanon, binds);
-                return guest != null ? new DirectMatch(hostCanonFile, guest) : null;
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
     private static String resolveUriMime(ContentResolver cr, Uri uri, String[] clipMimes) {
         String raw = null;
         try {
@@ -447,34 +388,6 @@ final class DndBridge {
         if (lo.endsWith(".gif")) return "image/gif";
         if (lo.endsWith(".bmp")) return "image/bmp";
         return null;
-    }
-
-    private static String queryDisplayName(ContentResolver cr, Uri uri) {
-        if ("content".equals(uri.getScheme())) {
-            try (Cursor c = cr.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
-                if (c != null && c.moveToFirst()) {
-                    int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    if (idx >= 0) {
-                        String s = c.getString(idx);
-                        if (s != null && !s.trim().isEmpty()) return s;
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        return uri.getLastPathSegment();
-    }
-
-    private static File uniqueChild(File dir, String name) {
-        File f = new File(dir, name);
-        if (!f.exists()) return f;
-        int dot = name.lastIndexOf('.');
-        String stem = dot > 0 ? name.substring(0, dot) : name;
-        String ext = dot > 0 ? name.substring(dot) : "";
-        for (int n = 1; n < 1000; n++) {
-            f = new File(dir, stem + "-" + n + ext);
-            if (!f.exists()) return f;
-        }
-        return new File(dir, System.currentTimeMillis() + "-" + name);
     }
 
     private static boolean copyUriToFile(ContentResolver cr, Uri uri, File dest) {
@@ -526,7 +439,7 @@ final class DndBridge {
                 .thenComparing(b -> b.dir.getName()));
             for (BatchInfo b : evictable) {
                 if (totalCount <= MAX_STAGED_BATCHES && totalBytes <= MAX_STAGED_BYTES) break;
-                Distro.deleteRecursive(b.dir);
+                PosixFs.deleteRecursive(b.dir);
                 totalCount--;
                 totalBytes -= b.bytes;
             }

@@ -6,6 +6,7 @@ import android.util.Log;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -32,7 +33,6 @@ final class X11ImeBridge {
     private static final long SLOT_REUSE_GUARD_MS = 40L;
     private static final int MAX_SUN_PATH = 104;
     private static final int MAX_SLOTS = 32;
-    private static final byte[] SETUP_REQ = { 'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     private static final byte[] GET_FOCUS_REQ = { 43, 0, 1, 0 };
     private static final byte[] GET_MODMAP_REQ = { 119, 0, 1, 0 };
 
@@ -77,7 +77,7 @@ final class X11ImeBridge {
         long lastKeyEmitNs;
 
         Conn(String path) throws IOException {
-            if (path.getBytes().length >= MAX_SUN_PATH) {
+            if (path.getBytes(StandardCharsets.UTF_8).length >= MAX_SUN_PATH) {
                 throw new IOException("X11 socket path too long");
             }
             LocalSocket s = new LocalSocket();
@@ -86,21 +86,21 @@ final class X11ImeBridge {
                 s.setSoTimeout(2000);
                 InputStream is = s.getInputStream();
                 OutputStream os = s.getOutputStream();
-                os.write(SETUP_REQ);
+                os.write(X11WireCodec.setupRequestLe());
                 os.flush();
                 byte[] hdr = new byte[8];
                 readFull(is, hdr, 8);
                 if (hdr[0] != 1) throw new IOException("X11 setup status=" + (hdr[0] & 0xff));
-                int extra = u16(hdr, 6) * 4;
+                int extra = X11WireCodec.getU16(hdr, 6) * 4;
                 if (extra < 32 || extra > 1024 * 1024) throw new IOException("X11 setup size=" + extra);
                 byte[] body = new byte[extra];
                 readFull(is, body, extra);
-                int mask = u32(body, 8);
+                int mask = X11WireCodec.getU32(body, 8);
                 int lo = body[26] & 0xff;
                 int hi = body[27] & 0xff;
                 if (hi <= lo) throw new IOException("Invalid X11 keycode range");
 
-                os.write(DesktopLogic.x11QueryExtension("XTEST"));
+                os.write(X11WireCodec.x11QueryExtension("XTEST"));
                 os.flush();
                 Reply xt = readReply(is, null);
                 if (xt.hdr[8] == 0) throw new IOException("XTEST extension unavailable");
@@ -109,7 +109,7 @@ final class X11ImeBridge {
                 int xkbEv = 0;
                 boolean xkbOk = false;
                 int devId = 3;
-                os.write(DesktopLogic.x11QueryExtension("XKEYBOARD"));
+                os.write(X11WireCodec.x11QueryExtension("XKEYBOARD"));
                 os.flush();
                 Reply xk = readReply(is, null);
                 if (xk.hdr[8] != 0) {
@@ -123,15 +123,15 @@ final class X11ImeBridge {
 
                 /* Discover all X11 keyboard devices (e.g. Master + XTEST slave + Xwayland slave). */
                 int[] kbdDevIds = new int[0];
-                os.write(DesktopLogic.x11QueryExtension("XInputExtension"));
+                os.write(X11WireCodec.x11QueryExtension("XInputExtension"));
                 os.flush();
                 Reply xi = readReply(is, null);
                 if (xi.hdr[8] != 0) {
-                    os.write(DesktopLogic.x11ListInputDevices(xi.hdr[9] & 0xff));
+                    os.write(X11WireCodec.x11ListInputDevices(xi.hdr[9] & 0xff));
                     os.flush();
                     Reply lr = readReplyAllowErr(is);
                     if (lr != null) {
-                        kbdDevIds = DesktopLogic.x11ParseKeyboardDeviceIds(lr.hdr, lr.body);
+                        kbdDevIds = X11WireCodec.x11ParseKeyboardDeviceIds(lr.hdr, lr.body);
                     }
                 }
 
@@ -157,30 +157,30 @@ final class X11ImeBridge {
                 os.flush();
                 Reply km = readReply(is, null);
                 int spk = Math.max(1, km.hdr[1] & 0xff);
-                DesktopLogic.x11MarkCoreKeyboardMapping(lo, cnt, spk, km.body, occupied, unicodeOwned);
+                X11WireCodec.x11MarkCoreKeyboardMapping(lo, cnt, spk, km.body, occupied, unicodeOwned);
 
                 if (xkbOk) {
-                    os.write(DesktopLogic.x11XkbGetMapRequest(xkbMaj, 256, DesktopLogic.X11_XKB_MAP_INSPECT_MASK));
+                    os.write(X11WireCodec.x11XkbGetMapRequest(xkbMaj, 256, X11WireCodec.X11_XKB_MAP_INSPECT_MASK));
                     os.flush();
                     Reply gmr = readReplyAllowErr(is);
                     if (gmr != null) {
                         if ((gmr.hdr[1] & 0xff) > 0) devId = gmr.hdr[1] & 0xff;
-                        DesktopLogic.x11MarkXkbMapKeycodes(
+                        X11WireCodec.x11MarkXkbMapKeycodes(
                             gmr.hdr, gmr.body, hardUnsafe, softUnsafe, occupied, unicodeOwned);
                     }
                     for (int xiDev : kbdDevIds) {
                         if (xiDev == devId) continue;
-                        os.write(DesktopLogic.x11XkbGetMapRequest(xkbMaj, xiDev, DesktopLogic.X11_XKB_MAP_INSPECT_MASK));
+                        os.write(X11WireCodec.x11XkbGetMapRequest(xkbMaj, xiDev, X11WireCodec.X11_XKB_MAP_INSPECT_MASK));
                         os.flush();
                         Reply dr = readReplyAllowErr(is);
                         if (dr != null) {
-                            DesktopLogic.x11MarkXkbMapKeycodes(
+                            X11WireCodec.x11MarkXkbMapKeycodes(
                                 dr.hdr, dr.body, hardUnsafe, softUnsafe, occupied, unicodeOwned);
                         }
                     }
                 }
 
-                int[] slots = DesktopLogic.x11SelectKeycodeSlots(
+                int[] slots = X11WireCodec.x11SelectKeycodeSlots(
                     lo, hi, hardUnsafe, softUnsafe, occupied, MAX_SLOTS);
                 if (slots.length < 4) throw new IOException("No unused non-modifier X11 keycodes");
 
@@ -211,7 +211,7 @@ final class X11ImeBridge {
                 Arrays.fill(syms, 0);
                 clientMapGen.clear();
             }
-            return u32(rep.hdr, 8);
+            return X11WireCodec.getU32(rep.hdr, 8);
         }
 
         private int findSlot(int sym) {
@@ -249,7 +249,7 @@ final class X11ImeBridge {
                     }
                     if (cp == '\n') { i += step; kSlots[kLen] = -1; kcs[kLen++] = KC_RETURN; continue; }
                     if (cp == '\t') { i += step; kSlots[kLen] = -1; kcs[kLen++] = KC_TAB; continue; }
-                    int sym = DesktopLogic.x11KeysymForCodePoint(cp);
+                    int sym = X11WireCodec.x11KeysymForCodePoint(cp);
                     if (sym == 0) { i += step; continue; }
                     int slot = findSlot(sym);
                     if (slot < 0) {
@@ -271,7 +271,7 @@ final class X11ImeBridge {
                 for (int s = 0; s < slotCount; s++) {
                     if (dirty[s] && slotUsedNs[s] != 0L) {
                         long elapsedMs = (nowNs - slotUsedNs[s]) / 1_000_000L;
-                        long wait = DesktopLogic.x11SlotReuseWaitMs(elapsedMs, SLOT_REUSE_GUARD_MS);
+                        long wait = X11WireCodec.x11SlotReuseWaitMs(elapsedMs, SLOT_REUSE_GUARD_MS);
                         if (wait > reuseWaitMs) reuseWaitMs = wait;
                     }
                 }
@@ -282,7 +282,7 @@ final class X11ImeBridge {
                 boolean remapped = false;
                 for (int s = 0; s < slotCount; s++) {
                     if (dirty[s]) {
-                        out.write(DesktopLogic.x11ChangeKeyboardMappingSingle(slotKcs[s], syms[s]));
+                        out.write(X11WireCodec.x11ChangeKeyboardMappingSingle(slotKcs[s], syms[s]));
                         remapped = true;
                     }
                 }
@@ -296,7 +296,7 @@ final class X11ImeBridge {
                 if (remapped || needNotify) {
                     if (needNotify) {
                         /* Qt5 (WPS) ignores core MappingNotify and reloads XKB only on XkbNewKeyboardNotify. */
-                        out.write(DesktopLogic.x11SendXkbNewKeyboardNotify(focus, xkbEventBase, coreDevId, minKc, maxKc));
+                        out.write(X11WireCodec.x11SendXkbNewKeyboardNotify(focus, xkbEventBase, coreDevId, minKc, maxKc));
                         clientMapGen.put(clientId, mapGen);
                     }
                     getInputFocus(true);
@@ -307,13 +307,13 @@ final class X11ImeBridge {
                 for (int k = 0; k < kLen; k++) {
                     if (lastKeyEmitNs != 0L) {
                         long elapsedMs = (System.nanoTime() - lastKeyEmitNs) / 1_000_000L;
-                        long stepWaitMs = DesktopLogic.x11KeyStepWaitMs(elapsedMs, KEY_STEP_DELAY_MS);
+                        long stepWaitMs = X11WireCodec.x11KeyStepWaitMs(elapsedMs, KEY_STEP_DELAY_MS);
                         if (stepWaitMs > 0L) {
                             try { Thread.sleep(stepWaitMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                         }
                     }
-                    out.write(DesktopLogic.x11TestKeyEvent(xtestMajor, true, kcs[k]));
-                    out.write(DesktopLogic.x11TestKeyEvent(xtestMajor, false, kcs[k]));
+                    out.write(X11WireCodec.x11TestKeyEvent(xtestMajor, true, kcs[k]));
+                    out.write(X11WireCodec.x11TestKeyEvent(xtestMajor, false, kcs[k]));
                     out.flush();
                     getInputFocus(true);
                     long emittedNs = System.nanoTime();
@@ -418,14 +418,14 @@ final class X11ImeBridge {
             int type = pkt[0] & 0x7f;
             if (type == 0) return null;
             if (type == 1) {
-                int extra = u32(pkt, 4);
+                int extra = X11WireCodec.getU32(pkt, 4);
                 if (extra < 0 || extra > 65536) throw new IOException("X11 reply extra=" + extra);
                 byte[] body = extra > 0 ? new byte[extra * 4] : new byte[0];
                 if (body.length > 0) readFull(in, body, body.length);
                 return new Reply(pkt, body);
             }
             if (type == 35) {
-                int extra = u32(pkt, 4);
+                int extra = X11WireCodec.getU32(pkt, 4);
                 if (extra > 0 && extra <= 65536) readFull(in, new byte[extra * 4], extra * 4);
             }
         }
@@ -437,7 +437,7 @@ final class X11ImeBridge {
             readFull(in, pkt, 32);
             int type = pkt[0] & 0x7f;
             if (type == 1) {
-                int extra = u32(pkt, 4);
+                int extra = X11WireCodec.getU32(pkt, 4);
                 if (extra < 0 || extra > 65536) throw new IOException("X11 reply extra=" + extra);
                 byte[] body = extra > 0 ? new byte[extra * 4] : new byte[0];
                 if (body.length > 0) readFull(in, body, body.length);
@@ -446,7 +446,7 @@ final class X11ImeBridge {
             if (type == 0) continue; /* X11 error packet (32 bytes) */
             if (type == 34 && mappingChanged != null) mappingChanged[0] = true; /* MappingNotify */
             if (type == 35) { /* GenericEvent (XGE) */
-                int extra = u32(pkt, 4);
+                int extra = X11WireCodec.getU32(pkt, 4);
                 if (extra > 0 && extra <= 65536) readFull(in, new byte[extra * 4], extra * 4);
             }
         }
@@ -459,14 +459,5 @@ final class X11ImeBridge {
             if (r <= 0) throw new IOException("X11 socket EOF");
             got += r;
         }
-    }
-
-    private static int u16(byte[] b, int o) {
-        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8);
-    }
-
-    private static int u32(byte[] b, int o) {
-        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8)
-            | ((b[o + 2] & 0xff) << 16) | ((b[o + 3] & 0xff) << 24);
     }
 }

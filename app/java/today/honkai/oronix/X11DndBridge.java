@@ -31,7 +31,7 @@ final class X11DndBridge {
             }
             try (LocalSocket s = new LocalSocket()) {
                 s.connect(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));
-                DndLogic.XdndClientSession session = new DndLogic.XdndClientSession(
+                XdndClientSession session = new XdndClientSession(
                     s.getInputStream(), s.getOutputStream(), s::setSoTimeout);
                 if (session.performDrop(winTitle, winAppId, x, y, viewW, viewH, entries)) {
                     return true;
