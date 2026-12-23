@@ -76,20 +76,7 @@ static uint8_t nix_cache_get_h(uint32_t gen, const char *path, size_t len, uint6
         uint32_t v1 = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
         if (v1 & 1U) continue;
         if (s->gen != gen || s->hash != h || s->len != (uint16_t)len) continue;
-        size_t i = 0;
-        int match = 1;
-        while (i + 8 <= len) {
-            uint64_t a, b8;
-            memcpy(&a, s->path + i, 8);
-            memcpy(&b8, path + i, 8);
-            if (a != b8) { match = 0; break; }
-            i += 8;
-        }
-        if (match) {
-            for (; i < len; i++) {
-                if (s->path[i] != path[i]) { match = 0; break; }
-            }
-        }
+        int match = c_memeq(s->path, path, len);
         uint8_t kind = s->kind;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         uint32_t v2 = __atomic_load_n(&s->seq, __ATOMIC_RELAXED);

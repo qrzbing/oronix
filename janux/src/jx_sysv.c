@@ -74,8 +74,6 @@ struct ipc_state {
     struct ipc_sem sem[IPC_MAX_SEM];
 };
 
-static char g_ipc_dir[PATH_MAX_LEN];
-static size_t g_ipc_dir_len;
 static struct ipc_state *g_ipc_state;
 static volatile uint64_t g_ipc_owner; /* (pid << 32) | tid while holding ipc fcntl lock */
 static struct { uintptr_t addr; size_t len; int32_t id; } g_shm_maps[IPC_MAX_LOCAL_MAPS];
@@ -97,37 +95,6 @@ static uint64_t ipc_now_mono_ns(void) {
     struct k_timespec ts = { 0, 0 };
     (void)sc2(__NR_clock_gettime, CLOCK_MONOTONIC, (long)&ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-}
-
-static void init_ipc_dir(void) {
-    int bi = find_bind_by_guest("/run/user/0");
-    if (bi >= 0 && c_strcmp(g_binds[bi].guest, "/run/user/0") == 0) {
-        size_t hl = g_binds[bi].host_len;
-        if (hl + 7 < sizeof(g_ipc_dir)) {
-            memcpy(g_ipc_dir, g_binds[bi].host, hl);
-            memcpy(g_ipc_dir + hl, "/.sysv", 7);
-            g_ipc_dir_len = hl + 6;
-            return;
-        }
-    }
-    const char *base = (g_rootfs_len == 1 && g_rootfs[0] == '/') ? "" : g_rootfs;
-    size_t bl = c_strlen(base);
-    const char *suf = "/dev/shm/.sysv";
-    if (bl + 9 < PATH_MAX_LEN) {
-        char probe[PATH_MAX_LEN];
-        struct stat st;
-        memcpy(probe, base, bl);
-        memcpy(probe + bl, "/dev/shm", 9);
-        if (sc4(__NR_newfstatat, AT_FDCWD, (long)probe, (long)&st, 0) != 0 || !S_ISDIR(st.st_mode)) {
-            suf = "/tmp/.janux-sysv";
-        }
-    }
-    size_t sl = c_strlen(suf);
-    if (bl + sl + 1 < sizeof(g_ipc_dir)) {
-        memcpy(g_ipc_dir, base, bl);
-        memcpy(g_ipc_dir + bl, suf, sl + 1);
-        g_ipc_dir_len = bl + sl;
-    }
 }
 
 static int ipc_path(char *out, const char *name) {
@@ -1071,7 +1038,6 @@ static void __attribute__((noinline)) sysv_on_exec(void) {
 #else /* !JANUX_ENABLE_SYSV */
 
 static inline int sysv_holds_lock(uint64_t self_id) { (void)self_id; return 0; }
-static inline void init_ipc_dir(void) {}
 static inline void sysv_on_exec(void) {}
 static inline long handle_shmget(int32_t key, size_t size, int flg, char *pbuf) {
     (void)key; (void)size; (void)flg; (void)pbuf; return -ENOSYS;

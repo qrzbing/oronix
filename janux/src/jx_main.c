@@ -204,9 +204,11 @@ void c_main(unsigned long *init_sp) {
     long rr = canonicalize_path(argv[argi], O_RDONLY | O_DIRECTORY, g_rootfs, sizeof(g_rootfs));
     if (rr <= 0) die("cannot open rootfs directory", rr);
     g_rootfs_len = (size_t)rr;
+    g_rootfs_canon = 1;
     long cr = sc1(__NR_chdir, (long)g_rootfs);
     if (cr < 0) die("chdir(rootfs) failed", cr);
     init_ipc_dir();
+    dir_cache_init();
     vinput_init();
 
     /* Provide clean default guest env and strip Android/host-path variables (e.g. Zygote TMPDIR) */

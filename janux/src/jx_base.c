@@ -46,6 +46,21 @@ static int c_strncmp(const char *a, const char *b, size_t n) {
     return 0;
 }
 
+static inline int c_memeq(const char *a, const char *b, size_t len) {
+    size_t i = 0;
+    while (i + 8 <= len) {
+        uint64_t wa, wb;
+        memcpy(&wa, a + i, 8);
+        memcpy(&wb, b + i, 8);
+        if (wa != wb) return 0;
+        i += 8;
+    }
+    for (; i < len; i++) {
+        if (a[i] != b[i]) return 0;
+    }
+    return 1;
+}
+
 static int ends_with(const char *s, const char *sfx) {
     size_t sl = c_strlen(s), fl = c_strlen(sfx);
     return sl >= fl && c_strcmp(s + sl - fl, sfx) == 0;

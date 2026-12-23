@@ -23,6 +23,7 @@ JANUX_SRCS := \
 	$(JANUX_DIR)/src/jx_arch.c \
 	$(JANUX_DIR)/src/jx_base.c \
 	$(JANUX_DIR)/src/jx_nix_cache.c \
+	$(JANUX_DIR)/src/jx_dir_cache.c \
 	$(JANUX_DIR)/src/jx_vinput.c \
 	$(JANUX_DIR)/src/jx_path.c \
 	$(JANUX_DIR)/src/jx_procfs.c \

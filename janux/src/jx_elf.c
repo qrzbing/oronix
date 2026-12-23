@@ -259,6 +259,12 @@ static int unmap_maps_cb(const struct jx_map_entry *e, void *ctx_ptr) {
     if (np > 0 && ctx->scratch_lo) {
         carve_out_range(pcs, &np, 64, &ctx->truncated, ctx->scratch_lo, ctx->scratch_hi);
     }
+#if JANUX_ENABLE_DIR_CACHE
+    if (np > 0 && g_shared_dir_gen) {
+        uintptr_t dlo = (uintptr_t)g_shared_dir_gen;
+        carve_out_range(pcs, &np, 64, &ctx->truncated, dlo, dlo + g_shared_dir_gen_sz);
+    }
+#endif
     if (np > 0 && g_exec_stage_lo < g_exec_stage_hi) {
         carve_out_range(pcs, &np, 64, &ctx->truncated, g_exec_stage_lo, g_exec_stage_hi);
     }

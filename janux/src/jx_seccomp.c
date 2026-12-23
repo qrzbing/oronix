@@ -117,6 +117,13 @@ static int overlaps_host_protected(uintptr_t lo, uintptr_t hi, int include_argv)
         ranges_overlap(lo, hi, (uintptr_t)g_scratch_pool, (uintptr_t)g_scratch_pool + SCRATCH_POOL_SIZE)) {
         return 1;
     }
+#if JANUX_ENABLE_DIR_CACHE
+    if (g_shared_dir_gen &&
+        ranges_overlap(lo, hi, (uintptr_t)g_shared_dir_gen,
+                       (uintptr_t)g_shared_dir_gen + g_shared_dir_gen_sz)) {
+        return 1;
+    }
+#endif
     if (ranges_overlap(lo, hi, g_exec_stage_lo, g_exec_stage_hi)) return 1;
     if (include_argv && ranges_overlap(lo, hi, g_argv_page_lo, g_argv_page_hi)) return 1;
     if (is_guest_bpf_range(lo, hi)) return 1;
@@ -414,7 +421,7 @@ static void install_seccomp_and_sigsys(void) {
 #ifdef __NR_lstat
         __NR_lstat,
 #endif
-        __NR_newfstatat, __NR_statx, __NR_fstat,
+        __NR_newfstatat, __NR_statx,
 #ifdef __NR_access
         __NR_access,
 #endif
@@ -510,6 +517,10 @@ static void install_seccomp_and_sigsys(void) {
             if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
             list[lcnt++] = fake_root_trapped[i];
         }
+    }
+    if (g_fake_root || vinput_is_enabled()) {
+        if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
+        list[lcnt++] = __NR_fstat;
     }
     if (vinput_is_enabled()) {
         if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);

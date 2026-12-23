@@ -67,6 +67,88 @@ static int has_child_bind(const char *vpath, size_t vlen) {
     return 0;
 }
 
+static int nix_entry_has_bind(const char *vpath, size_t eend) {
+    if (g_nbinds == 0 || eend > g_max_bind_guest_len) return 0;
+    for (int i = 0; i < g_nbinds; i++) {
+        if (g_binds[i].guest_len >= eend && path_prefix_match(g_binds[i].guest, vpath, eend)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline int is_virtual_fs_path(const char *vpath) {
+    if (vpath[0] != '/') return 0;
+    if (vpath[1] == 'p' && path_prefix_match(vpath, "/proc", 5)) return 1;
+    if (vpath[1] == 's' && path_prefix_match(vpath, "/sys", 4)) return 1;
+    if (vpath[1] == 'd' && path_prefix_match(vpath, "/dev", 4)) return 1;
+    return 0;
+}
+
+static inline int is_nix_store_path(const char *vpath) {
+    if (vpath[0] != '/' || vpath[1] != 'n') return 0;
+    return c_strcmp(vpath, "/nix") == 0 || path_prefix_match(vpath, "/nix/store", 10);
+}
+
+static inline int build_rootfs_host_path(const char *vpath, size_t vlen, char *out, size_t out_sz) {
+    if (g_rootfs_len == 1 && g_rootfs[0] == '/') {
+        if (vlen + 1 > out_sz) return -ENAMETOOLONG;
+        memcpy(out, vpath, vlen);
+        out[vlen] = '\0';
+        return (int)vlen;
+    }
+    if (g_rootfs_len + vlen + 1 > out_sz) return -ENAMETOOLONG;
+    memcpy(out, g_rootfs, g_rootfs_len);
+    memcpy(out + g_rootfs_len, vpath, vlen);
+    out[g_rootfs_len + vlen] = '\0';
+    return (int)(g_rootfs_len + vlen);
+}
+
+/* Cold path: record leaf ENOENT (and empty readonly parent dir) when RP_DEFER_LEAF skips readlinkat. */
+static void __attribute__((noinline)) nix_cache_note_enoent(char *host_path) {
+    uint32_t cur_gen = __atomic_load_n(&g_nix_cache_gen, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&g_nix_store_ok_gen, __ATOMIC_ACQUIRE) != cur_gen) return;
+    if (g_nix_host_len <= 1 || !path_prefix_match(host_path, g_nix_host, g_nix_host_len)) return;
+
+    const char *rest = host_path + g_nix_host_len;
+    if (rest[0] != '/' || rest[1] == '\0') return;
+    size_t rlen = c_strlen(rest);
+    if (10 + rlen > NIX_CACHE_KEY_MAX) return;
+
+    char vp[NIX_CACHE_KEY_MAX + 1];
+    memcpy(vp, "/nix/store", 10);
+    memcpy(vp + 10, rest, rlen + 1);
+    size_t vlen = 10 + rlen;
+
+    size_t eend = 11;
+    while (eend < vlen && vp[eend] != '/') eend++;
+    if (eend >= vlen || nix_entry_has_bind(vp, eend)) return;
+
+    uint64_t rh = nix_hash_step(NIX_FNV_OFFSET, vp, eend);
+    if (nix_cache_get_h(cur_gen, vp, eend, rh) != NC_IMMUT_ROOT) return;
+
+    size_t prev_vlen = vlen;
+    while (prev_vlen > eend && vp[prev_vlen - 1] != '/') prev_vlen--;
+    if (prev_vlen <= eend) return;
+    prev_vlen--;
+
+    uint64_t prev_vhash = nix_hash_step(rh, vp + eend, prev_vlen - eend);
+    uint64_t vhash = nix_hash_step(prev_vhash, vp + prev_vlen, vlen - prev_vlen);
+    int parent_empty = 0;
+    if (prev_vlen > eend && nix_cache_get_h(cur_gen, vp, prev_vlen, prev_vhash) == NC_NONLINK) {
+        size_t hlen = g_nix_host_len + rlen;
+        size_t ctail = vlen - prev_vlen;
+        if (hlen > ctail && host_path[hlen - ctail] == '/') {
+            host_path[hlen - ctail] = '\0';
+            parent_empty = is_empty_readonly_dir_host(host_path);
+            host_path[hlen - ctail] = '/';
+            nix_cache_put_h(cur_gen, vp, prev_vlen, prev_vhash,
+                            parent_empty ? NC_EMPTY_DIR : NC_NONEMPTY_DIR);
+        }
+    }
+    if (!parent_empty) nix_cache_put_h(cur_gen, vp, vlen, vhash, NC_ENOENT);
+}
+
 static int tail_has_dotdot(const char *s) {
     while (*s) {
         while (*s == '/') s++;
@@ -204,14 +286,16 @@ static int __attribute__((noinline)) get_base_vpath(int dirfd, char *vpath, size
 /*
  * Resolve (dirfd, guest_path) inside the virtual root, following symlinks in userspace
  * so absolute symlinks (e.g., /lib64/ld-linux-x86-64.so.2 -> /usr/lib/...) stay jailed.
- * flags: RP_FOLLOW (follow final symlink), RP_EXIST (target must exist; fast-fail ENOENT).
+ * flags: RP_FOLLOW (follow final symlink), RP_EXIST (target must exist; fast-fail ENOENT),
+ *        RP_DEFER_LEAF (skip final readlinkat so caller can execute with NOFOLLOW optimistically).
  * Writes host path to host_out (and optionally normalized virtual path to vpath_out).
  */
 static int __attribute__((noinline)) resolve_guest_path_bufs(
     int dirfd, const char *guest_path, int flags,
     char *host_out, size_t host_sz,
     char *vpath_out, size_t vpath_out_sz,
-    char *vpath, char *rem, char *target) {
+    char *vpath, char *rem, char *target,
+    struct scratch_slot *sc) {
     if (!guest_path) return -EFAULT;
     if (guest_path[0] == '\0') {
         if (host_sz < 1) return -ENAMETOOLONG;
@@ -222,6 +306,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
 
     int follow_last = (flags & RP_FOLLOW) != 0;
     int must_exist = (flags & RP_EXIST) != 0;
+    int defer_leaf = (flags & RP_DEFER_LEAF) != 0;
 
     size_t rlen = c_strlen(guest_path);
     if (rlen >= PATH_MAX_LEN) return -ENAMETOOLONG;
@@ -231,6 +316,15 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
     int nix_ok = (__atomic_load_n(&g_nix_store_ok_gen, __ATOMIC_ACQUIRE) == cur_gen);
     size_t immut_root_len = 0;
     uint64_t vhash = NIX_FNV_OFFSET;
+    if (sc) sc->nix_immut_deferred = 0;
+#if JANUX_ENABLE_DIR_CACHE
+    uint64_t dc_sgen = 0;
+    uint32_t dc_lgen = 0;
+    int dc_active = dir_cache_begin(&dc_sgen, &dc_lgen);
+    int dc_clean = (dc_active && rem[0] == '/');
+    size_t dc_pending_len = 0;
+    if (sc) sc->dc_pending_len = 0;
+#endif
 
     if (rem[0] == '/') {
         vpath[0] = '/';
@@ -242,7 +336,8 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             size_t eend = 11;
             while (vpath[eend] && vpath[eend] != '/') eend++;
             uint64_t rh = nix_hash_step(NIX_FNV_OFFSET, vpath, eend);
-            if (nix_cache_get_h(cur_gen, vpath, eend, rh) == NC_IMMUT_ROOT) {
+            if (!nix_entry_has_bind(vpath, eend) &&
+                nix_cache_get_h(cur_gen, vpath, eend, rh) == NC_IMMUT_ROOT) {
                 immut_root_len = eend;
                 vhash = nix_hash_step(rh, vpath + eend, c_strlen(vpath + eend));
             }
@@ -265,7 +360,8 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             size_t elen = eend - 11;
             if (!((elen == 1 && rem[11] == '.') || (elen == 2 && rem[11] == '.' && rem[12] == '.'))) {
                 uint64_t rh = nix_hash_step(NIX_FNV_OFFSET, rem, eend);
-                if (nix_cache_get_h(cur_gen, rem, eend, rh) == NC_IMMUT_ROOT) {
+                if (!nix_entry_has_bind(rem, eend) &&
+                    nix_cache_get_h(cur_gen, rem, eend, rh) == NC_IMMUT_ROOT) {
                     memcpy(vpath, rem, eend);
                     vpath[eend] = '\0';
                     vlen = eend;
@@ -274,10 +370,30 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
                     vhash = rh;
                     parent_ck = NC_IMMUT_ROOT;
                     host_valid = 0;
+#if JANUX_ENABLE_DIR_CACHE
+                    dc_clean = 0;
+                    dc_pending_len = 0;
+#endif
                     continue;
                 }
             }
         }
+#if JANUX_ENABLE_DIR_CACHE
+        /* Fast skip verified rootfs non-symlink parent directory (0 syscalls) */
+        if (vlen == 1 && off == 0 && dc_clean && !is_virtual_fs_path(rem) && !is_nix_store_path(rem)) {
+            size_t dpend = dir_cache_scan_parent(rem);
+            if (dpend >= 2 && dpend <= DIR_CACHE_KEY_MAX &&
+                dir_cache_get(dc_sgen, dc_lgen, rem, dpend)) {
+                memcpy(vpath, rem, dpend);
+                vpath[dpend] = '\0';
+                vlen = dpend;
+                off = dpend;
+                host_valid = 0;
+                dc_pending_len = 0;
+                continue;
+            }
+        }
+#endif
 
         while (rem[off] == '/') off++;
         if (!rem[off]) break;
@@ -295,6 +411,10 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             continue;
         }
         if (comp_len == 2 && rem[comp_start] == '.' && rem[comp_start + 1] == '.') {
+#if JANUX_ENABLE_DIR_CACHE
+            dc_clean = 0;
+            dc_pending_len = 0;
+#endif
             if (vlen > 1) {
                 while (vlen > 1 && vpath[vlen - 1] != '/') vlen--;
                 if (vlen > 1) vlen--;
@@ -346,8 +466,43 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             }
         }
 
+        /* Layer 1: defer leaf symlink check to caller's NOFOLLOW syscall */
+        if (defer_leaf && is_last && !trailing_slash && !self_exe) {
+            int is_pass = 0;
+            int rc = map_vpath_to_host(vpath, vlen, host_out, host_sz, &is_pass);
+            if (rc < 0) return rc;
+            host_valid = 1;
+            if (sc && immut_root_len) sc->nix_immut_deferred = 1;
+#if JANUX_ENABLE_DIR_CACHE
+            if (sc && dc_clean && dc_pending_len > 0 && !is_pass &&
+                find_bind_by_guest(vpath) < 0 && !is_virtual_fs_path(vpath) &&
+                !is_nix_store_path(vpath)) {
+                sc->dc_sgen = dc_sgen;
+                sc->dc_lgen = dc_lgen;
+                sc->dc_pending_len = (uint32_t)dc_pending_len;
+            }
+#endif
+            break;
+        }
+
+#if JANUX_ENABLE_DIR_CACHE
+        if (!self_exe && !is_last && dc_clean) {
+            if (is_virtual_fs_path(vpath) || is_nix_store_path(vpath) || find_bind_by_guest(vpath) >= 0) {
+                dc_clean = 0;
+                dc_pending_len = 0;
+            } else if (vlen <= DIR_CACHE_KEY_MAX && dir_cache_get(dc_sgen, dc_lgen, vpath, vlen)) {
+                dc_pending_len = 0;
+                continue;
+            }
+        }
+#endif
+
         long tlen;
         if (self_exe) {
+#if JANUX_ENABLE_DIR_CACHE
+            dc_clean = 0;
+            dc_pending_len = 0;
+#endif
             tlen = (long)c_strlen(g_guest_exe);
             if ((size_t)tlen >= PATH_MAX_LEN) return -ENAMETOOLONG;
             memcpy(target, g_guest_exe, (size_t)tlen);
@@ -356,11 +511,24 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             int rc = map_vpath_to_host(vpath, vlen, host_out, host_sz, &is_pass);
             if (rc < 0) return rc;
             host_valid = 1;
-            if (is_pass) continue;
+            if (is_pass) {
+#if JANUX_ENABLE_DIR_CACHE
+                dc_clean = 0;
+                dc_pending_len = 0;
+#endif
+                continue;
+            }
             tlen = sc4(__NR_readlinkat, AT_FDCWD, (long)host_out, (long)target, PATH_MAX_LEN - 1);
         }
 
         if (tlen >= 0) {
+#if JANUX_ENABLE_DIR_CACHE
+            if (dc_clean && dc_pending_len > 0) {
+                dir_cache_put(dc_sgen, dc_lgen, vpath, dc_pending_len);
+            }
+            dc_clean = 0;
+            dc_pending_len = 0;
+#endif
             if (++symlinks > MAX_SYMLINKS) return -ELOOP;
             target[tlen] = '\0';
 
@@ -385,6 +553,17 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
                 vpath[vlen] = '\0';
             }
         } else if (tlen == -EINVAL) {
+#if JANUX_ENABLE_DIR_CACHE
+            if (dc_clean) {
+                if (dc_pending_len > 0) {
+                    dir_cache_put(dc_sgen, dc_lgen, vpath, dc_pending_len);
+                    dc_pending_len = 0;
+                }
+                if (!is_last && vlen <= DIR_CACHE_KEY_MAX) {
+                    dc_pending_len = vlen;
+                }
+            }
+#endif
             if (immut_root_len) {
                 if (!is_last) {
                     nix_cache_put_h(cur_gen, vpath, vlen, vhash, NC_NONLINK);
@@ -393,8 +572,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             } else if (!nix_ok) {
                 if (vlen == 4 && c_strcmp(vpath, "/nix") == 0) {
                     nix_dir_seen = 1;
-                } else if (vlen == 10 && nix_dir_seen && c_strcmp(vpath, "/nix/store") == 0 &&
-                           !has_child_bind("/nix", 4) && !has_child_bind("/nix/store", 10)) {
+                } else if (vlen == 10 && nix_dir_seen && c_strcmp(vpath, "/nix/store") == 0) {
                     size_t hl = c_strlen(host_out);
                     if (hl > 0 && hl < sizeof(g_nix_host)) {
                         memcpy(g_nix_host, host_out, hl + 1);
@@ -408,7 +586,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
                 for (size_t k = 11; k < vlen; k++) {
                     if (vpath[k] == '/') { has_sub = 1; break; }
                 }
-                if (!has_sub && is_readonly_dir_host(host_out)) {
+                if (!has_sub && !nix_entry_has_bind(vpath, vlen) && is_readonly_dir_host(host_out)) {
                     vhash = nix_hash_step(NIX_FNV_OFFSET, vpath, vlen);
                     nix_cache_put_h(cur_gen, vpath, vlen, vhash, NC_IMMUT_ROOT);
                     immut_root_len = vlen;
@@ -416,6 +594,15 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
                 }
             }
         } else if (tlen == -ENOENT || tlen == -ENOTDIR) {
+#if JANUX_ENABLE_DIR_CACHE
+            if (tlen == -ENOENT && dc_clean && dc_pending_len > 0) {
+                dir_cache_put(dc_sgen, dc_lgen, vpath, dc_pending_len);
+                dc_pending_len = 0;
+            } else if (tlen == -ENOTDIR) {
+                dc_clean = 0;
+                dc_pending_len = 0;
+            }
+#endif
             if (immut_root_len && tlen == -ENOENT) {
                 int parent_empty = 0;
                 if (parent_ck == NC_NONLINK && prev_vlen > immut_root_len) {
@@ -435,6 +622,11 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
                 if (!is_last || tlen == -ENOTDIR || must_exist) return (int)tlen;
             }
         }
+#if JANUX_ENABLE_DIR_CACHE
+        else {
+            dc_pending_len = 0;
+        }
+#endif
     }
 
     if (vpath_out) {
@@ -452,7 +644,7 @@ static int __attribute__((noinline)) resolve_guest_path_stack_fallback(
     char rem[PATH_MAX_LEN];
     char target[PATH_MAX_LEN];
     return resolve_guest_path_bufs(dirfd, guest_path, flags, host_out, host_sz,
-                                   vpath_out, vpath_out_sz, vpath, rem, target);
+                                   vpath_out, vpath_out_sz, vpath, rem, target, NULL);
 }
 
 static int __attribute__((noinline)) resolve_guest_path_slot(
@@ -463,14 +655,14 @@ static int __attribute__((noinline)) resolve_guest_path_slot(
     if (sc) {
         return resolve_guest_path_bufs(dirfd, guest_path, flags, host_out, host_sz,
                                        vpath_out, vpath_out_sz,
-                                       sc->vpath, sc->rem, sc->target);
+                                       sc->vpath, sc->rem, sc->target, sc);
     }
     int idx = scratch_acquire();
     if (__builtin_expect(idx >= 0, 1)) {
         struct scratch_slot *s = &g_scratch_pool[idx];
         int rc = resolve_guest_path_bufs(dirfd, guest_path, flags, host_out, host_sz,
                                          vpath_out, vpath_out_sz,
-                                         s->vpath, s->rem, s->target);
+                                         s->vpath, s->rem, s->target, NULL);
         scratch_release(idx);
         return rc;
     }
@@ -483,6 +675,141 @@ static int resolve_guest_path(int dirfd, const char *guest_path, int flags,
                               char *vpath_out, size_t vpath_out_sz) {
     return resolve_guest_path_slot(dirfd, guest_path, flags, host_out, host_sz,
                                    vpath_out, vpath_out_sz, NULL);
+}
+
+/*
+ * Single-pass normalization of a clean absolute guest path (no '.', '..', or trailing '/').
+ * Returns component depth (>= 1) on clean path, or 0 if ineligible.
+ */
+static int scan_clean_abs_vpath(const char *guest_path, char *out, size_t *len_out, size_t *last_slash_out) {
+    if (!guest_path || guest_path[0] != '/') return 0;
+    size_t i = 0, o = 0, last_slash = 0;
+    int depth = 0;
+    while (guest_path[i]) {
+        while (guest_path[i] == '/') i++;
+        if (!guest_path[i]) return 0; /* root "/" or trailing slash */
+        size_t cs = i;
+        while (guest_path[i] && guest_path[i] != '/') i++;
+        size_t cl = i - cs;
+        if (cl == 1 && guest_path[cs] == '.') return 0;
+        if (cl == 2 && guest_path[cs] == '.' && guest_path[cs + 1] == '.') return 0;
+        if (o + 1 + cl >= PATH_MAX_LEN) return 0;
+        last_slash = o;
+        out[o++] = '/';
+        memcpy(out + o, guest_path + cs, cl);
+        o += cl;
+        depth++;
+    }
+    if (depth == 0) return 0;
+    out[o] = '\0';
+    *len_out = o;
+    *last_slash_out = last_slash;
+    return depth;
+}
+
+enum {
+    FAST_NONE          = 0,
+    FAST_DIR_CACHE_HIT = 1, /* op_dfd = AT_FDCWD, op_path = p1 (full host path) */
+    FAST_OPATH_ANCHOR  = 2, /* op_dfd = pfd (>= 0), op_path = leaf (in sc->vpath), caller MUST close(pfd) */
+};
+
+/*
+ * Fast parent resolution for optimistic NOFOLLOW leaf syscalls:
+ *  - Tier 1 (Layer 3, when enabled): cross-process coherent rootfs dir cache -> 0 syscalls here (1 total).
+ *  - Tier 2 (Layer 2): ephemeral O_PATH parent anchor + d_path exact-match verify for depth >= 4 ->
+ *    proves 0 intermediate symlinks in O(1) syscalls, executes leaf relative to pfd, zero persistent FDs.
+ */
+static int __attribute__((noinline)) fast_prepare_leaf_op(
+    const char *guest_path, char *p1, struct scratch_slot *sc,
+    int *op_dirfd_out, const char **op_path_out) {
+    size_t vlen = 0, last_slash = 0;
+    int depth = scan_clean_abs_vpath(guest_path, sc->vpath, &vlen, &last_slash);
+#if JANUX_ENABLE_DIR_CACHE
+    if (depth < 2 || last_slash == 0 || last_slash >= PATH_MAX_LEN) return FAST_NONE;
+#else
+    if (depth < 4 || last_slash == 0 || last_slash >= PATH_MAX_LEN) return FAST_NONE;
+#endif
+    if (is_virtual_fs_path(sc->vpath) || is_nix_store_path(sc->vpath)) return FAST_NONE;
+
+    int bi = find_bind_by_guest(sc->vpath);
+
+#if JANUX_ENABLE_DIR_CACHE
+    uint64_t dc_sgen = 0;
+    uint32_t dc_lgen = 0;
+    int dc_active = (bi < 0) && dir_cache_begin(&dc_sgen, &dc_lgen);
+    if (dc_active && last_slash <= DIR_CACHE_KEY_MAX &&
+        dir_cache_get(dc_sgen, dc_lgen, sc->vpath, last_slash)) {
+        if (build_rootfs_host_path(sc->vpath, vlen, p1, PATH_MAX_LEN) >= 0) {
+            *op_dirfd_out = AT_FDCWD;
+            *op_path_out = p1;
+            return FAST_DIR_CACHE_HIT;
+        }
+        return FAST_NONE;
+    }
+
+    if (depth < 4) return FAST_NONE;
+#endif
+
+    size_t hplen = 0;
+    if (bi < 0) {
+        if (!g_rootfs_canon) return FAST_NONE;
+        int r = build_rootfs_host_path(sc->vpath, last_slash, p1, PATH_MAX_LEN);
+        if (r < 0) return FAST_NONE;
+        hplen = (size_t)r;
+    } else {
+        const struct bind_mount *bm = &g_binds[bi];
+        if (!bm->host_canon || bm->guest_depth != 1 || bm->guest_len > last_slash) return FAST_NONE;
+        size_t rlen = last_slash - bm->guest_len;
+        if (bm->host_len == 1 && bm->host[0] == '/') {
+            if (rlen == 0) {
+                p1[0] = '/';
+                p1[1] = '\0';
+                hplen = 1;
+            } else {
+                if (rlen + 1 > PATH_MAX_LEN) return FAST_NONE;
+                memcpy(p1, sc->vpath + bm->guest_len, rlen);
+                p1[rlen] = '\0';
+                hplen = rlen;
+            }
+        } else {
+            if (bm->host_len + rlen + 1 > PATH_MAX_LEN) return FAST_NONE;
+            memcpy(p1, bm->host, bm->host_len);
+            memcpy(p1 + bm->host_len, sc->vpath + bm->guest_len, rlen);
+            hplen = bm->host_len + rlen;
+            p1[hplen] = '\0';
+        }
+    }
+
+    int pfd = (int)sc4(__NR_openat, AT_FDCWD, (long)p1,
+                       O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+    if (pfd < 0) return FAST_NONE;
+
+    char fd_path[32];
+    fmt_proc_fd(fd_path, pfd);
+    long rl = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)sc->target, PATH_MAX_LEN - 1);
+    if (rl != (long)hplen || !c_memeq(sc->target, p1, hplen)) {
+        (void)sc1(__NR_close, pfd);
+        return FAST_NONE;
+    }
+
+#if JANUX_ENABLE_DIR_CACHE
+    if (dc_active && last_slash <= DIR_CACHE_KEY_MAX) {
+        dir_cache_put(dc_sgen, dc_lgen, sc->vpath, last_slash);
+    }
+#endif
+
+    *op_dirfd_out = pfd;
+    *op_path_out = sc->vpath + last_slash + 1;
+    return FAST_OPATH_ANCHOR;
+}
+
+static inline int try_fast_prepare_leaf_op(const char *guest_path, char *p1, struct scratch_slot *sc,
+                                           int *op_dirfd_out, const char **op_path_out) {
+    if (!sc || !guest_path || guest_path[0] != '/' ||
+        is_virtual_fs_path(guest_path) || is_nix_store_path(guest_path)) {
+        return FAST_NONE;
+    }
+    return fast_prepare_leaf_op(guest_path, p1, sc, op_dirfd_out, op_path_out);
 }
 
 static long canonicalize_path(const char *arg, int open_flags, char *out, size_t out_sz) {
@@ -527,6 +854,7 @@ static void add_bind_mount(const char *spec) {
     long r = canonicalize_path(host_raw, O_PATH, bm->host, sizeof(bm->host));
     if (r > 0) {
         bm->host_len = (size_t)r;
+        bm->host_canon = 1;
     } else {
         /* Host target may not exist or lack permission yet (e.g. /sdcard before grant); keep raw path */
         size_t hl = c_strlen(host_raw);
@@ -534,10 +862,53 @@ static void add_bind_mount(const char *spec) {
         memcpy(bm->host, host_raw, hl);
         bm->host[hl] = '\0';
         bm->host_len = hl;
+        bm->host_canon = 0;
     }
     memcpy(bm->guest, guest_raw, gl);
     bm->guest[gl] = '\0';
     bm->guest_len = gl;
+    uint8_t gdepth = 0;
+    for (size_t i = 0; i < gl; i++) {
+        if (bm->guest[i] == '/' && gdepth < 255) gdepth++;
+    }
+    bm->guest_depth = gdepth;
     if (gl > g_max_bind_guest_len) g_max_bind_guest_len = gl;
     g_nbinds++;
 }
+
+#if JANUX_ENABLE_SYSV || JANUX_ENABLE_DIR_CACHE
+static void init_ipc_dir(void) {
+    g_ipc_dir[0] = '\0';
+    g_ipc_dir_len = 0;
+    int bi = find_bind_by_guest("/run/user/0");
+    if (bi >= 0 && c_strcmp(g_binds[bi].guest, "/run/user/0") == 0) {
+        size_t hl = g_binds[bi].host_len;
+        if (hl + 7 < sizeof(g_ipc_dir)) {
+            memcpy(g_ipc_dir, g_binds[bi].host, hl);
+            memcpy(g_ipc_dir + hl, "/.sysv", 7);
+            g_ipc_dir_len = hl + 6;
+            return;
+        }
+    }
+    const char *base = (g_rootfs_len == 1 && g_rootfs[0] == '/') ? "" : g_rootfs;
+    size_t bl = c_strlen(base);
+    const char *suf = "/dev/shm/.sysv";
+    if (bl + 9 < PATH_MAX_LEN) {
+        char probe[PATH_MAX_LEN];
+        struct stat st;
+        memcpy(probe, base, bl);
+        memcpy(probe + bl, "/dev/shm", 9);
+        if (sc4(__NR_newfstatat, AT_FDCWD, (long)probe, (long)&st, 0) != 0 || !S_ISDIR(st.st_mode)) {
+            suf = "/tmp/.janux-sysv";
+        }
+    }
+    size_t sl = c_strlen(suf);
+    if (bl + sl + 1 < sizeof(g_ipc_dir)) {
+        memcpy(g_ipc_dir, base, bl);
+        memcpy(g_ipc_dir + bl, suf, sl + 1);
+        g_ipc_dir_len = bl + sl;
+    }
+}
+#else
+static inline void init_ipc_dir(void) {}
+#endif

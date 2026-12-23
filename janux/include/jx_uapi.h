@@ -160,6 +160,9 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef O_PATH
 #define O_PATH 010000000
 #endif
+#ifndef F_OK
+#define F_OK 0
+#endif
 #ifndef R_OK
 #define R_OK 4
 #endif

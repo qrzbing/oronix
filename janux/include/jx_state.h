@@ -21,6 +21,7 @@
 
 #define RP_FOLLOW        1
 #define RP_EXIST         2
+#define RP_DEFER_LEAF    4
 
 #define SCRATCH_SLOTS    32U
 #define MAX_BINDS        128
@@ -34,6 +35,12 @@ struct scratch_slot {
     char vpath[PATH_MAX_LEN];
     char rem[PATH_MAX_LEN];
     char target[PATH_MAX_LEN];
+    uint8_t nix_immut_deferred;
+#if JANUX_ENABLE_DIR_CACHE
+    uint32_t dc_lgen;
+    uint32_t dc_pending_len;
+    uint64_t dc_sgen;
+#endif
 };
 #define SCRATCH_POOL_SIZE (SCRATCH_SLOTS * sizeof(struct scratch_slot))
 
@@ -42,6 +49,8 @@ struct bind_mount {
     size_t host_len;
     char guest[PATH_MAX_LEN];
     size_t guest_len;
+    uint8_t host_canon;
+    uint8_t guest_depth;
 };
 
 struct addr_range {
@@ -83,10 +92,19 @@ static uintptr_t g_page_size = 4096UL;
 
 static char g_rootfs[PATH_MAX_LEN];
 static size_t g_rootfs_len;
+static int g_rootfs_canon;
 static struct bind_mount g_binds[MAX_BINDS];
 static int g_nbinds;
 static size_t g_max_bind_guest_len;
 static char g_guest_exe[PATH_MAX_LEN];
+#if JANUX_ENABLE_SYSV || JANUX_ENABLE_DIR_CACHE
+static char g_ipc_dir[PATH_MAX_LEN];
+static size_t g_ipc_dir_len;
+#endif
+#if JANUX_ENABLE_DIR_CACHE
+static uint64_t *g_shared_dir_gen;
+static size_t g_shared_dir_gen_sz;
+#endif
 
 static int g_fake_root = 1;
 static int g_tcgets2_denied;

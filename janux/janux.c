@@ -22,6 +22,7 @@
 
 /* --- Layer 1: Path cache, virtual input, virtual root & bind mounts --- */
 #include "src/jx_nix_cache.c"
+#include "src/jx_dir_cache.c"
 #include "src/jx_vinput.c"
 #include "src/jx_path.c"
 
