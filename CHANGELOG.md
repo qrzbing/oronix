@@ -4,6 +4,64 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## v0.4.3 (2026-12-23)
+
+### 中文
+
+#### 新增功能
+- 新增实验性 ARM64 **Windows 应用栈（Box64 + Wine + DXVK）**与外部包生态 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages)：将 `box64-wine`（Box64 0.4.4 + RPATH 修补 aarch64 包装库 + x86_64 Wine 11.0 WoW64 `winewayland.drv` + 64/32 位 DXVK 及 `oronix-box64`/`oronix-wine`/`oronix-dxvk-setup`/`oronix-wine-run`/`oronix-wine-dxvk` 工具）与官方 `preset-*` 预设包外置为内置远程 Flake 源 **Oronix Packages**（绑定 `Honkai Cachix` 缓存并支持零编译两阶段胶水安装）；`lkernel` 同步新增用户态异构 ELF `binfmt` 路由（`ORONIX_BINFMT_X86_64`）、SELinux `mprotect(PROT_EXEC)` 原子 `mremap` 回退（带双护卫页防 `vma_merge`）、精确 `PT_LOAD` / `ET_EXEC` 预提交校验、32 槽 scratch 池与 SysV 1024 槽孤儿回收
+- 新增免 Root **虚拟手柄桥接子系统**（`libgpbridge.so` + `lkernel_vinput` + `GamepadServer` / `GamepadLogic` / `GamepadApi31`）：最多支持 16 路 Android 实体手柄通过独立 `/dev/input/event*`、`/sys/class/input` 与 `NETLINK_KOBJECT_UEVENT` 热插拔合成映射至 Linux 客体，支持 Android 12+（API 31）`FF_RUMBLE` 震动回传及 **设置 → 游戏手柄** 死区与键位布局配置
+- 重构**官方预设目录**与 **Turnip 驱动双侧解耦管线**：
+  - 官方预设改由 `oronix-packages/templates/index.json` 驱动（APK 内置 9 KB 离线种子 + 顶栏 `ETag` / 镜像故障转移热刷新），支持 7 套双语预设一键单次安装 `oronix-packages#preset-*`
+  - **Host Turnip（Android Bionic）** 保留只读 `0444`、内容哈希命名、ELF 校验、`dlopen` 崩溃熔断器与本地 `.so`/`.zip` 导入，切换为静态 `drivers/drivers.json` 清单（强制 SHA-256 校验与 JSON 驱动设备变体推荐规则）
+  - **Guest Turnip（Linux glibc）** 直接通过外部 Flake（`github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>`）原子切换 `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`（直读符号链接显示已装变体/版本真值，支持一键回退上游 Mesa）
+- 新增逐实例**「挂载共享 `~/.ssh`」**开关（`Instance.sharedSsh`）：以防符号链接越界的 `0700` 宿主机私有目录（`<filesDir>/shared_ssh`，已排除云备份与 SAF 暴露）挂载至 `~/.ssh`，将密钥生成与口令加密完全交还客体原生 `ssh-keygen` / `ssh-agent`
+
+#### 优化改进
+- 完成 **Android 10+（`minSdk=29`）架构清理与全仓大瘦身**（累计净删超 **10,080 行**源码，APK 体积降至 **1.5 MB**，双语 i18n 精简至 1,650 键）：
+  - 移除 API 26–28 遗留路径（`blit_shm_to_window`、`-Wl,--wrap` 链接 hack、`FallbackCursorView`、旧版独立 `PopupWindow` 弹窗双轨与冗余版本守卫），将 13 个 API 29 `ASurfaceControl` 符号改为直连 `-landroid`
+  - 将本地 `app/assets/nix/flake.nix` 从 824 行精简至 **241 行（−70.8%）**，保持单 `nixpkgs` 输入确保国内镜像冷启动零 GitHub 依赖，并在 `runtime` 刷新时自动保护外部 Flake Turnip 的 `opengl-driver` GC root
+  - 抽离纯 JVM 共享模块 `GithubMirrorPolicy`（解除 `Distro`/`Settings`/`Templates` 对 `TurnipLogic` 的反向依赖）；彻底移除 GitHub Atom XML / HTML 正则爬虫、双侧强制配对回滚状态机、3 槽位客体驱动拷贝、重复 `fonts.conf` 与自定义模板编排平台
+- 扩充双架构 CI 与自动化测试：拆分架构自适应 `test.sh`、新增免费 `ubuntu-24.04-arm` 原生 ARM64 CI 测试任务与 `libzinkkopper.so` 零 `DT_NEEDED` 构建门禁，新增 `gpbridge_test`、`GamepadLogicTest`、`GithubMirrorPolicyTest` 并重写 `TemplateLogicTest` / `TurnipLogicTest`（共 **11 套宿主 C 单测 + 20 套纯 JVM 逻辑单测**）
+
+#### Bug 修复
+- **安全与隔离**：修复 `DndBridge` 在已知目标实例时跨实例回退 Xwayland Socket 导致拖拽内容跨容器投递的隐患；在 `lkernel` 中为虚拟输入 BPF 拦截增加 `g_vinput_enabled` 门控与指令缓冲区边界检查
+- **主线程 ANR 与 POSIX 死锁**：将 `LinuxService.onStartCommand` 的实例启停/等待与多处 UI 主线程 `NIX_LOCK` / `/proc` 扫描迁入后台线程；重构 `ptybridge.c` 在 `fork()` 前构造 `envp[]` 并直接 `execve()`，消除多线程 ART 进程 `fork()` 后调用 `setenv()` 导致的死锁 UB
+- **并发、竞态与资源泄漏**：补齐 `Distro.reinstallInstance` 缺失的 `NIX_LOCK` 互斥并将 `writeTextIfChanged` 改为原子重命名写；修复 `PortalBridge.start` 先删目录后关旧会话竞态、`TermServer` 正常关闭泄漏 TCP FD、`WaylandActivity.surfaceDestroyed` 绕过 Registry 泄漏 `surfaceOwner`、`DndLogic` X11 `INCR` 32 MiB 堆内存 OOM（改为流式分块读写）、`WaylandImeController` `substring` 越界、`wl_cursor.c` 非对称解锁、`wlbridge.c` 回调队列溢出、`pa_audio.c` `pthread_once` 竞态，以及主屏与外接屏手写笔状态机 6 处单边漂移
+
+#### 破坏性变更
+- **最低系统要求提升至 Android 10（API 29）**（`minSdkVersion` `26 → 29`），不再支持 Android 8 / 9
+- **移除宿主机 SSH 密钥库页面**（`SshKeysActivity`），改用逐实例「挂载共享 `~/.ssh`」开关与 Linux 客体原生 `ssh-keygen` / `ssh-agent`（升级覆盖安装时自动忽略旧版 `instances.json` 中的 `sshKeyIds` 字段）
+- **自定义模板导入/导出与编辑平台替换为官方 Flake 预设目录**（`Minimal` + `oronix-packages` 远程热更新预设）；退役 `oronix-local` 内置源并切换为 `oronix-packages`；客体 Turnip 改为外部 Flake 切换（自定义本地客体 Vulkan ICD 仍可通过 `VK_DRIVER_FILES` 配置）
+
+### English
+
+#### Added
+- Added experimental ARM64 **Windows Apps stack (Box64 + Wine + DXVK)** backed by the external [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) repository: externalizes `box64-wine` (Box64 0.4.4 with RPATH-patched aarch64 wrapped libraries, x86_64 Wine 11.0 WoW64 `winewayland.drv`, 64/32-bit DXVK, and `oronix-box64`/`oronix-wine`/`oronix-dxvk-setup`/`oronix-wine-run`/`oronix-wine-dxvk`) and official `preset-*` bundles as a built-in **Oronix Packages** Flake source (linked to `Honkai Cachix` with verified zero-compile two-phase glue installs); added `lkernel` user-space `binfmt` routing (`ORONIX_BINFMT_X86_64`), SELinux `mprotect(PROT_EXEC)` atomic `mremap` fallback (with guard pages against `vma_merge`), precise `PT_LOAD`/`ET_EXEC` VA validation, a 32-slot scratch pool, and 1024-slot SysV orphan cleanup
+- Added rootless **Virtual Gamepad Bridge** (`libgpbridge.so` + `lkernel_vinput` + `GamepadServer` / `GamepadLogic` / `GamepadApi31`): synthesizes up to 16 virtual `/dev/input/event*` devices, `/sys/class/input` trees, and `NETLINK_KOBJECT_UEVENT` hotplug notifications into Linux guests, with Android 12+ (API 31) `FF_RUMBLE` haptic feedback and deadzone/layout controls under **Settings → Gamepad**
+- Rebuilt **Official Presets Catalog** and **Decoupled Host/Guest Turnip Pipeline**:
+  - Official presets now load from `oronix-packages/templates/index.json` (with a 9 KB bundled offline seed and conditional `ETag`/mirror hot-refresh), installing via single-shot `oronix-packages#preset-*` bundles
+  - **Host Turnip (Android Bionic)** preserves the full host safety core (`0444`, content-hashed filenames, ELF validation, `dlopen` crash circuit breaker, local `.so`/`.zip` import) while switching to the static `drivers/drivers.json` manifest (mandatory SHA-256 verification and JSON-driven device recommendation rules)
+  - **Guest Turnip (Linux glibc)** installs directly from `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` by atomically pinning `/nix/var/nix/gcroots/oronix/<id>/opengl-driver` (reading ground-truth installed variant/tag directly from the GC root symlink, with one-tap Reset to Stock Mesa)
+- Added a per-instance **Mount shared `~/.ssh`** toggle (`Instance.sharedSsh`) backed by a symlink-safe `0700` host-private directory (`<filesDir>/shared_ssh`, excluded from cloud backup and blocked from SAF) so users manage real passphrase-protected keys with native Linux `ssh-keygen` / `ssh-agent`
+
+#### Improved
+- Completed **Android 10+ (`minSdk=29`) modernization and major codebase slimming** (**−10,080+ net lines** removed across Stage 1B + 1C, signed APK reduced to **1.5 MB**, i18n streamlined to 1,650 keys × 2 languages):
+  - Removed API 26–28 legacy tracks (`blit_shm_to_window`, `-Wl,--wrap` link hack, `FallbackCursorView`, legacy `PopupWindow` dual track, and redundant SDK guards) and direct-linked 13 API 29 `ASurfaceControl` symbols
+  - Slimmed bundled `app/assets/nix/flake.nix` from 824 to **241 lines (−70.8%)**, keeping `nixpkgs` as its sole input for domestic-mirror cold bootstrap with zero GitHub dependency while protecting externally installed Turnip `opengl-driver` GC roots across runtime refreshes
+  - Extracted pure-JVM `GithubMirrorPolicy` to decouple `Distro`/`Settings`/`Templates` from `TurnipLogic`; removed GitHub Atom XML & HTML regex scraping, dual-pairing rollback machinery, 3-slot Guest Turnip file copying, duplicated `fonts.conf`, and the custom template orchestration platform
+- Expanded dual-arch CI and automated test coverage: made `test.sh` architecture-adaptive, added a native `ubuntu-24.04-arm` ARM64 CI job and a zero-`DT_NEEDED` gate for `libzinkkopper.so`, added `gpbridge_test`, `GamepadLogicTest`, and `GithubMirrorPolicyTest`, and rewrote `TemplateLogicTest` / `TurnipLogicTest` (**11 host C suites + 20 pure-JVM suites**)
+
+#### Fixed
+- **Security & Isolation**: fixed `DndBridge` falling back across other instances' Xwayland sockets when a target `instId` is known; gated `lkernel` virtual-input BPF rules behind `g_vinput_enabled` with BPF capacity and bounds checks
+- **Main-Thread ANR & POSIX Deadlock**: moved `LinuxService.onStartCommand` lifecycle waits and UI-thread `NIX_LOCK` / `/proc` scans onto background threads; rewrote `ptybridge.c` to build `envp[]` pre-fork and call `execve()` directly, eliminating post-fork `setenv()` async-signal-safety deadlocks
+- **Concurrency, Races & Leaks**: added missing `synchronized (NIX_LOCK)` in `Distro.reinstallInstance` and atomic rename writes in `writeTextIfChanged`; fixed `PortalBridge.start` directory-wipe race, `TermServer` TCP FD leak on clean close, `WaylandActivity.surfaceDestroyed` `surfaceOwner` leak, `DndLogic` 32 MiB `INCR` heap OOM (converted to streaming chunks), `WaylandImeController` `substring` clamping, `wl_cursor.c` asymmetric unlock, `wlbridge.c` callback overflow, `pa_audio.c` `pthread_once` DCLP, and Display-0 vs external stylus state drift
+
+#### Breaking Changes
+- **Minimum supported Android version raised to Android 10 (API 29)** (`minSdkVersion` `26 → 29`); Android 8 and 9 are no longer supported
+- **Removed the host-side SSH Key Vault** (`SshKeysActivity`) in favor of the per-instance **Mount shared `~/.ssh`** toggle and native guest `ssh-keygen` / `ssh-agent` (legacy `sshKeyIds` in `instances.json` are safely ignored on upgrade)
+- **Replaced custom template import/export & editing** with the **Official `oronix-packages` Presets Catalog** (`Minimal` + hot-refreshable `templates/index.json` Flake presets); retired the `oronix-local` built-in source in favor of `oronix-packages`; replaced 3-slot Guest Turnip file copying with direct `oronix-packages#opengl-driver-turnip-*` Flake GC-root switching (custom local Guest Vulkan ICDs remain supported via `VK_DRIVER_FILES`)
+
 ## v0.4.2 (2026-12-23)
 
 ### 中文
