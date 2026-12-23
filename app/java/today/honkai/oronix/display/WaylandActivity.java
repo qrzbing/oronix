@@ -123,7 +123,11 @@ public final class WaylandActivity extends Activity
             public void onExternalDisplayConnected(ExternalDisplayLogic.DisplaySpec display) {
                 if (isFinishing() || isDestroyed() || !resumed) return;
                 syncExternalDisplayBanner();
-                if (display != null && !PrefsStore.isExtAutoProjectEnabled(WaylandActivity.this)
+                boolean willAutoProject = PrefsStore.isExtAutoProjectEnabled(WaylandActivity.this)
+                    && !ExternalDisplayController.getInstance().shouldAutoYieldToNativeDesktop(WaylandActivity.this);
+                boolean nativeOnly = ExternalDisplayLogic.EXT_MODE_NATIVE_DESKTOP.equals(
+                    PrefsStore.getExtDisplayMode(WaylandActivity.this));
+                if (display != null && !willAutoProject && !nativeOnly
                         && !ExternalDisplayController.isProjecting()) {
                     showExtQuickPill(display);
                 }
@@ -249,6 +253,9 @@ public final class WaylandActivity extends Activity
     @Override
     public void onMultiWindowModeChanged(boolean isInMultiWindowMode, Configuration newConfig) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig);
+        if (isInMultiWindowMode) {
+            WaylandServer.applyOrientation(this, "", true);
+        }
         viewport.applyWindowChrome(newConfig, true);
         if (root != null) root.requestApplyInsets();
     }
@@ -282,6 +289,7 @@ public final class WaylandActivity extends Activity
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
+            WaylandTaskController.onWindowFocused(this);
             applyDisplaySettings();
             WaylandServer.syncClipboardFromAndroid(this);
         } else {
@@ -343,6 +351,7 @@ public final class WaylandActivity extends Activity
 
     void applyDisplaySettings(boolean reattachIfUnchanged) {
         viewport.applyDisplaySettings(reattachIfUnchanged);
+        ime.syncHardwareKeyboardPolicy();
         hud.syncSettings();
     }
 
@@ -454,6 +463,7 @@ public final class WaylandActivity extends Activity
         return viewport.isImeOverlay() ? viewport.getImeInsetBottom() : 0;
     }
     @Override public void setImeButtonExclusionRect(Rect rect) { viewport.setKbdGestureExclusionRect(rect); }
+    @Override public String getHwKbdMode() { return PrefsStore.getLocalHwKbdMode(this); }
 
     private void syncExternalDisplayBanner() {
         boolean connected = ExternalDisplayController.getInstance().hasAvailableDisplay();

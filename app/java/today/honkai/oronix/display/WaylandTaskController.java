@@ -2,6 +2,7 @@ package today.honkai.oronix.display;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -10,14 +11,19 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.SparseArray;
+import android.view.Display;
+import android.view.WindowManager;
 import android.widget.Toast;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
@@ -37,9 +43,23 @@ public final class WaylandTaskController {
     private static final long LAUNCH_WATCHDOG_MS = 1500L;
     private static final long LEGACY_LIFT_BACKOFF_MS = 5000L;
 
-    private static volatile WeakReference<Activity> foregroundRef = new WeakReference<>(null);
-    private static Runnable pendingResumeTask;
-    private static WeakReference<Activity> pendingResumeAct = new WeakReference<>(null);
+    private static final Object FOCUS_LOCK = new Object();
+    private static final Predicate<Activity> ACTIVITY_ALIVE =
+        a -> a != null && !a.isFinishing() && !a.isDestroyed();
+    private static final WindowTaskMatcher.FocusStack<Activity> FOCUS_STACK =
+        new WindowTaskMatcher.FocusStack<>();
+    private static final List<PendingResume> PENDING_RESUMES = new ArrayList<>(4);
+
+    private static final class PendingResume {
+        final WeakReference<Activity> ref;
+        final Runnable task;
+
+        PendingResume(Activity act, Runnable task) {
+            this.ref = new WeakReference<>(act);
+            this.task = task;
+        }
+    }
+
     private static long activeSeq = 0;
     private static int lastAutoLiftId = 0;
     private static long lastAutoLiftMs = 0L;
@@ -53,30 +73,89 @@ public final class WaylandTaskController {
     private static final Runnable handoffTimeoutTask = WaylandTaskController::finishHandoff;
 
     public static Activity foregroundActivity() {
-        return foregroundRef.get();
+        synchronized (FOCUS_LOCK) {
+            return FOCUS_STACK.top(ACTIVITY_ALIVE);
+        }
+    }
+
+    private static boolean isActivityInForeground(Activity a) {
+        if (a == null) return false;
+        synchronized (FOCUS_LOCK) {
+            return FOCUS_STACK.contains(a, ACTIVITY_ALIVE);
+        }
+    }
+
+    static int activityDisplayId(Activity act) {
+        if (act == null) return Display.DEFAULT_DISPLAY;
+        try {
+            Display d = Build.VERSION.SDK_INT >= 30 ? act.getDisplay() : legacyDefaultDisplay(act);
+            return d != null ? d.getDisplayId() : Display.DEFAULT_DISPLAY;
+        } catch (Throwable ignored) {
+            return Display.DEFAULT_DISPLAY;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Display legacyDefaultDisplay(Activity act) {
+        WindowManager wm = act.getWindowManager();
+        return wm != null ? wm.getDefaultDisplay() : null;
+    }
+
+    public static void onWindowFocused(Activity a) {
+        if (!ACTIVITY_ALIVE.test(a)) return;
+        boolean promoted;
+        synchronized (FOCUS_LOCK) {
+            promoted = FOCUS_STACK.onFocused(a, ACTIVITY_ALIVE);
+        }
+        if (promoted && Looper.myLooper() == Looper.getMainLooper() && a instanceof WaylandActivity) {
+            SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
+            for (int i = 0; i < windows.size(); i++) {
+                WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
+                if (e.activity == a) {
+                    e.lastActiveSeq = ++activeSeq;
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void cancelPendingResumeFor(Activity a) {
+        for (int i = PENDING_RESUMES.size() - 1; i >= 0; i--) {
+            PendingResume pr = PENDING_RESUMES.get(i);
+            Activity ref = pr.ref.get();
+            if (ref == null || ref == a) {
+                if (ref == a) WaylandServer.MAIN.removeCallbacks(pr.task);
+                PENDING_RESUMES.remove(i);
+            }
+        }
     }
 
     public static void setForeground(Activity a, boolean resumed) {
         /* Clear synchronously on main thread to avoid a 1-frame BAL race when swiping away. */
         if (!resumed && Looper.myLooper() == Looper.getMainLooper()) {
-            if (pendingResumeTask != null && pendingResumeAct.get() == a) {
-                WaylandServer.MAIN.removeCallbacks(pendingResumeTask);
-                pendingResumeTask = null;
-                pendingResumeAct = new WeakReference<>(null);
+            cancelPendingResumeFor(a);
+            boolean stackEmpty;
+            synchronized (FOCUS_LOCK) {
+                stackEmpty = FOCUS_STACK.onPaused(a, ACTIVITY_ALIVE);
             }
-            if (foregroundRef.get() == a) foregroundRef = new WeakReference<>(null);
-            ExternalDisplayController.getInstance().onAppForegroundChanged(a, false);
+            if (stackEmpty) {
+                ExternalDisplayController.getInstance().onAppForegroundChanged(a, false);
+            }
             return;
         }
+        final Runnable[] taskHolder = new Runnable[1];
         Runnable task = () -> {
-            Activity cur = foregroundRef.get();
-            if (resumed) {
-                if (pendingResumeAct.get() == a) {
-                    pendingResumeTask = null;
-                    pendingResumeAct = new WeakReference<>(null);
+            for (int i = PENDING_RESUMES.size() - 1; i >= 0; i--) {
+                PendingResume pr = PENDING_RESUMES.get(i);
+                if (pr.task == taskHolder[0] || pr.ref.get() == null) {
+                    PENDING_RESUMES.remove(i);
                 }
-                if (a == null || a.isFinishing() || a.isDestroyed()) return;
-                foregroundRef = new WeakReference<>(a);
+            }
+            if (resumed) {
+                if (!ACTIVITY_ALIVE.test(a)) return;
+                synchronized (FOCUS_LOCK) {
+                    FOCUS_STACK.onResumed(a, ACTIVITY_ALIVE);
+                }
                 boolean projecting = ExternalDisplayController.isProjecting();
                 WaylandWindowRegistry.WindowEntry resumedEntry = null;
                 boolean launchedPending = false;
@@ -108,14 +187,19 @@ public final class WaylandTaskController {
                 }
                 ExternalDisplayController.getInstance().onAppForegroundChanged(a, true);
             } else {
-                if (cur == a) foregroundRef = new WeakReference<>(null);
-                ExternalDisplayController.getInstance().onAppForegroundChanged(a, false);
+                boolean stackEmpty;
+                synchronized (FOCUS_LOCK) {
+                    stackEmpty = FOCUS_STACK.onPaused(a, ACTIVITY_ALIVE);
+                }
+                if (stackEmpty) {
+                    ExternalDisplayController.getInstance().onAppForegroundChanged(a, false);
+                }
             }
         };
+        taskHolder[0] = task;
         if (resumed && Looper.myLooper() == Looper.getMainLooper()) {
-            if (pendingResumeTask != null) WaylandServer.MAIN.removeCallbacks(pendingResumeTask);
-            pendingResumeTask = task;
-            pendingResumeAct = new WeakReference<>(a);
+            cancelPendingResumeFor(a);
+            PENDING_RESUMES.add(new PendingResume(a, task));
         }
         WaylandServer.MAIN.post(task);
     }
@@ -446,7 +530,22 @@ public final class WaylandTaskController {
         WaylandClipboardBridge.syncClipboardFromAndroid(fg);
         Intent intent = buildWindowIntent(ctx, e.winId);
         try {
-            fg.startActivity(intent);
+            int displayId = activityDisplayId(fg);
+            if (displayId != Display.DEFAULT_DISPLAY && displayId != Display.INVALID_DISPLAY) {
+                Bundle opts = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle();
+                try {
+                    fg.startActivity(intent, opts);
+                } catch (SecurityException | IllegalArgumentException ex) {
+                    Log.w(WaylandServer.TAG, "setLaunchDisplayId(" + displayId + ") rejected id="
+                        + e.winId + "; falling back: " + ex);
+                    AppLogStore.append(WaylandWindowRegistry.effectiveInstanceId(e), AppLogStore.CAT_EVENT, "wayland",
+                        "Window #" + e.winId + " setLaunchDisplayId(" + displayId + ") rejected ("
+                            + ex.getClass().getSimpleName() + "); retried default display");
+                    fg.startActivity(intent);
+                }
+            } else {
+                fg.startActivity(intent);
+            }
             Log.i(WaylandServer.TAG, "Opened window id=" + e.winId + " title=" + e.title);
             Runnable wd = () -> {
                 WaylandWindowRegistry.WindowEntry cur = WaylandWindowRegistry.WINDOWS.get(e.winId);
@@ -629,9 +728,9 @@ public final class WaylandTaskController {
             if (ExternalDisplayController.isProjecting()) {
                 if (handoffWinId > 0) finishHandoff();
                 ExternalDisplayController.getInstance().onWindowOpenedWhileProjecting(
-                    e, pl != null, foregroundRef.get());
+                    e, pl != null, foregroundActivity());
             } else if (ctx != null) {
-                Activity fg = foregroundRef.get();
+                Activity fg = foregroundActivity();
                 if (fg != null && !fg.isFinishing()) {
                     launchWindow(fg, e);
                     if (!e.pendingBal && handoffWinId > 0) finishHandoff();
@@ -678,7 +777,7 @@ public final class WaylandTaskController {
                 } else {
                     boolean fgOrLaunching = (e.activity == null && !e.pendingBal)
                         || (e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed()
-                            && (e.activity == foregroundRef.get() || !e.activity.hasBeenResumed()));
+                            && (isActivityInForeground(e.activity) || !e.activity.hasBeenResumed()));
                     if (fgOrLaunching && WindowTaskMatcher.shouldHoldSplashHandoff(
                             e.parentWinId, e.closeRequested, e.userInteracted, ageMs, hasNewer)) {
                         beginHandoff(winId, e.title, e.activity, e.launchMeta);
@@ -699,7 +798,7 @@ public final class WaylandTaskController {
         WaylandServer.MAIN.post(() -> {
             WaylandWindowRegistry.WindowEntry e = WaylandWindowRegistry.WINDOWS.get(winId);
             if (e == null) return;
-            if (bringToFront(foregroundRef.get(), e)) {
+            if (bringToFront(foregroundActivity(), e)) {
                 WaylandWindowRegistry.notifyWindowActivated(winId, e.appKey, e.appId, e.instanceId);
             }
         });
@@ -723,7 +822,7 @@ public final class WaylandTaskController {
                     ExternalDisplayController.getInstance().onWindowHierarchyOrModalChanged(winId, true);
                 }
             } else if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE && isLiftEligible(e)) {
-                Activity fg = foregroundRef.get();
+                Activity fg = foregroundActivity();
                 if (fg instanceof WaylandActivity && !fg.isFinishing() && !fg.isDestroyed()
                         && !fg.isInMultiWindowMode() && e.activity != fg) {
                     for (int i = 0; i < windows.size(); i++) {
@@ -748,7 +847,7 @@ public final class WaylandTaskController {
             ExternalDisplayController.getInstance().onWindowHierarchyOrModalChanged(winId, false);
             return;
         }
-        Activity fg = foregroundRef.get();
+        Activity fg = foregroundActivity();
         if (!(fg instanceof WaylandActivity) || fg.isFinishing() || fg.isDestroyed()
                 || fg.isInMultiWindowMode() || e.activity == fg) {
             return;

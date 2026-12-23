@@ -18,8 +18,7 @@ final class HardwareKeyboardObserver {
     interface Host {
         Activity getHostActivity();
         boolean isHostAlive();
-        boolean isExternalDisplayHost();
-        String getExternalHwKbdMode();
+        String getHwKbdMode();
         void onHardwareKeyboardChanged();
     }
 
@@ -140,7 +139,7 @@ final class HardwareKeyboardObserver {
 
     boolean isEditorBindingSuppressed(boolean hwKbd, boolean manualOverride) {
         return ImePolicyLogic.shouldSuppressAndroidImeBinding(
-            host.isExternalDisplayHost(), hwKbd, host.getExternalHwKbdMode(), manualOverride);
+            hwKbd, host.getHwKbdMode(), manualOverride);
     }
 
     boolean consumeNewlyConnected(boolean hwKbd) {

@@ -93,8 +93,10 @@ public final class TouchpadControllerActivity extends Activity
     }
 
     private LinearLayout root;
+    private LinearLayout contentRow;
     private TouchpadTopBarView topBar;
     private TouchpadModifierBarView modBar;
+    private FrameLayout trackpadFrame;
     private TrackpadView trackpadView;
     private LinearLayout emptyOverlay;
     private TouchpadDockView dockView;
@@ -112,7 +114,8 @@ public final class TouchpadControllerActivity extends Activity
     private final SparseArray<PendingStartLaunch> pendingStartLaunches = new SparseArray<>();
     private int activeWinId = 0;
     private String activeTitle = "";
-    private boolean resumed = false, isLandscape = false, imeVisible = false, imeBtnActive = false;
+    private boolean resumed = false, isLandscape = false, wideLandscape = false, modBarRight = false;
+    private boolean imeVisible = false, imeBtnActive = false;
     private boolean oledDimmed = false, attachedToController = false;
     private String lastObservedHwKbdMode = ExternalDisplayLogic.DEFAULT_HW_KBD_MODE;
     private Object backCb;
@@ -195,7 +198,10 @@ public final class TouchpadControllerActivity extends Activity
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         DimWakeContainer.configureOledWindow(getWindow(), COLOR_BG_OLED);
 
-        isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        Configuration initCfg = getResources().getConfiguration();
+        isLandscape = initCfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        wideLandscape = ExternalDisplayLogic.isWideLandscapeLayout(initCfg.screenWidthDp, isLandscape);
+        modBarRight = PrefsStore.isExtModBarRight(this);
         oledDimmed = PrefsStore.isExtOledDimEnabled(this);
         String initDockPos = PrefsStore.getExtDockPos(this);
         lastObservedHwKbdMode = PrefsStore.getExtHwKbdMode(this);
@@ -409,8 +415,7 @@ public final class TouchpadControllerActivity extends Activity
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         dismissDockMenu();
-        isLandscape = newConfig != null && newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
-        syncChromeDensity();
+        syncLayoutForConfig(newConfig);
         trackpadAdapter.syncSettings(this);
         syncTabletPill();
         if (dockView != null) dockView.updateVisibility();
@@ -532,11 +537,16 @@ public final class TouchpadControllerActivity extends Activity
         root.addView(DimWakeContainer.makeDivider(this, COLOR_HAIRLINE));
 
         modBar = new TouchpadModifierBarView(this, this, railLogic,
-            t -> stylusController != null && stylusController.isStylusNear(t));
-        root.addView(modBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        syncChromeDensity();
+            t -> stylusController != null && stylusController.isStylusNear(t),
+            this::toggleModBarSide);
 
-        FrameLayout trackpadFrame = new FrameLayout(this);
+        contentRow = new LinearLayout(this);
+        contentRow.setOrientation(LinearLayout.VERTICAL);
+        contentRow.setBackgroundColor(COLOR_BG_OLED);
+        contentRow.setMotionEventSplittingEnabled(true);
+        contentRow.setFocusable(false);
+
+        trackpadFrame = new FrameLayout(this);
         trackpadFrame.setBackgroundColor(COLOR_BG_OLED);
         trackpadFrame.setMotionEventSplittingEnabled(true);
         trackpadFrame.setFocusable(false);
@@ -562,6 +572,7 @@ public final class TouchpadControllerActivity extends Activity
             @Override public boolean isStartMenuOpen() { return TouchpadControllerActivity.this.isStartMenuOpen(); }
             @Override public boolean shouldHideDockForTablet() { return stylusController != null && stylusController.shouldHideDock(); }
             @Override public boolean isLandscape() { return isLandscape; }
+            @Override public boolean isWideLandscape() { return wideLandscape; }
             @Override public boolean isImeVisible() { return imeVisible; }
             @Override public void onLauncherTileClicked() { dismissDockMenu(); if (startMenu != null) startMenu.toggle(); }
             @Override public void onWindowTileClicked(int winId) { ExternalDisplayController.getInstance().switchToWindow(winId); }
@@ -605,7 +616,8 @@ public final class TouchpadControllerActivity extends Activity
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         dockView.applyPosition(initDockPos, false, false, activeWinId);
-        root.addView(trackpadFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(contentRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        syncLayoutForConfig(getResources().getConfiguration());
     }
 
     /* ======================== INPUT, CHROME & LAUNCHER ======================== */
@@ -659,7 +671,49 @@ public final class TouchpadControllerActivity extends Activity
     }
 
     private void syncModifierBarVisuals() { if (modBar != null) modBar.syncVisuals(mouseController != null && mouseController.isGuestPointerLocked()); }
-    private void syncChromeDensity() { if (topBar != null) topBar.syncDensity(isLandscape); if (modBar != null) modBar.syncDensity(isLandscape); }
+
+    private void syncLayoutForConfig(Configuration cfg) {
+        Configuration c = cfg != null ? cfg : getResources().getConfiguration();
+        isLandscape = c != null && c.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        int wDp = c != null ? c.screenWidthDp : 0;
+        wideLandscape = ExternalDisplayLogic.isWideLandscapeLayout(wDp, isLandscape);
+        if (topBar != null) topBar.syncDensity(isLandscape);
+        if (contentRow == null || modBar == null || trackpadFrame == null) return;
+
+        contentRow.setOrientation(wideLandscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        boolean wantModFirst = !wideLandscape || !modBarRight;
+        View first = wantModFirst ? modBar : trackpadFrame;
+        View second = wantModFirst ? trackpadFrame : modBar;
+        if (contentRow.getChildCount() != 2 || contentRow.getChildAt(0) != first || contentRow.getChildAt(1) != second) {
+            contentRow.removeAllViews();
+            contentRow.addView(first);
+            contentRow.addView(second);
+        }
+
+        LinearLayout.LayoutParams modLp = wideLandscape
+            ? new LinearLayout.LayoutParams(dp(TouchpadModifierBarView.VERTICAL_RAIL_WIDTH_DP), ViewGroup.LayoutParams.MATCH_PARENT)
+            : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        modBar.setLayoutParams(modLp);
+
+        LinearLayout.LayoutParams padLp = wideLandscape
+            ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        trackpadFrame.setLayoutParams(padLp);
+
+        modBar.setLayoutMode(wideLandscape, modBarRight, isLandscape);
+    }
+
+    private void toggleModBarSide() {
+        modBarRight = !modBarRight;
+        PrefsStore.setExtModBarRight(this, modBarRight);
+        dismissDockMenu();
+        syncLayoutForConfig(getResources().getConfiguration());
+        if (modBar != null) modBar.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        if (stylusController != null) {
+            stylusController.recomputeActiveRect();
+            if (trackpadView != null) trackpadView.invalidate();
+        }
+    }
     private void syncKbdButton() { if (topBar != null) topBar.syncKbdButton(imeBtnActive, activeWinId); }
     private void refreshWindowDock() { if (dockView != null) dockView.refreshWindows(activeWinId); }
     private boolean isStartMenuOpen() { return startMenu != null && startMenu.isShowing(); }
@@ -791,8 +845,7 @@ public final class TouchpadControllerActivity extends Activity
     }
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
     @Override public void onImeButtonStateChanged(boolean s, boolean active, boolean en, boolean ad) { imeBtnActive = active; syncKbdButton(); }
-    @Override public boolean isExternalDisplayHost() { return true; }
-    @Override public String getExternalHwKbdMode() { return PrefsStore.getExtHwKbdMode(this); }
+    @Override public String getHwKbdMode() { return PrefsStore.getExtHwKbdMode(this); }
 
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }

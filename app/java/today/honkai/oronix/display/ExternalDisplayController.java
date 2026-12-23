@@ -3,6 +3,8 @@ package today.honkai.oronix.display;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
@@ -123,6 +125,39 @@ public final class ExternalDisplayController implements WaylandWindowHost {
         }
     }
 
+    boolean shouldAutoYieldToNativeDesktop(Activity fg) {
+        Context appCtx = monitor.ensureContext(fg);
+        if (appCtx == null) return false;
+        String mode = PrefsStore.getExtDisplayMode(appCtx);
+        boolean uiModeDesk = isUiModeDesk(appCtx) || (fg != null && isUiModeDesk(fg));
+        boolean hasPcFeature = hasPcSystemFeature(appCtx);
+        boolean fgOnExt = fg != null
+            && WaylandTaskController.activityDisplayId(fg) != Display.DEFAULT_DISPLAY;
+        boolean fgMultiWin = fg != null && fg.isInMultiWindowMode();
+        return ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            mode, uiModeDesk, hasPcFeature, fgOnExt, fgMultiWin);
+    }
+
+    private static boolean isUiModeDesk(Context ctx) {
+        try {
+            Configuration cfg = ctx != null && ctx.getResources() != null
+                ? ctx.getResources().getConfiguration() : null;
+            return cfg != null
+                && (cfg.uiMode & Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_DESK;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean hasPcSystemFeature(Context ctx) {
+        try {
+            PackageManager pm = ctx != null ? ctx.getPackageManager() : null;
+            return pm != null && pm.hasSystemFeature(PackageManager.FEATURE_PC);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void handleDisplayAdded(ExternalDisplayLogic.DisplaySpec added) {
         if (added != null) {
             notifyDisplayConnected(added);
@@ -131,6 +166,11 @@ public final class ExternalDisplayController implements WaylandWindowHost {
             if (appCtx != null && PrefsStore.isExtAutoProjectEnabled(appCtx)
                     && (state == State.IDLE || state == State.PENDING_AUTO)) {
                 Activity fg = WaylandTaskController.foregroundActivity();
+                if (shouldAutoYieldToNativeDesktop(fg)) {
+                    state = State.IDLE;
+                    Log.i(WaylandServer.TAG, "Auto-project yielded to native desktop mode");
+                    return;
+                }
                 if (fg != null && !fg.isFinishing() && !fg.isDestroyed()) {
                     int initWin = (fg instanceof WaylandActivity && ((WaylandActivity) fg).winId > 0)
                         ? ((WaylandActivity) fg).winId : 0;
@@ -174,6 +214,10 @@ public final class ExternalDisplayController implements WaylandWindowHost {
         state = State.IDLE;
         Context appCtx = monitor.ensureContext(act);
         if (appCtx == null || !PrefsStore.isExtAutoProjectEnabled(appCtx)) return;
+        if (shouldAutoYieldToNativeDesktop(act)) {
+            Log.i(WaylandServer.TAG, "Pending auto-project yielded to native desktop mode");
+            return;
+        }
         monitor.refreshAvailableDisplays();
         ExternalDisplayLogic.DisplaySpec best = monitor.getPrimaryAvailableDisplay();
         if (best != null) {

@@ -119,15 +119,15 @@ public final class ImePolicyLogic {
     }
 
     /**
-     * Suppresses Android InputConnection binding while projecting to an external display with an
-     * active physical keyboard in {@code direct} mode (unless manually overridden via kbdBtn).
-     * Single-screen hosts ({@code !externalDisplayHost}) always return false.
+     * Suppresses Android InputConnection binding when a physical keyboard is active in
+     * {@code direct} mode (unless manually overridden via kbdBtn). Applies to both external
+     * display projection hosts and single-screen/desktop/XR hosts configured for direct mode.
      */
-    static boolean shouldSuppressAndroidImeBinding(boolean externalDisplayHost, boolean hwKeyboardActive,
-                                                   String extHwKbdMode, boolean manualImeOverride) {
-        return externalDisplayHost && hwKeyboardActive && !manualImeOverride
+    static boolean shouldSuppressAndroidImeBinding(boolean hwKeyboardActive,
+                                                   String hwKbdMode, boolean manualImeOverride) {
+        return hwKeyboardActive && !manualImeOverride
             && !ExternalDisplayLogic.HW_KBD_ANDROID_IME.equals(
-                ExternalDisplayLogic.normalizeHwKbdMode(extHwKbdMode));
+                ExternalDisplayLogic.normalizeHwKbdMode(hwKbdMode));
     }
 
     /**

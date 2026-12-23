@@ -218,6 +218,21 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
         form.addView(GuideBanners.externalDisplayStatusCard(act, p), 6);
 
+        /* External Display Mode (Auto / Presentation / Native Desktop) */
+        List<FormBuilder.RadioOption> extModeOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(PrefsStore.EXT_MODE_AUTO,
+                I18n.t(S.setsec_ext_mode_auto_title), I18n.t(S.setsec_ext_mode_auto_sub)),
+            FormBuilder.RadioOption.of(PrefsStore.EXT_MODE_PRESENTATION,
+                I18n.t(S.setsec_ext_mode_pres_title), I18n.t(S.setsec_ext_mode_pres_sub)),
+            FormBuilder.RadioOption.of(PrefsStore.EXT_MODE_NATIVE_DESKTOP,
+                I18n.t(S.setsec_ext_mode_native_title), I18n.t(S.setsec_ext_mode_native_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_ext_sec_mode), extModeOpts, PrefsStore.getExtDisplayMode(act), key -> {
+            PrefsStore.setExtDisplayMode(act, key);
+            ExternalDisplayController.getInstance().notifySettingsChanged();
+            host.render();
+        });
+
         /* Behavior */
         String curDockPos = PrefsStore.getExtDockPos(act);
         String[] dockLabels = {

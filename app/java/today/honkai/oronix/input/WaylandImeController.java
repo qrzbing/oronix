@@ -51,8 +51,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         this.hwKbdObserver = new HardwareKeyboardObserver(new HardwareKeyboardObserver.Host() {
             @Override public Activity getHostActivity() { return host.getHostActivity(); }
             @Override public boolean isHostAlive() { return WaylandImeController.this.isHostAlive(); }
-            @Override public boolean isExternalDisplayHost() { return host.isExternalDisplayHost(); }
-            @Override public String getExternalHwKbdMode() { return host.getExternalHwKbdMode(); }
+            @Override public String getHwKbdMode() { return host.getHwKbdMode(); }
             @Override public void onHardwareKeyboardChanged() { syncHardwareKeyboardPolicy(hostConfig()); }
         });
     }

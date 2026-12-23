@@ -336,8 +336,37 @@ final class WaylandPointerController {
         if (stylus.isStylusGenericMotion(ev)) {
             return stylus.dispatchStylusGenericMotion(popupId, ev, false);
         }
-        if (!CapturedMouseController.isPhysicalMouseEvent(ev)) return false;
-        return mouse.handlePhoneMouseGenericMotion(popupId, ev, tpGesture);
+        if (CapturedMouseController.isPhysicalMouseEvent(ev)) {
+            return mouse.handlePhoneMouseGenericMotion(popupId, ev, tpGesture);
+        }
+        return handleFallbackPointerGenericMotion(popupId, ev);
+    }
+
+    /** Forwards hover/scroll from XR controller rays or remote pointers that omit SOURCE_MOUSE. */
+    private boolean handleFallbackPointerGenericMotion(int popupId, MotionEvent ev) {
+        int t = (int) ev.getEventTime();
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_HOVER_ENTER:
+            case MotionEvent.ACTION_HOVER_MOVE: {
+                float x = ev.getX(), y = ev.getY();
+                if (!Float.isFinite(x) || !Float.isFinite(y)) return false;
+                suppressSoftCursorAndTrackpad(ev.getEventTime());
+                WaylandServer.pointer(act.winId, popupId, 0, t, x, y, 0);
+                return true;
+            }
+            case MotionEvent.ACTION_HOVER_EXIT:
+                if (popupId == 0 && mouse.isPointerLockedOrCaptured()) return true;
+                WaylandServer.pointer(act.winId, popupId, 4, t, 0f, 0f, 0);
+                return true;
+            case MotionEvent.ACTION_SCROLL:
+                suppressSoftCursorAndTrackpad(ev.getEventTime());
+                WaylandServer.pointer(act.winId, popupId, 3, t,
+                    -ev.getAxisValue(MotionEvent.AXIS_VSCROLL) * 15f,
+                    ev.getAxisValue(MotionEvent.AXIS_HSCROLL) * 15f, 0);
+                return true;
+            default:
+                return false;
+        }
     }
 
     /* ======================== TOUCH & TRACKPAD ROUTING ======================== */

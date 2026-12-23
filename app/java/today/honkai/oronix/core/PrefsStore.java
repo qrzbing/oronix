@@ -66,9 +66,14 @@ public final class PrefsStore {
     public static final String EXT_RES_NATIVE_2X = ExternalDisplayLogic.MODE_NATIVE_2X;
     public static final String EXT_RES_1080P_FIT = ExternalDisplayLogic.MODE_1080P_FIT;
     public static final String EXT_RES_720P_FIT = ExternalDisplayLogic.MODE_720P_FIT;
+    public static final String EXT_MODE_AUTO = ExternalDisplayLogic.EXT_MODE_AUTO;
+    public static final String EXT_MODE_PRESENTATION = ExternalDisplayLogic.EXT_MODE_PRESENTATION;
+    public static final String EXT_MODE_NATIVE_DESKTOP = ExternalDisplayLogic.EXT_MODE_NATIVE_DESKTOP;
+    static final String KEY_EXT_DISPLAY_MODE = "ext_display_mode";
     static final String KEY_EXT_AUTO_PROJECT = "ext_display_auto_project";
     static final String KEY_EXT_RESOLUTION = "ext_display_resolution";
     static final String KEY_EXT_OLED_DIM = "ext_display_oled_dim";
+    static final String KEY_EXT_MOD_BAR_RIGHT = "ext_display_mod_bar_right";
     static final String EXT_DOCK_BOTTOM = ExternalDisplayLogic.DOCK_POS_BOTTOM;
     static final String EXT_DOCK_TOP = ExternalDisplayLogic.DOCK_POS_TOP;
     static final String EXT_DOCK_LEFT = ExternalDisplayLogic.DOCK_POS_LEFT;
@@ -77,6 +82,7 @@ public final class PrefsStore {
     public static final String EXT_HW_KBD_DIRECT = ExternalDisplayLogic.HW_KBD_DIRECT;
     public static final String EXT_HW_KBD_ANDROID_IME = ExternalDisplayLogic.HW_KBD_ANDROID_IME;
     static final String KEY_EXT_HW_KBD_MODE = "ext_display_hw_kbd_mode";
+    static final String KEY_LOCAL_HW_KBD_MODE = "wayland_local_hw_kbd_mode";
     public static final String EXT_FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
     public static final String EXT_FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
     static final String KEY_EXT_FILE_DIALOG = "ext_display_file_dialog";
@@ -470,6 +476,12 @@ public final class PrefsStore {
             : I18n.t(S.distro_hud_pos_top_end);
     }
 
+    public static String getExtDisplayMode(Context ctx) {
+        return ExternalDisplayLogic.normalizeExtDisplayMode(prefs(ctx).getString(KEY_EXT_DISPLAY_MODE, EXT_MODE_AUTO));
+    }
+    public static void setExtDisplayMode(Context ctx, String mode) {
+        prefs(ctx).edit().putString(KEY_EXT_DISPLAY_MODE, ExternalDisplayLogic.normalizeExtDisplayMode(mode)).apply();
+    }
     public static boolean isExtAutoProjectEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_EXT_AUTO_PROJECT, false); }
     public static void setExtAutoProjectEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_EXT_AUTO_PROJECT, v).apply(); }
     public static String normalizeExtResolution(String raw) { return ExternalDisplayLogic.normalizeResMode(raw); }
@@ -477,12 +489,20 @@ public final class PrefsStore {
     public static void setExtResolution(Context ctx, String mode) { prefs(ctx).edit().putString(KEY_EXT_RESOLUTION, normalizeExtResolution(mode)).apply(); }
     public static boolean isExtOledDimEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_EXT_OLED_DIM, false); }
     public static void setExtOledDimEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_EXT_OLED_DIM, v).apply(); }
+    public static boolean isExtModBarRight(Context ctx) { return prefs(ctx).getBoolean(KEY_EXT_MOD_BAR_RIGHT, false); }
+    public static void setExtModBarRight(Context ctx, boolean right) { prefs(ctx).edit().putBoolean(KEY_EXT_MOD_BAR_RIGHT, right).apply(); }
     static String normalizeExtDockPos(String raw) { return ExternalDisplayLogic.normalizeDockPos(raw); }
     public static String getExtDockPos(Context ctx) { return normalizeExtDockPos(prefs(ctx).getString(KEY_EXT_DOCK_POS, EXT_DOCK_BOTTOM)); }
     public static void setExtDockPos(Context ctx, String pos) { prefs(ctx).edit().putString(KEY_EXT_DOCK_POS, normalizeExtDockPos(pos)).apply(); }
     static String normalizeExtHwKbdMode(String raw) { return ExternalDisplayLogic.normalizeHwKbdMode(raw); }
     public static String getExtHwKbdMode(Context ctx) { return normalizeExtHwKbdMode(prefs(ctx).getString(KEY_EXT_HW_KBD_MODE, EXT_HW_KBD_DIRECT)); }
     public static void setExtHwKbdMode(Context ctx, String mode) { prefs(ctx).edit().putString(KEY_EXT_HW_KBD_MODE, normalizeExtHwKbdMode(mode)).apply(); }
+    public static String getLocalHwKbdMode(Context ctx) {
+        return normalizeExtHwKbdMode(prefs(ctx).getString(KEY_LOCAL_HW_KBD_MODE, EXT_HW_KBD_ANDROID_IME));
+    }
+    public static void setLocalHwKbdMode(Context ctx, String mode) {
+        prefs(ctx).edit().putString(KEY_LOCAL_HW_KBD_MODE, normalizeExtHwKbdMode(mode)).apply();
+    }
     public static String getExtFileDialogMode(Context ctx) {
         return ExternalDisplayLogic.normalizeFileDialogMode(prefs(ctx).getString(KEY_EXT_FILE_DIALOG, EXT_FILE_DIALOG_LINUX));
     }

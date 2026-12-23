@@ -37,6 +37,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -53,8 +54,15 @@
         <activity
             android:name=".platform.TerminalActivity"
             android:exported="false"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|uiMode" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|uiMode">
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="760dp"
+                android:minWidth="360dp"
+                android:minHeight="280dp" />
+        </activity>
 
         <activity
             android:name=".ui.LogActivity"
@@ -128,7 +136,13 @@
             android:resizeableActivity="true"
             android:theme="@style/Theme.Oronix.Wayland"
             android:windowSoftInputMode="adjustResize|stateHidden"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode">
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="760dp"
+                android:minWidth="360dp"
+                android:minHeight="280dp" />
+        </activity>
 
         <activity
             android:name=".display.TouchpadControllerActivity"

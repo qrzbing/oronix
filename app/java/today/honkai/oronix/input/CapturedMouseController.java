@@ -2,11 +2,15 @@ package today.honkai.oronix.input;
 
 import android.os.Build;
 import android.os.SystemClock;
+import android.util.Log;
 import android.util.SparseArray;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.Toast;
+import today.honkai.oronix.I18n;
+import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.portal.PortalBridge;
@@ -234,8 +238,24 @@ public final class CapturedMouseController {
         boolean want = guestPointerLocked && allowed
             && host.isResumed() && host.hasWindowFocus() && host.isHostAlive();
         if (want) {
-            if (!cv.hasFocus()) cv.requestFocus();
-            if (!cv.hasPointerCapture()) cv.requestPointerCapture();
+            if (pointerCaptureActive || cv.hasPointerCapture()) {
+                pointerCaptureActive = true;
+                captureRequestPending = false;
+                captureUnavailable = false;
+                cv.removeCallbacks(captureTimeoutTask);
+            } else if (captureUnavailable) {
+                captureRequestPending = false;
+                cv.removeCallbacks(captureTimeoutTask);
+                int winId = host.getActiveWinId();
+                guestPointerLocked = false;
+                if (winId > 0) WaylandServer.unlockPointer(winId);
+            } else if (!captureRequestPending) {
+                if (!cv.hasFocus()) cv.requestFocus();
+                captureRequestPending = true;
+                cv.removeCallbacks(captureTimeoutTask);
+                cv.postDelayed(captureTimeoutTask, CAPTURE_TIMEOUT_MS);
+                cv.requestPointerCapture();
+            }
         } else {
             releasePointerCaptureLocally();
         }
@@ -245,10 +265,13 @@ public final class CapturedMouseController {
     void handlePhonePointerCaptureChange(boolean hasCapture, boolean allowed) {
         boolean wasActive = pointerCaptureActive;
         pointerCaptureActive = hasCapture;
+        captureRequestPending = false;
         capturedTpValid = false;
         capturedTpDeviceId = -1;
         View cv = host.getCaptureView();
+        if (cv != null) cv.removeCallbacks(captureTimeoutTask);
         if (hasCapture) {
+            captureUnavailable = false;
             if (!guestPointerLocked || !allowed || !host.isResumed()
                     || !host.hasWindowFocus() || !host.isHostAlive()) {
                 if (cv != null && cv.hasPointerCapture()) cv.releasePointerCapture();
@@ -455,6 +478,21 @@ public final class CapturedMouseController {
         if (captureRequestPending && !pointerCaptureActive) {
             captureRequestPending = false;
             captureUnavailable = true;
+            if (!externalMode) {
+                View cv = host.getCaptureView();
+                if (cv != null && cv.hasPointerCapture()) cv.releasePointerCapture();
+                int winId = host.getActiveWinId();
+                if (guestPointerLocked) {
+                    guestPointerLocked = false;
+                    if (winId > 0) WaylandServer.unlockPointer(winId);
+                }
+                Log.w(WaylandServer.TAG, "Phone pointer capture timed out (" + CAPTURE_TIMEOUT_MS
+                    + "ms); degraded to absolute pointer");
+                if (cv != null && host.isHostAlive()) {
+                    Toast.makeText(cv.getContext(), I18n.t(S.wayland_pointer_capture_unavailable),
+                        Toast.LENGTH_SHORT).show();
+                }
+            }
             host.onCaptureUiStateChanged();
         }
     }

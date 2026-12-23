@@ -408,10 +408,27 @@ public final class ExternalDisplayLogicTest {
             check(ExternalDisplayLogic.shouldShowDock(3, pos, true, false), "landscape no-ime " + pos);
         }
 
-        /* shouldShowDock: landscape + IME -> hidden on ALL 4 edges */
+        /* shouldShowDock: landscape + IME -> hidden on ALL 4 edges in narrow mode */
         for (String pos : ExternalDisplayLogic.DOCK_POSITIONS) {
             check(!ExternalDisplayLogic.shouldShowDock(2, pos, true, true), "landscape + ime hides " + pos);
+            check(!ExternalDisplayLogic.shouldShowDock(2, pos, true, false, true), "narrow landscape + ime hides " + pos);
         }
+
+        /* shouldShowDock: wide landscape + IME -> preserves left/right vertical dock, hides top/bottom */
+        check(ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_LEFT, true, true, true),
+            "wide landscape + ime keeps left dock");
+        check(ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_RIGHT, true, true, true),
+            "wide landscape + ime keeps right dock");
+        check(!ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_BOTTOM, true, true, true),
+            "wide landscape + ime hides bottom dock");
+        check(!ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_TOP, true, true, true),
+            "wide landscape + ime hides top dock");
+
+        /* isWideLandscapeLayout */
+        check(!ExternalDisplayLogic.isWideLandscapeLayout(640, false), "portrait 640dp not wide landscape");
+        check(!ExternalDisplayLogic.isWideLandscapeLayout(639, true), "landscape 639dp not wide landscape");
+        check(ExternalDisplayLogic.isWideLandscapeLayout(640, true), "landscape 640dp is wide landscape");
+        check(ExternalDisplayLogic.isWideLandscapeLayout(900, true), "landscape 900dp is wide landscape");
 
         /* shouldShowDock: portrait + IME -> hides ONLY bottom (and invalid/null), keeps top/left/right */
         check(!ExternalDisplayLogic.shouldShowDock(2, ExternalDisplayLogic.DOCK_POS_BOTTOM, false, true),
@@ -710,6 +727,47 @@ public final class ExternalDisplayLogicTest {
             "Unrelated X11 window sharing xwayland PID is never hijacked by parentless X11 modal");
     }
 
+    private static void testDesktopModeAutoYield() {
+        checkEq(ExternalDisplayLogic.normalizeExtDisplayMode(null), ExternalDisplayLogic.EXT_MODE_AUTO,
+            "null extMode -> auto");
+        checkEq(ExternalDisplayLogic.normalizeExtDisplayMode("  PRESENTATION "), ExternalDisplayLogic.EXT_MODE_PRESENTATION,
+            "trim/lower presentation");
+        checkEq(ExternalDisplayLogic.normalizeExtDisplayMode("NATIVE_DESKTOP"), ExternalDisplayLogic.EXT_MODE_NATIVE_DESKTOP,
+            "trim/lower native_desktop");
+        checkEq(ExternalDisplayLogic.normalizeExtDisplayMode("bogus"), ExternalDisplayLogic.EXT_MODE_AUTO,
+            "unknown extMode -> auto");
+
+        /* AUTO mode yields iff any standard desktop/multi-window signal is true */
+        check(!ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            ExternalDisplayLogic.EXT_MODE_AUTO, false, false, false, false),
+            "auto + plain phone -> do not yield");
+        check(ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            ExternalDisplayLogic.EXT_MODE_AUTO, true, false, false, false),
+            "auto + UI_MODE_TYPE_DESK -> yield");
+        check(ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            ExternalDisplayLogic.EXT_MODE_AUTO, false, true, false, false),
+            "auto + FEATURE_PC -> yield");
+        check(ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            ExternalDisplayLogic.EXT_MODE_AUTO, false, false, true, false),
+            "auto + fg on external display -> yield");
+        check(ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            ExternalDisplayLogic.EXT_MODE_AUTO, false, false, false, true),
+            "auto + fg in freeform/multi-window -> yield");
+        check(ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            null, true, false, false, false),
+            "null mode normalizes to auto and yields on DESK");
+
+        /* PRESENTATION mode never auto-yields */
+        check(!ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            ExternalDisplayLogic.EXT_MODE_PRESENTATION, true, true, true, true),
+            "presentation force mode never yields");
+
+        /* NATIVE_DESKTOP mode always yields */
+        check(ExternalDisplayLogic.shouldAutoYieldToNativeDesktop(
+            ExternalDisplayLogic.EXT_MODE_NATIVE_DESKTOP, false, false, false, false),
+            "native_desktop mode always yields");
+    }
+
     public static void main(String[] args) {
         testViewportPolicy();
         testDisplaySelection();
@@ -723,6 +781,7 @@ public final class ExternalDisplayLogicTest {
         testDockActions();
         testLauncherInstanceSelection();
         testHwKbdAndFileDialogModes();
+        testDesktopModeAutoYield();
         System.out.println("ExternalDisplayLogicTest: " + passed + " checks passed");
     }
 }

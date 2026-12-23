@@ -91,37 +91,33 @@ public final class ImePolicyLogicTest {
         check(ImePolicyLogic.isHardwareKeyboardActive(true, true, true), "hwKbd: both active -> true");
 
         String[] hwModes = { null, "", "   ", "direct", "  DIRECT ", "unknown", "android_ime", "  ANDROID_IME " };
-        for (boolean hw : new boolean[]{ false, true }) {
-            for (boolean ov : new boolean[]{ false, true }) {
-                for (String mode : hwModes) {
-                    check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(false, hw, mode, ov),
-                        "suppressBind: single-screen always false");
-                    check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, false, mode, ov),
-                        "suppressBind: external touchpad-only always false");
-                }
+        for (boolean ov : new boolean[]{ false, true }) {
+            for (String mode : hwModes) {
+                check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(false, mode, ov),
+                    "suppressBind: touch-only (no physical keyboard) always false");
             }
         }
-        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, ExternalDisplayLogic.HW_KBD_DIRECT, false),
-            "suppressBind: external + hwKbd + direct -> true");
-        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, "  DIRECT ", false),
-            "suppressBind: external + hwKbd + padded DIRECT -> true");
-        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, null, false),
+        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, ExternalDisplayLogic.HW_KBD_DIRECT, false),
+            "suppressBind: hwKbd + direct -> true (single-screen, desktop, XR, and external)");
+        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, "  DIRECT ", false),
+            "suppressBind: hwKbd + padded DIRECT -> true");
+        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, null, false),
             "suppressBind: null normalizes to direct -> true");
-        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, "", false),
+        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, "", false),
             "suppressBind: empty normalizes to direct -> true");
-        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, "   ", false),
+        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, "   ", false),
             "suppressBind: blank normalizes to direct -> true");
-        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, "unknown", false),
+        check(ImePolicyLogic.shouldSuppressAndroidImeBinding(true, "unknown", false),
             "suppressBind: unknown normalizes to direct -> true");
-        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, ExternalDisplayLogic.HW_KBD_DIRECT, true),
+        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, ExternalDisplayLogic.HW_KBD_DIRECT, true),
             "suppressBind: manual override disables suppression in direct mode");
-        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, null, true),
+        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, null, true),
             "suppressBind: manual override disables suppression when mode is null");
-        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, ExternalDisplayLogic.HW_KBD_ANDROID_IME, false),
+        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, ExternalDisplayLogic.HW_KBD_ANDROID_IME, false),
             "suppressBind: android_ime mode does not suppress binding");
-        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, "  ANDROID_IME ", false),
+        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, "  ANDROID_IME ", false),
             "suppressBind: padded uppercase ANDROID_IME does not suppress binding");
-        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, true, ExternalDisplayLogic.HW_KBD_ANDROID_IME, true),
+        check(!ImePolicyLogic.shouldSuppressAndroidImeBinding(true, ExternalDisplayLogic.HW_KBD_ANDROID_IME, true),
             "suppressBind: android_ime with manual override -> false");
 
         for (boolean autoDis : new boolean[]{ false, true }) {

@@ -243,6 +243,45 @@ public final class WindowTaskMatcherTest {
         check("Running · 2 instances · 3 windows · 1 terminal · 2 background processes".equals(
             WindowTaskMatcher.formatConnectionStatusSubtitle(2, 3, 1, 2)), "en conn status itemized");
 
+        /* 8. Multi-Resume FocusStack lifecycle & focus sync */
+        WindowTaskMatcher.FocusStack<String[]> stack = new WindowTaskMatcher.FocusStack<>();
+        String[] actA = { "A", "alive" };
+        String[] actB = { "B", "alive" };
+        String[] actC = { "C", "alive" };
+        java.util.function.Predicate<String[]> alive = a -> a != null && "alive".equals(a[1]);
+
+        check(stack.top(alive) == null && stack.size(alive) == 0, "focusStack initially empty");
+        stack.onResumed(actA, alive);
+        check(stack.top(alive) == actA && stack.size(alive) == 1, "resume A -> top A");
+        stack.onResumed(actB, alive);
+        check(stack.top(alive) == actB && stack.size(alive) == 2, "multi-resume A+B -> top B");
+
+        /* Close/pause B -> falls back to A without emptying stack */
+        check(!stack.onPaused(actB, alive), "pausing B leaves A active");
+        check(stack.top(alive) == actA && stack.size(alive) == 1, "after closing B -> top falls back to A");
+
+        /* Re-resume B, focus A without pausing B -> A promoted to top */
+        stack.onResumed(actB, alive);
+        check(stack.top(alive) == actB, "re-resume B -> top B");
+        check(stack.onFocused(actA, alive), "focus resumed A returns true");
+        check(stack.top(alive) == actA && stack.size(alive) == 2, "focus A promotes A above B");
+
+        /* Stray focus on non-resumed C is ignored */
+        check(!stack.onFocused(actC, alive), "focus non-resumed C returns false");
+        check(stack.top(alive) == actA && stack.size(alive) == 2, "stray focus leaves stack intact");
+
+        /* Duplicate resume moves to top without duplicating */
+        stack.onResumed(actB, alive);
+        check(stack.top(alive) == actB && stack.size(alive) == 2, "duplicate resume deduplicates");
+
+        /* Finishing/destroyed ref automatically pruned */
+        actB[1] = "finishing";
+        check(stack.top(alive) == actA && stack.size(alive) == 1, "finishing B pruned -> falls back to A");
+
+        /* Close remaining A -> stack empties and top returns null */
+        check(stack.onPaused(actA, alive), "pausing last activity A empties stack");
+        check(stack.top(alive) == null && stack.size(alive) == 0, "close all -> null");
+
         System.out.println("WindowTaskMatcherTest: " + passed + " checks passed");
     }
 }

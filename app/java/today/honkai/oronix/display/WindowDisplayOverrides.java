@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.util.SparseArray;
+import android.view.Display;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -170,6 +171,13 @@ final class WindowDisplayOverrides {
 
     static void applyOrientation(Activity act, String orient, boolean allowReset) {
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        if (act.isInMultiWindowMode()
+                || WaylandTaskController.activityDisplayId(act) != Display.DEFAULT_DISPLAY) {
+            if (allowReset && act.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                act.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            }
+            return;
+        }
         int want;
         if (ViewportLayoutLogic.ORIENT_LANDSCAPE.equals(orient)) {
             want = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;

@@ -40,6 +40,7 @@ final class TouchpadDockView extends DimWakeContainer {
         boolean isStartMenuOpen();
         boolean shouldHideDockForTablet();
         boolean isLandscape();
+        boolean isWideLandscape();
         boolean isImeVisible();
 
         void onLauncherTileClicked();
@@ -496,7 +497,7 @@ final class TouchpadDockView extends DimWakeContainer {
         /* Always includes the pinned All Apps launcher tile (1 + open windows). */
         boolean hideForTablet = host.shouldHideDockForTablet();
         boolean show = !hideForTablet && ExternalDisplayLogic.shouldShowDock(
-            1 + dockItems.getChildCount(), dockPos, host.isLandscape(), host.isImeVisible());
+            1 + dockItems.getChildCount(), dockPos, host.isLandscape(), host.isWideLandscape(), host.isImeVisible());
         int want = show ? View.VISIBLE : View.GONE;
         boolean visChanged = getVisibility() != want;
         setVisibility(want);

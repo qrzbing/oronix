@@ -1,7 +1,11 @@
 package today.honkai.oronix.display;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
+import java.util.function.Predicate;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 
@@ -13,6 +17,76 @@ public final class WindowTaskMatcher {
     static final long SPLASH_MAX_OPEN_MS = 15_000L;
 
     private WindowTaskMatcher() {}
+
+    /**
+     * Ordered Multi-Resume foreground activity stack backed by weak references.
+     * Oldest active item is at index 0; the most recently resumed or window-focused item is at the tail.
+     */
+    public static final class FocusStack<T> {
+        private final List<WeakReference<T>> items = new ArrayList<>(4);
+
+        private void prune(Predicate<T> isAlive) {
+            for (int i = items.size() - 1; i >= 0; i--) {
+                T ref = items.get(i).get();
+                if (ref == null || (isAlive != null && !isAlive.test(ref))) {
+                    items.remove(i);
+                }
+            }
+        }
+
+        private int indexOfIdentity(T target) {
+            for (int i = items.size() - 1; i >= 0; i--) {
+                if (items.get(i).get() == target) return i;
+            }
+            return -1;
+        }
+
+        public void onResumed(T item, Predicate<T> isAlive) {
+            prune(isAlive);
+            if (item == null || (isAlive != null && !isAlive.test(item))) return;
+            int idx = indexOfIdentity(item);
+            if (idx >= 0) items.remove(idx);
+            items.add(new WeakReference<>(item));
+        }
+
+        /** Moves an already-resumed item to the top on window focus; ignores non-resumed items. */
+        public boolean onFocused(T item, Predicate<T> isAlive) {
+            prune(isAlive);
+            if (item == null || (isAlive != null && !isAlive.test(item))) return false;
+            int idx = indexOfIdentity(item);
+            if (idx < 0) return false;
+            if (idx < items.size() - 1) {
+                items.add(items.remove(idx));
+            }
+            return true;
+        }
+
+        /** Removes only {@code item} (plus stale refs) and returns true iff the stack is now empty. */
+        public boolean onPaused(T item, Predicate<T> isAlive) {
+            for (int i = items.size() - 1; i >= 0; i--) {
+                T ref = items.get(i).get();
+                if (ref == null || ref == item || (isAlive != null && !isAlive.test(ref))) {
+                    items.remove(i);
+                }
+            }
+            return items.isEmpty();
+        }
+
+        public T top(Predicate<T> isAlive) {
+            prune(isAlive);
+            return items.isEmpty() ? null : items.get(items.size() - 1).get();
+        }
+
+        public boolean contains(T item, Predicate<T> isAlive) {
+            prune(isAlive);
+            return item != null && indexOfIdentity(item) >= 0;
+        }
+
+        public int size(Predicate<T> isAlive) {
+            prune(isAlive);
+            return items.size();
+        }
+    }
 
     /** Returns >0 (higher is better) when an existing window matches a launched app in the same instance. */
     public static int matchWindowScore(String winInstId, String winAppKey, String winAppId,

@@ -120,6 +120,18 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             PrefsStore.setImeMode(act, key);
             WaylandServer.refreshDisplaySettings();
             host.render();
+        });
+
+        List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_ANDROID_IME,
+                I18n.t(S.setsec_ime_hw_kbd_android_title), I18n.t(S.setsec_ime_hw_kbd_android_sub)),
+            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_DIRECT,
+                I18n.t(S.setsec_ime_hw_kbd_direct_title), I18n.t(S.setsec_ime_hw_kbd_direct_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_ime_sec_hw_kbd), hwKbdOpts, PrefsStore.getLocalHwKbdMode(act), key -> {
+            PrefsStore.setLocalHwKbdMode(act, key);
+            WaylandServer.refreshDisplaySettings();
+            host.render();
         }).footer(I18n.t(S.setsec_ime_footer));
     }
 

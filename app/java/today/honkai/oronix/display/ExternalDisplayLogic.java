@@ -22,6 +22,13 @@ public final class ExternalDisplayLogic {
     public static final String MODE_720P_FIT  = "720p_fit";
     static final String DEFAULT_MODE   = MODE_AUTO;
 
+    public static final String EXT_MODE_AUTO           = "auto";
+    public static final String EXT_MODE_PRESENTATION   = "presentation";
+    public static final String EXT_MODE_NATIVE_DESKTOP = "native_desktop";
+    public static final String DEFAULT_EXT_MODE        = EXT_MODE_AUTO;
+
+    public static final int WIDE_LANDSCAPE_MIN_WIDTH_DP = 640;
+
     public static final String DOCK_POS_BOTTOM  = "bottom";
     public static final String DOCK_POS_TOP     = "top";
     public static final String DOCK_POS_LEFT    = "left";
@@ -233,6 +240,36 @@ public final class ExternalDisplayLogic {
         }
     }
 
+    public static String normalizeExtDisplayMode(String raw) {
+        if (raw == null) return DEFAULT_EXT_MODE;
+        String s = raw.trim().toLowerCase(Locale.US);
+        switch (s) {
+            case EXT_MODE_PRESENTATION:   return EXT_MODE_PRESENTATION;
+            case EXT_MODE_NATIVE_DESKTOP: return EXT_MODE_NATIVE_DESKTOP;
+            case EXT_MODE_AUTO:
+            default:                      return EXT_MODE_AUTO;
+        }
+    }
+
+    /**
+     * Decides whether auto-projection should yield to the system's native multi-window desktop
+     * (e.g. Samsung DeX, Android 15-16 Desktop Windowing, ChromeOS) using zero-reflection signals.
+     */
+    public static boolean shouldAutoYieldToNativeDesktop(String mode,
+                                                         boolean uiModeDesk,
+                                                         boolean hasPcFeature,
+                                                         boolean fgOnExternalDisplay,
+                                                         boolean fgInFreeformOrMultiWindow) {
+        String norm = normalizeExtDisplayMode(mode);
+        if (EXT_MODE_PRESENTATION.equals(norm)) return false;
+        if (EXT_MODE_NATIVE_DESKTOP.equals(norm)) return true;
+        return uiModeDesk || hasPcFeature || fgOnExternalDisplay || fgInFreeformOrMultiWindow;
+    }
+
+    public static boolean isWideLandscapeLayout(int screenWidthDp, boolean isLandscape) {
+        return isLandscape && screenWidthDp >= WIDE_LANDSCAPE_MIN_WIDTH_DP;
+    }
+
     public static String normalizeHwKbdMode(String raw) {
         if (raw == null) return DEFAULT_HW_KBD_MODE;
         String s = raw.trim().toLowerCase(Locale.US);
@@ -255,9 +292,14 @@ public final class ExternalDisplayLogic {
     }
 
     static boolean shouldShowDock(int windowCount, String dockPos, boolean isLandscape, boolean imeVisible) {
+        return shouldShowDock(windowCount, dockPos, isLandscape, false, imeVisible);
+    }
+
+    static boolean shouldShowDock(int windowCount, String dockPos, boolean isLandscape,
+                                  boolean wideLandscape, boolean imeVisible) {
         if (windowCount <= 0) return false;
         if (!imeVisible) return true;
-        if (isLandscape) return false;
+        if (isLandscape) return wideLandscape && isVerticalDock(dockPos);
         return !DOCK_POS_BOTTOM.equals(normalizeDockPos(dockPos));
     }
 
