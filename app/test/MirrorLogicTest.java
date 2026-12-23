@@ -479,50 +479,10 @@ public final class MirrorLogicTest {
         check(!MirrorLogic.buildNixConf(nju, mergedOv).contains("honkai.cachix.org"),
             "buildNixConf omits built-in honkai cache when disabled by user");
 
-        /* 11. Guest Turnip ELF validation */
-        check(MirrorLogic.validateGuestTurnipElf(new byte[]{ 'P', 'K', 3, 4 }, 4) != null,
-            "rejects zip/short file");
+        /* 11. ELF64 PT_INTERP extraction, zip magic & sha256 digest normalization */
         byte[] elf = new byte[128];
         elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
         elf[4] = 2; elf[5] = 1; elf[16] = 3; elf[18] = (byte) 183;
-        byte[] glibcTag = "libc.so.6\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        System.arraycopy(glibcTag, 0, elf, 80, glibcTag.length);
-        check(MirrorLogic.validateGuestTurnipElf(elf, elf.length) == null,
-            "accepts aarch64 ET_DYN glibc .so");
-        byte[] x86 = elf.clone(); x86[18] = 62;
-        check(MirrorLogic.validateGuestTurnipElf(x86, x86.length) != null, "rejects x86_64 ELF");
-        byte[] exec = elf.clone(); exec[16] = 2;
-        check(MirrorLogic.validateGuestTurnipElf(exec, exec.length) != null, "rejects ET_EXEC ELF");
-        byte[] bionic = new byte[128];
-        System.arraycopy(elf, 0, bionic, 0, 64);
-        byte[] libcTag = "libc.so\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        System.arraycopy(libcTag, 0, bionic, 70, libcTag.length);
-        String bErr = MirrorLogic.validateGuestTurnipElf(bionic, bionic.length);
-        check(bErr != null && bErr.contains("Android"), "rejects Android bionic libc.so");
-        byte[] liblog = new byte[128];
-        System.arraycopy(elf, 0, liblog, 0, 100);
-        byte[] logTag = "liblog.so\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        System.arraycopy(logTag, 0, liblog, 102, logTag.length);
-        check(MirrorLogic.validateGuestTurnipElf(liblog, liblog.length) != null, "rejects liblog.so");
-
-        /* 11b. Host Android Turnip ELF validation */
-        check(MirrorLogic.validateHostTurnipElf(elf, elf.length) != null, "host rejects glibc .so");
-        check(MirrorLogic.validateHostTurnipElf(bionic, bionic.length) != null,
-            "host rejects bionic .so without Vulkan entry symbol");
-        byte[] hostOk = bionic.clone();
-        byte[] hmiTag = "HMI\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        System.arraycopy(hmiTag, 0, hostOk, 90, hmiTag.length);
-        check(MirrorLogic.validateHostTurnipElf(hostOk, hostOk.length) == null,
-            "host accepts bionic aarch64 .so with HMI");
-        byte[] hostIcd = bionic.clone();
-        byte[] icdTag = "vk_icdGetInstanceProcAddr\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        System.arraycopy(icdTag, 0, hostIcd, 90, icdTag.length);
-        check(MirrorLogic.validateHostTurnipElf(hostIcd, hostIcd.length) == null,
-            "host accepts bionic aarch64 .so with vk_icdGetInstanceProcAddr");
-        byte[] hostX86 = hostOk.clone(); hostX86[18] = 62;
-        check(MirrorLogic.validateHostTurnipElf(hostX86, hostX86.length) != null, "host rejects x86_64 .so");
-
-        /* 12. ELF64 PT_INTERP extraction */
         byte[] ie = new byte[256];
         ie[0] = 0x7f; ie[1] = 'E'; ie[2] = 'L'; ie[3] = 'F';
         ie[4] = 2; ie[5] = 1; ie[32] = 64; ie[54] = 56; ie[56] = 2;
@@ -540,57 +500,10 @@ public final class MirrorLogicTest {
         rel[176] = 'r';
         check(MirrorLogic.readElf64Interp(rel, rel.length).isEmpty(), "rejects non-absolute PT_INTERP");
 
-        check(MirrorLogic.readElf64Interp(rel, rel.length).isEmpty(), "rejects non-absolute PT_INTERP");
-
-        /* 13. Turnip release asset classification, zip entry selection, digest & update checks */
         check(MirrorLogic.isZipHeader(new byte[]{ 'P', 'K', 3, 4, 0 }, 5), "zip magic");
         check(!MirrorLogic.isZipHeader(new byte[]{ 0x7f, 'E', 'L', 'F' }, 4), "elf is not zip");
-        String tag = "v27.0.0-20261217";
-        check("Standard".equals(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + ".zip", tag, true)), "host standard");
-        check("A8xx".equals(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-A8xx.zip", tag, true)), "host A8xx");
-        check(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-A8xx-Linux.zip", tag, true) == null, "host ignores linux");
-        check(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-A8xx-Wayland.zip", tag, true) == null, "host ignores wayland");
-        check(MirrorLogic.classifyTurnipVariant("symbols-abc.tsv.gz", tag, true) == null, "ignores symbols");
-        check("Standard".equals(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-Linux.zip", tag, false)), "guest standard");
-        check("8G2-OneUI".equals(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-8G2-OneUI-Linux.zip", tag, false)), "guest 8G2");
-        check(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-A8xx.zip", tag, false) == null, "guest ignores host");
-        check(MirrorLogic.classifyTurnipVariant("Turnip-" + tag + "-Wayland.zip", tag, false) == null, "guest ignores wayland");
-        check("vulkan.ad07xx.so".equals(MirrorLogic.chooseTurnipZipEntry(
-            Arrays.asList("meta.json", "vulkan.ad07xx.so", "other.so"), "vulkan.ad07xx.so")), "prefers meta.json libraryName");
-        check("libvulkan_freedreno.so".equals(MirrorLogic.chooseTurnipZipEntry(
-            Arrays.asList("meta.json", "freedreno_icd.aarch64.json", "libvulkan_freedreno.so"), "")), "picks freedreno so");
-        check(MirrorLogic.chooseTurnipZipEntry(Arrays.asList("../libvulkan_freedreno.so", "meta.json"), "") == null,
-            "rejects zip traversal");
-        check(MirrorLogic.chooseTurnipZipEntry(Arrays.asList("a.so", "b.so"), "") == null,
-            "rejects ambiguous non-vulkan so pair");
         check("a".repeat(64).equals(MirrorLogic.normalizeSha256Digest("sha256:" + "A".repeat(64))), "normalizes sha256 digest");
         check(MirrorLogic.normalizeSha256Digest("sha256:short").isEmpty(), "rejects short digest");
-        check("v27.0.0-20261217".equals(MirrorLogic.pickTurnipUpdateTag(
-            MirrorLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261216", "A8xx", "v27.0.0-20261217", Arrays.asList("Standard", "A8xx"))),
-            "detects matching variant update");
-        check(MirrorLogic.pickTurnipUpdateTag(
-            MirrorLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261217", "A8xx", "v27.0.0-20261217", Arrays.asList("A8xx")).isEmpty(),
-            "same tag has no update");
-        check(MirrorLogic.pickTurnipUpdateTag(
-            MirrorLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261216", "Missing", "v27.0.0-20261217", Arrays.asList("A8xx")).isEmpty(),
-            "missing variant suppresses update");
-        check(MirrorLogic.pickTurnipUpdateTag(
-            "", "v27.0.0-20261216", "A8xx", "v27.0.0-20261217", Arrays.asList("A8xx")).isEmpty(),
-            "custom import does not auto-flag update");
-
-        /* 14. Turnip variant recommendation */
-        check("A8xx".equals(MirrorLogic.recommendTurnipVariant("Adreno (TM) 830", "")), "adreno 830 -> A8xx");
-        check("A8xx".equals(MirrorLogic.recommendTurnipVariant("Adreno830v2", "")), "kgsl adreno 830 -> A8xx");
-        check("Standard".equals(MirrorLogic.recommendTurnipVariant("Adreno (TM) 750", "")), "adreno 750 -> Standard");
-        check("Standard".equals(MirrorLogic.recommendTurnipVariant("ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)", "")),
-            "angle-wrapped adreno -> Standard");
-        check("710-720-Test".equals(MirrorLogic.recommendTurnipVariant("Adreno (TM) 720", "")), "adreno 720 -> 710-720-Test");
-        check(MirrorLogic.recommendTurnipVariant("Mali-G720-Immortalis MC12", "SM8750").isEmpty(), "mali overrides soc to empty");
-        check(MirrorLogic.recommendTurnipVariant("Adreno (TM) 540", "").isEmpty(), "adreno 5xx unsupported");
-        check("A8xx".equals(MirrorLogic.recommendTurnipVariant("", "SM8750P")), "soc SM8750P -> A8xx");
-        check("Standard".equals(MirrorLogic.recommendTurnipVariant("", "SM8650-AB")), "soc SM8650 -> Standard");
-        check("710-720-Test".equals(MirrorLogic.recommendTurnipVariant("", "SM7550")), "soc SM7550 -> 710-720-Test");
-        check(MirrorLogic.recommendTurnipVariant("", "MT6991").isEmpty(), "mediatek soc -> empty");
 
         /* 15. ALSA PulseAudio config builder & latest legacy flake template digest */
         String alsaBoth = MirrorLogic.buildAlsaConf(
@@ -738,8 +651,9 @@ public final class MirrorLogicTest {
             File flakeFile = new File("app/assets/nix/flake.nix");
             check(flakeFile.isFile(), "app/assets/nix/flake.nix exists");
             String flakeText = new String(Files.readAllBytes(flakeFile.toPath()), StandardCharsets.UTF_8);
-            check(!flakeText.contains("box64-wine") && !flakeText.contains("oronix-packages"),
-                "slimmed local flake.nix omits box64-wine and keeps nixpkgs as its sole input");
+            check(!flakeText.contains("box64-wine") && !flakeText.contains("oronix-packages")
+                    && !flakeText.contains("hasTurnip") && !flakeText.contains("turnip-oronix"),
+                "slimmed local flake.nix omits box64-wine and local turnip, keeping nixpkgs as its sole input");
             String flakeFontsXml = extractFlakeFontsConfXml(flakeText);
             Document flakeFontsDoc = parseFontsConfXml(flakeFontsXml, "flake.nix fonts-conf");
             verifyFontsConfDocument(flakeFontsDoc, "flake.nix fonts-conf");

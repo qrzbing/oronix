@@ -20,40 +20,9 @@
       packages = forAllSystems (
         system: pkgs:
         let
-          hasTurnip = system == "aarch64-linux" && builtins.pathExists ./turnip/libvulkan_freedreno.so;
-
-          # Patch the local glibc Turnip ICD against nixpkgs libraries (no C compilation).
-          turnip = pkgs.stdenvNoCC.mkDerivation {
-            pname = "turnip-oronix";
-            version = "local";
-            src = ./turnip;
-            nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-            buildInputs = with pkgs; [
-              zlib
-              zstd
-              libdrm
-              wayland
-              libxcb
-              libx11
-              libxshmfence
-              stdenv.cc.cc.lib
-            ];
-            dontStrip = true;
-            installPhase = ''
-              runHook preInstall
-              mkdir -p "$out/lib" "$out/share/vulkan/icd.d"
-              cp libvulkan_freedreno.so "$out/lib/libvulkan_freedreno.so"
-              cat > "$out/share/vulkan/icd.d/freedreno_icd.aarch64.json" <<EOF
-              {"file_format_version":"1.0.0","ICD":{"library_path":"$out/lib/libvulkan_freedreno.so","api_version":"1.4.370"}}
-              EOF
-              : > "$out/share/vulkan/icd.d/.oronix-turnip"
-              runHook postInstall
-            '';
-          };
-
           opengl-driver = pkgs.buildEnv {
             name = "oronix-opengl-driver";
-            paths = lib.optionals hasTurnip [ (lib.hiPrio turnip) ] ++ [ (lib.lowPrio pkgs.mesa) ];
+            paths = [ pkgs.mesa ];
             pathsToLink = [
               "/lib"
               "/share/glvnd"
@@ -267,7 +236,6 @@
           inherit runtime opengl-driver fonts-conf;
           default = runtime;
         }
-        // lib.optionalAttrs hasTurnip { inherit turnip; }
       );
     };
 }

@@ -929,10 +929,8 @@ final class Distro {
         return dir.getAbsolutePath() + ":" + effHome + "/.ssh";
     }
 
-    static File sharedTurnipFile(Context ctx) { return TurnipStore.sharedTurnipFile(ctx); }
     static File hostTurnipDir(Context ctx) { return TurnipStore.hostTurnipDir(ctx); }
     static File hostTurnipFile(Context ctx) { return TurnipStore.hostTurnipFile(ctx); }
-    static File instanceTurnipFile(Instance inst) { return TurnipStore.instanceTurnipFile(inst); }
 
     static final class TurnipMeta {
         final String repo;
@@ -961,12 +959,12 @@ final class Distro {
         }
     }
 
-    static String turnipSlot(boolean host, Instance instOrNull) { return TurnipStore.turnipSlot(host, instOrNull); }
-    static TurnipMeta getTurnipMeta(Context ctx, File f, String slot) { return TurnipStore.getTurnipMeta(ctx, f, slot); }
-    static String turnipSummary(File f) { return TurnipStore.turnipSummary(f); }
-    static String turnipSummaryWithMeta(Context ctx, File f, String slot) { return TurnipStore.turnipSummaryWithMeta(ctx, f, slot); }
-    static void importTurnipStream(Context ctx, boolean host, Instance instOrNull, InputStream in, String fallbackLabel) throws IOException { TurnipStore.importTurnipStream(ctx, host, instOrNull, in, fallbackLabel); }
-    static void importTurnipZip(Context ctx, boolean host, Instance instOrNull, File zipFile, TurnipMeta meta) throws IOException { TurnipStore.importTurnipZip(ctx, host, instOrNull, zipFile, meta); }
+    static TurnipMeta getHostTurnipMeta(Context ctx) { return TurnipStore.getHostTurnipMeta(ctx); }
+    static TurnipMeta getHostTurnipMeta(Context ctx, File f) { return TurnipStore.getHostTurnipMeta(ctx, f); }
+    static String hostTurnipSummary(File f) { return TurnipStore.hostTurnipSummary(f); }
+    static String hostTurnipSummaryWithMeta(Context ctx) { return TurnipStore.hostTurnipSummaryWithMeta(ctx); }
+    static void importHostTurnipStream(Context ctx, InputStream in, String fallbackLabel) throws IOException { TurnipStore.importHostTurnipStream(ctx, in, fallbackLabel); }
+    static void importHostTurnipZip(Context ctx, File zipFile, TurnipMeta meta) throws IOException { TurnipStore.importHostTurnipZip(ctx, zipFile, meta); }
     static void removeHostTurnip(Context ctx) { TurnipStore.removeHostTurnip(ctx); }
     static void resetHostTurnipBreaker(Context ctx) { TurnipStore.resetHostTurnipBreaker(ctx); }
     static String hostTurnipBlockedError(Context ctx) { return TurnipStore.hostTurnipBlockedError(ctx); }
@@ -985,7 +983,6 @@ final class Distro {
 
     static HostTurnipAttempt beginHostTurnipLoad(Context ctx) { return TurnipStore.beginHostTurnipLoad(ctx); }
     static void finishHostTurnipLoad(Context ctx, String sha, boolean loaded, String err) { TurnipStore.finishHostTurnipLoad(ctx, sha, loaded, err); }
-    static void removeGuestTurnip(Context ctx, Instance instOrNull) { TurnipStore.removeGuestTurnip(ctx, instOrNull); }
 
     static boolean usesSharedNix(File rootfs) {
         return rootfs == null || !new File(rootfs, "nix/var/nix/db").isDirectory();
@@ -1017,16 +1014,6 @@ final class Distro {
             new File(shared, "store").mkdirs();
             new File(shared, "var/nix/profiles/oronix").mkdirs();
             new File(shared, "var/nix/gcroots/oronix").mkdirs();
-            File dstTurnip = sharedTurnipFile(app);
-            File turnipDir = dstTurnip.getParentFile();
-            if (turnipDir != null && !turnipDir.exists()) {
-                File legacyTurnip = new File(app.getFilesDir(), "distros/nix/opt/turnip/libvulkan_freedreno.so");
-                if (legacyTurnip.isFile() && !isSymlink(legacyTurnip)) {
-                    copyFileIfDiff(legacyTurnip, dstTurnip);
-                } else {
-                    turnipDir.mkdirs();
-                }
-            }
             } finally {
                 exitNixLock();
             }
@@ -1116,10 +1103,10 @@ final class Distro {
     private static final String FLAKE_DISMISSED_MARKER = ".dismissed-template-sha256";
 
     static boolean hasBuiltInGuestTurnip(Context ctx, File rootfs) { return TurnipStore.hasBuiltInGuestTurnip(ctx, rootfs); }
+    static TurnipLogic.InstalledGuestInfo readInstalledGuestTurnip(Context ctx, Instance inst) { return TurnipStore.readInstalledGuestTurnip(ctx, inst); }
+    static int countInstancesWithGuestTurnip(Context ctx, List<Instance> instances) { return TurnipStore.countInstancesWithGuestTurnip(ctx, instances); }
     static TurnipLogic.HostGpuState probeHostGpuState(Context ctx) { return TurnipStore.probeHostGpuState(ctx); }
     static TurnipLogic.GuestTurnipSource probeGuestTurnipSource(Context ctx, Instance inst) { return TurnipStore.probeGuestTurnipSource(ctx, inst); }
-    static String desiredGuestTurnipSha(Context ctx, Instance inst) { return TurnipStore.desiredGuestTurnipSha(ctx, inst); }
-    static TurnipLogic.TurnipSyncState checkGuestTurnipSyncState(Context ctx, Instance inst) { return TurnipStore.checkGuestTurnipSyncState(ctx, inst); }
     static TurnipLogic.GpuState classifyInstanceGpu(Context ctx, Instance inst) { return TurnipStore.classifyInstanceGpu(ctx, inst); }
     static TurnipLogic.GpuState classifyGlobalGpu(Context ctx, List<Instance> instances) { return TurnipStore.classifyGlobalGpu(ctx, instances); }
 
@@ -1260,7 +1247,6 @@ final class Distro {
                 if (!appliedSha.isEmpty()) {
                     writeTextIfChanged(new File(flakeDir, FLAKE_APPLIED_MARKER), appliedSha + "\n");
                 }
-                TurnipStore.writeAppliedTurnipMarker(inst.rootfsDir());
                 syncRuntimeConfig(ctx, inst);
             } finally {
                 exitNixLock();
@@ -1268,17 +1254,62 @@ final class Distro {
         }
     }
 
-    /** Lightweight sync rebuilding ONLY #opengl-driver (add, upgrade, or remove guest Turnip). */
-    static void syncOpenGlDriver(Context ctx, Instance inst, InstallListener listener) throws IOException {
+    static void installGuestTurnipFromFlake(Context ctx, Instance inst, String openglDriverAttr,
+                                            InstallListener listener) throws IOException {
+        installGuestTurnipFromFlake(ctx, inst, openglDriverAttr, null, listener);
+    }
+
+    /** Installs a Guest Turnip variant directly from github:qrzbing/oronix-packages and pins $GC/opengl-driver. */
+    static void installGuestTurnipFromFlake(Context ctx, Instance inst, String openglDriverAttr,
+                                            CancelToken cancel, InstallListener listener) throws IOException {
+        if (inst == null) throw new IOException(I18n.t(S.common_instance_not_found));
+        if (!"arm64-v8a".equals(deviceAbi())) {
+            throw new IOException(I18n.t(S.distro_err_host_turnip_abi, deviceAbi()));
+        }
+        if (!TurnipLogic.isValidOpenGlDriverAttr(openglDriverAttr)) {
+            throw new IOException(I18n.t(S.turnip_op_failed));
+        }
+        if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
+            throw new IOException(I18n.t(S.turnip_err_no_nix_instance));
+        }
         synchronized (NIX_LOCK) {
             enterNixLock();
             try {
+                if (cancel != null) cancel.check();
                 ensureSharedNix(ctx);
                 syncRuntimeConfig(ctx, inst);
-                if (listener != null) listener.onStage(I18n.t(S.distro_stage_sync_opengl), 45);
-                runGuestCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
-                    TurnipLogic.buildOpenGlDriverInstallCmd(safeNixId(inst.id)), listener, 50);
-                TurnipStore.writeAppliedTurnipMarker(inst.rootfsDir());
+                if (listener != null) listener.onStage(I18n.t(S.turnip_stage_flake_build, openglDriverAttr), 25);
+                String cmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
+                    safeNixId(inst.id), NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, openglDriverAttr);
+                runGuestCmdWithResult(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 65);
+                syncRuntimeConfig(ctx, inst);
+                if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
+            } finally {
+                exitNixLock();
+            }
+        }
+    }
+
+    static void resetGuestTurnipToMesa(Context ctx, Instance inst, InstallListener listener) throws IOException {
+        resetGuestTurnipToMesa(ctx, inst, null, listener);
+    }
+
+    /** Resets an instance's $GC/opengl-driver back to stock path:/etc/oronix/flake#opengl-driver (Mesa). */
+    static void resetGuestTurnipToMesa(Context ctx, Instance inst, CancelToken cancel,
+                                       InstallListener listener) throws IOException {
+        if (inst == null) throw new IOException(I18n.t(S.common_instance_not_found));
+        if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
+            throw new IOException(I18n.t(S.turnip_err_no_nix_instance));
+        }
+        synchronized (NIX_LOCK) {
+            enterNixLock();
+            try {
+                if (cancel != null) cancel.check();
+                ensureSharedNix(ctx);
+                syncRuntimeConfig(ctx, inst);
+                if (listener != null) listener.onStage(I18n.t(S.turnip_stage_reset_mesa), 35);
+                String cmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd(safeNixId(inst.id));
+                runGuestCmdWithResult(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 70);
                 syncRuntimeConfig(ctx, inst);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
             } finally {

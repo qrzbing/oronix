@@ -178,12 +178,17 @@ final class InstanceSettingsDialog {
         if (inst.vkIcd != null) vkEt.setText(inst.vkIcd);
         box.addView(vkEt);
 
-        String instTurnip = Distro.turnipSummaryWithMeta(act, Distro.instanceTurnipFile(inst),
-            Distro.turnipSlot(false, inst));
-        String sharedTurnip = Distro.turnipSummaryWithMeta(act, Distro.sharedTurnipFile(act),
-            Distro.turnipSlot(false, null));
-        String turnipSub = !instTurnip.isEmpty() ? I18n.t(S.inst_set_turnip_inst, instTurnip)
-            : (!sharedTurnip.isEmpty() ? I18n.t(S.inst_set_turnip_shared, sharedTurnip) : I18n.t(S.main_set_guest_turnip_empty));
+        TurnipLogic.InstalledGuestInfo guestTurnip = Distro.readInstalledGuestTurnip(act, inst);
+        String customIcd = (inst.vkIcd != null ? inst.vkIcd : Distro.getVkIcd(act)).trim();
+        String turnipSub;
+        if (!customIcd.isEmpty()) {
+            turnipSub = I18n.t(S.inst_set_turnip_custom_icd, customIcd);
+        } else if (guestTurnip != null) {
+            turnipSub = I18n.t(S.inst_set_turnip_active,
+                guestTurnip.isFlakeTurnip ? guestTurnip.displayName(null) : I18n.t(S.turnip_guest_legacy_local));
+        } else {
+            turnipSub = I18n.t(S.main_set_guest_turnip_empty);
+        }
         TextView turnipBtn = UiKit.text(act, I18n.t(S.inst_set_turnip_btn) + "\n" + turnipSub, 13f, p.accentText, UiKit.SANS_MED);
         turnipBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
         turnipBtn.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));

@@ -405,37 +405,6 @@ public final class InstanceDetailActivity extends Activity {
             heroHost.addView(banner, slp);
         }
 
-        TurnipLogic.TurnipSyncState turnipSync = Distro.checkGuestTurnipSyncState(this, inst);
-        if (turnipSync.isDirty()) {
-            int titleId;
-            int subId;
-            if (turnipSync == TurnipLogic.TurnipSyncState.NEED_REMOVE) {
-                titleId = S.inst_turnip_sync_remove_title;
-                subId = S.inst_turnip_sync_remove_sub;
-            } else if (turnipSync == TurnipLogic.TurnipSyncState.NEED_UPDATE) {
-                titleId = S.inst_turnip_sync_update_title;
-                subId = S.inst_turnip_sync_update_sub;
-            } else {
-                titleId = S.inst_turnip_sync_add_title;
-                subId = S.inst_turnip_sync_add_sub;
-            }
-            LinearLayout banner = new LinearLayout(this);
-            banner.setOrientation(LinearLayout.VERTICAL);
-            banner.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 16f));
-            banner.setPadding(dp(16), dp(12), dp(16), dp(12));
-            banner.setClickable(true);
-            banner.setFocusable(true);
-            banner.addView(UiKit.text(this, I18n.t(titleId), 14f, p.accentText, UiKit.SANS_BOLD));
-            TextView sub = UiKit.text(this, I18n.t(subId), 12.5f, p.textSecondary, UiKit.SANS);
-            sub.setPadding(0, dp(2), 0, 0);
-            banner.addView(sub);
-            banner.setOnClickListener(v -> syncOpenGlDriver(inst));
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tlp.topMargin = dp(10);
-            heroHost.addView(banner, tlp);
-        }
-
         int flakeSt = Distro.checkFlakeTemplateStatus(this, inst);
         if (flakeSt != MirrorLogic.FLAKE_OK) {
             boolean custom = flakeSt == MirrorLogic.FLAKE_CUSTOM_AVAILABLE;
@@ -818,16 +787,6 @@ public final class InstanceDetailActivity extends Activity {
         });
     }
 
-    private void syncOpenGlDriver(Instance inst) {
-        runProgress(I18n.t(S.inst_turnip_syncing), l -> Distro.syncOpenGlDriver(getApplicationContext(), inst, l), () -> {
-            refreshHero();
-            boolean isRunning = LinuxService.isRunning(inst.id);
-            Toast.makeText(this,
-                I18n.t(isRunning ? S.inst_turnip_synced_running : S.inst_turnip_synced),
-                isRunning ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
-        });
-    }
-
     private void confirmReset(Instance inst) {
         new AlertDialog.Builder(this)
             .setTitle(I18n.t(S.inst_reset_title, inst.name))
@@ -1100,15 +1059,9 @@ public final class InstanceDetailActivity extends Activity {
             }
             return;
         }
-        if (req != REQ_IMPORT_TURNIP || res != RESULT_OK) return;
-        Instance inst = InstanceStore.find(this, instanceId);
-        if (inst == null) return;
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.inst_turnip_changed_title))
-            .setMessage(I18n.t(S.inst_turnip_changed_msg))
-            .setPositiveButton(I18n.t(S.inst_turnip_sync_now), (d, w) -> syncOpenGlDriver(inst))
-            .setNegativeButton(I18n.t(S.inst_turnip_later), (d, w) -> refreshHero())
-            .show();
+        if (req == REQ_IMPORT_TURNIP && res == RESULT_OK) {
+            refreshHero();
+        }
     }
 
     private void openStoragePermissionSettings() {
