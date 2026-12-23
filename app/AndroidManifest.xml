@@ -45,65 +45,65 @@
         </activity>
 
         <activity
-            android:name=".InstanceDetailActivity"
+            android:name=".ui.InstanceDetailActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".TerminalActivity"
+            android:name=".platform.TerminalActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|uiMode" />
 
         <activity
-            android:name=".LogActivity"
+            android:name=".ui.LogActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".MirrorsActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize|stateHidden"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
-
-        <activity
-            android:name=".SourcesActivity"
+            android:name=".ui.MirrorsActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".TurnipActivity"
+            android:name=".store.SourcesActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
+
+        <activity
+            android:name=".gpu.TurnipActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".ConfigEditorActivity"
+            android:name=".ui.ConfigEditorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".StoreActivity"
+            android:name=".store.StoreActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".SettingsSectionActivity"
+            android:name=".ui.SettingsSectionActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode" />
 
         <activity
-            android:name=".CreateInstanceActivity"
+            android:name=".ui.CreateInstanceActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".TemplatesActivity"
+            android:name=".template.TemplatesActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
@@ -123,7 +123,7 @@
         </activity>
 
         <activity
-            android:name=".WaylandActivity"
+            android:name=".display.WaylandActivity"
             android:exported="false"
             android:resizeableActivity="true"
             android:theme="@style/Theme.Oronix.Wayland"
@@ -131,7 +131,7 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode" />
 
         <activity
-            android:name=".TouchpadControllerActivity"
+            android:name=".display.TouchpadControllerActivity"
             android:exported="false"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
@@ -140,7 +140,7 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|colorMode|fontScale" />
 
         <activity
-            android:name=".PortalActivity"
+            android:name=".portal.PortalActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"

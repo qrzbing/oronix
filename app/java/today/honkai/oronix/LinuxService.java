@@ -14,6 +14,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
+import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.platform.AppProcessRunner;
+import today.honkai.oronix.platform.ProcInstanceMapper;
+import today.honkai.oronix.platform.SessionManager;
+import today.honkai.oronix.platform.TerminalSessionManager;
+import today.honkai.oronix.platform.WakeLockController;
+import today.honkai.oronix.portal.PortalBridge;
 
 /**
  * Thin Android foreground {@link Service} shell coordinating instance commands, worker serialization,
@@ -32,17 +40,17 @@ public final class LinuxService extends Service {
     private static final String EXTRA_APP_KEY = "app_key";
     private static final String EXTRA_LAUNCH_TOKEN = "launch_token";
 
-    interface LaunchListener {
+    public interface LaunchListener {
         void onAppExited(int token, int exitCode, String tail);
         void onLaunchError(int token, String error);
     }
 
-    static final class RunningAppInfo {
-        final int token, pid;
-        final String instanceId, instanceName, appKey, name, wmClass, execBase;
-        final long startTimeMs;
+    public static final class RunningAppInfo {
+        public final int token, pid;
+        public final String instanceId, instanceName, appKey, name, wmClass, execBase;
+        public final long startTimeMs;
 
-        RunningAppInfo(int token, int pid, String instanceId, String instanceName,
+        public RunningAppInfo(int token, int pid, String instanceId, String instanceName,
                        String appKey, String name, String wmClass, String execBase, long startTimeMs) {
             this.token = token;
             this.pid = pid;
@@ -56,11 +64,11 @@ public final class LinuxService extends Service {
         }
     }
 
-    static final class SharedTerminalInfo {
-        final String instanceId, instanceName;
-        final int pid;
+    public static final class SharedTerminalInfo {
+        public final String instanceId, instanceName;
+        public final int pid;
 
-        SharedTerminalInfo(String instanceId, String instanceName, int pid) {
+        public SharedTerminalInfo(String instanceId, String instanceName, int pid) {
             this.instanceId = instanceId != null ? instanceId : "";
             this.instanceName = instanceName != null ? instanceName : "";
             this.pid = pid;
@@ -90,37 +98,37 @@ public final class LinuxService extends Service {
 
     /* ---------------- Backward-compatible static facades ---------------- */
 
-    static boolean isCpuWakeLockHeld() { return WakeLockController.isCpuWakeLockHeld(); }
-    static int nextLaunchToken() { return AppProcessRunner.nextLaunchToken(); }
-    static void addStateListener(Runnable r) { SessionManager.addStateListener(r); }
-    static void removeStateListener(Runnable r) { SessionManager.removeStateListener(r); }
-    static void addLaunchListener(LaunchListener l) { AppProcessRunner.addLaunchListener(l); }
-    static void removeLaunchListener(LaunchListener l) { AppProcessRunner.removeLaunchListener(l); }
-    static boolean isRunning(String instanceId) { return SessionManager.isRunning(instanceId); }
-    static int runningCount() { return SessionManager.runningCount(); }
+    public static boolean isCpuWakeLockHeld() { return WakeLockController.isCpuWakeLockHeld(); }
+    public static int nextLaunchToken() { return AppProcessRunner.nextLaunchToken(); }
+    public static void addStateListener(Runnable r) { SessionManager.addStateListener(r); }
+    public static void removeStateListener(Runnable r) { SessionManager.removeStateListener(r); }
+    public static void addLaunchListener(LaunchListener l) { AppProcessRunner.addLaunchListener(l); }
+    public static void removeLaunchListener(LaunchListener l) { AppProcessRunner.removeLaunchListener(l); }
+    public static boolean isRunning(String instanceId) { return SessionManager.isRunning(instanceId); }
+    public static int runningCount() { return SessionManager.runningCount(); }
     static int runningAppCount(String instanceId) { return AppProcessRunner.runningAppCount(instanceId); }
-    static List<RunningAppInfo> listRunningApps(String instIdFilter) { return AppProcessRunner.listRunningApps(instIdFilter); }
-    static List<SharedTerminalInfo> listSharedTerminals(String instIdFilter) { return TerminalSessionManager.listSharedTerminals(instIdFilter); }
+    public static List<RunningAppInfo> listRunningApps(String instIdFilter) { return AppProcessRunner.listRunningApps(instIdFilter); }
+    public static List<SharedTerminalInfo> listSharedTerminals(String instIdFilter) { return TerminalSessionManager.listSharedTerminals(instIdFilter); }
     static int runningTerminalPid(String instanceId) { return TerminalSessionManager.runningSharedTerminalPid(instanceId); }
-    static boolean closeTerminal(String instanceId) { return TerminalSessionManager.closeSharedTerminal(instanceId); }
-    static int[] protectedPids() { return ProcInstanceMapper.protectedPids(); }
-    static int[] readProcPgidSid(int pid) { return ProcInstanceMapper.readProcPgidSid(pid); }
+    public static boolean closeTerminal(String instanceId) { return TerminalSessionManager.closeSharedTerminal(instanceId); }
+    public static int[] protectedPids() { return ProcInstanceMapper.protectedPids(); }
+    public static int[] readProcPgidSid(int pid) { return ProcInstanceMapper.readProcPgidSid(pid); }
     static boolean isServiceAlive() { return instance != null; }
-    static String[] sessionBinds(String instanceId) { return SessionManager.sessionBinds(instanceId); }
-    static File sessionRtDir(String instanceId) { return SessionManager.sessionRtDir(instanceId); }
-    static String xwaylandInstanceForPid(int pid) { return ProcInstanceMapper.xwaylandInstanceForPid(pid); }
-    static String instanceIdForPid(int pid) { return ProcInstanceMapper.instanceIdForPid(pid); }
-    static List<String> xwaylandSocketPathsForInstance(String instanceId) { return SessionManager.xwaylandSocketPathsForInstance(instanceId); }
+    public static String[] sessionBinds(String instanceId) { return SessionManager.sessionBinds(instanceId); }
+    public static File sessionRtDir(String instanceId) { return SessionManager.sessionRtDir(instanceId); }
+    public static String xwaylandInstanceForPid(int pid) { return ProcInstanceMapper.xwaylandInstanceForPid(pid); }
+    public static String instanceIdForPid(int pid) { return ProcInstanceMapper.instanceIdForPid(pid); }
+    public static List<String> xwaylandSocketPathsForInstance(String instanceId) { return SessionManager.xwaylandSocketPathsForInstance(instanceId); }
     static List<String> xwaylandSocketPaths(String preferredInstanceId, boolean allowCrossInstanceFallback) {
         return SessionManager.xwaylandSocketPaths(preferredInstanceId, allowCrossInstanceFallback);
     }
-    static String soleRunningInstanceId() { return SessionManager.soleRunningInstanceId(); }
+    public static String soleRunningInstanceId() { return SessionManager.soleRunningInstanceId(); }
     static void notifyStateChanged() { SessionManager.notifyStateChanged(); }
-    static void cancelLaunch(int token) { AppProcessRunner.stopApp(token); }
-    static boolean stopApp(int token) { return AppProcessRunner.stopApp(token); }
+    public static void cancelLaunch(int token) { AppProcessRunner.stopApp(token); }
+    public static boolean stopApp(int token) { return AppProcessRunner.stopApp(token); }
     static void onWaylandRestarted() { if (instance != null) SessionManager.onWaylandRestarted(); }
 
-    static void syncWakeLockState() {
+    public static void syncWakeLockState() {
         LinuxService svc = instance;
         if (svc == null) {
             WakeLockController.clearHeldWhenNoService();
@@ -143,12 +151,12 @@ public final class LinuxService extends Service {
         else ctx.startService(i);
     }
 
-    static void startInstance(Context ctx, String instanceId) { dispatchAction(ctx, ACTION_START, instanceId, true); }
-    static void stopInstance(Context ctx, String instanceId) { if (instance != null) dispatchAction(ctx, ACTION_STOP, instanceId, false); }
-    static void restartInstance(Context ctx, String instanceId) { dispatchAction(ctx, ACTION_RESTART, instanceId, true); }
+    public static void startInstance(Context ctx, String instanceId) { dispatchAction(ctx, ACTION_START, instanceId, true); }
+    public static void stopInstance(Context ctx, String instanceId) { if (instance != null) dispatchAction(ctx, ACTION_STOP, instanceId, false); }
+    public static void restartInstance(Context ctx, String instanceId) { dispatchAction(ctx, ACTION_RESTART, instanceId, true); }
     static void stopAll(Context ctx) { if (instance != null) dispatchAction(ctx, ACTION_STOP_ALL, null, false); }
 
-    static void launchApp(Context ctx, String instanceId, String appKey, int token) {
+    public static void launchApp(Context ctx, String instanceId, String appKey, int token) {
         Intent i = new Intent(ctx, LinuxService.class)
             .setAction(ACTION_LAUNCH_APP)
             .putExtra(EXTRA_INSTANCE_ID, instanceId)
@@ -157,7 +165,7 @@ public final class LinuxService extends Service {
         ctx.startForegroundService(i);
     }
 
-    static void ensureTerminal(Context ctx, String instanceId, Consumer<String> onUrl) {
+    public static void ensureTerminal(Context ctx, String instanceId, Consumer<String> onUrl) {
         Context appCtx = ctx.getApplicationContext();
         if (instance != null && SessionManager.isRunning(instanceId)) {
             MAIN.post(() -> {
@@ -184,7 +192,7 @@ public final class LinuxService extends Service {
         startInstance(ctx, instanceId);
     }
 
-    static void ensureInstanceRunning(Context ctx, String instanceId, Consumer<Boolean> onReady) {
+    public static void ensureInstanceRunning(Context ctx, String instanceId, Consumer<Boolean> onReady) {
         if (instance != null && SessionManager.isRunning(instanceId)) {
             MAIN.post(() -> onReady.accept(true));
             return;

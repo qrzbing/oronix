@@ -24,6 +24,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.input.GamepadApi31;
+import today.honkai.oronix.input.GamepadLogic;
 
 /**
  * Reference-counted virtual gamepad bridge singleton (libgpbridge.so).
@@ -33,7 +37,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * across running Linux instances with 80ms blur debounce, and dispatches Linux
  * FF_RUMBLE upcalls to API 31+ dual-motor VibratorManager or legacy Vibrator.
  */
-final class GamepadServer {
+public final class GamepadServer {
     private static final String TAG = "OronixGP";
     private static final int MAX_DEVICES = 16;
     private static final int MAX_FRAME_EVENTS = 32;
@@ -42,14 +46,14 @@ final class GamepadServer {
         System.loadLibrary("gpbridge");
     }
 
-    static final class DeviceInfo {
-        final int slot;
+    public static final class DeviceInfo {
+        public final int slot;
         final int androidDeviceId;
-        final String name;
-        final int motorCount;
-        final boolean rumbleSupported;
+        public final String name;
+        public final int motorCount;
+        public final boolean rumbleSupported;
 
-        DeviceInfo(int slot, int androidDeviceId, String name, int motorCount, boolean rumbleSupported) {
+        public DeviceInfo(int slot, int androidDeviceId, String name, int motorCount, boolean rumbleSupported) {
             this.slot = slot;
             this.androidDeviceId = androidDeviceId;
             this.name = name != null ? name : "";
@@ -284,7 +288,7 @@ final class GamepadServer {
 
     /* ======================== LIFECYCLE ======================== */
 
-    static boolean acquire(Context ctx) {
+    public static boolean acquire(Context ctx) {
         if (ctx == null) return false;
         Context app = ctx.getApplicationContext();
         synchronized (LIFECYCLE_LOCK) {
@@ -334,7 +338,7 @@ final class GamepadServer {
         }
     }
 
-    static void release() {
+    public static void release() {
         HandlerThread oldThread = null;
         synchronized (LIFECYCLE_LOCK) {
             if (refCount > 0) refCount--;
@@ -399,7 +403,7 @@ final class GamepadServer {
         return running;
     }
 
-    static boolean registerInstance(Context ctx, String instId, File vinputDir) {
+    public static boolean registerInstance(Context ctx, String instId, File vinputDir) {
         if (instId == null || instId.isEmpty() || vinputDir == null) return false;
         synchronized (LIFECYCLE_LOCK) {
             if (!running) return false;
@@ -423,7 +427,7 @@ final class GamepadServer {
         }
     }
 
-    static void unregisterInstance(String instId) {
+    public static void unregisterInstance(String instId) {
         if (instId == null || instId.isEmpty()) return;
         synchronized (LIFECYCLE_LOCK) {
             synchronized (FOCUS_LOCK) {
@@ -442,7 +446,7 @@ final class GamepadServer {
         }
     }
 
-    static void setEnabled(Context ctx, boolean on) {
+    public static void setEnabled(Context ctx, boolean on) {
         if (ctx != null) appCtx = ctx.getApplicationContext();
         enabled = on;
         if (!running) {
@@ -479,7 +483,7 @@ final class GamepadServer {
         }
     }
 
-    static void setRumbleEnabled(boolean on) {
+    public static void setRumbleEnabled(boolean on) {
         rumbleEnabled = on;
         if (!on) {
             if (running) nativeStopAllRumble();
@@ -487,11 +491,11 @@ final class GamepadServer {
         }
     }
 
-    static void addDeviceListener(Runnable r) {
+    public static void addDeviceListener(Runnable r) {
         if (r != null) DEVICE_LISTENERS.addIfAbsent(r);
     }
 
-    static void removeDeviceListener(Runnable r) {
+    public static void removeDeviceListener(Runnable r) {
         if (r != null) DEVICE_LISTENERS.remove(r);
     }
 
@@ -506,7 +510,7 @@ final class GamepadServer {
 
     /* ======================== FOCUS & SCREEN-OFF SAFETY ======================== */
 
-    static void setFocusedInstance(String instId, int winId) {
+    public static void setFocusedInstance(String instId, int winId) {
         String norm = instId != null ? instId : "";
         if (norm.isEmpty()) {
             clearFocusedWindow(winId);
@@ -528,7 +532,7 @@ final class GamepadServer {
         }
     }
 
-    static void clearFocusedWindow(int winId) {
+    public static void clearFocusedWindow(int winId) {
         boolean clearNow = false;
         synchronized (FOCUS_LOCK) {
             if (focusedWinId != 0 && winId != 0 && focusedWinId != winId) {
@@ -924,7 +928,7 @@ final class GamepadServer {
 
     /* ======================== UI INPUT DISPATCH (ZERO-ALLOC HOT PATH) ======================== */
 
-    static boolean dispatchKeyEvent(KeyEvent ev) {
+    public static boolean dispatchKeyEvent(KeyEvent ev) {
         if (!running || !enabled || ev == null) return false;
         int devId = ev.getDeviceId();
         int source = ev.getSource();
@@ -1035,7 +1039,7 @@ final class GamepadServer {
         return true;
     }
 
-    static boolean dispatchGenericMotionEvent(MotionEvent ev) {
+    public static boolean dispatchGenericMotionEvent(MotionEvent ev) {
         if (!running || !enabled || ev == null) return false;
         if (!GamepadLogic.isGamepadSource(ev.getSource())) return false;
         if (ev.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
@@ -1475,7 +1479,7 @@ final class GamepadServer {
 
     /* ======================== DIAGNOSTICS FOR SETTINGS UI ======================== */
 
-    static List<DeviceInfo> listDevices() {
+    public static List<DeviceInfo> listDevices() {
         List<DeviceInfo> out = new ArrayList<>();
         if (running && enabled) {
             for (int i = 0; i < MAX_DEVICES; i++) {
@@ -1508,7 +1512,7 @@ final class GamepadServer {
         return out;
     }
 
-    static boolean testRumble(int slot, int strongMag, int weakMag, int durationMs) {
+    public static boolean testRumble(int slot, int strongMag, int weakMag, int durationMs) {
         if (slot < 0 || slot >= MAX_DEVICES) return false;
         int devId = -1;
         TrackedDevice td = (running && enabled) ? SLOTS.get(slot) : null;

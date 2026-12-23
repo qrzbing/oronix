@@ -2,10 +2,13 @@ package today.honkai.oronix;
 
 import android.content.Context;
 import java.io.File;
+import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.display.AudioOutputController;
+import today.honkai.oronix.display.AudioOutputLogic;
 
 /** Reference-counted loopback PulseAudio native TCP bridge shared across running Linux instances. */
-final class PulseServer {
-    static final String COOKIE_NAME = "pulse-cookie";
+public final class PulseServer {
+    public static final String COOKIE_NAME = "pulse-cookie";
 
     static {
         System.loadLibrary("pabridge");
@@ -14,7 +17,7 @@ final class PulseServer {
     private static int refCount = 0;
     private static volatile int listenPort = 0;
 
-    static synchronized int acquire(Context ctx, File runtimeDir) {
+    public static synchronized int acquire(Context ctx, File runtimeDir) {
         if (listenPort > 0) {
             refCount++;
             return listenPort;
@@ -36,7 +39,7 @@ final class PulseServer {
         return port;
     }
 
-    static synchronized void release() {
+    public static synchronized void release() {
         if (refCount > 0) refCount--;
         if (refCount == 0 && listenPort > 0) {
             listenPort = 0;
@@ -48,13 +51,13 @@ final class PulseServer {
     }
 
     static int port() { return listenPort; }
-    static boolean isRunning() { return listenPort > 0; }
+    public static boolean isRunning() { return listenPort > 0; }
 
-    static void setOutputDeviceId(int deviceId) {
+    public static void setOutputDeviceId(int deviceId) {
         nativeSetOutputDeviceId(deviceId);
     }
 
-    static AudioOutputLogic.RouteSnapshot getRouteSnapshot() {
+    public static AudioOutputLogic.RouteSnapshot getRouteSnapshot() {
         if (listenPort <= 0) return AudioOutputLogic.RouteSnapshot.EMPTY;
         return AudioOutputLogic.RouteSnapshot.unpack(nativeGetRouteSnapshot());
     }

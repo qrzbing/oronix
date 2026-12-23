@@ -155,10 +155,10 @@ public final class I18nCompiler {
         StringBuilder sb = new StringBuilder(keys.size() * 48 + 512);
         sb.append("/* AUTO-GENERATED FILE BY tools/I18nCompiler.java. DO NOT MODIFY. */\n");
         sb.append("package today.honkai.oronix;\n\n");
-        sb.append("final class S {\n");
-        sb.append("    static final int COUNT = ").append(keys.size()).append(";\n");
+        sb.append("public final class S {\n");
+        sb.append("    public static final int COUNT = ").append(keys.size()).append(";\n");
         for (int i = 0; i < keys.size(); i++) {
-            sb.append("    static final int ").append(keyToJavaIdent.get(keys.get(i)))
+            sb.append("    public static final int ").append(keyToJavaIdent.get(keys.get(i)))
               .append(" = ").append(i).append(";\n");
         }
         sb.append("    private S() {}\n");

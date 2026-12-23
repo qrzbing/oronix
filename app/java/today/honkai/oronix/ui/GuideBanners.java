@@ -1,0 +1,264 @@
+package today.honkai.oronix.ui;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.List;
+import today.honkai.oronix.I18n;
+import today.honkai.oronix.R;
+import today.honkai.oronix.S;
+import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.core.SystemSettingsIntents;
+import today.honkai.oronix.display.ExternalDisplayController;
+import today.honkai.oronix.display.ExternalDisplayLogic;
+import today.honkai.oronix.display.TouchpadControllerActivity;
+import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceProvisioner;
+import today.honkai.oronix.gpu.TurnipActivity;
+import today.honkai.oronix.gpu.TurnipStore;
+
+/**
+ * Shared reusable guide and live status banner cards for All-Files Storage Permission,
+ * Turnip driver setup, and External Display projection.
+ */
+public final class GuideBanners {
+    private GuideBanners() {}
+
+    static LinearLayout guideCard(Context ctx, UiKit.Palette p,
+                                  int leadingIconRes, int leadingIconTint,
+                                  String title, String badgeText, int badgeBg, int badgeFg,
+                                  String message,
+                                  String primaryLabel, int primaryIconRes, Runnable onPrimary,
+                                  String secondaryLabel, Runnable onSecondary) {
+        LinearLayout card = UiKit.surfaceCard(ctx, p, 20f, 16, 14);
+
+        LinearLayout head = new LinearLayout(ctx);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        if (leadingIconRes != 0) {
+            ImageView icon = new ImageView(ctx);
+            icon.setImageResource(leadingIconRes);
+            if (leadingIconTint != 0) icon.setImageTintList(ColorStateList.valueOf(leadingIconTint));
+            LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(UiKit.dp(ctx, 18), UiKit.dp(ctx, 18));
+            icLp.setMarginEnd(UiKit.dp(ctx, 8));
+            head.addView(icon, icLp);
+        }
+        TextView titleTv = UiKit.text(ctx, title != null ? title : "", 15f, p.textPrimary, UiKit.SANS_BOLD);
+        head.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (badgeText != null && !badgeText.isEmpty()) {
+            head.addView(UiKit.pill(ctx, badgeText,
+                badgeBg != 0 ? badgeBg : p.accentSoft,
+                badgeFg != 0 ? badgeFg : p.accentText,
+                0, 22, 11f, 999f));
+        }
+        card.addView(head);
+
+        boolean hasPrimary = primaryLabel != null && !primaryLabel.isEmpty() && onPrimary != null;
+        boolean hasSecondary = secondaryLabel != null && !secondaryLabel.isEmpty() && onSecondary != null;
+        boolean hasButtons = hasPrimary || hasSecondary;
+
+        if (message != null && !message.isEmpty()) {
+            TextView sub = UiKit.text(ctx, message, 12.5f, p.textSecondary, UiKit.SANS);
+            sub.setPadding(0, UiKit.dp(ctx, 6), 0, hasButtons ? UiKit.dp(ctx, 12) : 0);
+            card.addView(sub);
+        }
+
+        if (hasButtons) {
+            LinearLayout btns = UiKit.buttonRow(ctx);
+            if (hasPrimary) {
+                LinearLayout pri = UiKit.tonalButton(
+                    ctx, primaryLabel, primaryIconRes, p.accentSoft, p.accentText, p.accentPressed);
+                pri.setOnClickListener(v -> onPrimary.run());
+                btns.addView(pri);
+            }
+            if (hasSecondary) {
+                LinearLayout sec = UiKit.tonalButton(
+                    ctx, secondaryLabel, 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+                sec.setOnClickListener(v -> onSecondary.run());
+                btns.addView(sec, UiKit.lpWrap(ctx, hasPrimary ? 8 : 0, 0, 0, 0));
+            }
+            card.addView(btns);
+        }
+        return card;
+    }
+
+    static LinearLayout storagePermissionCard(Activity act, UiKit.Palette p,
+                                              String title, String message, boolean showBadge,
+                                              Runnable onEnable, Runnable onDismiss) {
+        return guideCard(act, p, 0, 0,
+            title != null ? title : I18n.t(S.main_storage_guide_title),
+            showBadge ? I18n.t(S.main_not_granted) : null, p.accentSoft, p.accentText,
+            message,
+            I18n.t(S.main_go_enable), R.drawable.ic_shield, onEnable,
+            onDismiss != null ? I18n.t(S.main_not_now) : null, onDismiss);
+    }
+
+    public static boolean maybeAddStorageGuide(Activity act, UiKit.Palette p, LinearLayout parent,
+                                        Instance instOrNull, Runnable onEnable, Runnable onDismissed) {
+        if (SystemSettingsIntents.hasAllFilesAccess(act) || PrefsStore.isStorageHintDismissed(act)
+                || !PrefsStore.usesExternalStorageBinds(act, instOrNull)) {
+            return false;
+        }
+        boolean isGlobal = instOrNull == null;
+        LinearLayout card = storagePermissionCard(act, p,
+            I18n.t(isGlobal ? S.main_storage_guide_title : S.inst_storage_banner_title),
+            I18n.t(isGlobal ? S.main_storage_guide_msg : S.inst_storage_banner_sub),
+            isGlobal,
+            onEnable,
+            () -> {
+                PrefsStore.setStorageHintDismissed(act, true);
+                if (onDismissed != null) onDismissed.run();
+            });
+        parent.addView(card, UiKit.lpMatchWrap(act, isGlobal ? 12 : 10, 0));
+        return true;
+    }
+
+    static LinearLayout turnipGuideCard(Activity act, UiKit.Palette p, String recommendedVariant,
+                                        boolean hasHost, Runnable onDismiss) {
+        return guideCard(act, p, 0, 0,
+            I18n.t(S.main_turnip_guide_title),
+            I18n.t(S.main_recommended_badge, recommendedVariant), p.accentSoft, p.accentText,
+            I18n.t(hasHost ? S.main_turnip_guide_guest_msg : S.main_turnip_guide_host_msg),
+            I18n.t(hasHost ? S.main_turnip_guide_guest_btn : S.main_turnip_guide_host_btn),
+            R.drawable.ic_download,
+            () -> act.startActivity(TurnipActivity.intent(act, !hasHost, null)),
+            onDismiss != null ? I18n.t(S.main_not_now) : null,
+            onDismiss);
+    }
+
+    public static boolean maybeAddTurnipGuide(Activity act, UiKit.Palette p, LinearLayout parent,
+                                       String recommendedVariant, List<Instance> instances,
+                                       Runnable onDismissed) {
+        if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())
+                || recommendedVariant == null || recommendedVariant.isEmpty()
+                || PrefsStore.isTurnipHintDismissed(act)) {
+            return false;
+        }
+        boolean hasHost = TurnipStore.hostTurnipFile(act).isFile();
+        if (hasHost) {
+            if (instances == null || instances.isEmpty()) return false;
+            if (TurnipStore.countInstancesWithGuestTurnip(act, instances) > 0 || !PrefsStore.getVkIcd(act).isEmpty()) {
+                return false;
+            }
+        }
+        LinearLayout card = turnipGuideCard(act, p, recommendedVariant, hasHost, () -> {
+            PrefsStore.setTurnipHintDismissed(act, true);
+            if (onDismissed != null) onDismissed.run();
+        });
+        parent.addView(card, UiKit.lpMatchWrap(act, 12, 0));
+        return true;
+    }
+
+    public static boolean maybeAddExternalDisplayBanner(Activity act, UiKit.Palette p, LinearLayout parent) {
+        ExternalDisplayController edc = ExternalDisplayController.getInstance();
+        boolean projecting = ExternalDisplayController.isProjecting();
+        boolean connected = edc.hasAvailableDisplay();
+        if (!projecting && !connected) return false;
+
+        String dispLabel = edc.connectedDisplayLabel();
+        if (dispLabel == null || dispLabel.isEmpty()) dispLabel = I18n.t(S.ext_display_generic);
+
+        LinearLayout card = guideCard(act, p,
+            R.drawable.ic_display, projecting ? p.greenPillText : p.accentText,
+            I18n.t(S.ext_banner_title),
+            I18n.t(projecting ? S.ext_status_projecting : S.ext_status_connected),
+            projecting ? p.greenPill : p.accentSoft,
+            projecting ? p.greenPillText : p.accentText,
+            projecting ? I18n.t(S.ext_banner_projecting_sub, dispLabel) : I18n.t(S.ext_banner_idle_sub, dispLabel),
+            null, 0, null, null, null);
+        card.addView(externalDisplayButtons(act, p, edc, projecting, true), UiKit.lpMatchWrap(act, 12, 0));
+        parent.addView(card, UiKit.lpMatchWrap(act, 12, 0));
+        return true;
+    }
+
+    static LinearLayout externalDisplayStatusCard(Activity act, UiKit.Palette p) {
+        ExternalDisplayController edc = ExternalDisplayController.getInstance();
+        boolean projecting = ExternalDisplayController.isProjecting();
+        boolean connected = edc.hasAvailableDisplay();
+        ExternalDisplayLogic.DisplaySpec disp = projecting
+            ? edc.getActiveDisplay()
+            : edc.getPrimaryAvailableDisplay();
+        ExternalDisplayLogic.ExternalViewport vp = projecting ? edc.getActiveViewport() : null;
+
+        String badge = projecting
+            ? I18n.t(S.ext_status_projecting)
+            : (connected ? I18n.t(S.ext_status_connected) : I18n.t(S.setsec_ext_status_none));
+        int badgeBg = projecting ? p.greenPill : (connected ? p.accentSoft : p.surfaceMuted);
+        int badgeFg = projecting ? p.greenPillText : (connected ? p.accentText : p.textSecondary);
+
+        String bodyTxt;
+        if (projecting) {
+            String dispLabel = (disp != null && disp.physW > 0) ? disp.shortLabel() : edc.connectedDisplayLabel();
+            if (dispLabel == null || dispLabel.isEmpty()) dispLabel = I18n.t(S.ext_display_generic);
+            if (vp != null && vp.effectivePhysW() > 0 && vp.effectivePhysH() > 0) {
+                bodyTxt = dispLabel + "\n" + I18n.t(S.setsec_ext_status_viewport,
+                    vp.effectivePhysW(), vp.effectivePhysH(), vp.logicalW(), vp.logicalH());
+            } else {
+                bodyTxt = dispLabel;
+            }
+        } else if (connected) {
+            String dispLabel = (disp != null && disp.physW > 0) ? disp.shortLabel() : edc.connectedDisplayLabel();
+            if (dispLabel == null || dispLabel.isEmpty()) dispLabel = I18n.t(S.ext_display_generic);
+            bodyTxt = dispLabel + "\n" + I18n.t(S.setsec_ext_status_ready_sub);
+        } else {
+            bodyTxt = I18n.t(S.setsec_ext_status_none_sub);
+        }
+
+        LinearLayout card = UiKit.surfaceCard(act, p);
+        LinearLayout head = new LinearLayout(act);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(act, I18n.t(S.setsec_ext_status_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(UiKit.pill(act, badge, badgeBg, badgeFg, 0, 24, 11.5f, 999f));
+        card.addView(head);
+
+        TextView bodyTv = UiKit.text(act, bodyTxt, 13f, p.textSecondary, UiKit.SANS);
+        bodyTv.setPadding(0, UiKit.dp(act, 6), 0, (projecting || connected) ? UiKit.dp(act, 12) : 0);
+        card.addView(bodyTv);
+
+        if (projecting || connected) {
+            card.addView(externalDisplayButtons(act, p, edc, projecting, false));
+        }
+        return card;
+    }
+
+    private static LinearLayout externalDisplayButtons(Activity act, UiKit.Palette p,
+                                                       ExternalDisplayController edc,
+                                                       boolean projecting, boolean showSettingsButton) {
+        LinearLayout btns = UiKit.buttonRow(act);
+        if (projecting) {
+            LinearLayout openPad = UiKit.tonalButton(act, I18n.t(S.ext_btn_open_touchpad),
+                R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
+            openPad.setOnClickListener(v -> {
+                Intent i = new Intent(act, TouchpadControllerActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                act.startActivity(i);
+            });
+            btns.addView(openPad);
+            LinearLayout stopBtn = UiKit.tonalButton(act, I18n.t(S.ext_btn_return_phone),
+                0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
+            stopBtn.setOnClickListener(v -> edc.stopProjection(true));
+            btns.addView(stopBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+        } else {
+            LinearLayout startBtn = UiKit.tonalButton(act, I18n.t(S.ext_btn_project),
+                R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
+            startBtn.setOnClickListener(v -> edc.startProjection(act, 0, 0));
+            btns.addView(startBtn);
+            if (showSettingsButton) {
+                LinearLayout cfgBtn = UiKit.tonalButton(act, I18n.t(S.main_tab_settings),
+                    0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+                cfgBtn.setOnClickListener(v -> act.startActivity(
+                    SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_EXT_DISPLAY)));
+                btns.addView(cfgBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+            }
+        }
+        return btns;
+    }
+}

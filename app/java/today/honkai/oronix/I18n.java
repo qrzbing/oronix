@@ -21,22 +21,22 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Keeps zero android.* imports so all host-side unit tests (*LogicTest) run directly
  * under standard javac/java without android.jar.
  */
-final class I18n {
-    static final String TAG_SYSTEM = "";
-    static final String TAG_EN = "en";
+public final class I18n {
+    public static final String TAG_SYSTEM = "";
+    public static final String TAG_EN = "en";
     private static final String MISSING_MARKER = "\u0001";
 
     @FunctionalInterface
-    interface AssetOpener {
+    public interface AssetOpener {
         InputStream open(String relativeName) throws IOException;
     }
 
-    static final class LangInfo {
-        final String tag;
-        final String nativeName;
-        final String englishName;
+    public static final class LangInfo {
+        public final String tag;
+        public final String nativeName;
+        public final String englishName;
 
-        LangInfo(String tag, String nativeName, String englishName) {
+        public LangInfo(String tag, String nativeName, String englishName) {
             this.tag = tag;
             this.nativeName = nativeName;
             this.englishName = englishName;
@@ -89,17 +89,17 @@ final class I18n {
         return new Snapshot(TAG_SYSTEM, TAG_EN, def, empty, empty);
     }
 
-    static synchronized void init(AssetOpener opener, String configuredTag, Locale systemLocale) {
+    public static synchronized void init(AssetOpener opener, String configuredTag, Locale systemLocale) {
         assetOpener = opener;
         reloadLocked(normalizeConfiguredTag(configuredTag), systemLocale);
     }
 
     /** Host-test helper loading directly from build/i18n-assets/i18n/. */
-    static synchronized void initFromDirectory(File dir, String configuredTag, Locale systemLocale) {
+    public static synchronized void initFromDirectory(File dir, String configuredTag, Locale systemLocale) {
         init(name -> new FileInputStream(new File(dir, name)), configuredTag, systemLocale);
     }
 
-    static synchronized boolean setLanguage(String configuredTag, Locale systemLocale) {
+    public static synchronized boolean setLanguage(String configuredTag, Locale systemLocale) {
         String norm = normalizeConfiguredTag(configuredTag);
         Snapshot prev = snapshot;
         reloadLocked(norm, systemLocale);
@@ -110,7 +110,7 @@ final class I18n {
         return changed;
     }
 
-    static synchronized boolean onSystemLocaleChanged(Locale systemLocale) {
+    public static synchronized boolean onSystemLocaleChanged(Locale systemLocale) {
         Snapshot prev = snapshot;
         if (!prev.configuredTag.isEmpty()) return false;
         String resolved = resolveSystemTag(systemLocale, prev.languages);
@@ -145,18 +145,18 @@ final class I18n {
         snapshot = new Snapshot(configuredTag, effective, langs, active, enTable);
     }
 
-    static int version() { return VERSION.get(); }
-    static String configuredTag() { return snapshot.configuredTag; }
-    static String effectiveTag() { return snapshot.effectiveTag; }
-    static Locale currentLocale() { return snapshot.locale; }
-    static List<LangInfo> availableLanguages() { return snapshot.languages; }
+    public static int version() { return VERSION.get(); }
+    public static String configuredTag() { return snapshot.configuredTag; }
+    public static String effectiveTag() { return snapshot.effectiveTag; }
+    public static Locale currentLocale() { return snapshot.locale; }
+    public static List<LangInfo> availableLanguages() { return snapshot.languages; }
 
-    static boolean isChinese() {
+    public static boolean isChinese() {
         String tag = snapshot.effectiveTag;
         return tag.equals("zh") || tag.startsWith("zh-");
     }
 
-    static LangInfo findLanguage(String tag) {
+    public static LangInfo findLanguage(String tag) {
         if (tag == null || tag.isEmpty()) return null;
         for (LangInfo info : snapshot.languages) {
             if (info.tag.equalsIgnoreCase(tag)) return info;
@@ -164,7 +164,7 @@ final class I18n {
         return null;
     }
 
-    static String t(int id) {
+    public static String t(int id) {
         ensureLoaded();
         Snapshot snap = snapshot;
         if (id < 0 || id >= snap.strings.length) return "";
@@ -174,7 +174,7 @@ final class I18n {
         return fb != null ? fb : "";
     }
 
-    static String t(int id, Object... args) {
+    public static String t(int id, Object... args) {
         ensureLoaded();
         Snapshot snap = snapshot;
         String pattern = t(id);
@@ -191,28 +191,28 @@ final class I18n {
     }
 
     /** Formats a countable phrase using English-style one/other plural selection (or single form for CJK). */
-    static String p(int oneId, int otherId, long count) {
+    public static String p(int oneId, int otherId, long count) {
         ensureLoaded();
         Snapshot snap = snapshot;
         int id = (!snap.singlePluralForm && count == 1L) ? oneId : otherId;
         return t(id, count);
     }
 
-    static String p(int oneId, int otherId, long count, Object... args) {
+    public static String p(int oneId, int otherId, long count, Object... args) {
         ensureLoaded();
         Snapshot snap = snapshot;
         int id = (!snap.singlePluralForm && count == 1L) ? oneId : otherId;
         return t(id, args);
     }
 
-    static String normalizeConfiguredTag(String raw) {
+    public static String normalizeConfiguredTag(String raw) {
         if (raw == null) return TAG_SYSTEM;
         String s = raw.trim().replace('_', '-');
         if (s.isEmpty() || "system".equalsIgnoreCase(s) || "auto".equalsIgnoreCase(s)) return TAG_SYSTEM;
         return s;
     }
 
-    static String resolveSystemTag(Locale sysLocale, List<LangInfo> langs) {
+    public static String resolveSystemTag(Locale sysLocale, List<LangInfo> langs) {
         if (langs == null || langs.isEmpty()) return TAG_EN;
         if (sysLocale == null) return TAG_EN;
 

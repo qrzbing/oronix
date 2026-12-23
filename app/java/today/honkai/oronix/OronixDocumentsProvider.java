@@ -26,6 +26,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import today.honkai.oronix.core.GuestConfigLogic;
+import today.honkai.oronix.core.PosixFs;
+import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.portal.DocumentsLogic;
 
 /**
  * Zero-permission Storage Access Framework DocumentsProvider exposing each installed
@@ -33,7 +38,7 @@ import java.util.List;
  * special files, or exposing ~/.ssh private keys.
  */
 public final class OronixDocumentsProvider extends DocumentsProvider {
-    static final String AUTHORITY = "today.honkai.oronix.documents";
+    public static final String AUTHORITY = "today.honkai.oronix.documents";
 
     private static final long MAX_THUMB_BYTES = 64L * 1024L * 1024L;
     private static final int MAX_CREATE_COLLISIONS = 999;
@@ -59,13 +64,13 @@ public final class OronixDocumentsProvider extends DocumentsProvider {
         DocumentsContract.Document.COLUMN_SIZE,
     };
 
-    static final class ResolvedDoc {
+    public static final class ResolvedDoc {
         final String docId;
-        final Uri uri;
-        final String mimeType;
-        final String displayName;
+        public final Uri uri;
+        public final String mimeType;
+        public final String displayName;
 
-        ResolvedDoc(String docId, Uri uri, String mimeType, String displayName) {
+        public ResolvedDoc(String docId, Uri uri, String mimeType, String displayName) {
             this.docId = docId;
             this.uri = uri;
             this.mimeType = mimeType;
@@ -461,7 +466,7 @@ public final class OronixDocumentsProvider extends DocumentsProvider {
 
     /* ======================== STATIC HELPERS ======================== */
 
-    static void notifyRootsChanged(Context ctx) {
+    public static void notifyRootsChanged(Context ctx) {
         if (ctx == null) return;
         try {
             ctx.getApplicationContext().getContentResolver()
@@ -469,7 +474,7 @@ public final class OronixDocumentsProvider extends DocumentsProvider {
         } catch (Throwable ignored) {}
     }
 
-    static ResolvedDoc resolveGuestFileToDocUri(Context ctx, Instance inst, String guestPath) {
+    public static ResolvedDoc resolveGuestFileToDocUri(Context ctx, Instance inst, String guestPath) {
         if (inst == null || guestPath == null || !guestPath.startsWith("/")) return null;
         HomeInfo home = resolveHomeDir(inst);
         if (home == null) return null;
@@ -503,7 +508,7 @@ public final class OronixDocumentsProvider extends DocumentsProvider {
      * Verifies a parsed docId against an instance's home directory for PortalBridge's
      * same-instance direct path fast path. Returns the verified host File or null.
      */
-    static File resolveVerifiedHostFile(Instance inst, DocumentsLogic.ParsedDocId parsed,
+    public static File resolveVerifiedHostFile(Instance inst, DocumentsLogic.ParsedDocId parsed,
                                         boolean directory, boolean needWrite) {
         if (inst == null || parsed == null || !inst.id.equals(parsed.instanceId)) return null;
         HomeInfo home = resolveHomeDir(inst);
