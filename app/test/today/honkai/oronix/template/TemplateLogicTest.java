@@ -126,7 +126,7 @@ public final class TemplateLogicTest {
             && "preset-starter".equals(starter.packages.get(0).attr)
             && !starter.packages.get(0).allowUnfree && starter.packages.get(0).allowLocalBuild
             && starter.customApps.size() == 3
-            && "fastfetch".equals(starter.customApps.get(0).exec) && starter.customApps.get(0).terminal
+            && "fastfetch --logo-type small".equals(starter.customApps.get(0).exec) && starter.customApps.get(0).terminal
             && "htop".equals(starter.customApps.get(1).exec) && starter.customApps.get(1).terminal
             && "vkcube-wayland".equals(starter.customApps.get(2).exec) && !starter.customApps.get(2).terminal,
             "starter-desktop preset contract");

@@ -6,11 +6,11 @@
       "id": "starter-desktop",
       "name": {
         "en": "Starter Desktop",
-        "zh-CN": "轻量入门桌面"
+        "zh-CN": "桌面入门套件"
       },
       "description": {
-        "en": "Fastest first-run desktop with Kitty terminal, GNOME Text Editor, PDF Arranger, and Zink-accelerated vkcube plus fastfetch and htop.",
-        "zh-CN": "最快上手的轻量桌面组合：预装 Kitty 终端、GNOME 文本编辑器、PDF Arranger 与 Zink 加速 vkcube，附带 fastfetch 与 htop。"
+        "en": "Lightweight all-FOSS starter bundle with Kitty GPU terminal, PDF Arranger, GNOME Text Editor, htop/fastfetch, and a one-tap vkcube Vulkan test.",
+        "zh-CN": "轻量全开源入门套件，预装 Kitty GPU 终端、PDF Arranger、GNOME 文本编辑器、htop/fastfetch 与一键 vkcube Vulkan 3D 测试。"
       },
       "suggestedName": "Starter",
       "sizeTier": "light",
@@ -31,9 +31,9 @@
       "appOverrides": {},
       "customApps": [
         {
-          "key": "builtin:starter-fastfetch",
+          "key": "builtin:starter-info",
           "name": "System Info (fastfetch)",
-          "exec": "fastfetch",
+          "exec": "fastfetch --logo-type small",
           "terminal": true
         },
         {
@@ -44,7 +44,7 @@
         },
         {
           "key": "builtin:starter-vkcube",
-          "name": "vkcube (Wayland)",
+          "name": "3D GPU Test (vkcube)",
           "exec": "vkcube-wayland",
           "terminal": false
         }

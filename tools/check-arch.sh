@@ -7,7 +7,7 @@ set -euo pipefail
 #   2. Root Manifest/JNI anchor pinning
 #   3. core/ package boundary (no ui/store/template/gpu/portal/x11 imports)
 #   4. store/ (NixStore) isolation from core/display/input/x11/portal/platform
-#   5. Pure-JVM zero-Android boundary across all 28 pure-JVM classes
+#   5. Pure-JVM zero-Android boundary across all 30 pure-JVM classes
 #   6. Zero AndroidX & zero legacy AlertDialog/Spinner widgets
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -223,7 +223,7 @@ if [ "$c4_err" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Pure-JVM zero-Android boundary (28 pure-JVM classes)
+# 5. Pure-JVM zero-Android boundary (30 pure-JVM classes)
 # ---------------------------------------------------------------------------
 PURE_JVM_FILES=(
     "$JAVA_ROOT/I18n.java"
