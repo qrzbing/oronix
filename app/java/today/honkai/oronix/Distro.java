@@ -1009,6 +1009,7 @@ final class Distro {
     }
 
     private static final String FLAKE_TEMPLATE_MARKER = ".template-sha256";
+    private static final String FLAKE_LOCK_MARKER = ".lock-sha256";
     private static final String FLAKE_APPLIED_MARKER = ".applied-flake-sha256";
     private static final String FLAKE_DISMISSED_MARKER = ".dismissed-template-sha256";
 
@@ -1019,6 +1020,50 @@ final class Distro {
     static TurnipLogic.TurnipSyncState checkGuestTurnipSyncState(Context ctx, Instance inst) { return TurnipStore.checkGuestTurnipSyncState(ctx, inst); }
     static TurnipLogic.GpuState classifyInstanceGpu(Context ctx, Instance inst) { return TurnipStore.classifyInstanceGpu(ctx, inst); }
     static TurnipLogic.GpuState classifyGlobalGpu(Context ctx, List<Instance> instances) { return TurnipStore.classifyGlobalGpu(ctx, instances); }
+
+    /** Verifies on-disk /etc/oronix/flake/flake.nix is a regular file whose SHA-256 matches the bundled APK asset. */
+    static boolean isBundledFlakeUntouched(Context ctx, Instance inst) {
+        return inst != null && isBundledFlakeUntouched(ctx, inst.rootfsDir());
+    }
+
+    static boolean isBundledFlakeUntouched(Context ctx, File rootfs) {
+        if (ctx == null || rootfs == null) return false;
+        byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
+        if (assetBytes == null) return false;
+        String assetSha = sha256Hex(assetBytes);
+        if (assetSha.isEmpty()) return false;
+        File flakeFile = new File(rootfs, MirrorLogic.FLAKE_NIX_PATH.substring(1));
+        String curSha = fileSha256(flakeFile);
+        return !curSha.isEmpty() && assetSha.equals(curSha);
+    }
+
+    /** Installs or upgrades an untouched flake.lock while preserving any user-edited lock file. */
+    static void syncBundledFlakeLock(Context ctx, File flakeDir) {
+        if (ctx == null || flakeDir == null) return;
+        byte[] assetBytes = readAssetBytes(ctx, "nix/flake.lock");
+        if (assetBytes == null) return;
+        String assetSha = sha256Hex(assetBytes);
+        if (assetSha.isEmpty()) return;
+        File lockFile = new File(flakeDir, "flake.lock");
+        File marker = new File(flakeDir, FLAKE_LOCK_MARKER);
+        try {
+            if (!lockFile.exists()) {
+                flakeDir.mkdirs();
+                try (FileOutputStream out = new FileOutputStream(lockFile)) { out.write(assetBytes); }
+                writeTextIfChanged(marker, assetSha + "\n");
+                return;
+            }
+            if (isSymlink(lockFile)) return;
+            String curSha = fileSha256(lockFile);
+            String markerSha = readTrimmed(marker);
+            if (curSha.equals(assetSha)) {
+                writeTextIfChanged(marker, assetSha + "\n");
+            } else if (MirrorLogic.isKnownFlakeLockSha(curSha, markerSha)) {
+                try (FileOutputStream out = new FileOutputStream(lockFile)) { out.write(assetBytes); }
+                writeTextIfChanged(marker, assetSha + "\n");
+            }
+        } catch (Throwable ignored) {}
+    }
 
     static String readAssetFlakeShaAndSync(Context ctx, File flakeDir, boolean hasRuntime) {
         byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
@@ -1032,6 +1077,7 @@ final class Distro {
                 flakeDir.mkdirs();
                 try (FileOutputStream out = new FileOutputStream(flakeFile)) { out.write(assetBytes); }
                 writeTextIfChanged(marker, assetSha + "\n");
+                syncBundledFlakeLock(ctx, flakeDir);
                 return assetSha;
             }
             String curSha = fileSha256(flakeFile);
@@ -1044,6 +1090,7 @@ final class Distro {
                 writeTextIfChanged(marker, assetSha + "\n");
             }
         } catch (Throwable ignored) {}
+        syncBundledFlakeLock(ctx, flakeDir);
         return assetSha;
     }
 
@@ -1081,6 +1128,7 @@ final class Distro {
         try (FileOutputStream out = new FileOutputStream(flakeFile)) { out.write(assetBytes); }
         writeTextIfChanged(new File(flakeDir, FLAKE_TEMPLATE_MARKER), assetSha + "\n");
         new File(flakeDir, FLAKE_DISMISSED_MARKER).delete();
+        syncBundledFlakeLock(ctx, flakeDir);
     }
 
     static void dismissFlakeTemplateUpdate(Context ctx, Instance inst) {

@@ -75,9 +75,15 @@ public final class DesktopLogicTest {
         check(!DesktopLogic.buildCompatProfile(true, false).contains("ELECTRON_DISABLE_SANDBOX"), "profile no electron when off");
         check(!DesktopLogic.buildCompatProfile(true, false).contains("ORONIX_NO_SANDBOX"), "profile no oronix no-sandbox when off");
 
-        /* 4. VS Code / Electron recipe + quoted %F + env prefix */
+        /* 4. VS Code / Electron recipe + quoted %F + env prefix + quote-safe stripFieldCodes */
         String stripped = DesktopLogic.stripFieldCodes("env FOO=1 \"/opt/code/code\" \"%F\" %%");
         check("env FOO=1 \"/opt/code/code\" %".equals(stripped), "quoted field strip: " + stripped);
+        check("wine \"C:\\\\Program  Files\\\\My  App\\\\app.exe\"".equals(
+                DesktopLogic.stripFieldCodes("  wine   \"C:\\\\Program  Files\\\\My  App\\\\app.exe\"   \"%F\"  '%u'  ")),
+            "stripFieldCodes preserves spaces inside quotes and strips standalone quoted field codes");
+        String shWithQuotedPct = "sh -c 'echo \"%f\"   \"a  b\"'";
+        check(shWithQuotedPct.equals(DesktopLogic.stripFieldCodes(shWithQuotedPct)),
+            "stripFieldCodes preserves quoted %f and multiple spaces inside single-quoted shell script");
         check("code".equals(DesktopLogic.extractExecBase(stripped)), "env execBase");
         String vsScript = DesktopLogic.buildLaunchScript(
             "/usr/bin/code", "code", "Code", "code.desktop", "/root/proj", true, true, true, "", "");
@@ -1426,19 +1432,26 @@ public final class DesktopLogicTest {
 
         /* RECIPE_WINE matching and launch script hygiene */
         for (String w : new String[]{
-                "wine", "wine64", "oronix-wine", "winecfg", "wineboot",
-                "explorer.exe", "regedit", "msiexec", "winefile", "notepad" }) {
+                "wine", "wine64", "oronix-wine", "winecfg", "wineboot", "wineconsole",
+                "box64", "oronix-box64",
+                "explorer.exe", "regedit", "msiexec", "winefile", "notepad", "game.exe" }) {
             check(DesktopLogic.matchRecipe(w, "", "") == DesktopLogic.RECIPE_WINE, "wine recipe execBase: " + w);
             check(DesktopLogic.matchRecipe(w.toUpperCase(Locale.US), "", "") == DesktopLogic.RECIPE_WINE,
                 "wine recipe uppercase execBase: " + w);
             check(DesktopLogic.matchRecipe("", w, "") == DesktopLogic.RECIPE_WINE, "wine recipe wmClass: " + w);
         }
+        check(DesktopLogic.matchRecipe(".exe", "", "") == DesktopLogic.RECIPE_NONE,
+            "bare .exe does not match RECIPE_WINE");
         check(DesktopLogic.matchRecipe("sh", "", "wine-extension-txt.desktop") == DesktopLogic.RECIPE_WINE,
             "wine- prefix desktop key matches RECIPE_WINE");
         check(DesktopLogic.matchRecipe("sh", "", "builtin:wine-run") == DesktopLogic.RECIPE_WINE
             && DesktopLogic.matchRecipe("sh", "", "builtin:wine-dxvk") == DesktopLogic.RECIPE_WINE
             && DesktopLogic.matchRecipe("oronix-wine", "", "builtin:wine-cfg") == DesktopLogic.RECIPE_WINE,
             "builtin:wine- keys match RECIPE_WINE");
+        check(DesktopLogic.matchRecipe("sh", "code", "wine-vscode.desktop") == DesktopLogic.RECIPE_WINE
+            && DesktopLogic.matchRecipe("sh", "discord", "builtin:wine-run") == DesktopLogic.RECIPE_WINE
+            && DesktopLogic.matchRecipe("sh", "wps", "wine-Programs-WPS-WPS.desktop") == DesktopLogic.RECIPE_WINE,
+            "wine-/builtin:wine- prefix wins before wmClass Electron/X11 fallback");
         check(DesktopLogic.matchRecipe("oronix-wine", "code", "app.desktop") == DesktopLogic.RECIPE_WINE,
             "execBase oronix-wine wins over Electron wmClass");
         check(DesktopLogic.matchRecipe("wineglass", "", "swine.desktop") == DesktopLogic.RECIPE_NONE

@@ -38,6 +38,17 @@ final class NixStoreLogic {
     static final int MAX_LOCAL_GLUE_BUILDS = 16;
     private static final Set<String> TRUSTED_LOCAL_GLUE_ATTRS = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList("box64-wine")));
+    /* Closed allowlist of lightweight built-in glue derivations from bundled app/assets/nix/flake.nix. */
+    private static final Set<String> LOCAL_GLUE_DRV_NAMES = Collections.unmodifiableSet(
+        new HashSet<>(Arrays.asList(
+            "oronix-box64-wine",
+            "oronix-box64-a64-libs",
+            "oronix-box64-x64-libs",
+            "oronix-box64",
+            "oronix-wine",
+            "oronix-dxvk-setup",
+            "oronix-wine-aliases",
+            "builder.pl")));
     static final String SOURCE_TYPE_CHANNEL = "channel";
     static final String SOURCE_TYPE_FLAKE = "flake";
     /* Keep in sync with app/assets/nix/flake.lock (verified by NixStoreLogicTest). */
@@ -131,19 +142,41 @@ final class NixStoreLogic {
         return TRUSTED_LOCAL_GLUE_ATTRS.contains(stripSystemAttrPrefix(attr.trim()));
     }
 
+    private static boolean isAllowedLocalGlueDrvName(String name) {
+        if (name == null || name.isEmpty()) return false;
+        if (LOCAL_GLUE_DRV_NAMES.contains(name)) return true;
+        if (name.startsWith("oronix-box64-")) {
+            String ver = name.substring("oronix-box64-".length());
+            if (ver.isEmpty() || ver.length() > 64) return false;
+            char first = ver.charAt(0);
+            if (first < '0' || first > '9') return false;
+            for (int i = 1; i < ver.length(); i++) {
+                char c = ver.charAt(i);
+                boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '+' || c == '-';
+                if (!ok) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
     /**
-     * Returns true when every derivation in {@code toBuild} is a lightweight built-in Oronix glue
-     * derivation (prefixed with {@code oronix-}, plus nixpkgs's {@code builder.pl} helper), guarding
-     * against accidental on-device C/C++ builds on binary-cache misses.
+     * Returns true when every derivation in {@code toBuild} is a valid {@code .drv} store path
+     * matching our closed allowlist of bundled local glue derivations (plus nixpkgs's {@code builder.pl}),
+     * guarding against accidental or tampered on-device C/C++ builds.
      */
     static boolean isOnlyLocalGlueBuilds(List<String> toBuild) {
         if (toBuild == null || toBuild.isEmpty() || toBuild.size() > MAX_LOCAL_GLUE_BUILDS) return false;
         for (String drv : toBuild) {
-            String name = drvDisplayName(drv);
-            if (name.isEmpty()) return false;
-            if (!name.startsWith("oronix-") && !"builder.pl".equals(name)) return false;
+            if (!isValidStorePath(drv) || !drv.endsWith(".drv")) return false;
+            if (!isAllowedLocalGlueDrvName(drvDisplayName(drv))) return false;
         }
         return true;
+    }
+
+    static boolean isOnlyLocalGlueBuilds(DryRunPlan plan) {
+        return plan != null && plan.isOnlyLocalGlueBuilds();
     }
 
     static boolean isBuiltinSourceId(String id) {
@@ -346,16 +379,25 @@ final class NixStoreLogic {
         final String error;
         final boolean usedFallback;
         final int exitCode;
+        final int declaredBuildCount;
+        final boolean truncated;
 
         DryRunPlan(List<String> toBuild, List<String> toFetch, List<String> skippedCaches,
                    String fetchSummary, boolean unfreeBlocked, String error, boolean usedFallback) {
             this(toBuild, toFetch, skippedCaches, fetchSummary, unfreeBlocked, error, usedFallback,
-                (error != null && !error.isEmpty()) ? 1 : 0);
+                (error != null && !error.isEmpty()) ? 1 : 0, -1, false);
         }
 
         DryRunPlan(List<String> toBuild, List<String> toFetch, List<String> skippedCaches,
                    String fetchSummary, boolean unfreeBlocked, String error, boolean usedFallback,
                    int exitCode) {
+            this(toBuild, toFetch, skippedCaches, fetchSummary, unfreeBlocked, error, usedFallback,
+                exitCode, -1, false);
+        }
+
+        DryRunPlan(List<String> toBuild, List<String> toFetch, List<String> skippedCaches,
+                   String fetchSummary, boolean unfreeBlocked, String error, boolean usedFallback,
+                   int exitCode, int declaredBuildCount, boolean truncated) {
             this.toBuild = toBuild;
             this.toFetch = toFetch;
             this.skippedCaches = skippedCaches != null ? skippedCaches : Collections.emptyList();
@@ -364,10 +406,17 @@ final class NixStoreLogic {
             this.error = error != null ? error : "";
             this.usedFallback = usedFallback;
             this.exitCode = exitCode;
+            this.declaredBuildCount = declaredBuildCount;
+            this.truncated = truncated;
         }
 
         boolean isCacheHit() {
-            return error.isEmpty() && !unfreeBlocked && toBuild.isEmpty();
+            return error.isEmpty() && !unfreeBlocked && !truncated && toBuild.isEmpty();
+        }
+
+        boolean isOnlyLocalGlueBuilds() {
+            return error.isEmpty() && !unfreeBlocked && !truncated
+                && NixStoreLogic.isOnlyLocalGlueBuilds(toBuild);
         }
 
         boolean isAlreadyInStore() {
@@ -446,11 +495,16 @@ final class NixStoreLogic {
 
         /** Returns the /nix/store/... path embedded in an immutable path: sourceRef, or "". */
         String immutableSourceStorePath() {
-            if (!sourceRef.startsWith("path:/nix/store/")) return "";
-            int q = sourceRef.indexOf('?');
-            String sp = q > 5 ? sourceRef.substring(5, q) : sourceRef.substring(5);
-            return isValidStorePath(sp) ? sp : "";
+            return extractImmutableSourceStorePath(sourceRef);
         }
+    }
+
+    /** Returns the /nix/store/... path embedded in an immutable path: sourceRef, or "". */
+    static String extractImmutableSourceStorePath(String sourceRef) {
+        if (sourceRef == null || !sourceRef.startsWith("path:/nix/store/")) return "";
+        int q = sourceRef.indexOf('?');
+        String sp = q > 5 ? sourceRef.substring(5, q) : sourceRef.substring(5);
+        return isValidStorePath(sp) ? sp : "";
     }
 
     static final class InstalledPkg {
@@ -511,6 +565,11 @@ final class NixStoreLogic {
         PkgVersion toVersion(long installedAtMs) {
             return new PkgVersion(sourceId, attr, rev, sourceRef, lockedUrl, storePath, version, unfree, installedAtMs);
         }
+
+        /** Returns the /nix/store/... path embedded in an immutable path: sourceRef, or "". */
+        String immutableSourceStorePath() {
+            return extractImmutableSourceStorePath(sourceRef);
+        }
     }
 
     static List<PkgVersion> pushPkgHistory(InstalledPkg prev, String newStorePath, long replacedAtMs) {
@@ -546,6 +605,19 @@ final class NixStoreLogic {
             }
         }
         return out;
+    }
+
+    static boolean shouldSkipRevDiffUpdate(InstalledPkg pkg, SourceSpec spec, SourceState state) {
+        if (pkg == null || state == null) return true;
+        if (state.rev.isEmpty() || state.rev.equals(pkg.rev)) return true;
+        String srcSp = pkg.immutableSourceStorePath();
+        if (!srcSp.isEmpty() && !state.storePath.isEmpty() && srcSp.equals(state.storePath)) {
+            return true;
+        }
+        if (isBuiltinLocalSource(spec) && !pkg.storePath.isEmpty() && pkg.storePath.equals(state.storePath)) {
+            return true;
+        }
+        return false;
     }
 
     static boolean isSameVersion(InstalledPkg pkg, PkgRow row) {
@@ -1303,6 +1375,14 @@ final class NixStoreLogic {
             + DesktopLogic.shQuote(flakeUrl) + "\n";
     }
 
+    static String buildOfflineFlakeMetadataCmd(String flakeUrl) {
+        if (flakeUrl == null || flakeUrl.isEmpty()) throw new IllegalArgumentException("empty flakeUrl");
+        return "set -eu\n"
+            + NIX_ENV_PREFIX + "\n"
+            + "nix flake metadata --offline --json --no-write-lock-file --option flake-registry '' "
+            + DesktopLogic.shQuote(flakeUrl) + "\n";
+    }
+
     static String buildFlakeSearchCmd(String flakeRef, String guestOutPath) {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (guestOutPath == null || guestOutPath.isEmpty()) throw new IllegalArgumentException("empty guestOutPath");
@@ -1362,30 +1442,74 @@ final class NixStoreLogic {
                                   boolean allowLocalBuild, boolean allowUnfree,
                                   String substitutersOrNull, boolean allowFallback,
                                   String replaceProfileKey, String existingStorePath) {
+        return buildInstallCmd(safeId, flakeRef, attr, allowLocalBuild, false, null,
+            allowUnfree, substitutersOrNull, allowFallback, replaceProfileKey, existingStorePath);
+    }
+
+    /**
+     * Two-phase-capable install builder:
+     * - When {@code allowLocalBuild && localGlueOffline}, pre-realizes upstream {@code preFetchPaths}
+     *   with {@code --max-jobs 0} (aborting immediately on cache miss or network error) and then builds
+     *   the verified local glue derivation with {@code --max-jobs 1 --offline}.
+     * - NEVER combines {@code --max-jobs 1} with {@code --option fallback true}.
+     */
+    static String buildInstallCmd(String safeId, String flakeRef, String attr,
+                                  boolean allowLocalBuild, boolean localGlueOffline,
+                                  List<String> preFetchPaths, boolean allowUnfree,
+                                  String substitutersOrNull, boolean allowFallback,
+                                  String replaceProfileKey, String existingStorePath) {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
         String target = DesktopLogic.shQuote(flakeRef + "#" + attr);
+        boolean twoPhaseOffline = allowLocalBuild && localGlueOffline;
         StringBuilder sb = new StringBuilder();
         sb.append("set -eu\n");
         sb.append(NIX_ENV_PREFIX).append('\n');
         sb.append("PROF=").append(DesktopLogic.shQuote(profile)).append('\n');
         sb.append("mkdir -p \"$(dirname \"$PROF\")\"\n");
-        sb.append("OUT=$(");
-        if (allowUnfree) sb.append("NIXPKGS_ALLOW_UNFREE=1 ");
-        sb.append("nix build --max-jobs ").append(allowLocalBuild ? '1' : '0')
-            .append(" --no-link --print-out-paths --option flake-registry ''"
-                + " --option always-allow-substitutes true");
-        if (allowUnfree) sb.append(" --impure");
-        if (allowFallback) {
-            /* Still strictly bounded by --max-jobs 0 when !allowLocalBuild; skips caches already marked unreachable. */
-            sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
+        if (twoPhaseOffline) {
+            if (preFetchPaths != null && !preFetchPaths.isEmpty()) {
+                StringBuilder fetchArgs = new StringBuilder();
+                for (String p : preFetchPaths) {
+                    if (isValidStorePath(p) && !p.endsWith(".drv")) {
+                        fetchArgs.append(' ').append(DesktopLogic.shQuote(p));
+                    }
+                }
+                if (fetchArgs.length() > 0) {
+                    sb.append("nix-store -r --option max-jobs 0 --option always-allow-substitutes true");
+                    if (allowFallback) {
+                        sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
+                    }
+                    if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
+                        sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+                            .append(" --option extra-substituters ''");
+                    }
+                    sb.append(fetchArgs).append(" >/dev/null\n");
+                }
+            }
+            sb.append("OUT=$(");
+            if (allowUnfree) sb.append("NIXPKGS_ALLOW_UNFREE=1 ");
+            sb.append("nix build --max-jobs 1 --offline --no-link --print-out-paths --option flake-registry ''");
+            if (allowUnfree) sb.append(" --impure");
+            sb.append(' ').append(target).append(")\n");
+        } else {
+            sb.append("OUT=$(");
+            if (allowUnfree) sb.append("NIXPKGS_ALLOW_UNFREE=1 ");
+            sb.append("nix build --max-jobs ").append(allowLocalBuild ? '1' : '0')
+                .append(" --no-link --print-out-paths --option flake-registry ''"
+                    + " --option always-allow-substitutes true");
+            if (allowUnfree) sb.append(" --impure");
+            if (allowFallback && !allowLocalBuild) {
+                /* NEVER combine --max-jobs 1 with --option fallback true; strictly bounded by --max-jobs 0. */
+                sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
+            }
+            if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
+                sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+                    .append(" --option extra-substituters ''");
+            }
+            sb.append(' ').append(target).append(")\n");
         }
-        if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
-                .append(" --option extra-substituters ''");
-        }
-        sb.append(' ').append(target).append(")\n");
         sb.append("set -- $OUT\n");
         sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build returned no valid store path\" >&2; exit 1; }\n");
         sb.append("PRIMARY=\"$1\"\n");
@@ -1459,6 +1583,17 @@ final class NixStoreLogic {
             + " " + DesktopLogic.shQuote(profileKey) + "\n";
     }
 
+    private static int parsePositiveCount(String raw) {
+        if (raw == null || raw.isEmpty() || raw.length() > 9) return -1;
+        int val = 0;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            val = val * 10 + (c - '0');
+        }
+        return val > 0 ? val : -1;
+    }
+
     static DryRunPlan parseDryRun(int exitCode, String rawOutput, boolean usedFallback) {
         String clean = stripAnsi(rawOutput);
         List<String> toBuild = new ArrayList<>();
@@ -1466,8 +1601,11 @@ final class NixStoreLogic {
         List<String> skipped = new ArrayList<>();
         String fetchSummary = "";
         int mode = 0; /* 0 = none, 1 = build, 2 = fetch */
+        int declaredBuildCount = -1;
+        boolean buildHeaderMalformed = false;
         String lastError = "";
         final String disablePrefix = "disabling binary cache '";
+        final String buildManySuffix = " derivations will be built:";
 
         for (String line : clean.split("\n", -1)) {
             String trimmed = line.trim();
@@ -1487,8 +1625,20 @@ final class NixStoreLogic {
                 mode = 0;
                 continue;
             }
-            if (trimmed.equals("this derivation will be built:")
-                    || (trimmed.startsWith("these ") && trimmed.endsWith(" derivations will be built:"))) {
+            if (trimmed.equals("this derivation will be built:")) {
+                if (declaredBuildCount < 0) declaredBuildCount = 1;
+                else if (declaredBuildCount < Integer.MAX_VALUE) declaredBuildCount++;
+                else buildHeaderMalformed = true;
+                mode = 1;
+                continue;
+            }
+            if (trimmed.startsWith("these ") && trimmed.endsWith(buildManySuffix)) {
+                int n = parsePositiveCount(trimmed.substring(6, trimmed.length() - buildManySuffix.length()).trim());
+                if (n > 0 && (declaredBuildCount < 0 || declaredBuildCount <= Integer.MAX_VALUE - n)) {
+                    declaredBuildCount = (declaredBuildCount < 0 ? 0 : declaredBuildCount) + n;
+                } else {
+                    buildHeaderMalformed = true;
+                }
                 mode = 1;
                 continue;
             }
@@ -1527,7 +1677,9 @@ final class NixStoreLogic {
             }
             return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", false, err, usedFallback, exitCode);
         }
-        return new DryRunPlan(toBuild, toFetch, skipped, fetchSummary, false, "", usedFallback, exitCode);
+        boolean truncated = buildHeaderMalformed || (declaredBuildCount >= 0 && toBuild.size() != declaredBuildCount);
+        return new DryRunPlan(toBuild, toFetch, skipped, fetchSummary, false, "", usedFallback, exitCode,
+            declaredBuildCount, truncated);
     }
 
     static List<String> extractStorePathMarkers(String rawOutput) {

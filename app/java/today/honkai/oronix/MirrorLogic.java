@@ -375,6 +375,8 @@ final class MirrorLogic {
             + "<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n"
             + "<fontconfig>\n"
             + "  <dir>/usr/share/fonts/android</dir>\n"
+            + "  <dir>~/.nix-profile/share/fonts</dir>\n"
+            + "  <dir>~/.local/state/oronix/runtime/share/fonts</dir>\n"
             + "  <dir>/root/.nix-profile/share/fonts</dir>\n"
             + "  <dir>" + rt + "/share/fonts</dir>\n"
             + "  <dir>/usr/share/fonts</dir>\n"
@@ -682,12 +684,23 @@ final class MirrorLogic {
         "e70fa1b31fef6d1f1e8fff3713d914ad0ba5eabc13a5ee0cdcb6050fd59f387e",
         "f10201ecd63846840bc39c6994d6cd18db3f1611a86e2fcc791eb0bd8ff831db",
         "ec90e80f0499ac9caf517c46e8454081fdeea37f04856b6274ad1498d0a1b775",
-        "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b"
+        "f4c299d3fb5a857d5bc2afec25e648be7846e6e9e8a37de690de4960b2288429",
+        "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b",
+        "1fd3c6ed1c5fa78ec7a127ead5b4738c5b3eec1d03ffee8795ba617a33238bdc"
+    ));
+    /* SHA-256 digests of previously shipped app/assets/nix/flake.lock templates (for untouched-file detection). */
+    private static final List<String> LEGACY_FLAKE_LOCK_SHAS = Collections.unmodifiableList(Arrays.asList(
+        "430e339874da2e6fd3989a8dbbb09331fbc026bf5bf5fda5bba4ad9ab2b4843f"
     ));
 
     static boolean isKnownFlakeTemplateSha(String sha, String markerSha) {
         if (sha == null || sha.isEmpty()) return false;
         return sha.equals(markerSha) || LEGACY_FLAKE_TEMPLATE_SHAS.contains(sha);
+    }
+
+    static boolean isKnownFlakeLockSha(String sha, String markerSha) {
+        if (sha == null || sha.isEmpty()) return false;
+        return sha.equals(markerSha) || LEGACY_FLAKE_LOCK_SHAS.contains(sha);
     }
 
     static int classifyFlakeTemplate(String curSha, String assetSha, String markerSha,

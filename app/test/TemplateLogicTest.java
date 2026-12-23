@@ -372,6 +372,20 @@ public final class TemplateLogicTest {
             "/nix/store/33333333333333333333333333333333-wine-wow64-11.0.drv");
         check(TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, validGlueDrvs),
             "canBuildLocalGlue allows trusted oronix-local#box64-wine with glue-only drvs");
+        NixStoreLogic.DryRunPlan validGluePlan = NixStoreLogic.parseDryRun(0,
+            "these 2 derivations will be built:\n"
+            + "  /nix/store/11111111111111111111111111111111-oronix-box64-0.4.4.drv\n"
+            + "  /nix/store/22222222222222222222222222222222-oronix-box64-wine.drv\n", false);
+        NixStoreLogic.DryRunPlan truncGluePlan = NixStoreLogic.parseDryRun(0,
+            "these 3 derivations will be built:\n"
+            + "  /nix/store/11111111111111111111111111111111-oronix-box64-0.4.4.drv\n"
+            + "  /nix/store/22222222222222222222222222222222-oronix-box64-wine.drv\n", false);
+        check(TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, validGluePlan, true),
+            "canBuildLocalGlue(plan, verified=true) allows complete verified glue plan");
+        check(!TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, validGluePlan, false),
+            "canBuildLocalGlue(plan, verified=false) rejects modified flake.nix");
+        check(!TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, truncGluePlan, true),
+            "canBuildLocalGlue(plan, verified=true) rejects truncated dry-run plan");
         check(!TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, badUpstreamDrvs),
             "canBuildLocalGlue rejects when any upstream drv would compile locally");
         check(!TemplateLogic.canBuildLocalGlue(bwMain, NixStoreLogic.SourceSpec.nixosUnstable(), validGlueDrvs),
@@ -394,7 +408,12 @@ public final class TemplateLogicTest {
             && wineRun.exec.startsWith("sh -c '") && wineRun.exec.endsWith("' oronix-wine-run")
             && wineRun.exec.equals(DesktopLogic.stripFieldCodes(wineRun.exec))
             && wineRun.exec.contains("$HOME/Windows") && wineRun.exec.contains("/mnt/sdcard/Download")
-            && wineRun.exec.contains("oronix-wine") && wineRun.exec.contains("msiexec /i"),
+            && wineRun.exec.contains("oronix-wine") && wineRun.exec.contains("msiexec /i")
+            && wineRun.exec.contains("TARGET=\"$PWD/$TARGET\"")
+            && wineRun.exec.contains("dirname --") && wineRun.exec.contains("cd --")
+            && wineRun.exec.contains("*.[mM][sS][iI]") && wineRun.exec.contains("*.[eE][xX][eE]")
+            && wineRun.exec.contains("trap ") && wineRun.exec.contains("EXIT")
+            && wineRun.exec.contains("INT TERM"),
             "builtin:wine-run customApp contract");
         check("builtin:wine-cfg".equals(wineCfg.key) && !wineCfg.terminal
             && "oronix-wine winecfg".equals(wineCfg.exec), "builtin:wine-cfg customApp");
@@ -508,8 +527,9 @@ public final class TemplateLogicTest {
         check(parsed.packages.size() == 2
             && "ripgrep".equals(parsed.packages.get(0).attr)
             && "code-tool".equals(parsed.packages.get(1).attr)
-            && parsed.packages.get(1).allowUnfree && parsed.packages.get(1).allowLocalBuild
-            && parsed.packages.get(1).systems.size() == 2, "packages round-trip and strip system prefix");
+            && parsed.packages.get(1).allowUnfree && !parsed.packages.get(1).allowLocalBuild
+            && parsed.packages.get(1).systems.size() == 2,
+            "packages round-trip, strip system prefix, and never honor allowLocalBuild for non-builtin pkgs");
         check(parsed.sources.size() == 1 && "github:alice/nur".equals(parsed.sources.get(0).flakeUrl)
             && parsed.extraCaches.size() == 1 && "https://alice.cachix.org".equals(parsed.extraCaches.get(0).url)
             && parsed.extraCaches.get(0).priority == 41, "sources & extraCaches round-trip");
@@ -542,14 +562,20 @@ public final class TemplateLogicTest {
             + "  \"builtin\": true,\n"
             + "  \"postInstallScript\": \"rm -rf /\",\n"
             + "  \"flakeNix\": \"{ evil = 1; }\",\n"
-            + "  \"packages\": [\"foot\", {\"attr\": \"git\"}],\n"
+            + "  \"packages\": [\"foot\", {\"attr\": \"git\", \"allowLocalBuild\": true}, "
+            + "{\"sourceId\": \"oronix-local\", \"attr\": \"runtime\", \"allowLocalBuild\": true}, "
+            + "{\"sourceId\": \"oronix-local\", \"attr\": \"box64-wine\"}],\n"
             + "  \"sources\": [{\"id\": \"local\", \"flakeUrl\": \"path:/etc/passwd\"}],\n"
             + "  \"extraCaches\": [{\"url\": \"file:///etc/shadow\", \"publicKey\": \"bad\"}]\n"
             + "}";
         TemplateLogic.TemplateSpec safeParsed = TemplateLogic.parseTemplateJson(hostile);
-        check(!safeParsed.builtin && safeParsed.packages.size() == 2 && "foot".equals(safeParsed.packages.get(0).attr)
+        check(!safeParsed.builtin && safeParsed.packages.size() == 4
+            && "foot".equals(safeParsed.packages.get(0).attr)
+            && !safeParsed.packages.get(1).allowLocalBuild
+            && !safeParsed.packages.get(2).allowLocalBuild
+            && safeParsed.packages.get(3).allowLocalBuild
             && safeParsed.sources.isEmpty() && safeParsed.extraCaches.isEmpty(),
-            "ignores hostile fields, rejects path: source and invalid cache, supports string package shorthand");
+            "ignores hostile fields & JSON allowLocalBuild, derives allowLocalBuild only for oronix-local#box64-wine");
 
         /* External JSON attempting to spoof builtin ID + builtin=true cannot bypass executable-override warning */
         String spoofBuiltin = "{\n"

@@ -532,7 +532,7 @@ final class TemplateApplyHelper {
                         src = fetchedSources.get(spec.id);
                         if (src == null) {
                             if (NixStoreLogic.isBuiltinLocalSource(spec)) {
-                                src = NixStoreLogic.SourceState.defaultFor(spec.id);
+                                src = NixStoreRepo.loadSource(app, spec.id);
                             } else if (spec.isFlake()) {
                                 try {
                                     src = NixStoreRepo.ensureFlakeSourceFetched(app, inst, spec, cancel, onStepLine);
@@ -565,9 +565,15 @@ final class TemplateApplyHelper {
                         }
                         if (!plan.error.isEmpty()) {
                             items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_ERROR, plan.error));
+                        } else if (plan.truncated) {
+                            int bn = Math.max(plan.declaredBuildCount, Math.max(1, plan.toBuild.size()));
+                            items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_NEEDS_BUILD,
+                                I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn)));
                         } else if (!plan.toBuild.isEmpty()) {
                             int bn = plan.toBuild.size();
-                            if (TemplateLogic.canBuildLocalGlue(pkg, spec, plan.toBuild)) {
+                            boolean flakeVerified = NixStoreLogic.isBuiltinLocalSource(spec)
+                                && Distro.isBundledFlakeUntouched(app, inst);
+                            if (TemplateLogic.canBuildLocalGlue(pkg, spec, plan, flakeVerified)) {
                                 int fn = plan.toFetch.size();
                                 String sz = fn == 0 ? I18n.t(S.tapply_in_shared_store_nodl)
                                     : (plan.fetchSummary.isEmpty()
@@ -581,6 +587,9 @@ final class TemplateApplyHelper {
                                 items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_NEEDS_BUILD,
                                     I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn)));
                             }
+                        } else if (!plan.isCacheHit()) {
+                            items.add(new PreflightItem(pkg, spec, src, plan, needsUnfree, STATUS_ERROR,
+                                I18n.t(S.tapply_unknown_error)));
                         } else if (needsUnfree) {
                             int fn = plan.toFetch.size();
                             String sz = plan.isAlreadyInStore() ? I18n.t(S.tapply_in_shared_store)
@@ -794,7 +803,7 @@ final class TemplateApplyHelper {
                 return;
             }
             executeBatchInstall(act, p, inst, template.name, toInstall, new ArrayList<>(), skipped,
-                settingsApplied || applySet, done);
+                settingsApplied || applySet, false, done);
         });
         if (unfreeCb != null) unfreeCb.setOnCheckedChangeListener((b, c) -> syncBtn.run());
         if (mergeSettingsCb != null) mergeSettingsCb.setOnCheckedChangeListener((b, c) -> syncBtn.run());
@@ -806,7 +815,8 @@ final class TemplateApplyHelper {
 
     private static void executeBatchInstall(Activity act, UiKit.Palette p, Instance inst, String templateName,
                                             List<PreflightItem> queue, List<String> prevSucceeded,
-                                            List<String> skipped, boolean settingsApplied, Consumer<Boolean> done) {
+                                            List<String> skipped, boolean settingsApplied,
+                                            boolean reprobeBeforeInstall, Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
         Distro.CancelToken cancel = new Distro.CancelToken();
         int qSize = queue.size();
@@ -819,6 +829,10 @@ final class TemplateApplyHelper {
             boolean cancelled = false;
             int total = queue.size();
 
+            if (reprobeBeforeInstall) {
+                Distro.syncRuntimeConfig(app, inst);
+            }
+
             for (int i = 0; i < total; i++) {
                 if (cancel.isCancelled()) {
                     cancelled = true;
@@ -830,26 +844,80 @@ final class TemplateApplyHelper {
                 PreflightItem it = queue.get(i);
                 int idx = i + 1;
                 int basePct = (i * 100) / total;
+                Consumer<String> onStepLine = line -> act.runOnUiThread(() -> {
+                    if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
+                        pd.update(I18n.t(S.tapply_installing_step_line, idx, total, it.pkg.attr, line),
+                            Math.max(5, basePct));
+                    }
+                });
                 act.runOnUiThread(() -> {
                     if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
-                        pd.update(I18n.t(S.tapply_installing_step, idx, total, it.pkg.attr), Math.max(5, basePct));
+                        pd.update(I18n.t(reprobeBeforeInstall ? S.tapply_preflight_step : S.tapply_installing_step,
+                            idx, total, it.pkg.attr), Math.max(5, basePct));
                     }
                 });
                 try {
-                    String flakeRef = NixStoreRepo.resolveFlakeRef(app, it.spec, it.src);
-                    boolean primaryOnly = it.plan != null && !it.plan.usedFallback;
-                    boolean allowFallback = it.plan != null && !it.plan.skippedCaches.isEmpty();
-                    NixStoreRepo.installPackage(
-                        app, inst, it.spec, it.src, flakeRef, it.pkg.attr, "",
-                        it.allowLocalBuild /* strict --max-jobs 0 except verified built-in local glue */,
-                        it.requiresUnfreeConsent,
-                        primaryOnly, allowFallback, cancel,
-                        line -> act.runOnUiThread(() -> {
+                    NixStoreLogic.SourceState effSrc = it.src;
+                    NixStoreLogic.DryRunPlan effPlan = it.plan;
+                    boolean effAllowLocal = it.allowLocalBuild;
+                    String flakeRef = NixStoreRepo.resolveFlakeRef(app, it.spec, effSrc);
+
+                    if (reprobeBeforeInstall) {
+                        if (NixStoreLogic.isBuiltinLocalSource(it.spec)) {
+                            effSrc = NixStoreRepo.loadSource(app, it.spec.id);
+                            flakeRef = NixStoreRepo.resolveFlakeRef(app, it.spec, effSrc);
+                        }
+                        effPlan = NixStoreRepo.probePackage(
+                            app, inst, it.spec, effSrc, flakeRef, it.pkg.attr, it.requiresUnfreeConsent, cancel, onStepLine);
+                        if (!effPlan.error.isEmpty()) {
+                            failed.add(new FailedInstall(it, effPlan.error));
+                            continue;
+                        }
+                        if (effPlan.unfreeBlocked) {
+                            failed.add(new FailedInstall(it, I18n.t(S.tapply_skip_unfree_unchecked, it.pkg.attr)));
+                            continue;
+                        }
+                        if (effPlan.truncated) {
+                            int bn = Math.max(effPlan.declaredBuildCount, Math.max(1, effPlan.toBuild.size()));
+                            failed.add(new FailedInstall(it,
+                                I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn)));
+                            continue;
+                        }
+                        if (!effPlan.toBuild.isEmpty()) {
+                            boolean flakeVerified = NixStoreLogic.isBuiltinLocalSource(it.spec)
+                                && Distro.isBundledFlakeUntouched(app, inst);
+                            if (TemplateLogic.canBuildLocalGlue(it.pkg, it.spec, effPlan, flakeVerified)) {
+                                effAllowLocal = true;
+                            } else {
+                                int bn = effPlan.toBuild.size();
+                                failed.add(new FailedInstall(it,
+                                    I18n.p(S.tapply_needs_build_one, S.tapply_needs_build_other, bn, bn)));
+                                continue;
+                            }
+                        } else if (effPlan.isCacheHit()) {
+                            effAllowLocal = false;
+                        } else {
+                            failed.add(new FailedInstall(it, I18n.t(S.tapply_unknown_error)));
+                            continue;
+                        }
+                        act.runOnUiThread(() -> {
                             if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
-                                pd.update(I18n.t(S.tapply_installing_step_line, idx, total, it.pkg.attr, line),
+                                pd.update(I18n.t(S.tapply_installing_step, idx, total, it.pkg.attr),
                                     Math.max(5, basePct));
                             }
-                        }));
+                        });
+                    }
+
+                    boolean primaryOnly = effPlan != null && !effPlan.usedFallback;
+                    boolean allowFallback = effPlan != null && !effPlan.skippedCaches.isEmpty();
+                    List<String> preFetch = (effAllowLocal && effPlan != null) ? effPlan.toFetch : null;
+                    NixStoreRepo.installPackage(
+                        app, inst, it.spec, effSrc, flakeRef, it.pkg.attr, "",
+                        effAllowLocal /* strict --max-jobs 0 except verified built-in local glue */,
+                        effAllowLocal /* two-phase: pre-realize toFetch with --max-jobs 0, then build glue --offline */,
+                        preFetch,
+                        it.requiresUnfreeConsent,
+                        primaryOnly, allowFallback, cancel, onStepLine);
                     succeeded.add(it.pkg.attr);
                 } catch (Distro.CancelledException ce) {
                     cancelled = true;
@@ -931,7 +999,8 @@ final class TemplateApplyHelper {
                 sd.dismiss();
                 List<PreflightItem> retryQueue = new ArrayList<>(failed.size());
                 for (FailedInstall f : failed) retryQueue.add(f.item);
-                executeBatchInstall(act, p, inst, templateName, retryQueue, succeeded, skipped, settingsApplied, done);
+                executeBatchInstall(act, p, inst, templateName, retryQueue, succeeded, skipped,
+                    settingsApplied, true /* re-run preflight on Retry */, done);
             });
         }
         sd.addAction(I18n.t(S.tapply_done_btn), p.accentSoft, p.accentText, p.accentPressed, () -> {

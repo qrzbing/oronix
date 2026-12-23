@@ -34,14 +34,17 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -246,6 +249,62 @@ final class AppCatalog {
         }
     }
 
+    private static final int MAX_WINE_DESKTOP_DEPTH = 4;
+    private static final int MAX_WINE_DESKTOP_ENTRIES = 256;
+
+    private static void addDesktopEntry(File rootfs, String home, File target, String key,
+                                        Locale locale, Map<String, LinuxApp> found) {
+        if (target == null || !target.isFile() || target.length() > 256 * 1024 || found.containsKey(key)) return;
+        try {
+            String text = new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8);
+            DesktopLogic.ParsedEntry pe = DesktopLogic.parseDesktopEntry(text, locale);
+            if (pe == null) return;
+            LinuxApp app = new LinuxApp();
+            app.key = key;
+            app.name = pe.name;
+            app.execClean = pe.execClean;
+            app.execBase = pe.execBase;
+            app.iconName = pe.icon;
+            app.wmClass = pe.wmClass;
+            app.workDir = pe.workDir;
+            app.categories = pe.categories;
+            app.terminal = pe.terminal;
+            app.hiddenByDefault = pe.noDisplay || pe.hidden;
+            app.recipe = DesktopLogic.matchRecipe(pe.execBase, pe.wmClass, key);
+            applyDetectedRecipe(rootfs, home, app);
+            found.put(key, app);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void scanWineDesktopDir(File rootfs, String home, String vdir, String keyPrefix,
+                                           int depth, Locale locale, Map<String, LinuxApp> found,
+                                           Set<String> visitedDirs, int[] scannedCount) {
+        if (depth <= 0 || scannedCount[0] >= MAX_WINE_DESKTOP_ENTRIES) return;
+        File dir = resolveGuestPath(rootfs, vdir);
+        if (dir == null || !dir.isDirectory()) return;
+        if (!visitedDirs.add(dir.getAbsolutePath())) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        Arrays.sort(files, Comparator.comparing(File::getName));
+        for (File f : files) {
+            if (scannedCount[0] >= MAX_WINE_DESKTOP_ENTRIES) break;
+            String fn = f.getName();
+            if (fn.isEmpty() || ".".equals(fn) || "..".equals(fn)) continue;
+            String childVpath = vdir + "/" + fn;
+            File target = resolveGuestPath(rootfs, childVpath);
+            if (target == null) continue;
+            if (target.isDirectory()) {
+                if (depth > 1) {
+                    scanWineDesktopDir(rootfs, home, childVpath, keyPrefix + fn + "-",
+                        depth - 1, locale, found, visitedDirs, scannedCount);
+                }
+            } else if (fn.endsWith(".desktop")) {
+                scannedCount[0]++;
+                addDesktopEntry(rootfs, home, target, keyPrefix + fn, locale, found);
+            }
+        }
+    }
+
     static List<LinuxApp> scan(Instance inst, boolean forceRefresh) {
         if (inst == null) return Collections.emptyList();
         synchronized (SCAN_CACHE) {
@@ -260,6 +319,8 @@ final class AppCatalog {
 
         if (rootfs.isDirectory()) {
             String userApps = "/root".equals(home) ? null : (home + "/.local/share/applications");
+            Set<String> visitedWineDirs = new HashSet<>();
+            int[] wineScanned = { 0 };
             for (String vdir : withUserDir(APP_DIRS, userApps)) {
                 File dir = resolveGuestPath(rootfs, vdir);
                 if (dir == null || !dir.isDirectory()) continue;
@@ -267,28 +328,14 @@ final class AppCatalog {
                 if (files == null) continue;
                 for (File f : files) {
                     String fn = f.getName();
+                    if ("wine".equals(fn)) {
+                        scanWineDesktopDir(rootfs, home, vdir + "/wine", "wine-",
+                            MAX_WINE_DESKTOP_DEPTH, locale, found, visitedWineDirs, wineScanned);
+                        continue;
+                    }
                     if (!fn.endsWith(".desktop") || found.containsKey(fn)) continue;
                     File target = resolveGuestPath(rootfs, vdir + "/" + fn);
-                    if (target == null || !target.isFile() || target.length() > 256 * 1024) continue;
-                    try {
-                        String text = new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8);
-                        DesktopLogic.ParsedEntry pe = DesktopLogic.parseDesktopEntry(text, locale);
-                        if (pe == null) continue;
-                        LinuxApp app = new LinuxApp();
-                        app.key = fn;
-                        app.name = pe.name;
-                        app.execClean = pe.execClean;
-                        app.execBase = pe.execBase;
-                        app.iconName = pe.icon;
-                        app.wmClass = pe.wmClass;
-                        app.workDir = pe.workDir;
-                        app.categories = pe.categories;
-                        app.terminal = pe.terminal;
-                        app.hiddenByDefault = pe.noDisplay || pe.hidden;
-                        app.recipe = DesktopLogic.matchRecipe(pe.execBase, pe.wmClass, fn);
-                        applyDetectedRecipe(rootfs, home, app);
-                        found.put(fn, app);
-                    } catch (Throwable ignored) {}
+                    addDesktopEntry(rootfs, home, target, fn, locale, found);
                 }
             }
         }
