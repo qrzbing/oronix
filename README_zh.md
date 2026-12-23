@@ -13,7 +13,7 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
 - **进程内 Linux 运行时（`janux`）**
   - 编译为零 `libc` 依赖的 freestanding `static-pie` 可执行文件（无 `PT_INTERP`、无重定位），内置用户态 ELF64 与 `#!` 加载器。
   - 采用选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）：引擎自身代码段与高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等）直接交由宿主机内核执行；仅在进程内拦截并改写路径虚拟化、`exec`、凭据模拟与 Android 沙盒兼容类系统调用。
-  - 支持 `-b` 绑定挂载（最多 128 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟、异构 ELF 用户态 `binfmt` 路由（`ORONIX_BINFMT_*` / Box64）、虚拟输入设备桥接（`/dev/input/event*`、`/dev/hidraw*`、`NETLINK_KOBJECT_UEVENT`）、跨 `execve` 更新内核进程名（`PR_SET_NAME` + `/proc/self/task/<pid>/comm`）与原地更新 `/proc/<pid>/cmdline`（使 `fastfetch`、`ps`、`htop`、`pgrep` 显示真实客体进程名与命令行）、SELinux `mprotect(PROT_EXEC)` 原子 `mremap` 回退、Android Zygote `set_robust_list`/`get_robust_list` 被动兜底以及 Android SELinux/Zygote 兼容回退。
+  - 支持静态命令行 `-b` 绑定挂载（最多 128 条）、**进程内动态挂载表与虚拟命名空间引擎**（`src/jx_mount.c`，最多 512 条动态挂载，支持 `mount`/`umount2`/两阶段 `pivot_root`/`mount_setattr`/`unshare`/`clone(CLONE_NEW*)`，免 Root、免内核 userns 跑通真实 `bubblewrap` (`bwrap`) 与 Nix `buildFHSEnv`）、**三层路径解析快路径**（叶子 `NOFOLLOW` 乐观直执、深路径临时 `O_PATH`+`d_path` 校验与跨进程一致根目录缓存 `src/jx_dir_cache.c`）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟、异构 ELF 用户态 `binfmt` 路由（`ORONIX_BINFMT_*` / Box64）、虚拟输入设备桥接（`/dev/input/event*`、`/dev/hidraw*`、`NETLINK_KOBJECT_UEVENT`）、跨 `execve` 更新内核进程名（`PR_SET_NAME` + `/proc/self/task/<pid>/comm`）与原地更新 `/proc/<pid>/cmdline`（使 `fastfetch`、`ps`、`htop`、`pgrep` 显示真实客体进程名与命令行）、SELinux `mprotect(PROT_EXEC)` 原子 `mremap` 回退、Android Zygote `set_robust_list`/`get_robust_list` 被动兜底以及 Android SELinux/Zygote 兼容回退。
 - **多实例 Nix 环境**
   - 以最小 Alpine 3.21.3（含 Nix 2.23.3）作为 Stage-0 引导，再按实例通过 `/etc/oronix/flake/flake.nix` 构建 glibc 图形运行底座（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig` 及轻量 Office 兼容字体 `carlito`/`caladea`/`liberation_ttf` 与 Android 特殊字体回退过滤、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用基础库、Mesa/Zink），默认客体语言环境为 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。
   - 保留 Stage-0 Alpine/`apk` 的同时，原子对齐客体 OS 身份（将 `/etc/os-release` 写为 `Oronix Linux` 并清理 `/etc/alpine-release`、`/usr/lib/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 至 Nix glibc 运行时（缺失时自动回退至 musl/BusyBox 救生艇），避免 VS Code、Zed、`detect-libc`、`rustup`、`uv` 等工具误判为 Alpine/musl。
@@ -60,7 +60,7 @@ LinuxService（foregroundServiceType="specialUse"）
         libjanux.so（freestanding static-pie，零 libc）
                 ├─ 进程内 ELF64 / #! 加载器（透传宿主 AT_HWCAP/AT_HWCAP2/AT_CLKTCK）
                 ├─ 选择性 seccomp-bpf（引擎 .text 与热路径 syscall 直通）
-                ├─ 虚拟根、绑定挂载（-b）、虚拟凭据、用户态 SysV IPC 模拟
+                ├─ 虚拟根、三层路径快路径、静态 (-b) 与动态挂载表（bwrap/buildFHSEnv）、虚拟凭据、用户态 SysV IPC 模拟
                 └─ 客体 Linux 用户态：Stage-0 Alpine + 共享 /nix + 实例 glibc 图形底座
 ```
 
@@ -216,7 +216,7 @@ make clean
 在 **设置 → 兼容性与安全** 中提供三个独立开关（前两项默认开启且支持按实例或按单个应用关闭/覆盖，第三项默认关闭）：
 
 1. **禁用 Glycin 图片沙盒（`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）**
-   - `gdk-pixbuf2 2.44+` 通过 `glycin` 调用 `bwrap` 解码图标与图片；免 Root Android 的 SELinux 禁止读取 `/proc/sys/kernel/overflowuid` 且禁用 `CLONE_NEWUSER`，会导致 GTK4/Firefox 图标加载失败。关闭后解码器仍在独立子进程中运行。
+   - `gdk-pixbuf2 2.44+` 通过 `glycin` 调用 `bwrap --unshare-net` 隔离图片解码器；由于 `janux` 在免 Root Android 上诚实拒绝 `CLONE_NEWNET`（不伪造网络隔离），保持开启可避免 GTK4/Firefox 图标加载失败，关闭后解码器仍在独立子进程中运行。
 2. **禁用浏览器 / Electron 内置沙盒（`--no-sandbox`、`ELECTRON_DISABLE_SANDBOX=1`、`MOZ_DISABLE_*_SANDBOX=1`）**
    - `janux` 与客体共享进程级 `seccomp` 过滤器与唯一 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与其冲突并导致子进程崩溃。
    - **安全影响**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法获取 Root 或读取其他应用私有数据），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.oronix` 应用的数据权限**（包括所有实例的 rootfs、SSH/Git 凭据与 Wayland 剪贴板）。
@@ -230,14 +230,14 @@ make clean
 
 - **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。
 - **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
-- **`janux` 运行时**：`-b` 绑定挂载上限为 128 条；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
+- **`janux` 运行时**：静态 `-b` 绑定挂载上限为 128 条（进程内动态挂载表上限 512 条）；虚拟命名空间支持 `CLONE_NEWNS`/`CLONE_NEWUSER`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWCGROUP`（以及仅兼容剥离的 `CLONE_NEWPID`），`CLONE_NEWNET`、`unshare(CLONE_NEWTIME)` 与 `overlay`/`ext4`/`fuse` 等内核文件系统均诚实返回 `-EPERM`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
   - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消；已支持从 Android 分屏/多窗口拖入原生 Wayland 与 X11 应用）、`primary_selection` 以及触控模拟滚轮惯性。
   - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，采用 15 ms 键位表同步 + 16 ms 逐字节流以兼容 WPS Office 等多进程 XEmbed 应用）。
   - `xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；显式音频输出路由依赖 Android `AudioPolicyManager`（`AAudioStreamBuilder_setDeviceId`），少数设备/ROM 的 OEM 音频策略可能覆盖指定路由（界面会通过实时真实路由检测如实提示）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
-- **Nix 与打包**：`*-fhs` / `*-fhsenv` 包无法使用 `bubblewrap`/`CLONE_NEWUSER`（商店会提示并在索引存在时提供普通版改选）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
+- **Nix 与打包**：常规 `bwrap` 与 Nix `buildFHSEnv`（`--bind`/`--ro-bind`/`--dev`/`--proc`/`--tmpfs`/`--symlink`/`--remount-ro`）现已可通过 `janux` 进程内动态挂载表运行，但强依赖 `--unshare-net`、`overlayfs`（`--overlay`）或 FUSE（`/dev/fuse`，如未解压直接挂载的 AppImage——需设置 `APPIMAGE_EXTRACT_AND_RUN=1`）的场景在免 Root 下仍不可用（商店仍会在存在更轻量的原生非 FHS 替代包时给出改选提示）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
 - **测试覆盖**：`janux/test/run.sh` 支持 `x86_64` 与 `aarch64` glibc 宿主机（支持 `SUITE=<name>` 单套件运行与 `--bench` 微基准）。
 
 ---
