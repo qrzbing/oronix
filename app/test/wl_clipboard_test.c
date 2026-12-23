@@ -16,6 +16,9 @@
 #include <assert.h>
 #include <dirent.h>
 
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeSetAllowDataControl(
+    JNIEnv *env, jclass cls, jboolean allow);
+
 /* --- Mock JNI objects & thread-safe callback recorder --- */
 enum mock_kind { MOCK_STR = 1, MOCK_BYTES = 2, MOCK_OBJARR = 3 };
 struct mock_obj {
@@ -746,24 +749,55 @@ int main(void) {
         &g_mock_env, (jclass)1, (jstring)&j_sock, 1920, 1080, 240, 150, 240, 60000, NULL) == JNI_TRUE);
     Java_today_honkai_oronix_WaylandServer_nativeSetClipboardDir(&g_mock_env, (jclass)1, (jstring)&j_dir);
 
-    /* === 1. Registry advertises both ext_data_control_manager_v1 (v1) and zwlr_data_control_manager_v1 (v2) === */
+    /* === 1. Default-off data_control: NOT advertised and bind attempts fail with protocol error === */
     struct test_cli c1, c2;
     int cur_focus = 0;
     cli_setup_focused_window(&c1, sock_path);
     cur_focus = c1.win_id;
-    int saw_ext_dc = 0, saw_wlr_dc = 0;
+    int saw_ext_dc = 0, saw_wlr_dc = 0, saw_data_mgr = 0;
     for (int i = 0; i < c1.nevs; i++) {
         if (c1.evs[i].obj == c1.reg_id && c1.evs[i].op == 0) {
             struct rd r = { c1.evs[i].payload, 0, c1.evs[i].plen, 1 };
             uint32_t gname = rd_u32(&r);
             const char *iface = rd_str(&r);
             uint32_t gver = rd_u32(&r);
+            if (gname == G_DATA_MGR && strcmp(iface, "wl_data_device_manager") == 0) saw_data_mgr = 1;
             if (gname == G_DATA_CTRL && strcmp(iface, "ext_data_control_manager_v1") == 0 && gver == 1) saw_ext_dc = 1;
             if (gname == G_WLR_DATA_CTRL && strcmp(iface, "zwlr_data_control_manager_v1") == 0 && gver == 2) saw_wlr_dc = 1;
         }
     }
-    CHECK(saw_ext_dc == 1);
-    CHECK(saw_wlr_dc == 1);
+    CHECK(saw_data_mgr == 1);
+    CHECK(saw_ext_dc == 0);
+    CHECK(saw_wlr_dc == 0);
+
+    /* Explicit bind attempts while disabled MUST trigger wl_display.error (obj=1, op=0) and NOT create object */
+    for (int which = 0; which < 2; which++) {
+        struct test_cli c_deny;
+        cli_connect(&c_deny, sock_path);
+        c_deny.reg_id = c_deny.next_id++;
+        struct msg_buf gm_d = {.n = 0};
+        mb_u32(&gm_d, c_deny.reg_id);
+        cli_send(&c_deny, 1, 1, &gm_d, -1);
+        cli_roundtrip(&c_deny);
+        cli_close_ev_fds(&c_deny);
+
+        uint32_t bad_nid = c_deny.next_id++;
+        if (which == 0) {
+            cli_bind(&c_deny, G_DATA_CTRL, "ext_data_control_manager_v1", 1, bad_nid);
+        } else {
+            cli_bind(&c_deny, G_WLR_DATA_CTRL, "zwlr_data_control_manager_v1", 2, bad_nid);
+        }
+        int saw_err = 0;
+        uint64_t err_dl = clip_now_ms() + 3000ULL;
+        while (!saw_err && clip_now_ms() < err_dl) {
+            cli_pump(&c_deny, 50);
+            for (int i = 0; i < c_deny.nevs; i++) {
+                if (c_deny.evs[i].obj == 1 && c_deny.evs[i].op == 0) { saw_err = 1; break; }
+            }
+        }
+        CHECK(saw_err == 1);
+        cli_disconnect(&c_deny);
+    }
 
     /* === 2. Host -> Guest 2 MiB multi-tick file streaming + mid-transfer unlink === */
     size_t len_2m = 2U * 1024U * 1024U;
@@ -1109,7 +1143,24 @@ int main(void) {
     CHECK(g_sel.kind == 2 && g_sel.nmimes == 1 && strcmp(g_sel.mimes[0], "image/png") == 0);
     pthread_mutex_unlock(&g_lock);
 
-    /* === 12. ext_data_control_manager_v1 (v1) & zwlr_data_control_manager_v1 (v2) === */
+    /* === 12. Enable data_control -> live global advertise + ext/zwlr_data_control_manager_v1 === */
+    cli_close_ev_fds(&c1);
+    Java_today_honkai_oronix_WaylandServer_nativeSetAllowDataControl(&g_mock_env, (jclass)1, JNI_TRUE);
+    cli_roundtrip(&c1);
+    int c1_live_ext = 0, c1_live_wlr = 0;
+    for (int i = 0; i < c1.nevs; i++) {
+        if (c1.evs[i].obj == c1.reg_id && c1.evs[i].op == 0) {
+            struct rd r = { c1.evs[i].payload, 0, c1.evs[i].plen, 1 };
+            uint32_t gname = rd_u32(&r);
+            const char *iface = rd_str(&r);
+            uint32_t gver = rd_u32(&r);
+            if (gname == G_DATA_CTRL && strcmp(iface, "ext_data_control_manager_v1") == 0 && gver == 1) c1_live_ext = 1;
+            if (gname == G_WLR_DATA_CTRL && strcmp(iface, "zwlr_data_control_manager_v1") == 0 && gver == 2) c1_live_wlr = 1;
+        }
+    }
+    CHECK(c1_live_ext == 1);
+    CHECK(c1_live_wlr == 1);
+
     struct test_cli c_dc;
     cli_connect(&c_dc, sock_path);
     c_dc.reg_id = c_dc.next_id++;
@@ -1117,6 +1168,20 @@ int main(void) {
     mb_u32(&gm, c_dc.reg_id);
     cli_send(&c_dc, 1, 1, &gm, -1);
     cli_roundtrip(&c_dc);
+
+    int dc_saw_ext = 0, dc_saw_wlr = 0;
+    for (int i = 0; i < c_dc.nevs; i++) {
+        if (c_dc.evs[i].obj == c_dc.reg_id && c_dc.evs[i].op == 0) {
+            struct rd r = { c_dc.evs[i].payload, 0, c_dc.evs[i].plen, 1 };
+            uint32_t gname = rd_u32(&r);
+            const char *iface = rd_str(&r);
+            uint32_t gver = rd_u32(&r);
+            if (gname == G_DATA_CTRL && strcmp(iface, "ext_data_control_manager_v1") == 0 && gver == 1) dc_saw_ext = 1;
+            if (gname == G_WLR_DATA_CTRL && strcmp(iface, "zwlr_data_control_manager_v1") == 0 && gver == 2) dc_saw_wlr = 1;
+        }
+    }
+    CHECK(dc_saw_ext == 1);
+    CHECK(dc_saw_wlr == 1);
 
     c_dc.seat_id = c_dc.next_id++;
     c_dc.ext_dc_mgr_id = c_dc.next_id++;
@@ -1173,6 +1238,24 @@ int main(void) {
     CHECK(wait_cb(CB_CLIP_FILE, 0, 3000, &file_ev) >= 0);
     CHECK(strcmp(file_ev.mime, "image/png") == 0);
 
+    /* Verify live toggle OFF emits global_remove and finished, then re-enable for section 13 */
+    cli_close_ev_fds(&c_dc);
+    Java_today_honkai_oronix_WaylandServer_nativeSetAllowDataControl(&g_mock_env, (jclass)1, JNI_FALSE);
+    cli_roundtrip(&c_dc);
+    int rm_ext = 0, rm_wlr = 0, fin_ext = 0, fin_wlr = 0;
+    for (int i = 0; i < c_dc.nevs; i++) {
+        if (c_dc.evs[i].obj == c_dc.reg_id && c_dc.evs[i].op == 1) {
+            uint32_t gid = ev_read_u32(&c_dc.evs[i], 0);
+            if (gid == G_DATA_CTRL) rm_ext = 1;
+            if (gid == G_WLR_DATA_CTRL) rm_wlr = 1;
+        }
+        if (c_dc.evs[i].obj == c_dc.ext_dc_dev_id && c_dc.evs[i].op == 2) fin_ext = 1;
+        if (c_dc.evs[i].obj == c_dc.wlr_dc_dev_id && c_dc.evs[i].op == 2) fin_wlr = 1;
+    }
+    CHECK(rm_ext == 1 && rm_wlr == 1 && fin_ext == 1 && fin_wlr == 1);
+    Java_today_honkai_oronix_WaylandServer_nativeSetAllowDataControl(&g_mock_env, (jclass)1, JNI_TRUE);
+    cli_roundtrip(&c_dc);
+
     /* === 13. nativeStop() cleanup & s_mid_clip_file reset === */
     /* Start an in-flight guest image read so .tmp exists at nativeStop() time */
     cli_close_ev_fds(&c_dc);
@@ -1207,6 +1290,17 @@ int main(void) {
     cli_connect(&c_re, sock_path);
     c_re.reg_id = c_re.next_id++;
     gm.n = 0; mb_u32(&gm, c_re.reg_id); cli_send(&c_re, 1, 1, &gm, -1);
+    cli_roundtrip(&c_re);
+    /* Verify nativeStop() reset allow_data_control back to default-off (0) */
+    int re_saw_dc = 0;
+    for (int i = 0; i < c_re.nevs; i++) {
+        if (c_re.evs[i].obj == c_re.reg_id && c_re.evs[i].op == 0) {
+            uint32_t gid = ev_read_u32(&c_re.evs[i], 0);
+            if (gid == G_DATA_CTRL || gid == G_WLR_DATA_CTRL) re_saw_dc = 1;
+        }
+    }
+    CHECK(re_saw_dc == 0);
+    wl_server_set_allow_data_control(1);
     cli_roundtrip(&c_re);
     c_re.seat_id = c_re.next_id++;
     c_re.wlr_dc_mgr_id = c_re.next_id++;

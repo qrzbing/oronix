@@ -1,0 +1,255 @@
+package today.honkai.oronix.platform;
+
+import java.util.Arrays;
+import java.util.Collections;
+
+public final class DiagnosticsLogicTest {
+    private static int passed = 0;
+
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAIL: " + msg);
+        passed++;
+    }
+
+    private static void checkEq(Object expected, Object actual, String msg) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError("FAIL: " + msg + " (expected=" + expected + ", actual=" + actual + ")");
+        }
+        passed++;
+    }
+
+    private static void testTermWsOriginValidation() {
+        int port = 43210;
+
+        /* Allowed: absent/blank Origin (non-browser loopback clients) */
+        check(DiagnosticsLogic.isAllowedTermWsOrigin(null, port), "null header allowed");
+        check(DiagnosticsLogic.isAllowedTermWsOrigin("", port), "empty header allowed");
+        check(DiagnosticsLogic.isAllowedTermWsOrigin("   \t ", port), "blank header allowed");
+
+        /* Allowed: exact same-origin 127.0.0.1 or localhost with exact port (case-insensitive scheme/host) */
+        check(DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210", port), "exact 127.0.0.1");
+        check(DiagnosticsLogic.isAllowedTermWsOrigin("http://localhost:43210", port), "exact localhost");
+        check(DiagnosticsLogic.isAllowedTermWsOrigin("HTTP://127.0.0.1:43210", port), "uppercase scheme 127.0.0.1");
+        check(DiagnosticsLogic.isAllowedTermWsOrigin("Http://LocalHost:43210", port), "mixed case localhost");
+        check(DiagnosticsLogic.isAllowedTermWsOrigin("  http://127.0.0.1:43210  ", port), "OWS trimmed");
+
+        /* Rejected: literal "null" (sandboxed iframe) & other origins */
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("null", port), "literal null rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("NULL", port), "uppercase NULL rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://evil.com", port), "remote origin rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("file://", port), "file scheme rejected");
+
+        /* Rejected: wrong scheme or port */
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("https://127.0.0.1:43210", port), "https rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("ws://127.0.0.1:43210", port), "ws scheme rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43211", port), "wrong port rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://localhost:8080", port), "wrong localhost port rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1", port), "missing port rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:043210", port), "leading-zero port rejected");
+
+        /* Rejected: prefix spoofing, userinfo, trailing path/query/fragment, control chars */
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210.evil.com", port), "prefix spoof rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://localhost:43210.evil.com", port), "localhost prefix spoof rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210@evil.com", port), "userinfo spoof rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://user@127.0.0.1:43210", port), "userinfo prefix rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210/", port), "trailing slash rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210/ws", port), "path rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210?x=1", port), "query rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210#frag", port), "fragment rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210\r\nX-Foo: 1", port), "CRLF rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210\0", port), "NUL rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://[::1]:43210", port), "IPv6 rejected (server binds IPv4)");
+
+        /* Rejected: invalid bound ports */
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:0", 0), "port 0 rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin(null, 0), "port 0 rejected even with null origin");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:70000", 70000), "port >65535 rejected");
+        check(!DiagnosticsLogic.isAllowedTermWsOrigin("http://127.0.0.1:43210", -1), "negative port rejected");
+    }
+
+    private static void testRedactionRules() {
+        checkEq("", DiagnosticsLogic.redact(null), "null -> empty");
+        checkEq("", DiagnosticsLogic.redact(""), "empty -> empty");
+
+        /* URL credentials */
+        checkEq("proxy http://<redacted>@corp.example.com:8080/nix",
+            DiagnosticsLogic.redact("proxy http://alice:s3cr3t!@corp.example.com:8080/nix"),
+            "redact user:pass in http URL");
+        checkEq("git https://<redacted>@github.com/qrzbing/oronix.git",
+            DiagnosticsLogic.redact("git https://ghp_abcdef123456@github.com/qrzbing/oronix.git"),
+            "redact token userinfo in https URL");
+        checkEq("https://cache.nixos.org/abc123.narinfo",
+            DiagnosticsLogic.redact("https://cache.nixos.org/abc123.narinfo"),
+            "preserve credential-free URL");
+
+        /* Proxy env assignments */
+        String envRedacted = DiagnosticsLogic.redact(
+            "export http_proxy='http://10.0.0.8:7890' HTTPS_PROXY=http://u:p@proxy.local:8080");
+        check(!envRedacted.contains("10.0.0.8") && !envRedacted.contains("proxy.local") && !envRedacted.contains("u:p"),
+            "redact proxy env values: " + envRedacted);
+
+        /* Auth / Cookie / Token headers */
+        String hdrs = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig\n"
+            + "Cookie: session=abc123; csrftoken=xyz789\n"
+            + "X-Auth-Token: deadbeefcafebabe\n"
+            + "Proxy-Authorization: Basic dXNlcjpwYXNz";
+        String hdrRedacted = DiagnosticsLogic.redact(hdrs);
+        check(!hdrRedacted.contains("eyJhbGciOiJIUzI1NiJ9"), "Authorization redacted");
+        check(!hdrRedacted.contains("abc123") && !hdrRedacted.contains("xyz789"), "Cookie redacted");
+        check(!hdrRedacted.contains("deadbeefcafebabe"), "X-Auth-Token redacted");
+        check(!hdrRedacted.contains("dXNlcjpwYXNz"), "Proxy-Authorization redacted");
+
+        /* Query/KV secrets and pulse-cookie */
+        String kvs = "GET /ws?token=0123456789abcdef0123456789abcdef&v=1 password=hunter2 passwd=\"my pass\" secret=topsecret99";
+        String kvRedacted = DiagnosticsLogic.redact(kvs);
+        check(!kvRedacted.contains("0123456789abcdef"), "token= redacted: " + kvRedacted);
+        check(!kvRedacted.contains("hunter2"), "password= redacted: " + kvRedacted);
+        check(!kvRedacted.contains("my pass"), "quoted passwd= redacted: " + kvRedacted);
+        check(!kvRedacted.contains("topsecret99"), "secret= redacted: " + kvRedacted);
+        check(kvRedacted.contains("&v=1"), "non-secret query param preserved: " + kvRedacted);
+
+        String pa = "PULSE_COOKIE=/run/user/0/pulse-cookie pulse-cookie=deadbeef0123456789abcdef "
+            + "pulse-cookie: 0123456789abcdef0123456789abcdef";
+        String paRedacted = DiagnosticsLogic.redact(pa);
+        check(!paRedacted.contains("deadbeef0123456789abcdef"), "pulse-cookie= redacted");
+        check(!paRedacted.contains("0123456789abcdef0123456789abcdef"), "pulse-cookie: hex redacted");
+
+        /* Benign PulseAudio logs must remain intact */
+        String benignPa = "W OronixPA: Rejected client with invalid PulseAudio cookie (EACCES)";
+        checkEq(benignPa, DiagnosticsLogic.redact(benignPa), "benign PA log preserved");
+        String benignPaErr = "Failed to open /run/user/0/pulse-cookie: EACCES";
+        checkEq(benignPaErr, DiagnosticsLogic.redact(benignPaErr), "errno after pulse-cookie path preserved");
+
+        /* /home/<username> & personal storage paths */
+        String paths = "open /home/alice/.ssh/id_ed25519 and /storage/emulated/0/Documents/taxes.pdf "
+            + "and /mnt/sdcard/Private/notes.txt";
+        String pathsRedacted = DiagnosticsLogic.redact(paths);
+        check(!pathsRedacted.contains("alice") && pathsRedacted.contains("/home/<redacted>/.ssh/id_ed25519"),
+            "redact /home/<user>: " + pathsRedacted);
+        check(!pathsRedacted.contains("taxes.pdf") && pathsRedacted.contains("/storage/emulated/0/<redacted>"),
+            "redact /storage/emulated/0 subpath: " + pathsRedacted);
+        check(!pathsRedacted.contains("notes.txt") && pathsRedacted.contains("/mnt/sdcard/<redacted>"),
+            "redact /mnt/sdcard subpath: " + pathsRedacted);
+
+        /* Technical diagnostics MUST be preserved verbatim */
+        String tech = "SoC=SM8750 API=35 kernel=6.6.118-android15 /nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-mesa-26.3.2/lib "
+            + "/etc/profile.d/oronix-gpu.sh /proc/1234/status /root/.local/state/oronix/runtime "
+            + "today.honkai.oronix.platform.TermServer: errno=13 (EACCES)";
+        checkEq(tech, DiagnosticsLogic.redact(tech), "technical diagnostics preserved verbatim");
+
+        /* ANSI stripping & idempotency */
+        String ansi = "\u001b[31mERROR\u001b[0m /home/bob/work token=secret123456";
+        String once = DiagnosticsLogic.redact(ansi);
+        check(!once.contains("\u001b[") && !once.contains("bob") && !once.contains("secret123456"),
+            "ANSI stripped and secrets redacted: " + once);
+        checkEq(once, DiagnosticsLogic.redact(once), "redaction is idempotent");
+    }
+
+    private static void testReportBuildingAndHelpers() {
+        checkEq("tuna", DiagnosticsLogic.sanitizeMirrorId("TUNA"), "builtin mirror kept");
+        checkEq("official", DiagnosticsLogic.sanitizeMirrorId("official"), "official kept");
+        checkEq("manual", DiagnosticsLogic.sanitizeMirrorId("manual"), "manual kept");
+        checkEq("custom", DiagnosticsLogic.sanitizeMirrorId("my-private-corp-mirror"), "custom mirror collapsed");
+        checkEq("default", DiagnosticsLogic.sanitizeMirrorId(""), "blank mirror -> default");
+
+        checkEq("oronix-diagnostics-20261223-180500.txt",
+            DiagnosticsLogic.exportFileName("20261223-180500"), "export filename");
+        checkEq("oronix-diagnostics-report.txt",
+            DiagnosticsLogic.exportFileName("../bad/"), "export filename sanitized");
+
+        checkEq("LOW_MEMORY", DiagnosticsLogic.exitReasonLabel(ReliabilityLogic.EXIT_REASON_LOW_MEMORY), "exit reason");
+        checkEq("FREEZER", DiagnosticsLogic.exitReasonLabel(ReliabilityLogic.EXIT_REASON_FREEZER), "freezer reason");
+        checkEq("severe", DiagnosticsLogic.thermalLabel(ReliabilityLogic.THERMAL_SEVERE), "thermal severe");
+        checkEq("n/a (API < 31)", DiagnosticsLogic.phantomStatusLabel(30, ReliabilityLogic.PHANTOM_SETTING_UNKNOWN), "API 30 phantom");
+        checkEq("disabled", DiagnosticsLogic.phantomStatusLabel(34, ReliabilityLogic.PHANTOM_SETTING_DISABLED), "disabled phantom");
+
+        DiagnosticsLogic.Snapshot snap = DiagnosticsLogic.Snapshot.builder()
+            .generatedAtUtc("2026-12-23T18:00:00Z")
+            .appVersion("0.4.4")
+            .appVersionCode(15)
+            .appLang("en")
+            .manufacturer("OnePlus")
+            .brand("OnePlus")
+            .model("OPD2413")
+            .socModel("SM8750P")
+            .abi("arm64-v8a")
+            .sdkInt(35)
+            .androidRelease("15")
+            .kernelRelease("6.6.118-android15")
+            .kernelMachine("aarch64")
+            .availMemBytes(4L * 1024 * 1024 * 1024)
+            .totalMemBytes(12L * 1024 * 1024 * 1024)
+            .computeHealthLevel("OK")
+            .thermalStatus(ReliabilityLogic.THERMAL_NONE)
+            .gpuRenderer("Adreno (TM) 830")
+            .recommendedTurnipVariant("A8xx")
+            .globalGpuStateLabel("TURNIP_ZINK (Turnip + Zink)")
+            .waylandGpuStatusDetail("Turnip dmabuf (UBWC, async sync_fd)")
+            .hostTurnipVersion("v27.0.0-A8xx · 4.2 MB · SHA-256 1234abcd")
+            .hostTurnipBreakerError("")
+            .globalZinkEnabled(true)
+            .customVkIcdSet(false)
+            .compatGlycinDisabled(true)
+            .compatSandboxDisabled(true)
+            .allowDataControl(false)
+            .phantomMonitorSetting(ReliabilityLogic.PHANTOM_SETTING_DISABLED)
+            .liveChildProcs(8)
+            .peakChildProcs(14)
+            .batteryOptIgnored(true)
+            .keepCpuAwake(false)
+            .wakeLockHeld(false)
+            .allFilesAccessGranted(false)
+            .latestIncidentSummary("")
+            .recentAppExits(Collections.singletonList(
+                new DiagnosticsLogic.ExitSummary("2026-12-23T17:50:00Z",
+                    ReliabilityLogic.EXIT_REASON_LOW_MEMORY, 0, "lmkd kill /home/secretuser/app")))
+            .mirrorPresetId("my-secret-mirror")
+            .syncMirrorsEnabled(true)
+            .customProxyEnabled(true)
+            .githubMirrorMode("auto")
+            .extraCachesEnabled(true)
+            .waylandRunning(true)
+            .pulseRunning(true)
+            .runningInstanceCount(1)
+            .openWindowCount(2)
+            .runningAppCount(1)
+            .runningTerminalCount(1)
+            .sharedNixSizeBytes(2L * 1024 * 1024 * 1024)
+            .instances(Collections.singletonList(
+                new DiagnosticsLogic.InstanceSummary("Nix", "janux", false, true, true,
+                    "TURNIP_ZINK", "v27.0.0 · A8xx", 12, 512L * 1024 * 1024, 2, false, true, "global")))
+            .eventLogs(Collections.singletonList("[17:59:00] [net] proxy http://alice:pass123@10.0.0.1:7890"))
+            .appLogs(Collections.singletonList("[17:59:01] [app] loading /nix/store/abc-mesa/lib from /home/alice/work"))
+            .nativeLogcat(Arrays.asList(
+                "12-23 17:59:02 I OronixWL: Turnip dmabuf ready",
+                "12-23 17:59:03 I OronixPA: AAudio started (token=supersecret999)",
+                "12-23 17:59:04 I OronixGP: Virtual gamepad ready"))
+            .build();
+
+        String report = DiagnosticsLogic.buildReport(snap);
+        check(report.contains("Oronix Diagnostics Report (Redacted)"), "header present");
+        check(report.contains("SM8750P") && report.contains("API 35") && report.contains("6.6.118-android15"), "device/kernel present");
+        check(report.contains("TURNIP_ZINK") && report.contains("Turnip dmabuf (UBWC, async sync_fd)"), "GPU state present");
+        check(report.contains("Host Circuit Breaker: ok"), "breaker ok");
+        check(report.contains("Wayland CLI Clipboard (data_control): disabled (default)"), "data_control default off");
+        check(report.contains("Mirror Preset: custom"), "custom mirror sanitized");
+        check(report.contains("HTTP Proxy: custom (redacted)"), "proxy summary sanitized");
+        check(report.contains("LOW_MEMORY (reason=3, status=0)"), "ApplicationExitInfo present");
+        check(report.contains("user=non-root") && report.contains("apps=12") && report.contains("size=512.0 MiB"), "instance summary present");
+        check(report.contains("/nix/store/abc-mesa/lib"), "nix store path preserved");
+        check(report.contains("OronixPA") && report.contains("OronixGP"), "PA/GP logcat lines present");
+
+        /* Sensitive data must NOT appear anywhere in report */
+        check(!report.contains("secretuser"), "exit desc username redacted");
+        check(!report.contains("my-secret-mirror"), "custom mirror name redacted");
+        check(!report.contains("alice") && !report.contains("pass123"), "log URL creds & username redacted");
+        check(!report.contains("supersecret999"), "log token redacted");
+    }
+
+    public static void main(String[] args) {
+        testTermWsOriginValidation();
+        testRedactionRules();
+        testReportBuildingAndHelpers();
+        System.out.println("DiagnosticsLogicTest: " + passed + " checks passed");
+    }
+}

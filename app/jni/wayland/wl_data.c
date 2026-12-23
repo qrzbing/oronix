@@ -238,9 +238,11 @@ void broadcast_selection_to_focused(void) {
         if (!c->in_use || c->dead) continue;
         int dirty = 0;
         if (c->focused_kb_surf) { send_selection_to_client(c, 1); dirty = 1; }
-        for (uint32_t j = 1; j < c->objs_hi; j++) {
-            if (c->objs[j].type == OBJ_DATA_DEV && c->objs[j].aux && send_selection_to_dev(c, j, 1)) {
-                dirty = 1;
+        if (g_allow_data_control) {
+            for (uint32_t j = 1; j < c->objs_hi; j++) {
+                if (c->objs[j].type == OBJ_DATA_DEV && c->objs[j].aux && send_selection_to_dev(c, j, 1)) {
+                    dirty = 1;
+                }
             }
         }
         if (dirty) flush_or_wake(c);

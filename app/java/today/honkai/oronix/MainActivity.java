@@ -648,7 +648,12 @@ public final class MainActivity extends OronixActivity {
                 .toggle(I18n.t(S.main_set_sandbox), I18n.t(S.main_set_sandbox_sub), PrefsStore.isCompatSandbox(this), on -> {
                     PrefsStore.setCompatSandbox(this, on);
                     FlakeAssetSync.syncAllInstalledAsync(this);
-                }))
+                })
+                .toggle(I18n.t(S.setsec_compat_data_control_title), I18n.t(S.setsec_compat_data_control_sub),
+                    PrefsStore.isAllowDataControl(this), on -> {
+                        PrefsStore.setAllowDataControl(this, on);
+                        WaylandServer.setAllowDataControl(on);
+                    }))
             /* 6. Service & Reliability */
             .section(I18n.t(S.main_sec_service), card -> {
                 if (canOpenTasks) {

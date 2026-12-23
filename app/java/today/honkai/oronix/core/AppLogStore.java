@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Deque;
 import java.util.List;
@@ -19,6 +20,16 @@ public final class AppLogStore {
     public static final int CAT_WAYLAND = 1;
     public static final int CAT_EVENT = 2;
     private static final int MAX_ENTRIES = 1000;
+    private static final int DEFAULT_LOGCAT_LIMIT = 400;
+    static final String[] LOGCAT_TAGS = {
+        "Oronix:V",
+        "OronixWL:V",
+        "OronixGPU:V",
+        "OronixPA:V",
+        "OronixGP:V",
+        "Oronix.Reliability:V",
+        "Oronix.Distro:V"
+    };
 
     static final class Entry {
         final long ts;
@@ -109,13 +120,48 @@ public final class AppLogStore {
         }
     }
 
-    private static String readWaylandLogcat(boolean newestFirst) {
+    /** Returns up to {@code maxLines} most recent formatted lines in chronological order. */
+    public static List<String> recentLines(String instanceId, int category, int maxLines) {
+        if (maxLines <= 0) return Collections.emptyList();
+        if (category == CAT_WAYLAND) {
+            return recentLogcatLines(maxLines);
+        }
+        Deque<Entry> target = category == CAT_EVENT ? EVENT_LOGS : APP_LOGS;
+        List<Entry> snap = new ArrayList<>();
+        synchronized (target) {
+            for (Entry e : target) {
+                if (instanceId == null || instanceId.isEmpty()
+                    || e.instanceId.isEmpty() || instanceId.equals(e.instanceId)) {
+                    snap.add(e);
+                }
+            }
+        }
+        if (snap.isEmpty()) return Collections.emptyList();
+        int from = Math.max(0, snap.size() - maxLines);
+        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
+        List<String> out = new ArrayList<>(snap.size() - from);
+        for (int i = from; i < snap.size(); i++) {
+            Entry e = snap.get(i);
+            StringBuilder sb = new StringBuilder(64);
+            sb.append('[').append(fmt.format(new Date(e.ts))).append("] ");
+            if (!e.source.isEmpty()) sb.append('[').append(e.source).append("] ");
+            sb.append(e.line);
+            out.add(sb.toString());
+        }
+        return out;
+    }
+
+    /** Reads up to {@code maxLines} most recent logcat lines across Oronix tags in chronological order. */
+    public static List<String> recentLogcatLines(int maxLines) {
+        if (maxLines <= 0) return Collections.emptyList();
         List<String> lines = new ArrayList<>();
         Process p = null;
         try {
+            List<String> cmd = new ArrayList<>(7 + LOGCAT_TAGS.length);
+            Collections.addAll(cmd, "logcat", "-d", "-b", "main", "-v", "time", "-s");
+            Collections.addAll(cmd, LOGCAT_TAGS);
             /* Omit -t so logcat filters by tag across the full own-UID buffer rather than only the last N noisy lines */
-            p = new ProcessBuilder("logcat", "-d", "-b", "main", "-v", "time", "-s", "Oronix:V", "OronixWL:V")
-                .redirectErrorStream(true).start();
+            p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             try (BufferedReader br = new BufferedReader(
                 new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -123,13 +169,20 @@ public final class AppLogStore {
                     if (!line.startsWith("--------- beginning of")) lines.add(line);
                 }
             }
-            if (lines.size() > 400) lines = lines.subList(lines.size() - 400, lines.size());
+            if (lines.size() > maxLines) {
+                lines = new ArrayList<>(lines.subList(lines.size() - maxLines, lines.size()));
+            }
             p.waitFor();
+            return lines;
         } catch (Throwable t) {
-            return I18n.t(S.log_err_read_logcat, t.getMessage());
+            return Collections.singletonList(I18n.t(S.log_err_read_logcat, t.getMessage()).trim());
         } finally {
             if (p != null) p.destroy();
         }
+    }
+
+    private static String readWaylandLogcat(boolean newestFirst) {
+        List<String> lines = recentLogcatLines(DEFAULT_LOGCAT_LIMIT);
         if (lines.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
         if (newestFirst) {

@@ -275,9 +275,11 @@ public final class WaylandServer {
         }
         String customPath = attempt != null ? attempt.path : null;
         boolean ok = false;
+        nativeSetAllowDataControl(PrefsStore.isAllowDataControl(appCtx));
         try {
             ok = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz, customPath);
         } finally {
+            if (!ok) nativeSetAllowDataControl(false);
             if (customPath != null) {
                 int f = nativeGpuStatus();
                 boolean customLoaded = ok && (f & 1) != 0;
@@ -619,6 +621,10 @@ public final class WaylandServer {
         WaylandClipboardBridge.syncClipboardFromAndroid(ctx);
     }
 
+    public static void setAllowDataControl(boolean allow) {
+        if (started) nativeSetAllowDataControl(allow);
+    }
+
     /** Must be called on the main thread while fg is in the foreground. */
     static boolean bringToFront(Activity fg, int winId) {
         return WaylandTaskController.bringToFront(fg, winId, false);
@@ -801,6 +807,7 @@ public final class WaylandServer {
         return started && winId > 0 ? nativeWindowHudStats(winId) : 0L;
     }
 
+    private static native void nativeSetAllowDataControl(boolean allow);
     private static native void nativeSetHudEnabled(boolean enabled);
     private static native long nativeWindowHudStats(int winId);
 }

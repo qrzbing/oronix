@@ -236,6 +236,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/template/BuiltinTemplates.java"
     "$JAVA_ROOT/template/TemplateLogic.java"
     "$JAVA_ROOT/gpu/TurnipLogic.java"
+    "$JAVA_ROOT/platform/DiagnosticsLogic.java"
     "$JAVA_ROOT/platform/ReliabilityLogic.java"
     "$JAVA_ROOT/portal/DbusCodec.java"
     "$JAVA_ROOT/portal/DocumentsLogic.java"

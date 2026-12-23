@@ -169,12 +169,17 @@ final class TermServer {
             String rawTarget = parts[1];
 
             Map<String, String> headers = new HashMap<>();
+            boolean duplicateOrigin = false;
             String line;
             while ((line = readLine(in)) != null && !line.isEmpty()) {
                 int c = line.indexOf(':');
                 if (c > 0) {
-                    headers.put(line.substring(0, c).trim().toLowerCase(Locale.US),
-                                line.substring(c + 1).trim());
+                    String k = line.substring(0, c).trim().toLowerCase(Locale.US);
+                    String v = line.substring(c + 1).trim();
+                    if ("origin".equals(k) && headers.containsKey(k)) {
+                        duplicateOrigin = true;
+                    }
+                    headers.put(k, v);
                 }
             }
 
@@ -187,7 +192,9 @@ final class TermServer {
             }
 
             if ("/ws".equals(path)) {
-                if (!hasValidToken(query)) {
+                if (!hasValidToken(query)
+                        || duplicateOrigin
+                        || !DiagnosticsLogic.isAllowedTermWsOrigin(headers.get("origin"), server.getLocalPort())) {
                     sendHttp(out, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
                     return;
                 }
