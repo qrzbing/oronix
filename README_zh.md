@@ -70,7 +70,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [lkernel_elf.c](lkernel_elf.c) | 进程内 ELF64 与 `#!` shebang 加载器 |
 | [lkernel_dispatch.c](lkernel_dispatch.c) | `SIGSYS` syscall 分发器与 `AF_NETLINK` `RTM_GETLINK` 回退 |
 | [lkernel_sysv.c](lkernel_sysv.c) | 用户态 SysV `shm*` / `sem*` IPC 模拟 |
-| [app/jni/](app/jni/) | Android 原生桥接：`ptybridge.c`、模块化 PulseAudio 桥（`pabridge.c`、`pa_*.c`）、模块化 Wayland 合成器（`wlbridge.c`、`wl_wire.c`、`wl_shell.c`、`wl_subsurface.c`、`wl_popup.c`、`wl_seat.c`、`wl_pointer.c`、`wl_cursor.c`、`wl_data.c`、`wl_dispatch*.c`、`wl_jni*.c`）、GPU 呈现器（`wlgpu_vk.c`、`wlgpu_present.c`）、`zinkkopper.c` 预加载垫片及 `hwstub.c`（极简 `libhardware.so` 占位） |
+| [app/jni/](app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[wayland/](app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[gpu/](app/jni/gpu/)（Turnip/ASurfaceControl 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片与 `hwstub.c`）、[audio/](app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[pty/](app/jni/pty/)（`ptybridge.c`）与 [gamepad/](app/jni/gamepad/)（`gp_proto.h`、`gpbridge.c`） |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层（纯 Java 11，无 AndroidX/Compose）：实例管理、Nix 商店与源管理、镜像与 Turnip 管理、模块化 Wayland/X11/Portal/音频/终端服务 |
 | [app/i18n/](app/i18n/) | 人类可读的 JSON 翻译文件（`en.json`、`zh-CN.json` 及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |

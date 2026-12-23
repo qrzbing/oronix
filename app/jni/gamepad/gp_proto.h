@@ -4,8 +4,8 @@
 /*
  * Frozen wire contract shared between:
  *   - lkernel_vinput.c (freestanding -nostdlib guest syscall interceptor)
- *   - app/jni/gpbridge.c (host Android/NDK virtual gamepad daemon)
- *   - host C unit tests (app/test/gpbridge_test.c, test.sh)
+ *   - app/jni/gamepad/gpbridge.c (host Android/NDK virtual gamepad daemon)
+ *   - host C unit tests (app/test/gpbridge_test.c, lkernel host tests)
  *
  * Keep this header freestanding-safe: depend only on <stdint.h> / <stddef.h>.
  * Zero static pointers or relocatable globals (lkernel requires zero relocs).

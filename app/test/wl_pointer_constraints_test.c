@@ -3,93 +3,18 @@
  * zwp_pointer_constraints_v1 wire protocol, scaling, cursor hints, regions,
  * lifetime semantics, and destruction safety.
  */
-#include "wlbridge_priv.h"
+#include "wl_test_harness.h"
 #include <assert.h>
 
-/* --- Minimal wlgpu stubs for host-side testing --- */
-struct wlgpu_win { int refs; uint32_t detach_gen; };
-int wlgpu_init(const char *p) { (void)p; return 0; }
-void wlgpu_shutdown(void) {}
-int wlgpu_available(void) { return 0; }
-int wlgpu_has_ubwc(void) { return 0; }
-int wlgpu_has_sync_fd(void) { return 0; }
-const char *wlgpu_last_error(void) { return ""; }
-void wlgpu_set_wake_cb(void (*cb)(void)) { (void)cb; }
-struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h, uint32_t o, uint32_t s, uint32_t f, uint64_t m) {
-    (void)fd; (void)w; (void)h; (void)o; (void)s; (void)f; (void)m; return NULL;
-}
-void wlgpu_free_dmabuf(struct wlgpu_buf *b) { (void)b; }
-struct wlgpu_win *wlgpu_win_ensure(struct wlgpu_win **winp) {
-    if (!winp) return NULL;
-    if (!*winp) {
-        *winp = calloc(1, sizeof(**winp));
-        if (*winp) (*winp)->refs = 1;
-    }
-    return *winp;
-}
-void wlgpu_win_ref(struct wlgpu_win *w) { if (w) w->refs++; }
-void wlgpu_win_unref(struct wlgpu_win *w) { if (w && --w->refs == 0) free(w); }
-uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w) { return w ? ++w->detach_gen : 0; }
-uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w) { return w ? w->detach_gen : 0; }
-void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int e, int wk) { (void)w; (void)e; (void)wk; }
-uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *u) { (void)w; if (u) *u = 0; return 0; }
-int wlgpu_present_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
-                       int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                       struct wlgpu_buf *b, int *fd) {
-    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
-    (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)fd; return 0;
-}
-int wlgpu_present_rect_try(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
-                           int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                           struct wlgpu_buf *b, int mb, int *fd) {
-    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
-    (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)mb; (void)fd; return 0;
-}
-int wlgpu_present_shm(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
-                      int32_t z, float hz, int opq, const uint8_t *px, uint32_t st, uint32_t bw, uint32_t bh,
-                      int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
-    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz; (void)opq;
-    (void)px; (void)st; (void)bw; (void)bh; (void)sx; (void)sy; (void)sw; (void)sh; return 0;
-}
-int wlgpu_present_rgba(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh, int32_t z, const uint32_t *px, uint32_t wp, uint32_t hp) { (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)px; (void)wp; (void)hp; return 0; }
-void wlgpu_cursor_move(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh, int32_t z, int v) { (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v; }
-void wlgpu_win_set_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
-                        int32_t z, int v) {
-    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v;
-}
-void wlgpu_win_detach(struct wlgpu_win *w) { (void)w; }
-void wlgpu_win_destroy(struct wlgpu_win **w) {
-    if (w && *w) {
-        struct wlgpu_win *gw = *w;
-        *w = NULL;
-        wlgpu_win_unref(gw);
-    }
-}
-void wlgpu_wait_idle(void) {}
-
-/* --- JNI exports from wl_jni.c we call directly --- */
-extern void Java_today_honkai_oronix_WaylandServer_nativePointer(
-    JNIEnv *, jclass, jint, jint, jint, jint, jfloat, jfloat, jint);
-extern void Java_today_honkai_oronix_WaylandServer_nativePointerRelative(
-    JNIEnv *, jclass, jint, jfloat, jfloat, jlong);
-extern void Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(
-    JNIEnv *, jclass, jint);
-extern jboolean Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(
-    JNIEnv *, jclass, jint);
-extern void Java_today_honkai_oronix_WaylandServer_nativeSetFocus(
-    JNIEnv *, jclass, jint, jboolean);
-
-/* --- Mock JNI environment to capture CB_PTR_LOCK callbacks --- */
+/* --- Mock JNI callback recorder for CB_PTR_LOCK --- */
 static struct {
     int win_id;
     int locked;
 } g_lock_cbs[32];
 static int g_nlock_cbs = 0;
 
-static void mock_call_static_void(JNIEnv *env, jclass cls, jmethodID mid, ...) {
+static void mock_call_static_void(JNIEnv *env, jclass cls, jmethodID mid, va_list ap) {
     (void)env; (void)cls;
-    va_list ap;
-    va_start(ap, mid);
     if (mid == g_mid_ptr_lock) {
         int wid = va_arg(ap, int);
         int locked = va_arg(ap, int);
@@ -98,111 +23,34 @@ static void mock_call_static_void(JNIEnv *env, jclass cls, jmethodID mid, ...) {
         g_lock_cbs[g_nlock_cbs].locked = locked;
         g_nlock_cbs++;
     }
-    va_end(ap);
-}
-static jstring mock_new_str(JNIEnv *e, const char *s) { (void)e; (void)s; return (jstring)1; }
-static void mock_del_ref(JNIEnv *e, jobject o) { (void)e; (void)o; }
-static jboolean mock_exc_check(JNIEnv *e) { (void)e; return JNI_FALSE; }
-
-static const struct JNINativeInterface_ g_mock_jni_vtable = {
-    .CallStaticVoidMethod = mock_call_static_void,
-    .NewStringUTF = mock_new_str,
-    .DeleteLocalRef = mock_del_ref,
-    .ExceptionCheck = mock_exc_check,
-};
-static JNIEnv g_mock_env = &g_mock_jni_vtable;
-
-/* --- Wire message capture & parser --- */
-struct ev_msg {
-    uint32_t obj;
-    uint16_t op;
-    uint32_t args[16];
-    size_t plen;
-    uint8_t raw[256];
-};
-
-static struct ev_msg g_evs[256];
-static int g_nevs = 0;
-
-static void drain_client_out(int cidx, int peer_fd) {
-    struct wl_client *c = &g_clients[cidx];
-    client_flush(c);
-    uint8_t buf[65536];
-    ssize_t n = recv(peer_fd, buf, sizeof(buf), MSG_DONTWAIT);
-    if (n <= 0) return;
-    size_t off = 0;
-    while (off + 8 <= (size_t)n) {
-        uint32_t hdr[2];
-        memcpy(hdr, buf + off, 8);
-        uint32_t sz = hdr[1] >> 16;
-        uint16_t op = (uint16_t)(hdr[1] & 0xffff);
-        assert(sz >= 8 && (sz & 3) == 0 && off + sz <= (size_t)n);
-        assert(g_nevs < 256);
-        struct ev_msg *e = &g_evs[g_nevs++];
-        memset(e, 0, sizeof(*e));
-        e->obj = hdr[0];
-        e->op = op;
-        e->plen = sz - 8;
-        if (e->plen > 0) {
-            assert(e->plen <= sizeof(e->raw));
-            memcpy(e->raw, buf + off + 8, e->plen);
-            size_t nwords = e->plen / 4;
-            if (nwords > 16) nwords = 16;
-            memcpy(e->args, e->raw, nwords * 4);
-        }
-        off += sz;
-    }
-    assert(off == (size_t)n);
 }
 
-static void clear_evs(void) { g_nevs = 0; }
 static void clear_lock_cbs(void) { g_nlock_cbs = 0; }
 
-static void send_req(int cidx, uint32_t oid, uint16_t op, const struct msg_buf *m) {
-    pthread_mutex_lock(&g_lock);
-    dispatch_msg(cidx, oid, op, m ? m->b : NULL, m ? m->n : 0);
-    pthread_mutex_unlock(&g_lock);
-    drain_cbs(&g_mock_env);
-}
+#define g_mock_env g_wl_jni_env
+#define g_evs g_wl_evs
+#define g_nevs g_wl_nevs
+#define drain_client_out wl_test_drain_client_out
+#define clear_evs wl_test_clear_evs
+#define find_ev wl_test_find_ev
+#define send_req wl_test_send_req
+#define send_u32_1 wl_test_send_u32_1
+#define send_u32_2 wl_test_send_u32_2
+#define send_bind wl_test_send_bind
+#define setup_client wl_test_setup_client
 
-static void send_u32_1(int cidx, uint32_t oid, uint16_t op, uint32_t a) {
-    struct msg_buf m = {.n = 0}; mb_u32(&m, a); send_req(cidx, oid, op, &m);
-}
-static void send_u32_2(int cidx, uint32_t oid, uint16_t op, uint32_t a, uint32_t b) {
-    struct msg_buf m = {.n = 0}; mb_u32(&m, a); mb_u32(&m, b); send_req(cidx, oid, op, &m);
-}
-static void send_bind(int cidx, uint32_t reg, uint32_t name, const char *iface, uint32_t ver, uint32_t nid) {
-    struct msg_buf m = {.n = 0};
-    mb_u32(&m, name); mb_str(&m, iface); mb_u32(&m, ver); mb_u32(&m, nid);
-    send_req(cidx, reg, 0, &m);
-}
 static void send_constraint(int cidx, uint32_t mgr, uint16_t op,
                             uint32_t id, uint32_t surf, uint32_t ptr, uint32_t reg, uint32_t life) {
     struct msg_buf m = {.n = 0};
     mb_u32(&m, id); mb_u32(&m, surf); mb_u32(&m, ptr); mb_u32(&m, reg); mb_u32(&m, life);
-    send_req(cidx, mgr, op, &m);
-}
-
-static int setup_client(int cidx, int *peer_fd_out) {
-    int sp[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sp) == 0);
-    memset(&g_clients[cidx], 0, sizeof(g_clients[cidx]));
-    g_clients[cidx].in_use = 1;
-    g_clients[cidx].fd = sp[0];
-    g_clients[cidx].next_srv_id = WL_SERVER_ID_START;
-    obj_set(&g_clients[cidx], 1, OBJ_DISPLAY, 1, NULL, 0);
-    *peer_fd_out = sp[1];
-    return cidx;
-}
-
-static int find_ev(uint32_t obj, uint16_t op, int start) {
-    for (int i = start; i < g_nevs; i++) {
-        if (g_evs[i].obj == obj && g_evs[i].op == op) return i;
-    }
-    return -1;
+    wl_test_send_req(cidx, mgr, op, &m);
 }
 
 int main(void) {
+    wl_test_gpu_reset();
+    wl_test_jni_set_hooks(&(struct wl_test_jni_hooks){
+        .call_static_void = mock_call_static_void,
+    });
     g_cls = (jclass)1;
     g_mid_open = (jmethodID)1;
     g_mid_close = (jmethodID)2;
