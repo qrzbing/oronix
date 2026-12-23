@@ -123,19 +123,22 @@ uint64_t pa_audio_get_route_snapshot(void) {
         | ((uint64_t)(flags & 0xFFU) << 56);
 }
 
+#ifndef PABRIDGE_HOST_TEST
 typedef bool (*aaudio_is_mmap_fn)(AAudioStream *);
+static pthread_once_t g_aaudio_mmap_once = PTHREAD_ONCE_INIT;
+static aaudio_is_mmap_fn g_aaudio_is_mmap_fn = NULL;
+
+static void resolve_aaudio_mmap_once(void) {
+    g_aaudio_is_mmap_fn = (aaudio_is_mmap_fn)dlsym(RTLD_DEFAULT, "AAudioStream_isMMapUsed");
+}
+#endif
 
 static int check_aaudio_mmap(AAudioStream *hw) {
 #ifdef PABRIDGE_HOST_TEST
     return hw ? aaudio_test_is_mmap(hw) : -1;
 #else
-    static int resolved = 0;
-    static aaudio_is_mmap_fn fn = NULL;
-    if (!__atomic_load_n(&resolved, __ATOMIC_ACQUIRE)) {
-        fn = (aaudio_is_mmap_fn)dlsym(RTLD_DEFAULT, "AAudioStream_isMMapUsed");
-        __atomic_store_n(&resolved, 1, __ATOMIC_RELEASE);
-    }
-    return (fn && hw) ? (fn(hw) ? 1 : 0) : -1;
+    pthread_once(&g_aaudio_mmap_once, resolve_aaudio_mmap_once);
+    return (g_aaudio_is_mmap_fn && hw) ? (g_aaudio_is_mmap_fn(hw) ? 1 : 0) : -1;
 #endif
 }
 

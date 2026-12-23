@@ -327,7 +327,10 @@ void gw_list_detach_and_free(struct gw_list *l) {
 }
 
 static struct java_cb *alloc_cb(enum cb_kind kind, int win_id) {
-    if (g_ncbs >= MAX_CBS) return NULL;
+    if (g_ncbs >= MAX_CBS) {
+        LOGW("java_cb queue full (%d); dropping cb kind=%d win=%d", MAX_CBS, (int)kind, win_id);
+        return NULL;
+    }
     struct java_cb *cb = &g_cbs[g_ncbs++];
     memset(cb, 0, sizeof(*cb));
     cb->kind = kind;
@@ -370,131 +373,156 @@ static jbyteArray to_jbytes(JNIEnv *env, const uint8_t *data, size_t len) {
 }
 
 void drain_cbs(JNIEnv *env) {
-    struct java_cb local[MAX_CBS];
-    int n = 0;
-    pthread_mutex_lock(&g_lock);
-    n = g_ncbs;
-    if (n > 0) {
-        memcpy(local, g_cbs, (size_t)n * sizeof(local[0]));
-        g_ncbs = 0;
-    }
-    pthread_mutex_unlock(&g_lock);
+    struct java_cb inline_buf[16];
+    const int inline_cap = (int)(sizeof(inline_buf) / sizeof(inline_buf[0]));
+    int more = 1;
 
-    for (int i = 0; i < n; i++) {
-        if (!env || !g_cls) { free(local[i].bytes); continue; }
-        switch (local[i].kind) {
-        case CB_OPEN: {
-            jstring jt = (*env)->NewStringUTF(env, local[i].a);
-            jstring ja = (*env)->NewStringUTF(env, local[i].b);
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_open, (jint)local[i].win_id, jt, ja);
-            (*env)->DeleteLocalRef(env, jt);
-            (*env)->DeleteLocalRef(env, ja);
-            break;
-        }
-        case CB_CLOSE:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_close, (jint)local[i].win_id);
-            break;
-        case CB_TITLE: {
-            jstring jt = (*env)->NewStringUTF(env, local[i].a);
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_title, (jint)local[i].win_id, jt);
-            (*env)->DeleteLocalRef(env, jt);
-            break;
-        }
-        case CB_APP_ID: {
-            jstring ja = (*env)->NewStringUTF(env, local[i].a);
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_app_id, (jint)local[i].win_id, ja);
-            (*env)->DeleteLocalRef(env, ja);
-            break;
-        }
-        case CB_ACTIVATE:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_activate, (jint)local[i].win_id);
-            break;
-        case CB_PARENT:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_parent, (jint)local[i].win_id, (jint)local[i].i0);
-            break;
-        case CB_CLIENT_SIZE:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_client_size, (jint)local[i].win_id,
-                                         (jint)local[i].i0, (jint)local[i].i1);
-            break;
-        case CB_VSYNC:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_vsync, (jint)local[i].win_id);
-            break;
-        case CB_POPUP_OPEN:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_open, (jint)local[i].win_id,
-                                         (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2,
-                                         (jint)local[i].i3, (jint)local[i].i4);
-            break;
-        case CB_POPUP_CLOSE:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_close, (jint)local[i].win_id);
-            break;
-        case CB_POPUP_UPDATE:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_update, (jint)local[i].win_id,
-                                         (jint)local[i].i1, (jint)local[i].i2, (jint)local[i].i3, (jint)local[i].i4);
-            break;
-        case CB_POPUP_RAISE:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_raise, (jint)local[i].win_id);
-            break;
-        case CB_CLIP_SET: {
-            jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_clip_set, jb);
-            if (jb) (*env)->DeleteLocalRef(env, jb);
-            break;
-        }
-        case CB_IME_STATE:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_state, (jint)local[i].win_id,
-                                         (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2,
-                                         (jint)local[i].i3, (jint)local[i].i4);
-            break;
-        case CB_IME_SURR: {
-            jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_surr, (jint)local[i].win_id, jb,
-                                         (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2);
-            if (jb) (*env)->DeleteLocalRef(env, jb);
-            break;
-        }
-        case CB_IME_CURSOR:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_cursor, (jint)local[i].win_id,
-                                         (jint)local[i].i0, (jint)local[i].i1,
-                                         (jint)local[i].i2, (jint)local[i].i3);
-            break;
-        case CB_PTR_LOCK:
-            (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ptr_lock,
-                                         (jint)local[i].win_id, local[i].i0 ? JNI_TRUE : JNI_FALSE);
-            break;
-        case CB_MODAL: {
-            jmethodID mid = __atomic_load_n(&s_mid_modal, __ATOMIC_ACQUIRE);
-            if (!mid && (*env)->GetStaticMethodID) {
-                mid = (*env)->GetStaticMethodID(env, g_cls, "onWindowModal", "(II)V");
-                if (mid) __atomic_store_n(&s_mid_modal, mid, __ATOMIC_RELEASE);
+    while (more) {
+        struct java_cb *local = inline_buf;
+        int heap_alloc = 0;
+        int n = 0;
+        more = 0;
+
+        pthread_mutex_lock(&g_lock);
+        n = g_ncbs;
+        if (n > 0) {
+            if (n > inline_cap) {
+                struct java_cb *tmp = malloc((size_t)n * sizeof(*tmp));
+                if (tmp) {
+                    local = tmp;
+                    heap_alloc = 1;
+                } else {
+                    n = inline_cap;
+                    more = 1;
+                }
             }
-            if (mid) {
-                (*env)->CallStaticVoidMethod(env, g_cls, mid,
-                                             (jint)local[i].win_id, (jint)local[i].i0);
+            memcpy(local, g_cbs, (size_t)n * sizeof(local[0]));
+            if (n < g_ncbs) {
+                memmove(g_cbs, g_cbs + n, (size_t)(g_ncbs - n) * sizeof(g_cbs[0]));
+                g_ncbs -= n;
+            } else {
+                g_ncbs = 0;
             }
-            break;
         }
-        case CB_CLIP_FILE: {
-            jmethodID mid = __atomic_load_n(&s_mid_clip_file, __ATOMIC_ACQUIRE);
-            if (!mid && (*env)->GetStaticMethodID) {
-                mid = (*env)->GetStaticMethodID(env, g_cls, "onGuestClipboardFile",
-                                                "(ILjava/lang/String;Ljava/lang/String;)V");
-                if (mid) __atomic_store_n(&s_mid_clip_file, mid, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_lock);
+
+        for (int i = 0; i < n; i++) {
+            if (!env || !g_cls) { free(local[i].bytes); continue; }
+            switch (local[i].kind) {
+            case CB_OPEN: {
+                jstring jt = (*env)->NewStringUTF(env, local[i].a);
+                jstring ja = (*env)->NewStringUTF(env, local[i].b);
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_open, (jint)local[i].win_id, jt, ja);
+                (*env)->DeleteLocalRef(env, jt);
+                (*env)->DeleteLocalRef(env, ja);
+                break;
             }
-            if (mid) {
-                jstring jp = (*env)->NewStringUTF(env, local[i].a);
-                jstring jm = (*env)->NewStringUTF(env, local[i].b);
-                (*env)->CallStaticVoidMethod(env, g_cls, mid, (jint)local[i].win_id, jp, jm);
-                if (jp) (*env)->DeleteLocalRef(env, jp);
-                if (jm) (*env)->DeleteLocalRef(env, jm);
+            case CB_CLOSE:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_close, (jint)local[i].win_id);
+                break;
+            case CB_TITLE: {
+                jstring jt = (*env)->NewStringUTF(env, local[i].a);
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_title, (jint)local[i].win_id, jt);
+                (*env)->DeleteLocalRef(env, jt);
+                break;
             }
-            break;
+            case CB_APP_ID: {
+                jstring ja = (*env)->NewStringUTF(env, local[i].a);
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_app_id, (jint)local[i].win_id, ja);
+                (*env)->DeleteLocalRef(env, ja);
+                break;
+            }
+            case CB_ACTIVATE:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_activate, (jint)local[i].win_id);
+                break;
+            case CB_PARENT:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_parent, (jint)local[i].win_id, (jint)local[i].i0);
+                break;
+            case CB_CLIENT_SIZE:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_client_size, (jint)local[i].win_id,
+                                             (jint)local[i].i0, (jint)local[i].i1);
+                break;
+            case CB_VSYNC:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_vsync, (jint)local[i].win_id);
+                break;
+            case CB_POPUP_OPEN:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_open, (jint)local[i].win_id,
+                                             (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2,
+                                             (jint)local[i].i3, (jint)local[i].i4);
+                break;
+            case CB_POPUP_CLOSE:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_close, (jint)local[i].win_id);
+                break;
+            case CB_POPUP_UPDATE:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_update, (jint)local[i].win_id,
+                                             (jint)local[i].i1, (jint)local[i].i2, (jint)local[i].i3, (jint)local[i].i4);
+                break;
+            case CB_POPUP_RAISE:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_raise, (jint)local[i].win_id);
+                break;
+            case CB_CLIP_SET: {
+                jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_clip_set, jb);
+                if (jb) (*env)->DeleteLocalRef(env, jb);
+                break;
+            }
+            case CB_IME_STATE:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_state, (jint)local[i].win_id,
+                                             (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2,
+                                             (jint)local[i].i3, (jint)local[i].i4);
+                break;
+            case CB_IME_SURR: {
+                jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_surr, (jint)local[i].win_id, jb,
+                                             (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2);
+                if (jb) (*env)->DeleteLocalRef(env, jb);
+                break;
+            }
+            case CB_IME_CURSOR:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ime_cursor, (jint)local[i].win_id,
+                                             (jint)local[i].i0, (jint)local[i].i1,
+                                             (jint)local[i].i2, (jint)local[i].i3);
+                break;
+            case CB_PTR_LOCK:
+                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_ptr_lock,
+                                             (jint)local[i].win_id, local[i].i0 ? JNI_TRUE : JNI_FALSE);
+                break;
+            case CB_MODAL: {
+                jmethodID mid = __atomic_load_n(&s_mid_modal, __ATOMIC_ACQUIRE);
+                if (!mid && (*env)->GetStaticMethodID) {
+                    mid = (*env)->GetStaticMethodID(env, g_cls, "onWindowModal", "(II)V");
+                    if (mid) __atomic_store_n(&s_mid_modal, mid, __ATOMIC_RELEASE);
+                }
+                if (mid) {
+                    (*env)->CallStaticVoidMethod(env, g_cls, mid,
+                                                 (jint)local[i].win_id, (jint)local[i].i0);
+                }
+                break;
+            }
+            case CB_CLIP_FILE: {
+                jmethodID mid = __atomic_load_n(&s_mid_clip_file, __ATOMIC_ACQUIRE);
+                if (!mid && (*env)->GetStaticMethodID) {
+                    mid = (*env)->GetStaticMethodID(env, g_cls, "onGuestClipboardFile",
+                                                    "(ILjava/lang/String;Ljava/lang/String;)V");
+                    if (mid) __atomic_store_n(&s_mid_clip_file, mid, __ATOMIC_RELEASE);
+                }
+                if (mid) {
+                    jstring jp = (*env)->NewStringUTF(env, local[i].a);
+                    jstring jm = (*env)->NewStringUTF(env, local[i].b);
+                    (*env)->CallStaticVoidMethod(env, g_cls, mid, (jint)local[i].win_id, jp, jm);
+                    if (jp) (*env)->DeleteLocalRef(env, jp);
+                    if (jm) (*env)->DeleteLocalRef(env, jm);
+                }
+                break;
+            }
+            }
+            free(local[i].bytes);
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionDescribe(env);
+                (*env)->ExceptionClear(env);
+            }
         }
-        }
-        free(local[i].bytes);
-        if ((*env)->ExceptionCheck(env)) {
-            (*env)->ExceptionDescribe(env);
-            (*env)->ExceptionClear(env);
-        }
+        if (heap_alloc) free(local);
     }
 }
 

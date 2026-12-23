@@ -130,7 +130,6 @@ void cursor_sync_from_tablet_locked(struct wl_win *win, struct wl_client *c,
 void cursor_collect_detach_for_nw(ANativeWindow *nw, int win_id, struct gw_list *det);
 void cursor_sync_from_surf_fixed(struct wl_client *c, uint32_t surf_id, int32_t fx, int32_t fy);
 void cursor_sync_from_disp_locked(struct wl_win *win, float disp_x, float disp_y);
-int cursor_fast_move_unlock_if_ready(struct wl_win *win);
 int cursor_find_vsync_win_id(struct wl_client *c);
 void cursor_fire_vsync_frames_locked(struct wl_client *c, struct wl_win *win, uint32_t time_ms);
 void cursor_sync_client_surfaces_locked(struct wl_client *c, struct wl_win *win, int send_scale, int check_vsync);

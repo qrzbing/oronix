@@ -439,7 +439,16 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             struct wlgpu_buf *gb = wlgpu_import_dmabuf(fd, (uint32_t)w, (uint32_t)h,
                                                        off, st, fmt, mod);
             pthread_mutex_lock(&g_lock);
+            /* g_lock was dropped across wlgpu_import_dmabuf; o and dp are potentially stale. */
+            o = NULL;
+            dp = NULL;
+            c = &g_clients[cidx];
             if (!c->in_use || c->dead) {
+                if (gb) defer_free_gpu_buf(gb);
+                return;
+            }
+            struct wl_obj *po = obj_get(c, oid);
+            if (!po || po->type != OBJ_DMABUF_PARAMS) {
                 if (gb) defer_free_gpu_buf(gb);
                 return;
             }
@@ -448,6 +457,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             if (!b) { defer_free_gpu_buf(gb); send_error(c, 1, 2, "oom"); return; }
             b->refs = 1; b->is_dmabuf = 1; b->gpu = gb; b->w = (uint32_t)w; b->h = (uint32_t)h;
             if (!obj_set(c, bid, OBJ_BUFFER, 1, b, 0)) buf_unref(b);
+            return;
         }
         break;
     }

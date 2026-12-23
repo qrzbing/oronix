@@ -6,6 +6,7 @@
  */
 #include "wlbridge_priv.h"
 #include <assert.h>
+#include <stdarg.h>
 
 /* --- Instrumented wlgpu stubs asserting g_lock is NEVER held on blocking/GPU/Binder ops --- */
 
@@ -313,8 +314,20 @@ extern void Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(
     JNIEnv *, jclass, jint, jfloat);
 
 /* --- Mock JNI environment --- */
+static int g_cb_vsync_log[MAX_CBS];
+static int g_cb_vsync_cnt = 0;
+static int g_cb_record_vsync = 0;
+
 static void mock_call_static_void(JNIEnv *e, jclass c, jmethodID m, ...) {
-    (void)e; (void)c; (void)m;
+    (void)e; (void)c;
+    if (g_cb_record_vsync && m == g_mid_vsync) {
+        assert_glock_unlocked("drain_cbs");
+        va_list ap;
+        va_start(ap, m);
+        jint wid = va_arg(ap, jint);
+        va_end(ap);
+        if (g_cb_vsync_cnt < MAX_CBS) g_cb_vsync_log[g_cb_vsync_cnt++] = (int)wid;
+    }
 }
 static jstring mock_new_str(JNIEnv *e, const char *s) { (void)e; (void)s; return (jstring)1; }
 static void mock_del_ref(JNIEnv *e, jobject o) { (void)e; (void)o; }
@@ -950,6 +963,35 @@ int main(void) {
     assert(g_cnt_free_dmabuf == free_before + 4); /* 4 imported dmabufs */
     assert(g_live_gws == 0);
     assert(g_live_gbufs == 0);
+
+    /* 9. drain_cbs() >16 burst path preserves exact FIFO order outside g_lock + MAX_CBS overflow safety */
+    {
+        drain_cbs(&g_mock_env);
+        g_cb_vsync_cnt = 0;
+        g_cb_record_vsync = 1;
+
+        pthread_mutex_lock(&g_lock);
+        for (int i = 1; i <= 40; i++) queue_cb(CB_VSYNC, i, NULL, NULL);
+        assert(g_ncbs == 40);
+        pthread_mutex_unlock(&g_lock);
+
+        drain_cbs(&g_mock_env);
+        assert(g_ncbs == 0);
+        assert(g_cb_vsync_cnt == 40);
+        for (int i = 0; i < 40; i++) assert(g_cb_vsync_log[i] == i + 1);
+
+        g_cb_vsync_cnt = 0;
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < MAX_CBS + 5; i++) queue_cb(CB_VSYNC, 100 + i, NULL, NULL);
+        assert(g_ncbs == MAX_CBS);
+        pthread_mutex_unlock(&g_lock);
+
+        drain_cbs(&g_mock_env);
+        assert(g_ncbs == 0);
+        assert(g_cb_vsync_cnt == MAX_CBS);
+        for (int i = 0; i < MAX_CBS; i++) assert(g_cb_vsync_log[i] == 100 + i);
+        g_cb_record_vsync = 0;
+    }
 
     close(shm_fd);
     close(peer);

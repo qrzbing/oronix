@@ -652,8 +652,8 @@ void cursor_sync_from_disp_locked(struct wl_win *win, float disp_x, float disp_y
     g_cursor.needs_move = 1;
 }
 
-int cursor_fast_move_unlock_if_ready(struct wl_win *win) {
-    if (!win || !win->in_use || !g_cursor.enabled || g_cursor.win_id != win->win_id) return 0;
+int cursor_prepare_fast_move_locked(struct wl_win *win, struct cursor_fast_move_snap *out) {
+    if (!out || !win || !win->in_use || !g_cursor.enabled || g_cursor.win_id != win->win_id) return 0;
     if (!wlgpu_has_sc() || !win->nw) return 0;
     if (!g_cursor.needs_sync && g_cursor.gpu && g_cursor.attached_nw == win->nw) {
         if (!g_cursor.visible) {
@@ -663,19 +663,16 @@ int cursor_fast_move_unlock_if_ready(struct wl_win *win) {
         if (g_cursor.uploaded_dw > 0 && g_cursor.uploaded_dh > 0) {
             struct wlgpu_win *gw = g_cursor.gpu;
             wlgpu_win_ref(gw);
-            uint32_t snap_gen = wlgpu_win_detach_gen(gw);
             ANativeWindow *nw = win->nw;
             ANativeWindow_acquire(nw);
-            int32_t dx = round_f32(g_cursor.x) - g_cursor.uploaded_hx_d;
-            int32_t dy = round_f32(g_cursor.y) - g_cursor.uploaded_hy_d;
-            int32_t dw = g_cursor.uploaded_dw;
-            int32_t dh = g_cursor.uploaded_dh;
+            out->gw = gw;
+            out->nw = nw;
+            out->snap_gen = wlgpu_win_detach_gen(gw);
+            out->dx = round_f32(g_cursor.x) - g_cursor.uploaded_hx_d;
+            out->dy = round_f32(g_cursor.y) - g_cursor.uploaded_hy_d;
+            out->dw = g_cursor.uploaded_dw;
+            out->dh = g_cursor.uploaded_dh;
             g_cursor.needs_move = 0;
-            pthread_mutex_unlock(&g_lock);
-
-            wlgpu_cursor_move(gw, snap_gen, nw, dx, dy, dw, dh, CURSOR_Z, 1);
-            ANativeWindow_release(nw);
-            wlgpu_win_unref(gw);
             return 1;
         }
         return 0;
@@ -683,6 +680,14 @@ int cursor_fast_move_unlock_if_ready(struct wl_win *win) {
     g_cursor.needs_move = 1;
     wake_server();
     return 0;
+}
+
+void cursor_exec_fast_move_unlocked(const struct cursor_fast_move_snap *snap) {
+    if (!snap || !snap->gw || !snap->nw) return;
+    wlgpu_cursor_move(snap->gw, snap->snap_gen, snap->nw,
+                      snap->dx, snap->dy, snap->dw, snap->dh, CURSOR_Z, 1);
+    ANativeWindow_release(snap->nw);
+    wlgpu_win_unref(snap->gw);
 }
 
 int cursor_find_vsync_win_id(struct wl_client *c) {
@@ -1481,12 +1486,11 @@ Java_today_honkai_oronix_WaylandServer_nativePointerMoveDelta(JNIEnv *env, jclas
     if (!conf) ptr_constraints_maybe_activate_for_surf(c, target);
     flush_or_wake(c);
 
-    if (cursor_fast_move_unlock_if_ready(win)) {
-        drain_cbs(env);
-        return;
-    }
+    struct cursor_fast_move_snap fast_move;
+    int do_fast_move = cursor_prepare_fast_move_locked(win, &fast_move);
 
     pthread_mutex_unlock(&g_lock);
+    if (do_fast_move) cursor_exec_fast_move_unlocked(&fast_move);
     drain_cbs(env);
 }
 
