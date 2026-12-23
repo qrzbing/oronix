@@ -654,7 +654,7 @@ void cursor_sync_from_disp_locked(struct wl_win *win, float disp_x, float disp_y
 
 int cursor_prepare_fast_move_locked(struct wl_win *win, struct cursor_fast_move_snap *out) {
     if (!out || !win || !win->in_use || !g_cursor.enabled || g_cursor.win_id != win->win_id) return 0;
-    if (!wlgpu_has_sc() || !win->nw) return 0;
+    if (!win->nw) return 0;
     if (!g_cursor.needs_sync && g_cursor.gpu && g_cursor.attached_nw == win->nw) {
         if (!g_cursor.visible) {
             g_cursor.needs_move = 0;
@@ -826,7 +826,7 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
                                   g_cursor.tablet_cursor_mode == WL_TABLET_CURSOR_RETICLE);
             int can_queue_dmabuf = (is_active_cur && !forced_reticle &&
                                     cwin && cwin->in_use && cwin->client_idx == cidx &&
-                                    wlgpu_has_sc() && wlgpu_available() &&
+                                    wlgpu_available() &&
                                     pbuf->w > 0 && pbuf->h > 0 &&
                                     pbuf->w <= MAX_CURSOR_DIM && pbuf->h <= MAX_CURSOR_DIM);
             if (can_queue_dmabuf) {
@@ -977,7 +977,7 @@ void drain_soft_cursor(void) {
         struct wl_client *c = &g_clients[cidx];
         int vis = cursor_compute_visible_locked(win, c);
         g_cursor.visible = vis;
-        if (!wlgpu_has_sc() || !win->nw) return;
+        if (!win->nw) return;
 
         if (!vis) {
             if (g_cursor.gpu) {

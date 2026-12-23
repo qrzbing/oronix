@@ -5,8 +5,8 @@
 int popup_root_disp_rect(const struct wl_win *w, const struct wl_popup *p,
                          const struct wl_surf *ps, int32_t s120,
                          int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
-    int32_t ox = popup_uses_parent_sc() ? p->phys_x : 0;
-    int32_t oy = popup_uses_parent_sc() ? p->phys_y : 0;
+    int32_t ox = p->phys_x;
+    int32_t oy = p->phys_y;
     int32_t vw = log_to_phys(p->log_w, s120); if (vw < 1) vw = 1;
     int32_t vh = log_to_phys(p->log_h, s120); if (vh < 1) vh = 1;
     if (ps && root_phys_rect(ps, s120, vw, vh, dx, dy, dw, dh)) {
@@ -46,7 +46,7 @@ void sync_win_popup_z_orders(int wi) {
             any_changed = 1;
         }
     }
-    if (any_changed && popup_uses_parent_sc()) wake_server();
+    if (any_changed) wake_server();
 }
 
 static uint32_t flip_edge(uint32_t e, int horiz) {
@@ -283,7 +283,6 @@ void raise_popup_if_occluded(int pidx) {
     for (int i = 0; i < n; i++) {
         struct wl_popup *q = &g_popups[list[i]];
         q->order = g_popup_order++;
-        if (!popup_uses_parent_sc()) queue_cb(CB_POPUP_RAISE, q->popup_id, NULL, NULL);
     }
     sync_win_popup_z_orders(wi);
 }
@@ -323,7 +322,6 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
         }
     }
     defer_destroy_gpu_win(&p->gpu);
-    if (p->nw) { ANativeWindow_release(p->nw); p->nw = NULL; }
     memset(p, 0, sizeof(*p));
     if (was_mapped) {
         sync_win_popup_z_orders(wi);
@@ -349,9 +347,7 @@ void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
         int32_t s120 = win_eff_scale120(c, w);
         int32_t dx, dy, dw, dh;
         popup_root_disp_rect(w, p, ps, s120, &dx, &dy, &dw, &dh);
-        int32_t pz = popup_uses_parent_sc()
-                     ? (p->z_base > 0 ? p->z_base : POPUP_BASE_Z)
-                     : (wlgpu_has_sc() ? DMABUF_BASE_Z : 0);
+        int32_t pz = p->z_base > 0 ? p->z_base : POPUP_BASE_Z;
 
         buf->refs++;
         int rc = 0;
@@ -380,7 +376,7 @@ void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
             }
         } else {
             rc = present_shm_unlocked(c, &p->gpu, host_nw, dx, dy, dw, dh, pz, 0.0f,
-                                      buf, sx, sy, sw, sh, !popup_uses_parent_sc());
+                                      buf, sx, sy, sw, sh);
         }
         p = &g_popups[pidx];
         int live = (c->in_use && !c->dead && p->in_use && p->popup_id == snap_pid && !p->done_sent);
@@ -415,7 +411,6 @@ void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale
         win_rect_v2d(w, &nx, &ny, &nw, &nh);
         if (nx != p->phys_x || ny != p->phys_y || nw != p->phys_w || nh != p->phys_h) {
             p->phys_x = nx; p->phys_y = ny; p->phys_w = nw; p->phys_h = nh;
-            queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
         }
         struct wl_surf *ps = surf_get(c, p->surf_id);
         if (ps && send_scale) {

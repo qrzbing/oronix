@@ -264,18 +264,17 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                         int32_t dx, dy, dw, dh;
                         win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
                         float hz = win_target_refresh_hz(w);
-                        int used_sc = wlgpu_has_sc();
-                        if (w->external_vsync && used_sc) {
+                        if (w->external_vsync) {
                             struct wlgpu_win *gw = wlgpu_win_ensure(&w->gpu);
                             if (gw) wlgpu_win_set_tx_wake(gw, 1, w->ext_vsync_armed);
                         }
                         int rc = present_shm_unlocked(c, &w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
-                                                      pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, 1);
+                                                      pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh);
                         w = &g_wins[snap_wi];
                         int win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
                         s = win_live ? surf_get(c, snap_sid) : NULL;
                         if (rc == 1 && win_live && s) {
-                            wl_hud_record_frame(w, 0, used_sc ? WL_HUD_MODE_SC_SHM : WL_HUD_MODE_CPU_SHM);
+                            wl_hud_record_frame(w, 0, WL_HUD_MODE_SC_SHM);
                             presented = 1;
                             if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
                                 s->stack_dirty = 1;
@@ -367,7 +366,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                           s->c_sx, s->c_sy, s->c_sw, s->c_sh);
                         presented = 1;
                     } else {
-                        /* Hold initial popup frame until Android PopupWindow's SurfaceView attaches */
+                        /* Hold initial popup frame until parent window ANativeWindow attaches */
                         popup_release_held(c, p);
                         p->held_buf = pbuf;
                         p->held_buf->refs++;
@@ -622,7 +621,6 @@ void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o,
                 p->geom_gen++;
                 p->needs_resync = 1;
                 wake_server();
-                queue_cb_ints(CB_POPUP_UPDATE, p->popup_id, 0, p->phys_x, p->phys_y, p->phys_w, p->phys_h);
             }
         }
         break;

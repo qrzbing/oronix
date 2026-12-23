@@ -42,7 +42,6 @@ static void assert_glock_unlocked(const char *where) {
     pthread_mutex_unlock(&g_lock);
 }
 
-static int g_stub_has_sc = 1;
 static int g_stub_available = 1;
 static void (*g_stub_wake_cb)(void) = NULL;
 
@@ -75,7 +74,6 @@ int wlgpu_init(const char *p) { (void)p; return 1; }
 void wlgpu_shutdown(void) {}
 int wlgpu_available(void) { return g_stub_available; }
 int wlgpu_has_ubwc(void) { return 0; }
-int wlgpu_has_sc(void) { return g_stub_has_sc; }
 int wlgpu_has_sync_fd(void) { return g_stub_available ? 1 : 0; }
 const char *wlgpu_last_error(void) { return ""; }
 void wlgpu_set_wake_cb(void (*cb)(void)) { __atomic_store_n(&g_stub_wake_cb, cb, __ATOMIC_RELEASE); }
@@ -185,8 +183,8 @@ static void stub_simulate_tx_complete(struct wlgpu_win *gw, uint64_t latch_us) {
     }
 }
 
-int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
-    assert_glock_unlocked("wlgpu_win_lock_op");
+static int stub_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
+    assert_glock_unlocked("stub_win_lock_op");
     if (!gw) return 0;
     pthread_mutex_lock(&gw->op_lock);
     if (__atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen ||
@@ -197,7 +195,7 @@ int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
     return 1;
 }
 
-void wlgpu_win_unlock_op(struct wlgpu_win *gw) {
+static void stub_win_unlock_op(struct wlgpu_win *gw) {
     if (gw) pthread_mutex_unlock(&gw->op_lock);
 }
 
@@ -208,13 +206,13 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
     (void)sx; (void)sy; (void)sw; (void)sh; (void)b;
     assert_glock_unlocked("wlgpu_present_rect");
     if (out_done_fd) *out_done_fd = -1;
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     g_cnt_present_rect++;
     g_last_rect = (struct call_rec){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = 1, .hz = hz
     };
     gw->attached = 1;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return 1;
 }
 
@@ -235,13 +233,13 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
     (void)opaque; (void)src_base; (void)src_stride; (void)bw; (void)bh;
     (void)sx; (void)sy; (void)sw; (void)sh;
     assert_glock_unlocked("wlgpu_present_shm");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     g_cnt_present_shm++;
     g_last_shm = (struct call_rec){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = 1, .hz = hz
     };
     gw->attached = 1;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return 1;
 }
 
@@ -250,13 +248,13 @@ int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
                        int32_t z, const uint32_t *rgba, uint32_t w_px, uint32_t h_px) {
     (void)rgba; (void)w_px; (void)h_px;
     assert_glock_unlocked("wlgpu_present_rgba");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     g_cnt_present_rgba++;
     g_last_rgba = (struct call_rec){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = 1
     };
     gw->attached = 1;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return 1;
 }
 
@@ -264,12 +262,12 @@ void wlgpu_cursor_move(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                        int32_t z, int visible) {
     assert_glock_unlocked("wlgpu_cursor_move");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return;
+    if (!stub_win_lock_op(gw, expected_gen)) return;
     g_cnt_cursor_move++;
     g_last_move = (struct call_rec){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = visible
     };
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
 }
 
 void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
@@ -277,8 +275,8 @@ void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWind
                         int32_t z, int visible) {
     (void)nw; (void)dx; (void)dy; (void)dw; (void)dh; (void)z; (void)visible;
     assert_glock_unlocked("wlgpu_win_set_rect");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return;
-    wlgpu_win_unlock_op(gw);
+    if (!stub_win_lock_op(gw, expected_gen)) return;
+    stub_win_unlock_op(gw);
 }
 
 void wlgpu_win_detach(struct wlgpu_win *gw) {
@@ -324,8 +322,6 @@ extern jboolean Java_today_honkai_oronix_WaylandServer_nativeDetachSurfaceIfMatc
     JNIEnv *, jclass, jint, jobject);
 extern void Java_today_honkai_oronix_WaylandServer_nativeUpdateDisplayInfo(
     JNIEnv *, jclass, jint, jint, jint, jint, jint, jint);
-extern jboolean Java_today_honkai_oronix_WaylandServer_nativeAttachPopupSurface(
-    JNIEnv *, jclass, jint, jobject, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(
     JNIEnv *, jclass, jint, jfloat);
 extern void Java_today_honkai_oronix_WaylandServer_nativeVsync(JNIEnv *, jclass, jint, jint);
@@ -541,7 +537,6 @@ static void reset_server_state(void) {
     pthread_mutex_unlock(&g_lock);
     drain_deferred_gpu_work();
 
-    g_stub_has_sc = 1;
     g_stub_available = 1;
     wlgpu_set_wake_cb(NULL);
     g_detach_hook = NULL;
@@ -755,11 +750,11 @@ static void test_suite1_output_hot_update(void) {
 }
 
 /* ============================================================================
- * Suite 2: 10-site zero-CB_VSYNC isolation + Display-0 separation + lazy gpu sync
+ * Suite 2: 9-site zero-CB_VSYNC isolation + Display-0 separation + lazy gpu sync
  * ============================================================================ */
-static void test_suite2_zero_cb_vsync_all_10_sites(void) {
+static void test_suite2_zero_cb_vsync_all_9_sites(void) {
     reset_server_state();
-    ANativeWindow nw_ext = {1}, nw_ext2 = {2}, nw_d0 = {3}, nw_pop_legacy = {4};
+    ANativeWindow nw_ext = {1}, nw_ext2 = {2}, nw_d0 = {3};
     int fd = setup_base_client(0, 4);
     int w_ext = create_toplevel_win(0, 20, 21, 22, 23);
 
@@ -912,20 +907,8 @@ static void test_suite2_zero_cb_vsync_all_10_sites(void) {
     drain_client_out(0, fd);
     assert(find_ev(509, 0) >= 0);
 
-    /* Site 10: nativeAttachPopupSurface (API 26-28 legacy fallback: g_stub_has_sc = 0) -> ZERO CB_VSYNC */
-    g_stub_has_sc = 0;
-    int pid_leg = create_popup_on(0, 21, 80, 81, 82, 83, 150, 100);
-    send_u32_1(0, 81, 3, 511);
-    send_req(0, 81, 6, NULL);
-    we->ext_vsync_armed = 0;
-    int vsync_before = g_cb_vsync_cnt;
-    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachPopupSurface(
-        &g_mock_env, g_cls, pid_leg, (jobject)&nw_pop_legacy, 150, 100) == JNI_TRUE);
-    assert(we->ext_vsync_armed == 1);
-    assert(g_cb_vsync_cnt == vsync_before); /* ZERO CB_VSYNC! */
-
     close(fd);
-    printf("  [PASS] Suite 2: all 10 CB_VSYNC sites isolated on WIN_FLAG_EXTERNAL_VSYNC\n");
+    printf("  [PASS] Suite 2: all 9 CB_VSYNC sites isolated on WIN_FLAG_EXTERNAL_VSYNC\n");
 }
 
 /* ============================================================================
@@ -1426,8 +1409,6 @@ int main(void) {
     g_mid_vsync = (jmethodID)8;
     g_mid_popup_open = (jmethodID)9;
     g_mid_popup_close = (jmethodID)10;
-    g_mid_popup_update = (jmethodID)11;
-    g_mid_popup_raise = (jmethodID)12;
     g_mid_clip_set = (jmethodID)13;
     g_mid_ime_state = (jmethodID)14;
     g_mid_ime_surr = (jmethodID)15;
@@ -1436,7 +1417,7 @@ int main(void) {
 
     printf("Running wl_external_display_test...\n");
     test_suite1_output_hot_update();
-    test_suite2_zero_cb_vsync_all_10_sites();
+    test_suite2_zero_cb_vsync_all_9_sites();
     test_suite3_pacing_latch_antispin_idle();
     test_suite4_detach_if_match_and_phase1_race();
     test_suite5_phone_3x_4k_1080p_fit_roundtrip();

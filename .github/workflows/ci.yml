@@ -48,7 +48,7 @@ jobs:
           echo "ANDROID_JAR=$ANDROID_JAR"
           echo "JAVA_HOME=$JAVA_HOME"
 
-          test -x "$NDK_BIN/aarch64-linux-android26-clang"
+          test -x "$NDK_BIN/aarch64-linux-android29-clang"
           test -x "$BUILD_TOOLS/aapt2"
           test -x "$BUILD_TOOLS/apksigner"
           test -f "$ANDROID_JAR"

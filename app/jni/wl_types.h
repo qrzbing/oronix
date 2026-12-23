@@ -4,8 +4,8 @@
  *
  * shortcut: wl_data_device cancels guest-initiated start_drag (host-to-guest DnD v3 COPY-only
  * is supported, up to MAX_DND_DROPS in-flight drops); clipboard bridges plain UTF-8 with Android
- * ClipboardManager (client-to-client supports arbitrary MIME types); wl_subsurface rendering
- * requires API 29+ ASurfaceControl.
+ * ClipboardManager (client-to-client supports arbitrary MIME types); all surface layers
+ * present via API 29+ ASurfaceControl.
  */
 #ifndef ORONIX_WL_TYPES_H
 #define ORONIX_WL_TYPES_H
@@ -108,7 +108,6 @@
 #define WL_HUD_MODE_NONE        0U
 #define WL_HUD_MODE_DMABUF      1U
 #define WL_HUD_MODE_SC_SHM      2U
-#define WL_HUD_MODE_CPU_SHM     3U
 #define WL_HUD_TOP_MODE_SHIFT   0
 #define WL_HUD_SUB_MODE_SHIFT   2
 #define WL_VIRT_MOD_SHIFT 0x01U
@@ -427,10 +426,8 @@ struct wl_popup {
     int32_t abs_x, abs_y;
     int32_t log_w, log_h;
     int32_t phys_x, phys_y, phys_w, phys_h;
-    ANativeWindow *nw;
     struct wlgpu_win *gpu;
     uint32_t geom_gen;
-    uint32_t attach_seq;
     int needs_attach_flush;
     int needs_resync;
     int has_held;
@@ -644,7 +641,7 @@ struct wl_client {
 enum cb_kind {
     CB_OPEN = 1, CB_CLOSE = 2, CB_TITLE = 3, CB_VSYNC = 4, CB_APP_ID = 13, CB_ACTIVATE = 14,
     CB_PARENT = 15, CB_CLIENT_SIZE = 16,
-    CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6, CB_POPUP_UPDATE = 7, CB_POPUP_RAISE = 12,
+    CB_POPUP_OPEN = 5, CB_POPUP_CLOSE = 6,
     CB_CLIP_SET = 8, CB_IME_STATE = 9, CB_IME_SURR = 10, CB_IME_CURSOR = 11,
     CB_PTR_LOCK = 17,
     CB_MODAL = 18,
@@ -674,7 +671,7 @@ struct surf_host {
     int32_t raw_s120;
     int win_id;
     int32_t ox, oy; /* cumulative logical offset from root */
-    int32_t disp_ox, disp_oy; /* Display-px host origin (popup->phys_x/y for parent-SC popups, 0 otherwise) */
+    int32_t disp_ox, disp_oy; /* Display-px host origin (popup->phys_x/y for popups, 0 for toplevels) */
     int32_t base_z;
     int mapped;
 };

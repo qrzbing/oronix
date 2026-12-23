@@ -1,7 +1,7 @@
 /*
  * Minimal zero-dependency rootless Wayland server for Oronix.
  * Maps each xdg_toplevel 1:1 to a native Android Activity Surface (ANativeWindow),
- * xdg_popup to non-focusable PopupWindow, and wl_subsurface to child ASurfaceControl.
+ * and xdg_popup / wl_subsurface / cursor layers to child ASurfaceControl.
  */
 #ifndef ORONIX_WLBRIDGE_PRIV_H
 #define ORONIX_WLBRIDGE_PRIV_H
@@ -17,7 +17,7 @@ extern pthread_mutex_t g_lock;
 extern JavaVM *g_jvm;
 extern jclass g_cls;
 extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
-extern jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
+extern jmethodID g_mid_popup_open, g_mid_popup_close;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 extern int g_running;
 extern int g_hud_enabled;
@@ -102,7 +102,7 @@ void queue_cb(enum cb_kind kind, int win_id, const char *a, const char *b);
 void queue_cb_ints(enum cb_kind kind, int win_id, int32_t i0, int32_t i1, int32_t i2, int32_t i3, int32_t i4);
 void queue_cb_bytes(enum cb_kind kind, int win_id, const uint8_t *data, size_t len, int32_t i0, int32_t i1, int32_t i2);
 void drain_cbs(JNIEnv *env);
-void present_shm_layer(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw, int32_t dx, int32_t dy, int32_t dw, int32_t dh, int32_t z_order, float hz, struct shm_buf *b, int32_t sx, int32_t sy, int32_t sw, int32_t sh, int allow_nw_fallback);
+void present_shm_layer(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw, int32_t dx, int32_t dy, int32_t dw, int32_t dh, int32_t z_order, float hz, struct shm_buf *b, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf);
 void client_destroy(int cidx);
 void *server_loop(void *arg);

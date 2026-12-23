@@ -7,19 +7,12 @@
 
 extern struct wl_win g_wins[MAX_WINS];
 
-static inline int popup_uses_parent_sc(void) {
-    return wlgpu_has_sc() != 0;
-}
-
 static inline ANativeWindow *popup_host_nw(const struct wl_popup *p) {
     if (!p || !p->in_use) return NULL;
-    if (popup_uses_parent_sc()) {
-        if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use) {
-            return g_wins[p->win_idx].nw;
-        }
-        return NULL;
+    if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use) {
+        return g_wins[p->win_idx].nw;
     }
-    return p->nw;
+    return NULL;
 }
 
 /* wl_shell.c */
@@ -44,10 +37,6 @@ void send_win_configure(struct wl_win *w);
 void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release);
 void on_win_eff_scale_changed(struct wl_client *c, struct wl_win *w, struct wl_surf *root);
 void destroy_win(struct wl_win *w, int notify_java);
-int blit_shm_to_window(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
-                       const uint8_t *src_base, uint32_t src_stride,
-                       uint32_t bw, uint32_t bh, int opaque,
-                       int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver);
 void broadcast_output_info_locked(int scale_changed);
 
@@ -55,8 +44,7 @@ void broadcast_output_info_locked(int scale_changed);
 int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
                          int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                          int32_t z_order, float hz, struct shm_buf *b,
-                         int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                         int allow_nw_fallback);
+                         int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 
 /* wl_subsurface.c */
 void slist_remove(struct wl_sub_list *l, uint32_t id);

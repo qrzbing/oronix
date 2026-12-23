@@ -1,7 +1,7 @@
 /*
  * Host unit test for Wave B1c Zero-Overhead Real-Time GPU/FPS HUD:
  * zero-write when disabled, dmabuf immediate + mailbox coalesce/drain + ABORTED/BUSY excluded,
- * non-sticky mode switches (DMABUF -> SC_SHM -> CPU_SHM -> DMABUF), subsurface dmabuf/SC-SHM
+ * non-sticky mode switches (DMABUF -> SC_SHM -> DMABUF), subsurface dmabuf/SC-SHM
  * counted & popup/popup-subsurface excluded, wlgpu_has_sync_fd() bitmask states,
  * trylock busy returning -1L without blocking, invalid/destroyed winId returning 0L,
  * slot reuse zeroing, 0->1 mode clear, and nativeStop() disable.
@@ -9,7 +9,7 @@
 #include "wlbridge_priv.h"
 #include <assert.h>
 
-/* --- Instrumented wlgpu stubs + --wrap=blit_shm_to_window --- */
+/* --- Instrumented wlgpu stubs --- */
 
 struct wlgpu_buf {
     int magic;
@@ -25,15 +25,12 @@ struct wlgpu_win {
 
 static int g_stub_available = 1;
 static int g_stub_has_ubwc = 1;
-static int g_stub_has_sc = 1;
 static int g_stub_sync_fd = WLGPU_SYNC_FD_CAP | WLGPU_SYNC_EXPORT_OK;
 static int g_stub_present_rect_rc = 1;
 static int g_stub_present_try_rc = 1;
 static int g_stub_present_shm_rc = 1;
-static int g_stub_cpu_shm_rc = 1;
 
 static int g_cnt_set_rect = 0;
-static int g_cnt_cpu_shm = 0;
 
 static void assert_glock_unlocked(const char *where) {
     int rc = pthread_mutex_trylock(&g_lock);
@@ -48,7 +45,6 @@ int wlgpu_init(const char *p) { (void)p; return 1; }
 void wlgpu_shutdown(void) {}
 int wlgpu_available(void) { return g_stub_available; }
 int wlgpu_has_ubwc(void) { return g_stub_available && g_stub_has_ubwc; }
-int wlgpu_has_sc(void) { return g_stub_has_sc; }
 int wlgpu_has_sync_fd(void) { return g_stub_available ? g_stub_sync_fd : 0; }
 const char *wlgpu_last_error(void) { return ""; }
 void wlgpu_set_wake_cb(void (*cb)(void)) { (void)cb; }
@@ -107,8 +103,8 @@ uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *gw) {
 void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int e, int wk) { (void)w; (void)e; (void)wk; }
 uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *u) { (void)w; if (u) *u = 0; return 0; }
 
-int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
-    assert_glock_unlocked("wlgpu_win_lock_op");
+static int stub_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
+    assert_glock_unlocked("stub_win_lock_op");
     if (!gw) return 0;
     pthread_mutex_lock(&gw->op_lock);
     if (__atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen ||
@@ -119,7 +115,7 @@ int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
     return 1;
 }
 
-void wlgpu_win_unlock_op(struct wlgpu_win *gw) {
+static void stub_win_unlock_op(struct wlgpu_win *gw) {
     if (gw) pthread_mutex_unlock(&gw->op_lock);
 }
 
@@ -131,9 +127,9 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
     (void)sx; (void)sy; (void)sw; (void)sh; (void)b;
     assert_glock_unlocked("wlgpu_present_rect");
     if (out_done_fd) *out_done_fd = -1;
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     int rc = g_stub_present_rect_rc;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return rc;
 }
 
@@ -145,9 +141,9 @@ int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeW
     (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)mb;
     assert_glock_unlocked("wlgpu_present_rect_try");
     if (out_done_fd) *out_done_fd = -1;
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     int rc = g_stub_present_try_rc;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return rc;
 }
 
@@ -161,9 +157,9 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
     (void)src_base; (void)src_stride; (void)bw; (void)bh;
     (void)sx; (void)sy; (void)sw; (void)sh;
     assert_glock_unlocked("wlgpu_present_shm");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     int rc = g_stub_present_shm_rc;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return rc;
 }
 
@@ -198,28 +194,11 @@ void wlgpu_win_destroy(struct wlgpu_win **winp) {
     wlgpu_win_unref(gw);
 }
 
-/* Linker-wrapped CPU SHM path (exercised when wlgpu_has_sc() == 0). */
-int __wrap_blit_shm_to_window(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
-                              const uint8_t *src_base, uint32_t src_stride,
-                              uint32_t bw, uint32_t bh, int opaque,
-                              int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
-    (void)nw; (void)src_base; (void)src_stride; (void)bw; (void)bh; (void)opaque;
-    (void)sx; (void)sy; (void)sw; (void)sh;
-    assert_glock_unlocked("__wrap_blit_shm_to_window");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
-    __atomic_fetch_add(&g_cnt_cpu_shm, 1, __ATOMIC_RELAXED);
-    int rc = g_stub_cpu_shm_rc;
-    wlgpu_win_unlock_op(gw);
-    return rc;
-}
-
 /* --- JNI exports from wl_jni.c --- */
 extern jint Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *, jclass);
 extern void Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *, jclass);
 extern jboolean Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
     JNIEnv *, jclass, jint, jobject, jint, jint, jint, jint, jint, jint);
-extern jboolean Java_today_honkai_oronix_WaylandServer_nativeAttachPopupSurface(
-    JNIEnv *, jclass, jint, jobject, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativeSetHudEnabled(
     JNIEnv *, jclass, jboolean);
 extern jlong Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(
@@ -433,10 +412,6 @@ int main(void) {
     g_stub_present_try_rc = 1;
     run_pending_ops();                       /* mailbox drain */
     attach_and_commit(cidx, SURF, SHM1);     /* SC_SHM */
-    g_stub_has_sc = 0;
-    attach_and_commit(cidx, SURF, SHM1);     /* CPU_SHM */
-    assert(g_cnt_cpu_shm == 1);
-    g_stub_has_sc = 1;
     attach_and_commit(cidx, SUB_SURF, DMA1); /* subsurface dmabuf */
     attach_and_commit(cidx, SUB_SURF, SHM1); /* subsurface SC_SHM */
 
@@ -506,8 +481,7 @@ int main(void) {
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
     assert(unpack_top_frames(st) == 3U);
 
-    /* === TEST 3: Non-sticky mode switches (DMABUF -> SC_SHM -> CPU_SHM -> DMABUF) === */
-    g_stub_has_sc = 1;
+    /* === TEST 3: Non-sticky mode switches (DMABUF -> SC_SHM -> DMABUF) === */
     g_stub_present_shm_rc = 1;
     attach_and_commit(cidx, SURF, SHM1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
@@ -521,32 +495,16 @@ int main(void) {
     assert(unpack_top_frames(st) == 4U);
     g_stub_present_shm_rc = 1;
 
-    /* Switch to CPU_SHM (wlgpu_has_sc() == 0) */
-    g_stub_has_sc = 0;
-    g_stub_cpu_shm_rc = 1;
-    attach_and_commit(cidx, SURF, SHM1);
-    st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 5U);
-    assert(unpack_top_mode(st) == WL_HUD_MODE_CPU_SHM);
-
-    /* CPU_SHM ABORTED does not increment */
-    g_stub_cpu_shm_rc = WLGPU_PRESENT_ABORTED;
-    attach_and_commit(cidx, SURF, SHM1);
-    st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 5U);
-    g_stub_cpu_shm_rc = 1;
-
     /* Switch back to DMABUF */
-    g_stub_has_sc = 1;
     attach_and_commit(cidx, SURF, DMA1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 6U);
+    assert(unpack_top_frames(st) == 5U);
     assert(unpack_top_mode(st) == WL_HUD_MODE_DMABUF);
 
     /* === TEST 4: Subsurface dmabuf & SC_SHM counted; ABORTED, popup & popup-subsurface excluded === */
     attach_and_commit(cidx, SUB_SURF, DMA1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 6U);
+    assert(unpack_top_frames(st) == 5U);
     assert(unpack_sub_frames(st) == 1U);
     assert(unpack_sub_mode(st) == WL_HUD_MODE_DMABUF);
     assert(unpack_bit(st, 58) == 1);
@@ -554,7 +512,7 @@ int main(void) {
     /* Subsurface non-sticky switch DMABUF -> SC_SHM */
     attach_and_commit(cidx, SUB_SURF, SHM1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 6U);
+    assert(unpack_top_frames(st) == 5U);
     assert(unpack_sub_frames(st) == 2U);
     assert(unpack_sub_mode(st) == WL_HUD_MODE_SC_SHM);
 
@@ -584,12 +542,8 @@ int main(void) {
     send_req(cidx, POP_SURF, 6, NULL); /* initial map commit */
     struct wl_surf *psurf = surf_get(&g_clients[cidx], POP_SURF);
     assert(psurf && psurf->popup_idx >= 0);
-    int popup_id = g_popups[psurf->popup_idx].popup_id;
-    ANativeWindow fake_pop_nw = { .dummy = 2 };
-    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachPopupSurface(
-        &g_mock_env, g_cls, popup_id, (jobject)&fake_pop_nw, 200, 150) == JNI_TRUE);
 
-    /* Popup presents dmabuf & SHM -> must NOT affect host toplevel counters */
+    /* Popup presents dmabuf & SHM via parent SC -> must NOT affect host toplevel counters */
     attach_and_commit(cidx, POP_SURF, DMA1);
     attach_and_commit(cidx, POP_SURF, SHM1);
 
@@ -602,14 +556,14 @@ int main(void) {
     attach_and_commit(cidx, POP_SUB_SURF, SHM1);
 
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 6U);
+    assert(unpack_top_frames(st) == 5U);
     assert(unpack_sub_frames(st) == 2U);
     assert(unpack_top_mode(st) == WL_HUD_MODE_DMABUF);
     assert(unpack_sub_mode(st) == WL_HUD_MODE_SC_SHM);
 
     /* === TEST 5: wlgpu_has_sync_fd() bitmask states & capability bits === */
     /* 5a. sync_fd = 0 (unsupported) */
-    g_stub_available = 1; g_stub_has_ubwc = 1; g_stub_has_sc = 1;
+    g_stub_available = 1; g_stub_has_ubwc = 1;
     g_stub_sync_fd = 0;
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
     assert(unpack_bit(st, 52) == 1 && unpack_bit(st, 53) == 1 && unpack_bit(st, 57) == 1);
@@ -634,12 +588,12 @@ int main(void) {
     assert(unpack_bit(st, 54) == 1 && unpack_bit(st, 55) == 0 && unpack_bit(st, 56) == 1);
     assert((Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls) & 4) != 0);
 
-    /* 5e. GPU unavailable, SC unavailable */
-    g_stub_available = 0; g_stub_has_sc = 0;
+    /* 5e. GPU unavailable (ASurfaceControl still guaranteed on API 29+) */
+    g_stub_available = 0;
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
     assert(unpack_bit(st, 52) == 0 && unpack_bit(st, 53) == 0 && unpack_bit(st, 54) == 0
-        && unpack_bit(st, 55) == 0 && unpack_bit(st, 56) == 0 && unpack_bit(st, 57) == 0);
-    g_stub_available = 1; g_stub_has_sc = 1;
+        && unpack_bit(st, 55) == 0 && unpack_bit(st, 56) == 0 && unpack_bit(st, 57) == 1);
+    g_stub_available = 1;
     g_stub_sync_fd = WLGPU_SYNC_FD_CAP | WLGPU_SYNC_EXPORT_OK;
 
     /* === TEST 6: trylock busy returns -1L without blocking === */
