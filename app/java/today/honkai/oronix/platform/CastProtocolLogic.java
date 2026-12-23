@@ -172,9 +172,15 @@ public final class CastProtocolLogic {
      *   <li>Loopback mode: Host must be 127.0.0.1:&lt;p&gt; or localhost:&lt;p&gt; (1..65535);
      *       Origin may be http://&lt;same-host&gt; or https://&lt;same-host&gt;.</li>
      *   <li>Proxy mode (opt-in): non-loopback Origin must be https://&lt;same-host&gt;.</li>
+     *   <li>Plain-HTTP LAN mode (opt-in): non-loopback Origin may be http://&lt;same-host&gt;.</li>
      * </ul>
      */
     public static boolean isAllowedCastWsOrigin(String origin, String hostHeader, boolean allowRemoteProxy) {
+        return isAllowedCastWsOrigin(origin, hostHeader, allowRemoteProxy, false);
+    }
+
+    public static boolean isAllowedCastWsOrigin(String origin, String hostHeader,
+                                                boolean allowRemoteProxy, boolean allowPlainLanHttp) {
         if (hasControlChars(origin) || hasControlChars(hostHeader)) return false;
         if (origin == null) return true;
         String o = origin.trim();
@@ -200,8 +206,56 @@ public final class CastProtocolLogic {
         if (!originAuth.equals(h)) return false;
 
         if (isValidLoopbackHostPort(h)) return true;
-        if (!allowRemoteProxy) return false;
-        return isHttps && isValidRemoteHostPort(h);
+        if (isHttps) return allowRemoteProxy && isValidRemoteHostPort(h);
+        return allowPlainLanHttp && isValidRemoteHostPort(h);
+    }
+
+    /**
+     * Picks the best non-loopback LAN/USB-tether IPv4 candidate:
+     * {@code 192.168.*} &gt; {@code 10.*} &gt; {@code 172.16-31.*} &gt; other non-loopback non-link-local.
+     * Rejects {@code 127.*}, {@code 169.254.*}, {@code 0.*}, multicast/reserved (&ge;224), and invalid strings.
+     */
+    public static String selectBestLanIpv4(List<String> ipv4Candidates) {
+        if (ipv4Candidates == null || ipv4Candidates.isEmpty()) return null;
+        String best = null;
+        int bestRank = 0;
+        for (String ip : ipv4Candidates) {
+            int rank = lanIpv4Rank(ip);
+            if (rank > bestRank) {
+                bestRank = rank;
+                best = ip;
+            }
+        }
+        return best;
+    }
+
+    private static int lanIpv4Rank(String ip) {
+        if (ip == null || ip.isEmpty() || ip.length() > 15) return 0;
+        int a = -1, b = -1, part = 0, val = 0, digits = 0;
+        for (int i = 0; i < ip.length(); i++) {
+            char c = ip.charAt(i);
+            if (c == '.') {
+                if (digits == 0 || part >= 3) return 0;
+                if (part == 0) a = val;
+                else if (part == 1) b = val;
+                part++;
+                val = 0;
+                digits = 0;
+            } else if (c >= '0' && c <= '9') {
+                if (digits > 0 && val == 0) return 0;
+                val = val * 10 + (c - '0');
+                if (val > 255) return 0;
+                digits++;
+            } else {
+                return 0;
+            }
+        }
+        if (part != 3 || digits == 0) return 0;
+        if (a == 0 || a == 127 || (a == 169 && b == 254) || a >= 224) return 0;
+        if (a == 192 && b == 168) return 4;
+        if (a == 10) return 3;
+        if (a == 172 && b >= 16 && b <= 31) return 2;
+        return 1;
     }
 
     private static boolean containsBadAuthorityChar(String s) {

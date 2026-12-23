@@ -17,7 +17,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -27,6 +29,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -80,6 +83,7 @@ public final class CastServer {
     private final String token;
     private final ServerSocket server;
     private final int boundPort;
+    private final boolean lanHttpActive;
     private final boolean hevcSupported;
     private final ExecutorService ctrlExec;
     private final Thread acceptThread;
@@ -244,6 +248,11 @@ public final class CastServer {
 
     public static boolean start(Context ctx) {
         if (ctx == null) return false;
+        return start(ctx, PrefsStore.isCastAllowLanHttp(ctx));
+    }
+
+    public static boolean start(Context ctx, boolean allowLanHttp) {
+        if (ctx == null) return false;
         stop();
         if (!WaylandServer.isRunning()) {
             logWarn("Cannot start Aquicast: WaylandServer is not running");
@@ -251,16 +260,20 @@ public final class CastServer {
         }
         ServerSocket ss = null;
         try {
-            ss = bindLoopback(DEFAULT_PORT);
-            CastServer srv = new CastServer(ctx.getApplicationContext(), ss);
+            ss = bindServer(DEFAULT_PORT, allowLanHttp);
+            CastServer srv = new CastServer(ctx.getApplicationContext(), ss, allowLanHttp);
             synchronized (INST_LOCK) {
                 active = srv;
             }
             WaylandServer.addWindowListener(srv.winListener);
             WaylandClipboardBridge.setCastClipboardListener(srv::onGuestClipboardText);
             srv.acceptThread.start();
-            logInfo("Aquicast listening on 127.0.0.1:" + srv.boundPort
-                + " (hevc=" + srv.hevcSupported + ")");
+            String bindAddr = allowLanHttp ? "0.0.0.0" : "127.0.0.1";
+            String lanUrl = allowLanHttp ? srv.buildLanUrl() : null;
+            logInfo("Aquicast listening on " + bindAddr + ":" + srv.boundPort
+                + " (hevc=" + srv.hevcSupported
+                + (allowLanHttp ? ", lan_http=true" : "") + ")"
+                + (lanUrl != null ? " lan_url=" + lanUrl : ""));
             notifyStatusListeners();
             return true;
         } catch (Throwable t) {
@@ -322,28 +335,40 @@ public final class CastServer {
         return "http://127.0.0.1:" + cur.boundPort + "/#token=" + cur.token;
     }
 
+    public static boolean isLanHttpActive() {
+        CastServer cur = active;
+        return cur != null && cur.running && cur.lanHttpActive;
+    }
+
+    public static String lanLaunchUrl() {
+        CastServer cur = active;
+        return (cur != null && cur.running && cur.lanHttpActive) ? cur.buildLanUrl() : null;
+    }
+
     public static String statusSummary() {
         CastServer cur = active;
         if (cur == null || !cur.running) return "Idle";
+        String bind = (cur.lanHttpActive ? "0.0.0.0:" : "127.0.0.1:") + cur.boundPort;
         ClientSession s = cur.activeClient;
         if (s == null || !s.alive) {
-            return "127.0.0.1:" + cur.boundPort + " · Waiting for client";
+            return bind + " · Waiting for client";
         }
         CastAtlasLogic.AtlasLayout lay = cur.curLayout;
         int wins = lay != null ? lay.tiles.size() : 0;
         String res = lay != null ? (lay.canvasW + "x" + lay.canvasH) : "idle";
         double latMs = cur.lastEncLatUs / 1000.0;
-        return String.format(Locale.US, "127.0.0.1:%d · %s · %s · %d win · %.1f ms",
-            cur.boundPort, s.profile, res, wins, latMs);
+        return String.format(Locale.US, "%s · %s · %s · %d win · %.1f ms",
+            bind, s.profile, res, wins, latMs);
     }
 
     /* ======================== INSTANCE LIFECYCLE ======================== */
 
-    private CastServer(Context appCtx, ServerSocket server) {
+    private CastServer(Context appCtx, ServerSocket server, boolean lanHttpActive) {
         this.appCtx = appCtx;
         this.assets = appCtx.getAssets();
         this.server = server;
         this.boundPort = server.getLocalPort();
+        this.lanHttpActive = lanHttpActive;
         this.token = generateHexToken128();
         this.hevcSupported = detectHardwareHevcEncoder();
         this.ctrlExec = Executors.newSingleThreadExecutor(r -> {
@@ -441,7 +466,7 @@ public final class CastServer {
 
             boolean allowProxy = PrefsStore.isCastAllowRemoteProxy(appCtx);
             if (duplicateOrigin || !CastProtocolLogic.isAllowedCastWsOrigin(
-                    headers.get("origin"), headers.get("host"), allowProxy)) {
+                    headers.get("origin"), headers.get("host"), allowProxy, lanHttpActive)) {
                 sendHttp(out, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8), false);
                 return;
             }
@@ -1335,16 +1360,47 @@ public final class CastServer {
         return new WsFrame(fin, opcode, payload);
     }
 
-    private static ServerSocket bindLoopback(int port) throws IOException {
-        InetAddress lo = InetAddress.getByName("127.0.0.1");
+    private String buildLanUrl() {
+        if (!running || !lanHttpActive) return null;
+        String ip = detectBestLanIpv4();
+        return ip != null ? ("http://" + ip + ":" + boundPort + "/#token=" + token) : null;
+    }
+
+    private static String detectBestLanIpv4() {
+        List<String> candidates = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            if (ifaces == null) return null;
+            while (ifaces.hasMoreElements()) {
+                NetworkInterface ni = ifaces.nextElement();
+                try {
+                    if (ni == null || !ni.isUp() || ni.isLoopback()) continue;
+                    Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                    while (addrs.hasMoreElements()) {
+                        InetAddress addr = addrs.nextElement();
+                        if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                            String hostAddr = addr.getHostAddress();
+                            if (hostAddr != null && !hostAddr.isEmpty()) candidates.add(hostAddr);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+        return CastProtocolLogic.selectBestLanIpv4(candidates);
+    }
+
+    private static ServerSocket bindServer(int port, boolean allowLanHttp) throws IOException {
+        InetAddress addr = InetAddress.getByName(allowLanHttp ? "0.0.0.0" : "127.0.0.1");
         if (port > 0) {
             try {
-                return new ServerSocket(port, 8, lo);
+                return new ServerSocket(port, 8, addr);
             } catch (IOException busy) {
                 logWarn("Port " + port + " busy (" + busy.getMessage() + "); using ephemeral port");
             }
         }
-        return new ServerSocket(0, 8, lo);
+        return new ServerSocket(0, 8, addr);
     }
 
     private static String generateHexToken128() {

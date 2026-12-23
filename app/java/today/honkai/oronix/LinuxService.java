@@ -51,6 +51,7 @@ public final class LinuxService extends Service {
     private static final String EXTRA_INSTANCE_ID = "instance_id";
     private static final String EXTRA_APP_KEY = "app_key";
     private static final String EXTRA_LAUNCH_TOKEN = "launch_token";
+    private static final String EXTRA_ALLOW_LAN_HTTP = "allow_lan_http";
 
     public interface LaunchListener {
         void onAppExited(int token, int exitCode, String tail);
@@ -377,7 +378,12 @@ public final class LinuxService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_CAST_START.equals(action)) {
-            enqueueOrAbort(() -> CastServer.start(this), null);
+            boolean hasLanExtra = intent != null && intent.hasExtra(EXTRA_ALLOW_LAN_HTTP);
+            boolean allowLan = hasLanExtra && intent.getBooleanExtra(EXTRA_ALLOW_LAN_HTTP, false);
+            enqueueOrAbort(() -> {
+                if (hasLanExtra) CastServer.start(this, allowLan);
+                else CastServer.start(this);
+            }, null);
             return START_NOT_STICKY;
         }
         if (ACTION_CAST_STOP.equals(action)) {

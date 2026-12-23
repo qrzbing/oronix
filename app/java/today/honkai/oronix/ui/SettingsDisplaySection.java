@@ -443,6 +443,7 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             int port = CastServer.activePort();
             boolean connected = CastServer.isClientConnected();
             String url = CastServer.launchUrl();
+            String lanUrl = CastServer.lanLaunchUrl();
             String adbCmd = "adb forward tcp:" + port + " tcp:" + port;
 
             form.surfaceCard(10, card -> {
@@ -464,6 +465,14 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 sumTv.setPadding(0, host.dpPx(6), 0, 0);
                 card.addView(sumTv);
 
+                if (lanUrl != null) {
+                    TextView lanTv = UiKit.text(act, I18n.t(S.setsec_cast_lan_hint, lanUrl), 12f, p.accentText, Typeface.MONOSPACE);
+                    lanTv.setPadding(0, host.dpPx(6), 0, 0);
+                    lanTv.setClickable(true);
+                    lanTv.setOnClickListener(v -> copyText(act, "Aquicast LAN URL", lanUrl, I18n.t(S.setsec_cast_copied_lan_url)));
+                    card.addView(lanTv);
+                }
+
                 TextView adbTv = UiKit.text(act, I18n.t(S.setsec_cast_adb_hint, adbCmd), 12f, p.textSecondary, Typeface.MONOSPACE);
                 adbTv.setPadding(0, host.dpPx(6), 0, 0);
                 adbTv.setClickable(true);
@@ -481,6 +490,15 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 openBtn.setOnClickListener(v -> openCastInBrowser(act, url));
                 btns.addView(openBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
                 card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
+
+                if (lanUrl != null) {
+                    LinearLayout lanBtns = UiKit.buttonRow(act);
+                    LinearLayout copyLanBtn = UiKit.tonalButton(act, I18n.t(S.setsec_cast_btn_copy_lan_url),
+                        R.drawable.ic_copy, p.accentSoft, p.accentText, p.accentPressed);
+                    copyLanBtn.setOnClickListener(v -> copyText(act, "Aquicast LAN URL", lanUrl, I18n.t(S.setsec_cast_copied_lan_url)));
+                    lanBtns.addView(copyLanBtn);
+                    card.addView(lanBtns, UiKit.lpMatchWrap(act, 8, 0));
+                }
             });
         }
 
@@ -509,9 +527,14 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             host.render();
         });
 
-        form.section(I18n.t(S.setsec_cast_sec_security), card -> card.toggle(
-            I18n.t(S.setsec_cast_proxy_title), I18n.t(S.setsec_cast_proxy_sub),
-            PrefsStore.isCastAllowRemoteProxy(act), on -> PrefsStore.setCastAllowRemoteProxy(act, on)));
+        form.section(I18n.t(S.setsec_cast_sec_security), card -> card
+            .toggle(I18n.t(S.setsec_cast_lan_http_title), I18n.t(S.setsec_cast_lan_http_sub),
+                PrefsStore.isCastAllowLanHttp(act), on -> {
+                    PrefsStore.setCastAllowLanHttp(act, on);
+                    if (CastServer.isRunning()) LinuxService.startCast(act);
+                })
+            .toggle(I18n.t(S.setsec_cast_proxy_title), I18n.t(S.setsec_cast_proxy_sub),
+                PrefsStore.isCastAllowRemoteProxy(act), on -> PrefsStore.setCastAllowRemoteProxy(act, on)));
 
         form.footer(I18n.t(S.setsec_cast_footer));
     }

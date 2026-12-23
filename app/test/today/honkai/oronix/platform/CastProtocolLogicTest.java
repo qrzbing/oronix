@@ -88,6 +88,62 @@ public final class CastProtocolLogicTest {
         check(!CastProtocolLogic.isAllowedCastWsOrigin("http://user@127.0.0.1:18765", "user@127.0.0.1:18765", false), "userinfo rejected");
         check(!CastProtocolLogic.isAllowedCastWsOrigin("http://127.0.0.1:18765\r\nX: 1", "127.0.0.1:18765", false), "CRLF rejected");
         check(!CastProtocolLogic.isAllowedCastWsOrigin("ws://127.0.0.1:18765", "127.0.0.1:18765", false), "ws scheme rejected");
+
+        /* 4-arg plain-HTTP LAN / USB tethering direct checks */
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:18765", "192.168.31.55:18765", false, false), "lan http rejected when off");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:18765", "192.168.31.55:18765", true, false), "lan http rejected with proxy-only");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:18765", "192.168.31.55:18765", false, true), "lan http same-origin allowed");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("HTTP://192.168.31.55:18765", "192.168.31.55:18765", false, true), "lan http uppercase scheme allowed");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("http://10.42.0.1:18765", "10.42.0.1:18765", false, true), "lan http 10.x allowed");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("http://172.16.0.2:18765", "172.16.0.2:18765", false, true), "lan http 172.16.x allowed");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("http://phone.local:18765", "PHONE.LOCAL:18765", false, true), "lan http hostname case-insensitive");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55", "192.168.31.55", false, true), "lan http default port allowed");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://evil.com", "192.168.31.55:18765", false, true), "lan http cross-origin rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:18765", "192.168.31.55:18766", false, true), "lan http port mismatch rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("null", "192.168.31.55:18765", false, true), "lan http literal null rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:18765", "", false, true), "lan http empty host rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:18765", null, false, true), "lan http null host rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://user@192.168.31.55:18765", "user@192.168.31.55:18765", false, true), "lan http userinfo rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:18765/", "192.168.31.55:18765/", false, true), "lan http path rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:18765\r\nX: 1", "192.168.31.55:18765", false, true), "lan http CRLF rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:0", "192.168.31.55:0", false, true), "lan http port 0 rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("http://192.168.31.55:70000", "192.168.31.55:70000", false, true), "lan http port >65535 rejected");
+        check(!CastProtocolLogic.isAllowedCastWsOrigin("https://192.168.31.55:18765", "192.168.31.55:18765", false, true), "lan https still needs allowRemoteProxy");
+        check(CastProtocolLogic.isAllowedCastWsOrigin("https://192.168.31.55:18765", "192.168.31.55:18765", true, true), "https allowed when both flags on");
+    }
+
+    private static void testSelectBestLanIpv4() {
+        checkEq(null, CastProtocolLogic.selectBestLanIpv4(null), "null candidates -> null");
+        checkEq(null, CastProtocolLogic.selectBestLanIpv4(Collections.emptyList()), "empty candidates -> null");
+        checkEq(null, CastProtocolLogic.selectBestLanIpv4(Arrays.asList(
+            null, "", "127.0.0.1", "127.1.2.3", "169.254.1.2", "0.0.0.0", "0.1.2.3",
+            "224.0.0.1", "255.255.255.255", "not-an-ip", "192.168.1.256", "192.168.01.5",
+            "192.168.1", "192.168.1.1.1", "fe80::1", "192.168.1.5:18765", " 192.168.1.5"
+        )), "only loopback/link-local/zero/invalid -> null");
+
+        checkEq("192.168.31.55", CastProtocolLogic.selectBestLanIpv4(Arrays.asList(
+            "127.0.0.1", "169.254.10.2", "100.64.1.2", "172.16.0.5", "10.0.0.8", "192.168.31.55"
+        )), "192.168.* beats 10.*, 172.16-31.*, and CGNAT");
+
+        checkEq("10.42.0.1", CastProtocolLogic.selectBestLanIpv4(Arrays.asList(
+            "172.20.10.1", "100.64.1.2", "10.42.0.1"
+        )), "10.* beats 172.16-31.* and other");
+
+        checkEq("172.31.255.1", CastProtocolLogic.selectBestLanIpv4(Arrays.asList(
+            "172.15.0.1", "172.32.0.1", "100.64.0.5", "172.31.255.1"
+        )), "172.16-31.* beats 172.15.*, 172.32.*, and other");
+
+        checkEq("172.16.0.1", CastProtocolLogic.selectBestLanIpv4(Arrays.asList(
+            "172.15.255.255", "172.16.0.1"
+        )), "172.16 lower bound recognized as RFC1918");
+
+        checkEq("100.64.12.34", CastProtocolLogic.selectBestLanIpv4(Arrays.asList(
+            "127.0.0.1", "169.254.0.1", "100.64.12.34"
+        )), "falls back to other non-loopback non-link-local");
+
+        checkEq("192.168.42.129", CastProtocolLogic.selectBestLanIpv4(Arrays.asList(
+            "192.168.42.129", "192.168.1.50"
+        )), "preserves first candidate on same priority tier");
     }
 
     private static void testAuthWsAndProfileNegotiation() {
@@ -366,6 +422,7 @@ public final class CastProtocolLogicTest {
     public static void main(String[] args) throws Exception {
         testBinaryHeaders();
         testOriginChecks();
+        testSelectBestLanIpv4();
         testAuthWsAndProfileNegotiation();
         testControlMessages();
         testOutboundQueueDropToNextIdr();
