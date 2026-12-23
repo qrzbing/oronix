@@ -116,8 +116,11 @@ make -C janux test SUITE=fs
 make test
 
 # Build arm64-v8a Android native .so libraries & sign APK (output: build/oronix.apk)
+# BUILD_TYPE defaults to 'release' (stripped .so, compressed native libs, d8 --release, Zopfli);
+# pass BUILD_TYPE=debug for unstripped symbols and debug DEX.
 make android-bins
 make apk
+make apk BUILD_TYPE=debug
 ```
 
 ---

@@ -16,7 +16,22 @@ KEYSTORE ?=
 KEY_ALIAS ?=
 KEYSTORE_PASS ?=
 KEY_PASS ?=
+BUILD_TYPE ?= release
 export KEYSTORE_PASS KEY_PASS
+
+ifeq ($(filter $(BUILD_TYPE),release debug),)
+$(error BUILD_TYPE must be 'release' or 'debug' (got '$(BUILD_TYPE)'))
+endif
+
+ifeq ($(BUILD_TYPE),release)
+D8_MODE_FLAGS := --release
+LIB_COMPRESS := deflate
+ZIPALIGN_FLAGS := -f -p -z 4
+else
+D8_MODE_FLAGS := --debug
+LIB_COMPRESS := store
+ZIPALIGN_FLAGS := -f -p 4
+endif
 
 JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
 
@@ -302,20 +317,30 @@ android-bins: $(JANUX_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_
 	@rm -f build/jni/arm64-v8a/*.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JANUX_ANDROID_FLAGS) \
 		$(JANUX_ENTRY) -o build/jni/arm64-v8a/libjanux.so
-	@if readelf -r build/jni/arm64-v8a/libjanux.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
-	@if readelf -l build/jni/arm64-v8a/libjanux.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) app/jni/pty/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(PA_INC) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(WL_INC) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(GP_INC) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -fno-sanitize=shadow-call-stack -mbranch-protection=none -Wl,--pack-dyn-relocs=none -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/gpu/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
+	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/gpu/hwstub.c -o build/jni/arm64-v8a/libhardware.so
+ifeq ($(BUILD_TYPE),release)
+	"$(NDK_BIN)/llvm-strip" --strip-all build/jni/arm64-v8a/libjanux.so
+	"$(NDK_BIN)/llvm-strip" --strip-unneeded \
+		build/jni/arm64-v8a/libptybridge.so \
+		build/jni/arm64-v8a/libpabridge.so \
+		build/jni/arm64-v8a/libwlbridge.so \
+		build/jni/arm64-v8a/libgpbridge.so \
+		build/jni/arm64-v8a/libzinkkopper.so \
+		build/jni/arm64-v8a/libhardware.so
+endif
+	@if readelf -r build/jni/arm64-v8a/libjanux.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
+	@if readelf -l build/jni/arm64-v8a/libjanux.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
 	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -q '(NEEDED)'; then echo "ERROR: DT_NEEDED in libzinkkopper.so"; readelf -d build/jni/arm64-v8a/libzinkkopper.so; exit 1; fi
 	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -qiE 'ANDROID_REL|\(RELR(SZ|ENT)?\)|0x0*6fffe00[0-3]|0x0*600000(0f|10|11|12)\b' || \
 	    readelf -S build/jni/arm64-v8a/libzinkkopper.so | grep -qE '\b(ANDROID_REL|ANDROID_RELR|RELR)\b|\.relr\.'; then \
 		echo "ERROR: unsupported Android/RELR dynamic relocations in libzinkkopper.so"; readelf -d -S build/jni/arm64-v8a/libzinkkopper.so; exit 1; \
 	fi
-	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/gpu/hwstub.c -o build/jni/arm64-v8a/libhardware.so
 	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins
@@ -330,11 +355,20 @@ apk: android-bins
 		-classpath "$(ANDROID_JAR)" -d build/classes \
 		$$(find app/java -name '*.java' | sort) build/gen/today/honkai/oronix/R.java build/gen/today/honkai/oronix/S.java
 	@rm -f build/classes/today/honkai/oronix/S.class
-	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 29 \
+	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" $(D8_MODE_FLAGS) --min-api 29 \
 		--lib "$(ANDROID_JAR)" --output build/dex $$(find build/classes -name '*.class' | sort)
-	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)
-	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)
-	"$(BUILD_TOOLS)/zipalign" -f -p 4 build/base.apk build/aligned.apk
+	python3 -c 'import os, sys, zipfile; \
+		base, dex, libdir, mode = sys.argv[1:5]; \
+		lib_ct = zipfile.ZIP_DEFLATED if mode == "deflate" else zipfile.ZIP_STORED; \
+		tmp = base + ".tmp"; \
+		zin = zipfile.ZipFile(base, "r"); \
+		zout = zipfile.ZipFile(tmp, "w"); \
+		[zout.writestr(zipfile.ZipInfo(i.filename, (1980,1,1,0,0,0)), zin.read(i.filename), compress_type=i.compress_type, compresslevel=(9 if i.compress_type == zipfile.ZIP_DEFLATED else None)) for i in zin.infolist() if i.filename != "classes.dex" and not i.filename.startswith("lib/")]; \
+		zout.writestr(zipfile.ZipInfo("classes.dex", (1980,1,1,0,0,0)), open(dex, "rb").read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9); \
+		[zout.writestr(zipfile.ZipInfo("lib/arm64-v8a/" + f, (1980,1,1,0,0,0)), open(os.path.join(libdir, f), "rb").read(), compress_type=lib_ct, compresslevel=(9 if lib_ct == zipfile.ZIP_DEFLATED else None)) for f in sorted(os.listdir(libdir)) if os.path.isfile(os.path.join(libdir, f))]; \
+		zin.close(); zout.close(); os.replace(tmp, base)' \
+		build/base.apk build/dex/classes.dex build/pkg/lib/arm64-v8a "$(LIB_COMPRESS)"
+	"$(BUILD_TOOLS)/zipalign" $(ZIPALIGN_FLAGS) build/base.apk build/aligned.apk
 	@KEYSTORE_PROPERTIES="$(KEYSTORE_PROPERTIES)" \
 	KEYSTORE="$(KEYSTORE)" \
 	KEY_ALIAS="$(KEY_ALIAS)" \

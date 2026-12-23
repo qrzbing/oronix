@@ -49,8 +49,8 @@ jobs:
               make apk
             echo "signed_release=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Release signing secrets unavailable; signing with debug keystore."
-            make apk
+            echo "Release signing secrets unavailable; building debug APK with debug keystore."
+            make apk BUILD_TYPE=debug
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
           fi
           "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
