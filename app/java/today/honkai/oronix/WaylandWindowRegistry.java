@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Owns Wayland window and popup registries, pending launch metadata, PID/instance resolution,
@@ -23,6 +25,11 @@ final class WaylandWindowRegistry {
     static final SparseArray<Integer> POPUP_WIN = new SparseArray<>();
     static final List<PendingLaunch> PENDING_LAUNCHES = new ArrayList<>();
     static final CopyOnWriteArrayList<WaylandServer.WindowListener> WIN_LISTENERS = new CopyOnWriteArrayList<>();
+    private static final ExecutorService INST_RESOLVE_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "WlInstResolve");
+        t.setDaemon(true);
+        return t;
+    });
 
     private static volatile int openWindowCount = 0;
     private static long nextSurfaceGen = 0L;
@@ -495,12 +502,22 @@ final class WaylandWindowRegistry {
             }
             cur = p.parentWinId;
         }
-        if (e.clientPid > 0) {
-            String xwlInst = LinuxService.xwaylandInstanceForPid(e.clientPid);
+        int clientPid = e.clientPid > 0 ? e.clientPid : WaylandServer.clientPid(e.winId);
+        if (clientPid > 0) {
+            if (e.clientPid <= 0) e.clientPid = clientPid;
+            String xwlInst = LinuxService.xwaylandInstanceForPid(clientPid);
             if (!xwlInst.isEmpty()) {
                 e.isX11 = true;
                 e.resolvedInstanceId = xwlInst;
                 return xwlInst;
+            }
+        }
+        if (e.clientSid > 0) {
+            String sidInst = LinuxService.xwaylandInstanceForPid(e.clientSid);
+            if (!sidInst.isEmpty()) {
+                e.isX11 = true;
+                e.resolvedInstanceId = sidInst;
+                return sidInst;
             }
         }
         String sole = LinuxService.soleRunningInstanceId();
@@ -508,11 +525,11 @@ final class WaylandWindowRegistry {
             e.resolvedInstanceId = sole;
             return sole;
         }
-        if (!e.instLookupStarted && e.clientPid > 0) {
+        if (!e.instLookupStarted && clientPid > 0) {
             e.instLookupStarted = true;
-            final int pid = e.clientPid;
+            final int pid = clientPid;
             final int wid = e.winId;
-            Thread t = new Thread(() -> {
+            INST_RESOLVE_EXEC.execute(() -> {
                 String found = LinuxService.instanceIdForPid(pid);
                 if (found == null || found.isEmpty()) return;
                 WaylandServer.MAIN.post(() -> {
@@ -523,9 +540,7 @@ final class WaylandWindowRegistry {
                     if (!latest.iconReal) resolveWindowIcon(latest);
                     notifyWindowChanged(wid);
                 });
-            }, "WlInstResolve-" + wid);
-            t.setDaemon(true);
-            t.start();
+            });
         }
         return "";
     }
@@ -739,9 +754,12 @@ final class WaylandWindowRegistry {
             detached = true;
         }
         if (caller == null || e.surfaceOwner == caller) {
-            if (expectedGen <= 0L || e.surfaceGen == expectedGen) {
-                e.surfaceOwner = null;
-                e.surfaceGen = 0L;
+            boolean matchesGen = expectedGen > 0L && e.surfaceGen == expectedGen;
+            if (detached || matchesGen) {
+                if (expectedGen <= 0L || e.surfaceGen == expectedGen) {
+                    e.surfaceOwner = null;
+                    e.surfaceGen = 0L;
+                }
             }
         }
         return detached;
@@ -996,10 +1014,16 @@ final class WaylandWindowRegistry {
     static String resolveInstanceIdForWindow(int winId) {
         String id = instanceIdForWindow(winId);
         if (!id.isEmpty()) return id;
-        int pid = WaylandServer.clientPid(winId);
-        if (pid > 0) {
-            id = LinuxService.instanceIdForPid(pid);
+        WindowEntry e = winId > 0 ? WINDOWS.get(winId) : null;
+        if (e != null) {
+            id = resolveWindowInstanceFast(e);
             if (!id.isEmpty()) return id;
+        } else if (winId > 0) {
+            int pid = WaylandServer.clientPid(winId);
+            if (pid > 0) {
+                id = LinuxService.xwaylandInstanceForPid(pid);
+                if (!id.isEmpty()) return id;
+            }
         }
         return LinuxService.soleRunningInstanceId();
     }

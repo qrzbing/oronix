@@ -34,6 +34,7 @@ public final class DndLogicTest {
         testEndToEndXdndProxyAndChildWalk();
         testEndToEndXdndRejectAndTimeout();
         testEndToEndXdndIncrLargeFile();
+        testStreamingIncrUnitAndCleanup();
         System.out.println("DndLogicTest: all tests passed");
     }
 
@@ -326,7 +327,8 @@ public final class DndLogicTest {
         ACCEPT_WITH_EARLY_REQ,
         REJECT_STATUS,
         TIMEOUT_STATUS,
-        INCR_TRANSFER
+        INCR_TRANSFER,
+        INCR_STALL_AFTER_FIRST_CHUNK
     }
 
     private static final class MockX11Server implements AutoCloseable {
@@ -339,6 +341,7 @@ public final class DndLogicTest {
         final Map<Integer, MockWindow> windows = new HashMap<>();
         final List<String> trace = new CopyOnWriteArrayList<>();
         final ByteArrayOutputStream incrReceived = new ByteArrayOutputStream();
+        final List<Integer> incrChunkSizes = new CopyOnWriteArrayList<>();
         int nextAtom = 100;
         MockBehavior behavior = MockBehavior.ACCEPT_WITH_EARLY_REQ;
         int targetRequestorWin;
@@ -619,8 +622,11 @@ public final class DndLogicTest {
                             }
                             if (incrActive && w == targetRequestorWin && prop == incrProp) {
                                 if (data.length > 0) {
+                                    incrChunkSizes.add(data.length);
                                     incrReceived.write(data);
-                                    sendPropertyNotify(out, targetRequestorWin, incrProp, 1, mockServerTime); /* Deleted -> next chunk */
+                                    if (behavior != MockBehavior.INCR_STALL_AFTER_FIRST_CHUNK) {
+                                        sendPropertyNotify(out, targetRequestorWin, incrProp, 1, mockServerTime); /* Deleted -> next chunk */
+                                    }
                                 } else {
                                     /* 0-byte EOF chunk */
                                     incrActive = false;
@@ -650,7 +656,8 @@ public final class DndLogicTest {
                                             intern("XdndSelection"), intern("TARGETS"), intern("ORONIX_PROP_EARLY"), 77);
                                     } else if (behavior == MockBehavior.REJECT_STATUS) {
                                         sendXdndStatus(out, srcWin, targetRequestorWin, 0, 0);
-                                    } else if (behavior == MockBehavior.INCR_TRANSFER) {
+                                    } else if (behavior == MockBehavior.INCR_TRANSFER
+                                        || behavior == MockBehavior.INCR_STALL_AFTER_FIRST_CHUNK) {
                                         sendXdndStatus(out, srcWin, targetRequestorWin, 1, intern("XdndActionCopy"));
                                     }
                                     /* TIMEOUT_STATUS sends nothing */
@@ -661,7 +668,8 @@ public final class DndLogicTest {
                                         dropStep = 1;
                                         sendSelectionRequest(out, srcWin, targetRequestorWin,
                                             intern("XdndSelection"), intern("text/uri-list"), intern("ORONIX_PROP_URI"), 88);
-                                    } else if (behavior == MockBehavior.INCR_TRANSFER) {
+                                    } else if (behavior == MockBehavior.INCR_TRANSFER
+                                        || behavior == MockBehavior.INCR_STALL_AFTER_FIRST_CHUNK) {
                                         sendSelectionRequest(out, srcWin, targetRequestorWin,
                                             intern("XdndSelection"), intern(incrTargetMime), incrProp, 99);
                                     }
@@ -700,7 +708,9 @@ public final class DndLogicTest {
                                         lastUnknownNotifyProp = prop;
                                         sendXdndFinished(out, srcWin, targetRequestorWin, 1);
                                     }
-                                } else if (behavior == MockBehavior.INCR_TRANSFER && pv != null && pv.type == intern("INCR")) {
+                                } else if ((behavior == MockBehavior.INCR_TRANSFER
+                                        || behavior == MockBehavior.INCR_STALL_AFTER_FIRST_CHUNK)
+                                        && pv != null && pv.type == intern("INCR")) {
                                     trace.add("IncrStart:" + DndLogic.u32(pv.data, 0));
                                     incrActive = true;
                                     /* Delete property to start chunk stream */
@@ -1011,10 +1021,176 @@ public final class DndLogicTest {
                 check(srv.trace.contains("IncrEOF"), "sent 0-byte INCR EOF");
                 check(Arrays.equals(big, srv.incrReceived.toByteArray()),
                     "INCR reassembled payload byte-exact (got " + srv.incrReceived.size() + ")");
+                check(srv.incrChunkSizes.equals(Arrays.asList(131072, 131072, 55313)),
+                    "INCR streamed in bounded 128 KiB chunks: " + srv.incrChunkSizes);
                 check(srv.sawDestroySrcWin, "destroyed source window after INCR");
+            }
+
+            /* Exact multiple of 128 KiB (256 KiB -> 2 full chunks + 0B EOF) */
+            byte[] exact = new byte[2 * DndLogic.INCR_CHUNK_BYTES];
+            for (int i = 0; i < exact.length; i++) exact[i] = (byte) ((i * 17 + 3) & 0xff);
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(exact);
+            }
+            try (MockX11Server srv = new MockX11Server()) {
+                srv.addWindow(0x601, srv.rootWin, 0, 0, 1280, 720);
+                srv.setPropString(0x601, "_NET_WM_NAME", "GIMP");
+                srv.setPropUint32(0x601, "XdndAware", 5);
+                srv.targetRequestorWin = 0x601;
+                srv.incrTargetMime = "image/png";
+                srv.behavior = MockBehavior.INCR_TRANSFER;
+                srv.start();
+
+                List<DndLogic.PayloadEntry> entries = DndLogic.buildFileDropPayloads(
+                    Collections.singletonList("/tmp/exact.png"), tmp, "image/png");
+                boolean ok;
+                try (Socket sock = new Socket(InetAddress.getLoopbackAddress(), srv.server.getLocalPort())) {
+                    DndLogic.XdndClientSession s = new DndLogic.XdndClientSession(
+                        sock.getInputStream(), sock.getOutputStream(), sock::setSoTimeout);
+                    ok = s.performDrop("GIMP", "", 640f, 360f, 1280, 720, entries);
+                }
+                if (srv.thread != null) srv.thread.join(1000);
+                check(srv.serverError == null, "exact INCR server error: " + srv.serverError);
+                check(ok, "exact-multiple INCR succeeded");
+                check(srv.incrChunkSizes.equals(Arrays.asList(131072, 131072)),
+                    "exact-multiple INCR chunk sizes: " + srv.incrChunkSizes);
+                check(Arrays.equals(exact, srv.incrReceived.toByteArray()), "exact-multiple INCR byte-exact");
+            }
+
+            /* Stalled INCR transfer times out cleanly and destroys source window without leaking stream */
+            try (MockX11Server srv = new MockX11Server()) {
+                srv.addWindow(0x602, srv.rootWin, 0, 0, 1280, 720);
+                srv.setPropString(0x602, "_NET_WM_NAME", "StallApp");
+                srv.setPropUint32(0x602, "XdndAware", 5);
+                srv.targetRequestorWin = 0x602;
+                srv.incrTargetMime = "image/png";
+                srv.behavior = MockBehavior.INCR_STALL_AFTER_FIRST_CHUNK;
+                srv.start();
+
+                List<DndLogic.PayloadEntry> entries = DndLogic.buildFileDropPayloads(
+                    Collections.singletonList("/tmp/stall.png"), tmp, "image/png");
+                boolean ok;
+                try (Socket sock = new Socket(InetAddress.getLoopbackAddress(), srv.server.getLocalPort())) {
+                    DndLogic.XdndClientSession s = new DndLogic.XdndClientSession(
+                        sock.getInputStream(), sock.getOutputStream(), sock::setSoTimeout);
+                    s.pollSliceMs = 30;
+                    s.transferIdleMs = 100;
+                    s.transferMaxMs = 200;
+                    ok = s.performDrop("StallApp", "", 640f, 360f, 1280, 720, entries);
+                }
+                if (srv.thread != null) srv.thread.join(1000);
+                check(!ok, "stalled INCR returns false");
+                check(srv.incrChunkSizes.size() == 1 && srv.incrChunkSizes.get(0) == 131072,
+                    "stalled INCR only sent first 128 KiB chunk: " + srv.incrChunkSizes);
+                check(srv.sawDestroySrcWin, "stalled INCR still destroyed source window");
             }
         } finally {
             tmp.delete();
         }
+    }
+
+    private static void testStreamingIncrUnitAndCleanup() throws Exception {
+        /* 1. Trickle stream yielding 777 bytes per read() coalesces into bounded chunks and auto-closes at EOF */
+        final byte[] src = new byte[300_000];
+        for (int i = 0; i < src.length; i++) src[i] = (byte) ((i * 13 + 5) & 0xff);
+        final int[] closeCount = { 0 };
+        final int[] maxSingleReadReq = { 0 };
+        InputStream trickle = new InputStream() {
+            int pos = 0;
+
+            @Override
+            public int read() {
+                return pos < src.length ? (src[pos++] & 0xff) : -1;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (len > maxSingleReadReq[0]) maxSingleReadReq[0] = len;
+                if (pos >= src.length) return -1;
+                int n = Math.min(Math.min(len, 777), src.length - pos);
+                System.arraycopy(src, pos, b, off, n);
+                pos += n;
+                return n;
+            }
+
+            @Override
+            public void close() {
+                closeCount[0]++;
+            }
+        };
+
+        DndLogic.XdndClientSession.IncrTransfer tr = new DndLogic.XdndClientSession.IncrTransfer(
+            0x100, 0x200, 0x300, null, trickle, DndLogic.MAX_PAYLOAD_BYTES);
+        ByteArrayOutputStream got = new ByteArrayOutputStream();
+        List<Integer> sizes = new ArrayList<>();
+        byte[] chunk;
+        while ((chunk = tr.readNextChunk(DndLogic.INCR_CHUNK_BYTES)) != null) {
+            sizes.add(chunk.length);
+            got.write(chunk);
+        }
+        check(tr.isClosed() && closeCount[0] == 1, "stream auto-closed exactly once on EOF");
+        check(maxSingleReadReq[0] <= DndLogic.INCR_CHUNK_BYTES,
+            "never requested more than 128 KiB at once: " + maxSingleReadReq[0]);
+        check(sizes.equals(Arrays.asList(131072, 131072, 37856)), "coalesced chunk sizes: " + sizes);
+        check(Arrays.equals(src, got.toByteArray()), "streamed payload matches byte-for-byte");
+
+        /* 2. maxBytes cap stops streaming and closes stream even if underlying stream has more data */
+        final int[] capCloses = { 0 };
+        InputStream infiniteZero = new InputStream() {
+            @Override public int read() { return 0x5A; }
+            @Override public int read(byte[] b, int off, int len) {
+                Arrays.fill(b, off, off + len, (byte) 0x5A);
+                return len;
+            }
+            @Override public void close() { capCloses[0]++; }
+        };
+        DndLogic.XdndClientSession.IncrTransfer capped = new DndLogic.XdndClientSession.IncrTransfer(
+            0x100, 0x201, 0x300, null, infiniteZero, 200_000);
+        int totalCapped = 0;
+        while ((chunk = capped.readNextChunk(DndLogic.INCR_CHUNK_BYTES)) != null) {
+            check(chunk.length <= DndLogic.INCR_CHUNK_BYTES, "capped chunk <= 128 KiB");
+            totalCapped += chunk.length;
+        }
+        check(totalCapped == 200_000, "capped total bytes == 200000, got " + totalCapped);
+        check(capped.isClosed() && capCloses[0] == 1, "capped stream closed exactly once");
+
+        /* 3. IOException mid-stream closes underlying stream immediately */
+        final int[] errCloses = { 0 };
+        InputStream failing = new InputStream() {
+            int calls = 0;
+            @Override public int read() throws IOException { throw new IOException("boom"); }
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                if (++calls == 1) {
+                    Arrays.fill(b, off, off + Math.min(len, 1024), (byte) 1);
+                    return Math.min(len, 1024);
+                }
+                throw new IOException("disk error");
+            }
+            @Override public void close() { errCloses[0]++; }
+        };
+        DndLogic.XdndClientSession.IncrTransfer errTr = new DndLogic.XdndClientSession.IncrTransfer(
+            0x100, 0x202, 0x300, null, failing, 100_000);
+        boolean threw = false;
+        try {
+            errTr.readNextChunk(DndLogic.INCR_CHUNK_BYTES);
+        } catch (IOException expected) {
+            threw = true;
+        }
+        check(threw, "IOException propagated from failing stream");
+        check(errTr.isClosed() && errCloses[0] == 1, "failing stream closed on IOException");
+
+        /* 4. Early abort closeQuietly closes stream idempotently */
+        final int[] abortCloses = { 0 };
+        InputStream abortable = new InputStream() {
+            @Override public int read() { return 0; }
+            @Override public void close() { abortCloses[0]++; }
+        };
+        DndLogic.XdndClientSession.IncrTransfer abortTr = new DndLogic.XdndClientSession.IncrTransfer(
+            0x100, 0x203, 0x300, null, abortable, 100_000);
+        check(!abortTr.isClosed(), "open before closeQuietly");
+        abortTr.closeQuietly();
+        abortTr.closeQuietly();
+        check(abortTr.isClosed() && abortCloses[0] == 1, "closeQuietly idempotent");
+        check(abortTr.readNextChunk(1024) == null, "readNextChunk returns null after close");
     }
 }

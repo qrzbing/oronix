@@ -192,7 +192,7 @@ final class TurnipStore {
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException(I18n.t(S.distro_err_create_dir, parent.getPath()));
         }
-        File tmp = new File(parent, dst.getName() + ".tmp");
+        File tmp = new File(parent, dst.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
         byte[] head = new byte[MirrorLogic.TURNIP_PROBE_BYTES];
         int headLen = 0;
         long total = 0;
@@ -333,7 +333,7 @@ final class TurnipStore {
             pb.unread(magic, 0, got);
             String label = fallbackLabel != null ? fallbackLabel.trim() : "";
             if (MirrorLogic.isZipHeader(magic, got)) {
-                File tmpZip = new File(dst.getParentFile(), dst.getName() + ".zip.tmp");
+                File tmpZip = new File(dst.getParentFile(), dst.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".zip.tmp");
                 try {
                     try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmpZip), 65536)) {
                         byte[] buf = new byte[65536];

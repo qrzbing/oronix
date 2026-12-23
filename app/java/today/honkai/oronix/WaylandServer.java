@@ -60,15 +60,6 @@ final class WaylandServer {
 
         WindowSnapshot(int winId, String title, String appId, String appKey, String instanceId,
                        int parentWinId, int modalMode, int clientPid, int clientPgid, int clientSid,
-                       boolean isX11, boolean hasActivity, boolean pendingBal, boolean closeRequested,
-                       long lastActiveSeq, Bitmap icon, String windowSize, int clientW, int clientH) {
-            this(winId, title, appId, appKey, instanceId, parentWinId, modalMode, clientPid,
-                clientPgid, clientSid, isX11, hasActivity, false, pendingBal, closeRequested,
-                lastActiveSeq, icon, windowSize, clientW, clientH);
-        }
-
-        WindowSnapshot(int winId, String title, String appId, String appKey, String instanceId,
-                       int parentWinId, int modalMode, int clientPid, int clientPgid, int clientSid,
                        boolean isX11, boolean hasActivity, boolean projected, boolean pendingBal,
                        boolean closeRequested, long lastActiveSeq, Bitmap icon, String windowSize,
                        int clientW, int clientH) {
@@ -463,10 +454,6 @@ final class WaylandServer {
         return started && winId > 0 && nativeHasActivePointerConstraint(winId);
     }
 
-    static boolean hasPointerGestures(int winId) {
-        return started && winId > 0 && nativeHasPointerGestures(winId);
-    }
-
     static boolean hasPointerPinch(int winId) {
         return started && winId > 0 && nativeHasPointerPinch(winId);
     }
@@ -524,10 +511,6 @@ final class WaylandServer {
     static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
     static boolean hasTextInput(int winId) { return started && winId > 0 && nativeHasTextInput(winId); }
     static boolean hasTablet(int winId) { return started && winId > 0 && nativeHasTablet(winId); }
-
-    static String instanceIdForWindow(int winId) {
-        return WaylandWindowRegistry.instanceIdForWindow(winId);
-    }
 
     static int clientPid(int winId) {
         return started && winId > 0 ? nativeClientPid(winId) : 0;

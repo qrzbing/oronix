@@ -97,22 +97,24 @@ final class WaylandClipboardBridge {
     static void onServerStarted(Context ctx) {
         if (ctx == null) return;
         File dir = OronixClipProvider.clipDir(ctx);
-        String keepGuest = lastWrittenClipFile;
-        File[] list = dir.listFiles();
-        if (list != null) {
-            for (File f : list) {
-                if (!f.isFile()) continue;
-                String name = f.getName();
-                if (name.startsWith("h-") || name.endsWith(".tmp") || name.startsWith(".")) {
-                    deleteQuietly(f);
-                } else if (name.startsWith("g-")) {
-                    if (keepGuest == null || !keepGuest.equals(name)) {
+        WaylandServer.setClipboardDirNative(dir.getAbsolutePath());
+        CLIP_IO.execute(() -> {
+            String keepGuest = lastWrittenClipFile;
+            File[] list = dir.listFiles();
+            if (list != null) {
+                for (File f : list) {
+                    if (!f.isFile()) continue;
+                    String name = f.getName();
+                    if (name.startsWith("h-") || name.endsWith(".tmp") || name.startsWith(".")) {
                         deleteQuietly(f);
+                    } else if (name.startsWith("g-")) {
+                        if (keepGuest == null || !keepGuest.equals(name)) {
+                            deleteQuietly(f);
+                        }
                     }
                 }
             }
-        }
-        WaylandServer.setClipboardDirNative(dir.getAbsolutePath());
+        });
     }
 
     static void registerListener() {

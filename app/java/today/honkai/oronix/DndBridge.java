@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -47,6 +49,11 @@ final class DndBridge {
     static final long MAX_SINGLE_FILE_BYTES = 512L * 1024 * 1024;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ExecutorService DND_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "OronixDnD");
+        t.setDaemon(true);
+        return t;
+    });
     private static final AtomicInteger BATCH_SEQ = new AtomicInteger(1);
     private static final Object PRUNE_LOCK = new Object();
     private static final Set<String> ACTIVE_BATCH_DIRS = ConcurrentHashMap.newKeySet();
@@ -74,6 +81,7 @@ final class DndBridge {
         final int viewW;
         final int viewH;
         final String instId;
+        final int clientPid;
         final boolean isX11;
         final String title;
         final String appId;
@@ -83,7 +91,7 @@ final class DndBridge {
 
         DropSnapshot(Context appCtx, WeakReference<WaylandActivity> actRef,
                      int winId, float x, float y, int viewW, int viewH,
-                     String instId, boolean isX11, String title, String appId,
+                     String instId, int clientPid, boolean isX11, String title, String appId,
                      String[] clipMimes, List<ClipItem> items, boolean hasUris) {
             this.appCtx = appCtx;
             this.actRef = actRef;
@@ -93,6 +101,7 @@ final class DndBridge {
             this.viewW = viewW;
             this.viewH = viewH;
             this.instId = instId;
+            this.clientPid = clientPid;
             this.isX11 = isX11;
             this.title = title;
             this.appId = appId;
@@ -208,17 +217,16 @@ final class DndBridge {
         }
 
         String instId = WaylandServer.resolveInstanceIdForWindow(winId);
+        int clientPid = WaylandServer.clientPid(winId);
         boolean isX11 = WaylandServer.isX11Window(winId);
         String title = WaylandServer.windowTitle(winId);
         String appId = WaylandServer.windowAppId(winId);
         DropSnapshot snap = new DropSnapshot(
             act.getApplicationContext(), new WeakReference<>(act),
-            winId, x, y, viewW, viewH, instId, isX11, title, appId, clipMimes, items, hasUris);
+            winId, x, y, viewW, viewH, instId, clientPid, isX11, title, appId, clipMimes, items, hasUris);
 
         final DragAndDropPermissions dropPerms = perms;
-        Thread worker = new Thread(() -> deliverDrop(snap, dropPerms), "OronixDnD");
-        worker.setDaemon(true);
-        worker.start();
+        DND_EXEC.execute(() -> deliverDrop(snap, dropPerms));
         return true;
     }
 
@@ -226,9 +234,16 @@ final class DndBridge {
         File stageDir = null;
         String stageKey = null;
         boolean delivered = false;
+        String instId = snap.instId;
         try {
-            File rtDir = LinuxService.sessionRtDir(snap.instId);
-            String[] binds = LinuxService.sessionBinds(snap.instId);
+            if ((instId == null || instId.isEmpty()) && snap.clientPid > 0) {
+                instId = LinuxService.instanceIdForPid(snap.clientPid);
+            }
+            if (instId == null || instId.isEmpty()) {
+                instId = LinuxService.soleRunningInstanceId();
+            }
+            File rtDir = LinuxService.sessionRtDir(instId);
+            String[] binds = LinuxService.sessionBinds(instId);
             List<DndLogic.PayloadEntry> entries;
             boolean usedStagedCopy = false;
             boolean hasNonImageStaged = false;
@@ -319,14 +334,14 @@ final class DndBridge {
             if (entries.isEmpty()) {
                 WaylandServer.dndLeave(snap.winId);
                 delivered = true;
-                AppLogStore.append(snap.instId, AppLogStore.CAT_EVENT, "dnd", "Drop failed: unable to read dropped content");
+                AppLogStore.append(instId, AppLogStore.CAT_EVENT, "dnd", "Drop failed: unable to read dropped content");
                 showToast(snap.actRef, I18n.t(S.dnd_err_read_drop));
                 return;
             }
 
             boolean ok;
             if (snap.isX11) {
-                List<String> socks = LinuxService.xwaylandSocketPaths(snap.instId);
+                List<String> socks = LinuxService.xwaylandSocketPathsForInstance(instId);
                 ok = X11DndBridge.performDrop(socks, snap.title, snap.appId,
                     snap.x, snap.y, snap.viewW, snap.viewH, entries);
             } else {
@@ -338,7 +353,7 @@ final class DndBridge {
             String summary = snap.hasUris
                 ? (fileCount + " file(s)" + (usedStagedCopy ? ", staged copy" : ""))
                 : "text";
-            AppLogStore.append(snap.instId, AppLogStore.CAT_EVENT, "dnd",
+            AppLogStore.append(instId, AppLogStore.CAT_EVENT, "dnd",
                 (ok ? "Drop delivered" : "Drop not accepted") + " (" + targetKind + ", " + summary + ")");
 
             if (!ok) {
@@ -349,7 +364,7 @@ final class DndBridge {
         } catch (Throwable t) {
             Log.w(TAG, "DnD delivery failed: " + t.getMessage(), t);
             if (!delivered) WaylandServer.dndLeave(snap.winId);
-            AppLogStore.append(snap.instId, AppLogStore.CAT_EVENT, "dnd", "Drop exception: " + t.getMessage());
+            AppLogStore.append(instId, AppLogStore.CAT_EVENT, "dnd", "Drop exception: " + t.getMessage());
             showToast(snap.actRef, I18n.t(S.dnd_err_not_accepted));
         } finally {
             if (stageKey != null) ACTIVE_BATCH_DIRS.remove(stageKey);

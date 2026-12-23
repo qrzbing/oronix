@@ -117,8 +117,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
 
     static ExternalDisplayController getInstance() { return INSTANCE; }
     static boolean isProjecting() { return INSTANCE.projecting || INSTANCE.startingProjection; }
-    static boolean isExternalModeActive() { return isProjecting(); }
-    static boolean isExternalDisplayConnected() { return INSTANCE.hasAvailableDisplay(); }
 
     static boolean isControllerActivity(Activity act) {
         if (act == null) return false;
@@ -370,10 +368,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
         }
     }
 
-    List<ExternalDisplayLogic.DisplaySpec> getAvailableDisplays() {
-        return availableDisplays;
-    }
-
     boolean hasAvailableDisplay() {
         return !availableDisplays.isEmpty();
     }
@@ -384,7 +378,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
 
     ExternalDisplayLogic.DisplaySpec getActiveDisplay() { return activeDisplay; }
     ExternalDisplayLogic.ExternalViewport getActiveViewport() { return activeViewport; }
-    float getActiveRefreshHz() { return activeRefreshHz; }
     int getProjectedWinId() { return projectedWinId; }
     boolean hasProjectedPopups() { return projectedPopups.size() > 0; }
 
@@ -1257,7 +1250,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
     /* --- WaylandWindowHost implementation --- */
 
     @Override public boolean isHostAlive() { return projecting || startingProjection; }
-    @Override public boolean isExternalHost() { return true; }
 
     @Override
     public void onHostTitleChanged(int winId, String title) {

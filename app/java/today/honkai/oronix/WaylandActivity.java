@@ -22,6 +22,7 @@ import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -444,13 +445,13 @@ public final class WaylandActivity extends Activity
     public void surfaceDestroyed(SurfaceHolder holder) {
         viewport.cancelPendingReattach();
         input.onSurfaceDestroyed();
-        if (winId > 0 && !detachedForProjection) {
-            WaylandServer.detachSurfaceIfMatch(winId, holder != null ? holder.getSurface() : null);
+        Surface surf = holder != null ? holder.getSurface() : null;
+        if (winId > 0 && !detachedForProjection && surf != null) {
+            WaylandWindowRegistry.detachSurface(winId, this, 0L, surf);
         }
     }
 
     @Override public boolean isHostAlive() { return !detachedForProjection && !isFinishing() && !isDestroyed() && winId > 0; }
-    @Override public boolean isExternalHost() { return false; }
     @Override public void onHostTitleChanged(int id, String title) { if (id == winId) updateTitle(title); }
     @Override public void onHostClientSizeChanged(int id, int w, int h) { if (id == winId) onClientSizeChanged(w, h); }
     @Override public void onHostRequestVsync(int id) { if (id == winId) scheduleVsync(); }

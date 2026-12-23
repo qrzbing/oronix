@@ -132,9 +132,20 @@ final class WaylandPointerController {
     private static boolean stylusEraserToggle = false;
     private final float[] stylusTiltBuf = new float[2];
     private boolean stylusGestureActive, stylusGestureNative, stylusNativeHovering, stylusPtrHovering;
-    private boolean stylusHasPos, pencilReceiverRegistered;
+    private boolean stylusHoverStreamActive, stylusHasPos, pencilReceiverRegistered;
     private int stylusPopup, stylusToolKind, stylusPtrBtns;
     private float stylusLastX, stylusLastY, stylusMainX, stylusMainY;
+    private int cachedDistDevId = -1;
+    private float cachedAxisDistMax = 0f;
+
+    static boolean isStylusEraserToggled() {
+        return stylusEraserToggle;
+    }
+
+    static boolean toggleStylusEraserState() {
+        stylusEraserToggle = !stylusEraserToggle;
+        return stylusEraserToggle;
+    }
 
     private final WaylandInputLogic.Sink inputSink = new WaylandInputLogic.Sink() {
         @Override
@@ -328,7 +339,7 @@ final class WaylandPointerController {
     boolean isFingerTouchEvent(MotionEvent ev) {
         if (ev == null || ev.getPointerCount() <= 0) return false;
         if (hasStylusPointer(ev) || isPointerEvent(ev)) return false;
-        return !ev.isFromSource(InputDevice.SOURCE_STYLUS);
+        return !isFromStylusSource(ev);
     }
 
     void syncTrackpadSettings() {
@@ -613,7 +624,8 @@ final class WaylandPointerController {
 
     private void runStylusProxOut() {
         if (act.winId <= 0 || act.isFinishing() || act.isDestroyed()) return;
-        int t = (int) SystemClock.uptimeMillis();
+        long nowMs = SystemClock.uptimeMillis();
+        int t = (int) nowMs;
         if (stylusNativeHovering && !stylusGestureActive) {
             stylusNativeHovering = false;
             WaylandServer.tablet(act.winId, stylusPopup, TABLET_PROX_OUT, stylusToolKind, t,
@@ -623,6 +635,12 @@ final class WaylandPointerController {
             syncStylusFallbackButtons(stylusPopup, t, 0, stylusLastX, stylusLastY);
             stylusPtrHovering = false;
             WaylandServer.pointer(act.winId, stylusPopup, 4, t, 0f, 0f, 0);
+        }
+        if (!stylusGestureActive && mmbMode != MMB_STYLUS) {
+            stylusHoverStreamActive = false;
+            if (logic.isStylusHovering()) {
+                logic.clearStylusHover(nowMs);
+            }
         }
     }
 
@@ -660,11 +678,11 @@ final class WaylandPointerController {
 
     void toggleStylusEraser() {
         if (act.winId <= 0 || act.isFinishing() || act.isDestroyed()) return;
-        stylusEraserToggle = !stylusEraserToggle;
+        boolean eraserOn = toggleStylusEraserState();
         if (act.sv != null) act.sv.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        Log.i("OronixWL", "Stylus tool toggled -> " + (stylusEraserToggle ? "eraser" : "pen") + " win=" + act.winId);
+        Log.i("OronixWL", "Stylus tool toggled -> " + (eraserOn ? "eraser" : "pen") + " win=" + act.winId);
         if (stylusGestureActive || logic.isStylusDown() || !WaylandServer.hasTablet(act.winId)) return;
-        int tk = stylusEraserToggle ? 1 : 0;
+        int tk = eraserOn ? 1 : 0;
         int t = (int) SystemClock.uptimeMillis();
         if (stylusNativeHovering) {
             stylusToolKind = tk;
@@ -824,6 +842,7 @@ final class WaylandPointerController {
     }
 
     void cancelActiveGestures(int now) {
+        stylusHoverStreamActive = false;
         logic.onLifecycleReset(now, inputSink);
         trackpad.reset(now);
         trackpadGestureActive = false;
@@ -852,6 +871,32 @@ final class WaylandPointerController {
             if (WaylandInputLogic.isStylusToolType(ev.getToolType(i))) return true;
         }
         return false;
+    }
+
+    private static boolean isFromStylusSource(MotionEvent ev) {
+        if (ev == null) return false;
+        if (ev.isFromSource(InputDevice.SOURCE_STYLUS)) return true;
+        return Build.VERSION.SDK_INT >= 23 && ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS);
+    }
+
+    private float resolveAxisDistanceMax(MotionEvent ev) {
+        if (ev == null) return 0f;
+        int devId = ev.getDeviceId();
+        if (devId == cachedDistDevId) return cachedAxisDistMax;
+        float max = 0f;
+        InputDevice dev = ev.getDevice();
+        if (dev == null && devId >= 0) dev = InputDevice.getDevice(devId);
+        if (dev != null) {
+            InputDevice.MotionRange r = dev.getMotionRange(MotionEvent.AXIS_DISTANCE, ev.getSource());
+            if (r == null) r = dev.getMotionRange(MotionEvent.AXIS_DISTANCE);
+            if (r != null) {
+                float rm = r.getMax();
+                if (Float.isFinite(rm) && rm > 0f) max = rm;
+            }
+        }
+        cachedDistDevId = devId;
+        cachedAxisDistMax = max;
+        return max;
     }
 
     private static boolean isPointerEvent(MotionEvent ev) {
@@ -1975,6 +2020,7 @@ final class WaylandPointerController {
         stylusGestureNative = false;
         stylusNativeHovering = false;
         stylusPtrHovering = false;
+        stylusHoverStreamActive = false;
         stylusPtrBtns = 0;
     }
 
@@ -1986,6 +2032,7 @@ final class WaylandPointerController {
     }
 
     private void handleLogicStylusDown(int popupId, long timeMs, int stylusIdx, int toolKind, float x, float y) {
+        stylusHoverStreamActive = false;
         onStylusSuppressSoftCursor(timeMs);
         if (act.sv != null) act.sv.removeCallbacks(stylusProxOutTask);
         int t = (int) timeMs;
@@ -2044,9 +2091,10 @@ final class WaylandPointerController {
         if (popupId == 0) { stylusMainX = x; stylusMainY = y; stylusHasPos = true; }
         if (useNative) {
             stylusNativeHovering = true;
-            float pressure = (ev != null && stylusIdx >= 0 && stylusIdx < ev.getPointerCount()) ? ev.getPressure(stylusIdx) : 1f;
-            float tilt = (ev != null && stylusIdx >= 0 && stylusIdx < ev.getPointerCount()) ? ev.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx) : 0f;
-            float orient = (ev != null && stylusIdx >= 0 && stylusIdx < ev.getPointerCount()) ? ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx) : 0f;
+            boolean validIdx = ev != null && stylusIdx >= 0 && stylusIdx < ev.getPointerCount();
+            float pressure = GraphicsTabletLogic.sanitizePressure(validIdx ? ev.getPressure(stylusIdx) : 1f);
+            float tilt = validIdx ? ev.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx) : 0f;
+            float orient = validIdx ? ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx) : 0f;
             sendNativeTabletSample(popupId, TABLET_DOWN, toolKind, t, x, y, pressure, 0f, tilt, orient, btnMask);
         } else {
             stylusPtrHovering = true;
@@ -2094,11 +2142,11 @@ final class WaylandPointerController {
                 sendNativeTabletSample(stylusPopup, TABLET_MOVE, toolKind,
                     (int) ev.getHistoricalEventTime(h),
                     ev.getHistoricalX(stylusIdx, h), ev.getHistoricalY(stylusIdx, h),
-                    ev.getHistoricalPressure(stylusIdx, h), 0f,
+                    GraphicsTabletLogic.sanitizePressure(ev.getHistoricalPressure(stylusIdx, h)), 0f,
                     ev.getHistoricalAxisValue(MotionEvent.AXIS_TILT, stylusIdx, h),
                     ev.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx, h), btnMask);
             }
-            float pressure = validIdx ? ev.getPressure(stylusIdx) : 1f;
+            float pressure = GraphicsTabletLogic.sanitizePressure(validIdx ? ev.getPressure(stylusIdx) : 1f);
             float tilt = validIdx ? ev.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx) : 0f;
             float orient = validIdx ? ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx) : 0f;
             sendNativeTabletSample(stylusPopup, TABLET_MOVE, toolKind, t, x, y, pressure, 0f, tilt, orient, btnMask);
@@ -2159,6 +2207,7 @@ final class WaylandPointerController {
     }
 
     private void handleLogicStylusCancel(int popupId, long timeMs) {
+        stylusHoverStreamActive = false;
         tapMoved = true;
         if (mmbMode == MMB_STYLUS) {
             endMmbDrag((int) timeMs, true, true, false);
@@ -2173,9 +2222,9 @@ final class WaylandPointerController {
 
     private void handleLogicStylusHover(int popupId, long timeMs, int stylusIdx, int toolKind, float x, float y) {
         onStylusSuppressSoftCursor(timeMs);
-        if (mmbMode == MMB_STYLUS) return;
+        if (mmbMode == MMB_STYLUS || stylusGestureActive) return;
+        stylusHoverStreamActive = true;
         if (act.sv != null) act.sv.removeCallbacks(stylusProxOutTask);
-        if (stylusGestureActive) return;
         int t = (int) timeMs;
         int oldPopup = stylusPopup;
         float oldX = stylusLastX, oldY = stylusLastY;
@@ -2195,15 +2244,18 @@ final class WaylandPointerController {
             stylusNativeHovering = true;
             boolean validIdx = ev != null && stylusIdx >= 0 && stylusIdx < ev.getPointerCount();
             int hist = validIdx ? ev.getHistorySize() : 0;
+            float distMax = resolveAxisDistanceMax(ev);
             for (int h = 0; h < hist; h++) {
                 sendNativeTabletSample(popupId, TABLET_HOVER, toolKind,
                     (int) ev.getHistoricalEventTime(h),
                     ev.getHistoricalX(stylusIdx, h), ev.getHistoricalY(stylusIdx, h), 0f,
-                    ev.getHistoricalAxisValue(MotionEvent.AXIS_DISTANCE, stylusIdx, h),
+                    GraphicsTabletLogic.normalizeHoverDistance(
+                        ev.getHistoricalAxisValue(MotionEvent.AXIS_DISTANCE, stylusIdx, h), distMax),
                     ev.getHistoricalAxisValue(MotionEvent.AXIS_TILT, stylusIdx, h),
                     ev.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx, h), btnMask);
             }
-            float dist = validIdx ? ev.getAxisValue(MotionEvent.AXIS_DISTANCE, stylusIdx) : 0f;
+            float dist = GraphicsTabletLogic.normalizeHoverDistance(
+                validIdx ? ev.getAxisValue(MotionEvent.AXIS_DISTANCE, stylusIdx) : 0f, distMax);
             float tilt = validIdx ? ev.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx) : 0f;
             float orient = validIdx ? ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx) : 0f;
             sendNativeTabletSample(popupId, TABLET_HOVER, toolKind, t, x, y, 0f, dist, tilt, orient, btnMask);
@@ -2215,6 +2267,7 @@ final class WaylandPointerController {
     }
 
     private void handleLogicStylusHoverExit() {
+        stylusHoverStreamActive = false;
         if (mmbMode == MMB_STYLUS) return;
         /* Delay proximity_out briefly because Android emits HOVER_EXIT right before ACTION_DOWN. */
         if (!stylusGestureActive && act.sv != null) {
@@ -2227,6 +2280,11 @@ final class WaylandPointerController {
                                          boolean tipDown, float x, float y) {
         onStylusSuppressSoftCursor(timeMs);
         if (mmbMode == MMB_STYLUS) return;
+        if (tipDown && !stylusGestureActive) return;
+        if (act.winId <= 0) {
+            if (!tipDown && !stylusHoverStreamActive) logic.clearStylusHover(timeMs);
+            return;
+        }
         if (act.sv != null) act.sv.removeCallbacks(stylusProxOutTask);
         int t = (int) timeMs;
         int oldPopup = stylusPopup;
@@ -2245,8 +2303,12 @@ final class WaylandPointerController {
                 stylusToolKind = toolKind;
                 stylusNativeHovering = true;
             }
-            float pressure = (tipDown && validIdx) ? ev.getPressure(stylusIdx) : 0f;
-            float dist = (!tipDown && validIdx) ? ev.getAxisValue(MotionEvent.AXIS_DISTANCE, stylusIdx) : 0f;
+            float pressure = (tipDown && validIdx)
+                ? GraphicsTabletLogic.sanitizePressure(ev.getPressure(stylusIdx)) : 0f;
+            float dist = (!tipDown && validIdx)
+                ? GraphicsTabletLogic.normalizeHoverDistance(
+                    ev.getAxisValue(MotionEvent.AXIS_DISTANCE, stylusIdx), resolveAxisDistanceMax(ev))
+                : 0f;
             float tilt = validIdx ? ev.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx) : 0f;
             float orient = validIdx ? ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, stylusIdx) : 0f;
             sendNativeTabletSample(popupId, kind, toolKind, t, x, y, pressure, dist, tilt, orient, btnMask);
@@ -2258,6 +2320,13 @@ final class WaylandPointerController {
             stylusPtrHovering = true;
             WaylandServer.pointer(act.winId, popupId, 0, t, x, y, 0);
             syncStylusFallbackButtons(popupId, t, (tipDown ? 1 : 0) | (btnMask << 1), x, y);
+        }
+        if (!tipDown && !stylusHoverStreamActive && btnMask == 0) {
+            if (act.sv != null) {
+                act.sv.postDelayed(stylusProxOutTask, STYLUS_PROX_OUT_DELAY_MS);
+            } else {
+                logic.clearStylusHover(timeMs);
+            }
         }
     }
 
@@ -2303,8 +2372,11 @@ final class WaylandPointerController {
                 return false;
         }
         int n = extractPointers(ev);
-        boolean fromStylus = ev.isFromSource(InputDevice.SOURCE_STYLUS);
+        boolean fromStylus = isFromStylusSource(ev);
         boolean canceled = isEventCanceled(ev);
+        if (action == MotionEvent.ACTION_CANCEL && (fromStylus || hasStylusPointer(ev))) {
+            stylusHoverStreamActive = false;
+        }
         MotionEvent prev = activeMotionEvent;
         activeMotionEvent = ev;
         try {
@@ -2319,7 +2391,7 @@ final class WaylandPointerController {
     boolean handleGenericMotion(int popupId, MotionEvent ev) {
         if (GamepadServer.dispatchGenericMotionEvent(ev)) return true;
         if (act.winId <= 0 || ev == null || ev.getPointerCount() <= 0) return false;
-        boolean fromStylus = ev.isFromSource(InputDevice.SOURCE_STYLUS);
+        boolean fromStylus = isFromStylusSource(ev);
         if (hasStylusPointer(ev) || (fromStylus && (logic.isStylusDown() || logic.isStylusHovering()))) {
             int n = extractPointers(ev);
             MotionEvent prev = activeMotionEvent;

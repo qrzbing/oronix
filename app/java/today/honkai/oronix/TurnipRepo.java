@@ -294,7 +294,7 @@ final class TurnipRepo {
     }
 
     private static void writeFileUtf8Atomic(File dst, String content) {
-        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+        File tmp = new File(dst.getParentFile(), dst.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
         try {
             Files.write(tmp.toPath(), content.getBytes(StandardCharsets.UTF_8));
             if (!tmp.renameTo(dst)) tmp.delete();
@@ -478,7 +478,8 @@ final class TurnipRepo {
     static void downloadAndInstall(Context app, TurnipLogic.TurnipRelease rel, TurnipLogic.TurnipAsset asset,
                                    boolean targetIsHost, Instance targetInst, String effProxy,
                                    Distro.CancelToken cancel, Distro.InstallListener progress) throws Exception {
-        File tmpZip = new File(app.getCacheDir(), "turnip-dl-" + System.currentTimeMillis() + ".zip");
+        File tmpZip = new File(app.getCacheDir(),
+            "turnip-dl-" + System.currentTimeMillis() + "-" + Distro.TMP_SEQ.incrementAndGet() + ".zip");
         try {
             downloadAssetZip(app, asset, effProxy, tmpZip, cancel, progress);
             if (progress != null) progress.onStage(I18n.t(S.turnip_stage_extract), 94);

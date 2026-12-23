@@ -104,7 +104,6 @@ final class ExternalStylusController {
     private boolean hideDockInPenOnly = GraphicsTabletLogic.DEFAULT_HIDE_DOCK_IN_PEN_ONLY;
 
     /* Stylus active stream state */
-    private boolean stylusEraserToggle = false;
     private boolean stylusGestureActive = false;
     private boolean stylusGestureNative = false;
     private boolean stylusNativeHovering = false;
@@ -352,7 +351,7 @@ final class ExternalStylusController {
     boolean isEraserActive() {
         boolean toolIsEraser = (stylusGestureActive || stylusNativeHovering || stylusPtrHovering)
             && stylusToolKind == WaylandInputLogic.STYLUS_TOOL_ERASER;
-        return stylusEraserToggle || toolIsEraser;
+        return WaylandPointerController.isStylusEraserToggled() || toolIsEraser;
     }
 
     boolean isStylusNear(long nowMs) {
@@ -628,16 +627,16 @@ final class ExternalStylusController {
     void toggleStylusEraser() {
         int winId = host.getActiveWinId();
         if (!isTabletActive() || winId <= 0 || !host.isActivityAlive()) return;
-        stylusEraserToggle = !stylusEraserToggle;
+        boolean eraserOn = WaylandPointerController.toggleStylusEraserState();
         View pad = host.getPadView();
         if (pad != null) pad.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         Log.i(WaylandServer.TAG, "External stylus tool toggled -> "
-            + (stylusEraserToggle ? "eraser" : "pen") + " win=" + winId);
+            + (eraserOn ? "eraser" : "pen") + " win=" + winId);
         invalidatePad();
         if (stylusGestureActive || mmbStylusActive || logic.isStylusDown() || !WaylandServer.hasTablet(winId)) {
             return;
         }
-        int tk = stylusEraserToggle ? WaylandInputLogic.STYLUS_TOOL_ERASER : WaylandInputLogic.STYLUS_TOOL_PEN;
+        int tk = eraserOn ? WaylandInputLogic.STYLUS_TOOL_ERASER : WaylandInputLogic.STYLUS_TOOL_PEN;
         int t = (int) SystemClock.uptimeMillis();
         if (stylusNativeHovering) {
             stylusToolKind = tk;
@@ -697,7 +696,8 @@ final class ExternalStylusController {
         activeMotionEvent = ev;
         try {
             logic.onTouchEvent(0, action, ev.getActionIndex(), ev.getEventTime(),
-                n, tmpPids, tmpTools, tmpXs, tmpYs, canceled, fromStylus, stylusEraserToggle, inputSink);
+                n, tmpPids, tmpTools, tmpXs, tmpYs, canceled, fromStylus,
+                WaylandPointerController.isStylusEraserToggled(), inputSink);
         } finally {
             activeMotionEvent = prev;
         }
@@ -725,7 +725,8 @@ final class ExternalStylusController {
         try {
             boolean forceCancelSingle = isPenOnly() || !host.isTrackpadGestureEngaged();
             return logic.onStylusGenericMotion(0, ev.getActionMasked(), ev.getEventTime(),
-                n, tmpPids, tmpTools, tmpXs, tmpYs, fromStylus, stylusEraserToggle,
+                n, tmpPids, tmpTools, tmpXs, tmpYs, fromStylus,
+                WaylandPointerController.isStylusEraserToggled(),
                 forceCancelSingle, inputSink);
         } finally {
             activeMotionEvent = prev;

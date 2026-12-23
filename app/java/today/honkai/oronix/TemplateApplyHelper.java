@@ -3,6 +3,7 @@ package today.honkai.oronix;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -235,11 +236,10 @@ final class TemplateApplyHelper {
                 Map<String, String> cacheIdMap = new HashMap<>(existingCacheIdMap);
                 cacheIdMap.putAll(mergeApprovedCaches(app, pendingCaches));
                 mergeApprovedSources(app, pendingSources, cacheIdMap, sourceIdMap);
-                Distro.syncRuntimeConfig(app, inst);
                 if (Distro.isSyncMirrorsEnabled(app)) {
-                    Thread syncT = new Thread(() -> Distro.syncAllInstalled(app), "SyncTemplateCaches");
-                    syncT.setDaemon(true);
-                    syncT.start();
+                    Distro.syncAllInstalledAsync(app);
+                } else {
+                    Distro.syncRuntimeConfigAsync(app, inst);
                 }
             }
             stepAfterTrust(act, p, inst, template, sourceIdMap, isNewInstance, done);
@@ -426,7 +426,11 @@ final class TemplateApplyHelper {
         }
         if (changed) {
             InstanceStore.save(app);
-            Distro.syncRuntimeConfig(app, inst);
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                Distro.syncRuntimeConfigAsync(app, inst);
+            } else {
+                Distro.syncRuntimeConfig(app, inst);
+            }
             WaylandServer.refreshAppOverrides(inst);
             AppCatalog.invalidate(inst.id);
         }

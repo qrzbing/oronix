@@ -230,6 +230,10 @@ final class PortalBridge {
         String dbusBin = findDbusDaemon(inst.rootfsDir());
         if (dbusBin == null) return null;
 
+        /* Close any previous session first so SaveWatchers flush before portalDir is cleaned. */
+        Session prev = SESSIONS.remove(inst.id);
+        if (prev != null) prev.close();
+
         File busFile = new File(rtDir, "bus");
         File xdgOpenFile = new File(new File(rtDir, "bin"), "xdg-open");
         File noFileChooserMarker = new File(rtDir, NO_FILECHOOSER_MARKER);
@@ -249,8 +253,8 @@ final class PortalBridge {
 
         Session sess = new Session(ctx.getApplicationContext(), inst, rtDir, busFile, xdgOpenFile,
             portalDir, binds.clone(), pair[1], readMachineId(inst.rootfsDir()));
-        Session prev = SESSIONS.put(inst.id, sess);
-        if (prev != null) prev.close();
+        Session raced = SESSIONS.put(inst.id, sess);
+        if (raced != null) raced.close();
 
         int pipeFd = pair[0];
         Thread dbusReader = new Thread(() -> sess.readDbusOutput(pipeFd), "Dbus-" + inst.id);

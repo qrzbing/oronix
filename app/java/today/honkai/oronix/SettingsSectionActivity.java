@@ -63,8 +63,6 @@ public final class SettingsSectionActivity extends Activity {
     private static final int REQ_STORAGE = 310;
     private static final long AUDIO_POLL_INTERVAL_MS = 1500L;
 
-    static volatile long lastSharedNixSizeBytes = -1L;
-
     static Intent intent(Context ctx, String section) {
         Intent i = new Intent(ctx, SettingsSectionActivity.class);
         i.putExtra(EXTRA_SECTION, section);
@@ -1959,10 +1957,11 @@ public final class SettingsSectionActivity extends Activity {
 
         sumCard.addView(UiKit.hairline(this, p, 18));
 
+        long cachedNixBytes = Distro.getCachedSharedNixSize();
         String nixSub = nixDir.getAbsolutePath() + "\n" + (calculatingNix
             ? I18n.t(S.setsec_stor_calc_running)
-            : (lastSharedNixSizeBytes >= 0
-                ? I18n.t(S.setsec_stor_calc_cur, InstanceStore.formatBytes(lastSharedNixSizeBytes))
+            : (cachedNixBytes >= 0
+                ? I18n.t(S.setsec_stor_calc_cur, InstanceStore.formatBytes(cachedNixBytes))
                 : I18n.t(S.setsec_stor_calc_hint)));
         LinearLayout calcBtn = UiKit.tonalButton(this,
             calculatingNix ? I18n.t(S.setsec_stor_calc_btn_busy) : I18n.t(S.setsec_stor_calc_btn),

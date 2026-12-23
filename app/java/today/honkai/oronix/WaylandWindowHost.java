@@ -6,7 +6,6 @@ package today.honkai.oronix;
  */
 interface WaylandWindowHost {
     boolean isHostAlive();
-    boolean isExternalHost();
 
     void onHostTitleChanged(int winId, String title);
     void onHostClientSizeChanged(int winId, int w, int h);

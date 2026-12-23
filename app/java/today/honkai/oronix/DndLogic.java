@@ -1,5 +1,6 @@
 package today.honkai.oronix;
 
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -75,6 +76,17 @@ final class DndLogic {
         static PayloadEntry ofFile(String mime, File file) {
             if (file == null) throw new IllegalArgumentException("Null file");
             return new PayloadEntry(mime, null, file);
+        }
+
+        long byteLength() {
+            if (bytes != null) return bytes.length;
+            if (file == null || !file.isFile()) return -1L;
+            return file.length();
+        }
+
+        InputStream openStream() throws IOException {
+            if (file == null || !file.isFile()) throw new IOException("Payload file unavailable");
+            return new FileInputStream(file);
         }
 
         byte[] loadBytes(int maxBytes) throws IOException {
@@ -373,15 +385,6 @@ final class DndLogic {
         return b;
     }
 
-    static byte[] x11DeleteProperty(int window, int propertyAtom) {
-        byte[] b = new byte[12];
-        b[0] = 19; /* DeleteProperty */
-        putU16(b, 2, 3);
-        putU32(b, 4, window);
-        putU32(b, 8, propertyAtom);
-        return b;
-    }
-
     static byte[] x11GetProperty(int window, int propertyAtom, int typeAtom, int longOffset, int longLength) {
         byte[] b = new byte[24];
         b[0] = 20; /* GetProperty; delete=0 */
@@ -645,10 +648,6 @@ final class DndLogic {
         int transferIdleMs = 3000;
         int transferMaxMs = 10000;
 
-        XdndClientSession(InputStream in, OutputStream out) {
-            this(in, out, null);
-        }
-
         XdndClientSession(InputStream in, OutputStream out, TimeoutSetter timeoutSetter) {
             this.in = in;
             this.out = out;
@@ -665,19 +664,94 @@ final class DndLogic {
             }
         }
 
-        private static final class IncrTransfer {
+        static final class IncrTransfer implements Closeable {
             final int requestor;
             final int property;
             final int targetAtom;
-            final byte[] data;
-            int offset;
+            private final byte[] memBytes;
+            private final InputStream stream;
+            private final int maxBytes;
+            private int offset;
+            private boolean streamClosed;
             boolean eofSent;
 
-            IncrTransfer(int requestor, int property, int targetAtom, byte[] data) {
+            IncrTransfer(int requestor, int property, int targetAtom,
+                         byte[] memBytes, InputStream stream, int maxBytes) {
                 this.requestor = requestor;
                 this.property = property;
                 this.targetAtom = targetAtom;
-                this.data = data;
+                this.memBytes = memBytes;
+                this.stream = stream;
+                this.maxBytes = Math.max(0, maxBytes);
+                this.streamClosed = (stream == null);
+            }
+
+            static IncrTransfer open(int requestor, int property, int targetAtom,
+                                     PayloadEntry entry, int maxBytes) throws IOException {
+                if (entry.bytes != null) {
+                    return new IncrTransfer(requestor, property, targetAtom, entry.bytes, null,
+                        Math.min(entry.bytes.length, maxBytes));
+                }
+                return new IncrTransfer(requestor, property, targetAtom, null,
+                    entry.openStream(), maxBytes);
+            }
+
+            boolean isClosed() {
+                return streamClosed;
+            }
+
+            /** Reads at most chunkSize bytes without buffering the full payload; returns null on EOF. */
+            byte[] readNextChunk(int chunkSize) throws IOException {
+                int rem = maxBytes - offset;
+                if (rem <= 0 || chunkSize <= 0) {
+                    closeQuietly();
+                    return null;
+                }
+                int want = Math.min(chunkSize, rem);
+                if (memBytes != null) {
+                    int avail = Math.min(want, memBytes.length - offset);
+                    if (avail <= 0) return null;
+                    byte[] slice = Arrays.copyOfRange(memBytes, offset, offset + avail);
+                    offset += avail;
+                    return slice;
+                }
+                if (streamClosed || stream == null) return null;
+                byte[] buf = new byte[want];
+                int got = 0;
+                boolean hitEof = false;
+                try {
+                    while (got < want) {
+                        int r = stream.read(buf, got, want - got);
+                        if (r < 0) {
+                            hitEof = true;
+                            break;
+                        }
+                        got += r;
+                    }
+                } catch (IOException e) {
+                    closeQuietly();
+                    throw e;
+                }
+                if (got <= 0) {
+                    closeQuietly();
+                    return null;
+                }
+                offset += got;
+                if (hitEof || offset >= maxBytes) {
+                    closeQuietly();
+                }
+                return got == buf.length ? buf : Arrays.copyOf(buf, got);
+            }
+
+            @Override
+            public void close() throws IOException {
+                if (streamClosed) return;
+                streamClosed = true;
+                if (stream != null) stream.close();
+            }
+
+            void closeQuietly() {
+                try { close(); } catch (IOException ignored) {}
             }
         }
 
@@ -849,6 +923,7 @@ final class DndLogic {
             int lowBit = ridMask != 0 ? (ridMask & -ridMask) : 1;
             int srcWin = ridBase | lowBit;
             sendReq(x11CreateInputOnlyWindow(srcWin, rootWin, 0, 0, 1, 1));
+            List<IncrTransfer> activeIncrs = new ArrayList<>();
             try {
                 int serverTime = fetchServerTimestamp(srcWin, xdndSelection, atomAtom);
                 sendReq(x11SetSelectionOwner(srcWin, xdndSelection, serverTime));
@@ -867,7 +942,6 @@ final class DndLogic {
 
                 /* 7. Event loop: Phase 1 waits for XdndStatus (servicing early SelectionRequests) */
                 setTimeout(pollSliceMs);
-                List<IncrTransfer> activeIncrs = new ArrayList<>();
                 boolean[] servedPayload = { false };
                 XdndStatus status = null;
                 long statusDeadline = nowMs() + statusTimeoutMs;
@@ -929,6 +1003,10 @@ final class DndLogic {
                 }
                 return finished ? finishedOk : (servedPayload[0] && allIncrsDone(activeIncrs));
             } finally {
+                for (IncrTransfer tr : activeIncrs) {
+                    tr.closeQuietly();
+                }
+                activeIncrs.clear();
                 try {
                     sendReq(x11DestroyWindow(srcWin));
                     out.flush();
@@ -1052,28 +1130,49 @@ final class DndLogic {
                 out.flush();
                 return;
             }
-            byte[] data;
-            try {
-                data = entry.loadBytes(MAX_PAYLOAD_BYTES);
-            } catch (IOException e) {
-                data = null;
-            }
-            if (data == null) {
+            long len = entry.byteLength();
+            if (len < 0L || len > MAX_PAYLOAD_BYTES) {
                 sendReq(x11SendSelectionNotify(req.requestor, req.selection, req.target, 0, req.time));
                 out.flush();
                 return;
             }
-            if (data.length <= directLimit) {
+            if (len <= directLimit) {
+                byte[] data;
+                try {
+                    data = entry.loadBytes(directLimit);
+                } catch (IOException e) {
+                    data = null;
+                }
+                if (data == null) {
+                    sendReq(x11SendSelectionNotify(req.requestor, req.selection, req.target, 0, req.time));
+                    out.flush();
+                    return;
+                }
                 sendReq(x11ChangeProperty(req.requestor, prop, req.target, 8, data));
                 sendReq(x11SendSelectionNotify(req.requestor, req.selection, req.target, prop, req.time));
                 out.flush();
                 servedPayload[0] = true;
             } else {
+                IncrTransfer tr;
+                try {
+                    tr = IncrTransfer.open(req.requestor, prop, req.target, entry, MAX_PAYLOAD_BYTES);
+                } catch (IOException e) {
+                    sendReq(x11SendSelectionNotify(req.requestor, req.selection, req.target, 0, req.time));
+                    out.flush();
+                    return;
+                }
+                for (Iterator<IncrTransfer> it = activeIncrs.iterator(); it.hasNext(); ) {
+                    IncrTransfer old = it.next();
+                    if (old.requestor == req.requestor && old.property == prop) {
+                        old.closeQuietly();
+                        it.remove();
+                    }
+                }
+                activeIncrs.add(tr);
                 sendReq(x11ChangeWindowEventMask(req.requestor, PROPERTY_CHANGE_MASK));
-                sendReq(x11ChangeProperty(req.requestor, prop, incrAtom, 32, packInt32Array(data.length)));
+                sendReq(x11ChangeProperty(req.requestor, prop, incrAtom, 32, packInt32Array((int) len)));
                 sendReq(x11SendSelectionNotify(req.requestor, req.selection, req.target, prop, req.time));
                 out.flush();
-                activeIncrs.add(new IncrTransfer(req.requestor, prop, req.target, data));
             }
         }
 
@@ -1087,16 +1186,26 @@ final class DndLogic {
                 IncrTransfer tr = it.next();
                 if (tr.requestor != win || tr.property != prop) continue;
                 if (tr.eofSent) {
+                    tr.closeQuietly();
                     it.remove();
                     return true;
                 }
-                if (tr.offset < tr.data.length) {
-                    int n = Math.min(incrChunk, tr.data.length - tr.offset);
-                    byte[] slice = Arrays.copyOfRange(tr.data, tr.offset, tr.offset + n);
+                byte[] slice;
+                try {
+                    slice = tr.readNextChunk(incrChunk);
+                } catch (IOException e) {
+                    tr.closeQuietly();
+                    sendReq(x11ChangeProperty(tr.requestor, tr.property, tr.targetAtom, 8, EMPTY_BYTES));
+                    out.flush();
+                    tr.eofSent = true;
+                    it.remove();
+                    return true;
+                }
+                if (slice != null && slice.length > 0) {
                     sendReq(x11ChangeProperty(tr.requestor, tr.property, tr.targetAtom, 8, slice));
                     out.flush();
-                    tr.offset += n;
                 } else {
+                    tr.closeQuietly();
                     sendReq(x11ChangeProperty(tr.requestor, tr.property, tr.targetAtom, 8, EMPTY_BYTES));
                     out.flush();
                     tr.eofSent = true;

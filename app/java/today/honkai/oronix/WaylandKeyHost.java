@@ -18,7 +18,4 @@ interface WaylandKeyHost {
 
     /** External display mode: cycle windows on Alt+Tab / Alt+Shift+Tab. Return true if consumed. */
     default boolean onExternalAltTab(boolean reverse) { return false; }
-
-    /** External display mode: notified on Alt key-up to reset frozen Alt+Tab cycle state. */
-    default void onAltKeyReleased() {}
 }

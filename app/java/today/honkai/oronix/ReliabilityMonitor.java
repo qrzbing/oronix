@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -256,6 +257,28 @@ final class ReliabilityMonitor {
 
     static int currentChildProcessCount() {
         return safeCountChildProcs();
+    }
+
+    static int latestChildProcessCount() {
+        synchronized (SAMPLE_LOCK) {
+            int idx = (ringHead + RING_SIZE - 1) % RING_SIZE;
+            return RING_MONO_MS[idx] > 0L ? RING_PROCS[idx] : -1;
+        }
+    }
+
+    static void sampleChildProcessCountAsync(Context ctx, BiConsumer<Integer, Integer> onResult) {
+        if (onResult == null) return;
+        Context c = ctx != null ? ctx.getApplicationContext() : appContext;
+        Thread t = new Thread(() -> {
+            int procs = safeCountChildProcs();
+            long now = SystemClock.elapsedRealtime();
+            MemSnapshot mem = readMemSnapshot(c);
+            recordRingSample(now, procs, mem.availBytes);
+            int peak = Math.max(procs, recentPeakChildProcs());
+            MAIN.post(() -> onResult.accept(procs, peak));
+        }, "RelProcCount");
+        t.setDaemon(true);
+        t.start();
     }
 
     static int recentPeakChildProcs() {
