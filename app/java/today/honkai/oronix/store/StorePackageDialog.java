@@ -179,12 +179,10 @@ final class StorePackageDialog {
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
 
+        final NixStoreLogic.SourceState[] curState = { targetState };
         String sid = targetState != null && !targetState.sourceId.isEmpty() ? targetState.sourceId : targetSpec.id;
-        String meta = (row.pname.isEmpty() ? row.attr : row.pname)
-            + (row.version.isEmpty() ? "" : (" " + row.version))
-            + " · " + sid + " @ " + (targetState != null ? targetState.shortRev() : I18n.t(S.nix_rev_unpinned))
-            + (row.unfree ? I18n.t(S.store_unfree_tag) : "");
-        box.addView(UiKit.text(act, meta, 12.5f, p.textSecondary, UiKit.SANS_MED));
+        TextView metaTv = UiKit.text(act, formatPkgMeta(row, sid, targetState), 12.5f, p.textSecondary, UiKit.SANS_MED);
+        box.addView(metaTv);
         if (!row.description.isEmpty()) {
             TextView dv = UiKit.text(act, row.description, 13.5f, p.textPrimary, UiKit.SANS);
             dv.setPadding(0, dp(act, 8), 0, 0);
@@ -260,7 +258,7 @@ final class StorePackageDialog {
             AsyncActionRunner.runBackground(() -> {
                 if (sys == null) return;
                 File idx = NixStoreRepo.indexFile(app, sid, targetState.rev, sys);
-                if (!idx.isFile()) return;
+                if (idx == null || !idx.isFile()) return;
                 try (InputStream in = new FileInputStream(idx)) {
                     NixStoreLogic.PkgRow alt = NixStoreLogic.lookupAttrsInIndex(
                         in, Collections.singleton(fhsBase)).get(fhsBase);
@@ -293,11 +291,12 @@ final class StorePackageDialog {
             neuBtn.setVisibility(View.VISIBLE);
             String skippedNote = plan.skippedCaches.isEmpty() ? ""
                 : ("\n" + I18n.t(S.store_skipped_caches, TextUtils.join(", ", plan.skippedCaches)));
-            boolean sameRev = existing != null && existing.isManaged() && targetState != null
+            NixStoreLogic.SourceState effState = curState[0];
+            boolean sameRev = existing != null && existing.isManaged() && effState != null
                 && sid.equals(existing.sourceId)
-                && ((!targetState.rev.isEmpty() && targetState.rev.equals(existing.rev))
-                    || (!targetState.storePath.isEmpty()
-                        && targetState.storePath.equals(existing.immutableSourceStorePath())));
+                && ((!effState.rev.isEmpty() && effState.rev.equals(existing.rev))
+                    || (!effState.storePath.isEmpty()
+                        && effState.storePath.equals(existing.immutableSourceStorePath())));
             if (plan.unfreeBlocked) {
                 probeMsg.setTextColor(p.danger);
                 probeMsg.setText(I18n.t(S.store_probe_unfree_blocked));
@@ -325,7 +324,7 @@ final class StorePackageDialog {
                 if (sameRev && plan.isAlreadyInStore()) {
                     setBtnState(posBtn, I18n.t(S.store_tab_installed), false);
                 } else if (existing != null) {
-                    boolean forward = !isSwitch && targetState != null && targetState.historyIndexOf(existing.rev) >= 0;
+                    boolean forward = !isSwitch && effState != null && effState.historyIndexOf(existing.rev) >= 0;
                     setBtnState(posBtn, I18n.t(isSwitch ? S.store_switch_install : (forward ? S.store_update_install : S.store_switch_or_update)), true);
                 } else {
                     setBtnState(posBtn, I18n.t(plan.isAlreadyInStore() ? S.store_install_cached : S.common_install), true);
@@ -344,7 +343,7 @@ final class StorePackageDialog {
                 preview.setText(formatBuildPreview(plan.toBuild));
                 preview.setVisibility(View.VISIBLE);
                 if (existing != null) {
-                    boolean forward = !isSwitch && targetState != null && targetState.historyIndexOf(existing.rev) >= 0;
+                    boolean forward = !isSwitch && effState != null && effState.historyIndexOf(existing.rev) >= 0;
                     setBtnState(posBtn, I18n.t(isSwitch ? S.store_switch_install : (forward ? S.store_update_install : S.store_switch_or_update)), true);
                 } else {
                     setBtnState(posBtn, I18n.t(S.common_install), true);
@@ -390,16 +389,33 @@ final class StorePackageDialog {
             probeMsg.setText(I18n.t(allowUnfree ? S.store_probing_unfree : S.store_probing));
             syncButtons.run();
             Context app = act.getApplicationContext();
+            NixStoreLogic.SourceState initialState = curState[0];
             AsyncActionRunner.runBackground(() -> {
                 try {
+                    Consumer<String> onProbeLine = msg -> main.post(() -> {
+                        if (sd.isShowing() && probeTok[0] == tok && curPlan[0] == null) probeMsg.setText(msg);
+                    });
+                    NixStoreLogic.SourceState effState = initialState;
+                    if ((overrideFlakeRef == null || overrideFlakeRef.isEmpty())
+                            && targetSpec != null && targetSpec.isFlake()
+                            && !NixStoreRepo.isSourceStorePresent(app, effState)) {
+                        effState = NixStoreRepo.ensureFlakeSourceFetched(
+                            app, host.instance(), targetSpec, tok, onProbeLine);
+                        NixStoreLogic.SourceState fetchedState = effState;
+                        main.post(() -> {
+                            if (!sd.isShowing() || probeTok[0] != tok) return;
+                            curState[0] = fetchedState;
+                            metaTv.setText(formatPkgMeta(row, sid, fetchedState));
+                        });
+                    }
                     NixStoreLogic.DryRunPlan plan = NixStoreRepo.probePackage(
-                        app, host.instance(), targetSpec, targetState, overrideFlakeRef, row.attr, allowUnfree, tok,
-                        msg -> main.post(() -> {
-                            if (sd.isShowing() && probeTok[0] == tok && curPlan[0] == null) probeMsg.setText(msg);
-                        }));
+                        app, host.instance(), targetSpec, effState, overrideFlakeRef, row.attr, allowUnfree, tok,
+                        onProbeLine);
                     boolean verifiedGlue = NixStoreRepo.canBuildVerifiedOronixGlue(targetSpec, row.attr, plan);
+                    NixStoreLogic.SourceState finalState = effState;
                     main.post(() -> {
                         if (!sd.isShowing() || probeTok[0] != tok) return;
+                        curState[0] = finalState;
                         curPlan[0] = plan;
                         curOronixGlue[0] = verifiedGlue;
                         syncButtons.run();
@@ -437,14 +453,14 @@ final class StorePackageDialog {
             }
             if (plan.isCacheHit()) {
                 sd.dismiss();
-                startInstall(host, targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
-                    false, false, null, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
+                startInstall(host, targetSpec, curState[0], overrideFlakeRef, row.attr, row.version,
+                    false, false, null, curAllowUnfree[0], false, !plan.skippedCaches.isEmpty());
             } else if (curOronixGlue[0]) {
                 sd.dismiss();
-                startInstall(host, targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
-                    true, true, plan.toFetch, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
+                startInstall(host, targetSpec, curState[0], overrideFlakeRef, row.attr, row.version,
+                    true, true, plan.toFetch, curAllowUnfree[0], false, !plan.skippedCaches.isEmpty());
             } else if (!plan.truncated && !plan.toBuild.isEmpty() && host.isWhitelisted(row.attr)) {
-                confirmLocalBuild(host, targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
+                confirmLocalBuild(host, targetSpec, curState[0], overrideFlakeRef, row.attr, row.version,
                     plan, curAllowUnfree[0], sd);
             }
         };
@@ -518,7 +534,7 @@ final class StorePackageDialog {
             sd.dismiss();
             if (parentDlg.isShowing()) parentDlg.dismiss();
             startInstall(host, targetSpec, targetState, overrideFlakeRef, attr, version,
-                true, false, null, allowUnfree, !plan.usedFallback, false);
+                true, false, null, allowUnfree, false, false);
         });
         sd.show();
     }
@@ -668,6 +684,13 @@ final class StorePackageDialog {
     }
 
     /* ======================== HELPERS ======================== */
+
+    private static String formatPkgMeta(NixStoreLogic.PkgRow row, String sid, NixStoreLogic.SourceState st) {
+        return (row.pname.isEmpty() ? row.attr : row.pname)
+            + (row.version.isEmpty() ? "" : (" " + row.version))
+            + " · " + sid + " @ " + (st != null ? st.shortRev() : I18n.t(S.nix_rev_unpinned))
+            + (row.unfree ? I18n.t(S.store_unfree_tag) : "");
+    }
 
     private static String formatBuildPreview(List<String> toBuild) {
         StringBuilder pv = new StringBuilder();

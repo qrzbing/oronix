@@ -147,12 +147,14 @@ public final class NixStoreLogicTest {
             "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10", false);
         check(dryCmd.contains("--dry-run --no-link --option flake-registry ''")
             && dryCmd.contains("--option always-allow-substitutes true")
+            && dryCmd.contains("--option connect-timeout 5 --option download-attempts 1")
             && dryCmd.contains("--option substituters 'https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10'")
-            && !dryCmd.contains("ALLOW_UNFREE"), "primary dry-run cmd");
+            && !dryCmd.contains("ALLOW_UNFREE"), "primary dry-run cmd keeps snappy 5s timeout");
         String dryUnfree = NixStoreLogic.buildDryRunCmd(def.flakeRef(true), "unrar", null, true);
         check(dryUnfree.contains("NIXPKGS_ALLOW_UNFREE=1") && dryUnfree.contains("--impure")
             && dryUnfree.contains("--option always-allow-substitutes true")
-            && !dryUnfree.contains("--option substituters"), "unfree fallback dry-run cmd");
+            && dryUnfree.contains("--option connect-timeout 8 --option download-attempts 2")
+            && !dryUnfree.contains("--option substituters"), "stage-2 fallback dry-run cmd relaxes timeout to 8s/2 attempts");
 
         String inst0 = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "hello", false, false,
             "https://m.local/store?priority=10", false, "", "");
@@ -160,13 +162,22 @@ public final class NixStoreLogicTest {
             && inst0.contains("--option always-allow-substitutes true")
             && inst0.contains("nix profile install --max-jobs 0 --offline --option flake-registry '' --profile \"$PROF\" '" + def.flakeRef(true) + "#hello'")
             && !inst0.contains("--option fallback true")
+            && !inst0.contains("--option substituters")
+            && !inst0.contains("--option extra-substituters")
             && inst0.contains("/nix/var/nix/profiles/oronix/nix/profile")
-            && inst0.contains("ORONIX_STORE_PATH="), "zero-build install cmd");
+            && inst0.contains("ORONIX_STORE_PATH="), "zero-build install cmd never strips fallback substituters");
+        String inst0Fb = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "hello", false, false,
+            "https://m.local/store?priority=10", true, "", "");
+        check(inst0Fb.contains("nix build --max-jobs 0")
+            && inst0Fb.contains("--option fallback true --option connect-timeout 8 --option download-attempts 2")
+            && !inst0Fb.contains("--option substituters")
+            && !inst0Fb.contains("--option extra-substituters"), "zero-build fallback install preserves nix.conf substituters with 8s/2 attempts");
         String inst1 = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "unrar", true, true,
             null, true, "unrar", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-unrar-7.0");
         check(inst1.contains("nix build --max-jobs 1") && inst1.contains("NIXPKGS_ALLOW_UNFREE=1")
             && inst1.contains("--option always-allow-substitutes true")
             && !inst1.contains("--option fallback true")
+            && !inst1.contains("--option substituters")
             && inst1.contains("NIXPKGS_ALLOW_UNFREE=1 nix profile install --max-jobs 0 --offline --option flake-registry '' --impure")
             && inst1.contains("nix profile remove --profile \"$PROF\" 'unrar'"),
             "local-build upgrade cmd never combines --max-jobs 1 with --option fallback true");
@@ -182,9 +193,10 @@ public final class NixStoreLogicTest {
         check(fetchIdx > 0 && glueBuildIdx > fetchIdx
             && instGlue.contains("/nix/store/11111111111111111111111111111111-wine-wow64-11.0")
             && !instGlue.contains("should-ignore.drv") && !instGlue.contains("bad/path")
-            && instGlue.substring(fetchIdx, glueBuildIdx).contains("--option fallback true")
+            && instGlue.substring(fetchIdx, glueBuildIdx).contains("--option fallback true --option connect-timeout 8 --option download-attempts 2")
+            && !instGlue.substring(fetchIdx, glueBuildIdx).contains("--option substituters")
             && !instGlue.substring(glueBuildIdx).contains("--option fallback true"),
-            "two-phase oronix-glue install pre-realizes upstream with --max-jobs 0 then builds glue with --max-jobs 1 --offline");
+            "two-phase oronix-glue install pre-realizes upstream with --max-jobs 0 + full fallback chain then builds glue --offline");
 
         String instGlueNoFetch = NixStoreLogic.buildInstallCmd("nix", NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, "box64-wine",
             true, true, Collections.emptyList(), false, null, true, "", "");
@@ -334,8 +346,30 @@ public final class NixStoreLogicTest {
         /* 8. Custom flake / NUR sources, flat/search index trimming, flake metadata & extra-substituters */
         check(dryCmd.contains("--option extra-substituters ''"), "stage-1 dry-run isolates primary mirror from extra-substituters");
         check(!dryUnfree.contains("extra-substituters"), "stage-2 dry-run preserves extra-substituters");
-        check(inst0.contains("--option extra-substituters ''"), "primary-only install isolates extra-substituters");
+        check(!inst0.contains("extra-substituters"), "install never strips extra-substituters even if primary arg passed");
         check(!inst1.contains("extra-substituters"), "fallback install preserves extra-substituters");
+
+        /* 8a. Stage-1 probe error short-circuit classification */
+        check(NixStoreLogic.isFatalOrEvalProbeError(pKill), "SIGKILL (137) short-circuits stage-1 probe");
+        check(NixStoreLogic.isFatalOrEvalProbeError(NixStoreLogic.parseDryRun(139, "segfault", false)),
+            "signal exitCode > 128 short-circuits stage-1 probe");
+        check(NixStoreLogic.isFatalOrEvalProbeError(pErr), "missing flake attr short-circuits stage-1 probe");
+        check(NixStoreLogic.isFatalOrEvalProbeError(NixStoreLogic.parseDryRun(1,
+            "error: Package 'foo' is marked as broken, refusing to evaluate.", false)),
+            "broken package eval error short-circuits stage-1 probe");
+        check(NixStoreLogic.isFatalOrEvalProbeError(NixStoreLogic.parseDryRun(1,
+            "error: Package 'wps' is not available on the requested hostPlatform", false)),
+            "unsupported hostPlatform short-circuits stage-1 probe");
+        check(!NixStoreLogic.isFatalOrEvalProbeError(NixStoreLogic.parseDryRun(1,
+            "error: unable to download 'https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store/abc.narinfo': HTTP error 503", false)),
+            "HTTP 503 cache error falls through to stage-2 fallback");
+        check(!NixStoreLogic.isFatalOrEvalProbeError(NixStoreLogic.parseDryRun(1,
+            "error: unable to download 'https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store/nar/xyz.nar.xz': HTTP error 404", false)),
+            "HTTP 404 missing nar error falls through to stage-2 fallback");
+        check(!NixStoreLogic.isFatalOrEvalProbeError(NixStoreLogic.parseDryRun(1,
+            "error: Timeout was reached (28)", false)),
+            "network timeout falls through to stage-2 fallback");
+        check(!NixStoreLogic.isFatalOrEvalProbeError(pPlural), "successful probe does not short-circuit as error");
 
         check(NixStoreLogic.normalizeFlakeUrl("github:nix-community/NUR").equals("github:nix-community/NUR"), "github flake url");
         check(NixStoreLogic.normalizeFlakeUrl("path:/root/oronix-nix").equals("path:/root/oronix-nix"), "path flake url");
@@ -372,14 +406,21 @@ public final class NixStoreLogicTest {
             && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(builtins.get(1).id)
             && NixStoreLogic.ORONIX_PACKAGES_SOURCE_NAME.equals(builtins.get(1).name)
             && NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL.equals(builtins.get(1).flakeUrl)
+            && NixStoreLogic.ORONIX_PACKAGES_INDEX_URL.equals(builtins.get(1).indexUrl)
             && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(builtins.get(1).cacheId)
             && builtins.get(1).isFlake() && builtins.get(1).builtin
             && NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(builtins.get(2).id)
             && "qrzbing/nur-packages".equals(builtins.get(2).name)
             && "github:qrzbing/nur-packages".equals(builtins.get(2).flakeUrl)
+            && NixStoreLogic.QRZ_NUR_INDEX_URL.equals(builtins.get(2).indexUrl)
             && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(builtins.get(2).cacheId)
             && builtins.get(2).isFlake() && builtins.get(2).builtin,
-            "built-in sources include nixos-unstable, oronix-packages, and qrzbing/nur-packages");
+            "built-in sources include nixos-unstable, oronix-packages, and qrzbing/nur-packages with prebuilt indexUrls");
+        check("https://raw.githubusercontent.com/qrzbing/oronix-packages/master/store/index.json".equals(
+                NixStoreLogic.ORONIX_PACKAGES_INDEX_URL)
+            && "https://raw.githubusercontent.com/qrzbing/nur-packages/main/store/index.json".equals(
+                NixStoreLogic.QRZ_NUR_INDEX_URL),
+            "prebuilt flake indexUrl constants match expected GitHub raw URLs");
         check("https://raw.githubusercontent.com/qrzbing/oronix-packages/master".equals(
                 NixStoreLogic.ORONIX_PACKAGES_RAW_BASE),
             "ORONIX_PACKAGES_RAW_BASE points to master raw base");
@@ -665,6 +706,72 @@ public final class NixStoreLogicTest {
         check(NixStoreLogic.fhsBaseAttr("typstPackages.unofficial-fhs-thesis").isEmpty(), "fhsBaseAttr ignores mid-name");
         check(NixStoreLogic.fhsBaseAttr("-fhs").isEmpty() && NixStoreLogic.fhsBaseAttr("").isEmpty(),
             "fhsBaseAttr ignores empty base");
+
+        /* 9. Batch update classification & download size helpers */
+        NixStoreLogic.SourceSpec nixosSpec = NixStoreLogic.SourceSpec.nixosUnstable();
+        NixStoreLogic.SourceState nixosState = NixStoreLogic.SourceState.defaultFor("nixos-unstable");
+        NixStoreLogic.InstalledPkg pkgZed = new NixStoreLogic.InstalledPkg("nixos-unstable", "zed-editor", "old1",
+            "/nix/store/11111111111111111111111111111111-zed-0.180", Collections.emptyList(), "zed-editor",
+            "0.180", "", "", false, Collections.emptyList());
+        NixStoreLogic.InstalledPkg pkgKitty = new NixStoreLogic.InstalledPkg("nixos-unstable", "kitty", "old1",
+            "/nix/store/22222222222222222222222222222222-kitty-0.40", Collections.emptyList(), "kitty",
+            "0.40", "", "", false, Collections.emptyList());
+        NixStoreLogic.InstalledPkg pkgGit = new NixStoreLogic.InstalledPkg("nixos-unstable", "git", "old1",
+            "/nix/store/33333333333333333333333333333333-git-2.49", Collections.emptyList(), "git",
+            "2.49", "", "", false, Collections.emptyList());
+        NixStoreLogic.InstalledPkg pkgDowngrade = new NixStoreLogic.InstalledPkg("nixos-unstable", "firefox", "newer",
+            "/nix/store/44444444444444444444444444444444-firefox-140", Collections.emptyList(), "firefox",
+            "140.0", "", "", false, Collections.emptyList());
+        NixStoreLogic.InstalledPkg pkgExternal = new NixStoreLogic.InstalledPkg("", "manual-pkg", "",
+            "/nix/store/55555555555555555555555555555555-manual-1.0", Collections.emptyList(), "manual-pkg");
+
+        NixStoreLogic.UpdateSummary us = NixStoreLogic.classifyUpdates(Arrays.asList(
+            new NixStoreLogic.UpdateCandidate(pkgZed, nixosSpec, nixosState,
+                new NixStoreLogic.PkgRow("zed-editor", "zed-editor", "0.185", false, ""), false, true),
+            new NixStoreLogic.UpdateCandidate(pkgKitty, nixosSpec, nixosState,
+                new NixStoreLogic.PkgRow("kitty", "kitty", "0.41", false, ""), false, true),
+            new NixStoreLogic.UpdateCandidate(pkgKitty, nixosSpec, nixosState,
+                new NixStoreLogic.PkgRow("kitty", "kitty", "0.41", false, ""), false, true), /* dup */
+            new NixStoreLogic.UpdateCandidate(pkgGit, nixosSpec, nixosState,
+                new NixStoreLogic.PkgRow("git", "git", "2.49", false, ""), true, true),
+            new NixStoreLogic.UpdateCandidate(pkgDowngrade, nixosSpec, nixosState,
+                new NixStoreLogic.PkgRow("firefox", "firefox", "139.0", false, ""), false, false),
+            new NixStoreLogic.UpdateCandidate(pkgExternal, nixosSpec, nixosState,
+                new NixStoreLogic.PkgRow("manual-pkg", "manual-pkg", "2.0", false, ""), false, true),
+            null
+        ));
+        check(us.forwardCount() == 2
+            && "kitty".equals(us.forwardUpgrades.get(0).pkg.attr)
+            && "zed-editor".equals(us.forwardUpgrades.get(1).pkg.attr),
+            "classifyUpdates sorts forwardUpgrades and deduplicates");
+        check(us.rebuildCount() == 1 && "git".equals(us.sameVersionRebuilds.get(0).pkg.attr),
+            "classifyUpdates isolates sameVersionRebuilds");
+        check(us.downgradeCount() == 1 && "firefox".equals(us.downgrades.get(0).pkg.attr),
+            "classifyUpdates separates downgrades and ignores unmanaged/null entries");
+        check(us.hasAnyForward(), "hasAnyForward true when forward or rebuilds exist");
+        NixStoreLogic.UpdateSummary onlyDown = NixStoreLogic.classifyUpdates(Collections.singletonList(
+            new NixStoreLogic.UpdateCandidate(pkgDowngrade, nixosSpec, nixosState,
+                new NixStoreLogic.PkgRow("firefox", "firefox", "139.0", false, ""), false, false)));
+        check(!onlyDown.hasAnyForward() && onlyDown.downgradeCount() == 1,
+            "hasAnyForward false when only downgrades exist");
+
+        check(NixStoreLogic.parseFetchDownloadBytes("0.46 MiB download, 1.52 MiB unpacked") == Math.round(0.46 * 1024 * 1024),
+            "parses MiB fetch summary");
+        check(NixStoreLogic.parseFetchDownloadBytes("512.00 KiB download, 1.00 MiB unpacked") == 512L * 1024L,
+            "parses KiB fetch summary");
+        check(NixStoreLogic.parseFetchDownloadBytes("1.50 GiB download, 4.00 GiB unpacked") == Math.round(1.5 * 1024 * 1024 * 1024),
+            "parses GiB fetch summary");
+        check(NixStoreLogic.parseFetchDownloadBytes("256 B download") == 256L, "parses B fetch summary");
+        check(NixStoreLogic.parseFetchDownloadBytes("") == -1L
+            && NixStoreLogic.parseFetchDownloadBytes("not a size") == -1L
+            && NixStoreLogic.parseFetchDownloadBytes(null) == -1L,
+            "rejects invalid fetch summaries");
+        check("0 B".equals(NixStoreLogic.formatBinaryBytes(0L))
+            && "512 B".equals(NixStoreLogic.formatBinaryBytes(512L))
+            && "2.5 KiB".equals(NixStoreLogic.formatBinaryBytes(2560L))
+            && "10.0 MiB".equals(NixStoreLogic.formatBinaryBytes(10L * 1024L * 1024L))
+            && "1.50 GiB".equals(NixStoreLogic.formatBinaryBytes(1610612736L)),
+            "formatBinaryBytes formats binary units cleanly");
 
         System.out.println("NixStoreLogicTest: ALL PASSED");
     }

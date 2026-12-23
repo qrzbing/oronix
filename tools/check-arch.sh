@@ -233,6 +233,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/core/MirrorLogic.java"
     "$JAVA_ROOT/distro/DesktopEntryLogic.java"
     "$JAVA_ROOT/store/NixStoreLogic.java"
+    "$JAVA_ROOT/store/StoreFeaturedLogic.java"
     "$JAVA_ROOT/template/BuiltinTemplates.java"
     "$JAVA_ROOT/template/TemplateLogic.java"
     "$JAVA_ROOT/gpu/TurnipLogic.java"

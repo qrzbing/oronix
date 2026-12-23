@@ -1,0 +1,491 @@
+{
+  "schemaVersion": 1,
+  "categories": [
+    {
+      "id": "recommended",
+      "name": {
+        "en": "Recommended",
+        "zh-CN": "推荐"
+      }
+    },
+    {
+      "id": "office",
+      "name": {
+        "en": "Browser & Office",
+        "zh-CN": "浏览与办公"
+      }
+    },
+    {
+      "id": "dev",
+      "name": {
+        "en": "Development",
+        "zh-CN": "开发"
+      }
+    },
+    {
+      "id": "creative",
+      "name": {
+        "en": "Creative & Media",
+        "zh-CN": "创作与媒体"
+      }
+    },
+    {
+      "id": "tools",
+      "name": {
+        "en": "Terminal & Tools",
+        "zh-CN": "终端与工具"
+      }
+    },
+    {
+      "id": "oronix",
+      "name": {
+        "en": "Oronix Curated",
+        "zh-CN": "Oronix 特色"
+      }
+    }
+  ],
+  "items": [
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "firefox",
+      "pname": "firefox",
+      "name": {
+        "en": "Firefox",
+        "zh-CN": "Firefox 浏览器"
+      },
+      "description": {
+        "en": "Fast, privacy-focused desktop web browser with native Wayland support.",
+        "zh-CN": "原生支持 Wayland 的桌面网页浏览器，兼顾速度与隐私保护。"
+      },
+      "categories": ["recommended", "office"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["browser", "web", "wayland"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "chromium",
+      "pname": "chromium",
+      "name": {
+        "en": "Chromium",
+        "zh-CN": "Chromium 浏览器"
+      },
+      "description": {
+        "en": "Open-source web browser powering Chrome with modern web app compatibility.",
+        "zh-CN": "开源网页浏览器，提供出色的现代 Web 应用兼容性。"
+      },
+      "categories": ["office"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["browser", "web", "chrome"]
+    },
+    {
+      "sourceId": "qrzbing-nur-packages",
+      "attr": "wpsoffice-365",
+      "pname": "wpsoffice-365",
+      "name": {
+        "en": "WPS Office 365",
+        "zh-CN": "WPS Office 365"
+      },
+      "description": {
+        "en": "Full-featured Writer, Spreadsheets, Presentation, and PDF office suite.",
+        "zh-CN": "完整的文档、表格、演示与 PDF 办公套件（内置 qrzbing/nur-packages）。"
+      },
+      "categories": ["recommended", "office", "oronix"],
+      "unfree": true,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["office", "wps", "word", "excel", "ppt", "pdf"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "libreoffice-qt6-fresh",
+      "pname": "libreoffice",
+      "name": {
+        "en": "LibreOffice",
+        "zh-CN": "LibreOffice 办公套件"
+      },
+      "description": {
+        "en": "Open-source office suite for Writer, Calc, Impress, and Draw documents.",
+        "zh-CN": "开源桌面办公套件，支持文档、电子表格、幻灯片与绘图。"
+      },
+      "categories": ["office"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["office", "docs", "spreadsheet", "writer"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "kdePackages.dolphin",
+      "pname": "dolphin",
+      "name": {
+        "en": "Dolphin File Manager",
+        "zh-CN": "Dolphin 文件管理器"
+      },
+      "description": {
+        "en": "Feature-rich KDE file manager with tabs, split view, and embedded terminal.",
+        "zh-CN": "KDE 桌面文件管理器，支持多标签页、分栏视图与内置终端。"
+      },
+      "categories": ["recommended", "tools"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["files", "kde", "manager", "explorer"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "kitty",
+      "pname": "kitty",
+      "name": {
+        "en": "Kitty Terminal",
+        "zh-CN": "Kitty 终端"
+      },
+      "description": {
+        "en": "Fast, GPU-accelerated terminal emulator with ligatures, tabs, and splits.",
+        "zh-CN": "高性能 GPU 加速终端模拟器，支持连字、多标签与分屏。"
+      },
+      "categories": ["recommended", "tools", "dev"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["gpu", "terminal", "shell"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "foot",
+      "pname": "foot",
+      "name": {
+        "en": "Foot Terminal",
+        "zh-CN": "Foot 轻量终端"
+      },
+      "description": {
+        "en": "Ultra-lightweight, fast native Wayland terminal emulator with low memory use.",
+        "zh-CN": "极致轻量的原生 Wayland 终端模拟器，启动迅速且内存占用低。"
+      },
+      "categories": ["recommended", "tools"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["wayland", "terminal", "lightweight"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "vscodium",
+      "pname": "vscodium",
+      "name": {
+        "en": "VSCodium",
+        "zh-CN": "VSCodium 代码编辑器"
+      },
+      "description": {
+        "en": "Community-driven, freely licensed binary build of VS Code without telemetry.",
+        "zh-CN": "社区构建的开源版 VS Code，无遥测追踪，支持丰富插件生态。"
+      },
+      "categories": ["recommended", "dev"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["ide", "code", "editor", "vscode"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "vscode",
+      "pname": "vscode",
+      "name": {
+        "en": "Visual Studio Code",
+        "zh-CN": "Visual Studio Code"
+      },
+      "description": {
+        "en": "Official Microsoft VS Code editor with Marketplace extensions and remote dev.",
+        "zh-CN": "微软官方 VS Code 代码编辑器，支持官方插件市场与远程开发。"
+      },
+      "categories": ["dev"],
+      "unfree": true,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["ide", "code", "editor", "microsoft"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "zed-editor",
+      "pname": "zed-editor",
+      "name": {
+        "en": "Zed Editor",
+        "zh-CN": "Zed 编辑器"
+      },
+      "description": {
+        "en": "High-performance GPU-rendered code editor written in Rust.",
+        "zh-CN": "Rust 编写的高性能 GPU 渲染代码编辑器，响应迅捷。"
+      },
+      "categories": ["recommended", "dev"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["ide", "code", "editor", "rust", "gpu"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "neovim",
+      "pname": "neovim",
+      "name": {
+        "en": "Neovim",
+        "zh-CN": "Neovim"
+      },
+      "description": {
+        "en": "Hyperextensible Vim-based terminal text editor with Lua and LSP support.",
+        "zh-CN": "高度可扩展的终端文本编辑器，原生支持 Lua 配置与 LSP。"
+      },
+      "categories": ["dev", "tools"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["vim", "editor", "terminal", "cli"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "git",
+      "pname": "git",
+      "name": {
+        "en": "Git",
+        "zh-CN": "Git 版本控制"
+      },
+      "description": {
+        "en": "Distributed version control system for tracking source code changes.",
+        "zh-CN": "分布式版本控制系统，开发协作与代码管理必备工具。"
+      },
+      "categories": ["dev", "tools"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["vcs", "cli", "dev"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "python3",
+      "pname": "python3",
+      "name": {
+        "en": "Python 3",
+        "zh-CN": "Python 3"
+      },
+      "description": {
+        "en": "Versatile high-level programming language and standard runtime.",
+        "zh-CN": "通用高级编程语言与标准解释器运行环境。"
+      },
+      "categories": ["dev"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["python", "scripting", "runtime"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "nodejs",
+      "pname": "nodejs",
+      "name": {
+        "en": "Node.js",
+        "zh-CN": "Node.js"
+      },
+      "description": {
+        "en": "JavaScript runtime built on V8 with npm for web and CLI development.",
+        "zh-CN": "基于 V8 的 JavaScript 运行时，附带 npm 包管理器。"
+      },
+      "categories": ["dev"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["js", "javascript", "npm", "runtime"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "blender",
+      "pname": "blender",
+      "name": {
+        "en": "Blender",
+        "zh-CN": "Blender 3D 创作"
+      },
+      "description": {
+        "en": "Open-source 3D creation suite for modeling, sculpting, animation, and rendering.",
+        "zh-CN": "开源 3D 创作套件，涵盖建模、雕刻、动画与渲染。"
+      },
+      "categories": ["recommended", "creative"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["3d", "modeling", "gpu", "render"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "krita",
+      "pname": "krita",
+      "name": {
+        "en": "Krita",
+        "zh-CN": "Krita 数字绘画"
+      },
+      "description": {
+        "en": "Professional open-source digital painting application with stylus pressure support.",
+        "zh-CN": "专业开源数字绘画与插画软件，完整支持手写笔压感与倾斜。"
+      },
+      "categories": ["recommended", "creative"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["drawing", "painting", "stylus", "art"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "inkscape",
+      "pname": "inkscape",
+      "name": {
+        "en": "Inkscape",
+        "zh-CN": "Inkscape 矢量绘图"
+      },
+      "description": {
+        "en": "Professional SVG vector graphics editor for illustrations, icons, and diagrams.",
+        "zh-CN": "专业 SVG 矢量图形编辑器，适合图标、插画与排版设计。"
+      },
+      "categories": ["creative"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["vector", "svg", "design"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "gimp",
+      "pname": "gimp",
+      "name": {
+        "en": "GIMP",
+        "zh-CN": "GIMP 图像编辑"
+      },
+      "description": {
+        "en": "GNU Image Manipulation Program for photo retouching and raster graphics.",
+        "zh-CN": "功能强大的开源位图图像处理与修图软件。"
+      },
+      "categories": ["creative"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["photo", "image", "raster", "editor"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "mpv",
+      "pname": "mpv",
+      "name": {
+        "en": "mpv Media Player",
+        "zh-CN": "mpv 视频播放器"
+      },
+      "description": {
+        "en": "Lightweight, high-quality command-line and GUI video player with Wayland support.",
+        "zh-CN": "轻量高画质视频播放器，原生支持 Wayland 与硬件解码。"
+      },
+      "categories": ["recommended", "creative"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["video", "media", "player"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "fastfetch",
+      "pname": "fastfetch",
+      "name": {
+        "en": "Fastfetch",
+        "zh-CN": "Fastfetch 系统信息"
+      },
+      "description": {
+        "en": "Blazingly fast neofetch-like system information tool written in C.",
+        "zh-CN": "C 语言编写的极速终端系统信息展示工具。"
+      },
+      "categories": ["tools"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["cli", "sysinfo", "neofetch"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "btop",
+      "pname": "btop",
+      "name": {
+        "en": "btop++",
+        "zh-CN": "btop++ 资源监视器"
+      },
+      "description": {
+        "en": "Modern terminal resource monitor for CPU, memory, disk, network, and processes.",
+        "zh-CN": "现代终端系统资源监视器，实时查看 CPU、内存、磁盘与进程。"
+      },
+      "categories": ["tools"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["monitor", "htop", "cpu", "cli"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "tmux",
+      "pname": "tmux",
+      "name": {
+        "en": "tmux",
+        "zh-CN": "tmux 终端复用器"
+      },
+      "description": {
+        "en": "Terminal multiplexer for persistent sessions, panes, and split windows.",
+        "zh-CN": "终端复用器，支持持久会话、分屏与后台任务管理。"
+      },
+      "categories": ["tools", "dev"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["terminal", "multiplexer", "cli"]
+    },
+    {
+      "sourceId": "nixos-unstable",
+      "attr": "ripgrep",
+      "pname": "ripgrep",
+      "name": {
+        "en": "ripgrep (rg)",
+        "zh-CN": "ripgrep (rg) 极速搜索"
+      },
+      "description": {
+        "en": "Ultra-fast recursive line search tool respecting .gitignore rules.",
+        "zh-CN": "极速递归文本搜索命令行工具，自动遵循 .gitignore 规则。"
+      },
+      "categories": ["tools", "dev"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["grep", "search", "cli", "rust"]
+    },
+    {
+      "sourceId": "oronix-packages",
+      "attr": "preset-kde",
+      "pname": "oronix-preset-kde",
+      "name": {
+        "en": "KDE File Manager Suite",
+        "zh-CN": "KDE 文件管理套件"
+      },
+      "description": {
+        "en": "Curated Oronix bundle with Dolphin, MIME associations, KIO thumbnails, and Breeze icons.",
+        "zh-CN": "Oronix 精选套件：包含 Dolphin、MIME 关联、缩略图插件与 Breeze 图标。"
+      },
+      "categories": ["oronix", "tools"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["oronix", "preset", "kde", "dolphin"]
+    },
+    {
+      "sourceId": "oronix-packages",
+      "attr": "preset-vulkan-ai",
+      "pname": "oronix-preset-vulkan-ai",
+      "name": {
+        "en": "Local Vulkan AI (llama.cpp)",
+        "zh-CN": "本地 Vulkan AI (llama.cpp)"
+      },
+      "description": {
+        "en": "Runs local LLMs with llama.cpp Vulkan GPU acceleration and built-in WebUI launcher.",
+        "zh-CN": "内置 llama.cpp Vulkan GPU 加速推理与 WebUI 启动器，本地运行大模型。"
+      },
+      "categories": ["recommended", "oronix", "dev"],
+      "unfree": false,
+      "systems": ["aarch64-linux", "x86_64-linux"],
+      "tags": ["ai", "llm", "vulkan", "llama", "oronix"]
+    },
+    {
+      "sourceId": "oronix-packages",
+      "attr": "box64-wine",
+      "pname": "oronix-box64-wine",
+      "name": {
+        "en": "Box64 + Wine + DXVK (ARM64)",
+        "zh-CN": "Box64 + Wine + DXVK (ARM64)"
+      },
+      "description": {
+        "en": "Experimental ARM64 Windows app runner bundling Box64, x86_64 Wine WoW64, and DXVK.",
+        "zh-CN": "实验性 ARM64 Windows 应用兼容层，集成 Box64、Wine WoW64 与 DXVK。"
+      },
+      "categories": ["oronix"],
+      "unfree": false,
+      "systems": ["aarch64-linux"],
+      "tags": ["wine", "box64", "windows", "dxvk", "exe", "oronix"]
+    }
+  ]
+}
