@@ -21,8 +21,9 @@ import java.util.regex.Pattern;
  * Usage:
  *   java tools/I18nCompiler.java <inDir> <genJavaDir> <outAssetsDir>
  *
- * Reads <inDir>/*.json (with en.json as canonical reference), validates keys
- * and printf-style format specifiers, and generates:
+ * Reads <inDir>/<tag>/_meta.json and <inDir>/<tag>/<module>.json (with en/ as
+ * canonical reference; legacy single-file <inDir>/<tag>.json is not supported),
+ * validates keys and printf-style format specifiers, and generates:
  *   - <genJavaDir>/today/honkai/oronix/S.java       (compile-time int IDs)
  *   - <outAssetsDir>/i18n/index.tsv                 (ordered language catalog)
  *   - <outAssetsDir>/i18n/<tag>.txt                 (line-indexed UTF-8 strings)
@@ -31,16 +32,18 @@ public final class I18nCompiler {
     private static final String MISSING_MARKER = "\u0001";
     private static final Pattern KEY_PATTERN = Pattern.compile("^[a-z][a-z0-9_.-]{0,127}$");
     private static final Pattern TAG_PATTERN = Pattern.compile("^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$");
+    private static final Pattern MODULE_FILE_PATTERN = Pattern.compile("^[a-z][a-z0-9_-]{0,63}\\.json$");
     private static final Pattern FMT_SPEC = Pattern.compile(
         "%(?:([0-9]+)\\$)?([-+# 0,(<]*)([0-9]*)(?:\\.([0-9]+))?([tT]?[a-zA-Z%])");
 
-    private static final class LangFile {
+    private static final class LangDir {
         String tag;
         String nativeName;
         String englishName;
         int order = 100;
         boolean requireComplete;
         final Map<String, String> entries = new LinkedHashMap<>();
+        final Map<String, String> keySources = new LinkedHashMap<>();
     }
 
     public static void main(String[] args) throws Exception {
@@ -52,24 +55,33 @@ public final class I18nCompiler {
         Path genJavaDir = Paths.get(args[1]);
         Path outAssetsDir = Paths.get(args[2]);
 
-        List<Path> jsonFiles = new ArrayList<>();
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(inDir, "*.json")) {
-            for (Path p : ds) jsonFiles.add(p);
+        List<Path> langDirs = new ArrayList<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(inDir)) {
+            for (Path p : ds) {
+                String name = p.getFileName().toString();
+                if (name.startsWith(".")) continue;
+                if (Files.isDirectory(p)) {
+                    langDirs.add(p);
+                } else if (name.endsWith(".json")) {
+                    fail("Legacy single-file translation '" + name
+                        + "' is not supported; migrate to <tag>/_meta.json and <tag>/<module>.json");
+                }
+            }
         }
-        Collections.sort(jsonFiles);
-        if (jsonFiles.isEmpty()) {
-            fail("No *.json files found in " + inDir);
+        Collections.sort(langDirs);
+        if (langDirs.isEmpty()) {
+            fail("No language directories (<tag>/) found in " + inDir);
         }
 
-        List<LangFile> langs = new ArrayList<>();
-        LangFile baseEn = null;
-        for (Path p : jsonFiles) {
-            LangFile lf = parseLangFile(p);
-            langs.add(lf);
-            if ("en".equals(lf.tag)) baseEn = lf;
+        List<LangDir> langs = new ArrayList<>();
+        LangDir baseEn = null;
+        for (Path p : langDirs) {
+            LangDir ld = parseLangDir(p);
+            langs.add(ld);
+            if ("en".equals(ld.tag)) baseEn = ld;
         }
         if (baseEn == null) {
-            fail("Missing canonical base file: " + inDir.resolve("en.json"));
+            fail("Missing canonical base directory: " + inDir.resolve("en"));
         }
 
         // Canonical sorted key order -> stable int IDs
@@ -79,7 +91,7 @@ public final class I18nCompiler {
         Map<String, String> keyToJavaIdent = new LinkedHashMap<>();
         for (String key : keys) {
             if (!KEY_PATTERN.matcher(key).matches()) {
-                fail("Invalid i18n key in en.json: '" + key + "'");
+                fail("Invalid i18n key in " + baseEn.keySources.get(key) + ": '" + key + "'");
             }
             String ident = toJavaIdent(key);
             String prev = javaIdentToKey.put(ident, key);
@@ -89,40 +101,42 @@ public final class I18nCompiler {
             keyToJavaIdent.put(key, ident);
         }
 
-        // Validate every translation file against en.json
+        // Validate every translation directory against en/
         List<String> errors = new ArrayList<>();
         Map<String, Map<Integer, String>> enSpecs = new LinkedHashMap<>();
         for (String key : keys) {
-            enSpecs.put(key, extractFormatSpecs(baseEn.entries.get(key), "en.json", key, errors));
+            enSpecs.put(key, extractFormatSpecs(
+                baseEn.entries.get(key), baseEn.keySources.get(key), key, errors));
         }
 
-        for (LangFile lf : langs) {
-            if (lf == baseEn) continue;
-            String fname = lf.tag + ".json";
-            for (String k : lf.entries.keySet()) {
+        for (LangDir ld : langs) {
+            if (ld == baseEn) continue;
+            for (String k : ld.entries.keySet()) {
                 if (!baseEn.entries.containsKey(k)) {
-                    errors.add(fname + ": unknown key not in en.json: '" + k + "'");
+                    errors.add(ld.keySources.get(k) + ": unknown key not in en/: '" + k + "'");
                 }
             }
             int missing = 0;
             for (String k : keys) {
-                String val = lf.entries.get(k);
+                String val = ld.entries.get(k);
                 if (val == null) {
                     missing++;
-                    if (lf.requireComplete) {
-                        errors.add(fname + ": missing required key '" + k + "'");
+                    if (ld.requireComplete) {
+                        errors.add(ld.tag + "/: missing required key '" + k
+                            + "' (defined in " + baseEn.keySources.get(k) + ")");
                     }
                     continue;
                 }
-                Map<Integer, String> trSpecs = extractFormatSpecs(val, fname, k, errors);
+                String src = ld.keySources.get(k);
+                Map<Integer, String> trSpecs = extractFormatSpecs(val, src, k, errors);
                 Map<Integer, String> refSpecs = enSpecs.get(k);
                 if (!refSpecs.equals(trSpecs)) {
-                    errors.add(fname + ": format specifiers mismatch for key '" + k
-                        + "' (en=" + refSpecs + ", " + lf.tag + "=" + trSpecs + ")");
+                    errors.add(src + ": format specifiers mismatch for key '" + k
+                        + "' (en=" + refSpecs + ", " + ld.tag + "=" + trSpecs + ")");
                 }
             }
-            if (missing > 0 && !lf.requireComplete) {
-                System.out.println("i18n: " + fname + " has " + missing + " untranslated key(s) (will fall back to en)");
+            if (missing > 0 && !ld.requireComplete) {
+                System.out.println("i18n: " + ld.tag + "/ has " + missing + " untranslated key(s) (will fall back to en)");
             }
         }
 
@@ -132,7 +146,7 @@ public final class I18nCompiler {
         }
 
         // Sort languages for index.tsv
-        langs.sort(Comparator.comparingInt((LangFile l) -> l.order).thenComparing(l -> l.tag));
+        langs.sort(Comparator.comparingInt((LangDir l) -> l.order).thenComparing(l -> l.tag));
 
         // 1. Emit S.java
         Path sJavaDir = genJavaDir.resolve("today/honkai/oronix");
@@ -160,32 +174,32 @@ public final class I18nCompiler {
                 String stem = p.getFileName().toString();
                 stem = stem.substring(0, stem.length() - 4);
                 boolean keep = false;
-                for (LangFile lf : langs) {
-                    if (lf.tag.equals(stem)) { keep = true; break; }
+                for (LangDir ld : langs) {
+                    if (ld.tag.equals(stem)) { keep = true; break; }
                 }
                 if (!keep) Files.deleteIfExists(p);
             }
         }
 
         StringBuilder idx = new StringBuilder();
-        for (LangFile lf : langs) {
-            idx.append(lf.tag).append('\t')
-               .append(sanitizeTsv(lf.nativeName)).append('\t')
-               .append(sanitizeTsv(lf.englishName)).append('\n');
+        for (LangDir ld : langs) {
+            idx.append(ld.tag).append('\t')
+               .append(sanitizeTsv(ld.nativeName)).append('\t')
+               .append(sanitizeTsv(ld.englishName)).append('\n');
         }
         writeIfChanged(i18nOut.resolve("index.tsv"), idx.toString());
 
-        for (LangFile lf : langs) {
+        for (LangDir ld : langs) {
             StringBuilder table = new StringBuilder(keys.size() * 40);
             for (String k : keys) {
-                String v = lf.entries.get(k);
+                String v = ld.entries.get(k);
                 if (v == null) {
                     table.append(MISSING_MARKER).append('\n');
                 } else {
                     table.append(escapeLine(v)).append('\n');
                 }
             }
-            writeIfChanged(i18nOut.resolve(lf.tag + ".txt"), table.toString());
+            writeIfChanged(i18nOut.resolve(ld.tag + ".txt"), table.toString());
         }
 
         System.out.println("i18n: compiled " + keys.size() + " keys across "
@@ -268,51 +282,86 @@ public final class I18nCompiler {
         }
     }
 
-    private static LangFile parseLangFile(Path path) throws IOException {
-        String fn = path.getFileName().toString();
-        String stem = fn.substring(0, fn.length() - 5);
-        if (!TAG_PATTERN.matcher(stem).matches()) {
-            fail("Invalid language filename (expected BCP-47 tag like en.json or zh-CN.json): " + fn);
+    private static LangDir parseLangDir(Path dir) throws IOException {
+        String tag = dir.getFileName().toString();
+        if (!TAG_PATTERN.matcher(tag).matches()) {
+            fail("Invalid language directory name (expected BCP-47 tag like en/ or zh-CN/): " + tag);
         }
+
+        Path metaPath = dir.resolve("_meta.json");
+        if (!Files.isRegularFile(metaPath)) {
+            fail(tag + "/: missing required _meta.json");
+        }
+        String metaLabel = tag + "/_meta.json";
+        Map<String, Object> meta = parseJsonObjectFile(metaPath, metaLabel);
+
+        LangDir ld = new LangDir();
+        ld.tag = tag;
+        String metaTag = reqStr(metaLabel, meta, "tag");
+        if (!tag.equals(metaTag)) {
+            fail(metaLabel + ": tag ('" + metaTag + "') must match directory name ('" + tag + "')");
+        }
+        ld.nativeName = reqStr(metaLabel, meta, "nativeName");
+        ld.englishName = reqStr(metaLabel, meta, "englishName");
+        Object ord = meta.get("order");
+        if (ord instanceof Number) ld.order = ((Number) ord).intValue();
+        Object comp = meta.get("complete");
+        if (comp instanceof Boolean) ld.requireComplete = (Boolean) comp;
+
+        List<Path> moduleFiles = new ArrayList<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+            for (Path p : ds) {
+                String fn = p.getFileName().toString();
+                if (fn.startsWith(".")) continue;
+                if (Files.isDirectory(p)) {
+                    fail(tag + "/" + fn + ": nested subdirectories are not allowed inside a language directory");
+                }
+                if ("_meta.json".equals(fn)) continue;
+                if (!fn.endsWith(".json")) {
+                    fail(tag + "/" + fn + ": unexpected non-JSON file inside language directory");
+                }
+                if (!MODULE_FILE_PATTERN.matcher(fn).matches()) {
+                    fail(tag + "/" + fn + ": invalid module filename (expected lowercase [a-z][a-z0-9_-]*.json)");
+                }
+                moduleFiles.add(p);
+            }
+        }
+        Collections.sort(moduleFiles);
+        if (moduleFiles.isEmpty()) {
+            fail(tag + "/: no module *.json files found");
+        }
+
+        for (Path modPath : moduleFiles) {
+            String label = tag + "/" + modPath.getFileName().toString();
+            Map<String, Object> root = parseJsonObjectFile(modPath, label);
+            for (Map.Entry<String, Object> e : root.entrySet()) {
+                String k = e.getKey();
+                if ("_meta".equals(k)) {
+                    fail(label + ": _meta belongs in _meta.json, not in module files");
+                }
+                if (!(e.getValue() instanceof String)) {
+                    fail(label + ": key '" + k + "' must map to a string value");
+                }
+                String prevSrc = ld.keySources.put(k, label);
+                if (prevSrc != null) {
+                    fail(label + ": duplicate key '" + k + "' (already defined in " + prevSrc + ")");
+                }
+                ld.entries.put(k, (String) e.getValue());
+            }
+        }
+        return ld;
+    }
+
+    private static Map<String, Object> parseJsonObjectFile(Path path, String label) throws IOException {
         String raw = Files.readString(path, StandardCharsets.UTF_8);
         if (raw.startsWith("\uFEFF")) raw = raw.substring(1);
-        JsonParser parser = new JsonParser(fn, raw);
-        Map<String, Object> root = parser.parseRootObject();
-
-        LangFile lf = new LangFile();
-        lf.tag = stem;
-        Object metaObj = root.get("_meta");
-        if (!(metaObj instanceof Map)) {
-            fail(fn + ": missing required _meta object");
-        }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> meta = (Map<String, Object>) metaObj;
-        String metaTag = reqStr(fn, meta, "tag");
-        if (!stem.equals(metaTag)) {
-            fail(fn + ": _meta.tag ('" + metaTag + "') must match filename stem ('" + stem + "')");
-        }
-        lf.nativeName = reqStr(fn, meta, "nativeName");
-        lf.englishName = reqStr(fn, meta, "englishName");
-        Object ord = meta.get("order");
-        if (ord instanceof Number) lf.order = ((Number) ord).intValue();
-        Object comp = meta.get("complete");
-        if (comp instanceof Boolean) lf.requireComplete = (Boolean) comp;
-
-        for (Map.Entry<String, Object> e : root.entrySet()) {
-            String k = e.getKey();
-            if ("_meta".equals(k)) continue;
-            if (!(e.getValue() instanceof String)) {
-                fail(fn + ": key '" + k + "' must map to a string value");
-            }
-            lf.entries.put(k, (String) e.getValue());
-        }
-        return lf;
+        return new JsonParser(label, raw).parseRootObject();
     }
 
     private static String reqStr(String fn, Map<String, Object> m, String key) {
         Object v = m.get(key);
         if (!(v instanceof String) || ((String) v).trim().isEmpty()) {
-            fail(fn + ": _meta." + key + " must be a non-empty string");
+            fail(fn + ": '" + key + "' must be a non-empty string");
         }
         return ((String) v).trim();
     }

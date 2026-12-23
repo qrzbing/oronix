@@ -20,7 +20,7 @@ It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a 
   - All instances share a single `/nix` store while keeping isolated profiles (`/nix/var/nix/profiles/oronix/<id>/profile`) and GC roots (`/nix/var/nix/gcroots/oronix/<id>/`).
 - **Internationalization (i18n)**
   - Ships with English and Simplified Chinese and supports in-app manual language switching (**Settings → App Language**, plus Follow System).
-  - Translations live as JSON files in [app/i18n/](app/i18n/) and compile at build time into DEFLATE-compressed, line-indexed asset tables (~20 KB per language, zero `classes.dex` / `resources.arsc` growth). See [app/i18n/README.md](app/i18n/README.md) to contribute a new language via a single-file PR.
+  - Translations live as modular per-domain JSON files in [app/i18n/](app/i18n/) (`<lang>/{_meta,<module>}.json`) and compile at build time into DEFLATE-compressed, line-indexed asset tables (~20 KB per language, zero `classes.dex` / `resources.arsc` growth). See [app/i18n/README.md](app/i18n/README.md) to contribute a new language.
 - **Nix package store & app launcher**
   - Graphical package browser supporting `nixos-unstable` (pinned to a single rev, updated manually) and custom Flake/NUR sources, with mirror presets (NJU, CERNET, TUNA, BFSU, USTC, Official, or custom) and extra substituters (Attic / Cachix).
   - Performs `nix build --dry-run` cache checks and installs with `--max-jobs 0` (zero local compilation) by default, with explicit opt-in for unfree packages or local builds, plus per-source and per-package version rollback.
@@ -69,7 +69,7 @@ LinuxService (foregroundServiceType="specialUse")
 | [lkernel/](lkernel/) | Self-contained, zero-Android freestanding `static-pie` Linux runtime ([README](lkernel/README.md)): Unity Build driver `lkernel.c`, headers `include/lk_*.h` (including `lk_vinput_proto.h`), modular subsystems `src/lk_*.c`, shared `lkernel.mk`, and standalone `Makefile` |
 | [app/jni/](app/jni/) | Android native bridges organized into 5 subsystems: [wayland/](app/jni/wayland/) (modular Wayland compositor `wlbridge.c`, `wl_*.c`), [gpu/](app/jni/gpu/) (Turnip/ASurfaceControl presenter `wlgpu_*.c`, `zinkkopper.c` preload shim, `hwstub.c`), [audio/](app/jni/audio/) (PulseAudio → AAudio bridge `pabridge.c`, `pa_*.c`), [pty/](app/jni/pty/) (`ptybridge.c`), and [gamepad/](app/jni/gamepad/) (`gp_proto.h`, `gpbridge.c`) |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android app layer (pure Java 11, no AndroidX/Compose): instance management, Nix store & sources, mirrors & Turnip manager, modular Wayland/X11/Portal/Audio/Terminal services |
-| [app/i18n/](app/i18n/) | Human-readable JSON translations (`en.json`, `zh-CN.json`, and contributor guide [app/i18n/README.md](app/i18n/README.md)) |
+| [app/i18n/](app/i18n/) | Modular per-language JSON translations (`en/`, `zh-CN/`, each split into `_meta.json` + 10 domain files, and contributor guide [app/i18n/README.md](app/i18n/README.md)) |
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | Zero-dependency JDK 11 compiler validating translations and emitting `S.java` + compressed `assets/i18n/` tables |
 | [app/assets/nix/](app/assets/nix/) | Per-instance Nix graphics base template (`flake.nix` and locked `flake.lock` for `aarch64-linux` / `x86_64-linux`) |
 | [app/assets/term/](app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
@@ -238,7 +238,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 
 ## Translations
 
-Community translations are welcome! Adding a new language only requires adding one JSON file under [app/i18n/](app/i18n/) (no Java or Android Manifest changes needed) and verifying with `make i18n`. See [app/i18n/README.md](app/i18n/README.md) for instructions.
+Community translations are welcome! Adding a new language only requires copying `app/i18n/en/` to `app/i18n/<bcp47-tag>/` (no Java or Android Manifest changes needed) and verifying with `make i18n`. See [app/i18n/README.md](app/i18n/README.md) for instructions.
 
 ---
 

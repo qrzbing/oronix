@@ -80,7 +80,7 @@ HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d)
 
 all: lkernel
 
-i18n: tools/I18nCompiler.java $(wildcard app/i18n/*.json)
+i18n: tools/I18nCompiler.java $(wildcard app/i18n/*/*.json)
 	@mkdir -p build/gen build/i18n-assets
 	"$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets
 

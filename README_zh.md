@@ -20,7 +20,7 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
   - 多个实例共享同一套 `/nix` 存储，同时按实例隔离 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与直接 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。
 - **多语言支持（i18n）**
   - 内置英文与简体中文，支持在 **设置 → 应用语言** 手动切换或跟随系统。
-  - 翻译源以 JSON 保存在 [app/i18n/](app/i18n/)，构建期编译为 DEFLATE 压缩行索引资产（每语种仅约 20 KB，不增加 `classes.dex` 与 `resources.arsc` 体积）；欢迎通过单文件 PR 贡献新语言，详见 [app/i18n/README.md](app/i18n/README.md)。
+  - 翻译源按 `<语种>/{_meta,<模块>}.json` 模块化保存在 [app/i18n/](app/i18n/)，构建期编译为 DEFLATE 压缩行索引资产（每语种仅约 20 KB，不增加 `classes.dex` 与 `resources.arsc` 体积）；欢迎通过 PR 贡献新语言，详见 [app/i18n/README.md](app/i18n/README.md)。
 - **图形化 Nix 软件商店与应用启动器**
   - 内置软件商店支持 `nixos-unstable`（单 `rev` 锁定，按需手动更新）与自定义 Flake/NUR 源，内置常见镜像源预设（NJU / CERNET / TUNA / BFSU / USTC / 官方上游及自定义）与额外二进制缓存（Attic / Cachix）。
   - 安装前执行 `nix build --dry-run` 缓存检查，默认以 `--max-jobs 0` 零编译装卸，支持显式放行 `unfree` 与本地构建确认，以及软件源与单包历史版本回滚。
@@ -69,7 +69,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [lkernel/](lkernel/) | 零 Android/JDK 依赖的独立 freestanding `static-pie` 运行时（[README](lkernel/README.md)）：单翻译单元入口 `lkernel.c`、头文件 `include/lk_*.h`（含 `lk_vinput_proto.h`）、模块化子系统 `src/lk_*.c`、共享 `lkernel.mk` 与独立 `Makefile` |
 | [app/jni/](app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[wayland/](app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[gpu/](app/jni/gpu/)（Turnip/ASurfaceControl 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片与 `hwstub.c`）、[audio/](app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[pty/](app/jni/pty/)（`ptybridge.c`）与 [gamepad/](app/jni/gamepad/)（`gp_proto.h`、`gpbridge.c`） |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层（纯 Java 11，无 AndroidX/Compose）：实例管理、Nix 商店与源管理、镜像与 Turnip 管理、模块化 Wayland/X11/Portal/音频/终端服务 |
-| [app/i18n/](app/i18n/) | 人类可读的 JSON 翻译文件（`en.json`、`zh-CN.json` 及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
+| [app/i18n/](app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 10 个模块文件，及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
@@ -238,7 +238,7 @@ make clean
 
 ## 翻译贡献
 
-欢迎社区贡献更多语言翻译！新增语言只需在 [app/i18n/](app/i18n/) 下提交单个 JSON 文件（无需修改任何 Java 代码或 Manifest），运行 `make i18n` 校验通过即可。详见 [app/i18n/README.md](app/i18n/README.md)。
+欢迎社区贡献更多语言翻译！新增语言只需复制 `app/i18n/en/` 为 `app/i18n/<bcp47-tag>/`（无需修改任何 Java 代码或 Manifest），运行 `make i18n` 校验通过即可。详见 [app/i18n/README.md](app/i18n/README.md)。
 
 ---
 
