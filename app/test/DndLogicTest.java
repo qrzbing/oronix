@@ -35,6 +35,7 @@ public final class DndLogicTest {
         testEndToEndXdndRejectAndTimeout();
         testEndToEndXdndIncrLargeFile();
         testStreamingIncrUnitAndCleanup();
+        testTopLevelXdndClientSessionAndWireCodecReuse();
         System.out.println("DndLogicTest: all tests passed");
     }
 
@@ -1192,5 +1193,58 @@ public final class DndLogicTest {
         abortTr.closeQuietly();
         check(abortTr.isClosed() && abortCloses[0] == 1, "closeQuietly idempotent");
         check(abortTr.readNextChunk(1024) == null, "readNextChunk returns null after close");
+    }
+
+    private static void testTopLevelXdndClientSessionAndWireCodecReuse() throws Exception {
+        /* 1. Verify DndLogic wire primitives delegate identically to X11WireCodec */
+        byte[] buf = new byte[12];
+        DndLogic.putU16(buf, 0, 0xCAFE);
+        DndLogic.putU32(buf, 4, 0xDEADBEEF);
+        check(DndLogic.u16(buf, 0) == X11WireCodec.getU16(buf, 0) && DndLogic.u16(buf, 0) == 0xCAFE,
+            "u16 parity with X11WireCodec");
+        check(DndLogic.i16(buf, 0) == X11WireCodec.getI16(buf, 0) && DndLogic.i16(buf, 0) == (short) 0xCAFE,
+            "i16 parity with X11WireCodec");
+        check(DndLogic.u32(buf, 4) == X11WireCodec.getU32(buf, 4) && DndLogic.u32(buf, 4) == 0xDEADBEEF,
+            "u32 parity with X11WireCodec");
+        for (int n = 0; n <= 16; n++) {
+            check(DndLogic.align4(n) == X11WireCodec.align4(n), "align4 parity for " + n);
+        }
+        byte[] setup = X11WireCodec.setupRequestLe();
+        check(setup.length == 12 && setup[0] == 'l' && X11WireCodec.getU16(setup, 2) == 11,
+            "X11WireCodec.setupRequestLe header");
+
+        /* 2. Exercise top-level XdndClientSession directly end-to-end */
+        try (MockX11Server srv = new MockX11Server()) {
+            srv.addWindow(0x700, srv.rootWin, 20, 30, 1024, 768);
+            srv.setPropString(0x700, "_NET_WM_NAME", "Direct Session App");
+            srv.setPropWmClass(0x700, "direct", "Direct");
+            srv.setPropUint32(0x700, "XdndAware", 5);
+            srv.targetRequestorWin = 0x700;
+            srv.behavior = MockBehavior.ACCEPT_WITH_EARLY_REQ;
+            srv.start();
+
+            List<DndLogic.PayloadEntry> entries = Collections.singletonList(
+                DndLogic.PayloadEntry.ofUtf8("text/uri-list", "file:///home/user/direct.txt\r\n"));
+            boolean ok;
+            try (Socket sock = new Socket(InetAddress.getLoopbackAddress(), srv.server.getLocalPort())) {
+                XdndClientSession s = new XdndClientSession(
+                    sock.getInputStream(), sock.getOutputStream(), sock::setSoTimeout);
+                ok = s.performDrop("Direct Session App", "direct", 512f, 384f, 1024, 768, entries);
+            }
+            if (srv.thread != null) srv.thread.join(1000);
+            check(srv.serverError == null, "top-level XdndClientSession server error: " + srv.serverError);
+            check(ok, "top-level XdndClientSession drop succeeded");
+            check("file:///home/user/direct.txt\r\n".equals(
+                new String(srv.lastUriListReceived, StandardCharsets.UTF_8)),
+                "top-level XdndClientSession transferred uri-list");
+        }
+
+        /* 3. Verify DndLogic.XdndClientSession.IncrTransfer and top-level XdndClientSession.IncrTransfer share type */
+        byte[] sample = "hello-incr".getBytes(StandardCharsets.UTF_8);
+        XdndClientSession.IncrTransfer tr = new XdndClientSession.IncrTransfer(
+            0x1, 0x2, 0x3, sample, null, sample.length);
+        byte[] chunk = tr.readNextChunk(64);
+        check(Arrays.equals(sample, chunk), "top-level IncrTransfer memory chunk");
+        check(tr.readNextChunk(64) == null, "top-level IncrTransfer EOF");
     }
 }

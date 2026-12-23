@@ -214,7 +214,7 @@ test-java:
 			app/java/today/honkai/oronix/ImePolicyLogic.java app/java/today/honkai/oronix/X11WireCodec.java \
 			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
 			app/java/today/honkai/oronix/DocumentsLogic.java \
-			app/java/today/honkai/oronix/DndLogic.java \
+			app/java/today/honkai/oronix/DndLogic.java app/java/today/honkai/oronix/XdndClientSession.java \
 			app/java/today/honkai/oronix/HudLogic.java \
 			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/GithubMirrorPolicy.java app/java/today/honkai/oronix/TurnipLogic.java \
 			app/java/today/honkai/oronix/NixStoreLogic.java \

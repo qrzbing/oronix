@@ -25,16 +25,18 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.lang.ref.WeakReference;
-import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * WebView terminal UI Activity for both shared per-instance terminals and dedicated CLI app
+ * terminals ({@code Terminal=true}). All PTY / {@link TermServer} ownership and UI registries live
+ * in {@link TerminalSessionManager} so Activity recreation never terminates running CLI processes.
+ */
 public final class TerminalActivity extends Activity {
     static final String EXTRA_INSTANCE_ID = "instance_id";
     static final String EXTRA_APP_KEY = "app_key";
+    static final String EXTRA_TERM_ID = "term_id";
+    private static final String STATE_TERM_ID = "dedicated_term_id";
 
     static final class DedicatedTerminalInfo {
         final int termId;
@@ -52,93 +54,33 @@ public final class TerminalActivity extends Activity {
         }
     }
 
-    private static final class DedicatedEntry {
-        final int termId;
-        final String instanceId;
-        final String appKey;
-        final String title;
-        final Uri intentData;
-        final WeakReference<TerminalActivity> ref;
-        volatile int pid;
-        volatile boolean exited;
-
-        DedicatedEntry(int termId, String instanceId, String appKey, String title, Uri intentData, TerminalActivity act) {
-            this.termId = termId;
-            this.instanceId = instanceId;
-            this.appKey = appKey;
-            this.title = title;
-            this.intentData = intentData;
-            this.ref = new WeakReference<>(act);
-        }
-    }
-
-    private static final class SharedEntry {
-        final String instanceId;
-        final WeakReference<TerminalActivity> ref;
-
-        SharedEntry(String instanceId, TerminalActivity act) {
-            this.instanceId = instanceId;
-            this.ref = new WeakReference<>(act);
-        }
-    }
-
-    private static final AtomicInteger NEXT_TERM_ID = new AtomicInteger(1);
-    private static final List<DedicatedEntry> DEDICATED_TERMS = new ArrayList<>();
-    private static final List<SharedEntry> SHARED_TERMS = new ArrayList<>();
-
     static Intent buildDedicatedIntent(Context ctx, String instId, String appKey) {
-        int seq = NEXT_TERM_ID.getAndIncrement();
+        int termId = TerminalSessionManager.allocateTermId();
         Intent ti = new Intent(ctx, TerminalActivity.class);
-        ti.setData(Uri.parse("oronix-term://app/" + Uri.encode(instId) + "/" + Uri.encode(appKey) + "/" + seq));
+        ti.setData(Uri.parse("oronix-term://app/" + Uri.encode(instId) + "/" + Uri.encode(appKey) + "/" + termId));
         ti.putExtra(EXTRA_INSTANCE_ID, instId);
         ti.putExtra(EXTRA_APP_KEY, appKey);
+        ti.putExtra(EXTRA_TERM_ID, termId);
         ti.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT
             | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
             | Intent.FLAG_ACTIVITY_NEW_TASK);
         return ti;
     }
 
-    private static boolean isAlive(TerminalActivity a) {
+    private static boolean isAlive(Activity a) {
         return a != null && !a.isFinishing() && !a.isDestroyed();
     }
 
     static List<DedicatedTerminalInfo> listDedicatedTerminals(String instIdFilter) {
-        List<DedicatedTerminalInfo> out = new ArrayList<>();
-        synchronized (DEDICATED_TERMS) {
-            for (Iterator<DedicatedEntry> it = DEDICATED_TERMS.iterator(); it.hasNext(); ) {
-                DedicatedEntry e = it.next();
-                TerminalActivity act = e.ref.get();
-                if (!isAlive(act)) {
-                    it.remove();
-                    continue;
-                }
-                if (e.exited) continue;
-                if (instIdFilter != null && !instIdFilter.isEmpty() && !instIdFilter.equals(e.instanceId)) continue;
-                out.add(new DedicatedTerminalInfo(e.termId, e.instanceId, e.appKey, e.title, e.pid));
-            }
-        }
-        return out;
+        return TerminalSessionManager.listDedicatedTerminals(instIdFilter);
     }
 
     static int[] dedicatedTerminalPids() {
-        List<Integer> pids = new ArrayList<>();
-        synchronized (DEDICATED_TERMS) {
-            for (Iterator<DedicatedEntry> it = DEDICATED_TERMS.iterator(); it.hasNext(); ) {
-                DedicatedEntry e = it.next();
-                if (!isAlive(e.ref.get())) {
-                    it.remove();
-                    continue;
-                }
-                if (!e.exited && e.pid > 0) pids.add(e.pid);
-            }
-        }
-        int[] out = new int[pids.size()];
-        for (int i = 0; i < pids.size(); i++) out[i] = pids.get(i);
-        return out;
+        return TerminalSessionManager.dedicatedTerminalPids();
     }
 
     private static boolean moveActivityTaskToFront(Activity fg, Activity target) {
-        if (fg == null || !isAlive(target instanceof TerminalActivity ? (TerminalActivity) target : null)) return false;
+        if (fg == null || !isAlive(target)) return false;
         try {
             ActivityManager am = (ActivityManager) fg.getSystemService(Context.ACTIVITY_SERVICE);
             int tid = target.getTaskId();
@@ -159,24 +101,17 @@ public final class TerminalActivity extends Activity {
     static boolean bringTerminalToFront(Activity fg, String instId, int termId) {
         if (fg == null || fg.isFinishing() || fg.isDestroyed()) return false;
         if (termId > 0) {
-            DedicatedEntry found = null;
-            TerminalActivity target = null;
-            synchronized (DEDICATED_TERMS) {
-                for (Iterator<DedicatedEntry> it = DEDICATED_TERMS.iterator(); it.hasNext(); ) {
-                    DedicatedEntry e = it.next();
-                    TerminalActivity act = e.ref.get();
-                    if (!isAlive(act)) { it.remove(); continue; }
-                    if (e.termId == termId) { found = e; target = act; break; }
-                }
-            }
-            if (target == null) return false;
-            if (target == fg) return true;
-            if (moveActivityTaskToFront(fg, target)) return true;
+            TerminalSessionManager.DedicatedLaunchTarget found =
+                TerminalSessionManager.findDedicatedForBringToFront(termId);
+            if (found == null) return false;
+            if (found.aliveActivity == fg) return true;
+            if (found.aliveActivity != null && moveActivityTaskToFront(fg, found.aliveActivity)) return true;
             try {
                 Intent i = new Intent(fg, TerminalActivity.class);
                 if (found.intentData != null) i.setData(found.intentData);
                 i.putExtra(EXTRA_INSTANCE_ID, found.instanceId);
                 i.putExtra(EXTRA_APP_KEY, found.appKey);
+                i.putExtra(EXTRA_TERM_ID, found.termId);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT
                     | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -187,15 +122,7 @@ public final class TerminalActivity extends Activity {
             }
         }
         if (instId == null || instId.isEmpty()) return false;
-        TerminalActivity shared = null;
-        synchronized (SHARED_TERMS) {
-            for (Iterator<SharedEntry> it = SHARED_TERMS.iterator(); it.hasNext(); ) {
-                SharedEntry e = it.next();
-                TerminalActivity act = e.ref.get();
-                if (!isAlive(act)) { it.remove(); continue; }
-                if (instId.equals(e.instanceId)) shared = act;
-            }
-        }
+        Activity shared = TerminalSessionManager.findAliveSharedActivity(instId);
         if (shared != null) {
             if (shared == fg) return true;
             if (shared.getTaskId() != fg.getTaskId() && moveActivityTaskToFront(fg, shared)) return true;
@@ -212,62 +139,15 @@ public final class TerminalActivity extends Activity {
     }
 
     static void closeSharedTerminalUi(String instId) {
-        if (instId == null || instId.isEmpty()) return;
-        List<TerminalActivity> targets = new ArrayList<>();
-        synchronized (SHARED_TERMS) {
-            for (Iterator<SharedEntry> it = SHARED_TERMS.iterator(); it.hasNext(); ) {
-                SharedEntry e = it.next();
-                TerminalActivity act = e.ref.get();
-                if (!isAlive(act)) { it.remove(); continue; }
-                if (instId.equals(e.instanceId)) targets.add(act);
-            }
-        }
-        for (TerminalActivity act : targets) {
-            act.runOnUiThread(() -> {
-                if (!act.isFinishing() && !act.isDestroyed()) act.finish();
-            });
-        }
+        TerminalSessionManager.closeSharedTerminalUi(instId);
     }
 
     static void notifySharedTerminalSigkill(String instId, ReliabilityMonitor.Incident inc) {
-        if (instId == null || instId.isEmpty() || inc == null) return;
-        List<TerminalActivity> targets = new ArrayList<>();
-        synchronized (SHARED_TERMS) {
-            for (Iterator<SharedEntry> it = SHARED_TERMS.iterator(); it.hasNext(); ) {
-                SharedEntry e = it.next();
-                TerminalActivity act = e.ref.get();
-                if (!isAlive(act)) { it.remove(); continue; }
-                if (instId.equals(e.instanceId)) targets.add(act);
-            }
-        }
-        for (TerminalActivity act : targets) {
-            act.runOnUiThread(() -> {
-                if (!act.isFinishing() && !act.isDestroyed()) act.showSigkillBanner(inc);
-            });
-        }
+        TerminalSessionManager.notifySharedTerminalSigkill(instId, inc);
     }
 
     static boolean closeDedicatedTerminal(int termId) {
-        if (termId <= 0) return false;
-        DedicatedEntry removed = null;
-        synchronized (DEDICATED_TERMS) {
-            for (Iterator<DedicatedEntry> it = DEDICATED_TERMS.iterator(); it.hasNext(); ) {
-                DedicatedEntry e = it.next();
-                if (e.termId == termId) {
-                    removed = e;
-                    it.remove();
-                    break;
-                }
-            }
-        }
-        if (removed == null) return false;
-        removed.exited = true;
-        TerminalActivity act = removed.ref.get();
-        if (isAlive(act)) {
-            act.runOnUiThread(act::closeFromManager);
-        }
-        LinuxService.notifyStateChanged();
-        return true;
+        return TerminalSessionManager.closeDedicatedTerminal(termId);
     }
 
     private WebView webView;
@@ -277,16 +157,9 @@ public final class TerminalActivity extends Activity {
     private TextView ctrlBtn;
     private boolean ctrlSticky;
 
-    /* Dedicated one-off PTY for Terminal=true desktop apps */
-    private int dedicatedFd = -1;
-    private int dedicatedPid = -1;
-    private TermServer dedicatedServer;
-    private final AtomicBoolean dedicatedCleaned = new AtomicBoolean(false);
-    private final AtomicBoolean dedicatedReaped = new AtomicBoolean(false);
-    private volatile boolean dedicatedUserStopped;
-    private String dedicatedLabel = "";
-    private DedicatedEntry dedicatedEntry;
-    private SharedEntry sharedEntry;
+    private int dedicatedTermId;
+    private TerminalSessionManager.DedicatedTerminalUi dedicatedUi;
+    private TerminalSessionManager.SharedTerminalUi sharedUi;
     private String instanceId;
     private String appKey;
 
@@ -391,16 +264,13 @@ public final class TerminalActivity extends Activity {
             Bitmap icon = AppCatalog.getCachedIcon(this, inst, app);
             if (icon == null) icon = AppCatalog.makeMonogram(app.name, 128);
             applyTaskDescription(app.name, icon);
-            dedicatedLabel = app.name;
-            int tid = NEXT_TERM_ID.getAndIncrement();
-            dedicatedEntry = new DedicatedEntry(tid, inst.id, app.key, app.name,
-                getIntent() != null ? getIntent().getData() : null, this);
-            synchronized (DEDICATED_TERMS) { DEDICATED_TERMS.add(dedicatedEntry); }
-            LinuxService.notifyStateChanged();
-            startDedicatedScript(inst, AppCatalog.buildLaunchScript(this, inst, app));
+            dedicatedTermId = resolveDedicatedTermId(savedInstanceState);
+            dedicatedUi = createDedicatedUi(dedicatedTermId);
+            Uri intentData = getIntent() != null ? getIntent().getData() : null;
+            TerminalSessionManager.attachOrStartDedicated(this, dedicatedTermId, inst, app, intentData, dedicatedUi);
         } else {
-            sharedEntry = new SharedEntry(inst.id, this);
-            synchronized (SHARED_TERMS) { SHARED_TERMS.add(sharedEntry); }
+            sharedUi = createSharedUi(inst.id);
+            TerminalSessionManager.registerSharedUi(sharedUi);
             LinuxService.ensureTerminal(this, inst.id, url -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (url == null) {
@@ -414,6 +284,89 @@ public final class TerminalActivity extends Activity {
         }
     }
 
+    private int resolveDedicatedTermId(Bundle savedInstanceState) {
+        if (savedInstanceState != null) {
+            int saved = savedInstanceState.getInt(STATE_TERM_ID, 0);
+            if (saved > 0) return saved;
+        }
+        Intent intent = getIntent();
+        if (intent != null) {
+            int extra = intent.getIntExtra(EXTRA_TERM_ID, 0);
+            if (extra > 0) return extra;
+            Uri data = intent.getData();
+            if (data != null) {
+                String last = data.getLastPathSegment();
+                if (last != null) {
+                    try {
+                        int parsed = Integer.parseInt(last);
+                        if (parsed > 0) return parsed;
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+        }
+        return TerminalSessionManager.allocateTermId();
+    }
+
+    private TerminalSessionManager.SharedTerminalUi createSharedUi(String instId) {
+        return new TerminalSessionManager.SharedTerminalUi() {
+            @Override public String instanceId() { return instId; }
+            @Override public Activity activity() { return TerminalActivity.this; }
+            @Override public boolean isAlive() { return TerminalActivity.isAlive(TerminalActivity.this); }
+            @Override public void closeUi() {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) finish();
+                });
+            }
+            @Override public void onSigkill(ReliabilityMonitor.Incident inc) {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) showSigkillBanner(inc);
+                });
+            }
+        };
+    }
+
+    private TerminalSessionManager.DedicatedTerminalUi createDedicatedUi(int tid) {
+        return new TerminalSessionManager.DedicatedTerminalUi() {
+            @Override public int termId() { return tid; }
+            @Override public Activity activity() { return TerminalActivity.this; }
+            @Override public boolean isAlive() { return TerminalActivity.isAlive(TerminalActivity.this); }
+            @Override public void onReady(String instId, String pageUrl) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    statusView.setText(instId);
+                    loadTerminalUrl(pageUrl);
+                });
+            }
+            @Override public void onStartFailed(String statusText, String toastText) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (statusText != null) statusView.setText(statusText);
+                    if (toastText != null) Toast.makeText(TerminalActivity.this, toastText, Toast.LENGTH_SHORT).show();
+                });
+            }
+            @Override public void onExited(ReliabilityMonitor.Incident inc) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    statusView.setText(I18n.t(S.term_exited));
+                    if (inc != null && inc.diagnosis.verdict != ReliabilityLogic.Verdict.USER_STOPPED) {
+                        showSigkillBanner(inc);
+                    }
+                });
+            }
+            @Override public void closeFromManager() {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) finishAndRemoveTask();
+                });
+            }
+        };
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (dedicatedTermId > 0) outState.putInt(STATE_TERM_ID, dedicatedTermId);
+    }
+
     @SuppressWarnings("deprecation")
     private void applyTaskDescription(String label, Bitmap icon) {
         setTitle(label);
@@ -421,79 +374,9 @@ public final class TerminalActivity extends Activity {
     }
 
     private void loadTerminalUrl(String baseUrl) {
+        if (webView == null || baseUrl == null) return;
         String sep = baseUrl.indexOf('?') >= 0 ? "&" : "?";
         webView.loadUrl(baseUrl + sep + "closed=" + Uri.encode(I18n.t(S.term_session_closed)));
-    }
-
-    private void startDedicatedScript(Instance inst, String script) {
-        ReliabilityMonitor.maybeWarnHeavyWorkload(this);
-        LinuxService.ensureInstanceRunning(this, inst.id, ok -> {
-            if (isFinishing() || isDestroyed()) return;
-            if (!ok && !LinuxService.isRunning(inst.id)) {
-                if (dedicatedEntry != null) dedicatedEntry.exited = true;
-                LinuxService.notifyStateChanged();
-                statusView.setText(I18n.t(S.term_start_failed));
-                Toast.makeText(this, I18n.t(S.term_err_open_instance), Toast.LENGTH_SHORT).show();
-                return;
-            }
-            try {
-                String[] binds = LinuxService.sessionBinds(inst.id);
-                if (binds == null) {
-                    List<String> sysBinds = new ArrayList<>(2);
-                    String nixBind = Distro.sharedNixBindSpec(this, inst.rootfsDir());
-                    if (nixBind != null) sysBinds.add(nixBind);
-                    String sshBind = Distro.sharedSshBindSpec(this, inst);
-                    if (sshBind != null) sysBinds.add(sshBind);
-                    binds = DesktopLogic.mergeBinds(sysBinds, inst.effectiveBinds(this));
-                }
-                String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
-                int[] res = PtyBridge.spawn(lkernel, inst.rootfsPath, inst.shell, script, binds, inst.fakeRoot, inst.effectiveUsername(), 80, 24);
-                if (res == null || res.length < 2 || res[0] < 0) {
-                    if (dedicatedEntry != null) dedicatedEntry.exited = true;
-                    LinuxService.notifyStateChanged();
-                    statusView.setText(I18n.t(S.term_start_failed));
-                    return;
-                }
-                dedicatedFd = res[0];
-                dedicatedPid = res[1];
-                dedicatedReaped.set(false);
-                dedicatedUserStopped = false;
-                final int pid = dedicatedPid;
-                final DedicatedEntry entry = dedicatedEntry;
-                if (entry != null) entry.pid = dedicatedPid;
-                final TermServer ts = new TermServer(getAssets(), dedicatedFd);
-                dedicatedServer = ts;
-                final String srcLabel = !dedicatedLabel.isEmpty() ? dedicatedLabel : I18n.t(S.rel_src_terminal);
-                ts.setOnExit(() -> {
-                    if (entry != null) entry.exited = true;
-                    long detailed = (dedicatedReaped.compareAndSet(false, true) && pid > 0)
-                        ? PtyBridge.waitPidDetailed(pid) : 0L;
-                    int rc = PtyBridge.exitCodeOf(detailed);
-                    boolean userStop = dedicatedUserStopped || ReliabilityMonitor.wasRecentlyUserKilled(pid);
-                    ReliabilityMonitor.Incident inc = null;
-                    if (rc == 137 && !userStop) {
-                        inc = ReliabilityMonitor.recordSigkill(
-                            getApplicationContext(), srcLabel, inst.id, detailed, true, false, ts.recentTextTail(2048));
-                    }
-                    LinuxService.notifyStateChanged();
-                    final ReliabilityMonitor.Incident finalInc = inc;
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        statusView.setText(I18n.t(S.term_exited));
-                        if (finalInc != null && finalInc.diagnosis.verdict != ReliabilityLogic.Verdict.USER_STOPPED) {
-                            showSigkillBanner(finalInc);
-                        }
-                    });
-                });
-                LinuxService.notifyStateChanged();
-                statusView.setText(inst.id);
-                loadTerminalUrl(dedicatedServer.pageUrl());
-            } catch (Throwable t) {
-                if (dedicatedEntry != null) dedicatedEntry.exited = true;
-                LinuxService.notifyStateChanged();
-                statusView.setText(I18n.t(S.term_start_failed_detail, t.getMessage()));
-            }
-        });
     }
 
     private void showSigkillBanner(ReliabilityMonitor.Incident inc) {
@@ -539,32 +422,6 @@ public final class TerminalActivity extends Activity {
         sigkillBannerHost.setVisibility(View.VISIBLE);
     }
 
-    private void cleanupDedicated() {
-        if (!dedicatedCleaned.compareAndSet(false, true)) return;
-        dedicatedUserStopped = true;
-        TermServer ts = dedicatedServer;
-        int pid = dedicatedPid;
-        int fd = dedicatedFd;
-        if (pid > 0) ReliabilityMonitor.markUserKilledPid(pid);
-        dedicatedServer = null;
-        dedicatedPid = -1;
-        dedicatedFd = -1;
-        if (ts == null && pid <= 0 && fd < 0) return;
-        Thread t = new Thread(() -> {
-            if (ts != null) ts.close();
-            boolean reapHere = dedicatedReaped.compareAndSet(false, true);
-            if (pid > 0) PtyBridge.killGroup(pid, reapHere);
-            if (fd >= 0) PtyBridge.closeFd(fd);
-        }, "CloseDedicatedTerm");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private void closeFromManager() {
-        cleanupDedicated();
-        if (!isFinishing() && !isDestroyed()) finishAndRemoveTask();
-    }
-
     @Override
     protected void onResume() {
         super.onResume();
@@ -579,17 +436,15 @@ public final class TerminalActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        boolean hadDedicated = false;
-        if (dedicatedEntry != null) {
-            dedicatedEntry.exited = true;
-            synchronized (DEDICATED_TERMS) { hadDedicated = DEDICATED_TERMS.remove(dedicatedEntry); }
-            dedicatedEntry = null;
+        if (dedicatedUi != null && dedicatedTermId > 0) {
+            boolean userClosing = isFinishing() && !isChangingConfigurations();
+            TerminalSessionManager.detachDedicatedUi(dedicatedTermId, dedicatedUi, userClosing);
+            dedicatedUi = null;
         }
-        if (sharedEntry != null) {
-            synchronized (SHARED_TERMS) { SHARED_TERMS.remove(sharedEntry); }
-            sharedEntry = null;
+        if (sharedUi != null) {
+            TerminalSessionManager.unregisterSharedUi(sharedUi);
+            sharedUi = null;
         }
-        cleanupDedicated();
         if (webView != null) {
             try {
                 if (webView.getParent() instanceof ViewGroup) {
@@ -603,7 +458,6 @@ public final class TerminalActivity extends Activity {
             } catch (Throwable ignored) {}
             webView = null;
         }
-        if (hadDedicated) LinuxService.notifyStateChanged();
         super.onDestroy();
     }
 
@@ -655,7 +509,9 @@ public final class TerminalActivity extends Activity {
             ctrlSticky = false;
             if (ctrlBtn != null) ctrlBtn.setBackground(UiKit.rippleRound(this, 0xFF21262D, 0xFF30363D, 8f));
         }
-        webView.evaluateJavascript("window.sendKey && window.sendKey('" + jsEscaped + "')", null);
+        if (webView != null) {
+            webView.evaluateJavascript("window.sendKey && window.sendKey('" + jsEscaped + "')", null);
+        }
     }
 
     private int dp(float v) { return UiKit.dp(this, v); }
