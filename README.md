@@ -4,7 +4,7 @@ English | [简体中文](README_zh.md) | [Sponsor (Afdian)](https://afdian.com/a
 
 Oronix is an Android application (`today.honkai.oronix`, `arm64-v8a`) for running unmodified Linux CLI and GUI applications (Wayland and rootless X11) on non-rooted Android devices without Termux, `proot`/`ptrace`, or a virtual machine.
 
-It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`janux`), a built-in Wayland compositor with audio/gamepad/portal/Xwayland bridges, and a multi-instance Nix environment. The APK is built without Gradle (~1.5 MB) and ships with no bundled third-party GPU drivers.
+It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`janux`), a built-in Wayland compositor with audio/gamepad/portal/Xwayland bridges, and a multi-instance Nix environment. The APK is built without Gradle (~1.15 MB release APK) and ships with no bundled third-party GPU drivers.
 
 ---
 
@@ -71,7 +71,7 @@ LinuxService (foregroundServiceType="specialUse")
 | [janux/](janux/) | Self-contained, zero-Android freestanding `static-pie` Linux runtime ([README](janux/README.md)): Unity Build driver `janux.c`, headers `include/jx_*.h` (including `jx_vinput_proto.h`), modular subsystems `src/jx_*.c`, shared `janux.mk`, and standalone `Makefile` |
 | [app/jni/](app/jni/) | Android native bridges organized into 5 subsystems: [wayland/](app/jni/wayland/) (modular Wayland compositor `wlbridge.c`, `wl_*.c`), [gpu/](app/jni/gpu/) (Turnip/ASurfaceControl presenter `wlgpu_*.c`, `zinkkopper.c` preload shim, `hwstub.c`), [audio/](app/jni/audio/) (PulseAudio → AAudio bridge `pabridge.c`, `pa_*.c`), [pty/](app/jni/pty/) (`ptybridge.c`), and [gamepad/](app/jni/gamepad/) (`gp_proto.h`, `gpbridge.c`) |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Modular Android app layer (pure Java 11, no AndroidX/Compose): root Manifest/JNI/i18n anchors (`OronixApp`, `MainActivity`, `LinuxService`, `WaylandServer`, `PulseServer`, `PtyBridge`, `GamepadServer`, `I18n`, …) plus 11 domain subpackages (`core/`, `distro/`, `store/`, `template/`, `gpu/`, `platform/`, `portal/`, `x11/`, `input/`, `display/`, `ui/`) |
-| [app/i18n/](app/i18n/) | Modular per-language JSON translations (`en/`, `zh-CN/`, each split into `_meta.json` + 10 domain files, and contributor guide [app/i18n/README.md](app/i18n/README.md)) |
+| [app/i18n/](app/i18n/) | Modular per-language JSON translations (`en/`, `zh-CN/`, each split into `_meta.json` + 9 domain files, and contributor guide [app/i18n/README.md](app/i18n/README.md)) |
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | Zero-dependency JDK 11 compiler validating translations and emitting `S.java` + compressed `assets/i18n/` tables |
 | [tools/check-arch.sh](tools/check-arch.sh) | Zero-dependency static architecture boundary gate enforcing subpackage consistency, root anchors, `core/` and `store/` isolation, pure-JVM zero-Android boundaries, and zero AndroidX/legacy widgets |
 | [app/assets/nix/](app/assets/nix/) | Per-instance Nix graphics base template (`flake.nix` and locked `flake.lock` for `aarch64-linux` / `x86_64-linux`), alongside offline catalog seeds `presets-index.json` and `store-featured.json` |
@@ -119,7 +119,7 @@ Desktop applications verified on this device include `kitty`, `foot`, `blender`,
 ### Requirements & Downloads
 
 - Android 10+ (`minSdk=29`, `targetSdk=35`), `arm64-v8a` (uses `ASurfaceControl` for `wl_shm`, `wl_subsurface`, and `dmabuf` GPU presentation).
-- Prebuilt APKs (tagged releases and rolling `prerelease` builds) are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases).
+- Prebuilt APKs (tagged releases and rolling `prerelease` builds, each providing a compact `release` APK and a same-signature `*-debug.apk` with unstripped symbols for bug reports) are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases).
 
 ### Android 12+ Phantom Process Limit & Battery Whitelist
 
@@ -190,13 +190,14 @@ make test
 # 3. Build arm64-v8a Android native binaries (build/jni/arm64-v8a/*.so)
 make android-bins
 
-# 4. Build and sign APK (output: build/oronix.apk)
+# 4. Build and sign APK (output: build/oronix.apk; default BUILD_TYPE=release, pass BUILD_TYPE=debug for unstripped symbols)
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
   JAVA_HOME=/path/to/jdk-21 \
   NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
 # Optional overrides:
+#   BUILD_TYPE=release|debug
 #   BUILD_TOOLS=... ANDROID_JAR=...
 #   KEYSTORE_PROPERTIES=path/to/keystore.properties
 #   (or KEYSTORE=... KEY_ALIAS=... KEYSTORE_PASS=... KEY_PASS=...)
@@ -216,7 +217,7 @@ make clean
 Under **Settings → Compatibility & Security**, three toggles control sandbox and clipboard isolation (the first two are enabled by default and can be overridden per instance or per app; the third is disabled by default):
 
 1. **Disable Glycin image sandbox (`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`)**
-   - `gdk-pixbuf2 2.44+` invokes `bwrap --unshare-net` via `glycin` to isolate image decoders. Because `janux` intentionally rejects `CLONE_NEWNET` on rootless Android (rather than faking network isolation), keeping this toggle enabled avoids GTK4/Firefox icon decoding failures while decoders still run in a separate helper subprocess.
+   - `gdk-pixbuf2 2.44+` invokes `bwrap --unshare-all --seccomp` via `glycin` to isolate image decoders. Although `janux` now supports `bwrap --unshare-all --seccomp` in-process (for compatibility, without kernel network isolation), keeping this toggle enabled skips per-image `bwrap` startup overhead for faster GTK4/Firefox icon loading while decoders still run in a separate helper subprocess.
 2. **Disable browser / Electron sandbox (`--no-sandbox`, `ELECTRON_DISABLE_SANDBOX=1`, `MOZ_DISABLE_*_SANDBOX=1`)**
    - `janux` shares the process-wide `seccomp` filter and `SIGSYS` handler with the guest, so nested browser/Electron sandboxes conflict with it and crash child processes.
    - **Security impact**: Everything remains inside Android's `untrusted_app` sandbox (no root access, no access to other apps' private data), **but if a malicious webpage or extension compromises a renderer/decoder process, it gains full access to Oronix's app data** — including all instances' rootfs, stored SSH/Git credentials, and the Wayland clipboard.
@@ -230,14 +231,14 @@ Under **Settings → Compatibility & Security**, three toggles control sandbox a
 
 - **GPU coverage**: Hardware acceleration only supports Qualcomm Adreno (`/dev/kgsl-3d0`). Mali and other GPUs fall back to `wl_shm` CPU rendering.
 - **Background survival**: `LinuxService` uses `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions. Exclude `today.honkai.oronix` from battery optimization (or run `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) if long-running sessions are needed.
-- **`janux` runtime**: Maximum 128 static `-b` CLI bind mounts (up to 512 dynamic in-process mounts); virtual namespaces cover `CLONE_NEWNS`/`CLONE_NEWUSER`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWCGROUP` (and compatibility-only stripped `CLONE_NEWPID`), while `CLONE_NEWNET`, `unshare(CLONE_NEWTIME)`, and kernel filesystems such as `overlay`/`ext4`/`fuse` honestly return `-EPERM`; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
+- **`janux` runtime**: Maximum 128 static `-b` CLI bind mounts (up to 512 dynamic in-process mounts; up to 32 active userspace `overlay` mounts with 16 lowers each, `redirect_dir=off`); virtual namespaces cover `CLONE_NEWNS`/`CLONE_NEWUSER`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWCGROUP` (plus compatibility-only in-process `CLONE_NEWPID`/`CLONE_NEWNET` without kernel PID or network isolation), while `unshare(CLONE_NEWTIME)` and kernel filesystems (`ext4`/`fuse`/`squashfs`) honestly return `-EPERM`; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
 - **Wayland / X11 GUI**:
   - Guest-initiated drag-and-drop (`start_drag`, dragging out from Linux to Android or between Linux windows) is not yet supported (cancels immediately; Android → Linux split-screen/multi-window drops are supported for both Wayland and X11 apps); `primary_selection` and scroll inertia for touch-emulated scrolling are not supported yet.
   - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit; uses 15 ms keymap sync plus 16 ms per-character paced delivery for multi-process XEmbed apps such as WPS Office).
   - `xwayland-satellite` does not currently forward `_NET_WM_STATE_MODAL`.
   - `wl_subsurface` requires Android 10+ (API 29+); host clipboard bridges UTF-8 text only (up to 1 MiB); `dmabuf` supports single-plane `create_immed` buffers.
 - **Audio & Portal**: PulseAudio bridge supports playback only (no recording) and follows Android's system media output routing. `OpenURI` supports URI schemes (`http`/`https`/`mailto`/`tel`) only; `FileChooser` uses read-only snapshots for opening files and writes back on close/move for saving.
-- **Nix & packaging**: Standard `bwrap` and Nix `buildFHSEnv` (`--bind`/`--ro-bind`/`--dev`/`--proc`/`--tmpfs`/`--symlink`/`--remount-ro`) are now supported via `janux`'s in-process dynamic mount table, though sandboxes requiring `--unshare-net`, `overlayfs` (`--overlay`), or FUSE (`/dev/fuse`, e.g., unextracted AppImages — pass `APPIMAGE_EXTRACT_AND_RUN=1`) remain unsupported without root (the store still highlights lighter native non-FHS equivalents when indexed). Manual indirect GC roots (e.g. `nix build -o /root/result`) are not protected across instances sharing `/nix`.
+- **Nix & packaging**: Standard `bwrap` (`--bind`/`--ro-bind`/`--dev`/`--proc`/`--tmpfs`/`--symlink`/`--remount-ro`/`--overlay`/`--tmp-overlay`/`--ro-overlay`/`--unshare-net`/`--unshare-all --seccomp`) and Nix `buildFHSEnv` are supported via `janux`'s in-process dynamic mount & userspace OverlayFS engine, and `APPIMAGE_EXTRACT_AND_RUN=1` is exported by default for FUSE-less AppImages; real kernel FUSE (`/dev/fuse`) mounts remain unsupported without root (the store still highlights lighter native non-FHS equivalents when indexed). Manual indirect GC roots (e.g. `nix build -o /root/result`) are not protected across instances sharing `/nix`.
 - **Testing**: `janux/test/run.sh` targets `x86_64` and `aarch64` glibc hosts (use `SUITE=<name>` to filter suites or `--bench` to run the microbenchmark).
 
 ---

@@ -4,7 +4,7 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
-## [Unreleased]
+## v0.4.5 (2026-12-23)
 
 ### 中文
 
@@ -37,9 +37,12 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - **2 处本地安全边界收口**：
   - `TermServer` `/ws` WebSocket 握手强制校验同源 `Origin`（放行无 `Origin` 的本地客户端或精确 `http://127.0.0.1:<port>` / `http://localhost:<port>`，拒绝跨站、重复 `Origin` 与 `"null"` 来源防 CSWSH）
   - Wayland `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` 改为**默认关闭**（全链路广播、`bind`、`get_data_device`、`receive`、`set_selection` 拦截并支持热切换），防止无焦点后台进程跨实例静默读取剪贴板，同时不影响常规 GUI 应用聚焦复制粘贴；在 **设置 → 兼容性与安全** 新增「命令行剪贴板访问 (`wl-copy` / `wl-paste`)」显式开关，并扩充 `wl_clipboard_test`（115 项检查）
-- 纯 JVM 逻辑单测增至 **27 套**（新增 `StoreFeaturedLogicTest` 与 `DiagnosticsLogicTest`，30 个纯 JVM 零 Android 类）
+- **移除自建音频输出切换、回归 Android 原生媒体输出路由**（净减 **4,067 行**代码）：删除应用内音频设备路由控制器、设置二级页、触控板顶栏弹窗与原生 `g_route_slots` 路由表，保留 `AAudio` 低延迟默认路由与断连指数退避自动重开机制（在系统状态栏切换蓝牙/扬声器/投屏或热插拔外设时自动无缝重连）
+- **新增 `BUILD_TYPE=release/debug` 区分构建并将正式版 APK 瘦身至 ~1.14 MiB（−29%）**：release 构建启用 NDK `llvm-strip` 剥离本地符号、压缩打入 `lib/arm64-v8a/*.so`（配合 `extractNativeLibs="true"` 安装解压后仍保持 16 KB ELF 页对齐）、`d8 --release` 与 `zipalign -z`（Zopfli）；GitHub Release 与滚动 `prerelease` 现同步提供精简正式版 APK 与同签名未剥离符号的 `*-debug.apk`（可直接覆盖安装用于崩溃排查）
+- 纯 JVM 逻辑单测保持 **26 套**（新增 `StoreFeaturedLogicTest` 与 `DiagnosticsLogicTest`，移除 `AudioOutputLogicTest`，共 29 个纯 JVM 零 Android 类）
 
 #### Bug 修复
+- **商店精选目录修复**：将精选列表中的 MuseScore 切换至官方 `nixos-unstable` 包
 - **国内镜像缺缓存不降级直接报错（如 TUNA 半同步缺 `.narinfo`/`.nar.xz` 时安装 `fastfetch`/`mpv` 失败）**：修复 `NixStoreRepo.probePackage` 在 Stage 1 遇到瞬时错误直接返回而不进入 Stage 2 的问题，放宽 Stage 2 探测超时至 `connect-timeout 8` / `download-attempts 2`，且 `installPackage` / `buildInstallCmd` 不再因 `primaryOnly` 剥离低优先级 fallback cache（仍严格维持 `--max-jobs 0`）
 - **Android Zygote seccomp 下 `set_robust_list` / `get_robust_list` 导致客体崩溃（如 ARM64 Steam `steamclient.so` 触发 `SIGSEGV`）**：在 `janux` 新增纯被动兜底模块 `src/jx_robust.c`（原生 Linux 保持零 `SIGSYS` 开销与内核原生 `exit_robust_list()`；仅在 Android Zygote 拦截 `nr=99/100` 时接管）。内置 4096 槽静态 `.bss` 哈希表（Knuth 后移删除、动态 `tgkill(..., 0)` 死 TID 回收、跨未拦截 `fork()` 抗死锁 PID 标记自旋锁、`execve`/`vfork` 复位与释放锁后再写客体内存以兼容 `PAGE_GUARD`/`protectDB`），并在 `janux/test` 中新增 `--trap-robust-list` 模拟与 9 项回归测试
 - **Android 10–16 Enforcing 下 Steam 启动卡死双根因修复（真 `lsof` 鉴权失败与 Breakpad 整进程冻结）**：
@@ -77,9 +80,12 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 - **2 local security hardenings**:
   - `TermServer` `/ws` handshake now validates WebSocket `Origin` via `DiagnosticsLogic.isAllowedTermWsOrigin` (allowing absent Origin or exact `http://127.0.0.1:<port>` / `http://localhost:<port>`, rejecting cross-origin, duplicate `Origin`, and `"null"` origins against CSWSH)
   - Wayland `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` are now **disabled by default** (enforced across advertisement, `bind`, `get_data_device`, `receive`, `set_selection`, and live toggling) to prevent unfocused background cross-instance clipboard snooping without affecting normal focused GUI copy/paste; added an explicit **CLI clipboard access (`wl-copy` / `wl-paste`)** toggle under **Settings → Compatibility & Security** and expanded `wl_clipboard_test` (115 checks)
-- Expanded pure-JVM test coverage to **27 suites** (`StoreFeaturedLogicTest`, `DiagnosticsLogicTest`; 30 pure-JVM zero-Android classes)
+- **Removed custom audio output routing in favor of Android's native media output switcher** (−4,067 net lines): removed the in-app audio device routing controller, settings subpage, touchpad toolbar popup, and native `g_route_slots` route table while keeping low-latency default `AAudio` routing and exponential-backoff disconnect reopen (seamless recovery across system media switcher changes and device hotplug)
+- **Added `BUILD_TYPE=release|debug` builds and shrunk the release APK to ~1.14 MiB (−29%)**: release builds now apply NDK `llvm-strip`, DEFLATE-compressed `lib/arm64-v8a/*.so` (preserving 16 KB ELF page alignment when extracted via `extractNativeLibs="true"`), `d8 --release`, and `zipalign -z` (Zopfli); GitHub Releases and rolling pre-releases now publish both the compact release APK and a same-signature `*-debug.apk` (unstripped native symbols & debug DEX, in-place installable for crash diagnostics)
+- Pure-JVM unit test coverage stands at **26 suites** (added `StoreFeaturedLogicTest` and `DiagnosticsLogicTest`, removed `AudioOutputLogicTest`; 29 pure-JVM zero-Android classes)
 
 #### Fixed
+- **Store featured catalog**: switched the featured MuseScore entry to the official `nixos-unstable` package
 - **Domestic Nix mirror misses failing instead of falling back to secondary caches (e.g., TUNA missing `.narinfo`/`.nar.xz` on `fastfetch`/`mpv`)**: fixed `NixStoreRepo.probePackage` short-circuiting Stage 1 transient errors before Stage 2, relaxed Stage 2 probe timeouts to `connect-timeout 8` / `download-attempts 2`, and stopped `installPackage` / `buildInstallCmd` from stripping fallback substituters when `primaryOnly` was set (preserving `--max-jobs 0`)
 - **Guest crashes under Android Zygote seccomp blocking `set_robust_list` / `get_robust_list` (e.g., ARM64 Steam `steamclient.so` `SIGSEGV`)**: added a pure passive fallback module `src/jx_robust.c` in `janux` (zero `SIGSYS` overhead and native kernel `exit_robust_list()` preserved on Linux; activated only when Android Zygote traps `nr=99/100`). Uses a process-private 4096-slot `.bss` hash table with Knuth backward-shift deletion, dynamic `tgkill(..., 0)` dead-TID reaping, a PID-tagged fork-safe spinlock, `execve`/`vfork` resets, and lock-free guest-memory writes compatible with `PAGE_GUARD`/`protectDB`, covered by a new `--trap-robust-list` harness mode and 9 regression tests in `janux/test`
 - **Steam launch hang on Android 10–16 Enforcing (real `lsof` auth rejection & Breakpad `SIGSTOP` freeze)**:

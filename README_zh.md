@@ -4,7 +4,7 @@
 
 Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
-它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`janux`）、内置 Wayland 合成器及音频/手柄/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.5 MB，不包含任何预编译第三方 GPU 驱动。
+它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`janux`）、内置 Wayland 合成器及音频/手柄/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，正式版 APK 体积约 1.15 MB，不包含任何预编译第三方 GPU 驱动。
 
 ---
 
@@ -71,7 +71,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [janux/](janux/) | 零 Android/JDK 依赖的独立 freestanding `static-pie` 运行时（[README](janux/README.md)）：单翻译单元入口 `janux.c`、头文件 `include/jx_*.h`（含 `jx_vinput_proto.h`）、模块化子系统 `src/jx_*.c`、共享 `janux.mk` 与独立 `Makefile` |
 | [app/jni/](app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[wayland/](app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[gpu/](app/jni/gpu/)（Turnip/ASurfaceControl 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片与 `hwstub.c`）、[audio/](app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[pty/](app/jni/pty/)（`ptybridge.c`）与 [gamepad/](app/jni/gamepad/)（`gp_proto.h`、`gpbridge.c`） |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | 模块化 Android 应用层（纯 Java 11，无 AndroidX/Compose）：根包 Manifest/JNI/i18n 锚点（`OronixApp`、`MainActivity`、`LinuxService`、`WaylandServer`、`PulseServer`、`PtyBridge`、`GamepadServer`、`I18n` 等）与 11 个业务子包（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`ui/`） |
-| [app/i18n/](app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 10 个模块文件，及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
+| [app/i18n/](app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [tools/check-arch.sh](tools/check-arch.sh) | 零依赖静态架构边界门禁脚本：校验子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界以及零 AndroidX/旧控件约束 |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`），同级含离线目录种子 `presets-index.json` 与 `store-featured.json` |
@@ -119,7 +119,7 @@ LinuxService（foregroundServiceType="specialUse"）
 ### 系统要求与下载
 
 - Android 10 及以上（`minSdk=29`，`targetSdk=35`），`arm64-v8a`（全路径使用 `ASurfaceControl` 进行 `wl_shm`、`wl_subsurface` 与 `dmabuf` GPU 图层呈现）。
-- 预构建 APK（正式版本与滚动 `prerelease` 构建）可在 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 获取。
+- 预构建 APK（正式版本与滚动 `prerelease` 构建，均同步提供精简 `release` 包与同签名未剥离符号的 `*-debug.apk` 便于排查问题）可在 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 获取。
 
 ### Android 12+ 子进程限制与电池白名单
 
@@ -190,13 +190,14 @@ make test
 # 3. 仅编译 arm64-v8a Android 原生二进制（build/jni/arm64-v8a/*.so）
 make android-bins
 
-# 4. 打包并签名 APK（产物：build/oronix.apk）
+# 4. 打包并签名 APK（产物：build/oronix.apk；默认 BUILD_TYPE=release，传 BUILD_TYPE=debug 保留未剥离符号）
 make apk \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
   JAVA_HOME=/path/to/jdk-21 \
   NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
 # 可选覆写参数：
+#   BUILD_TYPE=release|debug
 #   BUILD_TOOLS=... ANDROID_JAR=...
 #   KEYSTORE_PROPERTIES=path/to/keystore.properties
 #   （或 KEYSTORE=... KEY_ALIAS=... KEYSTORE_PASS=... KEY_PASS=...）
@@ -216,7 +217,7 @@ make clean
 在 **设置 → 兼容性与安全** 中提供三个独立开关（前两项默认开启且支持按实例或按单个应用关闭/覆盖，第三项默认关闭）：
 
 1. **禁用 Glycin 图片沙盒（`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）**
-   - `gdk-pixbuf2 2.44+` 通过 `glycin` 调用 `bwrap --unshare-net` 隔离图片解码器；由于 `janux` 在免 Root Android 上诚实拒绝 `CLONE_NEWNET`（不伪造网络隔离），保持开启可避免 GTK4/Firefox 图标加载失败，关闭后解码器仍在独立子进程中运行。
+   - `gdk-pixbuf2 2.44+` 通过 `glycin` 调用 `bwrap --unshare-all --seccomp` 隔离图片解码器；虽然 `janux` 现已兼容进程内 `bwrap --unshare-all --seccomp`（无内核级网络隔离），默认保持开启可跳过每张图片的 `bwrap` 启动开销以加快 GTK4/Firefox 图标加载，解码器仍在独立子进程中运行。
 2. **禁用浏览器 / Electron 内置沙盒（`--no-sandbox`、`ELECTRON_DISABLE_SANDBOX=1`、`MOZ_DISABLE_*_SANDBOX=1`）**
    - `janux` 与客体共享进程级 `seccomp` 过滤器与唯一 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与其冲突并导致子进程崩溃。
    - **安全影响**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法获取 Root 或读取其他应用私有数据），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.oronix` 应用的数据权限**（包括所有实例的 rootfs、SSH/Git 凭据与 Wayland 剪贴板）。
@@ -230,14 +231,14 @@ make clean
 
 - **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。
 - **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
-- **`janux` 运行时**：静态 `-b` 绑定挂载上限为 128 条（进程内动态挂载表上限 512 条）；虚拟命名空间支持 `CLONE_NEWNS`/`CLONE_NEWUSER`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWCGROUP`（以及仅兼容剥离的 `CLONE_NEWPID`），`CLONE_NEWNET`、`unshare(CLONE_NEWTIME)` 与 `overlay`/`ext4`/`fuse` 等内核文件系统均诚实返回 `-EPERM`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
+- **`janux` 运行时**：静态 `-b` 绑定挂载上限为 128 条（进程内动态挂载表上限 512 条；用户态虚拟 `overlay` 最多 32 个活跃挂载、每挂载最多 16 层 lower，`redirect_dir=off`）；虚拟命名空间支持 `CLONE_NEWNS`/`CLONE_NEWUSER`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWCGROUP`（以及仅兼容模拟、无内核 PID/网络隔离的 `CLONE_NEWPID`/`CLONE_NEWNET`），`unshare(CLONE_NEWTIME)` 与 `ext4`/`fuse`/`squashfs` 等内核文件系统均诚实返回 `-EPERM`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
   - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消；已支持从 Android 分屏/多窗口拖入原生 Wayland 与 X11 应用）、`primary_selection` 以及触控模拟滚轮惯性。
   - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，采用 15 ms 键位表同步 + 16 ms 逐字节流以兼容 WPS Office 等多进程 XEmbed 应用）。
   - `xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音），输出路由直接跟随 Android 系统媒体输出；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
-- **Nix 与打包**：常规 `bwrap` 与 Nix `buildFHSEnv`（`--bind`/`--ro-bind`/`--dev`/`--proc`/`--tmpfs`/`--symlink`/`--remount-ro`）现已可通过 `janux` 进程内动态挂载表运行，但强依赖 `--unshare-net`、`overlayfs`（`--overlay`）或 FUSE（`/dev/fuse`，如未解压直接挂载的 AppImage——需设置 `APPIMAGE_EXTRACT_AND_RUN=1`）的场景在免 Root 下仍不可用（商店仍会在存在更轻量的原生非 FHS 替代包时给出改选提示）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
+- **Nix 与打包**：标准 `bwrap`（`--bind`/`--ro-bind`/`--dev`/`--proc`/`--tmpfs`/`--symlink`/`--remount-ro`/`--overlay`/`--tmp-overlay`/`--ro-overlay`/`--unshare-net`/`--unshare-all --seccomp`）与 Nix `buildFHSEnv` 现已通过 `janux` 进程内动态挂载表与用户态 OverlayFS 引擎支持，且默认导出 `APPIMAGE_EXTRACT_AND_RUN=1` 免 FUSE 运行 AppImage；真实内核 FUSE（`/dev/fuse`）挂载在免 Root 下仍不可用（商店仍会在存在更轻量的原生非 FHS 替代包时给出改选提示）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
 - **测试覆盖**：`janux/test/run.sh` 支持 `x86_64` 与 `aarch64` glibc 宿主机（支持 `SUITE=<name>` 单套件运行与 `--bench` 微基准）。
 
 ---
