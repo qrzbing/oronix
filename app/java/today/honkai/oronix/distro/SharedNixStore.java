@@ -17,10 +17,9 @@ import today.honkai.oronix.core.GuestCommandRunner;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.HttpClient;
+import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.platform.ReliabilityLogic;
-import today.honkai.oronix.store.NixStoreLogic;
-import today.honkai.oronix.store.NixStoreRepo;
 
 /**
  * Shared {@code /nix} store directory setup, global lock/busy tracking, GC root pinning/unpinning,
@@ -146,7 +145,7 @@ public final class SharedNixStore {
     }
 
     public static void pinSharedGcRoot(Context ctx, String name, String storePath) {
-        if (name == null || name.isEmpty() || !NixStoreLogic.isValidStorePath(storePath)) return;
+        if (name == null || name.isEmpty() || !NixCommonLogic.isValidStorePath(storePath)) return;
         File shared = sharedNixDir(ctx);
         synchronized (NIX_LOCK) {
             enterNixLock();
@@ -221,7 +220,6 @@ public final class SharedNixStore {
                 Consumer<String> onLine = listener != null ? (line -> listener.onStage(line, 50)) : null;
                 GuestCommandRunner.CmdResult r = GuestCommandRunner.runGuestCmdChecked(
                     ctx, runner.rootfsDir(), "", "nix-collect-garbage -d", cancel, onLine);
-                NixStoreRepo.pruneOrphanedIndexes(ctx);
                 clearCachedSharedNixSize();
                 if (listener != null) listener.onStage(I18n.t(S.distro_stage_gc_done), 100);
                 ReliabilityLogic.NixGcSummary sum = ReliabilityLogic.parseNixGcSummary(r.output);
@@ -258,7 +256,6 @@ public final class SharedNixStore {
                 new File(shared, "store").mkdirs();
                 new File(shared, "var/nix/profiles/oronix").mkdirs();
                 new File(shared, "var/nix/gcroots/oronix").mkdirs();
-                NixStoreRepo.deleteAllTsvCaches(app);
                 clearCachedSharedNixSize();
                 return true;
             } finally {

@@ -66,6 +66,10 @@ public final class PortalBridge {
         return PortalFileChooser.hasActivePicker();
     }
 
+    public static int activeInstanceCount() {
+        return SESSIONS.size();
+    }
+
     public static void syncFileChooserPolicy(Context ctx) {
         boolean exposed = isFileChooserExposed(ctx);
         for (Session s : SESSIONS.values()) s.dbus.syncFileChooserMarker(exposed);

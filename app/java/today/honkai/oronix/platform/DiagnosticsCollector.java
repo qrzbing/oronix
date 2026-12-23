@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.TimeZone;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import today.honkai.oronix.GamepadServer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.PulseServer;
@@ -43,6 +44,7 @@ import today.honkai.oronix.distro.SharedNixStore;
 import today.honkai.oronix.gpu.GpuDeviceProbe;
 import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
+import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.ui.AsyncActionRunner;
 
 /**
@@ -246,6 +248,9 @@ public final class DiagnosticsCollector {
 
         b.waylandRunning(WaylandServer.isRunning())
             .pulseRunning(PulseServer.isRunning())
+            .gamepadRunning(GamepadServer.isRunning())
+            .connectedGamepadCount(GamepadServer.connectedDeviceCount())
+            .activePortalCount(PortalBridge.activeInstanceCount())
             .runningInstanceCount(LinuxService.runningCount())
             .openWindowCount(WaylandServer.windowCount())
             .runningAppCount(LinuxService.listRunningApps(null).size())

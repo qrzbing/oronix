@@ -188,6 +188,9 @@ public final class DiagnosticsLogic {
 
         public final boolean waylandRunning;
         public final boolean pulseRunning;
+        public final boolean gamepadRunning;
+        public final int connectedGamepadCount;
+        public final int activePortalCount;
         public final int runningInstanceCount;
         public final int openWindowCount;
         public final int runningAppCount;
@@ -244,6 +247,9 @@ public final class DiagnosticsLogic {
             this.extraCachesEnabled = b.extraCachesEnabled;
             this.waylandRunning = b.waylandRunning;
             this.pulseRunning = b.pulseRunning;
+            this.gamepadRunning = b.gamepadRunning;
+            this.connectedGamepadCount = Math.max(0, b.connectedGamepadCount);
+            this.activePortalCount = Math.max(0, b.activePortalCount);
             this.runningInstanceCount = Math.max(0, b.runningInstanceCount);
             this.openWindowCount = Math.max(0, b.openWindowCount);
             this.runningAppCount = Math.max(0, b.runningAppCount);
@@ -304,6 +310,9 @@ public final class DiagnosticsLogic {
             private boolean extraCachesEnabled;
             private boolean waylandRunning;
             private boolean pulseRunning;
+            private boolean gamepadRunning;
+            private int connectedGamepadCount;
+            private int activePortalCount;
             private int runningInstanceCount;
             private int openWindowCount;
             private int runningAppCount;
@@ -358,6 +367,9 @@ public final class DiagnosticsLogic {
             public Builder extraCachesEnabled(boolean v) { this.extraCachesEnabled = v; return this; }
             public Builder waylandRunning(boolean v) { this.waylandRunning = v; return this; }
             public Builder pulseRunning(boolean v) { this.pulseRunning = v; return this; }
+            public Builder gamepadRunning(boolean v) { this.gamepadRunning = v; return this; }
+            public Builder connectedGamepadCount(int v) { this.connectedGamepadCount = v; return this; }
+            public Builder activePortalCount(int v) { this.activePortalCount = v; return this; }
             public Builder runningInstanceCount(int v) { this.runningInstanceCount = v; return this; }
             public Builder openWindowCount(int v) { this.openWindowCount = v; return this; }
             public Builder runningAppCount(int v) { this.runningAppCount = v; return this; }
@@ -562,7 +574,10 @@ public final class DiagnosticsLogic {
 
         sb.append("\n[Runtime & Instances]\n");
         sb.append("Services: Wayland=").append(snap.waylandRunning ? "running" : "stopped")
-            .append(" · PulseAudio=").append(snap.pulseRunning ? "running" : "stopped").append('\n');
+            .append(" · PulseAudio=").append(snap.pulseRunning ? "running" : "stopped")
+            .append(" · Gamepad=").append(snap.gamepadRunning ? "running" : "stopped")
+            .append(" (").append(snap.connectedGamepadCount).append(" connected)")
+            .append(" · Portal=").append(snap.activePortalCount).append(" active").append('\n');
         sb.append("Instances: ").append(snap.instances.size()).append(" total, ")
             .append(snap.runningInstanceCount).append(" running · Windows: ").append(snap.openWindowCount)
             .append(" · Apps: ").append(snap.runningAppCount)

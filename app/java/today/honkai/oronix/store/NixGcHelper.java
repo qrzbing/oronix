@@ -115,6 +115,7 @@ public final class NixGcHelper {
                             pd.update(text, pct);
                         }
                     }));
+                NixStoreRepo.pruneOrphanedIndexes(app);
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (act.isFinishing() || act.isDestroyed()) return;
@@ -150,6 +151,7 @@ public final class NixGcHelper {
         Thread t = new Thread(() -> {
             try {
                 boolean wiped = SharedNixStore.wipeSharedNixStore(app);
+                if (wiped) NixStoreRepo.deleteAllTsvCaches(app);
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (act.isFinishing() || act.isDestroyed()) return;

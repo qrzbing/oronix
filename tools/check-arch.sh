@@ -6,8 +6,8 @@ set -euo pipefail
 #   1. Package-directory consistency & no wildcard internal imports
 #   2. Root Manifest/JNI anchor pinning
 #   3. core/ package boundary (no ui/store/template/gpu/portal/x11 imports)
-#   4. store/ (NixStore) isolation from core/display/input/x11/portal/platform
-#   5. Pure-JVM zero-Android boundary across all 30 pure-JVM classes
+#   4. store/ (NixStore) isolation from core/distro/gpu/display/input/x11/portal/platform
+#   5. Pure-JVM zero-Android boundary across all pure-JVM classes
 #   6. Zero AndroidX & zero legacy AlertDialog/Spinner widgets
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -202,11 +202,11 @@ if [ "$c3_err" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4. store/ (NixStore) isolation from core|display|input|x11|portal|platform
+# 4. store/ (NixStore) isolation from core|distro|gpu|display|input|x11|portal|platform
 # ---------------------------------------------------------------------------
 c4_err=0
 STORE_ISOLATED_FILES=()
-for sub in core display input x11 portal platform; do
+for sub in core distro gpu display input x11 portal platform; do
     while IFS= read -r f; do
         STORE_ISOLATED_FILES+=("$f")
     done < <(find "$JAVA_ROOT/$sub" -name '*.java' | sort)
@@ -219,18 +219,20 @@ if [ -n "$matches" ]; then
     c4_err=1
 fi
 if [ "$c4_err" -eq 0 ]; then
-    pass "4. store/ isolation (no imports from core/display/input/x11/portal/platform)"
+    pass "4. store/ isolation (no imports from core/distro/gpu/display/input/x11/portal/platform)"
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Pure-JVM zero-Android boundary (30 pure-JVM classes)
+# 5. Pure-JVM zero-Android boundary
 # ---------------------------------------------------------------------------
 PURE_JVM_FILES=(
     "$JAVA_ROOT/I18n.java"
     "$JAVA_ROOT/core/AppLogStore.java"
     "$JAVA_ROOT/core/GithubMirrorPolicy.java"
     "$JAVA_ROOT/core/GuestConfigLogic.java"
+    "$JAVA_ROOT/core/JsonStream.java"
     "$JAVA_ROOT/core/MirrorLogic.java"
+    "$JAVA_ROOT/core/NixCommonLogic.java"
     "$JAVA_ROOT/distro/DesktopEntryLogic.java"
     "$JAVA_ROOT/store/NixStoreLogic.java"
     "$JAVA_ROOT/store/StoreFeaturedLogic.java"

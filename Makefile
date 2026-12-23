@@ -227,7 +227,9 @@ test-java:
 			app/java/today/honkai/oronix/I18n.java \
 			app/java/today/honkai/oronix/core/GithubMirrorPolicy.java \
 			app/java/today/honkai/oronix/core/GuestConfigLogic.java \
+			app/java/today/honkai/oronix/core/JsonStream.java \
 			app/java/today/honkai/oronix/core/MirrorLogic.java \
+			app/java/today/honkai/oronix/core/NixCommonLogic.java \
 			app/java/today/honkai/oronix/distro/DesktopEntryLogic.java \
 			app/java/today/honkai/oronix/store/NixStoreLogic.java \
 			app/java/today/honkai/oronix/store/StoreFeaturedLogic.java \
@@ -256,6 +258,7 @@ test-java:
 			app/test/today/honkai/oronix/core/GithubMirrorPolicyTest.java \
 			app/test/today/honkai/oronix/core/GuestConfigLogicTest.java \
 			app/test/today/honkai/oronix/core/MirrorLogicTest.java \
+			app/test/today/honkai/oronix/core/NixCommonLogicTest.java \
 			app/test/today/honkai/oronix/distro/DesktopEntryLogicTest.java \
 			app/test/today/honkai/oronix/store/NixStoreLogicTest.java \
 			app/test/today/honkai/oronix/store/StoreFeaturedLogicTest.java \
@@ -282,6 +285,7 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GithubMirrorPolicyTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GuestConfigLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.MirrorLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.NixCommonLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.distro.DesktopEntryLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.store.NixStoreLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.store.StoreFeaturedLogicTest && \

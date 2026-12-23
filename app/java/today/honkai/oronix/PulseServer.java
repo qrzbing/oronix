@@ -7,8 +7,9 @@ import today.honkai.oronix.core.AppLogStore;
 public final class PulseServer {
     public static final String COOKIE_NAME = "pulse-cookie";
 
-    static {
-        System.loadLibrary("pabridge");
+    private static final class Native {
+        static { System.loadLibrary("pabridge"); }
+        static void ensureLoaded() {}
     }
 
     private static int refCount = 0;
@@ -20,6 +21,7 @@ public final class PulseServer {
             return listenPort;
         }
         if (runtimeDir == null) return 0;
+        Native.ensureLoaded();
         String cookiePath = new File(runtimeDir, COOKIE_NAME).getAbsolutePath();
         int port = nativeStart(cookiePath);
         if (port > 0) {

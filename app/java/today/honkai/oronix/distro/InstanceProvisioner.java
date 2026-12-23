@@ -13,11 +13,11 @@ import today.honkai.oronix.core.GuestCommandRunner;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.TarGzExtractor;
 import today.honkai.oronix.gpu.TurnipLogic;
-import today.honkai.oronix.store.NixStoreLogic;
 
 /**
  * Instance lifecycle provisioning: ABI checks, bootstrap tarball cache, shared {@code ~/.ssh}
@@ -131,7 +131,7 @@ public final class InstanceProvisioner {
             "apk update && apk add --no-cache brotli", 64 * 1024, cancel, null);
         if (r.exitCode != 0) {
             throw GuestCommandRunner.guestCommandFailed(ctx, "apk", inst.id, r,
-                I18n.t(S.distro_err_install_brotli, NixStoreLogic.extractError(r.exitCode, r.output)));
+                I18n.t(S.distro_err_install_brotli, NixCommonLogic.extractError(r.exitCode, r.output)));
         }
     }
 
@@ -186,7 +186,7 @@ public final class InstanceProvisioner {
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_flake_build, openglDriverAttr), 25);
                 String cmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
-                    SharedNixStore.safeNixId(inst.id), NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, openglDriverAttr);
+                    SharedNixStore.safeNixId(inst.id), NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, openglDriverAttr);
                 runStageCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 65);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);

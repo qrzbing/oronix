@@ -29,6 +29,7 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 
 /** Pure Java Nix store logic: source locks, streaming packages.json trimmer, TSV search, and CLI parsers. */
 public final class NixStoreLogic {
@@ -38,8 +39,8 @@ public final class NixStoreLogic {
     static final String QRZ_NUR_FLAKE_URL = "github:qrzbing/nur-packages";
     public static final String ORONIX_PACKAGES_SOURCE_ID = "oronix-packages";
     static final String ORONIX_PACKAGES_SOURCE_NAME = "Oronix Packages";
-    public static final String ORONIX_PACKAGES_FLAKE_URL = "github:qrzbing/oronix-packages";
-    public static final String ORONIX_PACKAGES_RAW_BASE = "https://raw.githubusercontent.com/qrzbing/oronix-packages/master";
+    public static final String ORONIX_PACKAGES_FLAKE_URL = NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL;
+    public static final String ORONIX_PACKAGES_RAW_BASE = NixCommonLogic.ORONIX_PACKAGES_RAW_BASE;
     public static final String ORONIX_PACKAGES_INDEX_URL = ORONIX_PACKAGES_RAW_BASE + "/store/index.json";
     public static final String QRZ_NUR_INDEX_URL = "https://raw.githubusercontent.com/qrzbing/nur-packages/main/store/index.json";
     static final int MAX_ORONIX_GLUE_BUILDS = 24;
@@ -75,9 +76,7 @@ public final class NixStoreLogic {
 
     static final String NIXPKGS_GCROOT_PREFIX = "nixpkgs-";
     static final String STORE_PATH_MARKER = "ORONIX_STORE_PATH=";
-    public static final String NIX_ENV_PREFIX =
-        "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
-        + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt";
+    public static final String NIX_ENV_PREFIX = NixCommonLogic.NIX_ENV_PREFIX;
 
     private static final byte[] K_PACKAGES = utf8("packages");
     private static final byte[] K_PNAME = utf8("pname");
@@ -88,7 +87,6 @@ public final class NixStoreLogic {
     private static final byte[] K_BROKEN = utf8("broken");
     private static final byte[] K_PLATFORMS = utf8("platforms");
 
-    private static final int JSON_MAX_DEPTH = 64;
     private static final String NIX32_ALPHABET = "0123456789abcdfghijklmnpqrsvwxyz";
 
     public static final class SourceSpec {
@@ -885,13 +883,7 @@ public final class NixStoreLogic {
     }
 
     public static boolean isValidStorePath(String s) {
-        if (s == null || !s.startsWith("/nix/store/") || s.length() <= 44 || s.length() > 512) return false;
-        if (s.charAt(43) != '-') return false;
-        for (int i = 11; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c <= 0x20 || c == 0x7f || c == '/') return false;
-        }
-        return true;
+        return NixCommonLogic.isValidStorePath(s);
     }
 
     public static boolean isValidAttr(String s) {
@@ -922,22 +914,7 @@ public final class NixStoreLogic {
     }
 
     public static String normalizeFlakeUrl(String raw) {
-        if (raw == null) return "";
-        String s = raw.trim();
-        if (s.isEmpty() || s.length() > 512) return "";
-        boolean okPrefix = s.startsWith("github:") || s.startsWith("gitlab:") || s.startsWith("sourcehut:")
-            || s.startsWith("git+https://") || s.startsWith("git+http://")
-            || s.startsWith("tarball+https://") || s.startsWith("tarball+http://")
-            || s.startsWith("https://") || s.startsWith("http://") || s.startsWith("path:/");
-        if (!okPrefix) return "";
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c <= 0x20 || c == 0x7f || c == '#' || c == '"' || c == '\''
-                || c == '$' || c == '`' || c == ';' || c == '|' || c == '<' || c == '>') {
-                return "";
-            }
-        }
-        return s;
+        return NixCommonLogic.normalizeFlakeUrl(raw);
     }
 
     static String sanitizeSourceId(String raw) {
@@ -994,10 +971,7 @@ public final class NixStoreLogic {
     }
 
     static String stripAnsi(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        String s = raw.replaceAll("\u001b\\][^\u0007\u001b]*(?:\u0007|\u001b\\\\)", "");
-        s = s.replaceAll("\u001b\\[[0-9;?]*[A-Za-z]", "");
-        return s.replace("\r", "");
+        return NixCommonLogic.stripAnsi(raw);
     }
 
     static String sanitizeTsv(String s) {
@@ -1887,25 +1861,7 @@ public final class NixStoreLogic {
     }
 
     public static String extractError(int exitCode, String rawOutput) {
-        String clean = stripAnsi(rawOutput);
-        String lastErr = "";
-        for (String line : clean.split("\n", -1)) {
-            String t = line.trim();
-            if (t.startsWith("error:")) {
-                String m = t.substring(6).trim();
-                if (!m.isEmpty()) lastErr = m;
-            }
-        }
-        String base = !lastErr.isEmpty() ? lastErr : tailNonEmpty(clean, 320);
-        if (exitCode == 137) {
-            String marker = "exit 137 (SIGKILL)";
-            if (base.isEmpty()) return marker;
-            if (!base.contains("137") && !base.toLowerCase(Locale.ROOT).contains("sigkill")) {
-                return marker + ": " + base;
-            }
-            return base;
-        }
-        return !base.isEmpty() ? base : I18n.t(S.nix_err_cmd_failed, exitCode);
+        return NixCommonLogic.extractError(exitCode, rawOutput);
     }
 
     private static String tailNonEmpty(String s, int maxLen) {
@@ -2435,270 +2391,9 @@ public final class NixStoreLogic {
 
     /* ======================== MINIMAL BYTE-BUFFERED JSON STREAM ======================== */
 
-    public static final class JsonStream {
-        private final InputStream in;
-        private final byte[] io = new byte[65536];
-        private int pos, len;
-        private byte[] str = new byte[4096];
-        private int strLen;
-
+    public static final class JsonStream extends today.honkai.oronix.core.JsonStream {
         public JsonStream(InputStream in) {
-            this.in = in;
-        }
-
-        private int nextByte() throws IOException {
-            if (pos >= len) {
-                len = in.read(io, 0, io.length);
-                pos = 0;
-                if (len <= 0) {
-                    len = 0;
-                    return -1;
-                }
-            }
-            return io[pos++] & 0xff;
-        }
-
-        public int peekNonWs() throws IOException {
-            while (true) {
-                while (pos < len) {
-                    int b = io[pos] & 0xff;
-                    if (b > ' ' || (b != ' ' && b != '\n' && b != '\r' && b != '\t')) return b;
-                    pos++;
-                }
-                len = in.read(io, 0, io.length);
-                pos = 0;
-                if (len <= 0) {
-                    len = 0;
-                    return -1;
-                }
-            }
-        }
-
-        public boolean tryConsume(char expected) throws IOException {
-            if (peekNonWs() == expected) {
-                pos++;
-                return true;
-            }
-            return false;
-        }
-
-        public void expect(char expected) throws IOException {
-            int b = peekNonWs();
-            if (b != expected) {
-                throw new IOException("expected '" + expected + "' got " + (b < 0 ? "EOF" : ("'" + (char) b + "'")));
-            }
-            pos++;
-        }
-
-        private void appendByte(int b) {
-            if (strLen >= str.length) str = Arrays.copyOf(str, str.length * 2);
-            str[strLen++] = (byte) b;
-        }
-
-        private void appendUtf8CodePoint(int cp) {
-            if (cp < 0x80) {
-                appendByte(cp);
-            } else if (cp < 0x800) {
-                appendByte(0xc0 | (cp >> 6));
-                appendByte(0x80 | (cp & 0x3f));
-            } else if (cp < 0x10000) {
-                appendByte(0xe0 | (cp >> 12));
-                appendByte(0x80 | ((cp >> 6) & 0x3f));
-                appendByte(0x80 | (cp & 0x3f));
-            } else {
-                appendByte(0xf0 | (cp >> 18));
-                appendByte(0x80 | ((cp >> 12) & 0x3f));
-                appendByte(0x80 | ((cp >> 6) & 0x3f));
-                appendByte(0x80 | (cp & 0x3f));
-            }
-        }
-
-        private int readHex4() throws IOException {
-            int v = 0;
-            for (int i = 0; i < 4; i++) {
-                int c = nextByte();
-                if (c < 0) throw new EOFException("truncated \\u escape");
-                int d = (c >= '0' && c <= '9') ? (c - '0')
-                    : (c >= 'a' && c <= 'f') ? (c - 'a' + 10)
-                    : (c >= 'A' && c <= 'F') ? (c - 'A' + 10) : -1;
-                if (d < 0) throw new IOException("invalid hex in \\u escape");
-                v = (v << 4) | d;
-            }
-            return v;
-        }
-
-        int readStringBytes() throws IOException {
-            expect('"');
-            strLen = 0;
-            while (true) {
-                int start = pos;
-                while (pos < len) {
-                    int b = io[pos] & 0xff;
-                    if (b == '"' || b == '\\') break;
-                    pos++;
-                }
-                int chunk = pos - start;
-                if (chunk > 0) {
-                    if (strLen + chunk > str.length) {
-                        int cap = str.length;
-                        while (cap < strLen + chunk) cap *= 2;
-                        str = Arrays.copyOf(str, cap);
-                    }
-                    System.arraycopy(io, start, str, strLen, chunk);
-                    strLen += chunk;
-                }
-                if (pos >= len) {
-                    if (nextByte() < 0) throw new EOFException("unterminated string");
-                    pos--;
-                    continue;
-                }
-                int b = io[pos++] & 0xff;
-                if (b == '"') return strLen;
-                int esc = nextByte();
-                if (esc < 0) throw new EOFException("unterminated escape");
-                switch (esc) {
-                    case '"': case '\\': case '/': appendByte(esc); break;
-                    case 'b': appendByte('\b'); break;
-                    case 'f': appendByte('\f'); break;
-                    case 'n': appendByte('\n'); break;
-                    case 'r': appendByte('\r'); break;
-                    case 't': appendByte('\t'); break;
-                    case 'u': {
-                        int u1 = readHex4();
-                        if (u1 >= 0xd800 && u1 <= 0xdbff) {
-                            if (nextByte() == '\\' && nextByte() == 'u') {
-                                int u2 = readHex4();
-                                if (u2 >= 0xdc00 && u2 <= 0xdfff) {
-                                    appendUtf8CodePoint(0x10000 + ((u1 - 0xd800) << 10) + (u2 - 0xdc00));
-                                } else {
-                                    appendUtf8CodePoint(0xfffd);
-                                }
-                            } else {
-                                throw new IOException("invalid surrogate pair");
-                            }
-                        } else {
-                            appendUtf8CodePoint(u1);
-                        }
-                        break;
-                    }
-                    default: throw new IOException("invalid escape \\" + (char) esc);
-                }
-            }
-        }
-
-        public String readString() throws IOException {
-            readStringBytes();
-            return bufString();
-        }
-
-        boolean bufEquals(byte[] expected) {
-            if (strLen != expected.length) return false;
-            for (int i = 0; i < strLen; i++) if (str[i] != expected[i]) return false;
-            return true;
-        }
-
-        String bufString() {
-            return strLen == 0 ? "" : new String(str, 0, strLen, StandardCharsets.UTF_8);
-        }
-
-        public boolean readBooleanOrSkip() throws IOException {
-            int b = peekNonWs();
-            if (b == 't') {
-                expectLiteral("true");
-                return true;
-            }
-            if (b == 'f') {
-                expectLiteral("false");
-                return false;
-            }
-            skipValue(0);
-            return false;
-        }
-
-        public long readLongOrSkip() throws IOException {
-            int b = peekNonWs();
-            if ((b >= '0' && b <= '9') || b == '-') {
-                StringBuilder sb = new StringBuilder(20);
-                while (true) {
-                    int c = peekNonWsRaw();
-                    if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
-                        sb.append((char) c);
-                        pos++;
-                    } else break;
-                }
-                try { return Long.parseLong(sb.toString()); } catch (NumberFormatException e) { return 0L; }
-            }
-            skipValue(0);
-            return 0L;
-        }
-
-        private int peekNonWsRaw() throws IOException {
-            if (pos >= len) {
-                len = in.read(io, 0, io.length);
-                pos = 0;
-                if (len <= 0) { len = 0; return -1; }
-            }
-            return io[pos] & 0xff;
-        }
-
-        private void expectLiteral(String lit) throws IOException {
-            for (int i = 0; i < lit.length(); i++) {
-                if (nextByte() != lit.charAt(i)) throw new IOException("expected " + lit);
-            }
-        }
-
-        private void skipString() throws IOException {
-            pos++; /* consume opening quote */
-            while (true) {
-                while (pos < len) {
-                    int b = io[pos++] & 0xff;
-                    if (b == '"') return;
-                    if (b == '\\') {
-                        if (nextByte() < 0) throw new EOFException("unterminated escape");
-                    }
-                }
-                if (nextByte() < 0) throw new EOFException("unterminated string");
-                pos--;
-            }
-        }
-
-        public void skipValue(int depth) throws IOException {
-            if (depth > JSON_MAX_DEPTH) throw new IOException("JSON nesting too deep");
-            int b = peekNonWs();
-            if (b < 0) throw new EOFException("unexpected EOF");
-            if (b == '"') {
-                skipString();
-            } else if (b == '{') {
-                pos++;
-                while (!tryConsume('}')) {
-                    if (peekNonWs() != '"') throw new IOException("expected object key");
-                    skipString();
-                    expect(':');
-                    skipValue(depth + 1);
-                    if (!tryConsume(',')) { expect('}'); break; }
-                }
-            } else if (b == '[') {
-                pos++;
-                while (!tryConsume(']')) {
-                    skipValue(depth + 1);
-                    if (!tryConsume(',')) { expect(']'); break; }
-                }
-            } else if (b == 't') {
-                expectLiteral("true");
-            } else if (b == 'f') {
-                expectLiteral("false");
-            } else if (b == 'n') {
-                expectLiteral("null");
-            } else if (b == '-' || (b >= '0' && b <= '9')) {
-                while (true) {
-                    int c = peekNonWsRaw();
-                    if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
-                        pos++;
-                    } else break;
-                }
-            } else {
-                throw new IOException("unexpected JSON byte: " + (char) b);
-            }
+            super(in);
         }
     }
 }

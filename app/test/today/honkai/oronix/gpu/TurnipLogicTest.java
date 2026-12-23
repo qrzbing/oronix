@@ -8,7 +8,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import today.honkai.oronix.I18n;
-import today.honkai.oronix.store.NixStoreLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 
 /** Pure-JVM unit tests for slimmed TurnipLogic (drivers.json catalog, deviceRules, Host ELF/ZIP, Guest Flake). */
 public final class TurnipLogicTest {
@@ -496,7 +496,7 @@ public final class TurnipLogicTest {
 
         /* Flake install command */
         String installCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
-            "nix-3", NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-turnip-8g2-oneui");
+            "nix-3", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-turnip-8g2-oneui");
         check(installCmd.contains("--max-jobs 1 --no-link --print-out-paths"), "flake cmd uses nix build flags");
         check(installCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-turnip-8g2-oneui'"),
             "flake cmd quotes flakeRef#attr");
@@ -518,7 +518,7 @@ public final class TurnipLogicTest {
 
         /* Injection rejections in command builder */
         boolean rejAttr = false;
-        try { TurnipLogic.buildFlakeOpenGlDriverInstallCmd("nix-1", NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, "bad;rm -rf /"); }
+        try { TurnipLogic.buildFlakeOpenGlDriverInstallCmd("nix-1", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "bad;rm -rf /"); }
         catch (IllegalArgumentException e) { rejAttr = true; }
         check(rejAttr, "builder rejects invalid openglDriverAttr");
 

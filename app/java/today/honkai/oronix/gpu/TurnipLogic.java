@@ -17,8 +17,9 @@ import java.util.regex.Pattern;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.GuestConfigLogic;
+import today.honkai.oronix.core.JsonStream;
 import today.honkai.oronix.core.MirrorLogic;
-import today.honkai.oronix.store.NixStoreLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 
 /**
  * Pure-JVM Turnip GPU classification, static {@code drivers.json} catalog parser,
@@ -32,7 +33,7 @@ public final class TurnipLogic {
     static final int TURNIP_PROBE_BYTES = 1024 * 1024;
     static final long TURNIP_MAX_BYTES = 64L * 1024 * 1024;
     static final String DRIVERS_MANIFEST_URL =
-        NixStoreLogic.ORONIX_PACKAGES_RAW_BASE + "/drivers/drivers.json";
+        NixCommonLogic.ORONIX_PACKAGES_RAW_BASE + "/drivers/drivers.json";
 
     /* ======================== 1. GPU BADGE & ICD CLASSIFICATION ======================== */
 
@@ -387,10 +388,10 @@ public final class TurnipLogic {
         }
     }
 
-    /** Parses static {@code drivers/drivers.json} via NixStoreLogic.JsonStream (zero Android/org.json deps). */
+    /** Parses static {@code drivers/drivers.json} via core JsonStream (zero Android/org.json deps). */
     static DriverCatalog parseDriversCatalog(String json, boolean preferChinese) throws IOException {
         if (json == null || json.trim().isEmpty()) throw new IOException("empty drivers.json");
-        NixStoreLogic.JsonStream js = new NixStoreLogic.JsonStream(
+        JsonStream js = new JsonStream(
             new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
         Map<String, Object> root = asMap(readJsonValue(js, 0));
         if (root == null) throw new IOException("drivers.json root must be object");
@@ -515,7 +516,7 @@ public final class TurnipLogic {
         return new DriverAsset(var, slug, name, url, sha, longVal(m.get("size"), 0L), tag, date, flake, gl);
     }
 
-    private static Object readJsonValue(NixStoreLogic.JsonStream js, int depth) throws IOException {
+    private static Object readJsonValue(JsonStream js, int depth) throws IOException {
         if (depth > 32) throw new IOException("JSON nesting too deep");
         int b = js.peekNonWs();
         if (b == '"') return js.readString();
@@ -694,7 +695,7 @@ public final class TurnipLogic {
 
     public static String buildFlakeOpenGlDriverInstallCmd(String safeId, String flakeRef, String openglDriverAttr) {
         if (safeId == null || safeId.trim().isEmpty()) throw new IllegalArgumentException("invalid safeId");
-        String cleanRef = NixStoreLogic.normalizeFlakeUrl(flakeRef);
+        String cleanRef = NixCommonLogic.normalizeFlakeUrl(flakeRef);
         if (cleanRef.isEmpty()) throw new IllegalArgumentException("invalid flakeRef");
         if (!isValidOpenGlDriverAttr(openglDriverAttr)) {
             throw new IllegalArgumentException("invalid openglDriverAttr: " + openglDriverAttr);
@@ -710,7 +711,7 @@ public final class TurnipLogic {
     private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget) {
         String gcDir = GuestConfigLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
         return "set -eu\n"
-            + NixStoreLogic.NIX_ENV_PREFIX + "\n"
+            + NixCommonLogic.NIX_ENV_PREFIX + "\n"
             + "GC=" + gcDir + "\n"
             + "mkdir -p \"$GC\"\n"
             + "OUT=$(nix build --max-jobs 1 --no-link --print-out-paths " + buildTarget + ")\n"

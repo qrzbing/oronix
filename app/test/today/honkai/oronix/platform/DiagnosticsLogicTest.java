@@ -210,6 +210,9 @@ public final class DiagnosticsLogicTest {
             .extraCachesEnabled(true)
             .waylandRunning(true)
             .pulseRunning(true)
+            .gamepadRunning(true)
+            .connectedGamepadCount(2)
+            .activePortalCount(1)
             .runningInstanceCount(1)
             .openWindowCount(2)
             .runningAppCount(1)
@@ -235,6 +238,8 @@ public final class DiagnosticsLogicTest {
         check(report.contains("Mirror Preset: custom"), "custom mirror sanitized");
         check(report.contains("HTTP Proxy: custom (redacted)"), "proxy summary sanitized");
         check(report.contains("LOW_MEMORY (reason=3, status=0)"), "ApplicationExitInfo present");
+        check(report.contains("Services: Wayland=running · PulseAudio=running · Gamepad=running (2 connected) · Portal=1 active"),
+            "services summary includes Gamepad & Portal live state");
         check(report.contains("user=non-root") && report.contains("apps=12") && report.contains("size=512.0 MiB"), "instance summary present");
         check(report.contains("/nix/store/abc-mesa/lib"), "nix store path preserved");
         check(report.contains("OronixPA") && report.contains("OronixGP"), "PA/GP logcat lines present");
@@ -244,6 +249,17 @@ public final class DiagnosticsLogicTest {
         check(!report.contains("my-secret-mirror"), "custom mirror name redacted");
         check(!report.contains("alice") && !report.contains("pass123"), "log URL creds & username redacted");
         check(!report.contains("supersecret999"), "log token redacted");
+
+        /* Stopped/clamped defaults for Gamepad & Portal */
+        DiagnosticsLogic.Snapshot idle = DiagnosticsLogic.Snapshot.builder()
+            .connectedGamepadCount(-3)
+            .activePortalCount(-1)
+            .build();
+        checkEq(0, idle.connectedGamepadCount, "negative gamepad count clamped to 0");
+        checkEq(0, idle.activePortalCount, "negative portal count clamped to 0");
+        String idleReport = DiagnosticsLogic.buildReport(idle);
+        check(idleReport.contains("Services: Wayland=stopped · PulseAudio=stopped · Gamepad=stopped (0 connected) · Portal=0 active"),
+            "stopped services report formats Gamepad & Portal cleanly");
     }
 
     public static void main(String[] args) {

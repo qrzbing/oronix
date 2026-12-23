@@ -42,8 +42,9 @@ public final class GamepadServer {
     private static final int MAX_DEVICES = 16;
     private static final int MAX_FRAME_EVENTS = 32;
 
-    static {
-        System.loadLibrary("gpbridge");
+    private static final class Native {
+        static { System.loadLibrary("gpbridge"); }
+        static void ensureLoaded() {}
     }
 
     public static final class DeviceInfo {
@@ -311,6 +312,7 @@ public final class GamepadServer {
                 refCount++;
                 return true;
             }
+            Native.ensureLoaded();
             if (!nativeStart()) {
                 Log.w(TAG, "libgpbridge nativeStart failed");
                 AppLogStore.append("", AppLogStore.CAT_EVENT, "gamepad", "Gamepad bridge failed to start");
@@ -411,8 +413,12 @@ public final class GamepadServer {
         notifyDeviceListeners();
     }
 
-    static boolean isRunning() {
+    public static boolean isRunning() {
         return running;
+    }
+
+    public static int connectedDeviceCount() {
+        return running ? trackedCount() : 0;
     }
 
     public static boolean registerInstance(Context ctx, String instId, File vinputDir) {

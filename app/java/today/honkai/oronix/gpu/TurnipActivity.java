@@ -32,11 +32,11 @@ import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.GithubMirrorPolicy;
 import today.honkai.oronix.core.HttpClient;
+import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
-import today.honkai.oronix.store.NixStoreLogic;
 import today.honkai.oronix.ui.AsyncActionRunner;
 import today.honkai.oronix.ui.FormBuilder;
 import today.honkai.oronix.ui.OronixActivity;
@@ -710,7 +710,7 @@ public final class TurnipActivity extends OronixActivity {
         String varLabel = desc.isEmpty() ? vr.variant : (vr.variant + " (" + desc + ")");
         String tagDate = vr.date.isEmpty() ? vr.tag : I18n.t(S.turnip_tag_date, vr.tag, vr.date);
         msg.append(I18n.t(S.turnip_flake_confirm_msg, inst.name, tagDate, varLabel,
-            NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL + "#" + vr.openglDriverAttr));
+            NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL + "#" + vr.openglDriverAttr));
 
         UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_flake_confirm_title), msg.toString(),
             I18n.t(S.common_install), false, () -> runGuestFlakeInstall(Collections.singletonList(inst), vr));
