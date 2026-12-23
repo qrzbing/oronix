@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LKERNEL_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 CC="${CC:-gcc}"
@@ -38,9 +39,8 @@ resolve_lkernel_bin() {
     local cand
     for cand in \
         "$REPO_ROOT/build/lkernel" \
-        "$REPO_ROOT/lkernel/lkernel" \
-        "$REPO_ROOT/lkernel/build/lkernel" \
-        "$REPO_ROOT/lkernel"; do
+        "$LKERNEL_ROOT/lkernel" \
+        "$LKERNEL_ROOT/build/lkernel"; do
         if [ -f "$cand" ] && [ -x "$cand" ]; then
             echo "$cand"; return 0
         fi
@@ -55,7 +55,7 @@ resolve_lkernel_src() {
         echo "ERROR: LKERNEL_SRC='$LKERNEL_SRC' not found" >&2; exit 1
     fi
     local cand
-    for cand in "$REPO_ROOT/lkernel.c" "$REPO_ROOT/lkernel/lkernel.c"; do
+    for cand in "$LKERNEL_ROOT/lkernel.c" "$REPO_ROOT/lkernel/lkernel.c"; do
         [ -f "$cand" ] && { echo "$cand"; return 0; }
     done
     echo "ERROR: cannot locate lkernel.c (set LKERNEL_SRC)" >&2
@@ -65,10 +65,9 @@ resolve_lkernel_src() {
 resolve_gp_proto_inc() {
     local cand
     for cand in \
-        "$REPO_ROOT/lkernel/include" \
-        "$REPO_ROOT/app/jni/gamepad" \
-        "$REPO_ROOT/app/jni"; do
-        [ -f "$cand/gp_proto.h" ] && { echo "$cand"; return 0; }
+        "$LKERNEL_ROOT/include" \
+        "$REPO_ROOT/lkernel/include"; do
+        [ -f "$cand/lk_vinput_proto.h" ] && { echo "$cand"; return 0; }
     done
     echo ""
 }
@@ -108,7 +107,7 @@ needs_build() {
 build_guest() {
     local name="$1" src="$2"; shift 2
     local out="$BUILD_DIR/$name"
-    if needs_build "$out" "$src" "$SCRIPT_DIR/harness.h" "${GP_PROTO_INC:+$GP_PROTO_INC/gp_proto.h}"; then
+    if needs_build "$out" "$src" "$SCRIPT_DIR/harness.h" "${GP_PROTO_INC:+$GP_PROTO_INC/lk_vinput_proto.h}"; then
         "$CC" "${CFLAGS_COMMON[@]}" -I"$SCRIPT_DIR" "$@" "${GUEST_LDFLAGS[@]}" "$src" -o "$out"
     fi
 }
@@ -116,7 +115,7 @@ build_guest() {
 build_host() {
     local name="$1" src="$2"; shift 2
     local out="$BUILD_DIR/$name"
-    if needs_build "$out" "$src" "${GP_PROTO_INC:+$GP_PROTO_INC/gp_proto.h}"; then
+    if needs_build "$out" "$src" "${GP_PROTO_INC:+$GP_PROTO_INC/lk_vinput_proto.h}"; then
         "$CC" "${CFLAGS_COMMON[@]}" "$@" "$src" -o "$out"
     fi
 }
@@ -271,9 +270,10 @@ suite_sig() {
     if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
         arch_flags=(-mno-outline-atomics -mbranch-protection=none)
     fi
-    if needs_build "$novinput_bin" "$LKERNEL_SRC" "$src_dir"/lkernel_*.c; then
+    if needs_build "$novinput_bin" "$LKERNEL_SRC" "$src_dir"/include/*.h "$src_dir"/src/*.c; then
         "$CC" "${CFLAGS_COMMON[@]}" -DLKERNEL_ENABLE_VINPUT=0 -fvisibility=hidden -ffreestanding -nostdlib \
-            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE "${arch_flags[@]}" \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE \
+            -I"$src_dir/include" "${arch_flags[@]}" \
             -static-pie -Wl,--no-dynamic-linker -o "$novinput_bin" "$LKERNEL_SRC"
     fi
     if readelf -r "$novinput_bin" | grep -qE 'R_(X86_64|AARCH64)_'; then
@@ -356,7 +356,7 @@ run_vinput_mode() {
 }
 
 suite_vinput() {
-    [ -n "$GP_PROTO_INC" ] || { echo "ERROR: cannot find gp_proto.h for vinput tests" >&2; exit 1; }
+    [ -n "$GP_PROTO_INC" ] || { echo "ERROR: cannot find lk_vinput_proto.h for vinput tests" >&2; exit 1; }
     build_host vinput_mock_srv "$SCRIPT_DIR/test_vinput/vinput_mock_srv.c" -I"$GP_PROTO_INC"
     build_host uevent_eacces_wrap "$SCRIPT_DIR/test_vinput/uevent_eacces_wrap.c"
     build_guest vinput_guest_test "$SCRIPT_DIR/test_vinput/vinput_guest_test.c" -I"$GP_PROTO_INC"

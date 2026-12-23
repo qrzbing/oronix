@@ -13,7 +13,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
-#include "gp_proto.h"
+#include "lk_vinput_proto.h"
 
 static int64_t now_ms(void) {
     struct timespec ts;

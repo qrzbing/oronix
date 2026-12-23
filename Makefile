@@ -1,11 +1,9 @@
 CC ?= gcc
 AR ?= ar
 HOST_ARCH := $(shell uname -m)
-LKERNEL_ARCH_FLAGS := $(if $(filter aarch64 arm64,$(HOST_ARCH)),-mno-outline-atomics -mbranch-protection=none,)
 HOST_ZINK_ARCH_FLAGS := $(if $(filter aarch64 arm64,$(HOST_ARCH)),-mno-outline-atomics,)
-EXTRA_CFLAGS ?=
-CFLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE $(LKERNEL_ARCH_FLAGS) $(EXTRA_CFLAGS)
-LDFLAGS = -nostdlib -static-pie -Wl,--no-dynamic-linker
+
+include lkernel/lkernel.mk
 
 ANDROID_SDK_ROOT ?= $(if $(ANDROID_HOME),$(ANDROID_HOME),$(shell ls -d /nix/store/*-androidsdk/libexec/android-sdk 2>/dev/null | head -n 1))
 JAVA_HOME ?= $(shell ls -d /nix/store/*-openjdk-21*/bin/javac 2>/dev/null | grep -v 'minimal\|headless' | head -n 1 | sed 's|/bin/javac$$||')
@@ -20,16 +18,12 @@ KEYSTORE_PASS ?=
 KEY_PASS ?=
 export KEYSTORE_PASS KEY_PASS
 
-LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -DLKERNEL_ENABLE_TEST_HOOKS=0 -fvisibility=hidden -ffreestanding -nostdlib \
-	-fno-stack-protector -fno-asynchronous-unwind-tables -fPIE -static-pie \
-	-Wl,--no-dynamic-linker -Wl,-z,max-page-size=16384
 JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
 
 WL_INC = -Iapp/jni/wayland -Iapp/jni/gpu
 PA_INC = -Iapp/jni/audio
-GP_INC = -Iapp/jni/gamepad
+GP_INC = -Iapp/jni/gamepad -Ilkernel/include
 
-LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_vinput.c lkernel_dispatch.c app/jni/gamepad/gp_proto.h
 WLBRIDGE_CORE_SRCS = \
 	app/jni/wayland/wl_wire.c app/jni/wayland/wlbridge.c \
 	app/jni/wayland/wl_shell.c app/jni/wayland/wl_subsurface.c app/jni/wayland/wl_popup.c \
@@ -45,7 +39,7 @@ WLBRIDGE_HDRS = \
 PABRIDGE_SRCS = app/jni/audio/pabridge.c app/jni/audio/pa_proto.c app/jni/audio/pa_audio.c app/jni/audio/pa_cmd.c
 PABRIDGE_HDRS = app/jni/audio/pabridge_priv.h
 GPBRIDGE_SRCS = app/jni/gamepad/gpbridge.c
-GPBRIDGE_HDRS = app/jni/gamepad/gp_proto.h
+GPBRIDGE_HDRS = lkernel/include/lk_vinput_proto.h
 
 # --- Host C test build caching (.o + -MMD -MP + build/libwlcore_host.a) ---
 HOST_WL_CFLAGS = -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -MMD -MP -Iapp/test/stubs $(WL_INC)
@@ -87,7 +81,7 @@ i18n: tools/I18nCompiler.java $(wildcard app/i18n/*.json)
 
 build/lkernel: $(LKERNEL_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ lkernel.c
+	$(CC) $(LKERNEL_CFLAGS) $(LKERNEL_LDFLAGS) -o $@ $(LKERNEL_ENTRY)
 	@if readelf -r $@ | grep -qE 'R_(X86_64|AARCH64)_'; then echo "ERROR: relocations in $@"; exit 1; fi
 	@if readelf -l $@ | grep -q 'INTERP'; then echo "ERROR: PT_INTERP in $@"; exit 1; fi
 	@ls -lh $@
@@ -245,8 +239,7 @@ android-bins: $(LKERNEL_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDG
 	@rm -rf build/jni/x86_64
 	@mkdir -p build/jni/arm64-v8a
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(LKERNEL_ANDROID_FLAGS) \
-		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
-		lkernel.c -o build/jni/arm64-v8a/liblkernel.so
+		$(LKERNEL_ENTRY) -o build/jni/arm64-v8a/liblkernel.so
 	@if readelf -r build/jni/arm64-v8a/liblkernel.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
 	@if readelf -l build/jni/arm64-v8a/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) app/jni/pty/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so

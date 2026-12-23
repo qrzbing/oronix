@@ -15,7 +15,7 @@
  *  10. EAGAIN -> SYN_DROPPED recovery
  */
 #define _GNU_SOURCE
-#include "gp_proto.h"
+#include "lk_vinput_proto.h"
 
 #include <assert.h>
 #include <errno.h>

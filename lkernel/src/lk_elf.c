@@ -1,6 +1,7 @@
-/* Included by lkernel.c (single TU for -static-pie zero-relocation BPF layout). */
-
-/* --- Userspace ELF64 loader --- */
+/* Included by lkernel/lkernel.c (Unity Build).
+ * Userspace ELF64 & #! shebang loader, sibling de-threading, guest address-space teardown,
+ * auxv/stack builder, and comm/cmdline stealth.
+ */
 
 struct loaded_elf {
     uintptr_t entry;
@@ -147,20 +148,6 @@ static int load_elf_file(int fd, struct loaded_elf *out, int is_main) {
     return 0;
 }
 
-static uintptr_t parse_hex(const char *s, const char **endp) {
-    uintptr_t v = 0;
-    while (*s) {
-        char c = *s;
-        if (c >= '0' && c <= '9') v = (v << 4) | (uintptr_t)(c - '0');
-        else if (c >= 'a' && c <= 'f') v = (v << 4) | (uintptr_t)(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') v = (v << 4) | (uintptr_t)(c - 'A' + 10);
-        else break;
-        s++;
-    }
-    if (endp) *endp = s;
-    return v;
-}
-
 static int is_zombie_task(int task_dfd, const char *name) {
     char spath[32];
     size_t nl = c_strlen(name);
@@ -243,43 +230,50 @@ static void dethread_siblings(void) {
     }
 }
 
-static void carve_out_range(struct addr_range *pcs, int *np, int cap, int *trunc,
-                            uintptr_t plo, uintptr_t phi) {
-    if (plo >= phi) return;
-    int i = 0;
-    while (i < *np) {
-        uintptr_t lo = pcs[i].lo, hi = pcs[i].hi;
-        if (hi <= plo || lo >= phi) {
-            i++;
-            continue;
-        }
-        if (plo <= lo && phi >= hi) {
-            pcs[i] = pcs[--(*np)];
-            continue;
-        }
-        if (plo <= lo) {
-            pcs[i].lo = phi;
-            i++;
-            continue;
-        }
-        if (phi >= hi) {
-            pcs[i].hi = plo;
-            i++;
-            continue;
-        }
-        pcs[i].hi = plo;
-        if (*np < cap) {
-            pcs[*np].lo = phi;
-            pcs[*np].hi = hi;
-            (*np)++;
-        } else {
-            *trunc = 1;
-        }
-        i++;
-    }
-}
+struct unmap_maps_ctx {
+    struct addr_range *to_unmap;
+    int count;
+    int cap;
+    int truncated;
+    uintptr_t arena_lo;
+    uintptr_t arena_hi;
+    uintptr_t scratch_lo;
+    uintptr_t scratch_hi;
+};
 
-static void unmap_guest_memory_carve_bpf(struct addr_range *pcs, int *np, int cap, int *trunc);
+static int unmap_maps_cb(const struct lk_map_entry *e, void *ctx_ptr) {
+    struct unmap_maps_ctx *ctx = (struct unmap_maps_ctx *)ctx_ptr;
+    /* Keep kernel special mappings: [vdso], [vvar], [vvar_vclock], [vsyscall] */
+    if (e->pathname[0] == '[' && e->pathname[1] == 'v') return 1;
+
+    struct addr_range pcs[64];
+    int np = 1;
+    pcs[0].lo = e->lo;
+    pcs[0].hi = e->hi;
+    for (int s = 0; s < g_nhost_segs && np > 0; s++) {
+        carve_out_range(pcs, &np, 64, &ctx->truncated, g_host_segs[s].lo, g_host_segs[s].hi);
+    }
+    if (np > 0 && ctx->arena_lo) {
+        carve_out_range(pcs, &np, 64, &ctx->truncated, ctx->arena_lo, ctx->arena_hi);
+    }
+    if (np > 0 && ctx->scratch_lo) {
+        carve_out_range(pcs, &np, 64, &ctx->truncated, ctx->scratch_lo, ctx->scratch_hi);
+    }
+    if (np > 0 && g_exec_stage_lo < g_exec_stage_hi) {
+        carve_out_range(pcs, &np, 64, &ctx->truncated, g_exec_stage_lo, g_exec_stage_hi);
+    }
+    if (np > 0 && g_argv_page_lo < g_argv_page_hi) {
+        carve_out_range(pcs, &np, 64, &ctx->truncated, g_argv_page_lo, g_argv_page_hi);
+    }
+    if (np > 0) {
+        unmap_guest_memory_carve_bpf(pcs, &np, 64, &ctx->truncated);
+    }
+    for (int k = 0; k < np; k++) {
+        if (ctx->count < ctx->cap) ctx->to_unmap[ctx->count++] = pcs[k];
+        else ctx->truncated = 1;
+    }
+    return 1;
+}
 
 static void unmap_guest_memory(void) {
     struct addr_range to_unmap[512];
@@ -291,77 +285,27 @@ static void unmap_guest_memory(void) {
     uintptr_t scratch_hi = scratch_lo ? (scratch_lo + SCRATCH_POOL_SIZE) : 0;
 
     for (int pass = 0; pass < 128; pass++) {
-        int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
-        if (fd < 0) break;
-        int count = 0, truncated = 0;
-        size_t lpos = 0;
+        struct unmap_maps_ctx uctx;
+        uctx.to_unmap = to_unmap;
+        uctx.count = 0;
+        uctx.cap = 512;
+        uctx.truncated = 0;
+        uctx.arena_lo = arena_lo;
+        uctx.arena_hi = arena_hi;
+        uctx.scratch_lo = scratch_lo;
+        uctx.scratch_hi = scratch_hi;
 
-        for (;;) {
-            long n = sc3(__NR_read, fd, (long)buf, sizeof(buf));
-            if (n <= 0) break;
-            for (long i = 0; i < n; i++) {
-                if (buf[i] == '\n') {
-                    line[lpos] = '\0';
-                    const char *p = line;
-                    uintptr_t lo = parse_hex(p, &p);
-                    if (*p == '-') {
-                        uintptr_t hi = parse_hex(p + 1, &p);
-                        if (hi > lo && *p == ' ') {
-                            /* Advance past perms, offset, dev, inode columns to pathname */
-                            const char *q = p;
-                            for (int col = 0; col < 4; col++) {
-                                while (*q == ' ' || *q == '\t') q++;
-                                while (*q && *q != ' ' && *q != '\t') q++;
-                            }
-                            while (*q == ' ' || *q == '\t') q++;
-                            /* Keep kernel special mappings: [vdso], [vvar], [vvar_vclock], [vsyscall] */
-                            if (!(q[0] == '[' && q[1] == 'v')) {
-                                struct addr_range pcs[64];
-                                int np = 1;
-                                pcs[0].lo = lo;
-                                pcs[0].hi = hi;
-                                for (int s = 0; s < g_nhost_segs && np > 0; s++) {
-                                    carve_out_range(pcs, &np, 64, &truncated, g_host_segs[s].lo, g_host_segs[s].hi);
-                                }
-                                if (np > 0 && arena_lo) {
-                                    carve_out_range(pcs, &np, 64, &truncated, arena_lo, arena_hi);
-                                }
-                                if (np > 0 && scratch_lo) {
-                                    carve_out_range(pcs, &np, 64, &truncated, scratch_lo, scratch_hi);
-                                }
-                                if (np > 0 && g_exec_stage_lo < g_exec_stage_hi) {
-                                    carve_out_range(pcs, &np, 64, &truncated, g_exec_stage_lo, g_exec_stage_hi);
-                                }
-                                if (np > 0 && g_argv_page_lo < g_argv_page_hi) {
-                                    carve_out_range(pcs, &np, 64, &truncated, g_argv_page_lo, g_argv_page_hi);
-                                }
-                                if (np > 0) {
-                                    unmap_guest_memory_carve_bpf(pcs, &np, 64, &truncated);
-                                }
-                                for (int k = 0; k < np; k++) {
-                                    if (count < 512) {
-                                        to_unmap[count++] = pcs[k];
-                                    } else {
-                                        truncated = 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    lpos = 0;
-                } else if (lpos + 1 < sizeof(line)) {
-                    line[lpos++] = buf[i];
-                }
-            }
+        if (lk_maps_iter(buf, sizeof(buf), line, sizeof(line), unmap_maps_cb, &uctx) < 0 && uctx.count == 0) {
+            break;
         }
-        sc1(__NR_close, fd);
 
         int unmapped = 0;
-        for (int i = 0; i < count; i++) {
-            if (sc2(__NR_munmap, (long)to_unmap[i].lo, (long)(to_unmap[i].hi - to_unmap[i].lo)) == 0)
+        for (int i = 0; i < uctx.count; i++) {
+            if (sc2(__NR_munmap, (long)to_unmap[i].lo, (long)(to_unmap[i].hi - to_unmap[i].lo)) == 0) {
                 unmapped = 1;
+            }
         }
-        if (!truncated || !unmapped) break;
+        if (!uctx.truncated || !unmapped) break;
     }
     if (g_orig_brk) (void)sc1(__NR_brk, (long)g_orig_brk);
 }
@@ -504,55 +448,6 @@ static uintptr_t build_guest_stack(int argc, char **argv, int envc, char **envp,
     return sp;
 }
 
-static int has_entry_nofollow(int dfd, const char *name) {
-    struct stat st;
-    return sc4(__NR_newfstatat, dfd, (long)name, (long)&st, AT_SYMLINK_NOFOLLOW) == 0;
-}
-
-static int ends_with(const char *s, const char *sfx) {
-    size_t sl = c_strlen(s), fl = c_strlen(sfx);
-    return sl >= fl && c_strcmp(s + sl - fl, sfx) == 0;
-}
-
-/* Match AppCatalog's Chromium/Electron directory markers so terminal/wrapper launches need no whitelist. */
-static int should_inject_no_sandbox(char *host_path, int argc, char **argv, int envc, char **envp) {
-    int enabled = 0;
-    for (int i = 0; i < envc; i++) {
-        if (c_strcmp(envp[i], "ORONIX_NO_SANDBOX=1") == 0) enabled = 1;
-        else if (c_strncmp(envp[i], "ELECTRON_RUN_AS_NODE=", 21) == 0 &&
-                 envp[i][21] != '\0' && c_strcmp(envp[i] + 21, "0") != 0) return 0;
-    }
-    if (!enabled || argc <= 0 || argc >= MAX_EXEC_ARGS) return 0;
-
-    size_t hlen = c_strlen(host_path), slash = hlen;
-    while (slash > 0 && host_path[slash - 1] != '/') slash--;
-    const char *base = host_path + slash;
-    if (c_strcmp(base, "chrome-sandbox") == 0 || ends_with(base, "crashpad_handler")) return 0;
-
-    for (int i = 1; i < argc; i++) {
-        if (c_strcmp(argv[i], "--") == 0) break;
-        if (c_strcmp(argv[i], "--no-sandbox") == 0 || c_strncmp(argv[i], "--type=", 7) == 0) return 0;
-    }
-
-    char saved = '\0';
-    const char *dir = "/";
-    if (slash > 1) {
-        saved = host_path[slash - 1];
-        host_path[slash - 1] = '\0';
-        dir = host_path;
-    }
-    int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)dir, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
-    if (slash > 1) host_path[slash - 1] = saved;
-    if (dfd < 0) return 0;
-
-    int hit = has_entry_nofollow(dfd, "icudtl.dat")
-        && has_entry_nofollow(dfd, "resources.pak")
-        && has_entry_nofollow(dfd, "chrome_100_percent.pak")
-        && !has_entry_nofollow(dfd, "libcef.so");
-    sc1(__NR_close, dfd);
-    return hit;
-}
-
 static void extract_comm(const char *path, char comm[16]) {
     const char *base = path;
     for (const char *p = path; *p; p++) {
@@ -575,17 +470,10 @@ static void set_proc_comm(const char comm[16]) {
     long pid = sc0(__NR_getpid);
     if (tid != pid && pid > 0) {
         char path[64];
-        const char *pfx = "/proc/self/task/";
-        size_t pos = c_strlen(pfx);
+        static const char pfx[] = "/proc/self/task/";
+        size_t pos = sizeof(pfx) - 1;
         memcpy(path, pfx, pos);
-        char rev[24];
-        int ri = 0;
-        long tmp = pid;
-        while (tmp > 0 && ri < (int)sizeof(rev)) {
-            rev[ri++] = (char)('0' + (tmp % 10));
-            tmp /= 10;
-        }
-        while (ri--) path[pos++] = rev[ri];
+        pos += fmt_u64(path + pos, (uint64_t)pid);
         memcpy(path + pos, "/comm", 6);
         int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)path, O_WRONLY | O_CLOEXEC, 0);
         if (fd >= 0) {
@@ -618,78 +506,6 @@ static void update_host_cmdline(int argc, char **argv) {
     }
     if (pos < cap) memset(dst + pos, 0, cap - pos);
     dst[cap - 1] = '\0';
-}
-
-static const char *exec_env_get(int envc, char **envp, const char *key, size_t klen) {
-    for (int i = 0; i < envc; i++) {
-        if (c_strncmp(envp[i], key, klen) == 0 && envp[i][klen] == '=') {
-            return envp[i] + klen + 1;
-        }
-    }
-    return NULL;
-}
-
-static int binfmt_probe_path(const char *cand, char *out_vpath, size_t out_sz) {
-    size_t cl = c_strlen(cand);
-    if (cl == 0 || cl + 1 > out_sz) return 0;
-    char probe_host[PATH_MAX_LEN];
-    if (resolve_guest_path(AT_FDCWD, cand, RP_FOLLOW | RP_EXIST,
-                           probe_host, sizeof(probe_host), NULL, 0) < 0) {
-        return 0;
-    }
-    struct stat st;
-    if (sc4(__NR_newfstatat, AT_FDCWD, (long)probe_host, (long)&st, 0) != 0 || !S_ISREG(st.st_mode)) {
-        return 0;
-    }
-    if (sc3(__NR_faccessat, AT_FDCWD, (long)probe_host, X_OK) != 0) return 0;
-    memcpy(out_vpath, cand, cl + 1);
-    return 1;
-}
-
-static int find_binfmt_interp(uint16_t e_machine, int envc, char **envp, char *out_vpath, size_t out_sz) {
-    const char *dis = exec_env_get(envc, envp, "ORONIX_BINFMT_DISABLE", 21);
-    if (dis && c_strcmp(dis, "1") == 0) return 0;
-
-    const char *ov = NULL;
-    if (e_machine == EM_X86_64) {
-        ov = exec_env_get(envc, envp, "ORONIX_BINFMT_X86_64", 20);
-    } else if (e_machine == EM_386) {
-        ov = exec_env_get(envc, envp, "ORONIX_BINFMT_I386", 18);
-        if (ov && ov[0] == '/' && binfmt_probe_path(ov, out_vpath, out_sz)) return 1;
-        ov = exec_env_get(envc, envp, "ORONIX_BINFMT_X86_64", 20);
-    }
-    if (ov && ov[0] == '/' && binfmt_probe_path(ov, out_vpath, out_sz)) {
-        return 1;
-    }
-
-#if TARGET_ELF_MACHINE == EM_AARCH64
-    const char *path_env = exec_env_get(envc, envp, "PATH", 4);
-    if (path_env && path_env[0]) {
-        char cand[PATH_MAX_LEN];
-        const char *p = path_env;
-        while (*p) {
-            const char *start = p;
-            while (*p && *p != ':') p++;
-            size_t dlen = (size_t)(p - start);
-            if (*p == ':') p++;
-            if (dlen == 0) continue;
-            while (dlen > 1 && start[dlen - 1] == '/') dlen--;
-            int need_slash = !(dlen == 1 && start[0] == '/');
-            if (dlen + (size_t)need_slash + 6 < sizeof(cand)) {
-                memcpy(cand, start, dlen);
-                size_t pos = dlen;
-                if (need_slash) cand[pos++] = '/';
-                memcpy(cand + pos, "box64", 6);
-                if (binfmt_probe_path(cand, out_vpath, out_sz)) return 1;
-            }
-        }
-    }
-    if (binfmt_probe_path("/usr/local/bin/box64", out_vpath, out_sz)) return 1;
-    if (binfmt_probe_path("/usr/bin/box64", out_vpath, out_sz)) return 1;
-    if (binfmt_probe_path("/root/.nix-profile/bin/box64", out_vpath, out_sz)) return 1;
-    if (binfmt_probe_path("/run/current-system/sw/bin/box64", out_vpath, out_sz)) return 1;
-#endif
-    return 0;
 }
 
 /* Pre-commit ELF validation: verify header, PT_LOAD VA reachability on host (e.g. 47-bit
@@ -809,11 +625,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         if (fl < 0) { rc = (int)fl; goto out; }
 
         char fd_path[64];
-        const char *pfx = "/proc/self/fd/";
-        size_t plen = c_strlen(pfx);
-        memcpy(fd_path, pfx, plen);
-        size_t pos = plen + fmt_u64(fd_path + plen, (uint32_t)dirfd);
-        fd_path[pos] = '\0';
+        size_t pos = fmt_proc_fd(fd_path, dirfd);
 
         long rl = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)host_path, sizeof(host_path) - 1);
         if (rl > 0) {
@@ -933,46 +745,33 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         }
 
         /* User-space binfmt for foreign x86_64 / i386 ELFs (e.g. box64 on arm64) */
-        if (n >= (long)sizeof(Elf32_Ehdr) &&
-            (unsigned char)hdr[EI_MAG0] == ELFMAG0 && hdr[EI_MAG1] == ELFMAG1 &&
-            hdr[EI_MAG2] == ELFMAG2 && hdr[EI_MAG3] == ELFMAG3 &&
-            (unsigned char)hdr[EI_DATA] == ELFDATA2LSB) {
-            uint16_t e_type = 0, e_machine = 0;
-            memcpy(&e_type, hdr + 16, 2);
-            memcpy(&e_machine, hdr + 18, 2);
-            uint8_t e_class = (uint8_t)hdr[EI_CLASS];
-            int is_x86_64 = (e_machine == EM_X86_64 && e_class == ELFCLASS64);
-            int is_i386   = (e_machine == EM_386 && e_class == ELFCLASS32);
-            if (e_machine != TARGET_ELF_MACHINE && (is_x86_64 || is_i386) &&
-                (e_type == ET_EXEC || e_type == ET_DYN) && binfmt_hops < 2) {
-                char interp_vpath[PATH_MAX_LEN];
-                if (find_binfmt_interp(e_machine, envc, es->s_envp, interp_vpath, sizeof(interp_vpath))) {
-                    sc1(__NR_close, fd);
-                    fd = -1;
-                    binfmt_hops++;
+        char interp_vpath[PATH_MAX_LEN];
+        if (binfmt_hops < 2 &&
+            binfmt_match_foreign_elf(hdr, n, envc, es->s_envp, interp_vpath, sizeof(interp_vpath))) {
+            sc1(__NR_close, fd);
+            fd = -1;
+            binfmt_hops++;
 
-                    int tail_cnt = (argc > 0) ? (argc - 1) : 0;
-                    if (2 + tail_cnt > MAX_EXEC_ARGS) { rc = -E2BIG; goto out; }
-                    size_t il = c_strlen(interp_vpath) + 1;
-                    size_t vl = c_strlen(cur_vpath) + 1;
-                    if (spos + il + vl > EXEC_STR_CAP) { rc = -E2BIG; goto out; }
+            int tail_cnt = (argc > 0) ? (argc - 1) : 0;
+            if (2 + tail_cnt > MAX_EXEC_ARGS) { rc = -E2BIG; goto out; }
+            size_t il = c_strlen(interp_vpath) + 1;
+            size_t vl = c_strlen(cur_vpath) + 1;
+            if (spos + il + vl > EXEC_STR_CAP) { rc = -E2BIG; goto out; }
 
-                    for (int i = tail_cnt - 1; i >= 0; i--) es->s_argv[2 + i] = es->s_argv[1 + i];
-                    memcpy(es->strings + spos, interp_vpath, il);
-                    es->s_argv[0] = es->strings + spos;
-                    spos += il;
-                    memcpy(es->strings + spos, cur_vpath, vl);
-                    es->s_argv[1] = es->strings + spos;
-                    spos += vl;
-                    argc = 2 + tail_cnt;
+            for (int i = tail_cnt - 1; i >= 0; i--) es->s_argv[2 + i] = es->s_argv[1 + i];
+            memcpy(es->strings + spos, interp_vpath, il);
+            es->s_argv[0] = es->strings + spos;
+            spos += il;
+            memcpy(es->strings + spos, cur_vpath, vl);
+            es->s_argv[1] = es->strings + spos;
+            spos += vl;
+            argc = 2 + tail_cnt;
 
-                    rc = resolve_guest_path(AT_FDCWD, interp_vpath, RP_FOLLOW | RP_EXIST,
-                                            host_path, sizeof(host_path),
-                                            cur_vpath, sizeof(cur_vpath));
-                    if (rc < 0) goto out;
-                    continue;
-                }
-            }
+            rc = resolve_guest_path(AT_FDCWD, interp_vpath, RP_FOLLOW | RP_EXIST,
+                                    host_path, sizeof(host_path),
+                                    cur_vpath, sizeof(cur_vpath));
+            if (rc < 0) goto out;
+            continue;
         }
         break;
     }
@@ -1069,18 +868,3 @@ out:
     (void)sc2(__NR_munmap, (long)es, (long)es_sz);
     return rc;
 }
-
-static void patch_fake_stat(void *buf) {
-    if (!g_fake_root || !buf) return;
-    struct stat *st = (struct stat *)buf;
-    if (st->st_uid == g_real_uid) st->st_uid = 0;
-    if (st->st_gid == g_real_gid) st->st_gid = 0;
-}
-
-static void patch_fake_statx(void *buf) {
-    if (!g_fake_root || !buf) return;
-    struct statx *stx = (struct statx *)buf;
-    if (stx->stx_uid == g_real_uid) stx->stx_uid = 0;
-    if (stx->stx_gid == g_real_gid) stx->stx_gid = 0;
-}
-
