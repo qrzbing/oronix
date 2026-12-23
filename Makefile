@@ -169,6 +169,10 @@ $(HOST_ZINK_SO): app/jni/gpu/zinkkopper.c
 	@if readelf -d $@ | grep -q '(NEEDED)'; then \
 		echo "ERROR: DT_NEEDED in $@"; readelf -d $@; exit 1; \
 	fi
+	@if readelf -d $@ | grep -qiE 'ANDROID_REL|\(RELR(SZ|ENT)?\)|0x0*6fffe00[0-3]|0x0*600000(0f|10|11|12)\b' || \
+	    readelf -S $@ | grep -qE '\b(ANDROID_REL|ANDROID_RELR|RELR)\b|\.relr\.'; then \
+		echo "ERROR: unsupported Android/RELR dynamic relocations in $@"; readelf -d -S $@; exit 1; \
+	fi
 
 -include $(HOST_DEPS)
 
@@ -287,8 +291,12 @@ android-bins: $(LKERNEL_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDG
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(PA_INC) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(WL_INC) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(GP_INC) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/gpu/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -fno-sanitize=shadow-call-stack -mbranch-protection=none -Wl,--pack-dyn-relocs=none -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/gpu/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
 	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -q '(NEEDED)'; then echo "ERROR: DT_NEEDED in libzinkkopper.so"; readelf -d build/jni/arm64-v8a/libzinkkopper.so; exit 1; fi
+	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -qiE 'ANDROID_REL|\(RELR(SZ|ENT)?\)|0x0*6fffe00[0-3]|0x0*600000(0f|10|11|12)\b' || \
+	    readelf -S build/jni/arm64-v8a/libzinkkopper.so | grep -qE '\b(ANDROID_REL|ANDROID_RELR|RELR)\b|\.relr\.'; then \
+		echo "ERROR: unsupported Android/RELR dynamic relocations in libzinkkopper.so"; readelf -d -S build/jni/arm64-v8a/libzinkkopper.so; exit 1; \
+	fi
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/gpu/hwstub.c -o build/jni/arm64-v8a/libhardware.so
 	@ls -lh build/jni/arm64-v8a/*.so
