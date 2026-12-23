@@ -1,7 +1,5 @@
 package today.honkai.oronix;
 
-import android.app.Activity;
-import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -21,20 +19,16 @@ import java.util.List;
 import java.util.Locale;
 
 /** Official Flake Presets catalog browser backed by github:qrzbing/oronix-packages/templates/index.json. */
-public final class TemplatesActivity extends Activity {
-    private UiKit.Palette p;
-    private int i18nVer;
-    private UiKit.SubPage page;
-    private Distro.CancelToken activeCancel;
-    private UiKit.ProgressDialog activeProgress;
+public final class TemplatesActivity extends OronixActivity {
+    @Override
+    protected boolean canAutoRecreate() {
+        return !hasActiveProgress();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        i18nVer = I18n.version();
-        p = UiKit.applyThemeAndBars(this);
-
-        page = UiKit.subPageScaffold(this, p, I18n.t(S.tpl_title), catalogSubtitle(), false);
+        initSubPage(I18n.t(S.tpl_title), catalogSubtitle(), false);
 
         ImageView refreshBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, I18n.t(S.tpl_refresh_cd));
         refreshBtn.setOnClickListener(v -> refreshCatalog());
@@ -44,38 +38,8 @@ public final class TemplatesActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
-        WaylandServer.setForeground(this, true);
+    protected void onOronixResume() {
         render();
-    }
-
-    @Override
-    protected void onPause() {
-        WaylandServer.setForeground(this, false);
-        super.onPause();
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (activeCancel != null) activeCancel.cancel();
-        if (activeProgress != null && activeProgress.isShowing()) activeProgress.dismiss();
-        activeProgress = null;
-        super.onDestroy();
-    }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
-        page.refreshHorizontalPadding();
     }
 
     private String catalogSubtitle() {
@@ -87,23 +51,19 @@ public final class TemplatesActivity extends Activity {
     }
 
     private void render() {
-        if (page.bigSub != null) page.bigSub.setText(catalogSubtitle());
+        page.setSubtitle(catalogSubtitle());
         page.col.removeAllViews();
 
         List<TemplateLogic.TemplateSpec> presets = TemplateStore.listAll(this);
         String currentSys = NixStoreRepo.currentSystem();
 
-        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.tpl_sec_official_n, presets.size())));
-        LinearLayout card = UiKit.groupedCard(this, p);
-        for (int i = 0; i < presets.size(); i++) {
-            if (i > 0) card.addView(UiKit.hairline(this, p, 18));
-            card.addView(buildPresetRow(presets.get(i), currentSys));
-        }
-        page.col.addView(card, UiKit.lpMatchWrap(this, 0, 0));
-
-        TextView note = UiKit.text(this, I18n.t(S.tpl_footer_note), 12f, p.textTertiary, UiKit.SANS);
-        note.setPadding(dp(4), dp(14), dp(4), dp(8));
-        page.col.addView(note);
+        FormBuilder.into(this, p, page.col)
+            .section(I18n.t(S.tpl_sec_official_n, presets.size()), card -> {
+                for (TemplateLogic.TemplateSpec spec : presets) {
+                    card.custom(buildPresetRow(spec, currentSys));
+                }
+            })
+            .footer(I18n.t(S.tpl_footer_note));
     }
 
     private View buildPresetRow(TemplateLogic.TemplateSpec spec, String currentSys) {
@@ -162,9 +122,7 @@ public final class TemplatesActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout metaRow = new LinearLayout(this);
-        metaRow.setOrientation(LinearLayout.HORIZONTAL);
-        metaRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout metaRow = UiKit.buttonRow(this);
         metaRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_official), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
         int pkgN = spec.packages.size();
         metaRow.addView(UiKit.pill(this, I18n.p(S.tpl_pkg_count_one, S.tpl_pkg_count_other, pkgN, pkgN),
@@ -187,79 +145,44 @@ public final class TemplatesActivity extends Activity {
         }
 
         /* Packages */
-        TextView pkgHdr = UiKit.text(this, I18n.t(S.tpl_sec_pkg_list), 12.5f, p.textSecondary, UiKit.SANS_MED);
-        pkgHdr.setPadding(dp(2), dp(12), dp(2), dp(6));
-        body.addView(pkgHdr);
-        if (spec.packages.isEmpty()) {
-            TextView emptyPkg = UiKit.text(this, I18n.t(S.tpl_no_extra_pkgs), 12.5f, p.textTertiary, UiKit.SANS);
-            emptyPkg.setBackground(UiKit.roundRect(this, p.bg, 10f));
-            emptyPkg.setPadding(dp(10), dp(8), dp(10), dp(8));
-            body.addView(emptyPkg, UiKit.lpMatchWrap(this, 0, 0));
-        } else {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < spec.packages.size(); i++) {
-                TemplateLogic.TemplatePkg pkg = spec.packages.get(i);
-                if (i > 0) sb.append('\n');
-                sb.append("• ").append(pkg.sourceId).append('#').append(pkg.attr);
-                if (pkg.allowUnfree) sb.append(" [unfree]");
-                if (pkg.systems.size() == 1) sb.append(" [").append(pkg.systems.get(0)).append(']');
-            }
-            TextView ptv = UiKit.text(this, sb.toString(), 12f, p.textPrimary, Typeface.MONOSPACE);
-            ptv.setBackground(UiKit.roundRect(this, p.bg, 10f));
-            ptv.setPadding(dp(10), dp(8), dp(10), dp(8));
-            body.addView(ptv, UiKit.lpMatchWrap(this, 0, 0));
-        }
+        addDetailBlock(body, I18n.t(S.tpl_sec_pkg_list), 12,
+            spec.packages.isEmpty() ? I18n.t(S.tpl_no_extra_pkgs) : formatPackageList(spec),
+            spec.packages.isEmpty() ? p.textTertiary : p.textPrimary,
+            !spec.packages.isEmpty());
 
         /* Portable settings */
         String settingsDesc = describeAllSettings(spec);
         if (!settingsDesc.isEmpty()) {
-            TextView cfgHdr = UiKit.text(this, I18n.t(S.tpl_sec_settings_overrides), 12.5f, p.textSecondary, UiKit.SANS_MED);
-            cfgHdr.setPadding(dp(2), dp(10), dp(2), dp(6));
-            body.addView(cfgHdr);
-            TextView ctv = UiKit.text(this, settingsDesc, 12.5f, p.textSecondary, UiKit.SANS);
-            ctv.setBackground(UiKit.roundRect(this, p.bg, 10f));
-            ctv.setPadding(dp(10), dp(8), dp(10), dp(8));
-            body.addView(ctv, UiKit.lpMatchWrap(this, 0, 0));
+            addDetailBlock(body, I18n.t(S.tpl_sec_settings_overrides), 10, settingsDesc, p.textSecondary, false);
         }
 
         /* Custom app launchers */
         if (!spec.customApps.isEmpty()) {
-            TextView appsHdr = UiKit.text(this, I18n.t(S.tpl_sec_custom_apps), 12.5f, p.textSecondary, UiKit.SANS_MED);
-            appsHdr.setPadding(dp(2), dp(10), dp(2), dp(6));
-            body.addView(appsHdr);
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < spec.customApps.size(); i++) {
                 TemplateLogic.TemplateCustomApp ca = spec.customApps.get(i);
                 if (i > 0) sb.append('\n');
                 sb.append("• ").append(ca.name).append("  (").append(ca.exec).append(')');
             }
-            TextView atv = UiKit.text(this, sb.toString(), 12f, p.textSecondary, Typeface.MONOSPACE);
-            atv.setBackground(UiKit.roundRect(this, p.bg, 10f));
-            atv.setPadding(dp(10), dp(8), dp(10), dp(8));
-            body.addView(atv, UiKit.lpMatchWrap(this, 0, 0));
+            addDetailBlock(body, I18n.t(S.tpl_sec_custom_apps), 10, sb.toString(), p.textSecondary, true);
         }
 
         /* Actions */
         LinearLayout actions = UiKit.groupedCard(this, p);
         actions.setBackground(UiKit.roundRect(this, p.bg, 14f));
         final UiKit.StyledDialog[] dlgRef = { null };
-
-        actions.addView(UiKit.settingsRow(this, p, I18n.t(S.tpl_btn_create_instance),
-            I18n.t(S.tpl_btn_create_instance_sub),
-            UiKit.chevron(this, p), v -> {
-                if (dlgRef[0] != null) dlgRef[0].dismiss();
-                startActivity(CreateInstanceActivity.intentWithPreset(this, spec.id));
-            }));
+        FormBuilder.CardBuilder actCard = new FormBuilder.CardBuilder(this, p, actions);
+        actCard.nav(I18n.t(S.tpl_btn_create_instance), I18n.t(S.tpl_btn_create_instance_sub), () -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            startActivity(CreateInstanceActivity.intentWithPreset(this, spec.id));
+        });
 
         List<Instance> nixInstances = listNixInstances();
         if (spec.hasAnythingToApply() && !nixInstances.isEmpty()) {
-            actions.addView(UiKit.hairline(this, p, 16));
-            actions.addView(UiKit.settingsRow(this, p, I18n.t(S.tpl_act_apply),
-                I18n.t(S.tpl_act_apply_sub),
-                UiKit.chevron(this, p), v -> {
-                    if (dlgRef[0] != null) dlgRef[0].dismiss();
-                    pickInstanceAndApply(spec, nixInstances);
-                }));
+            actCard.nav(I18n.t(S.tpl_act_apply), I18n.t(S.tpl_act_apply_sub), () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                pickInstanceAndApply(spec, nixInstances);
+            });
         }
         body.addView(actions, UiKit.lpMatchWrap(this, 14, 0));
 
@@ -267,8 +190,32 @@ public final class TemplatesActivity extends Activity {
         sv.addView(body);
         UiKit.StyledDialog sd = UiKit.styledDialog(this, p, spec.name, sv);
         dlgRef[0] = sd;
-        sd.addAction(I18n.t(S.common_close), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addSecondaryAction(p, I18n.t(S.common_close), sd::dismiss);
         sd.show();
+    }
+
+    private void addDetailBlock(LinearLayout parent, String header, int topMarginDp,
+                                String content, int textColor, boolean monospace) {
+        TextView hdr = UiKit.text(this, header, 12.5f, p.textSecondary, UiKit.SANS_MED);
+        hdr.setPadding(dp(2), dp(topMarginDp), dp(2), dp(6));
+        parent.addView(hdr);
+        TextView tv = UiKit.text(this, content, monospace ? 12f : 12.5f, textColor,
+            monospace ? Typeface.MONOSPACE : UiKit.SANS);
+        tv.setBackground(UiKit.roundRect(this, p.bg, 10f));
+        tv.setPadding(dp(10), dp(8), dp(10), dp(8));
+        parent.addView(tv, UiKit.lpMatchWrap(this, 0, 0));
+    }
+
+    private static String formatPackageList(TemplateLogic.TemplateSpec spec) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < spec.packages.size(); i++) {
+            TemplateLogic.TemplatePkg pkg = spec.packages.get(i);
+            if (i > 0) sb.append('\n');
+            sb.append("• ").append(pkg.sourceId).append('#').append(pkg.attr);
+            if (pkg.allowUnfree) sb.append(" [unfree]");
+            if (pkg.systems.size() == 1) sb.append(" [").append(pkg.systems.get(0)).append(']');
+        }
+        return sb.toString();
     }
 
     private List<Instance> listNixInstances() {
@@ -288,67 +235,32 @@ public final class TemplatesActivity extends Activity {
             TemplateApplyHelper.apply(this, p, instances.get(0), spec, false, null);
             return;
         }
-        LinearLayout card = UiKit.groupedCard(this, p);
-        card.setBackground(UiKit.roundRect(this, p.bg, 14f));
-        final UiKit.StyledDialog[] dlgRef = { null };
-        for (int i = 0; i < instances.size(); i++) {
-            if (i > 0) card.addView(UiKit.hairline(this, p, 16));
-            Instance inst = instances.get(i);
-            card.addView(UiKit.settingsRow(this, p, inst.name,
-                inst.id + " · " + inst.effectiveHome(), UiKit.chevron(this, p), v -> {
-                    if (dlgRef[0] != null) dlgRef[0].dismiss();
-                    TemplateApplyHelper.apply(this, p, inst, spec, false, null);
-                }));
+        SelectionDialog.Builder sb = SelectionDialog.builder(this, p, I18n.t(S.tpl_pick_target_instance));
+        for (Instance inst : instances) {
+            sb.addOption(inst.id, inst.name, inst.id + " · " + inst.effectiveHome());
         }
-        ScrollView sv = UiKit.cappedScrollView(this, 0.5f);
-        sv.addView(card);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.tpl_pick_target_instance), sv);
-        dlgRef[0] = sd;
-        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-        sd.show();
+        sb.onSelectIndex(idx -> TemplateApplyHelper.apply(this, p, instances.get(idx), spec, false, null))
+            .show();
     }
 
     /* ======================== CATALOG REFRESH ======================== */
 
     private void refreshCatalog() {
-        if (activeCancel != null) activeCancel.cancel();
-        Distro.CancelToken cancel = new Distro.CancelToken();
-        activeCancel = cancel;
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, I18n.t(S.tpl_refreshing_title),
-            I18n.t(S.tpl_refreshing_msg), cancel::cancel);
-        activeProgress = pd;
-
-        Thread t = new Thread(() -> {
-            try {
-                TemplateStore.RefreshResult res = TemplateStore.refreshCatalog(getApplicationContext(), cancel);
-                runOnUiThread(() -> {
-                    if (activeProgress == pd) activeProgress = null;
-                    pd.dismiss();
-                    if (isFinishing() || isDestroyed()) return;
-                    render();
-                    Toast.makeText(this, res.notModified
-                        ? I18n.t(S.tpl_refresh_up_to_date)
-                        : I18n.t(S.tpl_refresh_updated, res.count), Toast.LENGTH_SHORT).show();
-                });
-            } catch (Distro.CancelledException ignored) {
-                runOnUiThread(() -> {
-                    if (activeProgress == pd) activeProgress = null;
-                    pd.dismiss();
-                });
-            } catch (Throwable e) {
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.tpl_refreshing_title),
+            I18n.t(S.tpl_refreshing_msg), true, I18n.t(S.tpl_refresh_failed),
+            (cancel, progress) -> TemplateStore.refreshCatalog(getApplicationContext(), cancel),
+            res -> {
+                render();
+                Toast.makeText(this, res.notModified
+                    ? I18n.t(S.tpl_refresh_up_to_date)
+                    : I18n.t(S.tpl_refresh_updated, res.count), Toast.LENGTH_SHORT).show();
+            },
+            () -> {},
+            e -> {
                 String msg = e.getMessage() != null ? e.getMessage() : e.toString();
-                runOnUiThread(() -> {
-                    if (activeProgress == pd) activeProgress = null;
-                    pd.dismiss();
-                    if (!isFinishing() && !isDestroyed()) {
-                        UiKit.styledConfirmDialog(this, p, I18n.t(S.tpl_refresh_failed), msg,
-                            I18n.t(S.common_ok), false, null);
-                    }
-                });
-            }
-        }, "RefreshPresetsCatalog");
-        t.setDaemon(true);
-        t.start();
+                UiKit.styledConfirmDialog(this, p, I18n.t(S.tpl_refresh_failed), msg,
+                    I18n.t(S.common_ok), false, null);
+            });
     }
 
     private static String describeAllSettings(TemplateLogic.TemplateSpec spec) {
@@ -363,6 +275,4 @@ public final class TemplatesActivity extends Activity {
     private static String formatTime(long ms) {
         return new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(ms));
     }
-
-    private int dp(float v) { return UiKit.dp(this, v); }
 }
