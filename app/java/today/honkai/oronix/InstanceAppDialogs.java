@@ -1,29 +1,19 @@
 package today.honkai.oronix;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Build;
-import android.text.Editable;
-import android.text.InputFilter;
-import android.text.InputType;
-import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.util.function.Supplier;
 
-/** Per-app override and custom-app dialogs plus shared spinner/viewport UI helpers for InstanceDetailActivity. */
+/** Per-app override and custom-app dialogs plus shared selector/viewport UI helpers for InstanceDetailActivity. */
 final class InstanceAppDialogs {
     private static final String[] BACK_MODE_KEYS = {
         "", DesktopLogic.BACK_MODE_ESC, DesktopLogic.BACK_MODE_NAV_BACK,
@@ -36,7 +26,40 @@ final class InstanceAppDialogs {
         DesktopLogic.RECIPE_KEY_WINE
     };
 
+    private static final String[] ORIENT_KEYS = {
+        "", DesktopLogic.ORIENT_LANDSCAPE, DesktopLogic.ORIENT_PORTRAIT
+    };
+
+    private static final String[] IME_MODE_KEYS = {
+        "", DesktopLogic.IME_MODE_RESIZE, DesktopLogic.IME_MODE_OVERLAY
+    };
+
     private InstanceAppDialogs() {}
+
+    static final class ChoiceField<T> {
+        final LinearLayout root;
+        final TextView valueView;
+        private T value;
+        private Runnable onChanged;
+
+        ChoiceField(LinearLayout root, TextView valueView, T initialValue) {
+            this.root = root;
+            this.valueView = valueView;
+            this.value = initialValue;
+        }
+
+        T get() { return value; }
+
+        void set(T next, String label) {
+            this.value = next;
+            valueView.setText(label != null ? label : "");
+            if (onChanged != null) onChanged.run();
+        }
+
+        void setOnChanged(Runnable onChanged) {
+            this.onChanged = onChanged;
+        }
+    }
 
     static void showEditAppDialog(Activity act, UiKit.Palette p, Instance inst,
                                   AppCatalog.LinuxApp app, Runnable onChanged) {
@@ -45,24 +68,27 @@ final class InstanceAppDialogs {
 
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(act, 20), dp(act, 12), dp(act, 20), dp(act, 4));
 
         TextView note = UiKit.text(act, recipeDescription(app, cur.recipe), 12f, p.textSecondary, UiKit.SANS);
         note.setBackground(UiKit.roundRect(act, p.bg, 10f));
         note.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
-        box.addView(note);
+        box.addView(note, UiKit.lpMatchWrap(act, 0, 0));
 
-        Spinner recipeSpin = null;
+        ChoiceField<String> recipeField = null;
         if (!app.terminal || app.recipe != DesktopLogic.RECIPE_NONE || !cur.recipe.isEmpty()) {
-            box.addView(fieldLabel(act, p, I18n.t(S.inst_app_recipe)));
-            recipeSpin = recipeSpinner(act, cur.recipe, app);
-            recipeSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-                @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                    note.setText(recipeDescription(app, recipeValue(pos)));
-                }
-                @Override public void onNothingSelected(AdapterView<?> parent) {}
-            });
-            box.addView(recipeSpin);
+            String rName = recipeShortName(app.recipe);
+            String auto = (app.recipe != DesktopLogic.RECIPE_NONE && app.recipeAutoDetected)
+                ? I18n.t(S.inst_recipe_auto_detected_opt, rName)
+                : I18n.t(S.inst_recipe_auto_opt, rName);
+            String[] recipeLabels = {
+                auto, I18n.t(S.inst_recipe_disable_opt), "Electron / Chromium", "Firefox", "Zed",
+                I18n.t(S.inst_recipe_x11_opt), I18n.t(S.inst_recipe_wine_opt)
+            };
+            recipeField = singleChoiceField(act, p, I18n.t(S.inst_app_recipe),
+                RECIPE_KEYS, recipeLabels, cur.recipe);
+            ChoiceField<String> rfRef = recipeField;
+            recipeField.setOnChanged(() -> note.setText(recipeDescription(app, rfRef.get())));
+            box.addView(recipeField.root, UiKit.lpMatchWrap(act, 12, 0));
         }
 
         int sysS120 = WaylandServer.scale120FromDensity(act.getResources().getDisplayMetrics().density);
@@ -71,226 +97,165 @@ final class InstanceAppDialogs {
             ? I18n.t(S.inst_scale_follow_inst, DesktopLogic.formatScale(inst.scale120))
             : I18n.t(S.inst_scale_follow_sys, DesktopLogic.formatScale(sysS120));
         int[] scaleVals = buildScaleValues(cur.scale120);
-        Spinner scaleSpin = null;
-        Spinner winSizeSpin = null;
-        LinearLayout customWinBox = null;
-        EditText customWinW = null;
-        EditText customWinH = null;
-        CheckBox customWinFit = null;
-        int customWsIdx = DesktopLogic.WIN_SIZE_PRESETS.length;
+        ChoiceField<Integer> scaleField = null;
+        WindowSizePickerView winSizePicker = null;
         if (!app.terminal) {
-            box.addView(fieldLabel(act, p, I18n.t(S.inst_app_scale_label)));
-            scaleSpin = scaleSpinner(act, scaleVals, cur.scale120, inhLabel);
-            box.addView(scaleSpin);
+            scaleField = scaleField(act, p, I18n.t(S.inst_app_scale_label), scaleVals, cur.scale120, inhLabel);
+            box.addView(scaleField.root, UiKit.lpMatchWrap(act, 12, 0));
 
             box.addView(fieldLabel(act, p, I18n.t(S.inst_app_window_size)));
-            String curWs = DesktopLogic.normalizeWindowSize(cur.windowSize);
-            String[] wsOpts = new String[customWsIdx + 1];
-            int wsSel = -1;
-            for (int i = 0; i < customWsIdx; i++) {
-                wsOpts[i] = DesktopLogic.formatWindowSizeLabel(DesktopLogic.WIN_SIZE_PRESETS[i]);
-                if (DesktopLogic.WIN_SIZE_PRESETS[i].equals(curWs)) wsSel = i;
-            }
-            wsOpts[customWsIdx] = I18n.t(S.inst_winsize_custom_opt);
-            if (wsSel < 0) wsSel = curWs.isEmpty() ? 0 : customWsIdx;
-            winSizeSpin = makeSpinner(act, wsOpts, wsSel);
-            box.addView(winSizeSpin);
-
-            customWinBox = new LinearLayout(act);
-            customWinBox.setOrientation(LinearLayout.VERTICAL);
-            customWinBox.setPadding(0, dp(act, 4), 0, dp(act, 2));
-            LinearLayout dimRow = new LinearLayout(act);
-            dimRow.setOrientation(LinearLayout.HORIZONTAL);
-            dimRow.setGravity(Gravity.CENTER_VERTICAL);
-            customWinW = new EditText(act);
-            customWinW.setInputType(InputType.TYPE_CLASS_NUMBER);
-            customWinW.setSingleLine(true);
-            customWinW.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(4) });
-            customWinW.setHint(I18n.t(S.tasks_win_size_width_hint));
-            customWinH = new EditText(act);
-            customWinH.setInputType(InputType.TYPE_CLASS_NUMBER);
-            customWinH.setSingleLine(true);
-            customWinH.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(4) });
-            customWinH.setHint(I18n.t(S.tasks_win_size_height_hint));
-            TextView timesTv = UiKit.text(act, "\u00d7", 15f, p.textSecondary, UiKit.SANS_MED);
-            timesTv.setPadding(dp(act, 8), 0, dp(act, 8), 0);
-            dimRow.addView(customWinW, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            dimRow.addView(timesTv);
-            dimRow.addView(customWinH, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            customWinBox.addView(dimRow);
-            customWinFit = new CheckBox(act);
-            customWinFit.setText(I18n.t(S.tasks_win_size_aspect_fit));
-            customWinBox.addView(customWinFit);
-            if (wsSel == customWsIdx) {
-                DesktopLogic.ViewportSpec curSpec = DesktopLogic.parseWindowSize(curWs);
-                if (curSpec.mode == DesktopLogic.ViewportSpec.MODE_FIXED) {
-                    customWinW.setText(Integer.toString(curSpec.width));
-                    customWinH.setText(Integer.toString(curSpec.height));
-                    customWinFit.setChecked(curSpec.aspectFit);
-                }
-            }
-            customWinBox.setVisibility(wsSel == customWsIdx ? View.VISIBLE : View.GONE);
-            box.addView(customWinBox);
+            winSizePicker = WindowSizePickerView.forInlineForm(act, p, cur.windowSize);
+            box.addView(winSizePicker, UiKit.lpMatchWrap(act, 0, 0));
         }
 
-        box.addView(fieldLabel(act, p, I18n.t(S.inst_app_orient_label)));
-        Spinner orientSpin = orientationSpinner(act, cur.orientation);
-        box.addView(orientSpin);
-
-        Spinner finalWinSizeSpin = winSizeSpin;
-        EditText finalCustomW = customWinW;
-        EditText finalCustomH = customWinH;
-        CheckBox finalCustomFit = customWinFit;
-        Supplier<String> resolveWindowSize = () -> {
-            if (finalWinSizeSpin == null) return "";
-            int pos = finalWinSizeSpin.getSelectedItemPosition();
-            if (pos >= 0 && pos < customWsIdx) return DesktopLogic.WIN_SIZE_PRESETS[pos];
-            String raw = finalCustomW.getText().toString().trim() + "x" + finalCustomH.getText().toString().trim()
-                + (finalCustomFit.isChecked() ? "@fit" : "");
-            String norm = DesktopLogic.normalizeWindowSize(raw);
-            return norm.isEmpty() ? null : norm;
+        String[] orientLabels = {
+            I18n.t(S.common_follow_system), I18n.t(S.inst_orient_opt_land), I18n.t(S.inst_orient_opt_port)
         };
+        ChoiceField<String> orientField = singleChoiceField(act, p, I18n.t(S.inst_app_orient_label),
+            ORIENT_KEYS, orientLabels, cur.orientation);
+        box.addView(orientField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        if (scaleSpin != null) {
+        if (scaleField != null) {
             TextView previewTv = UiKit.text(act, "", 12f, p.textTertiary, UiKit.SANS);
-            previewTv.setPadding(dp(act, 2), dp(act, 2), dp(act, 2), dp(act, 4));
+            previewTv.setPadding(dp(act, 2), dp(act, 6), dp(act, 2), dp(act, 2));
             box.addView(previewTv);
-            Spinner scRef = scaleSpin;
-            LinearLayout cwBoxRef = customWinBox;
+            ChoiceField<Integer> scRef = scaleField;
+            WindowSizePickerView wsRef = winSizePicker;
             Runnable updatePreview = () -> {
-                if (cwBoxRef != null && finalWinSizeSpin != null) {
-                    cwBoxRef.setVisibility(finalWinSizeSpin.getSelectedItemPosition() == customWsIdx ? View.VISIBLE : View.GONE);
-                }
-                int selS = scaleVals[scRef.getSelectedItemPosition()];
-                String selO = orientationValue(orientSpin.getSelectedItemPosition());
-                String selWs = resolveWindowSize.get();
+                int selS = scRef.get();
+                String selO = orientField.get();
+                String selWs = wsRef != null ? wsRef.resolveSpec() : "";
                 if (selWs == null) {
-                    previewTv.setText(I18n.t(S.tasks_win_size_err_invalid,
-                        DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX));
+                    previewTv.setText(wsRef.invalidErrorMessage());
                     return;
                 }
                 int[] wh = physicalScreenSize(act);
                 previewTv.setText(DesktopLogic.formatViewportPreview(wh[0], wh[1], selS, inheritedS120, selO, selWs));
             };
-            AdapterView.OnItemSelectedListener l = new AdapterView.OnItemSelectedListener() {
-                @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { updatePreview.run(); }
-                @Override public void onNothingSelected(AdapterView<?> parent) {}
-            };
-            scaleSpin.setOnItemSelectedListener(l);
-            if (winSizeSpin != null) winSizeSpin.setOnItemSelectedListener(l);
-            orientSpin.setOnItemSelectedListener(l);
-            if (customWinFit != null) customWinFit.setOnCheckedChangeListener((b, ch) -> updatePreview.run());
-            if (customWinW != null && customWinH != null) {
-                TextWatcher tw = new TextWatcher() {
-                    @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-                    @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-                    @Override public void afterTextChanged(Editable s) { updatePreview.run(); }
-                };
-                customWinW.addTextChangedListener(tw);
-                customWinH.addTextChangedListener(tw);
-            }
+            scaleField.setOnChanged(updatePreview);
+            orientField.setOnChanged(updatePreview);
+            if (winSizePicker != null) winSizePicker.setOnChangedListener(updatePreview);
             updatePreview.run();
         }
 
-        Spinner imeModeSpin = null;
-        Spinner autoImeSpin = null;
-        Spinner backModeSpin = null;
+        ChoiceField<String> imeModeField = null;
+        ChoiceField<String> autoImeField = null;
+        ChoiceField<String> backModeField = null;
         if (!app.terminal) {
-            box.addView(fieldLabel(act, p, I18n.t(S.inst_app_ime_layout)));
-            imeModeSpin = imeModeSpinner(act, cur.imeMode);
-            box.addView(imeModeSpin);
+            String[] imeLabels = {
+                I18n.t(S.inst_ime_opt_follow, Distro.imeModeLabel(Distro.getImeMode(act))),
+                I18n.t(S.inst_ime_opt_resize),
+                I18n.t(S.inst_ime_opt_overlay)
+            };
+            imeModeField = singleChoiceField(act, p, I18n.t(S.inst_app_ime_layout),
+                IME_MODE_KEYS, imeLabels, cur.imeMode);
+            box.addView(imeModeField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-            box.addView(fieldLabel(act, p, I18n.t(S.inst_app_auto_ime)));
-            autoImeSpin = autoImeSpinner(act, cur.disableAutoIme);
-            box.addView(autoImeSpin);
+            String[] autoKeys = { "on", "off" };
+            String[] autoLabels = { I18n.t(S.inst_auto_ime_on), I18n.t(S.inst_auto_ime_off) };
+            autoImeField = singleChoiceField(act, p, I18n.t(S.inst_app_auto_ime),
+                autoKeys, autoLabels, cur.disableAutoIme ? "off" : "on");
+            box.addView(autoImeField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-            box.addView(fieldLabel(act, p, I18n.t(S.inst_app_back_mode)));
-            backModeSpin = backModeSpinner(act, cur.backMode);
-            box.addView(backModeSpin);
+            String[] backLabels = {
+                I18n.t(S.inst_ime_opt_follow, Distro.backModeLabel(Distro.getBackMode(act))),
+                I18n.t(S.inst_back_opt_esc),
+                I18n.t(S.distro_back_nav_back),
+                I18n.t(S.inst_back_opt_bg),
+                I18n.t(S.distro_back_double_close),
+                I18n.t(S.inst_back_opt_ignore)
+            };
+            backModeField = singleChoiceField(act, p, I18n.t(S.inst_app_back_mode),
+                BACK_MODE_KEYS, backLabels, cur.backMode);
+            box.addView(backModeField.root, UiKit.lpMatchWrap(act, 12, 0));
         }
 
-        box.addView(fieldLabel(act, p, I18n.t(S.inst_app_extra_args)));
-        EditText argsEt = new EditText(act);
-        argsEt.setSingleLine(true);
-        argsEt.setHint(I18n.t(S.inst_app_extra_args_hint));
-        argsEt.setText(cur.extraArgs);
-        box.addView(argsEt);
+        UiKit.InputField argsField = UiKit.inputField(act, p, I18n.t(S.inst_app_extra_args),
+            I18n.t(S.inst_app_extra_args_hint), cur.extraArgs, false);
+        box.addView(argsField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        box.addView(fieldLabel(act, p, I18n.t(S.inst_app_extra_env)));
-        EditText envEt = new EditText(act);
-        envEt.setMinLines(2);
-        envEt.setMaxLines(5);
-        envEt.setHint(I18n.t(S.inst_app_extra_env_hint));
-        envEt.setTypeface(Typeface.MONOSPACE);
-        envEt.setTextSize(13f);
-        envEt.setText(cur.extraEnv);
-        box.addView(envEt);
+        UiKit.InputField envField = UiKit.inputField(act, p, I18n.t(S.inst_app_extra_env),
+            I18n.t(S.inst_app_extra_env_hint), cur.extraEnv, true);
+        envField.setMonospace();
+        envField.edit.setMinLines(2);
+        envField.edit.setMaxLines(5);
+        box.addView(envField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        box.addView(fieldLabel(act, p, I18n.t(S.main_set_glycin)));
-        Spinner gSpin = triSpinner(act, cur.compatGlycin, inst.effectiveCompatGlycin(act));
-        box.addView(gSpin);
+        ChoiceField<Boolean> gField = triStateField(act, p, I18n.t(S.main_set_glycin),
+            cur.compatGlycin, inst.effectiveCompatGlycin(act));
+        box.addView(gField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        box.addView(fieldLabel(act, p, I18n.t(S.main_set_sandbox)));
-        Spinner sSpin = triSpinner(act, cur.compatSandbox, inst.effectiveCompatSandbox(act));
-        box.addView(sSpin);
+        ChoiceField<Boolean> sField = triStateField(act, p, I18n.t(S.main_set_sandbox),
+            cur.compatSandbox, inst.effectiveCompatSandbox(act));
+        box.addView(sField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        ScrollView sv = new ScrollView(act);
+        ScrollView sv = UiKit.cappedScrollView(act, 0.68f);
         sv.addView(box);
+
         Instance.AppOverride base = cur;
-        Spinner finalScaleSpin = scaleSpin;
-        Spinner finalRecipeSpin = recipeSpin;
-        Spinner finalImeModeSpin = imeModeSpin;
-        Spinner finalAutoImeSpin = autoImeSpin;
-        Spinner finalBackModeSpin = backModeSpin;
-        AlertDialog dlg = new AlertDialog.Builder(act)
-            .setTitle(app.name)
-            .setView(sv)
-            .setPositiveButton(I18n.t(S.common_save), null)
-            .setNeutralButton(I18n.t(S.inst_app_preview_btn), (d, w) -> {
-                String rKey = finalRecipeSpin != null ? recipeValue(finalRecipeSpin.getSelectedItemPosition()) : base.recipe;
-                int effRecipe = DesktopLogic.resolveRecipe(app.recipe, rKey);
-                String preview = DesktopLogic.buildLaunchScript(
-                    app.execClean, app.execBase, app.wmClass, app.key, effRecipe, app.workDir, inst.fakeRoot,
-                    triValue(gSpin.getSelectedItemPosition()) != null ? triValue(gSpin.getSelectedItemPosition()) : inst.effectiveCompatGlycin(act),
-                    triValue(sSpin.getSelectedItemPosition()) != null ? triValue(sSpin.getSelectedItemPosition()) : inst.effectiveCompatSandbox(act),
-                    argsEt.getText().toString().trim(), envEt.getText().toString());
-                new AlertDialog.Builder(act)
-                    .setTitle(I18n.t(S.inst_app_preview_title))
-                    .setMessage(preview)
-                    .setPositiveButton(I18n.t(S.common_ok), null)
-                    .show();
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .create();
-        dlg.setOnShowListener(di -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        ChoiceField<Integer> finalScale = scaleField;
+        WindowSizePickerView finalWinSize = winSizePicker;
+        ChoiceField<String> finalRecipe = recipeField;
+        ChoiceField<String> finalImeMode = imeModeField;
+        ChoiceField<String> finalAutoIme = autoImeField;
+        ChoiceField<String> finalBackMode = backModeField;
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, app.name, sv);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addSecondaryAction(p, I18n.t(S.inst_app_preview_btn), () -> {
+            String rKey = finalRecipe != null ? finalRecipe.get() : base.recipe;
+            int effRecipe = DesktopLogic.resolveRecipe(app.recipe, rKey);
+            Boolean gVal = gField.get();
+            Boolean sVal = sField.get();
+            String preview = DesktopLogic.buildLaunchScript(
+                app.execClean, app.execBase, app.wmClass, app.key, effRecipe, app.workDir, inst.fakeRoot,
+                gVal != null ? gVal : inst.effectiveCompatGlycin(act),
+                sVal != null ? sVal : inst.effectiveCompatSandbox(act),
+                argsField.getTrimmed(), envField.getText());
+            showPreviewDialog(act, p, preview);
+        });
+        sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {
             String resolvedWs = "";
-            if (finalWinSizeSpin != null) {
-                resolvedWs = resolveWindowSize.get();
+            if (finalWinSize != null) {
+                resolvedWs = finalWinSize.resolveSpec();
                 if (resolvedWs == null) {
-                    Toast.makeText(act, I18n.t(S.tasks_win_size_err_invalid,
-                        DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX), Toast.LENGTH_SHORT).show();
+                    String err = finalWinSize.invalidErrorMessage();
+                    finalWinSize.setError(err);
+                    Toast.makeText(act, err, Toast.LENGTH_SHORT).show();
                     return;
                 }
             }
-            if (finalScaleSpin != null) base.scale120 = scaleVals[finalScaleSpin.getSelectedItemPosition()];
-            if (finalWinSizeSpin != null) base.windowSize = resolvedWs;
-            if (finalRecipeSpin != null) base.recipe = recipeValue(finalRecipeSpin.getSelectedItemPosition());
-            base.orientation = orientationValue(orientSpin.getSelectedItemPosition());
-            if (finalImeModeSpin != null) base.imeMode = imeModeValue(finalImeModeSpin.getSelectedItemPosition());
-            if (finalAutoImeSpin != null) base.disableAutoIme = finalAutoImeSpin.getSelectedItemPosition() == 1;
-            if (finalBackModeSpin != null) base.backMode = backModeValue(finalBackModeSpin.getSelectedItemPosition());
-            base.extraArgs = argsEt.getText().toString().trim();
-            base.extraEnv = envEt.getText().toString();
-            base.compatGlycin = triValue(gSpin.getSelectedItemPosition());
-            base.compatSandbox = triValue(sSpin.getSelectedItemPosition());
+            if (finalScale != null) base.scale120 = finalScale.get();
+            if (finalWinSize != null) base.windowSize = resolvedWs;
+            if (finalRecipe != null) base.recipe = finalRecipe.get();
+            base.orientation = orientField.get();
+            if (finalImeMode != null) base.imeMode = finalImeMode.get();
+            if (finalAutoIme != null) base.disableAutoIme = "off".equals(finalAutoIme.get());
+            if (finalBackMode != null) base.backMode = finalBackMode.get();
+            base.extraArgs = argsField.getTrimmed();
+            base.extraEnv = envField.getText();
+            base.compatGlycin = gField.get();
+            base.compatSandbox = sField.get();
             if (base.isEmpty()) inst.appOverrides.remove(app.key);
             else inst.appOverrides.put(app.key, base);
             InstanceStore.save(act);
             WaylandServer.refreshAppOverrides(inst);
             if (onChanged != null) onChanged.run();
-            dlg.dismiss();
-        }));
-        dlg.show();
+            sd.dismiss();
+        });
+        sd.show();
+    }
+
+    private static void showPreviewDialog(Activity act, UiKit.Palette p, String preview) {
+        TextView tv = UiKit.text(act, preview, 12f, p.textPrimary, Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setBackground(UiKit.roundRect(act, p.bg, 10f));
+        tv.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
+        ScrollView sv = UiKit.cappedScrollView(act, 0.55f);
+        sv.addView(tv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.inst_app_preview_title), sv);
+        sd.addPrimaryAction(p, I18n.t(S.common_ok), sd::dismiss);
+        sd.show();
     }
 
     static void showAddCustomAppDialog(Activity act, UiKit.Palette p, Instance inst,
@@ -298,57 +263,154 @@ final class InstanceAppDialogs {
         if (inst == null) return;
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(act, 20), dp(act, 12), dp(act, 20), dp(act, 4));
 
-        box.addView(fieldLabel(act, p, I18n.t(S.inst_custom_display_name)));
-        EditText nameEt = new EditText(act);
-        nameEt.setSingleLine(true);
-        nameEt.setHint(I18n.t(S.inst_custom_name_hint));
-        if (edit != null) nameEt.setText(edit.name);
-        box.addView(nameEt);
+        UiKit.InputField nameField = UiKit.inputField(act, p, I18n.t(S.inst_custom_display_name),
+            I18n.t(S.inst_custom_name_hint), edit != null ? edit.name : "", false);
+        box.addView(nameField.root, UiKit.lpMatchWrap(act, 0, 0));
 
-        box.addView(fieldLabel(act, p, I18n.t(S.inst_custom_exec_label)));
-        EditText execEt = new EditText(act);
-        execEt.setSingleLine(true);
-        execEt.setHint(I18n.t(S.inst_custom_exec_hint));
-        if (edit != null) execEt.setText(edit.exec);
-        box.addView(execEt);
+        UiKit.InputField execField = UiKit.inputField(act, p, I18n.t(S.inst_custom_exec_label),
+            I18n.t(S.inst_custom_exec_hint), edit != null ? edit.exec : "", false);
+        execField.setMonospace();
+        box.addView(execField.root, UiKit.lpMatchWrap(act, 10, 0));
 
         CheckBox termCb = new CheckBox(act);
         termCb.setText(I18n.t(S.inst_custom_in_term));
+        termCb.setTextColor(p.textPrimary);
+        termCb.setTextSize(13.5f);
         if (edit != null) termCb.setChecked(edit.terminal);
-        box.addView(termCb);
+        box.addView(termCb, UiKit.lpMatchWrap(act, 10, 0));
 
-        new AlertDialog.Builder(act)
-            .setTitle(edit == null ? I18n.t(S.inst_cd_add_app) : I18n.t(S.inst_custom_edit_title))
-            .setView(box)
-            .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
-                String n = nameEt.getText().toString().trim();
-                String e = execEt.getText().toString().trim();
-                if (n.isEmpty() || e.isEmpty()) {
-                    Toast.makeText(act, I18n.t(S.inst_custom_err_empty), Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                Instance.CustomApp ca = edit != null ? edit : new Instance.CustomApp();
-                if (edit == null) {
-                    ca.key = "custom:" + InstanceStore.sanitizeId(n) + "-" + (System.currentTimeMillis() % 10000);
-                    inst.customApps.add(ca);
-                }
-                ca.name = n;
-                ca.exec = e;
-                ca.terminal = termCb.isChecked();
-                InstanceStore.save(act);
-                AppCatalog.invalidate(inst.id);
-                if (onChanged != null) onChanged.run();
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p,
+            edit == null ? I18n.t(S.inst_cd_add_app) : I18n.t(S.inst_custom_edit_title), box);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {
+            String n = nameField.getTrimmed();
+            String e = execField.getTrimmed();
+            if (n.isEmpty()) {
+                nameField.setError(I18n.t(S.inst_custom_err_empty));
+                return;
+            }
+            if (e.isEmpty()) {
+                execField.setError(I18n.t(S.inst_custom_err_empty));
+                return;
+            }
+            Instance.CustomApp ca = edit != null ? edit : new Instance.CustomApp();
+            if (edit == null) {
+                ca.key = "custom:" + InstanceStore.sanitizeId(n) + "-" + (System.currentTimeMillis() % 10000);
+                inst.customApps.add(ca);
+            }
+            ca.name = n;
+            ca.exec = e;
+            ca.terminal = termCb.isChecked();
+            InstanceStore.save(act);
+            AppCatalog.invalidate(inst.id);
+            sd.dismiss();
+            if (onChanged != null) onChanged.run();
+        });
+        sd.show();
     }
 
     static TextView fieldLabel(Activity act, UiKit.Palette p, String text) {
         TextView tv = UiKit.text(act, text, 12.5f, p.textSecondary, UiKit.SANS_MED);
-        tv.setPadding(0, dp(act, 12), 0, dp(act, 2));
+        tv.setPadding(dp(act, 2), dp(act, 12), dp(act, 2), dp(act, 6));
         return tv;
+    }
+
+    static ChoiceField<String> singleChoiceField(Activity act, UiKit.Palette p, String label,
+                                                 String[] keys, String[] labels, String initialKey) {
+        int selIdx = 0;
+        for (int i = 0; i < keys.length; i++) {
+            if (keys[i].equals(initialKey)) { selIdx = i; break; }
+        }
+        String initKey = keys[selIdx];
+        String initLabel = labels[selIdx];
+        TextView[] valRef = new TextView[1];
+        @SuppressWarnings("unchecked")
+        ChoiceField<String>[] fieldRef = new ChoiceField[1];
+        LinearLayout root = buildSelectorRoot(act, p, label, initLabel, valRef, () -> {
+            int curIdx = 0;
+            String cur = fieldRef[0].get();
+            for (int i = 0; i < keys.length; i++) {
+                if (keys[i].equals(cur)) { curIdx = i; break; }
+            }
+            SelectionDialog.showSingleChoice(act, p, label, labels, curIdx, idx ->
+                fieldRef[0].set(keys[idx], labels[idx]));
+        });
+        fieldRef[0] = new ChoiceField<>(root, valRef[0], initKey);
+        return fieldRef[0];
+    }
+
+    static ChoiceField<Integer> scaleField(Activity act, UiKit.Palette p, String label,
+                                           int[] values, int cur, String inheritLabel) {
+        String[] labels = new String[values.length];
+        int selIdx = 0;
+        for (int i = 0; i < values.length; i++) {
+            labels[i] = values[i] == 0 ? inheritLabel : DesktopLogic.formatScale(values[i]);
+            if (values[i] == cur) selIdx = i;
+        }
+        TextView[] valRef = new TextView[1];
+        @SuppressWarnings("unchecked")
+        ChoiceField<Integer>[] fieldRef = new ChoiceField[1];
+        LinearLayout root = buildSelectorRoot(act, p, label, labels[selIdx], valRef, () -> {
+            int curIdx = 0;
+            int curVal = fieldRef[0].get();
+            for (int i = 0; i < values.length; i++) {
+                if (values[i] == curVal) { curIdx = i; break; }
+            }
+            SelectionDialog.showSingleChoice(act, p, label, labels, curIdx, idx ->
+                fieldRef[0].set(values[idx], labels[idx]));
+        });
+        fieldRef[0] = new ChoiceField<>(root, valRef[0], values[selIdx]);
+        return fieldRef[0];
+    }
+
+    static ChoiceField<Boolean> triStateField(Activity act, UiKit.Palette p, String label,
+                                              Boolean cur, boolean inherited) {
+        TextView[] valRef = new TextView[1];
+        @SuppressWarnings("unchecked")
+        ChoiceField<Boolean>[] fieldRef = new ChoiceField[1];
+        LinearLayout root = buildSelectorRoot(act, p, label, formatTriState(cur, inherited), valRef, () ->
+            SelectionDialog.showTriState(act, p, label, null, fieldRef[0].get(), inherited, chosen ->
+                fieldRef[0].set(chosen, formatTriState(chosen, inherited))));
+        fieldRef[0] = new ChoiceField<>(root, valRef[0], cur);
+        return fieldRef[0];
+    }
+
+    private static String formatTriState(Boolean val, boolean inherited) {
+        if (val == null) return inherited ? I18n.t(S.inst_tri_follow_on) : I18n.t(S.inst_tri_follow_off);
+        return I18n.t(val ? S.inst_tri_on : S.inst_tri_off);
+    }
+
+    private static LinearLayout buildSelectorRoot(Activity act, UiKit.Palette p, String label,
+                                                  String initialText, TextView[] valOut, Runnable onClick) {
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+
+        if (label != null && !label.isEmpty()) {
+            TextView lbl = UiKit.text(act, label, 12.5f, p.textSecondary, UiKit.SANS_MED);
+            lbl.setPadding(dp(act, 2), 0, dp(act, 2), dp(act, 6));
+            root.addView(lbl);
+        }
+
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(act, 44));
+        row.setPadding(dp(act, 14), dp(act, 10), dp(act, 12), dp(act, 10));
+        row.setBackground(UiKit.roundRectStroke(act, p.bg, p.stroke, 1f, 12f));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(v -> { if (onClick != null) onClick.run(); });
+
+        TextView tv = UiKit.text(act, initialText != null ? initialText : "", 14.5f, p.textPrimary, UiKit.SANS_MED);
+        UiKit.ellipsizeSingle(tv);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginEnd(dp(act, 8));
+        row.addView(tv, tlp);
+        row.addView(UiKit.chevron(act, p));
+        root.addView(row, UiKit.lpMatchWrap(act, 0, 0));
+        valOut[0] = tv;
+        return root;
     }
 
     static int[] buildScaleValues(int cur) {
@@ -362,71 +424,6 @@ final class InstanceAppDialogs {
         System.arraycopy(base, 0, out, 1, base.length);
         if (extra) out[out.length - 1] = cur;
         return out;
-    }
-
-    static Spinner scaleSpinner(Activity act, int[] values, int cur, String inheritLabel) {
-        String[] opts = new String[values.length];
-        int sel = 0;
-        for (int i = 0; i < values.length; i++) {
-            opts[i] = values[i] == 0 ? inheritLabel : DesktopLogic.formatScale(values[i]);
-            if (values[i] == cur) sel = i;
-        }
-        return makeSpinner(act, opts, sel);
-    }
-
-    private static Spinner orientationSpinner(Activity act, String cur) {
-        String[] opts = { I18n.t(S.common_follow_system), I18n.t(S.inst_orient_opt_land), I18n.t(S.inst_orient_opt_port) };
-        int sel = DesktopLogic.ORIENT_LANDSCAPE.equals(cur) ? 1
-            : (DesktopLogic.ORIENT_PORTRAIT.equals(cur) ? 2 : 0);
-        return makeSpinner(act, opts, sel);
-    }
-
-    private static String orientationValue(int pos) {
-        if (pos == 1) return DesktopLogic.ORIENT_LANDSCAPE;
-        if (pos == 2) return DesktopLogic.ORIENT_PORTRAIT;
-        return "";
-    }
-
-    private static Spinner imeModeSpinner(Activity act, String cur) {
-        String[] opts = {
-            I18n.t(S.inst_ime_opt_follow, Distro.imeModeLabel(Distro.getImeMode(act))),
-            I18n.t(S.inst_ime_opt_resize),
-            I18n.t(S.inst_ime_opt_overlay)
-        };
-        int sel = DesktopLogic.IME_MODE_RESIZE.equals(cur) ? 1
-            : (DesktopLogic.IME_MODE_OVERLAY.equals(cur) ? 2 : 0);
-        return makeSpinner(act, opts, sel);
-    }
-
-    private static String imeModeValue(int pos) {
-        if (pos == 1) return DesktopLogic.IME_MODE_RESIZE;
-        if (pos == 2) return DesktopLogic.IME_MODE_OVERLAY;
-        return "";
-    }
-
-    private static Spinner autoImeSpinner(Activity act, boolean disableAutoIme) {
-        String[] opts = { I18n.t(S.inst_auto_ime_on), I18n.t(S.inst_auto_ime_off) };
-        return makeSpinner(act, opts, disableAutoIme ? 1 : 0);
-    }
-
-    private static Spinner backModeSpinner(Activity act, String cur) {
-        String[] opts = {
-            I18n.t(S.inst_ime_opt_follow, Distro.backModeLabel(Distro.getBackMode(act))),
-            I18n.t(S.inst_back_opt_esc),
-            I18n.t(S.distro_back_nav_back),
-            I18n.t(S.inst_back_opt_bg),
-            I18n.t(S.distro_back_double_close),
-            I18n.t(S.inst_back_opt_ignore)
-        };
-        int sel = 0;
-        for (int i = 1; i < BACK_MODE_KEYS.length; i++) {
-            if (BACK_MODE_KEYS[i].equals(cur)) { sel = i; break; }
-        }
-        return makeSpinner(act, opts, sel);
-    }
-
-    private static String backModeValue(int pos) {
-        return (pos >= 0 && pos < BACK_MODE_KEYS.length) ? BACK_MODE_KEYS[pos] : "";
     }
 
     private static String recipeShortName(int recipe) {
@@ -446,41 +443,15 @@ final class InstanceAppDialogs {
         }
         String src = manual ? I18n.t(S.inst_recipe_src_manual)
             : (app.recipeAutoDetected ? I18n.t(S.inst_recipe_src_auto) : I18n.t(S.inst_recipe_src_builtin));
-        if (r == DesktopLogic.RECIPE_FIREFOX) {
-            return I18n.t(S.inst_recipe_desc_firefox, src);
-        }
+        if (r == DesktopLogic.RECIPE_FIREFOX) return I18n.t(S.inst_recipe_desc_firefox, src);
         if (r == DesktopLogic.RECIPE_ELECTRON) {
             return DesktopLogic.isPaseoApp(app.execBase, app.wmClass, app.key)
                 ? I18n.t(S.inst_recipe_desc_paseo, src)
                 : I18n.t(S.inst_recipe_desc_electron, src);
         }
-        if (r == DesktopLogic.RECIPE_ZED) {
-            return I18n.t(S.inst_recipe_desc_zed, src);
-        }
-        if (r == DesktopLogic.RECIPE_WINE) {
-            return I18n.t(S.inst_recipe_desc_wine, src);
-        }
+        if (r == DesktopLogic.RECIPE_ZED) return I18n.t(S.inst_recipe_desc_zed, src);
+        if (r == DesktopLogic.RECIPE_WINE) return I18n.t(S.inst_recipe_desc_wine, src);
         return I18n.t(S.inst_recipe_desc_x11, src);
-    }
-
-    private static Spinner recipeSpinner(Activity act, String cur, AppCatalog.LinuxApp app) {
-        String rName = recipeShortName(app.recipe);
-        String auto = (app.recipe != DesktopLogic.RECIPE_NONE && app.recipeAutoDetected)
-            ? I18n.t(S.inst_recipe_auto_detected_opt, rName)
-            : I18n.t(S.inst_recipe_auto_opt, rName);
-        String[] opts = {
-            auto, I18n.t(S.inst_recipe_disable_opt), "Electron / Chromium", "Firefox", "Zed",
-            I18n.t(S.inst_recipe_x11_opt), I18n.t(S.inst_recipe_wine_opt)
-        };
-        int sel = 0;
-        for (int i = 1; i < RECIPE_KEYS.length; i++) {
-            if (RECIPE_KEYS[i].equals(cur)) { sel = i; break; }
-        }
-        return makeSpinner(act, opts, sel);
-    }
-
-    private static String recipeValue(int pos) {
-        return (pos >= 0 && pos < RECIPE_KEYS.length) ? RECIPE_KEYS[pos] : "";
     }
 
     static int[] physicalScreenSize(Activity act) {
@@ -490,29 +461,6 @@ final class InstanceAppDialogs {
         }
         android.util.DisplayMetrics dm = act.getResources().getDisplayMetrics();
         return new int[]{ dm.widthPixels, dm.heightPixels };
-    }
-
-    static Spinner makeSpinner(Activity act, String[] opts, int sel) {
-        Spinner sp = new Spinner(act);
-        ArrayAdapter<String> a = new ArrayAdapter<>(act, android.R.layout.simple_spinner_item, opts);
-        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        sp.setAdapter(a);
-        sp.setSelection(sel);
-        return sp;
-    }
-
-    static Spinner triSpinner(Activity act, Boolean cur, boolean inherited) {
-        String[] opts = {
-            inherited ? I18n.t(S.inst_tri_follow_on) : I18n.t(S.inst_tri_follow_off),
-            I18n.t(S.inst_tri_on), I18n.t(S.inst_tri_off)
-        };
-        return makeSpinner(act, opts, cur == null ? 0 : (cur ? 1 : 2));
-    }
-
-    static Boolean triValue(int pos) {
-        if (pos == 1) return Boolean.TRUE;
-        if (pos == 2) return Boolean.FALSE;
-        return null;
     }
 
     private static int dp(Activity act, float v) { return UiKit.dp(act, v); }

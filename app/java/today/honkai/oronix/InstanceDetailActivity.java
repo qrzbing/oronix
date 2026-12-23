@@ -1,7 +1,6 @@
 package today.honkai.oronix;
 
-import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -10,8 +9,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -20,8 +17,6 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -31,7 +26,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public final class InstanceDetailActivity extends Activity {
+public final class InstanceDetailActivity extends OronixActivity {
     static final String EXTRA_INSTANCE_ID = "instance_id";
 
     private static final int FILTER_ALL = 0;
@@ -40,8 +35,6 @@ public final class InstanceDetailActivity extends Activity {
     private static final int REQ_IMPORT_TURNIP = 304;
     private static final int REQ_STORAGE = 305;
 
-    private UiKit.Palette p;
-    private int i18nVer;
     private String instanceId;
     private int lastCols = 1;
     private boolean pendingStorageCheck;
@@ -49,9 +42,6 @@ public final class InstanceDetailActivity extends Activity {
     private boolean showHidden = false;
     private String searchQuery = "";
 
-    private TextView collapsedTitle;
-    private TextView bigTitle;
-    private TextView bigSub;
     private LinearLayout heroHost;
     private TextView appsHeader;
     private LinearLayout appsContainer;
@@ -64,15 +54,23 @@ public final class InstanceDetailActivity extends Activity {
         @Override public void onWindowOpened(int winId, String title, String appId, String instanceId) {}
         @Override public void onWindowClosed(int winId) {}
         @Override public void onWindowChanged(int winId) {
-            if (!isFinishing() && !isDestroyed()) refreshHero();
+            if (isAlive()) refreshHero();
         }
     };
 
     @Override
+    protected boolean canAutoRecreate() {
+        return !hasActiveProgress();
+    }
+
+    @Override
+    protected boolean needsRecreateOnConfigChange(Configuration newConfig) {
+        return UiKit.gridColumns(this) != lastCols;
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        p = UiKit.applyThemeAndBars(this);
-        i18nVer = I18n.version();
         lastCols = UiKit.gridColumns(this);
         instanceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : null;
         Instance inst = InstanceStore.find(this, instanceId);
@@ -82,81 +80,26 @@ public final class InstanceDetailActivity extends Activity {
             return;
         }
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(p.bg);
+        initSubPage(inst.name, inst.distroLabel() + "  ·  " + inst.id, true);
+        if (page.collapsedTitle.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            ((FrameLayout.LayoutParams) page.collapsedTitle.getLayoutParams()).setMarginEnd(dp(100));
+        }
 
-        /* --- Top App Bar --- */
-        FrameLayout topBar = new FrameLayout(this);
-        topBar.setMinimumHeight(dp(52));
-
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
-        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.START | Gravity.CENTER_VERTICAL);
-        blp.setMarginStart(dp(8));
-        back.setOnClickListener(v -> finish());
-        topBar.addView(back, blp);
-
-        collapsedTitle = UiKit.text(this, inst.name, 17f, p.textPrimary, UiKit.SANS_BOLD);
-        UiKit.ellipsizeSingle(collapsedTitle);
-        collapsedTitle.setAlpha(0f);
-        FrameLayout.LayoutParams ctlp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-        ctlp.setMarginStart(dp(56));
-        ctlp.setMarginEnd(dp(100));
-        topBar.addView(collapsedTitle, ctlp);
-
-        LinearLayout rightActs = new LinearLayout(this);
-        rightActs.setOrientation(LinearLayout.HORIZONTAL);
-        rightActs.setGravity(Gravity.CENTER_VERTICAL);
         ImageView gear = UiKit.iconButton(this, p, R.drawable.ic_settings, p.textPrimary, I18n.t(S.inst_cd_settings));
         gear.setOnClickListener(v -> showInstanceSettings());
         ImageView more = UiKit.iconButton(this, p, R.drawable.ic_more, p.textPrimary, I18n.t(S.inst_cd_more));
         more.setOnClickListener(this::showOverflowMenu);
-        rightActs.addView(gear);
-        rightActs.addView(more, UiKit.lpWrap(this, 2, 0, 0, 0));
-        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
-        rlp.setMarginEnd(dp(8));
-        topBar.addView(rightActs, rlp);
-
-        root.addView(topBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* --- Scroll Body --- */
-        ScrollView scroll = new ScrollView(this);
-        scroll.setClipToPadding(false);
-        scroll.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
-            float start = dp(32), end = dp(84);
-            float a = Math.max(0f, Math.min(1f, (sy - start) / (end - start)));
-            collapsedTitle.setAlpha(a);
-            float inv = 1f - a * 0.65f;
-            if (bigTitle != null) bigTitle.setAlpha(inv);
-            if (bigSub != null) bigSub.setAlpha(inv);
-        });
-
-        LinearLayout col = UiKit.centeredColumn(this, true);
-
-        bigTitle = UiKit.text(this, inst.name, 28f, p.textPrimary, UiKit.SANS_BOLD);
-        bigTitle.setPadding(dp(2), dp(8), dp(2), dp(2));
-        col.addView(bigTitle);
-
-        bigSub = UiKit.text(this, inst.distroLabel() + "  ·  " + inst.id, 13.5f, p.textSecondary, UiKit.SANS);
-        bigSub.setPadding(dp(2), 0, dp(2), dp(16));
-        col.addView(bigSub);
+        page.rightActions.addView(gear);
+        page.rightActions.addView(more, UiKit.lpWrap(this, 2, 0, 0, 0));
 
         heroHost = new LinearLayout(this);
         heroHost.setOrientation(LinearLayout.VERTICAL);
-        col.addView(heroHost, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.col.addView(heroHost, UiKit.lpMatchWrap(this, 4, 0));
 
         /* Apps Section Header */
         LinearLayout appHdr = new LinearLayout(this);
         appHdr.setOrientation(LinearLayout.HORIZONTAL);
         appHdr.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams ahlp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ahlp.topMargin = dp(20);
-        ahlp.bottomMargin = dp(10);
 
         appsHeader = UiKit.text(this, I18n.t(S.inst_apps_header), 13.5f, p.textSecondary, UiKit.SANS_MED);
         appsHeader.setPadding(dp(4), 0, 0, 0);
@@ -180,7 +123,7 @@ public final class InstanceDetailActivity extends Activity {
         appHdr.addView(tuneBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         appHdr.addView(refBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
         appHdr.addView(addAppBtn, UiKit.lpWrap(this, 2, 0, 0, 0));
-        col.addView(appHdr, ahlp);
+        page.col.addView(appHdr, UiKit.lpMatchWrap(this, 20, 10));
 
         /* Search Pill */
         LinearLayout searchBar = new LinearLayout(this);
@@ -205,14 +148,10 @@ public final class InstanceDetailActivity extends Activity {
         searchEt.setTextSize(14.5f);
         searchEt.setTypeface(UiKit.SANS);
         searchEt.setPadding(dp(10), dp(6), dp(6), dp(6));
-        searchEt.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                searchQuery = s != null ? s.toString().trim().toLowerCase(I18n.currentLocale()) : "";
-                clearSearchBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
-                renderApps();
-            }
+        UiKit.watchText(searchEt, s -> {
+            searchQuery = s.trim().toLowerCase(I18n.currentLocale());
+            clearSearchBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+            renderApps();
         });
         searchBar.addView(searchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -222,39 +161,18 @@ public final class InstanceDetailActivity extends Activity {
         clearSearchBtn.setVisibility(View.GONE);
         clearSearchBtn.setOnClickListener(v -> searchEt.setText(""));
         searchBar.addView(clearSearchBtn);
-
-        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sblp.bottomMargin = dp(12);
-        col.addView(searchBar, sblp);
+        page.col.addView(searchBar, UiKit.lpMatchWrap(this, 0, 12));
 
         appsContainer = new LinearLayout(this);
         appsContainer.setOrientation(LinearLayout.VERTICAL);
-        col.addView(appsContainer, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        scroll.addView(col);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        setContentView(root);
-
-        UiKit.applySystemBarInsets(root, (l, t, r, b) -> {
-            topBar.setPadding(l, t + dp(4), r, dp(4));
-            scroll.setPadding(l, 0, r, b + dp(12));
-        });
+        page.col.addView(appsContainer, UiKit.lpMatchWrap(this, 0, 0));
 
         refreshHero();
         scanApps(false);
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
-        WaylandServer.setForeground(this, true);
+    protected void onOronixResume() {
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
         if (pendingStorageCheck) {
@@ -271,11 +189,9 @@ public final class InstanceDetailActivity extends Activity {
     }
 
     @Override
-    protected void onPause() {
-        WaylandServer.setForeground(this, false);
+    protected void onOronixPause() {
         LinuxService.removeStateListener(stateListener);
         WaylandServer.removeWindowListener(winListener);
-        super.onPause();
     }
 
     @Override
@@ -285,21 +201,12 @@ public final class InstanceDetailActivity extends Activity {
         super.onDestroy();
     }
 
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer || UiKit.gridColumns(this) != lastCols) {
-            recreate();
-        }
-    }
-
     private void refreshHero() {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) { finish(); return; }
-        bigTitle.setText(inst.name);
-        collapsedTitle.setText(inst.name);
+        page.setTitle(inst.name);
         String scaleSub = inst.scale120 > 0 ? ("  ·  " + DesktopLogic.formatScale(inst.scale120)) : "";
-        bigSub.setText(inst.distroLabel() + "  ·  " + inst.id + scaleSub);
+        page.setSubtitle(inst.distroLabel() + "  ·  " + inst.id + scaleSub);
 
         boolean running = LinuxService.isRunning(inst.id);
         heroHost.removeAllViews();
@@ -316,13 +223,9 @@ public final class InstanceDetailActivity extends Activity {
             running ? p.greenBtnText : p.textPrimary, UiKit.SANS_BOLD);
         inner.addView(st);
 
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout chips = UiKit.buttonRow(this);
         TurnipLogic.GpuState gpuState = Distro.classifyInstanceGpu(this, inst);
-        chips.addView(UiKit.metaChip(this, p,
-            TurnipLogic.gpuBadgeLabel(gpuState),
-            R.drawable.ic_gpu, running));
+        chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState), R.drawable.ic_gpu, running));
         String effUser = inst.effectiveUsername();
         chips.addView(UiKit.metaChip(this, p,
             inst.fakeRoot ? "fake-root" : (effUser.isEmpty() ? I18n.t(S.inst_user_normal_chip) : effUser), R.drawable.ic_shield, running),
@@ -334,14 +237,9 @@ public final class InstanceDetailActivity extends Activity {
                 v -> RunningTasksDialog.show(this, inst.id)),
                 UiKit.lpWrap(this, 6, 0, 0, 0));
         }
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.topMargin = dp(10);
-        inner.addView(chips, clp);
+        inner.addView(chips, UiKit.lpWrap(this, 0, 10, 0, 0));
 
-        LinearLayout btns = new LinearLayout(this);
-        btns.setOrientation(LinearLayout.HORIZONTAL);
-        btns.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout btns = UiKit.buttonRow(this);
         if (running) {
             LinearLayout stopBtn = UiKit.tonalButton(this, I18n.t(S.inst_btn_shutdown), R.drawable.ic_power, p.greenBtnBg, p.greenBtnText, p.greenPill);
             stopBtn.setOnClickListener(v -> LinuxService.stopInstance(this, inst.id));
@@ -360,46 +258,13 @@ public final class InstanceDetailActivity extends Activity {
             btns.addView(startBtn);
             btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
         }
-        LinearLayout.LayoutParams btlp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        btlp.topMargin = dp(16);
-        inner.addView(btns, btlp);
+        inner.addView(btns, UiKit.lpWrap(this, 0, 16, 0, 0));
 
         card.addView(inner, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        heroHost.addView(card, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        heroHost.addView(card, UiKit.lpMatchWrap(this, 0, 0));
 
-        if (!Distro.hasAllFilesAccess(this) && !Distro.isStorageHintDismissed(this)
-                && Distro.usesExternalStorageBinds(this, inst)) {
-            LinearLayout banner = new LinearLayout(this);
-            banner.setOrientation(LinearLayout.VERTICAL);
-            banner.setBackground(UiKit.roundRect(this, p.surface, 16f));
-            banner.setPadding(dp(16), dp(12), dp(16), dp(12));
-            banner.addView(UiKit.text(this, I18n.t(S.inst_storage_banner_title), 14f, p.textPrimary, UiKit.SANS_BOLD));
-            TextView sub = UiKit.text(this, I18n.t(S.inst_storage_banner_sub),
-                12.5f, p.textSecondary, UiKit.SANS);
-            sub.setPadding(0, dp(4), 0, dp(10));
-            banner.addView(sub);
-            LinearLayout bRow = new LinearLayout(this);
-            bRow.setOrientation(LinearLayout.HORIZONTAL);
-            bRow.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout go = UiKit.tonalButton(this, I18n.t(S.main_go_enable),
-                R.drawable.ic_shield, p.accentSoft, p.accentText, p.accentPressed);
-            go.setOnClickListener(v -> openStoragePermissionSettings());
-            bRow.addView(go);
-            LinearLayout skip = UiKit.tonalButton(this, I18n.t(S.main_not_now), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
-            skip.setOnClickListener(v -> {
-                Distro.setStorageHintDismissed(this, true);
-                refreshHero();
-            });
-            bRow.addView(skip, UiKit.lpWrap(this, 8, 0, 0, 0));
-            banner.addView(bRow);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            slp.topMargin = dp(10);
-            heroHost.addView(banner, slp);
-        }
+        GuideBanners.maybeAddStorageGuide(this, p, heroHost, inst, this::openStoragePermissionSettings, this::refreshHero);
 
         int flakeSt = Distro.checkFlakeTemplateStatus(this, inst);
         if (flakeSt != MirrorLogic.FLAKE_OK) {
@@ -422,38 +287,41 @@ public final class InstanceDetailActivity extends Activity {
                 if (custom) showCustomFlakeUpdateDialog(inst);
                 else installRuntimeBase(inst);
             });
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            blp.topMargin = dp(10);
-            heroHost.addView(banner, blp);
+            heroHost.addView(banner, UiKit.lpMatchWrap(this, 10, 0));
         }
     }
 
     private void showCustomFlakeUpdateDialog(Instance inst) {
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.inst_flake_dlg_title))
-            .setMessage(I18n.t(S.inst_flake_dlg_msg))
-            .setPositiveButton(I18n.t(S.inst_flake_dlg_replace), (d, w) -> {
-                try {
-                    Distro.applyBundledFlakeTemplate(this, inst);
-                    installRuntimeBase(inst);
-                } catch (IOException e) {
-                    Toast.makeText(this, I18n.t(S.inst_flake_update_failed, e.getMessage()), Toast.LENGTH_LONG).show();
-                }
-            })
-            .setNeutralButton(I18n.t(S.inst_flake_dlg_edit), (d, w) ->
-                ConfigEditorActivity.open(this, inst.id, MirrorLogic.FLAKE_NIX_PATH))
-            .setNegativeButton(I18n.t(S.inst_flake_dlg_ignore), (d, w) -> {
-                Distro.dismissFlakeTemplateUpdate(this, inst);
-                refreshHero();
-            })
-            .show();
+        TextView msg = UiKit.text(this, I18n.t(S.inst_flake_dlg_msg), 14f, p.textSecondary, UiKit.SANS);
+        msg.setLineSpacing(dp(3), 1f);
+        msg.setPadding(dp(2), 0, dp(2), 0);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_flake_dlg_title), msg);
+        sd.addSecondaryAction(p, I18n.t(S.inst_flake_dlg_ignore), () -> {
+            sd.dismiss();
+            Distro.dismissFlakeTemplateUpdate(this, inst);
+            refreshHero();
+        });
+        sd.addSecondaryAction(p, I18n.t(S.inst_flake_dlg_edit), () -> {
+            sd.dismiss();
+            ConfigEditorActivity.open(this, inst.id, MirrorLogic.FLAKE_NIX_PATH);
+        });
+        sd.addPrimaryAction(p, I18n.t(S.inst_flake_dlg_replace), () -> {
+            sd.dismiss();
+            try {
+                Distro.applyBundledFlakeTemplate(this, inst);
+                installRuntimeBase(inst);
+            } catch (IOException e) {
+                Toast.makeText(this, I18n.t(S.inst_flake_update_failed, e.getMessage()), Toast.LENGTH_LONG).show();
+            }
+        });
+        sd.show();
     }
 
     private void scanApps(boolean force) {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;
-        new Thread(() -> {
+        Context appCtx = getApplicationContext();
+        AsyncActionRunner.runAsync(this, () -> {
             List<AppCatalog.LinuxApp> list = AppCatalog.scan(inst, force);
             int visCount = 0;
             for (AppCatalog.LinuxApp a : list) {
@@ -461,16 +329,15 @@ public final class InstanceDetailActivity extends Activity {
             }
             if (inst.cachedAppCount != visCount) {
                 inst.cachedAppCount = visCount;
-                InstanceStore.save(getApplicationContext());
+                InstanceStore.save(appCtx);
             }
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                allApps = list;
-                renderApps();
-                if (force) Toast.makeText(this,
-                    I18n.p(S.inst_scanned_apps_one, S.inst_scanned_apps_other, list.size()), Toast.LENGTH_SHORT).show();
-            });
-        }, "ScanApps").start();
+            return list;
+        }, list -> {
+            allApps = list;
+            renderApps();
+            if (force) Toast.makeText(this,
+                I18n.p(S.inst_scanned_apps_one, S.inst_scanned_apps_other, list.size()), Toast.LENGTH_SHORT).show();
+        }, null);
     }
 
     private void renderApps() {
@@ -493,31 +360,10 @@ public final class InstanceDetailActivity extends Activity {
         appsContainer.removeAllViews();
 
         if (filtered.isEmpty()) {
-            LinearLayout empty = new LinearLayout(this);
-            empty.setOrientation(LinearLayout.VERTICAL);
-            empty.setGravity(Gravity.CENTER_HORIZONTAL);
-            empty.setBackground(UiKit.roundRect(this, p.surface, 20f));
-            empty.setPadding(dp(24), dp(36), dp(24), dp(32));
-
-            ImageView iv = new ImageView(this);
-            iv.setImageResource(R.drawable.ic_apps);
-            iv.setImageTintList(ColorStateList.valueOf(p.textTertiary));
-            empty.addView(iv, new LinearLayout.LayoutParams(dp(36), dp(36)));
-
-            TextView t = UiKit.text(this, searchQuery.isEmpty() ? I18n.t(S.inst_empty_apps_title) : I18n.t(S.inst_empty_search_title),
-                15.5f, p.textPrimary, UiKit.SANS_BOLD);
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(0, dp(12), 0, dp(4));
-            empty.addView(t);
-
-            TextView s = UiKit.text(this,
+            appsContainer.addView(UiKit.emptyStateCard(this, p, R.drawable.ic_apps,
+                searchQuery.isEmpty() ? I18n.t(S.inst_empty_apps_title) : I18n.t(S.inst_empty_search_title),
                 searchQuery.isEmpty() ? I18n.t(S.inst_empty_apps_sub) : I18n.t(S.inst_empty_search_sub),
-                13f, p.textSecondary, UiKit.SANS);
-            s.setGravity(Gravity.CENTER);
-            empty.addView(s);
-
-            appsContainer.addView(empty, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                null, 0, null), UiKit.lpMatchWrap(this, 0, 0));
             return;
         }
 
@@ -592,16 +438,7 @@ public final class InstanceDetailActivity extends Activity {
             if (!wsShort.isEmpty()) tagParts.add(wsShort);
             if (hasSc) tagParts.add(DesktopLogic.formatScale(ov.scale120));
             if (!oShort.isEmpty()) tagParts.add(tagParts.isEmpty() ? oLbl : oShort);
-            if (!tagParts.isEmpty()) {
-                StringBuilder tb = new StringBuilder();
-                for (int ti = 0; ti < tagParts.size(); ti++) {
-                    if (ti > 0) tb.append(' ');
-                    tb.append(tagParts.get(ti));
-                }
-                tag = tb.toString();
-            } else {
-                tag = I18n.t(S.inst_tag_customized);
-            }
+            tag = !tagParts.isEmpty() ? String.join(" ", tagParts) : I18n.t(S.inst_tag_customized);
             tagBg = p.accentSoft; tagFg = p.accentText;
         } else if (app.custom) {
             tag = I18n.t(S.common_custom);
@@ -659,8 +496,7 @@ public final class InstanceDetailActivity extends Activity {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_open_terminal));
         pm.getMenu().add(0, 13, 1, I18n.t(S.inst_menu_open_files));
-        boolean hasNix = new File(inst.rootfsDir(), "usr/bin/nix").exists();
-        if (hasNix) {
+        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
             pm.getMenu().add(0, 6, 2, I18n.t(S.inst_cd_store));
             pm.getMenu().add(0, 10, 3, I18n.t(S.inst_menu_apply_tpl));
         }
@@ -682,13 +518,9 @@ public final class InstanceDetailActivity extends Activity {
                 Intent i = new Intent(this, LogActivity.class);
                 i.putExtra(LogActivity.EXTRA_INSTANCE_ID, inst.id);
                 startActivity(i);
-            } else if (id == 3) {
-                openAppDetailsSettings();
-            } else if (id == 4) {
-                confirmReset(inst);
-            } else if (id == 5) {
-                confirmDelete(inst);
-            }
+            } else if (id == 3) openAppDetailsSettings();
+            else if (id == 4) confirmReset(inst);
+            else if (id == 5) confirmDelete(inst);
             return true;
         });
         pm.show();
@@ -727,14 +559,10 @@ public final class InstanceDetailActivity extends Activity {
             } else if (id == 2) {
                 Bitmap bmp = iconMap.get(app.key);
                 if (bmp == null) bmp = AppCatalog.getCachedIcon(this, inst, app);
-                boolean ok = AppCatalog.pinShortcut(this, inst, app, bmp);
-                if (!ok) {
-                    new AlertDialog.Builder(this)
-                        .setTitle(I18n.t(S.inst_pin_failed_title))
-                        .setMessage(I18n.t(S.inst_pin_failed_msg))
-                        .setPositiveButton(I18n.t(S.inst_pin_go_settings), (d, w) -> openAppDetailsSettings())
-                        .setNegativeButton(I18n.t(S.common_cancel), null)
-                        .show();
+                if (!AppCatalog.pinShortcut(this, inst, app, bmp)) {
+                    UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_pin_failed_title),
+                        I18n.t(S.inst_pin_failed_msg), I18n.t(S.inst_pin_go_settings),
+                        false, this::openAppDetailsSettings);
                 }
             } else if (id == 3) {
                 InstanceAppDialogs.showEditAppDialog(this, p, inst, app, this::renderApps);
@@ -771,7 +599,7 @@ public final class InstanceDetailActivity extends Activity {
     }
 
     private void installRuntimeBase(Instance inst) {
-        runProgress(I18n.t(S.inst_runtime_updating), l -> Distro.installRuntimeBase(getApplicationContext(), inst, l), () -> {
+        runProgress(I18n.t(S.inst_runtime_updating), (cancel, l) -> Distro.installRuntimeBase(getApplicationContext(), inst, l), () -> {
             AppCatalog.invalidate(inst.id);
             iconMap.clear();
             refreshHero();
@@ -781,12 +609,10 @@ public final class InstanceDetailActivity extends Activity {
     }
 
     private void confirmReset(Instance inst) {
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.inst_reset_title, inst.name))
-            .setMessage(I18n.t(S.inst_reset_msg))
-            .setPositiveButton(I18n.t(S.common_reset), (d, w) -> {
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_reset_title, inst.name),
+            I18n.t(S.inst_reset_msg), I18n.t(S.common_reset), true, () -> {
                 LinuxService.stopInstance(this, inst.id);
-                runProgress(I18n.t(S.inst_resetting), l -> {
+                runProgress(I18n.t(S.inst_resetting), (cancel, l) -> {
                     waitStopped(inst.id);
                     Distro.reinstallInstance(getApplicationContext(), inst, l);
                 }, () -> {
@@ -795,18 +621,14 @@ public final class InstanceDetailActivity extends Activity {
                     refreshHero();
                     scanApps(true);
                 });
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+            });
     }
 
     private void confirmDelete(Instance inst) {
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.inst_delete_title, inst.name))
-            .setMessage(I18n.t(S.inst_delete_msg))
-            .setPositiveButton(I18n.t(S.common_delete), (d, w) -> {
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_delete_title, inst.name),
+            I18n.t(S.inst_delete_msg), I18n.t(S.common_delete), true, () -> {
                 LinuxService.stopInstance(this, inst.id);
-                runProgress(I18n.t(S.inst_deleting), l -> {
+                runProgress(I18n.t(S.inst_deleting), (cancel, l) -> {
                     l.onStage(I18n.t(S.inst_deleting_stage), 30);
                     waitStopped(inst.id);
                     Distro.removeInstanceNixRoots(getApplicationContext(), inst.id);
@@ -818,9 +640,7 @@ public final class InstanceDetailActivity extends Activity {
                     ReliabilityMonitor.markPendingPostDeleteGc(inst.name);
                     finish();
                 });
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+            });
     }
 
     private static void waitStopped(String instId) {
@@ -829,73 +649,27 @@ public final class InstanceDetailActivity extends Activity {
         }
     }
 
-    private interface TaskBody { void run(Distro.InstallListener l) throws Exception; }
-
-    private void runProgress(String title, TaskBody body, Runnable onDone) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(14), dp(22), dp(6));
-        TextView msg = UiKit.text(this, I18n.t(S.common_preparing), 13.5f, p.textSecondary, UiKit.SANS);
-        box.addView(msg);
-        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(100);
-        pb.setIndeterminate(true);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = dp(12);
-        box.addView(pb, plp);
-        AlertDialog dlg = new AlertDialog.Builder(this).setTitle(title).setView(box).setCancelable(false).create();
-        dlg.show();
-        new Thread(() -> {
-            try {
-                body.run((t, pct) -> runOnUiThread(() -> {
-                    msg.setText(t);
-                    pb.setIndeterminate(pct <= 0);
-                    if (pct > 0) pb.setProgress(Math.min(100, pct));
-                }));
-                runOnUiThread(() -> { if (dlg.isShowing()) dlg.dismiss(); onDone.run(); });
-            } catch (Throwable t) {
-                runOnUiThread(() -> {
-                    if (dlg.isShowing()) dlg.dismiss();
-                    if (!isFinishing() && !isDestroyed()) {
-                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.inst_op_failed_short), t, null);
-                    }
-                });
-            }
-        }, "InstOp").start();
+    private void runProgress(String title, AsyncActionRunner.VoidProgressTask body, Runnable onDone) {
+        AsyncActionRunner.runWithProgress(this, p, title, I18n.t(S.common_preparing), false,
+            I18n.t(S.inst_op_failed_short), body, onDone, null, null);
     }
 
     private void showApplyTemplateDialog(Instance inst) {
         List<TemplateLogic.TemplateSpec> all = TemplateStore.listAll(this);
-        LinearLayout card = UiKit.groupedCard(this, p);
-        card.setBackground(UiKit.roundRect(this, p.bg, 14f));
-        final UiKit.StyledDialog[] dlgRef = { null };
-        for (int i = 0; i < all.size(); i++) {
-            if (i > 0) card.addView(UiKit.hairline(this, p, 16));
-            TemplateLogic.TemplateSpec spec = all.get(i);
+        SelectionDialog.Builder sb = SelectionDialog.builder(this, p, I18n.t(S.inst_menu_apply_tpl))
+            .secondaryAction(I18n.t(S.inst_manage_templates), () -> startActivity(new Intent(this, TemplatesActivity.class)));
+        for (TemplateLogic.TemplateSpec spec : all) {
             String sub = TemplateLogic.formatPackageSummary(spec)
                 + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
-            card.addView(UiKit.settingsRow(this, p, spec.name, sub, UiKit.chevron(this, p), v -> {
-                if (dlgRef[0] != null) dlgRef[0].dismiss();
-                TemplateApplyHelper.applyWithResult(this, p, inst, spec, false, applied -> {
-                    if (!applied) return;
-                    AppCatalog.invalidate(inst.id);
-                    iconMap.clear();
-                    refreshHero();
-                    scanApps(true);
-                });
-            }));
+            sb.addOption(spec.id, spec.name, sub);
         }
-        ScrollView sv = UiKit.cappedScrollView(this, 0.56f);
-        sv.addView(card);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_menu_apply_tpl), sv);
-        dlgRef[0] = sd;
-        sd.addAction(I18n.t(S.inst_manage_templates), p.surfaceMuted, p.accentText, p.surfacePressed, () -> {
-            sd.dismiss();
-            startActivity(new Intent(this, TemplatesActivity.class));
-        });
-        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-        sd.show();
+        sb.onSelectIndex(idx -> TemplateApplyHelper.applyWithResult(this, p, inst, all.get(idx), false, applied -> {
+            if (!applied) return;
+            AppCatalog.invalidate(inst.id);
+            iconMap.clear();
+            refreshHero();
+            scanApps(true);
+        })).show();
     }
 
     @SuppressWarnings("deprecation")
@@ -939,6 +713,4 @@ public final class InstanceDetailActivity extends Activity {
                 Uri.parse("package:" + getPackageName())));
         } catch (Throwable ignored) {}
     }
-
-    private int dp(float v) { return UiKit.dp(this, v); }
 }

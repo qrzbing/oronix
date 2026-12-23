@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -101,6 +102,61 @@ final class SelectionDialog {
             else if ("off".equals(opt.key)) onSelect.accept(Boolean.FALSE);
             else onSelect.accept(null);
         });
+    }
+
+    static UiKit.StyledDialog showMultiChoice(Activity act, UiKit.Palette p, String title, String subtitle,
+                                              List<Option> options, boolean[] initialChecked,
+                                              String confirmLabel, Consumer<boolean[]> onConfirm) {
+        if (act == null || act.isFinishing() || act.isDestroyed()) return null;
+        int n = options != null ? options.size() : 0;
+        boolean[] checked = new boolean[n];
+        if (initialChecked != null) {
+            System.arraycopy(initialChecked, 0, checked, 0, Math.min(n, initialChecked.length));
+        }
+
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView subTv = UiKit.text(act, subtitle, 12.5f, p.textSecondary, UiKit.SANS);
+            subTv.setPadding(UiKit.dp(act, 2), 0, UiKit.dp(act, 2), UiKit.dp(act, 10));
+            body.addView(subTv);
+        }
+
+        LinearLayout listCard = new LinearLayout(act);
+        listCard.setOrientation(LinearLayout.VERTICAL);
+        listCard.setBackground(UiKit.roundRectStroke(act, p.bg, p.stroke, 1f, 14f));
+        UiKit.clipRounded(listCard, UiKit.dp(act, 14));
+
+        for (int i = 0; i < n; i++) {
+            if (i > 0) listCard.addView(UiKit.hairline(act, p, 14));
+            final int idx = i;
+            Option opt = options.get(i);
+            CheckBox cb = new CheckBox(act);
+            cb.setChecked(checked[i]);
+            cb.setEnabled(opt.enabled);
+            cb.setOnCheckedChangeListener((b, isChecked) -> checked[idx] = isChecked);
+            UiKit.SettingsRowViews views = UiKit.settingsRowViews(
+                act, p, opt.title, opt.subtitle, cb, opt.enabled ? v -> cb.toggle() : null);
+            views.row.setMinimumHeight(UiKit.dp(act, 48));
+            views.row.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 10), UiKit.dp(act, 12), UiKit.dp(act, 10));
+            if (!opt.enabled) views.row.setAlpha(0.5f);
+            listCard.addView(views.row);
+        }
+
+        ScrollView scroll = UiKit.cappedScrollView(act, 0.65f);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.addView(listCard, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        body.addView(scroll, UiKit.lpMatchWrap(act, 0, 0));
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, title, body);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, confirmLabel != null ? confirmLabel : I18n.t(S.common_ok), () -> {
+            sd.dismiss();
+            if (onConfirm != null) onConfirm.accept(checked);
+        });
+        sd.show();
+        return sd;
     }
 
     static final class Builder {

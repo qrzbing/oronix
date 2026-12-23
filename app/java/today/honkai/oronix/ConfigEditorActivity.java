@@ -1,9 +1,7 @@
 package today.honkai.oronix;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
@@ -13,9 +11,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
-import android.text.Editable;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -39,13 +35,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Direct text editor for an instance's Nix config files (nix.conf, nix.local.conf, flake.nix, etc.). */
-public final class ConfigEditorActivity extends Activity {
+public final class ConfigEditorActivity extends OronixActivity {
     static final String EXTRA_INSTANCE_ID = "instance_id";
     static final String EXTRA_PATH = "path";
     private static final int MAX_FILE_BYTES = 512 * 1024;
 
-    private UiKit.Palette p;
-    private int i18nVer;
     private String instanceId;
     private final List<MirrorLogic.ConfigFileSpec> tabs = new ArrayList<>();
     private String currentPath;
@@ -71,10 +65,13 @@ public final class ConfigEditorActivity extends Activity {
     }
 
     @Override
+    protected boolean canAutoRecreate() {
+        return !dirty;
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        i18nVer = I18n.version();
-        p = UiKit.applyThemeAndBars(this);
         instanceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : "";
         String initialPath = getIntent() != null ? getIntent().getStringExtra(EXTRA_PATH) : null;
         Instance inst = InstanceStore.find(this, instanceId);
@@ -124,8 +121,7 @@ public final class ConfigEditorActivity extends Activity {
         ImageView more = UiKit.iconButton(this, p, R.drawable.ic_more, p.textPrimary, I18n.t(S.cfg_more));
         more.setOnClickListener(this::showMenu);
         topBar.addView(more);
-        root.addView(topBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(topBar, UiKit.lpMatchWrap(this, 0, 0));
 
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
         chipScroll.setHorizontalScrollBarEnabled(false);
@@ -133,8 +129,7 @@ public final class ConfigEditorActivity extends Activity {
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         chipRow.setPadding(dp(14), dp(4), dp(14), dp(6));
         chipScroll.addView(chipRow);
-        root.addView(chipScroll, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(chipScroll, UiKit.lpMatchWrap(this, 0, 0));
 
         LinearLayout metaRow = new LinearLayout(this);
         metaRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -146,16 +141,15 @@ public final class ConfigEditorActivity extends Activity {
         dirtyBadge = UiKit.pill(this, I18n.t(S.cfg_unsaved_badge), p.accentSoft, p.accentText, 0, 22, 11f, 999f);
         dirtyBadge.setVisibility(View.GONE);
         metaRow.addView(dirtyBadge, UiKit.lpWrap(this, 8, 0, 0, 0));
-        root.addView(metaRow, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(metaRow, UiKit.lpMatchWrap(this, 0, 0));
 
         noteTv = UiKit.text(this, "", 11.5f, p.textSecondary, UiKit.SANS);
         noteTv.setBackground(UiKit.roundRect(this, p.surfaceMuted, 10f));
         noteTv.setPadding(dp(12), dp(7), dp(12), dp(7));
         noteTv.setVisibility(View.GONE);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nlp.setMargins(dp(14), 0, dp(14), dp(8));
+        LinearLayout.LayoutParams nlp = UiKit.lpMatchWrap(this, 0, 8);
+        nlp.setMarginStart(dp(14));
+        nlp.setMarginEnd(dp(14));
         root.addView(noteTv, nlp);
 
         editor = new EditText(this);
@@ -171,22 +165,15 @@ public final class ConfigEditorActivity extends Activity {
         editor.setPadding(dp(12), dp(10), dp(12), dp(10));
         editor.setVerticalScrollBarEnabled(true);
         editor.setHorizontallyScrolling(!wrapLines);
-        editor.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                if (loading || currentPath == null) return;
-                String cur = normalizeLf(s != null ? s.toString() : "");
-                setDirty(!cur.equals(loadedText));
-            }
+        UiKit.watchText(editor, s -> {
+            if (loading || currentPath == null) return;
+            setDirty(!normalizeLf(s).equals(loadedText));
         });
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         elp.setMargins(dp(14), 0, dp(14), dp(8));
         root.addView(editor, elp);
 
-        View div = new View(this);
-        div.setBackgroundColor(p.divider);
-        root.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        root.addView(UiKit.hairline(this, p, 0));
 
         LinearLayout bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -207,9 +194,8 @@ public final class ConfigEditorActivity extends Activity {
             }
             saveCurrent(true);
         });
-        bottomBar.addView(saveBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(bottomBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bottomBar.addView(saveBtn, UiKit.lpMatchWrap(this, 0, 0));
+        root.addView(bottomBar, UiKit.lpMatchWrap(this, 0, 0));
 
         setContentView(root);
 
@@ -228,33 +214,15 @@ public final class ConfigEditorActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (!dirty && (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer)) {
-            recreate();
-            return;
-        }
-        WaylandServer.setForeground(this, true);
+    protected void onOronixResume() {
         if (InstanceStore.find(this, instanceId) == null) { finish(); return; }
         updateMeta();
-    }
-
-    @Override
-    protected void onPause() {
-        WaylandServer.setForeground(this, false);
-        super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         unregisterBackCallback();
         super.onDestroy();
-    }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if (!dirty && (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer)) recreate();
     }
 
     @SuppressWarnings("deprecation")
@@ -293,10 +261,7 @@ public final class ConfigEditorActivity extends Activity {
             tv.setOnClickListener(v -> {
                 if (!spec.path.equals(currentPath)) confirmDiscard(() -> openFile(spec.path));
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) lp.setMarginStart(dp(8));
-            chipRow.addView(tv, lp);
+            chipRow.addView(tv, UiKit.lpWrap(this, i > 0 ? 8 : 0, 0, 0, 0));
         }
         TextView other = UiKit.text(this, I18n.t(S.cfg_chip_other), 12.5f, p.textSecondary, UiKit.SANS_MED);
         other.setGravity(Gravity.CENTER);
@@ -305,10 +270,7 @@ public final class ConfigEditorActivity extends Activity {
         other.setClickable(true);
         other.setFocusable(true);
         other.setOnClickListener(v -> confirmDiscard(this::promptOpenPath));
-        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (!tabs.isEmpty()) olp.setMarginStart(dp(8));
-        chipRow.addView(other, olp);
+        chipRow.addView(other, UiKit.lpWrap(this, tabs.isEmpty() ? 0 : 8, 0, 0, 0));
     }
 
     private void ensureTab(String normPath) {
@@ -339,37 +301,31 @@ public final class ConfigEditorActivity extends Activity {
     private void promptOpenPath() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
-        EditText et = new EditText(this);
-        et.setSingleLine(true);
-        et.setTypeface(Typeface.MONOSPACE);
-        et.setTextSize(13.5f);
-        et.setHint("/etc/nix/nix.local.conf");
-        if (currentPath != null) {
-            et.setText(currentPath);
-            et.setSelection(currentPath.length());
-        }
-        box.addView(et);
-        TextView tip = UiKit.text(this, I18n.t(S.cfg_open_tip),
-            11.5f, p.textTertiary, UiKit.SANS);
-        tip.setPadding(0, dp(8), 0, 0);
+
+        UiKit.InputField pathField = UiKit.inputField(this, p, null, "/etc/nix/nix.local.conf", currentPath, false);
+        pathField.setMonospace();
+        if (currentPath != null) pathField.edit.setSelection(currentPath.length());
+        box.addView(pathField.root, UiKit.lpMatchWrap(this, 0, 0));
+
+        TextView tip = UiKit.text(this, I18n.t(S.cfg_open_tip), 11.5f, p.textTertiary, UiKit.SANS);
+        tip.setPadding(dp(2), dp(8), dp(2), 0);
         box.addView(tip);
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.cfg_open_title))
-            .setView(box)
-            .setPositiveButton(I18n.t(S.common_open), (d, w) -> {
-                String norm = MirrorLogic.normalizeGuestPath(et.getText().toString());
-                if (norm.isEmpty()) {
-                    Toast.makeText(this, I18n.t(S.cfg_err_invalid_path), Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                if (openFile(norm)) {
-                    ensureTab(norm);
-                    renderChips();
-                }
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.cfg_open_title), box);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.common_open), () -> {
+            String norm = MirrorLogic.normalizeGuestPath(pathField.getText());
+            if (norm.isEmpty()) {
+                pathField.setError(I18n.t(S.cfg_err_invalid_path));
+                return;
+            }
+            sd.dismiss();
+            if (openFile(norm)) {
+                ensureTab(norm);
+                renderChips();
+            }
+        });
+        sd.show();
     }
 
     private boolean openFile(String normPath) {
@@ -470,13 +426,21 @@ public final class ConfigEditorActivity extends Activity {
 
     private void confirmDiscard(Runnable next) {
         if (!dirty) { next.run(); return; }
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.cfg_discard_title))
-            .setMessage(I18n.t(S.cfg_discard_msg, MirrorLogic.baseName(currentPath)))
-            .setPositiveButton(I18n.t(S.cfg_save_continue), (d, w) -> { if (saveCurrent(true)) next.run(); })
-            .setNeutralButton(I18n.t(S.cfg_discard), (d, w) -> next.run())
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+        TextView msg = UiKit.text(this, I18n.t(S.cfg_discard_msg, MirrorLogic.baseName(currentPath)),
+            14f, p.textSecondary, UiKit.SANS);
+        msg.setLineSpacing(dp(3), 1f);
+        msg.setPadding(dp(2), 0, dp(2), 0);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.cfg_discard_title), msg);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addDangerAction(p, I18n.t(S.cfg_discard), () -> {
+            sd.dismiss();
+            next.run();
+        });
+        sd.addPrimaryAction(p, I18n.t(S.cfg_save_continue), () -> {
+            sd.dismiss();
+            if (saveCurrent(true)) next.run();
+        });
+        sd.show();
     }
 
     private static boolean isInsideRoot(String canonPath, String canonRoot) {
@@ -564,6 +528,4 @@ public final class ConfigEditorActivity extends Activity {
     private static String normalizeLf(String s) {
         return s.indexOf('\r') >= 0 ? s.replace("\r\n", "\n").replace("\r", "\n") : s;
     }
-
-    private int dp(float v) { return UiKit.dp(this, v); }
 }

@@ -1,11 +1,8 @@
 package today.honkai.oronix;
 
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
-import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -19,7 +16,6 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -35,7 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * - Host mode (Android Bionic): static drivers.json catalog + SHA-256 verified downloads + local .so/.zip import + crash breaker.
  * - Guest mode (Linux glibc): pure Nix Flake (github:qrzbing/oronix-packages#opengl-driver-turnip-*) + GC-root status + Reset to Mesa.
  */
-public final class TurnipActivity extends Activity {
+public final class TurnipActivity extends OronixActivity {
     private static final String EXTRA_IS_HOST = "is_host";
     private static final String EXTRA_INSTANCE_ID = "instance_id";
     private static final int REQ_PICK_FILE = 401;
@@ -52,21 +48,25 @@ public final class TurnipActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger fetchGen = new AtomicInteger();
 
-    private UiKit.Palette p;
-    private int i18nVer;
-    private LinearLayout col;
-    private boolean isHost, isArm64, loading, fromCache, variantInitialized;
+    private boolean isHost, isArm64, loading, fromCache, variantInitialized, opRunning;
     private String instanceId, gpuRenderer = "", recommendedVariant = "", loadError = "", selectedVariant = "";
     private String lastNetSig = "";
     private TurnipLogic.DriverCatalog catalog;
-    private Distro.CancelToken fetchCancel, activeOpCancel;
-    private AlertDialog progressDlg;
+    private Distro.CancelToken fetchCancel;
+
+    @Override
+    protected boolean tracksWaylandForeground() {
+        return false;
+    }
+
+    @Override
+    protected boolean canAutoRecreate() {
+        return !opRunning && !hasActiveProgress();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        i18nVer = I18n.version();
-        p = UiKit.applyThemeAndBars(this);
         Intent in = getIntent();
         isHost = in != null && in.getBooleanExtra(EXTRA_IS_HOST, false);
         instanceId = (!isHost && in != null) ? in.getStringExtra(EXTRA_INSTANCE_ID) : null;
@@ -82,50 +82,22 @@ public final class TurnipActivity extends Activity {
         }
         lastNetSig = currentNetSig();
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(p.bg);
-
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
-        back.setOnClickListener(v -> finish());
-        topBar.addView(back);
-        topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        initSubPage(I18n.t(isHost ? S.turnip_title_host : S.turnip_title_guest), "", false);
         if (isArm64) {
             ImageView net = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, I18n.t(S.turnip_net_settings));
             net.setOnClickListener(v -> openNetworkSettings());
-            topBar.addView(net);
+            page.rightActions.addView(net);
             ImageView refresh = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, I18n.t(S.turnip_refresh_list_cd));
             refresh.setOnClickListener(v -> fetchCatalog(true));
-            topBar.addView(refresh);
+            page.rightActions.addView(refresh);
         }
-        root.addView(topBar, matchWrap());
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        col = UiKit.centeredColumn(this, false);
-        scroll.addView(col);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        setContentView(root);
-
-        UiKit.applySystemBarInsets(root, (l, t, r, b) -> {
-            topBar.setPadding(dp(10) + l, t + dp(6), dp(10) + r, dp(4));
-            scroll.setPadding(l, 0, r, b + dp(12));
-        });
 
         render();
         if (isArm64) fetchCatalog(false);
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if ((UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) && activeOpCancel == null) {
-            recreate();
-            return;
-        }
+    protected void onOronixResume() {
         String sig = currentNetSig();
         if (isArm64 && !sig.equals(lastNetSig)) {
             lastNetSig = sig;
@@ -136,17 +108,9 @@ public final class TurnipActivity extends Activity {
     }
 
     @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if ((UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) && activeOpCancel == null) recreate();
-    }
-
-    @Override
     protected void onDestroy() {
         fetchGen.incrementAndGet();
         if (fetchCancel != null) fetchCancel.cancel();
-        if (activeOpCancel != null) activeOpCancel.cancel();
-        if (progressDlg != null && progressDlg.isShowing()) progressDlg.dismiss();
         super.onDestroy();
     }
 
@@ -162,94 +126,76 @@ public final class TurnipActivity extends Activity {
     }
 
     private void render() {
-        col.removeAllViews();
+        page.col.removeAllViews();
         Instance inst = currentInstance();
         if (instanceId != null && inst == null) { finish(); return; }
 
-        TextView title = UiKit.text(this, I18n.t(isHost ? S.turnip_title_host : S.turnip_title_guest),
-            28f, p.textPrimary, UiKit.SANS_BOLD);
-        title.setPadding(dp(2), dp(8), 0, dp(2));
-        col.addView(title);
-
+        page.setTitle(I18n.t(isHost ? S.turnip_title_host : S.turnip_title_guest));
         String subtitle = isHost ? I18n.t(S.turnip_sub_host)
             : (inst != null ? I18n.t(S.turnip_sub_guest_flake_inst, inst.name) : I18n.t(S.turnip_sub_guest_flake_global));
         if (isArm64) {
             String hw = !gpuRenderer.isEmpty() ? gpuRenderer : GpuDeviceProbe.deviceSocModel();
             if (!recommendedVariant.isEmpty() && !hw.isEmpty()) subtitle += "\n" + I18n.t(S.turnip_device_rec, hw, recommendedVariant);
         }
-        TextView sub = UiKit.text(this, subtitle, 13.5f, p.textSecondary, UiKit.SANS);
-        sub.setPadding(dp(2), 0, 0, dp(8));
-        col.addView(sub);
+        page.setSubtitle(subtitle);
 
+        FormBuilder form = FormBuilder.into(this, p, page.col);
         if (TurnipLogic.isDetectedNonAdrenoGpu(activeRules(), isArm64, gpuRenderer, recommendedVariant)) {
-            TextView notice = UiKit.text(this, I18n.t(S.turnip_device_non_adreno, gpuRenderer), 13f, p.danger, UiKit.SANS_MED);
-            notice.setBackground(UiKit.roundRect(this, p.dangerSoft, 14f));
-            notice.setPadding(dp(14), dp(12), dp(14), dp(12));
-            LinearLayout.LayoutParams lp = matchWrap();
-            lp.topMargin = dp(4); lp.bottomMargin = dp(6);
-            col.addView(notice, lp);
+            form.banner(I18n.t(S.turnip_device_non_adreno, gpuRenderer), p.dangerSoft, p.danger, 4, 6);
         }
 
-        if (isHost) renderHostSections();
-        else renderGuestSections(inst);
+        if (isHost) renderHostSections(form);
+        else renderGuestSections(form, inst);
     }
 
     /* ======================== HOST TURNIP UI (ANDROID BIONIC) ======================== */
 
-    private void renderHostSections() {
+    private void renderHostSections(FormBuilder form) {
         File file = Distro.hostTurnipFile(this);
         String summary = Distro.hostTurnipSummary(file);
         boolean hasFile = !summary.isEmpty();
         Distro.TurnipMeta meta = hasFile ? Distro.getHostTurnipMeta(this, file) : null;
         String blockedErr = Distro.hostTurnipBlockedError(this);
-
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.turnip_sec_status)));
-        LinearLayout statusCard = UiKit.groupedCard(this, p);
         String label = (meta != null && !meta.displayName().isEmpty()) ? meta.displayName() : "";
-        if (hasFile && !blockedErr.isEmpty()) {
-            statusCard.addView(UiKit.settingsRow(this, p,
-                label.isEmpty() ? I18n.t(S.turnip_imported_custom) : label,
-                I18n.t(S.turnip_tripped_sub, blockedErr, summary),
-                UiKit.pill(this, I18n.t(S.turnip_pill_tripped), p.dangerSoft, p.danger, 0, 22, 11f, 999f), null));
-        } else if (hasFile) {
-            statusCard.addView(UiKit.settingsRow(this, p,
-                label.isEmpty() ? I18n.t(S.turnip_installed_custom) : label,
-                summary + (WaylandServer.isRunning() ? ("\n" + WaylandServer.gpuStatusLabel(this)) : ""),
-                UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 22, 11f, 999f), null));
-        } else {
-            statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_not_configured), I18n.t(S.turnip_using_shm),
-                UiKit.pill(this, I18n.t(S.turnip_pill_not_installed), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f), null));
-        }
 
         TurnipLogic.DriverAsset updateAsset = (catalog != null && meta != null)
             ? catalog.findHostUpdate(meta.repo, meta.tag, meta.variant) : null;
-        if (updateAsset != null) {
-            statusCard.addView(UiKit.hairline(this, p, 18));
-            statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_update_available, updateAsset.tag),
-                I18n.t(S.turnip_update_sub, meta.tag, updateAsset.variant, formatSize(updateAsset.size)),
-                UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 28, 12f, 999f),
-                v -> confirmDownloadHost(updateAsset)));
-        }
 
-        statusCard.addView(UiKit.hairline(this, p, 18));
-        statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_import_custom),
-            I18n.t(S.turnip_import_custom_sub), UiKit.chevron(this, p), v -> openFilePicker()));
-
-        if (hasFile && !blockedErr.isEmpty()) {
-            statusCard.addView(UiKit.hairline(this, p, 18));
-            statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_reset_breaker),
-                I18n.t(S.turnip_reset_breaker_sub), UiKit.chevron(this, p), v -> {
+        form.section(I18n.t(S.turnip_sec_status), card -> {
+            if (hasFile && !blockedErr.isEmpty()) {
+                card.info(label.isEmpty() ? I18n.t(S.turnip_imported_custom) : label,
+                    I18n.t(S.turnip_tripped_sub, blockedErr, summary),
+                    UiKit.pill(this, I18n.t(S.turnip_pill_tripped), p.dangerSoft, p.danger, 0, 22, 11f, 999f));
+            } else if (hasFile) {
+                card.info(label.isEmpty() ? I18n.t(S.turnip_installed_custom) : label,
+                    summary + (WaylandServer.isRunning() ? ("\n" + WaylandServer.gpuStatusLabel(this)) : ""),
+                    UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 22, 11f, 999f));
+            } else {
+                card.info(I18n.t(S.turnip_not_configured), I18n.t(S.turnip_using_shm),
+                    UiKit.pill(this, I18n.t(S.turnip_pill_not_installed), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+            }
+            if (updateAsset != null) {
+                card.row(I18n.t(S.turnip_update_available, updateAsset.tag),
+                    I18n.t(S.turnip_update_sub, meta.tag, updateAsset.variant, formatSize(updateAsset.size)),
+                    UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 28, 12f, 999f),
+                    () -> confirmDownloadHost(updateAsset));
+            }
+            card.nav(I18n.t(S.turnip_import_custom), I18n.t(S.turnip_import_custom_sub), this::openFilePicker);
+            if (hasFile && !blockedErr.isEmpty()) {
+                card.nav(I18n.t(S.turnip_reset_breaker), I18n.t(S.turnip_reset_breaker_sub), () -> {
                     Distro.resetHostTurnipBreaker(getApplicationContext());
                     WaylandServer.clearCachedGpuFlags();
                     render();
                     Toast.makeText(this, I18n.t(S.turnip_breaker_reset_toast), Toast.LENGTH_SHORT).show();
-                }));
-        }
-        if (hasFile) addDangerRow(statusCard, I18n.t(S.turnip_rm_host), I18n.t(S.turnip_rm_host_sub), v -> confirmRemoveHost());
-        col.addView(statusCard, matchWrap());
+                });
+            }
+            if (hasFile) {
+                card.action(I18n.t(S.turnip_rm_host), I18n.t(S.turnip_rm_host_sub), true, this::confirmRemoveHost);
+            }
+        });
 
         addCatalogHeader(I18n.t(S.turnip_sec_online), "drivers.json");
-        if (!ensureCatalogReadyCard()) return;
+        if (!ensureCatalogReadyCard(form)) return;
 
         List<String> variants = catalog.hostVariantNames();
         if (!variantInitialized) {
@@ -269,61 +215,59 @@ public final class TurnipActivity extends Activity {
                 UiKit.lpWrap(this, 8, 0, 0, 0));
         }
         hsv.addView(chips);
-        col.addView(hsv, matchWrap());
+        form.addView(hsv, 0);
 
         if (selectedVariant.isEmpty()) {
             TurnipLogic.ReleaseEntry newest = catalog.releases.isEmpty() ? null : catalog.releases.get(0);
             if (newest != null && !newest.hostAssets.isEmpty()) {
-                col.addView(miniHeader(newest.date.isEmpty()
+                form.addView(miniHeader(newest.date.isEmpty()
                     ? I18n.t(S.turnip_latest_hdr, newest.tag)
-                    : I18n.t(S.turnip_latest_hdr_date, newest.tag, newest.date), 4));
-                LinearLayout latestCard = UiKit.groupedCard(this, p);
-                for (int i = 0; i < newest.hostAssets.size(); i++) {
-                    if (i > 0) latestCard.addView(UiKit.hairline(this, p, 18));
-                    TurnipLogic.DriverAsset a = newest.hostAssets.get(i);
-                    String desc = catalog.variantDescription(a.variant)
-                        + (a.variant.equals(recommendedVariant) ? I18n.t(S.turnip_rec_suffix) : "")
-                        + " · " + formatSize(a.size);
-                    latestCard.addView(buildHostAssetRow(a, a.variant, desc, meta));
-                }
-                col.addView(latestCard, matchWrap());
+                    : I18n.t(S.turnip_latest_hdr_date, newest.tag, newest.date), 4), 0)
+                    .card(0, card -> {
+                        for (TurnipLogic.DriverAsset a : newest.hostAssets) {
+                            String desc = catalog.variantDescription(a.variant)
+                                + (a.variant.equals(recommendedVariant) ? I18n.t(S.turnip_rec_suffix) : "")
+                                + " · " + formatSize(a.size);
+                            addHostAssetRow(card, a, a.variant, desc, meta);
+                        }
+                    });
             }
             if (catalog.releases.size() > 1) {
-                col.addView(miniHeader(I18n.t(S.turnip_history_hdr), 14));
-                LinearLayout histCard = UiKit.groupedCard(this, p);
-                int shown = 0;
+                List<TurnipLogic.ReleaseEntry> hist = new ArrayList<>();
                 for (int i = 1; i < catalog.releases.size(); i++) {
-                    TurnipLogic.ReleaseEntry r = catalog.releases.get(i);
-                    if (r.hostAssets.isEmpty()) continue;
-                    if (shown++ > 0) histCard.addView(UiKit.hairline(this, p, 18));
-                    boolean cur = meta != null && isCatalogRepo(meta.repo) && r.tag.equals(meta.tag);
-                    int vn = r.hostAssets.size();
-                    String rSub = (r.date.isEmpty() ? "" : (r.date + " · "))
-                        + I18n.p(S.turnip_variants_one, S.turnip_variants_other, vn, vn)
-                        + (cur ? I18n.t(S.turnip_installed_variant, meta.variant) : "");
-                    histCard.addView(UiKit.settingsRow(this, p, r.tag, rSub,
-                        UiKit.chevron(this, p), v -> showHostReleaseVariantsDialog(r)));
+                    if (!catalog.releases.get(i).hostAssets.isEmpty()) hist.add(catalog.releases.get(i));
                 }
-                if (shown > 0) col.addView(histCard, matchWrap());
+                if (!hist.isEmpty()) {
+                    form.addView(miniHeader(I18n.t(S.turnip_history_hdr), 14), 0)
+                        .card(0, card -> {
+                            for (TurnipLogic.ReleaseEntry r : hist) {
+                                boolean cur = meta != null && isCatalogRepo(meta.repo) && r.tag.equals(meta.tag);
+                                int vn = r.hostAssets.size();
+                                String rSub = (r.date.isEmpty() ? "" : (r.date + " · "))
+                                    + I18n.p(S.turnip_variants_one, S.turnip_variants_other, vn, vn)
+                                    + (cur ? I18n.t(S.turnip_installed_variant, meta.variant) : "");
+                                card.nav(r.tag, rSub, () -> showHostReleaseVariantsDialog(r));
+                            }
+                        });
+                }
             }
         } else {
             String vDesc = catalog.variantDescription(selectedVariant);
-            col.addView(miniHeader(vDesc.isEmpty() ? selectedVariant : (selectedVariant + " · " + vDesc), 4));
-            LinearLayout listCard = UiKit.groupedCard(this, p);
-            int shown = 0;
-            for (TurnipLogic.ReleaseEntry r : catalog.releases) {
-                TurnipLogic.DriverAsset a = r.findHostAsset(selectedVariant);
-                if (a == null) continue;
-                if (shown > 0) listCard.addView(UiKit.hairline(this, p, 18));
-                String rSub = (shown++ == 0 ? I18n.t(S.turnip_latest_prefix) : "")
-                    + (r.date.isEmpty() ? "" : (r.date + " · ")) + formatSize(a.size);
-                listCard.addView(buildHostAssetRow(a, r.tag, rSub, meta));
-            }
-            col.addView(listCard, matchWrap());
+            form.addView(miniHeader(vDesc.isEmpty() ? selectedVariant : (selectedVariant + " · " + vDesc), 4), 0)
+                .card(0, card -> {
+                    int shown = 0;
+                    for (TurnipLogic.ReleaseEntry r : catalog.releases) {
+                        TurnipLogic.DriverAsset a = r.findHostAsset(selectedVariant);
+                        if (a == null) continue;
+                        String rSub = (shown++ == 0 ? I18n.t(S.turnip_latest_prefix) : "")
+                            + (r.date.isEmpty() ? "" : (r.date + " · ")) + formatSize(a.size);
+                        addHostAssetRow(card, a, r.tag, rSub, meta);
+                    }
+                });
         }
 
         String repo = catalog != null ? catalog.upstreamRepo : TurnipLogic.TURNIP_DEFAULT_REPO;
-        addFooterNote(I18n.t(S.turnip_footer_base, repo, I18n.t(S.turnip_footer_proxy_global))
+        form.footer(I18n.t(S.turnip_footer_base, repo, I18n.t(S.turnip_footer_proxy_global))
             + "\n" + I18n.t(S.turnip_footer_host));
     }
 
@@ -332,107 +276,105 @@ public final class TurnipActivity extends Activity {
             && (TurnipLogic.TURNIP_DEFAULT_REPO.equals(repo) || (catalog != null && catalog.upstreamRepo.equals(repo)));
     }
 
-    private View buildHostAssetRow(TurnipLogic.DriverAsset asset, String title, String subtitle, Distro.TurnipMeta meta) {
+    private void addHostAssetRow(FormBuilder.CardBuilder card, TurnipLogic.DriverAsset asset,
+                                 String title, String subtitle, Distro.TurnipMeta meta) {
         boolean installed = meta != null && isCatalogRepo(meta.repo)
             && asset.tag.equals(meta.tag) && asset.variant.equals(meta.variant);
         View trailing = installed
             ? UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 24, 11.5f, 999f)
             : downloadIcon();
-        return UiKit.settingsRow(this, p, title, subtitle, trailing, v -> confirmDownloadHost(asset));
+        card.row(title, subtitle, trailing, () -> confirmDownloadHost(asset));
     }
 
     private void showHostReleaseVariantsDialog(TurnipLogic.ReleaseEntry rel) {
-        String[] items = new String[rel.hostAssets.size()];
+        String title = rel.date.isEmpty() ? rel.tag : I18n.t(S.turnip_tag_date, rel.tag, rel.date);
+        SelectionDialog.Builder sb = SelectionDialog.builder(this, p, title);
         for (int i = 0; i < rel.hostAssets.size(); i++) {
             TurnipLogic.DriverAsset a = rel.hostAssets.get(i);
             String desc = catalog != null ? catalog.variantDescription(a.variant) : "";
-            items[i] = a.variant + (a.variant.equals(recommendedVariant) ? I18n.t(S.turnip_rec_bracket) : "")
-                + (desc.isEmpty() ? "" : (" — " + desc)) + " (" + formatSize(a.size) + ")";
+            String sub = (desc.isEmpty() ? "" : (desc + " · ")) + formatSize(a.size);
+            if (a.variant.equals(recommendedVariant)) {
+                sb.addOption(SelectionDialog.Option.withBadge(Integer.toString(i), a.variant, sub,
+                    I18n.t(S.main_recommended_badge, a.variant), p.accentSoft, p.accentText));
+            } else {
+                sb.addOption(Integer.toString(i), a.variant, sub);
+            }
         }
-        new AlertDialog.Builder(this)
-            .setTitle(rel.date.isEmpty() ? rel.tag : I18n.t(S.turnip_tag_date, rel.tag, rel.date))
-            .setItems(items, (d, which) -> confirmDownloadHost(rel.hostAssets.get(which)))
-            .setNegativeButton(I18n.t(S.common_cancel), null).show();
+        sb.onSelectIndex(idx -> confirmDownloadHost(rel.hostAssets.get(idx))).show();
     }
 
     /* ======================== GUEST TURNIP UI (NIX FLAKE) ======================== */
 
-    private void renderGuestSections(Instance inst) {
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.turnip_sec_status)));
-        LinearLayout statusCard = UiKit.groupedCard(this, p);
+    private void renderGuestSections(FormBuilder form, Instance inst) {
         TurnipLogic.InstalledGuestInfo installed = inst != null ? Distro.readInstalledGuestTurnip(this, inst) : null;
 
-        if (inst != null) {
-            String customIcd = (inst.vkIcd != null ? inst.vkIcd : Distro.getVkIcd(this)).trim();
-            if (!customIcd.isEmpty()) {
-                String subTxt = I18n.t(S.turnip_guest_custom_icd_sub, customIcd)
-                    + (installed != null ? ("\n" + I18n.t(S.turnip_guest_flake_pinned, installed.displayName(catalog))) : "");
-                statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_guest_custom_icd_title), subTxt,
-                    UiKit.pill(this, I18n.t(S.turnip_pill_custom_icd), p.accentSoft, p.accentText, 0, 22, 11f, 999f), null));
-            } else if (installed != null) {
-                String disp = installed.isFlakeTurnip ? installed.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local);
-                String attrNote = installed.isFlakeTurnip && !installed.slug.isEmpty()
-                    ? ("oronix-packages#opengl-driver-turnip-" + installed.slug) : "/run/opengl-driver";
-                statusCard.addView(UiKit.settingsRow(this, p, disp, I18n.t(S.turnip_guest_flake_pinned, attrNote),
-                    UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 22, 11f, 999f), null));
+        form.section(I18n.t(S.turnip_sec_status), card -> {
+            if (inst != null) {
+                String customIcd = (inst.vkIcd != null ? inst.vkIcd : Distro.getVkIcd(this)).trim();
+                if (!customIcd.isEmpty()) {
+                    String subTxt = I18n.t(S.turnip_guest_custom_icd_sub, customIcd)
+                        + (installed != null ? ("\n" + I18n.t(S.turnip_guest_flake_pinned, installed.displayName(catalog))) : "");
+                    card.info(I18n.t(S.turnip_guest_custom_icd_title), subTxt,
+                        UiKit.pill(this, I18n.t(S.turnip_pill_custom_icd), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+                } else if (installed != null) {
+                    String disp = installed.isFlakeTurnip ? installed.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local);
+                    String attrNote = installed.isFlakeTurnip && !installed.slug.isEmpty()
+                        ? ("oronix-packages#opengl-driver-turnip-" + installed.slug) : "/run/opengl-driver";
+                    card.info(disp, I18n.t(S.turnip_guest_flake_pinned, attrNote),
+                        UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 22, 11f, 999f));
+                } else {
+                    card.info(I18n.t(S.turnip_not_configured), I18n.t(S.turnip_using_mesa),
+                        UiKit.pill(this, I18n.t(S.turnip_pill_not_installed), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+                }
+                if (installed != null && installed.isFlakeTurnip && catalog != null) {
+                    TurnipLogic.VariantRelease vr = catalog.latestFor(installed.variantName(catalog));
+                    if (vr != null && vr.guest != null && TurnipLogic.isValidOpenGlDriverAttr(vr.openglDriverAttr)
+                            && !vr.tag.isEmpty() && !vr.tag.equals(installed.tag)) {
+                        card.row(I18n.t(S.turnip_update_available, vr.tag),
+                            I18n.t(S.turnip_update_sub, installed.tag, vr.variant, vr.openglDriverAttr),
+                            UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 28, 12f, 999f),
+                            () -> confirmInstallGuestFlake(inst, vr));
+                    }
+                }
+                if (installed != null) {
+                    card.action(I18n.t(S.turnip_reset_mesa), I18n.t(S.turnip_reset_mesa_sub), true,
+                        () -> confirmResetGuestToMesa(inst));
+                }
             } else {
-                statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_not_configured), I18n.t(S.turnip_using_mesa),
-                    UiKit.pill(this, I18n.t(S.turnip_pill_not_installed), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f), null));
-            }
-            if (installed != null && installed.isFlakeTurnip && catalog != null) {
-                TurnipLogic.VariantRelease vr = catalog.latestFor(installed.variantName(catalog));
-                if (vr != null && vr.guest != null && TurnipLogic.isValidOpenGlDriverAttr(vr.openglDriverAttr)
-                        && !vr.tag.isEmpty() && !vr.tag.equals(installed.tag)) {
-                    statusCard.addView(UiKit.hairline(this, p, 18));
-                    statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_update_available, vr.tag),
-                        I18n.t(S.turnip_update_sub, installed.tag, vr.variant, vr.openglDriverAttr),
-                        UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 28, 12f, 999f),
-                        v -> confirmInstallGuestFlake(inst, vr)));
+                List<Instance> nixInsts = listNixInstances();
+                int activeCount = Distro.countInstancesWithGuestTurnip(this, nixInsts);
+                if (nixInsts.isEmpty()) {
+                    card.info(I18n.t(S.turnip_guest_global_no_instances),
+                        I18n.t(S.turnip_guest_global_no_instances_sub),
+                        UiKit.pill(this, I18n.t(S.turnip_pill_not_installed), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+                } else {
+                    card.info(I18n.t(S.turnip_guest_global_count, activeCount, nixInsts.size()),
+                        I18n.t(S.turnip_sub_guest_flake_global),
+                        UiKit.pill(this, activeCount + "/" + nixInsts.size(),
+                            activeCount > 0 ? p.greenPill : p.surfaceMuted,
+                            activeCount > 0 ? p.greenPillText : p.textSecondary, 0, 22, 11f, 999f));
+                    for (Instance item : nixInsts) {
+                        TurnipLogic.InstalledGuestInfo gi = Distro.readInstalledGuestTurnip(this, item);
+                        String customIcd = (item.vkIcd != null ? item.vkIcd : Distro.getVkIcd(this)).trim();
+                        String itemSub = !customIcd.isEmpty() ? I18n.t(S.inst_set_turnip_custom_icd, customIcd)
+                            : (gi != null ? (gi.isFlakeTurnip ? gi.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local))
+                                : I18n.t(S.turnip_using_mesa));
+                        card.nav(item.name, itemSub, () -> startActivity(TurnipActivity.intent(this, false, item.id)));
+                    }
                 }
             }
-            if (installed != null) {
-                addDangerRow(statusCard, I18n.t(S.turnip_reset_mesa), I18n.t(S.turnip_reset_mesa_sub),
-                    v -> confirmResetGuestToMesa(inst));
-            }
-        } else {
-            List<Instance> nixInsts = listNixInstances();
-            int activeCount = Distro.countInstancesWithGuestTurnip(this, nixInsts);
-            if (nixInsts.isEmpty()) {
-                statusCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_guest_global_no_instances),
-                    I18n.t(S.turnip_guest_global_no_instances_sub),
-                    UiKit.pill(this, I18n.t(S.turnip_pill_not_installed), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f), null));
-            } else {
-                statusCard.addView(UiKit.settingsRow(this, p,
-                    I18n.t(S.turnip_guest_global_count, activeCount, nixInsts.size()),
-                    I18n.t(S.turnip_sub_guest_flake_global),
-                    UiKit.pill(this, activeCount + "/" + nixInsts.size(),
-                        activeCount > 0 ? p.greenPill : p.surfaceMuted,
-                        activeCount > 0 ? p.greenPillText : p.textSecondary, 0, 22, 11f, 999f), null));
-                for (Instance item : nixInsts) {
-                    statusCard.addView(UiKit.hairline(this, p, 18));
-                    TurnipLogic.InstalledGuestInfo gi = Distro.readInstalledGuestTurnip(this, item);
-                    String customIcd = (item.vkIcd != null ? item.vkIcd : Distro.getVkIcd(this)).trim();
-                    String itemSub = !customIcd.isEmpty() ? I18n.t(S.inst_set_turnip_custom_icd, customIcd)
-                        : (gi != null ? (gi.isFlakeTurnip ? gi.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local))
-                            : I18n.t(S.turnip_using_mesa));
-                    statusCard.addView(UiKit.settingsRow(this, p, item.name, itemSub,
-                        UiKit.chevron(this, p), v -> startActivity(TurnipActivity.intent(this, false, item.id))));
-                }
-            }
-        }
-        col.addView(statusCard, matchWrap());
+        });
 
         addCatalogHeader(I18n.t(S.turnip_sec_guest_catalog), "oronix-packages");
-        if (!ensureCatalogReadyCard()) return;
+        if (!ensureCatalogReadyCard(form)) return;
 
         List<TurnipLogic.VariantRelease> guestVars = catalog.guestVariants();
-        LinearLayout listCard = UiKit.groupedCard(this, p);
-        if (guestVars.isEmpty()) {
-            listCard.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_no_matching_releases), null, null, null));
-        } else {
-            for (int i = 0; i < guestVars.size(); i++) {
-                if (i > 0) listCard.addView(UiKit.hairline(this, p, 18));
-                TurnipLogic.VariantRelease vr = guestVars.get(i);
+        form.card(0, card -> {
+            if (guestVars.isEmpty()) {
+                card.info(I18n.t(S.turnip_no_matching_releases), null);
+                return;
+            }
+            for (TurnipLogic.VariantRelease vr : guestVars) {
                 String rowTitle = vr.variant.equals(recommendedVariant) ? I18n.t(S.turnip_chip_rec, vr.variant) : vr.variant;
                 String desc = catalog.variantDescription(vr.variant);
                 String tagDate = vr.date.isEmpty() ? vr.tag : I18n.t(S.turnip_tag_date, vr.tag, vr.date);
@@ -443,14 +385,12 @@ public final class TurnipActivity extends Activity {
                     : (sameSlug
                         ? UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 26, 11.5f, 999f)
                         : downloadIcon());
-                listCard.addView(UiKit.settingsRow(this, p, rowTitle, rowSub, trailing, v -> {
+                card.row(rowTitle, rowSub, trailing, () -> {
                     if (inst != null) confirmInstallGuestFlake(inst, vr);
                     else openGuestInstancePicker(vr);
-                }));
+                });
             }
-        }
-        col.addView(listCard, matchWrap());
-        addFooterNote(I18n.t(S.turnip_footer_guest_flake));
+        }).footer(I18n.t(S.turnip_footer_guest_flake));
     }
 
     private List<Instance> listNixInstances() {
@@ -469,19 +409,13 @@ public final class TurnipActivity extends Activity {
         return dl;
     }
 
-    private void addDangerRow(LinearLayout card, String title, String sub, View.OnClickListener onClick) {
-        card.addView(UiKit.hairline(this, p, 18));
-        LinearLayout row = UiKit.settingsRow(this, p, title, sub, null, onClick);
-        ((TextView) ((LinearLayout) row.getChildAt(0)).getChildAt(0)).setTextColor(p.danger);
-        card.addView(row);
-    }
-
     private void addCatalogHeader(String sectionTitle, String sourceLabel) {
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams hlp = matchWrap();
-        hlp.setMargins(dp(4), dp(18), dp(4), dp(8));
+        LinearLayout.LayoutParams hlp = UiKit.lpMatchWrap(this, 18, 8);
+        hlp.setMarginStart(dp(4));
+        hlp.setMarginEnd(dp(4));
         hdr.addView(UiKit.text(this, sectionTitle, 13f, p.textSecondary, UiKit.SANS_MED),
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         StringBuilder tagSb = new StringBuilder(sourceLabel);
@@ -494,43 +428,36 @@ public final class TurnipActivity extends Activity {
         if (loading) tagSb.append(I18n.t(S.turnip_tag_fetching));
         else if (fromCache) tagSb.append(I18n.t(S.turnip_tag_cached));
         hdr.addView(UiKit.text(this, tagSb.toString(), 11.5f, p.textTertiary, UiKit.SANS));
-        col.addView(hdr, hlp);
+        page.col.addView(hdr, hlp);
     }
 
-    private boolean ensureCatalogReadyCard() {
+    private boolean ensureCatalogReadyCard(FormBuilder form) {
         if (!isArm64) {
-            LinearLayout card = UiKit.groupedCard(this, p);
-            card.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_unsupported_arch),
-                I18n.t(S.turnip_unsupported_arch_sub, Distro.deviceAbi()), null, null));
-            col.addView(card, matchWrap());
+            form.card(0, card -> card.info(I18n.t(S.turnip_unsupported_arch),
+                I18n.t(S.turnip_unsupported_arch_sub, Distro.deviceAbi())));
             return false;
         }
         if (catalog != null) return true;
-        LinearLayout card = UiKit.groupedCard(this, p);
-        if (loading) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(18), dp(16), dp(18), dp(16));
-            ProgressBar pb = new ProgressBar(this);
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(20), dp(20));
-            plp.setMarginEnd(dp(12));
-            row.addView(pb, plp);
-            row.addView(UiKit.text(this, I18n.t(S.turnip_fetching_releases), 14f, p.textSecondary, UiKit.SANS));
-            card.addView(row);
-        } else {
-            card.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_fetch_failed),
-                loadError.isEmpty() ? I18n.t(S.turnip_no_matching_releases) : loadError, null, null));
-            card.addView(UiKit.hairline(this, p, 18));
-            LinearLayout retry = UiKit.settingsRow(this, p, I18n.t(S.common_retry), null,
-                UiKit.chevron(this, p), v -> fetchCatalog(true));
-            ((TextView) ((LinearLayout) retry.getChildAt(0)).getChildAt(0)).setTextColor(p.accentText);
-            card.addView(retry);
-            card.addView(UiKit.hairline(this, p, 18));
-            card.addView(UiKit.settingsRow(this, p, I18n.t(S.turnip_net_settings), null,
-                UiKit.chevron(this, p), v -> openNetworkSettings()));
-        }
-        col.addView(card, matchWrap());
+        form.card(0, card -> {
+            if (loading) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(18), dp(16), dp(18), dp(16));
+                ProgressBar pb = new ProgressBar(this);
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(20), dp(20));
+                plp.setMarginEnd(dp(12));
+                row.addView(pb, plp);
+                row.addView(UiKit.text(this, I18n.t(S.turnip_fetching_releases), 14f, p.textSecondary, UiKit.SANS));
+                card.custom(row, false);
+            } else {
+                card.info(I18n.t(S.turnip_fetch_failed),
+                        loadError.isEmpty() ? I18n.t(S.turnip_no_matching_releases) : loadError)
+                    .nav(I18n.t(S.common_retry), null, () -> fetchCatalog(true))
+                    .lastRow().setTitleColor(p.accentText);
+                card.nav(I18n.t(S.turnip_net_settings), null, this::openNetworkSettings);
+            }
+        });
         return false;
     }
 
@@ -553,12 +480,6 @@ public final class TurnipActivity extends Activity {
         return tv;
     }
 
-    private void addFooterNote(String text) {
-        TextView tv = UiKit.text(this, text, 12f, p.textTertiary, UiKit.SANS);
-        tv.setPadding(dp(4), dp(12), dp(4), dp(8));
-        col.addView(tv);
-    }
-
     /* ======================== CATALOG FETCHING ======================== */
 
     private void fetchCatalog(boolean force) {
@@ -574,7 +495,7 @@ public final class TurnipActivity extends Activity {
         Instance inst = currentInstance();
         String effProxy = inst != null ? inst.effectiveProxy(app) : Distro.getProxy(app);
 
-        Thread t = new Thread(() -> {
+        AsyncActionRunner.runBackground(() -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
             TurnipRepo.CachedCatalog cached = TurnipRepo.readCachedCatalog(app);
             String recCached = recFor(cached != null ? cached.catalog.deviceRules : null, gpu);
@@ -591,9 +512,7 @@ public final class TurnipActivity extends Activity {
                 String msg = e.getMessage() != null ? e.getMessage() : e.toString();
                 applyFetchResult(gen, gpu, recCached, null, fromCache, false, msg);
             }
-        }, "TurnipCatalogFetch");
-        t.setDaemon(true);
-        t.start();
+        });
     }
 
     private String recFor(TurnipLogic.DeviceRules rules, String gpu) {
@@ -604,7 +523,7 @@ public final class TurnipActivity extends Activity {
     private void applyFetchResult(int gen, String gpu, String rec, TurnipLogic.DriverCatalog cat,
                                   boolean cached, boolean stillLoading, String err) {
         main.post(() -> {
-            if (isFinishing() || isDestroyed() || gen != fetchGen.get()) return;
+            if (!isAlive() || gen != fetchGen.get()) return;
             gpuRenderer = gpu;
             recommendedVariant = rec;
             if (cat != null) { catalog = cat; fromCache = cached; }
@@ -643,15 +562,12 @@ public final class TurnipActivity extends Activity {
         }
         msg.append('\n').append(I18n.t(S.turnip_dl_disclaimer_host, repo));
 
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.turnip_dl_title))
-            .setMessage(msg.toString())
-            .setPositiveButton(I18n.t(S.turnip_dl_btn), (d, w) -> {
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_dl_title), msg.toString(),
+            I18n.t(S.turnip_dl_btn), false, () -> {
                 Context app = getApplicationContext();
-                Distro.CancelToken cancel = new Distro.CancelToken();
                 AtomicInteger hs = new AtomicInteger(HOST_IDLE);
                 AtomicReference<String> lg = new AtomicReference<>("");
-                runOp(I18n.t(S.turnip_op_dl_host), cancel, progress -> {
+                runOp(I18n.t(S.turnip_op_dl_host), true, (cancel, progress) -> {
                     TurnipRepo.downloadAndInstallHost(app, repo, asset, Distro.getProxy(app), cancel,
                         (text, pct) -> progress.onStage(text, Math.min(96, pct)));
                     hs.set(evaluateAndMaybeRestartWayland(app, progress));
@@ -661,8 +577,7 @@ public final class TurnipActivity extends Activity {
                     selectedVariant = asset.variant;
                     onHostDriverChanged(hs.get(), lg.get(), I18n.t(S.turnip_installed_toast, asset.tag, asset.variant));
                 });
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null).show();
+            });
     }
 
     @SuppressWarnings("deprecation")
@@ -691,7 +606,7 @@ public final class TurnipActivity extends Activity {
         Context app = getApplicationContext();
         AtomicInteger hs = new AtomicInteger(HOST_IDLE);
         AtomicReference<String> lg = new AtomicReference<>("");
-        runOp(I18n.t(S.turnip_op_imp_host), null, progress -> {
+        runOp(I18n.t(S.turnip_op_imp_host), false, (cancel, progress) -> {
             progress.onStage(I18n.t(S.turnip_stage_verify_save), 40);
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 Distro.importHostTurnipStream(app, in, finalName);
@@ -704,12 +619,10 @@ public final class TurnipActivity extends Activity {
     }
 
     private void confirmRemoveHost() {
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.turnip_confirm_rm_host_title))
-            .setMessage(I18n.t(S.turnip_confirm_rm_host_msg))
-            .setPositiveButton(I18n.t(S.common_remove), (d, w) -> {
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_confirm_rm_host_title),
+            I18n.t(S.turnip_confirm_rm_host_msg), I18n.t(S.common_remove), true, () -> {
                 Context app = getApplicationContext();
-                runOp(I18n.t(S.turnip_op_rm), null, progress -> {
+                runOp(I18n.t(S.turnip_op_rm), false, (cancel, progress) -> {
                     progress.onStage(I18n.t(S.turnip_stage_rm), 50);
                     Distro.removeHostTurnip(app);
                     WaylandServer.clearCachedGpuFlags();
@@ -720,8 +633,7 @@ public final class TurnipActivity extends Activity {
                     if (WaylandServer.isRunning()) promptRestartWayland(I18n.t(S.turnip_removed_host_title), I18n.t(S.turnip_removed_host_msg));
                     else Toast.makeText(this, I18n.t(S.turnip_removed_host_toast), Toast.LENGTH_SHORT).show();
                 });
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null).show();
+            });
     }
 
     private void onHostDriverChanged(int hostState, String liveGpu, String toast) {
@@ -746,23 +658,27 @@ public final class TurnipActivity extends Activity {
     }
 
     private void promptRestartWayland(String title, String message) {
-        new AlertDialog.Builder(this)
-            .setTitle(title).setMessage(message)
-            .setPositiveButton(I18n.t(S.turnip_restart_wayland_now), (d, w) -> {
-                Context app = getApplicationContext();
-                AtomicReference<String> st = new AtomicReference<>("");
-                runOp(I18n.t(S.turnip_restarting_wl), null, progress -> {
-                    progress.onStage(I18n.t(S.turnip_stage_restart_wl), 50);
-                    WaylandServer.restart(app);
-                    st.set(WaylandServer.gpuStatusLabel(app));
-                    progress.onStage(I18n.t(S.turnip_stage_done), 100);
-                }, () -> {
-                    render();
-                    String lbl = st.get();
-                    Toast.makeText(this, (lbl == null || lbl.isEmpty()) ? WaylandServer.gpuStatusLabel(this) : lbl, Toast.LENGTH_LONG).show();
-                });
-            })
-            .setNegativeButton(I18n.t(S.turnip_later), null).show();
+        TextView msgTv = UiKit.text(this, message, 14f, p.textSecondary, UiKit.SANS);
+        msgTv.setLineSpacing(dp(3), 1f);
+        msgTv.setPadding(dp(2), 0, dp(2), 0);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, title, msgTv);
+        sd.addSecondaryAction(p, I18n.t(S.turnip_later), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.turnip_restart_wayland_now), () -> {
+            sd.dismiss();
+            Context app = getApplicationContext();
+            AtomicReference<String> st = new AtomicReference<>("");
+            runOp(I18n.t(S.turnip_restarting_wl), false, (cancel, progress) -> {
+                progress.onStage(I18n.t(S.turnip_stage_restart_wl), 50);
+                WaylandServer.restart(app);
+                st.set(WaylandServer.gpuStatusLabel(app));
+                progress.onStage(I18n.t(S.turnip_stage_done), 100);
+            }, () -> {
+                render();
+                String lbl = st.get();
+                Toast.makeText(this, (lbl == null || lbl.isEmpty()) ? WaylandServer.gpuStatusLabel(this) : lbl, Toast.LENGTH_LONG).show();
+            });
+        });
+        sd.show();
     }
 
     /* ======================== GUEST ACTIONS (FLAKE INSTALL & RESET TO MESA) ======================== */
@@ -778,50 +694,42 @@ public final class TurnipActivity extends Activity {
         msg.append(I18n.t(S.turnip_flake_confirm_msg, inst.name, tagDate, varLabel,
             NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL + "#" + vr.openglDriverAttr));
 
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.turnip_flake_confirm_title))
-            .setMessage(msg.toString())
-            .setPositiveButton(I18n.t(S.common_install), (d, w) -> runGuestFlakeInstall(Collections.singletonList(inst), vr))
-            .setNegativeButton(I18n.t(S.common_cancel), null).show();
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_flake_confirm_title), msg.toString(),
+            I18n.t(S.common_install), false, () -> runGuestFlakeInstall(Collections.singletonList(inst), vr));
     }
 
     private void openGuestInstancePicker(TurnipLogic.VariantRelease vr) {
         List<Instance> nixInsts = listNixInstances();
         if (nixInsts.isEmpty()) {
-            new AlertDialog.Builder(this)
-                .setTitle(I18n.t(S.turnip_guest_global_no_instances))
-                .setMessage(I18n.t(S.turnip_guest_global_no_instances_sub))
-                .setPositiveButton(I18n.t(S.common_ok), null).show();
+            UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_guest_global_no_instances),
+                I18n.t(S.turnip_guest_global_no_instances_sub), I18n.t(S.common_ok), false, null);
             return;
         }
         if (nixInsts.size() == 1) { confirmInstallGuestFlake(nixInsts.get(0), vr); return; }
-        String[] labels = new String[nixInsts.size()];
+        List<SelectionDialog.Option> opts = new ArrayList<>(nixInsts.size());
         boolean[] checked = new boolean[nixInsts.size()];
         for (int i = 0; i < nixInsts.size(); i++) {
             Instance inst = nixInsts.get(i);
             TurnipLogic.InstalledGuestInfo gi = Distro.readInstalledGuestTurnip(this, inst);
-            labels[i] = inst.name + " (" + (gi != null ? gi.displayName(catalog) : I18n.t(S.turnip_using_mesa)) + ")";
+            opts.add(SelectionDialog.Option.of(inst.id, inst.name,
+                gi != null ? gi.displayName(catalog) : I18n.t(S.turnip_using_mesa)));
             checked[i] = true;
         }
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.turnip_flake_pick_instances_title, vr.variant))
-            .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> checked[which] = isChecked)
-            .setPositiveButton(I18n.t(S.common_install), (d, w) -> {
+        SelectionDialog.showMultiChoice(this, p, I18n.t(S.turnip_flake_pick_instances_title, vr.variant),
+            null, opts, checked, I18n.t(S.common_install), chosenFlags -> {
                 List<Instance> chosen = new ArrayList<>();
-                for (int i = 0; i < nixInsts.size(); i++) if (checked[i]) chosen.add(nixInsts.get(i));
+                for (int i = 0; i < nixInsts.size(); i++) if (chosenFlags[i]) chosen.add(nixInsts.get(i));
                 if (!chosen.isEmpty()) runGuestFlakeInstall(chosen, vr);
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null).show();
+            });
     }
 
     private void runGuestFlakeInstall(List<Instance> targets, TurnipLogic.VariantRelease vr) {
         Context app = getApplicationContext();
-        Distro.CancelToken cancel = new Distro.CancelToken();
         List<Instance> okList = new ArrayList<>();
         List<String> errs = new ArrayList<>();
         int total = targets.size();
 
-        runOp(I18n.t(S.turnip_op_flake_install), cancel, progress -> {
+        runOp(I18n.t(S.turnip_op_flake_install), true, (cancel, progress) -> {
             for (int i = 0; i < total; i++) {
                 if (cancel.isCancelled()) throw new Distro.CancelledException();
                 Instance inst = targets.get(i);
@@ -850,95 +758,49 @@ public final class TurnipActivity extends Activity {
                     ? I18n.t(S.turnip_flake_installed_toast, vr.variant + " · " + vr.tag)
                     : I18n.t(S.turnip_flake_batch_done, vr.variant, okList.size()), Toast.LENGTH_LONG).show();
             } else {
-                new AlertDialog.Builder(this)
-                    .setTitle(I18n.t(S.turnip_op_failed))
-                    .setMessage(I18n.t(S.turnip_flake_batch_partial, okList.size(), errs.size(), String.join("\n", errs)))
-                    .setPositiveButton(I18n.t(S.common_ok), null).show();
+                UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_op_failed),
+                    I18n.t(S.turnip_flake_batch_partial, okList.size(), errs.size(), String.join("\n", errs)),
+                    I18n.t(S.common_ok), false, null);
             }
         });
     }
 
     private void confirmResetGuestToMesa(Instance inst) {
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.turnip_confirm_reset_mesa_title))
-            .setMessage(I18n.t(S.turnip_confirm_reset_mesa_msg, inst.name))
-            .setPositiveButton(I18n.t(S.common_reset), (d, w) -> {
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_confirm_reset_mesa_title),
+            I18n.t(S.turnip_confirm_reset_mesa_msg, inst.name), I18n.t(S.common_reset), true, () -> {
                 Context app = getApplicationContext();
-                Distro.CancelToken cancel = new Distro.CancelToken();
-                runOp(I18n.t(S.turnip_op_reset_mesa), cancel,
-                    progress -> Distro.resetGuestTurnipToMesa(app, inst, cancel, progress),
+                runOp(I18n.t(S.turnip_op_reset_mesa), true,
+                    (cancel, progress) -> Distro.resetGuestTurnipToMesa(app, inst, cancel, progress),
                     () -> {
                         setResult(RESULT_OK);
                         render();
                         Toast.makeText(this, I18n.t(S.turnip_reset_mesa_toast, inst.name), Toast.LENGTH_LONG).show();
                     });
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null).show();
+            });
     }
 
-    /* ======================== PROGRESS DIALOG ======================== */
+    /* ======================== PROGRESS RUNNER ======================== */
 
-    private interface OpTask { void run(Distro.InstallListener progress) throws Exception; }
-
-    private void runOp(String title, Distro.CancelToken cancel, OpTask task, Runnable onDone) {
-        if (activeOpCancel != null) return;
-        Distro.CancelToken tok = cancel != null ? cancel : new Distro.CancelToken();
-        activeOpCancel = tok;
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(14), dp(22), dp(6));
-        TextView msg = UiKit.text(this, I18n.t(S.common_preparing), 13.5f, p.textSecondary, UiKit.SANS);
-        box.addView(msg);
-        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(100);
-        pb.setIndeterminate(true);
-        LinearLayout.LayoutParams plp = matchWrap();
-        plp.topMargin = dp(14);
-        box.addView(pb, plp);
-
-        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(title).setView(box).setCancelable(false);
-        if (cancel != null) b.setNegativeButton(I18n.t(S.common_cancel), (d, w) -> cancel.cancel());
-        AlertDialog dlg = b.create();
-        progressDlg = dlg;
-        dlg.show();
-
-        Thread t = new Thread(() -> {
-            try {
-                task.run((text, pct) -> main.post(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    msg.setText(text);
-                    pb.setIndeterminate(pct <= 0);
-                    if (pct > 0) pb.setProgress(Math.min(100, pct));
-                }));
-                main.post(() -> {
-                    if (activeOpCancel == tok) activeOpCancel = null;
-                    if (progressDlg == dlg) progressDlg = null;
-                    if (dlg.isShowing()) dlg.dismiss();
-                    if (!isFinishing() && !isDestroyed() && onDone != null) onDone.run();
-                });
-            } catch (Throwable e) {
-                boolean cancelled = e instanceof Distro.CancelledException;
-                String errMsg = e.getMessage() != null ? e.getMessage() : e.toString();
-                main.post(() -> {
-                    if (activeOpCancel == tok) activeOpCancel = null;
-                    if (progressDlg == dlg) progressDlg = null;
-                    if (dlg.isShowing()) dlg.dismiss();
-                    if (isFinishing() || isDestroyed()) return;
-                    render();
-                    if (cancelled) Toast.makeText(this, I18n.t(S.turnip_op_cancelled), Toast.LENGTH_SHORT).show();
-                    else new AlertDialog.Builder(this).setTitle(I18n.t(S.turnip_op_failed)).setMessage(errMsg)
-                        .setPositiveButton(I18n.t(S.common_ok), null).show();
-                });
-            }
-        }, "TurnipOp");
-        t.setDaemon(true);
-        t.start();
+    private void runOp(String title, boolean cancellable, AsyncActionRunner.VoidProgressTask task, Runnable onDone) {
+        if (opRunning) return;
+        opRunning = true;
+        AsyncActionRunner.runWithProgress(this, p, title, I18n.t(S.common_preparing), cancellable,
+            I18n.t(S.turnip_op_failed), task,
+            () -> {
+                opRunning = false;
+                if (onDone != null) onDone.run();
+            },
+            () -> {
+                opRunning = false;
+                render();
+                Toast.makeText(this, I18n.t(S.turnip_op_cancelled), Toast.LENGTH_SHORT).show();
+            },
+            e -> {
+                opRunning = false;
+                render();
+                AsyncActionRunner.showError(this, p, I18n.t(S.turnip_op_failed), e);
+            });
     }
 
     private static String formatSize(long bytes) { return TurnipRepo.formatSize(bytes); }
-    private static LinearLayout.LayoutParams matchWrap() {
-        return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    }
-    private int dp(float v) { return UiKit.dp(this, v); }
 }

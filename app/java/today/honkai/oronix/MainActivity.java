@@ -1,9 +1,8 @@
 package today.honkai.oronix;
 
 import android.Manifest;
-import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -21,20 +20,17 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends OronixActivity {
     private static final int REQ_NOTIF = 302;
     private static final int REQ_STORAGE = 303;
     private static final String STATE_TAB = "active_tab";
 
-    private UiKit.Palette p;
-    private int i18nVer;
     private int activeTab = 0;
     private int lastCols = 1;
     private TextView topTitle;
@@ -46,39 +42,56 @@ public final class MainActivity extends Activity {
     private final TextView[] navLabels = new TextView[2];
     private final Runnable stateListener = this::renderCurrentTab;
     private final Consumer<ReliabilityMonitor.Incident> incidentListener = inc -> {
-        if (!isFinishing() && !isDestroyed() && activeTab == 0) renderCurrentTab();
+        if (isAlive() && activeTab == 0) renderCurrentTab();
     };
     private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
         @Override public void onWindowOpened(int winId, String title, String appId, String instanceId) {}
         @Override public void onWindowClosed(int winId) {}
         @Override public void onWindowChanged(int winId) {
-            if (!isFinishing() && !isDestroyed()) renderCurrentTab();
+            if (isAlive()) renderCurrentTab();
         }
     };
     private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = () -> {
-        if (!isFinishing() && !isDestroyed()) renderCurrentTab();
+        if (isAlive()) renderCurrentTab();
     };
     private boolean resumed = false;
     private String lastRenderedAudioSummary;
     private final AudioOutputController.AudioOutputListener audioOutputListener = () -> {
-        if (!resumed || isFinishing() || isDestroyed() || activeTab != 1) return;
+        if (!resumed || !isAlive() || activeTab != 1) return;
         String summary = AudioOutputController.getInstance().currentSummaryLabel(this);
         if (!summary.equals(lastRenderedAudioSummary)) {
             renderCurrentTab();
         }
     };
     private final Runnable gamepadListener = () -> {
-        if (resumed && !isFinishing() && !isDestroyed() && activeTab == 1) {
+        if (resumed && isAlive() && activeTab == 1) {
             renderCurrentTab();
         }
     };
+
+    private String recommendedTurnip = "";
+    private boolean gpuProbeStarted;
+    private boolean pendingStorageCheck;
+    private boolean pendingBatteryCheck;
+
+    @Override
+    protected boolean needsRecreateOnConfigChange(Configuration newConfig) {
+        return UiKit.gridColumns(this) != lastCols;
+    }
+
+    @Override
+    protected void onOronixConfigurationChanged(Configuration newConfig) {
+        if (activeTab == 1 && getWindow() != null) {
+            getWindow().getDecorView().post(() -> {
+                if (isAlive() && activeTab == 1) renderCurrentTab();
+            });
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) activeTab = Math.min(1, Math.max(0, savedInstanceState.getInt(STATE_TAB, 0)));
-        p = UiKit.applyThemeAndBars(this);
-        i18nVer = I18n.version();
         lastCols = UiKit.gridColumns(this);
 
         LinearLayout root = new LinearLayout(this);
@@ -100,8 +113,7 @@ public final class MainActivity extends Activity {
         topAddBtn.setOnClickListener(v -> openCreateInstance());
         topBar.addView(topAddBtn, alp);
 
-        root.addView(topBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(topBar, UiKit.lpMatchWrap(this, 0, 0));
 
         /* --- Scrollable Content --- */
         scrollView = new ScrollView(this);
@@ -136,8 +148,7 @@ public final class MainActivity extends Activity {
             item.setOnClickListener(v -> selectTab(idx));
 
             ImageView iv = new ImageView(this);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(22), dp(22));
-            item.addView(iv, ilp);
+            item.addView(iv, new LinearLayout.LayoutParams(dp(22), dp(22)));
 
             TextView tv = UiKit.text(this, labels[i], 11f, p.textTertiary, UiKit.SANS_MED);
             tv.setGravity(Gravity.CENTER);
@@ -154,8 +165,7 @@ public final class MainActivity extends Activity {
             Math.min(dp(560), getResources().getDisplayMetrics().widthPixels), ViewGroup.LayoutParams.WRAP_CONTENT);
         nrlp.gravity = Gravity.CENTER_HORIZONTAL;
         navWrap.addView(navRow, nrlp);
-        root.addView(navWrap, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(navWrap, UiKit.lpMatchWrap(this, 0, 0));
 
         setContentView(root);
 
@@ -170,21 +180,8 @@ public final class MainActivity extends Activity {
         ReliabilityMonitor.inspectPreviousAppExit(this);
     }
 
-    private String recommendedTurnip = "";
-    private boolean gpuProbeStarted;
-    private boolean pendingStorageCheck;
-    private boolean pendingBatteryCheck;
-
     private boolean isArm64() {
         return "arm64-v8a".equals(Distro.deviceAbi());
-    }
-
-    private boolean needsTurnipGuide(List<Instance> instances) {
-        if (!isArm64() || recommendedTurnip.isEmpty() || Distro.isTurnipHintDismissed(this)) return false;
-        boolean hasHost = Distro.hostTurnipFile(this).isFile();
-        if (!hasHost) return true;
-        if (instances == null || instances.isEmpty()) return false;
-        return Distro.countInstancesWithGuestTurnip(this, instances) == 0 && Distro.getVkIcd(this).isEmpty();
     }
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
@@ -201,20 +198,16 @@ public final class MainActivity extends Activity {
             return;
         }
         gpuProbeStarted = true;
-        android.content.Context app = getApplicationContext();
-        Thread t = new Thread(() -> {
+        Context app = getApplicationContext();
+        AsyncActionRunner.runAsync(this, () -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
-            String rec = GpuDeviceProbe.recommendForCurrentDevice(app, gpu);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (!rec.equals(recommendedTurnip)) {
-                    recommendedTurnip = rec;
-                    if (activeTab == 0) renderCurrentTab();
-                }
-            });
-        }, "OronixGpuProbe");
-        t.setDaemon(true);
-        t.start();
+            return GpuDeviceProbe.recommendForCurrentDevice(app, gpu);
+        }, rec -> {
+            if (!rec.equals(recommendedTurnip)) {
+                recommendedTurnip = rec;
+                if (activeTab == 0) renderCurrentTab();
+            }
+        }, null);
     }
 
     @Override
@@ -224,14 +217,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
+    protected void onOronixResume() {
         resumed = true;
-        WaylandServer.setForeground(this, true);
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
         ReliabilityMonitor.addIncidentListener(incidentListener);
@@ -260,20 +247,17 @@ public final class MainActivity extends Activity {
     }
 
     @Override
-    protected void onPause() {
-        resumed = false;
-        WaylandServer.setForeground(this, false);
-        LinuxService.removeStateListener(stateListener);
-        WaylandServer.removeWindowListener(winListener);
-        ReliabilityMonitor.removeIncidentListener(incidentListener);
-        ExternalDisplayController.getInstance().removeListener(extDisplayListener);
-        AudioOutputController.getInstance().removeListener(audioOutputListener);
-        GamepadServer.removeDeviceListener(gamepadListener);
-        super.onPause();
+    protected void onOronixPause() {
+        unregisterListeners();
     }
 
     @Override
     protected void onDestroy() {
+        unregisterListeners();
+        super.onDestroy();
+    }
+
+    private void unregisterListeners() {
         resumed = false;
         LinuxService.removeStateListener(stateListener);
         WaylandServer.removeWindowListener(winListener);
@@ -281,19 +265,6 @@ public final class MainActivity extends Activity {
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         AudioOutputController.getInstance().removeListener(audioOutputListener);
         GamepadServer.removeDeviceListener(gamepadListener);
-        super.onDestroy();
-    }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer || UiKit.gridColumns(this) != lastCols) {
-            recreate();
-        } else if (activeTab == 1 && getWindow() != null) {
-            getWindow().getDecorView().post(() -> {
-                if (!isFinishing() && !isDestroyed() && activeTab == 1) renderCurrentTab();
-            });
-        }
     }
 
     private void selectTab(int idx) {
@@ -331,7 +302,7 @@ public final class MainActivity extends Activity {
 
         List<Instance> instances = InstanceStore.list(this);
 
-        /* Status Banner matching avfbox screenshot 1 */
+        /* Status Banner */
         FrameLayout banner = UiKit.watermarkCard(
             this, p.greenBgStart, p.greenBgEnd, 20f, R.drawable.ic_check_badge, 0, 108, 10, 14);
         LinearLayout bannerInner = new LinearLayout(this);
@@ -358,49 +329,24 @@ public final class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
         banner.setClickable(true);
         banner.setOnClickListener(v -> selectTab(1));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = dp(4);
-        col.addView(banner, blp);
+        col.addView(banner, UiKit.lpMatchWrap(this, 4, 0));
 
-        maybeAddExternalDisplayBanner(col);
+        GuideBanners.maybeAddExternalDisplayBanner(this, p, col);
         ReliabilityUi.maybeAddIncidentCard(this, p, col, this::renderCurrentTab);
-        boolean hasStorageGuide = maybeAddStorageGuide(col);
-        boolean hasTurnipGuide = maybeAddTurnipGuide(col, instances);
+        boolean hasStorageGuide = GuideBanners.maybeAddStorageGuide(
+            this, p, col, null, this::openStoragePermissionSettings, this::renderCurrentTab);
+        boolean hasTurnipGuide = GuideBanners.maybeAddTurnipGuide(
+            this, p, col, recommendedTurnip, instances, this::renderCurrentTab);
         ReliabilityUi.maybeAddBatteryGuide(this, p, col, instances.size(), running,
             hasStorageGuide, hasTurnipGuide, this::openBatterySettings, this::renderCurrentTab);
         col.addView(UiKit.sectionHeader(this, p, instances.isEmpty()
             ? I18n.t(S.main_instances_header) : I18n.t(S.main_instances_header_count, instances.size())));
 
         if (instances.isEmpty()) {
-            LinearLayout empty = new LinearLayout(this);
-            empty.setOrientation(LinearLayout.VERTICAL);
-            empty.setGravity(Gravity.CENTER_HORIZONTAL);
-            empty.setBackground(UiKit.roundRect(this, p.surface, 20f));
-            empty.setPadding(dp(24), dp(36), dp(24), dp(32));
-
-            ImageView iv = new ImageView(this);
-            iv.setImageResource(R.drawable.ic_box);
-            iv.setImageTintList(ColorStateList.valueOf(p.textTertiary));
-            empty.addView(iv, new LinearLayout.LayoutParams(dp(40), dp(40)));
-
-            TextView et = UiKit.text(this, I18n.t(S.main_empty_title), 16f, p.textPrimary, UiKit.SANS_BOLD);
-            et.setGravity(Gravity.CENTER);
-            et.setPadding(0, dp(12), 0, dp(4));
-            empty.addView(et);
-
-            TextView es = UiKit.text(this, I18n.t(S.main_empty_sub),
-                13f, p.textSecondary, UiKit.SANS);
-            es.setGravity(Gravity.CENTER);
-            es.setPadding(0, 0, 0, dp(18));
-            empty.addView(es);
-
-            LinearLayout add = UiKit.tonalButton(this, I18n.t(S.main_create_instance), R.drawable.ic_add, p.accentSoft, p.accentText, p.accentPressed);
-            add.setOnClickListener(v -> openCreateInstance());
-            empty.addView(add);
-
-            col.addView(empty, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            col.addView(UiKit.emptyStateCard(this, p, R.drawable.ic_box,
+                I18n.t(S.main_empty_title), I18n.t(S.main_empty_sub),
+                I18n.t(S.main_create_instance), R.drawable.ic_add, this::openCreateInstance),
+                UiKit.lpMatchWrap(this, 0, 0));
             return col;
         }
 
@@ -424,8 +370,7 @@ public final class MainActivity extends Activity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
-        FrameLayout badge = UiKit.nixBadge(this, p, 48);
-        top.addView(badge, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        top.addView(UiKit.nixBadge(this, p, 48), new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
@@ -453,17 +398,12 @@ public final class MainActivity extends Activity {
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = dp(14);
 
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         chips.setGravity(Gravity.CENTER_VERTICAL);
         TurnipLogic.GpuState gpuState = Distro.classifyInstanceGpu(this, inst);
-        chips.addView(UiKit.metaChip(this, p,
-            TurnipLogic.gpuBadgeLabel(gpuState),
-            R.drawable.ic_gpu, false));
+        chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState), R.drawable.ic_gpu, false));
         if (running) {
             int active = RunningTasksDialog.activeItemCount(inst.id);
             if (active > 0) {
@@ -494,133 +434,14 @@ public final class MainActivity extends Activity {
             cta.setOnClickListener(v -> LinuxService.startInstance(this, inst.id));
         }
         bottom.addView(cta, UiKit.lpWrap(this, 8, 0, 0, 0));
-        card.addView(bottom, blp);
+        card.addView(bottom, UiKit.lpMatchWrap(this, 14, 0));
         return card;
-    }
-
-    private void maybeAddExternalDisplayBanner(LinearLayout col) {
-        ExternalDisplayController edc = ExternalDisplayController.getInstance();
-        boolean projecting = ExternalDisplayController.isProjecting();
-        boolean connected = edc.hasAvailableDisplay();
-        if (!projecting && !connected) return;
-
-        String dispLabel = edc.connectedDisplayLabel();
-        if (dispLabel == null || dispLabel.isEmpty()) dispLabel = I18n.t(S.ext_display_generic);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.drawable.ic_display);
-        icon.setImageTintList(ColorStateList.valueOf(projecting ? p.greenPillText : p.accentText));
-        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(18), dp(18));
-        icLp.setMarginEnd(dp(8));
-        head.addView(icon, icLp);
-        TextView title = UiKit.text(this, I18n.t(S.ext_banner_title), 15f, p.textPrimary, UiKit.SANS_BOLD);
-        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(UiKit.pill(this,
-            I18n.t(projecting ? S.ext_status_projecting : S.ext_status_connected),
-            projecting ? p.greenPill : p.accentSoft,
-            projecting ? p.greenPillText : p.accentText,
-            0, 22, 11f, 999f));
-        card.addView(head);
-
-        String subTxt = projecting
-            ? I18n.t(S.ext_banner_projecting_sub, dispLabel)
-            : I18n.t(S.ext_banner_idle_sub, dispLabel);
-        TextView sub = UiKit.text(this, subTxt, 12.5f, p.textSecondary, UiKit.SANS);
-        sub.setPadding(0, dp(6), 0, dp(12));
-        card.addView(sub);
-
-        LinearLayout btns = new LinearLayout(this);
-        btns.setOrientation(LinearLayout.HORIZONTAL);
-        btns.setGravity(Gravity.CENTER_VERTICAL);
-        if (projecting) {
-            LinearLayout openPad = UiKit.tonalButton(this, I18n.t(S.ext_btn_open_touchpad),
-                R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
-            openPad.setOnClickListener(v -> {
-                Intent i = new Intent(this, TouchpadControllerActivity.class);
-                i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                startActivity(i);
-            });
-            btns.addView(openPad);
-            LinearLayout stop = UiKit.tonalButton(this, I18n.t(S.ext_btn_return_phone),
-                0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
-            stop.setOnClickListener(v -> edc.stopProjection(true));
-            btns.addView(stop, UiKit.lpWrap(this, 8, 0, 0, 0));
-        } else {
-            LinearLayout start = UiKit.tonalButton(this, I18n.t(S.ext_btn_project),
-                R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
-            start.setOnClickListener(v -> edc.startProjection(this, 0, 0));
-            btns.addView(start);
-            LinearLayout cfg = UiKit.tonalButton(this, I18n.t(S.main_tab_settings),
-                0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
-            cfg.setOnClickListener(v -> startActivity(
-                SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY)));
-            btns.addView(cfg, UiKit.lpWrap(this, 8, 0, 0, 0));
-        }
-        card.addView(btns);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(12);
-        col.addView(card, lp);
     }
 
     private String extDisplaySummary() {
         if (ExternalDisplayController.isProjecting()) return I18n.t(S.ext_status_projecting);
         if (ExternalDisplayController.getInstance().hasAvailableDisplay()) return I18n.t(S.ext_status_connected);
         return SettingsSectionActivity.extResolutionShortLabel(Distro.getExtResolution(this));
-    }
-
-    private boolean maybeAddStorageGuide(LinearLayout col) {
-        if (Distro.hasAllFilesAccess(this) || Distro.isStorageHintDismissed(this)
-            || !Distro.usesExternalStorageBinds(this, null)) {
-            return false;
-        }
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = UiKit.text(this, I18n.t(S.main_storage_guide_title), 15f, p.textPrimary, UiKit.SANS_BOLD);
-        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(UiKit.pill(this, I18n.t(S.main_not_granted), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
-        card.addView(head);
-
-        String msg = I18n.t(S.main_storage_guide_msg);
-        TextView sub = UiKit.text(this, msg, 12.5f, p.textSecondary, UiKit.SANS);
-        sub.setPadding(0, dp(6), 0, dp(12));
-        card.addView(sub);
-
-        LinearLayout btns = new LinearLayout(this);
-        btns.setOrientation(LinearLayout.HORIZONTAL);
-        btns.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout go = UiKit.tonalButton(this, I18n.t(S.main_go_enable),
-            R.drawable.ic_shield, p.accentSoft, p.accentText, p.accentPressed);
-        go.setOnClickListener(v -> openStoragePermissionSettings());
-        btns.addView(go);
-        LinearLayout skip = UiKit.tonalButton(this, I18n.t(S.main_not_now), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
-        skip.setOnClickListener(v -> {
-            Distro.setStorageHintDismissed(this, true);
-            renderCurrentTab();
-        });
-        btns.addView(skip, UiKit.lpWrap(this, 8, 0, 0, 0));
-        card.addView(btns);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(12);
-        col.addView(card, lp);
-        return true;
     }
 
     private void openStoragePermissionSettings() {
@@ -631,50 +452,6 @@ public final class MainActivity extends Activity {
     private void openBatterySettings() {
         pendingBatteryCheck = !Distro.isIgnoringBatteryOptimizations(this);
         Distro.openBatteryOptimizationSettings(this);
-    }
-
-    private boolean maybeAddTurnipGuide(LinearLayout col, List<Instance> instances) {
-        if (!needsTurnipGuide(instances)) return false;
-        boolean hasHost = Distro.hostTurnipFile(this).isFile();
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = UiKit.text(this, I18n.t(S.main_turnip_guide_title), 15f, p.textPrimary, UiKit.SANS_BOLD);
-        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(UiKit.pill(this, I18n.t(S.main_recommended_badge, recommendedTurnip), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
-        card.addView(head);
-
-        String msg = I18n.t(hasHost ? S.main_turnip_guide_guest_msg : S.main_turnip_guide_host_msg);
-        TextView sub = UiKit.text(this, msg, 12.5f, p.textSecondary, UiKit.SANS);
-        sub.setPadding(0, dp(6), 0, dp(12));
-        card.addView(sub);
-
-        LinearLayout btns = new LinearLayout(this);
-        btns.setOrientation(LinearLayout.HORIZONTAL);
-        btns.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout go = UiKit.tonalButton(this,
-            I18n.t(hasHost ? S.main_turnip_guide_guest_btn : S.main_turnip_guide_host_btn),
-            R.drawable.ic_download, p.accentSoft, p.accentText, p.accentPressed);
-        go.setOnClickListener(v -> startActivity(TurnipActivity.intent(this, !hasHost, null)));
-        btns.addView(go);
-        LinearLayout skip = UiKit.tonalButton(this, I18n.t(S.main_not_now), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
-        skip.setOnClickListener(v -> {
-            Distro.setTurnipHintDismissed(this, true);
-            renderCurrentTab();
-        });
-        btns.addView(skip, UiKit.lpWrap(this, 8, 0, 0, 0));
-        card.addView(btns);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(12);
-        col.addView(card, lp);
-        return true;
     }
 
     private void openInstanceDetail(String instId) {
@@ -691,82 +468,27 @@ public final class MainActivity extends Activity {
         startActivity(new Intent(this, CreateInstanceActivity.class));
     }
 
+    private void openSettingsSection(String section) {
+        startActivity(SettingsSectionActivity.intent(this, section));
+    }
+
     /* ======================== TAB 1: SETTINGS ======================== */
 
     private View buildSettingsTab() {
         LinearLayout col = UiKit.centeredColumn(this, false);
 
-        /* 1. Appearance & Window */
-        TextView firstHdr = UiKit.sectionHeader(this, p, I18n.t(S.main_sec_appearance));
-        ((LinearLayout.LayoutParams) firstHdr.getLayoutParams()).topMargin = dp(4);
-        col.addView(firstHdr);
-
-        LinearLayout appCard = UiKit.groupedCard(this, p);
         String[] themeKeys = { Distro.THEME_SYSTEM, Distro.THEME_LIGHT, Distro.THEME_DARK };
         String[] themeLabels = { I18n.t(S.common_follow_system), I18n.t(S.distro_theme_light), I18n.t(S.distro_theme_dark) };
         String curTheme = Distro.getTheme(this);
         int themeSel = 0;
         for (int i = 0; i < themeKeys.length; i++) if (themeKeys[i].equals(curTheme)) themeSel = i;
-        appCard.addView(UiKit.segmentedRow(this, p, I18n.t(S.main_set_theme), themeLabels, themeSel, idx -> {
-            Distro.setTheme(this, themeKeys[idx]);
-            PortalBridge.notifyThemeChanged(this, null);
-            recreate();
-        }));
-        appCard.addView(UiKit.hairline(this, p, 18));
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_app_lang),
-            I18n.t(S.main_set_app_lang_sub),
-            valueChevron(Distro.appLangLabel(this)),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_APP_LANG))));
-        appCard.addView(UiKit.hairline(this, p, 18));
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_status_bar),
-            I18n.t(S.main_set_status_bar_sub),
-            valueChevron(Distro.statusBarModeLabel(Distro.getStatusBarMode(this))),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_STATUS_BAR))));
-        appCard.addView(UiKit.hairline(this, p, 18));
+        final int initThemeSel = themeSel;
+
         String cutHint = UiKit.detectCutoutHint(this);
-        String cutSub = cutHint.isEmpty()
-            ? I18n.t(S.main_set_cutout_sub)
-            : I18n.t(S.main_set_cutout_sub_cur, cutHint);
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_cutout), cutSub,
-            valueChevron(Distro.cutoutMaxDpLabel(Distro.getCutoutMaxDp(this))),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_CUTOUT))));
-        appCard.addView(UiKit.hairline(this, p, 18));
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_ime_mode),
-            I18n.t(S.main_set_ime_mode_sub),
-            valueChevron(Distro.imeModeLabel(Distro.getImeMode(this))),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_IME_MODE))));
-        appCard.addView(UiKit.hairline(this, p, 18));
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_back_mode),
-            I18n.t(S.main_set_back_mode_sub),
-            valueChevron(Distro.backModeLabel(Distro.getBackMode(this))),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_BACK_MODE))));
-        appCard.addView(UiKit.hairline(this, p, 18));
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_input_controls),
-            I18n.t(S.main_set_input_controls_sub),
-            valueChevron(Distro.inputControlsSummary(this)),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_INPUT_CONTROLS))));
-        appCard.addView(UiKit.hairline(this, p, 18));
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_gamepad),
-            I18n.t(S.main_set_gamepad_sub),
-            valueChevron(Distro.gamepadSummary(this)),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_GAMEPAD))));
-        appCard.addView(UiKit.hairline(this, p, 18));
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_ext_display),
-            I18n.t(S.main_set_ext_display_sub),
-            valueChevron(extDisplaySummary()),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY))));
-        appCard.addView(UiKit.hairline(this, p, 18));
+        String cutSub = cutHint.isEmpty() ? I18n.t(S.main_set_cutout_sub) : I18n.t(S.main_set_cutout_sub_cur, cutHint);
         String audioSummary = AudioOutputController.getInstance().currentSummaryLabel(this);
         lastRenderedAudioSummary = audioSummary;
-        appCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_audio_output),
-            I18n.t(S.main_set_audio_output_sub),
-            valueChevron(audioSummary),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_AUDIO_OUTPUT))));
-        col.addView(appCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* 2. Instance Defaults */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_sec_defaults)));
-        LinearLayout defCard = UiKit.groupedCard(this, p);
         String[] defBinds = Distro.parseBinds(Distro.getBindsRaw(this));
         int bindCount = defBinds.length;
         boolean storageGranted = Distro.hasAllFilesAccess(this);
@@ -776,42 +498,13 @@ public final class MainActivity extends Activity {
             : (defUsesExt && !storageGranted
                 ? I18n.t(S.main_set_binds_need_perm, bindCount)
                 : I18n.t(S.main_set_binds_count, bindCount));
-        defCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_binds), bindSub, UiKit.chevron(this, p),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_BINDS))));
-        defCard.addView(UiKit.hairline(this, p, 18));
-
         String lang = Distro.getLang(this);
-        defCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_lang),
-            lang.isEmpty() ? I18n.t(S.main_set_lang_default, DesktopLogic.DEFAULT_LANG) : lang,
-            UiKit.chevron(this, p),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_LANG))));
-        defCard.addView(UiKit.hairline(this, p, 18));
-
         String proxy = Distro.getProxy(this);
         String netSub = I18n.t(S.main_set_network_sub,
             proxy.isEmpty() ? I18n.t(S.common_follow_system) : proxy,
             Distro.githubMirrorSummaryLabel(this, proxy));
-        defCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_network), netSub, UiKit.chevron(this, p),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK))));
-
-        defCard.addView(UiKit.hairline(this, p, 18));
         int tplCount = TemplateStore.listAll(this).size();
-        defCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_templates),
-            I18n.p(S.main_set_templates_sub_one, S.main_set_templates_sub_other, tplCount),
-            UiKit.chevron(this, p), v -> startActivity(new Intent(this, TemplatesActivity.class))));
-        col.addView(defCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* 3. Mirrors, Sources & Storage */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_sec_repos)));
-        LinearLayout repoCard = UiKit.groupedCard(this, p);
-        repoCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_mirrors),
-            I18n.t(S.main_set_mirrors_sub, Distro.mirrorLabel(this)),
-            UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
-        repoCard.addView(UiKit.hairline(this, p, 18));
-        repoCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_sources),
-            I18n.t(S.main_set_sources_sub, Distro.sourcesSummary(this)),
-            UiKit.chevron(this, p), v -> startActivity(new Intent(this, SourcesActivity.class))));
-        repoCard.addView(UiKit.hairline(this, p, 18));
         boolean bsCached = Distro.isBootstrapCached(this);
         long nixBytes = Distro.getCachedSharedNixSize();
         String storageSub = (bsCached
@@ -819,174 +512,166 @@ public final class MainActivity extends Activity {
             : I18n.t(S.main_storage_bs_uncached))
             + " · "
             + (nixBytes >= 0 ? I18n.t(S.main_storage_nix_size, InstanceStore.formatBytes(nixBytes)) : I18n.t(S.main_storage_nix_gc));
-        repoCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_storage), storageSub, UiKit.chevron(this, p),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_STORAGE))));
-        col.addView(repoCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* 4. Graphics & Drivers */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_sec_gpu)));
-        LinearLayout gpuCard = UiKit.groupedCard(this, p);
         List<Instance> allInstances = InstanceStore.list(this);
         int guestTurnipCount = Distro.countInstancesWithGuestTurnip(this, allInstances);
         String guestTurnipSub = guestTurnipCount > 0
             ? I18n.t(S.main_set_guest_turnip_count, guestTurnipCount, allInstances.size())
             : I18n.t(S.main_set_guest_turnip_empty);
-        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_guest_turnip), guestTurnipSub,
-            UiKit.chevron(this, p), v -> startActivity(TurnipActivity.intent(this, false, null))));
-        gpuCard.addView(UiKit.hairline(this, p, 18));
         String hostTurnipInfo = Distro.hostTurnipSummaryWithMeta(this);
         String hostTurnipErr = Distro.hostTurnipBlockedError(this);
-        String hostTurnipSub;
-        if (!hostTurnipErr.isEmpty()) {
-            hostTurnipSub = I18n.t(S.main_set_turnip_tripped, hostTurnipErr);
-        } else if (!hostTurnipInfo.isEmpty()) {
-            hostTurnipSub = I18n.t(S.main_set_turnip_installed, hostTurnipInfo);
-        } else {
-            hostTurnipSub = I18n.t(S.main_set_host_turnip_empty);
-        }
-        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_host_turnip),
-            hostTurnipSub, UiKit.chevron(this, p), v -> startActivity(TurnipActivity.intent(this, true, null))));
-        gpuCard.addView(UiKit.hairline(this, p, 18));
-        Switch zinkSw = new Switch(this);
-        zinkSw.setChecked(Distro.isZinkEnabled(this));
-        zinkSw.setOnCheckedChangeListener((b, on) -> {
-            Distro.setZinkEnabled(this, on);
-            Distro.syncAllInstalledAsync(this);
-        });
-        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_zink),
-            I18n.t(S.main_set_zink_sub),
-            zinkSw, v -> zinkSw.toggle()));
-        gpuCard.addView(UiKit.hairline(this, p, 18));
+        String hostTurnipSub = !hostTurnipErr.isEmpty()
+            ? I18n.t(S.main_set_turnip_tripped, hostTurnipErr)
+            : (!hostTurnipInfo.isEmpty()
+                ? I18n.t(S.main_set_turnip_installed, hostTurnipInfo)
+                : I18n.t(S.main_set_host_turnip_empty));
         String icd = Distro.getVkIcd(this);
-        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_vk_icd),
-            icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, Distro.DEFAULT_VK_ICD) : icd,
-            UiKit.chevron(this, p),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_VK_ICD))));
-        gpuCard.addView(UiKit.hairline(this, p, 18));
-        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_hud),
-            I18n.t(S.main_set_hud_sub),
-            valueChevron(Distro.isHudEnabled(this)
-                ? Distro.hudPositionLabel(Distro.getHudPosition(this))
-                : I18n.t(S.common_disabled)),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_HUD))));
-        col.addView(gpuCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* 5. Compatibility & Security */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_sec_compat)));
-        LinearLayout compatCard = UiKit.groupedCard(this, p);
-        Switch glycinSw = new Switch(this);
-        glycinSw.setChecked(Distro.isCompatGlycin(this));
-        glycinSw.setOnCheckedChangeListener((b, on) -> {
-            Distro.setCompatGlycin(this, on);
-            Distro.syncAllInstalledAsync(this);
-        });
-        compatCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_glycin),
-            I18n.t(S.main_set_glycin_sub),
-            glycinSw, v -> glycinSw.toggle()));
-        compatCard.addView(UiKit.hairline(this, p, 18));
-        Switch sbSw = new Switch(this);
-        sbSw.setChecked(Distro.isCompatSandbox(this));
-        sbSw.setOnCheckedChangeListener((b, on) -> {
-            Distro.setCompatSandbox(this, on);
-            Distro.syncAllInstalledAsync(this);
-        });
-        compatCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_sandbox),
-            I18n.t(S.main_set_sandbox_sub),
-            sbSw, v -> sbSw.toggle()));
-        col.addView(compatCard, UiKit.lpMatchWrap(this, 0, 0));
-
-        /* 6. Service & About */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_sec_service)));
-        LinearLayout svcCard = UiKit.groupedCard(this, p);
         int runCnt = LinuxService.runningCount();
         RunningTasksDialog.Snapshot snap = RunningTasksDialog.collectSnapshot(null);
         boolean canOpenTasks = runCnt > 0 || snap.totalCount() > 0;
         String connSub = DesktopLogic.formatConnectionStatusSubtitle(
             runCnt, snap.windows.size(), snap.terminalCount(), snap.backgroundApps.size());
-        View connTrail = canOpenTasks
-            ? valueChevron("PID " + Process.myPid())
-            : UiKit.text(this, "PID " + Process.myPid(), 13.5f, p.textSecondary, UiKit.SANS_MED);
-        svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_conn_status), connSub, connTrail,
-            canOpenTasks ? v -> RunningTasksDialog.show(this, null) : null));
-        svcCard.addView(UiKit.hairline(this, p, 18));
-        svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_gfx_runtime),
-            WaylandServer.gpuStatusLabel(this),
-            UiKit.text(this, "lkernel", 13.5f, p.textSecondary, UiKit.SANS_MED),
-            null));
-        svcCard.addView(UiKit.hairline(this, p, 18));
         StructUtsname uts = Os.uname();
-        svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_host_kernel),
-            uts.release + " · " + uts.machine + " · API " + Build.VERSION.SDK_INT,
-            UiKit.text(this, uts.sysname, 13.5f, p.textSecondary, UiKit.SANS_MED),
-            null));
-        svcCard.addView(UiKit.hairline(this, p, 18));
-        svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_restart_wl),
-            I18n.t(S.main_set_restart_wl_sub),
-            null, v -> {
-                if (!WaylandServer.isRunning()) {
-                    Toast.makeText(this, I18n.t(S.main_wl_not_running), Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                UiKit.styledConfirmDialog(this, p, I18n.t(S.main_restart_wl_title),
-                    I18n.t(S.main_restart_wl_msg),
-                    I18n.t(S.main_restart_btn), true, () -> {
-                        WaylandServer.restart(this);
-                        renderCurrentTab();
-                    });
-            }));
-        svcCard.addView(UiKit.hairline(this, p, 18));
-        svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_all_logs),
-            I18n.t(S.main_set_all_logs_sub),
-            UiKit.chevron(this, p), v -> {
-                Intent i = new Intent(this, LogActivity.class);
-                i.putExtra(LogActivity.EXTRA_INSTANCE_ID, "");
-                startActivity(i);
-            }));
-        svcCard.addView(UiKit.hairline(this, p, 18));
-        svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_all_files),
-            storageGranted ? I18n.t(S.main_set_all_files_on) : I18n.t(S.main_set_all_files_off),
-            valueChevron(storageGranted ? I18n.t(S.common_enabled) : I18n.t(S.common_disabled)),
-            v -> openStoragePermissionSettings()));
-        if (Build.VERSION.SDK_INT >= 33) {
-            svcCard.addView(UiKit.hairline(this, p, 18));
-            boolean notifOk = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
-            svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_notif_perm),
-                notifOk ? I18n.t(S.main_set_notif_on) : I18n.t(S.main_set_notif_off),
-                valueChevron(notifOk ? I18n.t(S.main_granted) : I18n.t(S.main_not_granted)),
-                v -> requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF)));
-        }
-        svcCard.addView(UiKit.hairline(this, p, 18));
         boolean battIgnored = Distro.isIgnoringBatteryOptimizations(this);
-        svcCard.addView(UiKit.settingsRow(this, p, I18n.t(S.rel_set_battery_title),
-            battIgnored ? I18n.t(S.rel_set_battery_on) : I18n.t(S.rel_set_battery_off),
-            valueChevron(battIgnored ? I18n.t(S.rel_battery_unrestricted) : I18n.t(S.rel_battery_optimized)),
-            v -> openBatterySettings()));
-        svcCard.addView(UiKit.hairline(this, p, 18));
-        svcCard.addView(UiKit.settingsRow(this, p,
-            I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom : S.rel_page_title),
-            I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom_sub : S.rel_page_sub),
-            valueChevron(ReliabilityUi.phantomShortStatusLabel(this)),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_RELIABILITY))));
-        col.addView(svcCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* 7. About */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_sec_about)));
-        LinearLayout aboutCard = UiKit.groupedCard(this, p);
-        aboutCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_about),
-            I18n.t(S.main_set_about_sub),
-            valueChevron("v" + appVersionName()),
-            v -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_ABOUT))));
-        col.addView(aboutCard, UiKit.lpMatchWrap(this, 0, 0));
+        FormBuilder.into(this, p, col)
+            /* 1. Appearance & Window */
+            .section(I18n.t(S.main_sec_appearance), 4, card -> card
+                .segmented(I18n.t(S.main_set_theme), themeLabels, initThemeSel, idx -> {
+                    Distro.setTheme(this, themeKeys[idx]);
+                    PortalBridge.notifyThemeChanged(this, null);
+                    recreate();
+                })
+                .nav(I18n.t(S.main_set_app_lang), I18n.t(S.main_set_app_lang_sub),
+                    Distro.appLangLabel(this), () -> openSettingsSection(SettingsSectionActivity.SECTION_APP_LANG))
+                .nav(I18n.t(S.main_set_status_bar), I18n.t(S.main_set_status_bar_sub),
+                    Distro.statusBarModeLabel(Distro.getStatusBarMode(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_STATUS_BAR))
+                .nav(I18n.t(S.main_set_cutout), cutSub,
+                    Distro.cutoutMaxDpLabel(Distro.getCutoutMaxDp(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_CUTOUT))
+                .nav(I18n.t(S.main_set_ime_mode), I18n.t(S.main_set_ime_mode_sub),
+                    Distro.imeModeLabel(Distro.getImeMode(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_IME_MODE))
+                .nav(I18n.t(S.main_set_back_mode), I18n.t(S.main_set_back_mode_sub),
+                    Distro.backModeLabel(Distro.getBackMode(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BACK_MODE))
+                .nav(I18n.t(S.main_set_input_controls), I18n.t(S.main_set_input_controls_sub),
+                    Distro.inputControlsSummary(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_INPUT_CONTROLS))
+                .nav(I18n.t(S.main_set_gamepad), I18n.t(S.main_set_gamepad_sub),
+                    Distro.gamepadSummary(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD))
+                .nav(I18n.t(S.main_set_ext_display), I18n.t(S.main_set_ext_display_sub),
+                    extDisplaySummary(),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_EXT_DISPLAY))
+                .nav(I18n.t(S.main_set_audio_output), I18n.t(S.main_set_audio_output_sub),
+                    audioSummary,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_AUDIO_OUTPUT)))
+            /* 2. Instance Defaults */
+            .section(I18n.t(S.main_sec_defaults), card -> card
+                .nav(I18n.t(S.main_set_binds), bindSub, () -> openSettingsSection(SettingsSectionActivity.SECTION_BINDS))
+                .nav(I18n.t(S.main_set_lang),
+                    lang.isEmpty() ? I18n.t(S.main_set_lang_default, DesktopLogic.DEFAULT_LANG) : lang,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_LANG))
+                .nav(I18n.t(S.main_set_network), netSub, () -> openSettingsSection(SettingsSectionActivity.SECTION_NETWORK))
+                .nav(I18n.t(S.main_set_templates),
+                    I18n.p(S.main_set_templates_sub_one, S.main_set_templates_sub_other, tplCount),
+                    () -> startActivity(new Intent(this, TemplatesActivity.class))))
+            /* 3. Mirrors, Sources & Storage */
+            .section(I18n.t(S.main_sec_repos), card -> card
+                .nav(I18n.t(S.main_set_mirrors), I18n.t(S.main_set_mirrors_sub, Distro.mirrorLabel(this)),
+                    () -> startActivity(new Intent(this, MirrorsActivity.class)))
+                .nav(I18n.t(S.main_set_sources), I18n.t(S.main_set_sources_sub, StorePrefs.sourcesSummary(this)),
+                    () -> startActivity(new Intent(this, SourcesActivity.class)))
+                .nav(I18n.t(S.main_set_storage), storageSub,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_STORAGE)))
+            /* 4. Graphics & Drivers */
+            .section(I18n.t(S.main_sec_gpu), card -> card
+                .nav(I18n.t(S.main_set_guest_turnip), guestTurnipSub,
+                    () -> startActivity(TurnipActivity.intent(this, false, null)))
+                .nav(I18n.t(S.main_set_host_turnip), hostTurnipSub,
+                    () -> startActivity(TurnipActivity.intent(this, true, null)))
+                .toggle(I18n.t(S.main_set_zink), I18n.t(S.main_set_zink_sub), Distro.isZinkEnabled(this), on -> {
+                    Distro.setZinkEnabled(this, on);
+                    Distro.syncAllInstalledAsync(this);
+                })
+                .nav(I18n.t(S.main_set_vk_icd),
+                    icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, Distro.DEFAULT_VK_ICD) : icd,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_VK_ICD))
+                .nav(I18n.t(S.main_set_hud), I18n.t(S.main_set_hud_sub),
+                    Distro.isHudEnabled(this)
+                        ? Distro.hudPositionLabel(Distro.getHudPosition(this))
+                        : I18n.t(S.common_disabled),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_HUD)))
+            /* 5. Compatibility & Security */
+            .section(I18n.t(S.main_sec_compat), card -> card
+                .toggle(I18n.t(S.main_set_glycin), I18n.t(S.main_set_glycin_sub), Distro.isCompatGlycin(this), on -> {
+                    Distro.setCompatGlycin(this, on);
+                    Distro.syncAllInstalledAsync(this);
+                })
+                .toggle(I18n.t(S.main_set_sandbox), I18n.t(S.main_set_sandbox_sub), Distro.isCompatSandbox(this), on -> {
+                    Distro.setCompatSandbox(this, on);
+                    Distro.syncAllInstalledAsync(this);
+                }))
+            /* 6. Service & Reliability */
+            .section(I18n.t(S.main_sec_service), card -> {
+                if (canOpenTasks) {
+                    card.nav(I18n.t(S.main_set_conn_status), connSub, "PID " + Process.myPid(),
+                        () -> RunningTasksDialog.show(this, null));
+                } else {
+                    card.info(I18n.t(S.main_set_conn_status), connSub,
+                        UiKit.text(this, "PID " + Process.myPid(), 13.5f, p.textSecondary, UiKit.SANS_MED));
+                }
+                card.info(I18n.t(S.main_set_gfx_runtime), WaylandServer.gpuStatusLabel(this),
+                        UiKit.text(this, "lkernel", 13.5f, p.textSecondary, UiKit.SANS_MED))
+                    .info(I18n.t(S.main_set_host_kernel),
+                        uts.release + " · " + uts.machine + " · API " + Build.VERSION.SDK_INT,
+                        UiKit.text(this, uts.sysname, 13.5f, p.textSecondary, UiKit.SANS_MED))
+                    .action(I18n.t(S.main_set_restart_wl), I18n.t(S.main_set_restart_wl_sub), false, () -> {
+                        if (!WaylandServer.isRunning()) {
+                            Toast.makeText(this, I18n.t(S.main_wl_not_running), Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        UiKit.styledConfirmDialog(this, p, I18n.t(S.main_restart_wl_title),
+                            I18n.t(S.main_restart_wl_msg),
+                            I18n.t(S.main_restart_btn), true, () -> {
+                                WaylandServer.restart(this);
+                                renderCurrentTab();
+                            });
+                    })
+                    .nav(I18n.t(S.main_set_all_logs), I18n.t(S.main_set_all_logs_sub), () -> {
+                        Intent i = new Intent(this, LogActivity.class);
+                        i.putExtra(LogActivity.EXTRA_INSTANCE_ID, "");
+                        startActivity(i);
+                    })
+                    .nav(I18n.t(S.main_set_all_files),
+                        storageGranted ? I18n.t(S.main_set_all_files_on) : I18n.t(S.main_set_all_files_off),
+                        storageGranted ? I18n.t(S.common_enabled) : I18n.t(S.common_disabled),
+                        this::openStoragePermissionSettings);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    boolean notifOk = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+                    card.nav(I18n.t(S.main_set_notif_perm),
+                        notifOk ? I18n.t(S.main_set_notif_on) : I18n.t(S.main_set_notif_off),
+                        notifOk ? I18n.t(S.main_granted) : I18n.t(S.main_not_granted),
+                        () -> requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF));
+                }
+                card.nav(I18n.t(S.rel_set_battery_title),
+                        battIgnored ? I18n.t(S.rel_set_battery_on) : I18n.t(S.rel_set_battery_off),
+                        battIgnored ? I18n.t(S.rel_battery_unrestricted) : I18n.t(S.rel_battery_optimized),
+                        this::openBatterySettings)
+                    .nav(I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom : S.rel_page_title),
+                        I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom_sub : S.rel_page_sub),
+                        ReliabilityUi.phantomShortStatusLabel(this),
+                        () -> openSettingsSection(SettingsSectionActivity.SECTION_RELIABILITY));
+            })
+            /* 7. About */
+            .section(I18n.t(S.main_sec_about), card -> card
+                .nav(I18n.t(S.main_set_about), I18n.t(S.main_set_about_sub),
+                    "v" + appVersionName(), () -> openSettingsSection(SettingsSectionActivity.SECTION_ABOUT)));
 
         return col;
-    }
-
-    private LinearLayout valueChevron(String text) {
-        LinearLayout trail = new LinearLayout(this);
-        trail.setGravity(Gravity.CENTER_VERTICAL);
-        trail.addView(UiKit.text(this, text, 14f, p.textSecondary, UiKit.SANS));
-        trail.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 4, 0, 0, 0));
-        return trail;
     }
 
     @Override
@@ -1003,23 +688,5 @@ public final class MainActivity extends Activity {
             }
             renderCurrentTab();
         }
-    }
-
-    private int dp(float v) { return UiKit.dp(this, v); }
-
-    private String appVersionName() {
-        try {
-            PackageManager pm = getPackageManager();
-            PackageInfo pi = Build.VERSION.SDK_INT >= 33
-                ? pm.getPackageInfo(getPackageName(), PackageManager.PackageInfoFlags.of(0))
-                : getPackageInfoLegacy(pm);
-            if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) return pi.versionName;
-        } catch (Throwable ignored) {}
-        return "0.4.3";
-    }
-
-    @SuppressWarnings("deprecation")
-    private PackageInfo getPackageInfoLegacy(PackageManager pm) throws PackageManager.NameNotFoundException {
-        return pm.getPackageInfo(getPackageName(), 0);
     }
 }

@@ -1,16 +1,11 @@
 package today.honkai.oronix;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.res.ColorStateList;
-import android.content.res.Configuration;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -22,177 +17,84 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /** Dedicated page for choosing built-in mirrors, defining custom mirrors, and configuring HTTP headers. */
-public final class MirrorsActivity extends Activity {
-    private UiKit.Palette p;
-    private int i18nVer;
-    private LinearLayout col;
+public final class MirrorsActivity extends OronixActivity {
+    @Override
+    protected boolean tracksWaylandForeground() {
+        return false;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        i18nVer = I18n.version();
-        p = UiKit.applyThemeAndBars(this);
+        initSubPage(I18n.t(S.mirror_title), I18n.t(S.mirror_subtitle), false);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(p.bg);
-
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
-        back.setOnClickListener(v -> finish());
-        topBar.addView(back);
-        topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         ImageView add = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, I18n.t(S.mirror_add_custom));
         add.setOnClickListener(v -> showMirrorDialog(null));
-        topBar.addView(add);
-        root.addView(topBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        col = UiKit.centeredColumn(this, false);
-        scroll.addView(col);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        setContentView(root);
-
-        UiKit.applySystemBarInsets(root, (l, t, r, b) -> {
-            topBar.setPadding(dp(10) + l, t + dp(6), dp(10) + r, dp(4));
-            scroll.setPadding(l, 0, r, b + dp(12));
-        });
+        page.rightActions.addView(add);
 
         render();
     }
 
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
-    }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) recreate();
-    }
-
     private void render() {
-        col.removeAllViews();
+        page.col.removeAllViews();
         MirrorLogic.MirrorSpec active = Distro.activeMirror(this);
         List<MirrorLogic.MirrorSpec> custom = Distro.getCustomMirrors(this);
-
-        TextView title = UiKit.text(this, I18n.t(S.mirror_title), 28f, p.textPrimary, UiKit.SANS_BOLD);
-        title.setPadding(dp(2), dp(8), 0, dp(2));
-        col.addView(title);
-
-        TextView sub = UiKit.text(this, I18n.t(S.mirror_subtitle), 13.5f, p.textSecondary, UiKit.SANS);
-        sub.setPadding(dp(2), 0, 0, dp(8));
-        col.addView(sub);
-
-        /* Built-in mirrors */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.mirror_sec_builtin)));
-        LinearLayout builtCard = UiKit.groupedCard(this, p);
-        for (int i = 0; i < MirrorLogic.BUILTIN.size(); i++) {
-            if (i > 0) builtCard.addView(UiKit.hairline(this, p, 18));
-            builtCard.addView(buildMirrorRow(MirrorLogic.BUILTIN.get(i), active.id));
-        }
-        col.addView(builtCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* Custom mirrors */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.mirror_sec_custom)));
-        LinearLayout custCard = UiKit.groupedCard(this, p);
-        if (custom.isEmpty()) {
-            custCard.addView(UiKit.settingsRow(this, p, I18n.t(S.mirror_add_custom),
-                I18n.t(S.mirror_add_custom_sub),
-                UiKit.chevron(this, p), v -> showMirrorDialog(null)));
-        } else {
-            for (int i = 0; i < custom.size(); i++) {
-                if (i > 0) custCard.addView(UiKit.hairline(this, p, 18));
-                custCard.addView(buildMirrorRow(custom.get(i), active.id));
-            }
-            custCard.addView(UiKit.hairline(this, p, 18));
-            custCard.addView(UiKit.settingsRow(this, p, I18n.t(S.mirror_add_custom), null,
-                UiKit.chevron(this, p), v -> showMirrorDialog(null)));
-        }
-        col.addView(custCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* Extra binary caches (Attic / Cachix) */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.mirror_sec_extra_caches)));
-        LinearLayout extraCard = UiKit.groupedCard(this, p);
         List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
-        if (extras.isEmpty()) {
-            extraCard.addView(UiKit.settingsRow(this, p, I18n.t(S.mirror_add_extra_cache),
-                I18n.t(S.mirror_add_extra_cache_sub),
-                UiKit.chevron(this, p), v -> showExtraCacheDialog(null)));
-        } else {
-            for (int i = 0; i < extras.size(); i++) {
-                if (i > 0) extraCard.addView(UiKit.hairline(this, p, 18));
-                extraCard.addView(buildExtraCacheRow(extras.get(i)));
-            }
-            extraCard.addView(UiKit.hairline(this, p, 18));
-            extraCard.addView(UiKit.settingsRow(this, p, I18n.t(S.mirror_add_extra_cache), null,
-                UiKit.chevron(this, p), v -> showExtraCacheDialog(null)));
-        }
-        col.addView(extraCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* Sync & HTTP headers */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.mirror_sec_sync_headers)));
-        LinearLayout optCard = UiKit.groupedCard(this, p);
-        Switch syncSw = new Switch(this);
-        syncSw.setChecked(Distro.isSyncMirrorsEnabled(this));
-        syncSw.setOnCheckedChangeListener((b, on) -> {
-            Distro.setSyncMirrorsEnabled(this, on);
-            if (on) syncAllAsync();
-        });
-        optCard.addView(UiKit.settingsRow(this, p, I18n.t(S.mirror_sync_on_start),
-            I18n.t(S.mirror_sync_on_start_sub),
-            syncSw, v -> syncSw.toggle()));
-        optCard.addView(UiKit.hairline(this, p, 18));
 
         String customUa = Distro.getCustomUserAgent(this);
         String uaSub = customUa.isEmpty()
             ? I18n.t(S.mirror_ua_default, Distro.defaultUserAgent())
             : I18n.t(S.mirror_ua_custom, customUa);
-        optCard.addView(UiKit.settingsRow(this, p, "User-Agent", uaSub,
-            UiKit.chevron(this, p), v -> showUserAgentDialog()));
-        col.addView(optCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView note = UiKit.text(this,
-            I18n.t(S.mirror_footer_note, Distro.defaultUserAgent()),
-            12f, p.textTertiary, UiKit.SANS);
-        note.setPadding(dp(4), dp(12), dp(4), dp(8));
-        col.addView(note);
+        FormBuilder.into(this, p, page.col)
+            .section(I18n.t(S.mirror_sec_builtin), card -> {
+                for (MirrorLogic.MirrorSpec m : MirrorLogic.BUILTIN) {
+                    addMirrorRow(card, m, active.id);
+                }
+            })
+            .section(I18n.t(S.mirror_sec_custom), card -> {
+                if (custom.isEmpty()) {
+                    card.nav(I18n.t(S.mirror_add_custom), I18n.t(S.mirror_add_custom_sub), () -> showMirrorDialog(null));
+                } else {
+                    for (MirrorLogic.MirrorSpec m : custom) {
+                        addMirrorRow(card, m, active.id);
+                    }
+                    card.nav(I18n.t(S.mirror_add_custom), null, () -> showMirrorDialog(null));
+                }
+            })
+            .section(I18n.t(S.mirror_sec_extra_caches), card -> {
+                if (extras.isEmpty()) {
+                    card.nav(I18n.t(S.mirror_add_extra_cache), I18n.t(S.mirror_add_extra_cache_sub),
+                        () -> showExtraCacheDialog(null));
+                } else {
+                    for (MirrorLogic.ExtraCacheSpec c : extras) {
+                        addExtraCacheRow(card, c);
+                    }
+                    card.nav(I18n.t(S.mirror_add_extra_cache), null, () -> showExtraCacheDialog(null));
+                }
+            })
+            .section(I18n.t(S.mirror_sec_sync_headers), card -> card
+                .toggle(I18n.t(S.mirror_sync_on_start), I18n.t(S.mirror_sync_on_start_sub),
+                    Distro.isSyncMirrorsEnabled(this), on -> {
+                        Distro.setSyncMirrorsEnabled(this, on);
+                        if (on) syncAllAsync();
+                    })
+                .nav("User-Agent", uaSub, this::showUserAgentDialog))
+            .footer(I18n.t(S.mirror_footer_note, Distro.defaultUserAgent()));
     }
 
-    private View buildMirrorRow(MirrorLogic.MirrorSpec m, String activeId) {
+    private void addMirrorRow(FormBuilder.CardBuilder card, MirrorLogic.MirrorSpec m, String activeId) {
         boolean sel = m.id.equals(activeId);
-        LinearLayout trailing = new LinearLayout(this);
-        trailing.setOrientation(LinearLayout.HORIZONTAL);
-        trailing.setGravity(Gravity.CENTER_VERTICAL);
-        if (sel) {
-            ImageView chk = new ImageView(this);
-            chk.setImageResource(R.drawable.ic_check);
-            chk.setImageTintList(ColorStateList.valueOf(p.accent));
-            trailing.addView(chk, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        }
-        if (!m.builtin) {
-            ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
-            dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-            dots.setPadding(dp(7), dp(7), dp(7), dp(7));
-            dots.setOnClickListener(v -> showCustomMenu(v, m));
-            trailing.addView(dots, UiKit.lpWrap(this, 4, 0, 0, 0));
-        }
-        LinearLayout row = UiKit.settingsRow(this, p, MirrorLogic.displayName(m), MirrorLogic.subtitle(m), trailing, v -> selectMirror(m));
-        if (sel) row.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 0));
-        return row;
+        View dots = m.builtin ? null : makeDotsButton(v -> showCustomMenu(v, m));
+        card.option(MirrorLogic.displayName(m), MirrorLogic.subtitle(m), sel, dots, () -> selectMirror(m));
+    }
+
+    private ImageView makeDotsButton(View.OnClickListener onClick) {
+        ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
+        dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        dots.setPadding(dp(7), dp(7), dp(7), dp(7));
+        dots.setOnClickListener(onClick);
+        return dots;
     }
 
     private void selectMirror(MirrorLogic.MirrorSpec m) {
@@ -239,34 +141,40 @@ public final class MirrorsActivity extends Activity {
     private void showMirrorDialog(MirrorLogic.MirrorSpec editing) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
-        EditText nameEt = addField(box, I18n.t(S.mirror_field_name), I18n.t(S.mirror_field_name_hint), editing != null ? editing.name : "", false);
-        EditText baseEt = addField(box, I18n.t(S.mirror_field_base), "https://mirrors.example.com", editing != null ? editing.baseUrl : "", true);
-        EditText nixEt = addField(box, I18n.t(S.mirror_field_nix), "https://.../nix-channels/store", editing != null ? editing.nix : "", true);
+        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.mirror_field_name),
+            I18n.t(S.mirror_field_name_hint), editing != null ? editing.name : "", false);
+        box.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 0));
 
-        ScrollView sv = new ScrollView(this);
+        UiKit.InputField baseField = UiKit.inputField(this, p, I18n.t(S.mirror_field_base),
+            "https://mirrors.example.com", editing != null ? editing.baseUrl : "", false);
+        baseField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(baseField.root, UiKit.lpMatchWrap(this, 10, 0));
+
+        UiKit.InputField nixField = UiKit.inputField(this, p, I18n.t(S.mirror_field_nix),
+            "https://.../nix-channels/store", editing != null ? editing.nix : "", false);
+        nixField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(nixField.root, UiKit.lpMatchWrap(this, 10, 0));
+
+        ScrollView sv = UiKit.cappedScrollView(this, 0.65f);
         sv.addView(box);
-        AlertDialog dlg = new AlertDialog.Builder(this)
-            .setTitle(I18n.t(editing != null ? S.mirror_edit_title : S.mirror_add_custom))
-            .setView(sv)
-            .setPositiveButton(I18n.t(S.common_save), null)
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .create();
-        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String name = nameEt.getText().toString().trim();
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p,
+            I18n.t(editing != null ? S.mirror_edit_title : S.mirror_add_custom), sv);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {
+            String name = nameField.getTrimmed();
             if (name.isEmpty()) {
-                Toast.makeText(this, I18n.t(S.mirror_err_name_empty), Toast.LENGTH_SHORT).show();
+                nameField.setError(I18n.t(S.mirror_err_name_empty));
                 return;
             }
-            String[] raws = { baseEt.getText().toString(), nixEt.getText().toString() };
-            String[] norms = new String[raws.length];
-            for (int i = 0; i < raws.length; i++) {
-                String t = raws[i].trim();
+            UiKit.InputField[] urlFields = { baseField, nixField };
+            String[] norms = new String[urlFields.length];
+            for (int i = 0; i < urlFields.length; i++) {
+                String t = urlFields[i].getTrimmed();
                 if (t.isEmpty()) { norms[i] = ""; continue; }
                 norms[i] = MirrorLogic.normalizeUrl(t);
                 if (norms[i].isEmpty()) {
-                    Toast.makeText(this, I18n.t(S.mirror_err_url_invalid, t), Toast.LENGTH_LONG).show();
+                    urlFields[i].setError(I18n.t(S.mirror_err_url_invalid, t));
                     return;
                 }
             }
@@ -275,7 +183,7 @@ public final class MirrorsActivity extends Activity {
             String alpine = editing != null ? editing.alpine : "";
             MirrorLogic.MirrorSpec spec = new MirrorLogic.MirrorSpec(id, name, norms[0], alpine, norms[1], false);
             if (!spec.hasAnyUrl()) {
-                Toast.makeText(this, I18n.t(S.mirror_err_need_url), Toast.LENGTH_SHORT).show();
+                baseField.setError(I18n.t(S.mirror_err_need_url));
                 return;
             }
             if (editing != null) {
@@ -290,13 +198,13 @@ public final class MirrorsActivity extends Activity {
                 Distro.setMirror(this, spec.id);
                 if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
             }
-            dlg.dismiss();
+            sd.dismiss();
             render();
-        }));
-        dlg.show();
+        });
+        sd.show();
     }
 
-    private View buildExtraCacheRow(MirrorLogic.ExtraCacheSpec c) {
+    private void addExtraCacheRow(FormBuilder.CardBuilder card, MirrorLogic.ExtraCacheSpec c) {
         LinearLayout trailing = new LinearLayout(this);
         trailing.setOrientation(LinearLayout.HORIZONTAL);
         trailing.setGravity(Gravity.CENTER_VERTICAL);
@@ -316,18 +224,14 @@ public final class MirrorsActivity extends Activity {
         });
         trailing.addView(sw);
         if (!c.builtin) {
-            ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
-            dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-            dots.setPadding(dp(7), dp(7), dp(7), dp(7));
-            dots.setOnClickListener(v -> showExtraCacheMenu(v, c));
-            trailing.addView(dots, UiKit.lpWrap(this, 4, 0, 0, 0));
+            trailing.addView(makeDotsButton(v -> showExtraCacheMenu(v, c)), UiKit.lpWrap(this, 4, 0, 0, 0));
         }
 
         String keyShort = c.publicKey.length() > 30 ? (c.publicKey.substring(0, 30) + "…") : c.publicKey;
         String sub = (c.builtin ? I18n.t(S.mirror_builtin_prefix) : "") + c.effectiveUrl()
             + (keyShort.isEmpty() ? "" : ("\n" + keyShort));
-        return UiKit.settingsRow(this, p, c.displayName(), sub, trailing,
-            c.builtin ? (v -> sw.toggle()) : (v -> showExtraCacheDialog(c)));
+        card.row(c.displayName(), sub, trailing,
+            c.builtin ? sw::toggle : () -> showExtraCacheDialog(c));
     }
 
     private void showExtraCacheMenu(View anchor, MirrorLogic.ExtraCacheSpec c) {
@@ -342,7 +246,7 @@ public final class MirrorsActivity extends Activity {
                 List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(this);
                 list.removeIf(x -> x.id.equals(c.id));
                 Distro.saveExtraCaches(this, list);
-                Distro.clearSourceCacheRefs(this, c.id);
+                StorePrefs.clearSourceCacheRefs(this, c.id);
                 syncCachesWithNotice(this, I18n.t(S.mirror_extra_deleted));
                 render();
             }
@@ -359,58 +263,64 @@ public final class MirrorsActivity extends Activity {
                                      String extraNote, Consumer<MirrorLogic.ExtraCacheSpec> onSaved) {
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(UiKit.dp(act, 20), UiKit.dp(act, 12), UiKit.dp(act, 20), UiKit.dp(act, 4));
         if (extraNote != null && !extraNote.isEmpty()) {
-            TextView nv = UiKit.text(act, extraNote, 12f, p.textSecondary, UiKit.SANS);
-            nv.setPadding(0, 0, 0, UiKit.dp(act, 4));
+            TextView nv = UiKit.text(act, extraNote, 12.5f, p.textSecondary, UiKit.SANS);
+            nv.setPadding(UiKit.dp(act, 2), 0, UiKit.dp(act, 2), UiKit.dp(act, 10));
             box.addView(nv);
         }
 
-        EditText nameEt = addField(act, p, box, I18n.t(S.mirror_extra_field_name), I18n.t(S.mirror_extra_field_name_hint),
-            editing != null ? editing.name : "", false);
-        EditText urlEt = addField(act, p, box, I18n.t(S.mirror_extra_field_url), "https://xxx.cachix.org",
-            editing != null ? editing.url : "", true);
-        EditText keyEt = addField(act, p, box, I18n.t(S.mirror_extra_field_key), "name-1:base64...",
-            editing != null ? editing.publicKey : "", false);
-        EditText prioEt = addField(act, p, box, I18n.t(S.mirror_extra_field_prio), I18n.t(S.mirror_extra_field_prio_hint),
-            editing != null && editing.priority > 0 ? String.valueOf(editing.priority) : "", false);
-        prioEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        UiKit.InputField nameField = UiKit.inputField(act, p, I18n.t(S.mirror_extra_field_name),
+            I18n.t(S.mirror_extra_field_name_hint), editing != null ? editing.name : "", false);
+        box.addView(nameField.root, UiKit.lpMatchWrap(act, 0, 0));
 
-        ScrollView sv = new ScrollView(act);
+        UiKit.InputField urlField = UiKit.inputField(act, p, I18n.t(S.mirror_extra_field_url),
+            "https://xxx.cachix.org", editing != null ? editing.url : "", false);
+        urlField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(urlField.root, UiKit.lpMatchWrap(act, 10, 0));
+
+        UiKit.InputField keyField = UiKit.inputField(act, p, I18n.t(S.mirror_extra_field_key),
+            "name-1:base64...", editing != null ? editing.publicKey : "", false);
+        keyField.setMonospace();
+        box.addView(keyField.root, UiKit.lpMatchWrap(act, 10, 0));
+
+        UiKit.InputField prioField = UiKit.inputField(act, p, I18n.t(S.mirror_extra_field_prio),
+            I18n.t(S.mirror_extra_field_prio_hint),
+            editing != null && editing.priority > 0 ? String.valueOf(editing.priority) : "", false);
+        prioField.edit.setInputType(InputType.TYPE_CLASS_NUMBER);
+        box.addView(prioField.root, UiKit.lpMatchWrap(act, 10, 0));
+
+        ScrollView sv = UiKit.cappedScrollView(act, 0.65f);
         sv.addView(box);
-        AlertDialog dlg = new AlertDialog.Builder(act)
-            .setTitle(I18n.t(editing != null ? S.mirror_extra_edit_title : S.mirror_add_extra_cache))
-            .setView(sv)
-            .setPositiveButton(I18n.t(S.common_save), null)
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .create();
-        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String url = MirrorLogic.normalizeUrl(urlEt.getText().toString());
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p,
+            I18n.t(editing != null ? S.mirror_extra_edit_title : S.mirror_add_extra_cache), sv);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {
+            String url = MirrorLogic.normalizeUrl(urlField.getText());
             if (url.isEmpty()) {
-                Toast.makeText(act, I18n.t(S.mirror_extra_err_url), Toast.LENGTH_LONG).show();
+                urlField.setError(I18n.t(S.mirror_extra_err_url));
                 return;
             }
-            String key = keyEt.getText().toString().trim();
+            String key = keyField.getTrimmed();
             if (!MirrorLogic.isValidPublicKey(key)) {
-                Toast.makeText(act, I18n.t(S.mirror_extra_err_key), Toast.LENGTH_LONG).show();
+                keyField.setError(I18n.t(S.mirror_extra_err_key));
                 return;
             }
             int prio = 0;
-            String pRaw = prioEt.getText().toString().trim();
+            String pRaw = prioField.getTrimmed();
             if (!pRaw.isEmpty()) {
                 try { prio = Integer.parseInt(pRaw); } catch (NumberFormatException ignored) {}
                 if (prio < 1 || prio > 1000) {
-                    Toast.makeText(act, I18n.t(S.mirror_extra_err_prio), Toast.LENGTH_SHORT).show();
+                    prioField.setError(I18n.t(S.mirror_extra_err_prio));
                     return;
                 }
             }
             List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(act);
             String excludeId = editing != null ? editing.id : null;
             if (MirrorLogic.findExtraCacheByUrl(list, url, excludeId) != null) {
-                Toast.makeText(act, I18n.t(S.mirror_extra_err_dup), Toast.LENGTH_LONG).show();
+                urlField.setError(I18n.t(S.mirror_extra_err_dup));
                 return;
             }
-            String name = nameEt.getText().toString().trim();
+            String name = nameField.getTrimmed();
             String id = editing != null ? editing.id : ("cache-" + System.currentTimeMillis());
             boolean enabled = editing == null || editing.enabled;
             MirrorLogic.ExtraCacheSpec spec = new MirrorLogic.ExtraCacheSpec(id, name, url, key, prio, enabled);
@@ -423,58 +333,40 @@ public final class MirrorsActivity extends Activity {
             }
             Distro.saveExtraCaches(act, list);
             syncCachesWithNotice(act, I18n.t(S.mirror_saved_label));
-            dlg.dismiss();
+            sd.dismiss();
             if (onSaved != null) onSaved.accept(spec);
-        }));
-        dlg.show();
+        });
+        sd.show();
     }
 
     private void showUserAgentDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
-        EditText et = new EditText(this);
-        et.setMinLines(2);
-        et.setMaxLines(4);
-        et.setHint(I18n.t(S.mirror_ua_hint, Distro.defaultUserAgent()));
-        et.setText(Distro.getCustomUserAgent(this));
-        et.setTextSize(13f);
-        box.addView(et);
-        TextView def = UiKit.text(this, I18n.t(S.mirror_ua_current_default, Distro.defaultUserAgent()), 11.5f, p.textTertiary, UiKit.SANS);
-        def.setPadding(0, dp(8), 0, 0);
+
+        UiKit.InputField uaField = UiKit.inputField(this, p, null,
+            I18n.t(S.mirror_ua_hint, Distro.defaultUserAgent()), Distro.getCustomUserAgent(this), true);
+        uaField.edit.setMinLines(2);
+        uaField.edit.setMaxLines(4);
+        box.addView(uaField.root, UiKit.lpMatchWrap(this, 0, 0));
+
+        TextView def = UiKit.text(this, I18n.t(S.mirror_ua_current_default, Distro.defaultUserAgent()),
+            11.5f, p.textTertiary, UiKit.SANS);
+        def.setPadding(dp(2), dp(8), dp(2), 0);
         box.addView(def);
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.mirror_ua_dialog_title))
-            .setView(box)
-            .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
-                Distro.setCustomUserAgent(this, et.getText().toString());
-                render();
-            })
-            .setNeutralButton(I18n.t(S.common_reset_default), (d, w) -> {
-                Distro.setCustomUserAgent(this, "");
-                render();
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
-    }
 
-    private EditText addField(LinearLayout box, String label, String hint, String value, boolean isUrl) {
-        return addField(this, p, box, label, hint, value, isUrl);
-    }
-
-    static EditText addField(Context ctx, UiKit.Palette p, LinearLayout box,
-                             String label, String hint, String value, boolean isUrl) {
-        TextView tv = UiKit.text(ctx, label, 12f, p.textSecondary, UiKit.SANS_MED);
-        tv.setPadding(0, UiKit.dp(ctx, 10), 0, UiKit.dp(ctx, 2));
-        box.addView(tv);
-        EditText et = new EditText(ctx);
-        et.setSingleLine(true);
-        et.setHint(hint);
-        et.setText(value);
-        et.setTextSize(13.5f);
-        if (isUrl) et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        box.addView(et);
-        return et;
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.mirror_ua_dialog_title), box);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addSecondaryAction(p, I18n.t(S.common_reset_default), () -> {
+            Distro.setCustomUserAgent(this, "");
+            sd.dismiss();
+            render();
+        });
+        sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {
+            Distro.setCustomUserAgent(this, uaField.getText());
+            sd.dismiss();
+            render();
+        });
+        sd.show();
     }
 
     private static String uniqueCustomId(List<MirrorLogic.MirrorSpec> list, String name) {
@@ -502,9 +394,7 @@ public final class MirrorsActivity extends Activity {
             }
             return;
         }
-        Thread t = new Thread(() -> Distro.syncAllInstalled(app), "SyncMirrors");
-        t.setDaemon(true);
-        t.start();
+        AsyncActionRunner.runBackground(() -> Distro.syncAllInstalled(app));
         int manual = Distro.countManualMirrorInstances(app);
         if (manual > 0) {
             Toast.makeText(ctx, I18n.p(S.mirror_sync_manual_one, S.mirror_sync_manual_other, manual, prefix, manual), Toast.LENGTH_LONG).show();
@@ -515,10 +405,6 @@ public final class MirrorsActivity extends Activity {
 
     private void syncAllAsync() {
         Context app = getApplicationContext();
-        Thread t = new Thread(() -> Distro.syncAllInstalled(app), "SyncMirrors");
-        t.setDaemon(true);
-        t.start();
+        AsyncActionRunner.runBackground(() -> Distro.syncAllInstalled(app));
     }
-
-    private int dp(float v) { return UiKit.dp(this, v); }
 }

@@ -1,20 +1,13 @@
 package today.honkai.oronix;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.ColorStateList;
-import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
@@ -22,7 +15,7 @@ import java.util.Collections;
 import java.util.List;
 
 /** Dedicated sub-page wizard for creating a new Nix instance. */
-public final class CreateInstanceActivity extends Activity {
+public final class CreateInstanceActivity extends OronixActivity {
     static final String EXTRA_PRESET_ID = "preset_id";
     static final String EXTRA_TEMPLATE_ID = "template_id";
 
@@ -44,9 +37,6 @@ public final class CreateInstanceActivity extends Activity {
         return i;
     }
 
-    private UiKit.Palette p;
-    private int i18nVer;
-    private UiKit.SubPage page;
     private LinearLayout turnipGuideHost;
     private UiKit.InputField nameField;
     private LinearLayout userModeCard;
@@ -69,14 +59,15 @@ public final class CreateInstanceActivity extends Activity {
     private String recommendedTurnip = "";
     private boolean gpuProbeStarted;
     private boolean creating;
-    private UiKit.ProgressDialog activeProgress;
+
+    @Override
+    protected boolean canAutoRecreate() {
+        return !creating && !hasActiveProgress();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        p = UiKit.applyThemeAndBars(this);
-        i18nVer = I18n.version();
-
         if (!Distro.isSupportedAbi()) {
             Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, Distro.deviceAbi()), Toast.LENGTH_LONG).show();
             finish();
@@ -106,45 +97,37 @@ public final class CreateInstanceActivity extends Activity {
             }
         }
 
-        page = UiKit.subPageScaffold(this, p, I18n.t(S.create_title), I18n.t(S.create_subtitle), false);
+        initSubPage(I18n.t(S.create_title), I18n.t(S.create_subtitle), false);
 
         /* Conditional Turnip guide host (refreshed in onResume without disturbing form state) */
         turnipGuideHost = new LinearLayout(this);
         turnipGuideHost.setOrientation(LinearLayout.VERTICAL);
-        page.col.addView(turnipGuideHost, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* Basic Info Card */
-        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.create_sec_basic)));
-        LinearLayout infoCard = new LinearLayout(this);
-        infoCard.setOrientation(LinearLayout.VERTICAL);
-        infoCard.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        infoCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        final String startName = initName;
+        FormBuilder.into(this, p, page.col)
+            .addView(turnipGuideHost, 0)
+            .header(I18n.t(S.create_sec_basic))
+            .surfaceCard(0, infoCard -> {
+                nameField = UiKit.inputField(this, p, I18n.t(S.create_name_label), I18n.t(S.create_name_hint), startName, false);
+                nameField.onTextChanged(s -> {
+                    if (programmaticNameSync) return;
+                    String cur = s.trim();
+                    if (cur.isEmpty()) {
+                        userEditedName = false;
+                        lastSuggestedName = "";
+                    } else {
+                        userEditedName = true;
+                    }
+                });
+                infoCard.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 0));
 
-        nameField = UiKit.inputField(this, p, I18n.t(S.create_name_label), I18n.t(S.create_name_hint), initName, false);
-        nameField.edit.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                if (programmaticNameSync) return;
-                String cur = s != null ? s.toString().trim() : "";
-                if (cur.isEmpty()) {
-                    userEditedName = false;
-                    lastSuggestedName = "";
-                } else {
-                    userEditedName = true;
-                }
-            }
-        });
-        infoCard.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 0));
-
-        TextView nameHint = UiKit.text(this, I18n.t(S.create_name_note),
-            12f, p.textTertiary, UiKit.SANS);
-        nameHint.setPadding(dp(2), dp(8), dp(2), 0);
-        infoCard.addView(nameHint);
-        page.col.addView(infoCard, UiKit.lpMatchWrap(this, 0, 0));
+                TextView nameHint = UiKit.text(this, I18n.t(S.create_name_note), 12f, p.textTertiary, UiKit.SANS);
+                nameHint.setPadding(dp(2), dp(8), dp(2), 0);
+                infoCard.addView(nameHint);
+            })
+            .header(I18n.t(S.create_sec_user));
 
         /* User Mode Card */
-        page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.create_sec_user)));
         userModeCard = UiKit.groupedCard(this, p);
         usernameBox = new LinearLayout(this);
         usernameBox.setOrientation(LinearLayout.VERTICAL);
@@ -154,17 +137,12 @@ public final class CreateInstanceActivity extends Activity {
         usernamePad.setPadding(dp(16), dp(14), dp(16), dp(16));
         usernameField = UiKit.inputField(this, p, I18n.t(S.create_username_label), DesktopLogic.DEFAULT_USERNAME, initUsername, false);
         usernameField.setMonospace();
-        usernameField.edit.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                if (!programmaticUserSync) userEditedUserMode = true;
-                validateUsernameInline(false);
-            }
+        usernameField.onTextChanged(s -> {
+            if (!programmaticUserSync) userEditedUserMode = true;
+            validateUsernameInline(false);
         });
         usernamePad.addView(usernameField.root, UiKit.lpMatchWrap(this, 0, 0));
-        TextView userHint = UiKit.text(this, I18n.t(S.create_username_note),
-            11.5f, p.textTertiary, UiKit.SANS);
+        TextView userHint = UiKit.text(this, I18n.t(S.create_username_note), 11.5f, p.textTertiary, UiKit.SANS);
         userHint.setPadding(dp(2), dp(6), dp(2), 0);
         usernamePad.addView(userHint);
         usernameBox.addView(usernamePad, UiKit.lpMatchWrap(this, 0, 0));
@@ -182,14 +160,9 @@ public final class CreateInstanceActivity extends Activity {
                 applyTemplateUserSuggestion(initialSpec, false);
             }
         }
-        extraSectionsHost.addView(UiKit.sectionHeader(this, p, I18n.t(S.create_sec_ssh)));
-        LinearLayout sshCard = UiKit.groupedCard(this, p);
-        Switch sharedSshSw = new Switch(this);
-        sharedSshSw.setChecked(sharedSsh);
-        sharedSshSw.setOnCheckedChangeListener((b, on) -> sharedSsh = on);
-        sshCard.addView(UiKit.settingsRow(this, p, I18n.t(S.ssh_shared_title),
-            I18n.t(S.ssh_shared_sub), sharedSshSw, v -> sharedSshSw.toggle()));
-        extraSectionsHost.addView(sshCard, UiKit.lpMatchWrap(this, 0, 0));
+        FormBuilder.into(this, p, extraSectionsHost)
+            .section(I18n.t(S.create_sec_ssh), card -> card
+                .toggle(I18n.t(S.ssh_shared_title), I18n.t(S.ssh_shared_sub), sharedSsh, on -> sharedSsh = on));
         page.col.addView(extraSectionsHost, UiKit.lpMatchWrap(this, 0, 0));
 
         /* Sticky bottom CTA bar */
@@ -197,8 +170,7 @@ public final class CreateInstanceActivity extends Activity {
             p.accent, p.dark ? 0xFF0E1013 : Color.WHITE, p.accentPressed);
         createBtn.setMinimumHeight(dp(46));
         createBtn.setOnClickListener(v -> submitCreate());
-        page.bottomBar.addView(createBtn, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.bottomBar.addView(createBtn, UiKit.lpMatchWrap(this, 0, 0));
         page.setBottomBarVisible(true);
 
         syncRecommendedTurnip(true);
@@ -220,39 +192,10 @@ public final class CreateInstanceActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
-        WaylandServer.setForeground(this, true);
+    protected void onOronixResume() {
         syncRecommendedTurnip(false);
         refreshTurnipGuide();
         refreshTemplatesSection();
-    }
-
-    @Override
-    protected void onPause() {
-        WaylandServer.setForeground(this, false);
-        super.onPause();
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (activeProgress != null && activeProgress.isShowing()) activeProgress.dismiss();
-        activeProgress = null;
-        super.onDestroy();
-    }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
-        page.refreshHorizontalPadding();
     }
 
     private void renderUserModeOptions() {
@@ -260,24 +203,22 @@ public final class CreateInstanceActivity extends Activity {
         if (usernameBox.getParent() == userModeCard) userModeCard.removeView(usernameBox);
         userModeCard.removeAllViews();
 
-        userModeCard.addView(UiKit.optionRow(this, p, I18n.t(S.create_user_normal),
-            I18n.t(S.create_user_normal_sub), !useRoot, () -> {
+        new FormBuilder.CardBuilder(this, p, userModeCard)
+            .option(I18n.t(S.create_user_normal), I18n.t(S.create_user_normal_sub), !useRoot, () -> {
                 userEditedUserMode = true;
                 if (useRoot) {
                     useRoot = false;
                     renderUserModeOptions();
                 }
-            }));
-        userModeCard.addView(UiKit.hairline(this, p, 18));
-        userModeCard.addView(UiKit.optionRow(this, p, "root (fake-root)",
-            I18n.t(S.create_user_root_sub), useRoot, () -> {
+            })
+            .option("root (fake-root)", I18n.t(S.create_user_root_sub), useRoot, () -> {
                 userEditedUserMode = true;
                 if (!useRoot) {
                     useRoot = true;
                     usernameField.setError(null);
                     renderUserModeOptions();
                 }
-            }));
+            });
 
         usernameBox.setVisibility(useRoot ? View.GONE : View.VISIBLE);
         userModeCard.addView(usernameBox, UiKit.lpMatchWrap(this, 0, 0));
@@ -317,52 +258,25 @@ public final class CreateInstanceActivity extends Activity {
             return;
         }
         gpuProbeStarted = true;
-        android.content.Context app = getApplicationContext();
-        Thread t = new Thread(() -> {
+        Context app = getApplicationContext();
+        AsyncActionRunner.runAsync(this, () -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
-            String rec = GpuDeviceProbe.recommendForCurrentDevice(app, gpu);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (!rec.equals(recommendedTurnip)) {
-                    recommendedTurnip = rec;
-                    refreshTurnipGuide();
-                }
-            });
-        }, "CreateInstGpuProbe");
-        t.setDaemon(true);
-        t.start();
+            return GpuDeviceProbe.recommendForCurrentDevice(app, gpu);
+        }, rec -> {
+            if (!rec.equals(recommendedTurnip)) {
+                recommendedTurnip = rec;
+                refreshTurnipGuide();
+            }
+        }, null);
     }
 
     private void refreshTurnipGuide() {
         turnipGuideHost.removeAllViews();
-        boolean hasHost = Distro.hostTurnipFile(this).isFile();
-        if (!isArm64() || recommendedTurnip.isEmpty() || hasHost) {
+        if (!isArm64() || recommendedTurnip.isEmpty() || Distro.hostTurnipFile(this).isFile()) {
             return;
         }
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundRect(this, p.surface, 20f));
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(UiKit.text(this, I18n.t(S.main_turnip_guide_title), 15f, p.textPrimary, UiKit.SANS_BOLD),
-            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(UiKit.pill(this, I18n.t(S.main_recommended_badge, recommendedTurnip), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
-        card.addView(head);
-
-        TextView sub = UiKit.text(this, I18n.t(S.main_turnip_guide_host_msg), 12.5f, p.textSecondary, UiKit.SANS);
-        sub.setPadding(0, dp(6), 0, dp(12));
-        card.addView(sub);
-
-        LinearLayout go = UiKit.tonalButton(this, I18n.t(S.main_turnip_guide_host_btn), R.drawable.ic_download,
-            p.accentSoft, p.accentText, p.accentPressed);
-        go.setOnClickListener(v -> startActivity(TurnipActivity.intent(this, true, null)));
-        card.addView(go, UiKit.lpWrap(this, 0, 0, 0, 0));
-
-        turnipGuideHost.addView(card, UiKit.lpMatchWrap(this, 6, 0));
+        turnipGuideHost.addView(GuideBanners.turnipGuideCard(this, p, recommendedTurnip, false, null),
+            UiKit.lpMatchWrap(this, 6, 0));
     }
 
     private void buildTemplateSection() {
@@ -400,11 +314,9 @@ public final class CreateInstanceActivity extends Activity {
         if (!found) selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
 
         templateCard.removeAllViews();
-        for (int i = 0; i < templates.size(); i++) {
-            if (i > 0) templateCard.addView(UiKit.hairline(this, p, 18));
-            TemplateLogic.TemplateSpec spec = templates.get(i);
-            boolean sel = spec.id.equals(selectedTemplateId);
-            templateCard.addView(buildTemplateOptionRow(spec, sel));
+        FormBuilder.CardBuilder card = new FormBuilder.CardBuilder(this, p, templateCard);
+        for (TemplateLogic.TemplateSpec spec : templates) {
+            card.custom(buildTemplateOptionRow(spec, spec.id.equals(selectedTemplateId)));
         }
     }
 
@@ -472,13 +384,7 @@ public final class CreateInstanceActivity extends Activity {
         tlp.setMarginEnd(dp(12));
         row.addView(texts, tlp);
 
-        if (selected) {
-            ImageView chk = new ImageView(this);
-            chk.setImageResource(R.drawable.ic_check);
-            chk.setImageTintList(ColorStateList.valueOf(p.accent));
-            chk.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
-            row.addView(chk);
-        }
+        if (selected) row.addView(UiKit.checkmark(this, p));
         return row;
     }
 
@@ -565,50 +471,31 @@ public final class CreateInstanceActivity extends Activity {
         createBtn.setEnabled(false);
         createBtn.setAlpha(0.6f);
 
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, I18n.t(S.create_progress_title), I18n.t(S.common_preparing), null);
-        activeProgress = pd;
-
-        Thread t = new Thread(() -> {
-            try {
-                Instance created = Distro.createInstance(getApplicationContext(), name, user, mountSharedSsh,
-                    (text, pct) -> runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed() && pd.isShowing()) pd.update(text, pct);
-                    }));
-                /* Phase 2 hook: apply selected template onto `created` here. */
-                runOnUiThread(() -> {
-                    creating = false;
-                    if (activeProgress == pd) activeProgress = null;
-                    pd.dismiss();
-                    if (isFinishing() || isDestroyed()) return;
-                    Runnable openDetail = () -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        Intent detail = new Intent(this, InstanceDetailActivity.class);
-                        detail.putExtra(InstanceDetailActivity.EXTRA_INSTANCE_ID, created.id);
-                        startActivity(detail);
-                        finish();
-                    };
-                    if (chosenTemplate != null && chosenTemplate.hasAnythingToApply()) {
-                        TemplateApplyHelper.apply(this, p, created, chosenTemplate, true, openDetail);
-                    } else {
-                        openDetail.run();
-                    }
-                });
-            } catch (Throwable e) {
-                runOnUiThread(() -> {
-                    creating = false;
-                    createBtn.setEnabled(true);
-                    createBtn.setAlpha(1f);
-                    if (activeProgress == pd) activeProgress = null;
-                    pd.dismiss();
-                    if (!isFinishing() && !isDestroyed()) {
-                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.create_failed_title), e, null);
-                    }
-                });
-            }
-        }, "OronixCreateInstance");
-        t.setDaemon(true);
-        t.start();
+        Context app = getApplicationContext();
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.create_progress_title),
+            I18n.t(S.common_preparing), false, I18n.t(S.create_failed_title),
+            (cancel, progress) -> Distro.createInstance(app, name, user, mountSharedSsh, progress),
+            created -> {
+                creating = false;
+                Runnable openDetail = () -> {
+                    if (!isAlive()) return;
+                    Intent detail = new Intent(this, InstanceDetailActivity.class);
+                    detail.putExtra(InstanceDetailActivity.EXTRA_INSTANCE_ID, created.id);
+                    startActivity(detail);
+                    finish();
+                };
+                if (chosenTemplate != null && chosenTemplate.hasAnythingToApply()) {
+                    TemplateApplyHelper.apply(this, p, created, chosenTemplate, true, openDetail);
+                } else {
+                    openDetail.run();
+                }
+            },
+            null,
+            e -> {
+                creating = false;
+                createBtn.setEnabled(true);
+                createBtn.setAlpha(1f);
+                AsyncActionRunner.showError(this, p, I18n.t(S.create_failed_title), e);
+            });
     }
-
-    private int dp(float v) { return UiKit.dp(this, v); }
 }

@@ -1,18 +1,13 @@
 package today.honkai.oronix;
 
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -21,80 +16,53 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Dedicated page for managing Nix store package sources and linking global extra binary caches. */
-public final class SourcesActivity extends Activity {
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private final AtomicInteger loadGen = new AtomicInteger();
+public final class SourcesActivity extends OronixActivity {
+    private static final String CACHE_NEW_KEY = "__new__";
 
-    private UiKit.Palette p;
-    private int i18nVer;
-    private LinearLayout col;
+    private static final class LoadResult {
+        final Map<String, NixStoreLogic.SourceState> states;
+        final Map<String, Integer> counts;
+        LoadResult(Map<String, NixStoreLogic.SourceState> states, Map<String, Integer> counts) {
+            this.states = states;
+            this.counts = counts;
+        }
+    }
+
+    private final AtomicInteger loadGen = new AtomicInteger();
     private Map<String, NixStoreLogic.SourceState> states = new HashMap<>();
     private Map<String, Integer> counts = new HashMap<>();
 
     @Override
+    protected boolean tracksWaylandForeground() {
+        return false;
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        i18nVer = I18n.version();
-        p = UiKit.applyThemeAndBars(this);
+        initSubPage(I18n.t(S.source_title), I18n.t(S.source_subtitle), false);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(p.bg);
-
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
-        back.setOnClickListener(v -> finish());
-        topBar.addView(back);
-        topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         ImageView add = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, I18n.t(S.source_add_custom_cd));
         add.setOnClickListener(v -> showSourceDialog(null));
-        topBar.addView(add);
-        root.addView(topBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        col = UiKit.centeredColumn(this, false);
-        scroll.addView(col);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        setContentView(root);
-
-        UiKit.applySystemBarInsets(root, (l, t, r, b) -> {
-            topBar.setPadding(dp(10) + l, t + dp(6), dp(10) + r, dp(4));
-            scroll.setPadding(l, 0, r, b + dp(12));
-        });
+        page.rightActions.addView(add);
 
         render();
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
+    protected void onOronixResume() {
         render();
         reloadStatusesAsync();
-    }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) recreate();
     }
 
     private void reloadStatusesAsync() {
         int gen = loadGen.incrementAndGet();
         Context app = getApplicationContext();
-        Thread t = new Thread(() -> {
+        AsyncActionRunner.runAsync(this, () -> {
             List<NixStoreLogic.SourceSpec> all = NixStoreRepo.allSources(app);
             Map<String, NixStoreLogic.SourceState> nextStates = new HashMap<>();
             Map<String, Integer> nextCounts = new HashMap<>();
@@ -103,96 +71,66 @@ public final class SourcesActivity extends Activity {
                 nextStates.put(s.id, st);
                 nextCounts.put(s.id, NixStoreRepo.countIndexedPackages(app, st));
             }
-            main.post(() -> {
-                if (isFinishing() || isDestroyed() || gen != loadGen.get()) return;
-                states = nextStates;
-                counts = nextCounts;
-                render();
-            });
-        }, "LoadSources");
-        t.setDaemon(true);
-        t.start();
+            return new LoadResult(nextStates, nextCounts);
+        }, res -> {
+            if (gen != loadGen.get()) return;
+            states = res.states;
+            counts = res.counts;
+            render();
+        }, null);
     }
 
     private void render() {
-        col.removeAllViews();
-        List<NixStoreLogic.SourceSpec> custom = Distro.getCustomSources(this);
+        page.col.removeAllViews();
+        List<NixStoreLogic.SourceSpec> custom = StorePrefs.getCustomSources(this);
         List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
-
-        TextView title = UiKit.text(this, I18n.t(S.source_title), 28f, p.textPrimary, UiKit.SANS_BOLD);
-        title.setPadding(dp(2), dp(8), 0, dp(2));
-        col.addView(title);
-
-        TextView sub = UiKit.text(this, I18n.t(S.source_subtitle), 13.5f, p.textSecondary, UiKit.SANS);
-        sub.setPadding(dp(2), 0, 0, dp(8));
-        col.addView(sub);
-
-        /* Built-in sources */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.source_sec_builtin)));
-        LinearLayout builtCard = UiKit.groupedCard(this, p);
         List<NixStoreLogic.SourceSpec> builtins = NixStoreLogic.builtinSources();
-        for (int i = 0; i < builtins.size(); i++) {
-            if (i > 0) builtCard.addView(UiKit.hairline(this, p, 18));
-            NixStoreLogic.SourceSpec b = builtins.get(i);
-            String bSub;
-            if (b.isChannel()) {
-                bSub = I18n.t(S.source_builtin_channel_sub, formatStatus(b.id));
-            } else {
-                StringBuilder sb = new StringBuilder();
-                sb.append(b.flakeUrl).append('\n').append(I18n.t(S.source_builtin_flake_prefix, formatStatus(b.id)));
-                MirrorLogic.ExtraCacheSpec cache = MirrorLogic.findExtraCacheById(extras, b.cacheId);
-                if (cache != null) {
-                    sb.append('\n').append(I18n.t(S.source_cache_line, cache.displayName()));
-                    if (!cache.enabled) sb.append(I18n.t(S.source_cache_disabled_suffix));
-                }
-                bSub = sb.toString();
-            }
-            builtCard.addView(UiKit.settingsRow(this, p, b.name, bSub,
-                UiKit.chevron(this, p), v -> showBuiltinInfo(b)));
-        }
-        col.addView(builtCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        /* Custom Flake sources */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.source_sec_custom)));
-        LinearLayout custCard = UiKit.groupedCard(this, p);
-        if (custom.isEmpty()) {
-            custCard.addView(UiKit.settingsRow(this, p, I18n.t(S.source_add_flake),
-                I18n.t(S.source_add_flake_sub),
-                UiKit.chevron(this, p), v -> showSourceDialog(null)));
-        } else {
-            for (int i = 0; i < custom.size(); i++) {
-                if (i > 0) custCard.addView(UiKit.hairline(this, p, 18));
-                custCard.addView(buildCustomRow(custom.get(i), extras));
-            }
-            custCard.addView(UiKit.hairline(this, p, 18));
-            custCard.addView(UiKit.settingsRow(this, p, I18n.t(S.source_add_flake), null,
-                UiKit.chevron(this, p), v -> showSourceDialog(null)));
-        }
-        col.addView(custCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* Related mirror & binary caches link */
-        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.source_sec_mirrors_caches)));
-        LinearLayout linkCard = UiKit.groupedCard(this, p);
         int enabledCaches = 0;
         for (MirrorLogic.ExtraCacheSpec c : extras) if (c.enabled && !c.url.isEmpty()) enabledCaches++;
         String activeMirrorName = MirrorLogic.displayName(Distro.activeMirror(this));
         String cacheSub = extras.isEmpty()
             ? I18n.t(S.source_cache_summary_none, activeMirrorName)
             : I18n.t(S.source_cache_summary_some, activeMirrorName, enabledCaches, extras.size());
-        linkCard.addView(UiKit.settingsRow(this, p, I18n.t(S.source_manage_mirrors_caches), cacheSub,
-            UiKit.chevron(this, p), v -> startActivity(new Intent(this, MirrorsActivity.class))));
-        col.addView(linkCard, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView note = UiKit.text(this, I18n.t(S.source_footer_note),
-            12f, p.textTertiary, UiKit.SANS);
-        note.setPadding(dp(4), dp(12), dp(4), dp(8));
-        col.addView(note);
+        FormBuilder.into(this, p, page.col)
+            .section(I18n.t(S.source_sec_builtin), card -> {
+                for (NixStoreLogic.SourceSpec b : builtins) {
+                    card.nav(b.name, builtinSubtitle(b, extras), () -> showBuiltinInfo(b));
+                }
+            })
+            .section(I18n.t(S.source_sec_custom), card -> {
+                if (custom.isEmpty()) {
+                    card.nav(I18n.t(S.source_add_flake), I18n.t(S.source_add_flake_sub), () -> showSourceDialog(null));
+                } else {
+                    for (NixStoreLogic.SourceSpec spec : custom) {
+                        addCustomRow(card, spec, extras);
+                    }
+                    card.nav(I18n.t(S.source_add_flake), null, () -> showSourceDialog(null));
+                }
+            })
+            .section(I18n.t(S.source_sec_mirrors_caches), card -> card
+                .nav(I18n.t(S.source_manage_mirrors_caches), cacheSub,
+                    () -> startActivity(new Intent(this, MirrorsActivity.class))))
+            .footer(I18n.t(S.source_footer_note));
     }
 
-    private View buildCustomRow(NixStoreLogic.SourceSpec spec, List<MirrorLogic.ExtraCacheSpec> extras) {
+    private String builtinSubtitle(NixStoreLogic.SourceSpec b, List<MirrorLogic.ExtraCacheSpec> extras) {
+        if (b.isChannel()) {
+            return I18n.t(S.source_builtin_channel_sub, formatStatus(b.id));
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(b.flakeUrl).append('\n').append(I18n.t(S.source_builtin_flake_prefix, formatStatus(b.id)));
+        MirrorLogic.ExtraCacheSpec cache = MirrorLogic.findExtraCacheById(extras, b.cacheId);
+        if (cache != null) {
+            sb.append('\n').append(I18n.t(S.source_cache_line, cache.displayName()));
+            if (!cache.enabled) sb.append(I18n.t(S.source_cache_disabled_suffix));
+        }
+        return sb.toString();
+    }
+
+    private void addCustomRow(FormBuilder.CardBuilder card, NixStoreLogic.SourceSpec spec,
+                              List<MirrorLogic.ExtraCacheSpec> extras) {
         ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
         dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
         dots.setPadding(dp(7), dp(7), dp(7), dp(7));
@@ -205,7 +143,7 @@ public final class SourcesActivity extends Activity {
             sub.append('\n').append(I18n.t(S.source_cache_line, cache.displayName()));
             if (!cache.enabled) sub.append(I18n.t(S.source_cache_disabled_suffix));
         }
-        return UiKit.settingsRow(this, p, spec.name, sub.toString(), dots, v -> showSourceDialog(spec));
+        card.row(spec.name, sub.toString(), dots, () -> showSourceDialog(spec));
     }
 
     private String formatStatus(String sourceId) {
@@ -234,14 +172,18 @@ public final class SourcesActivity extends Activity {
                 : (cache.displayName() + I18n.t(cache.enabled ? S.source_cache_enabled_suffix : S.source_cache_disabled_suffix) + " · " + cache.url);
             msg = I18n.t(S.source_info_flake, spec.flakeUrl, revStr, countStr, cacheStr);
         }
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-            .setTitle(spec.name)
-            .setMessage(msg)
-            .setPositiveButton(I18n.t(S.common_ok), null);
+        TextView msgTv = UiKit.text(this, msg, 14f, p.textSecondary, UiKit.SANS);
+        msgTv.setLineSpacing(dp(3), 1f);
+        msgTv.setPadding(dp(2), 0, dp(2), 0);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, spec.name, msgTv);
         if (spec.isFlake() && !spec.cacheId.isEmpty()) {
-            b.setNeutralButton(I18n.t(S.source_manage_caches), (d, w) -> startActivity(new Intent(this, MirrorsActivity.class)));
+            sd.addSecondaryAction(p, I18n.t(S.source_manage_caches), () -> {
+                sd.dismiss();
+                startActivity(new Intent(this, MirrorsActivity.class));
+            });
         }
-        b.show();
+        sd.addPrimaryAction(p, I18n.t(S.common_ok), sd::dismiss);
+        sd.show();
     }
 
     private void showSourceMenu(View anchor, NixStoreLogic.SourceSpec spec) {
@@ -259,12 +201,15 @@ public final class SourcesActivity extends Activity {
     private void showSourceDialog(NixStoreLogic.SourceSpec editing) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
 
-        EditText nameEt = MirrorsActivity.addField(this, p, box, I18n.t(S.mirror_field_name), I18n.t(S.source_field_name_hint),
-            editing != null ? editing.name : "", false);
-        EditText flakeEt = MirrorsActivity.addField(this, p, box, I18n.t(S.source_field_flake_url), I18n.t(S.source_field_flake_hint),
-            editing != null ? editing.flakeUrl : "", true);
+        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.mirror_field_name),
+            I18n.t(S.source_field_name_hint), editing != null ? editing.name : "", false);
+        box.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 0));
+
+        UiKit.InputField flakeField = UiKit.inputField(this, p, I18n.t(S.source_field_flake_url),
+            I18n.t(S.source_field_flake_hint), editing != null ? editing.flakeUrl : "", false);
+        flakeField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(flakeField.root, UiKit.lpMatchWrap(this, 10, 0));
 
         /* Optional linked global binary cache */
         final String[] selectedCacheId = { "" };
@@ -276,10 +221,10 @@ public final class SourcesActivity extends Activity {
         LinearLayout cacheHeader = new LinearLayout(this);
         cacheHeader.setOrientation(LinearLayout.HORIZONTAL);
         cacheHeader.setGravity(Gravity.CENTER_VERTICAL);
-        cacheHeader.setPadding(0, dp(14), 0, dp(4));
-        TextView cacheLabel = UiKit.text(this, I18n.t(S.source_cache_label), 12f, p.textSecondary, UiKit.SANS_MED);
+        cacheHeader.setPadding(dp(2), dp(14), dp(2), dp(6));
+        TextView cacheLabel = UiKit.text(this, I18n.t(S.source_cache_label), 12.5f, p.textSecondary, UiKit.SANS_MED);
         cacheHeader.addView(cacheLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView editCacheBtn = UiKit.text(this, I18n.t(S.source_cache_edit), 12f, p.accentText, UiKit.SANS_MED);
+        TextView editCacheBtn = UiKit.text(this, I18n.t(S.source_cache_edit), 12.5f, p.accentText, UiKit.SANS_MED);
         editCacheBtn.setPadding(dp(8), dp(2), dp(2), dp(2));
         editCacheBtn.setClickable(true);
         cacheHeader.addView(editCacheBtn);
@@ -288,14 +233,15 @@ public final class SourcesActivity extends Activity {
         LinearLayout cacheBox = new LinearLayout(this);
         cacheBox.setOrientation(LinearLayout.HORIZONTAL);
         cacheBox.setGravity(Gravity.CENTER_VERTICAL);
-        cacheBox.setBackground(UiKit.rippleRound(this, p.surfaceMuted, p.surfacePressed, 12f));
-        cacheBox.setPadding(dp(12), dp(10), dp(8), dp(10));
+        cacheBox.setMinimumHeight(dp(44));
+        cacheBox.setBackground(UiKit.roundRectStroke(this, p.bg, p.stroke, 1f, 12f));
+        cacheBox.setPadding(dp(14), dp(10), dp(10), dp(10));
         cacheBox.setClickable(true);
-        TextView cacheText = UiKit.text(this, "", 13f, p.textPrimary, UiKit.SANS);
+        cacheBox.setFocusable(true);
+        TextView cacheText = UiKit.text(this, "", 13.5f, p.textPrimary, UiKit.SANS);
         cacheBox.addView(cacheText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         cacheBox.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 6, 0, 0, 0));
-        box.addView(cacheBox, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        box.addView(cacheBox, UiKit.lpMatchWrap(this, 0, 0));
 
         Runnable updateCacheBox = () -> {
             MirrorLogic.ExtraCacheSpec c = MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), selectedCacheId[0]);
@@ -314,24 +260,16 @@ public final class SourcesActivity extends Activity {
 
         cacheBox.setOnClickListener(v -> {
             List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
-            String[] labels = new String[extras.size() + 2];
-            labels[0] = (selectedCacheId[0].isEmpty() ? "✓ " : "") + I18n.t(S.source_cache_none_opt);
-            for (int i = 0; i < extras.size(); i++) {
-                MirrorLogic.ExtraCacheSpec c = extras.get(i);
-                labels[i + 1] = (c.id.equals(selectedCacheId[0]) ? "✓ " : "")
-                    + c.displayName() + " · " + c.url + (c.enabled ? "" : I18n.t(S.source_cache_disabled_suffix));
+            SelectionDialog.Builder sb = SelectionDialog.builder(this, p, I18n.t(S.source_cache_pick_title))
+                .addOption("", I18n.t(S.source_cache_none_opt), null)
+                .selectedKey(selectedCacheId[0]);
+            for (MirrorLogic.ExtraCacheSpec c : extras) {
+                sb.addOption(c.id, c.displayName(),
+                    c.url + (c.enabled ? "" : I18n.t(S.source_cache_disabled_suffix)));
             }
-            labels[extras.size() + 1] = I18n.t(S.source_cache_new_opt);
-            new AlertDialog.Builder(this)
-                .setTitle(I18n.t(S.source_cache_pick_title))
-                .setItems(labels, (d, which) -> {
-                    if (which == 0) {
-                        selectedCacheId[0] = "";
-                        updateCacheBox.run();
-                    } else if (which <= extras.size()) {
-                        selectedCacheId[0] = extras.get(which - 1).id;
-                        updateCacheBox.run();
-                    } else {
+            sb.addOption(SelectionDialog.Option.withIcon(CACHE_NEW_KEY, I18n.t(S.source_cache_new_opt), null, R.drawable.ic_add))
+                .onSelect(opt -> {
+                    if (CACHE_NEW_KEY.equals(opt.key)) {
                         MirrorsActivity.showExtraCacheDialog(this, p, null,
                             I18n.t(S.source_cache_create_note),
                             created -> {
@@ -339,6 +277,9 @@ public final class SourcesActivity extends Activity {
                                 cacheTouched[0] = true;
                                 updateCacheBox.run();
                             });
+                    } else {
+                        selectedCacheId[0] = opt.key;
+                        updateCacheBox.run();
                     }
                 })
                 .show();
@@ -359,20 +300,20 @@ public final class SourcesActivity extends Activity {
         boolean hasAdv = editing != null && (!editing.indexUrl.isEmpty() || !editing.attrStripPrefix.isEmpty());
         final boolean[] advOpen = { hasAdv };
         TextView advToggle = UiKit.text(this, "", 12.5f, p.accentText, UiKit.SANS_MED);
-        advToggle.setPadding(0, dp(16), 0, dp(4));
+        advToggle.setPadding(dp(2), dp(14), dp(2), dp(6));
         advToggle.setClickable(true);
         box.addView(advToggle);
 
         LinearLayout advBox = new LinearLayout(this);
         advBox.setOrientation(LinearLayout.VERTICAL);
-        EditText idxEt = MirrorsActivity.addField(this, p, advBox,
-            I18n.t(S.source_field_index_url),
-            I18n.t(S.source_field_index_hint),
-            editing != null ? editing.indexUrl : "", true);
-        EditText stripEt = MirrorsActivity.addField(this, p, advBox,
-            I18n.t(S.source_field_strip),
-            I18n.t(S.source_field_strip_hint),
-            editing != null ? editing.attrStripPrefix : "", false);
+        UiKit.InputField idxField = UiKit.inputField(this, p, I18n.t(S.source_field_index_url),
+            I18n.t(S.source_field_index_hint), editing != null ? editing.indexUrl : "", false);
+        idxField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        advBox.addView(idxField.root, UiKit.lpMatchWrap(this, 0, 0));
+
+        UiKit.InputField stripField = UiKit.inputField(this, p, I18n.t(S.source_field_strip),
+            I18n.t(S.source_field_strip_hint), editing != null ? editing.attrStripPrefix : "", false);
+        advBox.addView(stripField.root, UiKit.lpMatchWrap(this, 10, 0));
         box.addView(advBox);
 
         Runnable syncAdv = () -> {
@@ -385,40 +326,39 @@ public final class SourcesActivity extends Activity {
             syncAdv.run();
         });
 
-        ScrollView sv = new ScrollView(this);
+        ScrollView sv = UiKit.cappedScrollView(this, 0.65f);
         sv.addView(box);
-        AlertDialog dlg = new AlertDialog.Builder(this)
-            .setTitle(I18n.t(editing != null ? S.source_edit_title : S.source_add_flake))
-            .setView(sv)
-            .setPositiveButton(I18n.t(S.common_save), null)
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .create();
-        dlg.setOnDismissListener(d -> {
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p,
+            I18n.t(editing != null ? S.source_edit_title : S.source_add_flake), sv);
+        sd.dialog.setOnDismissListener(d -> {
             if (cacheTouched[0]) render();
         });
-        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String name = nameEt.getText().toString().trim();
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {
+            String name = nameField.getTrimmed();
             if (name.isEmpty()) {
-                Toast.makeText(this, I18n.t(S.source_err_name_empty), Toast.LENGTH_SHORT).show();
+                nameField.setError(I18n.t(S.source_err_name_empty));
                 return;
             }
-            String flakeUrl = NixStoreLogic.normalizeFlakeUrl(flakeEt.getText().toString());
+            String flakeUrl = NixStoreLogic.normalizeFlakeUrl(flakeField.getText());
             if (flakeUrl.isEmpty()) {
-                Toast.makeText(this, I18n.t(S.source_err_flake_invalid), Toast.LENGTH_LONG).show();
+                flakeField.setError(I18n.t(S.source_err_flake_invalid));
                 return;
             }
-            String idxRaw = idxEt.getText().toString().trim();
+            String idxRaw = idxField.getTrimmed();
             String idxUrl = idxRaw.isEmpty() ? "" : MirrorLogic.normalizeUrl(idxRaw);
             if (!idxRaw.isEmpty() && idxUrl.isEmpty()) {
-                Toast.makeText(this, I18n.t(S.source_err_index_invalid), Toast.LENGTH_LONG).show();
+                advOpen[0] = true;
+                syncAdv.run();
+                idxField.setError(I18n.t(S.source_err_index_invalid));
                 return;
             }
-            String strip = stripEt.getText().toString().trim();
+            String strip = stripField.getTrimmed();
             String cacheId = selectedCacheId[0];
             if (!cacheId.isEmpty() && MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), cacheId) == null) {
                 cacheId = "";
             }
-            List<NixStoreLogic.SourceSpec> list = Distro.getCustomSources(this);
+            List<NixStoreLogic.SourceSpec> list = StorePrefs.getCustomSources(this);
             String id = editing != null ? editing.id : uniqueSourceId(list, name);
             NixStoreLogic.SourceSpec spec = new NixStoreLogic.SourceSpec(
                 id, name, NixStoreLogic.SOURCE_TYPE_FLAKE, flakeUrl, idxUrl, strip, cacheId, false);
@@ -430,31 +370,27 @@ public final class SourcesActivity extends Activity {
             } else {
                 list.add(spec);
             }
-            Distro.saveCustomSources(this, list);
+            StorePrefs.saveCustomSources(this, list);
             if (indexChanged) {
                 states.remove(spec.id);
                 counts.remove(spec.id);
                 Toast.makeText(this, I18n.t(S.source_saved_cleared), Toast.LENGTH_LONG).show();
             }
             cacheTouched[0] = false;
-            dlg.dismiss();
+            sd.dismiss();
             render();
             if (indexChanged) {
                 Context app = getApplicationContext();
                 String sid = spec.id;
-                Thread t = new Thread(() -> {
+                AsyncActionRunner.runAsync(this, () -> {
                     NixStoreRepo.deleteCustomSourceState(app, sid);
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) reloadStatusesAsync();
-                    });
-                }, "DelSourceState");
-                t.setDaemon(true);
-                t.start();
+                    return null;
+                }, ignored -> reloadStatusesAsync(), null);
             } else {
                 reloadStatusesAsync();
             }
-        }));
-        dlg.show();
+        });
+        sd.show();
     }
 
     private void confirmDeleteSource(NixStoreLogic.SourceSpec spec) {
@@ -472,51 +408,49 @@ public final class SourcesActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(12), dp(22), dp(4));
-        box.addView(UiKit.text(this, msg, 13.5f, p.textSecondary, UiKit.SANS));
+        TextView msgTv = UiKit.text(this, msg, 13.5f, p.textSecondary, UiKit.SANS);
+        msgTv.setLineSpacing(dp(3), 1f);
+        msgTv.setPadding(dp(2), 0, dp(2), 0);
+        box.addView(msgTv);
 
         final CheckBox rmCacheCb;
         if (linked != null && !linked.builtin && others == 0) {
             rmCacheCb = new CheckBox(this);
             rmCacheCb.setText(I18n.t(S.source_del_cb_cache, linked.displayName()));
+            rmCacheCb.setTextColor(p.textPrimary);
+            rmCacheCb.setTextSize(13.5f);
             rmCacheCb.setChecked(false);
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            clp.topMargin = dp(12);
-            box.addView(rmCacheCb, clp);
+            box.addView(rmCacheCb, UiKit.lpMatchWrap(this, 12, 0));
         } else {
             rmCacheCb = null;
         }
 
-        new AlertDialog.Builder(this)
-            .setTitle(I18n.t(S.source_del_title, spec.name))
-            .setView(box)
-            .setPositiveButton(I18n.t(S.common_delete), (d, w) -> {
-                List<NixStoreLogic.SourceSpec> list = Distro.getCustomSources(this);
-                list.removeIf(x -> x.id.equals(spec.id));
-                Distro.saveCustomSources(this, list);
-                Context app = getApplicationContext();
-                String sid = spec.id;
-                Thread delT = new Thread(() -> NixStoreRepo.deleteCustomSourceState(app, sid), "DelSourceState");
-                delT.setDaemon(true);
-                delT.start();
-                states.remove(spec.id);
-                counts.remove(spec.id);
-                if (spec.id.equals(Distro.getLastStoreSource(this))) {
-                    Distro.setLastStoreSource(this, NixStoreLogic.DEFAULT_SOURCE_ID);
-                }
-                if (rmCacheCb != null && rmCacheCb.isChecked() && linked != null) {
-                    List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
-                    extras.removeIf(c -> c.id.equals(linked.id));
-                    Distro.saveExtraCaches(this, extras);
-                    MirrorsActivity.syncCachesWithNotice(this, I18n.t(S.source_deleted_with_cache));
-                } else {
-                    Toast.makeText(this, I18n.t(S.source_deleted, spec.name), Toast.LENGTH_SHORT).show();
-                }
-                render();
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.source_del_title, spec.name), box);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addDangerAction(p, I18n.t(S.common_delete), () -> {
+            sd.dismiss();
+            List<NixStoreLogic.SourceSpec> list = StorePrefs.getCustomSources(this);
+            list.removeIf(x -> x.id.equals(spec.id));
+            StorePrefs.saveCustomSources(this, list);
+            Context app = getApplicationContext();
+            String sid = spec.id;
+            AsyncActionRunner.runBackground(() -> NixStoreRepo.deleteCustomSourceState(app, sid));
+            states.remove(spec.id);
+            counts.remove(spec.id);
+            if (spec.id.equals(StorePrefs.getLastStoreSource(this))) {
+                StorePrefs.setLastStoreSource(this, NixStoreLogic.DEFAULT_SOURCE_ID);
+            }
+            if (rmCacheCb != null && rmCacheCb.isChecked() && linked != null) {
+                List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
+                extras.removeIf(c -> c.id.equals(linked.id));
+                Distro.saveExtraCaches(this, extras);
+                MirrorsActivity.syncCachesWithNotice(this, I18n.t(S.source_deleted_with_cache));
+            } else {
+                Toast.makeText(this, I18n.t(S.source_deleted, spec.name), Toast.LENGTH_SHORT).show();
+            }
+            render();
+        });
+        sd.show();
     }
 
     private static String uniqueSourceId(List<NixStoreLogic.SourceSpec> list, String name) {
@@ -531,6 +465,4 @@ public final class SourcesActivity extends Activity {
             cand = base + "-" + (n++);
         }
     }
-
-    private int dp(float v) { return UiKit.dp(this, v); }
 }

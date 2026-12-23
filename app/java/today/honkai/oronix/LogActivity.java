@@ -1,29 +1,23 @@
 package today.honkai.oronix;
 
-import android.app.Activity;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
-import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
-public final class LogActivity extends Activity {
+public final class LogActivity extends OronixActivity {
     static final String EXTRA_INSTANCE_ID = "instance_id";
     static final String EXTRA_CATEGORY = "category";
     private static final int REQ_EXPORT = 401;
 
-    private UiKit.Palette p;
-    private int i18nVer;
     private String instanceId;
     private String instanceName;
     private int activeCat = AppLogStore.CAT_APP;
@@ -31,50 +25,32 @@ public final class LogActivity extends Activity {
     private TextView logView;
     private TextView hintView;
     private final Runnable logListener = () -> runOnUiThread(() -> {
-        if (activeCat != AppLogStore.CAT_WAYLAND) refreshLogs();
+        if (isAlive() && activeCat != AppLogStore.CAT_WAYLAND) refreshLogs();
     });
+
+    @Override
+    protected boolean tracksWaylandForeground() {
+        return false;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        i18nVer = I18n.version();
-        p = UiKit.applyThemeAndBars(this);
-        instanceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : "";
+        String rawId = getIntent() != null ? getIntent().getStringExtra(EXTRA_INSTANCE_ID) : "";
+        instanceId = rawId != null ? rawId : "";
         activeCat = getIntent() != null ? getIntent().getIntExtra(EXTRA_CATEGORY, AppLogStore.CAT_APP) : AppLogStore.CAT_APP;
         Instance inst = InstanceStore.find(this, instanceId);
         instanceName = inst != null ? inst.name : I18n.t(S.log_all_instances);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(p.bg);
+        initSubPage(I18n.t(S.log_title), instanceName, true);
+        page.scroll.setFillViewport(true);
 
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 4));
-        ImageView back = UiKit.iconButton(this, p, R.drawable.ic_back, p.textPrimary, I18n.t(S.common_back));
-        back.setOnClickListener(v -> finish());
-        topBar.addView(back);
-        topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         ImageView refresh = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, I18n.t(S.common_refresh));
         refresh.setOnClickListener(v -> refreshLogs());
-        topBar.addView(refresh);
+        page.rightActions.addView(refresh);
         ImageView export = UiKit.iconButton(this, p, R.drawable.ic_download, p.textPrimary, I18n.t(S.common_export));
         export.setOnClickListener(v -> exportLogs());
-        topBar.addView(export, UiKit.lpWrap(this, 4, 0, 0, 0));
-        root.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout col = UiKit.centeredColumn(this, true);
-
-        TextView title = UiKit.text(this, I18n.t(S.log_title), 28f, p.textPrimary, UiKit.SANS_BOLD);
-        title.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 8), 0, UiKit.dp(this, 2));
-        col.addView(title);
-
-        TextView sub = UiKit.text(this, instanceName, 14f, p.textSecondary, UiKit.SANS);
-        sub.setPadding(UiKit.dp(this, 2), 0, 0, UiKit.dp(this, 16));
-        col.addView(sub);
+        page.rightActions.addView(export, UiKit.lpWrap(this, 4, 0, 0, 0));
 
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
@@ -83,60 +59,39 @@ public final class LogActivity extends Activity {
             int idx = i;
             TextView tv = UiKit.text(this, labels[i], 14.5f, p.textSecondary, UiKit.SANS_MED);
             tv.setGravity(Gravity.CENTER);
-            tv.setMinimumHeight(UiKit.dp(this, 44));
+            tv.setMinimumHeight(dp(44));
             tv.setClickable(true);
             tv.setFocusable(true);
             tv.setOnClickListener(v -> selectTab(idx));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.setMarginStart(UiKit.dp(this, 10));
+            if (i > 0) lp.setMarginStart(dp(10));
             tabs.addView(tv, lp);
             tabViews[i] = tv;
         }
-        col.addView(tabs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.col.addView(tabs, UiKit.lpMatchWrap(this, 4, 0));
 
         hintView = UiKit.text(this, I18n.t(S.log_hint_newest), 12.5f, p.textTertiary, UiKit.SANS);
-        hintView.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 16), 0, UiKit.dp(this, 10));
-        col.addView(hintView);
+        hintView.setPadding(dp(2), dp(16), 0, dp(10));
+        page.col.addView(hintView);
 
         logView = UiKit.text(this, "", 12f, p.textPrimary, Typeface.MONOSPACE);
         logView.setTextIsSelectable(true);
-        logView.setLineSpacing(UiKit.dp(this, 3), 1f);
-        logView.setPadding(UiKit.dp(this, 2), 0, UiKit.dp(this, 2), UiKit.dp(this, 16));
-        col.addView(logView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        scroll.addView(col);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        setContentView(root);
-
-        UiKit.applySystemBarInsets(root, (l, t, r, b) -> {
-            topBar.setPadding(UiKit.dp(this, 10) + l, t + UiKit.dp(this, 6), UiKit.dp(this, 10) + r, UiKit.dp(this, 4));
-            scroll.setPadding(l, 0, r, b);
-        });
+        logView.setLineSpacing(dp(3), 1f);
+        logView.setPadding(dp(2), 0, dp(2), dp(16));
+        page.col.addView(logView, UiKit.lpMatchWrap(this, 0, 0));
 
         selectTab(activeCat);
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) {
-            recreate();
-            return;
-        }
+    protected void onOronixResume() {
         AppLogStore.addListener(logListener);
         refreshLogs();
     }
 
     @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        if (UiKit.isDark(this) != p.dark || I18n.version() != i18nVer) recreate();
-    }
-
-    @Override
-    protected void onPause() {
+    protected void onOronixPause() {
         AppLogStore.removeListener(logListener);
-        super.onPause();
     }
 
     private void selectTab(int idx) {
@@ -156,12 +111,10 @@ public final class LogActivity extends Activity {
     private void refreshLogs() {
         int cat = activeCat;
         if (cat == AppLogStore.CAT_WAYLAND) {
-            new Thread(() -> {
-                String txt = AppLogStore.format(instanceId, cat, true);
-                runOnUiThread(() -> {
-                    if (activeCat == cat) showLogText(txt);
-                });
-            }, "LogcatRead").start();
+            AsyncActionRunner.runAsync(this,
+                () -> AppLogStore.format(instanceId, cat, true),
+                txt -> { if (activeCat == cat) showLogText(txt); },
+                null);
         } else {
             showLogText(AppLogStore.format(instanceId, cat, true));
         }

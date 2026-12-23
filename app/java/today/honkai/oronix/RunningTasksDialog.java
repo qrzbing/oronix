@@ -12,13 +12,9 @@ import android.os.Looper;
 import android.os.Process;
 import android.system.Os;
 import android.system.OsConstants;
-import android.text.InputFilter;
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -278,39 +274,31 @@ final class RunningTasksDialog {
             blp.topMargin = UiKit.dp(act, 8);
             if (projecting) {
                 if (!ExternalDisplayController.isControllerActivity(act)) {
-                    LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.ext_btn_open_touchpad),
+                    LinearLayout openBtn = UiKit.compactTonalButton(act, I18n.t(S.ext_btn_open_touchpad),
                         0, p.accentSoft, p.accentText, p.accentPressed);
-                    openBtn.setMinimumHeight(UiKit.dp(act, 34));
-                    openBtn.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 5), UiKit.dp(act, 12), UiKit.dp(act, 5));
                     openBtn.setOnClickListener(v -> {
                         dialog.dismiss();
                         openTouchpad(act);
                     });
                     btns.addView(openBtn);
                 }
-                LinearLayout retBtn = UiKit.tonalButton(act, I18n.t(S.ext_btn_return_phone),
+                LinearLayout retBtn = UiKit.compactTonalButton(act, I18n.t(S.ext_btn_return_phone),
                     0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
-                retBtn.setMinimumHeight(UiKit.dp(act, 34));
-                retBtn.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 5), UiKit.dp(act, 12), UiKit.dp(act, 5));
                 retBtn.setOnClickListener(v -> {
                     dialog.dismiss();
                     edc.stopProjection(true);
                 });
                 btns.addView(retBtn, UiKit.lpWrap(act, btns.getChildCount() > 0 ? 8 : 0, 0, 0, 0));
             } else {
-                LinearLayout projBtn = UiKit.tonalButton(act, I18n.t(S.ext_btn_project),
+                LinearLayout projBtn = UiKit.compactTonalButton(act, I18n.t(S.ext_btn_project),
                     R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
-                projBtn.setMinimumHeight(UiKit.dp(act, 34));
-                projBtn.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 5), UiKit.dp(act, 12), UiKit.dp(act, 5));
                 projBtn.setOnClickListener(v -> {
                     dialog.dismiss();
                     edc.startProjection(act, 0, 0);
                 });
                 btns.addView(projBtn);
-                LinearLayout cfgBtn = UiKit.tonalButton(act, I18n.t(S.main_tab_settings),
+                LinearLayout cfgBtn = UiKit.compactTonalButton(act, I18n.t(S.main_tab_settings),
                     0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
-                cfgBtn.setMinimumHeight(UiKit.dp(act, 34));
-                cfgBtn.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 5), UiKit.dp(act, 12), UiKit.dp(act, 5));
                 cfgBtn.setOnClickListener(v -> {
                     dialog.dismiss();
                     act.startActivity(SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_EXT_DISPLAY));
@@ -749,8 +737,6 @@ final class RunningTasksDialog {
     private static void showWindowSizeDialog(Activity act, Dialog parentDialog, WaylandServer.WindowSnapshot w) {
         if (act == null || act.isFinishing() || act.isDestroyed() || w == null) return;
         UiKit.Palette p = new UiKit.Palette(UiKit.isDark(act));
-        String curSpec = DesktopLogic.normalizeWindowSize(w.windowSize);
-        DesktopLogic.ViewportSpec curParsed = DesktopLogic.parseWindowSize(curSpec);
 
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -764,74 +750,9 @@ final class RunningTasksDialog {
         body.addView(subTv);
 
         UiKit.StyledDialog[] pickerRef = new UiKit.StyledDialog[1];
-        LinearLayout presetsCard = new LinearLayout(act);
-        presetsCard.setOrientation(LinearLayout.VERTICAL);
-        presetsCard.setBackground(UiKit.roundRectStroke(act, p.bg, p.stroke, 1f, 14f));
-        UiKit.clipRounded(presetsCard, UiKit.dp(act, 14));
-
-        boolean isPreset = false;
-        for (int i = 0; i < DesktopLogic.WIN_SIZE_PRESETS.length; i++) {
-            String preset = DesktopLogic.WIN_SIZE_PRESETS[i];
-            boolean selected = preset.equals(curSpec);
-            if (selected) isPreset = true;
-            if (i > 0) presetsCard.addView(UiKit.hairline(act, p, 14));
-            LinearLayout opt = UiKit.optionRow(act, p, DesktopLogic.formatWindowSizeLabel(preset), null, selected,
-                () -> applyLiveWindowSize(act, pickerRef[0], parentDialog, w.winId, preset));
-            opt.setMinimumHeight(UiKit.dp(act, 46));
-            opt.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 9), UiKit.dp(act, 14), UiKit.dp(act, 9));
-            presetsCard.addView(opt);
-        }
-        body.addView(presetsCard, UiKit.lpMatchWrap(act, 0, 12));
-
-        TextView customLbl = UiKit.text(act,
-            I18n.t(S.tasks_win_size_custom_label, DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX),
-            12.5f, p.textSecondary, UiKit.SANS_MED);
-        customLbl.setPadding(UiKit.dp(act, 2), 0, UiKit.dp(act, 2), UiKit.dp(act, 6));
-        body.addView(customLbl);
-
-        LinearLayout dimRow = new LinearLayout(act);
-        dimRow.setOrientation(LinearLayout.HORIZONTAL);
-        dimRow.setGravity(Gravity.CENTER_VERTICAL);
-        EditText wEt = makeSizeInput(act, p, I18n.t(S.tasks_win_size_width_hint));
-        EditText hEt = makeSizeInput(act, p, I18n.t(S.tasks_win_size_height_hint));
-        TextView timesTv = UiKit.text(act, "\u00d7", 15f, p.textSecondary, UiKit.SANS_MED);
-        timesTv.setPadding(UiKit.dp(act, 8), 0, UiKit.dp(act, 8), 0);
-        dimRow.addView(wEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        dimRow.addView(timesTv);
-        dimRow.addView(hEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        body.addView(dimRow, UiKit.lpMatchWrap(act, 0, 8));
-
-        LinearLayout actRow = new LinearLayout(act);
-        actRow.setOrientation(LinearLayout.HORIZONTAL);
-        actRow.setGravity(Gravity.CENTER_VERTICAL);
-        CheckBox fitCb = new CheckBox(act);
-        fitCb.setText(I18n.t(S.tasks_win_size_aspect_fit));
-        fitCb.setTextColor(p.textPrimary);
-        fitCb.setTextSize(13.5f);
-        actRow.addView(fitCb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        if (!isPreset && curParsed.mode == DesktopLogic.ViewportSpec.MODE_FIXED) {
-            wEt.setText(Integer.toString(curParsed.width));
-            hEt.setText(Integer.toString(curParsed.height));
-            fitCb.setChecked(curParsed.aspectFit);
-        }
-
-        LinearLayout applyBtn = UiKit.tonalButton(act, I18n.t(S.common_apply), 0, p.accentSoft, p.accentText, p.accentPressed);
-        applyBtn.setMinimumHeight(UiKit.dp(act, 36));
-        applyBtn.setPadding(UiKit.dp(act, 16), UiKit.dp(act, 6), UiKit.dp(act, 16), UiKit.dp(act, 6));
-        applyBtn.setOnClickListener(v -> {
-            String raw = wEt.getText().toString().trim() + "x" + hEt.getText().toString().trim()
-                + (fitCb.isChecked() ? "@fit" : "");
-            String norm = DesktopLogic.normalizeWindowSize(raw);
-            if (norm.isEmpty()) {
-                Toast.makeText(act, I18n.t(S.tasks_win_size_err_invalid,
-                    DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX), Toast.LENGTH_SHORT).show();
-                return;
-            }
-            applyLiveWindowSize(act, pickerRef[0], parentDialog, w.winId, norm);
-        });
-        actRow.addView(applyBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
-        body.addView(actRow, UiKit.lpMatchWrap(act, 0, 2));
+        WindowSizePickerView picker = WindowSizePickerView.forLiveDialog(
+            act, p, w.windowSize, spec -> applyLiveWindowSize(act, pickerRef[0], parentDialog, w.winId, spec));
+        body.addView(picker, UiKit.lpMatchWrap(act, 0, 0));
 
         ScrollView scroll = UiKit.cappedScrollView(act, 0.65f);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
@@ -840,25 +761,8 @@ final class RunningTasksDialog {
 
         UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tasks_win_size_title), scroll);
         pickerRef[0] = sd;
-        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
         sd.show();
-    }
-
-    private static EditText makeSizeInput(Context ctx, UiKit.Palette p, String hint) {
-        EditText et = new EditText(ctx);
-        et.setInputType(InputType.TYPE_CLASS_NUMBER);
-        et.setSingleLine(true);
-        et.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(4) });
-        et.setGravity(Gravity.CENTER);
-        et.setHint(hint);
-        et.setTextColor(p.textPrimary);
-        et.setHintTextColor(p.textTertiary);
-        et.setTextSize(14f);
-        et.setTypeface(UiKit.SANS);
-        et.setBackground(UiKit.roundRectStroke(ctx, p.bg, p.stroke, 1f, 10f));
-        et.setMinimumHeight(UiKit.dp(ctx, 40));
-        et.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 6), UiKit.dp(ctx, 10), UiKit.dp(ctx, 6));
-        return et;
     }
 
     private static void applyLiveWindowSize(Activity act, UiKit.StyledDialog picker, Dialog parentDialog,
@@ -918,13 +822,11 @@ final class RunningTasksDialog {
 
     private static void forceKillPidAsync(int pid) {
         ReliabilityMonitor.markUserKilledPid(pid);
-        Thread t = new Thread(() -> {
+        AsyncActionRunner.runBackground(() -> {
             try { Os.kill(pid, OsConstants.SIGTERM); } catch (Throwable ignored) {}
             try { Thread.sleep(50L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
             try { Os.kill(pid, OsConstants.SIGKILL); } catch (Throwable ignored) {}
-        }, "ForceKill-" + pid);
-        t.setDaemon(true);
-        t.start();
+        });
     }
 
     private static void openTouchpad(Activity act) {

@@ -1,14 +1,8 @@
 package today.honkai.oronix;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.AdapterView;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -31,32 +25,21 @@ final class InstanceSettingsDialog {
         if (inst == null) return;
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(act, 20), dp(act, 12), dp(act, 20), dp(act, 4));
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.create_name_label)));
-        EditText nameEt = new EditText(act);
-        nameEt.setSingleLine(true);
-        nameEt.setText(inst.name);
-        box.addView(nameEt);
+        UiKit.InputField nameField = UiKit.inputField(act, p, I18n.t(S.create_name_label), null, inst.name, false);
+        box.addView(nameField.root, UiKit.lpMatchWrap(act, 0, 0));
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.inst_set_proxy_label,
-            Distro.getProxy(act).isEmpty() ? I18n.t(S.main_net_direct) : Distro.getProxy(act))));
-        EditText proxyEt = new EditText(act);
-        proxyEt.setSingleLine(true);
-        proxyEt.setHint(I18n.t(S.common_follow_global));
-        if (inst.proxy != null) proxyEt.setText(inst.proxy);
-        box.addView(proxyEt);
+        UiKit.InputField proxyField = UiKit.inputField(act, p,
+            I18n.t(S.inst_set_proxy_label, Distro.getProxy(act).isEmpty() ? I18n.t(S.main_net_direct) : Distro.getProxy(act)),
+            I18n.t(S.common_follow_global), inst.proxy, false);
+        box.addView(proxyField.root, UiKit.lpMatchWrap(act, 12, 0));
 
         String globalLang = Distro.getLang(act);
         String globalLangLbl = globalLang.isEmpty() ? I18n.t(S.inst_set_lang_default, DesktopLogic.DEFAULT_LANG) : globalLang;
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.inst_set_lang_label, globalLangLbl)));
-        EditText langEt = new EditText(act);
-        langEt.setSingleLine(true);
-        langEt.setHint(I18n.t(S.inst_set_lang_hint));
-        if (inst.lang != null) langEt.setText(inst.lang);
-        box.addView(langEt);
+        UiKit.InputField langField = UiKit.inputField(act, p,
+            I18n.t(S.inst_set_lang_label, globalLangLbl), I18n.t(S.inst_set_lang_hint), inst.lang, false);
+        box.addView(langField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.inst_set_mirror_label)));
         List<String> mirrorIds = new ArrayList<>();
         List<String> mirrorLabels = new ArrayList<>();
         mirrorIds.add("");
@@ -71,28 +54,17 @@ final class InstanceSettingsDialog {
             mirrorIds.add(ms.id);
             mirrorLabels.add(I18n.t(S.inst_set_mirror_custom_tag, ms.name));
         }
-        int mSel = 0;
-        if (inst.mirrorId != null) {
-            int idx = mirrorIds.indexOf(inst.mirrorId);
-            if (idx >= 0) mSel = idx;
-        }
-        Spinner mirrorSpin = InstanceAppDialogs.makeSpinner(act, mirrorLabels.toArray(new String[0]), mSel);
-        box.addView(mirrorSpin);
+        InstanceAppDialogs.ChoiceField<String> mirrorField = InstanceAppDialogs.singleChoiceField(
+            act, p, I18n.t(S.inst_set_mirror_label),
+            mirrorIds.toArray(new String[0]), mirrorLabels.toArray(new String[0]),
+            inst.mirrorId != null ? inst.mirrorId : "");
+        box.addView(mirrorField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        AlertDialog[] dlgRef = new AlertDialog[1];
-        TextView cfgBtn = UiKit.text(act, I18n.t(S.inst_set_edit_nix_btn), 13.5f, p.accentText, UiKit.SANS_MED);
-        cfgBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
-        cfgBtn.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));
-        cfgBtn.setClickable(true);
-        cfgBtn.setFocusable(true);
-        cfgBtn.setOnClickListener(v -> {
+        UiKit.StyledDialog[] dlgRef = new UiKit.StyledDialog[1];
+        box.addView(actionButton(act, p, I18n.t(S.inst_set_edit_nix_btn), 13.5f, () -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
             ConfigEditorActivity.open(act, inst.id, null);
-        });
-        LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cblp.topMargin = dp(act, 8);
-        box.addView(cfgBtn, cblp);
+        }), UiKit.lpMatchWrap(act, 10, 0));
 
         Switch sharedSshSw = new Switch(act);
         sharedSshSw.setChecked(inst.sharedSsh);
@@ -102,61 +74,34 @@ final class InstanceSettingsDialog {
             Distro.syncRuntimeConfigAsync(act, inst);
         });
         LinearLayout sshRow = UiKit.settingsRow(act, p,
-            I18n.t(S.ssh_shared_title),
-            I18n.t(S.ssh_shared_sub_inst),
+            I18n.t(S.ssh_shared_title), I18n.t(S.ssh_shared_sub_inst),
             sharedSshSw, v -> sharedSshSw.toggle());
         sshRow.setBackground(UiKit.rippleRound(act, p.surfaceMuted, p.surfacePressed, 12f));
         sshRow.setPadding(dp(act, 14), dp(act, 10), dp(act, 12), dp(act, 10));
-        LinearLayout.LayoutParams sklp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sklp.topMargin = dp(act, 8);
-        box.addView(sshRow, sklp);
+        box.addView(sshRow, UiKit.lpMatchWrap(act, 10, 0));
 
         if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
-            TextView applyTplBtn = UiKit.text(act, I18n.t(S.inst_menu_apply_tpl), 13.5f, p.accentText, UiKit.SANS_MED);
-            applyTplBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
-            applyTplBtn.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));
-            applyTplBtn.setClickable(true);
-            applyTplBtn.setFocusable(true);
-            applyTplBtn.setOnClickListener(v -> {
+            box.addView(actionButton(act, p, I18n.t(S.inst_menu_apply_tpl), 13.5f, () -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 if (cb != null) cb.showApplyTemplateDialog(inst);
-            });
-            LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            trlp.topMargin = dp(act, 8);
-            box.addView(applyTplBtn, trlp);
+            }), UiKit.lpMatchWrap(act, 10, 0));
         }
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.inst_set_binds_label)));
-        EditText bindsEt = new EditText(act);
-        bindsEt.setMinLines(2);
-        bindsEt.setMaxLines(5);
-        bindsEt.setHint(I18n.t(S.common_follow_global));
-        if (inst.binds != null) bindsEt.setText(inst.binds);
-        box.addView(bindsEt);
+        UiKit.InputField bindsField = UiKit.inputField(act, p, I18n.t(S.inst_set_binds_label),
+            I18n.t(S.common_follow_global), inst.binds, true);
+        bindsField.edit.setMinLines(2);
+        bindsField.edit.setMaxLines(5);
+        box.addView(bindsField.root, UiKit.lpMatchWrap(act, 12, 0));
+
         if (!Distro.hasAllFilesAccess(act) && Distro.usesExternalStorageBinds(act, inst)) {
-            TextView permBtn = UiKit.text(act, I18n.t(S.inst_set_binds_perm_btn),
-                12.5f, p.accentText, UiKit.SANS_MED);
-            permBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
-            permBtn.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));
-            permBtn.setClickable(true);
-            permBtn.setFocusable(true);
-            permBtn.setOnClickListener(v -> {
+            box.addView(actionButton(act, p, I18n.t(S.inst_set_binds_perm_btn), 12.5f, () -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 if (cb != null) cb.openStoragePermissionSettings();
-            });
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            plp.topMargin = dp(act, 6);
-            box.addView(permBtn, plp);
+            }), UiKit.lpMatchWrap(act, 8, 0));
         }
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.inst_set_vk_label)));
-        EditText vkEt = new EditText(act);
-        vkEt.setSingleLine(true);
-        if (inst.vkIcd != null) vkEt.setText(inst.vkIcd);
-        box.addView(vkEt);
+        UiKit.InputField vkField = UiKit.inputField(act, p, I18n.t(S.inst_set_vk_label), null, inst.vkIcd, false);
+        box.addView(vkField.root, UiKit.lpMatchWrap(act, 12, 0));
 
         TurnipLogic.InstalledGuestInfo guestTurnip = Distro.readInstalledGuestTurnip(act, inst);
         String customIcd = (inst.vkIcd != null ? inst.vkIcd : Distro.getVkIcd(act)).trim();
@@ -169,130 +114,123 @@ final class InstanceSettingsDialog {
         } else {
             turnipSub = I18n.t(S.main_set_guest_turnip_empty);
         }
-        TextView turnipBtn = UiKit.text(act, I18n.t(S.inst_set_turnip_btn) + "\n" + turnipSub, 13f, p.accentText, UiKit.SANS_MED);
-        turnipBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
-        turnipBtn.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));
-        turnipBtn.setClickable(true);
-        turnipBtn.setFocusable(true);
-        turnipBtn.setOnClickListener(v -> {
+        box.addView(actionButton(act, p, I18n.t(S.inst_set_turnip_btn) + "\n" + turnipSub, 13f, () -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
             if (cb != null) cb.openInstanceTurnip(inst);
-        });
-        LinearLayout.LayoutParams tblp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tblp.topMargin = dp(act, 8);
-        box.addView(turnipBtn, tblp);
+        }), UiKit.lpMatchWrap(act, 10, 0));
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.inst_set_scale_label)));
         int sysS120 = WaylandServer.scale120FromDensity(act.getResources().getDisplayMetrics().density);
         int[] scaleVals = InstanceAppDialogs.buildScaleValues(inst.scale120);
-        Spinner scaleSpin = InstanceAppDialogs.scaleSpinner(act, scaleVals, inst.scale120,
+        InstanceAppDialogs.ChoiceField<Integer> scaleField = InstanceAppDialogs.scaleField(
+            act, p, I18n.t(S.inst_set_scale_label), scaleVals, inst.scale120,
             I18n.t(S.inst_scale_follow_sys, DesktopLogic.formatScale(sysS120)));
-        box.addView(scaleSpin);
+        box.addView(scaleField.root, UiKit.lpMatchWrap(act, 12, 0));
+
         TextView scalePreview = UiKit.text(act, "", 12f, p.textTertiary, UiKit.SANS);
-        scalePreview.setPadding(dp(act, 2), dp(act, 2), dp(act, 2), dp(act, 4));
+        scalePreview.setPadding(dp(act, 2), dp(act, 4), dp(act, 2), dp(act, 2));
         box.addView(scalePreview);
         Runnable updateInstPreview = () -> {
-            int sel = scaleVals[scaleSpin.getSelectedItemPosition()];
+            int sel = scaleField.get();
             int[] wh = InstanceAppDialogs.physicalScreenSize(act);
             scalePreview.setText(DesktopLogic.formatLogicalPreview(wh[0], wh[1], sel > 0 ? sel : sysS120, ""));
         };
-        scaleSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) { updateInstPreview.run(); }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
+        scaleField.setOnChanged(updateInstPreview);
         updateInstPreview.run();
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.inst_set_zink_label)));
-        Spinner zSpin = InstanceAppDialogs.triSpinner(act, inst.zink, Distro.isZinkEnabled(act));
-        box.addView(zSpin);
+        InstanceAppDialogs.ChoiceField<Boolean> zField = InstanceAppDialogs.triStateField(
+            act, p, I18n.t(S.inst_set_zink_label), inst.zink, Distro.isZinkEnabled(act));
+        box.addView(zField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.main_set_glycin)));
-        Spinner gSpin = InstanceAppDialogs.triSpinner(act, inst.compatGlycin, Distro.isCompatGlycin(act));
-        box.addView(gSpin);
+        InstanceAppDialogs.ChoiceField<Boolean> gField = InstanceAppDialogs.triStateField(
+            act, p, I18n.t(S.main_set_glycin), inst.compatGlycin, Distro.isCompatGlycin(act));
+        box.addView(gField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.main_set_sandbox)));
-        Spinner sSpin = InstanceAppDialogs.triSpinner(act, inst.compatSandbox, Distro.isCompatSandbox(act));
-        box.addView(sSpin);
+        InstanceAppDialogs.ChoiceField<Boolean> sField = InstanceAppDialogs.triStateField(
+            act, p, I18n.t(S.main_set_sandbox), inst.compatSandbox, Distro.isCompatSandbox(act));
+        box.addView(sField.root, UiKit.lpMatchWrap(act, 12, 0));
 
         boolean running = LinuxService.isRunning(inst.id);
         String initUser = inst.effectiveUsername();
-        box.addView(InstanceAppDialogs.fieldLabel(act, p, running ? I18n.t(S.inst_set_user_running) : I18n.t(S.inst_set_user_stopped)));
-        EditText userEt = new EditText(act);
-        userEt.setSingleLine(true);
-        userEt.setHint(DesktopLogic.DEFAULT_USERNAME);
-        userEt.setText(initUser);
-        userEt.setEnabled(!running);
-        box.addView(userEt);
+        UiKit.InputField userField = UiKit.inputField(act, p,
+            running ? I18n.t(S.inst_set_user_running) : I18n.t(S.inst_set_user_stopped),
+            DesktopLogic.DEFAULT_USERNAME, initUser, false);
+        userField.setEnabled(!running);
+        box.addView(userField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        ScrollView sv = new ScrollView(act);
+        ScrollView sv = UiKit.cappedScrollView(act, 0.72f);
         sv.addView(box);
-        dlgRef[0] = new AlertDialog.Builder(act)
-            .setTitle(I18n.t(S.inst_cd_settings))
-            .setView(sv)
-            .setPositiveButton(I18n.t(S.common_save), (d, w) -> {
-                String n = nameEt.getText().toString().trim();
-                boolean nameChanged = !n.isEmpty() && !n.equals(inst.name);
-                if (!n.isEmpty()) inst.name = n;
-                String pr = proxyEt.getText().toString().trim();
-                inst.proxy = pr.isEmpty() ? null : pr;
-                String lgRaw = langEt.getText().toString().trim();
-                String lg = DesktopLogic.sanitizeLang(lgRaw);
-                boolean langInvalid = !lgRaw.isEmpty() && lg.isEmpty();
-                if (!langInvalid) inst.lang = lg.isEmpty() ? null : lg;
-                String selMirror = mirrorIds.get(mirrorSpin.getSelectedItemPosition());
-                inst.mirrorId = selMirror.isEmpty() ? null : selMirror;
-                String bd = bindsEt.getText().toString();
-                inst.binds = bd.trim().isEmpty() ? null : bd;
-                String vk = vkEt.getText().toString().trim();
-                inst.vkIcd = vk.isEmpty() ? null : vk;
-                inst.scale120 = scaleVals[scaleSpin.getSelectedItemPosition()];
-                inst.zink = InstanceAppDialogs.triValue(zSpin.getSelectedItemPosition());
-                inst.compatGlycin = InstanceAppDialogs.triValue(gSpin.getSelectedItemPosition());
-                inst.compatSandbox = InstanceAppDialogs.triValue(sSpin.getSelectedItemPosition());
-                String userRaw = userEt.getText().toString().trim();
-                String user = DesktopLogic.sanitizeUsername(userRaw);
-                String oldUser = inst.effectiveUsername();
-                String userErr = null;
-                boolean userChanged = false;
-                if (LinuxService.isRunning(inst.id)) {
-                    if (!userRaw.equals(initUser)) userErr = I18n.t(S.inst_set_user_err_running);
-                } else if (!userRaw.isEmpty() && !"root".equals(userRaw) && user.isEmpty()) {
-                    userErr = I18n.t(S.inst_set_user_err_invalid);
-                } else if (!user.isEmpty() && !user.equals(oldUser)
-                        && !Distro.syncGuestUser(inst.rootfsDir(), user, inst.shell, false)) {
-                    userErr = I18n.t(S.inst_set_user_err_conflict);
-                } else if (!user.equals(oldUser) || ("root".equals(userRaw) && !inst.fakeRoot)) {
-                    if (!oldUser.isEmpty() && !user.isEmpty()) {
-                        File oldHome = new File(inst.rootfsDir(), "home/" + oldUser);
-                        File newHome = new File(inst.rootfsDir(), "home/" + user);
-                        if (oldHome.isDirectory() && !newHome.exists()) oldHome.renameTo(newHome);
-                    }
-                    inst.username = user;
-                    inst.fakeRoot = user.isEmpty();
-                    userChanged = true;
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.inst_cd_settings), sv);
+        dlgRef[0] = sd;
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {
+            String n = nameField.getTrimmed();
+            boolean nameChanged = !n.isEmpty() && !n.equals(inst.name);
+            if (!n.isEmpty()) inst.name = n;
+            String pr = proxyField.getTrimmed();
+            inst.proxy = pr.isEmpty() ? null : pr;
+            String lgRaw = langField.getTrimmed();
+            String lg = DesktopLogic.sanitizeLang(lgRaw);
+            boolean langInvalid = !lgRaw.isEmpty() && lg.isEmpty();
+            if (!langInvalid) inst.lang = lg.isEmpty() ? null : lg;
+            String selMirror = mirrorField.get();
+            inst.mirrorId = selMirror.isEmpty() ? null : selMirror;
+            String bd = bindsField.getText();
+            inst.binds = bd.trim().isEmpty() ? null : bd;
+            String vk = vkField.getTrimmed();
+            inst.vkIcd = vk.isEmpty() ? null : vk;
+            inst.scale120 = scaleField.get();
+            inst.zink = zField.get();
+            inst.compatGlycin = gField.get();
+            inst.compatSandbox = sField.get();
+            String userRaw = userField.getTrimmed();
+            String user = DesktopLogic.sanitizeUsername(userRaw);
+            String oldUser = inst.effectiveUsername();
+            String userErr = null;
+            boolean userChanged = false;
+            if (LinuxService.isRunning(inst.id)) {
+                if (!userRaw.equals(initUser)) userErr = I18n.t(S.inst_set_user_err_running);
+            } else if (!userRaw.isEmpty() && !"root".equals(userRaw) && user.isEmpty()) {
+                userErr = I18n.t(S.inst_set_user_err_invalid);
+            } else if (!user.isEmpty() && !user.equals(oldUser)
+                    && !Distro.syncGuestUser(inst.rootfsDir(), user, inst.shell, false)) {
+                userErr = I18n.t(S.inst_set_user_err_conflict);
+            } else if (!user.equals(oldUser) || ("root".equals(userRaw) && !inst.fakeRoot)) {
+                if (!oldUser.isEmpty() && !user.isEmpty()) {
+                    File oldHome = new File(inst.rootfsDir(), "home/" + oldUser);
+                    File newHome = new File(inst.rootfsDir(), "home/" + user);
+                    if (oldHome.isDirectory() && !newHome.exists()) oldHome.renameTo(newHome);
                 }
-                InstanceStore.save(act);
-                Distro.syncRuntimeConfigAsync(act, inst);
-                if (userChanged) {
-                    AppCatalog.invalidate(inst.id);
-                }
-                if (nameChanged || userChanged) {
-                    OronixDocumentsProvider.notifyRootsChanged(act);
-                }
-                WaylandServer.refreshAppOverrides(inst);
-                if (cb != null) cb.onSaved(userChanged);
+                inst.username = user;
+                inst.fakeRoot = user.isEmpty();
+                userChanged = true;
+            }
+            InstanceStore.save(act);
+            Distro.syncRuntimeConfigAsync(act, inst);
+            if (userChanged) AppCatalog.invalidate(inst.id);
+            if (nameChanged || userChanged) OronixDocumentsProvider.notifyRootsChanged(act);
+            WaylandServer.refreshAppOverrides(inst);
+            sd.dismiss();
+            if (cb != null) cb.onSaved(userChanged);
 
-                if (userErr != null) {
-                    Toast.makeText(act, I18n.t(S.inst_set_saved_with_warn, userErr), Toast.LENGTH_LONG).show();
-                } else if (langInvalid) {
-                    Toast.makeText(act, I18n.t(S.inst_set_saved_lang_invalid), Toast.LENGTH_LONG).show();
-                } else {
-                    Toast.makeText(act, I18n.t(S.inst_set_saved_ok), Toast.LENGTH_SHORT).show();
-                }
-            })
-            .setNegativeButton(I18n.t(S.common_cancel), null)
-            .show();
+            if (userErr != null) {
+                Toast.makeText(act, I18n.t(S.inst_set_saved_with_warn, userErr), Toast.LENGTH_LONG).show();
+            } else if (langInvalid) {
+                Toast.makeText(act, I18n.t(S.inst_set_saved_lang_invalid), Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(act, I18n.t(S.inst_set_saved_ok), Toast.LENGTH_SHORT).show();
+            }
+        });
+        sd.show();
+    }
+
+    private static TextView actionButton(Activity act, UiKit.Palette p, String label, float sp, Runnable onClick) {
+        TextView btn = UiKit.text(act, label, sp, p.accentText, UiKit.SANS_MED);
+        btn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
+        btn.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        btn.setOnClickListener(v -> onClick.run());
+        return btn;
     }
 
     private static int dp(Activity act, float v) { return UiKit.dp(act, v); }
