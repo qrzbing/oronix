@@ -48,7 +48,6 @@ static void leave_op_lock(struct wlgpu_win *gw) {
     pthread_mutex_unlock(&gw->op_lock);
 }
 
-static int g_stub_has_sc = 1;
 static int g_stub_available = 1;
 static int g_stub_present_rect_rc = 1;
 static int g_stub_present_try_rc = 1;
@@ -62,7 +61,6 @@ static int g_cnt_present_shm = 0;
 static int g_cnt_set_rect = 0;
 static int g_cnt_detach = 0;
 static int g_cnt_destroy = 0;
-static int g_cnt_lock_op = 0;
 static int g_live_gws = 0;
 static int g_live_gbufs = 0;
 
@@ -82,7 +80,6 @@ int wlgpu_init(const char *p) { (void)p; return 1; }
 void wlgpu_shutdown(void) {}
 int wlgpu_available(void) { return g_stub_available; }
 int wlgpu_has_ubwc(void) { return 0; }
-int wlgpu_has_sc(void) { return g_stub_has_sc; }
 int wlgpu_has_sync_fd(void) { return 1; }
 const char *wlgpu_last_error(void) { return ""; }
 void wlgpu_set_wake_cb(void (*cb)(void)) { (void)cb; }
@@ -147,23 +144,6 @@ uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *gw) {
 }
 void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int e, int wk) { (void)w; (void)e; (void)wk; }
 uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *u) { (void)w; if (u) *u = 0; return 0; }
-
-int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
-    assert_glock_unlocked("wlgpu_win_lock_op");
-    __atomic_fetch_add(&g_cnt_lock_op, 1, __ATOMIC_RELAXED);
-    if (!gw) return 0;
-    enter_op_lock(gw, "wlgpu_win_lock_op");
-    if (__atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen ||
-        __atomic_load_n(&gw->destroyed, __ATOMIC_ACQUIRE) != 0) {
-        leave_op_lock(gw);
-        return 0;
-    }
-    return 1;
-}
-
-void wlgpu_win_unlock_op(struct wlgpu_win *gw) {
-    if (gw) leave_op_lock(gw);
-}
 
 int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *n,
                        int32_t x, int32_t y, int32_t dw, int32_t dh,
@@ -303,10 +283,6 @@ void wlgpu_win_destroy(struct wlgpu_win **winp) {
 extern jboolean Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
     JNIEnv *, jclass, jint, jobject, jint, jint, jint, jint, jint, jint);
 extern void Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(
-    JNIEnv *, jclass, jint);
-extern jboolean Java_today_honkai_oronix_WaylandServer_nativeAttachPopupSurface(
-    JNIEnv *, jclass, jint, jobject, jint, jint);
-extern void Java_today_honkai_oronix_WaylandServer_nativeDetachPopupSurface(
     JNIEnv *, jclass, jint);
 extern jboolean Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(
     JNIEnv *, jclass, jint);
@@ -607,7 +583,6 @@ int main(void) {
     g_mid_vsync = (jmethodID)4;
     g_mid_popup_open = (jmethodID)5;
     g_mid_popup_close = (jmethodID)6;
-    g_mid_popup_update = (jmethodID)7;
     g_mid_client_size = (jmethodID)16;
     g_disp_w = 1920; g_disp_h = 1080; g_disp_scale120 = 120; g_disp_refresh_mhz = 60000;
 
@@ -635,7 +610,6 @@ int main(void) {
 
     ANativeWindow fake_nw1 = { .dummy = 1 };
     ANativeWindow fake_nw2 = { .dummy = 2 };
-    ANativeWindow fake_nw_pop = { .dummy = 3 };
 
     /* 1. UI-thread nativeAttachSurface must NOT call blocking present or set_rect */
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
@@ -764,7 +738,7 @@ int main(void) {
     assert(g_last_rect_dw == 1280 && g_last_rect_dh == 720 && g_last_rect_vis == 1);
     assert(win->needs_resync == 0);
 
-    /* 5(d). UI-thread nativeAttachSurface / nativeAttachPopupSurface / nativeDetachSurface / nativeDismissPopups */
+    /* 5(d). UI-thread nativeAttachSurface / nativeDetachSurface / nativeDismissPopups */
     /* Detach window first so subsurface & popup buffers stay cached/held until re-attach */
     Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, wid);
     assert(win->nw == NULL);
@@ -786,21 +760,18 @@ int main(void) {
     send_u32_3(cidx, 51, 2, 53, 11, 52); /* get_popup(53, parent=11, pos=52) */
     send_u32_2(cidx, 53, 1, 0, 1);       /* grab */
     send_req(cidx, 50, 6, NULL);         /* map popup */
-    attach_and_commit(cidx, 50, 301);    /* held until popup nw attaches */
+    attach_and_commit(cidx, 50, 301);    /* held until parent window nw attaches */
 
     struct wl_surf *pop_surf = surf_get(&g_clients[cidx], 50);
     assert(pop_surf && pop_surf->popup_idx >= 0);
     struct wl_popup *pop = &g_popups[pop_surf->popup_idx];
     assert(pop->has_held == 1 && pop->grabbed == 1);
-    int pop_id = pop->popup_id;
 
-    /* Attach BOTH window and popup surfaces from UI thread: ZERO present/set_rect calls allowed! */
+    /* Attach parent window surface from UI thread: ZERO present/set_rect calls allowed! */
     int p_before = g_cnt_present_rect + g_cnt_present_try + g_cnt_present_shm;
     sr_before = g_cnt_set_rect;
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         &g_mock_env, g_cls, wid, (jobject)&fake_nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
-    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachPopupSurface(
-        &g_mock_env, g_cls, pop_id, (jobject)&fake_nw_pop, 200, 100) == JNI_TRUE);
     assert(g_cnt_present_rect + g_cnt_present_try + g_cnt_present_shm == p_before);
     assert(g_cnt_set_rect == sr_before);
     assert(win->needs_attach_flush == 1 && win->needs_resync == 1);
@@ -824,30 +795,13 @@ int main(void) {
     assert(g_cnt_present_rect + g_cnt_present_try + g_cnt_present_shm == p_before);
     assert(g_cnt_set_rect == sr_before);
 
-    /* nativeDismissPopups & nativeDetachPopupSurface detach popup outside g_lock */
+    /* nativeDismissPopups detaches popup outside g_lock */
     detach_before = g_cnt_detach;
     assert(Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(&g_mock_env, g_cls, wid) == JNI_TRUE);
     assert(pop->done_sent == 1);
     assert(g_cnt_detach > detach_before);
-    Java_today_honkai_oronix_WaylandServer_nativeDetachPopupSurface(&g_mock_env, g_cls, pop_id);
-    assert(pop->nw == NULL);
 
-    /* 6. API 26-28 blit_shm_to_window op_lock + detach_gen abort path */
-    g_stub_has_sc = 0;
-    int lock_op_before = g_cnt_lock_op;
-    attach_and_commit(cidx, 10, 301);
-    assert(g_cnt_lock_op > lock_op_before); /* Exercised wlgpu_win_lock_op outside g_lock */
-    /* Explicit abort test on blit_shm_to_window with stale expected_gen */
-    {
-        uint32_t stale_gen = wlgpu_win_detach_gen(win->gpu);
-        wlgpu_win_cancel_wait(win->gpu);
-        uint32_t dummy_px[4] = {0};
-        int brc = blit_shm_to_window(win->gpu, stale_gen, &fake_nw2, (const uint8_t *)dummy_px, 8, 2, 2, 1, 0, 0, 0, 0);
-        assert(brc == WLGPU_PRESENT_ABORTED);
-    }
-    g_stub_has_sc = 1;
-
-    /* 7. add_pending_rel overflow (128 full) unlocks g_lock around poll + close */
+    /* 6. add_pending_rel overflow (128 full) unlocks g_lock around poll + close */
     {
         int pipes[MAX_PENDING_RELS][2];
         struct shm_buf dummy_buf;

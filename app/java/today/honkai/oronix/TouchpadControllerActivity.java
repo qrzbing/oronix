@@ -533,14 +533,12 @@ public final class TouchpadControllerActivity extends Activity
         public void onMoveDelta(float dxLog, float dyLog, long timeMs) {
             if (activeWinId <= 0) return;
             WaylandServer.pointerMoveDelta(activeWinId, (int) timeMs, dxLog, dyLog);
-            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
 
         @Override
         public void onButton(int button, boolean pressed, long timeMs) {
             if (activeWinId <= 0) return;
             WaylandServer.pointerButtonAtCursor(activeWinId, (int) timeMs, button, pressed);
-            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
 
         @Override
@@ -557,7 +555,6 @@ public final class TouchpadControllerActivity extends Activity
         public void onScroll(float vDeltaLog, float hDeltaLog, long timeMs) {
             if (activeWinId <= 0) return;
             WaylandServer.pointerAxisAtCursor(activeWinId, (int) timeMs, vDeltaLog, hDeltaLog, AXIS_FINGER);
-            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
 
         @Override
@@ -571,7 +568,6 @@ public final class TouchpadControllerActivity extends Activity
             if (activeWinId <= 0) return;
             WaylandServer.pointerGestureAtCursor(activeWinId, WaylandServer.PTR_GESTURE_PINCH, GESTURE_PHASE_BEGIN,
                 (int) timeMs, 2, 0f, 0f, 1.0f, 0f);
-            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
 
         @Override
@@ -593,7 +589,6 @@ public final class TouchpadControllerActivity extends Activity
         public void onPinchWheelSteps(int discreteSteps, long timeMs) {
             if (activeWinId <= 0 || discreteSteps == 0) return;
             WaylandServer.pointerCtrlWheelAtCursor(activeWinId, (int) timeMs, discreteSteps);
-            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
     };
 
@@ -680,11 +675,6 @@ public final class TouchpadControllerActivity extends Activity
             if (trackpadView != null) {
                 trackpadView.invalidate();
             }
-        }
-
-        @Override
-        public void onExternalCursorMoved() {
-            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
     };
 
@@ -977,7 +967,7 @@ public final class TouchpadControllerActivity extends Activity
                     c.setSystemBarsAppearance(0, lightMask);
                 }
             });
-        } else if (Build.VERSION.SDK_INT >= 28) {
+        } else {
             WindowManager.LayoutParams lp = w.getAttributes();
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             w.setAttributes(lp);
@@ -1516,7 +1506,7 @@ public final class TouchpadControllerActivity extends Activity
     private static boolean hasStylusPointer(MotionEvent ev) {
         if (ev == null) return false;
         if (ev.isFromSource(InputDevice.SOURCE_STYLUS)) return true;
-        if (Build.VERSION.SDK_INT >= 23 && ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)) return true;
+        if (ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)) return true;
         int n = ev.getPointerCount();
         for (int i = 0; i < n; i++) {
             if (WaylandInputLogic.isStylusToolType(ev.getToolType(i))) return true;
@@ -2078,7 +2068,6 @@ public final class TouchpadControllerActivity extends Activity
         float ex = Math.max(0f, Math.min(Math.max(0f, extW - 1f), (vx / (float) vw) * (float) extW));
         float ey = Math.max(0f, Math.min(Math.max(0f, extH - 1f), (vy / (float) vh) * (float) extH));
         WaylandServer.pointer(activeWinId, 0, 0, timeMs, ex, ey, 0);
-        ext.notifyCursorMoved();
     }
 
     private void maybeRequestMouseCapture(boolean force) {
@@ -2254,7 +2243,6 @@ public final class TouchpadControllerActivity extends Activity
                             }
                             capturedTpX = x; capturedTpY = y; capturedTpValid = true;
                         } else if (dragging) {
-                            boolean moved = false;
                             for (int h = 0; h < hist; h++) {
                                 float hx = ev.getHistoricalX(0, h), hy = ev.getHistoricalY(0, h);
                                 if (capturedTpValid) {
@@ -2263,7 +2251,6 @@ public final class TouchpadControllerActivity extends Activity
                                     if (dx != 0f || dy != 0f) {
                                         WaylandServer.pointerMoveDelta(activeWinId,
                                             (int) ev.getHistoricalEventTime(h), dx, dy);
-                                        moved = true;
                                     }
                                 }
                                 capturedTpX = hx; capturedTpY = hy; capturedTpValid = true;
@@ -2274,11 +2261,9 @@ public final class TouchpadControllerActivity extends Activity
                                 float dy = (y - capturedTpY) * sc[1];
                                 if (dx != 0f || dy != 0f) {
                                     WaylandServer.pointerMoveDelta(activeWinId, t, dx, dy);
-                                    moved = true;
                                 }
                             }
                             capturedTpX = x; capturedTpY = y; capturedTpValid = true;
-                            if (moved) ExternalDisplayController.getInstance().notifyCursorMoved();
                         } else {
                             float sumDx = 0f, sumDy = 0f;
                             for (int h = 0; h < hist; h++) {
@@ -2297,7 +2282,6 @@ public final class TouchpadControllerActivity extends Activity
                             capturedTpX = x; capturedTpY = y; capturedTpValid = true;
                             if (sumDx != 0f || sumDy != 0f) {
                                 WaylandServer.pointerMoveDelta(activeWinId, t, sumDx, sumDy);
-                                ExternalDisplayController.getInstance().notifyCursorMoved();
                             }
                         }
                     } else {
@@ -2349,20 +2333,16 @@ public final class TouchpadControllerActivity extends Activity
                         WaylandServer.pointerRelative(activeWinId, dx, dy, ev.getEventTime() * 1000L);
                     }
                 } else if (dragging) {
-                    boolean moved = false;
                     for (int h = 0; h < hist; h++) {
                         float dx = ev.getHistoricalX(0, h), dy = ev.getHistoricalY(0, h);
                         if (dx != 0f || dy != 0f) {
                             WaylandServer.pointerMoveDelta(activeWinId, (int) ev.getHistoricalEventTime(h), dx, dy);
-                            moved = true;
                         }
                     }
                     float dx = ev.getX(), dy = ev.getY();
                     if (dx != 0f || dy != 0f) {
                         WaylandServer.pointerMoveDelta(activeWinId, t, dx, dy);
-                        moved = true;
                     }
-                    if (moved) ExternalDisplayController.getInstance().notifyCursorMoved();
                 } else {
                     float sumDx = 0f, sumDy = 0f;
                     for (int h = 0; h < hist; h++) {
@@ -2373,7 +2353,6 @@ public final class TouchpadControllerActivity extends Activity
                     sumDy += ev.getY();
                     if (sumDx != 0f || sumDy != 0f) {
                         WaylandServer.pointerMoveDelta(activeWinId, t, sumDx, sumDy);
-                        ExternalDisplayController.getInstance().notifyCursorMoved();
                     }
                 }
                 syncMouseButtons(ev.getButtonState(), t, false);
@@ -2432,7 +2411,6 @@ public final class TouchpadControllerActivity extends Activity
                 WaylandServer.pointerButtonAtCursor(activeWinId, timeMs, BTN_EXTRA,
                     (state & MotionEvent.BUTTON_FORWARD) != 0);
             }
-            ExternalDisplayController.getInstance().notifyCursorMoved();
         }
         lastMouseButtons = state;
         if (prev != 0 && state == 0) finishCanvasMouseAction(cancelled);
@@ -2961,7 +2939,7 @@ public final class TouchpadControllerActivity extends Activity
     }
 
     private void updateDockGestureExclusion() {
-        if (Build.VERSION.SDK_INT < 29 || dockCapsule == null) return;
+        if (dockCapsule == null) return;
         if (!ExternalDisplayLogic.isVerticalDock(dockPos) || dockCapsule.getVisibility() != View.VISIBLE) {
             dockCapsule.setSystemGestureExclusionRects(Collections.emptyList());
             return;

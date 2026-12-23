@@ -6,7 +6,7 @@
  *   - Dual-source (wl_pointer vs zwp_tablet_tool_v2) handoff & pen <-> eraser switching
  *   - Zero-overhead invariant when g_cursor.enabled == 0 (or targeting another window)
  *   - Lifecycle safety (surface/tool/window/client destroy, multi-client server-id isolation,
- *     zero GPU handle leaks, API 26-28 nativeGetSoftCursorPos fallback)
+ *     zero GPU handle leaks, nativeGetSoftCursorPos tracking)
  */
 #include "wlbridge_priv.h"
 #include <assert.h>
@@ -37,7 +37,6 @@ static void assert_glock_unlocked(const char *where) {
     pthread_mutex_unlock(&g_lock);
 }
 
-static int g_stub_has_sc = 1;
 static int g_stub_available = 1;
 static int g_stub_present_rect_done_fd = -1;
 
@@ -75,7 +74,6 @@ int wlgpu_init(const char *p) { (void)p; return 1; }
 void wlgpu_shutdown(void) {}
 int wlgpu_available(void) { return g_stub_available; }
 int wlgpu_has_ubwc(void) { return 0; }
-int wlgpu_has_sc(void) { return g_stub_has_sc; }
 int wlgpu_has_sync_fd(void) { return g_stub_available ? 1 : 0; }
 const char *wlgpu_last_error(void) { return ""; }
 void wlgpu_set_wake_cb(void (*cb)(void)) { (void)cb; }
@@ -140,8 +138,8 @@ uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *gw) {
 void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int e, int wk) { (void)w; (void)e; (void)wk; }
 uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *u) { (void)w; if (u) *u = 0; return 0; }
 
-int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
-    assert_glock_unlocked("wlgpu_win_lock_op");
+static int stub_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
+    assert_glock_unlocked("stub_win_lock_op");
     if (!gw) return 0;
     pthread_mutex_lock(&gw->op_lock);
     if (__atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen ||
@@ -152,7 +150,7 @@ int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
     return 1;
 }
 
-void wlgpu_win_unlock_op(struct wlgpu_win *gw) {
+static void stub_win_unlock_op(struct wlgpu_win *gw) {
     if (gw) pthread_mutex_unlock(&gw->op_lock);
 }
 
@@ -163,7 +161,7 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
     (void)hz; (void)sx; (void)sy; (void)sw; (void)sh; (void)b;
     assert_glock_unlocked("wlgpu_present_rect");
     if (out_done_fd) *out_done_fd = -1;
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     g_cnt_present_rect++;
     g_last_rect = (struct call_rec){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = 1
@@ -173,7 +171,7 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
         g_stub_present_rect_done_fd = -1;
     }
     gw->attached = 1;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return 1;
 }
 
@@ -194,14 +192,14 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
     (void)hz; (void)opaque; (void)src_base; (void)src_stride;
     (void)sx; (void)sy; (void)sw; (void)sh;
     assert_glock_unlocked("wlgpu_present_shm");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     g_cnt_present_shm++;
     g_last_shm = (struct call_rec){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z,
         .visible = 1, .w_px = bw, .h_px = bh
     };
     gw->attached = 1;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return 1;
 }
 
@@ -209,7 +207,7 @@ int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                        int32_t z, const uint32_t *rgba, uint32_t w_px, uint32_t h_px) {
     assert_glock_unlocked("wlgpu_present_rgba");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
+    if (!stub_win_lock_op(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     g_cnt_present_rgba++;
     int premul_ok = 1;
     uint32_t nz = 0;
@@ -229,7 +227,7 @@ int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
         .premul_ok = premul_ok,
     };
     gw->attached = 1;
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
     return 1;
 }
 
@@ -237,24 +235,24 @@ void wlgpu_cursor_move(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                        int32_t z, int visible) {
     assert_glock_unlocked("wlgpu_cursor_move");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return;
+    if (!stub_win_lock_op(gw, expected_gen)) return;
     g_cnt_cursor_move++;
     g_last_move = (struct call_rec){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = visible
     };
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
 }
 
 void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                         int32_t z, int visible) {
     assert_glock_unlocked("wlgpu_win_set_rect");
-    if (!wlgpu_win_lock_op(gw, expected_gen)) return;
+    if (!stub_win_lock_op(gw, expected_gen)) return;
     g_cnt_set_rect++;
     g_last_set_rect = (struct call_rec){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = visible
     };
-    wlgpu_win_unlock_op(gw);
+    stub_win_unlock_op(gw);
 }
 
 void wlgpu_win_detach(struct wlgpu_win *gw) {
@@ -451,7 +449,6 @@ static void reset_server_state(void) {
     pthread_mutex_unlock(&g_lock);
     drain_deferred_gpu_work();
 
-    g_stub_has_sc = 1;
     g_stub_available = 1;
     g_stub_present_rect_done_fd = -1;
     g_cnt_present_rgba = g_cnt_cursor_move = g_cnt_present_shm = 0;
@@ -1256,9 +1253,8 @@ static void test_suite6_lifecycle_and_fallback(void) {
     close(tc1.peer_fd);
     close(tc2.peer_fd);
 
-    /* 6e. API 26-28 fallback (wlgpu_has_sc == 0): nativeGetSoftCursorPos tracks exact tablet coords & vis */
+    /* 6e. nativeGetSoftCursorPos tracks exact tablet coords & visibility (including wl_shm-only mode) */
     reset_server_state();
-    g_stub_has_sc = 0;
     g_stub_available = 0;
     struct test_client tc3 = setup_tablet_client(0);
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
@@ -1281,16 +1277,22 @@ static void test_suite6_lifecycle_and_fallback(void) {
         &g_mock_env, g_cls, tc3.win_id, (jfloatArray)&fa) == JNI_FALSE);
     assert(fabsf(fa.data[0] - 444.0f) < 0.01f && fabsf(fa.data[1] - 111.0f) < 0.01f);
 
-    /* FORCE_RETICLE restores visibility on API 26-28 fallback with ZERO SC calls */
+    /* FORCE_RETICLE restores visibility & renders reticle via SC */
     Java_today_honkai_oronix_WaylandServer_nativeSetTabletCursorMode(&g_mock_env, g_cls, WL_TABLET_CURSOR_RETICLE);
     assert(Java_today_honkai_oronix_WaylandServer_nativeGetSoftCursorPos(
         &g_mock_env, g_cls, tc3.win_id, (jfloatArray)&fa) == JNI_TRUE);
     assert(fabsf(fa.data[0] - 444.0f) < 0.01f && fabsf(fa.data[1] - 111.0f) < 0.01f);
+    int rgba_before = g_cnt_present_rgba;
     run_pending();
-    assert(g_cnt_present_rgba == 0 && g_cnt_cursor_move == 0 && g_cursor.gpu == NULL && g_live_gws == 0);
+    assert(g_cnt_present_rgba > rgba_before && g_cursor.uploaded_kind == 4);
+    pthread_mutex_lock(&g_lock);
+    client_destroy(0);
+    pthread_mutex_unlock(&g_lock);
+    run_pending();
+    assert(g_live_gws == 0 && g_live_gbufs == 0);
 
     close(tc3.peer_fd);
-    printf("  [PASS] Suite 6: lifecycle safety, multi-client isolation, zero leaks & API 26-28 fallback\n");
+    printf("  [PASS] Suite 6: lifecycle safety, multi-client isolation, zero leaks & getSoftCursorPos\n");
 }
 
 /* ============================================================================

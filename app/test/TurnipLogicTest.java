@@ -78,12 +78,7 @@ public final class TurnipLogicTest {
             TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.CUSTOM_ICD, false, false, true)
             == TurnipLogic.GpuState.MISSING_HOST, "missing host + custom icd -> MISSING_HOST");
 
-        /* 3. HOST_API_UNSUPPORTED: API < 29 */
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.API_UNSUPPORTED, TurnipLogic.GuestTurnipSource.SHARED, true, false, true)
-            == TurnipLogic.GpuState.HOST_API_UNSUPPORTED, "api<29 -> HOST_API_UNSUPPORTED");
-
-        /* 4. HOST_FAILED: Host blocked or runtime failed */
+        /* 3. HOST_FAILED: Host blocked or runtime failed */
         check(TurnipLogic.classifyInstanceGpu(
             TurnipLogic.HostGpuState.BLOCKED, TurnipLogic.GuestTurnipSource.SHARED, true, false, true)
             == TurnipLogic.GpuState.HOST_FAILED, "blocked host -> HOST_FAILED");
@@ -148,8 +143,6 @@ public final class TurnipLogicTest {
             == TurnipLogic.GpuState.TURNIP_ZINK, "global: host + shared guest with 0 instances -> TURNIP_ZINK");
         check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.BLOCKED, true, false, true, false, true)
             == TurnipLogic.GpuState.HOST_FAILED, "global: blocked host -> HOST_FAILED");
-        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.API_UNSUPPORTED, true, false, true, false, true)
-            == TurnipLogic.GpuState.HOST_API_UNSUPPORTED, "global: api<29 -> HOST_API_UNSUPPORTED");
 
         /* Labels in English & Chinese */
         I18n.setLanguage("en", Locale.US);

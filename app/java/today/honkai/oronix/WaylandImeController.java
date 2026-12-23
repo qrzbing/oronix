@@ -843,7 +843,7 @@ final class WaylandImeController {
                 for (int id : ids) {
                     InputDevice dev = im != null ? im.getInputDevice(id) : InputDevice.getDevice(id);
                     if (dev == null || dev.isVirtual()) continue;
-                    if (Build.VERSION.SDK_INT >= 27 && !dev.isEnabled()) continue;
+                    if (!dev.isEnabled()) continue;
                     int sources = dev.getSources();
                     boolean isGamepad = GamepadLogic.isGamepadSource(sources);
                     if (dev.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) continue;
@@ -856,7 +856,7 @@ final class WaylandImeController {
                         KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER);
                     if (keys != null && keys.length == 4 && keys[0] && keys[1] && keys[2] && keys[3]) {
                         foundAnyNonGamepadAlpha = true;
-                        if (Build.VERSION.SDK_INT < 29 || dev.isExternal()) {
+                        if (dev.isExternal()) {
                             foundExternal = true;
                         }
                     }

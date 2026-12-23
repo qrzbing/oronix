@@ -117,8 +117,7 @@ Desktop applications verified on this device include `kitty`, `foot`, `blender`,
 
 ### Requirements & Downloads
 
-- Android 8.0+ (`minSdk=26`, `targetSdk=35`), `arm64-v8a`.
-- Android 10+ (API 29+) is required for `ASurfaceControl` presentation (`wl_subsurface` and `dmabuf` GPU acceleration).
+- Android 10+ (`minSdk=29`, `targetSdk=35`), `arm64-v8a` (uses `ASurfaceControl` for `wl_shm`, `wl_subsurface`, and `dmabuf` GPU presentation).
 - Prebuilt APKs (tagged releases and rolling `prerelease` builds) are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases).
 
 ### Android 12+ Phantom Process Limit & Battery Whitelist
@@ -173,7 +172,7 @@ Example:
 - **Android APK**:
   - JDK 21 (or JDK 11+, compiled with `--release 11`)
   - Android SDK: `build-tools` (`aapt2`, `d8`, `zipalign`, `apksigner`), `platforms/android-*/android.jar`
-  - Android NDK Clang (`aarch64-linux-android26-clang`)
+  - Android NDK Clang (`aarch64-linux-android29-clang`)
 
 ### Build Commands
 

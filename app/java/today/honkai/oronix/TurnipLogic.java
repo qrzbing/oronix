@@ -27,7 +27,6 @@ final class TurnipLogic {
 
     enum HostGpuState {
         MISSING,
-        API_UNSUPPORTED,
         BLOCKED,
         READY_IDLE,
         ACTIVE_DMABUF,
@@ -41,7 +40,7 @@ final class TurnipLogic {
         CUSTOM_ICD
     }
 
-    /** 8-state truthful GPU classification for instance cards, detail hero, and global banner. */
+    /** 7-state truthful GPU classification for instance cards, detail hero, and global banner. */
     enum GpuState {
         TURNIP_ZINK,
         TURNIP_VULKAN,
@@ -49,7 +48,6 @@ final class TurnipLogic {
         MISSING_HOST,
         MISSING_GUEST,
         HOST_FAILED,
-        HOST_API_UNSUPPORTED,
         SW_SHM
     }
 
@@ -83,7 +81,6 @@ final class TurnipLogic {
         HostGpuState h = host != null ? host : HostGpuState.MISSING;
         GuestTurnipSource g = guest != null ? guest : GuestTurnipSource.NONE;
 
-        if (h == HostGpuState.API_UNSUPPORTED) return GpuState.HOST_API_UNSUPPORTED;
         if (h == HostGpuState.BLOCKED || h == HostGpuState.RUNTIME_FAILED) return GpuState.HOST_FAILED;
 
         boolean hasGuestConfig = g != GuestTurnipSource.NONE;
@@ -112,7 +109,6 @@ final class TurnipLogic {
                                       boolean hasGlobalCustomIcd, boolean anyInstanceTurnipReady,
                                       boolean anyInstanceTurnipDirty, boolean zinkEnabled) {
         HostGpuState h = host != null ? host : HostGpuState.MISSING;
-        if (h == HostGpuState.API_UNSUPPORTED) return GpuState.HOST_API_UNSUPPORTED;
         if (h == HostGpuState.BLOCKED || h == HostGpuState.RUNTIME_FAILED) return GpuState.HOST_FAILED;
 
         boolean hasAnyGuest = hasSharedGuestTurnip || hasGlobalCustomIcd
@@ -142,7 +138,6 @@ final class TurnipLogic {
             case MISSING_HOST: return I18n.t(S.gpu_badge_missing_host);
             case MISSING_GUEST: return I18n.t(S.gpu_badge_missing_guest);
             case HOST_FAILED: return I18n.t(S.gpu_badge_host_failed);
-            case HOST_API_UNSUPPORTED: return I18n.t(S.gpu_badge_api_unsupported);
             case SW_SHM:
             default: return "wl_shm";
         }

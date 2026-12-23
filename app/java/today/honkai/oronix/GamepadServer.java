@@ -670,7 +670,7 @@ final class GamepadServer {
         if (dev == null) return false;
         boolean isVirtual = dev.isVirtual();
         if (isVirtual) return false;
-        if (Build.VERSION.SDK_INT >= 27 && !dev.isEnabled()) return false;
+        if (!dev.isEnabled()) return false;
         int sources = dev.getSources();
         if (!GamepadLogic.isGamepadSource(sources)) return false;
 

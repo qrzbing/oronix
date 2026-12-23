@@ -97,20 +97,6 @@ uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *gw, uint64_t *out_us) {
     return seq;
 }
 
-int wlgpu_win_lock_op(struct wlgpu_win *gw, uint32_t expected_gen) {
-    if (!gw) return 0;
-    pthread_mutex_lock(&gw->op_lock);
-    if (win_aborted(gw, expected_gen)) {
-        pthread_mutex_unlock(&gw->op_lock);
-        return 0;
-    }
-    return 1;
-}
-
-void wlgpu_win_unlock_op(struct wlgpu_win *gw) {
-    if (gw) pthread_mutex_unlock(&gw->op_lock);
-}
-
 /* Invoked on a SurfaceFlinger binder thread when a transaction completes.
  * Lock order: ONLY leaf gw->lock, then wake_server() after unlock. */
 static void on_tx_complete(void *ctx, ASurfaceTransactionStats *stats) {
@@ -124,7 +110,7 @@ static void on_tx_complete(void *ctx, ASurfaceTransactionStats *stats) {
             struct gpu_slot *ps = &gw->slots[tc->prev_slot];
             if (ps->use_seq == tc->slot_seq && ps->sf_busy) {
                 if (same_sc && stats) {
-                    int rfd = g_sc.statsGetPrevRelFence(stats, tc->sc);
+                    int rfd = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, tc->sc);
                     close_fd_p(&ps->sf_rel_fd);
                     ps->sf_rel_fd = rfd;
                 }
@@ -261,31 +247,30 @@ static void detach_sc_op(struct wlgpu_win *gw) {
     pthread_cond_broadcast(&gw->cond);
     pthread_mutex_unlock(&gw->lock);
 
-    if (sc && g_sc.txCreate) {
-        ASurfaceTransaction *tx = g_sc.txCreate();
-        g_sc.txReparent(tx, sc, NULL);
-        g_sc.txApply(tx);
-        g_sc.txDelete(tx);
-        g_sc.release(sc);
+    if (sc) {
+        ASurfaceTransaction *tx = ASurfaceTransaction_create();
+        ASurfaceTransaction_reparent(tx, sc, NULL);
+        ASurfaceTransaction_apply(tx);
+        ASurfaceTransaction_delete(tx);
+        ASurfaceControl_release(sc);
     }
 }
 
 /* Caller holds gw->op_lock. Returns 1 on success, 0 on failure, WLGPU_PRESENT_ABORTED if cancelled. */
 static int ensure_sc_op(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw, const char *name) {
+    wlgpu_sc_ext_init();
     if (win_aborted(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
     if (gw->parent_nw == nw && gw->sc) return 1;
     detach_sc_op(gw);
     if (win_aborted(gw, expected_gen)) return WLGPU_PRESENT_ABORTED;
-    ASurfaceControl *nsc = g_sc.createFromWindow(nw, name);
+    ASurfaceControl *nsc = ASurfaceControl_createFromWindow(nw, name);
     if (!nsc) return 0;
     if (win_aborted(gw, expected_gen)) {
-        if (g_sc.txCreate) {
-            ASurfaceTransaction *tx = g_sc.txCreate();
-            g_sc.txReparent(tx, nsc, NULL);
-            g_sc.txApply(tx);
-            g_sc.txDelete(tx);
-        }
-        g_sc.release(nsc);
+        ASurfaceTransaction *tx = ASurfaceTransaction_create();
+        ASurfaceTransaction_reparent(tx, nsc, NULL);
+        ASurfaceTransaction_apply(tx);
+        ASurfaceTransaction_delete(tx);
+        ASurfaceControl_release(nsc);
         return WLGPU_PRESENT_ABORTED;
     }
     pthread_mutex_lock(&gw->lock);
@@ -315,7 +300,7 @@ static void apply_sc_geometry(ASurfaceTransaction *tx, ASurfaceControl *sc,
         if (g_sc.txSetBufferTransform) g_sc.txSetBufferTransform(tx, sc, 0);
     } else {
         ARect dr = { dx, dy, dx + dw, dy + dh };
-        g_sc.txSetGeometry(tx, sc, sr, &dr, 0);
+        ASurfaceTransaction_setGeometry(tx, sc, sr, &dr, 0);
     }
 }
 
@@ -325,12 +310,13 @@ static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int o
                            int32_t z_order, float target_hz) {
     if (dw < 1) dw = 1;
     if (dh < 1) dh = 1;
-    ASurfaceTransaction *tx = g_sc.txCreate();
-    g_sc.txSetBuffer(tx, gw->sc, gw->slots[slot_idx].ahb, acq_fd); /* ASurfaceTransaction owns acq_fd */
-    g_sc.txSetTransparency(tx, gw->sc, opaque ? 2 : 1);
+    ASurfaceTransaction *tx = ASurfaceTransaction_create();
+    ASurfaceTransaction_setBuffer(tx, gw->sc, gw->slots[slot_idx].ahb, acq_fd); /* ASurfaceTransaction owns acq_fd */
+    ASurfaceTransaction_setBufferTransparency(tx, gw->sc,
+        opaque ? ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE : ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
     apply_sc_geometry(tx, gw->sc, sr, dx, dy, dw, dh);
-    g_sc.txSetZOrder(tx, gw->sc, z_order);
-    g_sc.txSetVisibility(tx, gw->sc, 1);
+    ASurfaceTransaction_setZOrder(tx, gw->sc, z_order);
+    ASurfaceTransaction_setVisibility(tx, gw->sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
     if (target_hz > 0.0f && gw->applied_hz != target_hz) {
         if (g_sc.txSetFrameRateStrategy) {
             g_sc.txSetFrameRateStrategy(tx, gw->sc, target_hz, 0, 0);
@@ -354,7 +340,7 @@ static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int o
         want_tx_cb = (gw->ext_vsync != 0);
         pthread_mutex_unlock(&gw->lock);
     }
-    if (want_tx_cb && g_sc.txSetOnComplete) {
+    if (want_tx_cb) {
         struct tx_ctx *tc = malloc(sizeof(*tc));
         if (tc) {
             wlgpu_win_ref(gw);
@@ -365,7 +351,7 @@ static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int o
             tc->slot_seq = has_prev ? gw->slots[prev].use_seq : 0U;
             tc->prev_slot = has_prev ? prev : -1;
             pthread_mutex_unlock(&gw->lock);
-            g_sc.txSetOnComplete(tx, tc, on_tx_complete);
+            ASurfaceTransaction_setOnComplete(tx, tc, on_tx_complete);
         } else if (has_prev) {
             pthread_mutex_lock(&gw->lock);
             gw->slots[prev].sf_busy = 0;
@@ -376,8 +362,8 @@ static void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int o
         gw->slots[prev].sf_busy = 0;
         pthread_mutex_unlock(&gw->lock);
     }
-    g_sc.txApply(tx);
-    g_sc.txDelete(tx);
+    ASurfaceTransaction_apply(tx);
+    ASurfaceTransaction_delete(tx);
 }
 
 static void release_picked_slot(struct wlgpu_win *gw, struct gpu_slot *s) {
@@ -394,7 +380,7 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
                                    struct wlgpu_buf *b, int nonblock, int max_busy,
                                    int *out_done_fd) {
     if (out_done_fd) *out_done_fd = -1;
-    if (!g_vk.ready || !g_sc.ready || !gw || !nw || !b || dw <= 0 || dh <= 0) return 0;
+    if (!g_vk.ready || !gw || !nw || !b || dw <= 0 || dh <= 0) return 0;
 
     pthread_mutex_lock(&gw->op_lock);
     if (win_aborted(gw, expected_gen)) {
@@ -669,7 +655,7 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
                       const uint8_t *src_base, uint32_t src_stride,
                       uint32_t bw, uint32_t bh,
                       int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
-    if (!g_sc.ready || !gw || !nw || !src_base || bw == 0 || bh == 0 || dw <= 0 || dh <= 0) return 0;
+    if (!gw || !nw || !src_base || bw == 0 || bh == 0 || dw <= 0 || dh <= 0) return 0;
     int32_t cx = 0, cy = 0, rw = (int32_t)bw, rh = (int32_t)bh;
     if (sw > 0 && sh > 0 && sx < (int32_t)bw && sy < (int32_t)bh) {
         cx = sx > 0 ? sx : 0;
@@ -745,7 +731,7 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
 int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                        int32_t z_order, const uint32_t *rgba, uint32_t w_px, uint32_t h_px) {
-    if (!g_sc.ready || !gw || !nw || !rgba || w_px == 0 || h_px == 0 || dw <= 0 || dh <= 0) return 0;
+    if (!gw || !nw || !rgba || w_px == 0 || h_px == 0 || dw <= 0 || dh <= 0) return 0;
 
     pthread_mutex_lock(&gw->op_lock);
     if (win_aborted(gw, expected_gen)) {
@@ -809,7 +795,8 @@ int wlgpu_present_rgba(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
 static void win_set_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                               int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                               int32_t z_order, int visible, const char *sc_name, int pos_only_fast) {
-    if (!gw || !g_sc.ready) return;
+    if (!gw) return;
+    wlgpu_sc_ext_init();
     pthread_mutex_lock(&gw->op_lock);
     if (win_aborted(gw, expected_gen)) {
         pthread_mutex_unlock(&gw->op_lock);
@@ -817,10 +804,10 @@ static void win_set_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANati
     }
     if (!visible || !nw || dw <= 0 || dh <= 0) {
         if (gw->sc && gw->visible) {
-            ASurfaceTransaction *tx = g_sc.txCreate();
-            g_sc.txSetVisibility(tx, gw->sc, 0);
-            g_sc.txApply(tx);
-            g_sc.txDelete(tx);
+            ASurfaceTransaction *tx = ASurfaceTransaction_create();
+            ASurfaceTransaction_setVisibility(tx, gw->sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+            ASurfaceTransaction_apply(tx);
+            ASurfaceTransaction_delete(tx);
             gw->visible = 0;
         }
         pthread_mutex_unlock(&gw->op_lock);
@@ -864,21 +851,21 @@ static void win_set_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANati
         float ys = sh > 0 ? (float)dh / (float)sh : 1.0f;
         int32_t px = dx - (gw->last_sr.left > 0 ? (int32_t)((float)gw->last_sr.left * xs + 0.5f) : 0);
         int32_t py = dy - (gw->last_sr.top > 0 ? (int32_t)((float)gw->last_sr.top * ys + 0.5f) : 0);
-        ASurfaceTransaction *tx = g_sc.txCreate();
+        ASurfaceTransaction *tx = ASurfaceTransaction_create();
         g_sc.txSetPosition(tx, gw->sc, px, py);
-        g_sc.txApply(tx);
-        g_sc.txDelete(tx);
+        ASurfaceTransaction_apply(tx);
+        ASurfaceTransaction_delete(tx);
         gw->last_dx = dx;
         gw->last_dy = dy;
         pthread_mutex_unlock(&gw->op_lock);
         return;
     }
-    ASurfaceTransaction *tx = g_sc.txCreate();
+    ASurfaceTransaction *tx = ASurfaceTransaction_create();
     apply_sc_geometry(tx, gw->sc, &gw->last_sr, dx, dy, dw, dh);
-    g_sc.txSetZOrder(tx, gw->sc, z_order);
-    g_sc.txSetVisibility(tx, gw->sc, 1);
-    g_sc.txApply(tx);
-    g_sc.txDelete(tx);
+    ASurfaceTransaction_setZOrder(tx, gw->sc, z_order);
+    ASurfaceTransaction_setVisibility(tx, gw->sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+    ASurfaceTransaction_apply(tx);
+    ASurfaceTransaction_delete(tx);
     gw->visible = 1;
     gw->last_dx = dx; gw->last_dy = dy; gw->last_dw = dw; gw->last_dh = dh; gw->last_z = z_order;
     pthread_mutex_unlock(&gw->op_lock);

@@ -12,8 +12,6 @@ interface WaylandWindowHost {
     void onHostRequestVsync(int winId);
 
     void onHostPopupOpen(int winId, int popupId, int x, int y, int w, int h);
-    void onHostPopupUpdate(int winId, int popupId, int x, int y, int w, int h);
-    void onHostPopupRaise(int winId, int popupId);
     void onHostPopupClose(int winId, int popupId);
 
     void onHostImeState(int winId, int state, int hint, int purpose, boolean suppressAuto);

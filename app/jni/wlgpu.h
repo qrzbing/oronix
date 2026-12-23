@@ -12,12 +12,11 @@
 struct wlgpu_buf;
 struct wlgpu_win;
 
-/* Load ASurfaceControl (API 29+) and init the configured host Turnip Vulkan ICD (if any). Returns 1 if ready. */
+/* Init optional API 30/31 ASurfaceControl extensions and host Turnip Vulkan ICD (if any). Returns 1 if ready. */
 int wlgpu_init(const char *driver_path);
 void wlgpu_shutdown(void);
 void wlgpu_set_wake_cb(void (*cb)(void));
 void wlgpu_wait_idle(void);
-int wlgpu_has_sc(void);
 int wlgpu_available(void);
 int wlgpu_has_ubwc(void);
 #define WLGPU_SYNC_FD_CAP       1
@@ -41,11 +40,6 @@ uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w);
 uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w);
 void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int ext_vsync, int wake);
 uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *out_us);
-
-/* Per-layer op serializer for API 26-28 ANativeWindow blits (NEVER call while holding g_lock).
- * Returns 1 with op_lock held if detach_gen == expected_gen and !destroyed; 0 if aborted. */
-int wlgpu_win_lock_op(struct wlgpu_win *w, uint32_t expected_gen);
-void wlgpu_win_unlock_op(struct wlgpu_win *w);
 
 /* Blit imported dmabuf (optional src crop when sw>0 && sh>0) into a pooled AHardwareBuffer
  * and present via child ASurfaceControl at (dx,dy,dw,dh) with relative z_order.

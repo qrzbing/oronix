@@ -117,8 +117,7 @@ LinuxService（foregroundServiceType="specialUse"）
 
 ### 系统要求与下载
 
-- Android 8.0 及以上（`minSdk=26`，`targetSdk=35`），`arm64-v8a`。
-- `ASurfaceControl` 图层呈现（`wl_subsurface` 与 `dmabuf` GPU 硬件加速）需要 Android 10 及以上（API 29+）。
+- Android 10 及以上（`minSdk=29`，`targetSdk=35`），`arm64-v8a`（全路径使用 `ASurfaceControl` 进行 `wl_shm`、`wl_subsurface` 与 `dmabuf` GPU 图层呈现）。
 - 预构建 APK（正式版本与滚动 `prerelease` 构建）可在 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 获取。
 
 ### Android 12+ 子进程限制与电池白名单
@@ -173,7 +172,7 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
 - **构建 Android APK**：
   - JDK 21（或 JDK 11+，编译目标 `--release 11`）
   - Android SDK：`build-tools`（`aapt2`、`d8`、`zipalign`、`apksigner`）、`platforms/android-*/android.jar`
-  - Android NDK Clang（`aarch64-linux-android26-clang`）
+  - Android NDK Clang（`aarch64-linux-android29-clang`）
 
 ### 构建命令
 

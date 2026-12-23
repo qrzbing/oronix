@@ -99,7 +99,7 @@ final class WaylandViewportController {
     }
 
     private void applyGestureExclusionRects() {
-        if (Build.VERSION.SDK_INT < 29 || act.root == null) return;
+        if (act.root == null) return;
         List<Rect> rects = new ArrayList<>(2);
         if (kbdExclusionRect != null && !kbdExclusionRect.isEmpty()) rects.add(kbdExclusionRect);
         if (railExclusionRect != null && !railExclusionRect.isEmpty()) rects.add(railExclusionRect);
@@ -139,17 +139,15 @@ final class WaylandViewportController {
             });
         } else {
             root.setFitsSystemWindows(true);
-            if (Build.VERSION.SDK_INT >= 28) {
-                root.setOnApplyWindowInsetsListener((v, insets) -> {
-                    DisplayCutout dc = insets.getDisplayCutout();
-                    rawCutoutLeft = dc != null ? dc.getSafeInsetLeft() : 0;
-                    rawCutoutTop = dc != null ? dc.getSafeInsetTop() : 0;
-                    rawCutoutRight = dc != null ? dc.getSafeInsetRight() : 0;
-                    WindowInsets out = v.onApplyWindowInsets(insets);
-                    act.hud.updateInsets();
-                    return out;
-                });
-            }
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                DisplayCutout dc = insets.getDisplayCutout();
+                rawCutoutLeft = dc != null ? dc.getSafeInsetLeft() : 0;
+                rawCutoutTop = dc != null ? dc.getSafeInsetTop() : 0;
+                rawCutoutRight = dc != null ? dc.getSafeInsetRight() : 0;
+                WindowInsets out = v.onApplyWindowInsets(insets);
+                act.hud.updateInsets();
+                return out;
+            });
         }
     }
 
@@ -334,16 +332,14 @@ final class WaylandViewportController {
                 ? (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
                 : (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
             if (win.getAttributes().softInputMode != wantSoft) win.setSoftInputMode(wantSoft);
-            /* shortcut: API 26-29 lacks separate WindowInsets.Type.displayCutout; dp threshold toggles SHORT_EDGES vs DEFAULT. */
-            if (Build.VERSION.SDK_INT >= 28) {
-                WindowManager.LayoutParams lp = win.getAttributes();
-                int want = Distro.getCutoutMaxDp(act) != 0
-                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
-                if (lp.layoutInDisplayCutoutMode != want) {
-                    lp.layoutInDisplayCutoutMode = want;
-                    win.setAttributes(lp);
-                }
+            /* shortcut: API 29 lacks separate WindowInsets.Type.displayCutout; dp threshold toggles SHORT_EDGES vs DEFAULT. */
+            WindowManager.LayoutParams lp = win.getAttributes();
+            int want = Distro.getCutoutMaxDp(act) != 0
+                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            if (lp.layoutInDisplayCutoutMode != want) {
+                lp.layoutInDisplayCutoutMode = want;
+                win.setAttributes(lp);
             }
             if (canTouchController) {
                 int vis = hideStatus

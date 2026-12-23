@@ -137,7 +137,6 @@ public final class TerminalActivity extends Activity {
         return out;
     }
 
-    @SuppressWarnings("deprecation")
     private static boolean moveActivityTaskToFront(Activity fg, Activity target) {
         if (fg == null || !isAlive(target instanceof TerminalActivity ? (TerminalActivity) target : null)) return false;
         try {
@@ -146,7 +145,7 @@ public final class TerminalActivity extends Activity {
             if (am != null && tid > 0) {
                 for (ActivityManager.AppTask task : am.getAppTasks()) {
                     ActivityManager.RecentTaskInfo info = task.getTaskInfo();
-                    int id = info != null ? (Build.VERSION.SDK_INT >= 29 ? info.taskId : info.id) : -1;
+                    int id = info != null ? info.taskId : -1;
                     if (id == tid) {
                         task.moveToFront();
                         return true;
@@ -418,17 +417,7 @@ public final class TerminalActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void applyTaskDescription(String label, Bitmap icon) {
         setTitle(label);
-        if (icon != null) {
-            if (Build.VERSION.SDK_INT >= 28) {
-                setTaskDescription(new ActivityManager.TaskDescription(label, icon, 0xFF161B22));
-            } else {
-                setTaskDescription(new ActivityManager.TaskDescription(label, icon));
-            }
-        } else if (Build.VERSION.SDK_INT >= 28) {
-            setTaskDescription(new ActivityManager.TaskDescription(label, null, 0xFF161B22));
-        } else {
-            setTaskDescription(new ActivityManager.TaskDescription(label));
-        }
+        setTaskDescription(new ActivityManager.TaskDescription(label, icon, 0xFF161B22));
     }
 
     private void loadTerminalUrl(String baseUrl) {

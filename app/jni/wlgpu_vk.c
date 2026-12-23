@@ -52,36 +52,22 @@ static int format_mod_has_features(PFN_vkGetPhysicalDeviceFormatProperties2 gfp2
     return 0;
 }
 
-static int load_sc_syms(void) {
-    if (g_sc.ready) return 1;
-    g_sc.and_lib = dlopen("libandroid.so", RTLD_NOW);
-    if (!g_sc.and_lib) return 0;
-#define SC_SYM(field, name) do { \
-    *(void **)(&g_sc.field) = dlsym(g_sc.and_lib, name); \
-    if (!g_sc.field) return 0; \
-} while (0)
-    SC_SYM(createFromWindow,     "ASurfaceControl_createFromWindow");
-    SC_SYM(release,              "ASurfaceControl_release");
-    SC_SYM(txCreate,             "ASurfaceTransaction_create");
-    SC_SYM(txDelete,             "ASurfaceTransaction_delete");
-    SC_SYM(txApply,              "ASurfaceTransaction_apply");
-    SC_SYM(txReparent,           "ASurfaceTransaction_reparent");
-    SC_SYM(txSetVisibility,      "ASurfaceTransaction_setVisibility");
-    SC_SYM(txSetZOrder,          "ASurfaceTransaction_setZOrder");
-    SC_SYM(txSetBuffer,          "ASurfaceTransaction_setBuffer");
-    SC_SYM(txSetTransparency,    "ASurfaceTransaction_setBufferTransparency");
-    SC_SYM(txSetGeometry,        "ASurfaceTransaction_setGeometry");
-    SC_SYM(txSetOnComplete,      "ASurfaceTransaction_setOnComplete");
-    SC_SYM(statsGetPrevRelFence, "ASurfaceTransactionStats_getPreviousReleaseFenceFd");
-#undef SC_SYM
-    *(void **)(&g_sc.txSetCrop) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setCrop");
-    *(void **)(&g_sc.txSetPosition) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setPosition");
-    *(void **)(&g_sc.txSetScale) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setScale");
-    *(void **)(&g_sc.txSetBufferTransform) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setBufferTransform");
-    *(void **)(&g_sc.txSetFrameRate) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setFrameRate");
-    *(void **)(&g_sc.txSetFrameRateStrategy) = dlsym(g_sc.and_lib, "ASurfaceTransaction_setFrameRateWithChangeStrategy");
-    g_sc.ready = 1;
-    return 1;
+static pthread_once_t g_sc_ext_once = PTHREAD_ONCE_INIT;
+
+static void load_sc_ext_syms(void) {
+    void *lib = dlopen("libandroid.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!lib) lib = RTLD_DEFAULT;
+    *(void **)(&g_sc.txSetCrop) = dlsym(lib, "ASurfaceTransaction_setCrop");
+    *(void **)(&g_sc.txSetPosition) = dlsym(lib, "ASurfaceTransaction_setPosition");
+    *(void **)(&g_sc.txSetScale) = dlsym(lib, "ASurfaceTransaction_setScale");
+    *(void **)(&g_sc.txSetBufferTransform) = dlsym(lib, "ASurfaceTransaction_setBufferTransform");
+    *(void **)(&g_sc.txSetFrameRate) = dlsym(lib, "ASurfaceTransaction_setFrameRate");
+    *(void **)(&g_sc.txSetFrameRateStrategy) = dlsym(lib, "ASurfaceTransaction_setFrameRateWithChangeStrategy");
+}
+
+void wlgpu_sc_ext_init(void) {
+    pthread_once(&g_sc_ext_once, load_sc_ext_syms);
 }
 
 static void vk_shutdown_only(void) {
@@ -285,16 +271,10 @@ static int vk_init_driver(const char *path) {
 }
 
 int wlgpu_init(const char *driver_path) {
+    wlgpu_sc_ext_init();
     if (g_vk.ready) return 1;
     wlgpu_present_reset_sync_cache();
     g_vk_err[0] = '\0';
-    if (!load_sc_syms()) {
-        LOGI("ASurfaceControl unavailable (API < 29); dmabuf disabled");
-        if (driver_path && driver_path[0]) set_vk_err("ASurfaceControl unavailable (API < 29)");
-        if (g_sc.and_lib) dlclose(g_sc.and_lib);
-        memset(&g_sc, 0, sizeof(g_sc));
-        return 0;
-    }
     if (!driver_path || !driver_path[0]) {
         LOGI("No host Turnip configured; dmabuf disabled");
         return 0;
@@ -302,7 +282,6 @@ int wlgpu_init(const char *driver_path) {
     return vk_init_driver(driver_path);
 }
 
-int wlgpu_has_sc(void) { return g_sc.ready; }
 int wlgpu_available(void) { return g_vk.ready; }
 int wlgpu_has_ubwc(void) { return g_vk.ready && g_vk.has_ubwc; }
 int wlgpu_has_sync_fd(void) {
@@ -327,8 +306,6 @@ void wlgpu_shutdown(void) {
     wlgpu_vk_lock();
     vk_shutdown_only();
     wlgpu_vk_unlock();
-    if (g_sc.and_lib) dlclose(g_sc.and_lib);
-    memset(&g_sc, 0, sizeof(g_sc));
 }
 
 struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,

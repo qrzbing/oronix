@@ -1016,7 +1016,7 @@ final class Distro {
     private static final String FLAKE_DISMISSED_MARKER = ".dismissed-template-sha256";
 
     static boolean hasBuiltInGuestTurnip(Context ctx, File rootfs) { return TurnipStore.hasBuiltInGuestTurnip(ctx, rootfs); }
-    static TurnipLogic.HostGpuState probeHostGpuState(Context ctx, boolean hasGuestTurnip) { return TurnipStore.probeHostGpuState(ctx, hasGuestTurnip); }
+    static TurnipLogic.HostGpuState probeHostGpuState(Context ctx) { return TurnipStore.probeHostGpuState(ctx); }
     static TurnipLogic.GuestTurnipSource probeGuestTurnipSource(Context ctx, Instance inst) { return TurnipStore.probeGuestTurnipSource(ctx, inst); }
     static String desiredGuestTurnipSha(Context ctx, Instance inst) { return TurnipStore.desiredGuestTurnipSha(ctx, inst); }
     static TurnipLogic.TurnipSyncState checkGuestTurnipSyncState(Context ctx, Instance inst) { return TurnipStore.checkGuestTurnipSyncState(ctx, inst); }

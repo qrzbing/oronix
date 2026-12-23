@@ -72,7 +72,7 @@ final class PortalBridge {
     static void refreshNotificationChannel(Context ctx) {
         try {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null && Build.VERSION.SDK_INT >= 26) {
+            if (nm != null) {
                 nm.createNotificationChannel(new NotificationChannel(
                     CHANNEL_ID, I18n.t(S.portal_notif_channel), NotificationManager.IMPORTANCE_HIGH));
             }
@@ -1328,10 +1328,8 @@ final class PortalBridge {
             try {
                 NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
                 if (nm == null) return;
-                if (Build.VERSION.SDK_INT >= 26) {
-                    nm.createNotificationChannel(new NotificationChannel(
-                        CHANNEL_ID, I18n.t(S.portal_notif_channel), NotificationManager.IMPORTANCE_HIGH));
-                }
+                nm.createNotificationChannel(new NotificationChannel(
+                    CHANNEL_ID, I18n.t(S.portal_notif_channel), NotificationManager.IMPORTANCE_HIGH));
                 PendingIntent pi = PendingIntent.getActivity(
                     ctx, notifId, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
                 Notification n = new Notification.Builder(ctx, CHANNEL_ID)

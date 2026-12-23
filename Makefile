@@ -81,7 +81,7 @@ test: lkernel
 		-pthread -o build/wl_xdg_dialog_test && \
 		./build/wl_xdg_dialog_test
 	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST \
-		-Wl,--wrap=blit_shm_to_window -Iapp/test/stubs -Iapp/jni \
+		-Iapp/test/stubs -Iapp/jni \
 		app/test/wl_hud_test.c \
 		$(WLBRIDGE_CORE_SRCS) \
 		-pthread -o build/wl_hud_test && \
@@ -189,19 +189,19 @@ test: lkernel
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/hwstub.c app/jni/zinkkopper.c
 	@rm -rf build/jni/x86_64
 	@mkdir -p build/jni/arm64-v8a
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(LKERNEL_ANDROID_FLAGS) \
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(LKERNEL_ANDROID_FLAGS) \
 		-fno-sanitize=shadow-call-stack -mbranch-protection=none -mno-outline-atomics \
 		lkernel.c -o build/jni/arm64-v8a/liblkernel.so
 	@if readelf -r build/jni/arm64-v8a/liblkernel.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
 	@if readelf -l build/jni/arm64-v8a/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
 	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -q '(NEEDED)'; then echo "ERROR: DT_NEEDED in libzinkkopper.so"; readelf -d build/jni/arm64-v8a/libzinkkopper.so; exit 1; fi
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
-	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so
 	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins
@@ -216,7 +216,7 @@ apk: android-bins
 		-classpath "$(ANDROID_JAR)" -d build/classes \
 		app/java/today/honkai/oronix/*.java build/gen/today/honkai/oronix/R.java build/gen/today/honkai/oronix/S.java
 	@rm -f build/classes/today/honkai/oronix/S.class
-	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 26 \
+	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" --min-api 29 \
 		--lib "$(ANDROID_JAR)" --output build/dex build/classes/today/honkai/oronix/*.class
 	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)
 	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)

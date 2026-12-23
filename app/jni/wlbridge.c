@@ -4,7 +4,7 @@ pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 JavaVM *g_jvm;
 jclass g_cls;
 jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
-jmethodID g_mid_popup_open, g_mid_popup_close, g_mid_popup_update, g_mid_popup_raise;
+jmethodID g_mid_popup_open, g_mid_popup_close;
 jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 static jmethodID s_mid_modal;
 static jmethodID s_mid_clip_file;
@@ -453,13 +453,6 @@ void drain_cbs(JNIEnv *env) {
             case CB_POPUP_CLOSE:
                 (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_close, (jint)local[i].win_id);
                 break;
-            case CB_POPUP_UPDATE:
-                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_update, (jint)local[i].win_id,
-                                             (jint)local[i].i1, (jint)local[i].i2, (jint)local[i].i3, (jint)local[i].i4);
-                break;
-            case CB_POPUP_RAISE:
-                (*env)->CallStaticVoidMethod(env, g_cls, g_mid_popup_raise, (jint)local[i].win_id);
-                break;
             case CB_CLIP_SET: {
                 jbyteArray jb = to_jbytes(env, local[i].bytes, local[i].blen);
                 (*env)->CallStaticVoidMethod(env, g_cls, g_mid_clip_set, jb);
@@ -526,21 +519,18 @@ void drain_cbs(JNIEnv *env) {
     }
 }
 
-/* Route wl_shm through ASurfaceControl on API 29+ so the host SurfaceView BLAST layer never
+/* Route wl_shm through ASurfaceControl so the host SurfaceView BLAST layer never
  * gets a buffer-to-display scale transform that would distort child subsurface coordinates.
  * Caller holds g_lock on entry; unlocks g_lock across the SHM copy/present and relocks before returning. */
 int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
                          int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                          int32_t z_order, float hz, struct shm_buf *b,
-                         int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                         int allow_nw_fallback) {
+                         int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
     if (!c || !c->in_use || c->dead || !layer || !nw || !b || !b->pool || !b->pool->map || !b->pool->map->data) {
         return 0;
     }
     struct shm_map *map = b->pool->map;
     if ((uint64_t)b->offset + (uint64_t)b->stride * (uint64_t)b->h > (uint64_t)map->size) return 0;
-    int use_sc = wlgpu_has_sc();
-    if (!use_sc && !allow_nw_fallback) return 0;
 
     struct wlgpu_win *gw = wlgpu_win_ensure(layer);
     if (!gw) return 0;
@@ -553,14 +543,8 @@ int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeW
     size_t map_size = map->size;
 
     pthread_mutex_unlock(&g_lock);
-    int rc;
-    if (use_sc) {
-        rc = wlgpu_present_shm(gw, snap_gen, nw, dx, dy, dw, dh, z_order, hz, opaque,
+    int rc = wlgpu_present_shm(gw, snap_gen, nw, dx, dy, dw, dh, z_order, hz, opaque,
                                map->data + offset, stride, bw, bh, sx, sy, sw, sh);
-    } else {
-        rc = blit_shm_to_window(gw, snap_gen, nw, map->data + offset, stride,
-                                bw, bh, opaque, sx, sy, sw, sh);
-    }
     shm_map_unref(map);
     ANativeWindow_release(nw);
     wlgpu_win_unref(gw);
@@ -577,10 +561,9 @@ int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeW
 void present_shm_layer(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                        int32_t z_order, float hz, struct shm_buf *b,
-                       int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                       int allow_nw_fallback) {
+                       int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
     (void)present_shm_unlocked(c, layer, nw, dx, dy, dw, dh, z_order, hz, b,
-                               sx, sy, sw, sh, allow_nw_fallback);
+                               sx, sy, sw, sh);
 }
 
 int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf) {

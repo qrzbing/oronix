@@ -110,7 +110,7 @@ final class ReliabilityUi {
         } else {
             ramPart = I18n.t(S.rel_health_ram_unknown);
         }
-        if (Build.VERSION.SDK_INT >= 29 && st != null && st.thermalStatus >= 0) {
+        if (st != null && st.thermalStatus >= 0) {
             return ramPart + " · " + I18n.t(S.rel_health_thermal, thermalStatusLabel(st.thermalStatus));
         }
         return ramPart;

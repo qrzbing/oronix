@@ -17,7 +17,6 @@ int wlgpu_init(const char *p) { (void)p; return 0; }
 void wlgpu_shutdown(void) {}
 int wlgpu_available(void) { return 0; }
 int wlgpu_has_ubwc(void) { return 0; }
-int wlgpu_has_sc(void) { return 0; }
 int wlgpu_has_sync_fd(void) { return 0; }
 const char *wlgpu_last_error(void) { return ""; }
 void wlgpu_set_wake_cb(void (*cb)(void)) { (void)cb; }
@@ -39,8 +38,6 @@ uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w) { return w ? ++w->detach_gen
 uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w) { return w ? w->detach_gen : 0; }
 void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int e, int wk) { (void)w; (void)e; (void)wk; }
 uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *u) { (void)w; if (u) *u = 0; return 0; }
-int wlgpu_win_lock_op(struct wlgpu_win *w, uint32_t g) { return w && w->detach_gen == g; }
-void wlgpu_win_unlock_op(struct wlgpu_win *w) { (void)w; }
 int wlgpu_present_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
                        int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                        struct wlgpu_buf *b, int *fd) {

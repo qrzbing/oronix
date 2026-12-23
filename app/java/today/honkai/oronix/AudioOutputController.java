@@ -433,12 +433,10 @@ final class AudioOutputController {
             CharSequence pn = info.getProductName();
             String productName = pn != null ? pn.toString() : "";
             String address = "";
-            if (Build.VERSION.SDK_INT >= 28) {
-                try {
-                    String a = info.getAddress();
-                    if (a != null) address = a;
-                } catch (Throwable ignored) {}
-            }
+            try {
+                String a = info.getAddress();
+                if (a != null) address = a;
+            } catch (Throwable ignored) {}
             raw.add(new AudioOutputLogic.DeviceSpec(id, type, productName, address, true));
         }
 

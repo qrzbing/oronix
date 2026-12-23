@@ -73,7 +73,6 @@ final class ExternalStylusController {
         void onFingerCancelFromLogic(long timeMs);
         void onCancelActiveTrackpad(long timeMs);
         void onTabletUiStateChanged();
-        void onExternalCursorMoved();
     }
 
     private final Host host;
@@ -278,8 +277,8 @@ final class ExternalStylusController {
             for (int id : ids) {
                 InputDevice dev = InputDevice.getDevice(id);
                 if (dev == null) continue;
-                if (dev.supportsSource(InputDevice.SOURCE_STYLUS)) return true;
-                if (Build.VERSION.SDK_INT >= 23 && dev.supportsSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)) {
+                if (dev.supportsSource(InputDevice.SOURCE_STYLUS)
+                        || dev.supportsSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)) {
                     return true;
                 }
             }
@@ -289,8 +288,8 @@ final class ExternalStylusController {
 
     static boolean isStylusEvent(MotionEvent ev) {
         if (ev == null) return false;
-        if (ev.isFromSource(InputDevice.SOURCE_STYLUS)) return true;
-        if (Build.VERSION.SDK_INT >= 23 && ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)) return true;
+        if (ev.isFromSource(InputDevice.SOURCE_STYLUS)
+                || ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)) return true;
         int n = ev.getPointerCount();
         for (int i = 0; i < n; i++) {
             if (WaylandInputLogic.isStylusToolType(ev.getToolType(i))) return true;
@@ -309,8 +308,8 @@ final class ExternalStylusController {
 
     private static boolean isFromStylusSource(MotionEvent ev) {
         if (ev == null) return false;
-        if (ev.isFromSource(InputDevice.SOURCE_STYLUS)) return true;
-        return Build.VERSION.SDK_INT >= 23 && ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS);
+        return ev.isFromSource(InputDevice.SOURCE_STYLUS)
+            || ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS);
     }
 
     private static boolean isEventCanceled(MotionEvent ev) {
@@ -643,7 +642,6 @@ final class ExternalStylusController {
             stylusWinId = winId;
             sendNativeTabletSample(winId, TABLET_HOVER, stylusToolKind, t,
                 stylusLastExtX, stylusLastExtY, 0f, 0.5f, 0f, 0f, 0);
-            host.onExternalCursorMoved();
         } else if (stylusHasPos && pad != null) {
             /* Pulse a brief hover on the new tool so apps like Krita switch brush/eraser UI immediately mid-air. */
             int extW = host.getExtDispWidth();
@@ -655,7 +653,6 @@ final class ExternalStylusController {
             stylusNativeHovering = true;
             sendNativeTabletSample(winId, TABLET_HOVER, stylusToolKind, t,
                 px, py, 0f, 0.5f, 0f, 0f, 0);
-            host.onExternalCursorMoved();
             pad.removeCallbacks(stylusProxOutTask);
             pad.postDelayed(stylusProxOutTask, STYLUS_PROX_OUT_DELAY_MS);
         }
@@ -860,7 +857,6 @@ final class ExternalStylusController {
         mmbStylusActive = false;
         if (winId > 0) {
             WaylandServer.pointer(winId, 0, 2, t, stylusLastExtX, stylusLastExtY, BTN_MIDDLE);
-            host.onExternalCursorMoved();
         }
         host.onStylusCanvasActionEnded(cancelled);
     }
@@ -930,7 +926,6 @@ final class ExternalStylusController {
         }
         if (changed) {
             invalidatePad();
-            host.onExternalCursorMoved();
         }
     }
 
@@ -975,7 +970,6 @@ final class ExternalStylusController {
                 WaylandServer.pointer(winId, 0, 0, t, extX, extY, 0);
             }
             WaylandServer.pointer(winId, 0, 1, t, extX, extY, BTN_MIDDLE);
-            host.onExternalCursorMoved();
             updatePenIndicator(padX, padY, true);
             return;
         }
@@ -1017,7 +1011,6 @@ final class ExternalStylusController {
             WaylandServer.pointer(winId, 0, 0, t, extX, extY, 0);
             syncStylusFallbackButtons(winId, t, 1 | (btnMask << 1), extX, extY);
         }
-        host.onExternalCursorMoved();
         updatePenIndicator(padX, padY, true);
     }
 
@@ -1049,7 +1042,6 @@ final class ExternalStylusController {
                 stylusLastExtY = tmpExtXY[1];
                 stylusHasPos = true;
             }
-            host.onExternalCursorMoved();
             updatePenIndicator(padX, padY, true);
             return;
         }
@@ -1096,7 +1088,6 @@ final class ExternalStylusController {
             float dy = stylusLastExtY - tapDownExtY;
             if (dx * dx + dy * dy > touchSlopSq) tapMoved = true;
         }
-        host.onExternalCursorMoved();
         updatePenIndicator(padX, padY, true);
     }
 
@@ -1147,7 +1138,6 @@ final class ExternalStylusController {
                 WaylandServer.pointer(winId, 0, 0, t, extX, extY, 0);
                 syncStylusFallbackButtons(winId, t, btnMask << 1, extX, extY);
             }
-            host.onExternalCursorMoved();
         }
         if (!tapMoved) {
             float dx = extX - tapDownExtX;
@@ -1253,7 +1243,6 @@ final class ExternalStylusController {
                 stylusHasPos = true;
             }
         }
-        host.onExternalCursorMoved();
         updatePenIndicator(padX, padY, false);
     }
 
@@ -1346,7 +1335,6 @@ final class ExternalStylusController {
                 }
             }
         }
-        host.onExternalCursorMoved();
         updatePenIndicator(padX, padY, tipDown);
     }
 

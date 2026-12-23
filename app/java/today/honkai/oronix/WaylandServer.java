@@ -164,10 +164,6 @@ final class WaylandServer {
         return started && (nativeGpuStatus() & 1) != 0;
     }
 
-    static boolean hasSurfaceControl() {
-        return started && (nativeGpuStatus() & 8) != 0;
-    }
-
     static String gpuShortLabel(Context ctx) {
         int f = started ? nativeGpuStatus() : lastGpuFlags;
         if (f >= 0) {
@@ -583,11 +579,6 @@ final class WaylandServer {
         nativeSetVirtualModifiers(winId, virtMask);
     }
 
-    static void attachPopupSurface(int popupId, Surface surface, int w, int h) {
-        nativeAttachPopupSurface(popupId, surface, w, h);
-    }
-
-    static void detachPopupSurface(int popupId) { nativeDetachPopupSurface(popupId); }
     static boolean dismissPopups(int winId) { return nativeDismissPopups(winId); }
 
     static void imeUpdate(int winId, int delBefore, int delAfter,
@@ -689,14 +680,6 @@ final class WaylandServer {
         WaylandWindowRegistry.onPopupClose(popupId);
     }
 
-    static void onPopupUpdate(int popupId, int x, int y, int w, int h) {
-        WaylandWindowRegistry.onPopupUpdate(popupId, x, y, w, h);
-    }
-
-    static void onPopupRaise(int popupId) {
-        WaylandWindowRegistry.onPopupRaise(popupId);
-    }
-
     static void onGuestClipboard(byte[] utf8) {
         WaylandClipboardBridge.onGuestClipboard(utf8);
     }
@@ -736,8 +719,6 @@ final class WaylandServer {
     private static native void nativeDetachSurface(int winId);
     private static native boolean nativeDetachSurfaceIfMatch(int winId, Surface expectedSurface);
     private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
-    private static native boolean nativeAttachPopupSurface(int popupId, Surface surface, int w, int h);
-    private static native void nativeDetachPopupSurface(int popupId);
     private static native boolean nativeDismissPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);
     private static native void nativeSetWindowRefreshRate(int winId, float refreshHz);

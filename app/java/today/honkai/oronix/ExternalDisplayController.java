@@ -5,7 +5,6 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.display.DisplayManager;
-import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
@@ -488,7 +487,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
         return intent;
     }
 
-    @SuppressWarnings("deprecation")
     void bringControllerToFront(Activity fg) {
         if (fg == null || fg.isFinishing() || fg.isDestroyed()) return;
         Activity ctrl = controllerActivity;
@@ -500,7 +498,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
                 if (am != null && tid > 0) {
                     for (ActivityManager.AppTask task : am.getAppTasks()) {
                         ActivityManager.RecentTaskInfo info = task.getTaskInfo();
-                        int id = info != null ? (Build.VERSION.SDK_INT >= 29 ? info.taskId : info.id) : -1;
+                        int id = info != null ? info.taskId : -1;
                         if (id == tid) {
                             WaylandClipboardBridge.syncClipboardFromAndroid(fg);
                             task.moveToFront();
@@ -917,9 +915,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
             e.vsyncPending = false;
             scheduleExternalVsync(winId);
         }
-        if (presentation != null) {
-            presentation.updateFallbackCursorOverlay();
-        }
     }
 
     private void notifyCallbackProjectedWindow(int winId) {
@@ -979,7 +974,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
         }
         projectedPopups.clear();
         if (presentation != null) {
-            presentation.clearLegacyPopups();
             presentation.setBoundSurfaceState(0, 0L);
         }
         activeSurfaceGen = 0L;
@@ -991,7 +985,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
                 projectedWinId = 0;
                 if (presentation != null) {
                     presentation.setIdleVisible(true);
-                    presentation.updateFallbackCursorOverlay();
                 }
                 notifyCallbackProjectedWindow(0);
                 notifyStateChanged();
@@ -1017,7 +1010,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
         } else {
             if (presentation != null) {
                 presentation.setIdleVisible(true);
-                presentation.updateFallbackCursorOverlay();
             }
             notifyCallbackProjectedWindow(0);
         }
@@ -1153,7 +1145,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
             activeSurfaceGen = 0L;
             projectedPopups.clear();
             if (presentation != null) {
-                presentation.clearLegacyPopups();
                 presentation.setBoundSurfaceState(0, 0L);
             }
             List<ExternalDisplayLogic.WindowNode> remaining = WaylandWindowRegistry.snapshotWindowNodes();
@@ -1163,7 +1154,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
             } else {
                 if (presentation != null) {
                     presentation.setIdleVisible(true);
-                    presentation.updateFallbackCursorOverlay();
                 }
                 notifyCallbackProjectedWindow(0);
                 notifyStateChanged();
@@ -1241,12 +1231,6 @@ final class ExternalDisplayController implements WaylandWindowHost {
         }
     }
 
-    void notifyCursorMoved() {
-        if (projecting && projectedWinId > 0 && presentation != null && !WaylandServer.hasSurfaceControl()) {
-            presentation.updateFallbackCursorOverlay();
-        }
-    }
-
     /* --- WaylandWindowHost implementation --- */
 
     @Override public boolean isHostAlive() { return projecting || startingProjection; }
@@ -1274,33 +1258,11 @@ final class ExternalDisplayController implements WaylandWindowHost {
     public void onHostPopupOpen(int winId, int popupId, int x, int y, int w, int h) {
         if (!projecting || winId != projectedWinId) return;
         projectedPopups.put(popupId, true);
-        if (!WaylandServer.hasSurfaceControl() && presentation != null) {
-            presentation.openLegacyPopup(popupId, x, y, w, h);
-        }
-    }
-
-    @Override
-    public void onHostPopupUpdate(int winId, int popupId, int x, int y, int w, int h) {
-        if (!projecting || winId != projectedWinId) return;
-        if (!WaylandServer.hasSurfaceControl() && presentation != null) {
-            presentation.updateLegacyPopup(popupId, x, y, w, h);
-        }
-    }
-
-    @Override
-    public void onHostPopupRaise(int winId, int popupId) {
-        if (!projecting || winId != projectedWinId) return;
-        if (!WaylandServer.hasSurfaceControl() && presentation != null) {
-            presentation.raiseLegacyPopup(popupId);
-        }
     }
 
     @Override
     public void onHostPopupClose(int winId, int popupId) {
         projectedPopups.delete(popupId);
-        if (presentation != null) {
-            presentation.closeLegacyPopup(popupId);
-        }
     }
 
     @Override

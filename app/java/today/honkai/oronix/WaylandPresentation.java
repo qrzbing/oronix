@@ -3,14 +3,12 @@ package today.honkai.oronix;
 import android.app.Presentation;
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
-import android.util.SparseArray;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.Surface;
@@ -28,30 +26,16 @@ import android.widget.TextView;
 
 /**
  * Secondary-display Presentation anchored to TouchpadControllerActivity (no overlay permission).
- * Hosts an always-visible warm SurfaceView for flicker-free window switching, lazy API 26-28
- * child SurfaceView popups and FallbackCursorView, and a solid-black idle overlay.
+ * Hosts an always-visible warm SurfaceView for flicker-free window switching and a solid-black idle overlay.
  */
 final class WaylandPresentation extends Presentation implements SurfaceHolder.Callback {
     private static final String DEFAULT_IDLE_TITLE = "Oronix External Display";
     private static final String DEFAULT_IDLE_SUB = "Open or switch to a Linux app from your phone.";
 
-    private static final class LegacyPopupEntry {
-        final SurfaceView sv;
-        boolean closed;
-
-        LegacyPopupEntry(SurfaceView sv) {
-            this.sv = sv;
-        }
-    }
-
     private final ExternalDisplayController host;
-    private final float[] fallbackCursorXY = new float[2];
-    private final SparseArray<LegacyPopupEntry> legacyPopups = new SparseArray<>();
 
     private FrameLayout root;
     private SurfaceView sv;
-    private FrameLayout legacyPopupHost;
-    private FallbackCursorView fallbackCursorOverlay;
     private LinearLayout idleOverlay;
     private TextView idleTitleView;
     private TextView idleSubView;
@@ -182,7 +166,7 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
                 lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
                 win.setAttributes(lp);
             }
-        } else if (Build.VERSION.SDK_INT >= 28) {
+        } else {
             WindowManager.LayoutParams lp = win.getAttributes();
             if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
                 lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -282,9 +266,6 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
         if (idleOverlay != null) {
             idleOverlay.setVisibility(idle ? View.VISIBLE : View.GONE);
         }
-        if (idle && fallbackCursorOverlay != null) {
-            fallbackCursorOverlay.hide();
-        }
     }
 
     void setBoundSurfaceState(int winId, long surfaceGen) {
@@ -322,8 +303,6 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
 
     void dismissSafe() {
         dismissing = true;
-        clearLegacyPopups();
-        if (fallbackCursorOverlay != null) fallbackCursorOverlay.hide();
         try {
             if (isShowing()) dismiss();
         } catch (Throwable ignored) {}
@@ -332,16 +311,12 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
     @Override
     public void onDisplayRemoved() {
         super.onDisplayRemoved();
-        clearLegacyPopups();
-        if (fallbackCursorOverlay != null) fallbackCursorOverlay.hide();
         if (host != null) host.onPresentationDisplayRemoved(this);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        clearLegacyPopups();
-        if (fallbackCursorOverlay != null) fallbackCursorOverlay.hide();
         int oldWin = boundWinId;
         long oldGen = attachedSurfaceGen;
         Surface oldSurf = currentSurface;
@@ -388,129 +363,8 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
         surfaceWidth = 0;
         surfaceHeight = 0;
         appliedSurfaceHz = 0f;
-        clearLegacyPopups();
-        if (fallbackCursorOverlay != null) fallbackCursorOverlay.hide();
         if (host != null) {
             host.onPresentationSurfaceDestroyed(this, oldWin, oldGen, s);
         }
-    }
-
-    /* --- Lazy API 26-28 fallback cursor & child-SurfaceView popups --- */
-
-    void updateFallbackCursorOverlay() {
-        if (WaylandServer.hasSurfaceControl()) {
-            if (fallbackCursorOverlay != null) fallbackCursorOverlay.hide();
-            return;
-        }
-        int winId = boundWinId;
-        if (dismissing || winId <= 0 || idleVisible || root == null || sv == null || !isShowing()) {
-            if (fallbackCursorOverlay != null) fallbackCursorOverlay.hide();
-            return;
-        }
-        boolean visible = WaylandServer.getSoftCursorPos(winId, fallbackCursorXY);
-        if (!visible || fallbackCursorXY[0] < 0f || fallbackCursorXY[1] < 0f) {
-            if (fallbackCursorOverlay != null) fallbackCursorOverlay.hide();
-            return;
-        }
-        if (fallbackCursorOverlay == null) {
-            fallbackCursorOverlay = new FallbackCursorView(getContext(), sv);
-            int idx = idleOverlay != null ? root.indexOfChild(idleOverlay) : root.getChildCount();
-            if (idx < 0) idx = root.getChildCount();
-            root.addView(fallbackCursorOverlay, idx, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        }
-        fallbackCursorOverlay.update(fallbackCursorXY[0], fallbackCursorXY[1]);
-    }
-
-    private FrameLayout ensureLegacyPopupHost() {
-        if (legacyPopupHost == null && root != null) {
-            legacyPopupHost = new FrameLayout(getContext());
-            legacyPopupHost.setBackgroundColor(Color.TRANSPARENT);
-            legacyPopupHost.setClickable(false);
-            legacyPopupHost.setFocusable(false);
-            int idx = fallbackCursorOverlay != null ? root.indexOfChild(fallbackCursorOverlay)
-                : (idleOverlay != null ? root.indexOfChild(idleOverlay) : root.getChildCount());
-            if (idx < 0) idx = root.getChildCount();
-            root.addView(legacyPopupHost, idx, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        }
-        return legacyPopupHost;
-    }
-
-    void openLegacyPopup(int popupId, int x, int y, int w, int h) {
-        if (WaylandServer.hasSurfaceControl() || dismissing || root == null) return;
-        closeLegacyPopup(popupId);
-        FrameLayout popupHost = ensureLegacyPopupHost();
-        if (popupHost == null) return;
-
-        SurfaceView psv = new SurfaceView(getContext());
-        psv.setZOrderMediaOverlay(true);
-        psv.setFocusable(false);
-        psv.setClickable(false);
-        psv.getHolder().setFormat(PixelFormat.TRANSLUCENT);
-        LegacyPopupEntry entry = new LegacyPopupEntry(psv);
-        psv.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) {}
-            @Override
-            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                if (!entry.closed && !dismissing && width > 0 && height > 0) {
-                    WaylandServer.attachPopupSurface(popupId, holder.getSurface(), width, height);
-                }
-            }
-            @Override
-            public void surfaceDestroyed(SurfaceHolder holder) {
-                WaylandServer.detachPopupSurface(popupId);
-            }
-        });
-
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-            Math.max(1, w), Math.max(1, h), Gravity.TOP | Gravity.START);
-        lp.leftMargin = x;
-        lp.topMargin = y;
-        legacyPopups.put(popupId, entry);
-        popupHost.addView(psv, lp);
-    }
-
-    void updateLegacyPopup(int popupId, int x, int y, int w, int h) {
-        if (WaylandServer.hasSurfaceControl()) return;
-        LegacyPopupEntry entry = legacyPopups.get(popupId);
-        if (entry == null || entry.closed) return;
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-            Math.max(1, w), Math.max(1, h), Gravity.TOP | Gravity.START);
-        lp.leftMargin = x;
-        lp.topMargin = y;
-        entry.sv.setLayoutParams(lp);
-    }
-
-    void raiseLegacyPopup(int popupId) {
-        if (WaylandServer.hasSurfaceControl()) return;
-        LegacyPopupEntry entry = legacyPopups.get(popupId);
-        if (entry == null || entry.closed) return;
-        entry.sv.bringToFront();
-        if (legacyPopupHost != null) legacyPopupHost.invalidate();
-    }
-
-    void closeLegacyPopup(int popupId) {
-        LegacyPopupEntry entry = legacyPopups.get(popupId);
-        if (entry == null) return;
-        entry.closed = true;
-        legacyPopups.remove(popupId);
-        WaylandServer.detachPopupSurface(popupId);
-        if (legacyPopupHost != null) {
-            legacyPopupHost.removeView(entry.sv);
-        }
-    }
-
-    void clearLegacyPopups() {
-        for (int i = legacyPopups.size() - 1; i >= 0; i--) {
-            int popupId = legacyPopups.keyAt(i);
-            LegacyPopupEntry entry = legacyPopups.valueAt(i);
-            if (entry != null) {
-                entry.closed = true;
-                WaylandServer.detachPopupSurface(popupId);
-                if (legacyPopupHost != null) legacyPopupHost.removeView(entry.sv);
-            }
-        }
-        legacyPopups.clear();
     }
 }

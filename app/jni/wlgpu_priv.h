@@ -11,6 +11,7 @@
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/rect.h>
+#include <android/surface_control.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -63,32 +64,12 @@ struct hwvulkan_device_t {
     PFN_vkGetInstanceProcAddr GetInstanceProcAddr;
 };
 
-/* API 29+ ASurfaceControl symbols loaded dynamically to keep minSdk=26 */
-typedef struct ASurfaceControl ASurfaceControl;
-typedef struct ASurfaceTransaction ASurfaceTransaction;
-typedef struct ASurfaceTransactionStats ASurfaceTransactionStats;
-typedef void (*tx_on_complete_fn)(void *, ASurfaceTransactionStats *);
-
+/* Optional API 30/31 ASurfaceControl symbols resolved once via dlsym (core API 29 symbols linked directly). */
 struct wlgpu_sc_api {
-    int ready;
-    void *and_lib;
-    ASurfaceControl *(*createFromWindow)(ANativeWindow *, const char *);
-    void (*release)(ASurfaceControl *);
-    ASurfaceTransaction *(*txCreate)(void);
-    void (*txDelete)(ASurfaceTransaction *);
-    void (*txApply)(ASurfaceTransaction *);
-    void (*txReparent)(ASurfaceTransaction *, ASurfaceControl *, ASurfaceControl *);
-    void (*txSetVisibility)(ASurfaceTransaction *, ASurfaceControl *, int8_t);
-    void (*txSetZOrder)(ASurfaceTransaction *, ASurfaceControl *, int32_t);
-    void (*txSetBuffer)(ASurfaceTransaction *, ASurfaceControl *, AHardwareBuffer *, int);
-    void (*txSetTransparency)(ASurfaceTransaction *, ASurfaceControl *, int8_t);
-    void (*txSetGeometry)(ASurfaceTransaction *, ASurfaceControl *, const ARect *, const ARect *, int32_t);
     void (*txSetCrop)(ASurfaceTransaction *, ASurfaceControl *, const ARect *);
     void (*txSetPosition)(ASurfaceTransaction *, ASurfaceControl *, int32_t, int32_t);
     void (*txSetScale)(ASurfaceTransaction *, ASurfaceControl *, float, float);
     void (*txSetBufferTransform)(ASurfaceTransaction *, ASurfaceControl *, int32_t);
-    void (*txSetOnComplete)(ASurfaceTransaction *, void *, tx_on_complete_fn);
-    int (*statsGetPrevRelFence)(ASurfaceTransactionStats *, ASurfaceControl *);
     void (*txSetFrameRate)(ASurfaceTransaction *, ASurfaceControl *, float, int8_t);
     void (*txSetFrameRateStrategy)(ASurfaceTransaction *, ASurfaceControl *, float, int8_t, int8_t);
 };
@@ -227,6 +208,7 @@ extern struct wlgpu_vk_state g_vk;
 extern void (*g_wake_cb)(void);
 
 /* wlgpu_vk.c */
+void wlgpu_sc_ext_init(void);
 void wlgpu_vk_lock(void);
 void wlgpu_vk_unlock(void);
 void slot_free_ahb(struct gpu_slot *s);
