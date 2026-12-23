@@ -338,6 +338,54 @@ static void write_synth_et_exec(const char *path, uint64_t vaddr, uint64_t memsz
     close(fd);
 }
 
+struct execmod_mt_ctx {
+    pthread_barrier_t bar;
+    unsigned char *base;
+    size_t len;
+};
+
+static void *execmod_mprotect_worker(void *arg) {
+    struct execmod_mt_ctx *ctx = (struct execmod_mt_ctx *)arg;
+    pthread_barrier_wait(&ctx->bar);
+    assert(mprotect(ctx->base, ctx->len, PROT_READ | PROT_EXEC) == 0);
+    return NULL;
+}
+
+struct execmod_reader_ctx {
+    volatile uint64_t *page;
+    size_t nwords;
+    uint64_t expected;
+    volatile int stop;
+    volatile int saw_bad;
+};
+
+static void *execmod_reader_worker(void *arg) {
+    struct execmod_reader_ctx *r = (struct execmod_reader_ctx *)arg;
+    while (!__atomic_load_n(&r->stop, __ATOMIC_ACQUIRE)) {
+        for (size_t i = 0; i < r->nwords; i++) {
+            uint64_t v = r->page[i];
+            if (v != r->expected) {
+                __atomic_store_n(&r->saw_bad, 1, __ATOMIC_RELEASE);
+                return NULL;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void *blocked_recvmsg_worker(void *arg) {
+    int fd = *(int *)arg;
+    char buf[16];
+    struct iovec iov = { buf, sizeof(buf) };
+    struct msghdr mh;
+    memset(&mh, 0, sizeof(mh));
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    ssize_t n = recvmsg(fd, &mh, 0);
+    assert(n == 1 && buf[0] == 'X');
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     if (argc == 0) {
         char comm[32], cmd[8192];
@@ -629,7 +677,97 @@ int main(int argc, char **argv) {
         assert(((int (*)(void))anon)() == 77);
         assert(munmap(anon, pgsz) == 0);
 
+        /* 6. Atomic mremap under concurrent readers + concurrent overlapping mprotect threads */
+        for (int iter = 0; iter < 16; iter++) {
+            char mpath[64];
+            snprintf(mpath, sizeof(mpath), "/tmp/execmod_mt_%d.bin", iter);
+            fd = open(mpath, O_RDWR | O_CREAT | O_TRUNC, 0644);
+            assert(fd >= 0 && ftruncate(fd, (off_t)(pgsz * 2)) == 0);
+            unsigned char *mb = mmap(NULL, pgsz * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+            assert(mb != MAP_FAILED);
+            close(fd);
+            uint64_t pat = 0xA55A123456789AB0ULL ^ (uint64_t)iter;
+            size_t nwords = pgsz / sizeof(uint64_t);
+            uint64_t *w0 = (uint64_t *)mb;
+            for (size_t i = 0; i < nwords; i++) w0[i] = pat;
+            write_ret_imm32_code(mb + pgsz, (uint32_t)(300 + iter));
+
+            struct execmod_reader_ctx rctx = {
+                .page = (volatile uint64_t *)mb,
+                .nwords = nwords,
+                .expected = pat,
+                .stop = 0,
+                .saw_bad = 0,
+            };
+            pthread_t rth[2];
+            for (int i = 0; i < 2; i++) assert(pthread_create(&rth[i], NULL, execmod_reader_worker, &rctx) == 0);
+
+            struct execmod_mt_ctx mctx;
+            assert(pthread_barrier_init(&mctx.bar, NULL, 4) == 0);
+            mctx.base = mb;
+            mctx.len = pgsz * 2;
+            pthread_t mth[4];
+            for (int i = 0; i < 4; i++) assert(pthread_create(&mth[i], NULL, execmod_mprotect_worker, &mctx) == 0);
+            for (int i = 0; i < 4; i++) assert(pthread_join(mth[i], NULL) == 0);
+            pthread_barrier_destroy(&mctx.bar);
+
+            __atomic_store_n(&rctx.stop, 1, __ATOMIC_RELEASE);
+            for (int i = 0; i < 2; i++) assert(pthread_join(rth[i], NULL) == 0);
+            assert(rctx.saw_bad == 0);
+            assert(((int (*)(void))(mb + pgsz))() == 300 + iter);
+            assert(find_vma_info((uintptr_t)mb, perms, path) && strcmp(perms, "r-xp") == 0 && path[0] == '\0');
+            assert(munmap(mb, pgsz * 2) == 0);
+            unlink(mpath);
+        }
+
+        /* 7. Past-EOF MAP_PRIVATE file mapping (Wine VirtualSize > SizeOfRawData) never faults SIGBUS */
+        for (int del = 0; del < 2; del++) {
+            const char *epath = del ? "/tmp/execmod_eof_del.bin" : "/tmp/execmod_eof.bin";
+            fd = open(epath, O_RDWR | O_CREAT | O_TRUNC, 0644);
+            assert(fd >= 0 && ftruncate(fd, (off_t)pgsz) == 0);
+            unsigned char *eb = mmap(NULL, pgsz * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+            assert(eb != MAP_FAILED);
+            close(fd);
+            if (del) assert(unlink(epath) == 0);
+            write_ret_imm32_code(eb, del ? 67 : 66);
+            assert(mprotect(eb, pgsz * 3, PROT_READ | PROT_EXEC) == 0);
+            assert(((int (*)(void))eb)() == (del ? 67 : 66));
+            /* Past-EOF tail pages must be safely zero-filled anonymous memory (zero SIGBUS) */
+            assert(eb[pgsz] == 0 && eb[pgsz * 2] == 0 && eb[pgsz * 3 - 1] == 0);
+            assert(find_vma_info((uintptr_t)eb, perms, path) && strcmp(perms, "r-xp") == 0 && path[0] == '\0');
+            assert(munmap(eb, pgsz * 3) == 0);
+            if (!del) unlink(epath);
+        }
+
+        /* 8. Execute-only (PROT_EXEC without PROT_READ) fallback */
+        fd = open("/tmp/execmod_xo.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0 && ftruncate(fd, (off_t)pgsz) == 0);
+        unsigned char *xo = mmap(NULL, pgsz, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+        assert(xo != MAP_FAILED);
+        close(fd);
+        write_ret_imm32_code(xo, 51);
+        assert(mprotect(xo, pgsz, PROT_EXEC) == 0);
+        assert(((int (*)(void))xo)() == 51);
+        assert(find_vma_info((uintptr_t)xo, perms, path) && strcmp(perms, "--xp") == 0 && path[0] == '\0');
+        assert(munmap(xo, pgsz) == 0);
+        unlink("/tmp/execmod_xo.bin");
+
         printf("EXECMOD_FALLBACK_OK\n");
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--sysv-v1-upgrade") == 0) {
+        /* Non-creating IPC syscalls on undersized v1 .sysv/state must return ENOENT/EINVAL, never EIO */
+        errno = 0;
+        assert(shmget(0x13572468, 4096, 0) == -1 && errno == ENOENT);
+        struct shmid_ds ds;
+        errno = 0;
+        assert(shmctl(4096, IPC_STAT, &ds) == -1 && errno == EINVAL);
+        /* Creating syscall upgrades .sysv/state cleanly to v2 */
+        int sid = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+        assert(sid >= 0);
+        assert(shmctl(sid, IPC_RMID, NULL) == 0);
+        printf("SYSV_V1_UPGRADE_OK\n");
         return 0;
     }
 
@@ -1607,6 +1745,68 @@ int main(int argc, char **argv) {
         }
         assert(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 42);
 
+        /* execveat(AT_EMPTY_PATH) on O_PATH FIFO must fail -EACCES immediately (no hang!),
+         * NULL path -> -EFAULT, O_PATH|O_NOFOLLOW symlink -> -ELOOP, unlinked script -> succeeds */
+        (void)unlink("/tmp/execat_fifo");
+        assert(mkfifo("/tmp/execat_fifo", 0600) == 0);
+        int fifo_fd = open("/tmp/execat_fifo", O_PATH | O_CLOEXEC);
+        assert(fifo_fd >= 0);
+        errno = 0;
+        assert(syscall(SYS_execveat, fifo_fd, "", ea_sym, environ, AT_EMPTY_PATH) == -1 && errno == EACCES);
+        close(fifo_fd);
+        unlink("/tmp/execat_fifo");
+
+        int sym_opath = open("/tmp/execat_sym", O_PATH | O_NOFOLLOW | O_CLOEXEC);
+        assert(sym_opath >= 0);
+        errno = 0;
+        assert(syscall(SYS_execveat, sym_opath, "", ea_sym, environ, AT_EMPTY_PATH) == -1 && errno == ELOOP);
+        close(sym_opath);
+
+        int reg_opath = open("/usr/bin/guest_check", O_PATH | O_CLOEXEC);
+        assert(reg_opath >= 0);
+        errno = 0;
+        assert(syscall(SYS_execveat, reg_opath, NULL, ea_sym, environ, AT_EMPTY_PATH) == -1 && errno == EFAULT);
+        close(reg_opath);
+
+        ep = fork();
+        if (ep == 0) {
+            int sfd = open("/tmp/unlinked_exec_script.sh", O_RDWR | O_CREAT | O_TRUNC, 0755);
+            assert(sfd >= 0);
+            const char *sc_txt = "#!/bin/guest_check --child\n";
+            assert(write(sfd, sc_txt, strlen(sc_txt)) == (ssize_t)strlen(sc_txt));
+            assert(unlink("/tmp/unlinked_exec_script.sh") == 0);
+            char *ua[] = { "unlinked_sc", NULL };
+            syscall(SYS_execveat, sfd, "", ua, environ, AT_EMPTY_PATH);
+            _exit(127);
+        }
+        assert(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 42);
+
+        /* P1-5: 40 threads blocked in trapped recvmsg() must release scratch slots before blocking */
+        {
+            enum { NBLK = 40 };
+            int sp[NBLK][2];
+            pthread_t bth[NBLK];
+            for (int i = 0; i < NBLK; i++) {
+                assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, sp[i]) == 0);
+                assert(pthread_create(&bth[i], NULL, blocked_recvmsg_worker, &sp[i][0]) == 0);
+            }
+            struct timespec wt = { 0, 20000000L };
+            nanosleep(&wt, NULL);
+            for (int i = 0; i < 64; i++) {
+                struct stat st_b;
+                assert(stat("/etc/os-release", &st_b) == 0);
+            }
+            for (int i = 0; i < NBLK; i++) {
+                char ch = 'X';
+                assert(write(sp[i][1], &ch, 1) == 1);
+            }
+            for (int i = 0; i < NBLK; i++) {
+                assert(pthread_join(bth[i], NULL) == 0);
+                close(sp[i][0]);
+                close(sp[i][1]);
+            }
+        }
+
         /* A6. argv/envp with 2,000 arguments + 2,000 env vars (no silent truncation) & E2BIG above 16384 */
         ep = fork();
         if (ep == 0) {
@@ -1686,12 +1886,28 @@ int main(int argc, char **argv) {
             void *held = shmat(oids[5], NULL, 0);
             assert(held != (void *)-1);
 
-            /* Trigger shmget -> must reclaim unattached dead-creator IPC_PRIVATE (oids[0..4]) */
+            /* P1-8: When free slots exist, shmget MUST NOT eagerly destroy unattached IPC_PRIVATE segments */
             int probe = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
             assert(probe >= 0);
             assert(shmctl(probe, IPC_RMID, NULL) == 0);
-
             struct shmid_ds sds;
+            for (int i = 0; i < 5; i++) {
+                assert(shmctl(oids[i], IPC_STAT, &sds) == 0);
+            }
+
+            /* Fill remaining slots up to IPC_MAX_SHM (1024), then trigger full-table orphan reclamation */
+            int fillers[1024];
+            int nfill = 0;
+            for (int i = 0; i < 1017; i++) {
+                int fid = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+                assert(fid >= 0);
+                fillers[nfill++] = fid;
+            }
+            /* Table is now full (7 from child + 1017 live fillers = 1024); next shmget must reclaim oids[0..4] */
+            probe = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+            assert(probe >= 0);
+            fillers[nfill++] = probe;
+
             for (int i = 0; i < 5; i++) {
                 errno = 0;
                 assert(shmctl(oids[i], IPC_STAT, &sds) == -1 && errno == EINVAL);
@@ -1700,14 +1916,21 @@ int main(int argc, char **argv) {
             assert(shmctl(oids[5], IPC_STAT, &sds) == 0 && sds.shm_nattch == 1);
             assert(shmctl(oids[6], IPC_STAT, &sds) == 0);
 
-            /* Once detached, next shmget reclaims oids[5] too, while named oids[6] STILL survives */
+            /* Detach oids[5], fill the 4 remaining free slots, then next shmget reclaims oids[5] while named oids[6] survives */
             assert(shmdt(held) == 0);
+            for (int i = 0; i < 4; i++) {
+                int fid = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+                assert(fid >= 0);
+                fillers[nfill++] = fid;
+            }
             probe = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
             assert(probe >= 0);
-            assert(shmctl(probe, IPC_RMID, NULL) == 0);
+            fillers[nfill++] = probe;
             errno = 0;
             assert(shmctl(oids[5], IPC_STAT, &sds) == -1 && errno == EINVAL);
             assert(shmctl(oids[6], IPC_STAT, &sds) == 0);
+
+            for (int i = 0; i < nfill; i++) assert(shmctl(fillers[i], IPC_RMID, NULL) == 0);
             assert(shmctl(oids[6], IPC_RMID, NULL) == 0);
         }
         /* A8. Normal mprotect(PROT_READ|PROT_EXEC) (anon + CoW file fast path) + pre-commit ET_EXEC VA check */
@@ -1849,7 +2072,10 @@ assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /bin/guest_c
 touch "$ROOT/opt/fake-chr/libcef.so"
 assert_args "--print-args" "$(ORONIX_NO_SANDBOX=1 ./lkernel "$ROOT" /opt/fake-chr/chromium --print-args)" "skip libcef.so dir"
 assert_args "BAD_INTERP_ENOENT_OK" "$(./lkernel "$ROOT" /bin/guest_check --bad-interp)" "missing PT_INTERP returns ENOENT"
-assert_args "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 ./lkernel "$ROOT" /bin/guest_check --execmod-fallback)" "SELinux execmod mprotect fallback (CoW priv->anon, PROT_NONE, reject shared/heap)"
+assert_args "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 ./lkernel "$ROOT" /bin/guest_check --execmod-fallback)" "SELinux execmod mprotect fallback (atomic mremap, concurrent threads, past-EOF, execute-only, PROT_NONE, reject shared/heap)"
+mkdir -p "$ROOT/dev/shm/.sysv"
+dd if=/dev/zero of="$ROOT/dev/shm/.sysv/state" bs=4096 count=1 status=none
+assert_args "SYSV_V1_UPGRADE_OK" "$(./lkernel "$ROOT" /bin/guest_check --sysv-v1-upgrade)" "SysV .sysv/state v1->v2 upgrade returns ENOENT/EINVAL (not EIO)"
 assert_args "$("$ROOT/usr/bin/guest_check" --auxv)" "$(./lkernel "$ROOT" /bin/guest_check --auxv)" "forwards AT_HWCAP/AT_HWCAP2/AT_CLKTCK"
 assert_args "PROC_IDENTITY_OK" "$(./lkernel "$ROOT" /bin/guest_check --proc-identity arg1 arg2)" "proc identity (comm/stat/cmdline, execve, shebang, failed exec, truncation)"
 assert_args "PROC_IDENTITY_OK" "$(./lkernel "${MANY_BINDS[@]}" "$ROOT" /bin/guest_check --proc-identity arg1 arg2)" "proc identity with multi-page host argv"
@@ -1940,6 +2166,12 @@ assert_args "/tmp/fake_i386 foo bar" \
 assert_args "/tmp/fake_i386 baz" \
     "$(env -u ORONIX_BINFMT_I386 ORONIX_BINFMT_X86_64=/bin/echo ./lkernel "$ROOT" /tmp/fake_i386 baz)" \
     "binfmt EM_386 fallback to ORONIX_BINFMT_X86_64"
+assert_args "/tmp/fake_i386 stale" \
+    "$(ORONIX_BINFMT_I386=/nonexistent/box64 ORONIX_BINFMT_X86_64=/bin/echo ./lkernel "$ROOT" /tmp/fake_i386 stale)" \
+    "binfmt EM_386 stale override falls back cleanly"
+rc_rel=0
+ORONIX_BINFMT_I386=bin/echo env -u ORONIX_BINFMT_X86_64 ./lkernel "$ROOT" /tmp/fake_i386 rel >/dev/null 2>&1 || rc_rel=$?
+[ "$rc_rel" -ne 0 ] || { echo "FAIL: relative ORONIX_BINFMT_I386 should be rejected"; exit 1; }
 rc_dis=0
 ORONIX_BINFMT_DISABLE=1 ORONIX_BINFMT_I386=/bin/echo ./lkernel "$ROOT" /tmp/fake_i386 foo >/dev/null 2>&1 || rc_dis=$?
 [ "$rc_dis" -ne 0 ] || { echo "FAIL: ORONIX_BINFMT_DISABLE=1 should reject EM_386"; exit 1; }
@@ -2251,7 +2483,9 @@ cat > "$ROOT/tmp/vinput_guest_test.c" <<'EOF'
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/netlink.h>
 #include <linux/seccomp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
@@ -2320,6 +2554,93 @@ static int64_t now_ms(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--uevent-only") == 0) {
+        /* Verify virtual idle NETLINK_KOBJECT_UEVENT fallback when kernel denies socket(AF_NETLINK, *, 15) */
+        int ufd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, 15 /* NETLINK_KOBJECT_UEVENT */);
+        assert(ufd >= 0);
+        int fdfl = fcntl(ufd, F_GETFD);
+        assert(fdfl >= 0 && (fdfl & FD_CLOEXEC) != 0);
+        int fl = fcntl(ufd, F_GETFL);
+        assert(fl >= 0 && (fl & O_NONBLOCK) != 0);
+
+        /* libudev udev_monitor_new_from_netlink() sequence: SO_PASSCRED, SO_ATTACH_FILTER, bind, getsockname */
+        int one = 1;
+        assert(setsockopt(ufd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) == 0);
+        struct sock_filter uflt[] = {
+            BPF_STMT(BPF_RET | BPF_K, 0xFFFFFFFFU),
+        };
+        struct sock_fprog upr = { .len = 1, .filter = uflt };
+        assert(setsockopt(ufd, SOL_SOCKET, SO_ATTACH_FILTER, &upr, sizeof(upr)) == 0);
+
+        struct sockaddr_nl snl;
+        memset(&snl, 0, sizeof(snl));
+        snl.nl_family = AF_NETLINK;
+        snl.nl_pid = 0;
+        snl.nl_groups = 2;
+        assert(bind(ufd, (struct sockaddr *)&snl, sizeof(snl)) == 0);
+
+        struct sockaddr_nl gnl;
+        memset(&gnl, 0xCC, sizeof(gnl));
+        socklen_t gnl_len = sizeof(gnl);
+        assert(getsockname(ufd, (struct sockaddr *)&gnl, &gnl_len) == 0);
+        assert(gnl_len == sizeof(gnl));
+        assert(gnl.nl_family == AF_NETLINK && gnl.nl_pid == (uint32_t)getpid() && gnl.nl_groups == 2);
+
+        /* poll() must sleep cleanly without busy-looping (no POLLIN, no POLLHUP, no POLLERR) */
+        struct pollfd pfd = { .fd = ufd, .events = POLLIN, .revents = 0 };
+        assert(poll(&pfd, 1, 30) == 0 && pfd.revents == 0);
+
+        /* Non-blocking recvmsg returns -EAGAIN */
+        char rbuf[64];
+        struct iovec riov = { rbuf, sizeof(rbuf) };
+        struct msghdr rmsg;
+        memset(&rmsg, 0, sizeof(rmsg));
+        rmsg.msg_iov = &riov;
+        rmsg.msg_iovlen = 1;
+        errno = 0;
+        assert(recvmsg(ufd, &rmsg, MSG_DONTWAIT) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
+
+        /* Identity survives dup() and fork() statelessly */
+        int dufd = dup(ufd);
+        assert(dufd >= 0);
+        gnl_len = sizeof(gnl);
+        memset(&gnl, 0, sizeof(gnl));
+        assert(getsockname(dufd, (struct sockaddr *)&gnl, &gnl_len) == 0);
+        assert(gnl.nl_family == AF_NETLINK && gnl.nl_pid == (uint32_t)getpid() && gnl.nl_groups == 2);
+        close(dufd);
+
+        pid_t up = fork();
+        if (up == 0) {
+            struct sockaddr_nl cnl;
+            socklen_t clen = sizeof(cnl);
+            memset(&cnl, 0, sizeof(cnl));
+            assert(getsockname(ufd, (struct sockaddr *)&cnl, &clen) == 0);
+            assert(cnl.nl_family == AF_NETLINK && cnl.nl_pid == (uint32_t)getpid() && cnl.nl_groups == 2);
+            _exit(0);
+        }
+        int wst = 0;
+        assert(up > 0 && waitpid(up, &wst, 0) == up && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+
+        /* Normal NETLINK_ROUTE and AF_UNIX sockets remain unaffected */
+        int rnl = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_ROUTE);
+        assert(rnl >= 0);
+        close(rnl);
+        int us = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        assert(us >= 0);
+        close(us);
+
+        close(ufd);
+        printf("UEVENT_FALLBACK_OK\n");
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--uevent-denied-no-vinput") == 0) {
+        errno = 0;
+        assert(socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 15) == -1 && errno == EACCES);
+        printf("UEVENT_DENIED_OK\n");
+        return 0;
+    }
+
     if (argc >= 4 && strcmp(argv[1], "--post-exec") == 0) {
         int keep_fd = atoi(argv[2]);
         int closed_fd = atoi(argv[3]);
@@ -2363,11 +2684,62 @@ int main(int argc, char **argv) {
     assert(fstatat(fd0, "", &st, AT_EMPTY_PATH) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
     assert(statx(fd0, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &stx) == 0);
     assert(S_ISCHR(stx.stx_mode) && stx.stx_rdev_major == 13 && stx.stx_rdev_minor == 64);
-    /* Virtual FD must not leak socket identity via getsockname */
+    /* Virtual FD must not leak socket identity via getsockname/getpeername/getsockopt or clobber buffers */
     struct sockaddr_un gsn;
+    memset(&gsn, 0x5A, sizeof(gsn));
     socklen_t gsn_len = sizeof(gsn);
     errno = 0;
     assert(getsockname(fd0, (struct sockaddr *)&gsn, &gsn_len) == -1 && errno == ENOTSOCK);
+    assert(gsn_len == sizeof(gsn));
+    for (size_t i = 0; i < sizeof(gsn); i++) assert(((unsigned char *)&gsn)[i] == 0x5A);
+    errno = 0;
+    assert(getsockname(fd0, NULL, NULL) == -1 && errno == ENOTSOCK);
+
+    struct sockaddr_un gpn;
+    memset(&gpn, 0x6B, sizeof(gpn));
+    socklen_t gpn_len = sizeof(gpn);
+    errno = 0;
+    assert(getpeername(fd0, (struct sockaddr *)&gpn, &gpn_len) == -1 && errno == ENOTSOCK);
+    assert(gpn_len == sizeof(gpn));
+    for (size_t i = 0; i < sizeof(gpn); i++) assert(((unsigned char *)&gpn)[i] == 0x6B);
+
+    int stype = 0x12345678;
+    socklen_t stype_len = sizeof(stype);
+    errno = 0;
+    assert(getsockopt(fd0, SOL_SOCKET, SO_TYPE, &stype, &stype_len) == -1 && errno == ENOTSOCK);
+    assert(stype == 0x12345678);
+    struct ucred ucr;
+    socklen_t ucr_len = sizeof(ucr);
+    errno = 0;
+    assert(getsockopt(fd0, SOL_SOCKET, SO_PEERCRED, &ucr, &ucr_len) == -1 && errno == ENOTSOCK);
+
+    /* O_CREAT | O_EXCL on existing virtual input device must return -EEXIST */
+    errno = 0;
+    assert(open("/dev/input/event0", O_RDWR | O_CREAT | O_EXCL, 0600) == -1 && errno == EEXIST);
+
+    /* O_PATH open on virtual input device must still stat as S_IFCHR (13, 64) */
+    int opfd = open("/dev/input/event0", O_PATH | O_CLOEXEC);
+    assert(opfd >= 0);
+    assert(fstat(opfd, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+    assert(fstatat(opfd, "", &st, AT_EMPTY_PATH) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 64);
+    assert(statx(opfd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &stx) == 0 &&
+           S_ISCHR(stx.stx_mode) && stx.stx_rdev_major == 13 && stx.stx_rdev_minor == 64);
+    close(opfd);
+
+    /* /sys/dev/char bind must serve virtual 13:64 while falling back to host passthrough for non-gamepad 1:3 (/dev/null) */
+    {
+        char lnk[256];
+        ssize_t ll = readlink("/sys/dev/char/13:64", lnk, sizeof(lnk) - 1);
+        assert(ll > 0);
+        lnk[ll] = '\0';
+        assert(strcmp(lnk, "../../devices/virtual/input/input0/event0") == 0);
+
+        ll = readlink("/sys/dev/char/1:3", lnk, sizeof(lnk) - 1);
+        assert(ll > 0);
+        lnk[ll] = '\0';
+        assert(strstr(lnk, "null") != NULL);
+        assert(stat("/sys/dev/char/1:3/uevent", &st) == 0 && S_ISREG(st.st_mode));
+    }
 
     /* 2. read() single 24B event & batch buffer + epoll_pwait wakeup + write(EV_FF) direct delivery */
     int epfd = epoll_create1(EPOLL_CLOEXEC);
@@ -2643,11 +3015,47 @@ EOF
 gcc -O2 -Wall -Wextra -Iapp/jni -Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
     "$ROOT/tmp/vinput_guest_test.c" -o "$ROOT/usr/bin/vinput_guest_test"
 
+cat > "$ROOT/tmp/uevent_eacces_wrap.c" <<'EOF'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) { perror("no_new_privs"); return 3; }
+    struct sock_filter flt[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 5),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_NETLINK, 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 15 /* NETLINK_KOBJECT_UEVENT */, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog pr = { .len = (unsigned short)(sizeof(flt) / sizeof(flt[0])), .filter = flt };
+    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr) != 0) { perror("seccomp"); return 4; }
+    execv(argv[1], &argv[1]);
+    perror("execv");
+    return 127;
+}
+EOF
+gcc -O2 -Wall -Wextra "$ROOT/tmp/uevent_eacces_wrap.c" -o "$ROOT/tmp/uevent_eacces_wrap"
+
 run_vinput_suite() {
     local mode="$1"
     shift
     rm -rf "$VINPUT_DIR"
-    mkdir -p "$VINPUT_DIR/dev"
+    mkdir -p "$VINPUT_DIR/dev" "$VINPUT_DIR/sys-dev-char"
+    ln -s "../../devices/virtual/input/input0/event0" "$VINPUT_DIR/sys-dev-char/13:64"
     "$ROOT/tmp/vinput_mock_srv" "$VINPUT_DIR" &
     VINPUT_SRV_PID=$!
     for _ in $(seq 1 100); do
@@ -2655,14 +3063,18 @@ run_vinput_suite() {
         sleep 0.01
     done
     [ -f "$VINPUT_DIR/ready" ] || { echo "FAIL: vinput mock server did not become ready ($mode)"; exit 1; }
-    local vout
-    vout="$(./lkernel "$@" -b "$VINPUT_DIR/dev:/dev/input" "$ROOT" /bin/vinput_guest_test)"
+    local vout uout
+    vout="$(./lkernel "$@" -b "$VINPUT_DIR/dev:/dev/input" -b "$VINPUT_DIR/sys-dev-char:/sys/dev/char" "$ROOT" /bin/vinput_guest_test)"
+    uout="$("$ROOT/tmp/uevent_eacces_wrap" ./lkernel "$@" -b "$VINPUT_DIR/dev:/dev/input" "$ROOT" /bin/vinput_guest_test --uevent-only)"
     kill "$VINPUT_SRV_PID" 2>/dev/null || true
     wait "$VINPUT_SRV_PID" 2>/dev/null || true
     VINPUT_SRV_PID=""
     [ "$vout" = "VINPUT_ALL_OK" ] || { echo "FAIL (vinput $mode): got '$vout'"; exit 1; }
+    [ "$uout" = "UEVENT_FALLBACK_OK" ] || { echo "FAIL (uevent $mode): got '$uout'"; exit 1; }
 }
 
 run_vinput_suite "fake-root"
 run_vinput_suite "no-fake-root" --no-fake-root
-echo "TEST_SUITE_OK ($OUT, $BOUT, $POUT, VINPUT_OK)"
+assert_args "UEVENT_DENIED_OK" "$("$ROOT/tmp/uevent_eacces_wrap" ./lkernel "$ROOT" /bin/vinput_guest_test --uevent-denied-no-vinput)" "uevent stays EACCES when vinput disabled"
+assert_args "UEVENT_DENIED_OK" "$("$ROOT/tmp/uevent_eacces_wrap" ./lkernel -b "$BIND_HOST:/dev/input" "$ROOT" /bin/vinput_guest_test --uevent-denied-no-vinput)" "non-/dev bind without ctl does not falsely enable vinput"
+echo "TEST_SUITE_OK ($OUT, $BOUT, $POUT, VINPUT_OK, UEVENT_OK)"

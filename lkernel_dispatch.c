@@ -274,6 +274,13 @@ static int is_guest_bpf_range(uintptr_t lo, uintptr_t hi) {
     return 0;
 }
 
+static void unmap_guest_memory_carve_bpf(struct addr_range *pcs, int *np, int cap, int *trunc) {
+    for (struct guest_bpf *gb = __atomic_load_n(&g_guest_bpf, __ATOMIC_ACQUIRE); gb && *np > 0; gb = gb->prev) {
+        uintptr_t glo = (uintptr_t)gb;
+        carve_out_range(pcs, np, cap, trunc, glo, glo + gb->map_sz);
+    }
+}
+
 static void __attribute__((noreturn)) terminate_sigsys(int whole_process) {
     if (!whole_process) {
         sc1(__NR_exit, 128 + SIGSYS);
@@ -614,7 +621,8 @@ static long __attribute__((noinline)) handle_readlinkat(int dirfd, const char *p
 }
 
 static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const struct sockaddr *addr,
-                                                       long addrlen, char *hpath, struct scratch_slot *sc) {
+                                                       long addrlen, char *hpath, struct scratch_slot *sc,
+                                                       int *slot_idx) {
     if (nr == __NR_bind && addr && addrlen == 12 && addr->sa_family == K_AF_NETLINK) {
         long r = sc3(__NR_bind, fd, (long)addr, addrlen);
         if (r == -EACCES) {
@@ -646,6 +654,7 @@ static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const s
 
             if (hlen < sizeof(un->sun_path)) {
                 memcpy(nun.sun_path, hpath, hlen + 1);
+                if (nr == __NR_connect) release_slot_now(slot_idx);
                 return sc3(nr, fd, (long)&nun, (long)(offsetof(struct sockaddr_un, sun_path) + hlen + 1));
             }
 
@@ -671,6 +680,7 @@ static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const s
                     nun.sun_path[pos++] = '/';
                     if (pos + blen < sizeof(nun.sun_path)) {
                         memcpy(nun.sun_path + pos, base, blen + 1);
+                        if (nr == __NR_connect) release_slot_now(slot_idx);
                         long r = sc3(nr, fd, (long)&nun,
                                      (long)(offsetof(struct sockaddr_un, sun_path) + pos + blen + 1));
                         sc1(__NR_close, dfd);
@@ -681,6 +691,7 @@ static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const s
             }
         }
     }
+    if (nr == __NR_connect) release_slot_now(slot_idx);
     return sc3(nr, fd, (long)addr, addrlen);
 }
 
@@ -734,9 +745,11 @@ static long __attribute__((noinline)) handle_sendmsg(long fd, const struct k_msg
     return sc3(__NR_sendmsg, fd, (long)&nm, flags);
 }
 
-static long __attribute__((noinline)) handle_recvmsg(long fd, struct k_msghdr *msg, long flags, char *pbuf) {
+static long __attribute__((noinline)) handle_recvmsg(long fd, struct k_msghdr *msg, long flags,
+                                                     char *pbuf, int *slot_idx) {
     long nl_ret = try_recvmsg_nl(fd, msg, flags, pbuf);
     if (nl_ret >= 0) return nl_ret;
+    release_slot_now(slot_idx);
     long ret = sc3(__NR_recvmsg, fd, (long)msg, flags);
     if (ret < 0 || !g_fake_root || !msg || !msg->msg_control ||
         msg->msg_controllen < sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
@@ -1147,10 +1160,12 @@ static void copy_pages(void *dst, const void *src, size_t n) {
 struct mp_vma {
     uintptr_t lo;
     uintptr_t hi;
+    uintptr_t copy_end;
     int prot;
+    int need_probe;
 };
 
-static int parse_maps_line_execmod(const char *line, uintptr_t start, uintptr_t end,
+static int parse_maps_line_execmod(const char *line, int line_trunc, uintptr_t start, uintptr_t end,
                                    uintptr_t *covered, int *all_readable, int *has_file_vma,
                                    struct mp_vma *vmas, int *nvmas, int max_vmas, int *past_end) {
     const char *p = line;
@@ -1171,9 +1186,9 @@ static int parse_maps_line_execmod(const char *line, uintptr_t start, uintptr_t 
     if (p[3] != 'p') return 0; /* NEVER rewrite MAP_SHARED ('s') mappings */
     p += 4;
 
-    /* Skip offset and dev columns */
+    /* Parse file offset (hex), then skip dev column */
     while (*p == ' ' || *p == '\t') p++;
-    while (*p && *p != ' ' && *p != '\t') p++;
+    uint64_t file_off = (uint64_t)parse_hex(p, &p);
     while (*p == ' ' || *p == '\t') p++;
     while (*p && *p != ' ' && *p != '\t') p++;
 
@@ -1195,28 +1210,106 @@ static int parse_maps_line_execmod(const char *line, uintptr_t start, uintptr_t 
         (p[0] == '[' && p[1] == 'v')) {
         return 0;
     }
-    if (inode != 0 && p[0] == '/') *has_file_vma = 1;
 
     uintptr_t clo = (lo > start) ? lo : start;
     uintptr_t chi = (hi < end) ? hi : end;
-    if ((vprot & PROT_READ) == 0) {
-        *all_readable = 0;
-        if (*nvmas >= max_vmas) return 0;
-        vmas[*nvmas].lo = clo;
-        vmas[*nvmas].hi = chi;
-        vmas[*nvmas].prot = vprot;
-        (*nvmas)++;
+    if (*nvmas >= max_vmas) return 0;
+
+    uintptr_t copy_end = chi;
+    int need_probe = 0;
+    if (inode != 0) {
+        if (p[0] == '/') *has_file_vma = 1;
+        if (!line_trunc && p[0] == '/' && !ends_with(p, " (deleted)")) {
+            struct stat st;
+            if (sc4(__NR_newfstatat, AT_FDCWD, (long)p, (long)&st, 0) == 0 &&
+                S_ISREG(st.st_mode) && st.st_ino == inode) {
+                uint64_t mask = (uint64_t)(g_page_size - 1UL);
+                uint64_t valid_off = 0;
+                if (st.st_size > 0) {
+                    uint64_t sz = (uint64_t)st.st_size;
+                    valid_off = (sz > ~(uint64_t)0 - mask) ? ~(uint64_t)0 : ((sz + mask) & ~mask);
+                }
+                uint64_t delta = (uint64_t)(clo - lo);
+                if (file_off > ~(uint64_t)0 - delta) {
+                    copy_end = clo;
+                } else {
+                    uint64_t voff = file_off + delta;
+                    if (voff >= valid_off) {
+                        copy_end = clo;
+                    } else if (valid_off - voff < (uint64_t)(chi - clo)) {
+                        copy_end = clo + (uintptr_t)(valid_off - voff);
+                    }
+                }
+            } else {
+                need_probe = 1;
+            }
+        } else {
+            need_probe = 1;
+        }
     }
+
+    if ((vprot & PROT_READ) == 0) *all_readable = 0;
+    vmas[*nvmas].lo = clo;
+    vmas[*nvmas].hi = chi;
+    vmas[*nvmas].copy_end = copy_end;
+    vmas[*nvmas].prot = vprot;
+    vmas[*nvmas].need_probe = need_probe;
+    (*nvmas)++;
+
     if (chi > *covered) *covered = chi;
     if (*covered == end) *past_end = 1;
     return 1;
 }
 
+static int probe_page_readable(int pfd[2], uintptr_t va) {
+    for (;;) {
+        long w = sc3(__NR_write, pfd[1], (long)va, 1);
+        if (w == 1) return 1;
+        if (w == -EINTR) continue;
+        if (w == -EAGAIN) {
+            char drain[64];
+            (void)sc3(__NR_read, pfd[0], (long)drain, sizeof(drain));
+            continue;
+        }
+        return 0; /* -EFAULT on past-EOF page (zero SIGBUS) */
+    }
+}
+
+static int probe_vma_copy_end(int pfd[2], uintptr_t lo, uintptr_t hi, uintptr_t *out_end) {
+    if (lo >= hi) { *out_end = lo; return 1; }
+    if (pfd[0] < 0) {
+        if (sc2(__NR_pipe2, (long)pfd, O_NONBLOCK | O_CLOEXEC) < 0) return 0;
+    }
+    if (probe_page_readable(pfd, hi - g_page_size)) {
+        *out_end = hi;
+        return 1;
+    }
+    size_t pages = (hi - lo) / g_page_size;
+    size_t l = 0, r = pages - 1;
+    while (l < r) {
+        size_t m = l + (r - l) / 2;
+        if (probe_page_readable(pfd, lo + m * g_page_size)) l = m + 1;
+        else r = m;
+    }
+    *out_end = lo + l * g_page_size;
+    return 1;
+}
+
+static void restore_execmod_prots(const struct mp_vma *vmas, int limit) {
+    for (int j = 0; j < limit; j++) {
+        if ((vmas[j].prot & PROT_READ) == 0) {
+            (void)sc3(__NR_mprotect, (long)vmas[j].lo, (long)(vmas[j].hi - vmas[j].lo),
+                      vmas[j].prot);
+        }
+    }
+}
+
 /* Android untrusted_app SELinux silently denies file { execmod } (-EACCES) when CoW-dirtied
  * MAP_PRIVATE file mappings (e.g. Wine PE .text after base relocation or tail zeroing) are
- * promoted to PROT_EXEC. Promote private file-backed ranges safely via anonymous-copy remap. */
+ * promoted to PROT_EXEC. Promote private file-backed ranges atomically via spinlock + mremap. */
 static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_t len, long prot,
-                                                           char *rbuf, char *vbuf) {
+                                                           char *rbuf, char *vbuf,
+                                                           struct scratch_slot *sc) {
     uintptr_t mask = g_page_size - 1UL;
     if (__builtin_expect(!g_test_force_execmod, 1)) {
         long r = sc3(__NR_mprotect, (long)addr, (long)len, prot);
@@ -1239,15 +1332,41 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
 
     if (overlaps_host_protected(start, end, 1)) return -EACCES;
 
+    uint32_t mpid = (uint32_t)sc0(__NR_getpid);
+    uint32_t mtid = (uint32_t)sc0(__NR_gettid);
+    uint64_t mself = ((uint64_t)mpid << 32) | (mtid ? mtid : 1U);
+    for (;;) {
+        uint64_t cur = __atomic_load_n(&g_mprotect_lock, __ATOMIC_ACQUIRE);
+        if (cur == 0 || (uint32_t)(cur >> 32) != mpid) {
+            if (__atomic_compare_exchange_n(&g_mprotect_lock, &cur, mself, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
+        }
+        cpu_relax();
+    }
+
+    long ret = -EACCES;
+    int pfd[2] = { -1, -1 };
+
+    if (!g_test_force_execmod) {
+        /* A sibling thread may have already promoted [start, end) to anonymous memory while we waited. */
+        long r2 = sc3(__NR_mprotect, (long)addr, (long)len, prot);
+        if (r2 != -EACCES) {
+            ret = r2;
+            goto unlock;
+        }
+    }
+
     int mfd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
-    if (mfd < 0) return -EACCES;
+    if (mfd < 0) goto unlock;
 
     uintptr_t vbase = ((uintptr_t)vbuf + 7UL) & ~7UL;
     struct mp_vma *vmas = (struct mp_vma *)vbase;
     int max_vmas = (int)((PATH_MAX_LEN - (vbase - (uintptr_t)vbuf)) / sizeof(struct mp_vma));
     int nvmas = 0;
 
-    char line[256];
+    char fallback_line[512];
+    char *line = sc ? sc->vpath : fallback_line;
+    size_t line_cap = sc ? PATH_MAX_LEN : sizeof(fallback_line);
     size_t lpos = 0;
     int trunc = 0;
     int ok = 1, past_end = 0;
@@ -1266,8 +1385,8 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
             char c = rbuf[i];
             if (c == '\n') {
                 line[lpos] = '\0';
-                if (!parse_maps_line_execmod(line, start, end, &covered, &all_readable, &has_file_vma,
-                                             vmas, &nvmas, max_vmas, &past_end)) {
+                if (!parse_maps_line_execmod(line, trunc, start, end, &covered, &all_readable,
+                                             &has_file_vma, vmas, &nvmas, max_vmas, &past_end)) {
                     ok = 0;
                     break;
                 }
@@ -1275,7 +1394,7 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
                 trunc = 0;
                 if (past_end) break;
             } else if (!trunc) {
-                if (lpos + 1 < sizeof(line)) line[lpos++] = c;
+                if (lpos + 1 < line_cap) line[lpos++] = c;
                 else trunc = 1;
             }
         }
@@ -1283,59 +1402,98 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
     }
     if (ok && !past_end && lpos > 0) {
         line[lpos] = '\0';
-        if (!parse_maps_line_execmod(line, start, end, &covered, &all_readable, &has_file_vma,
-                                     vmas, &nvmas, max_vmas, &past_end)) {
+        if (!parse_maps_line_execmod(line, trunc, start, end, &covered, &all_readable,
+                                     &has_file_vma, vmas, &nvmas, max_vmas, &past_end)) {
             ok = 0;
         }
     }
     sc1(__NR_close, mfd);
 
-    if (!ok || covered != end) return -EACCES;
+    if (!ok || covered != end) goto unlock;
     if (!has_file_vma) {
-        return g_test_force_execmod ? sc3(__NR_mprotect, (long)addr, (long)len, prot) : -EACCES;
+        ret = g_test_force_execmod ? sc3(__NR_mprotect, (long)addr, (long)len, prot) : -EACCES;
+        goto unlock;
     }
 
     long tmp = sc6(__NR_mmap, 0, (long)plen, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (tmp < 0 && tmp > -4096) return -EACCES;
+    if (tmp < 0 && tmp > -4096) goto unlock;
 
-    int made_readable = 0;
+    int made_limit = 0;
     if (!all_readable) {
         for (int i = 0; i < nvmas; i++) {
-            long mr = sc3(__NR_mprotect, (long)vmas[i].lo, (long)(vmas[i].hi - vmas[i].lo),
-                          PROT_READ | (vmas[i].prot & PROT_WRITE));
-            if (mr < 0) {
-                for (int j = 0; j < made_readable; j++) {
-                    (void)sc3(__NR_mprotect, (long)vmas[j].lo, (long)(vmas[j].hi - vmas[j].lo),
-                              vmas[j].prot);
+            if ((vmas[i].prot & PROT_READ) == 0) {
+                long mr = sc3(__NR_mprotect, (long)vmas[i].lo, (long)(vmas[i].hi - vmas[i].lo),
+                              PROT_READ | (vmas[i].prot & PROT_WRITE));
+                if (mr < 0) {
+                    restore_execmod_prots(vmas, made_limit);
+                    (void)sc2(__NR_munmap, tmp, (long)plen);
+                    goto unlock;
                 }
-                (void)sc2(__NR_munmap, tmp, (long)plen);
-                return -EACCES;
             }
-            made_readable++;
+            made_limit = i + 1;
         }
     }
 
-    copy_pages((void *)tmp, (const void *)start, plen);
-
-    long mm = sc6(__NR_mmap, (long)start, (long)plen, PROT_READ | PROT_WRITE,
-                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-    if (mm < 0 && mm > -4096) {
-        for (int j = 0; j < made_readable; j++) {
-            (void)sc3(__NR_mprotect, (long)vmas[j].lo, (long)(vmas[j].hi - vmas[j].lo),
-                      vmas[j].prot);
+    for (int i = 0; i < nvmas; i++) {
+        uintptr_t cend = vmas[i].copy_end;
+        if (vmas[i].need_probe) {
+            if (!probe_vma_copy_end(pfd, vmas[i].lo, vmas[i].hi, &cend)) {
+                restore_execmod_prots(vmas, made_limit);
+                (void)sc2(__NR_munmap, tmp, (long)plen);
+                goto unlock;
+            }
         }
-        (void)sc2(__NR_munmap, tmp, (long)plen);
-        return -EACCES;
+        if (cend > vmas[i].lo) {
+            copy_pages((void *)((uintptr_t)tmp + (vmas[i].lo - start)),
+                       (const void *)vmas[i].lo, cend - vmas[i].lo);
+        }
+    }
+    if (pfd[0] >= 0) {
+        (void)sc1(__NR_close, pfd[0]);
+        (void)sc1(__NR_close, pfd[1]);
+        pfd[0] = pfd[1] = -1;
     }
 
-    copy_pages((void *)start, (const void *)tmp, plen);
-    (void)sc2(__NR_munmap, tmp, (long)plen);
+    if (prot & PROT_READ) {
+        /* Apply final prot to tmp BEFORE mremap so SELinux execmem failure aborts without touching [start, end). */
+        flush_icache((uintptr_t)tmp, (uintptr_t)tmp + plen);
+        long mp = sc3(__NR_mprotect, tmp, (long)plen, prot);
+        if (mp < 0) {
+            restore_execmod_prots(vmas, made_limit);
+            (void)sc2(__NR_munmap, tmp, (long)plen);
+            ret = mp;
+            goto unlock;
+        }
+        long mm = sc5(__NR_mremap, tmp, (long)plen, (long)plen,
+                      MREMAP_MAYMOVE | MREMAP_FIXED, (long)start);
+        if (mm < 0 && mm > -4096) {
+            restore_execmod_prots(vmas, made_limit);
+            (void)sc2(__NR_munmap, tmp, (long)plen);
+            goto unlock;
+        }
+        flush_icache(start, end);
+        ret = 0;
+    } else {
+        /* Execute-only (!(prot & PROT_READ)): move populated RW tmp onto start, flush icache while readable, then mprotect. */
+        long mm = sc5(__NR_mremap, tmp, (long)plen, (long)plen,
+                      MREMAP_MAYMOVE | MREMAP_FIXED, (long)start);
+        if (mm < 0 && mm > -4096) {
+            restore_execmod_prots(vmas, made_limit);
+            (void)sc2(__NR_munmap, tmp, (long)plen);
+            goto unlock;
+        }
+        flush_icache(start, end);
+        ret = sc3(__NR_mprotect, (long)start, (long)plen, prot);
+    }
 
-    /* Flush icache while pages are still PROT_READ|PROT_WRITE so ARM64 dc cvau/ic ivau never
-     * fault even on execute-only (PROT_EXEC without PROT_READ) requests. */
-    flush_icache(start, end);
-    return sc3(__NR_mprotect, (long)start, (long)plen, prot);
+unlock:
+    if (pfd[0] >= 0) {
+        (void)sc1(__NR_close, pfd[0]);
+        (void)sc1(__NR_close, pfd[1]);
+    }
+    __atomic_store_n(&g_mprotect_lock, 0ULL, __ATOMIC_RELEASE);
+    return ret;
 }
 
 static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *info, void *ucontext,
@@ -1458,8 +1616,11 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         ret = sc2(__NR_fstat, a1, a2);
         if (ret == 0) {
             patch_fake_stat((void *)a2);
-            if (g_vinput_enabled && a2 && S_ISSOCK(((struct stat *)a2)->st_mode)) {
-                vinput_patch_fd_stat((int)a1, (struct stat *)a2);
+            if (g_vinput_enabled && a2) {
+                struct stat *fst = (struct stat *)a2;
+                if (S_ISSOCK(fst->st_mode) || (S_ISREG(fst->st_mode) && fst->st_size == 0)) {
+                    vinput_patch_fd_stat((int)a1, fst, p1, p2);
+                }
             }
         }
         break;
@@ -1476,10 +1637,13 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         if (ret == 0) {
             patch_fake_stat((void *)a3);
             if (g_vinput_enabled && a3) {
+                struct stat *fst = (struct stat *)a3;
                 if (by_fd) {
-                    if (S_ISSOCK(((struct stat *)a3)->st_mode)) vinput_patch_fd_stat((int)a1, (struct stat *)a3);
-                } else if (S_ISREG(((struct stat *)a3)->st_mode)) {
-                    vinput_patch_vpath_stat(p2, (struct stat *)a3);
+                    if (S_ISSOCK(fst->st_mode) || (S_ISREG(fst->st_mode) && fst->st_size == 0)) {
+                        vinput_patch_fd_stat((int)a1, fst, p1, p2);
+                    }
+                } else if (S_ISREG(fst->st_mode)) {
+                    vinput_patch_vpath_stat(p2, fst);
                 }
             }
         }
@@ -1498,10 +1662,13 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         if (ret == 0) {
             patch_fake_statx((void *)a5);
             if (g_vinput_enabled && a5) {
+                struct statx *fstx = (struct statx *)a5;
                 if (by_fd) {
-                    if (S_ISSOCK(((struct statx *)a5)->stx_mode)) vinput_patch_fd_statx((int)a1, (struct statx *)a5);
-                } else if (S_ISREG(((struct statx *)a5)->stx_mode)) {
-                    vinput_patch_vpath_statx(p2, (struct statx *)a5);
+                    if (S_ISSOCK(fstx->stx_mode) || (S_ISREG(fstx->stx_mode) && fstx->stx_size == 0)) {
+                        vinput_patch_fd_statx((int)a1, fstx, p1, p2);
+                    }
+                } else if (S_ISREG(fstx->stx_mode)) {
+                    vinput_patch_vpath_statx(p2, fstx);
                 }
             }
         }
@@ -1816,9 +1983,30 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         ret = rc < 0 ? rc : sc2(nr, (long)p1, a2);
         break;
     }
+    case __NR_socket:
+        ret = sc3(__NR_socket, a1, a2, a3);
+        if (g_vinput_enabled && (ret == -EACCES || ret == -EPERM) &&
+            a1 == K_AF_NETLINK && a3 == K_NETLINK_KOBJECT_UEVENT) {
+            ret = vinput_open_uevent_socket(a2);
+        }
+        break;
     case __NR_connect:
+        ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1, sc, slot_idx);
+        break;
     case __NR_bind:
-        ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1, sc);
+        if (g_vinput_enabled && vinput_is_uevent_fd((int)a1)) {
+            if (!a2) {
+                ret = -EFAULT;
+            } else if (a3 < (long)sizeof(struct k_sockaddr_nl)) {
+                ret = -EINVAL;
+            } else {
+                struct k_sockaddr_nl sa;
+                memcpy(&sa, (const void *)a2, sizeof(sa));
+                ret = (sa.nl_family == K_AF_NETLINK) ? 0 : -EINVAL;
+            }
+            break;
+        }
+        ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1, sc, slot_idx);
         break;
     case __NR_sendto:
         ret = handle_sendto_nl(a1, (const void *)a2, (size_t)a3, a4, (const void *)a5, a6);
@@ -1827,19 +2015,36 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         ret = handle_sendmsg(a1, (const struct k_msghdr *)a2, a3);
         break;
     case __NR_recvmsg:
-        ret = handle_recvmsg(a1, (struct k_msghdr *)a2, a3, p1);
+        ret = handle_recvmsg(a1, (struct k_msghdr *)a2, a3, p1, slot_idx);
         break;
     case __NR_getsockname: {
-        ret = sc3(__NR_getsockname, a1, a2, a3);
-        if (ret == 0 && a2 && a3) {
-            uint32_t alen = *(uint32_t *)a3;
-            if (g_vinput_enabled &&
-                alen >= offsetof(struct sockaddr_un, sun_path) + 26U &&
-                alen <= offsetof(struct sockaddr_un, sun_path) + GP_ADDR_MAX_LEN &&
-                vinput_identify_fd((int)a1, NULL, NULL, NULL, NULL)) {
+        if (g_vinput_enabled) {
+            int vkind = vinput_classify_fd((int)a1);
+            if (vkind == VINPUT_FD_DEV) {
                 ret = -ENOTSOCK;
                 break;
             }
+            if (vkind == VINPUT_FD_UEVENT) {
+                if (!a2 || !a3) { ret = -EFAULT; break; }
+                int32_t ulen = 0;
+                memcpy(&ulen, (const void *)a3, sizeof(ulen));
+                if (ulen < 0) { ret = -EINVAL; break; }
+                struct k_sockaddr_nl sa;
+                memset(&sa, 0, sizeof(sa));
+                sa.nl_family = K_AF_NETLINK;
+                sa.nl_pid = (uint32_t)sc0(__NR_getpid);
+                sa.nl_groups = 2U;
+                uint32_t copy = ((uint32_t)ulen < (uint32_t)sizeof(sa)) ? (uint32_t)ulen : (uint32_t)sizeof(sa);
+                if (copy > 0) memcpy((void *)a2, &sa, copy);
+                uint32_t out_len = (uint32_t)sizeof(sa);
+                memcpy((void *)a3, &out_len, sizeof(out_len));
+                ret = 0;
+                break;
+            }
+        }
+        ret = sc3(__NR_getsockname, a1, a2, a3);
+        if (ret == 0 && a2 && a3) {
+            uint32_t alen = *(uint32_t *)a3;
             if (__atomic_load_n(&g_nl_bind_denied, __ATOMIC_ACQUIRE) && alen >= 12) {
                 struct k_sockaddr_nl sa;
                 memcpy(&sa, (const void *)a2, sizeof(sa));
@@ -1852,7 +2057,18 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         }
         break;
     }
+    case __NR_getpeername:
+        if (g_vinput_enabled && vinput_identify_fd((int)a1, NULL, NULL, NULL, NULL)) {
+            ret = -ENOTSOCK;
+            break;
+        }
+        ret = sc3(__NR_getpeername, a1, a2, a3);
+        break;
     case __NR_getsockopt:
+        if (g_vinput_enabled && vinput_identify_fd((int)a1, NULL, NULL, NULL, NULL)) {
+            ret = -ENOTSOCK;
+            break;
+        }
         ret = sc5(__NR_getsockopt, a1, a2, a3, a4, a5);
         if (ret == 0 && g_fake_root && a2 == K_SOL_SOCKET && a3 == K_SO_PEERCRED &&
             a4 && a5 && *(uint32_t *)a5 >= sizeof(struct k_ucred)) {
@@ -1865,16 +2081,23 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         uint32_t cmd = (uint32_t)a2;
         uint32_t ioc_type = GP_IOC_TYPE(cmd);
         if (ioc_type == (uint32_t)'E' || ioc_type == (uint32_t)'H') {
+            release_slot_now(slot_idx);
             if (g_vinput_enabled && vinput_try_ioctl((int)a1, cmd, (unsigned long)a3, &ret)) {
                 break;
             }
             ret = sc3(__NR_ioctl, a1, a2, a3);
             break;
         }
-        ret = g_tcgets2_denied ? -EACCES : sc3(__NR_ioctl, a1, a2, a3);
+        int is_tc2 = (cmd == K_TCGETS2 || cmd == K_TCSETS2 ||
+                      cmd == K_TCSETSW2 || cmd == K_TCSETSF2);
+        if (is_tc2 && a3 != 0 && __atomic_load_n(&g_tcgets2_denied, __ATOMIC_ACQUIRE)) {
+            ret = -EACCES;
+        } else {
+            ret = sc3(__NR_ioctl, a1, a2, a3);
+        }
         /* Android SELinux untrusted_app ioctl xperm allows TCGETS/TCSETS* but denies TCGETS2/TCSETS*2 (glibc 2.42+) */
-        if ((ret == -EACCES || ret == -EPERM) && a3 != 0) {
-            g_tcgets2_denied = 1;
+        if (is_tc2 && (ret == -EACCES || ret == -EPERM) && a3 != 0) {
+            __atomic_store_n(&g_tcgets2_denied, 1, __ATOMIC_RELEASE);
             if (cmd == K_TCGETS2) {
                 struct k_termios2 t2;
                 memset(&t2, 0, sizeof(t2));
@@ -1884,7 +2107,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
                     t2.c_ospeed = 38400;
                     memcpy((void *)a3, &t2, sizeof(t2));
                 }
-            } else if (cmd == K_TCSETS2 || cmd == K_TCSETSW2 || cmd == K_TCSETSF2) {
+            } else {
                 uint32_t legacy = (cmd == K_TCSETS2) ? K_TCSETS :
                                   (cmd == K_TCSETSW2) ? K_TCSETSW : K_TCSETSF;
                 struct k_termios tio;
@@ -1900,7 +2123,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
 
     /* --- Memory protection (Android SELinux execmod fallback) --- */
     case __NR_mprotect:
-        ret = handle_mprotect_exec((uintptr_t)a1, (size_t)a2, a3, p1, p2);
+        ret = handle_mprotect_exec((uintptr_t)a1, (size_t)a2, a3, p1, p2, sc);
         break;
 
     /* --- Process / Exec / Signals --- */
@@ -1933,20 +2156,26 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
 #ifdef __NR_vfork
     case __NR_vfork:
         /* Avoid shared VM across userspace execve */
+        release_slot_now(slot_idx);
         ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
+        if (ret == 0) scratch_reset_all();
         break;
 #endif
     case __NR_clone: {
         /* Only trapped when CLONE_VFORK is set (e.g. glibc posix_spawn).
          * Strip CLONE_VM|CLONE_VFORK so userspace execve won't tear down parent VM or deadlock. */
+        release_slot_now(slot_idx);
         long flags = a1 & ~(long)(CLONE_VM | CLONE_VFORK);
         long r = sc5(__NR_clone, flags, 0, a3, a4, a5);
-        if (r == 0 && a2 != 0) {
+        if (r == 0) {
+            scratch_reset_all();
+            if (a2 != 0) {
 #if defined(__x86_64__)
-            g[REG_RSP] = a2;
+                g[REG_RSP] = a2;
 #elif defined(__aarch64__)
-            uc->uc_mcontext.sp = (uint64_t)a2;
+                uc->uc_mcontext.sp = (uint64_t)a2;
 #endif
+            }
         }
         ret = r;
         break;
@@ -2189,11 +2418,11 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         ret = handle_semctl((int32_t)a1, (int)a2, (int)a3, (unsigned long)a4, p1);
         break;
     case __NR_semop:
-        ret = handle_semtimedop((int32_t)a1, (const struct sembuf *)a2, (size_t)a3, NULL, p1);
+        ret = handle_semtimedop((int32_t)a1, (const struct sembuf *)a2, (size_t)a3, NULL, p1, slot_idx);
         break;
     case __NR_semtimedop:
         ret = handle_semtimedop((int32_t)a1, (const struct sembuf *)a2, (size_t)a3,
-                                (const struct k_timespec *)a4, p1);
+                                (const struct k_timespec *)a4, p1, slot_idx);
         break;
 
     /* Harmless syscalls that Android Zygote seccomp may trap with RET_TRAP (higher priority than our RET_ERRNO) */
@@ -2219,12 +2448,15 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
     /* --- Legacy syscalls trapped by Android Zygote seccomp -> modern equivalents --- */
 #ifdef __NR_accept
     case __NR_accept:
+        release_slot_now(slot_idx);
         ret = sc4(__NR_accept4, a1, a2, a3, 0);
         break;
 #endif
 #ifdef __NR_fork
     case __NR_fork:
+        release_slot_now(slot_idx);
         ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
+        if (ret == 0) scratch_reset_all();
         break;
 #endif
 #ifdef __NR_pipe
@@ -2244,11 +2476,13 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
 #endif
 #ifdef __NR_pause
     case __NR_pause:
+        release_slot_now(slot_idx);
         ret = sc5(__NR_ppoll, 0, 0, 0, 0, 8);
         break;
 #endif
 #ifdef __NR_poll
     case __NR_poll: {
+        release_slot_now(slot_idx);
         struct k_timespec ts;
         const struct k_timespec *tsp = NULL;
         if ((int)a3 >= 0) {
@@ -2262,6 +2496,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
 #endif
 #ifdef __NR_select
     case __NR_select: {
+        release_slot_now(slot_idx);
         struct k_timespec ts;
         struct k_timespec *tsp = NULL;
         struct k_timeval *tv = (struct k_timeval *)a5;
@@ -2285,6 +2520,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
 #endif
 #ifdef __NR_epoll_wait
     case __NR_epoll_wait:
+        release_slot_now(slot_idx);
         ret = sc6(__NR_epoll_pwait, a1, a2, a3, a4, 0, 8);
         break;
 #endif

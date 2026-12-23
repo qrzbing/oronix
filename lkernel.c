@@ -187,8 +187,17 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef SOCK_SEQPACKET
 #define SOCK_SEQPACKET 5
 #endif
+#ifndef SOCK_NONBLOCK
+#define SOCK_NONBLOCK 04000
+#endif
 #ifndef SOCK_CLOEXEC
 #define SOCK_CLOEXEC 02000000
+#endif
+#ifndef MREMAP_MAYMOVE
+#define MREMAP_MAYMOVE 1
+#endif
+#ifndef MREMAP_FIXED
+#define MREMAP_FIXED 2
 #endif
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0x4000
@@ -240,7 +249,8 @@ static uintptr_t g_page_size = 4096UL;
 #define K_SOL_SOCKET      1
 #define K_SO_PEERCRED     17
 #define K_SCM_CREDENTIALS 2
-#define K_AF_NETLINK      16
+#define K_AF_NETLINK             16
+#define K_NETLINK_KOBJECT_UEVENT 15
 #define K_RTM_NEWLINK     16
 #define K_RTM_GETLINK     18
 #define K_RTM_NEWADDR     20
@@ -403,10 +413,20 @@ static uint32_t g_rgid, g_egid, g_sgid, g_fsgid;
 #define MAX_VGROUPS 64
 static uint32_t g_vgroups[MAX_VGROUPS] = { 0 };
 static int g_nvgroups = 1;
+#define MAX_HOST_SEGS 8
+#define MAX_VDSO_SEGS 4
+struct addr_range {
+    uintptr_t lo;
+    uintptr_t hi;
+};
+
 static volatile int g_exec_lock;
+static volatile uint64_t g_mprotect_lock; /* (pid << 32) | tid while running execmod fallback */
 static volatile uint64_t g_dethread_owner; /* (pid << 32) | caller_tid while de-threading for execve */
-static uintptr_t g_host_img_lo;
-static uintptr_t g_host_img_hi;
+static struct addr_range g_host_segs[MAX_HOST_SEGS];
+static int g_nhost_segs;
+static struct addr_range g_vdso_segs[MAX_VDSO_SEGS];
+static int g_nvdso_segs;
 static uintptr_t g_host_text_lo;
 static uintptr_t g_host_text_hi;
 static uintptr_t g_host_argv_lo;
@@ -416,6 +436,7 @@ static uintptr_t g_argv_page_hi;
 static uint8_t *g_host_arena;
 static struct scratch_slot *g_scratch_pool;
 static uint32_t g_scratch_mask;
+static uint32_t g_scratch_pid;
 static uintptr_t g_exec_stage_lo;
 static uintptr_t g_exec_stage_hi;
 static uintptr_t g_orig_brk;
@@ -424,6 +445,7 @@ static unsigned long g_hwcap, g_hwcap2, g_clktck;
 static int g_has_hwcap, g_has_hwcap2, g_has_clktck;
 static uintptr_t g_va_limit;
 static int g_test_force_execmod;
+static int g_vinput_enabled;
 
 /* --- Raw syscalls (execute inside host text range -> BPF allows) --- */
 
@@ -655,12 +677,37 @@ static void die(const char *msg, long err) {
 static uintptr_t page_down(uintptr_t v) { return v & ~(g_page_size - 1UL); }
 static uintptr_t page_up(uintptr_t v) { return (v + g_page_size - 1UL) & ~(g_page_size - 1UL); }
 
+static int __attribute__((noinline)) scratch_acquire_slow(void) {
+    uint32_t pid = (uint32_t)sc0(__NR_getpid);
+    uint32_t old_pid = __atomic_load_n(&g_scratch_pid, __ATOMIC_ACQUIRE);
+    if (pid != old_pid) {
+        if (__atomic_compare_exchange_n(&g_scratch_pid, &old_pid, pid, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            /* Recover from untrapped fork(): parent sibling slots no longer exist in this child. */
+            __atomic_store_n(&g_scratch_mask, 1U, __ATOMIC_RELEASE);
+            return 0;
+        }
+        uint32_t cur = __atomic_load_n(&g_scratch_mask, __ATOMIC_RELAXED);
+        for (;;) {
+            uint32_t free_bits = ~cur;
+            if (free_bits == 0U) return -1;
+            int idx = __builtin_ctz(free_bits);
+            uint32_t next = cur | (1U << (unsigned)idx);
+            if (__atomic_compare_exchange_n(&g_scratch_mask, &cur, next, 1,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                return idx;
+            }
+        }
+    }
+    return -1;
+}
+
 static inline int scratch_acquire(void) {
     if (__builtin_expect(!g_scratch_pool, 0)) return -1;
     uint32_t cur = __atomic_load_n(&g_scratch_mask, __ATOMIC_RELAXED);
     for (;;) {
         uint32_t free_bits = ~cur;
-        if (__builtin_expect(free_bits == 0U, 0)) return -1;
+        if (__builtin_expect(free_bits == 0U, 0)) return scratch_acquire_slow();
         int idx = __builtin_ctz(free_bits);
         uint32_t next = cur | (1U << (unsigned)idx);
         if (__atomic_compare_exchange_n(&g_scratch_mask, &cur, next, 1,
@@ -676,7 +723,15 @@ static inline void scratch_release(int idx) {
     }
 }
 
+static inline void release_slot_now(int *slot_idx) {
+    if (slot_idx && *slot_idx >= 0) {
+        scratch_release(*slot_idx);
+        *slot_idx = -1;
+    }
+}
+
 static inline void scratch_reset_all(void) {
+    __atomic_store_n(&g_scratch_pid, (uint32_t)sc0(__NR_getpid), __ATOMIC_RELEASE);
     __atomic_store_n(&g_scratch_mask, 0U, __ATOMIC_RELEASE);
 }
 
@@ -936,8 +991,39 @@ static int is_host_passthrough_nobind(const char *vpath) {
     return 0;
 }
 
+static int is_vinput_sys_dev_char_entry(const char *s) {
+    /* Match virtual gamepad char nodes 13:64..79 (evdev) and 240:0..15 (hidraw) up to '\0' or '/' */
+    uint32_t maj = 0, min = 0;
+    const char *p = s;
+    if (*p < '0' || *p > '9') return 0;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        maj = maj * 10U + (uint32_t)(*p++ - '0');
+        if (maj > 1000U) return 0;
+    }
+    if (*p != ':') return 0;
+    p++;
+    if (*p < '0' || *p > '9') return 0;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        min = min * 10U + (uint32_t)(*p++ - '0');
+        if (min > 1000U) return 0;
+    }
+    if (*p != '\0' && *p != '/') return 0;
+    if (maj == 13U && min >= 64U && min < 80U) return 1;
+    if (maj == 240U && min < 16U) return 1;
+    return 0;
+}
+
 static int map_vpath_to_host(const char *vpath, size_t vlen, char *out, size_t out_sz, int *is_pass_out) {
     int bi = find_bind_by_guest(vpath);
+    if (g_vinput_enabled && bi >= 0 && g_binds[bi].guest_len == 13 &&
+        c_strcmp(g_binds[bi].guest, "/sys/dev/char") == 0 &&
+        vlen > 14 && vpath[13] == '/' &&
+        !is_vinput_sys_dev_char_entry(vpath + 14)) {
+        /* Let non-gamepad /sys/dev/char/<maj>:<min> (DRM, PTY, etc.) fall back to host passthrough */
+        bi = -1;
+    }
     if (bi >= 0) {
         if (is_pass_out) *is_pass_out = 0;
         const char *rest = vpath + g_binds[bi].guest_len;
@@ -1399,7 +1485,9 @@ static inline int ranges_overlap(uintptr_t a_lo, uintptr_t a_hi, uintptr_t b_lo,
 }
 
 static int overlaps_host_protected(uintptr_t lo, uintptr_t hi, int include_argv) {
-    if (ranges_overlap(lo, hi, g_host_img_lo, g_host_img_hi)) return 1;
+    for (int i = 0; i < g_nhost_segs; i++) {
+        if (ranges_overlap(lo, hi, g_host_segs[i].lo, g_host_segs[i].hi)) return 1;
+    }
     if (g_host_arena &&
         ranges_overlap(lo, hi, (uintptr_t)g_host_arena, (uintptr_t)g_host_arena + HOST_ARENA_SIZE)) {
         return 1;
@@ -1411,6 +1499,13 @@ static int overlaps_host_protected(uintptr_t lo, uintptr_t hi, int include_argv)
     if (ranges_overlap(lo, hi, g_exec_stage_lo, g_exec_stage_hi)) return 1;
     if (include_argv && ranges_overlap(lo, hi, g_argv_page_lo, g_argv_page_hi)) return 1;
     if (is_guest_bpf_range(lo, hi)) return 1;
+    return 0;
+}
+
+static int overlaps_vdso(uintptr_t lo, uintptr_t hi) {
+    for (int i = 0; i < g_nvdso_segs; i++) {
+        if (ranges_overlap(lo, hi, g_vdso_segs[i].lo, g_vdso_segs[i].hi)) return 1;
+    }
     return 0;
 }
 
@@ -1528,7 +1623,7 @@ static void install_seccomp_and_sigsys(void) {
         __NR_chdir, __NR_chroot, __NR_getcwd, __NR_statfs, __NR_inotify_add_watch,
         __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr,
         __NR_setxattr, __NR_lsetxattr, __NR_removexattr, __NR_lremovexattr,
-        __NR_connect, __NR_bind, __NR_getsockname, __NR_recvmsg,
+        __NR_connect, __NR_bind, __NR_getsockname, __NR_getpeername, __NR_recvmsg,
         __NR_execve, __NR_execveat,
 #ifdef __NR_vfork
         __NR_vfork,
@@ -1553,6 +1648,9 @@ static void install_seccomp_and_sigsys(void) {
         for (size_t i = 0; i < sizeof(fake_root_trapped) / sizeof(fake_root_trapped[0]); i++) {
             list[lcnt++] = fake_root_trapped[i];
         }
+    }
+    if (g_vinput_enabled) {
+        list[lcnt++] = __NR_getsockopt;
     }
     for (int i = 1; i < lcnt; i++) {
         uint32_t v = list[i];
@@ -1611,7 +1709,15 @@ static void install_seccomp_and_sigsys(void) {
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     trap_ja[n_tja++] = n++;
 
-    if (g_fake_root) {
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 0, 6);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_AF_NETLINK, 0, 2);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2]));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_NETLINK_KOBJECT_UEVENT, 1, 0);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    trap_ja[n_tja++] = n++;
+
+    if (!g_vinput_enabled && g_fake_root) {
         f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getsockopt, 0, 6);
         f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
         f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_SOL_SOCKET, 0, 2);
@@ -1820,12 +1926,57 @@ static int is_valid_guest_user(const char *s) {
     return 1;
 }
 
+static void record_host_segs(unsigned long at_phdr, unsigned long at_phnum, unsigned long at_phent) {
+    g_nhost_segs = 0;
+    if (at_phdr && at_phnum > 0 && at_phnum <= 64 && at_phent == sizeof(Elf64_Phdr)) {
+        const Elf64_Phdr *phdrs = (const Elf64_Phdr *)(uintptr_t)at_phdr;
+        uintptr_t bias = 0;
+        int has_bias = 0;
+        for (unsigned long i = 0; i < at_phnum; i++) {
+            if (phdrs[i].p_type == PT_PHDR) {
+                bias = (uintptr_t)at_phdr - phdrs[i].p_vaddr;
+                has_bias = 1;
+                break;
+            }
+        }
+        if (!has_bias) {
+            for (unsigned long i = 0; i < at_phnum; i++) {
+                if (phdrs[i].p_type == PT_LOAD) {
+                    bias = (uintptr_t)__executable_start - phdrs[i].p_vaddr;
+                    has_bias = 1;
+                    break;
+                }
+            }
+        }
+        if (has_bias) {
+            int overflow = 0;
+            for (unsigned long i = 0; i < at_phnum; i++) {
+                if (phdrs[i].p_type != PT_LOAD || phdrs[i].p_memsz == 0) continue;
+                uintptr_t lo = page_down(bias + phdrs[i].p_vaddr);
+                uintptr_t hi = page_up(bias + phdrs[i].p_vaddr + phdrs[i].p_memsz);
+                if (hi <= lo) continue;
+                if (g_nhost_segs >= MAX_HOST_SEGS) { overflow = 1; break; }
+                g_host_segs[g_nhost_segs].lo = lo;
+                g_host_segs[g_nhost_segs].hi = hi;
+                g_nhost_segs++;
+            }
+            if (overflow) g_nhost_segs = 0;
+        }
+    }
+    if (g_nhost_segs == 0) {
+        g_host_segs[0].lo = page_down((uintptr_t)__executable_start);
+        g_host_segs[0].hi = page_up((uintptr_t)_end);
+        g_nhost_segs = 1;
+    }
+}
+
 static uintptr_t detect_va_limit(uintptr_t init_sp) {
     uintptr_t max_hi = init_sp;
+    g_nvdso_segs = 0;
     int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
     if (fd >= 0) {
         char buf[512];
-        char line[128];
+        char line[256];
         size_t lpos = 0;
         int trunc = 0;
         for (;;) {
@@ -1842,8 +1993,21 @@ static uintptr_t detect_va_limit(uintptr_t init_sp) {
                     uintptr_t lo = parse_hex(p, &p);
                     if (*p == '-') {
                         uintptr_t hi = parse_hex(p + 1, &p);
-                        /* Ignore kernel-half special VMAs such as x86_64 [vsyscall] */
-                        if (hi > lo && hi < (1ULL << 57) && hi > max_hi) max_hi = hi;
+                        if (hi > lo && *p == ' ') {
+                            /* Ignore kernel-half special VMAs such as x86_64 [vsyscall] */
+                            if (hi < (1ULL << 57) && hi > max_hi) max_hi = hi;
+                            const char *q = p;
+                            for (int col = 0; col < 4; col++) {
+                                while (*q == ' ' || *q == '\t') q++;
+                                while (*q && *q != ' ' && *q != '\t') q++;
+                            }
+                            while (*q == ' ' || *q == '\t') q++;
+                            if (q[0] == '[' && q[1] == 'v' && g_nvdso_segs < MAX_VDSO_SEGS) {
+                                g_vdso_segs[g_nvdso_segs].lo = lo;
+                                g_vdso_segs[g_nvdso_segs].hi = hi;
+                                g_nvdso_segs++;
+                            }
+                        }
                     }
                     lpos = 0;
                     trunc = 0;
@@ -1854,6 +2018,12 @@ static uintptr_t detect_va_limit(uintptr_t init_sp) {
             }
         }
         sc1(__NR_close, fd);
+    }
+    if (g_nvdso_segs == 0 && g_vdso_ehdr) {
+        uintptr_t vlo = page_down((uintptr_t)g_vdso_ehdr);
+        g_vdso_segs[0].lo = vlo;
+        g_vdso_segs[0].hi = vlo + 2UL * g_page_size;
+        g_nvdso_segs = 1;
     }
 
     uintptr_t lim = 1ULL << 39;
@@ -1880,12 +2050,16 @@ void c_main(unsigned long *init_sp) {
     char **ep = envp;
     while (*ep) ep++;
     unsigned long *auxv = (unsigned long *)(ep + 1);
+    unsigned long at_phdr = 0, at_phnum = 0, at_phent = 0;
     for (size_t i = 0; auxv[i] != AT_NULL; i += 2) {
         if (auxv[i] == AT_SYSINFO_EHDR) g_vdso_ehdr = auxv[i + 1];
         if (auxv[i] == AT_PAGESZ && auxv[i + 1] >= 4096) g_page_size = auxv[i + 1];
         if (auxv[i] == AT_HWCAP) { g_hwcap = auxv[i + 1]; g_has_hwcap = 1; }
         if (auxv[i] == AT_HWCAP2) { g_hwcap2 = auxv[i + 1]; g_has_hwcap2 = 1; }
         if (auxv[i] == AT_CLKTCK) { g_clktck = auxv[i + 1]; g_has_clktck = 1; }
+        if (auxv[i] == AT_PHDR) at_phdr = auxv[i + 1];
+        if (auxv[i] == AT_PHNUM) at_phnum = auxv[i + 1];
+        if (auxv[i] == AT_PHENT) at_phent = auxv[i + 1];
     }
 
     const char *guest_user = NULL;
@@ -1922,8 +2096,7 @@ void c_main(unsigned long *init_sp) {
         g_ruid = g_euid = g_suid = g_fsuid = g_real_uid;
         g_rgid = g_egid = g_sgid = g_fsgid = g_real_gid;
     }
-    g_host_img_lo = page_down((uintptr_t)__executable_start);
-    g_host_img_hi = page_up((uintptr_t)_end);
+    record_host_segs(at_phdr, at_phnum, at_phent);
     g_host_text_lo = page_down((uintptr_t)__executable_start);
     g_host_text_hi = page_up((uintptr_t)_etext);
     g_orig_brk = (uintptr_t)sc1(__NR_brk, 0);
@@ -1965,6 +2138,7 @@ void c_main(unsigned long *init_sp) {
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (spool < 0 && spool > -4096) die("mmap scratch pool failed", spool);
     g_scratch_pool = (struct scratch_slot *)spool;
+    g_scratch_pid = (uint32_t)sc0(__NR_getpid);
 
     long rr = canonicalize_path(argv[argi], O_RDONLY | O_DIRECTORY, g_rootfs, sizeof(g_rootfs));
     if (rr <= 0) die("cannot open rootfs directory", rr);
