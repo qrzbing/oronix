@@ -39,31 +39,45 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
+          mkdir -p build/artifacts
           if [ "${{ github.event_name }}" != "pull_request" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEYSTORE_PASS" ]; then
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
             chmod 600 "$RUNNER_TEMP/release.jks"
+
             KEYSTORE="$RUNNER_TEMP/release.jks" \
             KEY_ALIAS="$KEY_ALIAS" \
             KEYSTORE_PASS="$KEYSTORE_PASS" \
             KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
-              make apk
+              make apk BUILD_TYPE=release
+            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
+            cp build/oronix.apk build/artifacts/oronix-release.apk
+
+            KEYSTORE="$RUNNER_TEMP/release.jks" \
+            KEY_ALIAS="$KEY_ALIAS" \
+            KEYSTORE_PASS="$KEYSTORE_PASS" \
+            KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
+              make apk BUILD_TYPE=debug
+            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
+            cp build/oronix.apk build/artifacts/oronix-debug.apk
+
             echo "signed_release=true" >> "$GITHUB_OUTPUT"
           else
             echo "Release signing secrets unavailable; building debug APK with debug keystore."
             make apk BUILD_TYPE=debug
+            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
+            cp build/oronix.apk build/artifacts/oronix-debug.apk
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
           fi
-          "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
 
       - name: Clean up temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
 
-      - name: Upload APK artifact
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v7
         with:
           name: oronix-apk-${{ github.sha }}
-          path: build/oronix.apk
+          path: build/artifacts/*.apk
           retention-days: 14
 
       - name: Publish rolling pre-release
@@ -74,11 +88,15 @@ jobs:
           TAG="prerelease"
           SHORT_SHA="${GITHUB_SHA::7}"
           VER="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml | head -n 1)"
-          ASSET="build/oronix-prerelease.apk"
-          SHA_FILE="build/oronix-prerelease.apk.sha256"
+          RELEASE_APK="build/oronix-prerelease.apk"
+          RELEASE_SHA="build/oronix-prerelease.apk.sha256"
+          DEBUG_APK="build/oronix-prerelease-debug.apk"
+          DEBUG_SHA="build/oronix-prerelease-debug.apk.sha256"
 
-          cp build/oronix.apk "$ASSET"
-          (cd build && sha256sum "$(basename "$ASSET")" > "$(basename "$SHA_FILE")")
+          cp build/artifacts/oronix-release.apk "$RELEASE_APK"
+          cp build/artifacts/oronix-debug.apk "$DEBUG_APK"
+          (cd build && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_SHA")")
+          (cd build && sha256sum "$(basename "$DEBUG_APK")" > "$(basename "$DEBUG_SHA")")
 
           git tag -f "$TAG" "$GITHUB_SHA"
           git push -f origin "refs/tags/$TAG"
@@ -86,10 +104,12 @@ jobs:
           NOTES=$(cat <<EOF
           Rolling pre-release build from \`${GITHUB_REF_NAME}\` @ \`${SHORT_SHA}\` (manifest \`${VER}\`).
 
-          Signed with the release key; supports in-place upgrades to and from tagged releases.
+          Both release and debug APKs are signed with the release key; supports in-place upgrades to and from tagged releases.
+          Use \`oronix-prerelease-debug.apk\` (unstripped native symbols & debug DEX) for crash logs or bug reports.
 
           \`\`\`
-          $(cat "$SHA_FILE")
+          $(cat "$RELEASE_SHA")
+          $(cat "$DEBUG_SHA")
           \`\`\`
           EOF
           )
@@ -99,9 +119,9 @@ jobs:
               --title "Pre-release (${SHORT_SHA})" \
               --notes "$NOTES" \
               --prerelease
-            gh release upload "$TAG" "$ASSET" "$SHA_FILE" --clobber
+            gh release upload "$TAG" "$RELEASE_APK" "$RELEASE_SHA" "$DEBUG_APK" "$DEBUG_SHA" --clobber
           else
-            gh release create "$TAG" "$ASSET" "$SHA_FILE" \
+            gh release create "$TAG" "$RELEASE_APK" "$RELEASE_SHA" "$DEBUG_APK" "$DEBUG_SHA" \
               --title "Pre-release (${SHORT_SHA})" \
               --notes "$NOTES" \
               --prerelease

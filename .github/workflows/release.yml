@@ -52,21 +52,35 @@ jobs:
       - name: Run host tests
         run: make test
 
-      - name: Build and sign release APK
+      - name: Build and sign release and debug APKs
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
+          TAG="${GITHUB_REF_NAME}"
+          RELEASE_APK="build/oronix-${TAG}.apk"
+          DEBUG_APK="build/oronix-${TAG}-debug.apk"
+
           printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
           chmod 600 "$RUNNER_TEMP/release.jks"
+
           KEYSTORE="$RUNNER_TEMP/release.jks" \
           KEY_ALIAS="$KEY_ALIAS" \
           KEYSTORE_PASS="$KEYSTORE_PASS" \
           KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
-            make apk
+            make apk BUILD_TYPE=release
           "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
+          cp build/oronix.apk "$RELEASE_APK"
+
+          KEYSTORE="$RUNNER_TEMP/release.jks" \
+          KEY_ALIAS="$KEY_ALIAS" \
+          KEYSTORE_PASS="$KEYSTORE_PASS" \
+          KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
+            make apk BUILD_TYPE=debug
+          "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
+          cp build/oronix.apk "$DEBUG_APK"
 
       - name: Clean up temporary keystore
         if: always()
@@ -77,12 +91,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          ASSET="build/oronix-${TAG}.apk"
-          SHA_FILE="build/oronix-${TAG}.apk.sha256"
+          RELEASE_APK="build/oronix-${TAG}.apk"
+          RELEASE_SHA="build/oronix-${TAG}.apk.sha256"
+          DEBUG_APK="build/oronix-${TAG}-debug.apk"
+          DEBUG_SHA="build/oronix-${TAG}-debug.apk.sha256"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
 
-          cp build/oronix.apk "$ASSET"
-          (cd build && sha256sum "$(basename "$ASSET")" > "$(basename "$SHA_FILE")")
+          (cd build && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_SHA")")
+          (cd build && sha256sum "$(basename "$DEBUG_APK")" > "$(basename "$DEBUG_SHA")")
 
           python3 - "$TAG" "$NOTES_FILE" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" <<'PY'
           import os, re, subprocess, sys
@@ -165,9 +181,9 @@ jobs:
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" "$SHA_FILE" --clobber
+            gh release upload "$TAG" "$RELEASE_APK" "$RELEASE_SHA" "$DEBUG_APK" "$DEBUG_SHA" --clobber
           else
-            gh release create "$TAG" "$ASSET" "$SHA_FILE" \
+            gh release create "$TAG" "$RELEASE_APK" "$RELEASE_SHA" "$DEBUG_APK" "$DEBUG_SHA" \
               --title "Oronix ${TAG}" \
               --notes-file "$NOTES_FILE" \
               "${EXTRA_FLAGS[@]}"
