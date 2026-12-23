@@ -114,6 +114,30 @@ static int run_proc_mount(int argc, char **argv) {
     return 127;
 }
 
+static int can_bind_deny_overflow(const char *deny_file, uid_t uid, gid_t gid) {
+    /* Probe in a child process so AppArmor-restricted userns (e.g. Ubuntu 24.04 where
+     * unshare(CLONE_NEWUSER) succeeds but uid_map/mount fails) never strands the parent
+     * inside an unmapped user namespace (uid/gid 65534 -> lchown EINVAL). */
+    pid_t p = fork();
+    if (p < 0) return 0;
+    if (p == 0) {
+        char umap[64], gmap[64];
+        snprintf(umap, sizeof(umap), "1000 %u 1\n", (unsigned)uid);
+        snprintf(gmap, sizeof(gmap), "1000 %u 1\n", (unsigned)gid);
+        if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0 ||
+            wr_str("/proc/self/setgroups", "deny") != 0 ||
+            wr_str("/proc/self/uid_map", umap) != 0 ||
+            wr_str("/proc/self/gid_map", gmap) != 0 ||
+            mount(deny_file, "/proc/sys/kernel/overflowuid", NULL, MS_BIND, NULL) != 0 ||
+            mount(deny_file, "/proc/sys/kernel/overflowgid", NULL, MS_BIND, NULL) != 0) {
+            _exit(1);
+        }
+        _exit(0);
+    }
+    int st = 0;
+    return (waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
 static int run_android_sandbox(int argc, char **argv, int deny_vnetns) {
     /* Usage: --android-sandbox[-vnetns] <deny_file> <cmd...>
      * Simulates Android 10-16 untrusted_app Zygote seccomp + SELinux:
@@ -128,7 +152,8 @@ static int run_android_sandbox(int argc, char **argv, int deny_vnetns) {
     if (deny_file[0] && strcmp(deny_file, "-") != 0) {
         uid_t uid = getuid();
         gid_t gid = getgid();
-        if (unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0) {
+        if (can_bind_deny_overflow(deny_file, uid, gid) &&
+            unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0) {
             char umap[64], gmap[64];
             snprintf(umap, sizeof(umap), "1000 %u 1\n", (unsigned)uid);
             snprintf(gmap, sizeof(gmap), "1000 %u 1\n", (unsigned)gid);
