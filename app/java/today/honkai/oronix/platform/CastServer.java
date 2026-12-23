@@ -66,7 +66,7 @@ public final class CastServer {
     private static final long CLIP_ECHO_WINDOW_NS = 2_000_000_000L;
     private static final long SYNC_COOLDOWN_MS = 250L;
     private static final String CSP_HEADER =
-        "default-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:;";
+        "default-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; media-src 'self' blob:;";
     private static final byte[] FALLBACK_HTML = (
         "<!doctype html><meta charset=\"utf-8\"><title>Aquicast</title>"
         + "<style>body{font:15px/1.5 system-ui,sans-serif;background:#111;color:#eee;padding:24px}</style>"
