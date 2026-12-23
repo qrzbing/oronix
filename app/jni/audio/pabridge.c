@@ -23,9 +23,69 @@ static struct pa_client g_clients[MAX_CLIENTS];
 uint32_t g_sink_vol = PA_VOL_NORM;
 int g_sink_muted = 0;
 int32_t g_sink_gain_q16 = 65536;
+int32_t g_host_gain_q16 = 65536;
 int g_global_streams = 0;
 static uint32_t g_next_client_id = 1;
 uint32_t g_server_cookie = 0;
+
+static pthread_mutex_t g_active_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_active_streams = 0;
+static int g_notified_active = 0;
+static int g_notify_in_flight = 0;
+static JavaVM *g_jvm = NULL;
+static jclass g_cls = NULL;
+static jmethodID g_mid_active_streams = NULL;
+
+static void pa_jni_notify_active_streams(int active) {
+#ifdef PABRIDGE_HOST_TEST
+    (void)active;
+#else
+    JavaVM *jvm = __atomic_load_n(&g_jvm, __ATOMIC_ACQUIRE);
+    jclass cls = __atomic_load_n(&g_cls, __ATOMIC_ACQUIRE);
+    jmethodID mid = __atomic_load_n(&g_mid_active_streams, __ATOMIC_ACQUIRE);
+    if (!jvm || !cls || !mid) return;
+
+    JNIEnv *env = NULL;
+    int need_detach = 0;
+    jint gr = (*jvm)->GetEnv(jvm, (void **)&env, JNI_VERSION_1_6);
+    if (gr == JNI_EDETACHED) {
+        if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK || !env) return;
+        need_detach = 1;
+    } else if (gr != JNI_OK || !env) {
+        return;
+    }
+
+    (*env)->CallStaticVoidMethod(env, cls, mid, active ? JNI_TRUE : JNI_FALSE);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (need_detach) (*jvm)->DetachCurrentThread(jvm);
+#endif
+}
+
+/* Serializes 0 <-> 1 active playback stream notifications to Java without holding any lock across JNI. */
+void pa_active_streams_delta(int delta) {
+    pthread_mutex_lock(&g_active_lock);
+    g_active_streams += delta;
+    if (g_active_streams < 0) g_active_streams = 0;
+    if (g_notify_in_flight) {
+        pthread_mutex_unlock(&g_active_lock);
+        return;
+    }
+    for (;;) {
+        int want = g_active_streams > 0 ? 1 : 0;
+        if (want == g_notified_active) {
+            g_notify_in_flight = 0;
+            pthread_mutex_unlock(&g_active_lock);
+            return;
+        }
+        g_notified_active = want;
+        g_notify_in_flight = 1;
+        pthread_mutex_unlock(&g_active_lock);
+
+        pa_jni_notify_active_streams(want);
+
+        pthread_mutex_lock(&g_active_lock);
+    }
+}
 
 void wake_fd(int efd) {
     if (efd < 0) return;
@@ -240,12 +300,26 @@ static int init_cookie(const char *path) {
 
 JNIEXPORT jint JNICALL
 Java_today_honkai_oronix_PulseServer_nativeStart(JNIEnv *env, jclass cls, jstring jCookiePath) {
-    (void)cls;
     if (!jCookiePath) return 0;
     const char *path = (*env)->GetStringUTFChars(env, jCookiePath, NULL);
     if (!path) return 0;
 
     pthread_mutex_lock(&g_srv_lock);
+    if (!g_jvm) {
+        JavaVM *jvm = NULL;
+        if ((*env)->GetJavaVM(env, &jvm) == JNI_OK && jvm) {
+            __atomic_store_n(&g_jvm, jvm, __ATOMIC_RELEASE);
+        }
+    }
+    if (!g_cls && cls) {
+        jclass gref = (jclass)(*env)->NewGlobalRef(env, cls);
+        if (gref) __atomic_store_n(&g_cls, gref, __ATOMIC_RELEASE);
+    }
+    if (g_cls && !g_mid_active_streams) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, g_cls, "onNativeActiveStreamsChanged", "(Z)V");
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        if (mid) __atomic_store_n(&g_mid_active_streams, mid, __ATOMIC_RELEASE);
+    }
     if (g_running) {
         int p = g_port;
         pthread_mutex_unlock(&g_srv_lock);
@@ -288,6 +362,12 @@ Java_today_honkai_oronix_PulseServer_nativeStart(JNIEnv *env, jclass cls, jstrin
     __atomic_store_n(&g_sink_vol, PA_VOL_NORM, __ATOMIC_RELAXED);
     __atomic_store_n(&g_sink_muted, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_sink_gain_q16, 65536, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_host_gain_q16, 65536, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_active_lock);
+    g_active_streams = 0;
+    g_notified_active = 0;
+    g_notify_in_flight = 0;
+    pthread_mutex_unlock(&g_active_lock);
     __atomic_store_n(&g_running, 1, __ATOMIC_RELEASE);
     if (pthread_create(&g_accept_th, NULL, accept_thread, NULL) != 0) {
         __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
@@ -340,4 +420,16 @@ Java_today_honkai_oronix_PulseServer_nativeStop(JNIEnv *env, jclass cls) {
     if (lfd >= 0) close(lfd);
     if (efd >= 0) close(efd);
     LOGI("PulseAudio TCP bridge stopped");
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_PulseServer_nativeSetHostGain(JNIEnv *env, jclass cls, jfloat gain) {
+    (void)env; (void)cls;
+    float g = gain;
+    if (!(g == g) || g < 0.0f) g = 0.0f;
+    else if (g > 1.0f) g = 1.0f;
+    int32_t q16 = (int32_t)(g * 65536.0f + 0.5f);
+    if (q16 < 0) q16 = 0;
+    else if (q16 > 65536) q16 = 65536;
+    __atomic_store_n(&g_host_gain_q16, q16, __ATOMIC_RELEASE);
 }

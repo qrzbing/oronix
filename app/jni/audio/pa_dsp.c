@@ -129,6 +129,81 @@ static void write_fade_out_silence(struct pa_stream *s, uint8_t *dst, size_t nfr
     s->need_fade_in = 1;
 }
 
+static inline int32_t load_host_gain_q16(void) {
+    int32_t g = __atomic_load_n(&g_host_gain_q16, __ATOMIC_ACQUIRE);
+    if (g < 0) return 0;
+    if (g > 65536) return 65536;
+    return g;
+}
+
+void sync_host_gain_silent(struct pa_stream *s) {
+    int32_t target = load_host_gain_q16();
+    s->host_gain_cur_q16 = target;
+    s->host_gain_start_q16 = target;
+    s->host_gain_target_q16 = target;
+    s->host_gain_ramp_pos = HOST_GAIN_RAMP_FRAMES;
+    s->host_gain_inited = 1;
+}
+
+/* Click-free 128-frame linear ramp for host AudioFocus / noisy-mute gain, orthogonal to guest sink gain. */
+static void apply_host_gain_ramp(struct pa_stream *s, uint8_t *dst, size_t nframes) {
+    if (nframes == 0) return;
+    int32_t target = load_host_gain_q16();
+    if (!s->host_gain_inited) {
+        sync_host_gain_silent(s);
+    } else if (target != s->host_gain_target_q16) {
+        s->host_gain_start_q16 = s->host_gain_cur_q16;
+        s->host_gain_target_q16 = target;
+        s->host_gain_ramp_pos = (target == s->host_gain_cur_q16) ? HOST_GAIN_RAMP_FRAMES : 0U;
+    }
+
+    uint8_t nch = s->spec.ch;
+    size_t i = 0;
+    if (s->host_gain_cur_q16 != target) {
+        int32_t start = s->host_gain_start_q16;
+        int64_t diff = (int64_t)target - (int64_t)start;
+        uint32_t pos = s->host_gain_ramp_pos;
+        if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+            int16_t *p = (int16_t *)dst;
+            for (; i < nframes && pos < HOST_GAIN_RAMP_FRAMES; i++, pos++) {
+                int32_t hg = start + (int32_t)((diff * (int64_t)(pos + 1U)) / (int64_t)HOST_GAIN_RAMP_FRAMES);
+                for (uint8_t ch = 0; ch < nch; ch++) {
+                    p[i * nch + ch] = (int16_t)(((int64_t)p[i * nch + ch] * hg) >> 16);
+                }
+                s->host_gain_cur_q16 = hg;
+            }
+        } else {
+            float *p = (float *)dst;
+            for (; i < nframes && pos < HOST_GAIN_RAMP_FRAMES; i++, pos++) {
+                int32_t hg = start + (int32_t)((diff * (int64_t)(pos + 1U)) / (int64_t)HOST_GAIN_RAMP_FRAMES);
+                float fg = (float)hg * (1.0f / 65536.0f);
+                for (uint8_t ch = 0; ch < nch; ch++) p[i * nch + ch] *= fg;
+                s->host_gain_cur_q16 = hg;
+            }
+        }
+        s->host_gain_ramp_pos = pos;
+        if (pos >= HOST_GAIN_RAMP_FRAMES) s->host_gain_cur_q16 = target;
+    }
+
+    size_t rem = nframes - i;
+    if (rem == 0 || target == 65536) return;
+    if (target == 0) {
+        memset(dst + i * s->frame_out, 0, rem * s->frame_out);
+        return;
+    }
+    size_t rem_samples = rem * nch;
+    if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+        int16_t *p = (int16_t *)(dst + i * s->frame_out);
+        for (size_t k = 0; k < rem_samples; k++) {
+            p[k] = (int16_t)(((int64_t)p[k] * target) >> 16);
+        }
+    } else {
+        float *p = (float *)(dst + i * s->frame_out);
+        float fg = (float)target * (1.0f / 65536.0f);
+        for (size_t k = 0; k < rem_samples; k++) p[k] *= fg;
+    }
+}
+
 aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
                                              void *audio, int32_t num_frames) {
     struct pa_stream *s = (struct pa_stream *)ud;
@@ -158,10 +233,12 @@ aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
         s->rs_frac = 0;
         s->need_fade_in = 1;
         memset(s->last_out, 0, sizeof(s->last_out));
+        sync_host_gain_silent(s);
     }
 
     if (__atomic_load_n(&s->corked, __ATOMIC_ACQUIRE) || !s->ring) {
         write_fade_out_silence(s, dst, want);
+        sync_host_gain_silent(s);
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
     }
 
@@ -184,6 +261,7 @@ aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
             started_now = 1;
         } else {
             write_fade_out_silence(s, dst, want);
+            sync_host_gain_silent(s);
             return AAUDIO_CALLBACK_RESULT_CONTINUE;
         }
     }
@@ -263,7 +341,10 @@ aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
             apply_fade_in(s, dst, out_done);
             s->need_fade_in = 0;
         }
+        apply_host_gain_ramp(s, dst, out_done);
         save_last_out(s, dst + (out_done - 1) * s->frame_out);
+    } else {
+        sync_host_gain_silent(s);
     }
 
     uint64_t played = __atomic_load_n(&s->playing_frames, __ATOMIC_RELAXED);

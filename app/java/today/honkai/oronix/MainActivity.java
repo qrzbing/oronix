@@ -750,6 +750,9 @@ public final class MainActivity extends OronixActivity {
                     .info(I18n.t(S.main_set_host_kernel),
                         uts.release + " · " + uts.machine + " · API " + Build.VERSION.SDK_INT,
                         UiKit.text(this, uts.sysname, 13.5f, p.textSecondary, UiKit.SANS_MED))
+                    .nav(I18n.t(S.main_set_audio_focus), I18n.t(S.main_set_audio_focus_sub),
+                        PrefsStore.audioFocusPolicyLabel(PrefsStore.getAudioFocusPolicy(this)),
+                        () -> openSettingsSection(SettingsSectionActivity.SECTION_AUDIO))
                     .action(I18n.t(S.main_set_restart_wl), I18n.t(S.main_set_restart_wl_sub), false, () -> {
                         if (!WaylandServer.isRunning()) {
                             Toast.makeText(this, I18n.t(S.main_wl_not_running), Toast.LENGTH_SHORT).show();

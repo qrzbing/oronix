@@ -77,6 +77,8 @@
   "main.set_all_logs_sub": "应用输出、Wayland logcat 与事件记录",
   "main.set_app_lang": "应用语言",
   "main.set_app_lang_sub": "独立设置 Oronix 界面语言（不影响客体 Linux 的 LANG）",
+  "main.set_audio_focus": "音频焦点",
+  "main.set_audio_focus_sub": "控制来电、其他应用播放及断开耳机时 Linux 音频的响应方式",
   "main.set_back_mode": "窗口返回行为",
   "main.set_back_mode_sub": "Linux 图形窗口中触发系统返回时的动作（优先关闭弹出菜单，可在单个应用中覆盖）",
   "main.set_binds": "默认绑定挂载",

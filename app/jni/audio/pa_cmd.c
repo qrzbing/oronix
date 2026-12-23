@@ -259,6 +259,7 @@ static int cmd_create_playback_stream(struct pa_client *c, uint32_t tag, struct 
     __atomic_store_n(&s->corked, corked, __ATOMIC_RELEASE);
     __atomic_store_n(&s->prebuffering, s->prebuf_frames > 0 ? 1 : 0, __ATOMIC_RELEASE);
     s->in_flight_req = s->tlength;
+    if (!corked) stream_set_active(s, 1);
     stream_ensure_started(s);
 
     uint64_t sink_cfg_us = s->hw_rate ? (uint64_t)s->hw_buf_frames * 1000000ULL / s->hw_rate : 30000ULL;
@@ -582,7 +583,11 @@ int handle_cmd(struct pa_client *c) {
         if (cork && s->hw && s->hw_started) {
             AAudioStream_requestPause(s->hw);
             s->hw_started = 0;
-        } else if (!cork) {
+        }
+        if (cork) {
+            stream_set_active(s, 0);
+        } else {
+            stream_set_active(s, 1);
             stream_ensure_started(s);
         }
         return send_ack(c, tag);

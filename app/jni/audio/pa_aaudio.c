@@ -115,6 +115,7 @@ int stream_open_hw(struct pa_stream *s) {
     s->rs_primed = 0;
     s->need_fade_in = 1;
     memset(s->last_out, 0, sizeof(s->last_out));
+    sync_host_gain_silent(s);
 
     uint32_t cap_tail = s->hw_rate / 10; /* cap extra drain flush silence at 100 ms */
     s->drain_tail_frames = (s->hw_buf_frames < cap_tail) ? s->hw_buf_frames : cap_tail;
@@ -143,8 +144,16 @@ void stream_ensure_started(struct pa_stream *s) {
     }
 }
 
+void stream_set_active(struct pa_stream *s, int active) {
+    int want = active ? 1 : 0;
+    if (s->active_counted == want) return;
+    s->active_counted = want;
+    pa_active_streams_delta(want ? 1 : -1);
+}
+
 void stream_destroy(struct pa_stream *s) {
     if (!s->in_use) return;
+    stream_set_active(s, 0);
     stream_close_hw(s);
     free(s->ring);
     s->ring = NULL;

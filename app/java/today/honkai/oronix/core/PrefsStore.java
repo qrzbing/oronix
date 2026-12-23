@@ -18,6 +18,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.platform.AudioFocusLogic;
 
 /**
  * Core {@link SharedPreferences} keys, getters, setters, and display summaries grouped by domain
@@ -100,6 +101,7 @@ public final class PrefsStore {
     static final String KEY_THREE_FINGER_MMB = "wayland_three_finger_mmb";
     static final String KEY_GAMEPAD_ENABLED = "gamepad_enabled";
     static final String KEY_GAMEPAD_RUMBLE_ENABLED = "gamepad_rumble_enabled";
+    static final String KEY_AUDIO_FOCUS_POLICY = "audio_focus_policy";
     static final String KEY_EXT_TABLET_MODE = "ext_tablet_mode";
     static final String KEY_EXT_TABLET_PROPORTIONS = "ext_tablet_proportions";
     static final String KEY_EXT_TABLET_AREA_SCALE = "ext_tablet_area_scale";
@@ -565,6 +567,25 @@ public final class PrefsStore {
             return I18n.p(S.setsec_gamepad_connected_one, S.setsec_gamepad_connected_other, count);
         }
         return I18n.t(S.common_enabled);
+    }
+
+    public static String getAudioFocusPolicy(Context ctx) {
+        return ctx != null
+            ? AudioFocusLogic.normalizePolicy(prefs(ctx).getString(KEY_AUDIO_FOCUS_POLICY, AudioFocusLogic.POLICY_STANDARD))
+            : AudioFocusLogic.POLICY_STANDARD;
+    }
+
+    public static void setAudioFocusPolicy(Context ctx, String policy) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putString(KEY_AUDIO_FOCUS_POLICY, AudioFocusLogic.normalizePolicy(policy)).apply();
+        LinuxService.syncAudioFocusPolicy();
+    }
+
+    public static String audioFocusPolicyLabel(String policy) {
+        String norm = AudioFocusLogic.normalizePolicy(policy);
+        if (AudioFocusLogic.POLICY_DUCK_ONLY.equals(norm)) return I18n.t(S.setsec_audio_focus_duck_short);
+        if (AudioFocusLogic.POLICY_IGNORE.equals(norm)) return I18n.t(S.setsec_audio_focus_ignore_short);
+        return I18n.t(S.setsec_audio_focus_std_short);
     }
 
     public static String getExtTabletMode(Context ctx) {

@@ -11,8 +11,30 @@ uint8_t g_cookie[PA_COOKIE_LEN];
 uint32_t g_sink_vol = PA_VOL_NORM;
 int g_sink_muted = 0;
 int32_t g_sink_gain_q16 = 65536;
+int32_t g_host_gain_q16 = 65536;
 int g_global_streams = 0;
 uint32_t g_server_cookie = 0x12345678U;
+
+static int g_active_streams_cnt = 0;
+static int g_active_notified = 0;
+static int g_active_cb_count = 0;
+static int g_active_cb_log[32];
+
+static void reset_active_cb_log(void) {
+    g_active_streams_cnt = 0;
+    g_active_notified = 0;
+    g_active_cb_count = 0;
+}
+
+void pa_active_streams_delta(int delta) {
+    g_active_streams_cnt += delta;
+    if (g_active_streams_cnt < 0) g_active_streams_cnt = 0;
+    int want = g_active_streams_cnt > 0 ? 1 : 0;
+    if (want != g_active_notified) {
+        g_active_notified = want;
+        if (g_active_cb_count < 32) g_active_cb_log[g_active_cb_count++] = want;
+    }
+}
 
 static int g_wake_count = 0;
 void wake_fd(int efd) { (void)efd; g_wake_count++; }
@@ -1006,6 +1028,211 @@ static void test_backoff_commands_and_stale_err_cb(void) {
     printf("[Backoff Commands: rate-change recovery & stale err_cb race] PASS\n");
 }
 
+static void fill_const_i16(int16_t *buf, size_t nframes, uint8_t ch, int16_t val) {
+    for (size_t i = 0; i < nframes * ch; i++) buf[i] = val;
+}
+
+static void fill_const_f32(float *buf, size_t nframes, uint8_t ch, float val) {
+    for (size_t i = 0; i < nframes * ch; i++) buf[i] = val;
+}
+
+static void test_host_gain_soft_ramp(void) {
+    /* 1. Full (65536) -> Mute (0) -> Duck (16384) -> Full (65536) across 96-frame callbacks (I16) */
+    g_sink_gain_q16 = 65536;
+    g_host_gain_q16 = 65536;
+
+    int fds[2];
+    struct pa_client c;
+    init_test_client(&c, fds, 20);
+    mock_hw_set(48000, 96, 1920, 768, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1);
+
+    struct pa_wr w;
+    build_create_stream_cmd(&w, 1, 48000, PA_INVALID_IDX, ms_bytes(20, 48000, 4), 0U, PA_INVALID_IDX, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    struct pa_stream *s = &c.streams[0];
+    assert(s->hw != NULL && s->hw_started == 1);
+
+    int16_t in_pcm[1024 * 2];
+    fill_const_i16(in_pcm, 1024, 2, 16000);
+    push_frames(s, (const uint8_t *)in_pcm, 1024);
+
+    /* Prime past initial 32-frame fade-in at full gain */
+    int16_t out_i16[192 * 2];
+    assert(s->hw->data_cb(s->hw, s->hw->data_ud, out_i16, 64) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(out_i16[63 * 2] == 16000 && out_i16[63 * 2 + 1] == 16000);
+
+    /* Transition: Full (65536) -> Mute (0) across two 96-frame callbacks (96 + 32 = 128 ramp + 64 silent) */
+    __atomic_store_n(&g_host_gain_q16, 0, __ATOMIC_RELEASE);
+    uint64_t rpos_before = s->rpos_frames;
+    assert(s->hw->data_cb(s->hw, s->hw->data_ud, out_i16, 96) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(s->rpos_frames == rpos_before + 96); /* guest clock advances normally while muting */
+    assert(s->hw->state == AAUDIO_STREAM_STATE_STARTED); /* AAudio stream NEVER paused/closed */
+    /* Frame 0: 65536 - 512 = 65024 -> (16000 * 65024) >> 16 = 15875 */
+    assert(out_i16[0] == 15875);
+    /* Frame 63 (step 64/128): 32768 -> 8000 */
+    assert(out_i16[63 * 2] == 8000 && out_i16[63 * 2 + 1] == 8000);
+    /* Monotonically decreasing across the first 96 frames */
+    for (int f = 1; f < 96; f++) assert(out_i16[f * 2] <= out_i16[(f - 1) * 2]);
+    assert(out_i16[95 * 2] == 4000); /* step 96/128 -> 16384 -> 4000 */
+
+    /* Second 96-frame callback completes remaining 32 ramp frames and holds 0 */
+    assert(s->hw->data_cb(s->hw, s->hw->data_ud, out_i16, 96) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(s->rpos_frames == rpos_before + 192);
+    assert(out_i16[0] == 3875); /* step 97/128 -> 15872 -> 3875 */
+    for (int f = 1; f < 32; f++) assert(out_i16[f * 2] <= out_i16[(f - 1) * 2]);
+    assert(out_i16[31 * 2] == 0); /* step 128/128 -> exact 0 */
+    for (int f = 32; f < 96; f++) assert(out_i16[f * 2] == 0 && out_i16[f * 2 + 1] == 0);
+
+    /* Transition: Mute (0) -> Duck (16384) in a single 192-frame callback with orthogonal 50% guest sink gain */
+    __atomic_store_n(&g_sink_gain_q16, 32768, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_host_gain_q16, 16384, __ATOMIC_RELEASE);
+    assert(s->hw->data_cb(s->hw, s->hw->data_ud, out_i16, 192) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    /* Guest 50% scales 16000 -> 8000; host 0 -> 16384 (25%) scales 8000 -> 2000 over 128 frames */
+    assert(out_i16[0] == 15); /* (8000 * 128) >> 16 = 15 */
+    assert(out_i16[63 * 2] == 1000); /* step 64/128 -> 8192 -> 1000 */
+    for (int f = 1; f < 128; f++) assert(out_i16[f * 2] >= out_i16[(f - 1) * 2]);
+    assert(out_i16[127 * 2] == 2000); /* step 128/128 -> exact 2000 (16000 * 0.5 * 0.25) */
+    for (int f = 128; f < 192; f++) assert(out_i16[f * 2] == 2000);
+    /* Verify orthogonality: host gain change left guest sink gain and stream gain untouched */
+    assert(__atomic_load_n(&g_sink_gain_q16, __ATOMIC_RELAXED) == 32768);
+    assert(s->gain_q16 == 65536);
+
+    /* Transition: Duck (16384) -> Full (65536) with guest sink gain restored to 100% */
+    __atomic_store_n(&g_sink_gain_q16, 65536, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_host_gain_q16, 65536, __ATOMIC_RELEASE);
+    assert(s->hw->data_cb(s->hw, s->hw->data_ud, out_i16, 192) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(out_i16[0] == 4093); /* 16000 * (16384 + 384) >> 16 = 4093 */
+    assert(out_i16[63 * 2] == 10000); /* 16000 * 40960 >> 16 = 10000 */
+    for (int f = 1; f < 128; f++) assert(out_i16[f * 2] >= out_i16[(f - 1) * 2]);
+    assert(out_i16[127 * 2] == 16000);
+    for (int f = 128; f < 192; f++) assert(out_i16[f * 2] == 16000);
+
+    /* Mid-ramp retargeting: Full -> Mute for 64 frames (reaches 32768), then retarget -> Full (65536) */
+    __atomic_store_n(&g_host_gain_q16, 0, __ATOMIC_RELEASE);
+    assert(s->hw->data_cb(s->hw, s->hw->data_ud, out_i16, 64) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(out_i16[63 * 2] == 8000);
+    __atomic_store_n(&g_host_gain_q16, 65536, __ATOMIC_RELEASE);
+    assert(s->hw->data_cb(s->hw, s->hw->data_ud, out_i16, 160) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(out_i16[0] == 8062); /* 16000 * (32768 + 256) >> 16 = 8062 */
+    assert(out_i16[63 * 2] == 12000);
+    assert(out_i16[127 * 2] == 16000);
+    assert(out_i16[159 * 2] == 16000);
+
+    stream_destroy(s);
+
+    /* 2. New stream opened while host is already muted (0) must start silent with zero initial burst */
+    __atomic_store_n(&g_host_gain_q16, 0, __ATOMIC_RELEASE);
+    build_create_stream_cmd(&w, 2, 48000, PA_INVALID_IDX, ms_bytes(20, 48000, 4), 0U, PA_INVALID_IDX, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    s = &c.streams[0];
+    push_frames(s, (const uint8_t *)in_pcm, 256);
+    assert(s->hw->data_cb(s->hw, s->hw->data_ud, out_i16, 128) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    for (int f = 0; f < 128 * 2; f++) assert(out_i16[f] == 0);
+    stream_destroy(s);
+
+    /* 3. Float32 + resampled (44.1 -> 48kHz) host gain soft ramp */
+    __atomic_store_n(&g_host_gain_q16, 65536, __ATOMIC_RELEASE);
+    struct pa_stream sf = make_stream(44100, 48000, 96, 288, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1, 1, 0);
+    sf.spec.fmt = FMT_F32LE;
+    sf.out_fmt = AAUDIO_FORMAT_PCM_FLOAT;
+    sf.in_bps = 4; sf.out_bps = 4; sf.frame_in = 8; sf.frame_out = 8;
+    sf.gain_q16 = 65536;
+    sf.client = &c;
+    sf.ring_cap_frames = 2048;
+    sf.ring = calloc(2048, 8);
+    assert(sf.ring != NULL);
+    assert(stream_open_hw(&sf) == 0);
+    sf.prebuffering = 0;
+    float in_f32[1024 * 2];
+    fill_const_f32(in_f32, 1024, 2, 0.8f);
+    push_frames(&sf, (const uint8_t *)in_f32, 1024);
+    float out_f32[192 * 2];
+    /* Prime fade-in & resampler */
+    assert(sf.hw->data_cb(sf.hw, sf.hw->data_ud, out_f32, 64) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(out_f32[63 * 2] > 0.79f && out_f32[63 * 2] < 0.81f);
+    /* Ramp 1.0 -> 0.25 over 128 frames */
+    __atomic_store_n(&g_host_gain_q16, 16384, __ATOMIC_RELEASE);
+    assert(sf.hw->data_cb(sf.hw, sf.hw->data_ud, out_f32, 192) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(out_f32[0] > 0.79f && out_f32[0] < 0.80f);
+    assert(out_f32[63 * 2] > 0.495f && out_f32[63 * 2] < 0.505f); /* 0.8 * 0.625 = 0.5 */
+    assert(out_f32[127 * 2] > 0.195f && out_f32[127 * 2] < 0.205f); /* 0.8 * 0.25 = 0.2 */
+    assert(out_f32[191 * 2] > 0.195f && out_f32[191 * 2] < 0.205f);
+    stream_close_hw(&sf);
+    free(sf.ring);
+
+    /* Reset host gain for remaining tests */
+    __atomic_store_n(&g_host_gain_q16, 65536, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sink_gain_q16, 65536, __ATOMIC_RELEASE);
+    free(c.out_buf);
+    close(fds[0]);
+    close(fds[1]);
+    printf("[Host Gain Soft Ramp: 128f linear I16/F32 + orthogonal sink gain] PASS\n");
+}
+
+static void test_active_stream_transitions(void) {
+    reset_active_cb_log();
+    int fds[2];
+    struct pa_client c;
+    init_test_client(&c, fds, 21);
+    mock_hw_set(48000, 96, 1920, 768, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1);
+
+    struct pa_wr w;
+    /* 1. Create corked stream -> stays 0 active, no callback */
+    build_create_stream_cmd_ex(&w, 1, 48000, PA_INVALID_IDX, ms_bytes(20, 48000, 4), 0U, PA_INVALID_IDX, 1, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(g_active_cb_count == 0 && g_active_streams_cnt == 0);
+
+    /* 2. Uncork stream 0 -> 0 -> 1 callback */
+    tw_init(&w, CMD_CORK_PLAYBACK_STREAM, 2);
+    tw_u32(&w, 0); tw_bool(&w, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(g_active_cb_count == 1 && g_active_cb_log[0] == 1 && g_active_streams_cnt == 1);
+
+    /* 3. Create second uncorked stream -> 1 -> 2, NO extra callback */
+    build_create_stream_cmd_ex(&w, 3, 48000, PA_INVALID_IDX, ms_bytes(20, 48000, 4), 0U, PA_INVALID_IDX, 0, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(g_active_cb_count == 1 && g_active_streams_cnt == 2);
+
+    /* 4. Route-change reopen on stream 0 must NOT drop active stream count */
+    __atomic_store_n(&c.streams[0].need_reopen, 1, __ATOMIC_RELEASE);
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    assert(g_active_cb_count == 1 && g_active_streams_cnt == 2);
+
+    /* 5. Destroy stream 0 -> 2 -> 1, NO callback */
+    stream_destroy(&c.streams[0]);
+    assert(g_active_cb_count == 1 && g_active_streams_cnt == 1);
+
+    /* 6. Cork stream 1 -> 1 -> 0 callback */
+    tw_init(&w, CMD_CORK_PLAYBACK_STREAM, 4);
+    tw_u32(&w, 1); tw_bool(&w, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(g_active_cb_count == 2 && g_active_cb_log[1] == 0 && g_active_streams_cnt == 0);
+
+    /* 7. Destroy corked stream 1 -> stays 0, NO callback */
+    stream_destroy(&c.streams[1]);
+    assert(g_active_cb_count == 2 && g_active_streams_cnt == 0);
+
+    /* 8. Failed stream open must NOT emit spurious 0 -> 1 -> 0 bounce */
+    g_mock_hw.fail_all_opens = 1;
+    build_create_stream_cmd_ex(&w, 5, 48000, PA_INVALID_IDX, ms_bytes(20, 48000, 4), 0U, PA_INVALID_IDX, 0, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(g_active_cb_count == 2 && g_active_streams_cnt == 0);
+    g_mock_hw.fail_all_opens = 0;
+
+    free(c.out_buf);
+    close(fds[0]);
+    close(fds[1]);
+    printf("[Active Streams 0 <-> 1 Transitions: cork, multi-stream, reopen, destroy] PASS\n");
+}
+
 int main(void) {
     test_tier1a_mmap_game();
     test_tier1b_mmap_media();
@@ -1019,6 +1246,8 @@ int main(void) {
     test_open_hw_fallback_chain();
     test_error_backoff_and_kill();
     test_backoff_commands_and_stale_err_cb();
+    test_host_gain_soft_ramp();
+    test_active_stream_transitions();
     printf("ALL pabridge_latency_test PASSED\n");
     return 0;
 }

@@ -52,6 +52,7 @@
 #define AUTH_TIMEOUT_MS    5000
 #define SINK_NAME          "oronix-sink"
 #define DEFAULT_RATE       48000U
+#define HOST_GAIN_RAMP_FRAMES 128U
 
 enum {
     CMD_ERROR = 0,
@@ -131,6 +132,7 @@ struct pa_client;
 
 struct pa_stream {
     int in_use;
+    int active_counted;
     uint32_t channel;
     uint32_t si_idx;
     struct pa_client *client;
@@ -191,6 +193,11 @@ struct pa_stream {
     float rs_hist[4][PA_MAX_PLAYBACK_CH];
     float last_out[PA_MAX_PLAYBACK_CH];
     int need_fade_in;
+    int32_t host_gain_cur_q16;
+    int32_t host_gain_start_q16;
+    int32_t host_gain_target_q16;
+    uint32_t host_gain_ramp_pos;
+    int host_gain_inited;
 };
 
 struct pa_client {
@@ -244,11 +251,13 @@ extern uint8_t g_cookie[PA_COOKIE_LEN];
 extern uint32_t g_sink_vol;
 extern int g_sink_muted;
 extern int32_t g_sink_gain_q16;
+extern int32_t g_host_gain_q16;
 extern int g_global_streams;
 extern uint32_t g_server_cookie;
 
 void wake_fd(int efd);
 uint64_t now_ms(void);
+void pa_active_streams_delta(int delta);
 
 /* pa_proto.c */
 int32_t vol_to_q16(uint32_t vol, int muted);
@@ -291,9 +300,11 @@ int send_err(struct pa_client *c, uint32_t tag, uint32_t code);
 void stream_close_hw(struct pa_stream *s);
 int stream_open_hw(struct pa_stream *s);
 void stream_ensure_started(struct pa_stream *s);
+void stream_set_active(struct pa_stream *s, int active);
 void stream_destroy(struct pa_stream *s);
 
 /* pa_dsp.c */
+void sync_host_gain_silent(struct pa_stream *s);
 aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
                                              void *audio, int32_t num_frames);
 void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_tl,

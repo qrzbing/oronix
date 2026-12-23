@@ -12,6 +12,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.util.Arrays;
 import java.util.List;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
@@ -26,6 +27,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.distro.SharedNixStore;
+import today.honkai.oronix.platform.AudioFocusLogic;
 import today.honkai.oronix.platform.ReliabilityUi;
 import today.honkai.oronix.store.NixGcHelper;
 
@@ -102,6 +104,9 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 break;
             case SettingsSectionActivity.SECTION_STORAGE:
                 renderStorage(form);
+                break;
+            case SettingsSectionActivity.SECTION_AUDIO:
+                renderAudio(form);
                 break;
             case SettingsSectionActivity.SECTION_RELIABILITY:
                 ReliabilityUi.renderReliabilitySection(host.activity(), host.palette(), host.page(), host::render);
@@ -477,6 +482,27 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         });
 
         form.footer(I18n.t(S.setsec_stor_footer));
+    }
+
+    /* ======================== AUDIO FOCUS ======================== */
+
+    private void renderAudio(FormBuilder form) {
+        Activity act = host.activity();
+        host.page().setTitle(I18n.t(S.main_set_audio_focus));
+        host.page().setSubtitle(I18n.t(S.setsec_audio_focus_sub));
+
+        List<FormBuilder.RadioOption> opts = Arrays.asList(
+            FormBuilder.RadioOption.of(AudioFocusLogic.POLICY_STANDARD,
+                I18n.t(S.setsec_audio_focus_std_title), I18n.t(S.setsec_audio_focus_std_sub)),
+            FormBuilder.RadioOption.of(AudioFocusLogic.POLICY_DUCK_ONLY,
+                I18n.t(S.setsec_audio_focus_duck_title), I18n.t(S.setsec_audio_focus_duck_sub)),
+            FormBuilder.RadioOption.of(AudioFocusLogic.POLICY_IGNORE,
+                I18n.t(S.setsec_audio_focus_ignore_title), I18n.t(S.setsec_audio_focus_ignore_sub))
+        );
+        form.radioCard(6, opts, PrefsStore.getAudioFocusPolicy(act), key -> {
+            PrefsStore.setAudioFocusPolicy(act, key);
+            host.render();
+        }).footer(I18n.t(S.setsec_audio_focus_footer));
     }
 
     private void calculateStorageSizesAsync() {

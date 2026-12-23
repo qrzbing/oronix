@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.AppProcessRunner;
+import today.honkai.oronix.platform.AudioFocusController;
 import today.honkai.oronix.platform.ProcInstanceMapper;
 import today.honkai.oronix.platform.SessionManager;
 import today.honkai.oronix.platform.TerminalSessionManager;
@@ -36,6 +37,7 @@ public final class LinuxService extends Service {
     private static final String ACTION_RESTART = "today.honkai.oronix.RESTART_INSTANCE";
     private static final String ACTION_STOP_ALL = "today.honkai.oronix.STOP_ALL";
     private static final String ACTION_LAUNCH_APP = "today.honkai.oronix.LAUNCH_APP";
+    private static final String ACTION_RESTORE_AUDIO = "today.honkai.oronix.RESTORE_AUDIO";
     private static final String EXTRA_INSTANCE_ID = "instance_id";
     private static final String EXTRA_APP_KEY = "app_key";
     private static final String EXTRA_LAUNCH_TOKEN = "launch_token";
@@ -91,6 +93,7 @@ public final class LinuxService extends Service {
     private static volatile LinuxService instance;
 
     private final WakeLockController wakeLocks = new WakeLockController();
+    private final AudioFocusController audioFocus = new AudioFocusController();
     private ExecutorService worker;
     private volatile boolean destroyed;
     private int inFlightCommands;
@@ -127,6 +130,11 @@ public final class LinuxService extends Service {
     public static void cancelLaunch(int token) { AppProcessRunner.stopApp(token); }
     public static boolean stopApp(int token) { return AppProcessRunner.stopApp(token); }
     static void onWaylandRestarted() { if (instance != null) SessionManager.onWaylandRestarted(); }
+
+    public static void syncAudioFocusPolicy() {
+        LinuxService svc = instance;
+        if (svc != null) svc.audioFocus.onPolicyChanged();
+    }
 
     public static void syncWakeLockState() {
         LinuxService svc = instance;
@@ -207,7 +215,10 @@ public final class LinuxService extends Service {
         if (svc != null) {
             MAIN.post(() -> {
                 try {
-                    if (instance == svc) svc.updateForegroundNotif();
+                    if (instance == svc) {
+                        svc.updateForegroundNotif();
+                        svc.audioFocus.refreshLocale();
+                    }
                 } catch (Throwable ignored) {}
             });
         }
@@ -218,6 +229,7 @@ public final class LinuxService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        audioFocus.attach(this, ACTION_RESTORE_AUDIO);
         worker = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "OronixSvcWorker");
             t.setDaemon(true);
@@ -302,6 +314,11 @@ public final class LinuxService extends Service {
             updateForegroundNotif();
         }
 
+        if (ACTION_RESTORE_AUDIO.equals(action)) {
+            audioFocus.onUserRestoreAudio();
+            maybeStopOrRefreshNotif();
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP_ALL.equals(action)) {
             enqueueOrAbort(() -> { SessionManager.stopAll(); syncRuntimeControllers(); }, null);
             return START_NOT_STICKY;
@@ -376,6 +393,7 @@ public final class LinuxService extends Service {
             }
         }
         SessionManager.closeLeftoverAsync(leftover);
+        audioFocus.detach();
         wakeLocks.releaseAndClear();
         WakeLockController.syncTelemetrySampler(() -> instance, SessionManager::runningCount);
         SessionManager.notifyStateChanged();

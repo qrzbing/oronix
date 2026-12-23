@@ -36,6 +36,7 @@ public final class SettingsSectionActivity extends OronixActivity {
     public static final String SECTION_VK_ICD = "vk_icd";
     public static final String SECTION_HUD = "hud";
     public static final String SECTION_STORAGE = "storage";
+    public static final String SECTION_AUDIO = "audio";
     public static final String SECTION_RELIABILITY = "reliability";
     public static final String SECTION_ABOUT = "about";
     static final String SECTION_SPONSOR = "sponsor";
@@ -144,6 +145,7 @@ public final class SettingsSectionActivity extends OronixActivity {
                 return new SettingsNetworkSection(host);
             case SECTION_BINDS:
             case SECTION_STORAGE:
+            case SECTION_AUDIO:
             case SECTION_RELIABILITY:
                 return new SettingsSystemSection(host);
             case SECTION_APP_LANG:

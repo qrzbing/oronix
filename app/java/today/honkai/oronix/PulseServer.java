@@ -12,8 +12,14 @@ public final class PulseServer {
         static void ensureLoaded() {}
     }
 
+    public interface ActiveStreamsListener {
+        void onActiveStreamsChanged(boolean active);
+    }
+
     private static int refCount = 0;
     private static volatile int listenPort = 0;
+    private static volatile boolean activeStreams = false;
+    private static volatile ActiveStreamsListener activeStreamsListener;
 
     public static synchronized int acquire(File runtimeDir) {
         if (listenPort > 0) {
@@ -42,7 +48,27 @@ public final class PulseServer {
             listenPort = 0;
             PtyBridge.setPulsePort(0);
             nativeStop();
+            activeStreams = false;
             AppLogStore.append("", AppLogStore.CAT_EVENT, "audio", "PulseAudio bridge stopped");
+        }
+    }
+
+    public static void setActiveStreamsListener(ActiveStreamsListener listener) {
+        activeStreamsListener = listener;
+    }
+
+    public static boolean hasActiveStreams() { return activeStreams; }
+
+    public static void setHostGain(float gain) {
+        if (listenPort > 0) nativeSetHostGain(gain);
+    }
+
+    /* Invoked from native client_thread without holding PulseServer.class monitor. */
+    static void onNativeActiveStreamsChanged(boolean active) {
+        activeStreams = active;
+        ActiveStreamsListener l = activeStreamsListener;
+        if (l != null) {
+            try { l.onActiveStreamsChanged(active); } catch (Throwable ignored) {}
         }
     }
 
@@ -51,4 +77,5 @@ public final class PulseServer {
 
     private static native int nativeStart(String cookiePath);
     private static native void nativeStop();
+    private static native void nativeSetHostGain(float gain);
 }
