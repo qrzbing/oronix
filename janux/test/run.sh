@@ -164,6 +164,22 @@ assert_eq() {
     [ "$got" = "$want" ] || { echo "FAIL ($label): want '$want', got '$got'" >&2; exit 1; }
 }
 
+run_capture_stderr() {
+    local errfile="$1"; shift
+    local out rc=0
+    out="$("$@" 2>"$errfile")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "FAIL (exit $rc): $*" >&2
+        if [ -s "$errfile" ]; then
+            echo "--- captured stderr ($errfile) ---" >&2
+            cat "$errfile" >&2
+            echo "--- end stderr ---" >&2
+        fi
+        return "$rc"
+    fi
+    printf '%s' "$out"
+}
+
 setup_rootfs
 
 if [ "$BENCH_MODE" -eq 1 ]; then
@@ -475,8 +491,8 @@ suite_mount() {
     touch "$ROOT/tmp/deny_overflow" && chmod 000 "$ROOT/tmp/deny_overflow"
     local uerr="$ROOT/tmp/mount_unit.stderr"
     local uout
-    uout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox "$ROOT/tmp/deny_overflow" \
-        "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_mount 2>"$uerr")"
+    uout="$(run_capture_stderr "$uerr" "$BUILD_DIR/wrap_android_eacces" --android-sandbox "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_mount)"
     assert_eq "MOUNT_UNIT_OK" "$uout" "dynamic mount unit tests under Android Zygote/SELinux simulation"
     assert_eq "" "$(cat "$uerr")" "Android Zygote simulation unit stderr must be empty"
 
@@ -487,8 +503,8 @@ suite_mount() {
         "SIOCGIFINDEX AF_UNIX EACCES -> AF_INET retry fallback"
     local verr="$ROOT/tmp/vnetns_android.stderr"
     local vout
-    vout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
-        "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_mount --vnetns-android-unit 2>"$verr")"
+    vout="$(run_capture_stderr "$verr" "$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_mount --vnetns-android-unit)"
     assert_eq "VNETNS_ANDROID_UNIT_OK" "$vout" "vnetns unit tests under Android Zygote+SELinux simulation"
     assert_eq "" "$(cat "$verr")" "Android vnetns unit stderr must be empty"
 
@@ -585,10 +601,10 @@ suite_mount() {
     # Test 3e: Real bwrap under simulated Android Zygote seccomp + SELinux (overflow{u,g}id EACCES + trapped mount/unshare/pivot_root/mount_setattr/PR_CAPBSET_DROP)
     local aerr="$ROOT/tmp/bwrap_android.stderr"
     local aout
-    aout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox "$ROOT/tmp/deny_overflow" \
+    aout="$(run_capture_stderr "$aerr" "$BUILD_DIR/wrap_android_eacces" --android-sandbox "$ROOT/tmp/deny_overflow" \
         "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
         --unshare-pid --unshare-user --unshare-uts --hostname android-box --unshare-ipc --unshare-cgroup --die-with-parent \
-        "${bw_basic_args[@]}" 2>"$aerr")"
+        "${bw_basic_args[@]}")"
     assert_eq "BWRAP_BASIC_OK" "$aout" "real bwrap under Android Zygote/SELinux simulation"
     assert_eq "" "$(cat "$aerr")" "Android Zygote bwrap stderr must be empty"
 
@@ -627,14 +643,14 @@ suite_mount() {
     # (trapped mount/unshare/pivot_root/PR_CAPBSET_DROP + EACCES on SIOCGIFINDEX/bind(nl)/sendto(nl))
     local vaerr="$ROOT/tmp/bwrap_android_vnetns.stderr"
     local vaout
-    vaout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+    vaout="$(run_capture_stderr "$vaerr" "$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
         "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
-        --unshare-all --die-with-parent "${bw_basic_args[@]}" 2>"$vaerr")"
+        --unshare-all --die-with-parent "${bw_basic_args[@]}")"
     assert_eq "BWRAP_BASIC_OK" "$vaout" "real bwrap --unshare-all under Android Zygote+SELinux vnetns simulation"
     assert_eq "" "$(cat "$vaerr")" "Android Zygote+SELinux bwrap --unshare-all stderr must be empty"
-    vaout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+    vaout="$(run_capture_stderr "$vaerr" "$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
         "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
-        "${bw_sc_args[@]}" 3<"$ROOT/tmp/glycin.bpf" 2>"$vaerr")"
+        "${bw_sc_args[@]}" 3<"$ROOT/tmp/glycin.bpf")"
     assert_eq "BWRAP_SECCOMP_OK" "$vaout" "real bwrap --unshare-all --seccomp under Android Zygote+SELinux vnetns simulation"
     assert_eq "" "$(cat "$vaerr")" "Android Zygote+SELinux bwrap --unshare-all --seccomp stderr must be empty"
 
@@ -653,9 +669,9 @@ suite_mount() {
             "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
             "${bw_net_prefix[@]}" /bin/test_mount --bwrap-vnetns-net)" \
         "if_nametoindex/if_nameindex/getifaddrs inside real bwrap --unshare-all under SELinux RTM_GETLINK denial"
-    vaout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+    vaout="$(run_capture_stderr "$vaerr" "$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
         "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
-        "${bw_net_prefix[@]}" /bin/test_mount --bwrap-vnetns-net-android 2>"$vaerr")"
+        "${bw_net_prefix[@]}" /bin/test_mount --bwrap-vnetns-net-android)"
     assert_eq "BWRAP_VNETNS_NET_ANDROID_OK" "$vaout" \
         "if_nametoindex/if_nameindex inside real bwrap --unshare-all under Android Zygote+SELinux vnetns simulation"
     assert_eq "" "$(cat "$vaerr")" "Android Zygote+SELinux bwrap --unshare-all net stderr must be empty"
@@ -685,6 +701,11 @@ suite_mount() {
     fi
 
     # Test 3h: Real bwrap OverlayFS (--tmp-overlay, --overlay, --ro-overlay, + Android vnetns simulation)
+    if ! "$bwrap_host" --help 2>&1 | grep -q -- '--tmp-overlay'; then
+        printf '[INFO] mount: host bwrap lacks --tmp-overlay; skipping bwrap overlay subtests\n'
+        chmod 700 "$ROOT/tmp/deny_overflow"
+        return 0
+    fi
     rm -rf "$ROOT/tmp/ovl_bw"
     mkdir -p "$ROOT/tmp/ovl_bw/lo1/sub" "$ROOT/tmp/ovl_bw/lo1/lodir" "$ROOT/tmp/ovl_bw/lo2/sub" \
              "$ROOT/tmp/ovl_bw/rw_up" "$ROOT/tmp/ovl_bw/rw_wk"
@@ -735,11 +756,11 @@ suite_mount() {
 
     local ovl_aerr="$ROOT/tmp/bwrap_ovl_android.stderr"
     local ovl_aout
-    ovl_aout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+    ovl_aout="$(run_capture_stderr "$ovl_aerr" "$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
         "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
         --unshare-all "${bw_ovl_base[@]}" \
         --overlay-src /tmp/ovl_bw/lo2 --overlay-src /tmp/ovl_bw/lo1 --tmp-overlay /mnt \
-        -- /bin/test_mount --bwrap-tmp-overlay 2>"$ovl_aerr")"
+        -- /bin/test_mount --bwrap-tmp-overlay)"
     assert_eq "BWRAP_TMP_OVERLAY_OK" "$ovl_aout" "real bwrap --unshare-all --tmp-overlay under Android Zygote+SELinux vnetns simulation"
     assert_eq "" "$(cat "$ovl_aerr")" "Android Zygote+SELinux bwrap --tmp-overlay stderr must be empty"
 

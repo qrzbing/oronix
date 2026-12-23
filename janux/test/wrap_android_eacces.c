@@ -418,6 +418,7 @@ static int run_deny_proc_net_tcp(int argc, char **argv) {
         }
 
         int nr = req.data.nr;
+        (void)nr;
         uint64_t pptr = req.data.args[1];
         int dfd = (int)req.data.args[0];
 #ifdef SYS_open
