@@ -313,6 +313,37 @@ int ensure_sc_op(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
     return 1;
 }
 
+void wlgpu_stream_calc_aspect_fit(int32_t src_w, int32_t src_h,
+                                  int32_t dst_w, int32_t dst_h,
+                                  int32_t *out_x, int32_t *out_y,
+                                  int32_t *out_w, int32_t *out_h) {
+    if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+        if (out_x) *out_x = 0;
+        if (out_y) *out_y = 0;
+        if (out_w) *out_w = dst_w > 0 ? dst_w : 0;
+        if (out_h) *out_h = dst_h > 0 ? dst_h : 0;
+        return;
+    }
+    int64_t lhs = (int64_t)src_w * (int64_t)dst_h;
+    int64_t rhs = (int64_t)dst_w * (int64_t)src_h;
+    int32_t vw, vh;
+    if (lhs >= rhs) {
+        vw = dst_w;
+        vh = (int32_t)(((int64_t)dst_w * (int64_t)src_h + src_w / 2) / src_w);
+    } else {
+        vh = dst_h;
+        vw = (int32_t)(((int64_t)dst_h * (int64_t)src_w + src_h / 2) / src_h);
+    }
+    if (vw < 1) vw = 1;
+    if (vh < 1) vh = 1;
+    if (vw > dst_w) vw = dst_w;
+    if (vh > dst_h) vh = dst_h;
+    if (out_x) *out_x = (dst_w - vw) / 2;
+    if (out_y) *out_y = (dst_h - vh) / 2;
+    if (out_w) *out_w = vw;
+    if (out_h) *out_h = vh;
+}
+
 void calc_sc_pos_scale(const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                        int32_t *out_px, int32_t *out_py, float *out_xs, float *out_ys) {
     int32_t sw = sr->right - sr->left;
@@ -412,7 +443,7 @@ static void win_set_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANati
     if (!gw) return;
     wlgpu_sc_ext_init();
     wlgpu_win_lock_op(gw);
-    if (win_aborted(gw, expected_gen)) {
+    if (win_aborted(gw, expected_gen) || gw->stream) {
         wlgpu_win_unlock_op(gw);
         return;
     }
@@ -497,6 +528,7 @@ void wlgpu_win_detach(struct wlgpu_win *gw) {
     if (!gw) return;
     wlgpu_win_cancel_wait(gw);
     wlgpu_win_lock_op(gw);
+    wlgpu_stream_detach_op(gw);
     detach_sc_op(gw);
     wlgpu_win_unlock_op(gw);
 }
@@ -528,6 +560,7 @@ void wlgpu_win_destroy(struct wlgpu_win **winp) {
     __atomic_add_fetch(&gw->detach_gen, 1U, __ATOMIC_ACQ_REL);
     pthread_cond_broadcast(&gw->cond);
     pthread_mutex_unlock(&gw->lock);
+    wlgpu_stream_detach_op(gw);
     detach_sc_op(gw);
     gw->last_slot = -1;
     for (int i = 0; i < GPU_SLOTS; i++) slot_destroy(&gw->slots[i]);

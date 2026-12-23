@@ -402,6 +402,8 @@ struct wl_win {
     uint64_t ext_vsync_last_us;
     uint64_t ext_vsync_next_us;
     uint32_t ext_tx_seen_seq;
+    int stream_active;
+    int32_t stream_w, stream_h, stream_fps;
     int unmaximized;
     int32_t last_client_w, last_client_h;
     uint32_t last_dnd_drop_ms;

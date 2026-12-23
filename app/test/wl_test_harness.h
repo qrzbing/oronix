@@ -35,6 +35,8 @@ struct wlgpu_win {
     int ext_wake;
     uint32_t tx_done_seq;
     uint64_t tx_done_us;
+    int stream_active;
+    uint64_t stream_submitted;
     void *user_data;
 };
 
@@ -100,6 +102,9 @@ struct wl_test_gpu_state {
     int cnt_set_rect;
     int cnt_detach;
     int cnt_destroy;
+    int cnt_stream_attach;
+    int cnt_stream_detach;
+    int stream_attach_fail;
 
     /* Last recorded call parameters */
     struct wl_test_gpu_call last_rect;

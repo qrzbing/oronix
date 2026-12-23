@@ -21,6 +21,7 @@ import today.honkai.oronix.display.WaylandWindowRegistry;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.platform.CastProbeServer;
 import today.honkai.oronix.x11.DndLogic;
 import today.honkai.oronix.x11.WaylandClipboardBridge;
 
@@ -310,6 +311,7 @@ public final class WaylandServer {
 
     private static void stopInternal() {
         if (!started) return;
+        CastProbeServer.stop();
         started = false;
         synchronized (HUD_LOCK) { hudActiveCount = 0; }
         nativeStop();
@@ -398,6 +400,27 @@ public final class WaylandServer {
 
     public static boolean detachSurfaceIfMatch(int winId, Surface expectedSurface) {
         return started && winId > 0 && expectedSurface != null && nativeDetachSurfaceIfMatch(winId, expectedSurface);
+    }
+
+    public static int firstWindowId() {
+        return started ? nativeFirstWindowId() : 0;
+    }
+
+    public static boolean attachStreamSurface(int winId, Surface encSurface, int width, int height, int fps) {
+        return started && winId > 0 && encSurface != null && encSurface.isValid()
+            && nativeAttachStreamSurface(winId, encSurface, width, height, fps);
+    }
+
+    public static void detachStreamSurface(int winId) {
+        if (started && winId > 0) nativeDetachStreamSurface(winId);
+    }
+
+    public static long streamSubmittedCount(int winId) {
+        return started && winId > 0 ? nativeStreamSubmittedCount(winId) : 0L;
+    }
+
+    public static void reattachLocalWindow(int winId) {
+        if (winId > 0) WaylandWindowRegistry.reattachLocalWindow(winId);
     }
 
     public static void updateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz) {
@@ -748,6 +771,10 @@ public final class WaylandServer {
         int virtW, int virtH, int scale120, int flags);
     private static native void nativeDetachSurface(int winId);
     private static native boolean nativeDetachSurfaceIfMatch(int winId, Surface expectedSurface);
+    private static native int nativeFirstWindowId();
+    private static native boolean nativeAttachStreamSurface(int winId, Surface encSurface, int width, int height, int fps);
+    private static native void nativeDetachStreamSurface(int winId);
+    private static native long nativeStreamSubmittedCount(int winId);
     private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native boolean nativeDismissPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);

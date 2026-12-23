@@ -159,7 +159,7 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
     if (host_win_idx >= 0) {
         struct wl_win *w = &g_wins[host_win_idx];
         int32_t dx, dy, dw, dh;
-        if (w->gpu && w->nw && win_root_disp_rect(c, w, root, &dx, &dy, &dw, &dh)) {
+        if (w->gpu && w->nw && !w->stream_active && win_root_disp_rect(c, w, root, &dx, &dy, &dw, &dh)) {
             struct rect_op *op = &ops[nops++];
             op->gw = w->gpu;
             wlgpu_win_ref(op->gw);
@@ -187,7 +187,8 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
         }
     }
     collect_sub_geometries_rec(c, root, &h, -root->c_gx, -root->c_gy,
-                               h.mapped && h.nw != NULL, send_scale, ops, &nops, 256, 0);
+                               h.mapped && h.nw != NULL && !(h.win && h.win->stream_active),
+                               send_scale, ops, &nops, 256, 0);
     if (nops == 0) return;
 
     pthread_mutex_unlock(&g_lock);
@@ -358,6 +359,11 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
     struct surf_host h;
     int32_t lw = 0, lh = 0;
     if (find_surf_host(c, s, &h) && h.mapped && h.nw && surf_log_size(s, &lw, &lh)) {
+        /* shortcut: W7 single-window cast probe renders root AHB only; composite subsurfaces in multi-pass/atlas v1. */
+        if (h.win && h.win->stream_active) {
+            release_buf_if_live(c, buf_id, buf);
+            return;
+        }
         int host_win_idx = (h.root && h.root->win_idx >= 0) ? h.root->win_idx : -1;
         int host_win_id = (host_win_idx >= 0 && g_wins[host_win_idx].in_use) ? g_wins[host_win_idx].win_id : 0;
         int host_popup_idx = (h.root && h.root->popup_idx >= 0) ? h.root->popup_idx : -1;

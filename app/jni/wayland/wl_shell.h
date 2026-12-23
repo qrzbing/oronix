@@ -9,7 +9,8 @@ extern struct wl_win g_wins[MAX_WINS];
 
 static inline ANativeWindow *popup_host_nw(const struct wl_popup *p) {
     if (!p || !p->in_use) return NULL;
-    if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use) {
+    if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use &&
+        !g_wins[p->win_idx].stream_active) {
         return g_wins[p->win_idx].nw;
     }
     return NULL;

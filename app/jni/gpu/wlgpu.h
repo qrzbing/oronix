@@ -105,4 +105,17 @@ void wlgpu_win_detach(struct wlgpu_win *w);
 /* Detach and release all GPU slots under op_lock, then drop owner ref. Must be called without holding g_lock. */
 void wlgpu_win_destroy(struct wlgpu_win **winp);
 
+/* Single-window hardware stream mode (lazy dlopen EGL/GLES2 -> generic ANativeWindow*).
+ * Must be called without holding g_lock. */
+int wlgpu_win_attach_stream(struct wlgpu_win *w, ANativeWindow *enc_nw,
+                            int32_t width, int32_t height, int32_t fps);
+void wlgpu_win_detach_stream(struct wlgpu_win *w);
+/* Lock-free atomic submitted-frame counter safe under g_lock. */
+uint64_t wlgpu_win_stream_submitted(const struct wlgpu_win *w);
+/* Pure aspect-fit letterbox viewport math (unit-tested on host). */
+void wlgpu_stream_calc_aspect_fit(int32_t src_w, int32_t src_h,
+                                  int32_t dst_w, int32_t dst_h,
+                                  int32_t *out_x, int32_t *out_y,
+                                  int32_t *out_w, int32_t *out_h);
+
 #endif

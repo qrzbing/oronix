@@ -484,7 +484,7 @@ void cursor_sync_from_disp_locked(struct wl_win *win, float disp_x, float disp_y
 
 int cursor_prepare_fast_move_locked(struct wl_win *win, struct cursor_fast_move_snap *out) {
     if (!out || !win || !win->in_use || !g_cursor.enabled || g_cursor.win_id != win->win_id) return 0;
-    if (!win->nw) return 0;
+    if (!win->nw || win->stream_active) return 0;
     if (!g_cursor.needs_sync && g_cursor.gpu && g_cursor.attached_nw == win->nw) {
         if (!g_cursor.visible) {
             g_cursor.needs_move = 0;
@@ -927,7 +927,7 @@ void drain_soft_cursor(void) {
         struct wl_client *c = &g_clients[cidx];
         int vis = cursor_compute_visible_locked(win, c);
         g_cursor.visible = vis;
-        if (!win->nw) return;
+        if (!win->nw || win->stream_active) return;
 
         if (!vis) {
             cursor_hide_unlocked();

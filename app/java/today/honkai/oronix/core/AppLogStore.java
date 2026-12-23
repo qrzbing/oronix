@@ -27,6 +27,7 @@ public final class AppLogStore {
         "OronixGPU:V",
         "OronixPA:V",
         "OronixGP:V",
+        "OronixCast:V",
         "Oronix.Reliability:V",
         "Oronix.Distro:V"
     };

@@ -18,6 +18,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.AppProcessRunner;
 import today.honkai.oronix.platform.AudioFocusController;
+import today.honkai.oronix.platform.CastProbeServer;
 import today.honkai.oronix.platform.ProcInstanceMapper;
 import today.honkai.oronix.platform.SessionManager;
 import today.honkai.oronix.platform.TerminalSessionManager;
@@ -38,6 +39,9 @@ public final class LinuxService extends Service {
     private static final String ACTION_STOP_ALL = "today.honkai.oronix.STOP_ALL";
     private static final String ACTION_LAUNCH_APP = "today.honkai.oronix.LAUNCH_APP";
     private static final String ACTION_RESTORE_AUDIO = "today.honkai.oronix.RESTORE_AUDIO";
+    private static final String ACTION_CAST_PROBE_START = "today.honkai.oronix.CAST_PROBE_START";
+    private static final String ACTION_CAST_PROBE_STOP = "today.honkai.oronix.CAST_PROBE_STOP";
+    private static final String ACTION_CAST_PROBE_STATUS = "today.honkai.oronix.CAST_PROBE_STATUS";
     private static final String EXTRA_INSTANCE_ID = "instance_id";
     private static final String EXTRA_APP_KEY = "app_key";
     private static final String EXTRA_LAUNCH_TOKEN = "launch_token";
@@ -310,7 +314,8 @@ public final class LinuxService extends Service {
         String action = intent != null ? intent.getAction() : ACTION_STOP_ALL;
         String instId = intent != null ? intent.getStringExtra(EXTRA_INSTANCE_ID) : null;
 
-        if (ACTION_START.equals(action) || ACTION_RESTART.equals(action) || ACTION_LAUNCH_APP.equals(action)) {
+        if (ACTION_START.equals(action) || ACTION_RESTART.equals(action)
+                || ACTION_LAUNCH_APP.equals(action) || ACTION_CAST_PROBE_START.equals(action)) {
             updateForegroundNotif();
         }
 
@@ -319,8 +324,27 @@ public final class LinuxService extends Service {
             maybeStopOrRefreshNotif();
             return START_NOT_STICKY;
         }
+        if (ACTION_CAST_PROBE_START.equals(action)) {
+            int winId = intent != null ? intent.getIntExtra("win_id", -1) : -1;
+            int width = intent != null ? intent.getIntExtra("width", CastProbeServer.DEFAULT_WIDTH) : CastProbeServer.DEFAULT_WIDTH;
+            int height = intent != null ? intent.getIntExtra("height", CastProbeServer.DEFAULT_HEIGHT) : CastProbeServer.DEFAULT_HEIGHT;
+            int fps = intent != null ? intent.getIntExtra("fps", CastProbeServer.DEFAULT_FPS) : CastProbeServer.DEFAULT_FPS;
+            int bitrate = intent != null ? intent.getIntExtra("bitrate", CastProbeServer.DEFAULT_BITRATE) : CastProbeServer.DEFAULT_BITRATE;
+            String codec = intent != null ? intent.getStringExtra("codec") : "avc";
+            int port = intent != null ? intent.getIntExtra("port", CastProbeServer.DEFAULT_PORT) : CastProbeServer.DEFAULT_PORT;
+            enqueueOrAbort(() -> CastProbeServer.start(this, winId, width, height, fps, bitrate, codec, port), null);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_CAST_PROBE_STOP.equals(action)) {
+            enqueueOrAbort(CastProbeServer::stop, null);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_CAST_PROBE_STATUS.equals(action)) {
+            enqueueOrAbort(CastProbeServer::logStatus, null);
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP_ALL.equals(action)) {
-            enqueueOrAbort(() -> { SessionManager.stopAll(); syncRuntimeControllers(); }, null);
+            enqueueOrAbort(() -> { CastProbeServer.stop(); SessionManager.stopAll(); syncRuntimeControllers(); }, null);
             return START_NOT_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
@@ -378,6 +402,7 @@ public final class LinuxService extends Service {
 
     @Override
     public void onDestroy() {
+        CastProbeServer.stop();
         List<SessionManager.InstanceSession> leftover = SessionManager.detachAllForDestroy(() -> {
             destroyed = true;
             if (instance == this) { instance = null; return true; }

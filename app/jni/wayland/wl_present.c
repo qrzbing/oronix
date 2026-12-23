@@ -427,7 +427,7 @@ void drain_pending_surface_ops(void) {
         int snap_wid = w->win_id;
         if (w->needs_attach_flush) {
             w->needs_attach_flush = 0;
-            if (w->nw) {
+            if (w->nw && !w->stream_active) {
                 struct wl_surf *root = surf_get(c, w->surf_id);
                 if (root) flush_attached_subs(c, cidx, root, 0);
                 w = &g_wins[i];

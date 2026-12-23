@@ -47,6 +47,7 @@ public final class WaylandWindowRegistry {
     });
 
     private static volatile int openWindowCount = 0;
+    private static volatile int streamingWinId = -1;
     private static long nextSurfaceGen = 0L;
 
     static final class PendingLaunch {
@@ -410,10 +411,23 @@ public final class WaylandWindowRegistry {
         notifyWindowChanged(winId);
     }
 
+    public static void setStreamingWinId(int winId) {
+        streamingWinId = winId;
+    }
+
+    public static void reattachLocalWindow(int winId) {
+        WaylandServer.MAIN.post(() -> {
+            WindowEntry e = WINDOWS.get(winId);
+            if (e == null || e.externalHost != null || winId == streamingWinId) return;
+            WaylandActivity act = e.activity;
+            if (act != null && act.isHostAlive()) act.reattachSurface();
+        });
+    }
+
     public static void attachSurface(int winId, Surface surface, int dispW, int dispH,
                               int virtW, int virtH, boolean unmaximized, float density) {
         WindowEntry e = WINDOWS.get(winId);
-        if (e == null || e.externalHost != null) return;
+        if (e == null || e.externalHost != null || winId == streamingWinId) return;
         e.surfaceOwner = e.activity;
         e.surfaceGen = ++nextSurfaceGen;
         WaylandServer.attachSurfaceNative(winId, surface, dispW, dispH, virtW, virtH,

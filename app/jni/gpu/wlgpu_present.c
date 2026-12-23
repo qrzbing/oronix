@@ -194,8 +194,10 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
     wlgpu_win_lock_op(gw);
     if (win_aborted(gw, expected_gen)) { rc = WLGPU_PRESENT_ABORTED; goto fail; }
 
-    int sc_rc = ensure_sc_op(gw, expected_gen, nw, "oronix-wl-gpu");
-    if (sc_rc != 1) { rc = sc_rc; goto fail; }
+    if (!gw->stream) {
+        int sc_rc = ensure_sc_op(gw, expected_gen, nw, "oronix-wl-gpu");
+        if (sc_rc != 1) { rc = sc_rc; goto fail; }
+    }
 
     int slot_idx = nonblock ? try_pick_slot(gw, expected_gen, max_busy, &sf_rel_fd)
                             : pick_slot(gw, expected_gen, 0, &sf_rel_fd);
@@ -266,6 +268,12 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
     }
 
     ARect sr = { 0, 0, (int32_t)tw, (int32_t)th };
+    if (gw->stream) {
+        int ok = wlgpu_stream_submit_slot(gw, slot_idx, acq_fd, b->opaque, &sr);
+        acq_fd = -1;
+        wlgpu_win_unlock_op(gw);
+        return ok ? 1 : 0;
+    }
     commit_sc_slot(gw, slot_idx, acq_fd, b->opaque, &sr, dx, dy, dw, dh, z_order, target_hz);
     wlgpu_win_unlock_op(gw);
     return 1;
@@ -312,8 +320,10 @@ static int present_cpu_ahb_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANa
     wlgpu_win_lock_op(gw);
     if (win_aborted(gw, expected_gen)) { rc = WLGPU_PRESENT_ABORTED; goto fail; }
 
-    int sc_rc = ensure_sc_op(gw, expected_gen, nw, sc_name);
-    if (sc_rc != 1) { rc = sc_rc; goto fail; }
+    if (!gw->stream) {
+        int sc_rc = ensure_sc_op(gw, expected_gen, nw, sc_name);
+        if (sc_rc != 1) { rc = sc_rc; goto fail; }
+    }
 
     int sf_rel_fd = -1;
     int slot_idx = pick_slot(gw, expected_gen, 1, &sf_rel_fd);
@@ -346,6 +356,11 @@ static int present_cpu_ahb_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANa
     if (win_aborted(gw, expected_gen)) { rc = WLGPU_PRESENT_ABORTED; goto fail; }
 
     ARect sr = { 0, 0, (int32_t)rw, (int32_t)rh };
+    if (gw->stream) {
+        int ok = wlgpu_stream_submit_slot(gw, slot_idx, -1, opaque, &sr);
+        wlgpu_win_unlock_op(gw);
+        return ok ? 1 : 0;
+    }
     commit_sc_slot(gw, slot_idx, -1, opaque, &sr, dx, dy, dw, dh, z_order, target_hz);
     wlgpu_win_unlock_op(gw);
     return 1;

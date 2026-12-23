@@ -237,6 +237,7 @@ int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeW
             g_wl_gpu.present_rect_done_fd = -1;
         }
         gw->attached = 1;
+        if (gw->stream_active) __atomic_fetch_add(&gw->stream_submitted, 1ULL, __ATOMIC_RELAXED);
         rc = g_wl_gpu.present_try_rc;
     }
     leave_op_lock(gw);
@@ -262,6 +263,7 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
         rc = g_wl_gpu.ops.on_present_shm(gw, expected_gen, src_base, src_stride, bw, bh, opaque);
     } else {
         gw->attached = 1;
+        if (gw->stream_active) __atomic_fetch_add(&gw->stream_submitted, 1ULL, __ATOMIC_RELAXED);
         rc = g_wl_gpu.present_shm_rc;
     }
     leave_op_lock(gw);
@@ -339,7 +341,10 @@ void wlgpu_win_detach(struct wlgpu_win *gw) {
     pthread_mutex_lock(&gw->lock);
     gw->attached = 0;
     gw->ext_wake = 0;
+    int was_stream = gw->stream_active;
+    gw->stream_active = 0;
     pthread_mutex_unlock(&gw->lock);
+    if (was_stream) __atomic_fetch_add(&g_wl_gpu.cnt_stream_detach, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&g_wl_gpu.cnt_detach, 1, __ATOMIC_RELAXED);
     leave_op_lock(gw);
 }
@@ -359,6 +364,38 @@ void wlgpu_win_destroy(struct wlgpu_win **winp) {
     __atomic_fetch_add(&g_wl_gpu.cnt_destroy, 1, __ATOMIC_RELAXED);
     leave_op_lock(gw);
     wlgpu_win_unref(gw);
+}
+
+int wlgpu_win_attach_stream(struct wlgpu_win *gw, ANativeWindow *enc_nw,
+                            int32_t width, int32_t height, int32_t fps) {
+    (void)enc_nw; (void)width; (void)height; (void)fps;
+    maybe_assert_glock_unlocked("wlgpu_win_attach_stream");
+    if (!gw || g_wl_gpu.stream_attach_fail) return 0;
+    enter_op_lock(gw, "wlgpu_win_attach_stream");
+    pthread_mutex_lock(&gw->lock);
+    gw->stream_active = 1;
+    __atomic_store_n(&gw->stream_submitted, 0ULL, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&gw->lock);
+    __atomic_fetch_add(&g_wl_gpu.cnt_stream_attach, 1, __ATOMIC_RELAXED);
+    leave_op_lock(gw);
+    return 1;
+}
+
+void wlgpu_win_detach_stream(struct wlgpu_win *gw) {
+    maybe_assert_glock_unlocked("wlgpu_win_detach_stream");
+    if (!gw) return;
+    wlgpu_win_cancel_wait(gw);
+    enter_op_lock(gw, "wlgpu_win_detach_stream");
+    pthread_mutex_lock(&gw->lock);
+    int was = gw->stream_active;
+    gw->stream_active = 0;
+    pthread_mutex_unlock(&gw->lock);
+    if (was) __atomic_fetch_add(&g_wl_gpu.cnt_stream_detach, 1, __ATOMIC_RELAXED);
+    leave_op_lock(gw);
+}
+
+uint64_t wlgpu_win_stream_submitted(const struct wlgpu_win *gw) {
+    return gw ? __atomic_load_n(&gw->stream_submitted, __ATOMIC_RELAXED) : 0ULL;
 }
 
 /* ============================================================================

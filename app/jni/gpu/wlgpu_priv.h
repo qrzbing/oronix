@@ -63,10 +63,12 @@ struct wlgpu_sc_api {
 };
 
 struct gpu_slot_vk;
+struct wlgpu_stream;
 
 struct gpu_slot {
     AHardwareBuffer *ahb;
     struct gpu_slot_vk *vk;
+    uint32_t ahb_gen;
     uint32_t w, h;
     int is_shm;
     int blit_done_fd;
@@ -100,6 +102,9 @@ struct wlgpu_win {
     int last_opaque;
     int visible;
     int32_t last_dx, last_dy, last_dw, last_dh, last_z;
+    struct wlgpu_stream *stream;
+    int stream_active;
+    uint64_t stream_submitted;
 };
 
 struct tx_ctx {
@@ -249,6 +254,11 @@ void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
 
 /* Hook into Vulkan slot teardown (implemented in wlgpu_vk.c, mocked in wlgpu_sc_test.c) */
 void wlgpu_slot_destroy_vk(struct gpu_slot *s);
+
+/* wlgpu_stream.c (lazy EGL/GLES2 flattener; caller holds gw->op_lock) */
+void wlgpu_stream_detach_op(struct wlgpu_win *gw);
+int wlgpu_stream_submit_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd,
+                             int opaque, const ARect *sr);
 
 #if !defined(WLGPU_NO_VULKAN) && !defined(WLGPU_SC_HOST_TEST)
 extern struct wlgpu_vk_state g_vk;

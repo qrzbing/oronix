@@ -455,6 +455,7 @@ void slot_free_ahb(struct gpu_slot *s) {
         wlgpu_vk_unlock();
     }
     if (s->ahb) { AHardwareBuffer_release(s->ahb); s->ahb = NULL; }
+    s->ahb_gen++;
     s->w = s->h = 0;
     s->is_shm = 0;
 }
@@ -584,6 +585,7 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
         return 0;
     }
     wlgpu_vk_unlock();
+    s->ahb_gen++;
     s->w = w; s->h = h; s->is_shm = 0;
     return 1;
 }
@@ -599,6 +601,7 @@ int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h) {
                  AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
     };
     if (AHardwareBuffer_allocate(&desc, &s->ahb) != 0 || !s->ahb) return 0;
+    s->ahb_gen++;
     s->w = w; s->h = h; s->is_shm = 1;
     return 1;
 }

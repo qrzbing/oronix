@@ -192,6 +192,12 @@ void wlgpu_slot_destroy_vk(struct gpu_slot *s) {
     pthread_mutex_unlock(&g_mock.mu);
 }
 
+void wlgpu_stream_detach_op(struct wlgpu_win *gw) {
+    assert(gw != NULL);
+    gw->stream = NULL;
+    __atomic_store_n(&gw->stream_active, 0, __ATOMIC_RELEASE);
+}
+
 ASurfaceControl *ASurfaceControl_createFromWindow(ANativeWindow *parent, const char *debug_name) {
     pthread_mutex_lock(&g_mock.mu);
     if (g_mock.fail_next_sc_create) {
@@ -678,6 +684,22 @@ static void test_geometry_cursor_move_and_set_rect(void) {
     calc_sc_pos_scale(&sr_empty, 12, 34, 64, 64, &px, &py, &xs, &ys);
     assert(fnear(xs, 1.0f) && fnear(ys, 1.0f));
     assert(px == 7 && py == 29);
+
+    /* 4a2: Stream aspect-fit letterbox math */
+    int32_t vx, vy, vw, vh;
+    wlgpu_stream_calc_aspect_fit(1920, 1080, 1920, 1080, &vx, &vy, &vw, &vh);
+    assert(vx == 0 && vy == 0 && vw == 1920 && vh == 1080);
+    wlgpu_stream_calc_aspect_fit(1280, 720, 1920, 1080, &vx, &vy, &vw, &vh);
+    assert(vx == 0 && vy == 0 && vw == 1920 && vh == 1080);
+    /* Portrait phone 1080x2400 -> 1920x1080 pillarbox: vw = round(1080*1080/2400) = 486 */
+    wlgpu_stream_calc_aspect_fit(1080, 2400, 1920, 1080, &vx, &vy, &vw, &vh);
+    assert(vw == 486 && vh == 1080 && vx == (1920 - 486) / 2 && vy == 0);
+    /* Ultrawide 2560x1080 -> 1920x1080 letterbox: vh = round(1920*1080/2560) = 810 */
+    wlgpu_stream_calc_aspect_fit(2560, 1080, 1920, 1080, &vx, &vy, &vw, &vh);
+    assert(vw == 1920 && vh == 810 && vx == 0 && vy == (1080 - 810) / 2);
+    /* Degenerate zero source falls back to full destination */
+    wlgpu_stream_calc_aspect_fit(0, 0, 1920, 1080, &vx, &vy, &vw, &vh);
+    assert(vx == 0 && vy == 0 && vw == 1920 && vh == 1080);
 
     /* 4b: API 31+ split path + pos_only_fast + dedup + visibility + reparent */
     install_api31_sc_ext();
