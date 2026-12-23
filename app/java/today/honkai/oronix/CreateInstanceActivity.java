@@ -23,6 +23,7 @@ import java.util.List;
 
 /** Dedicated sub-page wizard for creating a new Nix instance. */
 public final class CreateInstanceActivity extends Activity {
+    static final String EXTRA_PRESET_ID = "preset_id";
     static final String EXTRA_TEMPLATE_ID = "template_id";
 
     private static final String STATE_NAME = "inst_name";
@@ -35,10 +36,10 @@ public final class CreateInstanceActivity extends Activity {
     private static final String STATE_USER_EDITED_USER_MODE = "user_edited_user_mode";
     private static final String STATE_USER_APPLIED_FROM_TPL = "user_applied_from_tpl";
 
-    static Intent intentWithTemplate(Context ctx, String templateId) {
+    static Intent intentWithPreset(Context ctx, String presetId) {
         Intent i = new Intent(ctx, CreateInstanceActivity.class);
-        if (templateId != null && !templateId.trim().isEmpty()) {
-            i.putExtra(EXTRA_TEMPLATE_ID, templateId.trim());
+        if (presetId != null && !presetId.trim().isEmpty()) {
+            i.putExtra(EXTRA_PRESET_ID, presetId.trim());
         }
         return i;
     }
@@ -96,7 +97,10 @@ public final class CreateInstanceActivity extends Activity {
             userAppliedFromTemplate = savedInstanceState.getBoolean(STATE_USER_APPLIED_FROM_TPL, false);
         } else {
             Intent intent = getIntent();
-            String extraTpl = intent != null ? intent.getStringExtra(EXTRA_TEMPLATE_ID) : null;
+            String extraTpl = intent != null ? intent.getStringExtra(EXTRA_PRESET_ID) : null;
+            if (extraTpl == null || extraTpl.trim().isEmpty()) {
+                extraTpl = intent != null ? intent.getStringExtra(EXTRA_TEMPLATE_ID) : null;
+            }
             if (extraTpl != null && !extraTpl.trim().isEmpty()) {
                 selectedTemplateId = extraTpl.trim();
             }
@@ -416,9 +420,7 @@ public final class CreateInstanceActivity extends Activity {
     }
 
     private View buildTemplateOptionRow(TemplateLogic.TemplateSpec spec, boolean selected) {
-        String title = spec.name + (spec.builtin ? ""
-            : (spec.isRemote() ? I18n.t(S.create_tpl_remote_tag) : I18n.t(S.create_tpl_local_tag)));
-        String sub = TemplatesActivity.formatPackageSummary(spec)
+        String sub = TemplateLogic.formatPackageSummary(spec)
             + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
         Runnable onPick = () -> {
             if (!spec.id.equals(selectedTemplateId)) {
@@ -428,9 +430,6 @@ public final class CreateInstanceActivity extends Activity {
                 refreshTemplatesSection();
             }
         };
-        if (!spec.builtin) {
-            return UiKit.optionRow(this, p, title, sub, selected, onPick);
-        }
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -450,12 +449,22 @@ public final class CreateInstanceActivity extends Activity {
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView titleTv = UiKit.text(this, title, 15.5f, p.textPrimary, UiKit.SANS_MED);
+        TextView titleTv = UiKit.text(this, spec.name, 15.5f, p.textPrimary, UiKit.SANS_MED);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         titleLp.setMarginEnd(dp(8));
         titleRow.addView(titleTv, titleLp);
-        titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_official),
-            selected ? p.accentPressed : p.accentSoft, p.accentText, 0, 20, 10.5f, 999f));
+        String currentSys = NixStoreRepo.currentSystem();
+        boolean arm64Only = spec.systems.size() == 1 && "aarch64-linux".equals(spec.systems.get(0));
+        if (!spec.supportsSystem(currentSys)) {
+            titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_unsupported_arch),
+                p.dangerSoft, p.danger, 0, 20, 10.5f, 999f));
+        } else if (arm64Only) {
+            titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_arm64_only),
+                p.surfaceMuted, p.textSecondary, 0, 20, 10.5f, 999f));
+        } else {
+            titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_official),
+                selected ? p.accentPressed : p.accentSoft, p.accentText, 0, 20, 10.5f, 999f));
+        }
         texts.addView(titleRow, UiKit.lpMatchWrap(this, 0, 0));
 
         TextView subTv = UiKit.text(this, sub, 12.5f, p.textSecondary, UiKit.SANS);
@@ -482,7 +491,7 @@ public final class CreateInstanceActivity extends Activity {
         boolean canReplace = !userEditedName || cur.isEmpty()
             || (!lastSuggestedName.isEmpty() && cur.equals(lastSuggestedName));
         if (!canReplace) return;
-        String base = BuiltinTemplates.suggestedInstanceName(spec.id);
+        String base = spec.suggestedName != null ? spec.suggestedName.trim() : "";
         String next = base.isEmpty() ? "" : deduplicateSuggestedName(base);
         if (next.equals(nameField.getText())) {
             lastSuggestedName = next;

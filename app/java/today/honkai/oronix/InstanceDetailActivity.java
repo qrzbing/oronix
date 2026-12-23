@@ -26,8 +26,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -41,14 +39,12 @@ public final class InstanceDetailActivity extends Activity {
     private static final int FILTER_TERM = 2;
     private static final int REQ_IMPORT_TURNIP = 304;
     private static final int REQ_STORAGE = 305;
-    private static final int REQ_EXPORT_TEMPLATE = 306;
 
     private UiKit.Palette p;
     private int i18nVer;
     private String instanceId;
     private int lastCols = 1;
     private boolean pendingStorageCheck;
-    private TemplateLogic.TemplateSpec pendingExportTemplate;
     private int filterMode = FILTER_ALL;
     private boolean showHidden = false;
     private String searchQuery = "";
@@ -698,7 +694,6 @@ public final class InstanceDetailActivity extends Activity {
         if (hasNix) {
             pm.getMenu().add(0, 6, 2, I18n.t(S.inst_cd_store));
             pm.getMenu().add(0, 10, 3, I18n.t(S.inst_menu_apply_tpl));
-            pm.getMenu().add(0, 11, 4, I18n.t(S.inst_menu_export_tpl));
         }
         pm.getMenu().add(0, 9, 5, I18n.t(S.inst_menu_update_runtime));
         pm.getMenu().add(0, 8, 6, I18n.t(S.inst_menu_edit_config));
@@ -712,7 +707,6 @@ public final class InstanceDetailActivity extends Activity {
             else if (id == 13) openInstanceFiles(inst);
             else if (id == 6) StoreActivity.open(this, inst.id);
             else if (id == 10) showApplyTemplateDialog(inst);
-            else if (id == 11) showExportTemplateDialog(inst);
             else if (id == 9) installRuntimeBase(inst);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
             else if (id == 2) {
@@ -799,7 +793,6 @@ public final class InstanceDetailActivity extends Activity {
         InstanceSettingsDialog.show(this, p, inst, new InstanceSettingsDialog.Callbacks() {
             @Override public void openInstanceTurnip(Instance i) { InstanceDetailActivity.this.openInstanceTurnip(i); }
             @Override public void showApplyTemplateDialog(Instance i) { InstanceDetailActivity.this.showApplyTemplateDialog(i); }
-            @Override public void showExportTemplateDialog(Instance i) { InstanceDetailActivity.this.showExportTemplateDialog(i); }
             @Override public void openStoragePermissionSettings() { InstanceDetailActivity.this.openStoragePermissionSettings(); }
             @Override public void onSaved(boolean userChanged) {
                 if (userChanged) scanApps(true);
@@ -921,11 +914,9 @@ public final class InstanceDetailActivity extends Activity {
         for (int i = 0; i < all.size(); i++) {
             if (i > 0) card.addView(UiKit.hairline(this, p, 16));
             TemplateLogic.TemplateSpec spec = all.get(i);
-            String title = spec.name + (spec.builtin ? ""
-                : (spec.isRemote() ? I18n.t(S.create_tpl_remote_tag) : I18n.t(S.create_tpl_local_tag)));
-            String sub = TemplatesActivity.formatPackageSummary(spec)
+            String sub = TemplateLogic.formatPackageSummary(spec)
                 + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
-            card.addView(UiKit.settingsRow(this, p, title, sub, UiKit.chevron(this, p), v -> {
+            card.addView(UiKit.settingsRow(this, p, spec.name, sub, UiKit.chevron(this, p), v -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 TemplateApplyHelper.applyWithResult(this, p, inst, spec, false, applied -> {
                     if (!applied) return;
@@ -948,135 +939,6 @@ public final class InstanceDetailActivity extends Activity {
         sd.show();
     }
 
-    private void showExportTemplateDialog(Instance inst) {
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, I18n.t(S.inst_export_scanning_title),
-            I18n.t(S.inst_export_scanning_msg), null);
-        Thread t = new Thread(() -> {
-            TemplateLogic.ExportReport report = TemplateStore.exportInstanceToSpec(
-                getApplicationContext(), inst, I18n.t(S.tplstore_export_inst_name, inst.name), "", "");
-            runOnUiThread(() -> {
-                pd.dismiss();
-                if (isFinishing() || isDestroyed()) return;
-                showExportTemplateConfirmDialog(inst, report);
-            });
-        }, "ExportInstanceTemplate");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private void showExportTemplateConfirmDialog(Instance inst, TemplateLogic.ExportReport report) {
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-
-        StringBuilder summary = new StringBuilder();
-        summary.append(I18n.p(S.inst_export_pkg_one, S.inst_export_pkg_other, report.exportedPkgCount));
-        if (!report.template.sources.isEmpty()) {
-            summary.append(" · ").append(I18n.p(S.inst_export_src_one, S.inst_export_src_other, report.template.sources.size()));
-        }
-        if (!report.template.extraCaches.isEmpty()) {
-            summary.append(" · ").append(I18n.p(S.inst_export_cache_one, S.inst_export_cache_other, report.template.extraCaches.size()));
-        }
-        String cfg = TemplateApplyHelper.describePortableSettings(report.template);
-        if (!cfg.isEmpty()) summary.append("\n").append(I18n.t(S.inst_export_portable_cfg, cfg));
-        summary.append("\n").append(I18n.t(S.inst_export_sanitized_note));
-        TextView sumTv = UiKit.text(this, summary.toString(), 12.5f, p.textSecondary, UiKit.SANS);
-        sumTv.setLineSpacing(dp(2), 1f);
-        body.addView(sumTv);
-
-        if (!report.skippedItems.isEmpty()) {
-            StringBuilder sk = new StringBuilder(I18n.t(S.inst_export_skipped_hdr, report.skippedItems.size()));
-            for (String s : report.skippedItems) sk.append("\n• ").append(s);
-            TextView skTv = UiKit.text(this, sk.toString(), 12f, p.danger, UiKit.SANS);
-            skTv.setBackground(UiKit.roundRect(this, p.dangerSoft, 10f));
-            skTv.setPadding(dp(10), dp(8), dp(10), dp(8));
-            body.addView(skTv, UiKit.lpMatchWrap(this, 8, 0));
-        }
-
-        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.inst_export_name_label), I18n.t(S.inst_export_name_hint),
-            report.template.name, false);
-        body.addView(nameField.root, UiKit.lpMatchWrap(this, 10, 8));
-
-        UiKit.InputField descField = UiKit.inputField(this, p, I18n.t(S.inst_export_desc_label), I18n.t(S.inst_export_desc_hint),
-            report.template.description, false);
-        body.addView(descField.root, UiKit.lpMatchWrap(this, 0, 12));
-
-        LinearLayout destCard = UiKit.groupedCard(this, p);
-        destCard.setBackground(UiKit.roundRect(this, p.bg, 14f));
-        final UiKit.StyledDialog[] dlgRef = { null };
-
-        Runnable prepareSpec = () -> {
-            String nm = nameField.getTrimmed();
-            if (!nm.isEmpty()) report.template.name = nm;
-            report.template.description = descField.getTrimmed();
-            report.template.updatedAtMs = System.currentTimeMillis();
-        };
-
-        destCard.addView(UiKit.settingsRow(this, p, I18n.t(S.inst_export_dest_local),
-            I18n.t(S.inst_export_dest_local_sub),
-            UiKit.chevron(this, p), v -> {
-                if (nameField.getTrimmed().isEmpty()) { nameField.setError(I18n.t(S.inst_export_name_err)); return; }
-                prepareSpec.run();
-                try {
-                    report.template.id = TemplateStore.uniqueId(this, report.template.name);
-                    TemplateStore.save(this, report.template);
-                    if (dlgRef[0] != null) dlgRef[0].dismiss();
-                    Toast.makeText(this, I18n.t(S.inst_export_saved_local, report.template.name), Toast.LENGTH_LONG).show();
-                } catch (Throwable t) {
-                    Toast.makeText(this, I18n.t(S.inst_export_save_failed, t.getMessage()), Toast.LENGTH_LONG).show();
-                }
-            }));
-        destCard.addView(UiKit.hairline(this, p, 16));
-        destCard.addView(UiKit.settingsRow(this, p, I18n.t(S.inst_export_dest_saf),
-            I18n.t(S.inst_export_dest_saf_sub),
-            UiKit.chevron(this, p), v -> {
-                if (nameField.getTrimmed().isEmpty()) { nameField.setError(I18n.t(S.inst_export_name_err)); return; }
-                prepareSpec.run();
-                if (dlgRef[0] != null) dlgRef[0].dismiss();
-                exportTemplateToSaf(report.template);
-            }));
-        destCard.addView(UiKit.hairline(this, p, 16));
-        destCard.addView(UiKit.settingsRow(this, p, I18n.t(S.inst_export_dest_guest),
-            I18n.t(S.inst_export_dest_guest_sub, inst.effectiveHome()),
-            UiKit.chevron(this, p), v -> {
-                if (nameField.getTrimmed().isEmpty()) { nameField.setError(I18n.t(S.inst_export_name_err)); return; }
-                prepareSpec.run();
-                try {
-                    String path = TemplateStore.writeSnapshotToInstance(inst, report.template);
-                    if (dlgRef[0] != null) dlgRef[0].dismiss();
-                    UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_export_written_title),
-                        I18n.t(S.inst_export_written_msg, path),
-                        I18n.t(S.common_ok), false, null);
-                } catch (Throwable t) {
-                    UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_export_write_failed), t.getMessage(), I18n.t(S.common_ok), false, null);
-                }
-            }));
-        body.addView(destCard, UiKit.lpMatchWrap(this, 0, 0));
-
-        ScrollView sv = UiKit.cappedScrollView(this, 0.62f);
-        sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_export_dlg_title), sv);
-        dlgRef[0] = sd;
-        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-        sd.show();
-    }
-
-    @SuppressWarnings("deprecation")
-    private void exportTemplateToSaf(TemplateLogic.TemplateSpec spec) {
-        pendingExportTemplate = spec;
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("application/json");
-        String safe = TemplateLogic.safeTemplateId(spec.name);
-        if (safe.isEmpty()) safe = "oronix-template";
-        i.putExtra(Intent.EXTRA_TITLE, safe + ".oronix-template.json");
-        try {
-            startActivityForResult(i, REQ_EXPORT_TEMPLATE);
-        } catch (Throwable t) {
-            pendingExportTemplate = null;
-            Toast.makeText(this, I18n.t(S.inst_err_open_picker), Toast.LENGTH_SHORT).show();
-        }
-    }
-
     @SuppressWarnings("deprecation")
     private void openInstanceTurnip(Instance inst) {
         startActivityForResult(TurnipActivity.intent(this, false, inst.id), REQ_IMPORT_TURNIP);
@@ -1086,20 +948,6 @@ public final class InstanceDetailActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == REQ_EXPORT_TEMPLATE) {
-            TemplateLogic.TemplateSpec spec = pendingExportTemplate;
-            pendingExportTemplate = null;
-            if (res == RESULT_OK && data != null && data.getData() != null && spec != null) {
-                try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
-                    if (os == null) throw new IOException(I18n.t(S.inst_err_write_target));
-                    os.write(TemplateLogic.serializeTemplateJson(spec, false).getBytes(StandardCharsets.UTF_8));
-                    Toast.makeText(this, I18n.t(S.inst_export_done_toast, spec.name), Toast.LENGTH_SHORT).show();
-                } catch (Throwable t) {
-                    UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_export_failed_title), t.getMessage(), I18n.t(S.common_ok), false, null);
-                }
-            }
-            return;
-        }
         if (req != REQ_IMPORT_TURNIP || res != RESULT_OK) return;
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) return;

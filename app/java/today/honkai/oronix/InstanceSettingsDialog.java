@@ -2,7 +2,6 @@ package today.honkai.oronix;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -22,7 +21,6 @@ final class InstanceSettingsDialog {
     interface Callbacks {
         void openInstanceTurnip(Instance inst);
         void showApplyTemplateDialog(Instance inst);
-        void showExportTemplateDialog(Instance inst);
         void openStoragePermissionSettings();
         void onSaved(boolean userChanged);
     }
@@ -115,37 +113,19 @@ final class InstanceSettingsDialog {
         box.addView(sshRow, sklp);
 
         if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
-            LinearLayout tplRow = new LinearLayout(act);
-            tplRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView applyTplBtn = UiKit.text(act, I18n.t(S.inst_menu_apply_tpl), 13f, p.accentText, UiKit.SANS_MED);
-            applyTplBtn.setGravity(Gravity.CENTER);
+            TextView applyTplBtn = UiKit.text(act, I18n.t(S.inst_menu_apply_tpl), 13.5f, p.accentText, UiKit.SANS_MED);
             applyTplBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
-            applyTplBtn.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
+            applyTplBtn.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));
             applyTplBtn.setClickable(true);
             applyTplBtn.setFocusable(true);
             applyTplBtn.setOnClickListener(v -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 if (cb != null) cb.showApplyTemplateDialog(inst);
             });
-            TextView exportTplBtn = UiKit.text(act, I18n.t(S.inst_menu_export_tpl), 13f, p.accentText, UiKit.SANS_MED);
-            exportTplBtn.setGravity(Gravity.CENTER);
-            exportTplBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
-            exportTplBtn.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
-            exportTplBtn.setClickable(true);
-            exportTplBtn.setFocusable(true);
-            exportTplBtn.setOnClickListener(v -> {
-                if (dlgRef[0] != null) dlgRef[0].dismiss();
-                if (cb != null) cb.showExportTemplateDialog(inst);
-            });
-            LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            t2.setMarginStart(dp(act, 8));
-            tplRow.addView(applyTplBtn, t1);
-            tplRow.addView(exportTplBtn, t2);
             LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             trlp.topMargin = dp(act, 8);
-            box.addView(tplRow, trlp);
+            box.addView(applyTplBtn, trlp);
         }
 
         box.addView(InstanceAppDialogs.fieldLabel(act, p, I18n.t(S.inst_set_binds_label)));
