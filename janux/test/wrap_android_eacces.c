@@ -386,7 +386,7 @@ static int run_deny_proc_net_tcp(int argc, char **argv) {
         return 5;
     }
     char ack = 'G';
-    (void)write(sv[0], &ack, 1);
+    if (write(sv[0], &ack, 1) < 0) {}
     close(sv[0]);
 
     struct seccomp_notif req;

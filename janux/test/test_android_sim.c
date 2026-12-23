@@ -1177,7 +1177,7 @@ static int run_proc_net_tcp_fallback(void) {
         if (write(info_pipe[1], &msg, sizeof(msg)) != (ssize_t)sizeof(msg)) _exit(14);
         close(info_pipe[1]);
         char b = 0;
-        (void)read(hold_pipe[0], &b, 1);
+        if (read(hold_pipe[0], &b, 1) < 0) {}
         close(hold_pipe[0]);
         _exit(0);
     }
@@ -1492,7 +1492,7 @@ static int run_proc_net_lsof(const char *lsof_path) {
         if (write(info_p[1], &msg, sizeof(msg)) != (ssize_t)sizeof(msg)) _exit(15);
         close(info_p[1]);
         char b = 0;
-        (void)read(hold_p[0], &b, 1);
+        if (read(hold_p[0], &b, 1) < 0) {}
         close(hold_p[0]);
         close(cs);
         _exit(0);
@@ -1567,7 +1567,7 @@ static int run_proc_net_lsof(const char *lsof_path) {
             if (write(gc_info[1], &ginfo, sizeof(ginfo)) != (ssize_t)sizeof(ginfo)) _exit(23);
             close(gc_info[1]);
             char b = 0;
-            (void)read(gc_hold[0], &b, 1);
+            if (read(gc_hold[0], &b, 1) < 0) {}
             close(gc_hold[0]);
             close(gs);
             _exit(0);

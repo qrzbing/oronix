@@ -206,7 +206,7 @@ static void verify_ptrace_attach_allowed(void) {
     if (ch == 0) {
         close(pfd[1]);
         char c = 0;
-        (void)read(pfd[0], &c, 1);
+        if (read(pfd[0], &c, 1) < 0) {}
         close(pfd[0]);
         _exit(0);
     }

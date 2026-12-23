@@ -2189,7 +2189,7 @@ static void *ovl_dethread_worker(void *arg) {
         }
         int fd = open("/tmp/ovl_dt/mnt/f.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) {
-            (void)write(fd, "x", 1);
+            if (write(fd, "x", 1) < 0) {}
             close(fd);
         }
         (void)unlink("/tmp/ovl_dt/mnt/f.txt");
