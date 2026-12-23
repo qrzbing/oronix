@@ -786,6 +786,7 @@ struct exec_on_host_args {
     char *const *eargv;
     char *const *eenvp;
     int committed;
+    uint64_t saved_mask;
     uintptr_t entry;
     uintptr_t sp;
 };
@@ -847,8 +848,7 @@ static void __attribute__((noinline, noreturn)) finish_exec_on_host(void *p, uin
 
 static int exec_host_and_enter(void *p) {
     struct exec_on_host_args *a = (struct exec_on_host_args *)p;
-    uint64_t saved_mask = 0;
-    memcpy(&saved_mask, &a->entry, sizeof(saved_mask)); /* stashed by caller before exec */
+    uint64_t saved_mask = a->saved_mask;
     a->entry = 0;
     int rc = exec_on_host_thunk(a);
     if (rc < 0) {
@@ -1311,6 +1311,7 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
                                                            char *rbuf, char *vbuf,
                                                            struct scratch_slot *sc) {
     uintptr_t mask = g_page_size - 1UL;
+#if LKERNEL_ENABLE_TEST_HOOKS
     if (__builtin_expect(!g_test_force_execmod, 1)) {
         long r = sc3(__NR_mprotect, (long)addr, (long)len, prot);
         if (r != -EACCES || len == 0 || (prot & PROT_EXEC) == 0) return r;
@@ -1319,6 +1320,12 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
             return sc3(__NR_mprotect, (long)addr, (long)len, prot);
         }
     }
+#else
+    {
+        long r = sc3(__NR_mprotect, (long)addr, (long)len, prot);
+        if (r != -EACCES || len == 0 || (prot & PROT_EXEC) == 0) return r;
+    }
+#endif
 
     /* Reject PROT_GROWSDOWN / PROT_GROWSUP, unaligned addr, overflow, oversized cap, or host ranges */
     if ((prot & (0x01000000L | 0x02000000L)) != 0) return -EACCES;
@@ -1347,7 +1354,10 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
     long ret = -EACCES;
     int pfd[2] = { -1, -1 };
 
-    if (!g_test_force_execmod) {
+#if LKERNEL_ENABLE_TEST_HOOKS
+    if (!g_test_force_execmod)
+#endif
+    {
         /* A sibling thread may have already promoted [start, end) to anonymous memory while we waited. */
         long r2 = sc3(__NR_mprotect, (long)addr, (long)len, prot);
         if (r2 != -EACCES) {
@@ -1411,7 +1421,11 @@ static long __attribute__((noinline)) handle_mprotect_exec(uintptr_t addr, size_
 
     if (!ok || covered != end) goto unlock;
     if (!has_file_vma) {
+#if LKERNEL_ENABLE_TEST_HOOKS
         ret = g_test_force_execmod ? sc3(__NR_mprotect, (long)addr, (long)len, prot) : -EACCES;
+#else
+        ret = -EACCES;
+#endif
         goto unlock;
     }
 
@@ -1560,6 +1574,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
     case __NR_open: {
         int follow = !((a2 & (O_NOFOLLOW | O_CREAT)) == (O_NOFOLLOW | O_CREAT) || (a2 & O_NOFOLLOW));
         int rflags = (follow ? RP_FOLLOW : 0) | ((a2 & O_CREAT) ? 0 : RP_EXIST);
+#if LKERNEL_ENABLE_VINPUT
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, rflags, p1, PATH_MAX_LEN,
                                          g_vinput_enabled ? p2 : NULL, g_vinput_enabled ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
@@ -1571,6 +1586,15 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             ret = host_open_with_proc_fallback(p1, a2, a3);
             if ((a2 & O_CREAT) && ret >= 0) nix_cache_invalidate_path(p1);
         }
+#else
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, rflags, p1, PATH_MAX_LEN, NULL, 0, sc);
+        if (rc < 0) {
+            ret = rc;
+        } else {
+            ret = host_open_with_proc_fallback(p1, a2, a3);
+            if ((a2 & O_CREAT) && ret >= 0) nix_cache_invalidate_path(p1);
+        }
+#endif
         break;
     }
 #endif
@@ -1585,6 +1609,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
     case __NR_openat: {
         int follow = !(a3 & O_NOFOLLOW);
         int rflags = (follow ? RP_FOLLOW : 0) | ((a3 & O_CREAT) ? 0 : RP_EXIST);
+#if LKERNEL_ENABLE_VINPUT
         int rc = resolve_guest_path_slot((int)a1, (const char *)a2, rflags, p1, PATH_MAX_LEN,
                                          g_vinput_enabled ? p2 : NULL, g_vinput_enabled ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
@@ -1596,34 +1621,55 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             ret = host_open_with_proc_fallback(p1, a3, a4);
             if ((a3 & O_CREAT) && ret >= 0) nix_cache_invalidate_path(p1);
         }
+#else
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, rflags, p1, PATH_MAX_LEN, NULL, 0, sc);
+        if (rc < 0) {
+            ret = rc;
+        } else {
+            ret = host_open_with_proc_fallback(p1, a3, a4);
+            if ((a3 & O_CREAT) && ret >= 0) nix_cache_invalidate_path(p1);
+        }
+#endif
         break;
     }
 
     /* --- Stat / Access (always forward via modern *at syscalls allowed by Android Zygote seccomp) --- */
 #ifdef __NR_stat
     case __NR_stat: {
+#if LKERNEL_ENABLE_VINPUT
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, PATH_MAX_LEN,
                                          g_vinput_enabled ? p2 : NULL, g_vinput_enabled ? PATH_MAX_LEN : 0, sc);
+#else
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST, p1, PATH_MAX_LEN, NULL, 0, sc);
+#endif
         ret = rc < 0 ? rc : host_stat_fallback(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, 0), (void *)a2);
         if (ret == 0) {
             patch_fake_stat((void *)a2);
+#if LKERNEL_ENABLE_VINPUT
             if (g_vinput_enabled && a2 && S_ISREG(((struct stat *)a2)->st_mode)) {
                 vinput_patch_vpath_stat(p2, (struct stat *)a2);
             }
+#endif
         }
         break;
     }
 #endif
 #ifdef __NR_lstat
     case __NR_lstat: {
+#if LKERNEL_ENABLE_VINPUT
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_EXIST, p1, PATH_MAX_LEN,
                                          g_vinput_enabled ? p2 : NULL, g_vinput_enabled ? PATH_MAX_LEN : 0, sc);
+#else
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_EXIST, p1, PATH_MAX_LEN, NULL, 0, sc);
+#endif
         ret = rc < 0 ? rc : host_stat_fallback(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a2, AT_SYMLINK_NOFOLLOW), (void *)a2);
         if (ret == 0) {
             patch_fake_stat((void *)a2);
+#if LKERNEL_ENABLE_VINPUT
             if (g_vinput_enabled && a2 && S_ISREG(((struct stat *)a2)->st_mode)) {
                 vinput_patch_vpath_stat(p2, (struct stat *)a2);
             }
+#endif
         }
         break;
     }
@@ -1632,12 +1678,14 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         ret = sc2(__NR_fstat, a1, a2);
         if (ret == 0) {
             patch_fake_stat((void *)a2);
+#if LKERNEL_ENABLE_VINPUT
             if (g_vinput_enabled && a2) {
                 struct stat *fst = (struct stat *)a2;
                 if (S_ISSOCK(fst->st_mode) || (S_ISREG(fst->st_mode) && fst->st_size == 0)) {
                     vinput_patch_fd_stat((int)a1, fst, p1, p2);
                 }
             }
+#endif
         }
         break;
     case __NR_newfstatat: {
@@ -1646,12 +1694,17 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             ret = sc4(__NR_newfstatat, a1, a2, a3, a4);
         } else {
             int rflags = (!(a4 & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
+#if LKERNEL_ENABLE_VINPUT
             int rc = resolve_guest_path_slot((int)a1, (const char *)a2, rflags, p1, PATH_MAX_LEN,
                                              g_vinput_enabled ? p2 : NULL, g_vinput_enabled ? PATH_MAX_LEN : 0, sc);
+#else
+            int rc = resolve_guest_path_slot((int)a1, (const char *)a2, rflags, p1, PATH_MAX_LEN, NULL, 0, sc);
+#endif
             ret = rc < 0 ? rc : host_stat_fallback(p1, sc4(__NR_newfstatat, AT_FDCWD, (long)p1, a3, a4), (void *)a3);
         }
         if (ret == 0) {
             patch_fake_stat((void *)a3);
+#if LKERNEL_ENABLE_VINPUT
             if (g_vinput_enabled && a3) {
                 struct stat *fst = (struct stat *)a3;
                 if (by_fd) {
@@ -1662,6 +1715,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
                     vinput_patch_vpath_stat(p2, fst);
                 }
             }
+#endif
         }
         break;
     }
@@ -1671,12 +1725,17 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             ret = sc5(__NR_statx, a1, a2, a3, a4, a5);
         } else {
             int rflags = (!(a3 & AT_SYMLINK_NOFOLLOW) ? RP_FOLLOW : 0) | RP_EXIST;
+#if LKERNEL_ENABLE_VINPUT
             int rc = resolve_guest_path_slot((int)a1, (const char *)a2, rflags, p1, PATH_MAX_LEN,
                                              g_vinput_enabled ? p2 : NULL, g_vinput_enabled ? PATH_MAX_LEN : 0, sc);
+#else
+            int rc = resolve_guest_path_slot((int)a1, (const char *)a2, rflags, p1, PATH_MAX_LEN, NULL, 0, sc);
+#endif
             ret = rc < 0 ? rc : host_statx_fallback(p1, sc5(__NR_statx, AT_FDCWD, (long)p1, a3, a4, a5), (void *)a5);
         }
         if (ret == 0) {
             patch_fake_statx((void *)a5);
+#if LKERNEL_ENABLE_VINPUT
             if (g_vinput_enabled && a5) {
                 struct statx *fstx = (struct statx *)a5;
                 if (by_fd) {
@@ -1687,6 +1746,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
                     vinput_patch_vpath_statx(p2, fstx);
                 }
             }
+#endif
         }
         break;
     }
@@ -1935,7 +1995,9 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
                 g_rootfs_len = 1;
                 g_nbinds = 0;
                 g_max_bind_guest_len = 0;
+#if LKERNEL_ENABLE_VINPUT
                 g_vinput_enabled = 0;
+#endif
                 __atomic_store_n(&g_nix_store_ok_gen, 0U, __ATOMIC_RELEASE);
                 __atomic_add_fetch(&g_nix_cache_gen, 1U, __ATOMIC_RELEASE);
             }
@@ -2001,15 +2063,18 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
     }
     case __NR_socket:
         ret = sc3(__NR_socket, a1, a2, a3);
+#if LKERNEL_ENABLE_VINPUT
         if (g_vinput_enabled && (ret == -EACCES || ret == -EPERM) &&
             a1 == K_AF_NETLINK && a3 == K_NETLINK_KOBJECT_UEVENT) {
             ret = vinput_open_uevent_socket(a2);
         }
+#endif
         break;
     case __NR_connect:
         ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1, sc, slot_idx);
         break;
     case __NR_bind:
+#if LKERNEL_ENABLE_VINPUT
         if (g_vinput_enabled && vinput_is_uevent_fd((int)a1)) {
             if (!a2) {
                 ret = -EFAULT;
@@ -2022,6 +2087,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             }
             break;
         }
+#endif
         ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1, sc, slot_idx);
         break;
     case __NR_sendto:
@@ -2034,6 +2100,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         ret = handle_recvmsg(a1, (struct k_msghdr *)a2, a3, p1, slot_idx);
         break;
     case __NR_getsockname: {
+#if LKERNEL_ENABLE_VINPUT
         if (g_vinput_enabled) {
             int vkind = vinput_classify_fd((int)a1);
             if (vkind == VINPUT_FD_DEV) {
@@ -2058,6 +2125,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
                 break;
             }
         }
+#endif
         ret = sc3(__NR_getsockname, a1, a2, a3);
         if (ret == 0 && a2 && a3) {
             uint32_t alen = *(uint32_t *)a3;
@@ -2074,17 +2142,21 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         break;
     }
     case __NR_getpeername:
+#if LKERNEL_ENABLE_VINPUT
         if (g_vinput_enabled && vinput_identify_fd((int)a1, NULL, NULL, NULL, NULL)) {
             ret = -ENOTSOCK;
             break;
         }
+#endif
         ret = sc3(__NR_getpeername, a1, a2, a3);
         break;
     case __NR_getsockopt:
+#if LKERNEL_ENABLE_VINPUT
         if (g_vinput_enabled && vinput_identify_fd((int)a1, NULL, NULL, NULL, NULL)) {
             ret = -ENOTSOCK;
             break;
         }
+#endif
         ret = sc5(__NR_getsockopt, a1, a2, a3, a4, a5);
         if (ret == 0 && g_fake_root && a2 == K_SOL_SOCKET && a3 == K_SO_PEERCRED &&
             a4 && a5 && *(uint32_t *)a5 >= sizeof(struct k_ucred)) {
@@ -2095,6 +2167,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         break;
     case __NR_ioctl: {
         uint32_t cmd = (uint32_t)a2;
+#if LKERNEL_ENABLE_VINPUT
         uint32_t ioc_type = GP_IOC_TYPE(cmd);
         if (ioc_type == (uint32_t)'E' || ioc_type == (uint32_t)'H') {
             release_slot_now(slot_idx);
@@ -2104,6 +2177,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             ret = sc3(__NR_ioctl, a1, a2, a3);
             break;
         }
+#endif
         int is_tc2 = (cmd == K_TCGETS2 || cmd == K_TCSETS2 ||
                       cmd == K_TCSETSW2 || cmd == K_TCSETSF2);
         if (is_tc2 && a3 != 0 && __atomic_load_n(&g_tcgets2_denied, __ATOMIC_ACQUIRE)) {
@@ -2161,9 +2235,9 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         ea.eargv = (nr == __NR_execve) ? (char *const *)a2 : (char *const *)a3;
         ea.eenvp = (nr == __NR_execve) ? (char *const *)a3 : (char *const *)a4;
         ea.committed = 0;
-        uint64_t saved_mask = 0;
-        memcpy(&saved_mask, &uc->uc_sigmask, 8);
-        ea.entry = saved_mask;
+        ea.saved_mask = 0;
+        memcpy(&ea.saved_mask, &uc->uc_sigmask, 8);
+        ea.entry = 0;
         ea.sp = 0;
         uintptr_t estk = (uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE;
         ret = call_with_stack(estk, exec_host_and_enter, &ea);
@@ -2233,19 +2307,19 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             } else if (req.ss_flags & SS_DISABLE) {
                 if (!is_host) {
                     stack_t dis = { .ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0 };
-                    while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) cpu_relax();
-                    ret = call_with_stack((uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE,
+                    while (__atomic_test_and_set(&g_altstack_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+                    ret = call_with_stack((uintptr_t)g_host_arena + ALTTHUNK_OFFSET + ALTTHUNK_SIZE,
                                           do_sigaltstack_thunk, &dis);
-                    __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+                    __atomic_clear(&g_altstack_lock, __ATOMIC_RELEASE);
                     if (ret == 0) uc->uc_stack = dis;
                 }
             } else if (req.ss_size >= 32768) {
                 req.ss_flags &= ~SS_ONSTACK;
                 /* Update both kernel sas_ss (off-altstack to avoid EPERM) and uc->uc_stack (so rt_sigreturn won't revert it) */
-                while (__atomic_test_and_set(&g_exec_lock, __ATOMIC_ACQUIRE)) cpu_relax();
-                ret = call_with_stack((uintptr_t)g_host_arena + EXECSTACK_OFFSET + EXECSTACK_SIZE,
+                while (__atomic_test_and_set(&g_altstack_lock, __ATOMIC_ACQUIRE)) cpu_relax();
+                ret = call_with_stack((uintptr_t)g_host_arena + ALTTHUNK_OFFSET + ALTTHUNK_SIZE,
                                       do_sigaltstack_thunk, &req);
-                __atomic_clear(&g_exec_lock, __ATOMIC_RELEASE);
+                __atomic_clear(&g_altstack_lock, __ATOMIC_RELEASE);
                 if (ret == 0) uc->uc_stack = req;
             }
         }

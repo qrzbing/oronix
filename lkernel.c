@@ -41,6 +41,13 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #include <asm/sembuf.h>
 #include <asm/shmbuf.h>
 
+#ifndef LKERNEL_ENABLE_VINPUT
+#define LKERNEL_ENABLE_VINPUT 1
+#endif
+#ifndef LKERNEL_ENABLE_TEST_HOOKS
+#define LKERNEL_ENABLE_TEST_HOOKS 1
+#endif
+
 #ifndef SA_RESTORER
 #define SA_RESTORER 0x04000000
 #endif
@@ -219,7 +226,9 @@ _Static_assert(offsetof(siginfo_t, si_errno) == 4 && offsetof(siginfo_t, si_code
 #define ALTSTACK_SIZE (256UL * 1024UL)
 #define EXECSTACK_OFFSET ALTSTACK_SIZE
 #define EXECSTACK_SIZE (256UL * 1024UL)
-#define STAGE_OFFSET (ALTSTACK_SIZE + EXECSTACK_SIZE)
+#define ALTTHUNK_OFFSET (EXECSTACK_OFFSET + EXECSTACK_SIZE)
+#define ALTTHUNK_SIZE (64UL * 1024UL)
+#define STAGE_OFFSET (ALTTHUNK_OFFSET + ALTTHUNK_SIZE)
 #define STAGE_SIZE (HOST_ARENA_SIZE - STAGE_OFFSET)
 #define GUEST_STACK_SIZE (8UL * 1024UL * 1024UL)
 #define MAX_EXEC_ARGS 16384
@@ -421,6 +430,7 @@ struct addr_range {
 };
 
 static volatile int g_exec_lock;
+static volatile int g_altstack_lock;
 static volatile uint64_t g_mprotect_lock; /* (pid << 32) | tid while running execmod fallback */
 static volatile uint64_t g_dethread_owner; /* (pid << 32) | caller_tid while de-threading for execve */
 static struct addr_range g_host_segs[MAX_HOST_SEGS];
@@ -444,8 +454,12 @@ static unsigned long g_vdso_ehdr;
 static unsigned long g_hwcap, g_hwcap2, g_clktck;
 static int g_has_hwcap, g_has_hwcap2, g_has_clktck;
 static uintptr_t g_va_limit;
+#if LKERNEL_ENABLE_TEST_HOOKS
 static int g_test_force_execmod;
+#endif
+#if LKERNEL_ENABLE_VINPUT
 static int g_vinput_enabled;
+#endif
 
 /* --- Raw syscalls (execute inside host text range -> BPF allows) --- */
 
@@ -991,6 +1005,7 @@ static int is_host_passthrough_nobind(const char *vpath) {
     return 0;
 }
 
+#if LKERNEL_ENABLE_VINPUT
 static int is_vinput_sys_dev_char_entry(const char *s) {
     /* Match virtual gamepad char nodes 13:64..79 (evdev) and 240:0..15 (hidraw) up to '\0' or '/' */
     uint32_t maj = 0, min = 0;
@@ -1014,9 +1029,11 @@ static int is_vinput_sys_dev_char_entry(const char *s) {
     if (maj == 240U && min < 16U) return 1;
     return 0;
 }
+#endif
 
 static int map_vpath_to_host(const char *vpath, size_t vlen, char *out, size_t out_sz, int *is_pass_out) {
     int bi = find_bind_by_guest(vpath);
+#if LKERNEL_ENABLE_VINPUT
     if (g_vinput_enabled && bi >= 0 && g_binds[bi].guest_len == 13 &&
         c_strcmp(g_binds[bi].guest, "/sys/dev/char") == 0 &&
         vlen > 14 && vpath[13] == '/' &&
@@ -1024,6 +1041,7 @@ static int map_vpath_to_host(const char *vpath, size_t vlen, char *out, size_t o
         /* Let non-gamepad /sys/dev/char/<maj>:<min> (DRM, PTY, etc.) fall back to host passthrough */
         bi = -1;
     }
+#endif
     if (bi >= 0) {
         if (is_pass_out) *is_pass_out = 0;
         const char *rest = vpath + g_binds[bi].guest_len;
@@ -1454,26 +1472,34 @@ static int emit_pc_allow(struct sock_filter *f, int n) {
     return n;
 }
 
-static void emit_nr_bsearch(struct sock_filter *f, int *np, const uint32_t *a,
-                            int lo, int hi, int *af, int *naf, int *tf, int *ntf) {
+static void emit_nr_bsearch(struct sock_filter *f, int fcap, int *np, const uint32_t *a,
+                            int lo, int hi, int *af, int *naf, int af_cap,
+                            int *tf, int *ntf, int tf_cap) {
+    if (lo >= hi) return;
     if (hi - lo <= 3) {
         for (int i = lo; i < hi; i++) {
+            if (*ntf >= tf_cap) die("BPF trap_jt overflow", *ntf);
+            if (*np >= fcap) die("BPF filter overflow", *np);
             tf[(*ntf)++] = *np;
             f[(*np)++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, a[i], 0, 0);
         }
+        if (*naf >= af_cap) die("BPF allow_jf overflow", *naf);
         af[(*naf)++] = *np - 1;
         return;
     }
     int mid = lo + (hi - lo) / 2;
+    if (*ntf >= tf_cap) die("BPF trap_jt overflow", *ntf);
+    if (*np + 2 > fcap) die("BPF filter overflow", *np);
     tf[(*ntf)++] = *np;
     f[(*np)++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, a[mid], 0, 0);
     int jgt = (*np)++;
-    emit_nr_bsearch(f, np, a, lo, mid, af, naf, tf, ntf);
+    emit_nr_bsearch(f, fcap, np, a, lo, mid, af, naf, af_cap, tf, ntf, tf_cap);
     int right = *np;
-    if (right - jgt - 1 > 255) die("BPF branch overflow", 0);
+    int jgt_off = right - jgt - 1;
+    if (jgt_off < 0 || jgt_off > 255) die("BPF branch overflow", jgt_off);
     f[jgt] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, a[mid],
-                                          (uint8_t)(right - jgt - 1), 0);
-    emit_nr_bsearch(f, np, a, mid + 1, hi, af, naf, tf, ntf);
+                                          (uint8_t)jgt_off, 0);
+    emit_nr_bsearch(f, fcap, np, a, mid + 1, hi, af, naf, af_cap, tf, ntf, tf_cap);
 }
 
 static void nl_pending_reset(void);
@@ -1511,7 +1537,9 @@ static int overlaps_vdso(uintptr_t lo, uintptr_t hi) {
 
 #include "lkernel_sysv.c"
 #include "lkernel_elf.c"
+#if LKERNEL_ENABLE_VINPUT
 #include "lkernel_vinput.c"
+#endif
 #include "lkernel_dispatch.c"
 
 /* --- Selective reverse-range seccomp BPF installation --- */
@@ -1642,16 +1670,24 @@ static void install_seccomp_and_sigsys(void) {
     };
 
     uint32_t list[128];
+    const int list_cap = (int)(sizeof(list) / sizeof(list[0]));
     int lcnt = 0;
-    for (size_t i = 0; i < sizeof(trapped) / sizeof(trapped[0]); i++) list[lcnt++] = trapped[i];
+    for (size_t i = 0; i < sizeof(trapped) / sizeof(trapped[0]); i++) {
+        if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
+        list[lcnt++] = trapped[i];
+    }
     if (g_fake_root) {
         for (size_t i = 0; i < sizeof(fake_root_trapped) / sizeof(fake_root_trapped[0]); i++) {
+            if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
             list[lcnt++] = fake_root_trapped[i];
         }
     }
+#if LKERNEL_ENABLE_VINPUT
     if (g_vinput_enabled) {
+        if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
         list[lcnt++] = __NR_getsockopt;
     }
+#endif
     for (int i = 1; i < lcnt; i++) {
         uint32_t v = list[i];
         int j = i - 1;
@@ -1659,92 +1695,128 @@ static void install_seccomp_and_sigsys(void) {
         list[j + 1] = v;
     }
 
-    struct sock_filter f[256];
+    struct sock_filter f[384];
+    const int fcap = (int)(sizeof(f) / sizeof(f[0]));
     int trap_jt[128], n_tjt = 0;
+    const int tjt_cap = (int)(sizeof(trap_jt) / sizeof(trap_jt[0]));
     int trap_ja[16], n_tja = 0;
+    const int tja_cap = (int)(sizeof(trap_ja) / sizeof(trap_ja[0]));
     int allow_jf[128], n_ajf = 0;
+    const int ajf_cap = (int)(sizeof(allow_jf) / sizeof(allow_jf[0]));
     int n = 0;
 
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, TARGET_AUDIT_ARCH, 1, 0);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+#define BPF_EMIT(...) do { \
+    if (n >= fcap) die("BPF filter overflow", n); \
+    f[n++] = (struct sock_filter)__VA_ARGS__; \
+} while (0)
+#define BPF_EMIT_TRAP_JA() do { \
+    if (n >= fcap) die("BPF filter overflow", n); \
+    if (n_tja >= tja_cap) die("BPF trap_ja overflow", n_tja); \
+    trap_ja[n_tja++] = n++; \
+} while (0)
 
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, TARGET_AUDIT_ARCH, 1, 0));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
 
     /* Fast ENOSYS fallbacks in kernel (lkernel never issues these 4 syscalls) */
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rseq, 3, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 2, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat2, 1, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_fchmodat2, 0, 1);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rseq, 3, 0));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 2, 0));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat2, 1, 0));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_fchmodat2, 0, 1));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS));
 
     /* Conditional traps: only load args when nr matches, then return ALLOW or jump to PC tail */
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_mprotect, 0, 4);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, PROT_EXEC, 1, 0);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    trap_ja[n_tja++] = n++;
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_mprotect, 0, 4));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, PROT_EXEC, 1, 0));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    BPF_EMIT_TRAP_JA();
 
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendto, 0, 4);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[5]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 12, 1, 0);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    trap_ja[n_tja++] = n++;
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendto, 0, 4));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[5])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 12, 1, 0));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    BPF_EMIT_TRAP_JA();
 
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_VFORK, 1, 0);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    trap_ja[n_tja++] = n++;
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_VFORK, 1, 0));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    BPF_EMIT_TRAP_JA();
 
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ioctl, 0, 10);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCGETS2, 7, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETS2, 6, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSW2, 5, 0);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSF2, 4, 0);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0x0000FF00U);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x00004500U, 2, 0); /* 'E' << 8 */
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x00004800U, 1, 0); /* 'H' << 8 */
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    trap_ja[n_tja++] = n++;
+#if LKERNEL_ENABLE_VINPUT
+    if (g_vinput_enabled) {
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ioctl, 0, 10));
+        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCGETS2, 7, 0));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETS2, 6, 0));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSW2, 5, 0));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSF2, 4, 0));
+        BPF_EMIT(BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0x0000FF00U));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x00004500U, 2, 0)); /* 'E' << 8 */
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x00004800U, 1, 0)); /* 'H' << 8 */
+        BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        BPF_EMIT_TRAP_JA();
 
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 0, 6);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_AF_NETLINK, 0, 2);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_NETLINK_KOBJECT_UEVENT, 1, 0);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    trap_ja[n_tja++] = n++;
-
-    if (!g_vinput_enabled && g_fake_root) {
-        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getsockopt, 0, 6);
-        f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
-        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_SOL_SOCKET, 0, 2);
-        f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2]));
-        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_SO_PEERCRED, 1, 0);
-        f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-        trap_ja[n_tja++] = n++;
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 0, 6));
+        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_AF_NETLINK, 0, 2));
+        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_NETLINK_KOBJECT_UEVENT, 1, 0));
+        BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        BPF_EMIT_TRAP_JA();
+    } else
+#endif
+    {
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ioctl, 0, 7));
+        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCGETS2, 4, 0));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETS2, 3, 0));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSW2, 2, 0));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSF2, 1, 0));
+        BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        BPF_EMIT_TRAP_JA();
     }
 
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_seccomp, 0, 4);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_SET_MODE_FILTER, 1, 0);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    trap_ja[n_tja++] = n++;
+#if LKERNEL_ENABLE_VINPUT
+    if (!g_vinput_enabled && g_fake_root)
+#else
+    if (g_fake_root)
+#endif
+    {
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_getsockopt, 0, 6));
+        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_SOL_SOCKET, 0, 2));
+        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_SO_PEERCRED, 1, 0));
+        BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        BPF_EMIT_TRAP_JA();
+    }
 
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 8);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SYSCALL_USER_DISPATCH, 0, 1);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EINVAL);
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SECCOMP, 0, 2);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
-    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_MODE_FILTER, 1, 0);
-    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    trap_ja[n_tja++] = n++;
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_seccomp, 0, 4));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_SET_MODE_FILTER, 1, 0));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    BPF_EMIT_TRAP_JA();
 
-    if (lcnt > 0) emit_nr_bsearch(f, &n, list, 0, lcnt, allow_jf, &n_ajf, trap_jt, &n_tjt);
-    if (n + 12 > (int)(sizeof(f) / sizeof(f[0]))) die("BPF filter overflow", 0);
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 8));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SYSCALL_USER_DISPATCH, 0, 1));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EINVAL));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_SECCOMP, 0, 2));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_MODE_FILTER, 1, 0));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    BPF_EMIT_TRAP_JA();
+
+#undef BPF_EMIT_TRAP_JA
+#undef BPF_EMIT
+
+    if (lcnt > 0) emit_nr_bsearch(f, fcap, &n, list, 0, lcnt, allow_jf, &n_ajf, ajf_cap, trap_jt, &n_tjt, tjt_cap);
+    if (n + 12 > fcap) die("BPF filter overflow", n);
 
     int allow_idx = n;
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
@@ -1754,6 +1826,7 @@ static void install_seccomp_and_sigsys(void) {
 
     for (int i = 0; i < n_tja; i++) {
         int idx = trap_ja[i];
+        if (trap_idx <= idx) die("BPF trap_ja offset underflow", trap_idx - idx - 1);
         f[idx] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JA, (uint32_t)(trap_idx - idx - 1), 0, 0);
     }
     for (int i = 0; i < n_tjt; i++) {
@@ -2146,7 +2219,9 @@ void c_main(unsigned long *init_sp) {
     long cr = sc1(__NR_chdir, (long)g_rootfs);
     if (cr < 0) die("chdir(rootfs) failed", cr);
     init_ipc_dir();
+#if LKERNEL_ENABLE_VINPUT
     vinput_init();
+#endif
 
     /* Provide clean default guest env and strip Android/host-path variables (e.g. Zygote TMPDIR) */
     size_t env_map_sz = page_up((size_t)(MAX_EXEC_ENVS + 1) * sizeof(char *));
@@ -2179,7 +2254,9 @@ void c_main(unsigned long *init_sp) {
     }
     int has_term = 0, has_user = 0;
     for (int i = 0; envp[i]; i++) {
+#if LKERNEL_ENABLE_TEST_HOOKS
         if (c_strcmp(envp[i], "ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1") == 0) g_test_force_execmod = 1;
+#endif
         if (c_strncmp(envp[i], "PATH=", 5) == 0) continue;
         if (c_strncmp(envp[i], "HOME=", 5) == 0) continue;
         if (c_strncmp(envp[i], "TMPDIR=", 7) == 0) continue;
