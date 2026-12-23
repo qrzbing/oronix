@@ -111,7 +111,7 @@
   "main.set_restart_wl": "Restart Wayland Compositor",
   "main.set_restart_wl_sub": "Use only if windows misbehave; closes all currently open Linux windows.",
   "main.set_sandbox": "Disable Browser / Electron Sandbox",
-  "main.set_sandbox_sub": "On by default (security risk). Nested seccomp in Firefox / Electron / Chromium conflicts with lkernel, so renderers share this app's permissions; narrow bind mounts if All Files Access is granted and prefer a native browser for daily browsing.",
+  "main.set_sandbox_sub": "On by default (security risk). Nested seccomp in Firefox / Electron / Chromium conflicts with Janux, so renderers share this app's permissions; narrow bind mounts if All Files Access is granted and prefer a native browser for daily browsing.",
   "main.set_sources": "Package Sources",
   "main.set_sources_sub": "%s (Store indexes & Flake sources)",
   "main.set_status_bar": "Window Status Bar",

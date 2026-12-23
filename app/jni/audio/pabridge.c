@@ -4,7 +4,7 @@
  * Binds 127.0.0.1:0 (ephemeral loopback port) and requires a 256-byte random cookie
  * (PULSE_COOKIE=/run/user/0/pulse-cookie, 0600 inside Oronix's 0700 cache dir) so other
  * local Android apps cannot inject audio. Using TCP avoids AF_UNIX SCM_CREDENTIALS
- * UID mismatch under lkernel fake-root and disables SHM/memfd/srbchannel transport.
+ * UID mismatch under janux fake-root and disables SHM/memfd/srbchannel transport.
  *
  * shortcut: playback-only (no recording), PCM-only (no AC3/DTS passthrough), and mono
  * scalar volume gain (averaged cvolume); extend if recording or balance is needed.

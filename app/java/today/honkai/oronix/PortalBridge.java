@@ -65,7 +65,7 @@ final class PortalBridge {
         for (Session s : SESSIONS.values()) s.dbus.syncFileChooserMarker(exposed);
     }
 
-    static Session start(Context ctx, Instance inst, String lkernel, File rtDir, String[] binds) {
+    static Session start(Context ctx, Instance inst, String janux, File rtDir, String[] binds) {
         String dbusBin = PortalDbusSession.findDbusDaemon(inst.rootfsDir());
         if (dbusBin == null) return null;
 
@@ -82,7 +82,7 @@ final class PortalBridge {
         noFileChooserMarker.delete();
         PortalFileChooser.cleanPortalDir(portalDir);
 
-        int[] pair = PortalDbusSession.spawnDaemon(inst, dbusBin, lkernel, binds);
+        int[] pair = PortalDbusSession.spawnDaemon(inst, dbusBin, janux, binds);
         if (pair == null || pair.length < 2 || pair[0] < 0) {
             Log.w(TAG, "Failed to spawn dbus-daemon for " + inst.id);
             return null;

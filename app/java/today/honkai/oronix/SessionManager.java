@@ -338,12 +338,12 @@ final class SessionManager {
                 PosixFs.deleteRecursive(new File(rtDir, "dnd"));
             }
             String[] binds = buildSessionBinds(ctx, inst, userBinds, wlDir, rtDir, vinputDir, wlOk, paOk, gpRegistered);
-            String lkernel = ctx.getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+            String janux = ctx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
             boolean hasRt = rtDir != null && hasRuntimeBind(binds);
-            portal = hasRt ? PortalBridge.start(ctx, inst, lkernel, rtDir, binds) : null;
+            portal = hasRt ? PortalBridge.start(ctx, inst, janux, rtDir, binds) : null;
             if (wlOk && hasRt) {
                 xwl = new XwaylandSupervisor(ctx, inst.id, rootDir, inst.shell, inst.fakeRoot,
-                    inst.effectiveUsername(), lkernel, rtDir, binds);
+                    inst.effectiveUsername(), janux, rtDir, binds);
             }
             boolean xwlOk = xwl != null && xwl.startAndAwait(1500);
             boolean portalOk = portal != null && portal.awaitReady(1000);

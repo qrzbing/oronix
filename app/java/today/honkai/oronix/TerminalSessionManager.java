@@ -259,9 +259,9 @@ final class TerminalSessionManager {
 
                 Context appCtx = ctx.getApplicationContext();
                 GuestFsSync.syncGuestTimezone(appCtx, new File(sess.rootfs));
-                String lkernel = appCtx.getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+                String janux = appCtx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
                 int[] res = PtyBridge.spawn(
-                    lkernel, sess.rootfs, sess.shell, null, sess.binds, sess.fakeRoot, sess.username, 80, 24);
+                    janux, sess.rootfs, sess.shell, null, sess.binds, sess.fakeRoot, sess.username, 80, 24);
                 if (res == null || res.length < 2 || res[0] < 0) return null;
                 s.ptyFd = res[0];
                 s.ptyPid = res[1];
@@ -506,9 +506,9 @@ final class TerminalSessionManager {
                     if (sshBind != null) sysBinds.add(sshBind);
                     binds = GuestConfigLogic.mergeBinds(sysBinds, inst.effectiveBinds(appCtx));
                 }
-                String lkernel = appCtx.getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+                String janux = appCtx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
                 int[] res = PtyBridge.spawn(
-                    lkernel, inst.rootfsPath, inst.shell, script, binds, inst.fakeRoot, inst.effectiveUsername(), 80, 24);
+                    janux, inst.rootfsPath, inst.shell, script, binds, inst.fakeRoot, inst.effectiveUsername(), 80, 24);
                 if (res == null || res.length < 2 || res[0] < 0) {
                     String status = I18n.t(S.term_start_failed);
                     synchronized (sess.lock) {

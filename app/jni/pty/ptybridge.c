@@ -318,7 +318,7 @@ static int get_close_maxfd(void) {
     return maxfd;
 }
 
-static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
+static void child_exec(const char *janux, const char *rootfs, const char *shell,
                        const char *cmd, char *binds[MAX_BINDS], int nbinds, int fake_root,
                        const char *user, char *const *envp, int maxfd, int use_close_range) {
     /* Async-signal-safe operations only: parent is a multithreaded ART process. */
@@ -333,7 +333,7 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
 
     char *argv[1 + 1 + 2 + MAX_BINDS * 2 + 5 + 1];
     int ac = 0;
-    argv[ac++] = (char *)lkernel;
+    argv[ac++] = (char *)janux;
     if (!fake_root) {
         argv[ac++] = "--no-fake-root";
         if (user && user[0] != '\0') {
@@ -355,7 +355,7 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
         argv[ac++] = "-l";
     }
     argv[ac] = NULL;
-    execve(lkernel, argv, envp);
+    execve(janux, argv, envp);
     _exit(127);
 }
 
@@ -374,16 +374,16 @@ Java_today_honkai_oronix_PtyBridge_setPulsePort(JNIEnv *env, jclass cls, jint po
 
 JNIEXPORT jintArray JNICALL
 Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
-                                      jstring jLkernel, jstring jRootfs, jstring jShell,
+                                      jstring jJanux, jstring jRootfs, jstring jShell,
                                       jstring jCmd, jobjectArray jBinds, jboolean fakeRoot,
                                       jstring jUser, jint cols, jint rows) {
     (void)cls;
-    const char *lkernel = (*env)->GetStringUTFChars(env, jLkernel, NULL);
-    const char *rootfs  = (*env)->GetStringUTFChars(env, jRootfs, NULL);
-    const char *shell   = (*env)->GetStringUTFChars(env, jShell, NULL);
-    const char *cmd     = jCmd ? (*env)->GetStringUTFChars(env, jCmd, NULL) : NULL;
-    const char *user    = jUser ? (*env)->GetStringUTFChars(env, jUser, NULL) : NULL;
-    if (!lkernel || !rootfs || !shell) goto fail_str;
+    const char *janux  = (*env)->GetStringUTFChars(env, jJanux, NULL);
+    const char *rootfs = (*env)->GetStringUTFChars(env, jRootfs, NULL);
+    const char *shell  = (*env)->GetStringUTFChars(env, jShell, NULL);
+    const char *cmd    = jCmd ? (*env)->GetStringUTFChars(env, jCmd, NULL) : NULL;
+    const char *user   = jUser ? (*env)->GetStringUTFChars(env, jUser, NULL) : NULL;
+    if (!janux || !rootfs || !shell) goto fail_str;
 
     char *binds[MAX_BINDS];
     int nbinds = copy_binds(env, jBinds, binds);
@@ -430,13 +430,13 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
         dup2(slave, 1);
         dup2(slave, 2);
         if (slave > 2) close(slave);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user,
+        child_exec(janux, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user,
                    child_envp, maxfd, use_close_range);
     }
 
     free_child_envp(child_envp);
     free_binds(binds, nbinds);
-    (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
+    (*env)->ReleaseStringUTFChars(env, jJanux, janux);
     (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     (*env)->ReleaseStringUTFChars(env, jShell, shell);
     if (jCmd && cmd) (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
@@ -449,7 +449,7 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
     return make_pair(env, master, pid);
 
 fail_str:
-    if (lkernel) (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
+    if (janux)  (*env)->ReleaseStringUTFChars(env, jJanux, janux);
     if (rootfs)  (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     if (shell)   (*env)->ReleaseStringUTFChars(env, jShell, shell);
     if (jCmd && cmd) (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
@@ -459,16 +459,16 @@ fail_str:
 
 JNIEXPORT jintArray JNICALL
 Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
-                                          jstring jLkernel, jstring jRootfs, jstring jShell,
+                                          jstring jJanux, jstring jRootfs, jstring jShell,
                                           jstring jCmd, jobjectArray jBinds, jboolean fakeRoot,
                                           jstring jUser) {
     (void)cls;
-    const char *lkernel = (*env)->GetStringUTFChars(env, jLkernel, NULL);
-    const char *rootfs  = (*env)->GetStringUTFChars(env, jRootfs, NULL);
-    const char *shell   = (*env)->GetStringUTFChars(env, jShell, NULL);
-    const char *cmd     = (*env)->GetStringUTFChars(env, jCmd, NULL);
-    const char *user    = jUser ? (*env)->GetStringUTFChars(env, jUser, NULL) : NULL;
-    if (!lkernel || !rootfs || !shell || !cmd) goto fail_str;
+    const char *janux  = (*env)->GetStringUTFChars(env, jJanux, NULL);
+    const char *rootfs = (*env)->GetStringUTFChars(env, jRootfs, NULL);
+    const char *shell  = (*env)->GetStringUTFChars(env, jShell, NULL);
+    const char *cmd    = (*env)->GetStringUTFChars(env, jCmd, NULL);
+    const char *user   = jUser ? (*env)->GetStringUTFChars(env, jUser, NULL) : NULL;
+    if (!janux || !rootfs || !shell || !cmd) goto fail_str;
 
     char *binds[MAX_BINDS];
     int nbinds = copy_binds(env, jBinds, binds);
@@ -508,14 +508,14 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
         dup2(pfd[1], 1);
         dup2(pfd[1], 2);
         if (pfd[1] > 2) close(pfd[1]);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user,
+        child_exec(janux, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user,
                    child_envp, maxfd, use_close_range);
     }
 
     close(pfd[1]);
     free_child_envp(child_envp);
     free_binds(binds, nbinds);
-    (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
+    (*env)->ReleaseStringUTFChars(env, jJanux, janux);
     (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     (*env)->ReleaseStringUTFChars(env, jShell, shell);
     (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
@@ -528,7 +528,7 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
     return make_pair(env, pfd[0], pid);
 
 fail_str:
-    if (lkernel) (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
+    if (janux)  (*env)->ReleaseStringUTFChars(env, jJanux, janux);
     if (rootfs)  (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
     if (shell)   (*env)->ReleaseStringUTFChars(env, jShell, shell);
     if (cmd)     (*env)->ReleaseStringUTFChars(env, jCmd, cmd);
@@ -726,7 +726,7 @@ Java_today_honkai_oronix_PtyBridge_countLiveChildProcesses(JNIEnv *env, jclass c
     return (jint)count;
 }
 
-/* lkernel overwrites initial argv in-place with guest argv (keeping only the argv page(s) across execve),
+/* janux overwrites initial argv in-place with guest argv (keeping only the argv page(s) across execve),
  * so match cmdline (startup/helpers), cwd, maps, and fds.
  * shortcut: a static binary on a shared bind mount that chdirs out and closes all instance fds would be missed. */
 static int proc_matches_instance(pid_t pid, const struct path_prefix *pf, int npf) {

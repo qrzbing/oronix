@@ -107,7 +107,7 @@ jobs:
               --prerelease
           fi
 
-  test-lkernel-arm64:
+  test-janux-arm64:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout
@@ -118,17 +118,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc clang make binutils
 
-      - name: Verify lkernel ARM64 build matrix (standalone, gcc, clang, feature gates)
+      - name: Verify janux ARM64 build matrix (standalone, gcc, clang, feature gates)
         run: |
           uname -a
-          make -C lkernel clean && make -C lkernel CC=gcc EXTRA_CFLAGS="-Werror" && make -C lkernel clean
-          make clean && make CC=gcc EXTRA_CFLAGS="-Werror" lkernel
-          make clean && make CC=clang EXTRA_CFLAGS="-Werror" lkernel
-          make clean && make CC=gcc EXTRA_CFLAGS="-DLKERNEL_ENABLE_VINPUT=0 -Werror" lkernel
-          make clean && make CC=gcc EXTRA_CFLAGS="-DLKERNEL_ENABLE_BINFMT=0 -Werror" lkernel
-          make clean && make CC=gcc EXTRA_CFLAGS="-DLKERNEL_ENABLE_SYSV=0 -Werror" lkernel
-          make clean && make CC=clang EXTRA_CFLAGS="-DLKERNEL_ENABLE_VINPUT=0 -DLKERNEL_ENABLE_TEST_HOOKS=0 -Werror" lkernel
+          make -C janux clean && make -C janux CC=gcc EXTRA_CFLAGS="-Werror" && make -C janux clean
+          make clean && make CC=gcc EXTRA_CFLAGS="-Werror" janux
+          make clean && make CC=clang EXTRA_CFLAGS="-Werror" janux
+          make clean && make CC=gcc EXTRA_CFLAGS="-DJANUX_ENABLE_VINPUT=0 -Werror" janux
+          make clean && make CC=gcc EXTRA_CFLAGS="-DJANUX_ENABLE_BINFMT=0 -Werror" janux
+          make clean && make CC=gcc EXTRA_CFLAGS="-DJANUX_ENABLE_SYSV=0 -Werror" janux
+          make clean && make CC=clang EXTRA_CFLAGS="-DJANUX_ENABLE_VINPUT=0 -DJANUX_ENABLE_TEST_HOOKS=0 -Werror" janux
           make clean
 
-      - name: Run native ARM64 lkernel and host C tests
+      - name: Run native ARM64 janux and host C tests
         run: make CC=gcc SKIP_JAVA_TESTS=1 test

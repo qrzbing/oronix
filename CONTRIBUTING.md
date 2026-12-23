@@ -22,7 +22,7 @@ If you do not agree with these terms, please do not submit pull requests to this
 
 ### Before Opening a PR
 
-- Run `make test` to verify C (`lkernel`, `wlbridge`, `pabridge`) and pure-JVM Java test suites pass.
+- Run `make test` to verify C (`janux`, `wlbridge`, `pabridge`) and pure-JVM Java test suites pass.
 - For translation updates, run `make i18n` and verify `I18nTest` passes (see [app/i18n/README.md](app/i18n/README.md)).
 
 ---
@@ -45,5 +45,5 @@ Oronix 采用 **`GPL-3.0-only` 与商业双授权**。
 
 ### 提交 PR 前请自检
 
-- 运行 `make test`，确认 C（`lkernel`、`wlbridge`、`pabridge`）及全部纯 JVM Java 单测通过；
+- 运行 `make test`，确认 C（`janux`、`wlbridge`、`pabridge`）及全部纯 JVM Java 单测通过；
 - 如修改或新增多语言翻译，请运行 `make i18n` 并确认 `I18nTest` 通过（详见 [app/i18n/README.md](app/i18n/README.md)）。

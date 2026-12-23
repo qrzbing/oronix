@@ -183,11 +183,11 @@ final class PortalDbusSession {
         return "00000000000000000000000000000000";
     }
 
-    static int[] spawnDaemon(Instance inst, String dbusBin, String lkernel, String[] binds) {
+    static int[] spawnDaemon(Instance inst, String dbusBin, String janux, String[] binds) {
         String cmd = "unset LD_PRELOAD; exec " + GuestConfigLogic.shQuote(dbusBin)
             + " --session --address=unix:path=/run/user/0/bus --nofork --nopidfile --print-address=1";
         return PtyBridge.spawnPipe(
-            lkernel, inst.rootfsPath, inst.shell, cmd, binds, inst.fakeRoot, inst.effectiveUsername());
+            janux, inst.rootfsPath, inst.shell, cmd, binds, inst.fakeRoot, inst.effectiveUsername());
     }
 
     static void refreshNotificationChannel(Context ctx) {
