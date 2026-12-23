@@ -415,7 +415,7 @@ final class PortalFileChooser {
 
             File stageDir = new File(portalDir, Integer.toString(req.pickerId));
             List<String> fileUris = new ArrayList<>(picked.size());
-            int idx = 0;
+            int stagedCount = 0;
             for (Uri u : picked) {
                 if (req.cancelled || dbus.isClosed()) {
                     PosixFs.deleteRecursive(stageDir);
@@ -430,7 +430,7 @@ final class PortalFileChooser {
                 }
                 stageDir.mkdirs();
                 String base = SafPathResolver.querySanitizedDisplayName(
-                    dbus.ctx.getContentResolver(), u, "file-" + (++idx));
+                    dbus.ctx.getContentResolver(), u, "file-" + (++stagedCount));
                 File dest = SafPathResolver.uniqueChild(stageDir, base);
                 if (!copyFromUri(u, dest, req)) {
                     PosixFs.deleteRecursive(stageDir);
@@ -438,6 +438,13 @@ final class PortalFileChooser {
                     return;
                 }
                 fileUris.add(DbusCodec.fileUri(GUEST_PORTAL_DIR + "/" + req.pickerId + "/" + dest.getName()));
+            }
+            if (stagedCount > 0) {
+                AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal",
+                    "FileChooser staged " + stagedCount + " read-only SAF cop"
+                        + (stagedCount == 1 ? "y" : "ies") + " (no automatic save-back)");
+                MAIN.post(() -> Toast.makeText(dbus.ctx,
+                    I18n.t(S.portal_readonly_copy_hint), Toast.LENGTH_LONG).show());
             }
             req.complete(0, fileUris, act);
         } catch (Throwable t) {

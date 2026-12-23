@@ -21,9 +21,8 @@ import today.honkai.oronix.ui.UiKit;
  * Delegates D-Bus supervision to {@link PortalDbusSession}, {@code OpenURI} to {@link PortalOpenUri},
  * and {@code FileChooser} / {@code SaveWatcher} to {@link PortalFileChooser}.
  *
- * shortcut: OpenURI handles URI schemes only (including local file:// inside instance home via
- * OronixDocumentsProvider, no OpenFile/OpenDirectory Unix FD passing); negotiate D-Bus UNIX_FD
- * passing if apps require FD-based OpenFile/OpenDirectory.
+ * shortcut: OpenURI supports URI schemes and OpenFile Unix FDs inside instance home via
+ * OronixDocumentsProvider (OpenDirectory remains unsupported); add OpenDirectory if needed.
  * shortcut: SAF-staged OpenFile copies are one-way read snapshots, SaveFile syncs on
  * CLOSE_WRITE/MOVED_TO (not live FUSE), and directory=true requires a readable host bind
  * (e.g. MANAGE_EXTERNAL_STORAGE + /mnt/sdcard); replace with a FUSE document portal if needed.

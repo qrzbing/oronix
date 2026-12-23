@@ -233,6 +233,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/core/JsonStream.java"
     "$JAVA_ROOT/core/MirrorLogic.java"
     "$JAVA_ROOT/core/NixCommonLogic.java"
+    "$JAVA_ROOT/core/TarGzLogic.java"
     "$JAVA_ROOT/distro/DesktopEntryLogic.java"
     "$JAVA_ROOT/store/NixStoreLogic.java"
     "$JAVA_ROOT/store/StoreFeaturedLogic.java"

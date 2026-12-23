@@ -358,5 +358,23 @@ public final class DocumentsLogicTest {
             "backslash rejected");
         check(DocumentsLogic.guestPathToHomeRelPath("/a.txt", "/") == null,
             "root / as effectiveHome rejected");
+
+        /* Host /proc/self/fd path -> guest path mapping */
+        String rawRoot = "/data/user/0/today.honkai.oronix/files/instances/nix-1";
+        String canonRoot = "/data/data/today.honkai.oronix/files/instances/nix-1";
+        check("/root/docs/report.pdf".equals(
+            DocumentsLogic.hostPathToGuestPath(rawRoot + "/root/docs/report.pdf", rawRoot, canonRoot)),
+            "raw root host path mapped");
+        check("/root/docs/report.pdf".equals(
+            DocumentsLogic.hostPathToGuestPath(canonRoot + "/root/docs/report.pdf", rawRoot, canonRoot + "/")),
+            "canon root with trailing slash mapped");
+        check(DocumentsLogic.hostPathToGuestPath(rawRoot + "0/root/a.pdf", rawRoot, canonRoot) == null,
+            "sibling instance prefix rejected");
+        check(DocumentsLogic.hostPathToGuestPath(rawRoot, rawRoot, canonRoot) == null,
+            "exact rootfs without subpath rejected");
+        check(DocumentsLogic.hostPathToGuestPath("/etc/passwd", "/", "/") == null,
+            "root / never stripped");
+        check(DocumentsLogic.hostPathToGuestPath(rawRoot + "/root/a\0b.pdf", rawRoot, canonRoot) == null,
+            "control char in host path rejected");
     }
 }

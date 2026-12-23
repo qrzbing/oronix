@@ -30,10 +30,13 @@ public final class DbusCodec {
     static final int HDR_DESTINATION = 6;
     static final int HDR_SENDER = 7;
     static final int HDR_SIGNATURE = 8;
+    static final int HDR_UNIX_FDS = 9;
 
     static final int MAX_HEADER_FIELDS = 64 * 1024;
     static final int MAX_BODY = 2 * 1024 * 1024;
+    static final int MAX_UNIX_FDS = 16;
     static final int MAX_DEPTH = 64;
+    private static final int[] EMPTY_FDS = new int[0];
     static final String PORTAL_PATH = "/org/freedesktop/portal/desktop";
     static final String REQUEST_PREFIX = "/org/freedesktop/portal/desktop/request/";
     static final String IFACE_PEER = "org.freedesktop.DBus.Peer";
@@ -63,6 +66,7 @@ public final class DbusCodec {
         + "</interface>"
         + "<interface name=\"" + IFACE_OPEN_URI + "\">"
         + "<method name=\"OpenURI\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
+        + "<method name=\"OpenFile\"><arg type=\"s\" direction=\"in\"/><arg type=\"h\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"in\"/><arg type=\"o\" direction=\"out\"/></method>"
         + "<method name=\"SchemeSupported\"><arg type=\"s\" direction=\"in\"/><arg type=\"a{sv}\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
         + "<property name=\"version\" type=\"u\" access=\"read\"/>"
         + "</interface>";
@@ -90,6 +94,10 @@ public final class DbusCodec {
         + "<signal name=\"Response\"><arg type=\"u\"/><arg type=\"a{sv}\"/></signal>"
         + "</interface></node>";
 
+    interface FdSource {
+        int[] takeFds(int count) throws IOException;
+    }
+
     static final class Variant {
         final String sig;
         final Object value;
@@ -113,19 +121,27 @@ public final class DbusCodec {
         String destination;
         String sender;
         String signature = "";
+        int unixFds;
+        int[] fds = EMPTY_FDS;
         byte[] body = new byte[0];
 
         Reader bodyReader() {
             return new Reader(body, bigEndian);
         }
+
+        int fdAt(int index) throws IOException {
+            if (index < 0 || index >= fds.length) {
+                throw new IOException("Invalid D-Bus UNIX_FD index: " + index + " (count=" + fds.length + ")");
+            }
+            return fds[index];
+        }
     }
 
     static Message readMessage(InputStream in) throws IOException {
         byte[] hdr = new byte[16];
-        int first = in.read();
+        int first = in.read(hdr, 0, 16);
         if (first < 0) return null;
-        hdr[0] = (byte) first;
-        readFully(in, hdr, 1, 15);
+        if (first < 16) readFully(in, hdr, first, 16 - first);
 
         boolean be;
         if (hdr[0] == 'l') be = false;
@@ -172,8 +188,25 @@ public final class DbusCodec {
                 case HDR_DESTINATION: if ("s".equals(v.sig)) m.destination = (String) v.value; break;
                 case HDR_SENDER: if ("s".equals(v.sig)) m.sender = (String) v.value; break;
                 case HDR_SIGNATURE: if ("g".equals(v.sig)) m.signature = (String) v.value; break;
+                case HDR_UNIX_FDS:
+                    if (!"u".equals(v.sig)) throw new IOException("Invalid UNIX_FDS header type: " + v.sig);
+                    m.unixFds = (Integer) v.value;
+                    break;
                 default: break;
             }
+        }
+        if (m.unixFds < 0 || m.unixFds > MAX_UNIX_FDS) {
+            throw new IOException("Invalid D-Bus UNIX_FDS count: " + m.unixFds);
+        }
+        if (m.unixFds > 0) {
+            if (!(in instanceof FdSource)) {
+                throw new IOException("D-Bus message carries UNIX_FDS without FD transport");
+            }
+            int[] taken = ((FdSource) in).takeFds(m.unixFds);
+            if (taken == null || taken.length != m.unixFds) {
+                throw new IOException("Missing D-Bus UNIX_FDS");
+            }
+            m.fds = taken;
         }
         return m;
     }
@@ -328,6 +361,10 @@ public final class DbusCodec {
             int v = getInt(buf, pos, be);
             pos += 4;
             return v;
+        }
+
+        int readUnixFd() throws IOException {
+            return readUint32();
         }
 
         long readUint64() throws IOException {

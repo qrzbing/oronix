@@ -15,6 +15,8 @@ public final class PtyBridge {
     public static native int readFd(int masterFd, byte[] buf);
     public static native int writeFd(int masterFd, byte[] buf, int len);
     public static native void closeFd(int fd);
+    public static native int recvUnixMsg(int sockFd, byte[] buf, int off, int len,
+                                         int[] outFds, int[] outNfds);
     public static native void killGroup(int pid, boolean reap);
     public static native int killInstanceProcesses(String rootfsPath, String runtimeDir);
     public static native int waitPid(int pid);

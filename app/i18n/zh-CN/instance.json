@@ -283,6 +283,7 @@
   "portal.open_file": "打开文件",
   "portal.open_link": "打开链接",
   "portal.open_with": "打开方式",
+  "portal.readonly_copy_hint": "已作为临时只读副本打开，修改请使用「另存为」保存",
   "portal.save_file": "保存文件",
   "portal.select_dir": "选择目录",
   "portal.select_file": "选择文件",

@@ -7,7 +7,11 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
+import java.io.File;
 import java.io.IOException;
 import java.util.Map;
 import today.honkai.oronix.I18n;
@@ -20,8 +24,8 @@ import today.honkai.oronix.distro.InstanceStore;
 
 /**
  * XDG {@code org.freedesktop.portal.OpenURI} v1 request handler.
- * Handles {@code http/https/mailto/tel} links and local {@code file://} URIs inside the instance home
- * via {@link OronixDocumentsProvider}.
+ * Handles {@code http/https/mailto/tel} links, local {@code file://} URIs, and {@code OpenFile} Unix FDs
+ * inside the instance home via {@link OronixDocumentsProvider}.
  */
 final class PortalOpenUri {
     private static final String TAG = "Oronix";
@@ -30,46 +34,89 @@ final class PortalOpenUri {
     private PortalOpenUri() {}
 
     static void handle(PortalDbusSession dbus, DbusCodec.Message m, String member) throws IOException {
-        DbusCodec.Reader r = m.bodyReader();
-        if ("OpenURI".equals(member)) {
-            r.readString(); /* parent_window */
-            String uri = r.readString();
-            Map<String, DbusCodec.Variant> opts = r.readVarDict();
-            if (!DbusCodec.isAllowedOpenUri(uri)) {
-                dbus.sendError(m, "org.freedesktop.DBus.Error.InvalidArgs", "Unsupported URI scheme");
-                return;
-            }
-            boolean ask = PortalDbusSession.optBool(opts, "ask");
-            if (uri.regionMatches(true, 0, "file:", 0, 5)) {
-                String guestPath = DocumentsLogic.parseFileUriPath(uri);
-                Instance inst = guestPath != null ? InstanceStore.find(dbus.ctx, dbus.instanceId) : null;
-                OronixDocumentsProvider.ResolvedDoc doc = (inst != null)
-                    ? OronixDocumentsProvider.resolveGuestFileToDocUri(dbus.ctx, inst, guestPath)
-                    : null;
-                if (doc == null) {
-                    dbus.sendError(m, "org.freedesktop.DBus.Error.AccessDenied", "Local file access denied");
+        try {
+            DbusCodec.Reader r = m.bodyReader();
+            if ("OpenURI".equals(member)) {
+                r.readString(); /* parent_window */
+                String uri = r.readString();
+                Map<String, DbusCodec.Variant> opts = r.readVarDict();
+                if (!DbusCodec.isAllowedOpenUri(uri)) {
+                    dbus.sendError(m, "org.freedesktop.DBus.Error.InvalidArgs", "Unsupported URI scheme");
+                    return;
+                }
+                boolean ask = PortalDbusSession.optBool(opts, "ask");
+                if (uri.regionMatches(true, 0, "file:", 0, 5)) {
+                    String guestPath = DocumentsLogic.parseFileUriPath(uri);
+                    Instance inst = guestPath != null ? InstanceStore.find(dbus.ctx, dbus.instanceId) : null;
+                    OronixDocumentsProvider.ResolvedDoc doc = (inst != null)
+                        ? OronixDocumentsProvider.resolveGuestFileToDocUri(dbus.ctx, inst, guestPath)
+                        : null;
+                    if (doc == null) {
+                        dbus.sendError(m, "org.freedesktop.DBus.Error.AccessDenied", "Local file access denied");
+                        return;
+                    }
+                    String handle = DbusCodec.makeRequestHandle(
+                        m.sender, PortalDbusSession.optString(opts, "handle_token"), dbus.nextRequestSeq());
+                    dbus.sendReplyObjectPath(m, handle);
+                    dispatchOpenLocalFile(dbus, handle, m.sender, doc, ask);
                     return;
                 }
                 String handle = DbusCodec.makeRequestHandle(
                     m.sender, PortalDbusSession.optString(opts, "handle_token"), dbus.nextRequestSeq());
                 dbus.sendReplyObjectPath(m, handle);
+                dispatchOpenUri(dbus, handle, m.sender, uri, ask);
+            } else if ("OpenFile".equals(member)) {
+                r.readString(); /* parent_window */
+                int fdIdx = r.readUnixFd();
+                Map<String, DbusCodec.Variant> opts = r.readVarDict();
+                int fd = m.fdAt(fdIdx);
+                OronixDocumentsProvider.ResolvedDoc doc = resolveFdToDoc(dbus, fd);
+                if (doc == null) {
+                    dbus.sendError(m, "org.freedesktop.DBus.Error.AccessDenied", "Local file access denied");
+                    return;
+                }
+                boolean ask = PortalDbusSession.optBool(opts, "ask");
+                String handle = DbusCodec.makeRequestHandle(
+                    m.sender, PortalDbusSession.optString(opts, "handle_token"), dbus.nextRequestSeq());
+                dbus.sendReplyObjectPath(m, handle);
                 dispatchOpenLocalFile(dbus, handle, m.sender, doc, ask);
-                return;
+            } else if ("SchemeSupported".equals(member)) {
+                String scheme = r.readString();
+                r.readVarDict();
+                DbusCodec.Writer w = new DbusCodec.Writer();
+                w.writeBool(DbusCodec.isAllowedUriScheme(scheme));
+                dbus.sendReply(m, "b", w.toByteArray());
+            } else if ("OpenDirectory".equals(member)) {
+                dbus.sendError(m, "org.freedesktop.DBus.Error.NotSupported", "OpenDirectory is not supported");
+            } else {
+                dbus.sendError(m, "org.freedesktop.DBus.Error.UnknownMethod", member);
             }
-            String handle = DbusCodec.makeRequestHandle(
-                m.sender, PortalDbusSession.optString(opts, "handle_token"), dbus.nextRequestSeq());
-            dbus.sendReplyObjectPath(m, handle);
-            dispatchOpenUri(dbus, handle, m.sender, uri, ask);
-        } else if ("SchemeSupported".equals(member)) {
-            String scheme = r.readString();
-            r.readVarDict();
-            DbusCodec.Writer w = new DbusCodec.Writer();
-            w.writeBool(DbusCodec.isAllowedUriScheme(scheme));
-            dbus.sendReply(m, "b", w.toByteArray());
-        } else if ("OpenFile".equals(member) || "OpenDirectory".equals(member)) {
-            dbus.sendError(m, "org.freedesktop.DBus.Error.NotSupported", "Local FD opening is not supported");
-        } else {
-            dbus.sendError(m, "org.freedesktop.DBus.Error.UnknownMethod", member);
+        } finally {
+            PortalDbusSession.closeMessageFds(m);
+        }
+    }
+
+    private static OronixDocumentsProvider.ResolvedDoc resolveFdToDoc(PortalDbusSession dbus, int fd) {
+        if (fd < 0) return null;
+        try {
+            String hostPath = Os.readlink("/proc/self/fd/" + fd);
+            if (hostPath == null || !hostPath.startsWith("/")) return null;
+            StructStat st = Os.lstat(hostPath);
+            if (!OsConstants.S_ISREG(st.st_mode)) return null;
+            Instance inst = InstanceStore.find(dbus.ctx, dbus.instanceId);
+            if (inst == null || inst.rootfsPath == null || inst.rootfsPath.isEmpty()) return null;
+            File rootfs = inst.rootfsDir();
+            String rawRoot = rootfs.getAbsolutePath();
+            String canonRoot = rootfs.getCanonicalPath();
+            String guestPath = DocumentsLogic.hostPathToGuestPath(hostPath, rawRoot, canonRoot);
+            if (guestPath == null) {
+                String hostCanon = new File(hostPath).getCanonicalPath();
+                guestPath = DocumentsLogic.hostPathToGuestPath(hostCanon, rawRoot, canonRoot);
+            }
+            if (guestPath == null) return null;
+            return OronixDocumentsProvider.resolveGuestFileToDocUri(dbus.ctx, inst, guestPath);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 

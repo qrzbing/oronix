@@ -1,10 +1,12 @@
 package today.honkai.oronix.portal;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -26,6 +28,47 @@ public final class DbusCodecTest {
     }
 
     private interface ThrowingRunnable { void run() throws IOException; }
+
+    private static final class MockFdInputStream extends ByteArrayInputStream implements DbusCodec.FdSource {
+        private final ArrayDeque<Integer> fds = new ArrayDeque<>();
+
+        MockFdInputStream(byte[] buf, int... initialFds) {
+            super(buf);
+            for (int fd : initialFds) fds.addLast(fd);
+        }
+
+        @Override
+        public int[] takeFds(int count) throws IOException {
+            if (fds.size() < count) throw new IOException("Not enough mock FDs");
+            int[] out = new int[count];
+            for (int i = 0; i < count; i++) out[i] = fds.removeFirst();
+            return out;
+        }
+    }
+
+    private static byte[] buildMessageWithUnixFds(int serial, String iface, String member,
+                                                  String bodySig, byte[] body, int unixFds) {
+        int bodyLen = body != null ? body.length : 0;
+        DbusCodec.Writer w = new DbusCodec.Writer(128 + bodyLen);
+        w.writeByte('l');
+        w.writeByte(DbusCodec.TYPE_METHOD_CALL);
+        w.writeByte(0);
+        w.writeByte(1);
+        w.writeUint32(bodyLen);
+        w.writeUint32(serial);
+        int[] arr = w.beginArray(8);
+        w.writeHeaderField(DbusCodec.HDR_PATH, "o", DbusCodec.PORTAL_PATH);
+        w.writeHeaderField(DbusCodec.HDR_INTERFACE, "s", iface);
+        w.writeHeaderField(DbusCodec.HDR_MEMBER, "s", member);
+        if (bodySig != null && !bodySig.isEmpty()) {
+            w.writeHeaderField(DbusCodec.HDR_SIGNATURE, "g", bodySig);
+        }
+        w.writeHeaderFieldUint32(DbusCodec.HDR_UNIX_FDS, unixFds);
+        w.endArray(arr);
+        w.align(8);
+        if (bodyLen > 0) w.writeRaw(body);
+        return w.toByteArray();
+    }
 
     public static void main(String[] args) throws Exception {
         /* 1. Empty array alignment: length=0 followed by padding to 8-byte struct/dict boundary */
@@ -221,15 +264,16 @@ public final class DbusCodecTest {
             && xmlWithFc.contains("<node name=\"request\"/>"),
             "desktop XML with FileChooser contains all expected interfaces and request node");
         check(!xmlNoFc.contains(DbusCodec.IFACE_FILE_CHOOSER)
-            && !xmlNoFc.contains("OpenFile")
             && !xmlNoFc.contains("SaveFile")
+            && !xmlNoFc.contains("<method name=\"OpenFile\"><arg type=\"s\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/>")
             && xmlNoFc.contains(DbusCodec.IFACE_OPEN_URI)
+            && xmlNoFc.contains("<method name=\"OpenFile\"><arg type=\"s\" direction=\"in\"/><arg type=\"h\" direction=\"in\"/>")
             && xmlNoFc.contains(DbusCodec.IFACE_SETTINGS)
             && xmlNoFc.contains(DbusCodec.IFACE_PROPS)
             && xmlNoFc.contains(DbusCodec.IFACE_PEER)
             && xmlNoFc.contains(DbusCodec.IFACE_INTROSPECT)
             && xmlNoFc.contains("<node name=\"request\"/>"),
-            "desktop XML without FileChooser omits FileChooser while preserving other interfaces");
+            "desktop XML without FileChooser omits FileChooser while preserving OpenURI.OpenFile and other interfaces");
         check(xmlNoFc.startsWith("<!DOCTYPE node ") && xmlNoFc.endsWith("</node>"),
             "desktop XML without FileChooser remains well-formed");
 
@@ -261,6 +305,74 @@ public final class DbusCodecTest {
         check(DbusCodec.portalInterfaceVersion("org.freedesktop.portal.Unknown", true) == -1, "unknown iface exposed -> -1");
         check(DbusCodec.portalInterfaceVersion("org.freedesktop.portal.Unknown", false) == -1, "unknown iface hidden -> -1");
         check(DbusCodec.portalInterfaceVersion(null, true) == -1, "null iface -> -1");
+
+        /* 8. UNIX_FDS header field (code 9) and 'h' FD index argument decoding */
+        DbusCodec.Writer openFileBody = new DbusCodec.Writer();
+        openFileBody.writeString(""); // parent_window
+        openFileBody.writeUint32(0);  // fd index 0 ('h')
+        int[] ofOpts = openFileBody.beginArray(8);
+        openFileBody.align(8); openFileBody.writeString("handle_token"); openFileBody.writeSignature("s"); openFileBody.writeString("tok_fd");
+        openFileBody.align(8); openFileBody.writeString("ask"); openFileBody.writeSignature("b"); openFileBody.writeBool(true);
+        openFileBody.endArray(ofOpts);
+        byte[] ofFrame = buildMessageWithUnixFds(
+            11, DbusCodec.IFACE_OPEN_URI, "OpenFile", "sha{sv}", openFileBody.toByteArray(), 1);
+
+        DbusCodec.Message ofMsg = DbusCodec.readMessage(new MockFdInputStream(ofFrame, 42));
+        check(ofMsg != null && ofMsg.unixFds == 1 && ofMsg.fds.length == 1 && ofMsg.fds[0] == 42,
+            "UNIX_FDS=1 attached fd 42");
+        DbusCodec.Reader ofr = ofMsg.bodyReader();
+        check("".equals(ofr.readString()), "OpenFile parent_window");
+        int fdIdx = ofr.readUnixFd();
+        check(fdIdx == 0 && ofMsg.fdAt(fdIdx) == 42, "OpenFile 'h' index -> fd 42");
+        Map<String, DbusCodec.Variant> ofMap = ofr.readVarDict();
+        check("tok_fd".equals(ofMap.get("handle_token").value) && Boolean.TRUE.equals(ofMap.get("ask").value),
+            "OpenFile options parsed after 'h'");
+        checkThrows(() -> ofMsg.fdAt(-1), "negative fd index rejected");
+        checkThrows(() -> ofMsg.fdAt(1), "out-of-bounds fd index rejected");
+
+        /* Multiple FDs + consecutive messages pull FDs in strict FIFO order */
+        DbusCodec.Writer twoFdBody = new DbusCodec.Writer();
+        twoFdBody.writeUint32(1); // second FD first
+        twoFdBody.writeUint32(0); // first FD second
+        byte[] f1 = buildMessageWithUnixFds(12, DbusCodec.IFACE_OPEN_URI, "OpenFile", "hh", twoFdBody.toByteArray(), 2);
+        byte[] f2 = buildMessageWithUnixFds(13, DbusCodec.IFACE_OPEN_URI, "OpenFile", "sha{sv}", openFileBody.toByteArray(), 1);
+        ByteArrayOutputStream combined = new ByteArrayOutputStream();
+        combined.write(f1);
+        combined.write(f2);
+        MockFdInputStream multiIn = new MockFdInputStream(combined.toByteArray(), 10, 20, 30);
+        DbusCodec.Message m1 = DbusCodec.readMessage(multiIn);
+        DbusCodec.Message m2 = DbusCodec.readMessage(multiIn);
+        check(m1 != null && Arrays.equals(m1.fds, new int[]{ 10, 20 }), "msg1 got [10, 20]");
+        DbusCodec.Reader r1 = m1.bodyReader();
+        check(m1.fdAt(r1.readUnixFd()) == 20 && m1.fdAt(r1.readUnixFd()) == 10, "msg1 'h' indices resolved");
+        check(m2 != null && Arrays.equals(m2.fds, new int[]{ 30 }), "msg2 got [30]");
+
+        /* UNIX_FDS=0 works on plain InputStream; UNIX_FDS>0 requires FdSource with enough FDs */
+        byte[] zeroFdFrame = buildMessageWithUnixFds(14, DbusCodec.IFACE_OPEN_URI, "OpenURI", "", new byte[0], 0);
+        DbusCodec.Message zm = DbusCodec.readMessage(new ByteArrayInputStream(zeroFdFrame));
+        check(zm != null && zm.unixFds == 0 && zm.fds.length == 0, "UNIX_FDS=0 on plain stream");
+        checkThrows(() -> DbusCodec.readMessage(new ByteArrayInputStream(ofFrame)),
+            "UNIX_FDS>0 without FdSource rejected");
+        checkThrows(() -> DbusCodec.readMessage(new MockFdInputStream(ofFrame)),
+            "UNIX_FDS>0 with missing FDs rejected");
+        byte[] tooManyFds = buildMessageWithUnixFds(15, DbusCodec.IFACE_OPEN_URI, "OpenFile", "", new byte[0],
+            DbusCodec.MAX_UNIX_FDS + 1);
+        checkThrows(() -> DbusCodec.readMessage(new MockFdInputStream(tooManyFds)),
+            "UNIX_FDS above MAX_UNIX_FDS rejected");
+        byte[] negFds = buildMessageWithUnixFds(16, DbusCodec.IFACE_OPEN_URI, "OpenFile", "", new byte[0], -1);
+        checkThrows(() -> DbusCodec.readMessage(new MockFdInputStream(negFds)),
+            "negative/huge uint32 UNIX_FDS rejected");
+
+        /* Wrong header field 9 signature ('s' instead of 'u') rejected */
+        DbusCodec.Writer badHdr = new DbusCodec.Writer(64);
+        badHdr.writeByte('l'); badHdr.writeByte(DbusCodec.TYPE_METHOD_CALL); badHdr.writeByte(0); badHdr.writeByte(1);
+        badHdr.writeUint32(0); badHdr.writeUint32(17);
+        int[] bhArr = badHdr.beginArray(8);
+        badHdr.writeHeaderField(DbusCodec.HDR_UNIX_FDS, "s", "1");
+        badHdr.endArray(bhArr);
+        badHdr.align(8);
+        checkThrows(() -> DbusCodec.readMessage(new MockFdInputStream(badHdr.toByteArray(), 99)),
+            "non-uint32 UNIX_FDS header rejected");
 
         System.out.println("DBUS_CODEC_TESTS_OK");
     }

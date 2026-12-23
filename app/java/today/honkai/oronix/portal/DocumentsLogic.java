@@ -569,6 +569,25 @@ public final class DocumentsLogic {
         return rel;
     }
 
+    /** Maps a resolved host file path strictly inside an instance rootfs back to its guest path. */
+    public static String hostPathToGuestPath(String hostPath, String rawRoot, String canonRoot) {
+        if (hostPath == null || hostPath.isEmpty() || hostPath.charAt(0) != '/' || hasControlChars(hostPath)) {
+            return null;
+        }
+        String guest = stripRootPrefix(hostPath, canonRoot);
+        return guest != null ? guest : stripRootPrefix(hostPath, rawRoot);
+    }
+
+    private static String stripRootPrefix(String path, String root) {
+        if (root == null || root.isEmpty() || root.charAt(0) != '/') return null;
+        String norm = trimTrailingSlashes(root);
+        if ("/".equals(norm)) return null;
+        if (path.startsWith(norm + "/") && path.length() > norm.length() + 1) {
+            return path.substring(norm.length());
+        }
+        return null;
+    }
+
     private static String trimTrailingSlashes(String p) {
         int end = p.length();
         while (end > 1 && p.charAt(end - 1) == '/') end--;

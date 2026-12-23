@@ -7,9 +7,11 @@
  */
 #define _GNU_SOURCE
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +39,8 @@ char **pty_test_build_child_envp(const char *pulse_server, int has_bus,
 void pty_test_free_child_envp(char **envp);
 int pty_test_path_matches_one(const char *path, const char *prefix, int allow_colon, int cmdline);
 int pty_test_path_matches_pair(const char *path, const char *raw_root, const char *raw_rt, int cmdline);
+ssize_t pty_test_recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
+                               int *out_fds, int max_fds, int *out_nfds);
 
 static int g_tests_passed;
 
@@ -451,6 +455,130 @@ static void test_child_env_and_builder(void) {
     environ = saved_environ;
 }
 
+static int count_open_fds(void) {
+    DIR *d = opendir("/proc/self/fd");
+    assert(d != NULL);
+    int n = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] >= '0' && ent->d_name[0] <= '9') n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static void send_unix_fds(int sock_fd, const void *data, size_t len, const int *fds, int nfds) {
+    struct iovec iov = { .iov_base = (void *)data, .iov_len = len };
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+
+    union {
+        char buf[CMSG_SPACE(16 * sizeof(int))];
+        struct cmsghdr align;
+    } ctrl;
+    if (nfds > 0) {
+        memset(&ctrl, 0, sizeof(ctrl));
+        msg.msg_control = ctrl.buf;
+        msg.msg_controllen = CMSG_SPACE((size_t)nfds * sizeof(int));
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN((size_t)nfds * sizeof(int));
+        memcpy(CMSG_DATA(cm), fds, (size_t)nfds * sizeof(int));
+    }
+    ssize_t w = sendmsg(sock_fd, &msg, 0);
+    assert(w == (ssize_t)len);
+}
+
+/* ---- Test 5: recv_unix_fds() SCM_RIGHTS + MSG_CMSG_CLOEXEC + leak guards ---- */
+static void test_recv_unix_fds(void) {
+    int sv[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0);
+
+    uint8_t buf[64];
+    int rx_fds[16];
+    int nfds = -1;
+
+    /* Invalid arguments */
+    errno = 0;
+    assert(pty_test_recv_unix_fds(-1, buf, sizeof(buf), rx_fds, 16, &nfds) == -1 && errno == EINVAL && nfds == 0);
+    errno = 0;
+    assert(pty_test_recv_unix_fds(sv[1], NULL, 8, rx_fds, 16, &nfds) == -1 && errno == EINVAL && nfds == 0);
+    errno = 0;
+    assert(pty_test_recv_unix_fds(sv[1], buf, 0, rx_fds, 16, &nfds) == -1 && errno == EINVAL && nfds == 0);
+
+    /* Plain payload without ancillary FDs */
+    send_unix_fds(sv[0], "hello", 5, NULL, 0);
+    ssize_t n = pty_test_recv_unix_fds(sv[1], buf, sizeof(buf), rx_fds, 16, &nfds);
+    assert(n == 5 && memcmp(buf, "hello", 5) == 0 && nfds == 0);
+
+    /* Single FD with MSG_CMSG_CLOEXEC verification */
+    int p1[2];
+    assert(pipe2(p1, O_CLOEXEC) == 0);
+    assert(write(p1[1], "PDF!", 4) == 4);
+    send_unix_fds(sv[0], "OPEN", 4, &p1[0], 1);
+    n = pty_test_recv_unix_fds(sv[1], buf, sizeof(buf), rx_fds, 16, &nfds);
+    assert(n == 4 && memcmp(buf, "OPEN", 4) == 0 && nfds == 1);
+    assert(rx_fds[0] >= 0 && rx_fds[0] != p1[0]);
+    int fl = fcntl(rx_fds[0], F_GETFD);
+    assert(fl >= 0 && (fl & FD_CLOEXEC) != 0);
+    char peek[8];
+    assert(read(rx_fds[0], peek, 4) == 4 && memcmp(peek, "PDF!", 4) == 0);
+    close(rx_fds[0]);
+    close(p1[0]);
+    close(p1[1]);
+
+    /* Multi-FD transfer preserves order and sets FD_CLOEXEC on all */
+    int pa[2], pb[2], pc[2];
+    assert(pipe2(pa, O_CLOEXEC) == 0 && pipe2(pb, O_CLOEXEC) == 0 && pipe2(pc, O_CLOEXEC) == 0);
+    assert(write(pa[1], "A", 1) == 1 && write(pb[1], "B", 1) == 1 && write(pc[1], "C", 1) == 1);
+    int send3[3] = { pa[0], pb[0], pc[0] };
+    send_unix_fds(sv[0], "3FD", 3, send3, 3);
+    n = pty_test_recv_unix_fds(sv[1], buf, sizeof(buf), rx_fds, 16, &nfds);
+    assert(n == 3 && memcmp(buf, "3FD", 3) == 0 && nfds == 3);
+    const char expected[3] = { 'A', 'B', 'C' };
+    for (int i = 0; i < 3; i++) {
+        int f = fcntl(rx_fds[i], F_GETFD);
+        assert(f >= 0 && (f & FD_CLOEXEC) != 0);
+        char c = 0;
+        assert(read(rx_fds[i], &c, 1) == 1 && c == expected[i]);
+        close(rx_fds[i]);
+    }
+    close(pa[0]); close(pa[1]);
+    close(pb[0]); close(pb[1]);
+    close(pc[0]); close(pc[1]);
+
+    /* Overflow (max_fds < received): returns -1/EMSGSIZE and leaks zero FDs */
+    int fd_before = count_open_fds();
+    assert(pipe2(pa, O_CLOEXEC) == 0 && pipe2(pb, O_CLOEXEC) == 0);
+    int send2[2] = { pa[0], pb[0] };
+    send_unix_fds(sv[0], "OV", 2, send2, 2);
+    errno = 0;
+    n = pty_test_recv_unix_fds(sv[1], buf, sizeof(buf), rx_fds, 1, &nfds);
+    assert(n == -1 && errno == EMSGSIZE && nfds == 0);
+    close(pa[0]); close(pa[1]);
+    close(pb[0]); close(pb[1]);
+    assert(count_open_fds() == fd_before);
+
+    /* Discard mode (out_fds == NULL): closes stray FD and leaks zero FDs */
+    assert(pipe2(pa, O_CLOEXEC) == 0);
+    send_unix_fds(sv[0], "NOFD", 4, &pa[0], 1);
+    n = pty_test_recv_unix_fds(sv[1], buf, sizeof(buf), NULL, 0, &nfds);
+    assert(n == 4 && memcmp(buf, "NOFD", 4) == 0 && nfds == 0);
+    close(pa[0]); close(pa[1]);
+    assert(count_open_fds() == fd_before);
+
+    /* Clean EOF */
+    assert(shutdown(sv[0], SHUT_WR) == 0);
+    n = pty_test_recv_unix_fds(sv[1], buf, sizeof(buf), rx_fds, 16, &nfds);
+    assert(n == 0 && nfds == 0);
+
+    close(sv[0]);
+    close(sv[1]);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/oronix_ptybridge_test_XXXXXX";
     char *tmp = mkdtemp(tmpl);
@@ -472,6 +600,10 @@ int main(void) {
     test_child_env_and_builder();
     g_tests_passed++;
     printf("  PASS: test_child_env_and_builder\n");
+
+    test_recv_unix_fds();
+    g_tests_passed++;
+    printf("  PASS: test_recv_unix_fds\n");
 
     /* Best-effort cleanup of temp dirs */
     char cmd[PATH_MAX + 32];

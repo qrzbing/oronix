@@ -9,9 +9,9 @@ import android.content.Intent;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.system.Os;
 import android.util.Log;
-import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -328,13 +329,105 @@ final class PortalDbusSession {
         }
     }
 
+    private static final class FdSocketInputStream extends InputStream implements DbusCodec.FdSource {
+        private static final int MAX_QUEUED_FDS = 64;
+        private final int sockFd;
+        private final ArrayDeque<Integer> fdQueue = new ArrayDeque<>();
+        private final int[] rxFds = new int[DbusCodec.MAX_UNIX_FDS];
+        private final int[] rxNfds = new int[1];
+        private final byte[] oneByte = new byte[1];
+        private boolean acceptFds;
+        private boolean closed;
+
+        FdSocketInputStream(int sockFd) {
+            this.sockFd = sockFd;
+        }
+
+        void setAcceptFds(boolean acceptFds) {
+            this.acceptFds = acceptFds;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int n = read(oneByte, 0, 1);
+            return n < 0 ? -1 : (oneByte[0] & 0xff);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (b == null) throw new NullPointerException();
+            if (off < 0 || len < 0 || len > b.length - off) throw new IndexOutOfBoundsException();
+            if (len == 0) return 0;
+            if (closed) throw new IOException("D-Bus socket stream closed");
+            rxNfds[0] = 0;
+            int n = PtyBridge.recvUnixMsg(sockFd, b, off, len, acceptFds ? rxFds : null, rxNfds);
+            int nfds = acceptFds ? rxNfds[0] : 0;
+            if (n < 0) {
+                for (int i = 0; i < nfds; i++) PtyBridge.closeFd(rxFds[i]);
+                throw new IOException("D-Bus socket recvmsg failed");
+            }
+            if (n == 0) {
+                for (int i = 0; i < nfds; i++) PtyBridge.closeFd(rxFds[i]);
+                return -1;
+            }
+            if (nfds > 0) {
+                if (fdQueue.size() + nfds > MAX_QUEUED_FDS) {
+                    for (int i = 0; i < nfds; i++) PtyBridge.closeFd(rxFds[i]);
+                    closeQueuedFds();
+                    throw new IOException("D-Bus queued UNIX_FD limit exceeded");
+                }
+                for (int i = 0; i < nfds; i++) fdQueue.addLast(rxFds[i]);
+            }
+            return n;
+        }
+
+        @Override
+        public int[] takeFds(int count) throws IOException {
+            if (count <= 0) return new int[0];
+            if (!acceptFds || fdQueue.size() < count) {
+                closeQueuedFds();
+                throw new IOException("Missing D-Bus UNIX_FDS: expected " + count + ", got " + fdQueue.size());
+            }
+            int[] out = new int[count];
+            for (int i = 0; i < count; i++) out[i] = fdQueue.removeFirst();
+            return out;
+        }
+
+        private void closeQueuedFds() {
+            Integer fd;
+            while ((fd = fdQueue.pollFirst()) != null) {
+                PtyBridge.closeFd(fd);
+            }
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            closeQueuedFds();
+        }
+    }
+
+    static void closeMessageFds(DbusCodec.Message m) {
+        if (m == null || m.fds == null || m.fds.length == 0) return;
+        for (int i = 0; i < m.fds.length; i++) {
+            int fd = m.fds[i];
+            if (fd >= 0) {
+                m.fds[i] = -1;
+                PtyBridge.closeFd(fd);
+            }
+        }
+    }
+
     private void runPortalLoop() {
         LocalSocket ls = new LocalSocket();
+        ParcelFileDescriptor sockPfd = null;
+        FdSocketInputStream is = null;
         try {
             ls.connect(new LocalSocketAddress(busFile.getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
             sock = ls;
+            sockPfd = ParcelFileDescriptor.dup(ls.getFileDescriptor());
             OutputStream os = new BufferedOutputStream(ls.getOutputStream(), 4096);
-            InputStream is = new BufferedInputStream(ls.getInputStream(), 8192);
+            is = new FdSocketInputStream(sockPfd.getFd());
             synchronized (writeLock) { out = os; }
 
             String uidStr = fakeRoot ? "0" : Integer.toString(Os.getuid());
@@ -345,6 +438,18 @@ final class PortalDbusSession {
             }
             String resp = new String(DbusCodec.readLineCrlf(is, 1024), StandardCharsets.US_ASCII);
             if (!resp.startsWith("OK ")) throw new IOException("D-Bus SASL rejected: " + resp);
+
+            synchronized (writeLock) {
+                os.write("NEGOTIATE_UNIX_FD\r\n".getBytes(StandardCharsets.US_ASCII));
+                os.flush();
+            }
+            String fdResp = new String(DbusCodec.readLineCrlf(is, 1024), StandardCharsets.US_ASCII);
+            if ("AGREE_UNIX_FD".equals(fdResp)) {
+                is.setAcceptFds(true);
+            } else if (!fdResp.startsWith("ERROR")) {
+                throw new IOException("D-Bus NEGOTIATE_UNIX_FD rejected: " + fdResp);
+            }
+
             synchronized (writeLock) {
                 os.write("BEGIN\r\n".getBytes(StandardCharsets.US_ASCII));
                 os.flush();
@@ -352,7 +457,7 @@ final class PortalDbusSession {
 
             int helloSerial = sendCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
                 "org.freedesktop.DBus", "Hello", null, null);
-            waitReply(is, helloSerial);
+            closeMessageFds(waitReply(is, helloSerial));
 
             DbusCodec.Writer rn = new DbusCodec.Writer();
             rn.writeString(BUS_NAME);
@@ -360,7 +465,12 @@ final class PortalDbusSession {
             int rnSerial = sendCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
                 "org.freedesktop.DBus", "RequestName", "su", rn.toByteArray());
             DbusCodec.Message rnReply = waitReply(is, rnSerial);
-            int ownCode = rnReply.bodyReader().readUint32();
+            int ownCode;
+            try {
+                ownCode = rnReply.bodyReader().readUint32();
+            } finally {
+                closeMessageFds(rnReply);
+            }
             if (ownCode != 1 && ownCode != 4) {
                 throw new IOException("RequestName failed: " + ownCode);
             }
@@ -376,9 +486,13 @@ final class PortalDbusSession {
             while (!closed.get()) {
                 DbusCodec.Message m = DbusCodec.readMessage(is);
                 if (m == null) break;
-                if (m.type == DbusCodec.TYPE_METHOD_CALL) {
-                    Listener l = listener;
-                    if (l != null) l.onMethodCall(m);
+                try {
+                    if (m.type == DbusCodec.TYPE_METHOD_CALL) {
+                        Listener l = listener;
+                        if (l != null) l.onMethodCall(m);
+                    }
+                } finally {
+                    closeMessageFds(m);
                 }
             }
         } catch (Throwable t) {
@@ -388,6 +502,10 @@ final class PortalDbusSession {
                     "Portal start/connect failed: " + t.getMessage());
             }
         } finally {
+            if (is != null) is.close();
+            if (sockPfd != null) {
+                try { sockPfd.close(); } catch (Throwable ignored) {}
+            }
             ready = false;
             readyLatch.countDown();
             Listener l = listener;
@@ -443,9 +561,13 @@ final class PortalDbusSession {
             DbusCodec.Message m = DbusCodec.readMessage(is);
             if (m == null) throw new IOException("D-Bus closed while awaiting reply");
             if (m.replySerial == serial) {
-                if (m.type == DbusCodec.TYPE_ERROR) throw new IOException("D-Bus error: " + m.errorName);
+                if (m.type == DbusCodec.TYPE_ERROR) {
+                    closeMessageFds(m);
+                    throw new IOException("D-Bus error: " + m.errorName);
+                }
                 return m;
             }
+            closeMessageFds(m);
         }
         throw new IOException("Portal closed");
     }

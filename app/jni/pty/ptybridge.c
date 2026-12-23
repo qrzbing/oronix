@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -34,6 +35,69 @@
 extern char **environ;
 
 #define MAX_BINDS 128
+#define RECV_MAX_FDS 16
+
+static ssize_t recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
+                             int *out_fds, int max_fds, int *out_nfds) {
+    if (out_nfds) *out_nfds = 0;
+    if (sock_fd < 0 || !buf || len == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (max_fds < 0) max_fds = 0;
+    if (max_fds > RECV_MAX_FDS) max_fds = RECV_MAX_FDS;
+
+    struct iovec iov = { .iov_base = buf, .iov_len = len };
+    union {
+        char buf[CMSG_SPACE(RECV_MAX_FDS * sizeof(int))];
+        struct cmsghdr align;
+    } ctrl;
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = ctrl.buf;
+    msg.msg_controllen = sizeof(ctrl.buf);
+
+    ssize_t n;
+    do {
+        n = recvmsg(sock_fd, &msg, MSG_CMSG_CLOEXEC);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) return -1;
+
+    int nfds = 0;
+    int overflow = 0;
+    for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm != NULL; cm = CMSG_NXTHDR(&msg, cm)) {
+        if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+            size_t hdr_len = (size_t)CMSG_LEN(0);
+            size_t cmsg_len = (size_t)cm->cmsg_len;
+            size_t data_len = cmsg_len > hdr_len ? (cmsg_len - hdr_len) : 0;
+            int cnt = (int)(data_len / sizeof(int));
+            const unsigned char *p = CMSG_DATA(cm);
+            for (int i = 0; i < cnt; i++) {
+                int fd = -1;
+                memcpy(&fd, p + (size_t)i * sizeof(int), sizeof(int));
+                if (fd < 0) continue;
+                if (n == 0 || !out_fds) {
+                    close(fd);
+                } else if (nfds < max_fds) {
+                    out_fds[nfds++] = fd;
+                } else {
+                    close(fd);
+                    overflow = 1;
+                }
+            }
+        }
+    }
+    if (overflow || (msg.msg_flags & MSG_CTRUNC)) {
+        for (int i = 0; i < nfds; i++) close(out_fds[i]);
+        if (out_nfds) *out_nfds = 0;
+        errno = EMSGSIZE;
+        return -1;
+    }
+    if (out_nfds) *out_nfds = nfds;
+    return n;
+}
 
 #ifndef PTYBRIDGE_HOST_TEST
 static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[MAX_BINDS]) {
@@ -588,6 +652,47 @@ Java_today_honkai_oronix_PtyBridge_closeFd(JNIEnv *env, jclass cls, jint fd) {
     if (fd >= 0) close(fd);
 }
 
+JNIEXPORT jint JNICALL
+Java_today_honkai_oronix_PtyBridge_recvUnixMsg(JNIEnv *env, jclass cls, jint sockFd,
+                                               jbyteArray jbuf, jint off, jint len,
+                                               jintArray jOutFds, jintArray jOutNfds) {
+    (void)cls;
+    if (!jbuf || off < 0 || len <= 0) return -1;
+    jsize blen = (*env)->GetArrayLength(env, jbuf);
+    if (off > blen || len > blen - off) return -1;
+
+    int max_fds = 0;
+    int have_nfds = (jOutNfds != NULL && (*env)->GetArrayLength(env, jOutNfds) >= 1);
+    if (jOutFds && have_nfds) {
+        max_fds = (int)(*env)->GetArrayLength(env, jOutFds);
+        if (max_fds > RECV_MAX_FDS) max_fds = RECV_MAX_FDS;
+    }
+
+    uint8_t tmp[4096];
+    size_t want = (size_t)len < sizeof(tmp) ? (size_t)len : sizeof(tmp);
+    int fds[RECV_MAX_FDS];
+    int nfds = 0;
+    ssize_t n = recv_unix_fds((int)sockFd, tmp, want, max_fds > 0 ? fds : NULL, max_fds, &nfds);
+    if (n < 0) return -1;
+    if (n > 0) {
+        (*env)->SetByteArrayRegion(env, jbuf, off, (jsize)n, (const jbyte *)tmp);
+    }
+    if (have_nfds) {
+        jint jn = (jint)nfds;
+        (*env)->SetIntArrayRegion(env, jOutNfds, 0, 1, &jn);
+    }
+    if (nfds > 0 && jOutFds) {
+        jint jfds[RECV_MAX_FDS];
+        for (int i = 0; i < nfds; i++) jfds[i] = (jint)fds[i];
+        (*env)->SetIntArrayRegion(env, jOutFds, 0, (jsize)nfds, jfds);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        for (int i = 0; i < nfds; i++) close(fds[i]);
+        return -1;
+    }
+    return (jint)n;
+}
+
 JNIEXPORT void JNICALL
 Java_today_honkai_oronix_PtyBridge_killGroup(JNIEnv *env, jclass cls, jint pid, jboolean reap) {
     (void)env; (void)cls;
@@ -951,5 +1056,10 @@ int pty_test_path_matches_pair(const char *path, const char *raw_root, const cha
     add_prefixes(raw_root, 0, pf, &npf, 4);
     add_prefixes(raw_rt, 1, pf, &npf, 4);
     return path_matches_any(path, pf, npf, cmdline);
+}
+
+ssize_t pty_test_recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
+                               int *out_fds, int max_fds, int *out_nfds) {
+    return recv_unix_fds(sock_fd, buf, len, out_fds, max_fds, out_nfds);
 }
 #endif /* !PTYBRIDGE_HOST_TEST */

@@ -283,6 +283,7 @@
   "portal.open_file": "Open File",
   "portal.open_link": "Open Link",
   "portal.open_with": "Open with",
+  "portal.readonly_copy_hint": "Opened as a temporary read-only copy; use Save As to keep edits",
   "portal.save_file": "Save File",
   "portal.select_dir": "Select Folder",
   "portal.select_file": "Select File",
