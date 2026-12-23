@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+CC="${CC:-gcc}"
+ARCH="$(uname -m)"
+SUITE="${SUITE:-all}"
+BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build/lkernel-test}"
+BENCH_MODE=0
+BENCH_ARGS=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --bench) BENCH_MODE=1; shift ;;
+        --json|--markdown) BENCH_ARGS+=("$1"); shift ;;
+        --suite=*) SUITE="${1#--suite=}"; shift ;;
+        --suite) SUITE="$2"; shift 2 ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: lkernel/test/run.sh [--suite <name>] [--bench [--json|--markdown]]
+Suites: fs, proc, sig, sysv, execmod, android, vinput, all (default)
+Env:    CC, LKERNEL_BIN, LKERNEL_SRC, BUILD_DIR, SUITE
+EOF
+            exit 0
+            ;;
+        *) echo "ERROR: unknown option '$1'" >&2; exit 2 ;;
+    esac
+done
+
+# Auto-probe LKERNEL_BIN, LKERNEL_SRC, and vinput protocol header dir
+resolve_lkernel_bin() {
+    if [ -n "${LKERNEL_BIN:-}" ]; then
+        [ -f "$LKERNEL_BIN" ] && [ -x "$LKERNEL_BIN" ] && { echo "$LKERNEL_BIN"; return 0; }
+        echo "ERROR: LKERNEL_BIN='$LKERNEL_BIN' is not an executable file" >&2; exit 1
+    fi
+    local cand
+    for cand in \
+        "$REPO_ROOT/build/lkernel" \
+        "$REPO_ROOT/lkernel/lkernel" \
+        "$REPO_ROOT/lkernel/build/lkernel" \
+        "$REPO_ROOT/lkernel"; do
+        if [ -f "$cand" ] && [ -x "$cand" ]; then
+            echo "$cand"; return 0
+        fi
+    done
+    echo "ERROR: cannot locate lkernel binary (build with 'make lkernel' or set LKERNEL_BIN)" >&2
+    exit 1
+}
+
+resolve_lkernel_src() {
+    if [ -n "${LKERNEL_SRC:-}" ]; then
+        [ -f "$LKERNEL_SRC" ] && { echo "$LKERNEL_SRC"; return 0; }
+        echo "ERROR: LKERNEL_SRC='$LKERNEL_SRC' not found" >&2; exit 1
+    fi
+    local cand
+    for cand in "$REPO_ROOT/lkernel.c" "$REPO_ROOT/lkernel/lkernel.c"; do
+        [ -f "$cand" ] && { echo "$cand"; return 0; }
+    done
+    echo "ERROR: cannot locate lkernel.c (set LKERNEL_SRC)" >&2
+    exit 1
+}
+
+resolve_gp_proto_inc() {
+    local cand
+    for cand in \
+        "$REPO_ROOT/lkernel/include" \
+        "$REPO_ROOT/app/jni/gamepad" \
+        "$REPO_ROOT/app/jni"; do
+        [ -f "$cand/gp_proto.h" ] && { echo "$cand"; return 0; }
+    done
+    echo ""
+}
+
+LKERNEL_BIN="$(resolve_lkernel_bin)"
+LKERNEL_SRC="$(resolve_lkernel_src)"
+GP_PROTO_INC="$(resolve_gp_proto_inc)"
+
+LD_HOST="$(readelf -l /bin/sh | sed -n 's/.*\[Requesting program interpreter: \(.*\)\].*/\1/p' | head -n 1)"
+LD_NAME="$(basename "$LD_HOST")"
+LIBC_HOST="$(ldd /bin/sh | awk '/libc\.so\.6/ {print $3; exit}')"
+[ -n "$LD_HOST" ] && [ -r "$LD_HOST" ] || { echo "ERROR: cannot detect dynamic linker from /bin/sh" >&2; exit 1; }
+[ -n "$LIBC_HOST" ] && [ -r "$LIBC_HOST" ] || { echo "ERROR: cannot detect libc.so.6 from /bin/sh" >&2; exit 1; }
+GUEST_LD="/lib64/$LD_NAME"
+
+mkdir -p "$BUILD_DIR"
+STAMP_FILE="$BUILD_DIR/.build-stamp"
+BUILD_SIG="${CC}|${ARCH}|${GUEST_LD}|${GP_PROTO_INC:-none}"
+if [ ! -f "$STAMP_FILE" ] || [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" != "$BUILD_SIG" ]; then
+    printf '%s\n' "$BUILD_SIG" > "$STAMP_FILE"
+fi
+
+CFLAGS_COMMON=(-O2 -Wall -Wextra -Werror)
+GUEST_LDFLAGS=(-Wl,--dynamic-linker="$GUEST_LD" -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib)
+
+needs_build() {
+    local out="$1"; shift
+    [ ! -x "$out" ] && return 0
+    [ "$STAMP_FILE" -nt "$out" ] && return 0
+    local dep
+    for dep in "$@"; do
+        [ -e "$dep" ] && [ "$dep" -nt "$out" ] && return 0
+    done
+    return 1
+}
+
+build_guest() {
+    local name="$1" src="$2"; shift 2
+    local out="$BUILD_DIR/$name"
+    if needs_build "$out" "$src" "$SCRIPT_DIR/harness.h" "${GP_PROTO_INC:+$GP_PROTO_INC/gp_proto.h}"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -I"$SCRIPT_DIR" "$@" "${GUEST_LDFLAGS[@]}" "$src" -o "$out"
+    fi
+}
+
+build_host() {
+    local name="$1" src="$2"; shift 2
+    local out="$BUILD_DIR/$name"
+    if needs_build "$out" "$src" "${GP_PROTO_INC:+$GP_PROTO_INC/gp_proto.h}"; then
+        "$CC" "${CFLAGS_COMMON[@]}" "$@" "$src" -o "$out"
+    fi
+}
+
+ROOT="$(mktemp -d /tmp/lkernel-test.XXXXXX)"
+BIND_HOST="$(mktemp -d /tmp/lkernel-bind.XXXXXX)"
+BIND_SUB="$(mktemp -d /tmp/lkernel-bindsub.XXXXXX)"
+VINPUT_DIR="$(mktemp -d /tmp/lkernel-vinput.XXXXXX)"
+VINPUT_SRV_PID=""
+BIND_LINK="${BIND_HOST}-link"
+ln -s "$BIND_HOST" "$BIND_LINK"
+echo "hello-from-host" > "$BIND_HOST/hi.txt"
+echo "hello-from-sub" > "$BIND_SUB/sub.txt"
+
+cleanup() {
+    [ -n "$VINPUT_SRV_PID" ] && kill "$VINPUT_SRV_PID" 2>/dev/null || true
+    chmod -R u+w "$ROOT/nix" "$ROOT/tmp" 2>/dev/null || true
+    rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK" "$VINPUT_DIR"
+}
+trap cleanup EXIT
+
+setup_rootfs() {
+    mkdir -p "$ROOT/usr/bin" "$ROOT/usr/lib" "$ROOT/etc" "$ROOT/tmp" "$ROOT/dev/shm" "$ROOT/home/alice" "$ROOT/mnt/shared/sub"
+    ln -s /usr/bin "$ROOT/bin"
+    ln -s /usr/lib "$ROOT/lib"
+    ln -s /usr/lib "$ROOT/lib64"
+    cp -L "$LD_HOST" "$ROOT/usr/lib/$LD_NAME"
+    cp -L "$LIBC_HOST" "$ROOT/usr/lib/libc.so.6"
+    cat > "$ROOT/etc/os-release" <<'EOF'
+NAME="Synthetic Oronix Test RootFS"
+ID=oronix-test
+EOF
+    mkdir -p "$ROOT/nix/store/ro-pkg/share/icons" "$ROOT/nix/store/ro-pkg/share/empty" "$ROOT/nix/store/rw-pkg"
+    echo "ok" > "$ROOT/nix/store/ro-pkg/share/icons/ok.txt"
+    ln -s /etc "$ROOT/nix/store/ro-pkg/share/link_to_etc"
+    chmod 0555 "$ROOT/nix/store/ro-pkg/share/empty" "$ROOT/nix/store/ro-pkg/share/icons" \
+               "$ROOT/nix/store/ro-pkg/share" "$ROOT/nix/store/ro-pkg"
+}
+
+assert_eq() {
+    local want="$1" got="$2" label="$3"
+    [ "$got" = "$want" ] || { echo "FAIL ($label): want '$want', got '$got'" >&2; exit 1; }
+}
+
+setup_rootfs
+
+if [ "$BENCH_MODE" -eq 1 ]; then
+    build_guest bench "$SCRIPT_DIR/bench.c"
+    cp "$BUILD_DIR/bench" "$ROOT/usr/bin/bench"
+    EM_RES="$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 "$LKERNEL_BIN" "$ROOT" /bin/bench --execmod-probe)"
+    exec "$LKERNEL_BIN" "$ROOT" /bin/bench --execmod-result="$EM_RES" "${BENCH_ARGS[@]}"
+fi
+
+MANY_BINDS=()
+for i in $(seq 1 126); do
+    MANY_BINDS+=(-b "/nonexistent-bind-$i:/mnt/extra-$i")
+done
+
+suite_fs() {
+    build_guest test_fs_path "$SCRIPT_DIR/test_fs_path.c"
+    cp "$BUILD_DIR/test_fs_path" "$ROOT/usr/bin/test_fs_path"
+
+    assert_eq "FS_PATH_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_fs_path)" "fs/path core checks"
+    assert_eq "BIND_OK" "$("$LKERNEL_BIN" -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/test_fs_path --bind)" "bind mounts"
+    assert_eq "guest-ok" "$(cat "$BIND_HOST/from_guest.txt")" "bind write visible on host"
+    assert_eq "BIND_OK" "$("$LKERNEL_BIN" "${MANY_BINDS[@]}" -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" "$ROOT" /bin/test_fs_path --bind)" "128 bind mounts"
+    local rc129=0
+    "$LKERNEL_BIN" "${MANY_BINDS[@]}" -b "/nonexistent-bind-127:/mnt/extra-127" \
+        -b "$BIND_LINK:/mnt/shared" -b "$BIND_SUB:/mnt/shared/sub" \
+        "$ROOT" /bin/test_fs_path --bind >/dev/null 2>&1 || rc129=$?
+    [ "$rc129" -ne 0 ] || { echo "FAIL: 129th bind mount must fail" >&2; exit 1; }
+}
+
+suite_proc() {
+    build_guest test_proc_cred "$SCRIPT_DIR/test_proc_cred.c"
+    cp "$BUILD_DIR/test_proc_cred" "$ROOT/usr/bin/test_proc_cred"
+    ln -sf /usr/bin/test_proc_cred "$ROOT/usr/bin/echo"
+
+    assert_eq "PROC_CRED_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_proc_cred)" "proc/cred core checks"
+    assert_eq "UID=$(id -u)" "$("$LKERNEL_BIN" --no-fake-root "$ROOT" /bin/test_proc_cred --uid --check)" "--no-fake-root UID"
+    assert_eq "HOME=/home/alice USER=alice LOGNAME=alice CWD=/home/alice UID=$(id -u)" \
+        "$(USER=host LOGNAME=host HOME=/host "$LKERNEL_BIN" --no-fake-root --user alice "$ROOT" /bin/test_proc_cred --user-env)" \
+        "--no-fake-root --user alice"
+    local bad rc
+    for bad in ../bad root 1bad "a:b" Alice; do
+        rc=0
+        "$LKERNEL_BIN" --no-fake-root --user "$bad" "$ROOT" /bin/test_proc_cred --user-env >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 2 ] || { echo "FAIL: expected exit 2 for --user '$bad', got $rc" >&2; exit 1; }
+    done
+
+    local host_auxv
+    host_auxv="$("$LD_HOST" --library-path "$ROOT/usr/lib" "$ROOT/usr/bin/test_proc_cred" --auxv)"
+    [ -n "$host_auxv" ] || { echo "FAIL: cannot read host auxv via $LD_HOST" >&2; exit 1; }
+    assert_eq "$host_auxv" "$("$LKERNEL_BIN" "$ROOT" /bin/test_proc_cred --auxv)" "auxv forwarding"
+
+    assert_eq "PROC_IDENTITY_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_proc_cred --proc-identity arg1 arg2)" "proc identity"
+    assert_eq "PROC_IDENTITY_OK" "$("$LKERNEL_BIN" "${MANY_BINDS[@]}" "$ROOT" /bin/test_proc_cred --proc-identity arg1 arg2)" "proc identity multi-page host argv"
+    printf '#!/bin/test_proc_cred --init-sc\n' > "$ROOT/tmp/init_script.sh"
+    chmod 0755 "$ROOT/tmp/init_script.sh"
+    assert_eq "INIT_SCRIPT_OK" "$("$LKERNEL_BIN" "$ROOT" /tmp/init_script.sh hello)" "initial shebang script"
+
+    # ORONIX_NO_SANDBOX auto --no-sandbox injection
+    mkdir -p "$ROOT/opt/fake-chr"
+    cp "$BUILD_DIR/test_proc_cred" "$ROOT/opt/fake-chr/chromium"
+    cp "$BUILD_DIR/test_proc_cred" "$ROOT/opt/fake-chr/chrome-sandbox"
+    cp "$BUILD_DIR/test_proc_cred" "$ROOT/opt/fake-chr/chrome_crashpad_handler"
+    ln -sf /nix/store/fake-dangling-icudtl "$ROOT/opt/fake-chr/icudtl.dat"
+    touch "$ROOT/opt/fake-chr/resources.pak" "$ROOT/opt/fake-chr/chrome_100_percent.pak"
+    rm -f "$ROOT/opt/fake-chr/libcef.so"
+    assert_eq "--print-args|https://a" "$(env -u ORONIX_NO_SANDBOX "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chromium --print-args https://a)" "no-sandbox disabled without env"
+    assert_eq "--no-sandbox|--print-args|https://a" "$(ORONIX_NO_SANDBOX=1 "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chromium --print-args https://a)" "no-sandbox injected on chromium"
+    assert_eq "--print-args|--no-sandbox" "$(ORONIX_NO_SANDBOX=1 "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chromium --print-args --no-sandbox)" "no-sandbox no duplicate"
+    assert_eq "--type=renderer|--print-args" "$(ORONIX_NO_SANDBOX=1 "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chromium --type=renderer --print-args)" "no-sandbox skip --type="
+    assert_eq "--print-args" "$(ORONIX_NO_SANDBOX=1 ELECTRON_RUN_AS_NODE=1 "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chromium --print-args)" "no-sandbox skip ELECTRON_RUN_AS_NODE"
+    assert_eq "--no-sandbox|--print-args" "$(ORONIX_NO_SANDBOX=1 ELECTRON_RUN_AS_NODE=0 "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chromium --print-args)" "no-sandbox inject RUN_AS_NODE=0"
+    assert_eq "--print-args" "$(ORONIX_NO_SANDBOX=1 "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chrome-sandbox --print-args)" "no-sandbox skip chrome-sandbox"
+    assert_eq "--print-args" "$(ORONIX_NO_SANDBOX=1 "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chrome_crashpad_handler --print-args)" "no-sandbox skip crashpad"
+    assert_eq "--print-args" "$(ORONIX_NO_SANDBOX=1 "$LKERNEL_BIN" "$ROOT" /bin/test_proc_cred --print-args)" "no-sandbox skip non-chromium"
+    touch "$ROOT/opt/fake-chr/libcef.so"
+    assert_eq "--print-args" "$(ORONIX_NO_SANDBOX=1 "$LKERNEL_BIN" "$ROOT" /opt/fake-chr/chromium --print-args)" "no-sandbox skip libcef.so"
+
+    # User-space binfmt (pure C ELF32/ELF64 emitter, zero python3)
+    "$LKERNEL_BIN" "$ROOT" /bin/test_proc_cred --emit-foreign /tmp/fake_i386 /tmp/fake_x86_64
+    assert_eq "/tmp/fake_i386 foo bar" "$(ORONIX_BINFMT_I386=/bin/echo "$LKERNEL_BIN" "$ROOT" /tmp/fake_i386 foo bar)" "binfmt EM_386"
+    assert_eq "/tmp/fake_i386 baz" "$(env -u ORONIX_BINFMT_I386 ORONIX_BINFMT_X86_64=/bin/echo "$LKERNEL_BIN" "$ROOT" /tmp/fake_i386 baz)" "binfmt EM_386 fallback"
+    assert_eq "/tmp/fake_i386 stale" "$(ORONIX_BINFMT_I386=/nonexistent/box64 ORONIX_BINFMT_X86_64=/bin/echo "$LKERNEL_BIN" "$ROOT" /tmp/fake_i386 stale)" "binfmt EM_386 stale override"
+    rc=0; ORONIX_BINFMT_I386=bin/echo env -u ORONIX_BINFMT_X86_64 "$LKERNEL_BIN" "$ROOT" /tmp/fake_i386 rel >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || { echo "FAIL: relative ORONIX_BINFMT_I386 must fail" >&2; exit 1; }
+    rc=0; ORONIX_BINFMT_DISABLE=1 ORONIX_BINFMT_I386=/bin/echo "$LKERNEL_BIN" "$ROOT" /tmp/fake_i386 foo >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || { echo "FAIL: ORONIX_BINFMT_DISABLE=1 must reject EM_386" >&2; exit 1; }
+    rc=0; ORONIX_BINFMT_I386=/tmp/fake_i386 "$LKERNEL_BIN" "$ROOT" /tmp/fake_i386 foo >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || { echo "FAIL: self-referencing binfmt must fail without loop" >&2; exit 1; }
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+        assert_eq "/tmp/fake_x86_64 x64arg" "$(ORONIX_BINFMT_X86_64=/bin/echo "$LKERNEL_BIN" "$ROOT" /tmp/fake_x86_64 x64arg)" "binfmt EM_X86_64 on aarch64"
+        rc=0; ORONIX_BINFMT_DISABLE=1 ORONIX_BINFMT_X86_64=/bin/echo "$LKERNEL_BIN" "$ROOT" /tmp/fake_x86_64 x64arg >/dev/null 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || { echo "FAIL: ORONIX_BINFMT_DISABLE=1 must reject EM_X86_64 on aarch64" >&2; exit 1; }
+        rc=0; ORONIX_BINFMT_X86_64=/tmp/fake_x86_64 "$LKERNEL_BIN" "$ROOT" /tmp/fake_x86_64 x64arg >/dev/null 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || { echo "FAIL: self-referencing EM_X86_64 binfmt must fail without loop" >&2; exit 1; }
+    fi
+}
+
+suite_sig() {
+    build_guest test_sig_seccomp "$SCRIPT_DIR/test_sig_seccomp.c"
+    cp "$BUILD_DIR/test_sig_seccomp" "$ROOT/usr/bin/test_sig_seccomp"
+
+    assert_eq "SIG_SECCOMP_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_sig_seccomp)" "sig/seccomp core checks"
+    assert_eq "VINPUT_BPF_BYPASS_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_sig_seccomp --vinput-bpf-bypass)" "vinput BPF bypass (runtime disabled)"
+
+    local novinput_bin="$BUILD_DIR/lkernel_novinput"
+    local src_dir; src_dir="$(dirname "$LKERNEL_SRC")"
+    local arch_flags=()
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+        arch_flags=(-mno-outline-atomics -mbranch-protection=none)
+    fi
+    if needs_build "$novinput_bin" "$LKERNEL_SRC" "$src_dir"/lkernel_*.c; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DLKERNEL_ENABLE_VINPUT=0 -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker -o "$novinput_bin" "$LKERNEL_SRC"
+    fi
+    if readelf -r "$novinput_bin" | grep -qE 'R_(X86_64|AARCH64)_'; then
+        echo "FAIL: relocations in LKERNEL_ENABLE_VINPUT=0 build" >&2; exit 1
+    fi
+    if readelf -l "$novinput_bin" | grep -q 'INTERP'; then
+        echo "FAIL: PT_INTERP in LKERNEL_ENABLE_VINPUT=0 build" >&2; exit 1
+    fi
+    assert_eq "VINPUT_BPF_BYPASS_OK" "$("$novinput_bin" "$ROOT" /bin/test_sig_seccomp --vinput-bpf-bypass)" "LKERNEL_ENABLE_VINPUT=0 build bypass"
+}
+
+suite_sysv() {
+    build_guest test_sysv "$SCRIPT_DIR/test_sysv.c"
+    cp "$BUILD_DIR/test_sysv" "$ROOT/usr/bin/test_sysv"
+
+    assert_eq "SYSV_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_sysv)" "SysV shm/sem + 1024-slot reclaim"
+    rm -rf "$ROOT/dev/shm/.sysv"
+    mkdir -p "$ROOT/dev/shm/.sysv"
+    dd if=/dev/zero of="$ROOT/dev/shm/.sysv/state" bs=4096 count=1 status=none
+    assert_eq "SYSV_V1_UPGRADE_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_sysv --sysv-v1-upgrade)" "SysV .sysv/state v1->v2 upgrade"
+}
+
+suite_execmod() {
+    build_guest test_execmod_elf "$SCRIPT_DIR/test_execmod_elf.c"
+    cp "$BUILD_DIR/test_execmod_elf" "$ROOT/usr/bin/test_execmod_elf"
+
+    assert_eq "EXECMOD_ELF_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_execmod_elf)" "normal mprotect + ET_EXEC VA + bad PT_INTERP"
+    assert_eq "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 "$LKERNEL_BIN" "$ROOT" /bin/test_execmod_elf --execmod-fallback)" "forced execmod fallback"
+}
+
+suite_android() {
+    build_guest test_android_sim "$SCRIPT_DIR/test_android_sim.c"
+    build_host wrap_android_eacces "$SCRIPT_DIR/wrap_android_eacces.c"
+    cp "$BUILD_DIR/test_android_sim" "$ROOT/usr/bin/test_android_sim"
+
+    assert_eq "ANDROID_BASELINE_OK" "$("$LKERNEL_BIN" "$ROOT" /bin/test_android_sim)" "baseline netlink"
+
+    touch "$ROOT/tmp/deny_file" && chmod 000 "$ROOT/tmp/deny_file"
+    mkdir -p "$ROOT/tmp/deny_dir" && chmod 000 "$ROOT/tmp/deny_dir"
+    local pout
+    pout="$("$BUILD_DIR/wrap_android_eacces" --proc-mount "$ROOT/tmp/deny_file" "$ROOT/tmp/deny_dir" \
+        "$LKERNEL_BIN" "$ROOT" /bin/test_android_sim --proc-fallback)"
+    chmod 700 "$ROOT/tmp/deny_dir" "$ROOT/tmp/deny_file"
+    [ "$pout" = "PROC_FALLBACK_OK" ] || [ "$pout" = "SKIP" ] || { echo "FAIL (proc fallback): got '$pout'" >&2; exit 1; }
+
+    assert_eq "LINKAT_FALLBACK_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-linkat "$LKERNEL_BIN" "$ROOT" /bin/test_android_sim --linkat-fallback)" \
+        "SELinux linkat EACCES -> copy fallback"
+    assert_eq "TCGETS2_FALLBACK_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-tcgets2 "$LKERNEL_BIN" "$ROOT" /bin/test_android_sim --tcgets2-fallback)" \
+        "SELinux TCGETS2 EACCES -> TCGETS fallback"
+    assert_eq "NETLINK_FALLBACK_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-netlink-all "$LKERNEL_BIN" "$ROOT" /bin/test_android_sim --netlink-fallback)" \
+        "SELinux NETLINK_ROUTE bind+RTM_GETLINK EACCES fallback"
+    assert_eq "NETLINK_GETLINK32_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-netlink-getlink32 "$LKERNEL_BIN" "$ROOT" /bin/test_android_sim --netlink-getlink32)" \
+        "SELinux NETLINK_ROUTE 32B RTM_GETLINK + host RTM_GETADDR fallback"
+}
+
+run_vinput_mode() {
+    local mode="$1"; shift
+    rm -rf "$VINPUT_DIR"
+    mkdir -p "$VINPUT_DIR/dev" "$VINPUT_DIR/sys-dev-char"
+    ln -s "../../devices/virtual/input/input0/event0" "$VINPUT_DIR/sys-dev-char/13:64"
+    "$BUILD_DIR/vinput_mock_srv" "$VINPUT_DIR" &
+    VINPUT_SRV_PID=$!
+    for _ in $(seq 1 100); do
+        [ -f "$VINPUT_DIR/ready" ] && break
+        sleep 0.01
+    done
+    [ -f "$VINPUT_DIR/ready" ] || { echo "FAIL: vinput mock server not ready ($mode)" >&2; exit 1; }
+    local vout uout
+    vout="$("$LKERNEL_BIN" "$@" -b "$VINPUT_DIR/dev:/dev/input" -b "$VINPUT_DIR/sys-dev-char:/sys/dev/char" "$ROOT" /bin/vinput_guest_test)"
+    uout="$("$BUILD_DIR/uevent_eacces_wrap" "$LKERNEL_BIN" "$@" -b "$VINPUT_DIR/dev:/dev/input" "$ROOT" /bin/vinput_guest_test --uevent-only)"
+    kill "$VINPUT_SRV_PID" 2>/dev/null || true
+    wait "$VINPUT_SRV_PID" 2>/dev/null || true
+    VINPUT_SRV_PID=""
+    assert_eq "VINPUT_ALL_OK" "$vout" "vinput 10-point ($mode)"
+    assert_eq "UEVENT_FALLBACK_OK" "$uout" "uevent fallback ($mode)"
+}
+
+suite_vinput() {
+    [ -n "$GP_PROTO_INC" ] || { echo "ERROR: cannot find gp_proto.h for vinput tests" >&2; exit 1; }
+    build_host vinput_mock_srv "$SCRIPT_DIR/test_vinput/vinput_mock_srv.c" -I"$GP_PROTO_INC"
+    build_host uevent_eacces_wrap "$SCRIPT_DIR/test_vinput/uevent_eacces_wrap.c"
+    build_guest vinput_guest_test "$SCRIPT_DIR/test_vinput/vinput_guest_test.c" -I"$GP_PROTO_INC"
+    cp "$BUILD_DIR/vinput_guest_test" "$ROOT/usr/bin/vinput_guest_test"
+
+    run_vinput_mode "fake-root"
+    run_vinput_mode "no-fake-root" --no-fake-root
+    assert_eq "UEVENT_DENIED_OK" "$("$BUILD_DIR/uevent_eacces_wrap" "$LKERNEL_BIN" "$ROOT" /bin/vinput_guest_test --uevent-denied-no-vinput)" "uevent denied without vinput"
+    assert_eq "UEVENT_DENIED_OK" "$("$BUILD_DIR/uevent_eacces_wrap" "$LKERNEL_BIN" -b "$BIND_HOST:/dev/input" "$ROOT" /bin/vinput_guest_test --uevent-denied-no-vinput)" "non-/dev bind without ctl keeps vinput disabled"
+}
+
+run_suite() {
+    local name="$1" t0 t1 dt
+    if [ "$name" = "vinput" ] && { [ "${LKERNEL_ENABLE_VINPUT:-1}" = "0" ] || ! LC_ALL=C grep -aq 'oxue:' "$LKERNEL_BIN"; }; then
+        printf '[SKIP] %-8s (LKERNEL_ENABLE_VINPUT=0)\n' "$name"
+        SKIPPED+=("$name")
+        return 0
+    fi
+    t0="$(date +%s%3N 2>/dev/null || echo 0)"
+    "suite_${name}"
+    t1="$(date +%s%3N 2>/dev/null || echo 0)"
+    dt="$((t1 - t0))"
+    printf '[PASS] %-8s (%dms)\n' "$name" "$dt"
+    PASSED+=("$name")
+}
+
+ALL_SUITES=(fs proc sig sysv execmod android vinput)
+PASSED=()
+SKIPPED=()
+
+echo "=== lkernel test suite (arch=$ARCH, cc=$CC, bin=$LKERNEL_BIN) ==="
+if [ "$SUITE" = "all" ]; then
+    for s in "${ALL_SUITES[@]}"; do
+        run_suite "$s"
+    done
+else
+    case "$SUITE" in
+        fs|proc|sig|sysv|execmod|android|vinput) run_suite "$SUITE" ;;
+        *) echo "ERROR: unknown SUITE='$SUITE' (valid: all, ${ALL_SUITES[*]})" >&2; exit 2 ;;
+    esac
+fi
+
+echo "=== SUMMARY: passed=${#PASSED[@]} (${PASSED[*]:-none}), skipped=${#SKIPPED[@]} (${SKIPPED[*]:-none}) ==="

@@ -77,7 +77,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
 | [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`pabridge_latency`）与纯 Java 单元测试（`I18n`、`AudioOutputLogic`、`ClipboardLogic`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`DocumentsLogic`、`ExternalDisplayLogic`、`GraphicsTabletLogic`、`HudLogic`、`MirrorLogic`、`ModifierRailLogic`、`TrackpadLogic`、`TurnipLogic`、`NixStoreLogic`、`ReliabilityLogic`、`TemplateLogic`、`WaylandInputLogic`） |
-| [test.sh](test.sh) | `x86_64` glibc 宿主机 `lkernel` 回归测试脚本 |
+| [lkernel/test/](lkernel/test/) | 模块化双架构（`x86_64` / `aarch64`）`lkernel` C 回归测试与微基准套件（`lkernel/test/run.sh`） |
 | [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 
 ---
@@ -168,7 +168,7 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
 
 ### 环境要求
 
-- **仅构建/测试宿主 `lkernel`**：`gcc`（支持 `-static-pie`）、`readelf`（binutils）、`make`；`make test` 当前要求 `x86_64` glibc 宿主机（存在 `javac`/`java` 11+ 时同时运行 Java 单测）。
+- **仅构建/测试宿主 `lkernel`**：`gcc`（支持 `-static-pie`）、`readelf`（binutils）、`make`；`make test` 支持 `x86_64` 与 `aarch64` glibc 宿主机（存在 `javac`/`java` 11+ 时同时运行 Java 单测）。
 - **构建 Android APK**：
   - JDK 21（或 JDK 11+，编译目标 `--release 11`）
   - Android SDK：`build-tools`（`aapt2`、`d8`、`zipalign`、`apksigner`）、`platforms/android-*/android.jar`
@@ -226,7 +226,7 @@ make clean
 
 - **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。
 - **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
-- **`lkernel` 运行时**：`-b` 绑定挂载上限为 128 条；未实现 `execveat(AT_EMPTY_PATH)`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
+- **`lkernel` 运行时**：`-b` 绑定挂载上限为 128 条；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
   - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消；已支持从 Android 分屏/多窗口拖入原生 Wayland 与 X11 应用）、`primary_selection` 以及触控模拟滚轮惯性。
   - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，采用 15 ms 键位表同步 + 16 ms 逐字节流以兼容 WPS Office 等多进程 XEmbed 应用）。
@@ -234,7 +234,7 @@ make clean
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；显式音频输出路由依赖 Android `AudioPolicyManager`（`AAudioStreamBuilder_setDeviceId`），少数设备/ROM 的 OEM 音频策略可能覆盖指定路由（界面会通过实时真实路由检测如实提示）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
 - **Nix 与打包**：`*-fhs` / `*-fhsenv` 包无法使用 `bubblewrap`/`CLONE_NEWUSER`（商店会提示并在索引存在时提供普通版改选）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
-- **测试覆盖**：`test.sh` 当前仅覆盖 `x86_64` glibc 宿主机。
+- **测试覆盖**：`lkernel/test/run.sh` 支持 `x86_64` 与 `aarch64` glibc 宿主机（支持 `SUITE=<name>` 单套件运行与 `--bench` 微基准）。
 
 ---
 

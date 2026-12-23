@@ -38,7 +38,7 @@ PABRIDGE_HDRS = app/jni/pabridge_priv.h
 GPBRIDGE_SRCS = app/jni/gpbridge.c
 GPBRIDGE_HDRS = app/jni/gp_proto.h
 
-.PHONY: all i18n test android-bins apk clean
+.PHONY: all i18n lkernel test android-bins apk clean
 
 all: lkernel
 
@@ -46,14 +46,17 @@ i18n: tools/I18nCompiler.java $(wildcard app/i18n/*.json)
 	@mkdir -p build/gen build/i18n-assets
 	"$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets
 
-lkernel: $(LKERNEL_SRCS)
+build/lkernel: $(LKERNEL_SRCS)
+	@mkdir -p build
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ lkernel.c
 	@if readelf -r $@ | grep -qE 'R_(X86_64|AARCH64)_'; then echo "ERROR: relocations in $@"; exit 1; fi
 	@if readelf -l $@ | grep -q 'INTERP'; then echo "ERROR: PT_INTERP in $@"; exit 1; fi
 	@ls -lh $@
 
+lkernel: build/lkernel
+
 test: lkernel
-	CC="$(CC)" ./test.sh
+	CC="$(CC)" LKERNEL_BIN=./build/lkernel ./lkernel/test/run.sh
 	@mkdir -p build
 	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
 		app/test/wl_pointer_constraints_test.c \
@@ -267,4 +270,4 @@ apk: android-bins
 	@ls -lh build/oronix.apk
 
 clean:
-	rm -rf lkernel build
+	rm -rf build
