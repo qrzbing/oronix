@@ -1,13 +1,13 @@
-/* Included by lkernel.c (single TU for -static-pie zero-relocation BPF layout). */
+/* Included by lkernel/lkernel.c (Unity Build).
+ * Userspace SysV shm* / sem* IPC emulation (Android Zygote seccomp blocks shm/sem).
+ * Gated by LKERNEL_ENABLE_SYSV; returns -ENOSYS stubs when disabled.
+ */
 
-/* --- Userspace SysV IPC emulation (Android Zygote seccomp blocks shm/sem) --- */
+#if LKERNEL_ENABLE_SYSV
+
 /* shortcut: fixed-size IPC tables (1024 shm, 128 sem, 64 nsems, 64 undo/set, 32 att/shm, 1024 local maps); raise constants if ENOSPC is hit. */
 /* shortcut: fork() does not bump shm_nattch (clone(SIGCHLD) stays untrapped); trap fork if cross-fork IPC_STAT precision is needed. */
 /* shortcut: GETNCNT/GETZCNT are not decremented if a blocked waiter is SIGKILLed; store waiter PIDs if exact post-SIGKILL counts matter. */
-
-#ifndef SEEK_SET
-#define SEEK_SET 0
-#endif
 
 #define IPC_MAGIC          0x4C4B4950U
 #define IPC_VERSION        2U
@@ -80,27 +80,21 @@ static struct ipc_state *g_ipc_state;
 static volatile uint64_t g_ipc_owner; /* (pid << 32) | tid while holding ipc fcntl lock */
 static struct { uintptr_t addr; size_t len; int32_t id; } g_shm_maps[IPC_MAX_LOCAL_MAPS];
 
-static size_t fmt_u64(char *out, uint64_t v) {
-    char rev[24];
-    size_t ri = 0;
-    if (v == 0) rev[ri++] = '0';
-    while (v > 0) { rev[ri++] = (char)('0' + (v % 10)); v /= 10; }
-    for (size_t i = 0; i < ri; i++) out[i] = rev[ri - 1 - i];
-    out[ri] = '\0';
-    return ri;
+static inline int sysv_holds_lock(uint64_t self_id) {
+    return __atomic_load_n(&g_ipc_owner, __ATOMIC_ACQUIRE) == self_id;
 }
 
 static uint32_t ipc_cur_uid(void) { return g_fake_root ? g_euid : g_real_uid; }
 static uint32_t ipc_cur_gid(void) { return g_fake_root ? g_egid : g_real_gid; }
 
 static int64_t ipc_now_sec(void) {
-    struct k_timespec ts = {0, 0};
+    struct k_timespec ts = { 0, 0 };
     (void)sc2(__NR_clock_gettime, CLOCK_REALTIME, (long)&ts);
     return (int64_t)ts.tv_sec;
 }
 
 static uint64_t ipc_now_mono_ns(void) {
-    struct k_timespec ts = {0, 0};
+    struct k_timespec ts = { 0, 0 };
     (void)sc2(__NR_clock_gettime, CLOCK_MONOTONIC, (long)&ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
@@ -1074,3 +1068,32 @@ static void __attribute__((noinline)) sysv_on_exec(void) {
     memset(g_shm_maps, 0, sizeof(g_shm_maps));
 }
 
+#else /* !LKERNEL_ENABLE_SYSV */
+
+static inline int sysv_holds_lock(uint64_t self_id) { (void)self_id; return 0; }
+static inline void init_ipc_dir(void) {}
+static inline void sysv_on_exec(void) {}
+static inline long handle_shmget(int32_t key, size_t size, int flg, char *pbuf) {
+    (void)key; (void)size; (void)flg; (void)pbuf; return -ENOSYS;
+}
+static inline long handle_shmat(int32_t id, uintptr_t req, int flg, char *pbuf) {
+    (void)id; (void)req; (void)flg; (void)pbuf; return -ENOSYS;
+}
+static inline long handle_shmdt(uintptr_t addr, char *pbuf) {
+    (void)addr; (void)pbuf; return -ENOSYS;
+}
+static inline long handle_shmctl(int32_t id, int cmd, void *buf, char *pbuf) {
+    (void)id; (void)cmd; (void)buf; (void)pbuf; return -ENOSYS;
+}
+static inline long handle_semget(int32_t key, int nsems, int flg, char *pbuf) {
+    (void)key; (void)nsems; (void)flg; (void)pbuf; return -ENOSYS;
+}
+static inline long handle_semctl(int32_t id, int semnum, int cmd, unsigned long arg, char *pbuf) {
+    (void)id; (void)semnum; (void)cmd; (void)arg; (void)pbuf; return -ENOSYS;
+}
+static inline long handle_semtimedop(int32_t id, const struct sembuf *uops, size_t nsops,
+                                     const struct k_timespec *uto, char *pbuf, int *slot_idx) {
+    (void)id; (void)uops; (void)nsops; (void)uto; (void)pbuf; (void)slot_idx; return -ENOSYS;
+}
+
+#endif /* LKERNEL_ENABLE_SYSV */

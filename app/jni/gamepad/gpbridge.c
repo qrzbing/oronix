@@ -9,7 +9,7 @@
  *   - per-instance per-slot e<N> SOCK_SEQPACKET listen sockets (<vinputDir>/e<N>)
  *   - all connected client data & control SOCK_SEQPACKET sockets (non-blocking)
  *
- * Implements the frozen wire contract in app/jni/gp_proto.h, full Linux sysfs /
+ * Implements the frozen wire contract in lkernel/include/lk_vinput_proto.h, full Linux sysfs /
  * udev / inotify node lifecycle, EVIOC* RPC handling, strict write(EV_FF) -> ctl
  * linearizability per client cookie, multi-instance focus isolation, Neutralize,
  * POLLHUP auto-ungrab & rumble stop, and anti-stuck-rumble watchdog.
@@ -17,7 +17,7 @@
  * Compile with -DGPBRIDGE_HOST_TEST for native Linux x86_64 host unit tests.
  */
 #define _GNU_SOURCE
-#include "gp_proto.h"
+#include "lk_vinput_proto.h"
 
 #include <ctype.h>
 #include <errno.h>

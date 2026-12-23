@@ -1,0 +1,376 @@
+#ifndef ORONIX_LK_UAPI_H
+#define ORONIX_LK_UAPI_H
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <stdint.h>
+#include <stddef.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/ucontext.h>
+
+#if defined(__x86_64__)
+#include <asm/unistd_64.h>
+#include <asm/prctl.h>
+#define TARGET_ELF_MACHINE EM_X86_64
+#define TARGET_AUDIT_ARCH  AUDIT_ARCH_X86_64
+_Static_assert(offsetof(struct stat, st_uid) == 28 && offsetof(struct stat, st_gid) == 32,
+               "x86_64 kernel struct stat layout mismatch");
+#elif defined(__aarch64__)
+#include <asm/unistd.h>
+#define TARGET_ELF_MACHINE EM_AARCH64
+#define TARGET_AUDIT_ARCH  AUDIT_ARCH_AARCH64
+_Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_gid) == 28,
+               "aarch64 kernel struct stat layout mismatch");
+#else
+#error "Unsupported architecture: only x86_64 and aarch64 are supported"
+#endif
+
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/futex.h>
+#include <linux/ipc.h>
+#include <linux/seccomp.h>
+#include <linux/sem.h>
+#include <linux/shm.h>
+#include <linux/stat.h>
+#include <linux/utsname.h>
+#include <asm/ipcbuf.h>
+#include <asm/sembuf.h>
+#include <asm/shmbuf.h>
+
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#endif
+#ifndef SA_RESTORER
+#define SA_RESTORER 0x04000000
+#endif
+#ifndef AT_EMPTY_PATH
+#define AT_EMPTY_PATH 0x1000
+#endif
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100
+#endif
+#ifndef AT_REMOVEDIR
+#define AT_REMOVEDIR 0x200
+#endif
+#ifndef CLOCK_REALTIME
+#define CLOCK_REALTIME 0
+#endif
+#ifndef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 1
+#endif
+#ifndef CLOCK_BOOTTIME
+#define CLOCK_BOOTTIME 7
+#endif
+#ifndef IPC_64
+#define IPC_64 0x100
+#endif
+#ifndef SHM_STAT_ANY
+#define SHM_STAT_ANY 15
+#endif
+#ifndef SEM_STAT_ANY
+#define SEM_STAT_ANY 20
+#endif
+#ifndef SHM_EXEC
+#define SHM_EXEC 0100000
+#endif
+#ifndef SHM_DEST
+#define SHM_DEST 01000
+#endif
+#ifndef SHM_LOCK
+#define SHM_LOCK 11
+#endif
+#ifndef SHM_UNLOCK
+#define SHM_UNLOCK 12
+#endif
+#ifndef SEMVMX
+#define SEMVMX 32767
+#endif
+#ifndef SEMAEM
+#define SEMAEM 32767
+#endif
+#ifndef SYS_SECCOMP
+#define SYS_SECCOMP 1
+#endif
+
+#ifndef __NR_rseq
+#if defined(__aarch64__)
+#define __NR_rseq 293
+#else
+#define __NR_rseq 334
+#endif
+#endif
+#ifndef __NR_clone3
+#define __NR_clone3 435
+#endif
+#ifndef __NR_openat2
+#define __NR_openat2 437
+#endif
+#ifndef __NR_faccessat2
+#define __NR_faccessat2 439
+#endif
+#ifndef __NR_fchmodat2
+#define __NR_fchmodat2 452
+#endif
+#ifndef __NR_io_uring_setup
+#define __NR_io_uring_setup 425
+#endif
+#ifndef __NR_io_uring_enter
+#define __NR_io_uring_enter 426
+#endif
+#ifndef __NR_io_uring_register
+#define __NR_io_uring_register 427
+#endif
+#ifndef __NR_memfd_create
+#if defined(__aarch64__)
+#define __NR_memfd_create 279
+#else
+#define __NR_memfd_create 319
+#endif
+#endif
+
+#ifndef K_MFD_CLOEXEC
+#define K_MFD_CLOEXEC 1U
+#endif
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
+#ifndef R_OK
+#define R_OK 4
+#endif
+#ifndef X_OK
+#define X_OK 1
+#endif
+#ifndef SYS_seccomp
+#define SYS_seccomp __NR_seccomp
+#endif
+#ifndef SECCOMP_RET_ACTION_FULL
+#define SECCOMP_RET_ACTION_FULL 0xffff0000U
+#endif
+#ifndef SECCOMP_RET_KILL_PROCESS
+#define SECCOMP_RET_KILL_PROCESS 0x80000000U
+#endif
+#ifndef SECCOMP_RET_KILL_THREAD
+#define SECCOMP_RET_KILL_THREAD 0x00000000U
+#endif
+#ifndef SECCOMP_RET_USER_NOTIF
+#define SECCOMP_RET_USER_NOTIF 0x7fc00000U
+#endif
+#ifndef SECCOMP_RET_LOG
+#define SECCOMP_RET_LOG 0x7ffc0000U
+#endif
+#ifndef SECCOMP_FILTER_FLAG_TSYNC
+#define SECCOMP_FILTER_FLAG_TSYNC (1UL << 0)
+#endif
+#ifndef BPF_MAXINSNS
+#define BPF_MAXINSNS 4096
+#endif
+#ifndef BPF_MOD
+#define BPF_MOD 0x90
+#endif
+#ifndef BPF_XOR
+#define BPF_XOR 0xa0
+#endif
+#ifndef SA_RESETHAND
+#define SA_RESETHAND 0x80000000UL
+#endif
+#ifndef PR_SET_NAME
+#define PR_SET_NAME 15
+#endif
+#ifndef PR_SET_SECCOMP
+#define PR_SET_SECCOMP 22
+#endif
+#ifndef PR_SET_SYSCALL_USER_DISPATCH
+#define PR_SET_SYSCALL_USER_DISPATCH 59
+#endif
+#ifndef SECCOMP_MODE_FILTER
+#define SECCOMP_MODE_FILTER 2
+#endif
+#ifndef SOCK_SEQPACKET
+#define SOCK_SEQPACKET 5
+#endif
+#ifndef SOCK_NONBLOCK
+#define SOCK_NONBLOCK 04000
+#endif
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 02000000
+#endif
+#ifndef MREMAP_MAYMOVE
+#define MREMAP_MAYMOVE 1
+#endif
+#ifndef MREMAP_FIXED
+#define MREMAP_FIXED 2
+#endif
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0x4000
+#endif
+#ifndef SO_RCVTIMEO
+#define SO_RCVTIMEO 20
+#endif
+#ifndef SO_SNDTIMEO
+#define SO_SNDTIMEO 21
+#endif
+
+#define K_TCGETS                 0x5401U
+#define K_TCSETS                 0x5402U
+#define K_TCSETSW                0x5403U
+#define K_TCSETSF                0x5404U
+#define K_TCGETS2                0x802c542aU
+#define K_TCSETS2                0x402c542bU
+#define K_TCSETSW2               0x402c542cU
+#define K_TCSETSF2               0x402c542dU
+#define K_SOL_SOCKET             1
+#define K_SO_PEERCRED            17
+#define K_SCM_CREDENTIALS        2
+#define K_AF_NETLINK             16
+#define K_NETLINK_KOBJECT_UEVENT 15
+#define K_RTM_NEWLINK            16
+#define K_RTM_GETLINK            18
+#define K_RTM_NEWADDR            20
+#define K_RTM_GETADDR            22
+#define K_NLMSG_ERROR            2
+#define K_NLMSG_DONE             3
+#define K_NLM_F_REQUEST          1U
+#define K_NLM_F_MULTI            2U
+#define K_ARPHRD_LOOPBACK        772
+#define K_IFLA_IFNAME            3
+#define K_MSG_PEEK               2
+#define K_MSG_TRUNC              0x20U
+#define K_SIOCGIFNAME            0x8910U
+#define K_SIOCGIFFLAGS           0x8913U
+
+struct k_iovec {
+    void  *iov_base;
+    size_t iov_len;
+};
+
+struct k_sockaddr_nl {
+    uint16_t nl_family;
+    uint16_t nl_pad;
+    uint32_t nl_pid;
+    uint32_t nl_groups;
+};
+
+struct k_nlmsghdr {
+    uint32_t nlmsg_len;
+    uint16_t nlmsg_type;
+    uint16_t nlmsg_flags;
+    uint32_t nlmsg_seq;
+    uint32_t nlmsg_pid;
+};
+
+struct k_ifinfomsg {
+    uint8_t  ifi_family;
+    uint8_t  ifi_pad;
+    uint16_t ifi_type;
+    int32_t  ifi_index;
+    uint32_t ifi_flags;
+    uint32_t ifi_change;
+};
+
+struct k_rtattr {
+    uint16_t rta_len;
+    uint16_t rta_type;
+};
+
+struct k_ucred {
+    int32_t  pid;
+    uint32_t uid;
+    uint32_t gid;
+};
+
+struct k_msghdr {
+    void    *msg_name;
+    uint32_t msg_namelen;
+    uint32_t _pad0;
+    void    *msg_iov;
+    uint64_t msg_iovlen;
+    void    *msg_control;
+    uint64_t msg_controllen;
+    uint32_t msg_flags;
+    uint32_t _pad1;
+};
+
+struct k_cmsghdr {
+    uint64_t cmsg_len;
+    int32_t  cmsg_level;
+    int32_t  cmsg_type;
+};
+
+struct k_termios {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    uint8_t  c_line;
+    uint8_t  c_cc[19];
+};
+
+struct k_termios2 {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    uint8_t  c_line;
+    uint8_t  c_cc[19];
+    uint32_t c_ispeed, c_ospeed;
+};
+
+struct k_timespec {
+    long tv_sec;
+    long tv_nsec;
+};
+
+struct k_timeval {
+    long tv_sec;
+    long tv_usec;
+};
+
+struct k_utimbuf {
+    long actime;
+    long modtime;
+};
+
+struct k_sigaction {
+    void (*sa_handler_fn)(int);
+    unsigned long sa_flags;
+    void (*sa_restorer)(void);
+    uint64_t sa_mask;
+};
+
+struct linux_dirent64 {
+    uint64_t d_ino;
+    int64_t  d_off;
+    uint16_t d_reclen;
+    uint8_t  d_type;
+    char     d_name[];
+};
+
+_Static_assert(offsetof(siginfo_t, si_errno) == 4 && offsetof(siginfo_t, si_code) == 8,
+               "siginfo_t layout mismatch");
+_Static_assert(offsetof(ucontext_t, uc_stack) == 16 && sizeof(stack_t) == 24,
+               "ucontext_t.uc_stack layout mismatch");
+_Static_assert(sizeof(struct k_sockaddr_nl) == 12 && sizeof(struct k_nlmsghdr) == 16 &&
+               sizeof(struct k_ifinfomsg) == 16 && sizeof(struct k_rtattr) == 4 &&
+               sizeof(struct k_iovec) == 16, "netlink/iovec ABI layout mismatch");
+_Static_assert(sizeof(struct k_msghdr) == 56 && sizeof(struct k_cmsghdr) == 16,
+               "kernel msghdr/cmsghdr layout mismatch");
+_Static_assert(sizeof(struct k_termios) == 36 && sizeof(struct k_termios2) == 44,
+               "termios/termios2 size mismatch");
+_Static_assert(sizeof(struct ipc64_perm) == 48 && sizeof(struct shmid64_ds) == 112 &&
+               sizeof(struct sembuf) == 6 && sizeof(struct flock) == 32,
+               "SysV IPC/flock ABI layout mismatch");
+#if defined(__aarch64__)
+_Static_assert(sizeof(struct semid64_ds) == 88 && offsetof(struct semid64_ds, sem_nsems) == 64,
+               "aarch64 semid64_ds layout mismatch");
+#elif defined(__x86_64__)
+_Static_assert(sizeof(struct semid64_ds) == 104 && offsetof(struct semid64_ds, sem_nsems) == 80,
+               "x86_64 semid64_ds layout mismatch");
+#endif
+
+#endif /* ORONIX_LK_UAPI_H */

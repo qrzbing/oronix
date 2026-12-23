@@ -17,7 +17,7 @@
 #include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <sys/wait.h>
-#include "gp_proto.h"
+#include "lk_vinput_proto.h"
 
 static int g_alt_fd = -1;
 static volatile sig_atomic_t g_alt_ok = 0;

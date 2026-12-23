@@ -1,11 +1,11 @@
-#ifndef ORONIX_GP_PROTO_H
-#define ORONIX_GP_PROTO_H
+#ifndef ORONIX_LK_VINPUT_PROTO_H
+#define ORONIX_LK_VINPUT_PROTO_H
 
 /*
  * Frozen wire contract shared between:
- *   - lkernel_vinput.c (freestanding -nostdlib guest syscall interceptor)
+ *   - lkernel/src/lk_vinput.c (freestanding -nostdlib guest syscall interceptor)
  *   - app/jni/gamepad/gpbridge.c (host Android/NDK virtual gamepad daemon)
- *   - host C unit tests (app/test/gpbridge_test.c, lkernel host tests)
+ *   - host C unit tests (app/test/gpbridge_test.c, lkernel/test/test_vinput/)
  *
  * Keep this header freestanding-safe: depend only on <stdint.h> / <stddef.h>.
  * Zero static pointers or relocatable globals (lkernel requires zero relocs).
@@ -319,4 +319,4 @@ static inline enum gp_ioctl_mode gp_classify_ioctl(uint32_t cmd, uint32_t *in_le
     return GP_IOCTL_NONE;
 }
 
-#endif /* ORONIX_GP_PROTO_H */
+#endif /* ORONIX_LK_VINPUT_PROTO_H */

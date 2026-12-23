@@ -66,10 +66,7 @@ LinuxService（foregroundServiceType="specialUse"）
 
 | 路径 | 说明 |
 | :--- | :--- |
-| [lkernel.c](lkernel.c) | 核心运行时：路径虚拟化、原始 syscall、选择性 `seccomp-bpf` 与入口（单翻译单元引入其余 `lkernel_*.c`） |
-| [lkernel_elf.c](lkernel_elf.c) | 进程内 ELF64 与 `#!` shebang 加载器 |
-| [lkernel_dispatch.c](lkernel_dispatch.c) | `SIGSYS` syscall 分发器与 `AF_NETLINK` `RTM_GETLINK` 回退 |
-| [lkernel_sysv.c](lkernel_sysv.c) | 用户态 SysV `shm*` / `sem*` IPC 模拟 |
+| [lkernel/](lkernel/) | 零 Android/JDK 依赖的独立 freestanding `static-pie` 运行时（[README](lkernel/README.md)）：单翻译单元入口 `lkernel.c`、头文件 `include/lk_*.h`（含 `lk_vinput_proto.h`）、模块化子系统 `src/lk_*.c`、共享 `lkernel.mk` 与独立 `Makefile` |
 | [app/jni/](app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[wayland/](app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[gpu/](app/jni/gpu/)（Turnip/ASurfaceControl 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片与 `hwstub.c`）、[audio/](app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[pty/](app/jni/pty/)（`ptybridge.c`）与 [gamepad/](app/jni/gamepad/)（`gp_proto.h`、`gpbridge.c`） |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层（纯 Java 11，无 AndroidX/Compose）：实例管理、Nix 商店与源管理、镜像与 Turnip 管理、模块化 Wayland/X11/Portal/音频/终端服务 |
 | [app/i18n/](app/i18n/) | 人类可读的 JSON 翻译文件（`en.json`、`zh-CN.json` 及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
@@ -148,18 +145,19 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
   sh -c 'eglinfo -p wayland -B && glmark2-wayland --size 1920x1080'
 ```
 
-### 独立 CLI 用法（Linux 宿主机）
+### 独立构建与 CLI 用法（Linux 宿主机）
 
-`lkernel` 也可在常规 `x86_64` / `aarch64` Linux 上单独编译运行：
+`lkernel` 可在常规 `x86_64` / `aarch64` Linux 上零 Android/JDK 依赖单独编译、测试与运行（编译特性开关详见 [lkernel/README.md](lkernel/README.md)）：
 
 ```bash
-./lkernel [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+make -C lkernel && make -C lkernel test
+./lkernel/lkernel [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
 ```
 
 示例：
 
 ```bash
-./lkernel -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
+./lkernel/lkernel -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
 ```
 
 ---

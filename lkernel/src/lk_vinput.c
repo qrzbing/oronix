@@ -1,11 +1,7 @@
-/* Included by lkernel.c (single TU for -static-pie zero-relocation BPF layout). */
-
-#include "app/jni/gamepad/gp_proto.h"
-
-/* --- Virtual /dev/input/event* and /dev/hidraw* subsystem --- */
-
-#define VINPUT_UEVENT_PREFIX     "oxue:"
-#define VINPUT_UEVENT_PREFIX_LEN 5U
+/* Included by lkernel/lkernel.c (Unity Build).
+ * Virtual /dev/input/event*, /dev/hidraw*, and NETLINK_KOBJECT_UEVENT subsystem.
+ * Gated by LKERNEL_ENABLE_VINPUT; compiles down to zero-cost inline stubs when disabled.
+ */
 
 enum {
     VINPUT_FD_NONE   = 0,
@@ -13,10 +9,49 @@ enum {
     VINPUT_FD_UEVENT = 2,
 };
 
+#if LKERNEL_ENABLE_VINPUT
+
+#include "lk_vinput_proto.h"
+
+#define VINPUT_UEVENT_PREFIX     "oxue:"
+#define VINPUT_UEVENT_PREFIX_LEN 5U
+
 static char g_vinput_dir[PATH_MAX_LEN];
 static size_t g_vinput_dir_len;
 static uint32_t g_vinput_seq;
 static uint32_t g_uevent_seq;
+
+static inline int vinput_is_enabled(void) { return g_vinput_enabled; }
+static inline void vinput_disable(void) { g_vinput_enabled = 0; }
+
+static inline int vinput_is_ioctl_cmd(uint32_t cmd) {
+    uint32_t t = GP_IOC_TYPE(cmd);
+    return t == (uint32_t)'E' || t == (uint32_t)'H';
+}
+
+static int vinput_is_sys_dev_char_entry(const char *s) {
+    /* Match virtual gamepad char nodes 13:64..79 (evdev) and 240:0..15 (hidraw) up to '\0' or '/' */
+    uint32_t maj = 0, min = 0;
+    const char *p = s;
+    if (*p < '0' || *p > '9') return 0;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        maj = maj * 10U + (uint32_t)(*p++ - '0');
+        if (maj > 1000U) return 0;
+    }
+    if (*p != ':') return 0;
+    p++;
+    if (*p < '0' || *p > '9') return 0;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        min = min * 10U + (uint32_t)(*p++ - '0');
+        if (min > 1000U) return 0;
+    }
+    if (*p != '\0' && *p != '/') return 0;
+    if (maj == GP_EVDEV_MAJOR && min >= GP_EVDEV_MINOR_BASE && min < GP_EVDEV_MINOR_BASE + GP_MAX_DEVICES) return 1;
+    if (maj == GP_HIDRAW_MAJOR && min < GP_MAX_DEVICES) return 1;
+    return 0;
+}
 
 static void vinput_init(void) {
     g_vinput_enabled = 0;
@@ -111,12 +146,7 @@ static uint32_t vinput_format_addr(struct sockaddr_un *un, uint8_t kind, uint8_t
     memcpy(p + pos, GP_ADDR_PREFIX, GP_ADDR_PREFIX_LEN);
     pos += GP_ADDR_PREFIX_LEN;
     p[pos++] = (kind == GP_KIND_HIDRAW) ? 'h' : 'e';
-    if (idx >= 10) {
-        p[pos++] = (char)('0' + (idx / 10));
-        p[pos++] = (char)('0' + (idx % 10));
-    } else {
-        p[pos++] = (char)('0' + idx);
-    }
+    pos += fmt_u64(p + pos, idx);
     p[pos++] = writable ? 'w' : 'r';
     p[pos++] = ':';
     for (int i = 15; i >= 0; i--) {
@@ -291,15 +321,7 @@ static long __attribute__((noinline)) vinput_connect_unix(int sfd, const char *n
 
     int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)g_vinput_dir, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
     if (dfd < 0) return dfd;
-    const char *pfx = "/proc/self/fd/";
-    size_t pos = c_strlen(pfx);
-    memcpy(un.sun_path, pfx, pos);
-    int tmp = dfd;
-    char rev[16];
-    int ri = 0;
-    if (tmp == 0) rev[ri++] = '0';
-    while (tmp > 0 && ri < 15) { rev[ri++] = (char)('0' + (tmp % 10)); tmp /= 10; }
-    while (ri--) un.sun_path[pos++] = rev[ri];
+    size_t pos = fmt_proc_fd(un.sun_path, dfd);
     un.sun_path[pos++] = '/';
     if (pos + nlen >= sizeof(un.sun_path)) {
         sc1(__NR_close, dfd);
@@ -353,11 +375,7 @@ static int __attribute__((noinline)) vinput_identify_opath_fd(int fd, char *p1, 
                                                               uint8_t *kind_out, uint8_t *idx_out) {
     if (!g_vinput_enabled || fd < 0 || !p1 || !p2) return 0;
     char fd_path[64];
-    const char *pfx = "/proc/self/fd/";
-    size_t plen = c_strlen(pfx);
-    memcpy(fd_path, pfx, plen);
-    size_t pos = plen + fmt_u64(fd_path + plen, (uint32_t)fd);
-    fd_path[pos] = '\0';
+    fmt_proc_fd(fd_path, fd);
     long rl = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)p1, PATH_MAX_LEN - 1);
     if (rl <= 0) return 0;
     p1[rl] = '\0';
@@ -425,15 +443,8 @@ static long __attribute__((noinline)) vinput_open_device(const char *host_path, 
     }
 
     char sname[8];
-    size_t sp = 0;
-    sname[sp++] = (kind == GP_KIND_HIDRAW) ? 'h' : 'e';
-    if (idx >= 10) {
-        sname[sp++] = (char)('0' + (idx / 10));
-        sname[sp++] = (char)('0' + (idx % 10));
-    } else {
-        sname[sp++] = (char)('0' + idx);
-    }
-    sname[sp] = '\0';
+    sname[0] = (kind == GP_KIND_HIDRAW) ? 'h' : 'e';
+    fmt_u64(sname + 1, idx);
 
     long cr = vinput_connect_unix(sfd, sname);
     if (cr < 0) {
@@ -575,3 +586,37 @@ static int __attribute__((noinline)) vinput_try_ioctl(int fd, uint32_t cmd, unsi
     *ret_out = (long)resp.ret;
     return 1;
 }
+
+#else /* !LKERNEL_ENABLE_VINPUT */
+
+static inline int vinput_is_enabled(void) { return 0; }
+static inline void vinput_disable(void) {}
+static inline int vinput_is_ioctl_cmd(uint32_t cmd) { (void)cmd; return 0; }
+static inline int vinput_is_sys_dev_char_entry(const char *s) { (void)s; return 0; }
+static inline void vinput_init(void) {}
+static inline int vinput_identify_fd(int fd, uint8_t *k, uint8_t *i, int *w, uint64_t *c) {
+    (void)fd; (void)k; (void)i; (void)w; (void)c; return 0;
+}
+static inline int vinput_is_uevent_fd(int fd) { (void)fd; return 0; }
+static inline int vinput_classify_fd(int fd) { (void)fd; return VINPUT_FD_NONE; }
+static inline long vinput_open_uevent_socket(long type) { (void)type; return -EACCES; }
+static inline void vinput_patch_vpath_stat(const char *vpath, struct stat *st) {
+    (void)vpath; (void)st;
+}
+static inline void vinput_patch_vpath_statx(const char *vpath, struct statx *stx) {
+    (void)vpath; (void)stx;
+}
+static inline void vinput_patch_fd_stat(int fd, struct stat *st, char *p1, char *p2) {
+    (void)fd; (void)st; (void)p1; (void)p2;
+}
+static inline void vinput_patch_fd_statx(int fd, struct statx *stx, char *p1, char *p2) {
+    (void)fd; (void)stx; (void)p1; (void)p2;
+}
+static inline int vinput_try_open(const char *host_path, const char *vpath, long flags, long *ret_out) {
+    (void)host_path; (void)vpath; (void)flags; (void)ret_out; return 0;
+}
+static inline int vinput_try_ioctl(int fd, uint32_t cmd, unsigned long arg, long *ret_out) {
+    (void)fd; (void)cmd; (void)arg; (void)ret_out; return 0;
+}
+
+#endif /* LKERNEL_ENABLE_VINPUT */

@@ -66,10 +66,7 @@ LinuxService (foregroundServiceType="specialUse")
 
 | Path | Description |
 | :--- | :--- |
-| [lkernel.c](lkernel.c) | Core runtime: path translation, raw syscalls, selective `seccomp-bpf`, and entry point (includes `lkernel_*.c` as a single translation unit) |
-| [lkernel_elf.c](lkernel_elf.c) | In-process ELF64 and `#!` shebang loader |
-| [lkernel_dispatch.c](lkernel_dispatch.c) | `SIGSYS` syscall dispatcher and `AF_NETLINK` `RTM_GETLINK` fallback |
-| [lkernel_sysv.c](lkernel_sysv.c) | User-space SysV `shm*` / `sem*` IPC emulation |
+| [lkernel/](lkernel/) | Self-contained, zero-Android freestanding `static-pie` Linux runtime ([README](lkernel/README.md)): Unity Build driver `lkernel.c`, headers `include/lk_*.h` (including `lk_vinput_proto.h`), modular subsystems `src/lk_*.c`, shared `lkernel.mk`, and standalone `Makefile` |
 | [app/jni/](app/jni/) | Android native bridges organized into 5 subsystems: [wayland/](app/jni/wayland/) (modular Wayland compositor `wlbridge.c`, `wl_*.c`), [gpu/](app/jni/gpu/) (Turnip/ASurfaceControl presenter `wlgpu_*.c`, `zinkkopper.c` preload shim, `hwstub.c`), [audio/](app/jni/audio/) (PulseAudio → AAudio bridge `pabridge.c`, `pa_*.c`), [pty/](app/jni/pty/) (`ptybridge.c`), and [gamepad/](app/jni/gamepad/) (`gp_proto.h`, `gpbridge.c`) |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android app layer (pure Java 11, no AndroidX/Compose): instance management, Nix store & sources, mirrors & Turnip manager, modular Wayland/X11/Portal/Audio/Terminal services |
 | [app/i18n/](app/i18n/) | Human-readable JSON translations (`en.json`, `zh-CN.json`, and contributor guide [app/i18n/README.md](app/i18n/README.md)) |
@@ -148,18 +145,19 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
   sh -c 'eglinfo -p wayland -B && glmark2-wayland --size 1920x1080'
 ```
 
-### Standalone `lkernel` CLI (Linux)
+### Standalone `lkernel` Build & CLI (Linux)
 
-`lkernel` can also be built and run directly on a standard Linux host (`x86_64` or `aarch64`):
+`lkernel` can be built, tested, and run directly on a standard Linux host (`x86_64` or `aarch64`) without Android SDK or JDK (see [lkernel/README.md](lkernel/README.md) for feature flags and details):
 
 ```bash
-./lkernel [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+make -C lkernel && make -C lkernel test
+./lkernel/lkernel [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
 ```
 
 Example:
 
 ```bash
-./lkernel -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
+./lkernel/lkernel -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
 ```
 
 ---
