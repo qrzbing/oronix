@@ -513,6 +513,28 @@ int wlgpu_stream_submit_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd,
         return 0;
     }
 
+    /* Rate-limit encoder input to target fps so swap-interval-0 apps (e.g. 240fps glmark2)
+     * do not flood MediaCodec's BufferQueue and inflate latency. */
+    if (st->fps > 0 && st->last_pts_ns > 0) {
+        struct timespec now_ts;
+        clock_gettime(CLOCK_MONOTONIC, &now_ts);
+        int64_t now_ns = (int64_t)now_ts.tv_sec * 1000000000LL + (int64_t)now_ts.tv_nsec;
+        int64_t min_interval_ns = (1000000000LL / (int64_t)st->fps) - 1000000LL;
+        if (now_ns - st->last_pts_ns < min_interval_ns) {
+            gw->cur_slot = slot_idx;
+            gw->last_slot = slot_idx;
+            gw->last_sr = *sr;
+            gw->last_opaque = opaque;
+            pthread_mutex_lock(&gw->lock);
+            close_fd_p(&s->sf_rel_fd);
+            s->sf_rel_fd = acq_fd;
+            s->sf_busy = 0;
+            pthread_cond_signal(&gw->cond);
+            pthread_mutex_unlock(&gw->lock);
+            return 1;
+        }
+    }
+
     if (!g_egl.makeCurrent(st->dpy, st->surf, st->surf, st->ctx)) {
         if (!st->err_logged) {
             st->err_logged = 1;

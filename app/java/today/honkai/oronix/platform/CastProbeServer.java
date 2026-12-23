@@ -73,6 +73,10 @@ public final class CastProbeServer {
     private Socket activeWsSock;
     private OutputStream activeWsOut;
     private byte[] cachedConfig;
+    private byte[] cachedKeyframe;
+    private long cachedKeySeq;
+    private long cachedKeyPtsUs;
+    private long cachedKeyDoneUs;
 
     private volatile long encodedFrames;
     private volatile double lastFps;
@@ -256,7 +260,11 @@ public final class CastProbeServer {
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
-        if (withLatency) fmt.setInteger("latency", 1);
+        if (withLatency) {
+            fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, fps);
+            fmt.setInteger("latency", 1);
+        }
         return fmt;
     }
 
@@ -336,6 +344,15 @@ public final class CastProbeServer {
                         if (latUs >= 0L && latUs < 5_000_000L) {
                             winLatUsSum += latUs;
                             winLatSamples++;
+                        }
+                        if (isKey) {
+                            byte[] kf = Arrays.copyOf(tmp, size);
+                            synchronized (clientLock) {
+                                cachedKeyframe = kf;
+                                cachedKeySeq = seq;
+                                cachedKeyPtsUs = ptsUs;
+                                cachedKeyDoneUs = encDoneUs;
+                            }
                         }
                         sendBinaryPacket(isKey ? TYPE_KEY : TYPE_DELTA, seq, ptsUs, encDoneUs, tmp, 0, size);
                     }
@@ -516,6 +533,14 @@ public final class CastProbeServer {
                         hdr[0] = (byte) TYPE_CONFIG;
                         putLongBE(hdr, 17, System.nanoTime() / 1000L);
                         writeWsFrame2(out, 0x82, hdr, 0, HDR_LEN, cachedConfig, 0, cachedConfig.length);
+                    }
+                    if (cachedKeyframe != null && cachedKeyframe.length > 0) {
+                        byte[] hdr = new byte[HDR_LEN];
+                        hdr[0] = (byte) TYPE_KEY;
+                        putLongBE(hdr, 1, cachedKeySeq);
+                        putLongBE(hdr, 9, cachedKeyPtsUs);
+                        putLongBE(hdr, 17, cachedKeyDoneUs);
+                        writeWsFrame2(out, 0x82, hdr, 0, HDR_LEN, cachedKeyframe, 0, cachedKeyframe.length);
                     }
                 }
                 requestSyncFrame();
