@@ -495,6 +495,32 @@ public final class GraphicsTabletLogicTest {
         GraphicsTabletLogic.adjustTiltForLeftHanded(true, null);
         GraphicsTabletLogic.adjustTiltForLeftHanded(true, new float[1]);
 
+        /* stylusTiltToDeg: spherical Android tilt -> Wayland planar tilt_x / tilt_y */
+        float[] spTilt = new float[2];
+        GraphicsTabletLogic.stylusTiltToDeg(0f, 0f, spTilt);
+        checkNear(spTilt[0], 0f, 1e-4f, "vertical stylus tiltX");
+        checkNear(spTilt[1], 0f, 1e-4f, "vertical stylus tiltY");
+        float deg30 = (float) Math.toRadians(30.0);
+        GraphicsTabletLogic.stylusTiltToDeg(deg30, (float) (Math.PI * 0.5), spTilt);
+        checkNear(spTilt[0], 30f, 1e-3f, "tilted right (+X) X");
+        checkNear(spTilt[1], 0f, 1e-3f, "tilted right (+X) Y");
+        GraphicsTabletLogic.stylusTiltToDeg(deg30, (float) (-Math.PI * 0.5), spTilt);
+        checkNear(spTilt[0], -30f, 1e-3f, "tilted left (-X) X");
+        checkNear(spTilt[1], 0f, 1e-3f, "tilted left (-X) Y");
+        GraphicsTabletLogic.stylusTiltToDeg(deg30, 0f, spTilt);
+        checkNear(spTilt[0], 0f, 1e-3f, "tilted screen-up (-Y) X");
+        checkNear(spTilt[1], -30f, 1e-3f, "tilted screen-up (-Y) Y");
+        GraphicsTabletLogic.stylusTiltToDeg(deg30, (float) Math.PI, spTilt);
+        checkNear(spTilt[0], 0f, 1e-3f, "tilted screen-down (+Y) X");
+        checkNear(spTilt[1], 30f, 1e-3f, "tilted screen-down (+Y) Y");
+        GraphicsTabletLogic.stylusTiltToDeg(Float.NaN, Float.NaN, spTilt);
+        check(spTilt[0] == 0f && spTilt[1] == 0f, "NaN tilt guarded");
+        GraphicsTabletLogic.stylusTiltToDeg((float) (Math.PI * 0.5), (float) (Math.PI * 0.25), spTilt);
+        checkNear(spTilt[0], 90f, 1e-3f, "flat 90 deg tiltX clamped");
+        checkNear(spTilt[1], -90f, 1e-3f, "flat 90 deg tiltY clamped");
+        GraphicsTabletLogic.stylusTiltToDeg(deg30, 0f, null);
+        GraphicsTabletLogic.stylusTiltToDeg(deg30, 0f, new float[1]);
+
         /* sanitizePressure */
         checkNear(GraphicsTabletLogic.sanitizePressure(Float.NaN), 0f, 1e-6f, "NaN pressure -> 0");
         checkNear(GraphicsTabletLogic.sanitizePressure(Float.POSITIVE_INFINITY), 0f, 1e-6f, "+Inf pressure -> 0");

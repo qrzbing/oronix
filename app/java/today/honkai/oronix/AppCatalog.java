@@ -15,8 +15,6 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
-import android.system.Os;
-import android.system.OsConstants;
 import android.util.Base64;
 import android.util.LruCache;
 import android.view.View;
@@ -70,7 +68,7 @@ final class AppCatalog {
 
     private static final String[] EXEC_SEARCH_DIRS = {
         "/root/.nix-profile/bin",
-        Distro.RUNTIME_STATE + "/bin",
+        InstanceProvisioner.RUNTIME_STATE + "/bin",
         "/nix/var/nix/profiles/default/bin",
         "/usr/local/bin",
         "/usr/bin",
@@ -88,7 +86,7 @@ final class AppCatalog {
     private static final String[] ICON_ROOTS = {
         "/root/.local/share/icons",
         "/root/.nix-profile/share/icons",
-        Distro.RUNTIME_STATE + "/share/icons",
+        InstanceProvisioner.RUNTIME_STATE + "/share/icons",
         "/nix/var/nix/profiles/default/share/icons",
         "/usr/local/share/icons",
         "/usr/share/icons"
@@ -99,7 +97,7 @@ final class AppCatalog {
     private static final String[] PNG_SIZES_LO = { "48x48", "32x32" };
     private static final String[] PIXMAP_DIRS = {
         "/root/.nix-profile/share/pixmaps",
-        Distro.RUNTIME_STATE + "/share/pixmaps",
+        InstanceProvisioner.RUNTIME_STATE + "/share/pixmaps",
         "/nix/var/nix/profiles/default/share/pixmaps",
         "/usr/share/pixmaps"
     };
@@ -142,46 +140,16 @@ final class AppCatalog {
         return ex;
     }
 
-    private static volatile File sharedNixDir;
-
     static void setSharedNixDir(File dir) {
-        sharedNixDir = dir;
-    }
-
-    private static File mapGuestPath(File rootfs, File nixDir, String vp) {
-        if ("/".equals(vp)) return rootfs;
-        if (nixDir != null) {
-            String sub = MirrorLogic.mapGuestNixSubpath(vp);
-            if (sub != null) return sub.isEmpty() ? nixDir : new File(nixDir, sub);
-        }
-        return new File(rootfs, vp.substring(1));
+        GuestPathResolver.setSharedNixDir(dir);
     }
 
     static File resolveGuestPath(File rootfs, String vpath) {
-        File nixDir = (rootfs != null && new File(rootfs, "nix/var/nix/db").isDirectory()) ? null : sharedNixDir;
-        return resolveGuestPath(rootfs, nixDir, vpath);
-    }
-
-    private static String resolveVirtualGuestPath(File rootfs, File nixDir, String vpath) {
-        if (rootfs == null || vpath == null || vpath.isEmpty()) return null;
-        return DesktopLogic.resolveVirtualPath(vpath, vp -> {
-            File f = mapGuestPath(rootfs, nixDir, vp);
-            try {
-                int mode = Os.lstat(f.getPath()).st_mode;
-                if (OsConstants.S_ISLNK(mode)) return Os.readlink(f.getPath());
-            } catch (Throwable ignored) {}
-            return null;
-        });
+        return GuestPathResolver.resolveGuestPath(rootfs, vpath);
     }
 
     static File resolveGuestPath(File rootfs, File nixDir, String vpath) {
-        String norm = resolveVirtualGuestPath(rootfs, nixDir, vpath);
-        return norm == null ? null : mapGuestPath(rootfs, nixDir, norm);
-    }
-
-    private static boolean guestIsFile(File rootfs, File nixDir, String vpath) {
-        File f = resolveGuestPath(rootfs, nixDir, vpath);
-        return f != null && f.isFile();
+        return GuestPathResolver.resolveGuestPath(rootfs, nixDir, vpath);
     }
 
     private static String[] withUserDir(String[] base, String userDir) {
@@ -195,9 +163,9 @@ final class AppCatalog {
     /* shortcut: skips makeBinaryWrapper ELF wrappers (still covered by ELECTRON_DISABLE_SANDBOX=1
      * and the per-app manual recipe override); add ELF inspection only if needed. */
     private static boolean isElectronExecutable(File rootfs, String home, String execClean) {
-        String cmd = DesktopLogic.extractExecCmd(execClean);
+        String cmd = DesktopEntryLogic.extractExecCmd(execClean);
         if (rootfs == null || cmd.isEmpty()) return false;
-        File nixDir = new File(rootfs, "nix/var/nix/db").isDirectory() ? null : sharedNixDir;
+        File nixDir = new File(rootfs, "nix/var/nix/db").isDirectory() ? null : GuestPathResolver.getSharedNixDir();
         String vpath = null;
         if (cmd.startsWith("/")) {
             vpath = cmd;
@@ -205,24 +173,24 @@ final class AppCatalog {
             String userBin = "/root".equals(home) ? null : (home + "/.local/bin");
             for (String dir : withUserDir(EXEC_SEARCH_DIRS, userBin)) {
                 String cand = dir + "/" + cmd;
-                if (guestIsFile(rootfs, nixDir, cand)) { vpath = cand; break; }
+                if (GuestPathResolver.guestIsFile(rootfs, nixDir, cand)) { vpath = cand; break; }
             }
         }
         if (vpath == null) return false;
         for (int hop = 0; hop < 4; hop++) {
-            String norm = resolveVirtualGuestPath(rootfs, nixDir, vpath);
+            String norm = GuestPathResolver.resolveVirtualGuestPath(rootfs, nixDir, vpath);
             if (norm == null) return false;
-            File f = mapGuestPath(rootfs, nixDir, norm);
+            File f = GuestPathResolver.mapGuestPath(rootfs, nixDir, norm);
             if (f == null || !f.isFile()) return false;
-            if (DesktopLogic.isElectronBinaryName(f.getName())) return true;
+            if (DesktopEntryLogic.isElectronBinaryName(f.getName())) return true;
             long len = f.length();
             if (len >= 2 && len <= 64 * 1024) {
                 try {
                     byte[] raw = Files.readAllBytes(f.toPath());
                     if (raw.length >= 2 && raw[0] == '#' && raw[1] == '!') {
                         String text = new String(raw, StandardCharsets.UTF_8);
-                        if (DesktopLogic.hasElectronWrapperHint(text)) return true;
-                        String next = DesktopLogic.extractWrapperExecTarget(text);
+                        if (DesktopEntryLogic.hasElectronWrapperHint(text)) return true;
+                        String next = DesktopEntryLogic.extractWrapperExecTarget(text);
                         if (next.isEmpty() || next.equals(norm)) return false;
                         vpath = next;
                         continue;
@@ -233,17 +201,17 @@ final class AppCatalog {
             }
             int sl = norm.lastIndexOf('/');
             String dir = sl > 0 ? norm.substring(0, sl) : "";
-            return guestIsFile(rootfs, nixDir, dir + "/icudtl.dat")
-                && guestIsFile(rootfs, nixDir, dir + "/resources.pak")
-                && guestIsFile(rootfs, nixDir, dir + "/chrome_100_percent.pak")
-                && !guestIsFile(rootfs, nixDir, dir + "/libcef.so");
+            return GuestPathResolver.guestIsFile(rootfs, nixDir, dir + "/icudtl.dat")
+                && GuestPathResolver.guestIsFile(rootfs, nixDir, dir + "/resources.pak")
+                && GuestPathResolver.guestIsFile(rootfs, nixDir, dir + "/chrome_100_percent.pak")
+                && !GuestPathResolver.guestIsFile(rootfs, nixDir, dir + "/libcef.so");
         }
         return false;
     }
 
     private static void applyDetectedRecipe(File rootfs, String home, LinuxApp app) {
-        if (app.recipe == DesktopLogic.RECIPE_NONE && !app.terminal && isElectronExecutable(rootfs, home, app.execClean)) {
-            app.recipe = DesktopLogic.RECIPE_ELECTRON;
+        if (app.recipe == DesktopEntryLogic.RECIPE_NONE && !app.terminal && isElectronExecutable(rootfs, home, app.execClean)) {
+            app.recipe = DesktopEntryLogic.RECIPE_ELECTRON;
             app.recipeAutoDetected = true;
         }
     }
@@ -256,7 +224,7 @@ final class AppCatalog {
         if (target == null || !target.isFile() || target.length() > 256 * 1024 || found.containsKey(key)) return;
         try {
             String text = new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8);
-            DesktopLogic.ParsedEntry pe = DesktopLogic.parseDesktopEntry(text, locale);
+            DesktopEntryLogic.ParsedEntry pe = DesktopEntryLogic.parseDesktopEntry(text, locale);
             if (pe == null) return;
             LinuxApp app = new LinuxApp();
             app.key = key;
@@ -269,7 +237,7 @@ final class AppCatalog {
             app.categories = pe.categories;
             app.terminal = pe.terminal;
             app.hiddenByDefault = pe.noDisplay || pe.hidden;
-            app.recipe = DesktopLogic.matchRecipe(pe.execBase, pe.wmClass, key);
+            app.recipe = DesktopEntryLogic.matchRecipe(pe.execBase, pe.wmClass, key);
             applyDetectedRecipe(rootfs, home, app);
             found.put(key, app);
         } catch (Throwable ignored) {}
@@ -279,7 +247,7 @@ final class AppCatalog {
                                            int depth, Locale locale, Map<String, LinuxApp> found,
                                            Set<String> visitedDirs, int[] scannedCount) {
         if (depth <= 0 || scannedCount[0] >= MAX_WINE_DESKTOP_ENTRIES) return;
-        File dir = resolveGuestPath(rootfs, vdir);
+        File dir = GuestPathResolver.resolveGuestPath(rootfs, vdir);
         if (dir == null || !dir.isDirectory()) return;
         if (!visitedDirs.add(dir.getAbsolutePath())) return;
         File[] files = dir.listFiles();
@@ -290,7 +258,7 @@ final class AppCatalog {
             String fn = f.getName();
             if (fn.isEmpty() || ".".equals(fn) || "..".equals(fn)) continue;
             String childVpath = vdir + "/" + fn;
-            File target = resolveGuestPath(rootfs, childVpath);
+            File target = GuestPathResolver.resolveGuestPath(rootfs, childVpath);
             if (target == null) continue;
             if (target.isDirectory()) {
                 if (depth > 1) {
@@ -321,7 +289,7 @@ final class AppCatalog {
             Set<String> visitedWineDirs = new HashSet<>();
             int[] wineScanned = { 0 };
             for (String vdir : withUserDir(APP_DIRS, userApps)) {
-                File dir = resolveGuestPath(rootfs, vdir);
+                File dir = GuestPathResolver.resolveGuestPath(rootfs, vdir);
                 if (dir == null || !dir.isDirectory()) continue;
                 File[] files = dir.listFiles();
                 if (files == null) continue;
@@ -333,7 +301,7 @@ final class AppCatalog {
                         continue;
                     }
                     if (!fn.endsWith(".desktop") || found.containsKey(fn)) continue;
-                    File target = resolveGuestPath(rootfs, vdir + "/" + fn);
+                    File target = GuestPathResolver.resolveGuestPath(rootfs, vdir + "/" + fn);
                     addDesktopEntry(rootfs, home, target, fn, locale, found);
                 }
             }
@@ -343,12 +311,12 @@ final class AppCatalog {
             LinuxApp app = new LinuxApp();
             app.key = ca.key;
             app.name = ca.name;
-            app.execClean = DesktopLogic.stripFieldCodes(ca.exec);
-            app.execBase = DesktopLogic.extractExecBase(app.execClean);
+            app.execClean = DesktopEntryLogic.stripFieldCodes(ca.exec);
+            app.execBase = DesktopEntryLogic.extractExecBase(app.execClean);
             app.workDir = ca.workDir != null ? ca.workDir : "";
             app.terminal = ca.terminal;
             app.custom = true;
-            app.recipe = DesktopLogic.matchRecipe(app.execBase, "", ca.key);
+            app.recipe = DesktopEntryLogic.matchRecipe(app.execBase, "", ca.key);
             applyDetectedRecipe(rootfs, home, app);
             found.put(ca.key, app);
         }
@@ -407,7 +375,7 @@ final class AppCatalog {
         int bestScore = 0;
         for (LinuxApp a : apps) {
             if (a == null) continue;
-            int sc = DesktopLogic.matchWindowScore(instId, ak, normAid, instId, a.key, a.wmClass, a.execBase);
+            int sc = WindowTaskMatcher.matchWindowScore(instId, ak, normAid, instId, a.key, a.wmClass, a.execBase);
             if (sc <= 0) continue;
             boolean better = sc > bestScore;
             if (!better && sc == bestScore && best != null) {
@@ -459,7 +427,7 @@ final class AppCatalog {
         boolean sandbox = inst.effectiveAppSandbox(ctx, app.key);
         String extraArgs = ov != null ? ov.extraArgs : "";
         String extraEnv = ov != null ? ov.extraEnv : "";
-        return DesktopLogic.buildLaunchScript(
+        return DesktopEntryLogic.buildLaunchScript(
             app.execClean, app.execBase, app.wmClass, app.key, inst.effectiveAppRecipe(app.key, app.recipe),
             app.workDir, inst.fakeRoot, glycin, sandbox, extraArgs, extraEnv);
     }
@@ -747,7 +715,7 @@ final class AppCatalog {
     private static IconMatch findIconFile(File rootfs, String home, String name) {
         IconMatch m = new IconMatch();
         if (name.startsWith("/")) {
-            File f = resolveGuestPath(rootfs, name);
+            File f = GuestPathResolver.resolveGuestPath(rootfs, name);
             if (f != null && f.isFile()) {
                 if (name.endsWith(".svg") || name.endsWith(".svgz")) { m.svgFile = f; m.preferSvg = true; }
                 else m.rasterFile = f;
@@ -760,7 +728,7 @@ final class AppCatalog {
             for (String theme : ICON_THEMES) {
                 for (String sz : PNG_SIZES_HI) {
                     for (String ext : rasterExts) {
-                        File f = resolveGuestPath(rootfs, root + "/" + theme + "/" + sz + "/apps/" + name + ext);
+                        File f = GuestPathResolver.resolveGuestPath(rootfs, root + "/" + theme + "/" + sz + "/apps/" + name + ext);
                         if (f != null && f.isFile()) { m.rasterFile = f; return m; }
                     }
                 }
@@ -768,9 +736,9 @@ final class AppCatalog {
         }
         for (String root : iconRoots) {
             for (String theme : ICON_THEMES) {
-                File f = resolveGuestPath(rootfs, root + "/" + theme + "/scalable/apps/" + name + ".svg");
+                File f = GuestPathResolver.resolveGuestPath(rootfs, root + "/" + theme + "/scalable/apps/" + name + ".svg");
                 if (f != null && f.isFile()) { m.svgFile = f; break; }
-                File fz = resolveGuestPath(rootfs, root + "/" + theme + "/scalable/apps/" + name + ".svgz");
+                File fz = GuestPathResolver.resolveGuestPath(rootfs, root + "/" + theme + "/scalable/apps/" + name + ".svgz");
                 if (fz != null && fz.isFile()) { m.svgFile = fz; break; }
             }
             if (m.svgFile != null) break;
@@ -778,14 +746,14 @@ final class AppCatalog {
         for (String root : iconRoots) {
             for (String theme : ICON_THEMES) {
                 for (String sz : PNG_SIZES_LO) {
-                    File f = resolveGuestPath(rootfs, root + "/" + theme + "/" + sz + "/apps/" + name + ".png");
+                    File f = GuestPathResolver.resolveGuestPath(rootfs, root + "/" + theme + "/" + sz + "/apps/" + name + ".png");
                     if (f != null && f.isFile()) { m.rasterFile = f; m.preferSvg = m.svgFile != null; return m; }
                 }
             }
         }
         for (String pd : PIXMAP_DIRS) {
             for (String ext : new String[]{ "", ".png", ".webp", ".svg", ".svgz" }) {
-                File f = resolveGuestPath(rootfs, pd + "/" + name + ext);
+                File f = GuestPathResolver.resolveGuestPath(rootfs, pd + "/" + name + ext);
                 if (f != null && f.isFile()) {
                     if (f.getName().endsWith(".svg") || f.getName().endsWith(".svgz")) {
                         if (m.svgFile == null) m.svgFile = f;
