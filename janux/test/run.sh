@@ -684,6 +684,65 @@ suite_mount() {
             "vinput preserved across bwrap --dev-bind /dev /dev --ro-bind /sys /sys"
     fi
 
+    # Test 3h: Real bwrap OverlayFS (--tmp-overlay, --overlay, --ro-overlay, + Android vnetns simulation)
+    rm -rf "$ROOT/tmp/ovl_bw"
+    mkdir -p "$ROOT/tmp/ovl_bw/lo1/sub" "$ROOT/tmp/ovl_bw/lo1/lodir" "$ROOT/tmp/ovl_bw/lo2/sub" \
+             "$ROOT/tmp/ovl_bw/rw_up" "$ROOT/tmp/ovl_bw/rw_wk"
+    printf 'lo1-wins' > "$ROOT/tmp/ovl_bw/lo1/shared.txt"
+    printf 'from-lo1' > "$ROOT/tmp/ovl_bw/lo1/only1.txt"
+    printf 'old-lo1'  > "$ROOT/tmp/ovl_bw/lo1/sub/old.txt"
+    printf 'lodir-f'  > "$ROOT/tmp/ovl_bw/lo1/lodir/x.txt"
+    printf 'lo2-lose' > "$ROOT/tmp/ovl_bw/lo2/shared.txt"
+    printf 'from-lo2' > "$ROOT/tmp/ovl_bw/lo2/only2.txt"
+    printf 'old-lo2'  > "$ROOT/tmp/ovl_bw/lo2/sub/old.txt"
+
+    local bw_ovl_base=(
+        --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp
+        --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64
+        --bind /nix /nix
+    )
+    assert_eq "BWRAP_TMP_OVERLAY_OK" \
+        "$("$JANUX_BIN" "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_ovl_base[@]}" \
+            --overlay-src /tmp/ovl_bw/lo2 --overlay-src /tmp/ovl_bw/lo1 --tmp-overlay /mnt \
+            -- /bin/test_mount --bwrap-tmp-overlay)" \
+        "real bwrap --tmp-overlay (fake-root)"
+    assert_eq "BWRAP_TMP_OVERLAY_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_ovl_base[@]}" \
+            --overlay-src /tmp/ovl_bw/lo2 --overlay-src /tmp/ovl_bw/lo1 --tmp-overlay /mnt \
+            -- /bin/test_mount --bwrap-tmp-overlay)" \
+        "real bwrap --tmp-overlay (no-fake-root)"
+
+    assert_eq "BWRAP_RW_OVERLAY_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_ovl_base[@]}" \
+            --overlay-src /tmp/ovl_bw/lo2 --overlay-src /tmp/ovl_bw/lo1 \
+            --overlay /tmp/ovl_bw/rw_up /tmp/ovl_bw/rw_wk /mnt \
+            -- /bin/test_mount --bwrap-rw-overlay)" \
+        "real bwrap --overlay (persistent rw upperdir)"
+    # Verify host upperdir persistence, untouched lowers, and zero .wh/.jx pollution in rw_up
+    assert_eq "persisted-in-upper" "$(cat "$ROOT/tmp/ovl_bw/rw_up/from_bwrap.txt")" "rw overlay persists new file in host upperdir"
+    assert_eq "edited-shared" "$(cat "$ROOT/tmp/ovl_bw/rw_up/shared.txt")" "rw overlay copies-up edited file into host upperdir"
+    assert_eq "after-opq" "$(cat "$ROOT/tmp/ovl_bw/rw_up/sub/after.txt")" "rw overlay persists file in recreated opaque dir"
+    assert_eq "lo1-wins" "$(cat "$ROOT/tmp/ovl_bw/lo1/shared.txt")" "rw overlay leaves lo1/shared.txt untouched"
+    assert_eq "from-lo1" "$(cat "$ROOT/tmp/ovl_bw/lo1/only1.txt")" "rw overlay leaves unlinked lo1/only1.txt untouched"
+    assert_eq "from-lo2" "$(cat "$ROOT/tmp/ovl_bw/lo2/only2.txt")" "rw overlay leaves lo2/only2.txt untouched"
+    assert_eq "" "$(find "$ROOT/tmp/ovl_bw/rw_up" \( -name '.wh*' -o -name '.jx_*' \))" "rw overlay upperdir has zero .wh/.jx pollution"
+
+    assert_eq "BWRAP_RO_OVERLAY_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_ovl_base[@]}" \
+            --overlay-src /tmp/ovl_bw/lo2 --overlay-src /tmp/ovl_bw/lo1 --ro-overlay /mnt \
+            -- /bin/test_mount --bwrap-ro-overlay)" \
+        "real bwrap --ro-overlay"
+
+    local ovl_aerr="$ROOT/tmp/bwrap_ovl_android.stderr"
+    local ovl_aout
+    ovl_aout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+        --unshare-all "${bw_ovl_base[@]}" \
+        --overlay-src /tmp/ovl_bw/lo2 --overlay-src /tmp/ovl_bw/lo1 --tmp-overlay /mnt \
+        -- /bin/test_mount --bwrap-tmp-overlay 2>"$ovl_aerr")"
+    assert_eq "BWRAP_TMP_OVERLAY_OK" "$ovl_aout" "real bwrap --unshare-all --tmp-overlay under Android Zygote+SELinux vnetns simulation"
+    assert_eq "" "$(cat "$ovl_aerr")" "Android Zygote+SELinux bwrap --tmp-overlay stderr must be empty"
+
     chmod 700 "$ROOT/tmp/deny_overflow"
 }
 

@@ -284,9 +284,9 @@ static void test_userns_and_caps(void) {
         int nst = 0;
         TEST_ASSERT(net_c > 0 && waitpid(net_c, &nst, 0) == net_c && WIFEXITED(nst) && WEXITSTATUS(nst) == 0);
 
-        /* Honest rejection of CLONE_NEWTIME and unsupported kernel filesystems */
+        /* Honest rejection of CLONE_NEWTIME, invalid overlay options, and unsupported kernel filesystems */
         TEST_ASSERT_ERRNO(unshare(CLONE_NEWTIME), EPERM);
-        TEST_ASSERT_ERRNO(mount("none", "/tmp", "overlay", 0, NULL), EPERM);
+        TEST_ASSERT_ERRNO(mount("none", "/tmp", "overlay", 0, NULL), EINVAL);
         TEST_ASSERT_ERRNO(mount("/dev/null", "/tmp", "ext4", 0, NULL), EPERM);
         TEST_ASSERT_ERRNO(mount("none", "/tmp", "fuse", 0, NULL), EPERM);
         TEST_ASSERT_ERRNO(mount("/dev/null", "/tmp", "squashfs", 0, NULL), EPERM);
@@ -1569,6 +1569,564 @@ static int run_bwrap_seccomp_check(void) {
     return 0;
 }
 
+static int dir_has_entry(const char *path, const char *want, int *total_out, int *dup_out) {
+    DIR *d = opendir(path);
+    TEST_ASSERT(d != NULL);
+    char seen[64][64];
+    int nseen = 0, found = 0, dups = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        for (int i = 0; i < nseen; i++) {
+            if (strcmp(seen[i], de->d_name) == 0) dups++;
+        }
+        if (nseen < 64 && strlen(de->d_name) < 64) {
+            strcpy(seen[nseen++], de->d_name);
+        }
+        if (strcmp(de->d_name, want) == 0) found++;
+    }
+    closedir(d);
+    if (total_out) *total_out = nseen;
+    if (dup_out) *dup_out = dups;
+    return found;
+}
+
+static void assert_upper_clean_rec(const char *dir) {
+    DIR *d = opendir(dir);
+    TEST_ASSERT(d != NULL);
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        TEST_ASSERT(strncmp(de->d_name, ".wh", 3) != 0);
+        TEST_ASSERT(strncmp(de->d_name, ".jx_", 4) != 0);
+        char sub[512];
+        snprintf(sub, sizeof(sub), "%s/%s", dir, de->d_name);
+        struct stat st;
+        TEST_ASSERT(lstat(sub, &st) == 0);
+        if (S_ISDIR(st.st_mode)) assert_upper_clean_rec(sub);
+    }
+    closedir(d);
+}
+
+static void test_overlay_unit(void) {
+    pid_t p = fork();
+    if (p == 0) {
+        TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u", 0755) == 0 || errno == EEXIST);
+        TEST_ASSERT(mount("tmpfs", "/tmp/ovl_u", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755") == 0);
+
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo1", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo2", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo3", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/up", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/wk", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/up/sub_wk", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/mnt", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/mnt_ro", 0755) == 0);
+        create_file_str("/tmp/ovl_u/not_a_dir", "file");
+
+        /* A. Option validation & unsupported fstypes */
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0, NULL), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0, ""), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0, "userxattr"), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/lo1,upperdir=/tmp/ovl_u/up"), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/lo1,workdir=/tmp/ovl_u/wk"), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/lo1,upperdir=/tmp/ovl_u/up,workdir=/tmp/ovl_u/up"), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/lo1,upperdir=/tmp/ovl_u/up,workdir=/tmp/ovl_u/up/sub_wk"), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/lo1,upperdir=/tmp/ovl_u/lo1,workdir=/tmp/ovl_u/wk"), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/lo1,upperdir=/tmp/ovl_u/up,workdir=/tmp/ovl_u/lo1"), EINVAL);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/no_such"), ENOENT);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/not_a_dir"), ENOTDIR);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/not_a_dir", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/lo1"), ENOTDIR);
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0,
+                                "lowerdir=/tmp/ovl_u/lo1,bogus_opt=1"), EINVAL);
+        TEST_ASSERT_ERRNO(mount("/dev/null", "/tmp/ovl_u/mnt", "ext4", 0, NULL), EPERM);
+        TEST_ASSERT_ERRNO(mount("none", "/tmp/ovl_u/mnt", "fuse", 0, NULL), EPERM);
+        TEST_ASSERT_ERRNO(mount("/dev/null", "/tmp/ovl_u/mnt", "squashfs", 0, NULL), EPERM);
+
+        /* Too many lowers (> 16) -> EINVAL */
+        char many_lo[1024] = "lowerdir=";
+        for (int i = 0; i < 17; i++) {
+            if (i > 0) strcat(many_lo, ":");
+            strcat(many_lo, "/tmp/ovl_u/lo1");
+        }
+        TEST_ASSERT_ERRNO(mount("overlay", "/tmp/ovl_u/mnt", "overlay", 0, many_lo), EINVAL);
+        TEST_ASSERT(rmdir("/tmp/ovl_u/up/sub_wk") == 0);
+
+        /* B. Backslash-escaped comma/colon in lowerdir + mountinfo */
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo:a,b", 0755) == 0);
+        create_file_str("/tmp/ovl_u/lo:a,b/esc.txt", "escaped-ok");
+        TEST_ASSERT(mount("overlay", "/tmp/ovl_u/mnt_ro", "overlay", MS_NOSUID | MS_NODEV,
+                          "lowerdir=/tmp/ovl_u/lo\\:a\\,b,userxattr") == 0);
+        char buf[512] = {0};
+        read_file_str("/tmp/ovl_u/mnt_ro/esc.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "escaped-ok") == 0);
+        char mi[4096] = {0};
+        read_file_str("/proc/self/mountinfo", mi, sizeof(mi));
+        TEST_ASSERT(strstr(mi, "/tmp/ovl_u/mnt_ro ") != NULL);
+        TEST_ASSERT(strstr(mi, " - overlay overlay ro") != NULL);
+        TEST_ASSERT(umount2("/tmp/ovl_u/mnt_ro", 0) == 0);
+
+        /* C. Populate 3 lowers + mount RW overlay */
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo1/sub", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo2/sub", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo3/sub", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo1/lodir", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo2/shadow_nd", 0755) == 0);
+        create_file_str("/tmp/ovl_u/lo1/shared.txt", "from-lo1");
+        create_file_str("/tmp/ovl_u/lo1/only1.txt", "1");
+        create_file_str("/tmp/ovl_u/lo1/sub/deep.txt", "deep-lo1");
+        create_file_str("/tmp/ovl_u/lo1/sub/a.txt", "a1");
+        create_file_str("/tmp/ovl_u/lo1/lodir/inside.txt", "lo-dir");
+        create_file_str("/tmp/ovl_u/lo1/shadow_nd", "file-wins");
+        TEST_ASSERT(symlink("/etc/os-release", "/tmp/ovl_u/lo1/sym_abs") == 0);
+        TEST_ASSERT(symlink("../../../../../../etc/os-release", "/tmp/ovl_u/lo1/sym_esc") == 0);
+
+        create_file_str("/tmp/ovl_u/lo2/shared.txt", "from-lo2");
+        create_file_str("/tmp/ovl_u/lo2/only2.txt", "2");
+        create_file_str("/tmp/ovl_u/lo2/sub/a.txt", "a2");
+        create_file_str("/tmp/ovl_u/lo2/sub/b.txt", "b2");
+        create_file_str("/tmp/ovl_u/lo2/shadow_nd/hidden.txt", "nope");
+
+        create_file_str("/tmp/ovl_u/lo3/only3.txt", "33");
+        create_file_str("/tmp/ovl_u/lo3/sub/c.txt", "c3");
+
+        TEST_ASSERT(mount("overlay", "/tmp/ovl_u/mnt", "overlay", MS_NOSUID | MS_NODEV,
+                          "upperdir=/tmp/ovl_u/up,workdir=/tmp/ovl_u/wk,"
+                          "lowerdir=/tmp/ovl_u/lo1:/tmp/ovl_u/lo2:/tmp/ovl_u/lo3,userxattr") == 0);
+
+        memset(mi, 0, sizeof(mi));
+        read_file_str("/proc/self/mountinfo", mi, sizeof(mi));
+        TEST_ASSERT(strstr(mi, "/tmp/ovl_u/mnt ") != NULL);
+        TEST_ASSERT(strstr(mi, " - overlay overlay rw") != NULL);
+
+        /* Precedence & non-dir lower shadowing */
+        read_file_str("/tmp/ovl_u/mnt/shared.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "from-lo1") == 0);
+        read_file_str("/tmp/ovl_u/mnt/only2.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "2") == 0);
+        read_file_str("/tmp/ovl_u/mnt/only3.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "33") == 0);
+        read_file_str("/tmp/ovl_u/mnt/sub/a.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "a1") == 0);
+        read_file_str("/tmp/ovl_u/mnt/sub/b.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "b2") == 0);
+        read_file_str("/tmp/ovl_u/mnt/sub/c.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "c3") == 0);
+        struct stat st;
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/shadow_nd/hidden.txt", &st), ENOTDIR);
+
+        /* Merged readdir deduplication + rewinddir + dup + small-buffer getdents64 + openat/fchdir */
+        int tot = 0, dups = 0;
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt/sub", "deep.txt", &tot, &dups) == 1);
+        TEST_ASSERT(dups == 0 && tot == 6); /* ., .., deep.txt, a.txt, b.txt, c.txt */
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt/sub", "a.txt", NULL, NULL) == 1);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt/sub", "b.txt", NULL, NULL) == 1);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt/sub", "c.txt", NULL, NULL) == 1);
+
+        int sub_dfd = open("/tmp/ovl_u/mnt/sub", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        TEST_ASSERT(sub_dfd >= 0);
+        /* Tiny getdents64 buffer must return EINVAL */
+        char tiny[8];
+        TEST_ASSERT_ERRNO(syscall(SYS_getdents64, sub_dfd, tiny, sizeof(tiny)), EINVAL);
+        /* dup() + fdopendir + rewinddir() */
+        int dup_dfd = dup(sub_dfd);
+        TEST_ASSERT(dup_dfd >= 0);
+        DIR *dd = fdopendir(dup_dfd);
+        TEST_ASSERT(dd != NULL);
+        int cnt1 = 0;
+        while (readdir(dd) != NULL) cnt1++;
+        TEST_ASSERT(cnt1 == 6);
+        /* Create new file in upper then rewinddir() -> must see 7 entries! */
+        int nf = openat(sub_dfd, "new_up.txt", O_WRONLY | O_CREAT | O_EXCL, 0644);
+        TEST_ASSERT(nf >= 0 && write(nf, "up", 2) == 2);
+        close(nf);
+        rewinddir(dd);
+        int cnt2 = 0, saw_new = 0;
+        struct dirent *de;
+        while ((de = readdir(dd)) != NULL) {
+            cnt2++;
+            if (strcmp(de->d_name, "new_up.txt") == 0) saw_new = 1;
+        }
+        closedir(dd);
+        TEST_ASSERT(cnt2 == 7 && saw_new == 1);
+
+        /* openat(lower-backed dirfd, upper file) and fchdir(dirfd) + getcwd() */
+        int rf = openat(sub_dfd, "new_up.txt", O_RDONLY);
+        TEST_ASSERT(rf >= 0);
+        memset(buf, 0, sizeof(buf));
+        TEST_ASSERT(read(rf, buf, sizeof(buf) - 1) == 2 && strcmp(buf, "up") == 0);
+        close(rf);
+
+        TEST_ASSERT(fchdir(sub_dfd) == 0);
+        char cwdbuf[256] = {0};
+        TEST_ASSERT(getcwd(cwdbuf, sizeof(cwdbuf)) != NULL);
+        TEST_ASSERT(strcmp(cwdbuf, "/tmp/ovl_u/mnt/sub") == 0);
+        read_file_str("b.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "b2") == 0);
+        read_file_str("new_up.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "up") == 0);
+        TEST_ASSERT(chdir("/") == 0);
+        close(sub_dfd);
+
+        /* D. Copy-up on write & metadata mutations (without mutating lowers!) */
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_u/mnt/only2.txt", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST);
+        int afd = open("/tmp/ovl_u/mnt/only2.txt", O_WRONLY | O_APPEND);
+        TEST_ASSERT(afd >= 0 && write(afd, "-app", 4) == 4);
+        close(afd);
+        read_file_str("/tmp/ovl_u/mnt/only2.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "2-app") == 0);
+        read_file_str("/tmp/ovl_u/lo2/only2.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "2") == 0);
+
+        int tfd = open("/tmp/ovl_u/mnt/shared.txt", O_WRONLY | O_TRUNC);
+        TEST_ASSERT(tfd >= 0 && write(tfd, "trunc", 5) == 5);
+        close(tfd);
+        read_file_str("/tmp/ovl_u/mnt/shared.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "trunc") == 0);
+        read_file_str("/tmp/ovl_u/lo1/shared.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "from-lo1") == 0);
+
+        int rwfd = open("/tmp/ovl_u/mnt/only3.txt", O_RDWR);
+        TEST_ASSERT(rwfd >= 0);
+        memset(buf, 0, sizeof(buf));
+        TEST_ASSERT(read(rwfd, buf, 2) == 2 && strcmp(buf, "33") == 0);
+        TEST_ASSERT(lseek(rwfd, 0, SEEK_SET) == 0 && write(rwfd, "9", 1) == 1);
+        close(rwfd);
+        read_file_str("/tmp/ovl_u/mnt/only3.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "93") == 0);
+        read_file_str("/tmp/ovl_u/lo3/only3.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "33") == 0);
+
+        TEST_ASSERT(chmod("/tmp/ovl_u/mnt/sub/b.txt", 0751) == 0);
+        TEST_ASSERT(stat("/tmp/ovl_u/mnt/sub/b.txt", &st) == 0 && (st.st_mode & 0777) == 0751);
+        TEST_ASSERT(stat("/tmp/ovl_u/lo2/sub/b.txt", &st) == 0 && (st.st_mode & 0777) != 0751);
+
+        TEST_ASSERT(truncate("/tmp/ovl_u/mnt/sub/c.txt", 1) == 0);
+        TEST_ASSERT(stat("/tmp/ovl_u/mnt/sub/c.txt", &st) == 0 && st.st_size == 1);
+        TEST_ASSERT(stat("/tmp/ovl_u/lo3/sub/c.txt", &st) == 0 && st.st_size == 2);
+
+        struct timespec uts[2] = { { 1234567, 0 }, { 1234567, 0 } };
+        TEST_ASSERT(utimensat(AT_FDCWD, "/tmp/ovl_u/mnt/sub/a.txt", uts, 0) == 0);
+        TEST_ASSERT(stat("/tmp/ovl_u/mnt/sub/a.txt", &st) == 0 && st.st_mtime == 1234567);
+        TEST_ASSERT(stat("/tmp/ovl_u/lo1/sub/a.txt", &st) == 0 && st.st_mtime != 1234567);
+
+        TEST_ASSERT(link("/tmp/ovl_u/mnt/only1.txt", "/tmp/ovl_u/mnt/linked1.txt") == 0);
+        read_file_str("/tmp/ovl_u/mnt/linked1.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "1") == 0);
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/linked1.txt") == 0);
+
+        /* E. Whiteout on unlink, re-create, rmdir non-empty check, rmdir -> mkdir opaque */
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/only2.txt") == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/only2.txt", &st), ENOENT);
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_u/mnt/only2.txt", O_RDONLY), ENOENT);
+        TEST_ASSERT_ERRNO(access("/tmp/ovl_u/mnt/only2.txt", F_OK), ENOENT);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt", "only2.txt", NULL, NULL) == 0);
+        TEST_ASSERT(stat("/tmp/ovl_u/lo2/only2.txt", &st) == 0); /* lower intact */
+        TEST_ASSERT_ERRNO(unlink("/tmp/ovl_u/mnt/only2.txt"), ENOENT);
+        TEST_ASSERT_ERRNO(unlink("/tmp/ovl_u/mnt/sub"), EISDIR);
+
+        /* Re-create whited-out file */
+        create_file_str("/tmp/ovl_u/mnt/only2.txt", "reborn");
+        read_file_str("/tmp/ovl_u/mnt/only2.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "reborn") == 0);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt", "only2.txt", NULL, NULL) == 1);
+
+        /* Collision-free whiteout: guest creating w_only1.txt works without colliding */
+        create_file_str("/tmp/ovl_u/mnt/w_only1.txt", "literal-w");
+        read_file_str("/tmp/ovl_u/mnt/w_only1.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "literal-w") == 0);
+        TEST_ASSERT(stat("/tmp/ovl_u/mnt/only1.txt", &st) == 0);
+
+        /* rmdir non-empty (lower still has files!) -> ENOTEMPTY */
+        TEST_ASSERT_ERRNO(rmdir("/tmp/ovl_u/mnt/sub"), ENOTEMPTY);
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/sub/deep.txt") == 0);
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/sub/a.txt") == 0);
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/sub/b.txt") == 0);
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/sub/c.txt") == 0);
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/sub/new_up.txt") == 0);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt/sub", "deep.txt", &tot, &dups) == 0 && tot == 2);
+        TEST_ASSERT(rmdir("/tmp/ovl_u/mnt/sub") == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/sub", &st), ENOENT);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/sub/deep.txt", &st), ENOENT);
+
+        /* mkdir same dir -> OPAQUE (old lower children stay hidden!) */
+        TEST_ASSERT(mkdir("/tmp/ovl_u/mnt/sub", 0755) == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/sub/deep.txt", &st), ENOENT);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/sub/b.txt", &st), ENOENT);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt/sub", "deep.txt", &tot, &dups) == 0 && tot == 2);
+        create_file_str("/tmp/ovl_u/mnt/sub/fresh.txt", "opaque-new");
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt/sub", "fresh.txt", &tot, &dups) == 1 && tot == 3);
+
+        /* F. Rename: file (leaves whiteout + RENAME_NOREPLACE), upper-only dir, lower dir -> EXDEV */
+        TEST_ASSERT_ERRNO(syscall(SYS_renameat2, AT_FDCWD, "/tmp/ovl_u/mnt/only1.txt",
+                                  AT_FDCWD, "/tmp/ovl_u/mnt/only3.txt", 1 /* RENAME_NOREPLACE */), EEXIST);
+        TEST_ASSERT(rename("/tmp/ovl_u/mnt/only1.txt", "/tmp/ovl_u/mnt/renamed1.txt") == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/only1.txt", &st), ENOENT);
+        read_file_str("/tmp/ovl_u/mnt/renamed1.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "1") == 0);
+        TEST_ASSERT(stat("/tmp/ovl_u/lo1/only1.txt", &st) == 0);
+
+        TEST_ASSERT(mkdir("/tmp/ovl_u/mnt/updir", 0755) == 0);
+        create_file_str("/tmp/ovl_u/mnt/updir/u.txt", "upper-only");
+        TEST_ASSERT(rename("/tmp/ovl_u/mnt/updir", "/tmp/ovl_u/mnt/updir2") == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/updir", &st), ENOENT);
+        read_file_str("/tmp/ovl_u/mnt/updir2/u.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "upper-only") == 0);
+
+        TEST_ASSERT_ERRNO(rename("/tmp/ovl_u/mnt/lodir", "/tmp/ovl_u/mnt/lodir2"), EXDEV);
+
+        /* G. Symlinks in lower & upper stay jailed inside virtual root; follow-symlink copy-up */
+        read_file_str("/tmp/ovl_u/mnt/sym_abs", buf, sizeof(buf));
+        TEST_ASSERT(strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+        read_file_str("/tmp/ovl_u/mnt/sym_esc", buf, sizeof(buf));
+        TEST_ASSERT(strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_u/mnt/sym_abs", O_WRONLY | O_NOFOLLOW), ELOOP);
+        TEST_ASSERT(symlink("/etc/os-release", "/tmp/ovl_u/mnt/sym_up") == 0);
+        read_file_str("/tmp/ovl_u/mnt/sym_up", buf, sizeof(buf));
+        TEST_ASSERT(strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+
+        create_file_str("/tmp/ovl_u/lo2/sym_tgt.txt", "lo-tgt");
+        TEST_ASSERT(symlink("/tmp/ovl_u/mnt/sym_tgt.txt", "/tmp/ovl_u/lo1/sym_to_tgt") == 0);
+        int sfd = open("/tmp/ovl_u/mnt/sym_to_tgt", O_WRONLY | O_APPEND);
+        TEST_ASSERT(sfd >= 0 && write(sfd, "+mod", 4) == 4);
+        close(sfd);
+        read_file_str("/tmp/ovl_u/mnt/sym_tgt.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "lo-tgt+mod") == 0);
+        read_file_str("/tmp/ovl_u/lo2/sym_tgt.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "lo-tgt") == 0);
+
+        /* Dangling symlink O_CREAT creates target; O_CREAT|O_EXCL returns EEXIST */
+        TEST_ASSERT(symlink("/tmp/ovl_u/mnt/dangling_dst.txt", "/tmp/ovl_u/lo1/sym_dang") == 0);
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_u/mnt/sym_dang", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST);
+        int dfd = open("/tmp/ovl_u/mnt/sym_dang", O_WRONLY | O_CREAT, 0644);
+        TEST_ASSERT(dfd >= 0 && write(dfd, "created-via-dang", 16) == 16);
+        close(dfd);
+        read_file_str("/tmp/ovl_u/mnt/dangling_dst.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "created-via-dang") == 0);
+
+        /* Type replacement: lower file -> unlink -> mkdir -> rmdir stays hidden; lower dir -> rmdir -> reg file */
+        create_file_str("/tmp/ovl_u/lo1/morph_f", "orig-reg");
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/morph_f") == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/mnt/morph_f", 0755) == 0);
+        TEST_ASSERT(stat("/tmp/ovl_u/mnt/morph_f", &st) == 0 && S_ISDIR(st.st_mode));
+        TEST_ASSERT(rmdir("/tmp/ovl_u/mnt/morph_f") == 0);
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/morph_f", &st), ENOENT);
+
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo2/morph_d", 0755) == 0);
+        create_file_str("/tmp/ovl_u/lo2/morph_d/child.txt", "c");
+        TEST_ASSERT(unlink("/tmp/ovl_u/mnt/morph_d/child.txt") == 0);
+        TEST_ASSERT(rmdir("/tmp/ovl_u/mnt/morph_d") == 0);
+        create_file_str("/tmp/ovl_u/mnt/morph_d", "now-a-file");
+        TEST_ASSERT(stat("/tmp/ovl_u/mnt/morph_d", &st) == 0 && S_ISREG(st.st_mode));
+        TEST_ASSERT_ERRNO(stat("/tmp/ovl_u/mnt/morph_d/child.txt", &st), ENOTDIR);
+
+        /* RENAME_EXCHANGE on two lower files copies both up without mutating lowers */
+        create_file_str("/tmp/ovl_u/lo1/ex_a.txt", "AAA");
+        create_file_str("/tmp/ovl_u/lo2/ex_b.txt", "BBB");
+        TEST_ASSERT(syscall(SYS_renameat2, AT_FDCWD, "/tmp/ovl_u/mnt/ex_a.txt",
+                            AT_FDCWD, "/tmp/ovl_u/mnt/ex_b.txt", 2 /* RENAME_EXCHANGE */) == 0);
+        read_file_str("/tmp/ovl_u/mnt/ex_a.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "BBB") == 0);
+        read_file_str("/tmp/ovl_u/mnt/ex_b.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "AAA") == 0);
+        read_file_str("/tmp/ovl_u/lo1/ex_a.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "AAA") == 0);
+        read_file_str("/tmp/ovl_u/lo2/ex_b.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "BBB") == 0);
+
+        /* Large directory (> 600 merged entries) exercises htab + dir buffer growth & pagination */
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo1/big", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/ovl_u/lo2/big", 0755) == 0);
+        for (int i = 0; i < 400; i++) {
+            char pbuf[128];
+            snprintf(pbuf, sizeof(pbuf), "/tmp/ovl_u/lo1/big/f_%04d", i);
+            create_file_str(pbuf, "1");
+            snprintf(pbuf, sizeof(pbuf), "/tmp/ovl_u/lo2/big/f_%04d", i + 250);
+            create_file_str(pbuf, "2");
+        }
+        /* Delete 10 entries across the overlap range */
+        for (int i = 245; i < 255; i++) {
+            char pbuf[128];
+            snprintf(pbuf, sizeof(pbuf), "/tmp/ovl_u/mnt/big/f_%04d", i);
+            TEST_ASSERT(unlink(pbuf) == 0);
+        }
+        /* Expected unique entries: ., .. + 0..649 (650) - 10 deleted = 642 */
+        DIR *bd = opendir("/tmp/ovl_u/mnt/big");
+        TEST_ASSERT(bd != NULL);
+        int big_cnt = 0;
+        while ((de = readdir(bd)) != NULL) big_cnt++;
+        closedir(bd);
+        TEST_ASSERT(big_cnt == 642);
+
+        /* Closed dirfd reuse aliasing guard: reused fd for /etc must NOT serve stale overlay entries */
+        int alias_fd = open("/tmp/ovl_u/mnt/sub", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        TEST_ASSERT(alias_fd >= 0);
+        char gbuf[256];
+        TEST_ASSERT(syscall(SYS_getdents64, alias_fd, gbuf, sizeof(gbuf)) > 0);
+        close(alias_fd);
+        int etc_fd = open("/etc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        TEST_ASSERT(etc_fd >= 0);
+        DIR *ed = fdopendir(etc_fd);
+        TEST_ASSERT(ed != NULL);
+        int saw_osrel = 0, saw_fresh = 0;
+        while ((de = readdir(ed)) != NULL) {
+            if (strcmp(de->d_name, "os-release") == 0) saw_osrel = 1;
+            if (strcmp(de->d_name, "fresh.txt") == 0) saw_fresh = 1;
+        }
+        closedir(ed);
+        TEST_ASSERT(saw_osrel == 1 && saw_fresh == 0);
+
+        /* MS_BIND clone + MS_REMOUNT RO/RW + umount refcount survival */
+        TEST_ASSERT(mkdir("/tmp/ovl_u/mnt_bind", 0755) == 0);
+        TEST_ASSERT(mount("/tmp/ovl_u/mnt", "/tmp/ovl_u/mnt_bind", NULL, MS_BIND, NULL) == 0);
+        TEST_ASSERT(mount(NULL, "/tmp/ovl_u/mnt", NULL, MS_REMOUNT | MS_RDONLY, NULL) == 0);
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_u/mnt/ro_test", O_WRONLY | O_CREAT, 0644), EROFS);
+        TEST_ASSERT(mount(NULL, "/tmp/ovl_u/mnt", NULL, MS_REMOUNT, NULL) == 0);
+        create_file_str("/tmp/ovl_u/mnt/rw_again", "ok");
+        read_file_str("/tmp/ovl_u/mnt_bind/rw_again", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "ok") == 0);
+
+        /* H. Clean upperdir invariant: ZERO .wh* or .jx_* files anywhere in upperdir! */
+        assert_upper_clean_rec("/tmp/ovl_u/up");
+
+        /* I. Read-only overlay (no upperdir) */
+        TEST_ASSERT(mount("overlay", "/tmp/ovl_u/mnt_ro", "overlay", MS_NOSUID | MS_NODEV,
+                          "lowerdir=/tmp/ovl_u/lo1:/tmp/ovl_u/lo2,userxattr") == 0);
+        read_file_str("/tmp/ovl_u/mnt_ro/shared.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "from-lo1") == 0);
+        read_file_str("/tmp/ovl_u/mnt_ro/only2.txt", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "2") == 0);
+        TEST_ASSERT(dir_has_entry("/tmp/ovl_u/mnt_ro", "only2.txt", NULL, &dups) == 1 && dups == 0);
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_u/mnt_ro/only2.txt", O_WRONLY), EROFS);
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_u/mnt_ro/new.txt", O_WRONLY | O_CREAT, 0644), EROFS);
+        TEST_ASSERT_ERRNO(open("/tmp/ovl_u/mnt_ro/only2.txt", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST);
+        TEST_ASSERT_ERRNO(mkdir("/tmp/ovl_u/mnt_ro/nd", 0755), EROFS);
+        TEST_ASSERT_ERRNO(unlink("/tmp/ovl_u/mnt_ro/only2.txt"), EROFS);
+        TEST_ASSERT_ERRNO(chmod("/tmp/ovl_u/mnt_ro/only2.txt", 0600), EROFS);
+        TEST_ASSERT_ERRNO(truncate("/tmp/ovl_u/mnt_ro/only2.txt", 0), EROFS);
+        TEST_ASSERT_ERRNO(rename("/tmp/ovl_u/mnt_ro/only2.txt", "/tmp/ovl_u/mnt_ro/x"), EROFS);
+        TEST_ASSERT_ERRNO(symlink("/etc", "/tmp/ovl_u/mnt_ro/s"), EROFS);
+        TEST_ASSERT_ERRNO(access("/tmp/ovl_u/mnt_ro/only2.txt", W_OK), EROFS);
+        TEST_ASSERT_ERRNO(mount(NULL, "/tmp/ovl_u/mnt_ro", NULL, MS_REMOUNT, NULL), EROFS);
+
+        /* Clean unmount: unmounting mnt keeps mnt_bind alive until mnt_bind is also unmounted */
+        TEST_ASSERT(umount2("/tmp/ovl_u/mnt_ro", 0) == 0);
+        TEST_ASSERT(umount2("/tmp/ovl_u/mnt", 0) == 0);
+        read_file_str("/tmp/ovl_u/mnt_bind/rw_again", buf, sizeof(buf));
+        TEST_ASSERT(strcmp(buf, "ok") == 0);
+        TEST_ASSERT(umount2("/tmp/ovl_u/mnt_bind", 0) == 0);
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+static int run_bwrap_tmp_overlay_check(void) {
+    char buf[256] = {0};
+    read_file_str("/mnt/shared.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "lo1-wins") == 0);
+    read_file_str("/mnt/only1.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "from-lo1") == 0);
+    read_file_str("/mnt/only2.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "from-lo2") == 0);
+
+    int dups = 0;
+    TEST_ASSERT(dir_has_entry("/mnt", "shared.txt", NULL, &dups) == 1 && dups == 0);
+    TEST_ASSERT(dir_has_entry("/mnt", "only1.txt", NULL, NULL) == 1);
+    TEST_ASSERT(dir_has_entry("/mnt", "only2.txt", NULL, NULL) == 1);
+
+    /* Copy-up write + create + unlink whiteout + rmdir/mkdir opaque */
+    int fd = open("/mnt/only2.txt", O_WRONLY | O_APPEND);
+    TEST_ASSERT(fd >= 0 && write(fd, "+up", 3) == 3);
+    close(fd);
+    read_file_str("/mnt/only2.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "from-lo2+up") == 0);
+
+    create_file_str("/mnt/created.txt", "tmp-ovl");
+    TEST_ASSERT(unlink("/mnt/only1.txt") == 0);
+    struct stat st;
+    TEST_ASSERT_ERRNO(stat("/mnt/only1.txt", &st), ENOENT);
+    TEST_ASSERT(dir_has_entry("/mnt", "only1.txt", NULL, NULL) == 0);
+
+    TEST_ASSERT_ERRNO(rmdir("/mnt/sub"), ENOTEMPTY);
+    TEST_ASSERT(unlink("/mnt/sub/old.txt") == 0);
+    TEST_ASSERT(rmdir("/mnt/sub") == 0);
+    TEST_ASSERT(mkdir("/mnt/sub", 0755) == 0);
+    TEST_ASSERT_ERRNO(stat("/mnt/sub/old.txt", &st), ENOENT);
+    create_file_str("/mnt/sub/new.txt", "ok");
+    TEST_ASSERT(dir_has_entry("/mnt/sub", "old.txt", NULL, NULL) == 0);
+    TEST_ASSERT(dir_has_entry("/mnt/sub", "new.txt", NULL, NULL) == 1);
+
+    TEST_ASSERT_ERRNO(rename("/mnt/lodir", "/mnt/lodir2"), EXDEV);
+
+    char mi[4096] = {0};
+    read_file_str("/proc/self/mountinfo", mi, sizeof(mi));
+    TEST_ASSERT(strstr(mi, " /mnt ") != NULL && strstr(mi, " - overlay overlay rw") != NULL);
+
+    printf("BWRAP_TMP_OVERLAY_OK\n");
+    return 0;
+}
+
+static int run_bwrap_rw_overlay_check(void) {
+    char buf[256] = {0};
+    read_file_str("/mnt/shared.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "lo1-wins") == 0);
+    read_file_str("/mnt/only2.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "from-lo2") == 0);
+
+    create_file_str("/mnt/from_bwrap.txt", "persisted-in-upper");
+    int fd = open("/mnt/shared.txt", O_WRONLY | O_TRUNC);
+    TEST_ASSERT(fd >= 0 && write(fd, "edited-shared", 13) == 13);
+    close(fd);
+    TEST_ASSERT(unlink("/mnt/only1.txt") == 0);
+    struct stat st;
+    TEST_ASSERT_ERRNO(stat("/mnt/only1.txt", &st), ENOENT);
+
+    TEST_ASSERT(unlink("/mnt/sub/old.txt") == 0);
+    TEST_ASSERT(rmdir("/mnt/sub") == 0);
+    TEST_ASSERT(mkdir("/mnt/sub", 0755) == 0);
+    create_file_str("/mnt/sub/after.txt", "after-opq");
+    TEST_ASSERT_ERRNO(stat("/mnt/sub/old.txt", &st), ENOENT);
+
+    printf("BWRAP_RW_OVERLAY_OK\n");
+    return 0;
+}
+
+static int run_bwrap_ro_overlay_check(void) {
+    char buf[256] = {0};
+    read_file_str("/mnt/shared.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "lo1-wins") == 0);
+    read_file_str("/mnt/only1.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "from-lo1") == 0);
+    read_file_str("/mnt/only2.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "from-lo2") == 0);
+    int dups = 0;
+    TEST_ASSERT(dir_has_entry("/mnt", "only2.txt", NULL, &dups) == 1 && dups == 0);
+
+    TEST_ASSERT_ERRNO(open("/mnt/only2.txt", O_WRONLY), EROFS);
+    TEST_ASSERT_ERRNO(open("/mnt/new.txt", O_WRONLY | O_CREAT, 0644), EROFS);
+    TEST_ASSERT_ERRNO(mkdir("/mnt/nd", 0755), EROFS);
+    TEST_ASSERT_ERRNO(unlink("/mnt/only1.txt"), EROFS);
+    TEST_ASSERT_ERRNO(chmod("/mnt/only1.txt", 0600), EROFS);
+    TEST_ASSERT_ERRNO(access("/mnt/only1.txt", W_OK), EROFS);
+
+    char mi[4096] = {0};
+    read_file_str("/proc/self/mountinfo", mi, sizeof(mi));
+    TEST_ASSERT(strstr(mi, " /mnt ") != NULL && strstr(mi, " - overlay overlay ro") != NULL);
+
+    printf("BWRAP_RO_OVERLAY_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--post-exec") == 0) {
         return run_post_exec_check();
@@ -1611,6 +2169,15 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--bwrap-vnetns-net-android") == 0) {
         return run_bwrap_vnetns_net_check(1);
     }
+    if (argc >= 2 && strcmp(argv[1], "--bwrap-tmp-overlay") == 0) {
+        return run_bwrap_tmp_overlay_check();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--bwrap-rw-overlay") == 0) {
+        return run_bwrap_rw_overlay_check();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--bwrap-ro-overlay") == 0) {
+        return run_bwrap_ro_overlay_check();
+    }
 
     test_userns_and_caps();
     test_vnetns_netlink_and_zero_trap();
@@ -1624,6 +2191,7 @@ int main(int argc, char **argv) {
     test_ro_symlinks_and_excl();
     test_dir_cache_dyn_isolation();
     test_mt_seqlock_stress();
+    test_overlay_unit();
 
     printf("MOUNT_UNIT_OK\n");
     return 0;
