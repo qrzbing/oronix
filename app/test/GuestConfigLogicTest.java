@@ -1,0 +1,434 @@
+package today.honkai.oronix;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+public final class GuestConfigLogicTest {
+    private static int passed = 0;
+
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAIL: " + msg);
+        passed++;
+    }
+
+    public static void main(String[] args) {
+        I18n.initFromDirectory(new File("build/i18n-assets/i18n"), "en", Locale.US);
+
+        /* 1. Compat profile builder */
+        String profBoth = GuestConfigLogic.buildCompatProfile(true, true);
+        check(profBoth.contains("export GLYCIN_DISABLE_SANDBOX=i-know-the-risks"), "profile glycin");
+        check(profBoth.contains("export MOZ_DISABLE_CONTENT_SANDBOX=1"), "profile moz content");
+        check(profBoth.contains("export MOZ_DISABLE_GPU_SANDBOX=1"), "profile moz gpu");
+        check(profBoth.contains("export ELECTRON_DISABLE_SANDBOX=1"), "profile electron sandbox");
+        check(profBoth.contains("export QTWEBENGINE_DISABLE_SANDBOX=1"), "profile qtwebengine sandbox");
+        check(profBoth.contains("export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1"), "profile webkit sandbox");
+        check(profBoth.contains("export ORONIX_NO_SANDBOX=1"), "profile oronix no-sandbox");
+        check(GuestConfigLogic.buildCompatProfile(false, false).isEmpty(), "profile empty when both off");
+        check(!GuestConfigLogic.buildCompatProfile(true, false).contains("MOZ_DISABLE"), "profile glycin only");
+        check(!GuestConfigLogic.buildCompatProfile(true, false).contains("ELECTRON_DISABLE_SANDBOX"), "profile no electron when off");
+        check(!GuestConfigLogic.buildCompatProfile(true, false).contains("ORONIX_NO_SANDBOX"), "profile no oronix no-sandbox when off");
+
+        /* 2. Symlink resolution clamped inside rootfs & loop protection */
+        Map<String, String> links = new HashMap<>();
+        links.put("/root/.nix-profile", "/nix/var/nix/profiles/per-user/root/profile");
+        links.put("/nix/var/nix/profiles/per-user/root/profile/share/applications/a.desktop",
+            "../../../../../../../../../nix/store/hash-a/share/applications/a.desktop");
+        links.put("/nix/store/hash-a/share/applications/b.desktop",
+            "/nix/store/hash-b/share/applications/b.desktop");
+        links.put("/loop-a", "/loop-b");
+        links.put("/loop-b", "/loop-a");
+        links.put("/escape", "../../../../etc/passwd");
+
+        String r1 = GuestConfigLogic.resolveVirtualPath("/root/.nix-profile/share/applications/a.desktop", links::get);
+        check("/nix/store/hash-a/share/applications/a.desktop".equals(r1), "nix symlink: " + r1);
+        String r1b = GuestConfigLogic.resolveVirtualPath("/nix/store/hash-a/share/applications/b.desktop", links::get);
+        check("/nix/store/hash-b/share/applications/b.desktop".equals(r1b), "nix abs symlink: " + r1b);
+        check(GuestConfigLogic.resolveVirtualPath("/loop-a", links::get) == null, "loop detected");
+        String r3 = GuestConfigLogic.resolveVirtualPath("/escape", links::get);
+        check("/etc/passwd".equals(r3), "clamped to virtual root: " + r3);
+
+        /* Multi-hop guest symlink resolution for aligned /bin/sh and /usr/bin/ldd */
+        Map<String, String> guestLinks = new HashMap<>();
+        guestLinks.put("/bin/sh", "/root/.local/state/oronix/runtime/bin/bash");
+        guestLinks.put("/usr/bin/ldd", "/root/.local/state/oronix/runtime/bin/ldd");
+        guestLinks.put("/root/.local/state/oronix/runtime", "/nix/var/nix/gcroots/oronix/nix/runtime");
+        guestLinks.put("/nix/var/nix/gcroots/oronix/nix/runtime", "/nix/store/aaa-oronix-runtime");
+        guestLinks.put("/nix/store/aaa-oronix-runtime/bin/bash", "/nix/store/bbb-bash/bin/bash");
+        guestLinks.put("/nix/store/aaa-oronix-runtime/bin/ldd", "/nix/store/ccc-glibc-bin/bin/ldd");
+        check("/nix/store/bbb-bash/bin/bash".equals(GuestConfigLogic.resolveVirtualPath("/bin/sh", guestLinks::get)),
+            "resolves multi-hop /bin/sh symlink into /nix/store");
+        check("/nix/store/ccc-glibc-bin/bin/ldd".equals(GuestConfigLogic.resolveVirtualPath("/usr/bin/ldd", guestLinks::get)),
+            "resolves multi-hop /usr/bin/ldd symlink into /nix/store");
+        guestLinks.put("/bin/sh", "busybox");
+        guestLinks.put("/usr/bin/ldd", "../../lib/ld-musl-aarch64.so.1");
+        check("/bin/busybox".equals(GuestConfigLogic.resolveVirtualPath("/bin/sh", guestLinks::get)),
+            "resolves relative Stage-0 /bin/sh -> busybox");
+        check("/lib/ld-musl-aarch64.so.1".equals(GuestConfigLogic.resolveVirtualPath("/usr/bin/ldd", guestLinks::get)),
+            "resolves relative Stage-0 /usr/bin/ldd -> musl loader");
+
+        /* 3. Locale (LANG) sanitization and profile builder */
+        check(GuestConfigLogic.sanitizeLang("zh_CN.UTF-8").equals("zh_CN.UTF-8"), "valid zh_CN.UTF-8");
+        check(GuestConfigLogic.sanitizeLang("  LANG=C.UTF-8 ").equals("C.UTF-8"), "strips LANG= prefix");
+        check(GuestConfigLogic.sanitizeLang("sr_RS@latin").equals("sr_RS@latin"), "allows @modifier");
+        check(GuestConfigLogic.sanitizeLang("").isEmpty() && GuestConfigLogic.sanitizeLang(null).isEmpty(), "empty lang");
+        check(GuestConfigLogic.sanitizeLang("zh_CN;id").isEmpty() && GuestConfigLogic.sanitizeLang("a b").isEmpty()
+            && GuestConfigLogic.sanitizeLang("1bad").isEmpty() && GuestConfigLogic.sanitizeLang("a'b").isEmpty(),
+            "rejects unsafe lang values");
+        check(GuestConfigLogic.buildLocaleProfile("zh_CN.UTF-8").equals("export LANG='zh_CN.UTF-8'\n"), "locale profile");
+        check(GuestConfigLogic.buildLocaleProfile("bad;cmd").isEmpty(), "invalid locale profile empty");
+        String defLoc = GuestConfigLogic.buildDefaultLocaleProfile("/root/.local/state/oronix/runtime");
+        check(defLoc.contains("export LANG='en_US.UTF-8'") && defLoc.contains("export LANG='C.UTF-8'")
+            && defLoc.contains("locale-archive"), "default locale profile uses en_US.UTF-8 with C.UTF-8 fallback");
+
+        /* 4. Username sanitization and passwd/group entry upsert */
+        check("user".equals(GuestConfigLogic.sanitizeUsername("user")), "default user valid");
+        check("alice_1-2".equals(GuestConfigLogic.sanitizeUsername("  alice_1-2 ")), "trims valid username");
+        check("_dev".equals(GuestConfigLogic.sanitizeUsername("_dev")), "leading underscore valid");
+        check(GuestConfigLogic.sanitizeUsername("root").isEmpty()
+            && GuestConfigLogic.sanitizeUsername("nobody").isEmpty()
+            && GuestConfigLogic.sanitizeUsername("users").isEmpty()
+            && GuestConfigLogic.sanitizeUsername("1bad").isEmpty()
+            && GuestConfigLogic.sanitizeUsername("Alice").isEmpty()
+            && GuestConfigLogic.sanitizeUsername("a/b").isEmpty()
+            && GuestConfigLogic.sanitizeUsername("a:b").isEmpty()
+            && GuestConfigLogic.sanitizeUsername("").isEmpty()
+            && GuestConfigLogic.sanitizeUsername(null).isEmpty()
+            && GuestConfigLogic.sanitizeUsername("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").isEmpty(),
+            "rejects reserved, empty, malformed, and >32-char usernames");
+        String pw0 = "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/sbin/nologin\n";
+        String pw1 = GuestConfigLogic.upsertIdEntry(pw0, "user", 10234, "user:x:10234:10234::/home/user:/bin/bash");
+        check(pw1 != null && pw1.equals(pw0 + "user:x:10234:10234::/home/user:/bin/bash\n"), "append new user");
+        String pw2 = GuestConfigLogic.upsertIdEntry(pw1, "alice", 10234, "alice:x:10234:10234::/home/alice:/bin/bash");
+        check(pw2 != null && pw2.equals(pw0 + "alice:x:10234:10234::/home/alice:/bin/bash\n"), "rename replaces matching UID");
+        String pw3 = GuestConfigLogic.upsertIdEntry(pw2, "alice", 10287, "alice:x:10287:10287::/home/alice:/bin/zsh");
+        check(pw3 != null && pw3.equals(pw0 + "alice:x:10287:10287::/home/alice:/bin/zsh\n"), "updates app-UID after reinstall");
+        check(GuestConfigLogic.upsertIdEntry(pw3, "nobody", 10287, "nobody:x:10287:10287::/home/nobody:/bin/sh") == null,
+            "rejects conflict with system UID even after replacing UID line");
+        String pwCustom = "user:x:10234:10234::/home/user:/bin/sh\nmyservice:x:500:500::/:/sbin/nologin\n";
+        check(GuestConfigLogic.upsertIdEntry(pwCustom, "myservice", 10234, "myservice:x:10234:10234::/home/myservice:/bin/sh") == null,
+            "rejects conflict with custom low-UID entry");
+        check(GuestConfigLogic.upsertIdEntry("", "user", 0, "user:x:0:0::/home/user:/bin/sh") == null, "rejects uid 0");
+        check("user:x:10234:\n".equals(GuestConfigLogic.upsertIdEntry("", "user", 10234, "user:x:10234:")), "append on empty group");
+
+        /* 5. Timezone sync helpers */
+        check("Asia/Shanghai".equals(GuestConfigLogic.sanitizeTimezone("  Asia/Shanghai "))
+            && "UTC".equals(GuestConfigLogic.sanitizeTimezone("UTC"))
+            && "Etc/GMT+8".equals(GuestConfigLogic.sanitizeTimezone("Etc/GMT+8"))
+            && "America/Argentina/Buenos_Aires".equals(GuestConfigLogic.sanitizeTimezone("America/Argentina/Buenos_Aires")),
+            "valid IANA timezone IDs");
+        check(GuestConfigLogic.sanitizeTimezone("").isEmpty()
+            && GuestConfigLogic.sanitizeTimezone(null).isEmpty()
+            && GuestConfigLogic.sanitizeTimezone("../etc/passwd").isEmpty()
+            && GuestConfigLogic.sanitizeTimezone("Asia/..").isEmpty()
+            && GuestConfigLogic.sanitizeTimezone("/Asia/Shanghai").isEmpty()
+            && GuestConfigLogic.sanitizeTimezone("Asia/Shanghai;id").isEmpty()
+            && GuestConfigLogic.sanitizeTimezone("GMT+08:00").isEmpty(),
+            "rejects unsafe or non-IANA timezone IDs");
+        check("UTC0".equals(GuestConfigLogic.posixTzForOffsetMs(0)), "UTC offset");
+        check("<+08>-8".equals(GuestConfigLogic.posixTzForOffsetMs(8 * 3600 * 1000)), "UTC+8 posix tz");
+        check("<-05>5".equals(GuestConfigLogic.posixTzForOffsetMs(-5 * 3600 * 1000)), "UTC-5 posix tz");
+        check("<+0530>-5:30".equals(GuestConfigLogic.posixTzForOffsetMs((5 * 60 + 30) * 60 * 1000)), "UTC+5:30 posix tz");
+        check("<-0330>3:30".equals(GuestConfigLogic.posixTzForOffsetMs(-(3 * 60 + 30) * 60 * 1000)), "UTC-3:30 posix tz");
+        check("<+0545>-5:45".equals(GuestConfigLogic.posixTzForOffsetMs((5 * 60 + 45) * 60 * 1000)), "UTC+5:45 posix tz");
+        check("UTC0".equals(GuestConfigLogic.posixTzForOffsetMs(30 * 3600 * 1000)), "out-of-range offset -> UTC0");
+        check("export TZ='Asia/Shanghai'\nexport TZDIR='/usr/share/zoneinfo'\n".equals(
+            GuestConfigLogic.buildTimezoneProfile("Asia/Shanghai", "/usr/share/zoneinfo")), "iana tz profile");
+        check("export TZ='<+08>-8'\n".equals(GuestConfigLogic.buildTimezoneProfile("<+08>-8", "")), "posix tz profile");
+        check(GuestConfigLogic.buildTimezoneProfile("bad\nline", "").isEmpty(), "rejects newline tz");
+
+        /* 6. External storage bind detection */
+        check(GuestConfigLogic.usesExternalStorageBind(
+            new String[]{ "/storage/emulated/0:/mnt/sdcard", "/system/fonts:/usr/share/fonts/android" },
+            "/storage/emulated/0"), "default sdcard bind detected");
+        check(GuestConfigLogic.usesExternalStorageBind(
+            new String[]{ "/storage/emulated/0/Download:/mnt/dl" },
+            "/storage/emulated/0"), "external storage subdir detected");
+        check(GuestConfigLogic.usesExternalStorageBind(
+            new String[]{ "/sdcard/Documents:/mnt/docs" },
+            "/storage/emulated/0"), "/sdcard alias detected");
+        check(!GuestConfigLogic.usesExternalStorageBind(
+            new String[]{ "/system/fonts:/usr/share/fonts/android" },
+            "/storage/emulated/0"), "fonts-only bind does not need all-files access");
+        check(!GuestConfigLogic.usesExternalStorageBind(
+            new String[]{ "/storage/emulated/00:/mnt/other" },
+            "/storage/emulated/0"), "prefix boundary respected");
+
+        /* 7. Managed XDG applications.menu & XDG_CONFIG_DIRS profile helpers */
+        String menuXml = GuestConfigLogic.DEFAULT_APPLICATIONS_MENU_XML;
+        String marker = GuestConfigLogic.MANAGED_MENU_MARKER;
+        check(GuestConfigLogic.shouldWriteManagedFile(null, menuXml, marker),
+            "missing applications.menu should be written");
+        check(GuestConfigLogic.shouldWriteManagedFile(marker + "\n<Menu/>", menuXml, marker),
+            "outdated Oronix-managed menu should be updated");
+        check(!GuestConfigLogic.shouldWriteManagedFile(menuXml, menuXml, marker),
+            "unchanged Oronix-managed menu must not rewrite or drop cache");
+        check(!GuestConfigLogic.shouldWriteManagedFile("<Menu><Name>Custom</Name></Menu>", menuXml, marker),
+            "user or distro menu without marker must never be overwritten");
+        check(!GuestConfigLogic.shouldWriteManagedFile("", menuXml, marker),
+            "empty unmanaged menu must not be overwritten");
+        check(menuXml.contains("<!DOCTYPE Menu PUBLIC \"-//freedesktop//DTD Menu 1.0//EN\"")
+            && menuXml.contains(marker)
+            && menuXml.contains("<Name>Applications</Name>")
+            && menuXml.contains("<DefaultAppDirs/>")
+            && menuXml.contains("<DefaultDirectoryDirs/>")
+            && menuXml.contains("<DefaultMergeDirs/>")
+            && menuXml.contains("<Category>Development</Category>")
+            && menuXml.contains("<Category>Game</Category>")
+            && menuXml.contains("<Category>Graphics</Category>")
+            && menuXml.contains("<Category>Network</Category>")
+            && menuXml.contains("<Category>AudioVideo</Category>")
+            && menuXml.contains("<Category>Office</Category>")
+            && menuXml.contains("<Category>System</Category>")
+            && menuXml.contains("<Category>Utility</Category>")
+            && menuXml.contains("<OnlyUnallocated/>")
+            && menuXml.contains("<All/>"),
+            "applications.menu has Freedesktop 1.0 structure and catch-all");
+        check(countSubstr(menuXml, "<Menu>") == countSubstr(menuXml, "</Menu>"),
+            "applications.menu <Menu> tags balanced");
+
+        String xdgCfgProf = GuestConfigLogic.buildXdgConfigDirsProfile("/root/.local/state/oronix/runtime");
+        check(xdgCfgProf.contains("/root/.nix-profile/etc/xdg")
+            && xdgCfgProf.contains("/root/.local/state/oronix/runtime/etc/xdg")
+            && xdgCfgProf.contains("/nix/var/nix/profiles/default/etc/xdg")
+            && xdgCfgProf.contains("/etc/xdg")
+            && xdgCfgProf.contains("export XDG_CONFIG_DIRS="),
+            "XDG_CONFIG_DIRS profile exports Nix and /etc/xdg paths");
+        if (new File("/bin/sh").canExecute()) {
+            String expectedDefault = "/root/.nix-profile/etc/xdg:/root/.local/state/oronix/runtime/etc/xdg"
+                + ":/nix/var/nix/profiles/default/etc/xdg:/etc/xdg";
+            check(expectedDefault.equals(evalXdgConfigDirs(null, xdgCfgProf)),
+                "unset XDG_CONFIG_DIRS gets full default list");
+            check(("/custom/xdg:" + expectedDefault).equals(evalXdgConfigDirs("/custom/xdg", xdgCfgProf)),
+                "existing XDG_CONFIG_DIRS preserved before defaults");
+            check(expectedDefault.equals(evalXdgConfigDirs(null, xdgCfgProf + xdgCfgProf)),
+                "sourcing twice does not duplicate XDG_CONFIG_DIRS entries");
+            String keptEtc = evalXdgConfigDirs("/custom/xdg:/etc/xdg", xdgCfgProf);
+            check(keptEtc.startsWith("/custom/xdg:/etc/xdg:")
+                && countSubstr(":" + keptEtc + ":", ":/etc/xdg:") == 1,
+                "pre-existing /etc/xdg preserved without duplication: " + keptEtc);
+        }
+
+        /* 8. Structured bind mounts, proxy spec, and VK_DRIVER_FILES validation */
+        List<GuestConfigLogic.BindEntry> binds = GuestConfigLogic.parseBindEntries(
+            "# comment\n\n/storage/emulated/0:/mnt/sdcard\n/system/fonts:/usr/share/fonts/android\nbadline\n/a:relative\n");
+        check(binds.size() == 2, "parsed 2 valid bind entries: " + binds.size());
+        check("/storage/emulated/0".equals(binds.get(0).host) && "/mnt/sdcard".equals(binds.get(0).guest), "bind 0");
+        check("/system/fonts".equals(binds.get(1).host) && "/usr/share/fonts/android".equals(binds.get(1).guest), "bind 1");
+        check("/storage/emulated/0:/mnt/sdcard\n/system/fonts:/usr/share/fonts/android".equals(
+            GuestConfigLogic.formatBindEntries(binds)), "format binds");
+        check(GuestConfigLogic.containsBind(binds, "/storage/emulated/0/", "/mnt/sdcard/"), "containsBind ignores trailing slash");
+        check(!GuestConfigLogic.containsBind(binds, "/storage/emulated/0/Download", "/mnt/downloads"), "containsBind false");
+        check(GuestConfigLogic.validateBindPair("/storage/emulated/0/Download", "/mnt/downloads") == null, "valid bind pair");
+        check(GuestConfigLogic.validateBindPair("", "/mnt/a") != null, "empty host rejected");
+        check(GuestConfigLogic.validateBindPair("relative", "/mnt/a") != null, "relative host rejected");
+        check(GuestConfigLogic.validateBindPair("/a:b", "/mnt/a") != null, "colon in host rejected");
+        check(GuestConfigLogic.validateBindPair("/a", "mnt/a") != null, "relative guest rejected");
+        check(GuestConfigLogic.validateBindPair("/a", "/") != null, "root guest rejected");
+        GuestConfigLogic.BindValidationError hostErr = GuestConfigLogic.validateBindPairDetailed("", "/mnt/a");
+        check(hostErr != null && hostErr.hostField, "host error sets hostField=true");
+        GuestConfigLogic.BindValidationError guestErr = GuestConfigLogic.validateBindPairDetailed("/a", "/");
+        check(guestErr != null && !guestErr.hostField, "guest error sets hostField=false");
+        check(GuestConfigLogic.MAX_BINDS == 128 && GuestConfigLogic.MAX_USER_BINDS == 116, "bind limits 128/116");
+
+        List<String> sysBinds = Arrays.asList(
+            "/data/nix:/nix",
+            "/cache/rt:/run/user/0",
+            "/cache/wl/wayland-0:/run/user/0/wayland-0",
+            "/cache/wl/pulse-cookie:/run/user/0/pulse-cookie",
+            "/lib/libzinkkopper.so:" + GuestConfigLogic.ZINK_SHIM_GUEST
+        );
+        List<String> manyUser = new ArrayList<>();
+        manyUser.add("/dup/nix:/nix/");
+        manyUser.add("/dup/rt:/run/user/0");
+        manyUser.add("/bad/root:/");
+        for (int i = 0; i < 140; i++) manyUser.add("/host/d" + i + ":/mnt/d" + i);
+        String[] merged = GuestConfigLogic.mergeBinds(sysBinds, manyUser.toArray(new String[0]));
+        check(merged.length == GuestConfigLogic.MAX_BINDS, "merged binds capped at 128: " + merged.length);
+        for (int i = 0; i < sysBinds.size(); i++) {
+            check(sysBinds.get(i).equals(merged[i]), "system bind preserved at index " + i);
+        }
+        check("/host/d0:/mnt/d0".equals(merged[5]), "first non-conflicting user bind after system binds");
+        check("/host/d122:/mnt/d122".equals(merged[127]), "123rd user bind fills slot 127");
+
+        /* Shared ~/.ssh bind deduplication and user-bind preservation */
+        List<String> sshSysBinds = Arrays.asList(
+            "/data/nix:/nix",
+            "/data/files/shared_ssh:/home/user/.ssh",
+            "/cache/rt:/run/user/0"
+        );
+        String[] sshUserBinds = {
+            "/sdcard/my_ssh:/home/user/.ssh",
+            "/sdcard/my_ssh2:/home/user/.ssh/",
+            "/storage/emulated/0:/mnt/sdcard",
+            "/host/sub:/home/user/.ssh/extra"
+        };
+        String[] sshMerged = GuestConfigLogic.mergeBinds(sshSysBinds, sshUserBinds);
+        check(sshMerged.length == 5, "shared ~/.ssh deduplicates exact & trailing-slash user binds: " + sshMerged.length);
+        check("/data/files/shared_ssh:/home/user/.ssh".equals(sshMerged[1]), "shared ~/.ssh system bind kept");
+        check("/storage/emulated/0:/mnt/sdcard".equals(sshMerged[3]), "unrelated user bind preserved");
+        check("/host/sub:/home/user/.ssh/extra".equals(sshMerged[4]), "child ~/.ssh subpath user bind preserved");
+
+        String[] noSharedSshMerged = GuestConfigLogic.mergeBinds(
+            Collections.singletonList("/data/nix:/nix"),
+            new String[]{ "/sdcard/my_ssh:/home/user/.ssh", "/storage/emulated/0:/mnt/sdcard" });
+        check(noSharedSshMerged.length == 3
+            && "/sdcard/my_ssh:/home/user/.ssh".equals(noSharedSshMerged[1]),
+            "explicit user ~/.ssh bind preserved when shared ~/.ssh is disabled");
+
+        List<String> fullSysBinds = Arrays.asList(
+            "/data/nix:/nix",
+            "/data/files/shared_ssh:/root/.ssh",
+            "/cache/rt:/run/user/0",
+            "/cache/wl/wayland-0:/run/user/0/wayland-0",
+            "/cache/wl/pulse-cookie:/run/user/0/pulse-cookie",
+            "/lib/libzinkkopper.so:" + GuestConfigLogic.ZINK_SHIM_GUEST,
+            "/in/dev:/dev/input",
+            "/in/sci:/sys/class/input",
+            "/in/sdi:/sys/devices/virtual/input",
+            "/in/sdc:/sys/dev/char",
+            "/in/ud:/run/udev/data"
+        );
+        check(fullSysBinds.size() <= GuestConfigLogic.RESERVED_SYSTEM_BINDS,
+            "full system bind set including shared ~/.ssh fits within RESERVED_SYSTEM_BINDS");
+
+        check("".equals(GuestConfigLogic.normalizeProxySpec("")) && "".equals(GuestConfigLogic.normalizeProxySpec("   ")), "empty proxy");
+        check("127.0.0.1:7890".equals(GuestConfigLogic.normalizeProxySpec(" 127.0.0.1:7890 ")), "bare host:port proxy");
+        check("http://127.0.0.1:7890".equals(GuestConfigLogic.normalizeProxySpec("HTTP://127.0.0.1:7890/")), "http scheme normalized");
+        check("https://proxy.local:8443".equals(GuestConfigLogic.normalizeProxySpec("https://proxy.local:8443")), "https proxy");
+        check("[::1]:7890".equals(GuestConfigLogic.normalizeProxySpec("[::1]:7890")), "ipv6 proxy");
+        check(GuestConfigLogic.normalizeProxySpec("127.0.0.1") == null, "missing port rejected");
+        check(GuestConfigLogic.normalizeProxySpec("127.0.0.1:0") == null && GuestConfigLogic.normalizeProxySpec("127.0.0.1:70000") == null,
+            "out-of-range port rejected");
+        check(GuestConfigLogic.normalizeProxySpec("socks5://127.0.0.1:1080") == null, "unsupported scheme rejected");
+        check(GuestConfigLogic.normalizeProxySpec("127.0.0.1:7890/path") == null, "path in proxy rejected");
+        check(GuestConfigLogic.normalizeProxySpec("127.0.0.1:7890 bad") == null, "space in proxy rejected");
+
+        check("".equals(GuestConfigLogic.normalizeVkIcdSpec("  ")), "empty vk icd");
+        check("/opt/turnip/freedreno_icd.aarch64.json".equals(
+            GuestConfigLogic.normalizeVkIcdSpec(" /opt/turnip/freedreno_icd.aarch64.json ")), "valid single vk icd");
+        check("/a/x.json:/b/y.json".equals(GuestConfigLogic.normalizeVkIcdSpec("/a/x.json:/b/y.json")), "valid multi vk icd");
+        check(GuestConfigLogic.normalizeVkIcdSpec("relative/icd.json") == null, "relative vk icd rejected");
+        check(GuestConfigLogic.normalizeVkIcdSpec("/dir/") == null && GuestConfigLogic.normalizeVkIcdSpec("/") == null, "dir vk icd rejected");
+        check(GuestConfigLogic.normalizeVkIcdSpec("/a/x.json::/b/y.json") == null, "empty colon segment rejected");
+        check(GuestConfigLogic.normalizeVkIcdSpec("/a/my icd.json") == null, "space in vk icd rejected");
+
+        /* 9. GPU environment parity builders (profile.d, sshd_config.d, /etc/environment) */
+        String sampleIcd = "/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+        check(GuestConfigLogic.buildGpuProfile("", true, true, true).isEmpty()
+            && GuestConfigLogic.buildGpuProfile(null, true, true, true).isEmpty(), "empty icd -> empty gpu profile");
+        String gpFull = GuestConfigLogic.buildGpuProfile(sampleIcd, true, true, true);
+        check(gpFull.contains("export VK_DRIVER_FILES='" + sampleIcd + "'\n")
+            && gpFull.contains("export VK_ICD_FILENAMES='" + sampleIcd + "'\n")
+            && gpFull.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
+            && gpFull.contains("LIBGL_DRIVERS_PATH")
+            && gpFull.contains("export MESA_LOADER_DRIVER_OVERRIDE=zink\n")
+            && gpFull.contains("export GALLIUM_DRIVER=zink\n")
+            && gpFull.contains("if [ -r " + GuestConfigLogic.ZINK_SHIM_GUEST + " ]; then")
+            && gpFull.contains("export LD_PRELOAD=\"" + GuestConfigLogic.ZINK_SHIM_GUEST),
+            "buildGpuProfile full zink + both VK vars + gated LD_PRELOAD");
+        String gpNoZink = GuestConfigLogic.buildGpuProfile(sampleIcd, false, true, true);
+        check(gpNoZink.contains("export VK_DRIVER_FILES='" + sampleIcd + "'\n")
+            && gpNoZink.contains("export VK_ICD_FILENAMES='" + sampleIcd + "'\n")
+            && !gpNoZink.contains("MESA_LOADER_DRIVER_OVERRIDE")
+            && !gpNoZink.contains("GALLIUM_DRIVER")
+            && !gpNoZink.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
+            && !gpNoZink.contains("LIBGL_DRIVERS_PATH")
+            && gpNoZink.contains("if [ -r " + GuestConfigLogic.ZINK_SHIM_GUEST + " ]; then"),
+            "buildGpuProfile zink=false omits zink/EGL/DRI while keeping VK vars and LD_PRELOAD guard");
+        String gpZinkNoDirs = GuestConfigLogic.buildGpuProfile(sampleIcd, true, false, false);
+        check(!gpZinkNoDirs.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
+            && !gpZinkNoDirs.contains("LIBGL_DRIVERS_PATH")
+            && gpZinkNoDirs.contains("export MESA_LOADER_DRIVER_OVERRIDE=zink\n"),
+            "buildGpuProfile gates EGL/DRI exports on existence flags");
+
+        String sshRoot = GuestConfigLogic.buildSshdGpuConf(sampleIcd, "/root");
+        check(sshRoot.startsWith(GuestConfigLogic.MANAGED_SH_MARKER + "\n")
+            && sshRoot.contains("SetEnv PATH=/root/.nix-profile/bin:/root/.local/state/oronix/runtime/bin:"
+                + "/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            && sshRoot.contains("VK_DRIVER_FILES=" + sampleIcd + " VK_ICD_FILENAMES=" + sampleIcd)
+            && !sshRoot.contains("LD_PRELOAD")
+            && !sshRoot.contains("MESA_LOADER_DRIVER_OVERRIDE")
+            && !sshRoot.contains("GALLIUM_DRIVER"),
+            "buildSshdGpuConf root with icd and zero LD_PRELOAD/Zink");
+        String sshDevNoIcd = GuestConfigLogic.buildSshdGpuConf("", "/home/dev/");
+        check(sshDevNoIcd.startsWith(GuestConfigLogic.MANAGED_SH_MARKER + "\n")
+            && sshDevNoIcd.contains("SetEnv PATH=/home/dev/.nix-profile/bin:/home/dev/.local/state/oronix/runtime/bin:")
+            && !sshDevNoIcd.contains("VK_DRIVER_FILES")
+            && !sshDevNoIcd.contains("VK_ICD_FILENAMES")
+            && !sshDevNoIcd.contains("LD_PRELOAD"),
+            "buildSshdGpuConf non-root without icd");
+        check(GuestConfigLogic.buildSshdGpuConf(sampleIcd, "bad home").contains("SetEnv PATH=/root/.nix-profile/bin:"),
+            "buildSshdGpuConf sanitizes invalid home to /root");
+        check(GuestConfigLogic.shouldWriteManagedFile(null, sshRoot, GuestConfigLogic.MANAGED_SH_MARKER)
+            && GuestConfigLogic.shouldWriteManagedFile(sshDevNoIcd, sshRoot, GuestConfigLogic.MANAGED_SH_MARKER)
+            && !GuestConfigLogic.shouldWriteManagedFile(sshRoot, sshRoot, GuestConfigLogic.MANAGED_SH_MARKER)
+            && !GuestConfigLogic.shouldWriteManagedFile("SetEnv FOO=bar\n", sshRoot, GuestConfigLogic.MANAGED_SH_MARKER),
+            "buildSshdGpuConf integrates with shouldWriteManagedFile guard");
+
+        String envFresh = GuestConfigLogic.updateManagedEnvBlock(null, sampleIcd);
+        check(envFresh.equals(GuestConfigLogic.ENV_GPU_BLOCK_START + "\n"
+                + "VK_DRIVER_FILES=" + sampleIcd + "\n"
+                + "VK_ICD_FILENAMES=" + sampleIcd + "\n"
+                + GuestConfigLogic.ENV_GPU_BLOCK_END + "\n")
+            && !envFresh.contains("LD_PRELOAD")
+            && !envFresh.contains("zink"),
+            "updateManagedEnvBlock creates fresh block with zero LD_PRELOAD/Zink");
+        String userEnv = "# custom env\nFOO=bar\n";
+        String envWithUser = GuestConfigLogic.updateManagedEnvBlock(userEnv, sampleIcd);
+        check(envWithUser.startsWith(userEnv)
+            && envWithUser.contains("VK_DRIVER_FILES=" + sampleIcd + "\nVK_ICD_FILENAMES=" + sampleIcd + "\n")
+            && envWithUser.equals(GuestConfigLogic.updateManagedEnvBlock(envWithUser, sampleIcd)),
+            "updateManagedEnvBlock preserves user lines and is idempotent");
+        String envUpdated = GuestConfigLogic.updateManagedEnvBlock(
+            "TOP=1\n" + envFresh + "BOT=2\n", "/opt/turnip/freedreno_icd.aarch64.json");
+        check(envUpdated.equals("TOP=1\n"
+            + GuestConfigLogic.ENV_GPU_BLOCK_START + "\n"
+            + "VK_DRIVER_FILES=/opt/turnip/freedreno_icd.aarch64.json\n"
+            + "VK_ICD_FILENAMES=/opt/turnip/freedreno_icd.aarch64.json\n"
+            + GuestConfigLogic.ENV_GPU_BLOCK_END + "\n"
+            + "BOT=2\n"),
+            "updateManagedEnvBlock replaces middle block in-place");
+        check("TOP=1\nBOT=2\n".equals(GuestConfigLogic.updateManagedEnvBlock(envUpdated, "")),
+            "updateManagedEnvBlock removes block cleanly when icd cleared");
+        check("".equals(GuestConfigLogic.updateManagedEnvBlock(envFresh, "")),
+            "updateManagedEnvBlock yields empty when only managed block existed");
+        check(userEnv.equals(GuestConfigLogic.updateManagedEnvBlock(userEnv, "")),
+            "updateManagedEnvBlock leaves unmanaged file untouched when icd empty");
+
+        check("''".equals(GuestConfigLogic.shQuote(null))
+            && "'a'\\''b'".equals(GuestConfigLogic.shQuote("a'b")), "shQuote");
+
+        System.out.println("GuestConfigLogicTest: " + passed + " checks passed");
+    }
+
+    private static int countSubstr(String text, String sub) {
+        int count = 0, idx = 0;
+        while ((idx = text.indexOf(sub, idx)) >= 0) {
+            count++;
+            idx += sub.length();
+        }
+        return count;
+    }
+
+    private static String evalXdgConfigDirs(String initial, String snippet) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", snippet + "printf '%s' \"$XDG_CONFIG_DIRS\"");
+            if (initial == null) pb.environment().remove("XDG_CONFIG_DIRS");
+            else pb.environment().put("XDG_CONFIG_DIRS", initial);
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "sh exit " + rc);
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("sh eval failed: " + e.getMessage(), e);
+        }
+    }
+}
