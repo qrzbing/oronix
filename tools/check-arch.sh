@@ -251,7 +251,6 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/input/ModifierRailLogic.java"
     "$JAVA_ROOT/input/TrackpadLogic.java"
     "$JAVA_ROOT/input/WaylandInputLogic.java"
-    "$JAVA_ROOT/display/AudioOutputLogic.java"
     "$JAVA_ROOT/display/ExternalDisplayLogic.java"
     "$JAVA_ROOT/display/HudLogic.java"
     "$JAVA_ROOT/display/ViewportLayoutLogic.java"

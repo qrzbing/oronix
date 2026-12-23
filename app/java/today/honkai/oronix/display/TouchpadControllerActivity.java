@@ -53,7 +53,7 @@ import today.honkai.oronix.ui.SettingsSectionActivity;
 /**
  * Pure-black OLED phone controller Activity for external display projection mode.
  * Coordinates TouchpadTopBarView, TouchpadModifierBarView, TouchpadDockView,
- * DockWindowContextMenu, AudioOutputMenuPopup, TouchpadStartMenu, HudPoller,
+ * DockWindowContextMenu, TouchpadStartMenu, HudPoller,
  * TrackpadSessionAdapter, CapturedMouseController, ExternalStylusController,
  * WaylandKeyboardController, and WaylandImeController.
  */
@@ -99,7 +99,6 @@ public final class TouchpadControllerActivity extends Activity
     private LinearLayout emptyOverlay;
     private TouchpadDockView dockView;
     private DockWindowContextMenu dockMenu;
-    private AudioOutputMenuPopup audioMenu;
     private TouchpadStartMenu startMenu;
 
     private ModifierRailLogic railLogic;
@@ -180,12 +179,6 @@ public final class TouchpadControllerActivity extends Activity
             }
         };
 
-    private final AudioOutputController.AudioOutputListener audioOutputListener = () -> {
-        if (!isAlive()) return;
-        syncAudioButton();
-        if (audioMenu != null) audioMenu.refreshIfShowing();
-    };
-
     private final ModifierRailLogic.Listener railListener = new ModifierRailLogic.Listener() {
         @Override public void onVirtualModifiersChanged(int mask) { if (activeWinId > 0) WaylandServer.setVirtualModifiers(activeWinId, mask); }
         @Override public void onEscRequested() { keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_ESC, 0); }
@@ -232,7 +225,6 @@ public final class TouchpadControllerActivity extends Activity
         syncModifierBarVisuals();
         syncCaptureChip();
         syncTabletPill();
-        syncAudioButton();
         syncKbdButton();
         applyOledDimState();
         refreshWindowDock();
@@ -306,22 +298,12 @@ public final class TouchpadControllerActivity extends Activity
             @Override public void onHudToneChanged(int tone, int dotColor) { if (topBar != null) topBar.setHudDotColor(dotColor); }
         });
 
-        audioMenu = new AudioOutputMenuPopup(new AudioOutputMenuPopup.Host() {
-            @Override public Activity getActivity() { return TouchpadControllerActivity.this; }
-            @Override public View getRootView() { return root; }
-            @Override public View getTopBarView() { return topBar; }
-            @Override public View getAnchorButton() { return topBar != null ? topBar.getAudioButton() : null; }
-            @Override public void onBeforeShow() { dismissDockMenu(); dismissStartMenu(); }
-            @Override public void onAudioStateRefreshed() { syncAudioButton(); }
-            @Override public void onOpenAudioSettings() { openAudioOutputSettings(); }
-        });
-
         dockMenu = new DockWindowContextMenu(new DockWindowContextMenu.Host() {
             @Override public Activity getActivity() { return TouchpadControllerActivity.this; }
             @Override public View getRootView() { return root; }
             @Override public View getDockCapsuleView() { return dockView; }
             @Override public String getDockPos() { return dockView != null ? dockView.getDockPos() : ExternalDisplayLogic.DEFAULT_DOCK_POS; }
-            @Override public void onBeforeShow() { dismissAudioMenu(); }
+            @Override public void onBeforeShow() {}
             @Override public void onSwitchToWindow(int winId) { ExternalDisplayController.getInstance().switchToWindow(winId); }
             @Override public void onCloseWindow(int winId) { WaylandServer.requestClose(winId); }
         });
@@ -343,8 +325,6 @@ public final class TouchpadControllerActivity extends Activity
         ExternalDisplayController ext = ExternalDisplayController.getInstance();
         ext.onControllerResumed(this);
         ext.addListener(extSettingsListener);
-        AudioOutputController.getInstance().addListener(this, audioOutputListener);
-        syncAudioButton();
         LinuxService.addStateListener(linuxStateListener);
         if (activeWinId > 0) {
             WaylandServer.setSoftCursor(activeWinId, true);
@@ -374,9 +354,8 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     protected void onPause() {
         resumed = false;
-        dismissDockMenu(); dismissAudioMenu(); dismissStartMenu();
+        dismissDockMenu(); dismissStartMenu();
         LinuxService.removeStateListener(linuxStateListener);
-        AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extSettingsListener);
         DimWakeContainer.applyOledWindowBrightness(getWindow(), false);
         keyboard.resetEscapeState();
@@ -429,7 +408,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        dismissDockMenu(); dismissAudioMenu();
+        dismissDockMenu();
         isLandscape = newConfig != null && newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
         syncChromeDensity();
         trackpadAdapter.syncSettings(this);
@@ -443,12 +422,11 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     protected void onDestroy() {
         resumed = false;
-        dismissDockMenu(); dismissAudioMenu(); dismissStartMenu();
+        dismissDockMenu(); dismissStartMenu();
         pendingStartLaunches.clear();
         if (mouseController != null) mouseController.clearRestoreFlags();
         LinuxService.removeStateListener(linuxStateListener);
         LinuxService.removeLaunchListener(startMenuLaunchListener);
-        AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extSettingsListener);
         DimWakeContainer.applyOledWindowBrightness(getWindow(), false);
         WaylandServer.removeWindowListener(winListener);
@@ -546,8 +524,6 @@ public final class TouchpadControllerActivity extends Activity
             }
             @Override public void onTabletPillClicked() { handleTabletPillClick(); }
             @Override public void onTabletPillLongClicked() { openExternalDisplaySettings(); }
-            @Override public void onAudioButtonClicked() { audioMenu.toggle(); }
-            @Override public void onAudioButtonLongClicked() { dismissAudioMenu(); openAudioOutputSettings(); }
             @Override public void onDimButtonClicked() { oledDimmed = !oledDimmed; applyOledDimState(); }
             @Override public void onKbdButtonClicked() { ime.toggleManualIme(); }
             @Override public void onExitButtonClicked() { ExternalDisplayController.getInstance().stopProjection(true); }
@@ -587,7 +563,7 @@ public final class TouchpadControllerActivity extends Activity
             @Override public boolean shouldHideDockForTablet() { return stylusController != null && stylusController.shouldHideDock(); }
             @Override public boolean isLandscape() { return isLandscape; }
             @Override public boolean isImeVisible() { return imeVisible; }
-            @Override public void onLauncherTileClicked() { dismissDockMenu(); dismissAudioMenu(); if (startMenu != null) startMenu.toggle(); }
+            @Override public void onLauncherTileClicked() { dismissDockMenu(); if (startMenu != null) startMenu.toggle(); }
             @Override public void onWindowTileClicked(int winId) { ExternalDisplayController.getInstance().switchToWindow(winId); }
             @Override public void onWindowTileLongPressed(View anchor, WaylandServer.WindowSnapshot w, ExternalDisplayLogic.DockWindowInfo info) {
                 dockMenu.show(anchor, w, info);
@@ -684,18 +660,15 @@ public final class TouchpadControllerActivity extends Activity
 
     private void syncModifierBarVisuals() { if (modBar != null) modBar.syncVisuals(mouseController != null && mouseController.isGuestPointerLocked()); }
     private void syncChromeDensity() { if (topBar != null) topBar.syncDensity(isLandscape); if (modBar != null) modBar.syncDensity(isLandscape); }
-    private void syncAudioButton() { if (topBar != null) topBar.syncAudioButton(this); }
     private void syncKbdButton() { if (topBar != null) topBar.syncKbdButton(imeBtnActive, activeWinId); }
     private void refreshWindowDock() { if (dockView != null) dockView.refreshWindows(activeWinId); }
     private boolean isStartMenuOpen() { return startMenu != null && startMenu.isShowing(); }
     private void dismissStartMenu() { if (isStartMenuOpen()) startMenu.dismiss(); }
     private void dismissDockMenu() { if (dockMenu != null) dockMenu.dismiss(); }
-    private void dismissAudioMenu() { if (audioMenu != null) audioMenu.dismiss(); }
     private boolean isAlive() { return !isFinishing() && !isDestroyed(); }
 
     private void handleTabletPillClick() {
         if (stylusController == null) return;
-        dismissAudioMenu();
         if (topBar != null) topBar.performTabletPillHaptic();
         String mode = stylusController.togglePenOnlyLock();
         if (GraphicsTabletLogic.isPenOnlyMode(mode)) {
@@ -709,7 +682,7 @@ public final class TouchpadControllerActivity extends Activity
 
     private void applyOledDimState() {
         if (oledDimmed) {
-            dismissDockMenu(); dismissAudioMenu(); dismissStartMenu();
+            dismissDockMenu(); dismissStartMenu();
             if (modBar != null) modBar.cancelActiveTouchesForDim(SystemClock.uptimeMillis());
         }
         float alpha = oledDimmed ? 0.06f : 1.0f;
@@ -723,7 +696,7 @@ public final class TouchpadControllerActivity extends Activity
     private void handleStartMenuVisibilityChanged(boolean open) {
         if (dockView != null) dockView.rebuildLauncherTile();
         syncGamepadFocus(!open && hasWindowFocus());
-        if (open) { dismissDockMenu(); dismissAudioMenu(); }
+        if (open) dismissDockMenu();
         else if (trackpadView != null && isAlive()) trackpadView.requestFocus();
         mouseController.onExternalStartMenuVisibilityChanged(open);
     }
@@ -770,7 +743,6 @@ public final class TouchpadControllerActivity extends Activity
         startActivity(i);
     }
     private void openExternalDisplaySettings() { startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_EXT_DISPLAY)); }
-    private void openAudioOutputSettings() { startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_AUDIO_OUTPUT)); }
 
     private void registerBackCallback() {
         if (Build.VERSION.SDK_INT < 33 || backCb != null || isDestroyed()) return;
@@ -789,7 +761,6 @@ public final class TouchpadControllerActivity extends Activity
     private void handleBackAction() {
         if (!isAlive()) return;
         if (isStartMenuOpen()) { dismissStartMenu(); return; }
-        if (audioMenu != null && audioMenu.isShowing()) { dismissAudioMenu(); return; }
         if (dockMenu != null && dockMenu.isShowing()) { dismissDockMenu(); return; }
         if (activeWinId > 0 && hasOpenPopups() && WaylandServer.dismissPopups(activeWinId)) return;
         if (oledDimmed) { oledDimmed = false; applyOledDimState(); return; }
@@ -816,7 +787,6 @@ public final class TouchpadControllerActivity extends Activity
     @Override public void sendSyntheticKey(int evdev, boolean shift) { keyboard.sendSyntheticKey(evdev, shift); }
     @Override public boolean hasOpenPopups() {
         return ExternalDisplayController.getInstance().hasProjectedPopups()
-            || (audioMenu != null && audioMenu.isShowing())
             || (dockMenu != null && dockMenu.isShowing());
     }
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
@@ -892,7 +862,7 @@ public final class TouchpadControllerActivity extends Activity
     }
     @Override public void onProjectionEnded(boolean disconnected) {
         attachedToController = false;
-        dismissDockMenu(); dismissAudioMenu(); dismissStartMenu();
+        dismissDockMenu(); dismissStartMenu();
         if (disconnected && isAlive()) Toast.makeText(this, I18n.t(S.ext_toast_disconnected), Toast.LENGTH_SHORT).show();
         if (isAlive()) finish();
     }

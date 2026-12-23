@@ -32,9 +32,9 @@ Android UI (Java 11, UiKit + FormBuilder, no AndroidX/Compose)
 | `app/jni/pty/` | `ptybridge.c` (`libptybridge.so`): PTY/pipe spawn, detailed `waitpid`, `/proc` child-process counting. |
 | `app/jni/gamepad/` | `gpbridge.c` (`libgpbridge.so`): virtual evdev/hidraw bridge sharing wire contract `janux/include/jx_vinput_proto.h`. |
 | `app/java/today/honkai/oronix/` | Root package (10 Manifest/JNI anchors + `I18n`/`I18nAndroid`) + 11 domain subpackages. |
-| `app/i18n/` | Modular per-language JSON tables (`en/`, `zh-CN/`, each with `_meta.json` + 10 domain JSONs) compiled by `tools/I18nCompiler.java` into `S.java` and DEFLATE-compressed `assets/i18n/`. |
+| `app/i18n/` | Modular per-language JSON tables (`en/`, `zh-CN/`, each with `_meta.json` + 9 domain JSONs) compiled by `tools/I18nCompiler.java` into `S.java` and DEFLATE-compressed `assets/i18n/`. |
 | `app/assets/` | `nix/` (per-instance `flake.nix` + `flake.lock`), `term/` (offline `xterm.js`), `presets-index.json`, and `store-featured.json` (offline curated catalog seeds). |
-| `app/test/` | 13 host-side C test suites (`wl_*_test.c`, `wlgpu_sc_test.c`, `pabridge_latency_test.c`, `ptybridge_test.c`, `gpbridge_test.c`, shared `wl_test_harness.{c,h}` + `stubs/`) and 27 pure-JVM Java unit tests under `app/test/today/honkai/oronix/`. |
+| `app/test/` | 13 host-side C test suites (`wl_*_test.c`, `wlgpu_sc_test.c`, `pabridge_latency_test.c`, `ptybridge_test.c`, `gpbridge_test.c`, shared `wl_test_harness.{c,h}` + `stubs/`) and 26 pure-JVM Java unit tests under `app/test/today/honkai/oronix/`. |
 | `janux/test/` | Modular `x86_64`/`aarch64` C regression tests & microbenchmark (`run.sh`). |
 | `tools/` | `check-arch.sh` (static architecture gate), `I18nCompiler.java`, `sign-apk.sh`. |
 
@@ -50,7 +50,7 @@ Android UI (Java 11, UiKit + FormBuilder, no AndroidX/Compose)
   - `store/` — Nix package browser, Flake/NUR index sync, curated catalog, batch updates, GC helper (`StoreActivity`, `SourcesActivity`, `NixStoreRepo`, `NixGcHelper`, `StorePrefs`, `StoreFeaturedStore`, `StoreBatchUpdateHelper`, pure-JVM `NixStoreLogic`, `StoreFeaturedLogic`).
   - `template/` — Official one-click Flake presets (`TemplatesActivity`, `TemplateStore`, `TemplateApplyHelper`, pure-JVM `BuiltinTemplates`, `TemplateLogic`).
   - `gpu/` — Host/Guest Turnip management & circuit breaker (`TurnipActivity`, `TurnipStore`, `TurnipRepo`, `GpuDeviceProbe`, pure-JVM `TurnipLogic`).
-  - `display/` — `WaylandActivity`, `WaylandPresentation`, `TouchpadControllerActivity`, external display, HUD, audio output routing (`AudioOutput*`, `ExternalDisplay*`, `Hud*`, `ViewportLayoutLogic`, `WindowTaskMatcher`).
+  - `display/` — `WaylandActivity`, `WaylandPresentation`, `TouchpadControllerActivity`, external display, HUD (`ExternalDisplay*`, `Hud*`, `ViewportLayoutLogic`, `WindowTaskMatcher`).
   - `input/` — Touch, relative trackpad, stylus/tablet, captured mouse, modifier rail, IME, gamepad (`*Logic`, `*Controller`).
   - `x11/` — Wayland/X11 clipboard (`WaylandClipboardBridge`, `ClipboardLogic`), DnD (`DndBridge`, `X11DndBridge`, `XdndClientSession`, `DndLogic`), `X11ImeBridge`, `X11WireCodec`.
   - `portal/` — `PortalBridge`, `PortalDbusSession`, `PortalOpenUri`, `PortalFileChooser`, `PortalActivity`, `SafPathResolver`, pure-JVM `DbusCodec`, `DocumentsLogic`.
@@ -67,7 +67,7 @@ All 6 static gates in `./tools/check-arch.sh` run as part of `make test-java` an
 2. **Root anchor pinning**: the 6 Manifest anchors and 4 JNI anchors above must stay in package `today.honkai.oronix` (renaming/moving breaks Manifest exports, launchers, or JNI symbol resolution).
 3. **`core/` boundary**: `core/` must never import or reference `ui`, `store`, `template`, `gpu`, `portal`, or `x11`.
 4. **`store/` isolation**: `core`, `display`, `input`, `x11`, `portal`, and `platform` must never import or reference `store/`.
-5. **Pure-JVM zero-Android boundary**: all 30 pure-JVM classes listed in `PURE_JVM_FILES` (`I18n`, `AppLogStore`, and every `*Logic` / `*Codec` / `BuiltinTemplates` / `XdndClientSession` / `WindowTaskMatcher` class) must contain **zero `android.*` references** and run directly on host JDK 11+ via `make test-java` (plain `main()` tests with no JUnit dependency). Put new business/parsing/security/policy logic in pure-JVM `*Logic` classes and register them in both `tools/check-arch.sh` and `Makefile`'s `test-java`.
+5. **Pure-JVM zero-Android boundary**: all 29 pure-JVM classes listed in `PURE_JVM_FILES` (`I18n`, `AppLogStore`, and every `*Logic` / `*Codec` / `BuiltinTemplates` / `XdndClientSession` / `WindowTaskMatcher` class) must contain **zero `android.*` references** and run directly on host JDK 11+ via `make test-java` (plain `main()` tests with no JUnit dependency). Put new business/parsing/security/policy logic in pure-JVM `*Logic` classes and register them in both `tools/check-arch.sh` and `Makefile`'s `test-java`.
 6. **Zero AndroidX & zero legacy widgets**: no `androidx.*`, no `android.app.AlertDialog`, no `android.widget.Spinner`. Use `UiKit` (`styledDialog`, `styledConfirmDialog`, `SelectionDialog`, `FormBuilder`) instead. Compile cleanly under `--release 11 -Xlint:deprecation`.
 
 ### Native Binary, Storage, i18n, Nix & Security Invariants
@@ -102,7 +102,7 @@ make i18n
 # Static architecture boundary gate
 ./tools/check-arch.sh
 
-# Pure-JVM Java unit tests (runs check-arch.sh + i18n + all 27 Java test classes)
+# Pure-JVM Java unit tests (runs check-arch.sh + i18n + all 26 Java test classes)
 make test-java
 
 # Host C bridge tests (9 Wayland + wlgpu_sc + pabridge + ptybridge + gpbridge + host libzinkkopper.so)

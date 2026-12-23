@@ -53,9 +53,6 @@
 #define SINK_NAME          "oronix-sink"
 #define DEFAULT_RATE       48000U
 
-#define PA_ROUTE_FLAG_MIXED_ACTUAL   0x01U
-#define PA_ROUTE_FLAG_REOPEN_PENDING 0x02U
-
 enum {
     CMD_ERROR = 0,
     CMD_REPLY = 2,
@@ -158,14 +155,8 @@ struct pa_stream {
     uint32_t hw_buf_frames;
     int32_t hw_perf_mode;
     int hw_mmap;
-    uint32_t hw_route_gen;
-    int32_t hw_req_device_id;
-    int32_t hw_actual_device_id;
-    uint8_t hw_fell_back;
-    uint8_t hw_verified_post_start;
     uint32_t consec_err_reopens;
     uint64_t hw_opened_at_ms;
-    uint64_t hw_started_at_ms;
     uint64_t next_reopen_ms;
 
     /* Lock-free SPSC ring & atomic control state shared between client_thread and aaudio_data_cb. */
@@ -297,16 +288,9 @@ int send_ack(struct pa_client *c, uint32_t tag);
 int send_err(struct pa_client *c, uint32_t tag, uint32_t code);
 
 /* pa_aaudio.c */
-int pa_audio_set_output_device_id(int32_t id);
-int32_t pa_audio_get_output_device_id(void);
-uint32_t pa_audio_get_route_gen(void);
-uint64_t pa_audio_get_route_snapshot(void);
 void stream_close_hw(struct pa_stream *s);
-int stream_open_hw_ex(struct pa_stream *s, int allow_explicit);
 int stream_open_hw(struct pa_stream *s);
 void stream_ensure_started(struct pa_stream *s);
-void stream_refresh_actual_device(struct pa_stream *s, int mark_verified);
-void stream_mark_reopen_pending(struct pa_stream *s);
 void stream_destroy(struct pa_stream *s);
 
 /* pa_dsp.c */

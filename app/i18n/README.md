@@ -10,7 +10,6 @@ Each language lives in its own directory named after its BCP-47 tag (for example
 app/i18n/
 ├── en/
 │   ├── _meta.json         # Language metadata (tag, nativeName, englishName, order, complete)
-│   ├── audio.json         # audio.*
 │   ├── common.json        # common.*, app.*, uikit.*, log.*, ssh.*
 │   ├── instance.json      # inst.*, desktop.*, distro.*, cfg.*, svc.*, term.*, portal.*
 │   ├── main.json          # main.*, create.*, launch.*

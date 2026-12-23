@@ -13,7 +13,6 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
-import today.honkai.oronix.display.AudioOutputController;
 import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.HudLogic;
@@ -29,10 +28,8 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
     private TextView cutoutDetectTv;
     private String cutoutDraft = "";
-    private String lastExtAudioSummary;
 
     private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = this::onExternalDisplayChanged;
-    private final AudioOutputController.AudioOutputListener audioOutputListener = this::onAudioOutputChanged;
 
     SettingsDisplaySection(SettingsSectionActivity.Host host) {
         this.host = host;
@@ -40,14 +37,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
     private void onExternalDisplayChanged() {
         if (host.isAlive()) host.render();
-    }
-
-    private void onAudioOutputChanged() {
-        if (!host.isAlive()) return;
-        String summary = AudioOutputController.getInstance().currentSummaryLabel(host.activity());
-        if (!summary.equals(lastExtAudioSummary)) {
-            host.render();
-        }
     }
 
     @Override
@@ -67,7 +56,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             Activity act = host.activity();
             ExternalDisplayController.getInstance().ensureMonitoring(act);
             ExternalDisplayController.getInstance().addListener(extDisplayListener);
-            AudioOutputController.getInstance().addListener(act, audioOutputListener);
             host.render();
         } else if (SettingsSectionActivity.SECTION_CUTOUT.equals(section)) {
             host.page().root.post(this::refreshCutoutHint);
@@ -92,7 +80,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
     }
 
     private void unregisterListeners() {
-        AudioOutputController.getInstance().removeListener(audioOutputListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
     }
 
@@ -240,8 +227,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             I18n.t(S.ext_dock_pos_right)
         };
         int dockSel = indexOf(ExternalDisplayLogic.DOCK_POSITIONS, curDockPos);
-        String extAudioSummary = AudioOutputController.getInstance().currentSummaryLabel(act);
-        lastExtAudioSummary = extAudioSummary;
 
         form.section(I18n.t(S.setsec_ext_sec_behavior), card -> card
             .toggle(I18n.t(S.setsec_ext_auto_project_title), I18n.t(S.setsec_ext_auto_project_sub),
@@ -255,9 +240,7 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                     ExternalDisplayController.getInstance().onDockSettingsChanged();
                     host.render();
                 }
-            })
-            .nav(I18n.t(S.main_set_audio_output), I18n.t(S.setsec_ext_audio_output_sub), extAudioSummary,
-                () -> act.startActivity(SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_AUDIO_OUTPUT))));
+            }));
 
         /* Physical Keyboard */
         List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(

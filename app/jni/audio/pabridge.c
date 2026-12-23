@@ -341,28 +341,3 @@ Java_today_honkai_oronix_PulseServer_nativeStop(JNIEnv *env, jclass cls) {
     if (efd >= 0) close(efd);
     LOGI("PulseAudio TCP bridge stopped");
 }
-
-JNIEXPORT void JNICALL
-Java_today_honkai_oronix_PulseServer_nativeSetOutputDeviceId(JNIEnv *env, jclass cls, jint deviceId) {
-    (void)env; (void)cls;
-    int32_t id = deviceId > 0 ? (int32_t)deviceId : 0;
-    pthread_mutex_lock(&g_srv_lock);
-    if (pa_audio_set_output_device_id(id)) {
-        int woken = 0;
-        for (int i = 0; i < MAX_CLIENTS; i++) {
-            if (g_clients[i].in_use && !__atomic_load_n(&g_clients[i].closing, __ATOMIC_ACQUIRE) &&
-                g_clients[i].efd >= 0) {
-                wake_fd(g_clients[i].efd);
-                woken++;
-            }
-        }
-        LOGI("Audio output deviceId set to %d (woke %d client(s))", id, woken);
-    }
-    pthread_mutex_unlock(&g_srv_lock);
-}
-
-JNIEXPORT jlong JNICALL
-Java_today_honkai_oronix_PulseServer_nativeGetRouteSnapshot(JNIEnv *env, jclass cls) {
-    (void)env; (void)cls;
-    return (jlong)pa_audio_get_route_snapshot();
-}

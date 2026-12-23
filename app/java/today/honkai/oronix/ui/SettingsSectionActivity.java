@@ -30,7 +30,6 @@ public final class SettingsSectionActivity extends OronixActivity {
     public static final String SECTION_INPUT_CONTROLS = "input_controls";
     public static final String SECTION_GAMEPAD = "gamepad";
     public static final String SECTION_EXT_DISPLAY = "ext_display";
-    public static final String SECTION_AUDIO_OUTPUT = "audio_output";
     public static final String SECTION_NETWORK = "network";
     public static final String SECTION_LANG = "lang";
     public static final String SECTION_BINDS = "binds";
@@ -145,7 +144,6 @@ public final class SettingsSectionActivity extends OronixActivity {
                 return new SettingsNetworkSection(host);
             case SECTION_BINDS:
             case SECTION_STORAGE:
-            case SECTION_AUDIO_OUTPUT:
             case SECTION_RELIABILITY:
                 return new SettingsSystemSection(host);
             case SECTION_APP_LANG:

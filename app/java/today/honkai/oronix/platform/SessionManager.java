@@ -330,7 +330,7 @@ public final class SessionManager {
             wlDir.mkdirs();
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
             wlOk = WaylandServer.acquire(ctx, new File(wlDir, "wayland-0").getAbsolutePath());
-            paOk = wlOk && PulseServer.acquire(ctx, wlDir) > 0;
+            paOk = wlOk && PulseServer.acquire(wlDir) > 0;
             File inRoot = new File(ctx.getCacheDir(), "in");
             inRoot.mkdirs();
             try { Os.chmod(inRoot.getPath(), 0700); } catch (Throwable ignored) {}

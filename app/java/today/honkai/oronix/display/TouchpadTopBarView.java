@@ -8,7 +8,6 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -19,12 +18,11 @@ import android.widget.TextView;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
-import today.honkai.oronix.input.ModifierBarTouchBinder;
 
 /**
  * OLED top status & action bar for TouchpadControllerActivity.
  * Houses active window title, external display metrics, inline GPU/FPS HUD pill,
- * mouse capture & graphics-tablet status chips, audio output button, OLED dim toggle,
+ * mouse capture & graphics-tablet status chips, OLED dim toggle,
  * IME toggle, and exit pill.
  */
 final class TouchpadTopBarView extends DimWakeContainer {
@@ -36,8 +34,6 @@ final class TouchpadTopBarView extends DimWakeContainer {
         void onCapturePillClicked();
         void onTabletPillClicked();
         void onTabletPillLongClicked();
-        void onAudioButtonClicked();
-        void onAudioButtonLongClicked();
         void onDimButtonClicked();
         void onKbdButtonClicked();
         void onExitButtonClicked();
@@ -53,12 +49,9 @@ final class TouchpadTopBarView extends DimWakeContainer {
     private final TextView hudLabelTv;
     private final TextView capturePill;
     private final TextView tabletPill;
-    private final ImageButton audioBtn;
     private final ImageButton dimBtn;
     private final ImageButton kbdBtn;
     private final TextView exitBtn;
-
-    private boolean audioBtnSwallowingInvalid = false;
 
     TouchpadTopBarView(Context ctx, DimHost dimHost, Host host) {
         super(ctx, dimHost, false, false);
@@ -170,17 +163,6 @@ final class TouchpadTopBarView extends DimWakeContainer {
         tplp.setMarginEnd(dp(ctx, 4));
         row.addView(tabletPill, tplp);
 
-        audioBtn = buildIconButton(ctx, R.drawable.ic_audio, I18n.t(S.audio_menu_title));
-        audioBtn.setOnTouchListener((v, ev) -> handleAudioBtnTouch(v, ev));
-        audioBtn.setOnClickListener(v -> host.onAudioButtonClicked());
-        audioBtn.setOnLongClickListener(v -> {
-            host.onAudioButtonLongClicked();
-            return true;
-        });
-        LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(dp(ctx, 34), dp(ctx, 34));
-        ablp.setMarginEnd(dp(ctx, 4));
-        row.addView(audioBtn, ablp);
-
         dimBtn = buildIconButton(ctx, R.drawable.ic_dim, I18n.t(S.ext_dim_on));
         dimBtn.setOnClickListener(v -> host.onDimButtonClicked());
         LinearLayout.LayoutParams dblp = new LinearLayout.LayoutParams(dp(ctx, 34), dp(ctx, 34));
@@ -230,10 +212,6 @@ final class TouchpadTopBarView extends DimWakeContainer {
         btn.setFocusable(false);
         btn.setFocusableInTouchMode(false);
         return btn;
-    }
-
-    ImageButton getAudioButton() {
-        return audioBtn;
     }
 
     void performTabletPillHaptic() {
@@ -320,26 +298,6 @@ final class TouchpadTopBarView extends DimWakeContainer {
         }
     }
 
-    void syncAudioButton(Context ctx) {
-        AudioOutputController aoc = AudioOutputController.getInstance();
-        AudioOutputLogic.ResolutionResult res = aoc.getResolution();
-        GradientDrawable bg = (GradientDrawable) audioBtn.getBackground();
-        if (res != null && (res.routeOverridden || res.status == AudioOutputLogic.STATUS_FALLBACK_UNPLUGGED)) {
-            bg.setColor(0xFF3A250B);
-            bg.setStroke(dp(ctx, 1), 0xFFFBBF24);
-            audioBtn.setColorFilter(0xFFFDE68A);
-        } else if (res != null && res.status == AudioOutputLogic.STATUS_MATCHED) {
-            bg.setColor(0xFF142A3A);
-            bg.setStroke(dp(ctx, 1), 0xFF60A5FA);
-            audioBtn.setColorFilter(0xFF93C5FD);
-        } else {
-            bg.setColor(COLOR_BTN_OFF);
-            bg.setStroke(dp(ctx, 1), COLOR_BTN_STROKE);
-            audioBtn.setColorFilter(0xFFD1D5DB);
-        }
-        audioBtn.setContentDescription(I18n.t(S.audio_btn_cd, aoc.currentSummaryLabel(ctx)));
-    }
-
     void syncKbdButton(boolean imeBtnActive, int activeWinId) {
         Context ctx = getContext();
         GradientDrawable bg = (GradientDrawable) kbdBtn.getBackground();
@@ -386,7 +344,7 @@ final class TouchpadTopBarView extends DimWakeContainer {
             infoCol.setLayoutParams(infoLp);
         }
 
-        ImageButton[] iconBtns = { audioBtn, dimBtn, kbdBtn };
+        ImageButton[] iconBtns = { dimBtn, kbdBtn };
         for (ImageButton b : iconBtns) {
             b.setPadding(iconPad, iconPad, iconPad, iconPad);
             ViewGroup.LayoutParams lp = b.getLayoutParams();
@@ -409,33 +367,5 @@ final class TouchpadTopBarView extends DimWakeContainer {
                 pill.setLayoutParams(llp);
             }
         }
-    }
-
-    private boolean handleAudioBtnTouch(View v, MotionEvent ev) {
-        if (ev == null) return false;
-        int action = ev.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            if (ModifierBarTouchBinder.isPalmActionPointer(ev)
-                    || ModifierBarTouchBinder.isCanceledEvent(ev)
-                    || (!ModifierBarTouchBinder.hasStylusPointer(ev)
-                        && isStylusNearHost(ev.getEventTime()))) {
-                audioBtnSwallowingInvalid = true;
-                return true;
-            }
-            audioBtnSwallowingInvalid = false;
-            return false;
-        }
-        if (audioBtnSwallowingInvalid) {
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                audioBtnSwallowingInvalid = false;
-            }
-            return true;
-        }
-        if (action == MotionEvent.ACTION_UP && ModifierBarTouchBinder.isCanceledEvent(ev)) {
-            v.setPressed(false);
-            v.cancelLongPress();
-            return true;
-        }
-        return false;
     }
 }

@@ -15,15 +15,12 @@ import java.io.File;
 import java.util.List;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
-import today.honkai.oronix.PulseServer;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
-import today.honkai.oronix.display.AudioOutputController;
-import today.honkai.oronix.display.AudioOutputLogic;
 import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
@@ -33,11 +30,10 @@ import today.honkai.oronix.platform.ReliabilityUi;
 import today.honkai.oronix.store.NixGcHelper;
 
 /**
- * System & runtime settings sections: Bind Mounts, Storage & Cache, Audio Output, and Reliability.
+ * System & runtime settings sections: Bind Mounts, Storage & Cache, and Reliability.
  */
 final class SettingsSystemSection implements SettingsSectionActivity.SectionController {
     private static final int REQ_STORAGE = 310;
-    private static final long AUDIO_POLL_INTERVAL_MS = 1500L;
 
     private final SettingsSectionActivity.Host host;
 
@@ -49,22 +45,6 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
     private boolean lastStorageGranted;
     private boolean calculatingNix;
 
-    private boolean audioPollActive;
-    private String lastAudioRenderSig;
-    private final Runnable audioPollTick = new Runnable() {
-        @Override public void run() {
-            if (!audioPollActive || !host.isAlive()) {
-                audioPollActive = false;
-                return;
-            }
-            AudioOutputController.getInstance().refreshNow(host.activity());
-            if (audioPollActive && host.isAlive()) {
-                host.uiHandler().postDelayed(this, AUDIO_POLL_INTERVAL_MS);
-            }
-        }
-    };
-    private final AudioOutputController.AudioOutputListener audioOutputListener = this::renderAudioSectionIfChanged;
-
     SettingsSystemSection(SettingsSectionActivity.Host host) {
         this.host = host;
     }
@@ -73,9 +53,6 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
     public void onCreate(String section) {
         Activity act = host.activity();
         lastStorageGranted = SystemSettingsIntents.hasAllFilesAccess(act);
-        if (SettingsSectionActivity.SECTION_AUDIO_OUTPUT.equals(section)) {
-            AudioOutputController.getInstance().refreshNow(act);
-        }
     }
 
     @Override
@@ -97,23 +74,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         } else if (SettingsSectionActivity.SECTION_STORAGE.equals(section)
                 || SettingsSectionActivity.SECTION_RELIABILITY.equals(section)) {
             host.render();
-        } else if (SettingsSectionActivity.SECTION_AUDIO_OUTPUT.equals(section)) {
-            AudioOutputController.getInstance().addListener(act, audioOutputListener);
-            startAudioPoll();
-            renderAudioSectionIfChanged();
         }
-    }
-
-    @Override
-    public void onPause(String section) {
-        stopAudioPoll();
-        AudioOutputController.getInstance().removeListener(audioOutputListener);
-    }
-
-    @Override
-    public void onDestroy(String section) {
-        stopAudioPoll();
-        AudioOutputController.getInstance().removeListener(audioOutputListener);
     }
 
     @Override
@@ -141,9 +102,6 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 break;
             case SettingsSectionActivity.SECTION_STORAGE:
                 renderStorage(form);
-                break;
-            case SettingsSectionActivity.SECTION_AUDIO_OUTPUT:
-                renderAudioOutput(form);
                 break;
             case SettingsSectionActivity.SECTION_RELIABILITY:
                 ReliabilityUi.renderReliabilitySection(host.activity(), host.palette(), host.page(), host::render);
@@ -573,178 +531,5 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 host.render();
                 AsyncActionRunner.showError(act, p, I18n.t(S.setsec_op_failed), e);
             });
-    }
-
-    /* ======================== AUDIO OUTPUT ======================== */
-
-    private void startAudioPoll() {
-        if (audioPollActive) return;
-        audioPollActive = true;
-        host.uiHandler().removeCallbacks(audioPollTick);
-        host.uiHandler().postDelayed(audioPollTick, AUDIO_POLL_INTERVAL_MS);
-    }
-
-    private void stopAudioPoll() {
-        audioPollActive = false;
-        host.uiHandler().removeCallbacks(audioPollTick);
-    }
-
-    private String computeAudioRenderSignature() {
-        AudioOutputController aoc = AudioOutputController.getInstance();
-        AudioOutputLogic.SavedPreference pref = aoc.getSavedPreference();
-        AudioOutputLogic.ResolutionResult res = aoc.getResolution();
-        List<AudioOutputLogic.DeviceSpec> devices = aoc.getAvailableDevices();
-        boolean pulseRunning = PulseServer.isRunning();
-        boolean hasActive = res != null && res.hasActiveStreams;
-        boolean isOverridden = res != null && res.routeOverridden;
-        int status = res != null ? res.status : AudioOutputLogic.STATUS_AUTO;
-        int matchedId = (res != null && res.matchedDevice != null) ? res.matchedDevice.id : 0;
-        int actualId = (res != null && res.actualDevice != null) ? res.actualDevice.id : 0;
-        String actualLabel = aoc.currentActualRouteLabel();
-        StringBuilder sb = new StringBuilder(128);
-        sb.append(pulseRunning ? '1' : '0')
-            .append('|').append(hasActive ? '1' : '0')
-            .append('|').append(isOverridden ? '1' : '0')
-            .append('|').append(status)
-            .append('|').append(matchedId)
-            .append('|').append(actualId)
-            .append('|').append(actualLabel)
-            .append('|').append(pref != null ? pref.mode : "")
-            .append('|').append(pref != null ? pref.deviceKey : "")
-            .append('|').append(pref != null ? pref.deviceType : 0)
-            .append('|').append(pref != null ? pref.deviceLabel : "");
-        if (devices != null) {
-            sb.append('|').append(devices.size());
-            for (AudioOutputLogic.DeviceSpec d : devices) {
-                sb.append(';').append(d.id)
-                    .append(',').append(d.type)
-                    .append(',').append(AudioOutputController.devicePrimaryLabel(d))
-                    .append(',').append(AudioOutputController.deviceSubtitle(d));
-            }
-        }
-        return sb.toString();
-    }
-
-    private void renderAudioSectionIfChanged() {
-        if (!host.isAlive()) return;
-        String sig = computeAudioRenderSignature();
-        if (!sig.equals(lastAudioRenderSig)) {
-            host.render();
-        }
-    }
-
-    private void renderAudioOutput(FormBuilder form) {
-        Activity act = host.activity();
-        UiKit.Palette p = host.palette();
-        host.page().setTitle(I18n.t(S.main_set_audio_output));
-        host.page().setSubtitle(I18n.t(S.setsec_audio_sub));
-        lastAudioRenderSig = computeAudioRenderSignature();
-
-        AudioOutputController aoc = AudioOutputController.getInstance();
-        AudioOutputLogic.SavedPreference pref = aoc.getSavedPreference();
-        AudioOutputLogic.ResolutionResult res = aoc.getResolution();
-        List<AudioOutputLogic.DeviceSpec> devices = aoc.getAvailableDevices();
-        boolean pulseRunning = PulseServer.isRunning();
-        boolean hasActive = res != null && res.hasActiveStreams;
-        boolean isOverridden = res != null && res.routeOverridden;
-        boolean isOffline = res != null && res.status == AudioOutputLogic.STATUS_FALLBACK_UNPLUGGED;
-        String actualLabel = aoc.currentActualRouteLabel();
-
-        /* 1. Live Status Card */
-        form.surfaceCard(6, statusCard -> {
-            LinearLayout head = new LinearLayout(act);
-            head.setOrientation(LinearLayout.HORIZONTAL);
-            head.setGravity(Gravity.CENTER_VERTICAL);
-            head.addView(UiKit.text(act, I18n.t(S.setsec_audio_status_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            String statusBadge = hasActive
-                ? I18n.t(S.audio_status_playing)
-                : (pulseRunning ? I18n.t(S.common_ready) : I18n.t(S.audio_status_idle));
-            int statusBg = hasActive ? p.greenPill : (pulseRunning ? p.accentSoft : p.surfaceMuted);
-            int statusFg = hasActive ? p.greenPillText : (pulseRunning ? p.accentText : p.textSecondary);
-            head.addView(UiKit.pill(act, statusBadge, statusBg, statusFg, 0, 24, 11.5f, 999f));
-            statusCard.addView(head);
-
-            StringBuilder bodySb = new StringBuilder();
-            if (pref == null || pref.isAuto()) {
-                bodySb.append(I18n.t(S.setsec_audio_pref_auto));
-            } else if (res != null && res.status == AudioOutputLogic.STATUS_MATCHED && res.matchedDevice != null) {
-                bodySb.append(I18n.t(S.setsec_audio_pref_device,
-                    AudioOutputController.devicePrimaryLabel(res.matchedDevice)));
-            } else {
-                bodySb.append(I18n.t(S.setsec_audio_pref_offline,
-                    AudioOutputController.savedPreferenceDisplayLabel(pref)));
-            }
-            if (hasActive) {
-                bodySb.append('\n');
-                bodySb.append(!actualLabel.isEmpty()
-                    ? I18n.t(S.audio_status_playing_on, actualLabel)
-                    : I18n.t(S.setsec_audio_playing_system));
-            }
-            TextView bodyTv = UiKit.text(act, bodySb.toString(), 13f, p.textSecondary, UiKit.SANS);
-            bodyTv.setPadding(0, host.dpPx(6), 0, 0);
-            statusCard.addView(bodyTv);
-
-            int warnBg = p.dark ? 0xFF3A250B : 0xFFFEF3C7;
-            int warnFg = p.dark ? 0xFFFDE68A : 0xFF92400E;
-            if (isOverridden) {
-                String reqLabel = (res.matchedDevice != null)
-                    ? AudioOutputController.devicePrimaryLabel(res.matchedDevice)
-                    : AudioOutputController.savedPreferenceDisplayLabel(pref);
-                String warnTxt = !actualLabel.isEmpty()
-                    ? I18n.t(S.setsec_audio_override_warn, reqLabel, actualLabel)
-                    : I18n.t(S.setsec_audio_override_warn_generic, reqLabel);
-                statusCard.addView(UiKit.bannerBox(act, warnTxt, warnBg, warnFg), UiKit.lpMatchWrap(act, 10, 0));
-            } else if (isOffline) {
-                String offTxt = I18n.t(S.setsec_audio_offline_note,
-                    AudioOutputController.savedPreferenceDisplayLabel(pref));
-                statusCard.addView(UiKit.bannerBox(act, offTxt, warnBg, warnFg), UiKit.lpMatchWrap(act, 10, 0));
-            }
-
-            LinearLayout refreshBtn = UiKit.compactTonalButton(act, I18n.t(S.common_refresh), R.drawable.ic_refresh,
-                p.surfaceMuted, p.textPrimary, p.surfacePressed);
-            refreshBtn.setOnClickListener(v -> {
-                aoc.refreshNow(act);
-                renderAudioSectionIfChanged();
-            });
-            statusCard.addView(refreshBtn, UiKit.lpWrap(act, 0, 12, 0, 0));
-        });
-
-        /* 2. Output Device Card */
-        boolean autoSelected = pref == null || pref.isAuto();
-        form.section(I18n.t(S.setsec_audio_sec_devices), card -> {
-            card.option(I18n.t(S.audio_auto_title), I18n.t(S.audio_auto_sub), autoSelected, () -> {
-                if (!autoSelected) {
-                    aoc.selectAuto(act);
-                    Toast.makeText(act, I18n.t(S.audio_toast_switched, I18n.t(S.audio_auto_title)),
-                        Toast.LENGTH_SHORT).show();
-                    renderAudioSectionIfChanged();
-                }
-            });
-            if (devices == null || devices.isEmpty()) {
-                card.info(I18n.t(S.setsec_audio_empty_title), I18n.t(S.setsec_audio_empty_sub));
-                return;
-            }
-            for (AudioOutputLogic.DeviceSpec d : devices) {
-                final String primary = AudioOutputController.devicePrimaryLabel(d);
-                final String catSub = AudioOutputController.deviceSubtitle(d);
-                boolean isSelected = !autoSelected && res != null && res.matchedDevice != null
-                    && res.matchedDevice.id == d.id;
-                boolean isLive = hasActive && res.actualDevice != null && res.actualDevice.id == d.id;
-                LinearLayout livePill = isLive
-                    ? UiKit.pill(act, I18n.t(S.audio_badge_live), p.greenPill, p.greenPillText, 0, 20, 10.5f, 999f)
-                    : null;
-                card.option(primary, catSub, isSelected, livePill, () -> {
-                    if (!isSelected) {
-                        aoc.selectDevice(act, d);
-                        Toast.makeText(act, I18n.t(S.audio_toast_switched, primary),
-                            Toast.LENGTH_SHORT).show();
-                        renderAudioSectionIfChanged();
-                    }
-                });
-            }
-        });
-
-        form.footer(I18n.t(S.setsec_audio_footer));
     }
 }

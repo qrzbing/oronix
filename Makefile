@@ -233,7 +233,6 @@ test-java:
 			app/java/today/honkai/oronix/input/ModifierRailLogic.java \
 			app/java/today/honkai/oronix/input/TrackpadLogic.java \
 			app/java/today/honkai/oronix/input/WaylandInputLogic.java \
-			app/java/today/honkai/oronix/display/AudioOutputLogic.java \
 			app/java/today/honkai/oronix/display/ExternalDisplayLogic.java \
 			app/java/today/honkai/oronix/display/HudLogic.java \
 			app/java/today/honkai/oronix/display/ViewportLayoutLogic.java \
@@ -260,7 +259,6 @@ test-java:
 			app/test/today/honkai/oronix/input/ModifierRailLogicTest.java \
 			app/test/today/honkai/oronix/input/TrackpadLogicTest.java \
 			app/test/today/honkai/oronix/input/WaylandInputLogicTest.java \
-			app/test/today/honkai/oronix/display/AudioOutputLogicTest.java \
 			app/test/today/honkai/oronix/display/ExternalDisplayLogicTest.java \
 			app/test/today/honkai/oronix/display/HudLogicTest.java \
 			app/test/today/honkai/oronix/display/ViewportLayoutLogicTest.java \
@@ -287,7 +285,6 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.ModifierRailLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.TrackpadLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.WaylandInputLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.AudioOutputLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ExternalDisplayLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.HudLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ViewportLayoutLogicTest && \

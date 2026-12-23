@@ -29,7 +29,6 @@ import java.util.function.Consumer;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
-import today.honkai.oronix.display.AudioOutputController;
 import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.WindowTaskMatcher;
 import today.honkai.oronix.distro.FlakeAssetSync;
@@ -91,14 +90,6 @@ public final class MainActivity extends OronixActivity {
         if (isAlive()) renderCurrentTab();
     };
     private boolean resumed = false;
-    private String lastRenderedAudioSummary;
-    private final AudioOutputController.AudioOutputListener audioOutputListener = () -> {
-        if (!resumed || !isAlive() || activeTab != 1) return;
-        String summary = AudioOutputController.getInstance().currentSummaryLabel(this);
-        if (!summary.equals(lastRenderedAudioSummary)) {
-            renderCurrentTab();
-        }
-    };
     private final Runnable gamepadListener = () -> {
         if (resumed && isAlive() && activeTab == 1) {
             renderCurrentTab();
@@ -260,7 +251,6 @@ public final class MainActivity extends OronixActivity {
         ReliabilityMonitor.addIncidentListener(incidentListener);
         ExternalDisplayController.getInstance().ensureMonitoring(this);
         ExternalDisplayController.getInstance().addListener(extDisplayListener);
-        AudioOutputController.getInstance().addListener(this, audioOutputListener);
         GamepadServer.addDeviceListener(gamepadListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
@@ -299,7 +289,6 @@ public final class MainActivity extends OronixActivity {
         WaylandServer.removeWindowListener(winListener);
         ReliabilityMonitor.removeIncidentListener(incidentListener);
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
-        AudioOutputController.getInstance().removeListener(audioOutputListener);
         GamepadServer.removeDeviceListener(gamepadListener);
     }
 
@@ -618,8 +607,6 @@ public final class MainActivity extends OronixActivity {
 
         String cutHint = UiKit.detectCutoutHint(this);
         String cutSub = cutHint.isEmpty() ? I18n.t(S.main_set_cutout_sub) : I18n.t(S.main_set_cutout_sub_cur, cutHint);
-        String audioSummary = AudioOutputController.getInstance().currentSummaryLabel(this);
-        lastRenderedAudioSummary = audioSummary;
 
         String[] defBinds = PrefsStore.parseBinds(PrefsStore.getBindsRaw(this));
         int bindCount = defBinds.length;
@@ -697,10 +684,7 @@ public final class MainActivity extends OronixActivity {
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD))
                 .nav(I18n.t(S.main_set_ext_display), I18n.t(S.main_set_ext_display_sub),
                     extDisplaySummary(),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_EXT_DISPLAY))
-                .nav(I18n.t(S.main_set_audio_output), I18n.t(S.main_set_audio_output_sub),
-                    audioSummary,
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_AUDIO_OUTPUT)))
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_EXT_DISPLAY)))
             /* 2. Instance Defaults */
             .section(I18n.t(S.main_sec_defaults), card -> card
                 .nav(I18n.t(S.main_set_binds), bindSub, () -> openSettingsSection(SettingsSectionActivity.SECTION_BINDS))

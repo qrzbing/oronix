@@ -11,7 +11,6 @@ import today.honkai.oronix.GamepadServer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.S;
-import today.honkai.oronix.display.AudioOutputLogic;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.HudLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
@@ -22,7 +21,7 @@ import today.honkai.oronix.input.ImePolicyLogic;
 
 /**
  * Core {@link SharedPreferences} keys, getters, setters, and display summaries grouped by domain
- * (general/theme/lang, mirror/network/proxy, display/viewport/HUD, input/trackpad/tablet/gamepad/audio,
+ * (general/theme/lang, mirror/network/proxy, display/viewport/HUD, input/trackpad/tablet/gamepad,
  * and GPU/Turnip/compat). NixStore-specific preferences are isolated in {@link StorePrefs}.
  */
 public final class PrefsStore {
@@ -82,7 +81,7 @@ public final class PrefsStore {
     public static final String EXT_FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
     static final String KEY_EXT_FILE_DIALOG = "ext_display_file_dialog";
 
-    /* --- Input / Trackpad / Modifier Rail / Tablet / Gamepad / Audio --- */
+    /* --- Input / Trackpad / Modifier Rail / Tablet / Gamepad --- */
     public static final String TOUCH_MODE_DIRECT = "direct";
     public static final String TOUCH_MODE_TRACKPAD = "trackpad";
     static final String KEY_TOUCH_MODE = "wayland_touch_mode";
@@ -102,10 +101,6 @@ public final class PrefsStore {
     static final String KEY_EXT_TABLET_LEFT_HANDED = "ext_tablet_left_handed";
     static final String KEY_EXT_TABLET_HIDE_DOCK = "ext_tablet_hide_dock";
     static final String KEY_EXT_STYLUS_SEEN = "ext_stylus_seen";
-    static final String KEY_AUDIO_OUT_MODE = "audio_out_mode";
-    static final String KEY_AUDIO_OUT_KEY = "audio_out_key";
-    static final String KEY_AUDIO_OUT_TYPE = "audio_out_type";
-    static final String KEY_AUDIO_OUT_LABEL = "audio_out_label";
 
     /* --- GPU / Turnip / Compat --- */
     static final String KEY_VK_ICD = "vk_icd";
@@ -594,28 +589,6 @@ public final class PrefsStore {
         if (!hasExtStylusBeenSeen(ctx)) {
             prefs(ctx).edit().putBoolean(KEY_EXT_STYLUS_SEEN, true).apply();
         }
-    }
-
-    public static AudioOutputLogic.SavedPreference getAudioOutputPref(Context ctx) {
-        if (ctx == null) return AudioOutputLogic.SavedPreference.auto();
-        SharedPreferences sp = prefs(ctx);
-        return AudioOutputLogic.SavedPreference.of(
-            sp.getString(KEY_AUDIO_OUT_MODE, AudioOutputLogic.DEFAULT_MODE),
-            sp.getString(KEY_AUDIO_OUT_KEY, ""),
-            sp.getInt(KEY_AUDIO_OUT_TYPE, AudioOutputLogic.TYPE_UNKNOWN),
-            sp.getString(KEY_AUDIO_OUT_LABEL, ""));
-    }
-
-    public static void setAudioOutputPref(Context ctx, AudioOutputLogic.SavedPreference pref) {
-        if (ctx == null) return;
-        AudioOutputLogic.SavedPreference p = (pref != null && !pref.isAuto())
-            ? pref : AudioOutputLogic.SavedPreference.auto();
-        prefs(ctx).edit()
-            .putString(KEY_AUDIO_OUT_MODE, p.mode)
-            .putString(KEY_AUDIO_OUT_KEY, p.deviceKey)
-            .putInt(KEY_AUDIO_OUT_TYPE, p.deviceType)
-            .putString(KEY_AUDIO_OUT_LABEL, p.deviceLabel)
-            .apply();
     }
 
     /* ======================== GPU / TURNIP / COMPAT ======================== */
