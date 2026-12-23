@@ -112,9 +112,9 @@ final class UiKit {
     static final Typeface SANS_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
 
     static boolean isDark(Context ctx) {
-        String pref = Distro.getTheme(ctx);
-        if (Distro.THEME_DARK.equals(pref)) return true;
-        if (Distro.THEME_LIGHT.equals(pref)) return false;
+        String pref = PrefsStore.getTheme(ctx);
+        if (PrefsStore.THEME_DARK.equals(pref)) return true;
+        if (PrefsStore.THEME_LIGHT.equals(pref)) return false;
         int mode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         return mode == Configuration.UI_MODE_NIGHT_YES;
     }

@@ -54,7 +54,7 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
         host.page().setTitle(I18n.t(S.setsec_app_lang_title));
         host.page().setSubtitle(I18n.t(S.setsec_app_lang_sub));
 
-        String cfg = Distro.getAppLang(act);
+        String cfg = PrefsStore.getAppLang(act);
         List<I18n.LangInfo> langs = I18n.availableLanguages();
         String sysResolved = I18n.resolveSystemTag(I18nAndroid.systemLocale(act.getResources().getConfiguration()), langs);
         I18n.LangInfo sysInfo = I18n.findLanguage(sysResolved);
@@ -75,7 +75,7 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
 
     private void applyAppLang(String tag, String displayLabel) {
         Activity act = host.activity();
-        String prevCfg = Distro.getAppLang(act);
+        String prevCfg = PrefsStore.getAppLang(act);
         if (prevCfg.equalsIgnoreCase(I18n.normalizeConfiguredTag(tag))) return;
         I18nAndroid.setAppLang(act, tag);
         host.syncI18n();

@@ -42,13 +42,13 @@ public final class StoreActivity extends OronixActivity {
     private static final String[] QUICK_TAGS = { "firefox", "kitty", "foot", "ghidra", "inkscape", "hello" };
 
     interface OpBody<T> {
-        T run(Distro.CancelToken cancel, Consumer<String> onStatus) throws Exception;
+        T run(HttpClient.CancelToken cancel, Consumer<String> onStatus) throws Exception;
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger loadGen = new AtomicInteger();
     private final AtomicInteger searchGen = new AtomicInteger();
-    private final AtomicReference<Distro.CancelToken> activeOp = new AtomicReference<>();
+    private final AtomicReference<HttpClient.CancelToken> activeOp = new AtomicReference<>();
 
     private String instanceId;
     private Instance instance;
@@ -142,7 +142,7 @@ public final class StoreActivity extends OronixActivity {
             finish();
             return;
         }
-        Distro.sharedNixDir(this);
+        SharedNixStore.sharedNixDir(this);
         sourceSpec = NixStoreRepo.findSource(this, StorePrefs.getLastStoreSource(this));
         sourceId = sourceSpec.id;
         sourceState = NixStoreRepo.loadSource(this, sourceId);
@@ -353,7 +353,7 @@ public final class StoreActivity extends OronixActivity {
     @Override
     protected void onDestroy() {
         if (pendingSearch != null) main.removeCallbacks(pendingSearch);
-        Distro.CancelToken tok = activeOp.getAndSet(null);
+        HttpClient.CancelToken tok = activeOp.getAndSet(null);
         if (tok != null) tok.cancel();
         super.onDestroy();
     }
@@ -411,7 +411,7 @@ public final class StoreActivity extends OronixActivity {
             : I18n.t(S.source_index_not_fetched);
         String origin = (sourceSpec != null && sourceSpec.isFlake())
             ? sourceSpec.flakeUrl
-            : MirrorLogic.displayName(Distro.effectiveMirror(this, instance));
+            : MirrorLogic.displayName(PrefsStore.effectiveMirror(this, instance));
         String histTag = (sourceState != null && !sourceState.history.isEmpty()) ? " ▾" : "";
         metaLine.setText(rev + histTag + " · " + countPart + " · " + origin);
     }
@@ -685,7 +685,7 @@ public final class StoreActivity extends OronixActivity {
 
     <T> void runCancellableOp(String title, boolean cancellable, OpBody<T> body, Consumer<T> onDone) {
         if (!isAlive() || activeOp.get() != null) return;
-        Distro.CancelToken tok = AsyncActionRunner.runWithProgress(this, p, title,
+        HttpClient.CancelToken tok = AsyncActionRunner.runWithProgress(this, p, title,
             I18n.t(S.common_preparing), cancellable, I18n.t(S.turnip_op_failed),
             (cancel, progress) -> body.run(cancel, msg -> progress.onStage(msg, 0)),
             res -> {

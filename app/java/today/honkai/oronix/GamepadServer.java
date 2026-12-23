@@ -289,8 +289,8 @@ final class GamepadServer {
         Context app = ctx.getApplicationContext();
         synchronized (LIFECYCLE_LOCK) {
             appCtx = app;
-            enabled = Distro.isGamepadEnabled(app);
-            rumbleEnabled = Distro.isGamepadRumbleEnabled(app);
+            enabled = PrefsStore.isGamepadEnabled(app);
+            rumbleEnabled = PrefsStore.isGamepadRumbleEnabled(app);
             if (running) {
                 refCount++;
                 return true;

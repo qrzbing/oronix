@@ -105,7 +105,7 @@ public final class WaylandActivity extends Activity
             public void onExternalDisplayConnected(ExternalDisplayLogic.DisplaySpec display) {
                 if (isFinishing() || isDestroyed() || !resumed) return;
                 syncExternalDisplayBanner();
-                if (display != null && !Distro.isExtAutoProjectEnabled(WaylandActivity.this)
+                if (display != null && !PrefsStore.isExtAutoProjectEnabled(WaylandActivity.this)
                         && !ExternalDisplayController.isProjecting()) {
                     showExtQuickPill(display);
                 }
@@ -591,12 +591,12 @@ public final class WaylandActivity extends Activity
         if (winId <= 0 || isFinishing() || isDestroyed()) return;
         if (popups.hasPopups() && WaylandServer.dismissPopups(winId)) return;
         String mode = WaylandServer.windowBackMode(this, winId);
-        if (DesktopLogic.BACK_MODE_IGNORE.equals(mode)) return;
-        if (DesktopLogic.BACK_MODE_BACKGROUND.equals(mode)) {
+        if (ViewportLayoutLogic.BACK_MODE_IGNORE.equals(mode)) return;
+        if (ViewportLayoutLogic.BACK_MODE_BACKGROUND.equals(mode)) {
             WaylandServer.moveWindowChainToBack(winId, this);
             return;
         }
-        if (DesktopLogic.BACK_MODE_DOUBLE_CLOSE.equals(mode)) {
+        if (ViewportLayoutLogic.BACK_MODE_DOUBLE_CLOSE.equals(mode)) {
             if (WaylandServer.hasParentWindow(winId)) {
                 WaylandServer.requestClose(winId);
                 return;
@@ -611,7 +611,7 @@ public final class WaylandActivity extends Activity
             }
             return;
         }
-        if (DesktopLogic.BACK_MODE_NAV_BACK.equals(mode)) {
+        if (ViewportLayoutLogic.BACK_MODE_NAV_BACK.equals(mode)) {
             input.sendIsolatedChord(WaylandInputController.EVDEV_BACK, 0);
             return;
         }

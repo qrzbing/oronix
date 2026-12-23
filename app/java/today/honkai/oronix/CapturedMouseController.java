@@ -471,10 +471,10 @@ final class CapturedMouseController {
         InputDevice.MotionRange ry = dev.getMotionRange(MotionEvent.AXIS_Y, src);
         if (ry == null) ry = dev.getMotionRange(MotionEvent.AXIS_Y);
         float sx = rx != null
-            ? DesktopLogic.touchpadCaptureScale(rx.getResolution(), rx.getRange(), DesktopLogic.TOUCHPAD_DEFAULT_WIDTH_MM)
+            ? ViewportLayoutLogic.touchpadCaptureScale(rx.getResolution(), rx.getRange(), ViewportLayoutLogic.TOUCHPAD_DEFAULT_WIDTH_MM)
             : 1.0f;
         float sy = ry != null
-            ? DesktopLogic.touchpadCaptureScale(ry.getResolution(), ry.getRange(), DesktopLogic.TOUCHPAD_DEFAULT_HEIGHT_MM)
+            ? ViewportLayoutLogic.touchpadCaptureScale(ry.getResolution(), ry.getRange(), ViewportLayoutLogic.TOUCHPAD_DEFAULT_HEIGHT_MM)
             : 1.0f;
         float[] sc = new float[] { sx, sy };
         if (capturedTpScales.size() >= 32) capturedTpScales.clear();

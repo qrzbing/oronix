@@ -421,7 +421,7 @@ final class ReliabilityMonitor {
         recordRingSample(nowMono, curProcs, mem.availBytes);
 
         boolean bg = isAppInBackground(c);
-        boolean batteryIgnored = c != null && Distro.isIgnoringBatteryOptimizations(c);
+        boolean batteryIgnored = c != null && SystemSettingsIntents.isIgnoringBatteryOptimizations(c);
         int phantomSetting = readPhantomMonitorSetting(c);
         boolean trimCrit = isRecentTrimCritical();
 
@@ -486,9 +486,9 @@ final class ReliabilityMonitor {
             ApplicationExitInfo latest = reasons.get(0);
             if (latest == null) return;
             long ts = latest.getTimestamp();
-            long lastSeen = Distro.prefs(app).getLong(KEY_LAST_SEEN_APP_EXIT_TS, 0L);
+            long lastSeen = PrefsStore.prefs(app).getLong(KEY_LAST_SEEN_APP_EXIT_TS, 0L);
             if (ts <= lastSeen) return;
-            Distro.prefs(app).edit().putLong(KEY_LAST_SEEN_APP_EXIT_TS, ts).apply();
+            PrefsStore.prefs(app).edit().putLong(KEY_LAST_SEEN_APP_EXIT_TS, ts).apply();
 
             long now = System.currentTimeMillis();
             if (ts <= 0L || (now - ts) > POSTMORTEM_MAX_AGE_MS) return;
@@ -498,7 +498,7 @@ final class ReliabilityMonitor {
             ReliabilityLogic.AppExitHint hint = ReliabilityLogic.classifyAppExitReason(reason, status);
             if (hint == ReliabilityLogic.AppExitHint.NONE) return;
 
-            boolean batteryIgnored = Distro.isIgnoringBatteryOptimizations(app);
+            boolean batteryIgnored = SystemSettingsIntents.isIgnoringBatteryOptimizations(app);
             int phantomSetting = readPhantomMonitorSetting(app);
             MemSnapshot mem = readMemSnapshot(app);
             boolean isOom = hint == ReliabilityLogic.AppExitHint.OOM;

@@ -177,7 +177,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         WaylandServer.addWindowListener(winListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
-            if (Distro.hasAllFilesAccess(this)) {
+            if (SystemSettingsIntents.hasAllFilesAccess(this)) {
                 String msg = LinuxService.runningCount() > 0
                     ? I18n.t(S.main_storage_granted_restart)
                     : I18n.t(S.main_storage_granted);
@@ -205,7 +205,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) { finish(); return; }
         page.setTitle(inst.name);
-        String scaleSub = inst.scale120 > 0 ? ("  ·  " + DesktopLogic.formatScale(inst.scale120)) : "";
+        String scaleSub = inst.scale120 > 0 ? ("  ·  " + ViewportLayoutLogic.formatScale(inst.scale120)) : "";
         page.setSubtitle(inst.distroLabel() + "  ·  " + inst.id + scaleSub);
 
         boolean running = LinuxService.isRunning(inst.id);
@@ -224,7 +224,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         inner.addView(st);
 
         LinearLayout chips = UiKit.buttonRow(this);
-        TurnipLogic.GpuState gpuState = Distro.classifyInstanceGpu(this, inst);
+        TurnipLogic.GpuState gpuState = TurnipStore.classifyInstanceGpu(this, inst);
         chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState), R.drawable.ic_gpu, running));
         String effUser = inst.effectiveUsername();
         chips.addView(UiKit.metaChip(this, p,
@@ -233,7 +233,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         if (running) {
             int ac = RunningTasksDialog.activeItemCount(inst.id);
             chips.addView(UiKit.clickableMetaChip(this, p,
-                DesktopLogic.formatInstanceChipLabel(ac, true), R.drawable.ic_apps, true,
+                WindowTaskMatcher.formatInstanceChipLabel(ac, true), R.drawable.ic_apps, true,
                 v -> RunningTasksDialog.show(this, inst.id)),
                 UiKit.lpWrap(this, 6, 0, 0, 0));
         }
@@ -266,7 +266,7 @@ public final class InstanceDetailActivity extends OronixActivity {
 
         GuideBanners.maybeAddStorageGuide(this, p, heroHost, inst, this::openStoragePermissionSettings, this::refreshHero);
 
-        int flakeSt = Distro.checkFlakeTemplateStatus(this, inst);
+        int flakeSt = FlakeAssetSync.checkFlakeTemplateStatus(this, inst);
         if (flakeSt != MirrorLogic.FLAKE_OK) {
             boolean custom = flakeSt == MirrorLogic.FLAKE_CUSTOM_AVAILABLE;
             LinearLayout banner = new LinearLayout(this);
@@ -298,7 +298,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_flake_dlg_title), msg);
         sd.addSecondaryAction(p, I18n.t(S.inst_flake_dlg_ignore), () -> {
             sd.dismiss();
-            Distro.dismissFlakeTemplateUpdate(this, inst);
+            FlakeAssetSync.dismissFlakeTemplateUpdate(this, inst);
             refreshHero();
         });
         sd.addSecondaryAction(p, I18n.t(S.inst_flake_dlg_edit), () -> {
@@ -308,7 +308,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         sd.addPrimaryAction(p, I18n.t(S.inst_flake_dlg_replace), () -> {
             sd.dismiss();
             try {
-                Distro.applyBundledFlakeTemplate(this, inst);
+                FlakeAssetSync.applyBundledFlakeTemplate(this, inst);
                 installRuntimeBase(inst);
             } catch (IOException e) {
                 Toast.makeText(this, I18n.t(S.inst_flake_update_failed, e.getMessage()), Toast.LENGTH_LONG).show();
@@ -429,14 +429,14 @@ public final class InstanceDetailActivity extends OronixActivity {
             tag = I18n.t(S.inst_tag_hidden);
         } else if (hasOv) {
             boolean hasSc = ov.scale120 > 0;
-            String wsShort = DesktopLogic.formatWindowSizeShort(ov.windowSize);
-            String oLbl = DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? I18n.t(S.inst_orient_landscape)
-                : (DesktopLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? I18n.t(S.inst_orient_portrait) : "");
-            String oShort = DesktopLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? I18n.t(S.inst_orient_landscape_short)
-                : (DesktopLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? I18n.t(S.inst_orient_portrait_short) : "");
+            String wsShort = ViewportLayoutLogic.formatWindowSizeShort(ov.windowSize);
+            String oLbl = ViewportLayoutLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? I18n.t(S.inst_orient_landscape)
+                : (ViewportLayoutLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? I18n.t(S.inst_orient_portrait) : "");
+            String oShort = ViewportLayoutLogic.ORIENT_LANDSCAPE.equals(ov.orientation) ? I18n.t(S.inst_orient_landscape_short)
+                : (ViewportLayoutLogic.ORIENT_PORTRAIT.equals(ov.orientation) ? I18n.t(S.inst_orient_portrait_short) : "");
             List<String> tagParts = new ArrayList<>(3);
             if (!wsShort.isEmpty()) tagParts.add(wsShort);
-            if (hasSc) tagParts.add(DesktopLogic.formatScale(ov.scale120));
+            if (hasSc) tagParts.add(ViewportLayoutLogic.formatScale(ov.scale120));
             if (!oShort.isEmpty()) tagParts.add(tagParts.isEmpty() ? oLbl : oShort);
             tag = !tagParts.isEmpty() ? String.join(" ", tagParts) : I18n.t(S.inst_tag_customized);
             tagBg = p.accentSoft; tagFg = p.accentText;
@@ -599,7 +599,7 @@ public final class InstanceDetailActivity extends OronixActivity {
     }
 
     private void installRuntimeBase(Instance inst) {
-        runProgress(I18n.t(S.inst_runtime_updating), (cancel, l) -> Distro.installRuntimeBase(getApplicationContext(), inst, l), () -> {
+        runProgress(I18n.t(S.inst_runtime_updating), (cancel, l) -> InstanceProvisioner.installRuntimeBase(getApplicationContext(), inst, l), () -> {
             AppCatalog.invalidate(inst.id);
             iconMap.clear();
             refreshHero();
@@ -614,7 +614,7 @@ public final class InstanceDetailActivity extends OronixActivity {
                 LinuxService.stopInstance(this, inst.id);
                 runProgress(I18n.t(S.inst_resetting), (cancel, l) -> {
                     waitStopped(inst.id);
-                    Distro.reinstallInstance(getApplicationContext(), inst, l);
+                    InstanceProvisioner.reinstallInstance(getApplicationContext(), inst, l);
                 }, () -> {
                     AppCatalog.invalidate(inst.id);
                     iconMap.clear();
@@ -631,8 +631,8 @@ public final class InstanceDetailActivity extends OronixActivity {
                 runProgress(I18n.t(S.inst_deleting), (cancel, l) -> {
                     l.onStage(I18n.t(S.inst_deleting_stage), 30);
                     waitStopped(inst.id);
-                    Distro.removeInstanceNixRoots(getApplicationContext(), inst.id);
-                    Distro.deleteRecursive(inst.rootfsDir());
+                    SharedNixStore.removeInstanceNixRoots(getApplicationContext(), inst.id);
+                    PosixFs.deleteRecursive(inst.rootfsDir());
                     InstanceStore.remove(getApplicationContext(), inst.id);
                     AppCatalog.invalidate(inst.id);
                     l.onStage(I18n.t(S.inst_deleted_stage), 100);
@@ -687,8 +687,8 @@ public final class InstanceDetailActivity extends OronixActivity {
     }
 
     private void openStoragePermissionSettings() {
-        pendingStorageCheck = !Distro.hasAllFilesAccess(this);
-        Distro.openAllFilesAccessSettings(this, REQ_STORAGE);
+        pendingStorageCheck = !SystemSettingsIntents.hasAllFilesAccess(this);
+        SystemSettingsIntents.openAllFilesAccessSettings(this, REQ_STORAGE);
     }
 
     @Override
@@ -697,7 +697,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         if (req == REQ_STORAGE) {
             if (pendingStorageCheck) {
                 pendingStorageCheck = false;
-                if (Distro.hasAllFilesAccess(this)) {
+                if (SystemSettingsIntents.hasAllFilesAccess(this)) {
                     Toast.makeText(this, I18n.t(S.main_storage_granted_legacy), Toast.LENGTH_SHORT).show();
                 } else {
                     Toast.makeText(this, I18n.t(S.main_storage_denied_legacy), Toast.LENGTH_LONG).show();

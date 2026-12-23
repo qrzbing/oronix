@@ -226,7 +226,7 @@ final class StorePackageDialog {
         ScrollView sv = UiKit.cappedScrollView(act, 0.6f);
         sv.addView(box);
 
-        final Distro.CancelToken[] probeTok = { null };
+        final HttpClient.CancelToken[] probeTok = { null };
         final NixStoreLogic.DryRunPlan[] curPlan = { null };
         final boolean[] curOronixGlue = { false };
         final boolean[] curAllowUnfree = { false };
@@ -371,7 +371,7 @@ final class StorePackageDialog {
 
         Consumer<Boolean> startProbe = allowUnfree -> {
             if (probeTok[0] != null) probeTok[0].cancel();
-            Distro.CancelToken tok = new Distro.CancelToken();
+            HttpClient.CancelToken tok = new HttpClient.CancelToken();
             probeTok[0] = tok;
             curPlan[0] = null;
             curOronixGlue[0] = false;
@@ -395,7 +395,7 @@ final class StorePackageDialog {
                         curOronixGlue[0] = verifiedGlue;
                         syncButtons.run();
                     });
-                } catch (Distro.CancelledException ignored) {
+                } catch (HttpClient.CancelledException ignored) {
                 } catch (Throwable t) {
                     main.post(() -> {
                         if (!sd.isShowing() || probeTok[0] != tok) return;

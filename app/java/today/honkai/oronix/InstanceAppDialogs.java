@@ -16,22 +16,22 @@ import android.widget.Toast;
 /** Per-app override and custom-app dialogs plus shared selector/viewport UI helpers for InstanceDetailActivity. */
 final class InstanceAppDialogs {
     private static final String[] BACK_MODE_KEYS = {
-        "", DesktopLogic.BACK_MODE_ESC, DesktopLogic.BACK_MODE_NAV_BACK,
-        DesktopLogic.BACK_MODE_BACKGROUND, DesktopLogic.BACK_MODE_DOUBLE_CLOSE, DesktopLogic.BACK_MODE_IGNORE
+        "", ViewportLayoutLogic.BACK_MODE_ESC, ViewportLayoutLogic.BACK_MODE_NAV_BACK,
+        ViewportLayoutLogic.BACK_MODE_BACKGROUND, ViewportLayoutLogic.BACK_MODE_DOUBLE_CLOSE, ViewportLayoutLogic.BACK_MODE_IGNORE
     };
 
     private static final String[] RECIPE_KEYS = {
-        "", DesktopLogic.RECIPE_KEY_NONE, DesktopLogic.RECIPE_KEY_ELECTRON,
-        DesktopLogic.RECIPE_KEY_FIREFOX, DesktopLogic.RECIPE_KEY_ZED, DesktopLogic.RECIPE_KEY_X11,
-        DesktopLogic.RECIPE_KEY_WINE
+        "", DesktopEntryLogic.RECIPE_KEY_NONE, DesktopEntryLogic.RECIPE_KEY_ELECTRON,
+        DesktopEntryLogic.RECIPE_KEY_FIREFOX, DesktopEntryLogic.RECIPE_KEY_ZED, DesktopEntryLogic.RECIPE_KEY_X11,
+        DesktopEntryLogic.RECIPE_KEY_WINE
     };
 
     private static final String[] ORIENT_KEYS = {
-        "", DesktopLogic.ORIENT_LANDSCAPE, DesktopLogic.ORIENT_PORTRAIT
+        "", ViewportLayoutLogic.ORIENT_LANDSCAPE, ViewportLayoutLogic.ORIENT_PORTRAIT
     };
 
     private static final String[] IME_MODE_KEYS = {
-        "", DesktopLogic.IME_MODE_RESIZE, DesktopLogic.IME_MODE_OVERLAY
+        "", ImePolicyLogic.IME_MODE_RESIZE, ImePolicyLogic.IME_MODE_OVERLAY
     };
 
     private InstanceAppDialogs() {}
@@ -75,9 +75,9 @@ final class InstanceAppDialogs {
         box.addView(note, UiKit.lpMatchWrap(act, 0, 0));
 
         ChoiceField<String> recipeField = null;
-        if (!app.terminal || app.recipe != DesktopLogic.RECIPE_NONE || !cur.recipe.isEmpty()) {
+        if (!app.terminal || app.recipe != DesktopEntryLogic.RECIPE_NONE || !cur.recipe.isEmpty()) {
             String rName = recipeShortName(app.recipe);
-            String auto = (app.recipe != DesktopLogic.RECIPE_NONE && app.recipeAutoDetected)
+            String auto = (app.recipe != DesktopEntryLogic.RECIPE_NONE && app.recipeAutoDetected)
                 ? I18n.t(S.inst_recipe_auto_detected_opt, rName)
                 : I18n.t(S.inst_recipe_auto_opt, rName);
             String[] recipeLabels = {
@@ -94,8 +94,8 @@ final class InstanceAppDialogs {
         int sysS120 = WaylandServer.scale120FromDensity(act.getResources().getDisplayMetrics().density);
         int inheritedS120 = inst.scale120 > 0 ? inst.scale120 : sysS120;
         String inhLabel = inst.scale120 > 0
-            ? I18n.t(S.inst_scale_follow_inst, DesktopLogic.formatScale(inst.scale120))
-            : I18n.t(S.inst_scale_follow_sys, DesktopLogic.formatScale(sysS120));
+            ? I18n.t(S.inst_scale_follow_inst, ViewportLayoutLogic.formatScale(inst.scale120))
+            : I18n.t(S.inst_scale_follow_sys, ViewportLayoutLogic.formatScale(sysS120));
         int[] scaleVals = buildScaleValues(cur.scale120);
         ChoiceField<Integer> scaleField = null;
         WindowSizePickerView winSizePicker = null;
@@ -130,7 +130,7 @@ final class InstanceAppDialogs {
                     return;
                 }
                 int[] wh = physicalScreenSize(act);
-                previewTv.setText(DesktopLogic.formatViewportPreview(wh[0], wh[1], selS, inheritedS120, selO, selWs));
+                previewTv.setText(ViewportLayoutLogic.formatViewportPreview(wh[0], wh[1], selS, inheritedS120, selO, selWs));
             };
             scaleField.setOnChanged(updatePreview);
             orientField.setOnChanged(updatePreview);
@@ -143,7 +143,7 @@ final class InstanceAppDialogs {
         ChoiceField<String> backModeField = null;
         if (!app.terminal) {
             String[] imeLabels = {
-                I18n.t(S.inst_ime_opt_follow, Distro.imeModeLabel(Distro.getImeMode(act))),
+                I18n.t(S.inst_ime_opt_follow, PrefsStore.imeModeLabel(PrefsStore.getImeMode(act))),
                 I18n.t(S.inst_ime_opt_resize),
                 I18n.t(S.inst_ime_opt_overlay)
             };
@@ -158,7 +158,7 @@ final class InstanceAppDialogs {
             box.addView(autoImeField.root, UiKit.lpMatchWrap(act, 12, 0));
 
             String[] backLabels = {
-                I18n.t(S.inst_ime_opt_follow, Distro.backModeLabel(Distro.getBackMode(act))),
+                I18n.t(S.inst_ime_opt_follow, PrefsStore.backModeLabel(PrefsStore.getBackMode(act))),
                 I18n.t(S.inst_back_opt_esc),
                 I18n.t(S.distro_back_nav_back),
                 I18n.t(S.inst_back_opt_bg),
@@ -204,10 +204,10 @@ final class InstanceAppDialogs {
         sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
         sd.addSecondaryAction(p, I18n.t(S.inst_app_preview_btn), () -> {
             String rKey = finalRecipe != null ? finalRecipe.get() : base.recipe;
-            int effRecipe = DesktopLogic.resolveRecipe(app.recipe, rKey);
+            int effRecipe = DesktopEntryLogic.resolveRecipe(app.recipe, rKey);
             Boolean gVal = gField.get();
             Boolean sVal = sField.get();
-            String preview = DesktopLogic.buildLaunchScript(
+            String preview = DesktopEntryLogic.buildLaunchScript(
                 app.execClean, app.execBase, app.wmClass, app.key, effRecipe, app.workDir, inst.fakeRoot,
                 gVal != null ? gVal : inst.effectiveCompatGlycin(act),
                 sVal != null ? sVal : inst.effectiveCompatSandbox(act),
@@ -345,7 +345,7 @@ final class InstanceAppDialogs {
         String[] labels = new String[values.length];
         int selIdx = 0;
         for (int i = 0; i < values.length; i++) {
-            labels[i] = values[i] == 0 ? inheritLabel : DesktopLogic.formatScale(values[i]);
+            labels[i] = values[i] == 0 ? inheritLabel : ViewportLayoutLogic.formatScale(values[i]);
             if (values[i] == cur) selIdx = i;
         }
         TextView[] valRef = new TextView[1];
@@ -414,7 +414,7 @@ final class InstanceAppDialogs {
     }
 
     static int[] buildScaleValues(int cur) {
-        int[] base = DesktopLogic.SCALE_PRESETS_120;
+        int[] base = ViewportLayoutLogic.SCALE_PRESETS_120;
         boolean extra = cur > 0;
         if (extra) {
             for (int v : base) { if (v == cur) { extra = false; break; } }
@@ -427,30 +427,30 @@ final class InstanceAppDialogs {
     }
 
     private static String recipeShortName(int recipe) {
-        if (recipe == DesktopLogic.RECIPE_ELECTRON) return "Electron";
-        if (recipe == DesktopLogic.RECIPE_FIREFOX) return "Firefox";
-        if (recipe == DesktopLogic.RECIPE_ZED) return "Zed";
-        if (recipe == DesktopLogic.RECIPE_X11) return "X11";
-        if (recipe == DesktopLogic.RECIPE_WINE) return "Wine";
+        if (recipe == DesktopEntryLogic.RECIPE_ELECTRON) return "Electron";
+        if (recipe == DesktopEntryLogic.RECIPE_FIREFOX) return "Firefox";
+        if (recipe == DesktopEntryLogic.RECIPE_ZED) return "Zed";
+        if (recipe == DesktopEntryLogic.RECIPE_X11) return "X11";
+        if (recipe == DesktopEntryLogic.RECIPE_WINE) return "Wine";
         return I18n.t(S.common_none);
     }
 
     private static String recipeDescription(AppCatalog.LinuxApp app, String overrideKey) {
         boolean manual = overrideKey != null && !overrideKey.isEmpty();
-        int r = DesktopLogic.resolveRecipe(app.recipe, overrideKey);
-        if (r == DesktopLogic.RECIPE_NONE) {
+        int r = DesktopEntryLogic.resolveRecipe(app.recipe, overrideKey);
+        if (r == DesktopEntryLogic.RECIPE_NONE) {
             return manual ? I18n.t(S.inst_recipe_disabled_cmd, app.execClean) : I18n.t(S.inst_recipe_raw_cmd, app.execClean);
         }
         String src = manual ? I18n.t(S.inst_recipe_src_manual)
             : (app.recipeAutoDetected ? I18n.t(S.inst_recipe_src_auto) : I18n.t(S.inst_recipe_src_builtin));
-        if (r == DesktopLogic.RECIPE_FIREFOX) return I18n.t(S.inst_recipe_desc_firefox, src);
-        if (r == DesktopLogic.RECIPE_ELECTRON) {
-            return DesktopLogic.isPaseoApp(app.execBase, app.wmClass, app.key)
+        if (r == DesktopEntryLogic.RECIPE_FIREFOX) return I18n.t(S.inst_recipe_desc_firefox, src);
+        if (r == DesktopEntryLogic.RECIPE_ELECTRON) {
+            return DesktopEntryLogic.isPaseoApp(app.execBase, app.wmClass, app.key)
                 ? I18n.t(S.inst_recipe_desc_paseo, src)
                 : I18n.t(S.inst_recipe_desc_electron, src);
         }
-        if (r == DesktopLogic.RECIPE_ZED) return I18n.t(S.inst_recipe_desc_zed, src);
-        if (r == DesktopLogic.RECIPE_WINE) return I18n.t(S.inst_recipe_desc_wine, src);
+        if (r == DesktopEntryLogic.RECIPE_ZED) return I18n.t(S.inst_recipe_desc_zed, src);
+        if (r == DesktopEntryLogic.RECIPE_WINE) return I18n.t(S.inst_recipe_desc_wine, src);
         return I18n.t(S.inst_recipe_desc_x11, src);
     }
 

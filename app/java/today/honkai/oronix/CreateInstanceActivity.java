@@ -68,18 +68,18 @@ public final class CreateInstanceActivity extends OronixActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (!Distro.isSupportedAbi()) {
-            Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, Distro.deviceAbi()), Toast.LENGTH_LONG).show();
+        if (!InstanceProvisioner.isSupportedAbi()) {
+            Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, InstanceProvisioner.deviceAbi()), Toast.LENGTH_LONG).show();
             finish();
             return;
         }
 
         String initName = "";
-        String initUsername = DesktopLogic.DEFAULT_USERNAME;
+        String initUsername = GuestConfigLogic.DEFAULT_USERNAME;
         if (savedInstanceState != null) {
             initName = savedInstanceState.getString(STATE_NAME, "");
             useRoot = savedInstanceState.getBoolean(STATE_USE_ROOT, false);
-            initUsername = savedInstanceState.getString(STATE_USERNAME, DesktopLogic.DEFAULT_USERNAME);
+            initUsername = savedInstanceState.getString(STATE_USERNAME, GuestConfigLogic.DEFAULT_USERNAME);
             sharedSsh = savedInstanceState.getBoolean(STATE_SHARED_SSH, false);
             selectedTemplateId = savedInstanceState.getString(STATE_TEMPLATE_ID, TemplateLogic.BUILTIN_ID_MINIMAL);
             userEditedName = savedInstanceState.getBoolean(STATE_USER_EDITED_NAME, false);
@@ -135,7 +135,7 @@ public final class CreateInstanceActivity extends OronixActivity {
         LinearLayout usernamePad = new LinearLayout(this);
         usernamePad.setOrientation(LinearLayout.VERTICAL);
         usernamePad.setPadding(dp(16), dp(14), dp(16), dp(16));
-        usernameField = UiKit.inputField(this, p, I18n.t(S.create_username_label), DesktopLogic.DEFAULT_USERNAME, initUsername, false);
+        usernameField = UiKit.inputField(this, p, I18n.t(S.create_username_label), GuestConfigLogic.DEFAULT_USERNAME, initUsername, false);
         usernameField.setMonospace();
         usernameField.onTextChanged(s -> {
             if (!programmaticUserSync) userEditedUserMode = true;
@@ -238,7 +238,7 @@ public final class CreateInstanceActivity extends OronixActivity {
             usernameField.setError(null);
             return true;
         }
-        if (DesktopLogic.sanitizeUsername(raw).isEmpty()) {
+        if (GuestConfigLogic.sanitizeUsername(raw).isEmpty()) {
             usernameField.setError(I18n.t(S.create_err_username_invalid));
             return false;
         }
@@ -247,14 +247,14 @@ public final class CreateInstanceActivity extends OronixActivity {
     }
 
     private boolean isArm64() {
-        return "arm64-v8a".equals(Distro.deviceAbi());
+        return "arm64-v8a".equals(InstanceProvisioner.deviceAbi());
     }
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
         if (!isArm64()) { recommendedTurnip = ""; return; }
         recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(this, GpuDeviceProbe.cachedGpuRenderer());
         if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
-            || Distro.hostTurnipFile(this).isFile()) {
+            || TurnipStore.hostTurnipFile(this).isFile()) {
             return;
         }
         gpuProbeStarted = true;
@@ -272,7 +272,7 @@ public final class CreateInstanceActivity extends OronixActivity {
 
     private void refreshTurnipGuide() {
         turnipGuideHost.removeAllViews();
-        if (!isArm64() || recommendedTurnip.isEmpty() || Distro.hostTurnipFile(this).isFile()) {
+        if (!isArm64() || recommendedTurnip.isEmpty() || TurnipStore.hostTurnipFile(this).isFile()) {
             return;
         }
         turnipGuideHost.addView(GuideBanners.turnipGuideCard(this, p, recommendedTurnip, false, null),
@@ -427,7 +427,7 @@ public final class CreateInstanceActivity extends OronixActivity {
             programmaticUserSync = true;
             try {
                 useRoot = false;
-                usernameField.setText(DesktopLogic.DEFAULT_USERNAME);
+                usernameField.setText(GuestConfigLogic.DEFAULT_USERNAME);
                 usernameField.setError(null);
                 userAppliedFromTemplate = false;
                 renderUserModeOptions();
@@ -463,7 +463,7 @@ public final class CreateInstanceActivity extends OronixActivity {
             return;
         }
         String name = nameField.getTrimmed();
-        String user = useRoot ? "" : DesktopLogic.sanitizeUsername(usernameField.getTrimmed());
+        String user = useRoot ? "" : GuestConfigLogic.sanitizeUsername(usernameField.getTrimmed());
         boolean mountSharedSsh = sharedSsh;
         TemplateLogic.TemplateSpec chosenTemplate = TemplateStore.find(getApplicationContext(), selectedTemplateId);
 
@@ -474,7 +474,7 @@ public final class CreateInstanceActivity extends OronixActivity {
         Context app = getApplicationContext();
         AsyncActionRunner.runWithProgress(this, p, I18n.t(S.create_progress_title),
             I18n.t(S.common_preparing), false, I18n.t(S.create_failed_title),
-            (cancel, progress) -> Distro.createInstance(app, name, user, mountSharedSsh, progress),
+            (cancel, progress) -> InstanceProvisioner.createInstance(app, name, user, mountSharedSsh, progress),
             created -> {
                 creating = false;
                 Runnable openDetail = () -> {

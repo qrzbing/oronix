@@ -121,12 +121,12 @@ final class ReliabilityUi {
         return I18n.t(held ? S.rel_wakelock_short_active : S.rel_wakelock_short_standby);
     }
 
-    static Distro.GuestCommandException findGuestCommandException(Throwable t) {
+    static GuestCommandRunner.GuestCommandException findGuestCommandException(Throwable t) {
         int depth = 0;
         Throwable cur = t;
         while (cur != null && depth++ < 8) {
-            if (cur instanceof Distro.GuestCommandException) {
-                return (Distro.GuestCommandException) cur;
+            if (cur instanceof GuestCommandRunner.GuestCommandException) {
+                return (GuestCommandRunner.GuestCommandException) cur;
             }
             cur = cur.getCause();
         }
@@ -189,8 +189,8 @@ final class ReliabilityUi {
                                         int instanceCount, int runningCount,
                                         boolean hasStorageGuide, boolean hasTurnipGuide,
                                         Runnable onOpenSettings, Runnable onDismissed) {
-        boolean ignored = Distro.isIgnoringBatteryOptimizations(act);
-        boolean dismissed = Distro.isBatteryHintDismissed(act);
+        boolean ignored = SystemSettingsIntents.isIgnoringBatteryOptimizations(act);
+        boolean dismissed = PrefsStore.isBatteryHintDismissed(act);
         if (!ReliabilityLogic.shouldShowBatteryGuide(
                 ignored, dismissed, instanceCount, runningCount, hasStorageGuide, hasTurnipGuide)) {
             return false;
@@ -220,14 +220,14 @@ final class ReliabilityUi {
             p.accentSoft, p.accentText, p.accentPressed);
         go.setOnClickListener(v -> {
             if (onOpenSettings != null) onOpenSettings.run();
-            else Distro.openBatteryOptimizationSettings(act);
+            else SystemSettingsIntents.openBatteryOptimizationSettings(act);
         });
         btns.addView(go);
 
         LinearLayout skip = UiKit.tonalButton(act, I18n.t(S.main_not_now), 0,
             p.surfaceMuted, p.textSecondary, p.surfacePressed);
         skip.setOnClickListener(v -> {
-            Distro.setBatteryHintDismissed(act, true);
+            PrefsStore.setBatteryHintDismissed(act, true);
             if (onDismissed != null) onDismissed.run();
         });
         btns.addView(skip, UiKit.lpWrap(act, 8, 0, 0, 0));
@@ -332,7 +332,7 @@ final class ReliabilityUi {
                 I18n.t(S.rel_diag_fix_battery_sub));
             LinearLayout batBtn = compactButton(act, I18n.t(S.rel_btn_open_battery),
                 p.accentSoft, p.accentText, p.accentPressed);
-            batBtn.setOnClickListener(v -> Distro.openBatteryOptimizationSettings(act));
+            batBtn.setOnClickListener(v -> SystemSettingsIntents.openBatteryOptimizationSettings(act));
             card.addView(batBtn, UiKit.lpWrap(act, 0, 10, 0, 0));
             body.addView(card, UiKit.lpMatchWrap(act, 0, 8));
         }
@@ -383,7 +383,7 @@ final class ReliabilityUi {
             ? error.getMessage()
             : (error != null ? error.toString() : I18n.t(S.tapply_unknown_error));
 
-        Distro.GuestCommandException gce = findGuestCommandException(error);
+        GuestCommandRunner.GuestCommandException gce = findGuestCommandException(error);
         boolean isSigkill = gce != null && gce.exitCode == 137
             && (gce.diagnosis == null || gce.diagnosis.verdict != ReliabilityLogic.Verdict.USER_STOPPED);
 
@@ -541,17 +541,17 @@ final class ReliabilityUi {
         /* 2. Battery Optimization & OEM Autostart */
         page.col.addView(UiKit.sectionHeader(act, p, I18n.t(S.rel_sec_battery)));
         LinearLayout battCard = UiKit.groupedCard(act, p);
-        boolean battIgnored = Distro.isIgnoringBatteryOptimizations(act);
+        boolean battIgnored = SystemSettingsIntents.isIgnoringBatteryOptimizations(act);
         LinearLayout battPill = UiKit.pill(act,
             I18n.t(battIgnored ? S.rel_battery_unrestricted : S.rel_battery_optimized),
             battIgnored ? p.greenPill : p.dangerSoft,
             battIgnored ? p.greenPillText : p.danger, 0, 24, 11.5f, 999f);
         battCard.addView(UiKit.settingsRow(act, p, I18n.t(S.rel_set_battery_title),
             I18n.t(battIgnored ? S.rel_set_battery_on : S.rel_set_battery_off),
-            battPill, v -> Distro.openBatteryOptimizationSettings(act)));
+            battPill, v -> SystemSettingsIntents.openBatteryOptimizationSettings(act)));
 
         battCard.addView(UiKit.hairline(act, p, 18));
-        boolean keepAwake = Distro.isKeepCpuAwakeEnabled(act);
+        boolean keepAwake = PrefsStore.isKeepCpuAwakeEnabled(act);
         boolean wakeHeld = LinuxService.isCpuWakeLockHeld();
         String wakeSub = !keepAwake
             ? I18n.t(S.rel_wakelock_sub_off)
@@ -559,7 +559,7 @@ final class ReliabilityUi {
         Switch wakeSw = new Switch(act);
         wakeSw.setChecked(keepAwake);
         wakeSw.setOnCheckedChangeListener((b, on) -> {
-            Distro.setKeepCpuAwakeEnabled(act, on);
+            PrefsStore.setKeepCpuAwakeEnabled(act, on);
             if (onRefresh != null) onRefresh.run();
         });
         battCard.addView(UiKit.settingsRow(act, p, I18n.t(S.rel_wakelock_title),

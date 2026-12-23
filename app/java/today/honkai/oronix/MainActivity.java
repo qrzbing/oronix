@@ -181,19 +181,19 @@ public final class MainActivity extends OronixActivity {
     }
 
     private boolean isArm64() {
-        return "arm64-v8a".equals(Distro.deviceAbi());
+        return "arm64-v8a".equals(InstanceProvisioner.deviceAbi());
     }
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
         if (!isArm64()) { recommendedTurnip = ""; return; }
         recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(this, GpuDeviceProbe.cachedGpuRenderer());
         List<Instance> instances = InstanceStore.list(this);
-        boolean hostReady = Distro.hostTurnipFile(this).isFile();
+        boolean hostReady = TurnipStore.hostTurnipFile(this).isFile();
         boolean guestSatisfied = instances.isEmpty()
-            || Distro.countInstancesWithGuestTurnip(this, instances) > 0
-            || !Distro.getVkIcd(this).isEmpty();
+            || TurnipStore.countInstancesWithGuestTurnip(this, instances) > 0
+            || !PrefsStore.getVkIcd(this).isEmpty();
         if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
-            || Distro.isTurnipHintDismissed(this)
+            || PrefsStore.isTurnipHintDismissed(this)
             || (hostReady && guestSatisfied)) {
             return;
         }
@@ -228,7 +228,7 @@ public final class MainActivity extends OronixActivity {
         GamepadServer.addDeviceListener(gamepadListener);
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
-            if (Distro.hasAllFilesAccess(this)) {
+            if (SystemSettingsIntents.hasAllFilesAccess(this)) {
                 String msg = LinuxService.runningCount() > 0
                     ? I18n.t(S.main_storage_granted_restart)
                     : I18n.t(S.main_storage_granted);
@@ -237,7 +237,7 @@ public final class MainActivity extends OronixActivity {
         }
         if (pendingBatteryCheck) {
             pendingBatteryCheck = false;
-            if (Distro.isIgnoringBatteryOptimizations(this)) {
+            if (SystemSettingsIntents.isIgnoringBatteryOptimizations(this)) {
                 Toast.makeText(this, I18n.t(S.rel_battery_granted_toast), Toast.LENGTH_SHORT).show();
             }
         }
@@ -311,14 +311,14 @@ public final class MainActivity extends OronixActivity {
         bannerInner.setPadding(dp(16), dp(14), dp(64), dp(14));
         bannerInner.setMinimumHeight(dp(64));
 
-        TurnipLogic.GpuState globalGpu = Distro.classifyGlobalGpu(this, instances);
+        TurnipLogic.GpuState globalGpu = TurnipStore.classifyGlobalGpu(this, instances);
         String gpuLabel = TurnipLogic.globalGpuBannerLabel(
             globalGpu, WaylandServer.isGpuAvailable(), WaylandServer.gpuShortLabel(this));
-        String chipText = "lkernel · " + I18n.t(S.main_rootless) + " · " + gpuLabel;
+        String chipText = "Janux · " + I18n.t(S.main_rootless) + " · " + gpuLabel;
         bannerInner.addView(UiKit.metaChip(this, p, chipText, R.drawable.ic_chip, true));
         int running = LinuxService.runningCount();
         int totalItems = RunningTasksDialog.activeItemCount(null);
-        String bannerLabel = DesktopLogic.formatBannerRunningLabel(running, totalItems);
+        String bannerLabel = WindowTaskMatcher.formatBannerRunningLabel(running, totalItems);
         if (!bannerLabel.isEmpty()) {
             bannerInner.addView(
                 UiKit.clickablePill(this, bannerLabel, p.greenPill, p.greenPillText, p.greenBtnBg,
@@ -402,13 +402,13 @@ public final class MainActivity extends OronixActivity {
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         chips.setGravity(Gravity.CENTER_VERTICAL);
-        TurnipLogic.GpuState gpuState = Distro.classifyInstanceGpu(this, inst);
+        TurnipLogic.GpuState gpuState = TurnipStore.classifyInstanceGpu(this, inst);
         chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState), R.drawable.ic_gpu, false));
         if (running) {
             int active = RunningTasksDialog.activeItemCount(inst.id);
             if (active > 0) {
                 chips.addView(UiKit.clickableMetaChip(this, p,
-                    DesktopLogic.formatInstanceChipLabel(active, false), R.drawable.ic_apps, false,
+                    WindowTaskMatcher.formatInstanceChipLabel(active, false), R.drawable.ic_apps, false,
                     v -> RunningTasksDialog.show(this, inst.id)),
                     UiKit.lpWrap(this, 6, 0, 0, 0));
             } else {
@@ -420,7 +420,7 @@ public final class MainActivity extends OronixActivity {
                 I18n.p(S.main_app_count_one, S.main_app_count_other, inst.cachedAppCount), R.drawable.ic_apps, false),
                 UiKit.lpWrap(this, 6, 0, 0, 0));
         } else {
-            chips.addView(UiKit.metaChip(this, p, Distro.deviceAbi(), R.drawable.ic_chip, false),
+            chips.addView(UiKit.metaChip(this, p, InstanceProvisioner.deviceAbi(), R.drawable.ic_chip, false),
                 UiKit.lpWrap(this, 6, 0, 0, 0));
         }
         bottom.addView(chips, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -441,17 +441,17 @@ public final class MainActivity extends OronixActivity {
     private String extDisplaySummary() {
         if (ExternalDisplayController.isProjecting()) return I18n.t(S.ext_status_projecting);
         if (ExternalDisplayController.getInstance().hasAvailableDisplay()) return I18n.t(S.ext_status_connected);
-        return SettingsSectionActivity.extResolutionShortLabel(Distro.getExtResolution(this));
+        return SettingsSectionActivity.extResolutionShortLabel(PrefsStore.getExtResolution(this));
     }
 
     private void openStoragePermissionSettings() {
-        pendingStorageCheck = !Distro.hasAllFilesAccess(this);
-        Distro.openAllFilesAccessSettings(this, REQ_STORAGE);
+        pendingStorageCheck = !SystemSettingsIntents.hasAllFilesAccess(this);
+        SystemSettingsIntents.openAllFilesAccessSettings(this, REQ_STORAGE);
     }
 
     private void openBatterySettings() {
-        pendingBatteryCheck = !Distro.isIgnoringBatteryOptimizations(this);
-        Distro.openBatteryOptimizationSettings(this);
+        pendingBatteryCheck = !SystemSettingsIntents.isIgnoringBatteryOptimizations(this);
+        SystemSettingsIntents.openBatteryOptimizationSettings(this);
     }
 
     private void openInstanceDetail(String instId) {
@@ -461,8 +461,8 @@ public final class MainActivity extends OronixActivity {
     }
 
     private void openCreateInstance() {
-        if (!Distro.isSupportedAbi()) {
-            Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, Distro.deviceAbi()), Toast.LENGTH_LONG).show();
+        if (!InstanceProvisioner.isSupportedAbi()) {
+            Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, InstanceProvisioner.deviceAbi()), Toast.LENGTH_LONG).show();
             return;
         }
         startActivity(new Intent(this, CreateInstanceActivity.class));
@@ -477,9 +477,9 @@ public final class MainActivity extends OronixActivity {
     private View buildSettingsTab() {
         LinearLayout col = UiKit.centeredColumn(this, false);
 
-        String[] themeKeys = { Distro.THEME_SYSTEM, Distro.THEME_LIGHT, Distro.THEME_DARK };
+        String[] themeKeys = { PrefsStore.THEME_SYSTEM, PrefsStore.THEME_LIGHT, PrefsStore.THEME_DARK };
         String[] themeLabels = { I18n.t(S.common_follow_system), I18n.t(S.distro_theme_light), I18n.t(S.distro_theme_dark) };
-        String curTheme = Distro.getTheme(this);
+        String curTheme = PrefsStore.getTheme(this);
         int themeSel = 0;
         for (int i = 0; i < themeKeys.length; i++) if (themeKeys[i].equals(curTheme)) themeSel = i;
         final int initThemeSel = themeSel;
@@ -489,79 +489,79 @@ public final class MainActivity extends OronixActivity {
         String audioSummary = AudioOutputController.getInstance().currentSummaryLabel(this);
         lastRenderedAudioSummary = audioSummary;
 
-        String[] defBinds = Distro.parseBinds(Distro.getBindsRaw(this));
+        String[] defBinds = PrefsStore.parseBinds(PrefsStore.getBindsRaw(this));
         int bindCount = defBinds.length;
-        boolean storageGranted = Distro.hasAllFilesAccess(this);
-        boolean defUsesExt = DesktopLogic.usesExternalStorageBind(
+        boolean storageGranted = SystemSettingsIntents.hasAllFilesAccess(this);
+        boolean defUsesExt = GuestConfigLogic.usesExternalStorageBind(
             defBinds, Environment.getExternalStorageDirectory().getAbsolutePath());
         String bindSub = bindCount == 0 ? I18n.t(S.common_none)
             : (defUsesExt && !storageGranted
                 ? I18n.t(S.main_set_binds_need_perm, bindCount)
                 : I18n.t(S.main_set_binds_count, bindCount));
-        String lang = Distro.getLang(this);
-        String proxy = Distro.getProxy(this);
+        String lang = PrefsStore.getLang(this);
+        String proxy = PrefsStore.getProxy(this);
         String netSub = I18n.t(S.main_set_network_sub,
             proxy.isEmpty() ? I18n.t(S.common_follow_system) : proxy,
-            Distro.githubMirrorSummaryLabel(this, proxy));
+            PrefsStore.githubMirrorSummaryLabel(this, proxy));
         int tplCount = TemplateStore.listAll(this).size();
 
-        boolean bsCached = Distro.isBootstrapCached(this);
-        long nixBytes = Distro.getCachedSharedNixSize();
+        boolean bsCached = InstanceProvisioner.isBootstrapCached(this);
+        long nixBytes = SharedNixStore.getCachedSharedNixSize();
         String storageSub = (bsCached
-            ? I18n.t(S.main_storage_bs_cached, InstanceStore.formatBytes(Distro.cachedBootstrapTar(this).length()))
+            ? I18n.t(S.main_storage_bs_cached, InstanceStore.formatBytes(InstanceProvisioner.cachedBootstrapTar(this).length()))
             : I18n.t(S.main_storage_bs_uncached))
             + " · "
             + (nixBytes >= 0 ? I18n.t(S.main_storage_nix_size, InstanceStore.formatBytes(nixBytes)) : I18n.t(S.main_storage_nix_gc));
 
         List<Instance> allInstances = InstanceStore.list(this);
-        int guestTurnipCount = Distro.countInstancesWithGuestTurnip(this, allInstances);
+        int guestTurnipCount = TurnipStore.countInstancesWithGuestTurnip(this, allInstances);
         String guestTurnipSub = guestTurnipCount > 0
             ? I18n.t(S.main_set_guest_turnip_count, guestTurnipCount, allInstances.size())
             : I18n.t(S.main_set_guest_turnip_empty);
-        String hostTurnipInfo = Distro.hostTurnipSummaryWithMeta(this);
-        String hostTurnipErr = Distro.hostTurnipBlockedError(this);
+        String hostTurnipInfo = TurnipStore.hostTurnipSummaryWithMeta(this);
+        String hostTurnipErr = TurnipStore.hostTurnipBlockedError(this);
         String hostTurnipSub = !hostTurnipErr.isEmpty()
             ? I18n.t(S.main_set_turnip_tripped, hostTurnipErr)
             : (!hostTurnipInfo.isEmpty()
                 ? I18n.t(S.main_set_turnip_installed, hostTurnipInfo)
                 : I18n.t(S.main_set_host_turnip_empty));
-        String icd = Distro.getVkIcd(this);
+        String icd = PrefsStore.getVkIcd(this);
 
         int runCnt = LinuxService.runningCount();
         RunningTasksDialog.Snapshot snap = RunningTasksDialog.collectSnapshot(null);
         boolean canOpenTasks = runCnt > 0 || snap.totalCount() > 0;
-        String connSub = DesktopLogic.formatConnectionStatusSubtitle(
+        String connSub = WindowTaskMatcher.formatConnectionStatusSubtitle(
             runCnt, snap.windows.size(), snap.terminalCount(), snap.backgroundApps.size());
         StructUtsname uts = Os.uname();
-        boolean battIgnored = Distro.isIgnoringBatteryOptimizations(this);
+        boolean battIgnored = SystemSettingsIntents.isIgnoringBatteryOptimizations(this);
 
         FormBuilder.into(this, p, col)
             /* 1. Appearance & Window */
             .section(I18n.t(S.main_sec_appearance), 4, card -> card
                 .segmented(I18n.t(S.main_set_theme), themeLabels, initThemeSel, idx -> {
-                    Distro.setTheme(this, themeKeys[idx]);
+                    PrefsStore.setTheme(this, themeKeys[idx]);
                     PortalBridge.notifyThemeChanged(this, null);
                     recreate();
                 })
                 .nav(I18n.t(S.main_set_app_lang), I18n.t(S.main_set_app_lang_sub),
-                    Distro.appLangLabel(this), () -> openSettingsSection(SettingsSectionActivity.SECTION_APP_LANG))
+                    PrefsStore.appLangLabel(this), () -> openSettingsSection(SettingsSectionActivity.SECTION_APP_LANG))
                 .nav(I18n.t(S.main_set_status_bar), I18n.t(S.main_set_status_bar_sub),
-                    Distro.statusBarModeLabel(Distro.getStatusBarMode(this)),
+                    PrefsStore.statusBarModeLabel(PrefsStore.getStatusBarMode(this)),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_STATUS_BAR))
                 .nav(I18n.t(S.main_set_cutout), cutSub,
-                    Distro.cutoutMaxDpLabel(Distro.getCutoutMaxDp(this)),
+                    PrefsStore.cutoutMaxDpLabel(PrefsStore.getCutoutMaxDp(this)),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_CUTOUT))
                 .nav(I18n.t(S.main_set_ime_mode), I18n.t(S.main_set_ime_mode_sub),
-                    Distro.imeModeLabel(Distro.getImeMode(this)),
+                    PrefsStore.imeModeLabel(PrefsStore.getImeMode(this)),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_IME_MODE))
                 .nav(I18n.t(S.main_set_back_mode), I18n.t(S.main_set_back_mode_sub),
-                    Distro.backModeLabel(Distro.getBackMode(this)),
+                    PrefsStore.backModeLabel(PrefsStore.getBackMode(this)),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_BACK_MODE))
                 .nav(I18n.t(S.main_set_input_controls), I18n.t(S.main_set_input_controls_sub),
-                    Distro.inputControlsSummary(this),
+                    PrefsStore.inputControlsSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_INPUT_CONTROLS))
                 .nav(I18n.t(S.main_set_gamepad), I18n.t(S.main_set_gamepad_sub),
-                    Distro.gamepadSummary(this),
+                    PrefsStore.gamepadSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD))
                 .nav(I18n.t(S.main_set_ext_display), I18n.t(S.main_set_ext_display_sub),
                     extDisplaySummary(),
@@ -573,7 +573,7 @@ public final class MainActivity extends OronixActivity {
             .section(I18n.t(S.main_sec_defaults), card -> card
                 .nav(I18n.t(S.main_set_binds), bindSub, () -> openSettingsSection(SettingsSectionActivity.SECTION_BINDS))
                 .nav(I18n.t(S.main_set_lang),
-                    lang.isEmpty() ? I18n.t(S.main_set_lang_default, DesktopLogic.DEFAULT_LANG) : lang,
+                    lang.isEmpty() ? I18n.t(S.main_set_lang_default, GuestConfigLogic.DEFAULT_LANG) : lang,
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_LANG))
                 .nav(I18n.t(S.main_set_network), netSub, () -> openSettingsSection(SettingsSectionActivity.SECTION_NETWORK))
                 .nav(I18n.t(S.main_set_templates),
@@ -581,7 +581,7 @@ public final class MainActivity extends OronixActivity {
                     () -> startActivity(new Intent(this, TemplatesActivity.class))))
             /* 3. Mirrors, Sources & Storage */
             .section(I18n.t(S.main_sec_repos), card -> card
-                .nav(I18n.t(S.main_set_mirrors), I18n.t(S.main_set_mirrors_sub, Distro.mirrorLabel(this)),
+                .nav(I18n.t(S.main_set_mirrors), I18n.t(S.main_set_mirrors_sub, PrefsStore.mirrorLabel(this)),
                     () -> startActivity(new Intent(this, MirrorsActivity.class)))
                 .nav(I18n.t(S.main_set_sources), I18n.t(S.main_set_sources_sub, StorePrefs.sourcesSummary(this)),
                     () -> startActivity(new Intent(this, SourcesActivity.class)))
@@ -593,27 +593,27 @@ public final class MainActivity extends OronixActivity {
                     () -> startActivity(TurnipActivity.intent(this, false, null)))
                 .nav(I18n.t(S.main_set_host_turnip), hostTurnipSub,
                     () -> startActivity(TurnipActivity.intent(this, true, null)))
-                .toggle(I18n.t(S.main_set_zink), I18n.t(S.main_set_zink_sub), Distro.isZinkEnabled(this), on -> {
-                    Distro.setZinkEnabled(this, on);
-                    Distro.syncAllInstalledAsync(this);
+                .toggle(I18n.t(S.main_set_zink), I18n.t(S.main_set_zink_sub), PrefsStore.isZinkEnabled(this), on -> {
+                    PrefsStore.setZinkEnabled(this, on);
+                    FlakeAssetSync.syncAllInstalledAsync(this);
                 })
                 .nav(I18n.t(S.main_set_vk_icd),
-                    icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, Distro.DEFAULT_VK_ICD) : icd,
+                    icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, InstanceProvisioner.DEFAULT_VK_ICD) : icd,
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_VK_ICD))
                 .nav(I18n.t(S.main_set_hud), I18n.t(S.main_set_hud_sub),
-                    Distro.isHudEnabled(this)
-                        ? Distro.hudPositionLabel(Distro.getHudPosition(this))
+                    PrefsStore.isHudEnabled(this)
+                        ? PrefsStore.hudPositionLabel(PrefsStore.getHudPosition(this))
                         : I18n.t(S.common_disabled),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_HUD)))
             /* 5. Compatibility & Security */
             .section(I18n.t(S.main_sec_compat), card -> card
-                .toggle(I18n.t(S.main_set_glycin), I18n.t(S.main_set_glycin_sub), Distro.isCompatGlycin(this), on -> {
-                    Distro.setCompatGlycin(this, on);
-                    Distro.syncAllInstalledAsync(this);
+                .toggle(I18n.t(S.main_set_glycin), I18n.t(S.main_set_glycin_sub), PrefsStore.isCompatGlycin(this), on -> {
+                    PrefsStore.setCompatGlycin(this, on);
+                    FlakeAssetSync.syncAllInstalledAsync(this);
                 })
-                .toggle(I18n.t(S.main_set_sandbox), I18n.t(S.main_set_sandbox_sub), Distro.isCompatSandbox(this), on -> {
-                    Distro.setCompatSandbox(this, on);
-                    Distro.syncAllInstalledAsync(this);
+                .toggle(I18n.t(S.main_set_sandbox), I18n.t(S.main_set_sandbox_sub), PrefsStore.isCompatSandbox(this), on -> {
+                    PrefsStore.setCompatSandbox(this, on);
+                    FlakeAssetSync.syncAllInstalledAsync(this);
                 }))
             /* 6. Service & Reliability */
             .section(I18n.t(S.main_sec_service), card -> {
@@ -625,7 +625,7 @@ public final class MainActivity extends OronixActivity {
                         UiKit.text(this, "PID " + Process.myPid(), 13.5f, p.textSecondary, UiKit.SANS_MED));
                 }
                 card.info(I18n.t(S.main_set_gfx_runtime), WaylandServer.gpuStatusLabel(this),
-                        UiKit.text(this, "lkernel", 13.5f, p.textSecondary, UiKit.SANS_MED))
+                        UiKit.text(this, "Janux", 13.5f, p.textSecondary, UiKit.SANS_MED))
                     .info(I18n.t(S.main_set_host_kernel),
                         uts.release + " · " + uts.machine + " · API " + Build.VERSION.SDK_INT,
                         UiKit.text(this, uts.sysname, 13.5f, p.textSecondary, UiKit.SANS_MED))
@@ -680,7 +680,7 @@ public final class MainActivity extends OronixActivity {
         if (req == REQ_NOTIF || req == REQ_STORAGE) {
             if (req == REQ_STORAGE && pendingStorageCheck) {
                 pendingStorageCheck = false;
-                if (Distro.hasAllFilesAccess(this)) {
+                if (SystemSettingsIntents.hasAllFilesAccess(this)) {
                     Toast.makeText(this, I18n.t(S.main_storage_granted_legacy), Toast.LENGTH_SHORT).show();
                 } else {
                     Toast.makeText(this, I18n.t(S.main_storage_denied_legacy), Toast.LENGTH_LONG).show();

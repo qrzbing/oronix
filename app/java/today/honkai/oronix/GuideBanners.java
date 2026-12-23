@@ -89,8 +89,8 @@ final class GuideBanners {
 
     static boolean maybeAddStorageGuide(Activity act, UiKit.Palette p, LinearLayout parent,
                                         Instance instOrNull, Runnable onEnable, Runnable onDismissed) {
-        if (Distro.hasAllFilesAccess(act) || Distro.isStorageHintDismissed(act)
-                || !Distro.usesExternalStorageBinds(act, instOrNull)) {
+        if (SystemSettingsIntents.hasAllFilesAccess(act) || PrefsStore.isStorageHintDismissed(act)
+                || !PrefsStore.usesExternalStorageBinds(act, instOrNull)) {
             return false;
         }
         boolean isGlobal = instOrNull == null;
@@ -100,7 +100,7 @@ final class GuideBanners {
             isGlobal,
             onEnable,
             () -> {
-                Distro.setStorageHintDismissed(act, true);
+                PrefsStore.setStorageHintDismissed(act, true);
                 if (onDismissed != null) onDismissed.run();
             });
         parent.addView(card, UiKit.lpMatchWrap(act, isGlobal ? 12 : 10, 0));
@@ -123,20 +123,20 @@ final class GuideBanners {
     static boolean maybeAddTurnipGuide(Activity act, UiKit.Palette p, LinearLayout parent,
                                        String recommendedVariant, List<Instance> instances,
                                        Runnable onDismissed) {
-        if (!"arm64-v8a".equals(Distro.deviceAbi())
+        if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())
                 || recommendedVariant == null || recommendedVariant.isEmpty()
-                || Distro.isTurnipHintDismissed(act)) {
+                || PrefsStore.isTurnipHintDismissed(act)) {
             return false;
         }
-        boolean hasHost = Distro.hostTurnipFile(act).isFile();
+        boolean hasHost = TurnipStore.hostTurnipFile(act).isFile();
         if (hasHost) {
             if (instances == null || instances.isEmpty()) return false;
-            if (Distro.countInstancesWithGuestTurnip(act, instances) > 0 || !Distro.getVkIcd(act).isEmpty()) {
+            if (TurnipStore.countInstancesWithGuestTurnip(act, instances) > 0 || !PrefsStore.getVkIcd(act).isEmpty()) {
                 return false;
             }
         }
         LinearLayout card = turnipGuideCard(act, p, recommendedVariant, hasHost, () -> {
-            Distro.setTurnipHintDismissed(act, true);
+            PrefsStore.setTurnipHintDismissed(act, true);
             if (onDismissed != null) onDismissed.run();
         });
         parent.addView(card, UiKit.lpMatchWrap(act, 12, 0));

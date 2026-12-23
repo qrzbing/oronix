@@ -104,7 +104,7 @@ final class TemplateStore {
     }
 
     /** Refreshes <filesDir>/presets-index.json from official oronix-packages with ETag & GitHub mirror failover. */
-    static RefreshResult refreshCatalog(Context ctx, Distro.CancelToken cancel) throws IOException {
+    static RefreshResult refreshCatalog(Context ctx, HttpClient.CancelToken cancel) throws IOException {
         Context app = ctx.getApplicationContext();
         String ifNoneMatch = "";
         synchronized (LOCK) {
@@ -121,9 +121,9 @@ final class TemplateStore {
             }
         }
 
-        String rawProxy = Distro.getProxy(app);
-        Proxy proxy = Distro.parseProxy(rawProxy);
-        List<GithubMirrorPolicy.CandidateUrl> candidates = Distro.githubCandidateUrls(
+        String rawProxy = PrefsStore.getProxy(app);
+        Proxy proxy = HttpClient.parseProxy(rawProxy);
+        List<GithubMirrorPolicy.CandidateUrl> candidates = PrefsStore.githubCandidateUrls(
             app, TemplateLogic.CATALOG_URL, rawProxy);
         if (candidates.isEmpty()) {
             throw new IOException(I18n.t(S.tpl_err_catalog_refresh));
@@ -135,7 +135,7 @@ final class TemplateStore {
             int connectTimeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
             HttpURLConnection conn = null;
             try {
-                conn = Distro.openFollowingRedirects(
+                conn = HttpClient.openFollowingRedirects(
                     app, cand.url, proxy, MirrorLogic.ACCEPT_ANY, ifNoneMatch, null, connectTimeout, cancel);
                 if (conn.getResponseCode() == 304) {
                     if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
@@ -172,8 +172,8 @@ final class TemplateStore {
                 }
                 return new RefreshResult(false, parsed.size(), updatedAt);
             } catch (IOException e) {
-                if (cancel != null && cancel.isCancelled()) throw new Distro.CancelledException();
-                if (e instanceof Distro.CancelledException) throw e;
+                if (cancel != null && cancel.isCancelled()) throw new HttpClient.CancelledException();
+                if (e instanceof HttpClient.CancelledException) throw e;
                 lastErr = e;
                 if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
                     GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
@@ -196,13 +196,13 @@ final class TemplateStore {
         dst.extraEnv = src.extraEnv != null ? src.extraEnv : "";
         dst.compatGlycin = src.compatGlycin;
         dst.compatSandbox = src.compatSandbox;
-        dst.scale120 = DesktopLogic.clampScale120(src.scale120);
-        dst.orientation = DesktopLogic.normalizeOrientation(src.orientation);
-        dst.imeMode = DesktopLogic.normalizeImeModeOverride(src.imeMode);
+        dst.scale120 = ViewportLayoutLogic.clampScale120(src.scale120);
+        dst.orientation = ViewportLayoutLogic.normalizeOrientation(src.orientation);
+        dst.imeMode = ImePolicyLogic.normalizeImeModeOverride(src.imeMode);
         dst.disableAutoIme = src.disableAutoIme;
-        dst.backMode = DesktopLogic.normalizeBackModeOverride(src.backMode);
-        dst.windowSize = DesktopLogic.normalizeWindowSize(src.windowSize);
-        dst.recipe = DesktopLogic.normalizeRecipeOverride(src.recipe);
+        dst.backMode = ViewportLayoutLogic.normalizeBackModeOverride(src.backMode);
+        dst.windowSize = ViewportLayoutLogic.normalizeWindowSize(src.windowSize);
+        dst.recipe = DesktopEntryLogic.normalizeRecipeOverride(src.recipe);
         dst.hidden = src.hidden;
         return dst;
     }
@@ -217,7 +217,7 @@ final class TemplateStore {
         return dst;
     }
 
-    private static String readCappedUtf8(InputStream in, int maxBytes, Distro.CancelToken cancel) throws IOException {
+    private static String readCappedUtf8(InputStream in, int maxBytes, HttpClient.CancelToken cancel) throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;

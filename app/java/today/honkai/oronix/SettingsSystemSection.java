@@ -53,7 +53,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
     @Override
     public void onCreate(String section) {
         Activity act = host.activity();
-        lastStorageGranted = Distro.hasAllFilesAccess(act);
+        lastStorageGranted = SystemSettingsIntents.hasAllFilesAccess(act);
         if (SettingsSectionActivity.SECTION_AUDIO_OUTPUT.equals(section)) {
             AudioOutputController.getInstance().refreshNow(act);
         }
@@ -64,14 +64,14 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         Activity act = host.activity();
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
-            if (Distro.hasAllFilesAccess(act)) {
+            if (SystemSettingsIntents.hasAllFilesAccess(act)) {
                 String msg = LinuxService.runningCount() > 0
                     ? I18n.t(S.main_storage_granted_restart)
                     : I18n.t(S.main_storage_granted);
                 Toast.makeText(act, msg, Toast.LENGTH_LONG).show();
             }
         }
-        boolean grantedNow = Distro.hasAllFilesAccess(act);
+        boolean grantedNow = SystemSettingsIntents.hasAllFilesAccess(act);
         if (SettingsSectionActivity.SECTION_BINDS.equals(section) && grantedNow != lastStorageGranted) {
             lastStorageGranted = grantedNow;
             host.render();
@@ -104,12 +104,12 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             if (pendingStorageCheck) {
                 pendingStorageCheck = false;
                 Toast.makeText(act,
-                    Distro.hasAllFilesAccess(act)
+                    SystemSettingsIntents.hasAllFilesAccess(act)
                         ? I18n.t(S.main_storage_granted_legacy)
                         : I18n.t(S.main_storage_denied_legacy),
                     Toast.LENGTH_LONG).show();
             }
-            lastStorageGranted = Distro.hasAllFilesAccess(act);
+            lastStorageGranted = SystemSettingsIntents.hasAllFilesAccess(act);
             if (SettingsSectionActivity.SECTION_BINDS.equals(section)) host.render();
         }
     }
@@ -144,7 +144,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
     private String readEffectiveBindsRaw() {
         Instance inst = currentInstance();
         if (inst != null && inst.binds != null) return inst.binds;
-        return Distro.getBindsRaw(host.activity());
+        return PrefsStore.getBindsRaw(host.activity());
     }
 
     private void persistBindsRaw(String raw, boolean resetToInheritForInstance) {
@@ -154,9 +154,9 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             inst.binds = resetToInheritForInstance ? null : raw;
             InstanceStore.save(act);
             Context app = act.getApplicationContext();
-            AsyncActionRunner.runBackground(() -> Distro.syncRuntimeConfig(app, inst));
+            AsyncActionRunner.runBackground(() -> FlakeAssetSync.syncRuntimeConfig(app, inst));
         } else {
-            Distro.setBindsRaw(act, raw);
+            PrefsStore.setBindsRaw(act, raw);
             host.syncAllAsync();
         }
     }
@@ -177,16 +177,16 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
 
         String extRoot = Environment.getExternalStorageDirectory().getAbsolutePath();
         String effectiveRaw = readEffectiveBindsRaw();
-        String[] parsed = Distro.parseBinds(effectiveRaw);
-        boolean granted = Distro.hasAllFilesAccess(act);
-        boolean usesExt = DesktopLogic.usesExternalStorageBind(parsed, extRoot);
+        String[] parsed = PrefsStore.parseBinds(effectiveRaw);
+        boolean granted = SystemSettingsIntents.hasAllFilesAccess(act);
+        boolean usesExt = GuestConfigLogic.usesExternalStorageBind(parsed, extRoot);
 
         if (!granted && usesExt) {
             form.addView(GuideBanners.storagePermissionCard(act, p,
                 I18n.t(S.main_storage_guide_title), I18n.t(S.setsec_binds_perm_msg), true,
                 () -> {
                     pendingStorageCheck = true;
-                    Distro.openAllFilesAccessSettings(act, REQ_STORAGE);
+                    SystemSettingsIntents.openAllFilesAccessSettings(act, REQ_STORAGE);
                 }, null), 6, 6);
         }
 
@@ -199,7 +199,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             return;
         }
 
-        List<DesktopLogic.BindEntry> entries = DesktopLogic.parseBindEntries(effectiveRaw);
+        List<GuestConfigLogic.BindEntry> entries = GuestConfigLogic.parseBindEntries(effectiveRaw);
         String listHeader = entries.isEmpty()
             ? I18n.t(S.setsec_binds_sec_list)
             : I18n.t(S.setsec_binds_sec_list_count, entries.size());
@@ -210,12 +210,12 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             }
             for (int i = 0; i < entries.size(); i++) {
                 final int idx = i;
-                DesktopLogic.BindEntry e = entries.get(i);
+                GuestConfigLogic.BindEntry e = entries.get(i);
                 String pair = e.host + ":" + e.guest;
                 String sub = null;
-                if (!granted && DesktopLogic.usesExternalStorageBind(new String[]{ pair }, extRoot)) {
+                if (!granted && GuestConfigLogic.usesExternalStorageBind(new String[]{ pair }, extRoot)) {
                     sub = I18n.t(S.setsec_binds_ext_need_perm);
-                } else if (Distro.DEFAULT_FONTS_BIND.equals(pair)) {
+                } else if (PrefsStore.DEFAULT_FONTS_BIND.equals(pair)) {
                     sub = I18n.t(S.setsec_binds_fonts_rec);
                 }
                 ImageView rm = UiKit.iconButton(act, p, R.drawable.ic_close, p.textSecondary,
@@ -224,7 +224,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 rm.setPadding(host.dpPx(8), host.dpPx(8), host.dpPx(8), host.dpPx(8));
                 rm.setOnClickListener(v -> {
                     entries.remove(idx);
-                    String next = DesktopLogic.formatBindEntries(entries);
+                    String next = GuestConfigLogic.formatBindEntries(entries);
                     if (inst != null && next.isEmpty()) next = "# none";
                     persistBindsRaw(next, false);
                     host.render();
@@ -249,7 +249,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             String label = presets[i][0];
             String hostPath = presets[i][1];
             String guestPath = presets[i][2];
-            boolean exists = DesktopLogic.containsBind(entries, hostPath, guestPath);
+            boolean exists = GuestConfigLogic.containsBind(entries, hostPath, guestPath);
             LinearLayout chip = UiKit.tonalButton(act, label, exists ? R.drawable.ic_check : R.drawable.ic_add,
                 exists ? p.surfaceMuted : p.accentSoft,
                 exists ? p.textTertiary : p.accentText,
@@ -259,13 +259,13 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                     Toast.makeText(act, I18n.t(S.setsec_binds_exists_toast), Toast.LENGTH_SHORT).show();
                     return;
                 }
-                if (entries.size() >= DesktopLogic.MAX_USER_BINDS) {
-                    Toast.makeText(act, I18n.t(S.setsec_binds_max_toast, DesktopLogic.MAX_USER_BINDS),
+                if (entries.size() >= GuestConfigLogic.MAX_USER_BINDS) {
+                    Toast.makeText(act, I18n.t(S.setsec_binds_max_toast, GuestConfigLogic.MAX_USER_BINDS),
                         Toast.LENGTH_SHORT).show();
                     return;
                 }
-                entries.add(new DesktopLogic.BindEntry(hostPath, guestPath));
-                persistBindsRaw(DesktopLogic.formatBindEntries(entries), false);
+                entries.add(new GuestConfigLogic.BindEntry(hostPath, guestPath));
+                persistBindsRaw(GuestConfigLogic.formatBindEntries(entries), false);
                 Toast.makeText(act, I18n.t(S.setsec_binds_added_guest, guestPath), Toast.LENGTH_SHORT).show();
                 host.render();
             });
@@ -294,24 +294,24 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 addBtn.setOnClickListener(v -> {
                     String hPath = hostField.getTrimmed();
                     String gPath = guestField.getTrimmed();
-                    DesktopLogic.BindValidationError err = DesktopLogic.validateBindPairDetailed(hPath, gPath);
+                    GuestConfigLogic.BindValidationError err = GuestConfigLogic.validateBindPairDetailed(hPath, gPath);
                     if (err != null) {
                         if (err.hostField) hostField.setError(err.message);
                         else guestField.setError(err.message);
                         return;
                     }
-                    if (DesktopLogic.containsBind(entries, hPath, gPath)) {
+                    if (GuestConfigLogic.containsBind(entries, hPath, gPath)) {
                         guestField.setError(I18n.t(S.setsec_binds_dup_err));
                         return;
                     }
-                    if (entries.size() >= DesktopLogic.MAX_USER_BINDS) {
-                        guestField.setError(I18n.t(S.setsec_binds_max_toast, DesktopLogic.MAX_USER_BINDS));
+                    if (entries.size() >= GuestConfigLogic.MAX_USER_BINDS) {
+                        guestField.setError(I18n.t(S.setsec_binds_max_toast, GuestConfigLogic.MAX_USER_BINDS));
                         return;
                     }
-                    entries.add(new DesktopLogic.BindEntry(hPath, gPath));
+                    entries.add(new GuestConfigLogic.BindEntry(hPath, gPath));
                     bindHostDraft = "";
                     bindGuestDraft = "";
-                    persistBindsRaw(DesktopLogic.formatBindEntries(entries), false);
+                    persistBindsRaw(GuestConfigLogic.formatBindEntries(entries), false);
                     Toast.makeText(act, I18n.t(S.setsec_binds_added_toast), Toast.LENGTH_SHORT).show();
                     host.render();
                 });
@@ -323,7 +323,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         LinearLayout rawBtn = UiKit.tonalButton(act, I18n.t(S.setsec_binds_raw_btn), 0,
             p.surface, p.textPrimary, p.surfacePressed);
         rawBtn.setOnClickListener(v -> {
-            bindsRawDraft = inst != null ? (inst.binds != null ? inst.binds : "") : Distro.getBindsRaw(act);
+            bindsRawDraft = inst != null ? (inst.binds != null ? inst.binds : "") : PrefsStore.getBindsRaw(act);
             bindsRawMode = true;
             host.render();
         });
@@ -335,7 +335,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 persistBindsRaw(null, true);
                 Toast.makeText(act, I18n.t(S.setsec_binds_reset_global_toast), Toast.LENGTH_SHORT).show();
             } else {
-                persistBindsRaw(Distro.defaultBinds(), false);
+                persistBindsRaw(PrefsStore.defaultBinds(), false);
                 Toast.makeText(act, I18n.t(S.setsec_binds_reset_def_toast), Toast.LENGTH_SHORT).show();
             }
             host.render();
@@ -343,7 +343,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         utilRow.addView(rawBtn);
         utilRow.addView(resetBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
         form.addView(utilRow, 16)
-            .footer(I18n.t(S.setsec_binds_footer, DesktopLogic.MAX_USER_BINDS));
+            .footer(I18n.t(S.setsec_binds_footer, GuestConfigLogic.MAX_USER_BINDS));
     }
 
     private void renderBindsRawEditor(FormBuilder form, Instance inst) {
@@ -354,7 +354,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 String label = inst != null
                     ? I18n.t(S.setsec_binds_raw_label_inst)
                     : I18n.t(S.setsec_binds_raw_label_global);
-                UiKit.InputField rawField = UiKit.inputField(act, p, label, Distro.defaultBinds(), bindsRawDraft, true);
+                UiKit.InputField rawField = UiKit.inputField(act, p, label, PrefsStore.defaultBinds(), bindsRawDraft, true);
                 rawField.setMonospace();
                 rawField.edit.setMinLines(5);
                 rawField.onTextChanged(v -> bindsRawDraft = v);
@@ -382,7 +382,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                     inst != null ? I18n.t(S.common_follow_global) : I18n.t(S.common_reset_default),
                     0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
                 resetBtn.setOnClickListener(v -> {
-                    String def = inst != null ? "" : Distro.defaultBinds();
+                    String def = inst != null ? "" : PrefsStore.defaultBinds();
                     bindsRawDraft = def;
                     rawField.setText(def);
                 });
@@ -401,9 +401,9 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         host.page().setTitle(I18n.t(S.main_set_storage));
         host.page().setSubtitle(I18n.t(S.setsec_stor_sub));
 
-        boolean bsCached = Distro.isBootstrapCached(act);
-        File bsFile = Distro.cachedBootstrapTar(act);
-        File nixDir = Distro.sharedNixDir(act);
+        boolean bsCached = InstanceProvisioner.isBootstrapCached(act);
+        File bsFile = InstanceProvisioner.cachedBootstrapTar(act);
+        File nixDir = SharedNixStore.sharedNixDir(act);
 
         String bsSub = bsCached
             ? I18n.t(S.setsec_stor_bs_size, InstanceStore.formatBytes(bsFile.length()), bsFile.getName())
@@ -412,7 +412,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             bsCached ? p.greenPill : p.surfaceMuted,
             bsCached ? p.greenPillText : p.textSecondary, 0, 24, 11.5f, 999f);
 
-        long cachedNixBytes = Distro.getCachedSharedNixSize();
+        long cachedNixBytes = SharedNixStore.getCachedSharedNixSize();
         String nixSub = nixDir.getAbsolutePath() + "\n" + (calculatingNix
             ? I18n.t(S.setsec_stor_calc_running)
             : (cachedNixBytes >= 0
@@ -433,7 +433,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         form.section(I18n.t(S.setsec_stor_sec_ops), card -> {
             card.nav(
                 bsCached ? I18n.t(S.setsec_stor_bs_redl) : I18n.t(S.setsec_stor_bs_dl),
-                I18n.t(S.setsec_stor_bs_dl_sub, Distro.mirrorLabel(act)),
+                I18n.t(S.setsec_stor_bs_dl_sub, PrefsStore.mirrorLabel(act)),
                 this::downloadBootstrapCache);
             if (bsCached) {
                 card.action(I18n.t(S.setsec_stor_bs_del),
@@ -442,7 +442,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                     () -> UiKit.styledConfirmDialog(act, p, I18n.t(S.setsec_stor_bs_del_title),
                         I18n.t(S.setsec_stor_bs_del_msg, bsFile.getName(), InstanceStore.formatBytes(bsFile.length())),
                         I18n.t(S.common_delete), true, () -> {
-                            Distro.deleteBootstrapCache(act);
+                            InstanceProvisioner.deleteBootstrapCache(act);
                             Toast.makeText(act, I18n.t(S.setsec_stor_bs_del_toast), Toast.LENGTH_SHORT).show();
                             host.render();
                         }));
@@ -461,10 +461,10 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         Activity act = host.activity();
         Context app = act.getApplicationContext();
         AsyncActionRunner.runAsync(act,
-            () -> Distro.sharedNixSizeBytes(app),
+            () -> SharedNixStore.sharedNixSizeBytes(app),
             bytes -> {
                 calculatingNix = false;
-                Distro.setCachedSharedNixSize(bytes);
+                SharedNixStore.setCachedSharedNixSize(bytes);
                 host.render();
             },
             err -> {
@@ -480,7 +480,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         AsyncActionRunner.runWithProgress(act, p, I18n.t(S.setsec_stor_dl_title),
             I18n.t(S.common_preparing), false, I18n.t(S.setsec_op_failed),
             (cancel, progress) -> {
-                Distro.ensureBootstrapTar(app, true, progress);
+                InstanceProvisioner.ensureBootstrapTar(app, true, progress);
                 progress.onStage(I18n.t(S.setsec_stor_dl_done), 100);
             },
             () -> {

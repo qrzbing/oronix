@@ -20,7 +20,7 @@ abstract class OronixActivity extends Activity {
     protected UiKit.SubPage page;
 
     private UiKit.ProgressDialog activeProgress;
-    private Distro.CancelToken activeCancel;
+    private HttpClient.CancelToken activeCancel;
     private boolean waylandForegroundTracked;
     private boolean recreating;
 
@@ -163,11 +163,11 @@ abstract class OronixActivity extends Activity {
         return activeProgress != null && activeProgress.isShowing();
     }
 
-    void trackCancel(Distro.CancelToken cancel) {
+    void trackCancel(HttpClient.CancelToken cancel) {
         activeCancel = cancel;
     }
 
-    void clearCancel(Distro.CancelToken cancel) {
+    void clearCancel(HttpClient.CancelToken cancel) {
         if (activeCancel == cancel) activeCancel = null;
     }
 }

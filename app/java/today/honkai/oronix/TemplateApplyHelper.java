@@ -108,7 +108,7 @@ final class TemplateApplyHelper {
                                               Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
         List<MirrorLogic.ExtraCacheSpec> disabled = TemplateLogic.collectDisabledLinkedCaches(
-            template, NixStoreRepo.currentSystem(), NixStoreRepo.allSources(app), Distro.getExtraCaches(app));
+            template, NixStoreRepo.currentSystem(), NixStoreRepo.allSources(app), PrefsStore.getExtraCaches(app));
         if (disabled.isEmpty()) {
             stepAfterCacheCheck(act, p, inst, template, isNewInstance, done);
             return;
@@ -142,8 +142,8 @@ final class TemplateApplyHelper {
         sd.addAction(I18n.t(S.tapply_enable_cache_btn), p.accentSoft, p.accentText, p.accentPressed, () -> {
             sd.dismiss();
             reenableCaches(app, disabled);
-            if (Distro.isSyncMirrorsEnabled(app)) Distro.syncAllInstalledAsync(app);
-            else Distro.syncRuntimeConfigAsync(app, inst);
+            if (PrefsStore.isSyncMirrorsEnabled(app)) FlakeAssetSync.syncAllInstalledAsync(app);
+            else FlakeAssetSync.syncRuntimeConfigAsync(app, inst);
             stepAfterCacheCheck(act, p, inst, template, isNewInstance, done);
         });
         sd.show();
@@ -152,7 +152,7 @@ final class TemplateApplyHelper {
     private static void reenableCaches(Context app, List<MirrorLogic.ExtraCacheSpec> disabled) {
         Set<String> targetIds = new HashSet<>();
         for (MirrorLogic.ExtraCacheSpec c : disabled) targetIds.add(c.id);
-        List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(app);
+        List<MirrorLogic.ExtraCacheSpec> list = PrefsStore.getExtraCaches(app);
         boolean changed = false;
         for (int i = 0; i < list.size(); i++) {
             MirrorLogic.ExtraCacheSpec c = list.get(i);
@@ -162,7 +162,7 @@ final class TemplateApplyHelper {
                 changed = true;
             }
         }
-        if (changed) Distro.saveExtraCaches(app, list);
+        if (changed) PrefsStore.saveExtraCaches(app, list);
     }
 
     /* ======================== STEP 2: PORTABLE SETTINGS MERGE ======================== */
@@ -214,11 +214,11 @@ final class TemplateApplyHelper {
         if (template.zink != null) { inst.zink = template.zink; changed = true; }
         if (template.compatGlycin != null) { inst.compatGlycin = template.compatGlycin; changed = true; }
         if (template.compatSandbox != null) { inst.compatSandbox = template.compatSandbox; changed = true; }
-        if (template.scale120 > 0) { inst.scale120 = DesktopLogic.clampScale120(template.scale120); changed = true; }
+        if (template.scale120 > 0) { inst.scale120 = ViewportLayoutLogic.clampScale120(template.scale120); changed = true; }
         if (template.shell != null && !template.shell.isEmpty()) {
             boolean ok = "/bin/bash".equals(template.shell) || "/bin/sh".equals(template.shell);
             if (!ok) {
-                File shFile = AppCatalog.resolveGuestPath(inst.rootfsDir(), template.shell);
+                File shFile = GuestPathResolver.resolveGuestPath(inst.rootfsDir(), template.shell);
                 ok = shFile != null && shFile.isFile();
             }
             if (ok) { inst.shell = template.shell; changed = true; }
@@ -245,9 +245,9 @@ final class TemplateApplyHelper {
         if (changed) {
             InstanceStore.save(app);
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                Distro.syncRuntimeConfigAsync(app, inst);
+                FlakeAssetSync.syncRuntimeConfigAsync(app, inst);
             } else {
-                Distro.syncRuntimeConfig(app, inst);
+                FlakeAssetSync.syncRuntimeConfig(app, inst);
             }
             WaylandServer.refreshAppOverrides(inst);
             AppCatalog.invalidate(inst.id);
@@ -257,7 +257,7 @@ final class TemplateApplyHelper {
     static String describePortableSettings(TemplateLogic.TemplateSpec t) {
         List<String> parts = new ArrayList<>();
         if (t.lang != null && !t.lang.isEmpty()) parts.add("LANG=" + t.lang);
-        if (t.scale120 > 0) parts.add(I18n.t(S.tapply_desc_scale, DesktopLogic.formatScale(t.scale120)));
+        if (t.scale120 > 0) parts.add(I18n.t(S.tapply_desc_scale, ViewportLayoutLogic.formatScale(t.scale120)));
         String on = I18n.t(S.tapply_desc_on), off = I18n.t(S.tapply_desc_off);
         if (t.zink != null) parts.add("Zink=" + (t.zink ? on : off));
         if (t.compatGlycin != null) parts.add(I18n.t(S.tapply_desc_glycin, t.compatGlycin ? on : off));
@@ -284,7 +284,7 @@ final class TemplateApplyHelper {
         TemplateLogic.SystemFilterResult sysRes = TemplateLogic.filterPackagesForSystem(
             template.packages, NixStoreRepo.currentSystem());
 
-        Distro.CancelToken cancel = new Distro.CancelToken();
+        HttpClient.CancelToken cancel = new HttpClient.CancelToken();
         UiKit.ProgressDialog pd = UiKit.styledProgressDialog(act, p, I18n.t(S.tapply_preflight_title),
             I18n.t(S.tapply_preflight_checking), cancel::cancel);
 
@@ -310,7 +310,7 @@ final class TemplateApplyHelper {
                     return;
                 }
 
-                Distro.syncRuntimeConfig(app, inst);
+                FlakeAssetSync.syncRuntimeConfig(app, inst);
 
                 Map<String, NixStoreLogic.SourceSpec> sourceById = new HashMap<>();
                 for (NixStoreLogic.SourceSpec s : NixStoreRepo.allSources(app)) sourceById.put(s.id, s);
@@ -354,7 +354,7 @@ final class TemplateApplyHelper {
                             if (spec.isFlake()) {
                                 try {
                                     src = NixStoreRepo.ensureFlakeSourceFetched(app, inst, spec, cancel, onStepLine);
-                                } catch (Distro.CancelledException ce) {
+                                } catch (HttpClient.CancelledException ce) {
                                     throw ce;
                                 } catch (Throwable fetchErr) {
                                     String errMsg = fetchErr.getMessage() != null ? fetchErr.getMessage() : fetchErr.toString();
@@ -382,7 +382,7 @@ final class TemplateApplyHelper {
                                 app, inst, spec, src, flakeRef, pkg.attr, true, cancel, onStepLine);
                         }
                         items.add(classifyPreflight(pkg, spec, src, plan, needsUnfree));
-                    } catch (Distro.CancelledException ce) {
+                    } catch (HttpClient.CancelledException ce) {
                         throw ce;
                     } catch (Throwable t) {
                         items.add(new PreflightItem(pkg, spec, src, null, false, false, STATUS_ERROR,
@@ -396,7 +396,7 @@ final class TemplateApplyHelper {
                     showPreflightDialog(act, p, inst, template, items,
                         missRes.alreadyInstalled, sysRes.skippedUnsupported, isNewInstance, settingsApplied, done);
                 });
-            } catch (Distro.CancelledException ignored) {
+            } catch (HttpClient.CancelledException ignored) {
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (!act.isFinishing() && !act.isDestroyed()) {
@@ -642,7 +642,7 @@ final class TemplateApplyHelper {
                                             List<String> skipped, boolean settingsApplied,
                                             boolean reprobeBeforeInstall, Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
-        Distro.CancelToken cancel = new Distro.CancelToken();
+        HttpClient.CancelToken cancel = new HttpClient.CancelToken();
         int qSize = queue.size();
         UiKit.ProgressDialog pd = UiKit.styledProgressDialog(act, p, I18n.t(S.tapply_applying_title),
             I18n.p(S.tapply_preparing_install_one, S.tapply_preparing_install_other, qSize, qSize), cancel::cancel);
@@ -653,7 +653,7 @@ final class TemplateApplyHelper {
             boolean cancelled = false;
             int total = queue.size();
 
-            if (reprobeBeforeInstall) Distro.syncRuntimeConfig(app, inst);
+            if (reprobeBeforeInstall) FlakeAssetSync.syncRuntimeConfig(app, inst);
 
             for (int i = 0; i < total; i++) {
                 if (cancel.isCancelled()) {
@@ -724,13 +724,13 @@ final class TemplateApplyHelper {
                         effAllowLocal /* two-phase: pre-realize toFetch with --max-jobs 0, then build glue --offline */,
                         preFetch, it.requiresUnfreeConsent, primaryOnly, allowFallback, cancel, onStepLine);
                     succeeded.add(it.pkg.attr);
-                } catch (Distro.CancelledException ce) {
+                } catch (HttpClient.CancelledException ce) {
                     cancelled = true;
                     for (int j = i; j < total; j++) failed.add(new FailedInstall(queue.get(j), I18n.t(S.tapply_cancelled_reason)));
                     break;
                 } catch (Throwable t) {
                     String err = t.getMessage() != null ? t.getMessage() : t.toString();
-                    Distro.GuestCommandException gce = ReliabilityUi.findGuestCommandException(t);
+                    GuestCommandRunner.GuestCommandException gce = ReliabilityUi.findGuestCommandException(t);
                     ReliabilityMonitor.Incident sigInc = null;
                     if (gce != null && gce.exitCode == 137) {
                         sigInc = gce.incident != null ? gce.incident : ReliabilityMonitor.findRecentIncident(inst.id, 30_000L);
@@ -740,7 +740,7 @@ final class TemplateApplyHelper {
             }
 
             AppCatalog.invalidate(inst.id);
-            Distro.syncRuntimeConfig(app, inst);
+            FlakeAssetSync.syncRuntimeConfig(app, inst);
 
             boolean wasCancelled = cancelled;
             act.runOnUiThread(() -> {

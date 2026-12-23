@@ -45,12 +45,12 @@ final class Instance {
             if (extraEnv != null && !extraEnv.isEmpty()) o.put("extraEnv", extraEnv);
             if (compatGlycin != null) o.put("compatGlycin", compatGlycin.booleanValue());
             if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
-            if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
+            if (scale120 > 0) o.put("scale120", ViewportLayoutLogic.clampScale120(scale120));
             if (orientation != null && !orientation.isEmpty()) o.put("orientation", orientation);
             if (imeMode != null && !imeMode.isEmpty()) o.put("imeMode", imeMode);
             if (disableAutoIme) o.put("disableAutoIme", true);
             if (backMode != null && !backMode.isEmpty()) o.put("backMode", backMode);
-            String ws = DesktopLogic.normalizeWindowSize(windowSize);
+            String ws = ViewportLayoutLogic.normalizeWindowSize(windowSize);
             if (!ws.isEmpty()) o.put("windowSize", ws);
             if (recipe != null && !recipe.isEmpty()) o.put("recipe", recipe);
             if (hidden) o.put("hidden", true);
@@ -63,13 +63,13 @@ final class Instance {
             ov.extraEnv = o.optString("extraEnv", "");
             if (o.has("compatGlycin") && !o.isNull("compatGlycin")) ov.compatGlycin = o.optBoolean("compatGlycin");
             if (o.has("compatSandbox") && !o.isNull("compatSandbox")) ov.compatSandbox = o.optBoolean("compatSandbox");
-            ov.scale120 = DesktopLogic.clampScale120(o.optInt("scale120", 0));
-            ov.orientation = DesktopLogic.normalizeOrientation(o.optString("orientation", ""));
-            ov.imeMode = DesktopLogic.normalizeImeModeOverride(o.optString("imeMode", ""));
+            ov.scale120 = ViewportLayoutLogic.clampScale120(o.optInt("scale120", 0));
+            ov.orientation = ViewportLayoutLogic.normalizeOrientation(o.optString("orientation", ""));
+            ov.imeMode = ImePolicyLogic.normalizeImeModeOverride(o.optString("imeMode", ""));
             ov.disableAutoIme = o.optBoolean("disableAutoIme", false);
-            ov.backMode = DesktopLogic.normalizeBackModeOverride(o.optString("backMode", ""));
-            ov.windowSize = DesktopLogic.normalizeWindowSize(o.optString("windowSize", ""));
-            ov.recipe = DesktopLogic.normalizeRecipeOverride(o.optString("recipe", ""));
+            ov.backMode = ViewportLayoutLogic.normalizeBackModeOverride(o.optString("backMode", ""));
+            ov.windowSize = ViewportLayoutLogic.normalizeWindowSize(o.optString("windowSize", ""));
+            ov.recipe = DesktopEntryLogic.normalizeRecipeOverride(o.optString("recipe", ""));
             ov.hidden = o.optBoolean("hidden", false);
             return ov;
         }
@@ -105,8 +105,8 @@ final class Instance {
 
     String id;
     String name;
-    String distroId = Distro.ID_NIX;
-    String imageId = Distro.ID_NIX;
+    String distroId = InstanceProvisioner.ID_NIX;
+    String imageId = InstanceProvisioner.ID_NIX;
     String rootfsPath;  /* absolute path inside app files dir */
     String shell = "/bin/bash";
 
@@ -139,42 +139,42 @@ final class Instance {
     }
 
     String[] effectiveBinds(Context ctx) {
-        String raw = binds != null ? binds : Distro.getBindsRaw(ctx);
-        return Distro.parseBinds(raw);
+        String raw = binds != null ? binds : PrefsStore.getBindsRaw(ctx);
+        return PrefsStore.parseBinds(raw);
     }
 
     String effectiveProxy(Context ctx) {
-        return (proxy != null ? proxy : Distro.getProxy(ctx)).trim();
+        return (proxy != null ? proxy : PrefsStore.getProxy(ctx)).trim();
     }
 
     /** Returns the configured LANG override, or "" when left at distro/default (C.UTF-8). */
     String effectiveLang(Context ctx) {
-        String raw = (lang != null && !lang.isEmpty()) ? lang : Distro.getLang(ctx);
-        return DesktopLogic.sanitizeLang(raw);
+        String raw = (lang != null && !lang.isEmpty()) ? lang : PrefsStore.getLang(ctx);
+        return GuestConfigLogic.sanitizeLang(raw);
     }
 
     String effectiveVkIcd(Context ctx) {
-        String custom = (vkIcd != null ? vkIcd : Distro.getVkIcd(ctx)).trim();
+        String custom = (vkIcd != null ? vkIcd : PrefsStore.getVkIcd(ctx)).trim();
         if (!custom.isEmpty()) return custom;
         File rf = rootfsDir();
         if (!rf.isDirectory()) return "";
-        if (Distro.hasBuiltInGuestTurnip(ctx, rf)) return Distro.DEFAULT_VK_ICD;
-        Distro.sharedNixDir(ctx);
-        File fb = AppCatalog.resolveGuestPath(rf, Distro.FALLBACK_VK_ICD);
-        if (fb != null && fb.isFile()) return Distro.FALLBACK_VK_ICD;
+        if (TurnipStore.hasBuiltInGuestTurnip(ctx, rf)) return InstanceProvisioner.DEFAULT_VK_ICD;
+        SharedNixStore.sharedNixDir(ctx);
+        File fb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_VK_ICD);
+        if (fb != null && fb.isFile()) return InstanceProvisioner.FALLBACK_VK_ICD;
         return "";
     }
 
     boolean effectiveZink(Context ctx) {
-        return zink != null ? zink : Distro.isZinkEnabled(ctx);
+        return zink != null ? zink : PrefsStore.isZinkEnabled(ctx);
     }
 
     boolean effectiveCompatGlycin(Context ctx) {
-        return compatGlycin != null ? compatGlycin : Distro.isCompatGlycin(ctx);
+        return compatGlycin != null ? compatGlycin : PrefsStore.isCompatGlycin(ctx);
     }
 
     boolean effectiveCompatSandbox(Context ctx) {
-        return compatSandbox != null ? compatSandbox : Distro.isCompatSandbox(ctx);
+        return compatSandbox != null ? compatSandbox : PrefsStore.isCompatSandbox(ctx);
     }
 
     boolean effectiveAppGlycin(Context ctx, String appKey) {
@@ -194,12 +194,12 @@ final class Instance {
 
     int explicitAppScale120(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
-        return ov != null ? DesktopLogic.clampScale120(ov.scale120) : 0;
+        return ov != null ? ViewportLayoutLogic.clampScale120(ov.scale120) : 0;
     }
 
     String effectiveAppWindowSize(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
-        return ov != null ? DesktopLogic.normalizeWindowSize(ov.windowSize) : "";
+        return ov != null ? ViewportLayoutLogic.normalizeWindowSize(ov.windowSize) : "";
     }
 
     String effectiveAppOrientation(String appKey) {
@@ -209,7 +209,7 @@ final class Instance {
 
     String effectiveAppImeModeOverride(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
-        return ov != null ? DesktopLogic.normalizeImeModeOverride(ov.imeMode) : "";
+        return ov != null ? ImePolicyLogic.normalizeImeModeOverride(ov.imeMode) : "";
     }
 
     boolean isAppAutoImeDisabled(String appKey) {
@@ -219,16 +219,16 @@ final class Instance {
 
     String effectiveAppBackModeOverride(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
-        return ov != null ? DesktopLogic.normalizeBackModeOverride(ov.backMode) : "";
+        return ov != null ? ViewportLayoutLogic.normalizeBackModeOverride(ov.backMode) : "";
     }
 
     int effectiveAppRecipe(String appKey, int detectedRecipe) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
-        return DesktopLogic.resolveRecipe(detectedRecipe, ov != null ? ov.recipe : "");
+        return DesktopEntryLogic.resolveRecipe(detectedRecipe, ov != null ? ov.recipe : "");
     }
 
     String effectiveUsername() {
-        return fakeRoot ? "" : DesktopLogic.sanitizeUsername(username);
+        return fakeRoot ? "" : GuestConfigLogic.sanitizeUsername(username);
     }
 
     String effectiveHome() {
@@ -252,7 +252,7 @@ final class Instance {
         if (zink != null) o.put("zink", zink.booleanValue());
         if (compatGlycin != null) o.put("compatGlycin", compatGlycin.booleanValue());
         if (compatSandbox != null) o.put("compatSandbox", compatSandbox.booleanValue());
-        if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
+        if (scale120 > 0) o.put("scale120", ViewportLayoutLogic.clampScale120(scale120));
         o.put("fakeRoot", fakeRoot);
         if (username != null && !username.isEmpty()) o.put("username", username);
         if (sharedSsh) o.put("sharedSsh", true);
@@ -285,7 +285,7 @@ final class Instance {
         if (o.has("binds") && !o.isNull("binds")) inst.binds = o.optString("binds");
         if (o.has("proxy") && !o.isNull("proxy")) inst.proxy = o.optString("proxy");
         if (o.has("lang") && !o.isNull("lang")) {
-            String lg = DesktopLogic.sanitizeLang(o.optString("lang", ""));
+            String lg = GuestConfigLogic.sanitizeLang(o.optString("lang", ""));
             if (!lg.isEmpty()) inst.lang = lg;
         }
         if (o.has("vkIcd") && !o.isNull("vkIcd")) inst.vkIcd = o.optString("vkIcd");
@@ -296,10 +296,10 @@ final class Instance {
         if (o.has("zink") && !o.isNull("zink")) inst.zink = o.optBoolean("zink");
         if (o.has("compatGlycin") && !o.isNull("compatGlycin")) inst.compatGlycin = o.optBoolean("compatGlycin");
         if (o.has("compatSandbox") && !o.isNull("compatSandbox")) inst.compatSandbox = o.optBoolean("compatSandbox");
-        inst.scale120 = DesktopLogic.clampScale120(o.optInt("scale120", 0));
+        inst.scale120 = ViewportLayoutLogic.clampScale120(o.optInt("scale120", 0));
         inst.fakeRoot = o.optBoolean("fakeRoot", true);
         if (o.has("username") && !o.isNull("username")) {
-            inst.username = DesktopLogic.sanitizeUsername(o.optString("username", ""));
+            inst.username = GuestConfigLogic.sanitizeUsername(o.optString("username", ""));
         }
         inst.sharedSsh = o.optBoolean("sharedSsh", false);
         inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);

@@ -154,12 +154,12 @@ final class WindowDisplayOverrides {
 
     static boolean isWindowImeOverlay(Context ctx, WaylandWindowRegistry.WindowEntry e) {
         return ImePolicyLogic.isImeOverlay(
-            ImePolicyLogic.resolveImeMode(Distro.getImeMode(ctx), e != null ? e.display.imeMode : ""));
+            ImePolicyLogic.resolveImeMode(PrefsStore.getImeMode(ctx), e != null ? e.display.imeMode : ""));
     }
 
     static String resolveWindowBackMode(Context ctx, WaylandWindowRegistry.WindowEntry e) {
         return ViewportLayoutLogic.resolveBackMode(
-            Distro.getBackMode(ctx), e != null ? e.display.backMode : "");
+            PrefsStore.getBackMode(ctx), e != null ? e.display.backMode : "");
     }
 
     static void applyOrientation(Activity act, String orient, boolean allowReset) {

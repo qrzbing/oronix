@@ -16,15 +16,15 @@ import java.util.function.Consumer;
 
 /**
  * Shared bounded background executor + lifecycle-safe {@link UiKit.ProgressDialog} runner
- * with {@link Distro.CancelToken} support and unified {@link ReliabilityUi} error reporting.
+ * with {@link HttpClient.CancelToken} support and unified {@link ReliabilityUi} error reporting.
  */
 final class AsyncActionRunner {
     interface ProgressTask<T> {
-        T run(Distro.CancelToken cancel, Distro.InstallListener progress) throws Exception;
+        T run(HttpClient.CancelToken cancel, InstanceProvisioner.InstallListener progress) throws Exception;
     }
 
     interface VoidProgressTask {
-        void run(Distro.CancelToken cancel, Distro.InstallListener progress) throws Exception;
+        void run(HttpClient.CancelToken cancel, InstanceProvisioner.InstallListener progress) throws Exception;
     }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -71,12 +71,12 @@ final class AsyncActionRunner {
         });
     }
 
-    static Distro.CancelToken runWithProgress(Activity act, UiKit.Palette p, String title,
+    static HttpClient.CancelToken runWithProgress(Activity act, UiKit.Palette p, String title,
                                               boolean cancellable, VoidProgressTask task, Runnable onSuccess) {
         return runWithProgress(act, p, title, null, cancellable, null, task, onSuccess, null, null);
     }
 
-    static Distro.CancelToken runWithProgress(Activity act, UiKit.Palette p, String title,
+    static HttpClient.CancelToken runWithProgress(Activity act, UiKit.Palette p, String title,
                                               String initialMessage, boolean cancellable, String errorTitle,
                                               VoidProgressTask task, Runnable onSuccess,
                                               Runnable onCancelled, Consumer<Throwable> onError) {
@@ -89,11 +89,11 @@ final class AsyncActionRunner {
             onCancelled, onError);
     }
 
-    static <T> Distro.CancelToken runWithProgress(Activity act, UiKit.Palette p, String title,
+    static <T> HttpClient.CancelToken runWithProgress(Activity act, UiKit.Palette p, String title,
                                                   String initialMessage, boolean cancellable, String errorTitle,
                                                   ProgressTask<T> task, Consumer<T> onSuccess,
                                                   Runnable onCancelled, Consumer<Throwable> onError) {
-        Distro.CancelToken cancel = new Distro.CancelToken();
+        HttpClient.CancelToken cancel = new HttpClient.CancelToken();
         if (act == null || act.isFinishing() || act.isDestroyed()) return cancel;
 
         String initMsg = initialMessage != null ? initialMessage : I18n.t(S.common_preparing);
@@ -120,7 +120,7 @@ final class AsyncActionRunner {
                     if (a == null || a.isFinishing() || a.isDestroyed()) return;
                     if (onSuccess != null) onSuccess.accept(result);
                 });
-            } catch (Distro.CancelledException e) {
+            } catch (HttpClient.CancelledException e) {
                 MAIN.post(() -> {
                     Activity a = ref.get();
                     clearTracking(a, pd, cancel);
@@ -155,7 +155,7 @@ final class AsyncActionRunner {
         ReliabilityUi.showOperationErrorDialog(act, p, t, error, null);
     }
 
-    private static void clearTracking(Activity a, UiKit.ProgressDialog pd, Distro.CancelToken cancel) {
+    private static void clearTracking(Activity a, UiKit.ProgressDialog pd, HttpClient.CancelToken cancel) {
         if (a instanceof OronixActivity) {
             OronixActivity oa = (OronixActivity) a;
             oa.clearProgress(pd);

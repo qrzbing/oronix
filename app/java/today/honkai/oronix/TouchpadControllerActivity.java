@@ -149,7 +149,7 @@ public final class TouchpadControllerActivity extends Activity
         new ExternalDisplayController.ExternalDisplayListener() {
             @Override public void onExternalStateChanged() {
                 if (!isAlive()) return;
-                String curMode = Distro.getExtHwKbdMode(TouchpadControllerActivity.this);
+                String curMode = PrefsStore.getExtHwKbdMode(TouchpadControllerActivity.this);
                 if (!curMode.equals(lastObservedHwKbdMode)) {
                     lastObservedHwKbdMode = curMode;
                     if (ime != null) ime.syncHardwareKeyboardPolicy();
@@ -181,9 +181,9 @@ public final class TouchpadControllerActivity extends Activity
         DimWakeContainer.configureOledWindow(getWindow(), COLOR_BG_OLED);
 
         isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        oledDimmed = Distro.isExtOledDimEnabled(this);
-        String initDockPos = Distro.getExtDockPos(this);
-        lastObservedHwKbdMode = Distro.getExtHwKbdMode(this);
+        oledDimmed = PrefsStore.isExtOledDimEnabled(this);
+        String initDockPos = PrefsStore.getExtDockPos(this);
+        lastObservedHwKbdMode = PrefsStore.getExtHwKbdMode(this);
 
         railLogic = new ModifierRailLogic(railListener);
         railLogic.setEnabled(true);
@@ -328,14 +328,14 @@ public final class TouchpadControllerActivity extends Activity
             WaylandServer.setSoftCursor(activeWinId, true);
             if (hasWindowFocus()) WaylandServer.setFocus(activeWinId, true);
         }
-        String curHwKbd = Distro.getExtHwKbdMode(this);
+        String curHwKbd = PrefsStore.getExtHwKbdMode(this);
         boolean hwKbdChanged = !curHwKbd.equals(lastObservedHwKbdMode);
         lastObservedHwKbdMode = curHwKbd;
         ime.onResume();
         if (hwKbdChanged) ime.syncHardwareKeyboardPolicy();
         ime.syncHwX11Ime(getResources().getConfiguration());
         ime.syncManualImeButton();
-        dockView.applyPosition(Distro.getExtDockPos(this), false, attachedToController, activeWinId);
+        dockView.applyPosition(PrefsStore.getExtDockPos(this), false, attachedToController, activeWinId);
         if (stylusController != null) stylusController.onResume();
         syncHudState(false);
         applyOledDimState();
@@ -637,7 +637,7 @@ public final class TouchpadControllerActivity extends Activity
 
     private void syncHudState(boolean resetTracker) {
         if (hudPoller == null) return;
-        if (!Distro.isHudEnabled(this) || !resumed || activeWinId <= 0 || !isAlive()) {
+        if (!PrefsStore.isHudEnabled(this) || !resumed || activeWinId <= 0 || !isAlive()) {
             hudPoller.stop(true);
             if (topBar != null) topBar.setHudVisible(false);
             return;
@@ -720,7 +720,7 @@ public final class TouchpadControllerActivity extends Activity
         for (int i = pendingStartLaunches.size() - 1; i >= 0; i--) {
             PendingStartLaunch psl = pendingStartLaunches.valueAt(i);
             if (psl == null || (now - psl.launchedAtMs) > 30_000L
-                    || DesktopLogic.matchWindowScore(instId, "", appId, psl.instId,
+                    || WindowTaskMatcher.matchWindowScore(instId, "", appId, psl.instId,
                         psl.app.key, psl.app.wmClass, psl.app.execBase) > 0) {
                 pendingStartLaunches.removeAt(i);
             }
@@ -800,7 +800,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
     @Override public void onImeButtonStateChanged(boolean s, boolean active, boolean en, boolean ad) { imeBtnActive = active; syncKbdButton(); }
     @Override public boolean isExternalDisplayHost() { return true; }
-    @Override public String getExternalHwKbdMode() { return Distro.getExtHwKbdMode(this); }
+    @Override public String getExternalHwKbdMode() { return PrefsStore.getExtHwKbdMode(this); }
 
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }

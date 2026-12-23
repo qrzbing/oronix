@@ -374,7 +374,7 @@ public final class ConfigEditorActivity extends OronixActivity {
         }
 
         boolean switchedManual = false;
-        if (MirrorLogic.isManagedMirrorPath(currentPath) && !Distro.isManualMirror(this, inst)) {
+        if (MirrorLogic.isManagedMirrorPath(currentPath) && !PrefsStore.isManualMirror(this, inst)) {
             inst.mirrorId = MirrorLogic.MIRROR_MANUAL;
             InstanceStore.save(this);
             switchedManual = true;
@@ -409,7 +409,7 @@ public final class ConfigEditorActivity extends OronixActivity {
         pathTv.setText(fileExists ? currentPath : I18n.t(S.cfg_path_new, currentPath));
         String note = "";
         if (inst != null && MirrorLogic.isManagedMirrorPath(currentPath)
-                && !Distro.isManualMirror(this, inst)) {
+                && !PrefsStore.isManualMirror(this, inst)) {
             note = I18n.t(S.cfg_note_managed);
         } else if (MirrorLogic.NIX_LOCAL_CONF_PATH.equals(currentPath)) {
             note = I18n.t(S.cfg_note_nix_local);
@@ -448,7 +448,7 @@ public final class ConfigEditorActivity extends OronixActivity {
     }
 
     private static File resolveSafeForRead(File rootfs, String normPath) throws IOException {
-        File target = AppCatalog.resolveGuestPath(rootfs, normPath);
+        File target = GuestPathResolver.resolveGuestPath(rootfs, normPath);
         if (target == null || target.equals(rootfs)) throw new IOException(I18n.t(S.cfg_err_outside_root));
         StructStat st;
         try {
@@ -467,7 +467,7 @@ public final class ConfigEditorActivity extends OronixActivity {
     }
 
     private static File resolveSafeForWrite(File rootfs, String normPath) throws IOException {
-        File target = AppCatalog.resolveGuestPath(rootfs, normPath);
+        File target = GuestPathResolver.resolveGuestPath(rootfs, normPath);
         if (target == null || target.equals(rootfs)) throw new IOException(I18n.t(S.cfg_err_outside_root));
         String canonRoot = rootfs.getCanonicalPath();
         File parent = target.getParentFile();

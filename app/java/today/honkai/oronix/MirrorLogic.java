@@ -539,7 +539,7 @@ final class MirrorLogic {
      * Preserves an externally installed Flake Turnip {@code opengl-driver} GC root across runtime refreshes.
      */
     static String buildRuntimeInstallCmd(String safeId) {
-        String gcDir = DesktopLogic.shQuote(NIX_GCROOTS_ROOT + "/" + safeId);
+        String gcDir = GuestConfigLogic.shQuote(NIX_GCROOTS_ROOT + "/" + safeId);
         return "set -eu\n"
             + "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
             + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
@@ -591,7 +591,7 @@ final class MirrorLogic {
         if (s.isEmpty() || s.indexOf('\0') >= 0 || s.indexOf('\n') >= 0 || s.indexOf('\r') >= 0) return "";
         if (s.endsWith("/")) return "";
         if (!s.startsWith("/")) s = "/" + s;
-        String norm = DesktopLogic.resolveVirtualPath(s, null);
+        String norm = GuestConfigLogic.resolveVirtualPath(s, null);
         return (norm == null || "/".equals(norm)) ? "" : norm;
     }
 

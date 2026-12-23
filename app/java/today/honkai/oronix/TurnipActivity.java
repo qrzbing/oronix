@@ -52,7 +52,7 @@ public final class TurnipActivity extends OronixActivity {
     private String instanceId, gpuRenderer = "", recommendedVariant = "", loadError = "", selectedVariant = "";
     private String lastNetSig = "";
     private TurnipLogic.DriverCatalog catalog;
-    private Distro.CancelToken fetchCancel;
+    private HttpClient.CancelToken fetchCancel;
 
     @Override
     protected boolean tracksWaylandForeground() {
@@ -75,7 +75,7 @@ public final class TurnipActivity extends OronixActivity {
             finish();
             return;
         }
-        isArm64 = "arm64-v8a".equals(Distro.deviceAbi());
+        isArm64 = "arm64-v8a".equals(InstanceProvisioner.deviceAbi());
         if (isArm64) {
             gpuRenderer = GpuDeviceProbe.cachedGpuRenderer();
             recommendedVariant = GpuDeviceProbe.recommendForCurrentDevice(this, gpuRenderer);
@@ -118,8 +118,8 @@ public final class TurnipActivity extends OronixActivity {
     private TurnipLogic.DeviceRules activeRules() { return catalog != null ? catalog.deviceRules : null; }
     private String currentNetSig() {
         Instance inst = currentInstance();
-        String effProxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
-        return effProxy + "|" + Distro.getGithubMirrorMode(this) + "|" + Distro.getGithubCustomMirror(this);
+        String effProxy = inst != null ? inst.effectiveProxy(this) : PrefsStore.getProxy(this);
+        return effProxy + "|" + PrefsStore.getGithubMirrorMode(this) + "|" + PrefsStore.getGithubCustomMirror(this);
     }
     private void openNetworkSettings() {
         startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK));
@@ -151,11 +151,11 @@ public final class TurnipActivity extends OronixActivity {
     /* ======================== HOST TURNIP UI (ANDROID BIONIC) ======================== */
 
     private void renderHostSections(FormBuilder form) {
-        File file = Distro.hostTurnipFile(this);
-        String summary = Distro.hostTurnipSummary(file);
+        File file = TurnipStore.hostTurnipFile(this);
+        String summary = TurnipStore.hostTurnipSummary(file);
         boolean hasFile = !summary.isEmpty();
-        Distro.TurnipMeta meta = hasFile ? Distro.getHostTurnipMeta(this, file) : null;
-        String blockedErr = Distro.hostTurnipBlockedError(this);
+        TurnipStore.TurnipMeta meta = hasFile ? TurnipStore.getHostTurnipMeta(this, file) : null;
+        String blockedErr = TurnipStore.hostTurnipBlockedError(this);
         String label = (meta != null && !meta.displayName().isEmpty()) ? meta.displayName() : "";
 
         TurnipLogic.DriverAsset updateAsset = (catalog != null && meta != null)
@@ -183,7 +183,7 @@ public final class TurnipActivity extends OronixActivity {
             card.nav(I18n.t(S.turnip_import_custom), I18n.t(S.turnip_import_custom_sub), this::openFilePicker);
             if (hasFile && !blockedErr.isEmpty()) {
                 card.nav(I18n.t(S.turnip_reset_breaker), I18n.t(S.turnip_reset_breaker_sub), () -> {
-                    Distro.resetHostTurnipBreaker(getApplicationContext());
+                    TurnipStore.resetHostTurnipBreaker(getApplicationContext());
                     WaylandServer.clearCachedGpuFlags();
                     render();
                     Toast.makeText(this, I18n.t(S.turnip_breaker_reset_toast), Toast.LENGTH_SHORT).show();
@@ -277,7 +277,7 @@ public final class TurnipActivity extends OronixActivity {
     }
 
     private void addHostAssetRow(FormBuilder.CardBuilder card, TurnipLogic.DriverAsset asset,
-                                 String title, String subtitle, Distro.TurnipMeta meta) {
+                                 String title, String subtitle, TurnipStore.TurnipMeta meta) {
         boolean installed = meta != null && isCatalogRepo(meta.repo)
             && asset.tag.equals(meta.tag) && asset.variant.equals(meta.variant);
         View trailing = installed
@@ -306,11 +306,11 @@ public final class TurnipActivity extends OronixActivity {
     /* ======================== GUEST TURNIP UI (NIX FLAKE) ======================== */
 
     private void renderGuestSections(FormBuilder form, Instance inst) {
-        TurnipLogic.InstalledGuestInfo installed = inst != null ? Distro.readInstalledGuestTurnip(this, inst) : null;
+        TurnipLogic.InstalledGuestInfo installed = inst != null ? TurnipStore.readInstalledGuestTurnip(this, inst) : null;
 
         form.section(I18n.t(S.turnip_sec_status), card -> {
             if (inst != null) {
-                String customIcd = (inst.vkIcd != null ? inst.vkIcd : Distro.getVkIcd(this)).trim();
+                String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(this)).trim();
                 if (!customIcd.isEmpty()) {
                     String subTxt = I18n.t(S.turnip_guest_custom_icd_sub, customIcd)
                         + (installed != null ? ("\n" + I18n.t(S.turnip_guest_flake_pinned, installed.displayName(catalog))) : "");
@@ -342,7 +342,7 @@ public final class TurnipActivity extends OronixActivity {
                 }
             } else {
                 List<Instance> nixInsts = listNixInstances();
-                int activeCount = Distro.countInstancesWithGuestTurnip(this, nixInsts);
+                int activeCount = TurnipStore.countInstancesWithGuestTurnip(this, nixInsts);
                 if (nixInsts.isEmpty()) {
                     card.info(I18n.t(S.turnip_guest_global_no_instances),
                         I18n.t(S.turnip_guest_global_no_instances_sub),
@@ -354,8 +354,8 @@ public final class TurnipActivity extends OronixActivity {
                             activeCount > 0 ? p.greenPill : p.surfaceMuted,
                             activeCount > 0 ? p.greenPillText : p.textSecondary, 0, 22, 11f, 999f));
                     for (Instance item : nixInsts) {
-                        TurnipLogic.InstalledGuestInfo gi = Distro.readInstalledGuestTurnip(this, item);
-                        String customIcd = (item.vkIcd != null ? item.vkIcd : Distro.getVkIcd(this)).trim();
+                        TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(this, item);
+                        String customIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
                         String itemSub = !customIcd.isEmpty() ? I18n.t(S.inst_set_turnip_custom_icd, customIcd)
                             : (gi != null ? (gi.isFlakeTurnip ? gi.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local))
                                 : I18n.t(S.turnip_using_mesa));
@@ -420,8 +420,8 @@ public final class TurnipActivity extends OronixActivity {
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         StringBuilder tagSb = new StringBuilder(sourceLabel);
         Instance inst = currentInstance();
-        String effProxy = inst != null ? inst.effectiveProxy(this) : Distro.getProxy(this);
-        String mirrorMode = Distro.getGithubMirrorMode(this);
+        String effProxy = inst != null ? inst.effectiveProxy(this) : PrefsStore.getProxy(this);
+        String mirrorMode = PrefsStore.getGithubMirrorMode(this);
         if (!effProxy.isEmpty()) tagSb.append(I18n.t(S.turnip_tag_proxy));
         if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode)) tagSb.append(I18n.t(S.turnip_tag_mirror));
         else if (GithubMirrorPolicy.shouldPreferCnMirror(mirrorMode, I18n.isChinese(), effProxy)) tagSb.append(I18n.t(S.turnip_tag_auto_mirror));
@@ -434,7 +434,7 @@ public final class TurnipActivity extends OronixActivity {
     private boolean ensureCatalogReadyCard(FormBuilder form) {
         if (!isArm64) {
             form.card(0, card -> card.info(I18n.t(S.turnip_unsupported_arch),
-                I18n.t(S.turnip_unsupported_arch_sub, Distro.deviceAbi())));
+                I18n.t(S.turnip_unsupported_arch_sub, InstanceProvisioner.deviceAbi())));
             return false;
         }
         if (catalog != null) return true;
@@ -485,7 +485,7 @@ public final class TurnipActivity extends OronixActivity {
     private void fetchCatalog(boolean force) {
         if (fetchCancel != null) fetchCancel.cancel();
         int gen = fetchGen.incrementAndGet();
-        Distro.CancelToken cancel = new Distro.CancelToken();
+        HttpClient.CancelToken cancel = new HttpClient.CancelToken();
         fetchCancel = cancel;
         loading = true;
         loadError = "";
@@ -493,7 +493,7 @@ public final class TurnipActivity extends OronixActivity {
 
         Context app = getApplicationContext();
         Instance inst = currentInstance();
-        String effProxy = inst != null ? inst.effectiveProxy(app) : Distro.getProxy(app);
+        String effProxy = inst != null ? inst.effectiveProxy(app) : PrefsStore.getProxy(app);
 
         AsyncActionRunner.runBackground(() -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
@@ -508,7 +508,7 @@ public final class TurnipActivity extends OronixActivity {
                 TurnipLogic.DriverCatalog online = TurnipRepo.fetchCatalogOnline(app, effProxy, cached, cancel);
                 applyFetchResult(gen, gpu, recFor(online.deviceRules, gpu), online, false, false, "");
             } catch (Throwable e) {
-                if (e instanceof Distro.CancelledException || cancel.isCancelled()) return;
+                if (e instanceof HttpClient.CancelledException || cancel.isCancelled()) return;
                 String msg = e.getMessage() != null ? e.getMessage() : e.toString();
                 applyFetchResult(gen, gpu, recCached, null, fromCache, false, msg);
             }
@@ -541,9 +541,9 @@ public final class TurnipActivity extends OronixActivity {
     /* ======================== HOST ACTIONS (DOWNLOAD / IMPORT / REMOVE) ======================== */
 
     private void confirmDownloadHost(TurnipLogic.DriverAsset asset) {
-        String effProxy = Distro.getProxy(this);
-        String mirrorMode = Distro.getGithubMirrorMode(this);
-        String customMirror = Distro.getGithubCustomMirror(this);
+        String effProxy = PrefsStore.getProxy(this);
+        String mirrorMode = PrefsStore.getGithubMirrorMode(this);
+        String customMirror = PrefsStore.getGithubCustomMirror(this);
         String repo = catalog != null ? catalog.upstreamRepo : TurnipLogic.TURNIP_DEFAULT_REPO;
         String desc = catalog != null ? catalog.variantDescription(asset.variant) : "";
         StringBuilder msg = new StringBuilder();
@@ -568,7 +568,7 @@ public final class TurnipActivity extends OronixActivity {
                 AtomicInteger hs = new AtomicInteger(HOST_IDLE);
                 AtomicReference<String> lg = new AtomicReference<>("");
                 runOp(I18n.t(S.turnip_op_dl_host), true, (cancel, progress) -> {
-                    TurnipRepo.downloadAndInstallHost(app, repo, asset, Distro.getProxy(app), cancel,
+                    TurnipRepo.downloadAndInstallHost(app, repo, asset, PrefsStore.getProxy(app), cancel,
                         (text, pct) -> progress.onStage(text, Math.min(96, pct)));
                     hs.set(evaluateAndMaybeRestartWayland(app, progress));
                     lg.set(WaylandServer.gpuStatusLabel(app));
@@ -609,7 +609,7 @@ public final class TurnipActivity extends OronixActivity {
         runOp(I18n.t(S.turnip_op_imp_host), false, (cancel, progress) -> {
             progress.onStage(I18n.t(S.turnip_stage_verify_save), 40);
             try (InputStream in = getContentResolver().openInputStream(uri)) {
-                Distro.importHostTurnipStream(app, in, finalName);
+                TurnipStore.importHostTurnipStream(app, in, finalName);
             }
             WaylandServer.clearCachedGpuFlags();
             hs.set(evaluateAndMaybeRestartWayland(app, progress));
@@ -624,7 +624,7 @@ public final class TurnipActivity extends OronixActivity {
                 Context app = getApplicationContext();
                 runOp(I18n.t(S.turnip_op_rm), false, (cancel, progress) -> {
                     progress.onStage(I18n.t(S.turnip_stage_rm), 50);
-                    Distro.removeHostTurnip(app);
+                    TurnipStore.removeHostTurnip(app);
                     WaylandServer.clearCachedGpuFlags();
                     progress.onStage(I18n.t(S.turnip_stage_done), 100);
                 }, () -> {
@@ -648,7 +648,7 @@ public final class TurnipActivity extends OronixActivity {
         }
     }
 
-    private static int evaluateAndMaybeRestartWayland(Context app, Distro.InstallListener progress) {
+    private static int evaluateAndMaybeRestartWayland(Context app, InstanceProvisioner.InstallListener progress) {
         if (!WaylandServer.isRunning()) return HOST_IDLE;
         if (WaylandServer.windowCount() == 0 && LinuxService.listRunningApps(null).isEmpty()) {
             if (progress != null) progress.onStage(I18n.t(S.turnip_stage_restart_wl), 98);
@@ -710,7 +710,7 @@ public final class TurnipActivity extends OronixActivity {
         boolean[] checked = new boolean[nixInsts.size()];
         for (int i = 0; i < nixInsts.size(); i++) {
             Instance inst = nixInsts.get(i);
-            TurnipLogic.InstalledGuestInfo gi = Distro.readInstalledGuestTurnip(this, inst);
+            TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(this, inst);
             opts.add(SelectionDialog.Option.of(inst.id, inst.name,
                 gi != null ? gi.displayName(catalog) : I18n.t(S.turnip_using_mesa)));
             checked[i] = true;
@@ -731,17 +731,17 @@ public final class TurnipActivity extends OronixActivity {
 
         runOp(I18n.t(S.turnip_op_flake_install), true, (cancel, progress) -> {
             for (int i = 0; i < total; i++) {
-                if (cancel.isCancelled()) throw new Distro.CancelledException();
+                if (cancel.isCancelled()) throw new HttpClient.CancelledException();
                 Instance inst = targets.get(i);
                 int idx = i, basePct = (i * 100) / total, span = Math.max(1, 100 / total);
                 try {
-                    Distro.installGuestTurnipFromFlake(app, inst, vr.openglDriverAttr, cancel, (stage, subPct) -> {
+                    InstanceProvisioner.installGuestTurnipFromFlake(app, inst, vr.openglDriverAttr, cancel, (stage, subPct) -> {
                         int overall = Math.min(99, basePct + (Math.max(0, subPct) * span) / 100);
                         progress.onStage(total == 1 ? stage : I18n.t(S.turnip_flake_batch_progress, idx + 1, total, inst.name, stage),
                             Math.max(1, overall));
                     });
                     okList.add(inst);
-                } catch (Distro.CancelledException ce) {
+                } catch (HttpClient.CancelledException ce) {
                     throw ce;
                 } catch (Throwable e) {
                     String em = e.getMessage() != null ? e.getMessage() : e.toString();
@@ -770,7 +770,7 @@ public final class TurnipActivity extends OronixActivity {
             I18n.t(S.turnip_confirm_reset_mesa_msg, inst.name), I18n.t(S.common_reset), true, () -> {
                 Context app = getApplicationContext();
                 runOp(I18n.t(S.turnip_op_reset_mesa), true,
-                    (cancel, progress) -> Distro.resetGuestTurnipToMesa(app, inst, cancel, progress),
+                    (cancel, progress) -> InstanceProvisioner.resetGuestTurnipToMesa(app, inst, cancel, progress),
                     () -> {
                         setResult(RESULT_OK);
                         render();

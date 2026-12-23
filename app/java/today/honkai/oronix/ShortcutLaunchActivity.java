@@ -73,7 +73,7 @@ public final class ShortcutLaunchActivity extends Activity {
         @Override
         public void onWindowActivated(int winId, String appKey, String appId, String instId) {
             if (finishedLaunch || launchApp == null) return;
-            if (DesktopLogic.matchWindowScore(instId, appKey, appId,
+            if (WindowTaskMatcher.matchWindowScore(instId, appKey, appId,
                     instanceId, launchApp.key, launchApp.wmClass, launchApp.execBase) > 0) {
                 completeLaunch();
             }
@@ -171,11 +171,11 @@ public final class ShortcutLaunchActivity extends Activity {
         title.setPadding(0, dp(16), 0, dp(4));
         card.addView(title);
 
-        boolean isWine = inst.effectiveAppRecipe(app.key, app.recipe) == DesktopLogic.RECIPE_WINE;
+        boolean isWine = inst.effectiveAppRecipe(app.key, app.recipe) == DesktopEntryLogic.RECIPE_WINE;
         launchTimeoutMs = isWine ? 180_000L : 25_000L;
         String initialStatus = inst.name + " · " + inst.id;
         if (isWine) {
-            File initMarker = AppCatalog.resolveGuestPath(inst.rootfsDir(),
+            File initMarker = GuestPathResolver.resolveGuestPath(inst.rootfsDir(),
                 inst.effectiveHome() + "/.local/share/oronix-wine/default/.oronix-initialized");
             if (initMarker == null || !initMarker.isFile()) {
                 initialStatus = I18n.t(S.launch_wine_init_hint);

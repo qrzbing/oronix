@@ -230,7 +230,7 @@ final class WaylandKeyboardController {
         if (action == KeyEvent.ACTION_MULTIPLE && wid > 0) {
             String chars = ev.getCharacters();
             if (chars != null && !chars.isEmpty()
-                    && (host.isImeTextEditor() || host.isWaylandImeEnabled() || DesktopLogic.containsNonAscii(chars))) {
+                    && (host.isImeTextEditor() || host.isWaylandImeEnabled() || ImePolicyLogic.containsNonAscii(chars))) {
                 host.commitImeKeyChars(chars);
                 return true;
             }

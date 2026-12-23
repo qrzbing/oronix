@@ -83,12 +83,12 @@ public final class SourcesActivity extends OronixActivity {
     private void render() {
         page.col.removeAllViews();
         List<NixStoreLogic.SourceSpec> custom = StorePrefs.getCustomSources(this);
-        List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
+        List<MirrorLogic.ExtraCacheSpec> extras = PrefsStore.getExtraCaches(this);
         List<NixStoreLogic.SourceSpec> builtins = NixStoreLogic.builtinSources();
 
         int enabledCaches = 0;
         for (MirrorLogic.ExtraCacheSpec c : extras) if (c.enabled && !c.url.isEmpty()) enabledCaches++;
-        String activeMirrorName = MirrorLogic.displayName(Distro.activeMirror(this));
+        String activeMirrorName = MirrorLogic.displayName(PrefsStore.activeMirror(this));
         String cacheSub = extras.isEmpty()
             ? I18n.t(S.source_cache_summary_none, activeMirrorName)
             : I18n.t(S.source_cache_summary_some, activeMirrorName, enabledCaches, extras.size());
@@ -165,9 +165,9 @@ public final class SourcesActivity extends OronixActivity {
         String revStr = st.rev.isEmpty() ? I18n.t(S.nix_rev_unpinned) : st.rev;
         String msg;
         if (spec.isChannel()) {
-            msg = I18n.t(S.source_info_channel, revStr, countStr, MirrorLogic.displayName(Distro.activeMirror(this)));
+            msg = I18n.t(S.source_info_channel, revStr, countStr, MirrorLogic.displayName(PrefsStore.activeMirror(this)));
         } else {
-            MirrorLogic.ExtraCacheSpec cache = MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), spec.cacheId);
+            MirrorLogic.ExtraCacheSpec cache = MirrorLogic.findExtraCacheById(PrefsStore.getExtraCaches(this), spec.cacheId);
             String cacheStr = cache == null ? I18n.t(S.common_none)
                 : (cache.displayName() + I18n.t(cache.enabled ? S.source_cache_enabled_suffix : S.source_cache_disabled_suffix) + " · " + cache.url);
             msg = I18n.t(S.source_info_flake, spec.flakeUrl, revStr, countStr, cacheStr);
@@ -213,7 +213,7 @@ public final class SourcesActivity extends OronixActivity {
 
         /* Optional linked global binary cache */
         final String[] selectedCacheId = { "" };
-        if (editing != null && MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), editing.cacheId) != null) {
+        if (editing != null && MirrorLogic.findExtraCacheById(PrefsStore.getExtraCaches(this), editing.cacheId) != null) {
             selectedCacheId[0] = editing.cacheId;
         }
         final boolean[] cacheTouched = { false };
@@ -244,7 +244,7 @@ public final class SourcesActivity extends OronixActivity {
         box.addView(cacheBox, UiKit.lpMatchWrap(this, 0, 0));
 
         Runnable updateCacheBox = () -> {
-            MirrorLogic.ExtraCacheSpec c = MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), selectedCacheId[0]);
+            MirrorLogic.ExtraCacheSpec c = MirrorLogic.findExtraCacheById(PrefsStore.getExtraCaches(this), selectedCacheId[0]);
             if (c == null) {
                 selectedCacheId[0] = "";
                 cacheText.setTextColor(p.textSecondary);
@@ -259,7 +259,7 @@ public final class SourcesActivity extends OronixActivity {
         updateCacheBox.run();
 
         cacheBox.setOnClickListener(v -> {
-            List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
+            List<MirrorLogic.ExtraCacheSpec> extras = PrefsStore.getExtraCaches(this);
             SelectionDialog.Builder sb = SelectionDialog.builder(this, p, I18n.t(S.source_cache_pick_title))
                 .addOption("", I18n.t(S.source_cache_none_opt), null)
                 .selectedKey(selectedCacheId[0]);
@@ -286,7 +286,7 @@ public final class SourcesActivity extends OronixActivity {
         });
 
         editCacheBtn.setOnClickListener(v -> {
-            MirrorLogic.ExtraCacheSpec cur = MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), selectedCacheId[0]);
+            MirrorLogic.ExtraCacheSpec cur = MirrorLogic.findExtraCacheById(PrefsStore.getExtraCaches(this), selectedCacheId[0]);
             if (cur == null || cur.builtin) return;
             MirrorsActivity.showExtraCacheDialog(this, p, cur,
                 I18n.t(S.source_cache_edit_note),
@@ -355,7 +355,7 @@ public final class SourcesActivity extends OronixActivity {
             }
             String strip = stripField.getTrimmed();
             String cacheId = selectedCacheId[0];
-            if (!cacheId.isEmpty() && MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), cacheId) == null) {
+            if (!cacheId.isEmpty() && MirrorLogic.findExtraCacheById(PrefsStore.getExtraCaches(this), cacheId) == null) {
                 cacheId = "";
             }
             List<NixStoreLogic.SourceSpec> list = StorePrefs.getCustomSources(this);
@@ -395,7 +395,7 @@ public final class SourcesActivity extends OronixActivity {
 
     private void confirmDeleteSource(NixStoreLogic.SourceSpec spec) {
         List<NixStoreLogic.SourceSpec> all = NixStoreRepo.allSources(this);
-        MirrorLogic.ExtraCacheSpec linked = MirrorLogic.findExtraCacheById(Distro.getExtraCaches(this), spec.cacheId);
+        MirrorLogic.ExtraCacheSpec linked = MirrorLogic.findExtraCacheById(PrefsStore.getExtraCaches(this), spec.cacheId);
         int others = linked != null ? NixStoreLogic.countSourcesUsingCache(all, linked.id, spec.id) : 0;
 
         String msg = I18n.t(S.source_del_msg_base);
@@ -441,9 +441,9 @@ public final class SourcesActivity extends OronixActivity {
                 StorePrefs.setLastStoreSource(this, NixStoreLogic.DEFAULT_SOURCE_ID);
             }
             if (rmCacheCb != null && rmCacheCb.isChecked() && linked != null) {
-                List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
+                List<MirrorLogic.ExtraCacheSpec> extras = PrefsStore.getExtraCaches(this);
                 extras.removeIf(c -> c.id.equals(linked.id));
-                Distro.saveExtraCaches(this, extras);
+                PrefsStore.saveExtraCaches(this, extras);
                 MirrorsActivity.syncCachesWithNotice(this, I18n.t(S.source_deleted_with_cache));
             } else {
                 Toast.makeText(this, I18n.t(S.source_deleted, spec.name), Toast.LENGTH_SHORT).show();
