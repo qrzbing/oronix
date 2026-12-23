@@ -145,6 +145,43 @@ public final class GamepadLogicTest {
         check(!GamepadLogic.isGamepadDevice(GamepadLogic.SOURCE_KEYBOARD, false, false), "volume/power node rejected");
         check(!GamepadLogic.isGamepadDevice(GamepadLogic.SOURCE_JOYSTICK, false, false), "sensor claiming joystick without gamepad keys/axes rejected");
         check(!GamepadLogic.isGamepadDevice(GamepadLogic.SOURCE_GAMEPAD, false, false), "empty gamepad node rejected");
+
+        /* Capability-aware classification: BLE HOGP keyboards with Consumer Control
+         * (ABS_VOLUME -> SOURCE_JOYSTICK/GENERIC_1 and BTN_MISC -> KEYCODE_BUTTON_1)
+         * MUST NOT be misidentified as gamepads (which would hijack DPAD arrow keys). */
+        int btKbdWithVolumeKnob = GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_DPAD
+            | GamepadLogic.SOURCE_MOUSE | GamepadLogic.SOURCE_JOYSTICK;
+        check(!GamepadLogic.isGamepadDevice(btKbdWithVolumeKnob, false, false, true, false, false, true),
+            "BT keyboard with ABS_VOLUME (JOYSTICK) + BTN_MISC (BUTTON_1) rejected");
+        check(!GamepadLogic.isGamepadDevice(btKbdWithVolumeKnob, false, false, true, true, true, true),
+            "full alphabetic keyboard with JOYSTICK but no SOURCE_GAMEPAD rejected");
+        check(!GamepadLogic.isGamepadDevice(btKbdWithVolumeKnob, false, true, false, false, false, true),
+            "full alphabetic keyboard with JOYSTICK (no SOURCE_GAMEPAD) rejected even with stray button");
+        check(!GamepadLogic.isGamepadDevice(GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_JOYSTICK,
+            false, false, true, false, false, false),
+            "non-alpha keypad/media remote with ABS_VOLUME + BTN_MISC (no stick) rejected");
+        check(!GamepadLogic.isGamepadDevice(GamepadLogic.SOURCE_JOYSTICK, false, false, false, true, false, false),
+            "accelerometer/sensor with X/Y axes only (no buttons, no hat) rejected");
+        check(!GamepadLogic.isGamepadDevice(GamepadLogic.SOURCE_GAMEPAD, false, false, true, false, false, false),
+            "empty SOURCE_GAMEPAD with only BTN_MISC (no standard buttons, no stick, no hat) rejected");
+
+        /* Real controllers & joysticks remain accepted */
+        check(GamepadLogic.isGamepadDevice(xbox, false, true, false, true, true, false),
+            "Xbox controller accepted");
+        check(GamepadLogic.isGamepadDevice(xbox, false, true, false, true, true, true),
+            "real SOURCE_GAMEPAD controller with fake alpha keyboard flag still accepted");
+        check(GamepadLogic.isGamepadDevice(dualSense, false, true, false, true, true, false),
+            "DualSense accepted");
+        check(GamepadLogic.isGamepadDevice(digitalPad, false, true, false, false, false, false),
+            "digital-only gamepad accepted");
+        check(GamepadLogic.isGamepadDevice(flightStick, false, false, true, true, false, false),
+            "DirectInput flight stick (JOYSTICK + stick + BUTTON_1..4) accepted");
+        check(GamepadLogic.isGamepadDevice(flightStick, false, false, false, true, true, false),
+            "analog joystick with stick + hat accepted");
+        check(GamepadLogic.isGamepadDevice(flightStick, false, true, false, false, false, false),
+            "DirectInput gamepad (JOYSTICK + standard BUTTON_A..MODE, non-alpha) accepted");
+        check(!GamepadLogic.isGamepadDevice(xbox, true, true, false, true, true, false),
+            "virtual Xbox controller rejected");
     }
 
     private static void testStickAndTriggerNormalization() {

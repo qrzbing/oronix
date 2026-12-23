@@ -166,6 +166,54 @@ public final class GamepadLogic {
         return isGamepadSource(sources);
     }
 
+    /**
+     * Evaluates whether a physical Android InputDevice has genuine gamepad/joystick
+     * capabilities rather than being a sensor, media knob, or alphabetic keyboard
+     * (such as BLE HOGP keyboards whose Consumer Control HID report exposes
+     * ABS_VOLUME -> SOURCE_JOYSTICK/AXIS_GENERIC_1 and BTN_MISC -> KEYCODE_BUTTON_1).
+     */
+    public static boolean hasRealGamepadCapabilities(int sources,
+                                                     boolean hasStandardGamepadKeys,
+                                                     boolean hasGenericButtons,
+                                                     boolean hasStick,
+                                                     boolean hasHat,
+                                                     boolean isAlphaKeyboard) {
+        boolean isExplicitGamepad = (sources & SOURCE_GAMEPAD) == SOURCE_GAMEPAD;
+        boolean isJoystick = (sources & SOURCE_JOYSTICK) == SOURCE_JOYSTICK;
+        if (!isExplicitGamepad && !isJoystick) {
+            return false;
+        }
+        if (isExplicitGamepad) {
+            return hasStandardGamepadKeys || hasStick || hasHat;
+        }
+        /* SOURCE_JOYSTICK without SOURCE_GAMEPAD: never hijack a full alphabetic keyboard. */
+        if (isAlphaKeyboard) {
+            return false;
+        }
+        /* Non-gamepad joysticks / flight sticks require either standard gamepad buttons
+         * (BUTTON_A..MODE) or an X/Y analog stick paired with generic buttons (BUTTON_1..4)
+         * or a hat switch. Generic BUTTON_1 (which aliases Linux BTN_MISC=256) alone without
+         * a stick must not classify consumer/media devices as gamepads. */
+        return hasStandardGamepadKeys || (hasStick && (hasGenericButtons || hasHat));
+    }
+
+    /**
+     * Full capability-aware gamepad classification combining source flags, virtuality,
+     * button/axis probes, and alphabetic-keyboard exclusion.
+     */
+    public static boolean isGamepadDevice(int sources, boolean isVirtual,
+                                          boolean hasStandardGamepadKeys,
+                                          boolean hasGenericButtons,
+                                          boolean hasStick,
+                                          boolean hasHat,
+                                          boolean isAlphaKeyboard) {
+        if (isVirtual) {
+            return false;
+        }
+        return hasRealGamepadCapabilities(sources, hasStandardGamepadKeys, hasGenericButtons,
+            hasStick, hasHat, isAlphaKeyboard);
+    }
+
     /* ---- Standard Button Mapping ---- */
 
     /**

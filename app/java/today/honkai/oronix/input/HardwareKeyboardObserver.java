@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import today.honkai.oronix.GamepadServer;
 
 /**
  * Observes InputManager device additions/removals/changes, probes physical alphabetic keyboards
@@ -106,9 +107,8 @@ final class HardwareKeyboardObserver {
                     InputDevice dev = im != null ? im.getInputDevice(id) : InputDevice.getDevice(id);
                     if (dev == null || dev.isVirtual() || !dev.isEnabled()) continue;
                     int sources = dev.getSources();
-                    boolean isGamepad = GamepadLogic.isGamepadSource(sources);
                     if (dev.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) continue;
-                    if (isGamepad) {
+                    if (GamepadServer.isGamepadInputDevice(dev)) {
                         foundGamepadAlpha = true;
                         continue;
                     }

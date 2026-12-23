@@ -144,3 +144,4 @@ make apk BUILD_TYPE=debug
 - **Do** run `make i18n && make test-jni && make test-java && ./tools/check-arch.sh` (and `make test-janux` when touching `janux/`) before committing.
 - **Don't** add Gradle files, AndroidX dependencies, `AlertDialog`/`Spinner`, wildcard `today.honkai.oronix.*` imports, or bundled third-party GPU `.so` drivers.
 - **Don't** bypass `SharedNixStore.NIX_LOCK` or hold Wayland `g_lock` across blocking/GPU/Binder operations.
+- **Don't** classify Android `InputDevice`s as gamepads via raw `GamepadLogic.isGamepadSource(sources)` alone (BLE HID keyboards with Consumer Control `ABS_VOLUME` report `SOURCE_JOYSTICK`); use `GamepadServer.isGamepadInputDevice()` / `GamepadLogic.hasRealGamepadCapabilities()`.

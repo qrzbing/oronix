@@ -4,6 +4,18 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## [Unreleased]
+
+### 中文
+
+#### Bug 修复
+- **蓝牙键盘上下左右方向键失效（如带多媒体/音量 Consumer Control 的 BLE HID 键盘）**：修复蓝牙键盘在单一 HID 描述符中合并 Consumer Control（`ABS_VOLUME` 触发 Android `SOURCE_JOYSTICK`/`AXIS_GENERIC_1`，`BTN_MISC` 经 `Generic.kl` 映射为 `KEYCODE_BUTTON_1`）时被 `GamepadServer` 误识别为虚拟手柄、进而在 `WaylandActivity` / `TouchpadControllerActivity` 中优先截获并吞掉 `KEYCODE_DPAD_*` 方向键的问题。现通过 `GamepadLogic.hasRealGamepadCapabilities()` 区分标准手柄按键、摇杆轴与通用 `BUTTON_1..4` 并排除无 `SOURCE_GAMEPAD` 的完整字母键盘，`GamepadServer` 缓存非手柄设备并在 `dispatchKeyEvent` / `dispatchGenericMotionEvent` 中直接放行，`HardwareKeyboardObserver` 同步改用 `GamepadServer.isGamepadInputDevice()` 以正确识别此类外接蓝牙键盘（补充 `GamepadLogicTest` 回归用例）
+
+### English
+
+#### Fixed
+- **Bluetooth keyboard arrow keys ignored (BLE HID keyboards with Consumer Control descriptors)**: fixed an issue where Bluetooth keyboards combining a Consumer Control HID report (`ABS_VOLUME` adding Android `SOURCE_JOYSTICK`/`AXIS_GENERIC_1`, plus `BTN_MISC` mapped by `Generic.kl` to `KEYCODE_BUTTON_1`) were misclassified as virtual gamepads by `GamepadServer`, causing `WaylandActivity` / `TouchpadControllerActivity` to intercept and swallow `KEYCODE_DPAD_*` arrow keys as gamepad hat events. Added capability-aware classification in `GamepadLogic.hasRealGamepadCapabilities()` (excluding full alphabetic keyboards without `SOURCE_GAMEPAD` and requiring an X/Y analog stick before `KEYCODE_BUTTON_1..4` count as joystick evidence), cached non-gamepad devices in `GamepadServer` so `dispatchKeyEvent` / `dispatchGenericMotionEvent` never swallow their events, updated `HardwareKeyboardObserver` to use `GamepadServer.isGamepadInputDevice()`, and added regression tests in `GamepadLogicTest`
+
 ## v0.4.5 (2026-12-23)
 
 ### 中文

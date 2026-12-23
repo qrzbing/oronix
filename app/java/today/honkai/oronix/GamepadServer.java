@@ -200,7 +200,7 @@ public final class GamepadServer {
         }
     }
 
-    private static final int[] GAMEPAD_PROBE_KEYS = {
+    private static final int[] STANDARD_GAMEPAD_PROBE_KEYS = {
         KeyEvent.KEYCODE_BUTTON_A,
         KeyEvent.KEYCODE_BUTTON_B,
         KeyEvent.KEYCODE_BUTTON_X,
@@ -216,10 +216,22 @@ public final class GamepadServer {
         KeyEvent.KEYCODE_BUTTON_START,
         KeyEvent.KEYCODE_BUTTON_SELECT,
         KeyEvent.KEYCODE_BUTTON_MODE,
+    };
+
+    /* Generic.kl maps Linux BTN_MISC (256) as well as BTN_TRIGGER..BTN_TOP (288..291) to
+     * KEYCODE_BUTTON_1..4, so these only count as joystick evidence when paired with an X/Y stick. */
+    private static final int[] GENERIC_BUTTON_PROBE_KEYS = {
         KeyEvent.KEYCODE_BUTTON_1,
         KeyEvent.KEYCODE_BUTTON_2,
         KeyEvent.KEYCODE_BUTTON_3,
         KeyEvent.KEYCODE_BUTTON_4,
+    };
+
+    private static final int[] ALPHA_KEYBOARD_PROBE_KEYS = {
+        KeyEvent.KEYCODE_A,
+        KeyEvent.KEYCODE_Z,
+        KeyEvent.KEYCODE_SPACE,
+        KeyEvent.KEYCODE_ENTER,
     };
 
     /* Lock order: LIFECYCLE_LOCK -> STATE_LOCK / FOCUS_LOCK -> UI_FRAME_LOCK.
@@ -670,7 +682,34 @@ public final class GamepadServer {
         return null;
     }
 
-    static boolean isGamepadInputDevice(InputDevice dev) {
+    private static boolean hasAnyKey(InputDevice dev, int[] keyCodes) {
+        if (dev == null || keyCodes == null || keyCodes.length == 0) return false;
+        try {
+            boolean[] keys = dev.hasKeys(keyCodes);
+            if (keys != null) {
+                for (boolean k : keys) {
+                    if (k) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean hasAllKeys(InputDevice dev, int[] keyCodes) {
+        if (dev == null || keyCodes == null || keyCodes.length == 0) return false;
+        try {
+            boolean[] keys = dev.hasKeys(keyCodes);
+            if (keys == null || keys.length != keyCodes.length) return false;
+            for (boolean k : keys) {
+                if (!k) return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isGamepadInputDevice(InputDevice dev) {
         if (dev == null) return false;
         boolean isVirtual = dev.isVirtual();
         if (isVirtual) return false;
@@ -678,26 +717,19 @@ public final class GamepadServer {
         int sources = dev.getSources();
         if (!GamepadLogic.isGamepadSource(sources)) return false;
 
-        boolean hasKeys = false;
-        try {
-            boolean[] keys = dev.hasKeys(GAMEPAD_PROBE_KEYS);
-            if (keys != null) {
-                for (boolean k : keys) {
-                    if (k) { hasKeys = true; break; }
-                }
-            }
-        } catch (Throwable ignored) {}
+        boolean hasStandardKeys = hasAnyKey(dev, STANDARD_GAMEPAD_PROBE_KEYS);
+        boolean hasStick = getJoystickRange(dev, MotionEvent.AXIS_X) != null
+            && getJoystickRange(dev, MotionEvent.AXIS_Y) != null;
+        boolean hasHat = getJoystickRange(dev, MotionEvent.AXIS_HAT_X) != null
+            || getJoystickRange(dev, MotionEvent.AXIS_HAT_Y) != null;
+        boolean hasGenericButtons = hasStick && !hasStandardKeys && !hasHat
+            && hasAnyKey(dev, GENERIC_BUTTON_PROBE_KEYS);
+        boolean isAlphaKeyboard = (sources & InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+            && dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+            && hasAllKeys(dev, ALPHA_KEYBOARD_PROBE_KEYS);
 
-        boolean hasGamepadKeysOrAxes = hasKeys;
-        if (!hasGamepadKeysOrAxes) {
-            boolean hasStick = getJoystickRange(dev, MotionEvent.AXIS_X) != null
-                && getJoystickRange(dev, MotionEvent.AXIS_Y) != null;
-            boolean hasHat = getJoystickRange(dev, MotionEvent.AXIS_HAT_X) != null
-                || getJoystickRange(dev, MotionEvent.AXIS_HAT_Y) != null;
-            boolean isExplicitGamepad = (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
-            hasGamepadKeysOrAxes = (isExplicitGamepad && (hasStick || hasHat)) || (hasStick && hasHat);
-        }
-        return GamepadLogic.isGamepadDevice(sources, isVirtual, hasGamepadKeysOrAxes);
+        return GamepadLogic.isGamepadDevice(sources, isVirtual,
+            hasStandardKeys, hasGenericButtons, hasStick, hasHat, isAlphaKeyboard);
     }
 
     private static void scanConnectedDevicesLocked() {
@@ -712,6 +744,10 @@ public final class GamepadServer {
             InputDevice dev = getInputDeviceSafe(id);
             if (dev != null && isGamepadInputDevice(dev)) {
                 addOrUpdateDeviceLocked(dev);
+            } else if (dev != null && id > 0) {
+                synchronized (STATE_LOCK) {
+                    PROBE_FAILED.put(id, true);
+                }
             }
         }
     }
@@ -751,6 +787,11 @@ public final class GamepadServer {
                 changed = addOrUpdateDeviceLocked(dev) != null;
             } else {
                 changed = removeDeviceByIdLocked(deviceId);
+                if (dev != null && deviceId > 0) {
+                    synchronized (STATE_LOCK) {
+                        PROBE_FAILED.put(deviceId, true);
+                    }
+                }
             }
         }
         if (changed) notifyDeviceListeners();
@@ -933,7 +974,15 @@ public final class GamepadServer {
         int devId = ev.getDeviceId();
         int source = ev.getSource();
         int kc = ev.getKeyCode();
-        TrackedDevice td = findTrackedByDeviceId(devId);
+        TrackedDevice td;
+        boolean probeFailed;
+        synchronized (STATE_LOCK) {
+            td = BY_DEV_ID.get(devId);
+            probeFailed = (td == null && devId > 0 && PROBE_FAILED.get(devId));
+        }
+        if (probeFailed) {
+            return false;
+        }
         int devSources = 0;
         if (td != null) {
             devSources = td.sources;
@@ -945,9 +994,16 @@ public final class GamepadServer {
                 InputDevice evDev = ev.getDevice();
                 if (evDev == null) {
                     scheduleAsyncProbe(devId);
-                } else if (!evDev.isVirtual() && GamepadLogic.isGamepadSource(evDev.getSources())) {
+                } else if (isGamepadInputDevice(evDev)) {
                     devSources = evDev.getSources();
                     scheduleAsyncProbe(devId);
+                } else {
+                    synchronized (STATE_LOCK) {
+                        if (BY_DEV_ID.get(devId) == null) {
+                            PROBE_FAILED.put(devId, true);
+                        }
+                    }
+                    return false;
                 }
             }
         }
@@ -1045,9 +1101,26 @@ public final class GamepadServer {
         if (ev.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
 
         int devId = ev.getDeviceId();
-        TrackedDevice td = findTrackedByDeviceId(devId);
+        TrackedDevice td;
+        boolean probeFailed;
+        synchronized (STATE_LOCK) {
+            td = BY_DEV_ID.get(devId);
+            probeFailed = (td == null && devId > 0 && PROBE_FAILED.get(devId));
+        }
+        if (probeFailed) return false;
         if (td == null) {
-            if (devId > 0) scheduleAsyncProbe(devId);
+            if (devId > 0) {
+                InputDevice evDev = ev.getDevice();
+                if (evDev != null && !isGamepadInputDevice(evDev)) {
+                    synchronized (STATE_LOCK) {
+                        if (BY_DEV_ID.get(devId) == null) {
+                            PROBE_FAILED.put(devId, true);
+                        }
+                    }
+                    return false;
+                }
+                scheduleAsyncProbe(devId);
+            }
             return true;
         }
 
