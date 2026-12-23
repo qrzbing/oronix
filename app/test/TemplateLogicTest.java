@@ -123,9 +123,9 @@ public final class TemplateLogicTest {
             && "preset-creative".equals(creative.flakeAttr) && Boolean.TRUE.equals(creative.zink)
             && creative.packages.size() == 1 && creative.packages.get(0).allowLocalBuild
             && creative.appOverrides.size() == 2
-            && DesktopLogic.ORIENT_LANDSCAPE.equals(creative.appOverrides.get("blender.desktop").orientation)
+            && ViewportLayoutLogic.ORIENT_LANDSCAPE.equals(creative.appOverrides.get("blender.desktop").orientation)
             && creative.appOverrides.get("blender.desktop").disableAutoIme
-            && DesktopLogic.ORIENT_LANDSCAPE.equals(creative.appOverrides.get("org.kde.krita.desktop").orientation)
+            && ViewportLayoutLogic.ORIENT_LANDSCAPE.equals(creative.appOverrides.get("org.kde.krita.desktop").orientation)
             && creative.appOverrides.get("org.kde.krita.desktop").disableAutoIme,
             "creative-suite preset contract");
 
@@ -183,7 +183,7 @@ public final class TemplateLogicTest {
             && "oronix-wine winefile".equals(wine.customApps.get(2).exec)
             && "oronix-wine-dxvk".equals(wine.customApps.get(3).exec)
             && wine.appOverrides.size() == 1
-            && DesktopLogic.ORIENT_LANDSCAPE.equals(wine.appOverrides.get("builtin:wine-explorer").orientation)
+            && ViewportLayoutLogic.ORIENT_LANDSCAPE.equals(wine.appOverrides.get("builtin:wine-explorer").orientation)
             && wine.appOverrides.get("builtin:wine-explorer").disableAutoIme,
             "box64-wine preset contract");
 

@@ -186,7 +186,7 @@ public final class MirrorLogicTest {
             Path logFile = tmp.resolve("nix-args.log");
             Path fakeNix = binDir.resolve("nix");
             String stub = "#!/bin/sh\n"
-                + "printf '%s\\n' \"$*\" >> " + DesktopLogic.shQuote(logFile.toString()) + "\n"
+                + "printf '%s\\n' \"$*\" >> " + GuestConfigLogic.shQuote(logFile.toString()) + "\n"
                 + "for arg in \"$@\"; do\n"
                 + "  case \"$arg\" in\n"
                 + "    *#runtime) printf '/nix/store/11111111111111111111111111111111-oronix-runtime\\n' ;;\n"
@@ -198,7 +198,7 @@ public final class MirrorLogicTest {
             fakeNix.toFile().setExecutable(true);
 
             String testScript = rtCmd.replace("'/nix/var/nix/gcroots/oronix/nix-2'",
-                DesktopLogic.shQuote(gcDir.toString()));
+                GuestConfigLogic.shQuote(gcDir.toString()));
             check(!testScript.equals(rtCmd), "test rewrites GC dir cleanly");
 
             Process syn = new ProcessBuilder("/bin/sh", "-n", "-c", testScript).start();
@@ -670,12 +670,12 @@ public final class MirrorLogicTest {
             File guestFsSync = new File("app/java/today/honkai/oronix/GuestFsSync.java");
             check(guestFsSync.isFile(), "GuestFsSync.java exists");
             String gfsText = new String(Files.readAllBytes(guestFsSync.toPath()), StandardCharsets.UTF_8);
-            check(gfsText.contains("MirrorLogic.buildDefaultFontsConf(Distro.RUNTIME_STATE)"),
+            check(gfsText.contains("MirrorLogic.buildDefaultFontsConf(InstanceProvisioner.RUNTIME_STATE)"),
                 "GuestFsSync.DEFAULT_FONTS_CONF_XML delegates to MirrorLogic.buildDefaultFontsConf");
             check(gfsText.indexOf("$HOME/.local/state/oronix/fonts.conf") >= 0
-                && gfsText.indexOf("$HOME/.local/state/oronix/fonts.conf") < gfsText.indexOf("Distro.STATE_FONTS_CONF"),
+                && gfsText.indexOf("$HOME/.local/state/oronix/fonts.conf") < gfsText.indexOf("InstanceProvisioner.STATE_FONTS_CONF"),
                 "GuestFsSync.NIX_PROFILE_SH checks $HOME/.local/state/oronix/fonts.conf before /root");
-            check(gfsText.contains("Distro.syncBundledFlakeLock(ctx, flakeDir)"),
+            check(gfsText.contains("FlakeAssetSync.syncBundledFlakeLock(ctx, flakeDir)"),
                 "GuestFsSync.syncInstanceFlake tracks/syncs untouched flake.lock");
         } catch (Exception e) {
             throw new AssertionError("FAIL: reading flake.nix / GuestFsSync.java: " + e.getMessage(), e);

@@ -322,7 +322,7 @@ public final class OronixDocumentsProvider extends DocumentsProvider {
         String parentId = DocumentsLogic.parentDocId(docId);
 
         if (OsConstants.S_ISDIR(doc.lstat.st_mode)) {
-            Distro.deleteRecursive(doc.file);
+            PosixFs.deleteRecursive(doc.file);
             if (pathExistsLstat(doc.file)) {
                 throw new FileNotFoundException("Failed to delete directory");
             }
@@ -475,7 +475,7 @@ public final class OronixDocumentsProvider extends DocumentsProvider {
         if (home == null) return null;
 
         File rootfs = home.rootfs;
-        String resolvedGuest = DesktopLogic.resolveVirtualPath(guestPath, vp -> {
+        String resolvedGuest = GuestConfigLogic.resolveVirtualPath(guestPath, vp -> {
             File f = "/".equals(vp) ? rootfs : new File(rootfs, vp.substring(1));
             try {
                 int mode = Os.lstat(f.getPath()).st_mode;

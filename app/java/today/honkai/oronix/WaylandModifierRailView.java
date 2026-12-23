@@ -351,8 +351,8 @@ final class WaylandModifierRailView extends FrameLayout {
         boolean snapRight = (getTranslationX() + vw * 0.5f) > (rw * 0.5f);
         logic.setYFraction(yFrac);
         logic.setDockRight(snapRight);
-        Distro.setModRailRight(act, snapRight);
-        Distro.setModRailY(act, logic.getYFraction());
+        PrefsStore.setModRailRight(act, snapRight);
+        PrefsStore.setModRailY(act, logic.getYFraction());
         syncFromLogic();
         clampAndPosition(false);
     }

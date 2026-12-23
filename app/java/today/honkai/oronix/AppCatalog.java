@@ -140,18 +140,6 @@ final class AppCatalog {
         return ex;
     }
 
-    static void setSharedNixDir(File dir) {
-        GuestPathResolver.setSharedNixDir(dir);
-    }
-
-    static File resolveGuestPath(File rootfs, String vpath) {
-        return GuestPathResolver.resolveGuestPath(rootfs, vpath);
-    }
-
-    static File resolveGuestPath(File rootfs, File nixDir, String vpath) {
-        return GuestPathResolver.resolveGuestPath(rootfs, nixDir, vpath);
-    }
-
     private static String[] withUserDir(String[] base, String userDir) {
         if (userDir == null) return base;
         String[] out = new String[base.length + 1];

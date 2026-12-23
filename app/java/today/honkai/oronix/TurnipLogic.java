@@ -694,7 +694,7 @@ final class TurnipLogic {
         if (!isValidOpenGlDriverAttr(openglDriverAttr)) {
             throw new IllegalArgumentException("invalid openglDriverAttr: " + openglDriverAttr);
         }
-        return buildOpenGlDriverGcCmd(safeId, DesktopLogic.shQuote(cleanRef + "#" + openglDriverAttr));
+        return buildOpenGlDriverGcCmd(safeId, GuestConfigLogic.shQuote(cleanRef + "#" + openglDriverAttr));
     }
 
     static String buildResetOpenGlDriverToMesaCmd(String safeId) {
@@ -703,7 +703,7 @@ final class TurnipLogic {
     }
 
     private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget) {
-        String gcDir = DesktopLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
+        String gcDir = GuestConfigLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
         return "set -eu\n"
             + NixStoreLogic.NIX_ENV_PREFIX + "\n"
             + "GC=" + gcDir + "\n"

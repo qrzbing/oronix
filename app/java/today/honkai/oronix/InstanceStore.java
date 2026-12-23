@@ -126,7 +126,7 @@ final class InstanceStore {
     }
 
     private static boolean guestBinExists(File rootfs, String vpath) {
-        File f = AppCatalog.resolveGuestPath(rootfs, vpath);
+        File f = GuestPathResolver.resolveGuestPath(rootfs, vpath);
         return f != null && f.isFile();
     }
 
@@ -141,7 +141,7 @@ final class InstanceStore {
     }
 
     private static List<Instance> loadAndMigrate(Context ctx) {
-        Distro.ensureSharedNix(ctx);
+        SharedNixStore.ensureSharedNix(ctx);
         List<Instance> list = new ArrayList<>();
         PRESERVED_OTHER.clear();
         Set<String> knownPaths = new HashSet<>();
@@ -157,7 +157,7 @@ final class InstanceStore {
                     JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue;
                     String did = o.optString("distroId", "");
-                    if (!Distro.ID_NIX.equals(did)) {
+                    if (!InstanceProvisioner.ID_NIX.equals(did)) {
                         PRESERVED_OTHER.add(o);
                         String oid = o.optString("id", "");
                         String op = o.optString("rootfsPath", "");
@@ -182,7 +182,7 @@ final class InstanceStore {
             for (File dir : children) {
                 if (!dir.isDirectory()) continue;
                 String dirName = dir.getName();
-                boolean isNix = Distro.ID_NIX.equals(dirName) || new File(dir, "nix/var/nix").isDirectory();
+                boolean isNix = InstanceProvisioner.ID_NIX.equals(dirName) || new File(dir, "nix/var/nix").isDirectory();
                 if (!isNix) continue;
                 String abs = dir.getAbsolutePath();
                 if (knownPaths.contains(abs)) continue;
@@ -196,9 +196,9 @@ final class InstanceStore {
 
                 Instance inst = new Instance();
                 inst.id = finalId;
-                inst.distroId = Distro.ID_NIX;
-                inst.imageId = Distro.ID_NIX;
-                inst.name = Distro.ID_NIX.equals(dirName) ? "Nix" : dirName;
+                inst.distroId = InstanceProvisioner.ID_NIX;
+                inst.imageId = InstanceProvisioner.ID_NIX;
+                inst.name = InstanceProvisioner.ID_NIX.equals(dirName) ? "Nix" : dirName;
                 inst.rootfsPath = abs;
                 inst.shell = detectShell(dir, "/bin/bash");
                 list.add(inst);
@@ -212,7 +212,7 @@ final class InstanceStore {
             cache = list;
             saveLocked(ctx);
         }
-        for (Instance inst : list) Distro.syncInstanceNixLinks(ctx, inst);
+        for (Instance inst : list) SharedNixStore.syncInstanceNixLinks(ctx, inst);
         return list;
     }
 

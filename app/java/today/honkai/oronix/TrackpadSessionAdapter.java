@@ -179,10 +179,10 @@ final class TrackpadSessionAdapter {
         if (ctx == null) return;
         DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
         trackpad.setDisplayMetrics(dm.xdpi, dm.ydpi, dm.density);
-        trackpad.setSensitivity(Distro.getTrackpadSensitivity(ctx));
-        trackpad.setNaturalScroll(Distro.isTrackpadNaturalScroll(ctx));
-        trackpad.setTapClickEnabled(Distro.isTrackpadTapClick(ctx));
-        trackpad.setThreeFingerMmbDrag(Distro.isThreeFingerMmbEnabled(ctx));
+        trackpad.setSensitivity(PrefsStore.getTrackpadSensitivity(ctx));
+        trackpad.setNaturalScroll(PrefsStore.isTrackpadNaturalScroll(ctx));
+        trackpad.setTapClickEnabled(PrefsStore.isTrackpadTapClick(ctx));
+        trackpad.setThreeFingerMmbDrag(PrefsStore.isThreeFingerMmbEnabled(ctx));
     }
 
     void updateDisplayMetrics(Context ctx) {

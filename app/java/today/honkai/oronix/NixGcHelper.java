@@ -19,13 +19,13 @@ final class NixGcHelper {
 
     static void confirmAndRunGc(Activity act, UiKit.Palette p, Runnable onDone) {
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
-        if (Distro.isNixBusy()) {
+        if (SharedNixStore.isNixBusy()) {
             Toast.makeText(act, I18n.t(S.rel_gc_busy_toast), Toast.LENGTH_SHORT).show();
             return;
         }
         int remaining = InstanceStore.list(act).size();
         if (remaining <= 0) {
-            if (Distro.hasSharedNixStoreEntries(act)) {
+            if (SharedNixStore.hasSharedNixStoreEntries(act)) {
                 confirmAndRunWipeEmptyStore(act, p, onDone);
             } else {
                 Toast.makeText(act, I18n.t(S.rel_gc_empty_toast), Toast.LENGTH_SHORT).show();
@@ -41,7 +41,7 @@ final class NixGcHelper {
 
     static void confirmAndRunWipeEmptyStore(Activity act, UiKit.Palette p, Runnable onDone) {
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
-        if (Distro.isNixBusy()) {
+        if (SharedNixStore.isNixBusy()) {
             Toast.makeText(act, I18n.t(S.rel_gc_busy_toast), Toast.LENGTH_SHORT).show();
             return;
         }
@@ -56,8 +56,8 @@ final class NixGcHelper {
         if (deletedName == null) return;
 
         int remaining = InstanceStore.list(act).size();
-        boolean hasEntries = Distro.hasSharedNixStoreEntries(act);
-        boolean busy = Distro.isNixBusy();
+        boolean hasEntries = SharedNixStore.hasSharedNixStoreEntries(act);
+        boolean busy = SharedNixStore.isNixBusy();
         ReliabilityLogic.GcMode mode = ReliabilityLogic.chooseGcReclaimMode(remaining, hasEntries, busy);
         if (mode == ReliabilityLogic.GcMode.NONE) return;
 
@@ -93,13 +93,13 @@ final class NixGcHelper {
     static void runGcNow(Activity act, UiKit.Palette p, Runnable onDone) {
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
         Context app = act.getApplicationContext();
-        Distro.CancelToken cancel = new Distro.CancelToken();
+        HttpClient.CancelToken cancel = new HttpClient.CancelToken();
         UiKit.ProgressDialog pd = UiKit.styledProgressDialog(
             act, p, I18n.t(S.setsec_stor_gc_prog_title), I18n.t(S.common_preparing), cancel::cancel);
 
         Thread t = new Thread(() -> {
             try {
-                Distro.GcResult res = Distro.collectGarbageWithResult(app, cancel, (text, pct) ->
+                SharedNixStore.GcResult res = SharedNixStore.collectGarbageWithResult(app, cancel, (text, pct) ->
                     act.runOnUiThread(() -> {
                         if (!act.isFinishing() && !act.isDestroyed() && pd.isShowing()) {
                             pd.update(text, pct);
@@ -111,7 +111,7 @@ final class NixGcHelper {
                     Toast.makeText(act, formatGcToast(act, res), Toast.LENGTH_LONG).show();
                     if (onDone != null) onDone.run();
                 });
-            } catch (Distro.CancelledException e) {
+            } catch (HttpClient.CancelledException e) {
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (!act.isFinishing() && !act.isDestroyed()) {
@@ -139,7 +139,7 @@ final class NixGcHelper {
 
         Thread t = new Thread(() -> {
             try {
-                boolean wiped = Distro.wipeSharedNixStore(app);
+                boolean wiped = SharedNixStore.wipeSharedNixStore(app);
                 act.runOnUiThread(() -> {
                     pd.dismiss();
                     if (act.isFinishing() || act.isDestroyed()) return;
@@ -160,7 +160,7 @@ final class NixGcHelper {
         t.start();
     }
 
-    private static String formatGcToast(Context ctx, Distro.GcResult res) {
+    private static String formatGcToast(Context ctx, SharedNixStore.GcResult res) {
         if (res != null && res.freedBytes > 0L) {
             String sz = Formatter.formatShortFileSize(ctx, res.freedBytes);
             return I18n.p(S.rel_gc_freed_one, S.rel_gc_freed_other, res.deletedPaths, res.deletedPaths, sz);
@@ -185,7 +185,7 @@ final class NixGcHelper {
                                           int uninstalledCount, boolean dismissed,
                                           Runnable onDismiss, Runnable onGcDone) {
         if (bar == null || act == null || act.isFinishing() || act.isDestroyed()) return;
-        if (uninstalledCount <= 0 || dismissed || Distro.isNixBusy() || !Distro.hasSharedNixStoreEntries(act)) {
+        if (uninstalledCount <= 0 || dismissed || SharedNixStore.isNixBusy() || !SharedNixStore.hasSharedNixStoreEntries(act)) {
             bar.setVisibility(View.GONE);
             return;
         }

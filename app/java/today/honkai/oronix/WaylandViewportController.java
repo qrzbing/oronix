@@ -29,7 +29,7 @@ import java.util.List;
  */
 final class WaylandViewportController {
     private final WaylandActivity act;
-    private DesktopLogic.ViewportLayout curViewportLayout;
+    private ViewportLayoutLogic.ViewportLayout curViewportLayout;
     private boolean pendingViewportReattach = false;
     private int lastAvailW = 0, lastAvailH = 0;
     private int gestureInsetLeft = 0;
@@ -118,12 +118,12 @@ final class WaylandViewportController {
                 rawCutoutLeft = cut.left;
                 rawCutoutTop = cut.top;
                 rawCutoutRight = cut.right;
-                int maxCutDp = Distro.getCutoutMaxDp(act);
+                int maxCutDp = PrefsStore.getCutoutMaxDp(act);
                 float density = act.getResources().getDisplayMetrics().density;
-                int left = Math.max(sys.left, DesktopLogic.effectiveCutoutInset(cut.left, maxCutDp, density));
-                int top = Math.max(sys.top, DesktopLogic.effectiveCutoutInset(cut.top, maxCutDp, density));
-                int right = Math.max(sys.right, DesktopLogic.effectiveCutoutInset(cut.right, maxCutDp, density));
-                int bottom = Math.max(sys.bottom, DesktopLogic.effectiveCutoutInset(cut.bottom, maxCutDp, density));
+                int left = Math.max(sys.left, ViewportLayoutLogic.effectiveCutoutInset(cut.left, maxCutDp, density));
+                int top = Math.max(sys.top, ViewportLayoutLogic.effectiveCutoutInset(cut.top, maxCutDp, density));
+                int right = Math.max(sys.right, ViewportLayoutLogic.effectiveCutoutInset(cut.right, maxCutDp, density));
+                int bottom = Math.max(sys.bottom, ViewportLayoutLogic.effectiveCutoutInset(cut.bottom, maxCutDp, density));
                 gestureInsetLeft = gest.left;
                 gestureInsetRight = gest.right;
                 boolean imeVis = insets.isVisible(WindowInsets.Type.ime());
@@ -182,7 +182,7 @@ final class WaylandViewportController {
 
     void onClientSizeChanged(int w, int h) {
         if (act.isFinishing() || act.isDestroyed() || act.winId <= 0) return;
-        if (DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId)).isClientSize()) {
+        if (ViewportLayoutLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId)).isClientSize()) {
             syncViewportLayout(true);
         }
     }
@@ -256,7 +256,7 @@ final class WaylandViewportController {
 
     void syncViewportLayout(boolean reattachIfUnchanged) {
         if (act.sv == null || act.isFinishing() || act.isDestroyed()) return;
-        DesktopLogic.ViewportSpec spec = DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId));
+        ViewportLayoutLogic.ViewportSpec spec = ViewportLayoutLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId));
         int clientW = WaylandServer.windowClientWidth(act.winId);
         int clientH = WaylandServer.windowClientHeight(act.winId);
         int[] avail = computeAvailableSize();
@@ -264,7 +264,7 @@ final class WaylandViewportController {
             lastAvailW = avail[0];
             lastAvailH = avail[1];
         }
-        DesktopLogic.ViewportLayout vl = DesktopLogic.computeViewportLayout(spec, avail[0], avail[1], clientW, clientH);
+        ViewportLayoutLogic.ViewportLayout vl = ViewportLayoutLogic.computeViewportLayout(spec, avail[0], avail[1], clientW, clientH);
         curViewportLayout = vl;
 
         int wantW = vl.fillParent ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, vl.viewW);
@@ -310,8 +310,8 @@ final class WaylandViewportController {
         Window win = act.getWindow();
         if (win == null) return;
         boolean landscape = cfg != null && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
-        boolean hideStatus = DesktopLogic.shouldHideStatusBar(
-            Distro.getStatusBarMode(act), landscape, act.isInMultiWindowMode());
+        boolean hideStatus = ViewportLayoutLogic.shouldHideStatusBar(
+            PrefsStore.getStatusBarMode(act), landscape, act.isInMultiWindowMode());
         if (Build.VERSION.SDK_INT >= 30) {
             win.setDecorFitsSystemWindows(false);
             WindowManager.LayoutParams lp = win.getAttributes();
@@ -334,7 +334,7 @@ final class WaylandViewportController {
             if (win.getAttributes().softInputMode != wantSoft) win.setSoftInputMode(wantSoft);
             /* shortcut: API 29 lacks separate WindowInsets.Type.displayCutout; dp threshold toggles SHORT_EDGES vs DEFAULT. */
             WindowManager.LayoutParams lp = win.getAttributes();
-            int want = Distro.getCutoutMaxDp(act) != 0
+            int want = PrefsStore.getCutoutMaxDp(act) != 0
                 ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
             if (lp.layoutInDisplayCutoutMode != want) {
@@ -363,7 +363,7 @@ final class WaylandViewportController {
         return wm != null ? wm.getDefaultDisplay() : null;
     }
 
-    private DesktopLogic.DisplayRefreshChoice resolveDisplayRefresh() {
+    private ViewportLayoutLogic.DisplayRefreshChoice resolveDisplayRefresh() {
         return WaylandServer.queryDisplayRefresh(resolveActivityDisplay());
     }
 
@@ -381,7 +381,7 @@ final class WaylandViewportController {
     }
 
     void requestHighRefreshRate() {
-        DesktopLogic.DisplayRefreshChoice choice = resolveDisplayRefresh();
+        ViewportLayoutLogic.DisplayRefreshChoice choice = resolveDisplayRefresh();
         targetRefreshHz = choice.refreshHz;
         Window win = act.getWindow();
         if (win != null) {
@@ -423,16 +423,16 @@ final class WaylandViewportController {
 
     private void attachSurfaceForSize(Surface s, int width, int height) {
         if (act.winId <= 0 || s == null || !s.isValid() || width <= 0 || height <= 0) return;
-        DesktopLogic.ViewportSpec spec = DesktopLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId));
+        ViewportLayoutLogic.ViewportSpec spec = ViewportLayoutLogic.parseWindowSize(WaylandServer.effectiveWindowSize(act.winId));
         int clientW = WaylandServer.windowClientWidth(act.winId);
         int clientH = WaylandServer.windowClientHeight(act.winId);
         int[] avail = computeAvailableSize();
-        curViewportLayout = DesktopLogic.computeViewportLayout(spec, avail[0], avail[1], clientW, clientH);
+        curViewportLayout = ViewportLayoutLogic.computeViewportLayout(spec, avail[0], avail[1], clientW, clientH);
         int virtW, virtH;
         if (spec.isFullscreen()) {
             virtW = 0;
             virtH = 0;
-        } else if (spec.mode == DesktopLogic.ViewportSpec.MODE_FIXED && !spec.aspectFit) {
+        } else if (spec.mode == ViewportLayoutLogic.ViewportSpec.MODE_FIXED && !spec.aspectFit) {
             virtW = width;
             virtH = height;
         } else {

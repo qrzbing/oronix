@@ -207,7 +207,7 @@ final class WaylandTaskController {
             seqs[count] = e.lastActiveSeq;
             count++;
         }
-        int tid = DesktopLogic.topmostLiftableChildWindow(rootId, ids, pids, liftable, seqs, count);
+        int tid = WindowTaskMatcher.topmostLiftableChildWindow(rootId, ids, pids, liftable, seqs, count);
         return tid > 0 ? windows.get(tid) : null;
     }
 
@@ -404,7 +404,7 @@ final class WaylandTaskController {
         for (int i = 0; i < windows.size(); i++) {
             WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
             if (!e.pendingBal || e.activity != null) continue;
-            int sc = DesktopLogic.matchWindowScore(
+            int sc = WindowTaskMatcher.matchWindowScore(
                 e.instanceId, e.appKey, e.appId, instId, appKey, wmClass, execBase);
             if (sc > bestScore || (sc > 0 && sc == bestScore && e.lastActiveSeq > best.lastActiveSeq)) {
                 best = e;
@@ -422,7 +422,7 @@ final class WaylandTaskController {
         int bestScore = 0;
         for (int i = 0; i < windows.size(); i++) {
             WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
-            int sc = DesktopLogic.matchWindowScore(
+            int sc = WindowTaskMatcher.matchWindowScore(
                 e.instanceId, e.appKey, e.appId, instId, appKey, wmClass, execBase);
             if (sc > bestScore || (sc > 0 && sc == bestScore && e.lastActiveSeq > best.lastActiveSeq)) {
                 best = e;
@@ -663,7 +663,7 @@ final class WaylandTaskController {
                     "Closed window #" + winId + " · " + e.title);
                 long ageMs = SystemClock.uptimeMillis() - e.openTimeMs;
                 if (projecting) {
-                    if (e.launchMeta != null && DesktopLogic.shouldHoldSplashHandoff(
+                    if (e.launchMeta != null && WindowTaskMatcher.shouldHoldSplashHandoff(
                             closedParent, e.closeRequested, e.userInteracted, ageMs, hasNewer)) {
                         beginHandoff(winId, e.title, null, e.launchMeta);
                     }
@@ -672,7 +672,7 @@ final class WaylandTaskController {
                     boolean fgOrLaunching = (e.activity == null && !e.pendingBal)
                         || (e.activity != null && !e.activity.isFinishing() && !e.activity.isDestroyed()
                             && (e.activity == foregroundRef.get() || !e.activity.hasBeenResumed()));
-                    if (fgOrLaunching && DesktopLogic.shouldHoldSplashHandoff(
+                    if (fgOrLaunching && WindowTaskMatcher.shouldHoldSplashHandoff(
                             e.parentWinId, e.closeRequested, e.userInteracted, ageMs, hasNewer)) {
                         beginHandoff(winId, e.title, e.activity, e.launchMeta);
                     } else if (e.activity != null) {

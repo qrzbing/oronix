@@ -183,7 +183,7 @@ final class WaylandPointerController {
 
     void syncTrackpadSettings() {
         trackpadAdapter.syncSettings(act);
-        boolean nextMode = Distro.isTrackpadMode(act);
+        boolean nextMode = PrefsStore.isTrackpadMode(act);
         boolean modeChanged = nextMode != trackpadMode;
         if (modeChanged) {
             int now = (int) SystemClock.uptimeMillis();
@@ -358,7 +358,7 @@ final class WaylandPointerController {
         if (mmb3Draining || mmbMode != MMB_NONE) return;
         touchPosPut(pid, x, y);
         trackpadAdapter.beginCanvasAction(TrackpadSessionAdapter.CHANNEL_TOUCH);
-        if (popupId == 0 && stylus.activeGuestTouchCount() == 3 && Distro.isThreeFingerMmbEnabled(act)) {
+        if (popupId == 0 && stylus.activeGuestTouchCount() == 3 && PrefsStore.isThreeFingerMmbEnabled(act)) {
             if (emu.isActive()) emu.cancel(t);
             if (nativeTouchActive) {
                 if (act.winId > 0) WaylandServer.touch(act.winId, 0, 4, t, 0, 0f, 0f);

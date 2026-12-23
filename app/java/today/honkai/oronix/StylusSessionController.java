@@ -985,7 +985,7 @@ final class StylusSessionController {
     private void sendNativeTabletSample(int winId, int popupId, int kind, int toolKind, int timeMs,
                                         float x, float y, float pressure, float distance,
                                         float tiltRad, float orientRad, int btnMask) {
-        DesktopLogic.stylusTiltToDeg(tiltRad, orientRad, stylusTiltBuf);
+        GraphicsTabletLogic.stylusTiltToDeg(tiltRad, orientRad, stylusTiltBuf);
         host.adjustTiltDegrees(stylusTiltBuf);
         WaylandServer.tablet(winId, popupId, kind, toolKind, timeMs, x, y,
             pressure, distance, stylusTiltBuf[0], stylusTiltBuf[1], btnMask);

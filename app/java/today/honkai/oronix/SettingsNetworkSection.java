@@ -28,17 +28,17 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
     @Override
     public void onCreate(String section) {
         Activity act = host.activity();
-        String proxy = Distro.getProxy(act);
+        String proxy = PrefsStore.getProxy(act);
         proxyCustomMode = !proxy.isEmpty();
         proxyDraft = proxy;
-        mirrorModeDraft = Distro.getGithubMirrorMode(act);
-        mirrorDraft = Distro.getGithubCustomMirror(act);
+        mirrorModeDraft = PrefsStore.getGithubMirrorMode(act);
+        mirrorDraft = PrefsStore.getGithubCustomMirror(act);
 
-        String lang = Distro.getLang(act);
+        String lang = PrefsStore.getLang(act);
         langCustomMode = isCustomLangValue(lang);
         langDraft = lang;
 
-        String vk = Distro.getVkIcd(act);
+        String vk = PrefsStore.getVkIcd(act);
         vkCustomMode = !vk.isEmpty();
         vkDraft = vk;
     }
@@ -68,12 +68,12 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         host.page().setSubtitle(I18n.t(S.setsec_net_sub));
 
         /* HTTP Proxy */
-        String savedProxy = Distro.getProxy(act);
+        String savedProxy = PrefsStore.getProxy(act);
         form.section(I18n.t(S.setsec_net_sec_proxy), card -> card
             .option(I18n.t(S.setsec_net_proxy_sys_title), I18n.t(S.setsec_net_proxy_sys_sub), !proxyCustomMode, () -> {
-                if (proxyCustomMode || !Distro.getProxy(act).isEmpty()) {
+                if (proxyCustomMode || !PrefsStore.getProxy(act).isEmpty()) {
                     proxyCustomMode = false;
-                    Distro.setProxy(act, "");
+                    PrefsStore.setProxy(act, "");
                     host.syncAllAsync();
                     Toast.makeText(act, I18n.t(S.setsec_net_proxy_sys_toast), Toast.LENGTH_SHORT).show();
                     host.render();
@@ -110,16 +110,16 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                     if (raw.isEmpty()) {
                         proxyDraft = "";
                         proxyCustomMode = false;
-                        Distro.setProxy(act, "");
+                        PrefsStore.setProxy(act, "");
                         host.syncAllAsync();
                         Toast.makeText(act, I18n.t(S.setsec_net_proxy_cleared_sys), Toast.LENGTH_SHORT).show();
                         host.render();
                         return null;
                     }
-                    String norm = DesktopLogic.normalizeProxySpec(raw);
+                    String norm = GuestConfigLogic.normalizeProxySpec(raw);
                     if (norm == null) return I18n.t(S.setsec_net_proxy_err_fmt);
                     proxyDraft = norm;
-                    Distro.setProxy(act, norm);
+                    PrefsStore.setProxy(act, norm);
                     host.syncAllAsync();
                     Toast.makeText(act, I18n.t(S.setsec_net_proxy_saved, norm), Toast.LENGTH_SHORT).show();
                     host.render();
@@ -128,7 +128,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                 .secondary(I18n.t(S.common_clear), () -> {
                     proxyDraft = "";
                     proxyCustomMode = false;
-                    Distro.setProxy(act, "");
+                    PrefsStore.setProxy(act, "");
                     host.syncAllAsync();
                     Toast.makeText(act, I18n.t(S.setsec_net_proxy_cleared), Toast.LENGTH_SHORT).show();
                     host.render();
@@ -136,24 +136,24 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         }
 
         /* GitHub Mirror Mode (Auto / Direct / Custom) */
-        String savedCustomMirror = Distro.getGithubCustomMirror(act);
+        String savedCustomMirror = PrefsStore.getGithubCustomMirror(act);
         boolean isGhAuto = GithubMirrorPolicy.GH_MIRROR_MODE_AUTO.equals(mirrorModeDraft);
         boolean isGhDirect = GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(mirrorModeDraft);
         boolean isGhCustom = GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mirrorModeDraft);
 
         form.section(I18n.t(S.setsec_net_sec_gh), card -> card
             .option(I18n.t(S.setsec_net_gh_auto_title), I18n.t(S.setsec_net_gh_auto_sub), isGhAuto, () -> {
-                if (!isGhAuto || !GithubMirrorPolicy.GH_MIRROR_MODE_AUTO.equals(Distro.getGithubMirrorMode(act))) {
+                if (!isGhAuto || !GithubMirrorPolicy.GH_MIRROR_MODE_AUTO.equals(PrefsStore.getGithubMirrorMode(act))) {
                     mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_AUTO;
-                    Distro.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "");
+                    PrefsStore.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "");
                     Toast.makeText(act, I18n.t(S.setsec_net_gh_auto_toast), Toast.LENGTH_SHORT).show();
                     host.render();
                 }
             })
             .option(I18n.t(S.setsec_net_gh_direct_title), I18n.t(S.setsec_net_gh_direct_sub), isGhDirect, () -> {
-                if (!isGhDirect || !GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(Distro.getGithubMirrorMode(act))) {
+                if (!isGhDirect || !GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(PrefsStore.getGithubMirrorMode(act))) {
                     mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT;
-                    Distro.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT, "");
+                    PrefsStore.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT, "");
                     Toast.makeText(act, I18n.t(S.setsec_net_gh_direct_toast), Toast.LENGTH_SHORT).show();
                     host.render();
                 }
@@ -180,7 +180,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                     if (raw.isEmpty()) {
                         mirrorDraft = "";
                         mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT;
-                        Distro.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT, "");
+                        PrefsStore.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT, "");
                         Toast.makeText(act, I18n.t(S.setsec_net_gh_direct_toast), Toast.LENGTH_SHORT).show();
                         host.render();
                         return null;
@@ -189,7 +189,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                     if (norm.isEmpty()) return I18n.t(S.setsec_net_gh_err);
                     mirrorDraft = norm;
                     mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM;
-                    Distro.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM, norm);
+                    PrefsStore.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM, norm);
                     Toast.makeText(act, I18n.t(S.setsec_net_gh_saved), Toast.LENGTH_SHORT).show();
                     host.render();
                     return null;
@@ -197,7 +197,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                 .secondary(I18n.t(S.common_reset_default), () -> {
                     mirrorDraft = "";
                     mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_AUTO;
-                    Distro.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "");
+                    PrefsStore.setGithubMirrorConfig(act, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "");
                     Toast.makeText(act, I18n.t(S.setsec_net_gh_auto_toast), Toast.LENGTH_SHORT).show();
                     host.render();
                 }));
@@ -213,22 +213,22 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         host.page().setTitle(I18n.t(S.main_set_lang));
         host.page().setSubtitle(I18n.t(S.setsec_lang_sub));
 
-        String cur = Distro.getLang(act);
-        boolean isDefault = !langCustomMode && (cur.isEmpty() || DesktopLogic.DEFAULT_LANG.equals(cur));
+        String cur = PrefsStore.getLang(act);
+        boolean isDefault = !langCustomMode && (cur.isEmpty() || GuestConfigLogic.DEFAULT_LANG.equals(cur));
         boolean isZh = !langCustomMode && "zh_CN.UTF-8".equals(cur);
-        boolean isPosix = !langCustomMode && DesktopLogic.FALLBACK_LANG.equals(cur);
+        boolean isPosix = !langCustomMode && GuestConfigLogic.FALLBACK_LANG.equals(cur);
         boolean isCustom = langCustomMode || isCustomLangValue(cur);
         String customSub = isCustomLangValue(cur)
             ? I18n.t(S.setsec_lang_cur, cur)
             : I18n.t(S.setsec_lang_custom_sub);
 
         form.card(6, card -> card
-            .option(I18n.t(S.setsec_lang_def_title, DesktopLogic.DEFAULT_LANG),
+            .option(I18n.t(S.setsec_lang_def_title, GuestConfigLogic.DEFAULT_LANG),
                 I18n.t(S.setsec_lang_def_sub), isDefault, () -> applyLangPreset(""))
             .option(I18n.t(S.setsec_lang_zh_title),
                 I18n.t(S.setsec_lang_zh_sub), isZh, () -> applyLangPreset("zh_CN.UTF-8"))
             .option(I18n.t(S.setsec_lang_c_title),
-                I18n.t(S.setsec_lang_c_sub), isPosix, () -> applyLangPreset(DesktopLogic.FALLBACK_LANG))
+                I18n.t(S.setsec_lang_c_sub), isPosix, () -> applyLangPreset(GuestConfigLogic.FALLBACK_LANG))
             .option(I18n.t(S.common_custom), customSub, isCustom, () -> {
                 if (!langCustomMode) {
                     langCustomMode = true;
@@ -248,11 +248,11 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                         applyLangPreset("");
                         return null;
                     }
-                    String clean = DesktopLogic.sanitizeLang(raw);
+                    String clean = GuestConfigLogic.sanitizeLang(raw);
                     if (clean.isEmpty()) return I18n.t(S.setsec_lang_err_fmt);
                     langDraft = clean;
                     langCustomMode = isCustomLangValue(clean);
-                    Distro.setLang(act, clean);
+                    PrefsStore.setLang(act, clean);
                     host.syncAllAsync();
                     Toast.makeText(act, I18n.t(S.setsec_lang_saved, clean), Toast.LENGTH_SHORT).show();
                     host.render();
@@ -268,10 +268,10 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         Activity act = host.activity();
         langCustomMode = false;
         langDraft = val;
-        Distro.setLang(act, val);
+        PrefsStore.setLang(act, val);
         host.syncAllAsync();
         Toast.makeText(act, val.isEmpty()
-            ? I18n.t(S.setsec_lang_preset_def, DesktopLogic.DEFAULT_LANG)
+            ? I18n.t(S.setsec_lang_preset_def, GuestConfigLogic.DEFAULT_LANG)
             : I18n.t(S.setsec_lang_preset_val, val),
             Toast.LENGTH_SHORT).show();
         host.render();
@@ -279,7 +279,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
 
     private static boolean isCustomLangValue(String lang) {
         return !lang.isEmpty() && !"zh_CN.UTF-8".equals(lang)
-            && !DesktopLogic.DEFAULT_LANG.equals(lang) && !DesktopLogic.FALLBACK_LANG.equals(lang);
+            && !GuestConfigLogic.DEFAULT_LANG.equals(lang) && !GuestConfigLogic.FALLBACK_LANG.equals(lang);
     }
 
     /* ======================== VULKAN ICD JSON ======================== */
@@ -289,10 +289,10 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         host.page().setTitle(I18n.t(S.main_set_vk_icd));
         host.page().setSubtitle(I18n.t(S.setsec_vk_sub));
 
-        String saved = Distro.getVkIcd(act);
+        String saved = PrefsStore.getVkIcd(act);
         form.card(6, card -> card
             .option(I18n.t(S.setsec_vk_auto_title),
-                I18n.t(S.setsec_vk_auto_sub, Distro.DEFAULT_VK_ICD, Distro.FALLBACK_VK_ICD),
+                I18n.t(S.setsec_vk_auto_sub, InstanceProvisioner.DEFAULT_VK_ICD, InstanceProvisioner.FALLBACK_VK_ICD),
                 !vkCustomMode, () -> {
                     if (vkCustomMode || !saved.isEmpty()) {
                         resetVkIcdAuto();
@@ -310,7 +310,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         if (vkCustomMode) {
             form.inlineCustomForm(f -> f
                 .label(I18n.t(S.setsec_vk_input_label))
-                .hint(Distro.DEFAULT_VK_ICD)
+                .hint(InstanceProvisioner.DEFAULT_VK_ICD)
                 .value(vkDraft)
                 .monospace()
                 .onDraftChanged(v -> vkDraft = v)
@@ -319,10 +319,10 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                         resetVkIcdAuto();
                         return null;
                     }
-                    String norm = DesktopLogic.normalizeVkIcdSpec(raw);
+                    String norm = GuestConfigLogic.normalizeVkIcdSpec(raw);
                     if (norm == null) return I18n.t(S.setsec_vk_err_path);
                     vkDraft = norm;
-                    Distro.setVkIcd(act, norm);
+                    PrefsStore.setVkIcd(act, norm);
                     host.syncAllAsync();
                     Toast.makeText(act, I18n.t(S.setsec_vk_saved_toast), Toast.LENGTH_SHORT).show();
                     host.render();
@@ -338,7 +338,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         Activity act = host.activity();
         vkDraft = "";
         vkCustomMode = false;
-        Distro.setVkIcd(act, "");
+        PrefsStore.setVkIcd(act, "");
         host.syncAllAsync();
         Toast.makeText(act, I18n.t(S.setsec_vk_auto_toast), Toast.LENGTH_SHORT).show();
         host.render();

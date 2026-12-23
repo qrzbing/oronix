@@ -523,11 +523,11 @@ final class TemplateLogic {
             String k = js.readString();
             js.expect(':');
             if ("username".equals(k) && js.peekNonWs() == '"') {
-                spec.username = DesktopLogic.sanitizeUsername(js.readString());
+                spec.username = GuestConfigLogic.sanitizeUsername(js.readString());
             } else if ("fakeRoot".equals(k)) {
                 spec.fakeRoot = readNullableBool(js);
             } else if ("lang".equals(k) && js.peekNonWs() == '"') {
-                spec.lang = DesktopLogic.sanitizeLang(js.readString());
+                spec.lang = GuestConfigLogic.sanitizeLang(js.readString());
             } else if ("zink".equals(k)) {
                 spec.zink = readNullableBool(js);
             } else if ("compatGlycin".equals(k)) {
@@ -537,7 +537,7 @@ final class TemplateLogic {
             } else if ("shell".equals(k) && js.peekNonWs() == '"') {
                 spec.shell = sanitizeShell(js.readString());
             } else if ("scale120".equals(k)) {
-                spec.scale120 = DesktopLogic.clampScale120((int) js.readLongOrSkip());
+                spec.scale120 = ViewportLayoutLogic.clampScale120((int) js.readLongOrSkip());
             } else {
                 js.skipValue(0);
             }
@@ -604,13 +604,13 @@ final class TemplateLogic {
                     else if ("extraEnv".equals(fk) && js.peekNonWs() == '"') ov.extraEnv = js.readString();
                     else if ("compatGlycin".equals(fk)) ov.compatGlycin = readNullableBool(js);
                     else if ("compatSandbox".equals(fk)) ov.compatSandbox = readNullableBool(js);
-                    else if ("scale120".equals(fk)) ov.scale120 = DesktopLogic.clampScale120((int) js.readLongOrSkip());
-                    else if ("orientation".equals(fk) && js.peekNonWs() == '"') ov.orientation = DesktopLogic.normalizeOrientation(js.readString());
-                    else if ("imeMode".equals(fk) && js.peekNonWs() == '"') ov.imeMode = DesktopLogic.normalizeImeModeOverride(js.readString());
+                    else if ("scale120".equals(fk)) ov.scale120 = ViewportLayoutLogic.clampScale120((int) js.readLongOrSkip());
+                    else if ("orientation".equals(fk) && js.peekNonWs() == '"') ov.orientation = ViewportLayoutLogic.normalizeOrientation(js.readString());
+                    else if ("imeMode".equals(fk) && js.peekNonWs() == '"') ov.imeMode = ImePolicyLogic.normalizeImeModeOverride(js.readString());
                     else if ("disableAutoIme".equals(fk)) ov.disableAutoIme = js.readBooleanOrSkip();
-                    else if ("backMode".equals(fk) && js.peekNonWs() == '"') ov.backMode = DesktopLogic.normalizeBackModeOverride(js.readString());
-                    else if ("windowSize".equals(fk) && js.peekNonWs() == '"') ov.windowSize = DesktopLogic.normalizeWindowSize(js.readString());
-                    else if ("recipe".equals(fk) && js.peekNonWs() == '"') ov.recipe = DesktopLogic.normalizeRecipeOverride(js.readString());
+                    else if ("backMode".equals(fk) && js.peekNonWs() == '"') ov.backMode = ViewportLayoutLogic.normalizeBackModeOverride(js.readString());
+                    else if ("windowSize".equals(fk) && js.peekNonWs() == '"') ov.windowSize = ViewportLayoutLogic.normalizeWindowSize(js.readString());
+                    else if ("recipe".equals(fk) && js.peekNonWs() == '"') ov.recipe = DesktopEntryLogic.normalizeRecipeOverride(js.readString());
                     else if ("hidden".equals(fk)) ov.hidden = js.readBooleanOrSkip();
                     else js.skipValue(0);
                     if (!js.tryConsume(',')) { js.expect('}'); break; }

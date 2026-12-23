@@ -73,12 +73,12 @@ public final class SettingsSectionActivity extends OronixActivity {
     }
 
     static String extResolutionShortLabel(String mode) {
-        switch (Distro.normalizeExtResolution(mode)) {
-            case Distro.EXT_RES_NATIVE_1X: return I18n.t(S.setsec_ext_res_native_1x_short);
-            case Distro.EXT_RES_NATIVE_2X: return I18n.t(S.setsec_ext_res_native_2x_short);
-            case Distro.EXT_RES_1080P_FIT: return I18n.t(S.setsec_ext_res_1080p_short);
-            case Distro.EXT_RES_720P_FIT:  return I18n.t(S.setsec_ext_res_720p_short);
-            case Distro.EXT_RES_AUTO:
+        switch (PrefsStore.normalizeExtResolution(mode)) {
+            case PrefsStore.EXT_RES_NATIVE_1X: return I18n.t(S.setsec_ext_res_native_1x_short);
+            case PrefsStore.EXT_RES_NATIVE_2X: return I18n.t(S.setsec_ext_res_native_2x_short);
+            case PrefsStore.EXT_RES_1080P_FIT: return I18n.t(S.setsec_ext_res_1080p_short);
+            case PrefsStore.EXT_RES_720P_FIT:  return I18n.t(S.setsec_ext_res_720p_short);
+            case PrefsStore.EXT_RES_AUTO:
             default:                       return I18n.t(S.setsec_ext_res_auto_short);
         }
     }
@@ -188,6 +188,6 @@ public final class SettingsSectionActivity extends OronixActivity {
 
     private void syncAllAsync() {
         Context app = getApplicationContext();
-        AsyncActionRunner.runBackground(() -> Distro.syncAllInstalled(app));
+        AsyncActionRunner.runBackground(() -> FlakeAssetSync.syncAllInstalled(app));
     }
 }

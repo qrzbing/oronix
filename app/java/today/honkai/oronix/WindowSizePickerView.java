@@ -46,10 +46,10 @@ final class WindowSizePickerView extends LinearLayout {
         this.liveDialogMode = liveDialogMode;
         setOrientation(VERTICAL);
 
-        String curNorm = DesktopLogic.normalizeWindowSize(currentSpec);
-        DesktopLogic.ViewportSpec parsed = DesktopLogic.parseWindowSize(curNorm);
+        String curNorm = ViewportLayoutLogic.normalizeWindowSize(currentSpec);
+        ViewportLayoutLogic.ViewportSpec parsed = ViewportLayoutLogic.parseWindowSize(curNorm);
         boolean matchedPreset = false;
-        for (String preset : DesktopLogic.WIN_SIZE_PRESETS) {
+        for (String preset : ViewportLayoutLogic.WIN_SIZE_PRESETS) {
             if (preset.equals(curNorm)) {
                 matchedPreset = true;
                 selectedPresetKey = preset;
@@ -58,7 +58,7 @@ final class WindowSizePickerView extends LinearLayout {
         }
         if (!matchedPreset) {
             if (curNorm.isEmpty()) {
-                selectedPresetKey = DesktopLogic.WIN_SIZE_PRESETS[0];
+                selectedPresetKey = ViewportLayoutLogic.WIN_SIZE_PRESETS[0];
                 customSelected = false;
             } else {
                 selectedPresetKey = CUSTOM_KEY;
@@ -108,7 +108,7 @@ final class WindowSizePickerView extends LinearLayout {
 
     String invalidErrorMessage() {
         return I18n.t(S.tasks_win_size_err_invalid,
-            DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX);
+            ViewportLayoutLogic.WIN_SIZE_MIN_PX, ViewportLayoutLogic.WIN_SIZE_MAX_PX);
     }
 
     void setError(String msg) {
@@ -124,12 +124,12 @@ final class WindowSizePickerView extends LinearLayout {
         presetsCard.setBackground(UiKit.roundRectStroke(act, p.bg, p.stroke, 1f, 14f));
         UiKit.clipRounded(presetsCard, UiKit.dp(act, 14));
 
-        for (int i = 0; i < DesktopLogic.WIN_SIZE_PRESETS.length; i++) {
-            String preset = DesktopLogic.WIN_SIZE_PRESETS[i];
+        for (int i = 0; i < ViewportLayoutLogic.WIN_SIZE_PRESETS.length; i++) {
+            String preset = ViewportLayoutLogic.WIN_SIZE_PRESETS[i];
             boolean selected = preset.equals(curNorm);
             if (i > 0) presetsCard.addView(UiKit.hairline(act, p, 14));
             UiKit.SettingsRowViews opt = UiKit.optionRowViews(act, p,
-                DesktopLogic.formatWindowSizeLabel(preset), null, selected, null, () -> {
+                ViewportLayoutLogic.formatWindowSizeLabel(preset), null, selected, null, () -> {
                     if (onApply != null) onApply.accept(preset);
                 });
             opt.row.setMinimumHeight(UiKit.dp(act, 46));
@@ -160,9 +160,9 @@ final class WindowSizePickerView extends LinearLayout {
     }
 
     private void openPresetPicker() {
-        List<SelectionDialog.Option> opts = new ArrayList<>(DesktopLogic.WIN_SIZE_PRESETS.length + 1);
-        for (String preset : DesktopLogic.WIN_SIZE_PRESETS) {
-            opts.add(SelectionDialog.Option.of(preset, DesktopLogic.formatWindowSizeLabel(preset)));
+        List<SelectionDialog.Option> opts = new ArrayList<>(ViewportLayoutLogic.WIN_SIZE_PRESETS.length + 1);
+        for (String preset : ViewportLayoutLogic.WIN_SIZE_PRESETS) {
+            opts.add(SelectionDialog.Option.of(preset, ViewportLayoutLogic.formatWindowSizeLabel(preset)));
         }
         opts.add(SelectionDialog.Option.of(CUSTOM_KEY, I18n.t(S.inst_winsize_custom_opt)));
         String curKey = customSelected ? CUSTOM_KEY : selectedPresetKey;
@@ -183,17 +183,17 @@ final class WindowSizePickerView extends LinearLayout {
 
     private String currentSelectorLabel() {
         if (customSelected) return I18n.t(S.inst_winsize_custom_opt);
-        return DesktopLogic.formatWindowSizeLabel(selectedPresetKey != null ? selectedPresetKey : "");
+        return ViewportLayoutLogic.formatWindowSizeLabel(selectedPresetKey != null ? selectedPresetKey : "");
     }
 
-    private void buildCustomSection(DesktopLogic.ViewportSpec parsed, boolean prefillCustom,
+    private void buildCustomSection(ViewportLayoutLogic.ViewportSpec parsed, boolean prefillCustom,
                                     Consumer<String> onApply) {
         customBox = new LinearLayout(act);
         customBox.setOrientation(VERTICAL);
 
         if (liveDialogMode) {
             TextView customLbl = UiKit.text(act,
-                I18n.t(S.tasks_win_size_custom_label, DesktopLogic.WIN_SIZE_MIN_PX, DesktopLogic.WIN_SIZE_MAX_PX),
+                I18n.t(S.tasks_win_size_custom_label, ViewportLayoutLogic.WIN_SIZE_MIN_PX, ViewportLayoutLogic.WIN_SIZE_MAX_PX),
                 12.5f, p.textSecondary, UiKit.SANS_MED);
             customLbl.setPadding(UiKit.dp(act, 2), 0, UiKit.dp(act, 2), UiKit.dp(act, 6));
             customBox.addView(customLbl);
@@ -222,7 +222,7 @@ final class WindowSizePickerView extends LinearLayout {
         aspectFitCb.setTextSize(13.5f);
         actRow.addView(aspectFitCb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        if (prefillCustom && parsed != null && parsed.mode == DesktopLogic.ViewportSpec.MODE_FIXED) {
+        if (prefillCustom && parsed != null && parsed.mode == ViewportLayoutLogic.ViewportSpec.MODE_FIXED) {
             widthEt.setText(Integer.toString(parsed.width));
             heightEt.setText(Integer.toString(parsed.height));
             aspectFitCb.setChecked(parsed.aspectFit);
@@ -263,7 +263,7 @@ final class WindowSizePickerView extends LinearLayout {
         String w = widthEt != null && widthEt.getText() != null ? widthEt.getText().toString().trim() : "";
         String h = heightEt != null && heightEt.getText() != null ? heightEt.getText().toString().trim() : "";
         String raw = w + "x" + h + (aspectFitCb != null && aspectFitCb.isChecked() ? "@fit" : "");
-        String norm = DesktopLogic.normalizeWindowSize(raw);
+        String norm = ViewportLayoutLogic.normalizeWindowSize(raw);
         return norm.isEmpty() ? null : norm;
     }
 

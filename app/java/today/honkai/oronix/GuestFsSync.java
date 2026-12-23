@@ -24,8 +24,7 @@ import java.util.TimeZone;
 import java.util.UUID;
 
 /**
- * Stateless guest rootfs projection and {@code /etc} configuration synchronization extracted from
- * {@link Distro}.
+ * Stateless guest rootfs projection and {@code /etc} configuration synchronization.
  */
 final class GuestFsSync {
     private static final String[][] STATE_GC_LINKS = {
@@ -36,25 +35,25 @@ final class GuestFsSync {
 
     private static final String[] DBUS_CONF_CANDIDATES = {
         "/root/.nix-profile/share/dbus-1/session.conf",
-        Distro.RUNTIME_STATE + "/share/dbus-1/session.conf",
+        InstanceProvisioner.RUNTIME_STATE + "/share/dbus-1/session.conf",
         "/nix/var/nix/profiles/default/share/dbus-1/session.conf"
     };
 
     private static final String[] ALSA_PLUGIN_DIR_CANDIDATES = {
-        Distro.RUNTIME_STATE + "/lib/alsa-lib",
+        InstanceProvisioner.RUNTIME_STATE + "/lib/alsa-lib",
         "/root/.nix-profile/lib/alsa-lib",
         "/nix/var/nix/profiles/default/lib/alsa-lib"
     };
 
     private static final String[] ZONEINFO_DIR_CANDIDATES = {
-        Distro.RUNTIME_STATE + "/share/zoneinfo",
+        InstanceProvisioner.RUNTIME_STATE + "/share/zoneinfo",
         "/root/.nix-profile/share/zoneinfo",
         "/nix/var/nix/profiles/default/share/zoneinfo",
         "/usr/share/zoneinfo"
     };
 
     private static final String DEFAULT_FONTS_CONF_XML =
-        MirrorLogic.buildDefaultFontsConf(Distro.RUNTIME_STATE);
+        MirrorLogic.buildDefaultFontsConf(InstanceProvisioner.RUNTIME_STATE);
 
     private static final String NIX_PROFILE_SH =
         "export NIX_REMOTE=\n"
@@ -62,8 +61,8 @@ final class GuestFsSync {
         + "export NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
         + "export GC_NPROCS=\"${GC_NPROCS:-$(nproc 2>/dev/null || echo 1)}\"\n"
         + "case \":${PATH:-}:\" in\n"
-        + "  *:" + Distro.RUNTIME_STATE + "/bin:*) ;;\n"
-        + "  *) export PATH=\"" + Distro.RUNTIME_STATE + "/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
+        + "  *:" + InstanceProvisioner.RUNTIME_STATE + "/bin:*) ;;\n"
+        + "  *) export PATH=\"" + InstanceProvisioner.RUNTIME_STATE + "/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
         + "esac\n"
         + "case \":${PATH:-}:\" in\n"
         + "  *:/root/.nix-profile/bin:*) ;;\n"
@@ -77,11 +76,11 @@ final class GuestFsSync {
         + "    if _oronix_np_real=\"$(readlink -f /root/.nix-profile 2>/dev/null)\" && [ -n \"$_oronix_np_real\" ]; then\n"
         + "      _oronix_np_share=\"${_oronix_np_real}/share\"\n"
         + "    fi\n"
-        + "    export XDG_DATA_DIRS=\"/root/.local/share:${_oronix_np_share}:" + Distro.RUNTIME_STATE + "/share:/nix/var/nix/profiles/default/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}\"\n"
+        + "    export XDG_DATA_DIRS=\"/root/.local/share:${_oronix_np_share}:" + InstanceProvisioner.RUNTIME_STATE + "/share:/nix/var/nix/profiles/default/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}\"\n"
         + "    unset _oronix_np_share _oronix_np_real\n"
         + "    ;;\n"
         + "esac\n"
-        + DesktopLogic.buildXdgConfigDirsProfile(Distro.RUNTIME_STATE)
+        + GuestConfigLogic.buildXdgConfigDirsProfile(InstanceProvisioner.RUNTIME_STATE)
         + "if [ -n \"${HOME:-}\" ] && [ \"$HOME\" != /root ]; then\n"
         + "  case \":${PATH:-}:\" in\n"
         + "    *:\"$HOME/.local/bin\":*) ;;\n"
@@ -92,7 +91,7 @@ final class GuestFsSync {
         + "    *) export XDG_DATA_DIRS=\"$HOME/.local/share:$XDG_DATA_DIRS\" ;;\n"
         + "  esac\n"
         + "fi\n"
-        + "for _oronix_gs in /root/.nix-profile/share/gsettings-schemas/*/glib-2.0/schemas " + Distro.RUNTIME_STATE + "/share/gsettings-schemas/*/glib-2.0/schemas; do\n"
+        + "for _oronix_gs in /root/.nix-profile/share/gsettings-schemas/*/glib-2.0/schemas " + InstanceProvisioner.RUNTIME_STATE + "/share/gsettings-schemas/*/glib-2.0/schemas; do\n"
         + "  if [ -d \"$_oronix_gs\" ]; then\n"
         + "    _oronix_gd=\"${_oronix_gs%/glib-2.0/schemas}\"\n"
         + "    case \":${XDG_DATA_DIRS}:\" in\n"
@@ -105,34 +104,34 @@ final class GuestFsSync {
         + "if [ -z \"${FONTCONFIG_FILE:-}\" ]; then\n"
         + "  if [ -n \"${HOME:-}\" ] && [ -r \"$HOME/.local/state/oronix/fonts.conf\" ]; then\n"
         + "    export FONTCONFIG_FILE=\"$HOME/.local/state/oronix/fonts.conf\"\n"
-        + "  elif [ -r " + Distro.STATE_FONTS_CONF + " ]; then\n"
-        + "    export FONTCONFIG_FILE=" + Distro.STATE_FONTS_CONF + "\n"
-        + "  elif [ -r " + Distro.DEFAULT_FONTS_CONF + " ]; then\n"
-        + "    export FONTCONFIG_FILE=" + Distro.DEFAULT_FONTS_CONF + "\n"
+        + "  elif [ -r " + InstanceProvisioner.STATE_FONTS_CONF + " ]; then\n"
+        + "    export FONTCONFIG_FILE=" + InstanceProvisioner.STATE_FONTS_CONF + "\n"
+        + "  elif [ -r " + InstanceProvisioner.DEFAULT_FONTS_CONF + " ]; then\n"
+        + "    export FONTCONFIG_FILE=" + InstanceProvisioner.DEFAULT_FONTS_CONF + "\n"
         + "  fi\n"
         + "fi\n"
         + "if [ -z \"${LOCALE_ARCHIVE:-}\" ]; then\n"
         + "  if [ -r /root/.nix-profile/lib/locale/locale-archive ]; then\n"
         + "    export LOCALE_ARCHIVE=/root/.nix-profile/lib/locale/locale-archive\n"
-        + "  elif [ -r " + Distro.RUNTIME_STATE + "/lib/locale/locale-archive ]; then\n"
-        + "    export LOCALE_ARCHIVE=" + Distro.RUNTIME_STATE + "/lib/locale/locale-archive\n"
+        + "  elif [ -r " + InstanceProvisioner.RUNTIME_STATE + "/lib/locale/locale-archive ]; then\n"
+        + "    export LOCALE_ARCHIVE=" + InstanceProvisioner.RUNTIME_STATE + "/lib/locale/locale-archive\n"
         + "  fi\n"
         + "fi\n"
         + "if [ -x /root/.nix-profile/bin/bash ]; then\n"
         + "  export SHELL=/root/.nix-profile/bin/bash\n"
-        + "elif [ -x " + Distro.RUNTIME_STATE + "/bin/bash ]; then\n"
-        + "  export SHELL=" + Distro.RUNTIME_STATE + "/bin/bash\n"
+        + "elif [ -x " + InstanceProvisioner.RUNTIME_STATE + "/bin/bash ]; then\n"
+        + "  export SHELL=" + InstanceProvisioner.RUNTIME_STATE + "/bin/bash\n"
         + "fi\n"
-        + "if [ -r " + Distro.NIX_LD_DIR + "/lib/ld.so ]; then\n"
-        + "  export NIX_LD=\"${NIX_LD:-" + Distro.NIX_LD_DIR + "/lib/ld.so}\"\n"
-        + "  export NIX_LD_LIBRARY_PATH=\"${NIX_LD_LIBRARY_PATH:-" + Distro.NIX_LD_DIR + "/lib}\"\n"
+        + "if [ -r " + InstanceProvisioner.NIX_LD_DIR + "/lib/ld.so ]; then\n"
+        + "  export NIX_LD=\"${NIX_LD:-" + InstanceProvisioner.NIX_LD_DIR + "/lib/ld.so}\"\n"
+        + "  export NIX_LD_LIBRARY_PATH=\"${NIX_LD_LIBRARY_PATH:-" + InstanceProvisioner.NIX_LD_DIR + "/lib}\"\n"
         + "fi\n"
         + "export SDL_JOYSTICK_DISABLE_UDEV=\"${SDL_JOYSTICK_DISABLE_UDEV:-1}\"\n"
         + "export SDL_HINT_HIDAPI_LIBUSB=\"${SDL_HINT_HIDAPI_LIBUSB:-0}\"\n";
 
     private static final String[] GLIBC_PROBE_BINS = {
-        Distro.RUNTIME_STATE + "/bin/bash",
-        Distro.RUNTIME_STATE + "/bin/dbus-daemon",
+        InstanceProvisioner.RUNTIME_STATE + "/bin/bash",
+        InstanceProvisioner.RUNTIME_STATE + "/bin/dbus-daemon",
         "/root/.nix-profile/bin/bash",
         "/nix/var/nix/profiles/default/bin/bash"
     };
@@ -143,11 +142,11 @@ final class GuestFsSync {
     static void syncInstanceNixLinks(Context ctx, Instance inst) {
         if (inst == null) return;
         File rootfs = inst.rootfsDir();
-        if (!rootfs.isDirectory() || !Distro.usesSharedNix(rootfs)) return;
-        File shared = Distro.sharedNixDir(ctx);
-        String safeId = Distro.safeNixId(inst.id);
-        synchronized (Distro.NIX_LOCK) {
-            Distro.enterNixLock();
+        if (!rootfs.isDirectory() || !SharedNixStore.usesSharedNix(rootfs)) return;
+        File shared = SharedNixStore.sharedNixDir(ctx);
+        String safeId = SharedNixStore.safeNixId(inst.id);
+        synchronized (SharedNixStore.NIX_LOCK) {
+            SharedNixStore.enterNixLock();
             try {
             File profDirHost = new File(shared, "var/nix/profiles/oronix/" + safeId);
             File gcDirHost = new File(shared, "var/nix/gcroots/oronix/" + safeId);
@@ -157,9 +156,9 @@ final class GuestFsSync {
             boolean prunedLegacyAuto = false;
             String profGuest = MirrorLogic.nixInstanceProfilePath(safeId);
             File rootProf = new File(rootfs, "root/.nix-profile");
-            String curProf = Distro.readlinkOrNull(rootProf);
+            String curProf = PosixFs.readlinkOrNull(rootProf);
             if (MirrorLogic.LEGACY_NIX_PROFILE.equals(curProf)
-                    && !Distro.existsLstat(new File(profDirHost, "profile"))) {
+                    && !PosixFs.existsLstat(new File(profDirHost, "profile"))) {
                 File oldDir = new File(shared, "var/nix/profiles/per-user/root");
                 File[] entries = oldDir.listFiles();
                 if (entries != null) {
@@ -173,7 +172,7 @@ final class GuestFsSync {
                 }
             }
             if (needsProfileLink(rootProf, curProf, profGuest)) {
-                Distro.replaceSymlink(rootProf, profGuest);
+                PosixFs.replaceSymlink(rootProf, profGuest);
             }
             String user = inst.effectiveUsername();
             File userStateDir = null;
@@ -181,8 +180,8 @@ final class GuestFsSync {
                 File userHome = new File(rootfs, "home/" + user);
                 if (userHome.isDirectory()) {
                     File userProf = new File(userHome, ".nix-profile");
-                    if (needsProfileLink(userProf, Distro.readlinkOrNull(userProf), profGuest)) {
-                        Distro.replaceSymlink(userProf, profGuest);
+                    if (needsProfileLink(userProf, PosixFs.readlinkOrNull(userProf), profGuest)) {
+                        PosixFs.replaceSymlink(userProf, profGuest);
                     }
                     userStateDir = new File(userHome, ".local/state/oronix");
                 }
@@ -193,32 +192,32 @@ final class GuestFsSync {
                 File stateLink = new File(stateDir, pair[0]);
                 File gcLink = new File(gcDirHost, pair[1]);
                 String gcGuest = MirrorLogic.nixInstanceGcRootPath(safeId, pair[1]);
-                String cur = Distro.readlinkOrNull(stateLink);
+                String cur = PosixFs.readlinkOrNull(stateLink);
                 if (cur != null && cur.startsWith("/nix/store/")) {
-                    if (!Distro.existsLstat(gcLink)) Distro.replaceSymlink(gcLink, cur);
-                    Distro.replaceSymlink(stateLink, gcGuest);
+                    if (!PosixFs.existsLstat(gcLink)) PosixFs.replaceSymlink(gcLink, cur);
+                    PosixFs.replaceSymlink(stateLink, gcGuest);
                     prunedLegacyAuto = true;
-                } else if (Distro.existsLstat(gcLink) && !gcGuest.equals(cur)) {
-                    Distro.replaceSymlink(stateLink, gcGuest);
+                } else if (PosixFs.existsLstat(gcLink) && !gcGuest.equals(cur)) {
+                    PosixFs.replaceSymlink(stateLink, gcGuest);
                 }
                 if (userStateDir != null
                         && ("runtime".equals(pair[0]) || "fonts.conf".equals(pair[0]))
-                        && Distro.existsLstat(gcLink)) {
+                        && PosixFs.existsLstat(gcLink)) {
                     File userStateLink = new File(userStateDir, pair[0]);
-                    if (!gcGuest.equals(Distro.readlinkOrNull(userStateLink))) {
-                        Distro.replaceSymlink(userStateLink, gcGuest);
+                    if (!gcGuest.equals(PosixFs.readlinkOrNull(userStateLink))) {
+                        PosixFs.replaceSymlink(userStateLink, gcGuest);
                     }
                 }
             }
             if (prunedLegacyAuto) pruneLegacyAutoGcRoots(shared);
             } finally {
-                Distro.exitNixLock();
+                SharedNixStore.exitNixLock();
             }
         }
     }
 
     private static boolean needsProfileLink(File link, String cur, String target) {
-        return !Distro.existsLstat(link)
+        return !PosixFs.existsLstat(link)
             || MirrorLogic.LEGACY_NIX_PROFILE.equals(cur)
             || (cur != null && cur.startsWith(MirrorLogic.NIX_PROFILES_ROOT + "/") && !target.equals(cur));
     }
@@ -228,7 +227,7 @@ final class GuestFsSync {
         File[] entries = autoDir.listFiles();
         if (entries == null) return;
         for (File e : entries) {
-            String t = Distro.readlinkOrNull(e);
+            String t = PosixFs.readlinkOrNull(e);
             if (t != null && (t.startsWith("/root/.local/state/oronix/")
                     || t.startsWith("/nix/var/nix/profiles/per-user/root/"))) {
                 e.delete();
@@ -239,17 +238,17 @@ final class GuestFsSync {
     private static void syncInstanceFlake(Context ctx, File rootfs, boolean hasRuntime) {
         File flakeDir = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1));
         flakeDir.mkdirs();
-        Distro.readAssetFlakeShaAndSync(ctx, flakeDir, hasRuntime);
-        Distro.syncBundledFlakeLock(ctx, flakeDir);
+        FlakeAssetSync.readAssetFlakeShaAndSync(ctx, flakeDir, hasRuntime);
+        FlakeAssetSync.syncBundledFlakeLock(ctx, flakeDir);
     }
 
     static void syncRuntimeConfig(Context ctx, Instance inst) {
         File rootfs = inst.rootfsDir();
         if (!rootfs.isDirectory()) return;
-        Distro.ensureSharedNix(ctx);
+        SharedNixStore.ensureSharedNix(ctx);
         syncGuestUser(rootfs, inst.effectiveUsername(), inst.shell, true);
         syncInstanceNixLinks(ctx, inst);
-        syncInstanceFlake(ctx, rootfs, Distro.hasRuntimeGcRoot(ctx, inst.id));
+        syncInstanceFlake(ctx, rootfs, SharedNixStore.hasRuntimeGcRoot(ctx, inst.id));
         syncResolvConf(ctx, rootfs);
         syncOpenGlDriverLink(rootfs);
         syncGlibcLoaderLink(rootfs);
@@ -270,7 +269,7 @@ final class GuestFsSync {
             if (!mp.exists()) mp.mkdirs();
         }
         if (inst.sharedSsh) {
-            Distro.sharedSshBindSpec(ctx, inst);
+            InstanceProvisioner.sharedSshBindSpec(ctx, inst);
         }
     }
 
@@ -282,23 +281,23 @@ final class GuestFsSync {
 
     /** Points the FHS glibc loader at runtime's nix-ld (plus /run/current-system fallback), or glibc ld.so before flake rebuild. */
     static void syncGlibcLoaderLink(File rootfs) {
-        String abi = Distro.deviceAbi();
+        String abi = InstanceProvisioner.deviceAbi();
         String linkGuest = "arm64-v8a".equals(abi) ? "/lib/ld-linux-aarch64.so.1"
             : ("x86_64".equals(abi) ? "/lib64/ld-linux-x86-64.so.2" : null);
         if (linkGuest == null) return;
         File link = new File(rootfs, linkGuest.substring(1));
-        File nixLdBin = AppCatalog.resolveGuestPath(rootfs, Distro.NIX_LD_BIN);
-        File nixLdSo = AppCatalog.resolveGuestPath(rootfs, Distro.NIX_LD_DIR + "/lib/ld.so");
+        File nixLdBin = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.NIX_LD_BIN);
+        File nixLdSo = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.NIX_LD_DIR + "/lib/ld.so");
         if (nixLdBin != null && nixLdBin.isFile() && nixLdSo != null && nixLdSo.isFile()) {
-            if (!Distro.NIX_LD_BIN.equals(Distro.readlinkOrNull(link))) Distro.replaceSymlink(link, Distro.NIX_LD_BIN);
-            File fallback = new File(rootfs, Distro.NIX_LD_LINK.substring(1));
-            if (!Distro.NIX_LD_DIR.equals(Distro.readlinkOrNull(fallback))) Distro.replaceSymlink(fallback, Distro.NIX_LD_DIR);
+            if (!InstanceProvisioner.NIX_LD_BIN.equals(PosixFs.readlinkOrNull(link))) PosixFs.replaceSymlink(link, InstanceProvisioner.NIX_LD_BIN);
+            File fallback = new File(rootfs, InstanceProvisioner.NIX_LD_LINK.substring(1));
+            if (!InstanceProvisioner.NIX_LD_DIR.equals(PosixFs.readlinkOrNull(fallback))) PosixFs.replaceSymlink(fallback, InstanceProvisioner.NIX_LD_DIR);
             return;
         }
         String base = linkGuest.substring(linkGuest.lastIndexOf('/') + 1);
         byte[] buf = new byte[8192];
         for (String cand : GLIBC_PROBE_BINS) {
-            File bin = AppCatalog.resolveGuestPath(rootfs, cand);
+            File bin = GuestPathResolver.resolveGuestPath(rootfs, cand);
             if (bin == null || !bin.isFile()) continue;
             int n = 0;
             try (InputStream in = new FileInputStream(bin)) {
@@ -309,10 +308,10 @@ final class GuestFsSync {
             }
             String interp = MirrorLogic.readElf64Interp(buf, n);
             if (!interp.startsWith("/nix/store/") || !interp.endsWith("/" + base)) continue;
-            File target = AppCatalog.resolveGuestPath(rootfs, interp);
+            File target = GuestPathResolver.resolveGuestPath(rootfs, interp);
             if (target == null || !target.isFile()) continue;
-            if (interp.equals(Distro.readlinkOrNull(link))) return;
-            Distro.replaceSymlink(link, interp);
+            if (interp.equals(PosixFs.readlinkOrNull(link))) return;
+            PosixFs.replaceSymlink(link, interp);
             return;
         }
     }
@@ -320,9 +319,9 @@ final class GuestFsSync {
     /** Aligns /usr/bin/ldd and /bin/sh to Nix glibc runtime tools with automatic Stage-0 Alpine fallbacks. */
     static void syncGlibcToolsLinks(File rootfs) {
         if (rootfs == null || !rootfs.isDirectory()) return;
-        syncRuntimeToolLink(rootfs, "/usr/bin/ldd", Distro.RUNTIME_STATE + "/bin/ldd",
-            MirrorLogic.muslLoaderForAbi(Distro.deviceAbi()));
-        syncRuntimeToolLink(rootfs, "/bin/sh", Distro.RUNTIME_STATE + "/bin/bash", "/bin/busybox");
+        syncRuntimeToolLink(rootfs, "/usr/bin/ldd", InstanceProvisioner.RUNTIME_STATE + "/bin/ldd",
+            MirrorLogic.muslLoaderForAbi(InstanceProvisioner.deviceAbi()));
+        syncRuntimeToolLink(rootfs, "/bin/sh", InstanceProvisioner.RUNTIME_STATE + "/bin/bash", "/bin/busybox");
     }
 
     private static void syncRuntimeToolLink(File rootfs, String guestLinkPath,
@@ -334,7 +333,7 @@ final class GuestFsSync {
             int mode = Os.lstat(link.getPath()).st_mode;
             linkExists = true;
             if (OsConstants.S_ISLNK(mode)) {
-                currentTarget = Distro.readlinkOrNull(link);
+                currentTarget = PosixFs.readlinkOrNull(link);
             } else if (!OsConstants.S_ISREG(mode)) {
                 return;
             }
@@ -343,35 +342,35 @@ final class GuestFsSync {
         } catch (Throwable t) {
             return;
         }
-        File rtFile = AppCatalog.resolveGuestPath(rootfs, runtimeTarget);
+        File rtFile = GuestPathResolver.resolveGuestPath(rootfs, runtimeTarget);
         boolean hasRuntimeTool = rtFile != null && rtFile.isFile();
         boolean currentBroken = false;
         if (!hasRuntimeTool && currentTarget != null) {
-            File curResolved = AppCatalog.resolveGuestPath(rootfs, guestLinkPath);
+            File curResolved = GuestPathResolver.resolveGuestPath(rootfs, guestLinkPath);
             currentBroken = curResolved == null || !curResolved.isFile();
         }
         boolean hasFallback = false;
         if (!hasRuntimeTool && fallbackTarget != null && !fallbackTarget.isEmpty()) {
-            File fbFile = AppCatalog.resolveGuestPath(rootfs, fallbackTarget);
+            File fbFile = GuestPathResolver.resolveGuestPath(rootfs, fallbackTarget);
             hasFallback = fbFile != null && fbFile.isFile();
         }
         String action = MirrorLogic.chooseRuntimeToolLink(
-            hasRuntimeTool, runtimeTarget, Distro.RUNTIME_STATE + "/",
+            hasRuntimeTool, runtimeTarget, InstanceProvisioner.RUNTIME_STATE + "/",
             linkExists, currentTarget, currentBroken,
             hasFallback, fallbackTarget);
         if (action == null) return;
         if (action.isEmpty()) {
-            Distro.removeIfFileOrSymlink(link);
+            PosixFs.removeIfFileOrSymlink(link);
         } else {
-            Distro.replaceFileWithSymlinkAtomic(link, action);
+            PosixFs.replaceFileWithSymlinkAtomic(link, action);
         }
     }
 
     private static void syncOpenGlDriverLink(File rootfs) {
         try {
-            File target = AppCatalog.resolveGuestPath(rootfs, Distro.OPENGL_DRIVER_STATE);
+            File target = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.OPENGL_DRIVER_STATE);
             if (target == null || !target.exists()) return;
-            File link = new File(rootfs, Distro.OPENGL_DRIVER_LINK.substring(1));
+            File link = new File(rootfs, InstanceProvisioner.OPENGL_DRIVER_LINK.substring(1));
             try {
                 Os.lstat(link.getPath());
                 return;
@@ -379,7 +378,7 @@ final class GuestFsSync {
                 if (e.errno != OsConstants.ENOENT) return;
             }
             if (link.getParentFile() != null) link.getParentFile().mkdirs();
-            Os.symlink(Distro.OPENGL_DRIVER_STATE, link.getPath());
+            Os.symlink(InstanceProvisioner.OPENGL_DRIVER_STATE, link.getPath());
         } catch (Throwable ignored) {}
     }
 
@@ -389,7 +388,7 @@ final class GuestFsSync {
      */
     static boolean syncGuestUser(File rootfs, String username, String shell, boolean write) {
         if (username == null || username.isEmpty()) return true;
-        String clean = DesktopLogic.sanitizeUsername(username);
+        String clean = GuestConfigLogic.sanitizeUsername(username);
         if (clean.isEmpty()) return false;
         try {
             File etc = new File(rootfs, "etc");
@@ -403,15 +402,15 @@ final class GuestFsSync {
             int gid = Os.getgid();
             String safeShell = (shell != null && shell.startsWith("/") && shell.indexOf(':') < 0
                 && shell.indexOf('\n') < 0 && shell.indexOf('\r') < 0) ? shell : "/bin/sh";
-            String newPasswd = DesktopLogic.upsertIdEntry(curPasswd, clean, uid,
+            String newPasswd = GuestConfigLogic.upsertIdEntry(curPasswd, clean, uid,
                 clean + ":x:" + uid + ":" + gid + "::/home/" + clean + ":" + safeShell);
-            String newGroup = DesktopLogic.upsertIdEntry(curGroup, clean, gid,
+            String newGroup = GuestConfigLogic.upsertIdEntry(curGroup, clean, gid,
                 clean + ":x:" + gid + ":");
             if (newPasswd == null || newGroup == null) return false;
             if (!write) return true;
             etc.mkdirs();
-            Distro.writeTextIfChanged(passwdFile, newPasswd);
-            Distro.writeTextIfChanged(groupFile, newGroup);
+            PosixFs.writeTextIfChanged(passwdFile, newPasswd);
+            PosixFs.writeTextIfChanged(groupFile, newGroup);
             try {
                 Os.chmod(passwdFile.getPath(), 0644);
                 Os.chmod(groupFile.getPath(), 0644);
@@ -430,7 +429,7 @@ final class GuestFsSync {
             } catch (Throwable ignored) {}
             File bashrc = new File(home, ".bashrc");
             if (!bashrc.exists()) {
-                Distro.writeTextIfChanged(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[\\u@nix \\w]$ '\n");
+                PosixFs.writeTextIfChanged(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[\\u@nix \\w]$ '\n");
             }
             return true;
         } catch (Throwable ignored) {
@@ -445,13 +444,13 @@ final class GuestFsSync {
             File mid = new File(etc, "machine-id");
             String curMid = mid.isFile() ? new String(Files.readAllBytes(mid.toPath()), StandardCharsets.UTF_8).trim() : "";
             if (curMid.length() != 32) {
-                Distro.writeTextIfChanged(mid, UUID.randomUUID().toString().replace("-", "") + "\n");
+                PosixFs.writeTextIfChanged(mid, UUID.randomUUID().toString().replace("-", "") + "\n");
                 try { Os.chmod(mid.getPath(), 0644); } catch (Throwable ignored) {}
             }
             File fontsDir = new File(etc, "fonts");
-            if (!Distro.isSymlink(fontsDir)) {
+            if (!PosixFs.isSymlink(fontsDir)) {
                 fontsDir.mkdirs();
-                Distro.writeTextIfChanged(new File(fontsDir, "oronix-fonts.conf"), DEFAULT_FONTS_CONF_XML);
+                PosixFs.writeTextIfChanged(new File(fontsDir, "oronix-fonts.conf"), DEFAULT_FONTS_CONF_XML);
             }
             syncGuestOsRelease(rootfs, etc);
             syncApplicationsMenu(rootfs, etc);
@@ -492,7 +491,7 @@ final class GuestFsSync {
                     }
                 } else {
                     File tmp = new File(etc, ".os-release.oronix."
-                        + Distro.TMP_SEQ.incrementAndGet() + "." + System.nanoTime() + ".tmp");
+                        + PosixFs.TMP_SEQ.incrementAndGet() + "." + System.nanoTime() + ".tmp");
                     boolean created = false;
                     try {
                         try (OutputStream out = Files.newOutputStream(tmp.toPath(),
@@ -503,33 +502,33 @@ final class GuestFsSync {
                         try { Os.chmod(tmp.getPath(), 0644); } catch (Throwable ignored) {}
                         Os.rename(tmp.getPath(), osRelease.getPath());
                     } catch (Throwable ignored) {
-                        if (created) Distro.removeIfFileOrSymlink(tmp);
+                        if (created) PosixFs.removeIfFileOrSymlink(tmp);
                     }
                 }
             }
         } catch (Throwable ignored) {}
-        Distro.removeIfFileOrSymlink(new File(etc, "alpine-release"));
+        PosixFs.removeIfFileOrSymlink(new File(etc, "alpine-release"));
         File usr = new File(rootfs, "usr");
         File usrLib = new File(usr, "lib");
-        if (!Distro.isSymlink(usr) && !Distro.isSymlink(usrLib)) {
-            Distro.removeIfFileOrSymlink(new File(usrLib, "os-release"));
+        if (!PosixFs.isSymlink(usr) && !PosixFs.isSymlink(usrLib)) {
+            PosixFs.removeIfFileOrSymlink(new File(usrLib, "os-release"));
         }
     }
 
     private static void syncApplicationsMenu(File rootfs, File etc) {
         try {
             File xdgDir = new File(etc, "xdg");
-            if (Distro.isSymlink(xdgDir) || (xdgDir.exists() && !xdgDir.isDirectory())) return;
+            if (PosixFs.isSymlink(xdgDir) || (xdgDir.exists() && !xdgDir.isDirectory())) return;
             File menusDir = new File(xdgDir, "menus");
-            if (Distro.isSymlink(menusDir) || (menusDir.exists() && !menusDir.isDirectory())) return;
+            if (PosixFs.isSymlink(menusDir) || (menusDir.exists() && !menusDir.isDirectory())) return;
             File menuFile = new File(menusDir, "applications.menu");
             String existing = null;
-            if (Distro.existsLstat(menuFile)) {
-                if (Distro.isSymlink(menuFile) || !menuFile.isFile() || menuFile.length() > 65536) return;
+            if (PosixFs.existsLstat(menuFile)) {
+                if (PosixFs.isSymlink(menuFile) || !menuFile.isFile() || menuFile.length() > 65536) return;
                 existing = new String(Files.readAllBytes(menuFile.toPath()), StandardCharsets.UTF_8);
             }
-            if (!DesktopLogic.shouldWriteManagedFile(
-                    existing, DesktopLogic.DEFAULT_APPLICATIONS_MENU_XML, DesktopLogic.MANAGED_MENU_MARKER)) {
+            if (!GuestConfigLogic.shouldWriteManagedFile(
+                    existing, GuestConfigLogic.DEFAULT_APPLICATIONS_MENU_XML, GuestConfigLogic.MANAGED_MENU_MARKER)) {
                 return;
             }
             if (!xdgDir.exists()) {
@@ -540,7 +539,7 @@ final class GuestFsSync {
                 menusDir.mkdirs();
                 try { Os.chmod(menusDir.getPath(), 0755); } catch (Throwable ignored) {}
             }
-            Distro.writeTextIfChanged(menuFile, DesktopLogic.DEFAULT_APPLICATIONS_MENU_XML);
+            PosixFs.writeTextIfChanged(menuFile, GuestConfigLogic.DEFAULT_APPLICATIONS_MENU_XML);
             try { Os.chmod(menuFile.getPath(), 0644); } catch (Throwable ignored) {}
             /* KSycocaPrivate::needsRebuild() does not notice newly added menus, so drop stale caches. */
             invalidateKsycocaCaches(rootfs);
@@ -549,27 +548,27 @@ final class GuestFsSync {
 
     private static void invalidateKsycocaCaches(File rootfs) {
         File rootDir = new File(rootfs, "root");
-        if (!Distro.isSymlink(rootDir) && rootDir.isDirectory()) {
+        if (!PosixFs.isSymlink(rootDir) && rootDir.isDirectory()) {
             deleteKsycocaInCacheDir(new File(rootDir, ".cache"));
         }
         File homeDir = new File(rootfs, "home");
-        if (Distro.isSymlink(homeDir) || !homeDir.isDirectory()) return;
+        if (PosixFs.isSymlink(homeDir) || !homeDir.isDirectory()) return;
         File[] users = homeDir.listFiles();
         if (users == null) return;
         for (File userDir : users) {
-            if (userDir == null || Distro.isSymlink(userDir) || !userDir.isDirectory()) continue;
+            if (userDir == null || PosixFs.isSymlink(userDir) || !userDir.isDirectory()) continue;
             deleteKsycocaInCacheDir(new File(userDir, ".cache"));
         }
     }
 
     private static void deleteKsycocaInCacheDir(File cacheDir) {
         try {
-            if (cacheDir == null || Distro.isSymlink(cacheDir) || !cacheDir.isDirectory()) return;
+            if (cacheDir == null || PosixFs.isSymlink(cacheDir) || !cacheDir.isDirectory()) return;
             File[] entries = cacheDir.listFiles();
             if (entries == null) return;
             for (File f : entries) {
                 try {
-                    if (f != null && f.getName().startsWith("ksycoca6_") && !Distro.isSymlink(f) && f.isFile()) {
+                    if (f != null && f.getName().startsWith("ksycoca6_") && !PosixFs.isSymlink(f) && f.isFile()) {
                         f.delete();
                     }
                 } catch (Throwable ignored) {}
@@ -582,11 +581,11 @@ final class GuestFsSync {
         String ctlLib = null;
         for (String dir : ALSA_PLUGIN_DIR_CANDIDATES) {
             String pcmCand = dir + "/libasound_module_pcm_pulse.so";
-            File f = AppCatalog.resolveGuestPath(rootfs, pcmCand);
+            File f = GuestPathResolver.resolveGuestPath(rootfs, pcmCand);
             if (f != null && f.isFile()) {
                 pcmLib = pcmCand;
                 String ctlCand = dir + "/libasound_module_ctl_pulse.so";
-                File cf = AppCatalog.resolveGuestPath(rootfs, ctlCand);
+                File cf = GuestPathResolver.resolveGuestPath(rootfs, ctlCand);
                 if (cf != null && cf.isFile()) ctlLib = ctlCand;
                 break;
             }
@@ -595,17 +594,17 @@ final class GuestFsSync {
         String conf = MirrorLogic.buildAlsaConf(pcmLib, ctlLib);
         if (conf.isEmpty()) return;
         File dst = new File(etc, "asound.conf");
-        if (Distro.isSymlink(dst)) {
+        if (PosixFs.isSymlink(dst)) {
             try { Os.remove(dst.getPath()); } catch (Throwable ignored) {}
         }
-        Distro.writeTextIfChanged(dst, conf);
+        PosixFs.writeTextIfChanged(dst, conf);
         try { Os.chmod(dst.getPath(), 0644); } catch (Throwable ignored) {}
     }
 
     private static void syncDbusSessionConf(File rootfs, File etc) throws IOException {
         File src = null;
         for (String cand : DBUS_CONF_CANDIDATES) {
-            File f = AppCatalog.resolveGuestPath(rootfs, cand);
+            File f = GuestPathResolver.resolveGuestPath(rootfs, cand);
             if (f != null && f.isFile()) { src = f; break; }
         }
         if (src == null) return;
@@ -613,15 +612,15 @@ final class GuestFsSync {
         String stripped = MirrorLogic.stripDbusSelfInclude(raw);
         if (stripped.isEmpty()) return;
         File dbusDir = new File(etc, "dbus-1");
-        if (Distro.isSymlink(dbusDir)) {
+        if (PosixFs.isSymlink(dbusDir)) {
             try { Os.remove(dbusDir.getPath()); } catch (Throwable ignored) {}
         }
         dbusDir.mkdirs();
         File dst = new File(dbusDir, "session.conf");
-        if (Distro.isSymlink(dst)) {
+        if (PosixFs.isSymlink(dst)) {
             try { Os.remove(dst.getPath()); } catch (Throwable ignored) {}
         }
-        Distro.writeTextIfChanged(dst, stripped);
+        PosixFs.writeTextIfChanged(dst, stripped);
         try { Os.chmod(dst.getPath(), 0644); } catch (Throwable ignored) {}
     }
 
@@ -630,11 +629,11 @@ final class GuestFsSync {
             File profDir = new File(rootfs, "etc/profile.d");
             profDir.mkdirs();
             File pf = new File(profDir, "oronix-compat.sh");
-            String body = DesktopLogic.buildCompatProfile(disableGlycinSandbox, disableAppSandbox);
-            if (!body.isEmpty()) Distro.writeTextIfChanged(pf, body);
+            String body = GuestConfigLogic.buildCompatProfile(disableGlycinSandbox, disableAppSandbox);
+            if (!body.isEmpty()) PosixFs.writeTextIfChanged(pf, body);
             else pf.delete();
             /* Only activates when PortalBridge placed /run/user/0/bin/xdg-open for an instance with dbus-daemon. */
-            Distro.writeTextIfChanged(new File(profDir, "oronix-portal.sh"),
+            PosixFs.writeTextIfChanged(new File(profDir, "oronix-portal.sh"),
                 "if [ -x /run/user/0/bin/xdg-open ]; then\n"
                 + "  case \":${PATH:-}:\" in\n"
                 + "    *:/run/user/0/bin:*) ;;\n"
@@ -651,20 +650,20 @@ final class GuestFsSync {
     static void syncPackageMirrors(Context ctx, Instance inst) {
         if (inst == null) return;
         File rootfs = inst.rootfsDir();
-        boolean manual = Distro.isManualMirror(ctx, inst);
-        MirrorLogic.MirrorSpec m = Distro.effectiveMirror(ctx, inst);
+        boolean manual = PrefsStore.isManualMirror(ctx, inst);
+        MirrorLogic.MirrorSpec m = PrefsStore.effectiveMirror(ctx, inst);
         try {
             if (!manual) {
                 File nixDir = new File(rootfs, "etc/nix");
                 nixDir.mkdirs();
-                Distro.writeTextIfChanged(new File(nixDir, "nix.conf"), MirrorLogic.buildNixConf(m, Distro.getExtraCaches(ctx)));
+                PosixFs.writeTextIfChanged(new File(nixDir, "nix.conf"), MirrorLogic.buildNixConf(m, PrefsStore.getExtraCaches(ctx)));
             }
             File profDir = new File(rootfs, "etc/profile.d");
             profDir.mkdirs();
-            Distro.writeTextIfChanged(new File(profDir, "zz-oronix-nix.sh"), NIX_PROFILE_SH);
+            PosixFs.writeTextIfChanged(new File(profDir, "zz-oronix-nix.sh"), NIX_PROFILE_SH);
             File bashrc = new File(rootfs, "root/.bashrc");
             if (!bashrc.exists()) {
-                Distro.writeTextIfChanged(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[nix:\\w]# '\n");
+                PosixFs.writeTextIfChanged(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[nix:\\w]# '\n");
             }
         } catch (Throwable ignored) {}
     }
@@ -677,8 +676,8 @@ final class GuestFsSync {
             if (p == null || p.isEmpty()) {
                 pf.delete();
             } else {
-                String url = DesktopLogic.shQuote(p.contains("://") ? p : ("http://" + p));
-                Distro.writeTextIfChanged(pf,
+                String url = GuestConfigLogic.shQuote(p.contains("://") ? p : ("http://" + p));
+                PosixFs.writeTextIfChanged(pf,
                     "export http_proxy=" + url + "\n"
                     + "export https_proxy=" + url + "\n"
                     + "export HTTP_PROXY=" + url + "\n"
@@ -694,11 +693,11 @@ final class GuestFsSync {
             profDir.mkdirs();
             /* Sorts after Alpine's 20locale.sh so LANG overrides the default C.UTF-8. */
             File pf = new File(profDir, "oronix-locale.sh");
-            String body = DesktopLogic.buildLocaleProfile(lang);
+            String body = GuestConfigLogic.buildLocaleProfile(lang);
             if (body.isEmpty()) {
-                body = DesktopLogic.buildDefaultLocaleProfile(Distro.RUNTIME_STATE);
+                body = GuestConfigLogic.buildDefaultLocaleProfile(InstanceProvisioner.RUNTIME_STATE);
             }
-            Distro.writeTextIfChanged(pf, body);
+            PosixFs.writeTextIfChanged(pf, body);
             try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
     }
@@ -707,12 +706,12 @@ final class GuestFsSync {
     static void syncGuestTimezone(Context ctx, File rootfs) {
         if (rootfs == null || !rootfs.isDirectory()) return;
         try {
-            if (ctx != null) Distro.sharedNixDir(ctx);
+            if (ctx != null) SharedNixStore.sharedNixDir(ctx);
             TimeZone tz = TimeZone.getDefault();
-            String tzId = DesktopLogic.sanitizeTimezone(tz.getID());
+            String tzId = GuestConfigLogic.sanitizeTimezone(tz.getID());
             String zoneinfoGuest = null;
             for (String cand : ZONEINFO_DIR_CANDIDATES) {
-                File d = AppCatalog.resolveGuestPath(rootfs, cand);
+                File d = GuestPathResolver.resolveGuestPath(rootfs, cand);
                 if (d != null && d.isDirectory()) {
                     zoneinfoGuest = cand;
                     break;
@@ -730,43 +729,43 @@ final class GuestFsSync {
             if (zoneinfoGuest != null) {
                 if (!"/usr/share/zoneinfo".equals(zoneinfoGuest)) {
                     File usrZone = new File(rootfs, "usr/share/zoneinfo");
-                    if (!Distro.existsLstat(usrZone) || Distro.isSymlink(usrZone)) {
-                        if (!zoneinfoGuest.equals(Distro.readlinkOrNull(usrZone))) {
-                            Distro.replaceSymlink(usrZone, zoneinfoGuest);
+                    if (!PosixFs.existsLstat(usrZone) || PosixFs.isSymlink(usrZone)) {
+                        if (!zoneinfoGuest.equals(PosixFs.readlinkOrNull(usrZone))) {
+                            PosixFs.replaceSymlink(usrZone, zoneinfoGuest);
                         }
                         effectiveZoneDir = "/usr/share/zoneinfo";
                     }
                 }
                 if (!tzId.isEmpty()) {
-                    File zf = AppCatalog.resolveGuestPath(rootfs, zoneinfoGuest + "/" + tzId);
+                    File zf = GuestPathResolver.resolveGuestPath(rootfs, zoneinfoGuest + "/" + tzId);
                     hasZoneFile = zf != null && zf.isFile();
                 }
             }
 
             if (hasZoneFile) {
                 String ltTarget = effectiveZoneDir + "/" + tzId;
-                if (!ltTarget.equals(Distro.readlinkOrNull(localtime))) {
-                    Distro.replaceSymlink(localtime, ltTarget);
+                if (!ltTarget.equals(PosixFs.readlinkOrNull(localtime))) {
+                    PosixFs.replaceSymlink(localtime, ltTarget);
                 }
-                Distro.writeTextIfChanged(timezoneFile, tzId + "\n");
+                PosixFs.writeTextIfChanged(timezoneFile, tzId + "\n");
                 try { Os.chmod(timezoneFile.getPath(), 0644); } catch (Throwable ignored) {}
-                String body = DesktopLogic.buildTimezoneProfile(tzId, effectiveZoneDir);
+                String body = GuestConfigLogic.buildTimezoneProfile(tzId, effectiveZoneDir);
                 if (!body.isEmpty()) {
-                    Distro.writeTextIfChanged(profFile, body);
+                    PosixFs.writeTextIfChanged(profFile, body);
                     try { Os.chmod(profFile.getPath(), 0644); } catch (Throwable ignored) {}
                 }
             } else {
-                if (Distro.isSymlink(localtime)) {
+                if (PosixFs.isSymlink(localtime)) {
                     try { Os.remove(localtime.getPath()); } catch (Throwable ignored) {}
                 }
                 if (!tzId.isEmpty()) {
-                    Distro.writeTextIfChanged(timezoneFile, tzId + "\n");
+                    PosixFs.writeTextIfChanged(timezoneFile, tzId + "\n");
                     try { Os.chmod(timezoneFile.getPath(), 0644); } catch (Throwable ignored) {}
                 }
-                String posix = DesktopLogic.posixTzForOffsetMs(tz.getOffset(System.currentTimeMillis()));
-                String body = DesktopLogic.buildTimezoneProfile(posix, "");
+                String posix = GuestConfigLogic.posixTzForOffsetMs(tz.getOffset(System.currentTimeMillis()));
+                String body = GuestConfigLogic.buildTimezoneProfile(posix, "");
                 if (!body.isEmpty()) {
-                    Distro.writeTextIfChanged(profFile, body);
+                    PosixFs.writeTextIfChanged(profFile, body);
                     try { Os.chmod(profFile.getPath(), 0644); } catch (Throwable ignored) {}
                 }
             }
@@ -774,7 +773,7 @@ final class GuestFsSync {
     }
 
     private static void syncGuestGpu(String rawIcd, boolean zink, Instance inst, File rootfs) {
-        String normIcd = DesktopLogic.normalizeVkIcdSpec(rawIcd);
+        String normIcd = GuestConfigLogic.normalizeVkIcdSpec(rawIcd);
         String icd = normIcd != null ? normIcd : "";
 
         /* 1. Login profile (/etc/profile.d/oronix-gpu.sh) — only layer exporting LD_PRELOAD / Zink. */
@@ -783,22 +782,22 @@ final class GuestFsSync {
             profDir.mkdirs();
             File pf = new File(profDir, "oronix-gpu.sh");
             if (icd.isEmpty()) {
-                Distro.removeIfFileOrSymlink(pf);
+                PosixFs.removeIfFileOrSymlink(pf);
             } else {
                 boolean hasEglVendor = false;
                 boolean hasDriDir = false;
                 if (zink) {
-                    File eglVendor = AppCatalog.resolveGuestPath(rootfs, Distro.EGL_MESA_VENDOR);
+                    File eglVendor = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.EGL_MESA_VENDOR);
                     hasEglVendor = eglVendor != null && eglVendor.isFile();
-                    File driDir = AppCatalog.resolveGuestPath(rootfs, Distro.DRI_DRIVERS_DIR);
+                    File driDir = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DRI_DRIVERS_DIR);
                     hasDriDir = driDir != null && driDir.isDirectory();
                 }
-                String body = DesktopLogic.buildGpuProfile(icd, zink, hasEglVendor, hasDriDir);
+                String body = GuestConfigLogic.buildGpuProfile(icd, zink, hasEglVendor, hasDriDir);
                 if (!body.isEmpty()) {
-                    Distro.writeTextIfChanged(pf, body);
+                    PosixFs.writeTextIfChanged(pf, body);
                     try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
                 } else {
-                    Distro.removeIfFileOrSymlink(pf);
+                    PosixFs.removeIfFileOrSymlink(pf);
                 }
             }
         } catch (Throwable ignored) {}
@@ -808,14 +807,14 @@ final class GuestFsSync {
             File oronixDir = new File(rootfs, "etc/oronix");
             File vkIcdFile = new File(oronixDir, "vk-icd");
             if (icd.isEmpty()) {
-                Distro.removeIfFileOrSymlink(vkIcdFile);
-            } else if (!Distro.isSymlink(oronixDir) && (!oronixDir.exists() || oronixDir.isDirectory())) {
+                PosixFs.removeIfFileOrSymlink(vkIcdFile);
+            } else if (!PosixFs.isSymlink(oronixDir) && (!oronixDir.exists() || oronixDir.isDirectory())) {
                 if (!oronixDir.exists()) {
                     oronixDir.mkdirs();
                     try { Os.chmod(oronixDir.getPath(), 0755); } catch (Throwable ignored) {}
                 }
-                if (Distro.isSymlink(vkIcdFile)) Distro.removeIfFileOrSymlink(vkIcdFile);
-                Distro.writeTextIfChanged(vkIcdFile, icd + "\n");
+                if (PosixFs.isSymlink(vkIcdFile)) PosixFs.removeIfFileOrSymlink(vkIcdFile);
+                PosixFs.writeTextIfChanged(vkIcdFile, icd + "\n");
                 try { Os.chmod(vkIcdFile.getPath(), 0644); } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
@@ -824,8 +823,8 @@ final class GuestFsSync {
         try {
             File vkDir = new File(rootfs, "etc/vulkan");
             File icdDir = new File(vkDir, "icd.d");
-            if (!Distro.isSymlink(vkDir) && (!vkDir.exists() || vkDir.isDirectory())
-                    && !Distro.isSymlink(icdDir) && (!icdDir.exists() || icdDir.isDirectory())) {
+            if (!PosixFs.isSymlink(vkDir) && (!vkDir.exists() || vkDir.isDirectory())
+                    && !PosixFs.isSymlink(icdDir) && (!icdDir.exists() || icdDir.isDirectory())) {
                 Set<String> keep = new HashSet<>();
                 if (!icd.isEmpty()) {
                     if (!vkDir.exists()) {
@@ -844,20 +843,20 @@ final class GuestFsSync {
                         idx++;
                         keep.add(name);
                         File link = new File(icdDir, name);
-                        if (!Distro.existsLstat(link)) {
-                            Distro.replaceSymlink(link, part);
-                        } else if (Distro.isSymlink(link) && !part.equals(Distro.readlinkOrNull(link))) {
-                            Distro.replaceSymlink(link, part);
+                        if (!PosixFs.existsLstat(link)) {
+                            PosixFs.replaceSymlink(link, part);
+                        } else if (PosixFs.isSymlink(link) && !part.equals(PosixFs.readlinkOrNull(link))) {
+                            PosixFs.replaceSymlink(link, part);
                         }
                     }
                 }
-                if (icdDir.isDirectory() && !Distro.isSymlink(icdDir)) {
+                if (icdDir.isDirectory() && !PosixFs.isSymlink(icdDir)) {
                     File[] entries = icdDir.listFiles();
                     if (entries != null) {
                         for (File e : entries) {
                             String n = e.getName();
                             if (n.startsWith("00-oronix-") && n.endsWith(".json")
-                                    && !keep.contains(n) && Distro.isSymlink(e)) {
+                                    && !keep.contains(n) && PosixFs.isSymlink(e)) {
                                 try { Os.remove(e.getPath()); } catch (Throwable ignored) {}
                             }
                         }
@@ -870,13 +869,13 @@ final class GuestFsSync {
         try {
             File sshDir = new File(rootfs, "etc/ssh");
             File sshdDropIn = new File(sshDir, "sshd_config.d");
-            if (!Distro.isSymlink(sshDir) && (!sshDir.exists() || sshDir.isDirectory())
-                    && !Distro.isSymlink(sshdDropIn) && (!sshdDropIn.exists() || sshdDropIn.isDirectory())) {
+            if (!PosixFs.isSymlink(sshDir) && (!sshDir.exists() || sshDir.isDirectory())
+                    && !PosixFs.isSymlink(sshdDropIn) && (!sshdDropIn.exists() || sshdDropIn.isDirectory())) {
                 File confFile = new File(sshdDropIn, "90-oronix.conf");
                 String existing = null;
                 boolean canCheck = true;
-                if (Distro.existsLstat(confFile)) {
-                    if (Distro.isSymlink(confFile) || !confFile.isFile() || confFile.length() > 65536) {
+                if (PosixFs.existsLstat(confFile)) {
+                    if (PosixFs.isSymlink(confFile) || !confFile.isFile() || confFile.length() > 65536) {
                         canCheck = false;
                     } else {
                         existing = new String(Files.readAllBytes(confFile.toPath()), StandardCharsets.UTF_8);
@@ -884,8 +883,8 @@ final class GuestFsSync {
                 }
                 if (canCheck) {
                     String home = inst != null ? inst.effectiveHome() : "/root";
-                    String desired = DesktopLogic.buildSshdGpuConf(icd, home);
-                    if (DesktopLogic.shouldWriteManagedFile(existing, desired, DesktopLogic.MANAGED_SH_MARKER)) {
+                    String desired = GuestConfigLogic.buildSshdGpuConf(icd, home);
+                    if (GuestConfigLogic.shouldWriteManagedFile(existing, desired, GuestConfigLogic.MANAGED_SH_MARKER)) {
                         if (!sshDir.exists()) {
                             sshDir.mkdirs();
                             try { Os.chmod(sshDir.getPath(), 0755); } catch (Throwable ignored) {}
@@ -894,7 +893,7 @@ final class GuestFsSync {
                             sshdDropIn.mkdirs();
                             try { Os.chmod(sshdDropIn.getPath(), 0755); } catch (Throwable ignored) {}
                         }
-                        Distro.writeTextIfChanged(confFile, desired);
+                        PosixFs.writeTextIfChanged(confFile, desired);
                         try { Os.chmod(confFile.getPath(), 0644); } catch (Throwable ignored) {}
                     }
                 }
@@ -905,15 +904,15 @@ final class GuestFsSync {
         try {
             File etc = new File(rootfs, "etc");
             File envFile = new File(etc, "environment");
-            if (!Distro.isSymlink(envFile)) {
-                boolean exists = Distro.existsLstat(envFile);
+            if (!PosixFs.isSymlink(envFile)) {
+                boolean exists = PosixFs.existsLstat(envFile);
                 if (!exists || (envFile.isFile() && envFile.length() <= 65536)) {
                     String existing = exists
                         ? new String(Files.readAllBytes(envFile.toPath()), StandardCharsets.UTF_8) : "";
-                    String updated = DesktopLogic.updateManagedEnvBlock(existing, icd);
+                    String updated = GuestConfigLogic.updateManagedEnvBlock(existing, icd);
                     if ((exists && !updated.equals(existing)) || (!exists && !updated.isEmpty())) {
                         etc.mkdirs();
-                        Distro.writeTextIfChanged(envFile, updated);
+                        PosixFs.writeTextIfChanged(envFile, updated);
                         try { Os.chmod(envFile.getPath(), 0644); } catch (Throwable ignored) {}
                     }
                 }
@@ -942,10 +941,10 @@ final class GuestFsSync {
             File etc = new File(rootfs, "etc");
             etc.mkdirs();
             File rc = new File(etc, "resolv.conf");
-            if (Distro.isSymlink(rc)) {
+            if (PosixFs.isSymlink(rc)) {
                 try { Os.remove(rc.getPath()); } catch (Throwable ignored) {}
             }
-            Distro.writeTextIfChanged(rc, sb.toString());
+            PosixFs.writeTextIfChanged(rc, sb.toString());
         } catch (Throwable ignored) {}
     }
 }

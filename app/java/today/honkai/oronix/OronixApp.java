@@ -9,7 +9,7 @@ public final class OronixApp extends Application {
         super.onCreate();
         I18nAndroid.init(this);
         ReliabilityMonitor.init(this);
-        Distro.sharedNixDir(this);
+        SharedNixStore.sharedNixDir(this);
     }
 
     @Override

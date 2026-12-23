@@ -212,13 +212,13 @@ final class ExternalStylusController {
         Activity act = host.getActivity();
         hwStylusDetected = scanHardwareStylus();
         if (act != null) {
-            stylusEverSeen = Distro.hasExtStylusBeenSeen(act);
-            configuredMode = Distro.getExtTabletMode(act);
-            forceProportions = Distro.isExtTabletForceProportions(act);
-            areaScale = Distro.getExtTabletAreaScale(act);
-            cursorStyle = Distro.getExtTabletCursorStyle(act);
-            leftHanded = Distro.isExtTabletLeftHanded(act);
-            hideDockInPenOnly = Distro.isExtTabletHideDockInPenOnly(act);
+            stylusEverSeen = PrefsStore.hasExtStylusBeenSeen(act);
+            configuredMode = PrefsStore.getExtTabletMode(act);
+            forceProportions = PrefsStore.isExtTabletForceProportions(act);
+            areaScale = PrefsStore.getExtTabletAreaScale(act);
+            cursorStyle = PrefsStore.getExtTabletCursorStyle(act);
+            leftHanded = PrefsStore.isExtTabletLeftHanded(act);
+            hideDockInPenOnly = PrefsStore.isExtTabletHideDockInPenOnly(act);
         }
         penOnlyLocked = GraphicsTabletLogic.MODE_PEN_ONLY.equals(configuredMode);
         sessionUnlockedFromPenOnly = false;
@@ -263,18 +263,18 @@ final class ExternalStylusController {
         String prevEffective = effectiveMode;
 
         hwStylusDetected = scanHardwareStylus();
-        if (!stylusEverSeen && Distro.hasExtStylusBeenSeen(act)) stylusEverSeen = true;
-        String newCfgMode = Distro.getExtTabletMode(act);
+        if (!stylusEverSeen && PrefsStore.hasExtStylusBeenSeen(act)) stylusEverSeen = true;
+        String newCfgMode = PrefsStore.getExtTabletMode(act);
         if (!newCfgMode.equals(configuredMode)) {
             configuredMode = newCfgMode;
             penOnlyLocked = GraphicsTabletLogic.MODE_PEN_ONLY.equals(configuredMode);
             sessionUnlockedFromPenOnly = false;
         }
-        forceProportions = Distro.isExtTabletForceProportions(act);
-        areaScale = Distro.getExtTabletAreaScale(act);
-        cursorStyle = Distro.getExtTabletCursorStyle(act);
-        leftHanded = Distro.isExtTabletLeftHanded(act);
-        hideDockInPenOnly = Distro.isExtTabletHideDockInPenOnly(act);
+        forceProportions = PrefsStore.isExtTabletForceProportions(act);
+        areaScale = PrefsStore.getExtTabletAreaScale(act);
+        cursorStyle = PrefsStore.getExtTabletCursorStyle(act);
+        leftHanded = PrefsStore.isExtTabletLeftHanded(act);
+        hideDockInPenOnly = PrefsStore.isExtTabletHideDockInPenOnly(act);
         effectiveMode = computeEffectiveMode();
         syncNativeCursorMode();
 
@@ -320,7 +320,7 @@ final class ExternalStylusController {
         if (!StylusSessionController.isStylusEvent(ev) || stylusEverSeen) return;
         stylusEverSeen = true;
         Activity act = host.getActivity();
-        if (act != null) Distro.markExtStylusSeen(act);
+        if (act != null) PrefsStore.markExtStylusSeen(act);
         boolean wasActive = isTabletActive();
         effectiveMode = computeEffectiveMode();
         syncNativeCursorMode();

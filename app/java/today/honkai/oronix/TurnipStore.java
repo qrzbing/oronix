@@ -23,13 +23,52 @@ import org.json.JSONObject;
 
 /**
  * Host Turnip (Android Bionic) atomic storage, ELF/ZIP validation, crash circuit breaker,
- * and ground-truth Guest Turnip Nix GC-root probing extracted from {@link Distro}.
+ * and ground-truth Guest Turnip Nix GC-root probing.
  */
 final class TurnipStore {
     private static final String HOST_TURNIP_ACTIVE_FILE = "active-host-turnip.txt";
-    private static final String HOST_META_KEY = Distro.KEY_TURNIP_META_PREFIX + "host";
-    /* Lock invariant: HOST_TURNIP_LOCK lives on TurnipStore and is NEVER nested inside Distro.NIX_LOCK. */
+    private static final String HOST_META_KEY = PrefsStore.KEY_TURNIP_META_PREFIX + "host";
+    /* Lock invariant: HOST_TURNIP_LOCK lives on TurnipStore and is NEVER nested inside SharedNixStore.NIX_LOCK. */
     private static final Object HOST_TURNIP_LOCK = new Object();
+
+    static final class TurnipMeta {
+        final String repo;
+        final String tag;
+        final String asset;
+        final String variant;
+        final String label;
+        final String sha;
+
+        TurnipMeta(String repo, String tag, String asset, String variant, String label, String sha) {
+            this.repo = repo != null ? repo : "";
+            this.tag = tag != null ? tag : "";
+            this.asset = asset != null ? asset : "";
+            this.variant = variant != null ? variant : "";
+            this.label = label != null ? label : "";
+            this.sha = sha != null ? sha : "";
+        }
+
+        String displayName() {
+            if (!tag.isEmpty()) return variant.isEmpty() ? tag : (tag + " \u00b7 " + variant);
+            return label;
+        }
+
+        TurnipMeta withSha(String newSha) {
+            return new TurnipMeta(repo, tag, asset, variant, label, newSha);
+        }
+    }
+
+    static final class HostTurnipAttempt {
+        final String path;
+        final String sha;
+        final boolean justTripped;
+
+        HostTurnipAttempt(String path, String sha, boolean justTripped) {
+            this.path = path;
+            this.sha = sha;
+            this.justTripped = justTripped;
+        }
+    }
 
     private TurnipStore() {}
 
@@ -42,19 +81,19 @@ final class TurnipStore {
     static File hostTurnipFile(Context ctx) {
         File dir = hostTurnipDir(ctx);
         synchronized (HOST_TURNIP_LOCK) {
-            String activeName = Distro.readTrimmed(new File(dir, HOST_TURNIP_ACTIVE_FILE));
+            String activeName = PosixFs.readTrimmed(new File(dir, HOST_TURNIP_ACTIVE_FILE));
             if (TurnipLogic.isSafeHostTurnipFileName(activeName)) {
                 File active = new File(dir, activeName);
-                if (active.isFile() && !Distro.isSymlink(active)) return active;
+                if (active.isFile() && !PosixFs.isSymlink(active)) return active;
             }
             File legacy = new File(dir, "libvulkan_freedreno.so");
-            if (legacy.isFile() && !Distro.isSymlink(legacy)) {
-                String sha = Distro.fileSha256(legacy);
+            if (legacy.isFile() && !PosixFs.isSymlink(legacy)) {
+                String sha = PosixFs.fileSha256(legacy);
                 String hashedName = TurnipLogic.hostTurnipFileName(sha);
                 if (!hashedName.equals("libvulkan_freedreno.so")) {
                     File hashed = new File(dir, hashedName);
                     try {
-                        if (hashed.isFile() && !Distro.isSymlink(hashed) && sha.equals(Distro.fileSha256(hashed))) {
+                        if (hashed.isFile() && !PosixFs.isSymlink(hashed) && sha.equals(PosixFs.fileSha256(hashed))) {
                             legacy.delete();
                         } else {
                             Os.rename(legacy.getPath(), hashed.getPath());
@@ -70,7 +109,7 @@ final class TurnipStore {
 
     private static void writeActiveHostTurnipName(File dir, String fileName) throws IOException {
         File target = new File(dir, HOST_TURNIP_ACTIVE_FILE);
-        File tmp = new File(dir, "." + HOST_TURNIP_ACTIVE_FILE + "." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
+        File tmp = new File(dir, "." + HOST_TURNIP_ACTIVE_FILE + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
         boolean committed = false;
         try {
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
@@ -87,7 +126,7 @@ final class TurnipStore {
 
     private static File commitHostTurnipStaged(Context app, File stage) throws IOException {
         File dir = hostTurnipDir(app);
-        String sha = Distro.fileSha256(stage);
+        String sha = PosixFs.fileSha256(stage);
         if (sha.isEmpty()) throw new IOException(I18n.t(S.distro_err_write_driver, "sha256 failed"));
         String hashedName = TurnipLogic.hostTurnipFileName(sha);
         File dst = new File(dir, hashedName);
@@ -108,23 +147,23 @@ final class TurnipStore {
         }
     }
 
-    static Distro.TurnipMeta getHostTurnipMeta(Context ctx) {
+    static TurnipMeta getHostTurnipMeta(Context ctx) {
         return getHostTurnipMeta(ctx, hostTurnipFile(ctx));
     }
 
-    static Distro.TurnipMeta getHostTurnipMeta(Context ctx, File f) {
-        if (f == null || !f.isFile() || Distro.isSymlink(f)) return null;
-        return getHostTurnipMetaForSha(ctx, Distro.fileSha256(f));
+    static TurnipMeta getHostTurnipMeta(Context ctx, File f) {
+        if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return null;
+        return getHostTurnipMetaForSha(ctx, PosixFs.fileSha256(f));
     }
 
-    private static Distro.TurnipMeta getHostTurnipMetaForSha(Context ctx, String fileSha) {
+    private static TurnipMeta getHostTurnipMetaForSha(Context ctx, String fileSha) {
         if (fileSha == null || fileSha.isEmpty()) return null;
-        String raw = Distro.prefs(ctx).getString(HOST_META_KEY, "");
+        String raw = PrefsStore.prefs(ctx).getString(HOST_META_KEY, "");
         if (raw.isEmpty()) return null;
         try {
             JSONObject o = new JSONObject(raw);
             if (!fileSha.equals(o.optString("sha", ""))) return null;
-            return new Distro.TurnipMeta(o.optString("repo", ""), o.optString("tag", ""),
+            return new TurnipMeta(o.optString("repo", ""), o.optString("tag", ""),
                 o.optString("asset", ""), o.optString("variant", ""), o.optString("label", ""), fileSha);
         } catch (Throwable ignored) {
             return null;
@@ -132,17 +171,17 @@ final class TurnipStore {
     }
 
     static String hostTurnipSummary(File f) {
-        if (f == null || !f.isFile() || Distro.isSymlink(f)) return "";
-        String sha = Distro.fileSha256(f);
+        if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return "";
+        String sha = PosixFs.fileSha256(f);
         return InstanceStore.formatBytes(f.length()) + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
     }
 
     static String hostTurnipSummaryWithMeta(Context ctx) {
         File f = hostTurnipFile(ctx);
-        if (f == null || !f.isFile() || Distro.isSymlink(f)) return "";
-        String sha = Distro.fileSha256(f);
+        if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return "";
+        String sha = PosixFs.fileSha256(f);
         String base = InstanceStore.formatBytes(f.length()) + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
-        Distro.TurnipMeta meta = getHostTurnipMetaForSha(ctx, sha);
+        TurnipMeta meta = getHostTurnipMetaForSha(ctx, sha);
         String name = meta != null ? meta.displayName() : "";
         return name.isEmpty() ? base : (name + " · " + base);
     }
@@ -153,7 +192,7 @@ final class TurnipStore {
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException(I18n.t(S.distro_err_create_dir, parent.getPath()));
         }
-        File tmp = new File(parent, dst.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
+        File tmp = new File(parent, dst.getName() + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
         byte[] head = new byte[TurnipLogic.TURNIP_PROBE_BYTES];
         int headLen = 0;
         long total = 0;
@@ -223,20 +262,20 @@ final class TurnipStore {
     }
 
     private static File prepareHostStage(Context app) throws IOException {
-        if (!"arm64-v8a".equals(Distro.deviceAbi())) {
-            throw new IOException(I18n.t(S.distro_err_host_turnip_abi, Distro.deviceAbi()));
+        if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) {
+            throw new IOException(I18n.t(S.distro_err_host_turnip_abi, InstanceProvisioner.deviceAbi()));
         }
         File dir = hostTurnipDir(app);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException(I18n.t(S.distro_err_create_dir, dir.getPath()));
-        return new File(dir, "libvulkan_freedreno.stage." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
+        return new File(dir, "libvulkan_freedreno.stage." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
     }
 
-    private static void finalizeHostInstall(Context app, File dst, Distro.TurnipMeta meta) {
-        String sha = Distro.fileSha256(dst);
-        SharedPreferences.Editor ed = Distro.prefs(app).edit();
+    private static void finalizeHostInstall(Context app, File dst, TurnipMeta meta) {
+        String sha = PosixFs.fileSha256(dst);
+        SharedPreferences.Editor ed = PrefsStore.prefs(app).edit();
         if (meta != null && !sha.isEmpty()) {
             try {
-                Distro.TurnipMeta m = meta.withSha(sha);
+                TurnipMeta m = meta.withSha(sha);
                 ed.putString(HOST_META_KEY, new JSONObject()
                     .put("repo", m.repo).put("tag", m.tag).put("asset", m.asset)
                     .put("variant", m.variant).put("label", m.label).put("sha", m.sha).toString());
@@ -244,9 +283,9 @@ final class TurnipStore {
         } else {
             ed.remove(HOST_META_KEY);
         }
-        ed.remove(Distro.KEY_HOST_TURNIP_PENDING)
-            .remove(Distro.KEY_HOST_TURNIP_BLOCKED)
-            .remove(Distro.KEY_HOST_TURNIP_ERR)
+        ed.remove(PrefsStore.KEY_HOST_TURNIP_PENDING)
+            .remove(PrefsStore.KEY_HOST_TURNIP_BLOCKED)
+            .remove(PrefsStore.KEY_HOST_TURNIP_ERR)
             .commit();
     }
 
@@ -265,7 +304,7 @@ final class TurnipStore {
             pb.unread(magic, 0, got);
             String label = fallbackLabel != null ? fallbackLabel.trim() : "";
             if (MirrorLogic.isZipHeader(magic, got)) {
-                File tmpZip = new File(stage.getParentFile(), stage.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".zip.tmp");
+                File tmpZip = new File(stage.getParentFile(), stage.getName() + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".zip.tmp");
                 try {
                     try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmpZip), 65536)) {
                         byte[] buf = new byte[65536];
@@ -287,13 +326,13 @@ final class TurnipStore {
             }
             File finalDst = commitHostTurnipStaged(app, stage);
             committed = true;
-            finalizeHostInstall(app, finalDst, label.isEmpty() ? null : new Distro.TurnipMeta("", "", "", "", label, ""));
+            finalizeHostInstall(app, finalDst, label.isEmpty() ? null : new TurnipMeta("", "", "", "", label, ""));
         } finally {
             if (!committed) stage.delete();
         }
     }
 
-    static void importHostTurnipZip(Context ctx, File zipFile, Distro.TurnipMeta meta) throws IOException {
+    static void importHostTurnipZip(Context ctx, File zipFile, TurnipMeta meta) throws IOException {
         Context app = ctx.getApplicationContext();
         File stage = prepareHostStage(app);
         boolean committed = false;
@@ -321,66 +360,66 @@ final class TurnipStore {
                 }
             }
         }
-        Distro.prefs(app).edit().remove(HOST_META_KEY).apply();
+        PrefsStore.prefs(app).edit().remove(HOST_META_KEY).apply();
         resetHostTurnipBreaker(app);
     }
 
     static void resetHostTurnipBreaker(Context ctx) {
-        Distro.prefs(ctx).edit()
-            .remove(Distro.KEY_HOST_TURNIP_PENDING)
-            .remove(Distro.KEY_HOST_TURNIP_BLOCKED)
-            .remove(Distro.KEY_HOST_TURNIP_ERR)
+        PrefsStore.prefs(ctx).edit()
+            .remove(PrefsStore.KEY_HOST_TURNIP_PENDING)
+            .remove(PrefsStore.KEY_HOST_TURNIP_BLOCKED)
+            .remove(PrefsStore.KEY_HOST_TURNIP_ERR)
             .commit();
     }
 
     static String hostTurnipBlockedError(Context ctx) {
         File f = hostTurnipFile(ctx);
-        if (!f.isFile() || Distro.isSymlink(f)) return "";
-        String sha = Distro.fileSha256(f);
+        if (!f.isFile() || PosixFs.isSymlink(f)) return "";
+        String sha = PosixFs.fileSha256(f);
         if (sha.isEmpty()) return "";
-        SharedPreferences sp = Distro.prefs(ctx);
-        if (sha.equals(sp.getString(Distro.KEY_HOST_TURNIP_BLOCKED, ""))) {
-            String raw = sp.getString(Distro.KEY_HOST_TURNIP_ERR, "");
+        SharedPreferences sp = PrefsStore.prefs(ctx);
+        if (sha.equals(sp.getString(PrefsStore.KEY_HOST_TURNIP_BLOCKED, ""))) {
+            String raw = sp.getString(PrefsStore.KEY_HOST_TURNIP_ERR, "");
             if ("__CRASH__".equals(raw)) return I18n.t(S.distro_turnip_blocked_crash);
             if ("__LOAD__".equals(raw)) return I18n.t(S.distro_turnip_load_failed);
             return raw.isEmpty() ? I18n.t(S.distro_turnip_blocked_default) : raw;
         }
-        return sha.equals(sp.getString(Distro.KEY_HOST_TURNIP_PENDING, "")) ? I18n.t(S.distro_turnip_blocked_crash) : "";
+        return sha.equals(sp.getString(PrefsStore.KEY_HOST_TURNIP_PENDING, "")) ? I18n.t(S.distro_turnip_blocked_crash) : "";
     }
 
     /** Persists a synchronous pending marker before dlopen so a native crash trips the circuit breaker next launch. */
-    static Distro.HostTurnipAttempt beginHostTurnipLoad(Context ctx) {
+    static HostTurnipAttempt beginHostTurnipLoad(Context ctx) {
         File f = hostTurnipFile(ctx);
-        if (!f.isFile() || Distro.isSymlink(f)) {
-            if (Distro.prefs(ctx).contains(Distro.KEY_HOST_TURNIP_PENDING)) {
-                Distro.prefs(ctx).edit().remove(Distro.KEY_HOST_TURNIP_PENDING).commit();
+        if (!f.isFile() || PosixFs.isSymlink(f)) {
+            if (PrefsStore.prefs(ctx).contains(PrefsStore.KEY_HOST_TURNIP_PENDING)) {
+                PrefsStore.prefs(ctx).edit().remove(PrefsStore.KEY_HOST_TURNIP_PENDING).commit();
             }
             return null;
         }
-        String sha = Distro.fileSha256(f);
+        String sha = PosixFs.fileSha256(f);
         if (sha.isEmpty()) return null;
-        SharedPreferences sp = Distro.prefs(ctx);
-        if (sha.equals(sp.getString(Distro.KEY_HOST_TURNIP_PENDING, ""))) {
-            sp.edit().remove(Distro.KEY_HOST_TURNIP_PENDING)
-                .putString(Distro.KEY_HOST_TURNIP_BLOCKED, sha)
-                .putString(Distro.KEY_HOST_TURNIP_ERR, "__CRASH__").commit();
-            return new Distro.HostTurnipAttempt(null, sha, true);
+        SharedPreferences sp = PrefsStore.prefs(ctx);
+        if (sha.equals(sp.getString(PrefsStore.KEY_HOST_TURNIP_PENDING, ""))) {
+            sp.edit().remove(PrefsStore.KEY_HOST_TURNIP_PENDING)
+                .putString(PrefsStore.KEY_HOST_TURNIP_BLOCKED, sha)
+                .putString(PrefsStore.KEY_HOST_TURNIP_ERR, "__CRASH__").commit();
+            return new HostTurnipAttempt(null, sha, true);
         }
-        if (sha.equals(sp.getString(Distro.KEY_HOST_TURNIP_BLOCKED, ""))) {
-            return new Distro.HostTurnipAttempt(null, sha, false);
+        if (sha.equals(sp.getString(PrefsStore.KEY_HOST_TURNIP_BLOCKED, ""))) {
+            return new HostTurnipAttempt(null, sha, false);
         }
-        sp.edit().putString(Distro.KEY_HOST_TURNIP_PENDING, sha).commit();
-        return new Distro.HostTurnipAttempt(f.getAbsolutePath(), sha, false);
+        sp.edit().putString(PrefsStore.KEY_HOST_TURNIP_PENDING, sha).commit();
+        return new HostTurnipAttempt(f.getAbsolutePath(), sha, false);
     }
 
     static void finishHostTurnipLoad(Context ctx, String sha, boolean loaded, String err) {
         if (sha == null || sha.isEmpty()) return;
-        SharedPreferences.Editor ed = Distro.prefs(ctx).edit().remove(Distro.KEY_HOST_TURNIP_PENDING);
+        SharedPreferences.Editor ed = PrefsStore.prefs(ctx).edit().remove(PrefsStore.KEY_HOST_TURNIP_PENDING);
         if (loaded) {
-            ed.remove(Distro.KEY_HOST_TURNIP_BLOCKED).remove(Distro.KEY_HOST_TURNIP_ERR);
+            ed.remove(PrefsStore.KEY_HOST_TURNIP_BLOCKED).remove(PrefsStore.KEY_HOST_TURNIP_ERR);
         } else {
             String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "__LOAD__";
-            ed.putString(Distro.KEY_HOST_TURNIP_BLOCKED, sha).putString(Distro.KEY_HOST_TURNIP_ERR, msg);
+            ed.putString(PrefsStore.KEY_HOST_TURNIP_BLOCKED, sha).putString(PrefsStore.KEY_HOST_TURNIP_ERR, msg);
         }
         ed.commit();
     }
@@ -389,26 +428,26 @@ final class TurnipStore {
 
     static boolean hasBuiltInGuestTurnip(Context ctx, File rootfs) {
         if (rootfs == null || !rootfs.isDirectory()) return false;
-        if (ctx != null) Distro.sharedNixDir(ctx);
-        File icd = AppCatalog.resolveGuestPath(rootfs, Distro.DEFAULT_VK_ICD);
+        if (ctx != null) SharedNixStore.sharedNixDir(ctx);
+        File icd = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DEFAULT_VK_ICD);
         if (icd == null || !icd.isFile()) return false;
         File siblingMarker = icd.getParentFile() != null
             ? new File(icd.getParentFile(), TurnipLogic.ORONIX_TURNIP_MARKER_NAME) : null;
-        File guestMarker = AppCatalog.resolveGuestPath(rootfs, Distro.DEFAULT_VK_ICD_MARKER);
+        File guestMarker = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DEFAULT_VK_ICD_MARKER);
         boolean hasMarker = (siblingMarker != null && siblingMarker.exists())
             || (guestMarker != null && guestMarker.exists());
         if (TurnipLogic.isOronixTurnipIcd(hasMarker, icd.getPath(), null)) return true;
-        String json = (icd.length() > 0 && icd.length() <= 8192) ? Distro.readTrimmed(icd) : "";
+        String json = (icd.length() > 0 && icd.length() <= 8192) ? PosixFs.readTrimmed(icd) : "";
         return TurnipLogic.isOronixTurnipIcd(false, icd.getPath(), json);
     }
 
     static TurnipLogic.InstalledGuestInfo readInstalledGuestTurnip(Context ctx, Instance inst) {
         if (ctx == null || inst == null) return null;
-        File gcLink = new File(Distro.sharedNixDir(ctx),
-            "var/nix/gcroots/oronix/" + Distro.safeNixId(inst.id) + "/opengl-driver");
-        String target = Distro.readlinkOrNull(gcLink);
+        File gcLink = new File(SharedNixStore.sharedNixDir(ctx),
+            "var/nix/gcroots/oronix/" + SharedNixStore.safeNixId(inst.id) + "/opengl-driver");
+        String target = PosixFs.readlinkOrNull(gcLink);
         if (target == null || target.isEmpty()) {
-            target = Distro.readlinkOrNull(new File(inst.rootfsDir(), "root/.local/state/oronix/opengl-driver"));
+            target = PosixFs.readlinkOrNull(new File(inst.rootfsDir(), "root/.local/state/oronix/opengl-driver"));
         }
         TurnipLogic.InstalledGuestInfo parsed = TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
         if (parsed != null) return parsed;
@@ -424,7 +463,7 @@ final class TurnipStore {
 
     static TurnipLogic.HostGpuState probeHostGpuState(Context ctx) {
         File hostFile = hostTurnipFile(ctx);
-        boolean hasHost = hostFile.isFile() && !Distro.isSymlink(hostFile) && hostFile.length() > 0;
+        boolean hasHost = hostFile.isFile() && !PosixFs.isSymlink(hostFile) && hostFile.length() > 0;
         if (WaylandServer.isRunning()) {
             if (WaylandServer.isGpuAvailable()) return TurnipLogic.HostGpuState.ACTIVE_DMABUF;
             if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
@@ -438,13 +477,13 @@ final class TurnipStore {
 
     static TurnipLogic.GuestTurnipSource probeGuestTurnipSource(Context ctx, Instance inst) {
         if (inst == null) return TurnipLogic.GuestTurnipSource.NONE;
-        String custom = (inst.vkIcd != null ? inst.vkIcd : Distro.getVkIcd(ctx)).trim();
+        String custom = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(ctx)).trim();
         if (!custom.isEmpty()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
         if (readInstalledGuestTurnip(ctx, inst) != null) return TurnipLogic.GuestTurnipSource.FLAKE_TURNIP;
         File rf = inst.rootfsDir();
         if (rf.isDirectory()) {
-            Distro.sharedNixDir(ctx);
-            File fb = AppCatalog.resolveGuestPath(rf, Distro.FALLBACK_VK_ICD);
+            SharedNixStore.sharedNixDir(ctx);
+            File fb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_VK_ICD);
             if (fb != null && fb.isFile()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
         }
         return TurnipLogic.GuestTurnipSource.NONE;
@@ -459,7 +498,7 @@ final class TurnipStore {
     }
 
     static TurnipLogic.GpuState classifyGlobalGpu(Context ctx, List<Instance> instances) {
-        boolean hasGlobalCustom = !Distro.getVkIcd(ctx).isEmpty();
+        boolean hasGlobalCustom = !PrefsStore.getVkIcd(ctx).isEmpty();
         boolean anyReady = false;
         if (instances != null) {
             for (Instance inst : instances) {
@@ -470,6 +509,6 @@ final class TurnipStore {
                 }
             }
         }
-        return TurnipLogic.classifyGlobalGpu(probeHostGpuState(ctx), hasGlobalCustom, anyReady, Distro.isZinkEnabled(ctx));
+        return TurnipLogic.classifyGlobalGpu(probeHostGpuState(ctx), hasGlobalCustom, anyReady, PrefsStore.isZinkEnabled(ctx));
     }
 }

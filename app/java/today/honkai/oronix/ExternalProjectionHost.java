@@ -37,7 +37,7 @@ final class ExternalProjectionHost {
     private int externalDisplayId = Display.INVALID_DISPLAY;
     private volatile ExternalDisplayLogic.DisplaySpec activeDisplay;
     private volatile ExternalDisplayLogic.ExternalViewport activeViewport;
-    private volatile float activeRefreshHz = DesktopLogic.DEFAULT_REFRESH_HZ;
+    private volatile float activeRefreshHz = ViewportLayoutLogic.DEFAULT_REFRESH_HZ;
     private long activeSurfaceGen = 0L;
     private WaylandPresentation presentation;
 
@@ -128,7 +128,7 @@ final class ExternalProjectionHost {
         externalDisplayId = Display.INVALID_DISPLAY;
         activeDisplay = null;
         activeViewport = null;
-        activeRefreshHz = DesktopLogic.DEFAULT_REFRESH_HZ;
+        activeRefreshHz = ViewportLayoutLogic.DEFAULT_REFRESH_HZ;
         activeSurfaceGen = 0L;
         presentation = null;
         projectedPopups.clear();
@@ -160,7 +160,7 @@ final class ExternalProjectionHost {
         if (effW <= 0 || effH <= 0) return;
         int[] mm = ExternalDisplayLogic.sanitizePhysicalMetrics(
             spec.physW, spec.physH, effW, effH, vp.scale120, spec.xdpi, spec.ydpi);
-        int refreshMhz = Math.round((refreshHz > 0f ? refreshHz : DesktopLogic.DEFAULT_REFRESH_HZ) * 1000f);
+        int refreshMhz = Math.round((refreshHz > 0f ? refreshHz : ViewportLayoutLogic.DEFAULT_REFRESH_HZ) * 1000f);
         WaylandServer.updateDisplayInfo(effW, effH, mm[0], mm[1], vp.scale120, refreshMhz);
     }
 
@@ -173,7 +173,7 @@ final class ExternalProjectionHost {
     static String formatIdleBadge(ExternalDisplayLogic.DisplaySpec spec,
                                   ExternalDisplayLogic.ExternalViewport vp,
                                   float refreshHz) {
-        int hz = Math.round(refreshHz > 0f ? refreshHz : DesktopLogic.DEFAULT_REFRESH_HZ);
+        int hz = Math.round(refreshHz > 0f ? refreshHz : ViewportLayoutLogic.DEFAULT_REFRESH_HZ);
         if (vp != null && vp.effectivePhysW() > 0 && vp.effectivePhysH() > 0) {
             if (vp.virtW > 0 && vp.virtH > 0 && (vp.virtW != vp.viewW || vp.virtH != vp.viewH)) {
                 return vp.virtW + "×" + vp.virtH + " → " + vp.viewW + "×" + vp.viewH + " · " + hz + "Hz";
@@ -259,7 +259,7 @@ final class ExternalProjectionHost {
         if (winId <= 0 || surface == null || !surface.isValid() || width <= 0 || height <= 0) return;
         ExternalDisplayLogic.ExternalViewport vp = activeViewport;
         if (vp == null) {
-            String mode = appCtx != null ? Distro.getExtResolution(appCtx) : ExternalDisplayLogic.DEFAULT_MODE;
+            String mode = appCtx != null ? PrefsStore.getExtResolution(appCtx) : ExternalDisplayLogic.DEFAULT_MODE;
             vp = ExternalDisplayLogic.computeExternalViewport(mode, width, height);
             activeViewport = vp;
         }
@@ -365,7 +365,7 @@ final class ExternalProjectionHost {
     void applyDisplayChanged(Context appCtx, Activity controllerAct,
                              ExternalDisplayLogic.DisplaySpec spec, int projectedWinId,
                              ExternalDisplayController.TouchpadHostCallback cb) {
-        float hz = spec.refreshHz > 0f ? spec.refreshHz : DesktopLogic.DEFAULT_REFRESH_HZ;
+        float hz = spec.refreshHz > 0f ? spec.refreshHz : ViewportLayoutLogic.DEFAULT_REFRESH_HZ;
         if (presentation != null) {
             float presHz = presentation.refreshDisplayRate();
             if (presHz > 0f) hz = presHz;
@@ -374,7 +374,7 @@ final class ExternalProjectionHost {
             ? presentation.getSurfaceWidth() : spec.physW;
         int surfH = (presentation != null && presentation.getSurfaceHeight() > 0)
             ? presentation.getSurfaceHeight() : spec.physH;
-        String mode = appCtx != null ? Distro.getExtResolution(appCtx) : ExternalDisplayLogic.DEFAULT_MODE;
+        String mode = appCtx != null ? PrefsStore.getExtResolution(appCtx) : ExternalDisplayLogic.DEFAULT_MODE;
         ExternalDisplayLogic.ExternalViewport newVp =
             ExternalDisplayLogic.computeExternalViewport(mode, surfW, surfH);
 
@@ -415,7 +415,7 @@ final class ExternalProjectionHost {
             ? presentation.getSurfaceWidth() : activeDisplay.physW;
         int surfH = (presentation != null && presentation.getSurfaceHeight() > 0)
             ? presentation.getSurfaceHeight() : activeDisplay.physH;
-        String resMode = Distro.getExtResolution(appCtx);
+        String resMode = PrefsStore.getExtResolution(appCtx);
         ExternalDisplayLogic.ExternalViewport newVp =
             ExternalDisplayLogic.computeExternalViewport(resMode, surfW, surfH);
         boolean changed = viewportDiffers(activeViewport, newVp);
@@ -441,7 +441,7 @@ final class ExternalProjectionHost {
                 || surface == null || !surface.isValid() || width <= 0 || height <= 0) {
             return;
         }
-        String mode = appCtx != null ? Distro.getExtResolution(appCtx) : ExternalDisplayLogic.DEFAULT_MODE;
+        String mode = appCtx != null ? PrefsStore.getExtResolution(appCtx) : ExternalDisplayLogic.DEFAULT_MODE;
         ExternalDisplayLogic.ExternalViewport vp =
             ExternalDisplayLogic.computeExternalViewport(mode, width, height);
         float hz = pres.getTargetRefreshHz() > 0f ? pres.getTargetRefreshHz() : activeRefreshHz;
@@ -467,7 +467,7 @@ final class ExternalProjectionHost {
     }
 
     void dispatchDockSettingsChanged(Context appCtx, ExternalDisplayController.TouchpadHostCallback cb) {
-        String pos = appCtx != null ? Distro.getExtDockPos(appCtx) : ExternalDisplayLogic.DEFAULT_DOCK_POS;
+        String pos = appCtx != null ? PrefsStore.getExtDockPos(appCtx) : ExternalDisplayLogic.DEFAULT_DOCK_POS;
         if (cb != null) cb.onDockPositionChanged(pos);
     }
 

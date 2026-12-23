@@ -212,7 +212,7 @@ test-java:
 			app/java/today/honkai/oronix/DesktopEntryLogic.java app/java/today/honkai/oronix/GuestConfigLogic.java \
 			app/java/today/honkai/oronix/ViewportLayoutLogic.java app/java/today/honkai/oronix/WindowTaskMatcher.java \
 			app/java/today/honkai/oronix/ImePolicyLogic.java app/java/today/honkai/oronix/X11WireCodec.java \
-			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
+			app/java/today/honkai/oronix/DbusCodec.java \
 			app/java/today/honkai/oronix/DocumentsLogic.java \
 			app/java/today/honkai/oronix/DndLogic.java app/java/today/honkai/oronix/XdndClientSession.java \
 			app/java/today/honkai/oronix/HudLogic.java \
@@ -232,7 +232,7 @@ test-java:
 			app/test/DesktopEntryLogicTest.java app/test/GuestConfigLogicTest.java \
 			app/test/ViewportLayoutLogicTest.java app/test/WindowTaskMatcherTest.java \
 			app/test/ImePolicyLogicTest.java app/test/X11WireCodecTest.java \
-			app/test/DesktopLogicTest.java app/test/DbusCodecTest.java \
+			app/test/DbusCodecTest.java \
 			app/test/DocumentsLogicTest.java \
 			app/test/DndLogicTest.java \
 			app/test/HudLogicTest.java \
@@ -254,7 +254,6 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.WindowTaskMatcherTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ImePolicyLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.X11WireCodecTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DocumentsLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DndLogicTest && \

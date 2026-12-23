@@ -124,8 +124,8 @@ final class WaylandInputController {
     }
 
     void onTrackpadToggleRequested() {
-        boolean next = !Distro.isTrackpadMode(act);
-        Distro.setTrackpadMode(act, next);
+        boolean next = !PrefsStore.isTrackpadMode(act);
+        PrefsStore.setTrackpadMode(act, next);
         syncInputSettings();
         WaylandServer.refreshDisplaySettings();
         if (railView != null) railView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -134,7 +134,7 @@ final class WaylandInputController {
     }
 
     void syncModifierRailSettings() {
-        boolean enabled = Distro.isModRailEnabled(act);
+        boolean enabled = PrefsStore.isModRailEnabled(act);
         if (!enabled) {
             if (railView != null) {
                 railView.cleanup();
@@ -145,8 +145,8 @@ final class WaylandInputController {
             railLogic.setEnabled(false);
             return;
         }
-        railLogic.setDockRight(Distro.isModRailRight(act));
-        railLogic.setYFraction(Distro.getModRailY(act));
+        railLogic.setDockRight(PrefsStore.isModRailRight(act));
+        railLogic.setYFraction(PrefsStore.getModRailY(act));
         railLogic.setTrackpadMode(pointer.isTrackpadMode());
         railLogic.setEnabled(true);
         railLogic.setPointerCaptured(pointer.isPointerCaptureRailCollapsed());

@@ -70,20 +70,20 @@ final class TurnipRepo {
 
     static TurnipLogic.DriverCatalog fetchCatalogOnline(Context app, String effProxy,
                                                         CachedCatalog cached,
-                                                        Distro.CancelToken cancel) throws Exception {
+                                                        HttpClient.CancelToken cancel) throws Exception {
         Context a = app.getApplicationContext();
-        Proxy proxy = Distro.parseProxy(effProxy);
+        Proxy proxy = HttpClient.parseProxy(effProxy);
         File cache = new File(a.getCacheDir(), CACHE_FILE);
         File etagFile = new File(a.getCacheDir(), ETAG_FILE);
-        String savedEtag = (cached != null && cached.catalog != null) ? Distro.readTrimmed(etagFile) : "";
+        String savedEtag = (cached != null && cached.catalog != null) ? PosixFs.readTrimmed(etagFile) : "";
         boolean preferChinese = I18n.isChinese();
         Throwable lastErr = null;
 
-        for (GithubMirrorPolicy.CandidateUrl cand : Distro.githubCandidateUrls(a, TurnipLogic.DRIVERS_MANIFEST_URL, effProxy)) {
+        for (GithubMirrorPolicy.CandidateUrl cand : PrefsStore.githubCandidateUrls(a, TurnipLogic.DRIVERS_MANIFEST_URL, effProxy)) {
             if (cancel != null) cancel.check();
             int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
             try {
-                Distro.FetchTextResult res = Distro.fetchSmallTextConditional(
+                HttpClient.FetchTextResult res = HttpClient.fetchSmallTextConditional(
                     a, cand.url, proxy, "application/json, */*;q=0.8",
                     savedEtag.isEmpty() ? null : savedEtag, MAX_CATALOG_JSON, timeout, cancel);
                 if (res.notModified && cached != null && cached.catalog != null) {
@@ -100,7 +100,7 @@ final class TurnipRepo {
                 else etagFile.delete();
                 return parsed;
             } catch (Throwable e) {
-                if (e instanceof Distro.CancelledException || (cancel != null && cancel.isCancelled())) throw e;
+                if (e instanceof HttpClient.CancelledException || (cancel != null && cancel.isCancelled())) throw e;
                 lastErr = e;
                 recordMirrorFail(cand);
             }
@@ -111,21 +111,21 @@ final class TurnipRepo {
 
     /** Downloads a Host Turnip ZIP via mirror failover and verifies its mandatory SHA-256 digest. */
     static File downloadHostZipVerified(Context app, String url, String expectedSha256,
-                                        String effProxy, Distro.CancelToken cancel,
+                                        String effProxy, HttpClient.CancelToken cancel,
                                         ProgressCb onProgress) throws Exception {
         return downloadHostZipInternal(app, url, expectedSha256, 0L, "", effProxy, cancel, onProgress, null);
     }
 
     static void downloadAndInstallHost(Context app, String upstreamRepo, TurnipLogic.DriverAsset asset,
-                                       String effProxy, Distro.CancelToken cancel,
-                                       Distro.InstallListener progress) throws Exception {
+                                       String effProxy, HttpClient.CancelToken cancel,
+                                       InstanceProvisioner.InstallListener progress) throws Exception {
         if (asset == null || asset.url.isEmpty()) throw new IOException(I18n.t(S.turnip_op_failed));
         Context a = app.getApplicationContext();
         File tmpZip = downloadHostZipInternal(a, asset.url, asset.sha256, asset.size, asset.name, effProxy, cancel, null, progress);
         try {
             if (progress != null) progress.onStage(I18n.t(S.turnip_stage_extract), 94);
             String repo = (upstreamRepo != null && !upstreamRepo.isEmpty()) ? upstreamRepo : TurnipLogic.TURNIP_DEFAULT_REPO;
-            TurnipStore.importHostTurnipZip(a, tmpZip, new Distro.TurnipMeta(repo, asset.tag, asset.name, asset.variant, "", ""));
+            TurnipStore.importHostTurnipZip(a, tmpZip, new TurnipStore.TurnipMeta(repo, asset.tag, asset.name, asset.variant, "", ""));
             WaylandServer.clearCachedGpuFlags();
             if (progress != null) progress.onStage(I18n.t(S.turnip_stage_done), 100);
         } finally {
@@ -135,20 +135,20 @@ final class TurnipRepo {
 
     private static File downloadHostZipInternal(Context app, String url, String expectedSha256,
                                                 long expectedSize, String assetName, String effProxy,
-                                                Distro.CancelToken cancel, ProgressCb onProgress,
-                                                Distro.InstallListener progress) throws Exception {
+                                                HttpClient.CancelToken cancel, ProgressCb onProgress,
+                                                InstanceProvisioner.InstallListener progress) throws Exception {
         String normSha = MirrorLogic.normalizeSha256Digest(expectedSha256);
         if (normSha.isEmpty()) throw new IOException(I18n.t(S.turnip_err_sha256));
         if (expectedSize > TurnipLogic.TURNIP_MAX_BYTES) throw new IOException(I18n.t(S.turnip_err_too_large));
         Context a = app.getApplicationContext();
-        Proxy proxy = Distro.parseProxy(effProxy);
-        List<GithubMirrorPolicy.CandidateUrl> cands = Distro.githubCandidateUrls(a, url, effProxy);
+        Proxy proxy = HttpClient.parseProxy(effProxy);
+        List<GithubMirrorPolicy.CandidateUrl> cands = PrefsStore.githubCandidateUrls(a, url, effProxy);
         if (cands.isEmpty()) throw new IOException(I18n.t(S.turnip_op_failed));
         File dst = new File(a.getCacheDir(),
-            "turnip-host-" + System.currentTimeMillis() + "-" + Distro.TMP_SEQ.incrementAndGet() + ".zip");
+            "turnip-host-" + System.currentTimeMillis() + "-" + PosixFs.TMP_SEQ.incrementAndGet() + ".zip");
         IOException lastErr = null;
         boolean ok = false;
-        Distro.CancelToken effCancel = cancel != null ? cancel : new Distro.CancelToken();
+        HttpClient.CancelToken effCancel = cancel != null ? cancel : new HttpClient.CancelToken();
         try {
             for (GithubMirrorPolicy.CandidateUrl cand : cands) {
                 if (cancel != null) cancel.check();
@@ -159,7 +159,7 @@ final class TurnipRepo {
                 int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
                 final boolean[] tooLarge = { false };
                 try {
-                    Distro.downloadWithRedirects(a, cand.url, dst, proxy, timeout, effCancel, (done, total) -> {
+                    HttpClient.downloadWithRedirects(a, cand.url, dst, proxy, timeout, effCancel, (done, total) -> {
                         if (done > TurnipLogic.TURNIP_MAX_BYTES) { tooLarge[0] = true; effCancel.cancel(); return; }
                         long denom = total > 0 ? total : expectedSize;
                         if (onProgress != null) onProgress.onProgress(done, denom);
@@ -174,11 +174,11 @@ final class TurnipRepo {
                     if (tooLarge[0] || dst.length() > TurnipLogic.TURNIP_MAX_BYTES) throw new IOException(I18n.t(S.turnip_err_too_large));
                     if (!isZipFile(dst)) throw new IOException(I18n.t(S.distro_err_zip_invalid));
                     if (progress != null) progress.onStage(I18n.t(S.turnip_stage_sha256), 88);
-                    if (!normSha.equals(Distro.fileSha256(dst))) throw new IOException(I18n.t(S.turnip_err_sha256));
+                    if (!normSha.equals(PosixFs.fileSha256(dst))) throw new IOException(I18n.t(S.turnip_err_sha256));
                     recordMirrorOk(cand);
                     ok = true;
                     break;
-                } catch (Distro.CancelledException ce) {
+                } catch (HttpClient.CancelledException ce) {
                     if (tooLarge[0]) throw new IOException(I18n.t(S.turnip_err_too_large));
                     throw ce;
                 } catch (IOException ioe) {
@@ -209,7 +209,7 @@ final class TurnipRepo {
     private static void writeFileUtf8Atomic(File dst, String content) {
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory()) parent.mkdirs();
-        File tmp = new File(parent, "." + dst.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
+        File tmp = new File(parent, "." + dst.getName() + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
         boolean committed = false;
         try {
             try (FileOutputStream fos = new FileOutputStream(tmp)) {

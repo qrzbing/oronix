@@ -123,7 +123,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
             notifyDisplayConnected(added);
             notifyStateChanged();
             Context appCtx = monitor.getAppContext();
-            if (appCtx != null && Distro.isExtAutoProjectEnabled(appCtx)
+            if (appCtx != null && PrefsStore.isExtAutoProjectEnabled(appCtx)
                     && (state == State.IDLE || state == State.PENDING_AUTO)) {
                 Activity fg = WaylandTaskController.foregroundActivity();
                 if (fg != null && !fg.isFinishing() && !fg.isDestroyed()) {
@@ -168,7 +168,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
         if (!resumed || act == null || act.isFinishing() || act.isDestroyed() || state != State.PENDING_AUTO) return;
         state = State.IDLE;
         Context appCtx = monitor.ensureContext(act);
-        if (appCtx == null || !Distro.isExtAutoProjectEnabled(appCtx)) return;
+        if (appCtx == null || !PrefsStore.isExtAutoProjectEnabled(appCtx)) return;
         monitor.refreshAvailableDisplays();
         ExternalDisplayLogic.DisplaySpec best = monitor.getPrimaryAvailableDisplay();
         if (best != null) {
@@ -257,8 +257,8 @@ final class ExternalDisplayController implements WaylandWindowHost {
 
         int targetWinId = resolveTargetWindow(initialWinId);
         ExternalDisplayLogic.ExternalViewport vp = ExternalDisplayLogic.computeExternalViewport(
-            Distro.getExtResolution(appCtx), chosen.physW, chosen.physH);
-        float hz = chosen.refreshHz > 0f ? chosen.refreshHz : DesktopLogic.DEFAULT_REFRESH_HZ;
+            PrefsStore.getExtResolution(appCtx), chosen.physW, chosen.physH);
+        float hz = chosen.refreshHz > 0f ? chosen.refreshHz : ViewportLayoutLogic.DEFAULT_REFRESH_HZ;
 
         /* Bind external host BEFORE detaching local WaylandActivity instances so local callbacks cannot clobber it. */
         beginStartingSession(appCtx, chosen.displayId, chosen, vp, hz, targetWinId);
@@ -301,7 +301,7 @@ final class ExternalDisplayController implements WaylandWindowHost {
             ExternalDisplayLogic.DisplaySpec chosen = monitor.selectBestDisplay(intentDisplayId);
             if (chosen == null) return false;
             beginStartingSession(appCtx, chosen.displayId, null, null,
-                DesktopLogic.DEFAULT_REFRESH_HZ, resolveTargetWindow(intentWinId));
+                ViewportLayoutLogic.DEFAULT_REFRESH_HZ, resolveTargetWindow(intentWinId));
             WaylandTaskController.finishHandoffForProjection();
             WaylandWindowRegistry.detachAllLocalActivitiesForProjection();
         }
@@ -323,8 +323,8 @@ final class ExternalDisplayController implements WaylandWindowHost {
             return false;
         }
         ExternalDisplayLogic.ExternalViewport vp = ExternalDisplayLogic.computeExternalViewport(
-            Distro.getExtResolution(appCtx), spec.physW, spec.physH);
-        float hz = spec.refreshHz > 0f ? spec.refreshHz : DesktopLogic.DEFAULT_REFRESH_HZ;
+            PrefsStore.getExtResolution(appCtx), spec.physW, spec.physH);
+        float hz = spec.refreshHz > 0f ? spec.refreshHz : ViewportLayoutLogic.DEFAULT_REFRESH_HZ;
 
         controllerActivity = controllerAct;
         hostCallback = callback;

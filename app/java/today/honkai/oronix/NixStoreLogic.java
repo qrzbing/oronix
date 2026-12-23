@@ -1383,8 +1383,8 @@ final class NixStoreLogic {
     static String buildPrefetchTarballCmd(String guestTarPath, String name) {
         return "set -eu\n"
             + NIX_ENV_PREFIX + "\n"
-            + "nix store prefetch-file --unpack --json --name " + DesktopLogic.shQuote(name)
-            + " " + DesktopLogic.shQuote("file://" + guestTarPath) + "\n";
+            + "nix store prefetch-file --unpack --json --name " + GuestConfigLogic.shQuote(name)
+            + " " + GuestConfigLogic.shQuote("file://" + guestTarPath) + "\n";
     }
 
     static String buildFlakeMetadataCmd(String flakeUrl) {
@@ -1393,7 +1393,7 @@ final class NixStoreLogic {
         return "set -eu\n"
             + NIX_ENV_PREFIX + "\n"
             + "nix flake metadata --refresh --json --no-write-lock-file --option flake-registry '' "
-            + DesktopLogic.shQuote(flakeUrl) + "\n";
+            + GuestConfigLogic.shQuote(flakeUrl) + "\n";
     }
 
     static String buildOfflineFlakeMetadataCmd(String flakeUrl) {
@@ -1401,7 +1401,7 @@ final class NixStoreLogic {
         return "set -eu\n"
             + NIX_ENV_PREFIX + "\n"
             + "nix flake metadata --offline --json --no-write-lock-file --option flake-registry '' "
-            + DesktopLogic.shQuote(flakeUrl) + "\n";
+            + GuestConfigLogic.shQuote(flakeUrl) + "\n";
     }
 
     static String buildFlakeSearchCmd(String flakeRef, String guestOutPath) {
@@ -1410,7 +1410,7 @@ final class NixStoreLogic {
         return "set -eu\n"
             + NIX_ENV_PREFIX + "\n"
             + "NIXPKGS_ALLOW_UNFREE=1 nix search --json --no-write-lock-file --option flake-registry '' "
-            + DesktopLogic.shQuote(flakeRef) + " '^' > " + DesktopLogic.shQuote(guestOutPath) + "\n";
+            + GuestConfigLogic.shQuote(flakeRef) + " '^' > " + GuestConfigLogic.shQuote(guestOutPath) + "\n";
     }
 
     /** Opportunistically substitutes locked flake inputs before `nix search` (whose readOnlyMode disables substitution). */
@@ -1419,7 +1419,7 @@ final class NixStoreLogic {
         StringBuilder paths = new StringBuilder();
         for (String p : storePaths) {
             if (!isValidStorePath(p)) continue;
-            paths.append(' ').append(DesktopLogic.shQuote(p));
+            paths.append(' ').append(GuestConfigLogic.shQuote(p));
         }
         if (paths.length() == 0) return "";
         StringBuilder sb = new StringBuilder();
@@ -1427,7 +1427,7 @@ final class NixStoreLogic {
         sb.append("nix-store -r --ignore-unknown --option max-jobs 0 --option fallback true"
             + " --option connect-timeout 3 --option download-attempts 1");
         if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+            sb.append(" --option substituters ").append(GuestConfigLogic.shQuote(substitutersOrNull))
                 .append(" --option extra-substituters ''");
         }
         sb.append(paths).append(" >/dev/null || true\n");
@@ -1448,10 +1448,10 @@ final class NixStoreLogic {
             + " --option fallback true --option connect-timeout 3 --option download-attempts 1");
         if (allowUnfree) sb.append(" --impure");
         if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-            sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+            sb.append(" --option substituters ").append(GuestConfigLogic.shQuote(substitutersOrNull))
                 .append(" --option extra-substituters ''");
         }
-        sb.append(' ').append(DesktopLogic.shQuote(flakeRef + "#" + attr)).append('\n');
+        sb.append(' ').append(GuestConfigLogic.shQuote(flakeRef + "#" + attr)).append('\n');
         return sb.toString();
     }
 
@@ -1482,19 +1482,19 @@ final class NixStoreLogic {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
-        String target = DesktopLogic.shQuote(flakeRef + "#" + attr);
+        String target = GuestConfigLogic.shQuote(flakeRef + "#" + attr);
         boolean twoPhaseOffline = allowLocalBuild && localGlueOffline;
         StringBuilder sb = new StringBuilder();
         sb.append("set -eu\n");
         sb.append(NIX_ENV_PREFIX).append('\n');
-        sb.append("PROF=").append(DesktopLogic.shQuote(profile)).append('\n');
+        sb.append("PROF=").append(GuestConfigLogic.shQuote(profile)).append('\n');
         sb.append("mkdir -p \"$(dirname \"$PROF\")\"\n");
         if (twoPhaseOffline) {
             if (preFetchPaths != null && !preFetchPaths.isEmpty()) {
                 StringBuilder fetchArgs = new StringBuilder();
                 for (String p : preFetchPaths) {
                     if (isValidStorePath(p) && !p.endsWith(".drv")) {
-                        fetchArgs.append(' ').append(DesktopLogic.shQuote(p));
+                        fetchArgs.append(' ').append(GuestConfigLogic.shQuote(p));
                     }
                 }
                 if (fetchArgs.length() > 0) {
@@ -1503,7 +1503,7 @@ final class NixStoreLogic {
                         sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
                     }
                     if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-                        sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+                        sb.append(" --option substituters ").append(GuestConfigLogic.shQuote(substitutersOrNull))
                             .append(" --option extra-substituters ''");
                     }
                     sb.append(fetchArgs).append(" >/dev/null\n");
@@ -1526,7 +1526,7 @@ final class NixStoreLogic {
                 sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
             }
             if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-                sb.append(" --option substituters ").append(DesktopLogic.shQuote(substitutersOrNull))
+                sb.append(" --option substituters ").append(GuestConfigLogic.shQuote(substitutersOrNull))
                     .append(" --option extra-substituters ''");
             }
             sb.append(' ').append(target).append(")\n");
@@ -1541,8 +1541,8 @@ final class NixStoreLogic {
         if (allowUnfree) inst.append(" --impure");
         inst.append(" --profile \"$PROF\" ").append(target);
         if (replaceProfileKey != null && !replaceProfileKey.isEmpty() && isValidStorePath(existingStorePath)) {
-            sb.append("if [ \"$PRIMARY\" != ").append(DesktopLogic.shQuote(existingStorePath)).append(" ]; then\n");
-            sb.append("  nix profile remove --profile \"$PROF\" ").append(DesktopLogic.shQuote(replaceProfileKey)).append(" || true\n");
+            sb.append("if [ \"$PRIMARY\" != ").append(GuestConfigLogic.shQuote(existingStorePath)).append(" ]; then\n");
+            sb.append("  nix profile remove --profile \"$PROF\" ").append(GuestConfigLogic.shQuote(replaceProfileKey)).append(" || true\n");
             sb.append("  ").append(inst).append('\n');
             sb.append("fi\n");
         } else {
@@ -1557,19 +1557,19 @@ final class NixStoreLogic {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
-        String target = DesktopLogic.shQuote(flakeRef + "#" + attr);
+        String target = GuestConfigLogic.shQuote(flakeRef + "#" + attr);
         String env = allowUnfree ? "NIXPKGS_ALLOW_UNFREE=1 " : "";
         String imp = allowUnfree ? " --impure" : "";
         StringBuilder sb = new StringBuilder();
         sb.append("set -eu\n").append(NIX_ENV_PREFIX).append('\n');
-        sb.append("PROF=").append(DesktopLogic.shQuote(profile)).append('\n');
+        sb.append("PROF=").append(GuestConfigLogic.shQuote(profile)).append('\n');
         sb.append("mkdir -p \"$(dirname \"$PROF\")\"\n");
         sb.append("OUT=$(").append(env).append("nix build --max-jobs 0 --offline --no-link --print-out-paths"
             + " --option flake-registry ''").append(imp).append(' ').append(target).append(")\n");
         sb.append("set -- $OUT\n");
         sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build returned no valid store path\" >&2; exit 1; }\n");
         if (replaceProfileKey != null && !replaceProfileKey.isEmpty()) {
-            sb.append("nix profile remove --profile \"$PROF\" ").append(DesktopLogic.shQuote(replaceProfileKey)).append(" || true\n");
+            sb.append("nix profile remove --profile \"$PROF\" ").append(GuestConfigLogic.shQuote(replaceProfileKey)).append(" || true\n");
         }
         sb.append(env).append("nix profile install --max-jobs 0 --offline --option flake-registry ''")
             .append(imp).append(" --profile \"$PROF\" ").append(target).append('\n');
@@ -1582,14 +1582,14 @@ final class NixStoreLogic {
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
         StringBuilder sb = new StringBuilder();
         sb.append("set -eu\n").append(NIX_ENV_PREFIX).append('\n');
-        sb.append("PROF=").append(DesktopLogic.shQuote(profile)).append('\n');
+        sb.append("PROF=").append(GuestConfigLogic.shQuote(profile)).append('\n');
         sb.append("mkdir -p \"$(dirname \"$PROF\")\"\n");
         if (replaceProfileKey != null && !replaceProfileKey.isEmpty()) {
-            sb.append("nix profile remove --profile \"$PROF\" ").append(DesktopLogic.shQuote(replaceProfileKey)).append(" || true\n");
+            sb.append("nix profile remove --profile \"$PROF\" ").append(GuestConfigLogic.shQuote(replaceProfileKey)).append(" || true\n");
         }
         sb.append("nix profile install --max-jobs 0 --offline --option flake-registry '' --profile \"$PROF\" ")
-            .append(DesktopLogic.shQuote(storePath)).append('\n');
-        sb.append("printf '").append(STORE_PATH_MARKER).append("%s\\n' ").append(DesktopLogic.shQuote(storePath)).append('\n');
+            .append(GuestConfigLogic.shQuote(storePath)).append('\n');
+        sb.append("printf '").append(STORE_PATH_MARKER).append("%s\\n' ").append(GuestConfigLogic.shQuote(storePath)).append('\n');
         return sb.toString();
     }
 
@@ -1600,8 +1600,8 @@ final class NixStoreLogic {
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
         return "set -eu\n"
             + NIX_ENV_PREFIX + "\n"
-            + "nix profile remove --profile " + DesktopLogic.shQuote(profile)
-            + " " + DesktopLogic.shQuote(profileKey) + "\n";
+            + "nix profile remove --profile " + GuestConfigLogic.shQuote(profile)
+            + " " + GuestConfigLogic.shQuote(profileKey) + "\n";
     }
 
     private static int parsePositiveCount(String raw) {

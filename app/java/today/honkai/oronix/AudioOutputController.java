@@ -210,7 +210,7 @@ final class AudioOutputController {
         long seq = prefWriteSeq.get();
         Context c = appCtx;
         AudioOutputLogic.SavedPreference pref = c != null
-            ? Distro.getAudioOutputPref(c) : savedPref;
+            ? PrefsStore.getAudioOutputPref(c) : savedPref;
         DeviceQuery dq = queryAudioDevices();
         AudioOutputLogic.RouteSnapshot snap = AudioOutputLogic.RouteSnapshot.EMPTY;
         AudioOutputLogic.ResolutionResult res = AudioOutputLogic.resolve(pref, dq.filtered, snap);
@@ -261,7 +261,7 @@ final class AudioOutputController {
         AudioOutputLogic.SavedPreference pref = AudioOutputLogic.SavedPreference.auto();
         Context c = appCtx;
         if (c != null) {
-            Distro.setAudioOutputPref(c, pref);
+            PrefsStore.setAudioOutputPref(c, pref);
         }
         prefWriteSeq.incrementAndGet();
         applySelection(pref);
@@ -278,7 +278,7 @@ final class AudioOutputController {
             AudioOutputLogic.SavedPreference.forDevice(spec, devicePrimaryLabel(spec));
         Context c = appCtx;
         if (c != null) {
-            Distro.setAudioOutputPref(c, pref);
+            PrefsStore.setAudioOutputPref(c, pref);
         }
         prefWriteSeq.incrementAndGet();
         applySelection(pref);
@@ -317,7 +317,7 @@ final class AudioOutputController {
         long seq = prefWriteSeq.get();
         Context c = appCtx;
         AudioOutputLogic.SavedPreference pref = c != null
-            ? Distro.getAudioOutputPref(c) : savedPref;
+            ? PrefsStore.getAudioOutputPref(c) : savedPref;
         DeviceQuery dq = queryAudioDevices();
         AudioOutputLogic.ResolutionResult prelim =
             AudioOutputLogic.resolve(pref, dq.filtered, AudioOutputLogic.RouteSnapshot.EMPTY);
@@ -348,7 +348,7 @@ final class AudioOutputController {
         long seq = prefWriteSeq.get();
         Context c = appCtx;
         AudioOutputLogic.SavedPreference pref = c != null
-            ? Distro.getAudioOutputPref(c) : savedPref;
+            ? PrefsStore.getAudioOutputPref(c) : savedPref;
         DeviceQuery dq = queryAudioDevices();
         AudioOutputLogic.ResolutionResult prelim =
             AudioOutputLogic.resolve(pref, dq.filtered, AudioOutputLogic.RouteSnapshot.EMPTY);

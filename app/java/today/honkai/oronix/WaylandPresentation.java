@@ -51,7 +51,7 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
     private int surfaceHeight = 0;
     private int boundWinId = 0;
     private long attachedSurfaceGen = 0L;
-    private float targetRefreshHz = DesktopLogic.DEFAULT_REFRESH_HZ;
+    private float targetRefreshHz = ViewportLayoutLogic.DEFAULT_REFRESH_HZ;
     private float appliedSurfaceHz = 0f;
     private boolean dismissing = false;
 
@@ -201,7 +201,7 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
 
     private float applyPreferredDisplayMode(Window win) {
         Display d = getDisplay();
-        DesktopLogic.DisplayRefreshChoice choice = WaylandServer.queryDisplayRefresh(d);
+        ViewportLayoutLogic.DisplayRefreshChoice choice = WaylandServer.queryDisplayRefresh(d);
         targetRefreshHz = choice.refreshHz;
         if (win != null) {
             WindowManager.LayoutParams lp = win.getAttributes();

@@ -37,13 +37,13 @@ public final class MirrorsActivity extends OronixActivity {
 
     private void render() {
         page.col.removeAllViews();
-        MirrorLogic.MirrorSpec active = Distro.activeMirror(this);
-        List<MirrorLogic.MirrorSpec> custom = Distro.getCustomMirrors(this);
-        List<MirrorLogic.ExtraCacheSpec> extras = Distro.getExtraCaches(this);
+        MirrorLogic.MirrorSpec active = PrefsStore.activeMirror(this);
+        List<MirrorLogic.MirrorSpec> custom = PrefsStore.getCustomMirrors(this);
+        List<MirrorLogic.ExtraCacheSpec> extras = PrefsStore.getExtraCaches(this);
 
-        String customUa = Distro.getCustomUserAgent(this);
+        String customUa = PrefsStore.getCustomUserAgent(this);
         String uaSub = customUa.isEmpty()
-            ? I18n.t(S.mirror_ua_default, Distro.defaultUserAgent())
+            ? I18n.t(S.mirror_ua_default, PrefsStore.defaultUserAgent())
             : I18n.t(S.mirror_ua_custom, customUa);
 
         FormBuilder.into(this, p, page.col)
@@ -75,12 +75,12 @@ public final class MirrorsActivity extends OronixActivity {
             })
             .section(I18n.t(S.mirror_sec_sync_headers), card -> card
                 .toggle(I18n.t(S.mirror_sync_on_start), I18n.t(S.mirror_sync_on_start_sub),
-                    Distro.isSyncMirrorsEnabled(this), on -> {
-                        Distro.setSyncMirrorsEnabled(this, on);
+                    PrefsStore.isSyncMirrorsEnabled(this), on -> {
+                        PrefsStore.setSyncMirrorsEnabled(this, on);
                         if (on) syncAllAsync();
                     })
                 .nav("User-Agent", uaSub, this::showUserAgentDialog))
-            .footer(I18n.t(S.mirror_footer_note, Distro.defaultUserAgent()));
+            .footer(I18n.t(S.mirror_footer_note, PrefsStore.defaultUserAgent()));
     }
 
     private void addMirrorRow(FormBuilder.CardBuilder card, MirrorLogic.MirrorSpec m, String activeId) {
@@ -98,10 +98,10 @@ public final class MirrorsActivity extends OronixActivity {
     }
 
     private void selectMirror(MirrorLogic.MirrorSpec m) {
-        Distro.setMirror(this, m.id);
+        PrefsStore.setMirror(this, m.id);
         render();
         String label = MirrorLogic.displayName(m);
-        if (Distro.isSyncMirrorsEnabled(this)) {
+        if (PrefsStore.isSyncMirrorsEnabled(this)) {
             syncAllAsync();
             Toast.makeText(this, I18n.t(S.mirror_switched_synced, label), Toast.LENGTH_SHORT).show();
         } else {
@@ -117,17 +117,17 @@ public final class MirrorsActivity extends OronixActivity {
             if (item.getItemId() == 1) {
                 showMirrorDialog(m);
             } else if (item.getItemId() == 2) {
-                List<MirrorLogic.MirrorSpec> list = Distro.getCustomMirrors(this);
+                List<MirrorLogic.MirrorSpec> list = PrefsStore.getCustomMirrors(this);
                 list.removeIf(x -> x.id.equals(m.id));
-                Distro.saveCustomMirrors(this, list);
+                PrefsStore.saveCustomMirrors(this, list);
                 boolean instChanged = false;
                 for (Instance inst : InstanceStore.list(this)) {
                     if (m.id.equals(inst.mirrorId)) { inst.mirrorId = null; instChanged = true; }
                 }
                 if (instChanged) InstanceStore.save(this);
-                if (m.id.equals(Distro.getMirror(this))) {
-                    Distro.setMirror(this, Distro.defaultMirrorId());
-                    if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
+                if (m.id.equals(PrefsStore.getMirror(this))) {
+                    PrefsStore.setMirror(this, PrefsStore.defaultMirrorId());
+                    if (PrefsStore.isSyncMirrorsEnabled(this)) syncAllAsync();
                 } else if (instChanged) {
                     syncAllAsync();
                 }
@@ -178,7 +178,7 @@ public final class MirrorsActivity extends OronixActivity {
                     return;
                 }
             }
-            List<MirrorLogic.MirrorSpec> list = Distro.getCustomMirrors(this);
+            List<MirrorLogic.MirrorSpec> list = PrefsStore.getCustomMirrors(this);
             String id = editing != null ? editing.id : uniqueCustomId(list, name);
             String alpine = editing != null ? editing.alpine : "";
             MirrorLogic.MirrorSpec spec = new MirrorLogic.MirrorSpec(id, name, norms[0], alpine, norms[1], false);
@@ -193,10 +193,10 @@ public final class MirrorsActivity extends OronixActivity {
             } else {
                 list.add(spec);
             }
-            Distro.saveCustomMirrors(this, list);
-            if (editing == null || editing.id.equals(Distro.getMirror(this))) {
-                Distro.setMirror(this, spec.id);
-                if (Distro.isSyncMirrorsEnabled(this)) syncAllAsync();
+            PrefsStore.saveCustomMirrors(this, list);
+            if (editing == null || editing.id.equals(PrefsStore.getMirror(this))) {
+                PrefsStore.setMirror(this, spec.id);
+                if (PrefsStore.isSyncMirrorsEnabled(this)) syncAllAsync();
             }
             sd.dismiss();
             render();
@@ -211,7 +211,7 @@ public final class MirrorsActivity extends OronixActivity {
         Switch sw = new Switch(this);
         sw.setChecked(c.enabled);
         sw.setOnCheckedChangeListener((b, on) -> {
-            List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(this);
+            List<MirrorLogic.ExtraCacheSpec> list = PrefsStore.getExtraCaches(this);
             for (int i = 0; i < list.size(); i++) {
                 if (list.get(i).id.equals(c.id)) {
                     MirrorLogic.ExtraCacheSpec o = list.get(i);
@@ -219,7 +219,7 @@ public final class MirrorsActivity extends OronixActivity {
                     break;
                 }
             }
-            Distro.saveExtraCaches(this, list);
+            PrefsStore.saveExtraCaches(this, list);
             syncCachesWithNotice(this, null);
         });
         trailing.addView(sw);
@@ -243,9 +243,9 @@ public final class MirrorsActivity extends OronixActivity {
             if (item.getItemId() == 1) {
                 showExtraCacheDialog(c);
             } else if (item.getItemId() == 2) {
-                List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(this);
+                List<MirrorLogic.ExtraCacheSpec> list = PrefsStore.getExtraCaches(this);
                 list.removeIf(x -> x.id.equals(c.id));
-                Distro.saveExtraCaches(this, list);
+                PrefsStore.saveExtraCaches(this, list);
                 StorePrefs.clearSourceCacheRefs(this, c.id);
                 syncCachesWithNotice(this, I18n.t(S.mirror_extra_deleted));
                 render();
@@ -314,7 +314,7 @@ public final class MirrorsActivity extends OronixActivity {
                     return;
                 }
             }
-            List<MirrorLogic.ExtraCacheSpec> list = Distro.getExtraCaches(act);
+            List<MirrorLogic.ExtraCacheSpec> list = PrefsStore.getExtraCaches(act);
             String excludeId = editing != null ? editing.id : null;
             if (MirrorLogic.findExtraCacheByUrl(list, url, excludeId) != null) {
                 urlField.setError(I18n.t(S.mirror_extra_err_dup));
@@ -331,7 +331,7 @@ public final class MirrorsActivity extends OronixActivity {
             } else {
                 list.add(spec);
             }
-            Distro.saveExtraCaches(act, list);
+            PrefsStore.saveExtraCaches(act, list);
             syncCachesWithNotice(act, I18n.t(S.mirror_saved_label));
             sd.dismiss();
             if (onSaved != null) onSaved.accept(spec);
@@ -344,12 +344,12 @@ public final class MirrorsActivity extends OronixActivity {
         box.setOrientation(LinearLayout.VERTICAL);
 
         UiKit.InputField uaField = UiKit.inputField(this, p, null,
-            I18n.t(S.mirror_ua_hint, Distro.defaultUserAgent()), Distro.getCustomUserAgent(this), true);
+            I18n.t(S.mirror_ua_hint, PrefsStore.defaultUserAgent()), PrefsStore.getCustomUserAgent(this), true);
         uaField.edit.setMinLines(2);
         uaField.edit.setMaxLines(4);
         box.addView(uaField.root, UiKit.lpMatchWrap(this, 0, 0));
 
-        TextView def = UiKit.text(this, I18n.t(S.mirror_ua_current_default, Distro.defaultUserAgent()),
+        TextView def = UiKit.text(this, I18n.t(S.mirror_ua_current_default, PrefsStore.defaultUserAgent()),
             11.5f, p.textTertiary, UiKit.SANS);
         def.setPadding(dp(2), dp(8), dp(2), 0);
         box.addView(def);
@@ -357,12 +357,12 @@ public final class MirrorsActivity extends OronixActivity {
         UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.mirror_ua_dialog_title), box);
         sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
         sd.addSecondaryAction(p, I18n.t(S.common_reset_default), () -> {
-            Distro.setCustomUserAgent(this, "");
+            PrefsStore.setCustomUserAgent(this, "");
             sd.dismiss();
             render();
         });
         sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {
-            Distro.setCustomUserAgent(this, uaField.getText());
+            PrefsStore.setCustomUserAgent(this, uaField.getText());
             sd.dismiss();
             render();
         });
@@ -388,14 +388,14 @@ public final class MirrorsActivity extends OronixActivity {
     static void syncCachesWithNotice(Context ctx, String actionLabel) {
         Context app = ctx.getApplicationContext();
         String prefix = (actionLabel != null && !actionLabel.isEmpty()) ? actionLabel : I18n.t(S.mirror_updated_label);
-        if (!Distro.isSyncMirrorsEnabled(app)) {
+        if (!PrefsStore.isSyncMirrorsEnabled(app)) {
             if (actionLabel != null) {
                 Toast.makeText(ctx, I18n.t(S.mirror_sync_disabled_notice, prefix), Toast.LENGTH_LONG).show();
             }
             return;
         }
-        AsyncActionRunner.runBackground(() -> Distro.syncAllInstalled(app));
-        int manual = Distro.countManualMirrorInstances(app);
+        AsyncActionRunner.runBackground(() -> FlakeAssetSync.syncAllInstalled(app));
+        int manual = PrefsStore.countManualMirrorInstances(app);
         if (manual > 0) {
             Toast.makeText(ctx, I18n.p(S.mirror_sync_manual_one, S.mirror_sync_manual_other, manual, prefix, manual), Toast.LENGTH_LONG).show();
         } else if (actionLabel != null) {
@@ -405,6 +405,6 @@ public final class MirrorsActivity extends OronixActivity {
 
     private void syncAllAsync() {
         Context app = getApplicationContext();
-        AsyncActionRunner.runBackground(() -> Distro.syncAllInstalled(app));
+        AsyncActionRunner.runBackground(() -> FlakeAssetSync.syncAllInstalled(app));
     }
 }

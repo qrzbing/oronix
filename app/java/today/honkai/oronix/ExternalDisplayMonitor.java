@@ -121,7 +121,7 @@ final class ExternalDisplayMonitor {
                 physH = mode.getPhysicalHeight();
             }
         }
-        DesktopLogic.DisplayRefreshChoice refreshChoice = WaylandServer.queryDisplayRefresh(d);
+        ViewportLayoutLogic.DisplayRefreshChoice refreshChoice = WaylandServer.queryDisplayRefresh(d);
         float refreshHz = refreshChoice.refreshHz;
         float density = ExternalDisplayLogic.sanitizeExternalDensity(dm.density);
         return new ExternalDisplayLogic.DisplaySpec(

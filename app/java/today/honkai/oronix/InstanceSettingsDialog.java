@@ -30,12 +30,12 @@ final class InstanceSettingsDialog {
         box.addView(nameField.root, UiKit.lpMatchWrap(act, 0, 0));
 
         UiKit.InputField proxyField = UiKit.inputField(act, p,
-            I18n.t(S.inst_set_proxy_label, Distro.getProxy(act).isEmpty() ? I18n.t(S.main_net_direct) : Distro.getProxy(act)),
+            I18n.t(S.inst_set_proxy_label, PrefsStore.getProxy(act).isEmpty() ? I18n.t(S.main_net_direct) : PrefsStore.getProxy(act)),
             I18n.t(S.common_follow_global), inst.proxy, false);
         box.addView(proxyField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        String globalLang = Distro.getLang(act);
-        String globalLangLbl = globalLang.isEmpty() ? I18n.t(S.inst_set_lang_default, DesktopLogic.DEFAULT_LANG) : globalLang;
+        String globalLang = PrefsStore.getLang(act);
+        String globalLangLbl = globalLang.isEmpty() ? I18n.t(S.inst_set_lang_default, GuestConfigLogic.DEFAULT_LANG) : globalLang;
         UiKit.InputField langField = UiKit.inputField(act, p,
             I18n.t(S.inst_set_lang_label, globalLangLbl), I18n.t(S.inst_set_lang_hint), inst.lang, false);
         box.addView(langField.root, UiKit.lpMatchWrap(act, 12, 0));
@@ -43,14 +43,14 @@ final class InstanceSettingsDialog {
         List<String> mirrorIds = new ArrayList<>();
         List<String> mirrorLabels = new ArrayList<>();
         mirrorIds.add("");
-        mirrorLabels.add(I18n.t(S.inst_set_mirror_follow, MirrorLogic.displayName(Distro.activeMirror(act))));
+        mirrorLabels.add(I18n.t(S.inst_set_mirror_follow, MirrorLogic.displayName(PrefsStore.activeMirror(act))));
         mirrorIds.add(MirrorLogic.MIRROR_MANUAL);
         mirrorLabels.add(I18n.t(S.inst_set_mirror_manual));
         for (MirrorLogic.MirrorSpec ms : MirrorLogic.BUILTIN) {
             mirrorIds.add(ms.id);
             mirrorLabels.add(MirrorLogic.displayName(ms));
         }
-        for (MirrorLogic.MirrorSpec ms : Distro.getCustomMirrors(act)) {
+        for (MirrorLogic.MirrorSpec ms : PrefsStore.getCustomMirrors(act)) {
             mirrorIds.add(ms.id);
             mirrorLabels.add(I18n.t(S.inst_set_mirror_custom_tag, ms.name));
         }
@@ -71,7 +71,7 @@ final class InstanceSettingsDialog {
         sharedSshSw.setOnCheckedChangeListener((b, on) -> {
             inst.sharedSsh = on;
             InstanceStore.save(act);
-            Distro.syncRuntimeConfigAsync(act, inst);
+            FlakeAssetSync.syncRuntimeConfigAsync(act, inst);
         });
         LinearLayout sshRow = UiKit.settingsRow(act, p,
             I18n.t(S.ssh_shared_title), I18n.t(S.ssh_shared_sub_inst),
@@ -93,7 +93,7 @@ final class InstanceSettingsDialog {
         bindsField.edit.setMaxLines(5);
         box.addView(bindsField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        if (!Distro.hasAllFilesAccess(act) && Distro.usesExternalStorageBinds(act, inst)) {
+        if (!SystemSettingsIntents.hasAllFilesAccess(act) && PrefsStore.usesExternalStorageBinds(act, inst)) {
             box.addView(actionButton(act, p, I18n.t(S.inst_set_binds_perm_btn), 12.5f, () -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 if (cb != null) cb.openStoragePermissionSettings();
@@ -103,8 +103,8 @@ final class InstanceSettingsDialog {
         UiKit.InputField vkField = UiKit.inputField(act, p, I18n.t(S.inst_set_vk_label), null, inst.vkIcd, false);
         box.addView(vkField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-        TurnipLogic.InstalledGuestInfo guestTurnip = Distro.readInstalledGuestTurnip(act, inst);
-        String customIcd = (inst.vkIcd != null ? inst.vkIcd : Distro.getVkIcd(act)).trim();
+        TurnipLogic.InstalledGuestInfo guestTurnip = TurnipStore.readInstalledGuestTurnip(act, inst);
+        String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(act)).trim();
         String turnipSub;
         if (!customIcd.isEmpty()) {
             turnipSub = I18n.t(S.inst_set_turnip_custom_icd, customIcd);
@@ -123,7 +123,7 @@ final class InstanceSettingsDialog {
         int[] scaleVals = InstanceAppDialogs.buildScaleValues(inst.scale120);
         InstanceAppDialogs.ChoiceField<Integer> scaleField = InstanceAppDialogs.scaleField(
             act, p, I18n.t(S.inst_set_scale_label), scaleVals, inst.scale120,
-            I18n.t(S.inst_scale_follow_sys, DesktopLogic.formatScale(sysS120)));
+            I18n.t(S.inst_scale_follow_sys, ViewportLayoutLogic.formatScale(sysS120)));
         box.addView(scaleField.root, UiKit.lpMatchWrap(act, 12, 0));
 
         TextView scalePreview = UiKit.text(act, "", 12f, p.textTertiary, UiKit.SANS);
@@ -132,28 +132,28 @@ final class InstanceSettingsDialog {
         Runnable updateInstPreview = () -> {
             int sel = scaleField.get();
             int[] wh = InstanceAppDialogs.physicalScreenSize(act);
-            scalePreview.setText(DesktopLogic.formatLogicalPreview(wh[0], wh[1], sel > 0 ? sel : sysS120, ""));
+            scalePreview.setText(ViewportLayoutLogic.formatLogicalPreview(wh[0], wh[1], sel > 0 ? sel : sysS120, ""));
         };
         scaleField.setOnChanged(updateInstPreview);
         updateInstPreview.run();
 
         InstanceAppDialogs.ChoiceField<Boolean> zField = InstanceAppDialogs.triStateField(
-            act, p, I18n.t(S.inst_set_zink_label), inst.zink, Distro.isZinkEnabled(act));
+            act, p, I18n.t(S.inst_set_zink_label), inst.zink, PrefsStore.isZinkEnabled(act));
         box.addView(zField.root, UiKit.lpMatchWrap(act, 12, 0));
 
         InstanceAppDialogs.ChoiceField<Boolean> gField = InstanceAppDialogs.triStateField(
-            act, p, I18n.t(S.main_set_glycin), inst.compatGlycin, Distro.isCompatGlycin(act));
+            act, p, I18n.t(S.main_set_glycin), inst.compatGlycin, PrefsStore.isCompatGlycin(act));
         box.addView(gField.root, UiKit.lpMatchWrap(act, 12, 0));
 
         InstanceAppDialogs.ChoiceField<Boolean> sField = InstanceAppDialogs.triStateField(
-            act, p, I18n.t(S.main_set_sandbox), inst.compatSandbox, Distro.isCompatSandbox(act));
+            act, p, I18n.t(S.main_set_sandbox), inst.compatSandbox, PrefsStore.isCompatSandbox(act));
         box.addView(sField.root, UiKit.lpMatchWrap(act, 12, 0));
 
         boolean running = LinuxService.isRunning(inst.id);
         String initUser = inst.effectiveUsername();
         UiKit.InputField userField = UiKit.inputField(act, p,
             running ? I18n.t(S.inst_set_user_running) : I18n.t(S.inst_set_user_stopped),
-            DesktopLogic.DEFAULT_USERNAME, initUser, false);
+            GuestConfigLogic.DEFAULT_USERNAME, initUser, false);
         userField.setEnabled(!running);
         box.addView(userField.root, UiKit.lpMatchWrap(act, 12, 0));
 
@@ -169,7 +169,7 @@ final class InstanceSettingsDialog {
             String pr = proxyField.getTrimmed();
             inst.proxy = pr.isEmpty() ? null : pr;
             String lgRaw = langField.getTrimmed();
-            String lg = DesktopLogic.sanitizeLang(lgRaw);
+            String lg = GuestConfigLogic.sanitizeLang(lgRaw);
             boolean langInvalid = !lgRaw.isEmpty() && lg.isEmpty();
             if (!langInvalid) inst.lang = lg.isEmpty() ? null : lg;
             String selMirror = mirrorField.get();
@@ -183,7 +183,7 @@ final class InstanceSettingsDialog {
             inst.compatGlycin = gField.get();
             inst.compatSandbox = sField.get();
             String userRaw = userField.getTrimmed();
-            String user = DesktopLogic.sanitizeUsername(userRaw);
+            String user = GuestConfigLogic.sanitizeUsername(userRaw);
             String oldUser = inst.effectiveUsername();
             String userErr = null;
             boolean userChanged = false;
@@ -192,7 +192,7 @@ final class InstanceSettingsDialog {
             } else if (!userRaw.isEmpty() && !"root".equals(userRaw) && user.isEmpty()) {
                 userErr = I18n.t(S.inst_set_user_err_invalid);
             } else if (!user.isEmpty() && !user.equals(oldUser)
-                    && !Distro.syncGuestUser(inst.rootfsDir(), user, inst.shell, false)) {
+                    && !FlakeAssetSync.syncGuestUser(inst.rootfsDir(), user, inst.shell, false)) {
                 userErr = I18n.t(S.inst_set_user_err_conflict);
             } else if (!user.equals(oldUser) || ("root".equals(userRaw) && !inst.fakeRoot)) {
                 if (!oldUser.isEmpty() && !user.isEmpty()) {
@@ -205,7 +205,7 @@ final class InstanceSettingsDialog {
                 userChanged = true;
             }
             InstanceStore.save(act);
-            Distro.syncRuntimeConfigAsync(act, inst);
+            FlakeAssetSync.syncRuntimeConfigAsync(act, inst);
             if (userChanged) AppCatalog.invalidate(inst.id);
             if (nameChanged || userChanged) OronixDocumentsProvider.notifyRootsChanged(act);
             WaylandServer.refreshAppOverrides(inst);

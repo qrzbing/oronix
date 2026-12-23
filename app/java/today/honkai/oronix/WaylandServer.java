@@ -126,33 +126,33 @@ final class WaylandServer {
     static float targetRefreshHz() { return targetRefreshHz; }
     static boolean isRunning() { return started; }
 
-    static DesktopLogic.DisplayRefreshChoice queryDisplayRefresh(Display d) {
+    static ViewportLayoutLogic.DisplayRefreshChoice queryDisplayRefresh(Display d) {
         if (d == null) {
-            return DesktopLogic.selectPreferredDisplayMode(null, null, targetRefreshHz);
+            return ViewportLayoutLogic.selectPreferredDisplayMode(null, null, targetRefreshHz);
         }
         Display.Mode cur = d.getMode();
-        DesktopLogic.DisplayModeSpec curSpec = cur != null
-            ? new DesktopLogic.DisplayModeSpec(
+        ViewportLayoutLogic.DisplayModeSpec curSpec = cur != null
+            ? new ViewportLayoutLogic.DisplayModeSpec(
                 cur.getModeId(), cur.getPhysicalWidth(), cur.getPhysicalHeight(), cur.getRefreshRate())
             : null;
         Display.Mode[] rawModes = d.getSupportedModes();
-        DesktopLogic.DisplayModeSpec[] supported = null;
+        ViewportLayoutLogic.DisplayModeSpec[] supported = null;
         if (rawModes != null && rawModes.length > 0) {
-            supported = new DesktopLogic.DisplayModeSpec[rawModes.length];
+            supported = new ViewportLayoutLogic.DisplayModeSpec[rawModes.length];
             for (int i = 0; i < rawModes.length; i++) {
                 Display.Mode m = rawModes[i];
                 if (m != null) {
-                    supported[i] = new DesktopLogic.DisplayModeSpec(
+                    supported[i] = new ViewportLayoutLogic.DisplayModeSpec(
                         m.getModeId(), m.getPhysicalWidth(), m.getPhysicalHeight(), m.getRefreshRate());
                 }
             }
         }
-        return DesktopLogic.selectPreferredDisplayMode(curSpec, supported, d.getRefreshRate());
+        return ViewportLayoutLogic.selectPreferredDisplayMode(curSpec, supported, d.getRefreshRate());
     }
     static int windowCount() { return WaylandWindowRegistry.windowCount(); }
 
     static boolean hasImportedTurnip(Context ctx) {
-        File f = Distro.hostTurnipFile(ctx);
+        File f = TurnipStore.hostTurnipFile(ctx);
         return f.isFile() && f.length() > 0;
     }
 
@@ -170,19 +170,19 @@ final class WaylandServer {
             if ((f & 1) == 0) return "wl_shm";
             return (f & 2) != 0 ? "Turnip UBWC" : I18n.t(S.wl_gpu_turnip_linear);
         }
-        return (hasImportedTurnip(ctx) && Distro.hostTurnipBlockedError(ctx).isEmpty()) ? I18n.t(S.wl_gpu_turnip_ready) : "wl_shm";
+        return (hasImportedTurnip(ctx) && TurnipStore.hostTurnipBlockedError(ctx).isEmpty()) ? I18n.t(S.wl_gpu_turnip_ready) : "wl_shm";
     }
 
     static String gpuStatusLabel(Context ctx) {
         if (!started) {
-            String err = Distro.hostTurnipBlockedError(ctx);
+            String err = TurnipStore.hostTurnipBlockedError(ctx);
             if (!err.isEmpty()) return I18n.t(S.wl_gpu_idle_blocked, err);
             return hasImportedTurnip(ctx) ? I18n.t(S.wl_gpu_idle_installed) : I18n.t(S.wl_gpu_idle_shm);
         }
         int f = nativeGpuStatus();
         lastGpuFlags = f;
         if ((f & 1) == 0) {
-            String err = Distro.hostTurnipBlockedError(ctx);
+            String err = TurnipStore.hostTurnipBlockedError(ctx);
             return err.isEmpty() ? I18n.t(S.wl_gpu_shm_only) : I18n.t(S.wl_gpu_shm_failed, err);
         }
         return "Turnip dmabuf (" + ((f & 2) != 0 ? "UBWC" : "linear")
@@ -239,8 +239,8 @@ final class WaylandServer {
         WindowManager wm = (WindowManager) appCtx.getSystemService(Context.WINDOW_SERVICE);
         DisplayMetrics dm = new DisplayMetrics();
         int w = 1920, h = 1080;
-        DesktopLogic.DisplayRefreshChoice refreshChoice =
-            DesktopLogic.selectPreferredDisplayMode(null, null, DesktopLogic.DEFAULT_REFRESH_HZ);
+        ViewportLayoutLogic.DisplayRefreshChoice refreshChoice =
+            ViewportLayoutLogic.selectPreferredDisplayMode(null, null, ViewportLayoutLogic.DEFAULT_REFRESH_HZ);
         if (wm != null) {
             Display d = wm.getDefaultDisplay();
             if (d != null) {
@@ -257,7 +257,7 @@ final class WaylandServer {
         int mmH = dm.ydpi > 0f ? Math.round(h * 25.4f / dm.ydpi) : Math.round(h * 25.4f / (dm.density * 160f));
         dispScale120 = s120;
         targetRefreshHz = refreshChoice.refreshHz;
-        Distro.HostTurnipAttempt attempt = Distro.beginHostTurnipLoad(appCtx);
+        TurnipStore.HostTurnipAttempt attempt = TurnipStore.beginHostTurnipLoad(appCtx);
         if (attempt != null && attempt.justTripped) {
             AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
                 "Imported host Turnip crashed on last load; circuit breaker tripped and fell back");
@@ -271,7 +271,7 @@ final class WaylandServer {
                 int f = nativeGpuStatus();
                 boolean customLoaded = ok && (f & 1) != 0;
                 String err = customLoaded ? "" : nativeGpuError();
-                Distro.finishHostTurnipLoad(appCtx, attempt.sha, customLoaded, err);
+                TurnipStore.finishHostTurnipLoad(appCtx, attempt.sha, customLoaded, err);
                 if (!customLoaded) {
                     AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
                         "Imported host Turnip failed to load; circuit breaker tripped: " + (err != null && !err.isEmpty() ? err : "unknown"));
@@ -282,7 +282,7 @@ final class WaylandServer {
         if (started) {
             lastGpuFlags = nativeGpuStatus();
             nativeSetTabletCursorMode(
-                GraphicsTabletLogic.cursorStyleToNativeInt(Distro.getExtTabletCursorStyle(appCtx)));
+                GraphicsTabletLogic.cursorStyleToNativeInt(PrefsStore.getExtTabletCursorStyle(appCtx)));
             boolean wantHud;
             synchronized (HUD_LOCK) { wantHud = hudActiveCount > 0; }
             if (wantHud) nativeSetHudEnabled(true);
@@ -402,8 +402,8 @@ final class WaylandServer {
         }
         DisplayMetrics metrics = new DisplayMetrics();
         int w = 1920, h = 1080;
-        DesktopLogic.DisplayRefreshChoice refreshChoice =
-            DesktopLogic.selectPreferredDisplayMode(null, null, DesktopLogic.DEFAULT_REFRESH_HZ);
+        ViewportLayoutLogic.DisplayRefreshChoice refreshChoice =
+            ViewportLayoutLogic.selectPreferredDisplayMode(null, null, ViewportLayoutLogic.DEFAULT_REFRESH_HZ);
         if (d != null) {
             d.getRealMetrics(metrics);
             w = metrics.widthPixels;

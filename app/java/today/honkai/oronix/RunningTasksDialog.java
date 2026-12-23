@@ -58,7 +58,7 @@ final class RunningTasksDialog {
         }
 
         int totalCount() {
-            return DesktopLogic.countActiveItems(windows.size(), terminalCount(), backgroundApps.size());
+            return WindowTaskMatcher.countActiveItems(windows.size(), terminalCount(), backgroundApps.size());
         }
     }
 
@@ -72,20 +72,20 @@ final class RunningTasksDialog {
 
         int wn = wins.size();
         int an = apps.size();
-        DesktopLogic.WindowMatchInput[] winInputs = new DesktopLogic.WindowMatchInput[wn];
+        WindowTaskMatcher.WindowMatchInput[] winInputs = new WindowTaskMatcher.WindowMatchInput[wn];
         for (int i = 0; i < wn; i++) {
             WaylandServer.WindowSnapshot w = wins.get(i);
-            winInputs[i] = new DesktopLogic.WindowMatchInput(
+            winInputs[i] = new WindowTaskMatcher.WindowMatchInput(
                 w.winId, w.instanceId, w.appKey, w.appId, w.clientPid, w.clientPgid, w.clientSid, w.isX11);
         }
-        DesktopLogic.AppMatchInput[] appInputs = new DesktopLogic.AppMatchInput[an];
+        WindowTaskMatcher.AppMatchInput[] appInputs = new WindowTaskMatcher.AppMatchInput[an];
         for (int i = 0; i < an; i++) {
             LinuxService.RunningAppInfo a = apps.get(i);
-            appInputs[i] = new DesktopLogic.AppMatchInput(
+            appInputs[i] = new WindowTaskMatcher.AppMatchInput(
                 a.token, a.pid, a.instanceId, a.appKey, a.wmClass, a.execBase, a.startTimeMs);
         }
 
-        DesktopLogic.TaskMatchResult match = DesktopLogic.matchWindowsToApps(winInputs, appInputs);
+        WindowTaskMatcher.TaskMatchResult match = WindowTaskMatcher.matchWindowsToApps(winInputs, appInputs);
         int[] linkedTokens = new int[wn];
         int[] linkedPids = new int[wn];
         for (int i = 0; i < wn; i++) {
@@ -199,7 +199,7 @@ final class RunningTasksDialog {
             healthMetricsTv.setText(ReliabilityUi.formatComputeHealthSummary(st, true));
             healthPillHost.removeAllViews();
             healthPillHost.addView(ReliabilityUi.computeHealthPill(act, p, st));
-            boolean awake = Distro.isKeepCpuAwakeEnabled(act);
+            boolean awake = PrefsStore.isKeepCpuAwakeEnabled(act);
             syncingSwitch[0] = true;
             if (wakeSw.isChecked() != awake) wakeSw.setChecked(awake);
             syncingSwitch[0] = false;
@@ -207,7 +207,7 @@ final class RunningTasksDialog {
         };
         wakeSw.setOnCheckedChangeListener((b, on) -> {
             if (syncingSwitch[0]) return;
-            Distro.setKeepCpuAwakeEnabled(act, on);
+            PrefsStore.setKeepCpuAwakeEnabled(act, on);
             updateHealthHeader.run();
         });
 
@@ -439,9 +439,9 @@ final class RunningTasksDialog {
         if (w.projected) subParts.add(I18n.t(S.tasks_projected_sub));
         else if (!w.hasActivity) subParts.add(I18n.t(S.tasks_tap_restore));
         if (w.closeRequested) subParts.add(I18n.t(S.tasks_close_requested));
-        String wsShort = DesktopLogic.formatWindowSizeShort(w.windowSize);
+        String wsShort = ViewportLayoutLogic.formatWindowSizeShort(w.windowSize);
         if (!wsShort.isEmpty()) {
-            if (DesktopLogic.parseWindowSize(w.windowSize).isClientSize() && w.clientW > 0 && w.clientH > 0) {
+            if (ViewportLayoutLogic.parseWindowSize(w.windowSize).isClientSize() && w.clientW > 0 && w.clientH > 0) {
                 subParts.add(wsShort + " (" + w.clientW + "\u00d7" + w.clientH + ")");
             } else {
                 subParts.add(wsShort);
@@ -652,12 +652,12 @@ final class RunningTasksDialog {
                                        WaylandServer.WindowSnapshot w, int linkedToken) {
         int selfPid = Process.myPid();
         int[] protectedPids = LinuxService.protectedPids();
-        boolean canForceKill = DesktopLogic.canForceKillWindow(
+        boolean canForceKill = WindowTaskMatcher.canForceKillWindow(
             w.isX11, w.clientPid, linkedToken, selfPid, protectedPids);
 
-        boolean hudOn = Distro.isHudEnabled(act);
-        boolean trackpadOn = Distro.isTrackpadMode(act);
-        boolean railOn = Distro.isModRailEnabled(act);
+        boolean hudOn = PrefsStore.isHudEnabled(act);
+        boolean trackpadOn = PrefsStore.isTrackpadMode(act);
+        boolean railOn = PrefsStore.isModRailEnabled(act);
         ExternalDisplayController edc = ExternalDisplayController.getInstance();
         boolean extProjecting = ExternalDisplayController.isProjecting();
         boolean extConnected = edc.hasAvailableDisplay();
@@ -704,15 +704,15 @@ final class RunningTasksDialog {
             } else if (id == 5) {
                 showWindowSizeDialog(act, dialog, w);
             } else if (id == 6) {
-                Distro.setHudEnabled(act, !Distro.isHudEnabled(act));
+                PrefsStore.setHudEnabled(act, !PrefsStore.isHudEnabled(act));
                 WaylandServer.refreshDisplaySettings();
             } else if (id == 7) {
-                boolean next = !Distro.isTrackpadMode(act);
-                Distro.setTrackpadMode(act, next);
+                boolean next = !PrefsStore.isTrackpadMode(act);
+                PrefsStore.setTrackpadMode(act, next);
                 WaylandServer.refreshDisplaySettings();
                 Toast.makeText(act, I18n.t(next ? S.wayland_trackpad_on : S.wayland_trackpad_off), Toast.LENGTH_SHORT).show();
             } else if (id == 8) {
-                Distro.setModRailEnabled(act, !Distro.isModRailEnabled(act));
+                PrefsStore.setModRailEnabled(act, !PrefsStore.isModRailEnabled(act));
                 WaylandServer.refreshDisplaySettings();
             } else if (id == 2) {
                 WaylandServer.requestClose(w.winId);
@@ -720,7 +720,7 @@ final class RunningTasksDialog {
                 boolean killed = false;
                 if (linkedToken > 0) killed = LinuxService.stopApp(linkedToken);
                 int[] freshProtected = LinuxService.protectedPids();
-                if (DesktopLogic.canForceKillWindowPid(w.isX11, w.clientPid, Process.myPid(), freshProtected)) {
+                if (WindowTaskMatcher.canForceKillWindowPid(w.isX11, w.clientPid, Process.myPid(), freshProtected)) {
                     forceKillPidAsync(w.clientPid);
                     killed = true;
                 }

@@ -103,13 +103,13 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         host.page().setSubtitle(I18n.t(S.setsec_ime_sub));
 
         List<FormBuilder.RadioOption> opts = Arrays.asList(
-            FormBuilder.RadioOption.of(DesktopLogic.IME_MODE_RESIZE,
+            FormBuilder.RadioOption.of(ImePolicyLogic.IME_MODE_RESIZE,
                 I18n.t(S.setsec_ime_resize_title), I18n.t(S.setsec_ime_resize_sub)),
-            FormBuilder.RadioOption.of(DesktopLogic.IME_MODE_OVERLAY,
+            FormBuilder.RadioOption.of(ImePolicyLogic.IME_MODE_OVERLAY,
                 I18n.t(S.distro_ime_overlay), I18n.t(S.setsec_ime_overlay_sub))
         );
-        form.radioCard(6, opts, Distro.getImeMode(act), key -> {
-            Distro.setImeMode(act, key);
+        form.radioCard(6, opts, PrefsStore.getImeMode(act), key -> {
+            PrefsStore.setImeMode(act, key);
             WaylandServer.refreshDisplaySettings();
             host.render();
         }).footer(I18n.t(S.setsec_ime_footer));
@@ -123,19 +123,19 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         host.page().setSubtitle(I18n.t(S.setsec_back_sub));
 
         List<FormBuilder.RadioOption> opts = Arrays.asList(
-            FormBuilder.RadioOption.of(DesktopLogic.BACK_MODE_ESC,
+            FormBuilder.RadioOption.of(ViewportLayoutLogic.BACK_MODE_ESC,
                 I18n.t(S.setsec_back_esc_title), I18n.t(S.setsec_back_esc_sub)),
-            FormBuilder.RadioOption.of(DesktopLogic.BACK_MODE_NAV_BACK,
+            FormBuilder.RadioOption.of(ViewportLayoutLogic.BACK_MODE_NAV_BACK,
                 I18n.t(S.distro_back_nav_back), I18n.t(S.setsec_back_nav_sub)),
-            FormBuilder.RadioOption.of(DesktopLogic.BACK_MODE_BACKGROUND,
+            FormBuilder.RadioOption.of(ViewportLayoutLogic.BACK_MODE_BACKGROUND,
                 I18n.t(S.distro_back_background), I18n.t(S.setsec_back_bg_sub)),
-            FormBuilder.RadioOption.of(DesktopLogic.BACK_MODE_DOUBLE_CLOSE,
+            FormBuilder.RadioOption.of(ViewportLayoutLogic.BACK_MODE_DOUBLE_CLOSE,
                 I18n.t(S.distro_back_double_close), I18n.t(S.setsec_back_dbl_sub)),
-            FormBuilder.RadioOption.of(DesktopLogic.BACK_MODE_IGNORE,
+            FormBuilder.RadioOption.of(ViewportLayoutLogic.BACK_MODE_IGNORE,
                 I18n.t(S.distro_back_ignore), I18n.t(S.setsec_back_ignore_sub))
         );
-        form.radioCard(6, opts, Distro.getBackMode(act), key -> {
-            Distro.setBackMode(act, key);
+        form.radioCard(6, opts, PrefsStore.getBackMode(act), key -> {
+            PrefsStore.setBackMode(act, key);
             host.render();
         }).footer(I18n.t(S.setsec_back_footer));
     }
@@ -147,24 +147,24 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         host.page().setTitle(I18n.t(S.main_set_input_controls));
         host.page().setSubtitle(I18n.t(S.setsec_input_sub));
 
-        boolean trackpadMode = Distro.isTrackpadMode(act);
-        float sens = Distro.getTrackpadSensitivity(act);
-        boolean naturalScroll = Distro.isTrackpadNaturalScroll(act);
-        boolean tapClick = Distro.isTrackpadTapClick(act);
-        boolean railEnabled = Distro.isModRailEnabled(act);
-        boolean dockRight = Distro.isModRailRight(act);
-        boolean mmb3Enabled = Distro.isThreeFingerMmbEnabled(act);
+        boolean trackpadMode = PrefsStore.isTrackpadMode(act);
+        float sens = PrefsStore.getTrackpadSensitivity(act);
+        boolean naturalScroll = PrefsStore.isTrackpadNaturalScroll(act);
+        boolean tapClick = PrefsStore.isTrackpadTapClick(act);
+        boolean railEnabled = PrefsStore.isModRailEnabled(act);
+        boolean dockRight = PrefsStore.isModRailRight(act);
+        boolean mmb3Enabled = PrefsStore.isThreeFingerMmbEnabled(act);
 
         /* 1. Touch Input Mode */
         List<FormBuilder.RadioOption> modeOpts = Arrays.asList(
-            FormBuilder.RadioOption.of(Distro.TOUCH_MODE_DIRECT,
+            FormBuilder.RadioOption.of(PrefsStore.TOUCH_MODE_DIRECT,
                 I18n.t(S.setsec_input_mode_direct_title), I18n.t(S.setsec_input_mode_direct_sub)),
-            FormBuilder.RadioOption.of(Distro.TOUCH_MODE_TRACKPAD,
+            FormBuilder.RadioOption.of(PrefsStore.TOUCH_MODE_TRACKPAD,
                 I18n.t(S.setsec_input_mode_trackpad_title), I18n.t(S.setsec_input_mode_trackpad_sub))
         );
         form.radioSection(I18n.t(S.setsec_input_mode_sec), modeOpts,
-            trackpadMode ? Distro.TOUCH_MODE_TRACKPAD : Distro.TOUCH_MODE_DIRECT, key -> {
-                Distro.setTouchMode(act, key);
+            trackpadMode ? PrefsStore.TOUCH_MODE_TRACKPAD : PrefsStore.TOUCH_MODE_DIRECT, key -> {
+                PrefsStore.setTouchMode(act, key);
                 WaylandServer.refreshDisplaySettings();
                 host.render();
             });
@@ -182,18 +182,18 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         final int initSensSel = sensSel;
         form.section(I18n.t(S.setsec_input_trackpad_sec), card -> card
             .segmented(I18n.t(S.setsec_input_tp_sens_title), TRACKPAD_SENS_LABELS, initSensSel, idx -> {
-                Distro.setTrackpadSensitivity(act, TRACKPAD_SENS_VALS[idx]);
+                PrefsStore.setTrackpadSensitivity(act, TRACKPAD_SENS_VALS[idx]);
                 WaylandServer.refreshDisplaySettings();
                 host.render();
             })
             .toggle(I18n.t(S.setsec_input_tp_natural_title), I18n.t(S.setsec_input_tp_natural_sub),
                 naturalScroll, on -> {
-                    Distro.setTrackpadNaturalScroll(act, on);
+                    PrefsStore.setTrackpadNaturalScroll(act, on);
                     WaylandServer.refreshDisplaySettings();
                 })
             .toggle(I18n.t(S.setsec_input_tp_tap_title), I18n.t(S.setsec_input_tp_tap_sub),
                 tapClick, on -> {
-                    Distro.setTrackpadTapClick(act, on);
+                    PrefsStore.setTrackpadTapClick(act, on);
                     WaylandServer.refreshDisplaySettings();
                 }));
 
@@ -201,7 +201,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         form.section(I18n.t(S.setsec_input_rail_sec), card -> card
             .toggle(I18n.t(S.setsec_input_rail_title), I18n.t(S.setsec_input_rail_sub),
                 railEnabled, on -> {
-                    Distro.setModRailEnabled(act, on);
+                    PrefsStore.setModRailEnabled(act, on);
                     WaylandServer.refreshDisplaySettings();
                     host.render();
                 }));
@@ -213,7 +213,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                 I18n.t(S.setsec_input_rail_edge_right), I18n.t(S.setsec_input_rail_edge_right_sub))
         );
         form.radioSection(I18n.t(S.setsec_input_rail_edge_sec), edgeOpts, dockRight ? "right" : "left", key -> {
-            Distro.setModRailRight(act, "right".equals(key));
+            PrefsStore.setModRailRight(act, "right".equals(key));
             WaylandServer.refreshDisplaySettings();
             host.render();
         });
@@ -222,7 +222,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         form.section(I18n.t(S.setsec_input_gesture_sec), card -> card
             .toggle(I18n.t(S.setsec_input_three_finger_title), I18n.t(S.setsec_input_three_finger_sub),
                 mmb3Enabled, on -> {
-                    Distro.setThreeFingerMmbEnabled(act, on);
+                    PrefsStore.setThreeFingerMmbEnabled(act, on);
                     WaylandServer.refreshDisplaySettings();
                 }));
 
@@ -239,14 +239,14 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
 
         form.section(I18n.t(S.setsec_gamepad_sec_options), card -> card
             .toggle(I18n.t(S.setsec_gamepad_bridge_title), I18n.t(S.setsec_gamepad_bridge_sub),
-                Distro.isGamepadEnabled(act), on -> {
-                    Distro.setGamepadEnabled(act, on);
+                PrefsStore.isGamepadEnabled(act), on -> {
+                    PrefsStore.setGamepadEnabled(act, on);
                     GamepadServer.setEnabled(act, on);
                     host.render();
                 })
             .toggle(I18n.t(S.setsec_gamepad_rumble_title), I18n.t(S.setsec_gamepad_rumble_sub),
-                Distro.isGamepadRumbleEnabled(act), on -> {
-                    Distro.setGamepadRumbleEnabled(act, on);
+                PrefsStore.isGamepadRumbleEnabled(act), on -> {
+                    PrefsStore.setGamepadRumbleEnabled(act, on);
                     GamepadServer.setRumbleEnabled(on);
                 }));
 

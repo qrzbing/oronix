@@ -13,7 +13,7 @@ final class I18nAndroid {
     static void init(Context ctx) {
         Context app = ctx.getApplicationContext();
         AssetManager am = app.getAssets();
-        String saved = Distro.getAppLang(app);
+        String saved = PrefsStore.getAppLang(app);
         Locale sys = systemLocale(app.getResources().getConfiguration());
         I18n.init(name -> am.open("i18n/" + name), saved, sys);
     }
@@ -21,7 +21,7 @@ final class I18nAndroid {
     static boolean setAppLang(Context ctx, String tag) {
         Context app = ctx.getApplicationContext();
         String norm = I18n.normalizeConfiguredTag(tag);
-        Distro.setAppLang(app, norm);
+        PrefsStore.setAppLang(app, norm);
         Locale sys = systemLocale(app.getResources().getConfiguration());
         boolean changed = I18n.setLanguage(norm, sys);
         if (changed) onEffectiveLanguageChanged(app);
