@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <exclude domain="file" path="shared_ssh" />
     <exclude domain="file" path="ssh_keys" />
     <exclude domain="file" path="instances" />
 </full-backup-content>

@@ -829,6 +829,105 @@ final class Distro {
         return dir;
     }
 
+    static File sharedSshDir(Context ctx) {
+        return new File(ctx.getApplicationContext().getFilesDir(), "shared_ssh");
+    }
+
+    private static boolean ensurePrivateDirNoFollow(File dir, int mode) {
+        if (dir == null) return false;
+        try {
+            StructStat st = null;
+            try {
+                st = Os.lstat(dir.getPath());
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.ENOENT) return false;
+            }
+            if (st == null) {
+                File parent = dir.getParentFile();
+                if (parent != null && !parent.isDirectory()) parent.mkdirs();
+                try {
+                    Os.mkdir(dir.getPath(), mode);
+                } catch (ErrnoException e) {
+                    if (e.errno != OsConstants.EEXIST) return false;
+                }
+                st = Os.lstat(dir.getPath());
+            }
+            if (st == null || OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) {
+                return false;
+            }
+            Os.chmod(dir.getPath(), mode);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean ensureSafeSubdir(File dir, String rootPrefix, int mode) {
+        try {
+            StructStat st = null;
+            try {
+                st = Os.lstat(dir.getPath());
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.ENOENT) return false;
+            }
+            if (st == null) {
+                try {
+                    Os.mkdir(dir.getPath(), mode);
+                } catch (ErrnoException e) {
+                    if (e.errno != OsConstants.EEXIST) return false;
+                }
+                st = Os.lstat(dir.getPath());
+            }
+            if (st == null || OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) {
+                return false;
+            }
+            return dir.getCanonicalPath().startsWith(rootPrefix);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static boolean ensureGuestSshMountpoint(File rootfs, String effHome) {
+        if (rootfs == null || !rootfs.isDirectory()) return false;
+        if (effHome == null || !effHome.startsWith("/") || "/".equals(effHome)
+                || effHome.endsWith("/") || effHome.contains("..") || effHome.indexOf(':') >= 0) {
+            return false;
+        }
+        String[] segs = effHome.substring(1).split("/");
+        if (segs.length == 0) return false;
+        for (String seg : segs) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) return false;
+        }
+        try {
+            String canonRoot = rootfs.getCanonicalPath();
+            String rootPrefix = "/".equals(canonRoot) ? "/" : (canonRoot + "/");
+            File cur = rootfs;
+            for (String seg : segs) {
+                cur = new File(cur, seg);
+                if (!ensureSafeSubdir(cur, rootPrefix, 0755)) return false;
+            }
+            File sshDir = new File(cur, ".ssh");
+            if (!ensureSafeSubdir(sshDir, rootPrefix, 0700)) return false;
+            Os.chmod(sshDir.getPath(), 0700);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static String sharedSshBindSpec(Context ctx, Instance inst) {
+        if (ctx == null || inst == null || !inst.sharedSsh) return null;
+        String effHome = inst.effectiveHome();
+        if (effHome == null || !effHome.startsWith("/") || "/".equals(effHome)
+                || effHome.endsWith("/") || effHome.contains("..") || effHome.indexOf(':') >= 0) {
+            return null;
+        }
+        File dir = sharedSshDir(ctx);
+        if (!ensurePrivateDirNoFollow(dir, 0700)) return null;
+        if (!ensureGuestSshMountpoint(inst.rootfsDir(), effHome)) return null;
+        return dir.getAbsolutePath() + ":" + effHome + "/.ssh";
+    }
+
     static File sharedTurnipFile(Context ctx) { return TurnipStore.sharedTurnipFile(ctx); }
     static File hostTurnipDir(Context ctx) { return TurnipStore.hostTurnipDir(ctx); }
     static File hostTurnipFile(Context ctx) { return TurnipStore.hostTurnipFile(ctx); }
@@ -1158,36 +1257,6 @@ final class Distro {
         }
     }
 
-    static boolean hasOpensshClient(Instance inst) {
-        if (inst == null) return false;
-        File rf = inst.rootfsDir();
-        if (!rf.isDirectory()) return false;
-        String[] cands = {
-            "/usr/bin/ssh",
-            "/bin/ssh",
-            inst.effectiveHome() + "/.nix-profile/bin/ssh",
-            "/root/.nix-profile/bin/ssh",
-            RUNTIME_STATE + "/bin/ssh",
-            "/nix/var/nix/profiles/default/bin/ssh"
-        };
-        for (String p : cands) {
-            File f = AppCatalog.resolveGuestPath(rf, p);
-            if (f != null && f.isFile()) return true;
-        }
-        return false;
-    }
-
-    static void ensureOpensshClient(Context ctx, Instance inst, Consumer<String> onLine) throws IOException {
-        if (hasOpensshClient(inst)) return;
-        File rootfs = inst.rootfsDir();
-        CmdResult r = runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
-            "apk update && apk add --no-cache openssh-client-default", 64 * 1024, null, onLine);
-        if (r.exitCode != 0) {
-            throw guestCommandFailed(ctx, "apk", inst.id, r,
-                I18n.t(S.distro_err_install_openssh, NixStoreLogic.extractError(r.exitCode, r.output)));
-        }
-    }
-
     static void installRuntimeBase(Context ctx, Instance inst, InstallListener listener) throws IOException {
         synchronized (NIX_LOCK) {
             enterNixLock();
@@ -1276,11 +1345,11 @@ final class Distro {
     }
 
     static Instance createInstance(Context ctx, String customName, String customUsername, InstallListener listener) throws IOException {
-        return createInstance(ctx, customName, customUsername, null, listener);
+        return createInstance(ctx, customName, customUsername, false, listener);
     }
 
     static Instance createInstance(Context ctx, String customName, String customUsername,
-                                   List<String> sshKeyIds, InstallListener listener) throws IOException {
+                                   boolean sharedSsh, InstallListener listener) throws IOException {
         ensureSharedNix(ctx);
         File tar = ensureBootstrapTar(ctx, false, listener);
         String name = (customName != null && !customName.trim().isEmpty()) ? customName.trim() : "Nix";
@@ -1299,13 +1368,7 @@ final class Distro {
         inst.shell = "/bin/bash";
         inst.username = user;
         inst.fakeRoot = user.isEmpty();
-        if (sshKeyIds != null) {
-            for (String kid : sshKeyIds) {
-                if (kid != null && !kid.isEmpty() && !inst.sshKeyIds.contains(kid)) {
-                    inst.sshKeyIds.add(kid);
-                }
-            }
-        }
+        inst.sharedSsh = sharedSsh;
 
         try {
             extractInto(ctx, tar, inst, listener);
@@ -1318,13 +1381,6 @@ final class Distro {
             android.util.Log.w("Oronix.Distro", "Username conflicts with system account, falling back to root: " + inst.username);
             inst.username = "";
             inst.fakeRoot = true;
-        }
-        if (!inst.sshKeyIds.isEmpty()) {
-            try {
-                SshKeyStore.syncInstanceSshKeys(ctx, inst);
-            } catch (IOException e) {
-                android.util.Log.w("Oronix.Distro", "Failed to sync SSH keys on create: " + e.getMessage());
-            }
         }
         InstanceStore.upsert(ctx, inst);
         try {
@@ -1348,13 +1404,6 @@ final class Distro {
                 deleteRecursive(rootfs);
                 rootfs.mkdirs();
                 extractInto(ctx, tar, inst, listener);
-                if (!inst.sshKeyIds.isEmpty()) {
-                    try {
-                        SshKeyStore.syncInstanceSshKeys(ctx, inst);
-                    } catch (IOException e) {
-                        android.util.Log.w("Oronix.Distro", "Failed to sync SSH keys on reinstall: " + e.getMessage());
-                    }
-                }
                 inst.cachedAppCount = -1;
                 inst.cachedSizeBytes = -1;
                 InstanceStore.upsert(ctx, inst);

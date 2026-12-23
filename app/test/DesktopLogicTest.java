@@ -851,6 +851,47 @@ public final class DesktopLogicTest {
         check("/host/d0:/mnt/d0".equals(merged[5]), "first non-conflicting user bind after system binds");
         check("/host/d122:/mnt/d122".equals(merged[127]), "123rd user bind fills slot 127");
 
+        /* Shared ~/.ssh bind deduplication and user-bind preservation */
+        java.util.List<String> sshSysBinds = java.util.Arrays.asList(
+            "/data/nix:/nix",
+            "/data/files/shared_ssh:/home/user/.ssh",
+            "/cache/rt:/run/user/0"
+        );
+        String[] sshUserBinds = {
+            "/sdcard/my_ssh:/home/user/.ssh",
+            "/sdcard/my_ssh2:/home/user/.ssh/",
+            "/storage/emulated/0:/mnt/sdcard",
+            "/host/sub:/home/user/.ssh/extra"
+        };
+        String[] sshMerged = DesktopLogic.mergeBinds(sshSysBinds, sshUserBinds);
+        check(sshMerged.length == 5, "shared ~/.ssh deduplicates exact & trailing-slash user binds: " + sshMerged.length);
+        check("/data/files/shared_ssh:/home/user/.ssh".equals(sshMerged[1]), "shared ~/.ssh system bind kept");
+        check("/storage/emulated/0:/mnt/sdcard".equals(sshMerged[3]), "unrelated user bind preserved");
+        check("/host/sub:/home/user/.ssh/extra".equals(sshMerged[4]), "child ~/.ssh subpath user bind preserved");
+
+        String[] noSharedSshMerged = DesktopLogic.mergeBinds(
+            java.util.Collections.singletonList("/data/nix:/nix"),
+            new String[]{ "/sdcard/my_ssh:/home/user/.ssh", "/storage/emulated/0:/mnt/sdcard" });
+        check(noSharedSshMerged.length == 3
+            && "/sdcard/my_ssh:/home/user/.ssh".equals(noSharedSshMerged[1]),
+            "explicit user ~/.ssh bind preserved when shared ~/.ssh is disabled");
+
+        java.util.List<String> fullSysBinds = java.util.Arrays.asList(
+            "/data/nix:/nix",
+            "/data/files/shared_ssh:/root/.ssh",
+            "/cache/rt:/run/user/0",
+            "/cache/wl/wayland-0:/run/user/0/wayland-0",
+            "/cache/wl/pulse-cookie:/run/user/0/pulse-cookie",
+            "/lib/libzinkkopper.so:" + DesktopLogic.ZINK_SHIM_GUEST,
+            "/in/dev:/dev/input",
+            "/in/sci:/sys/class/input",
+            "/in/sdi:/sys/devices/virtual/input",
+            "/in/sdc:/sys/dev/char",
+            "/in/ud:/run/udev/data"
+        );
+        check(fullSysBinds.size() <= DesktopLogic.RESERVED_SYSTEM_BINDS,
+            "full system bind set including shared ~/.ssh fits within RESERVED_SYSTEM_BINDS");
+
         check("".equals(DesktopLogic.normalizeProxySpec("")) && "".equals(DesktopLogic.normalizeProxySpec("   ")), "empty proxy");
         check("127.0.0.1:7890".equals(DesktopLogic.normalizeProxySpec(" 127.0.0.1:7890 ")), "bare host:port proxy");
         check("http://127.0.0.1:7890".equals(DesktopLogic.normalizeProxySpec("HTTP://127.0.0.1:7890/")), "http scheme normalized");

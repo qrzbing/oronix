@@ -292,6 +292,9 @@ final class GuestFsSync {
             File mp = new File(rootfs, guest.substring(1));
             if (!mp.exists()) mp.mkdirs();
         }
+        if (inst.sharedSsh) {
+            Distro.sharedSshBindSpec(ctx, inst);
+        }
     }
 
     static void syncAllInstalled(Context ctx) {

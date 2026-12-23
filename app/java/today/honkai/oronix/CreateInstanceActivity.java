@@ -14,6 +14,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
@@ -27,7 +28,7 @@ public final class CreateInstanceActivity extends Activity {
     private static final String STATE_NAME = "inst_name";
     private static final String STATE_USE_ROOT = "use_root";
     private static final String STATE_USERNAME = "username";
-    private static final String STATE_SSH_KEYS = "ssh_key_ids";
+    private static final String STATE_SHARED_SSH = "shared_ssh";
     private static final String STATE_TEMPLATE_ID = "template_id";
     private static final String STATE_USER_EDITED_NAME = "user_edited_name";
     private static final String STATE_LAST_SUGGESTED_NAME = "last_suggested_name";
@@ -52,10 +53,10 @@ public final class CreateInstanceActivity extends Activity {
     private UiKit.InputField usernameField;
     private LinearLayout extraSectionsHost;
     private LinearLayout templateCard;
-    private LinearLayout sshKeysSectionHost;
     private LinearLayout createBtn;
 
     private boolean useRoot;
+    private boolean sharedSsh;
     private boolean userEditedName;
     private boolean programmaticNameSync;
     private String lastSuggestedName = "";
@@ -64,7 +65,6 @@ public final class CreateInstanceActivity extends Activity {
     private boolean userAppliedFromTemplate;
     private String selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
     private List<TemplateLogic.TemplateSpec> templates = Collections.emptyList();
-    private final ArrayList<String> selectedSshKeyIds = new ArrayList<>();
     private String recommendedTurnip = "";
     private boolean gpuProbeStarted;
     private boolean creating;
@@ -88,8 +88,7 @@ public final class CreateInstanceActivity extends Activity {
             initName = savedInstanceState.getString(STATE_NAME, "");
             useRoot = savedInstanceState.getBoolean(STATE_USE_ROOT, false);
             initUsername = savedInstanceState.getString(STATE_USERNAME, DesktopLogic.DEFAULT_USERNAME);
-            ArrayList<String> savedKeys = savedInstanceState.getStringArrayList(STATE_SSH_KEYS);
-            if (savedKeys != null) selectedSshKeyIds.addAll(savedKeys);
+            sharedSsh = savedInstanceState.getBoolean(STATE_SHARED_SSH, false);
             selectedTemplateId = savedInstanceState.getString(STATE_TEMPLATE_ID, TemplateLogic.BUILTIN_ID_MINIMAL);
             userEditedName = savedInstanceState.getBoolean(STATE_USER_EDITED_NAME, false);
             lastSuggestedName = savedInstanceState.getString(STATE_LAST_SUGGESTED_NAME, "");
@@ -179,9 +178,14 @@ public final class CreateInstanceActivity extends Activity {
                 applyTemplateUserSuggestion(initialSpec, false);
             }
         }
-        sshKeysSectionHost = new LinearLayout(this);
-        sshKeysSectionHost.setOrientation(LinearLayout.VERTICAL);
-        extraSectionsHost.addView(sshKeysSectionHost, UiKit.lpMatchWrap(this, 0, 0));
+        extraSectionsHost.addView(UiKit.sectionHeader(this, p, I18n.t(S.create_sec_ssh)));
+        LinearLayout sshCard = UiKit.groupedCard(this, p);
+        Switch sharedSshSw = new Switch(this);
+        sharedSshSw.setChecked(sharedSsh);
+        sharedSshSw.setOnCheckedChangeListener((b, on) -> sharedSsh = on);
+        sshCard.addView(UiKit.settingsRow(this, p, I18n.t(S.ssh_shared_title),
+            I18n.t(S.ssh_shared_sub), sharedSshSw, v -> sharedSshSw.toggle()));
+        extraSectionsHost.addView(sshCard, UiKit.lpMatchWrap(this, 0, 0));
         page.col.addView(extraSectionsHost, UiKit.lpMatchWrap(this, 0, 0));
 
         /* Sticky bottom CTA bar */
@@ -195,7 +199,6 @@ public final class CreateInstanceActivity extends Activity {
 
         syncRecommendedTurnip(true);
         refreshTurnipGuide();
-        refreshSshKeysSection();
     }
 
     @Override
@@ -204,7 +207,7 @@ public final class CreateInstanceActivity extends Activity {
         if (nameField != null) out.putString(STATE_NAME, nameField.getText());
         out.putBoolean(STATE_USE_ROOT, useRoot);
         if (usernameField != null) out.putString(STATE_USERNAME, usernameField.getText());
-        out.putStringArrayList(STATE_SSH_KEYS, new ArrayList<>(selectedSshKeyIds));
+        out.putBoolean(STATE_SHARED_SSH, sharedSsh);
         out.putString(STATE_TEMPLATE_ID, selectedTemplateId);
         out.putBoolean(STATE_USER_EDITED_NAME, userEditedName);
         out.putString(STATE_LAST_SUGGESTED_NAME, lastSuggestedName);
@@ -223,7 +226,6 @@ public final class CreateInstanceActivity extends Activity {
         syncRecommendedTurnip(false);
         refreshTurnipGuide();
         refreshTemplatesSection();
-        refreshSshKeysSection();
     }
 
     @Override
@@ -360,76 +362,6 @@ public final class CreateInstanceActivity extends Activity {
         card.addView(go, UiKit.lpWrap(this, 0, 0, 0, 0));
 
         turnipGuideHost.addView(card, UiKit.lpMatchWrap(this, 6, 0));
-    }
-
-    private void refreshSshKeysSection() {
-        if (sshKeysSectionHost == null) return;
-        sshKeysSectionHost.removeAllViews();
-        List<SshKeyStore.SshKeyMeta> keys = SshKeyStore.list(this);
-
-        /* Prune any deleted key IDs from current selection. */
-        selectedSshKeyIds.removeIf(id -> {
-            for (SshKeyStore.SshKeyMeta k : keys) {
-                if (k.id.equals(id)) return false;
-            }
-            return true;
-        });
-
-        String hdr = selectedSshKeyIds.isEmpty()
-            ? I18n.t(S.create_ssh_hdr_opt)
-            : I18n.p(S.create_ssh_hdr_sel_one, S.create_ssh_hdr_sel_other, selectedSshKeyIds.size());
-        sshKeysSectionHost.addView(UiKit.sectionHeader(this, p, hdr));
-
-        LinearLayout card = UiKit.groupedCard(this, p);
-        if (keys.isEmpty()) {
-            card.addView(UiKit.settingsRow(this, p, I18n.t(S.create_ssh_add_row),
-                I18n.t(S.create_ssh_add_sub),
-                UiKit.chevron(this, p),
-                v -> startActivity(new Intent(this, SshKeysActivity.class))));
-            sshKeysSectionHost.addView(card, UiKit.lpMatchWrap(this, 0, 0));
-            return;
-        }
-
-        List<SshKeyLogic.ManagedEntry> selectedManaged = new ArrayList<>();
-        boolean hasUnencryptedSelected = false;
-        for (int i = 0; i < keys.size(); i++) {
-            SshKeyStore.SshKeyMeta k = keys.get(i);
-            boolean sel = selectedSshKeyIds.contains(k.id);
-            if (sel) {
-                selectedManaged.add(new SshKeyLogic.ManagedEntry(k.id, k.hostPattern));
-                if (!k.encrypted) hasUnencryptedSelected = true;
-            }
-            if (i > 0) card.addView(UiKit.hairline(this, p, 18));
-            String sub = SshKeyLogic.algorithmBadge(k.algorithm)
-                + " · " + (k.encrypted ? I18n.t(S.create_ssh_encrypted) : I18n.t(S.create_ssh_unencrypted))
-                + " · Host " + k.hostPattern;
-            card.addView(UiKit.optionRow(this, p, k.name, sub, sel, () -> {
-                if (selectedSshKeyIds.contains(k.id)) selectedSshKeyIds.remove(k.id);
-                else selectedSshKeyIds.add(k.id);
-                refreshSshKeysSection();
-            }));
-        }
-        card.addView(UiKit.hairline(this, p, 18));
-        card.addView(UiKit.settingsRow(this, p, I18n.t(S.create_ssh_manage),
-            I18n.t(S.create_ssh_manage_sub), UiKit.chevron(this, p),
-            v -> startActivity(new Intent(this, SshKeysActivity.class))));
-        sshKeysSectionHost.addView(card, UiKit.lpMatchWrap(this, 0, 0));
-
-        int wildcardCount = SshKeyLogic.countWildcardKeys(selectedManaged);
-        if (wildcardCount > SshKeyLogic.WILDCARD_KEY_WARN_THRESHOLD) {
-            TextView warn = UiKit.text(this,
-                I18n.t(S.create_ssh_wildcard_warn, wildcardCount),
-                12f, p.danger, UiKit.SANS);
-            warn.setPadding(dp(4), dp(8), dp(4), 0);
-            sshKeysSectionHost.addView(warn);
-        }
-        if (hasUnencryptedSelected) {
-            TextView risk = UiKit.text(this,
-                I18n.t(S.create_ssh_unencrypted_warn),
-                11.5f, p.textTertiary, UiKit.SANS);
-            risk.setPadding(dp(4), dp(6), dp(4), 0);
-            sshKeysSectionHost.addView(risk);
-        }
     }
 
     private void buildTemplateSection() {
@@ -620,7 +552,7 @@ public final class CreateInstanceActivity extends Activity {
         }
         String name = nameField.getTrimmed();
         String user = useRoot ? "" : DesktopLogic.sanitizeUsername(usernameField.getTrimmed());
-        List<String> sshKeyIds = new ArrayList<>(selectedSshKeyIds);
+        boolean mountSharedSsh = sharedSsh;
         TemplateLogic.TemplateSpec chosenTemplate = TemplateStore.find(getApplicationContext(), selectedTemplateId);
 
         creating = true;
@@ -632,7 +564,7 @@ public final class CreateInstanceActivity extends Activity {
 
         Thread t = new Thread(() -> {
             try {
-                Instance created = Distro.createInstance(getApplicationContext(), name, user, sshKeyIds,
+                Instance created = Distro.createInstance(getApplicationContext(), name, user, mountSharedSsh,
                     (text, pct) -> runOnUiThread(() -> {
                         if (!isFinishing() && !isDestroyed() && pd.isShowing()) pd.update(text, pct);
                     }));

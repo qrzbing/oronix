@@ -795,13 +795,6 @@ public final class MainActivity extends Activity {
         defCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_templates),
             I18n.p(S.main_set_templates_sub_one, S.main_set_templates_sub_other, tplCount),
             UiKit.chevron(this, p), v -> startActivity(new Intent(this, TemplatesActivity.class))));
-        defCard.addView(UiKit.hairline(this, p, 18));
-        int sshKeyCount = SshKeyStore.list(this).size();
-        String sshSub = sshKeyCount == 0
-            ? I18n.t(S.main_set_ssh_keys_empty)
-            : I18n.p(S.main_set_ssh_keys_one, S.main_set_ssh_keys_other, sshKeyCount);
-        defCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_ssh_keys), sshSub, UiKit.chevron(this, p),
-            v -> startActivity(new Intent(this, SshKeysActivity.class))));
         col.addView(defCard, UiKit.lpMatchWrap(this, 0, 0));
 
         /* 3. Mirrors, Sources & Storage */

@@ -438,7 +438,14 @@ public final class TerminalActivity extends Activity {
             }
             try {
                 String[] binds = LinuxService.sessionBinds(inst.id);
-                if (binds == null) binds = Distro.withSharedNixBind(this, inst.rootfsDir(), inst.effectiveBinds(this));
+                if (binds == null) {
+                    List<String> sysBinds = new ArrayList<>(2);
+                    String nixBind = Distro.sharedNixBindSpec(this, inst.rootfsDir());
+                    if (nixBind != null) sysBinds.add(nixBind);
+                    String sshBind = Distro.sharedSshBindSpec(this, inst);
+                    if (sshBind != null) sysBinds.add(sshBind);
+                    binds = DesktopLogic.mergeBinds(sysBinds, inst.effectiveBinds(this));
+                }
                 String lkernel = getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
                 int[] res = PtyBridge.spawn(lkernel, inst.rootfsPath, inst.shell, script, binds, inst.fakeRoot, inst.effectiveUsername(), 80, 24);
                 if (res == null || res.length < 2 || res[0] < 0) {
