@@ -99,29 +99,34 @@ static int load_elf_file(int fd, struct loaded_elf *out, int is_main) {
         uint64_t file_off = page_down(ph->p_offset);
         int final_prot = pf_to_prot(ph->p_flags);
         int need_zero_tail = (ph->p_memsz > ph->p_filesz) && (seg_file_end < seg_file_page_end);
+        int offset_mismatch = ((ph->p_vaddr & mask) != (ph->p_offset & mask));
 
         if (seg_file_page_end > seg_start) {
             size_t flen = seg_file_page_end - seg_start;
             int map_prot = need_zero_tail ? (final_prot | PROT_WRITE) : final_prot;
-            long r = sc6(__NR_mmap, (long)seg_start, (long)flen, map_prot,
-                         MAP_PRIVATE | MAP_FIXED, fd, (long)file_off);
-            if (r < 0 && r > -4096) {
-                /* Fallback for strict SELinux policies that deny file-backed PROT_EXEC */
+            long r = -1;
+            if (!offset_mismatch) {
+                r = sc6(__NR_mmap, (long)seg_start, (long)flen, map_prot,
+                        MAP_PRIVATE | MAP_FIXED, fd, (long)file_off);
+            }
+            if (offset_mismatch || (r < 0 && r > -4096)) {
+                /* Fallback for 16 KiB page offset mismatch or strict SELinux denying file-backed PROT_EXEC */
                 long a = sc6(__NR_mmap, (long)seg_start, (long)flen, PROT_READ | PROT_WRITE,
                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
                 if (a < 0 && a > -4096) return (int)a;
                 if (ph->p_filesz > 0) {
                     long rd = pread_all(fd, (void *)(bias + ph->p_vaddr), ph->p_filesz, ph->p_offset);
-                    if (rd < 0) return (int)rd;
+                    if (rd != (long)ph->p_filesz) return rd < 0 ? (int)rd : -ENOEXEC;
                 }
+                if (final_prot & PROT_EXEC) flush_icache(seg_start, seg_start + flen);
                 long mp = sc3(__NR_mprotect, (long)seg_start, (long)flen, final_prot);
                 if (mp < 0) return (int)mp;
-                if (final_prot & PROT_EXEC) flush_icache(seg_start, seg_start + flen);
                 need_zero_tail = 0;
             }
             if (need_zero_tail) {
                 memset((void *)seg_file_end, 0, seg_file_page_end - seg_file_end);
                 if (map_prot != final_prot) {
+                    if (final_prot & PROT_EXEC) flush_icache(seg_start, seg_start + flen);
                     long mp = sc3(__NR_mprotect, (long)seg_start, (long)flen, final_prot);
                     if (mp < 0) return (int)mp;
                 }
@@ -238,14 +243,52 @@ static void dethread_siblings(void) {
     }
 }
 
+static void carve_out_range(struct addr_range *pcs, int *np, int cap, int *trunc,
+                            uintptr_t plo, uintptr_t phi) {
+    if (plo >= phi) return;
+    int i = 0;
+    while (i < *np) {
+        uintptr_t lo = pcs[i].lo, hi = pcs[i].hi;
+        if (hi <= plo || lo >= phi) {
+            i++;
+            continue;
+        }
+        if (plo <= lo && phi >= hi) {
+            pcs[i] = pcs[--(*np)];
+            continue;
+        }
+        if (plo <= lo) {
+            pcs[i].lo = phi;
+            i++;
+            continue;
+        }
+        if (phi >= hi) {
+            pcs[i].hi = plo;
+            i++;
+            continue;
+        }
+        pcs[i].hi = plo;
+        if (*np < cap) {
+            pcs[*np].lo = phi;
+            pcs[*np].hi = hi;
+            (*np)++;
+        } else {
+            *trunc = 1;
+        }
+        i++;
+    }
+}
+
+static void unmap_guest_memory_carve_bpf(struct addr_range *pcs, int *np, int cap, int *trunc);
+
 static void unmap_guest_memory(void) {
-    struct { uintptr_t lo, hi; } to_unmap[512];
+    struct addr_range to_unmap[512];
     char buf[4096];
     char line[512];
     uintptr_t arena_lo = (uintptr_t)g_host_arena;
     uintptr_t arena_hi = arena_lo + HOST_ARENA_SIZE;
     uintptr_t scratch_lo = (uintptr_t)g_scratch_pool;
-    uintptr_t scratch_hi = scratch_lo + SCRATCH_POOL_SIZE;
+    uintptr_t scratch_hi = scratch_lo ? (scratch_lo + SCRATCH_POOL_SIZE) : 0;
 
     for (int pass = 0; pass < 128; pass++) {
         int fd = (int)sc4(__NR_openat, AT_FDCWD, (long)"/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
@@ -263,45 +306,45 @@ static void unmap_guest_memory(void) {
                     uintptr_t lo = parse_hex(p, &p);
                     if (*p == '-') {
                         uintptr_t hi = parse_hex(p + 1, &p);
-                        int keep = 0;
-                        if (lo < g_host_img_hi && hi > g_host_img_lo) keep = 1;
-                        if (lo < arena_hi && hi > arena_lo) keep = 1;
-                        if (scratch_lo && lo < scratch_hi && hi > scratch_lo) keep = 1;
-                        if (g_exec_stage_lo < g_exec_stage_hi &&
-                            lo < g_exec_stage_hi && hi > g_exec_stage_lo) keep = 1;
-                        if (is_guest_bpf_range(lo, hi)) keep = 1;
-                        /* Keep kernel special mappings: [vdso], [vvar], [vvar_vclock], [vsyscall] */
-                        for (const char *q = p; *q; q++) {
-                            if (q[0] == '[' && q[1] == 'v') { keep = 1; break; }
-                        }
-                        if (!keep) {
-                            /* Keep only [g_argv_page_lo, g_argv_page_hi) for in-place /proc/<pid>/cmdline updates. */
-                            if (g_argv_page_lo < g_argv_page_hi &&
-                                lo < g_argv_page_hi && hi > g_argv_page_lo) {
-                                if (lo < g_argv_page_lo) {
+                        if (hi > lo && *p == ' ') {
+                            /* Advance past perms, offset, dev, inode columns to pathname */
+                            const char *q = p;
+                            for (int col = 0; col < 4; col++) {
+                                while (*q == ' ' || *q == '\t') q++;
+                                while (*q && *q != ' ' && *q != '\t') q++;
+                            }
+                            while (*q == ' ' || *q == '\t') q++;
+                            /* Keep kernel special mappings: [vdso], [vvar], [vvar_vclock], [vsyscall] */
+                            if (!(q[0] == '[' && q[1] == 'v')) {
+                                struct addr_range pcs[64];
+                                int np = 1;
+                                pcs[0].lo = lo;
+                                pcs[0].hi = hi;
+                                for (int s = 0; s < g_nhost_segs && np > 0; s++) {
+                                    carve_out_range(pcs, &np, 64, &truncated, g_host_segs[s].lo, g_host_segs[s].hi);
+                                }
+                                if (np > 0 && arena_lo) {
+                                    carve_out_range(pcs, &np, 64, &truncated, arena_lo, arena_hi);
+                                }
+                                if (np > 0 && scratch_lo) {
+                                    carve_out_range(pcs, &np, 64, &truncated, scratch_lo, scratch_hi);
+                                }
+                                if (np > 0 && g_exec_stage_lo < g_exec_stage_hi) {
+                                    carve_out_range(pcs, &np, 64, &truncated, g_exec_stage_lo, g_exec_stage_hi);
+                                }
+                                if (np > 0 && g_argv_page_lo < g_argv_page_hi) {
+                                    carve_out_range(pcs, &np, 64, &truncated, g_argv_page_lo, g_argv_page_hi);
+                                }
+                                if (np > 0) {
+                                    unmap_guest_memory_carve_bpf(pcs, &np, 64, &truncated);
+                                }
+                                for (int k = 0; k < np; k++) {
                                     if (count < 512) {
-                                        to_unmap[count].lo = lo;
-                                        to_unmap[count].hi = g_argv_page_lo;
-                                        count++;
+                                        to_unmap[count++] = pcs[k];
                                     } else {
                                         truncated = 1;
                                     }
                                 }
-                                if (hi > g_argv_page_hi) {
-                                    if (count < 512) {
-                                        to_unmap[count].lo = g_argv_page_hi;
-                                        to_unmap[count].hi = hi;
-                                        count++;
-                                    } else {
-                                        truncated = 1;
-                                    }
-                                }
-                            } else if (count < 512) {
-                                to_unmap[count].lo = lo;
-                                to_unmap[count].hi = hi;
-                                count++;
-                            } else {
-                                truncated = 1;
                             }
                         }
                     }
@@ -586,7 +629,6 @@ static const char *exec_env_get(int envc, char **envp, const char *key, size_t k
     return NULL;
 }
 
-#if TARGET_ELF_MACHINE == EM_AARCH64
 static int binfmt_probe_path(const char *cand, char *out_vpath, size_t out_sz) {
     size_t cl = c_strlen(cand);
     if (cl == 0 || cl + 1 > out_sz) return 0;
@@ -603,7 +645,6 @@ static int binfmt_probe_path(const char *cand, char *out_vpath, size_t out_sz) {
     memcpy(out_vpath, cand, cl + 1);
     return 1;
 }
-#endif
 
 static int find_binfmt_interp(uint16_t e_machine, int envc, char **envp, char *out_vpath, size_t out_sz) {
     const char *dis = exec_env_get(envc, envp, "ORONIX_BINFMT_DISABLE", 21);
@@ -614,12 +655,10 @@ static int find_binfmt_interp(uint16_t e_machine, int envc, char **envp, char *o
         ov = exec_env_get(envc, envp, "ORONIX_BINFMT_X86_64", 20);
     } else if (e_machine == EM_386) {
         ov = exec_env_get(envc, envp, "ORONIX_BINFMT_I386", 18);
-        if (!ov || !ov[0]) ov = exec_env_get(envc, envp, "ORONIX_BINFMT_X86_64", 20);
+        if (ov && ov[0] == '/' && binfmt_probe_path(ov, out_vpath, out_sz)) return 1;
+        ov = exec_env_get(envc, envp, "ORONIX_BINFMT_X86_64", 20);
     }
-    if (ov && ov[0]) {
-        size_t ol = c_strlen(ov);
-        if (ol + 1 > out_sz) return 0;
-        memcpy(out_vpath, ov, ol + 1);
+    if (ov && ov[0] == '/' && binfmt_probe_path(ov, out_vpath, out_sz)) {
         return 1;
     }
 
@@ -697,6 +736,7 @@ static int probe_elf_precommit(int fd, char *interp_out, size_t interp_out_sz,
             if (eh.e_type == ET_EXEC) {
                 if (g_va_limit && (seg_start >= g_va_limit || seg_end > g_va_limit)) return -ENOMEM;
                 if (overlaps_host_protected(seg_start, seg_end, 0)) return -ENOMEM;
+                if (overlaps_vdso(seg_start, seg_end)) return -ENOMEM;
             }
         }
     }
@@ -755,8 +795,16 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     char cur_vpath[PATH_MAX_LEN];
     char host_path[PATH_MAX_LEN];
 
-    if ((exec_flags & AT_EMPTY_PATH) && (!guest_path || !guest_path[0])) {
+    if (!guest_path) { rc = -EFAULT; goto out; }
+
+    if ((exec_flags & AT_EMPTY_PATH) && guest_path[0] == '\0') {
         if (dirfd < 0) { rc = -EBADF; goto out; }
+        struct stat fst;
+        long fsr = sc4(__NR_newfstatat, dirfd, (long)"", (long)&fst, AT_EMPTY_PATH);
+        if (fsr < 0) { rc = (int)fsr; goto out; }
+        if (S_ISLNK(fst.st_mode)) { rc = -ELOOP; goto out; }
+        if (!S_ISREG(fst.st_mode)) { rc = -EACCES; goto out; }
+
         long fl = sc3(__NR_fcntl, dirfd, F_GETFL, 0);
         if (fl < 0) { rc = (int)fl; goto out; }
 
@@ -770,10 +818,12 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         long rl = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)host_path, sizeof(host_path) - 1);
         if (rl > 0) {
             host_path[rl] = '\0';
-            if (host_path[0] == '/' && c_strncmp(host_path, "/memfd:", 7) != 0 &&
+            int is_unlinked = (c_strncmp(host_path, "/memfd:", 7) == 0) ||
+                              ends_with(host_path, " (deleted)");
+            if (host_path[0] == '/' && !is_unlinked &&
                 strip_rootfs_prefix(host_path, cur_vpath, sizeof(cur_vpath)) == 1) {
                 /* virtual path recovered */
-            } else if (host_path[0] == '/' && c_strncmp(host_path, "/memfd:", 7) != 0 &&
+            } else if (host_path[0] == '/' && !is_unlinked &&
                        is_host_passthrough_nobind(host_path)) {
                 memcpy(cur_vpath, host_path, (size_t)rl + 1);
             } else {
@@ -795,8 +845,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
             if (preopened_fd < 0) { rc = preopened_fd; goto out; }
         }
 
-        struct stat fst;
-        if (sc2(__NR_fstat, preopened_fd, (long)&fst) == 0 && !S_ISREG(fst.st_mode)) {
+        if (sc2(__NR_fstat, preopened_fd, (long)&fst) != 0 || !S_ISREG(fst.st_mode)) {
             rc = -EACCES;
             goto out;
         }
@@ -965,6 +1014,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     if (unmap_old) {
         if (committed) *committed = 1;
         dethread_siblings();
+        __atomic_store_n(&g_mprotect_lock, 0ULL, __ATOMIC_RELEASE);
         scratch_reset_all();
         sysv_on_exec();
         nl_pending_reset();

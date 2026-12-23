@@ -165,8 +165,16 @@ static int ipc_map_state(char *pbuf, int create) {
     size_t need = page_up(sizeof(struct ipc_state));
     struct stat st;
     int reset = 0;
-    if (sc2(__NR_fstat, fd, (long)&st) != 0 || (size_t)st.st_size < need) {
-        if (!create || sc2(__NR_ftruncate, fd, (long)need) < 0) {
+    if (sc2(__NR_fstat, fd, (long)&st) != 0) {
+        sc1(__NR_close, fd);
+        return -EIO;
+    }
+    if (st.st_size < 0 || (size_t)st.st_size < need) {
+        if (!create) {
+            sc1(__NR_close, fd);
+            return -ENOENT;
+        }
+        if (sc2(__NR_ftruncate, fd, (long)need) < 0) {
             sc1(__NR_close, fd);
             return -EIO;
         }
@@ -348,30 +356,34 @@ static long __attribute__((noinline)) handle_shmget(int32_t key, size_t size, in
 
     if (size == 0 || size > IPC_MAX_SHM_SIZE) { ipc_unlock(lfd); return -EINVAL; }
     int slot = -1;
-    int32_t alive_cache[8];
-    int nalive = 0;
-    alive_cache[nalive++] = pid;
     for (int i = 0; i < IPC_MAX_SHM; i++) {
-        struct ipc_shm *s = &st->shm[i];
-        if (s->in_use == 0) {
-            if (slot < 0) slot = i;
-            continue;
+        if (st->shm[i].in_use == 0) {
+            slot = i;
+            break;
         }
-        /* Conservative orphan reclamation: only IPC_PRIVATE with dead creator and zero live attaches */
-        if (s->in_use == 1 && s->key == IPC_PRIVATE && s->cpid > 0) {
-            int known_alive = 0;
-            for (int c = 0; c < nalive; c++) {
-                if (alive_cache[c] == s->cpid) { known_alive = 1; break; }
-            }
-            if (known_alive) continue;
-            if (ipc_pid_alive(s->cpid, pid)) {
-                if (nalive < 8) alive_cache[nalive++] = s->cpid;
-            } else if (shm_prune_and_count(s, pid) == 0) {
-                if (ipc_shm_path(pbuf, ipc_make_id(s->gen, i)) == 0) {
-                    (void)sc3(__NR_unlinkat, AT_FDCWD, (long)pbuf, 0);
+    }
+    if (slot < 0) {
+        int32_t alive_cache[64];
+        int nalive = 0;
+        alive_cache[nalive++] = pid;
+        for (int i = 0; i < IPC_MAX_SHM; i++) {
+            struct ipc_shm *s = &st->shm[i];
+            /* Conservative orphan reclamation: only when table is full, IPC_PRIVATE with dead creator and zero live attaches */
+            if (s->in_use == 1 && s->key == IPC_PRIVATE && s->cpid > 0) {
+                int known_alive = 0;
+                for (int c = 0; c < nalive; c++) {
+                    if (alive_cache[c] == s->cpid) { known_alive = 1; break; }
                 }
-                s->in_use = 0;
-                if (slot < 0) slot = i;
+                if (known_alive) continue;
+                if (ipc_pid_alive(s->cpid, pid)) {
+                    if (nalive < 64) alive_cache[nalive++] = s->cpid;
+                } else if (shm_prune_and_count(s, pid) == 0) {
+                    if (ipc_shm_path(pbuf, ipc_make_id(s->gen, i)) == 0) {
+                        (void)sc3(__NR_unlinkat, AT_FDCWD, (long)pbuf, 0);
+                    }
+                    s->in_use = 0;
+                    if (slot < 0) slot = i;
+                }
             }
         }
     }
@@ -818,9 +830,14 @@ static long __attribute__((noinline)) handle_semctl(int32_t id, int semnum, int 
     return ret;
 }
 
+static int __attribute__((noinline)) ipc_lock_stack(int create) {
+    char tmp_pbuf[PATH_MAX_LEN];
+    return ipc_lock(tmp_pbuf, create);
+}
+
 static long __attribute__((noinline)) handle_semtimedop(int32_t id, const struct sembuf *uops,
                                                         size_t nsops, const struct k_timespec *uto,
-                                                        char *pbuf) {
+                                                        char *pbuf, int *slot_idx) {
     if (nsops == 0) return -EINVAL;
     if (nsops > IPC_MAX_SEMOPS) return -E2BIG;
     if (!uops) return -EFAULT;
@@ -845,7 +862,14 @@ static long __attribute__((noinline)) handle_semtimedop(int32_t id, const struct
     uint32_t wait_gen = 0;
 
     for (;;) {
-        int lfd = ipc_lock(pbuf, 0);
+        if (!pbuf && slot_idx) {
+            int ns = scratch_acquire();
+            if (ns >= 0) {
+                *slot_idx = ns;
+                pbuf = g_scratch_pool[ns].p1;
+            }
+        }
+        int lfd = pbuf ? ipc_lock(pbuf, 0) : ipc_lock_stack(0);
         if (lfd < 0) return first ? -EINVAL : -EIDRM;
         struct ipc_state *st = g_ipc_state;
         if (wait_idx >= 0) {
@@ -991,10 +1015,21 @@ static long __attribute__((noinline)) handle_semtimedop(int32_t id, const struct
         ipc_unlock(lfd);
         if (need_wake) (void)sc6(__NR_futex, (long)seqp, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
 
+        if (slot_idx && *slot_idx >= 0) {
+            release_slot_now(slot_idx);
+            pbuf = NULL;
+        }
         struct k_timespec rem = { (long)(slice_ns / 1000000000ULL), (long)(slice_ns % 1000000000ULL) };
         long fr = sc6(__NR_futex, (long)seqp, FUTEX_WAIT, (long)seq, (long)&rem, 0, 0);
         if (fr == -EINTR) {
-            int lfd2 = ipc_lock(pbuf, 0);
+            if (!pbuf && slot_idx) {
+                int ns = scratch_acquire();
+                if (ns >= 0) {
+                    *slot_idx = ns;
+                    pbuf = g_scratch_pool[ns].p1;
+                }
+            }
+            int lfd2 = pbuf ? ipc_lock(pbuf, 0) : ipc_lock_stack(0);
             if (lfd2 >= 0) {
                 struct ipc_sem *ws = &g_ipc_state->sem[wait_idx];
                 if (ws->in_use && ws->gen == wait_gen) {
