@@ -2,6 +2,7 @@ package today.honkai.oronix.ui;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Color;
 import android.os.Environment;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -18,6 +19,7 @@ import today.honkai.oronix.PulseServer;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.GuestConfigLogic;
+import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.display.AudioOutputController;
@@ -441,11 +443,59 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             calculatingNix ? p.textTertiary : p.accentText,
             calculatingNix ? p.surfacePressed : p.accentPressed);
         calcBtn.setEnabled(!calculatingNix);
-        calcBtn.setOnClickListener(v -> calculateSharedNixSizeAsync());
+        calcBtn.setOnClickListener(v -> calculateStorageSizesAsync());
 
         form.card(6, card -> card
             .info(I18n.t(S.setsec_stor_bs_title), bsSub, bsPill)
             .info(I18n.t(S.setsec_stor_nix_title), nixSub, calcBtn));
+
+        /* Per-instance private storage */
+        List<Instance> instances = InstanceStore.list(act);
+        LinearLayout privHdrRow = new LinearLayout(act);
+        privHdrRow.setOrientation(LinearLayout.HORIZONTAL);
+        privHdrRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView privHdr = UiKit.text(act, I18n.t(S.inst_stor_private_sec), 13f, p.textSecondary, UiKit.SANS_MED);
+        privHdrRow.addView(privHdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (!instances.isEmpty()) {
+            TextView recalcLink = UiKit.text(act,
+                calculatingNix ? I18n.t(S.setsec_stor_calc_btn_busy) : I18n.t(S.setsec_stor_calc_btn),
+                12.5f, calculatingNix ? p.textTertiary : p.accentText, UiKit.SANS_MED);
+            recalcLink.setBackground(UiKit.rippleRound(act, Color.TRANSPARENT, p.surfacePressed, 8f));
+            recalcLink.setPadding(host.dpPx(8), host.dpPx(4), host.dpPx(8), host.dpPx(4));
+            if (!calculatingNix) {
+                recalcLink.setOnClickListener(v -> calculateStorageSizesAsync());
+            } else {
+                recalcLink.setEnabled(false);
+                recalcLink.setClickable(false);
+                recalcLink.setFocusable(false);
+            }
+            privHdrRow.addView(recalcLink);
+        }
+        privHdrRow.setPadding(host.dpPx(4), 0, host.dpPx(2), 0);
+        form.addView(privHdrRow, 18, 8);
+
+        form.card(0, card -> {
+            if (instances.isEmpty()) {
+                card.info(I18n.t(S.inst_stor_private_empty), I18n.t(S.inst_stor_private_empty_sub));
+                return;
+            }
+            for (Instance inst : instances) {
+                boolean hasSize = inst.cachedSizeBytes >= 0 && !calculatingNix;
+                String sizeText = calculatingNix
+                    ? I18n.t(S.setsec_stor_calc_btn_busy)
+                    : (inst.cachedSizeBytes >= 0
+                        ? InstanceStore.formatBytes(inst.cachedSizeBytes)
+                        : I18n.t(S.inst_stor_not_calculated));
+                TextView sizeTv = UiKit.text(act, sizeText, 13.5f,
+                    hasSize ? p.textPrimary : p.textTertiary,
+                    hasSize ? UiKit.SANS_MED : UiKit.SANS);
+                card.info(inst.name, inst.id + " · " + inst.effectiveHome(), sizeTv);
+            }
+        });
+        TextView privNote = UiKit.text(act, I18n.t(S.inst_stor_private_note), 12f, p.textTertiary, UiKit.SANS);
+        privNote.setLineSpacing(host.dpPx(2.5f), 1f);
+        privNote.setPadding(host.dpPx(4), host.dpPx(8), host.dpPx(4), 0);
+        form.addView(privNote, 0);
 
         form.section(I18n.t(S.setsec_stor_sec_ops), card -> {
             card.nav(
@@ -471,17 +521,31 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         form.footer(I18n.t(S.setsec_stor_footer));
     }
 
-    private void calculateSharedNixSizeAsync() {
+    private void calculateStorageSizesAsync() {
         if (calculatingNix) return;
         calculatingNix = true;
         host.render();
         Activity act = host.activity();
         Context app = act.getApplicationContext();
         AsyncActionRunner.runAsync(act,
-            () -> SharedNixStore.sharedNixSizeBytes(app),
+            () -> {
+                long nixBytes = SharedNixStore.sharedNixSizeBytes(app);
+                SharedNixStore.setCachedSharedNixSize(nixBytes);
+                List<Instance> snapshot = InstanceStore.list(app);
+                for (Instance snap : snapshot) {
+                    if (snap == null || snap.id == null || snap.id.isEmpty()) continue;
+                    File rf = snap.rootfsDir();
+                    long sz = rf.isDirectory() ? PosixFs.dirSizeNoFollow(rf) : 0L;
+                    Instance live = InstanceStore.find(app, snap.id);
+                    if (live != null) {
+                        live.cachedSizeBytes = Math.max(0L, sz);
+                        InstanceStore.save(app, live);
+                    }
+                }
+                return nixBytes;
+            },
             bytes -> {
                 calculatingNix = false;
-                SharedNixStore.setCachedSharedNixSize(bytes);
                 host.render();
             },
             err -> {

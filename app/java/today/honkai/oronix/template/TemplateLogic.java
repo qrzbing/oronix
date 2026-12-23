@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,6 +27,12 @@ import today.honkai.oronix.store.NixStoreLogic;
 public final class TemplateLogic {
     static final int SCHEMA_VERSION = 1;
     public static final String BUILTIN_ID_MINIMAL = BuiltinTemplates.ID_MINIMAL;
+    public static final String PRESET_ID_STARTER = "starter-desktop";
+    public static final String SIZE_TIER_LIGHT = "light";
+    public static final String SIZE_TIER_MEDIUM = "medium";
+    public static final String SIZE_TIER_LARGE = "large";
+    private static final List<String> QUICK_START_IDS = Collections.unmodifiableList(Arrays.asList(
+        PRESET_ID_STARTER, "dev-workspace", "creative-suite", "gpu-benchmark"));
     static final String CATALOG_URL = NixStoreLogic.ORONIX_PACKAGES_RAW_BASE + "/templates/index.json";
     static final int MAX_CATALOG_JSON_BYTES = 2 * 1024 * 1024;
     static final int MAX_CATALOG_PRESETS = 64;
@@ -124,6 +131,7 @@ public final class TemplateLogic {
         public String description = "";
         String author = OFFICIAL_AUTHOR;
         public String suggestedName = "";
+        public String sizeTier = "";
         String flakeAttr = "";
         boolean builtin;
         public final List<String> systems = new ArrayList<>();
@@ -249,6 +257,122 @@ public final class TemplateLogic {
             if (c >= 0x20 && c != 0x7f) sb.append(c);
         }
         return sb.toString().trim();
+    }
+
+    public static String normalizeSizeTier(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (SIZE_TIER_LIGHT.equals(s) || SIZE_TIER_MEDIUM.equals(s) || SIZE_TIER_LARGE.equals(s)) {
+            return s;
+        }
+        return "";
+    }
+
+    public static String formatSizeTierLabel(String sizeTier) {
+        String norm = normalizeSizeTier(sizeTier);
+        if (SIZE_TIER_LIGHT.equals(norm)) return I18n.t(S.tpl_size_light);
+        if (SIZE_TIER_MEDIUM.equals(norm)) return I18n.t(S.tpl_size_medium);
+        if (SIZE_TIER_LARGE.equals(norm)) return I18n.t(S.tpl_size_large);
+        return "";
+    }
+
+    /**
+     * Selects the default preset ID for CreateInstance:
+     * {@code starter-desktop} if present and supported on {@code nixSystem},
+     * else the first non-minimal official preset supported on {@code nixSystem},
+     * else {@link BuiltinTemplates#ID_MINIMAL}.
+     */
+    public static String selectDefaultPresetId(List<TemplateSpec> presets, String nixSystem) {
+        String firstSupported = "";
+        if (presets != null) {
+            for (TemplateSpec spec : presets) {
+                if (spec == null || spec.id.isEmpty() || BuiltinTemplates.isMinimalId(spec.id)) continue;
+                if (!spec.supportsSystem(nixSystem)) continue;
+                if (PRESET_ID_STARTER.equals(spec.id)) return spec.id;
+                if (firstSupported.isEmpty()) firstSupported = spec.id;
+            }
+        }
+        return !firstSupported.isEmpty() ? firstSupported : BuiltinTemplates.ID_MINIMAL;
+    }
+
+    /**
+     * Picks up to {@code limit} curated quick-start official presets supported on {@code nixSystem},
+     * preferring starter-desktop, dev-workspace, creative-suite, and gpu-benchmark with graceful fallback.
+     */
+    public static List<TemplateSpec> selectQuickStartPresets(List<TemplateSpec> presets,
+                                                             String nixSystem, int limit) {
+        if (presets == null || presets.isEmpty() || limit <= 0) return Collections.emptyList();
+        Map<String, TemplateSpec> byId = new LinkedHashMap<>();
+        for (TemplateSpec spec : presets) {
+            if (spec == null || spec.id.isEmpty() || BuiltinTemplates.isMinimalId(spec.id)) continue;
+            if (!spec.supportsSystem(nixSystem)) continue;
+            byId.putIfAbsent(spec.id, spec);
+        }
+        List<TemplateSpec> out = new ArrayList<>(Math.min(limit, byId.size()));
+        Set<String> picked = new HashSet<>();
+        for (String id : QUICK_START_IDS) {
+            if (out.size() >= limit) break;
+            TemplateSpec spec = byId.get(id);
+            if (spec != null && picked.add(spec.id)) out.add(spec);
+        }
+        for (TemplateSpec spec : byId.values()) {
+            if (out.size() >= limit) break;
+            if (picked.add(spec.id)) out.add(spec);
+        }
+        return out;
+    }
+
+    /**
+     * Returns true when a preflighted package is green-light eligible:
+     * zero error, zero unfree consent required, non-truncated, and either a pure binary cache hit
+     * or an official allowlisted zero-compile Oronix glue build.
+     */
+    public static boolean isGreenLightItem(TemplatePkg pkg, NixStoreLogic.DryRunPlan plan,
+                                           boolean requiresUnfreeConsent, boolean verifiedOronixGlue) {
+        if (pkg == null || !pkg.isValid() || plan == null) return false;
+        if (requiresUnfreeConsent || pkg.allowUnfree || plan.unfreeBlocked) return false;
+        if (!plan.error.isEmpty() || plan.truncated) return false;
+        if (plan.toBuild.isEmpty()) return plan.isCacheHit();
+        return pkg.allowLocalBuild && verifiedOronixGlue
+            && NixStoreLogic.isOnlyOronixGlueBuilds(plan.toBuild);
+    }
+
+    /**
+     * Determines whether a preset installation can skip the intermediate preflight confirmation dialog
+     * and proceed directly into installation.
+     */
+    public static boolean isGreenLightAutoInstall(boolean isNewInstance,
+                                                  int totalToInstall,
+                                                  int greenLightReadyCount,
+                                                  int unfreeCount,
+                                                  int needsBuildCount,
+                                                  int errorCount,
+                                                  int skippedUnsupportedCount,
+                                                  boolean hasBlockingWarnings) {
+        return isNewInstance
+            && totalToInstall > 0
+            && greenLightReadyCount == totalToInstall
+            && unfreeCount == 0
+            && needsBuildCount == 0
+            && errorCount == 0
+            && skippedUnsupportedCount == 0
+            && !hasBlockingWarnings;
+    }
+
+    /**
+     * Returns true when a completed green-light auto-install on a newly-created instance
+     * can show a concise Toast instead of the blocking completion summary dialog.
+     */
+    public static boolean shouldSkipSummaryDialog(boolean greenLightAutoInstall,
+                                                  boolean cancelled,
+                                                  int succeededCount,
+                                                  int failedCount,
+                                                  int skippedCount) {
+        return greenLightAutoInstall
+            && !cancelled
+            && succeededCount > 0
+            && failedCount == 0
+            && skippedCount == 0;
     }
 
     /* ======================== PACKAGE & CACHE FILTERING ======================== */
@@ -437,6 +561,8 @@ public final class TemplateLogic {
                 spec.description = sanitizeShortText(readLocalizedText(js, preferChinese), 1000);
             } else if ("suggestedName".equals(k) && js.peekNonWs() == '"') {
                 spec.suggestedName = sanitizeShortText(js.readString(), 64);
+            } else if ("sizeTier".equals(k) && js.peekNonWs() == '"') {
+                spec.sizeTier = normalizeSizeTier(js.readString());
             } else if ("systems".equals(k) && js.peekNonWs() == '[') {
                 spec.systems.clear();
                 spec.systems.addAll(readSystemsArray(js));

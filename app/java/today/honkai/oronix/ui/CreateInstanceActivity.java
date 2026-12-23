@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -31,7 +32,7 @@ import today.honkai.oronix.template.TemplatesActivity;
 
 /** Dedicated sub-page wizard for creating a new Nix instance. */
 public final class CreateInstanceActivity extends OronixActivity {
-    static final String EXTRA_PRESET_ID = "preset_id";
+    public static final String EXTRA_PRESET_ID = "preset_id";
     static final String EXTRA_TEMPLATE_ID = "template_id";
 
     private static final String STATE_NAME = "inst_name";
@@ -43,6 +44,7 @@ public final class CreateInstanceActivity extends OronixActivity {
     private static final String STATE_LAST_SUGGESTED_NAME = "last_suggested_name";
     private static final String STATE_USER_EDITED_USER_MODE = "user_edited_user_mode";
     private static final String STATE_USER_APPLIED_FROM_TPL = "user_applied_from_tpl";
+    private static final String STATE_ADVANCED_EXPANDED = "advanced_expanded";
 
     public static Intent intentWithPreset(Context ctx, String presetId) {
         Intent i = new Intent(ctx, CreateInstanceActivity.class);
@@ -53,16 +55,19 @@ public final class CreateInstanceActivity extends OronixActivity {
     }
 
     private LinearLayout turnipGuideHost;
+    private LinearLayout templateCard;
     private UiKit.InputField nameField;
-    private LinearLayout userModeCard;
+    private UiKit.SettingsRowViews advancedHeaderRow;
+    private ImageView advancedChevron;
+    private LinearLayout advancedBody;
+    private LinearLayout userModeHost;
     private LinearLayout usernameBox;
     private UiKit.InputField usernameField;
-    private LinearLayout extraSectionsHost;
-    private LinearLayout templateCard;
     private LinearLayout createBtn;
 
     private boolean useRoot;
     private boolean sharedSsh;
+    private boolean advancedExpanded;
     private boolean userEditedName;
     private boolean programmaticNameSync;
     private String lastSuggestedName = "";
@@ -96,7 +101,8 @@ public final class CreateInstanceActivity extends OronixActivity {
             useRoot = savedInstanceState.getBoolean(STATE_USE_ROOT, false);
             initUsername = savedInstanceState.getString(STATE_USERNAME, GuestConfigLogic.DEFAULT_USERNAME);
             sharedSsh = savedInstanceState.getBoolean(STATE_SHARED_SSH, false);
-            selectedTemplateId = savedInstanceState.getString(STATE_TEMPLATE_ID, TemplateLogic.BUILTIN_ID_MINIMAL);
+            advancedExpanded = savedInstanceState.getBoolean(STATE_ADVANCED_EXPANDED, false);
+            selectedTemplateId = savedInstanceState.getString(STATE_TEMPLATE_ID, TemplateStore.defaultPresetId(this));
             userEditedName = savedInstanceState.getBoolean(STATE_USER_EDITED_NAME, false);
             lastSuggestedName = savedInstanceState.getString(STATE_LAST_SUGGESTED_NAME, "");
             userEditedUserMode = savedInstanceState.getBoolean(STATE_USER_EDITED_USER_MODE, false);
@@ -109,6 +115,8 @@ public final class CreateInstanceActivity extends OronixActivity {
             }
             if (extraTpl != null && !extraTpl.trim().isEmpty()) {
                 selectedTemplateId = extraTpl.trim();
+            } else {
+                selectedTemplateId = TemplateStore.defaultPresetId(this);
             }
         }
 
@@ -117,10 +125,14 @@ public final class CreateInstanceActivity extends OronixActivity {
         /* Conditional Turnip guide host (refreshed in onResume without disturbing form state) */
         turnipGuideHost = new LinearLayout(this);
         turnipGuideHost.setOrientation(LinearLayout.VERTICAL);
+        page.col.addView(turnipGuideHost, UiKit.lpMatchWrap(this, 0, 0));
 
+        /* Section 1 (Top): Official Presets */
+        buildTemplateSection();
+
+        /* Section 2: Instance Name */
         final String startName = initName;
         FormBuilder.into(this, p, page.col)
-            .addView(turnipGuideHost, 0)
             .header(I18n.t(S.create_sec_basic))
             .surfaceCard(0, infoCard -> {
                 nameField = UiKit.inputField(this, p, I18n.t(S.create_name_label), I18n.t(S.create_name_hint), startName, false);
@@ -139,35 +151,11 @@ public final class CreateInstanceActivity extends OronixActivity {
                 TextView nameHint = UiKit.text(this, I18n.t(S.create_name_note), 12f, p.textTertiary, UiKit.SANS);
                 nameHint.setPadding(dp(2), dp(8), dp(2), 0);
                 infoCard.addView(nameHint);
-            })
-            .header(I18n.t(S.create_sec_user));
+            });
 
-        /* User Mode Card */
-        userModeCard = UiKit.groupedCard(this, p);
-        usernameBox = new LinearLayout(this);
-        usernameBox.setOrientation(LinearLayout.VERTICAL);
-        usernameBox.addView(UiKit.hairline(this, p, 18));
-        LinearLayout usernamePad = new LinearLayout(this);
-        usernamePad.setOrientation(LinearLayout.VERTICAL);
-        usernamePad.setPadding(dp(16), dp(14), dp(16), dp(16));
-        usernameField = UiKit.inputField(this, p, I18n.t(S.create_username_label), GuestConfigLogic.DEFAULT_USERNAME, initUsername, false);
-        usernameField.setMonospace();
-        usernameField.onTextChanged(s -> {
-            if (!programmaticUserSync) userEditedUserMode = true;
-            validateUsernameInline(false);
-        });
-        usernamePad.addView(usernameField.root, UiKit.lpMatchWrap(this, 0, 0));
-        TextView userHint = UiKit.text(this, I18n.t(S.create_username_note), 11.5f, p.textTertiary, UiKit.SANS);
-        userHint.setPadding(dp(2), dp(6), dp(2), 0);
-        usernamePad.addView(userHint);
-        usernameBox.addView(usernamePad, UiKit.lpMatchWrap(this, 0, 0));
+        /* Section 3: Expandable Advanced Options (User Mode + Shared SSH) */
+        buildAdvancedSection(initUsername);
 
-        renderUserModeOptions();
-        page.col.addView(userModeCard, UiKit.lpMatchWrap(this, 0, 0));
-
-        extraSectionsHost = new LinearLayout(this);
-        extraSectionsHost.setOrientation(LinearLayout.VERTICAL);
-        buildTemplateSection();
         if (savedInstanceState == null) {
             TemplateLogic.TemplateSpec initialSpec = findLoadedTemplate(selectedTemplateId);
             if (initialSpec != null && !TemplateLogic.BUILTIN_ID_MINIMAL.equals(initialSpec.id)) {
@@ -175,10 +163,7 @@ public final class CreateInstanceActivity extends OronixActivity {
                 applyTemplateUserSuggestion(initialSpec, false);
             }
         }
-        FormBuilder.into(this, p, extraSectionsHost)
-            .section(I18n.t(S.create_sec_ssh), card -> card
-                .toggle(I18n.t(S.ssh_shared_title), I18n.t(S.ssh_shared_sub), sharedSsh, on -> sharedSsh = on));
-        page.col.addView(extraSectionsHost, UiKit.lpMatchWrap(this, 0, 0));
+        updateAdvancedSummary();
 
         /* Sticky bottom CTA bar */
         createBtn = UiKit.tonalButton(this, I18n.t(S.main_create_instance), R.drawable.ic_add,
@@ -199,6 +184,7 @@ public final class CreateInstanceActivity extends OronixActivity {
         out.putBoolean(STATE_USE_ROOT, useRoot);
         if (usernameField != null) out.putString(STATE_USERNAME, usernameField.getText());
         out.putBoolean(STATE_SHARED_SSH, sharedSsh);
+        out.putBoolean(STATE_ADVANCED_EXPANDED, advancedExpanded);
         out.putString(STATE_TEMPLATE_ID, selectedTemplateId);
         out.putBoolean(STATE_USER_EDITED_NAME, userEditedName);
         out.putString(STATE_LAST_SUGGESTED_NAME, lastSuggestedName);
@@ -213,12 +199,95 @@ public final class CreateInstanceActivity extends OronixActivity {
         refreshTemplatesSection();
     }
 
+    private void buildAdvancedSection(String initUsername) {
+        LinearLayout advancedCard = UiKit.groupedCard(this, p);
+        advancedChevron = UiKit.chevron(this, p);
+        advancedChevron.setRotation(advancedExpanded ? 90f : 0f);
+        advancedHeaderRow = UiKit.settingsRowViews(this, p,
+            I18n.t(S.create_advanced_title), formatAdvancedSummary(), advancedChevron,
+            v -> setAdvancedExpanded(!advancedExpanded));
+        advancedCard.addView(advancedHeaderRow.row);
+
+        advancedBody = new LinearLayout(this);
+        advancedBody.setOrientation(LinearLayout.VERTICAL);
+        advancedBody.setVisibility(advancedExpanded ? View.VISIBLE : View.GONE);
+        advancedBody.addView(UiKit.hairline(this, p, 0));
+
+        TextView userSubHdr = UiKit.text(this, I18n.t(S.create_sec_user), 12.5f, p.textSecondary, UiKit.SANS_MED);
+        userSubHdr.setPadding(dp(18), dp(12), dp(16), dp(4));
+        advancedBody.addView(userSubHdr);
+
+        userModeHost = new LinearLayout(this);
+        userModeHost.setOrientation(LinearLayout.VERTICAL);
+        usernameBox = new LinearLayout(this);
+        usernameBox.setOrientation(LinearLayout.VERTICAL);
+        usernameBox.addView(UiKit.hairline(this, p, 18));
+        LinearLayout usernamePad = new LinearLayout(this);
+        usernamePad.setOrientation(LinearLayout.VERTICAL);
+        usernamePad.setPadding(dp(16), dp(14), dp(16), dp(16));
+        usernameField = UiKit.inputField(this, p, I18n.t(S.create_username_label), GuestConfigLogic.DEFAULT_USERNAME, initUsername, false);
+        usernameField.setMonospace();
+        usernameField.onTextChanged(s -> {
+            if (!programmaticUserSync) userEditedUserMode = true;
+            validateUsernameInline(false);
+            updateAdvancedSummary();
+        });
+        usernamePad.addView(usernameField.root, UiKit.lpMatchWrap(this, 0, 0));
+        TextView userHint = UiKit.text(this, I18n.t(S.create_username_note), 11.5f, p.textTertiary, UiKit.SANS);
+        userHint.setPadding(dp(2), dp(6), dp(2), 0);
+        usernamePad.addView(userHint);
+        usernameBox.addView(usernamePad, UiKit.lpMatchWrap(this, 0, 0));
+
+        renderUserModeOptions();
+        advancedBody.addView(userModeHost, UiKit.lpMatchWrap(this, 0, 0));
+
+        advancedBody.addView(UiKit.hairline(this, p, 18));
+        LinearLayout sshBox = new LinearLayout(this);
+        sshBox.setOrientation(LinearLayout.VERTICAL);
+        new FormBuilder.CardBuilder(this, p, sshBox)
+            .toggle(I18n.t(S.ssh_shared_title), I18n.t(S.ssh_shared_sub), sharedSsh, on -> {
+                sharedSsh = on;
+                updateAdvancedSummary();
+            });
+        advancedBody.addView(sshBox, UiKit.lpMatchWrap(this, 0, 0));
+
+        advancedCard.addView(advancedBody, UiKit.lpMatchWrap(this, 0, 0));
+        page.col.addView(advancedCard, UiKit.lpMatchWrap(this, 16, 0));
+    }
+
+    private void setAdvancedExpanded(boolean expanded) {
+        advancedExpanded = expanded;
+        if (advancedBody != null) advancedBody.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        if (advancedChevron != null) advancedChevron.setRotation(expanded ? 90f : 0f);
+    }
+
+    private String formatAdvancedSummary() {
+        String userPart;
+        if (useRoot) {
+            userPart = I18n.t(S.create_adv_summary_root);
+        } else {
+            String u = usernameField != null ? usernameField.getTrimmed() : "";
+            if (u.isEmpty()) u = GuestConfigLogic.DEFAULT_USERNAME;
+            userPart = I18n.t(S.create_adv_summary_user, u);
+        }
+        String sshPart = sharedSsh
+            ? I18n.t(S.create_adv_summary_ssh_on)
+            : I18n.t(S.create_adv_summary_ssh_off);
+        return userPart + " · " + sshPart;
+    }
+
+    private void updateAdvancedSummary() {
+        if (advancedHeaderRow != null) {
+            advancedHeaderRow.setSubtitle(formatAdvancedSummary());
+        }
+    }
+
     private void renderUserModeOptions() {
         /* Detach usernameBox before rebuilding option rows so EditText text/focus stays intact. */
-        if (usernameBox.getParent() == userModeCard) userModeCard.removeView(usernameBox);
-        userModeCard.removeAllViews();
+        if (usernameBox.getParent() == userModeHost) userModeHost.removeView(usernameBox);
+        userModeHost.removeAllViews();
 
-        new FormBuilder.CardBuilder(this, p, userModeCard)
+        new FormBuilder.CardBuilder(this, p, userModeHost)
             .option(I18n.t(S.create_user_normal), I18n.t(S.create_user_normal_sub), !useRoot, () -> {
                 userEditedUserMode = true;
                 if (useRoot) {
@@ -236,7 +305,8 @@ public final class CreateInstanceActivity extends OronixActivity {
             });
 
         usernameBox.setVisibility(useRoot ? View.GONE : View.VISIBLE);
-        userModeCard.addView(usernameBox, UiKit.lpMatchWrap(this, 0, 0));
+        userModeHost.addView(usernameBox, UiKit.lpMatchWrap(this, 0, 0));
+        updateAdvancedSummary();
     }
 
     private boolean validateUsernameInline(boolean requireNonEmpty) {
@@ -300,7 +370,7 @@ public final class CreateInstanceActivity extends OronixActivity {
         hdrRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hlp.setMargins(dp(4), dp(18), dp(2), dp(8));
+        hlp.setMargins(dp(4), dp(8), dp(2), dp(8));
 
         TextView hdr = UiKit.text(this, I18n.t(S.main_set_templates), 13f, p.textSecondary, UiKit.SANS_MED);
         hdrRow.addView(hdr, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -313,9 +383,9 @@ public final class CreateInstanceActivity extends OronixActivity {
         manageBtn.setOnClickListener(v -> startActivity(new Intent(this, TemplatesActivity.class)));
         hdrRow.addView(manageBtn);
 
-        extraSectionsHost.addView(hdrRow, hlp);
+        page.col.addView(hdrRow, hlp);
         templateCard = UiKit.groupedCard(this, p);
-        extraSectionsHost.addView(templateCard, UiKit.lpMatchWrap(this, 0, 0));
+        page.col.addView(templateCard, UiKit.lpMatchWrap(this, 0, 0));
         refreshTemplatesSection();
     }
 
@@ -326,7 +396,14 @@ public final class CreateInstanceActivity extends OronixActivity {
         for (TemplateLogic.TemplateSpec s : templates) {
             if (s.id.equals(selectedTemplateId)) { found = true; break; }
         }
-        if (!found) selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
+        if (!found) {
+            selectedTemplateId = TemplateStore.defaultPresetId(this);
+            boolean defFound = false;
+            for (TemplateLogic.TemplateSpec s : templates) {
+                if (s.id.equals(selectedTemplateId)) { defFound = true; break; }
+            }
+            if (!defFound) selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
+        }
 
         templateCard.removeAllViews();
         FormBuilder.CardBuilder card = new FormBuilder.CardBuilder(this, p, templateCard);
@@ -344,8 +421,9 @@ public final class CreateInstanceActivity extends OronixActivity {
     }
 
     private View buildTemplateOptionRow(TemplateLogic.TemplateSpec spec, boolean selected) {
-        String sub = TemplateLogic.formatPackageSummary(spec)
-            + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
+        String tier = TemplateLogic.formatSizeTierLabel(spec.sizeTier);
+        String meta = (!tier.isEmpty() ? (tier + " · ") : "") + TemplateLogic.formatPackageSummary(spec);
+        String sub = meta + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
         Runnable onPick = () -> {
             if (!spec.id.equals(selectedTemplateId)) {
                 selectedTemplateId = spec.id;
@@ -385,6 +463,9 @@ public final class CreateInstanceActivity extends OronixActivity {
         } else if (arm64Only) {
             titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_arm64_only),
                 p.surfaceMuted, p.textSecondary, 0, 20, 10.5f, 999f));
+        } else if (TemplateLogic.PRESET_ID_STARTER.equals(spec.id)) {
+            titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_recommended),
+                selected ? p.accentPressed : p.accentSoft, p.accentText, 0, 20, 10.5f, 999f));
         } else {
             titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_official),
                 selected ? p.accentPressed : p.accentSoft, p.accentText, 0, 20, 10.5f, 999f));
@@ -465,6 +546,12 @@ public final class CreateInstanceActivity extends OronixActivity {
                 userAppliedFromTemplate = true;
                 renderUserModeOptions();
                 if (showToast) Toast.makeText(this, I18n.t(S.create_tpl_suggest_user, spec.username), Toast.LENGTH_SHORT).show();
+            } else if (Boolean.FALSE.equals(spec.fakeRoot)) {
+                useRoot = false;
+                usernameField.setText(GuestConfigLogic.DEFAULT_USERNAME);
+                usernameField.setError(null);
+                userAppliedFromTemplate = true;
+                renderUserModeOptions();
             }
         } finally {
             programmaticUserSync = false;
@@ -474,6 +561,7 @@ public final class CreateInstanceActivity extends OronixActivity {
     private void submitCreate() {
         if (creating) return;
         if (!validateUsernameInline(true)) {
+            if (!advancedExpanded) setAdvancedExpanded(true);
             usernameField.edit.requestFocus();
             return;
         }

@@ -70,18 +70,30 @@ public final class TemplateLogicTest {
 
         List<TemplateLogic.TemplateSpec> presetsEn = TemplateLogic.parseCatalogJson(catalogJson, false);
         List<TemplateLogic.TemplateSpec> presetsZh = TemplateLogic.parseCatalogJson(catalogJson, true);
-        check(presetsEn.size() == 7 && presetsZh.size() == 7, "bundled catalog parses exactly 7 official presets");
+        check(presetsEn.size() == 8 && presetsZh.size() == 8, "bundled catalog parses exactly 8 official presets");
 
         List<String> expectedIds = Arrays.asList(
-            "kde-desktop", "gpu-benchmark", "creative-suite",
+            "starter-desktop", "kde-desktop", "gpu-benchmark", "creative-suite",
             "dev-workspace", "local-vulkan-ai", "wps-office", "box64-wine");
+        Map<String, String> expectedTiers = new HashMap<>();
+        expectedTiers.put("starter-desktop", TemplateLogic.SIZE_TIER_LIGHT);
+        expectedTiers.put("kde-desktop", TemplateLogic.SIZE_TIER_MEDIUM);
+        expectedTiers.put("gpu-benchmark", TemplateLogic.SIZE_TIER_LIGHT);
+        expectedTiers.put("creative-suite", TemplateLogic.SIZE_TIER_LARGE);
+        expectedTiers.put("dev-workspace", TemplateLogic.SIZE_TIER_LARGE);
+        expectedTiers.put("local-vulkan-ai", TemplateLogic.SIZE_TIER_MEDIUM);
+        expectedTiers.put("wps-office", TemplateLogic.SIZE_TIER_LARGE);
+        expectedTiers.put("box64-wine", TemplateLogic.SIZE_TIER_LARGE);
+
         Map<String, TemplateLogic.TemplateSpec> byIdEn = new HashMap<>();
         Map<String, TemplateLogic.TemplateSpec> byIdZh = new HashMap<>();
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < expectedIds.size(); i++) {
             TemplateLogic.TemplateSpec en = presetsEn.get(i);
             TemplateLogic.TemplateSpec zh = presetsZh.get(i);
             check(expectedIds.get(i).equals(en.id) && en.id.equals(zh.id), "preset order & id: " + expectedIds.get(i));
             check(en.builtin && "Oronix".equals(en.author) && en.hasAnythingToApply(), "official preset meta: " + en.id);
+            check(expectedTiers.get(en.id).equals(en.sizeTier) && en.sizeTier.equals(zh.sizeTier),
+                "sizeTier contract: " + en.id);
             check(!en.name.isEmpty() && !zh.name.isEmpty() && !en.name.equals(zh.name),
                 "bilingual name resolved: " + en.id);
             check(!en.description.isEmpty() && !zh.description.isEmpty() && !en.description.equals(zh.description),
@@ -101,9 +113,23 @@ public final class TemplateLogicTest {
             byIdZh.put(zh.id, zh);
         }
 
-        /* 2a. Verify each of the 7 official presets in detail */
+        /* 2a. Verify each of the 8 official presets in detail */
         List<String> dualSystems = Arrays.asList("aarch64-linux", "x86_64-linux");
         List<String> armOnly = Collections.singletonList("aarch64-linux");
+
+        TemplateLogic.TemplateSpec starter = byIdEn.get("starter-desktop");
+        check("Starter".equals(starter.suggestedName) && TemplateLogic.SIZE_TIER_LIGHT.equals(starter.sizeTier)
+            && dualSystems.equals(starter.systems)
+            && "preset-starter".equals(starter.flakeAttr) && Boolean.TRUE.equals(starter.zink)
+            && starter.packages.size() == 1
+            && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(starter.packages.get(0).sourceId)
+            && "preset-starter".equals(starter.packages.get(0).attr)
+            && !starter.packages.get(0).allowUnfree && starter.packages.get(0).allowLocalBuild
+            && starter.customApps.size() == 3
+            && "fastfetch".equals(starter.customApps.get(0).exec) && starter.customApps.get(0).terminal
+            && "htop".equals(starter.customApps.get(1).exec) && starter.customApps.get(1).terminal
+            && "vkcube-wayland".equals(starter.customApps.get(2).exec) && !starter.customApps.get(2).terminal,
+            "starter-desktop preset contract");
 
         TemplateLogic.TemplateSpec kde = byIdEn.get("kde-desktop");
         check("KDE Desktop".equals(kde.suggestedName) && dualSystems.equals(kde.systems)
@@ -361,6 +387,149 @@ public final class TemplateLogicTest {
         String manySum = TemplateLogic.formatPackageSummary(many);
         check(manySum.contains("5") && manySum.contains("pkg1") && manySum.contains("pkg3") && !manySum.contains("pkg4"),
             "formatPackageSummary truncates after 3 pkgs");
+
+        /* 8. sizeTier normalization, backward compatibility & bilingual labels */
+        check("light".equals(TemplateLogic.normalizeSizeTier("  LIGHT  "))
+            && "medium".equals(TemplateLogic.normalizeSizeTier("Medium"))
+            && "large".equals(TemplateLogic.normalizeSizeTier("large"))
+            && "".equals(TemplateLogic.normalizeSizeTier("huge"))
+            && "".equals(TemplateLogic.normalizeSizeTier(""))
+            && "".equals(TemplateLogic.normalizeSizeTier(null)),
+            "normalizeSizeTier validates light|medium|large");
+        I18n.setLanguage(I18n.TAG_EN, Locale.US);
+        check("Light".equals(TemplateLogic.formatSizeTierLabel("light"))
+            && "Medium".equals(TemplateLogic.formatSizeTierLabel("medium"))
+            && "Large".equals(TemplateLogic.formatSizeTierLabel("large"))
+            && "".equals(TemplateLogic.formatSizeTierLabel("unknown")),
+            "formatSizeTierLabel en");
+        I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
+        check("轻量".equals(TemplateLogic.formatSizeTierLabel("light"))
+            && "中等".equals(TemplateLogic.formatSizeTierLabel("medium"))
+            && "大型".equals(TemplateLogic.formatSizeTierLabel("large")),
+            "formatSizeTierLabel zh-CN");
+        I18n.setLanguage(I18n.TAG_EN, Locale.US);
+        check("".equals(h0.sizeTier) && "".equals(h1.sizeTier),
+            "omitted sizeTier defaults to empty string for backward compatibility");
+        String badTierJson = "{\"schemaVersion\":1,\"presets\":["
+            + "{\"id\":\"bad-tier\",\"sizeTier\":\"xxl\",\"packages\":[{\"sourceId\":\"nixos-unstable\",\"attr\":\"git\"}]},"
+            + "{\"id\":\"num-tier\",\"sizeTier\":42,\"packages\":[{\"sourceId\":\"nixos-unstable\",\"attr\":\"git\"}]},"
+            + "{\"id\":\"upper-tier\",\"sizeTier\":\"MEDIUM\",\"packages\":[{\"sourceId\":\"nixos-unstable\",\"attr\":\"git\"}]}"
+            + "]}";
+        List<TemplateLogic.TemplateSpec> tierSpecs = TemplateLogic.parseCatalogJson(badTierJson, false);
+        check(tierSpecs.size() == 3
+            && "".equals(tierSpecs.get(0).sizeTier)
+            && "".equals(tierSpecs.get(1).sizeTier)
+            && "medium".equals(tierSpecs.get(2).sizeTier),
+            "parseCatalogJson normalizes valid sizeTier and ignores invalid/non-string values");
+
+        /* 9. Default preset & curated quick-start selection */
+        check(TemplateLogic.PRESET_ID_STARTER.equals(TemplateLogic.selectDefaultPresetId(presetsEn, "aarch64-linux"))
+            && TemplateLogic.PRESET_ID_STARTER.equals(TemplateLogic.selectDefaultPresetId(presetsEn, "x86_64-linux")),
+            "selectDefaultPresetId prefers starter-desktop when supported");
+        check("kde-desktop".equals(TemplateLogic.selectDefaultPresetId(Arrays.asList(minEn, kde, dev), "aarch64-linux")),
+            "selectDefaultPresetId falls back to first supported official preset when starter absent");
+        check(BuiltinTemplates.ID_MINIMAL.equals(TemplateLogic.selectDefaultPresetId(Collections.singletonList(wine), "x86_64-linux"))
+            && BuiltinTemplates.ID_MINIMAL.equals(TemplateLogic.selectDefaultPresetId(Collections.emptyList(), "aarch64-linux")),
+            "selectDefaultPresetId falls back to minimal when no official preset supports system");
+
+        List<TemplateLogic.TemplateSpec> qsArm = TemplateLogic.selectQuickStartPresets(presetsEn, "aarch64-linux", 4);
+        check(qsArm.size() == 4
+            && "starter-desktop".equals(qsArm.get(0).id)
+            && "dev-workspace".equals(qsArm.get(1).id)
+            && "creative-suite".equals(qsArm.get(2).id)
+            && "gpu-benchmark".equals(qsArm.get(3).id),
+            "selectQuickStartPresets picks curated 4 scenarios in exact order");
+        List<TemplateLogic.TemplateSpec> qsFallback = TemplateLogic.selectQuickStartPresets(
+            Arrays.asList(minEn, wine, kde, ai, wps), "x86_64-linux", 4);
+        check(qsFallback.size() == 3
+            && "kde-desktop".equals(qsFallback.get(0).id)
+            && "local-vulkan-ai".equals(qsFallback.get(1).id)
+            && "wps-office".equals(qsFallback.get(2).id),
+            "selectQuickStartPresets gracefully falls back and skips minimal & unsupported arch");
+        check(TemplateLogic.selectQuickStartPresets(presetsEn, "riscv64-linux", 4).isEmpty()
+            && TemplateLogic.selectQuickStartPresets(presetsEn, "aarch64-linux", 0).isEmpty(),
+            "selectQuickStartPresets handles empty match / zero limit");
+
+        /* 10. Green-light auto-install pure-JVM decision logic */
+        TemplateLogic.TemplatePkg starterPkg = starter.packages.get(0);
+        TemplateLogic.TemplatePkg freeNixPkg = new TemplateLogic.TemplatePkg(
+            NixStoreLogic.DEFAULT_SOURCE_ID, "hello", false, false, dualSystems);
+        NixStoreLogic.DryRunPlan cacheHitPlan = new NixStoreLogic.DryRunPlan(
+            Collections.emptyList(),
+            Collections.singletonList("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello"),
+            Collections.emptyList(), "12.3 MiB", false, "", false);
+        NixStoreLogic.DryRunPlan inStorePlan = new NixStoreLogic.DryRunPlan(
+            Collections.emptyList(), Collections.emptyList(),
+            Collections.emptyList(), "", false, "", false);
+        NixStoreLogic.DryRunPlan verifiedGluePlan = new NixStoreLogic.DryRunPlan(
+            Collections.singletonList("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-preset-starter.drv"),
+            Collections.singletonList("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-kitty"),
+            Collections.emptyList(), "45.0 MiB", false, "", false);
+        NixStoreLogic.DryRunPlan nonGlueBuildPlan = new NixStoreLogic.DryRunPlan(
+            Collections.singletonList("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-gcc-14.2.0.drv"),
+            Collections.emptyList(), Collections.emptyList(), "", false, "", false);
+        NixStoreLogic.DryRunPlan truncatedPlan = new NixStoreLogic.DryRunPlan(
+            Collections.singletonList("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-preset-starter.drv"),
+            Collections.emptyList(), Collections.emptyList(), "", false, "", false, 0, 50, true);
+        NixStoreLogic.DryRunPlan errorPlan = new NixStoreLogic.DryRunPlan(
+            Collections.emptyList(), Collections.emptyList(),
+            Collections.emptyList(), "", false, "network timeout", false);
+        NixStoreLogic.DryRunPlan unfreePlan = new NixStoreLogic.DryRunPlan(
+            Collections.emptyList(), Collections.emptyList(),
+            Collections.emptyList(), "", true, "", false);
+
+        check(TemplateLogic.isGreenLightItem(freeNixPkg, cacheHitPlan, false, false),
+            "green-light item: pure cache hit allowed");
+        check(TemplateLogic.isGreenLightItem(freeNixPkg, inStorePlan, false, false),
+            "green-light item: already in shared store allowed");
+        check(TemplateLogic.isGreenLightItem(starterPkg, verifiedGluePlan, false, true),
+            "green-light item: verified allowlisted Oronix glue build allowed");
+        check(!TemplateLogic.isGreenLightItem(starterPkg, verifiedGluePlan, false, false),
+            "green-light item: unverified glue build rejected");
+        check(!TemplateLogic.isGreenLightItem(starterPkg, nonGlueBuildPlan, false, true),
+            "green-light item: non-allowlisted local build rejected");
+        check(!TemplateLogic.isGreenLightItem(starterPkg, truncatedPlan, false, true),
+            "green-light item: truncated build plan rejected");
+        check(!TemplateLogic.isGreenLightItem(freeNixPkg, errorPlan, false, false),
+            "green-light item: preflight error rejected");
+        check(!TemplateLogic.isGreenLightItem(freeNixPkg, unfreePlan, false, false),
+            "green-light item: unfreeBlocked plan rejected");
+        check(!TemplateLogic.isGreenLightItem(freeNixPkg, cacheHitPlan, true, false),
+            "green-light item: requiresUnfreeConsent rejected");
+        check(!TemplateLogic.isGreenLightItem(wpsMain, cacheHitPlan, false, false),
+            "green-light item: pkg.allowUnfree rejected");
+        check(!TemplateLogic.isGreenLightItem(badSrcPkg, cacheHitPlan, false, false),
+            "green-light item: invalid pkg rejected");
+
+        check(TemplateLogic.isGreenLightAutoInstall(true, 1, 1, 0, 0, 0, 0, false),
+            "green-light batch: new instance with all items ready passes");
+        check(!TemplateLogic.isGreenLightAutoInstall(false, 1, 1, 0, 0, 0, 0, false),
+            "green-light batch: existing instance NEVER skips confirmation");
+        check(!TemplateLogic.isGreenLightAutoInstall(true, 2, 1, 1, 0, 0, 0, false),
+            "green-light batch: any unfree pkg blocks auto-install");
+        check(!TemplateLogic.isGreenLightAutoInstall(true, 1, 0, 0, 1, 0, 0, false),
+            "green-light batch: any non-glue local build blocks auto-install");
+        check(!TemplateLogic.isGreenLightAutoInstall(true, 1, 0, 0, 0, 1, 0, false),
+            "green-light batch: any preflight error blocks auto-install");
+        check(!TemplateLogic.isGreenLightAutoInstall(true, 1, 1, 0, 0, 0, 1, false),
+            "green-light batch: any unsupported-arch skipped pkg blocks auto-install");
+        check(!TemplateLogic.isGreenLightAutoInstall(true, 1, 1, 0, 0, 0, 0, true),
+            "green-light batch: blocking warnings block auto-install");
+        check(!TemplateLogic.isGreenLightAutoInstall(true, 0, 0, 0, 0, 0, 0, false),
+            "green-light batch: zero packages does not auto-install");
+
+        check(TemplateLogic.shouldSkipSummaryDialog(true, false, 1, 0, 0),
+            "summary skip: green-light new instance with 0 failures & 0 skipped uses Toast");
+        check(!TemplateLogic.shouldSkipSummaryDialog(false, false, 1, 0, 0),
+            "summary skip: non-green-light flow preserves summary dialog");
+        check(!TemplateLogic.shouldSkipSummaryDialog(true, true, 1, 0, 0),
+            "summary skip: cancelled install preserves summary dialog");
+        check(!TemplateLogic.shouldSkipSummaryDialog(true, false, 1, 1, 0),
+            "summary skip: partial failure preserves summary dialog");
+        check(!TemplateLogic.shouldSkipSummaryDialog(true, false, 1, 0, 1),
+            "summary skip: any skipped item preserves summary dialog");
+        check(!TemplateLogic.shouldSkipSummaryDialog(true, false, 0, 0, 0),
+            "summary skip: zero succeeded preserves summary dialog");
 
         System.out.println("TemplateLogicTest: " + passed + " checks passed");
     }

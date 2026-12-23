@@ -13,6 +13,7 @@ import android.os.Environment;
 import android.os.Process;
 import android.system.Os;
 import android.system.StructUtsname;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -46,6 +47,7 @@ import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.store.NixGcHelper;
 import today.honkai.oronix.store.SourcesActivity;
 import today.honkai.oronix.store.StorePrefs;
+import today.honkai.oronix.template.TemplateLogic;
 import today.honkai.oronix.template.TemplateStore;
 import today.honkai.oronix.template.TemplatesActivity;
 import today.honkai.oronix.ui.AsyncActionRunner;
@@ -373,21 +375,109 @@ public final class MainActivity extends OronixActivity {
             this, p, col, recommendedTurnip, instances, this::renderCurrentTab);
         ReliabilityUi.maybeAddBatteryGuide(this, p, col, instances.size(), running,
             hasStorageGuide, hasTurnipGuide, this::openBatterySettings, this::renderCurrentTab);
-        col.addView(UiKit.sectionHeader(this, p, instances.isEmpty()
-            ? I18n.t(S.main_instances_header) : I18n.t(S.main_instances_header_count, instances.size())));
-
         if (instances.isEmpty()) {
-            col.addView(UiKit.emptyStateCard(this, p, R.drawable.ic_box,
-                I18n.t(S.main_empty_title), I18n.t(S.main_empty_sub),
-                I18n.t(S.main_create_instance), R.drawable.ic_add, this::openCreateInstance),
-                UiKit.lpMatchWrap(this, 0, 0));
+            addFirstRunEmptyState(col);
             return col;
         }
+
+        col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_instances_header_count, instances.size())));
 
         List<View> cards = new ArrayList<>();
         for (Instance inst : instances) cards.add(buildInstanceCard(inst));
         UiKit.addToGrid(this, col, cards, UiKit.gridColumns(this), 12);
         return col;
+    }
+
+    private void addFirstRunEmptyState(LinearLayout col) {
+        List<TemplateLogic.TemplateSpec> quickPresets = TemplateStore.listQuickStartPresets(this, 4);
+        if (quickPresets.isEmpty()) {
+            col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_instances_header)));
+            col.addView(UiKit.emptyStateCard(this, p, R.drawable.ic_box,
+                I18n.t(S.main_empty_title), I18n.t(S.main_empty_sub),
+                I18n.t(S.main_create_instance), R.drawable.ic_add, this::openCreateInstance),
+                UiKit.lpMatchWrap(this, 0, 0));
+            return;
+        }
+
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(dp(4), dp(18), dp(4), dp(12));
+        hero.addView(UiKit.nixBadge(this, p, 42), new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        LinearLayout heroText = new LinearLayout(this);
+        heroText.setOrientation(LinearLayout.VERTICAL);
+        heroText.addView(UiKit.text(this, I18n.t(S.main_empty_hero_title), 18f, p.textPrimary, UiKit.SANS_BOLD));
+        TextView heroSub = UiKit.text(this, I18n.t(S.main_empty_hero_sub), 13f, p.textSecondary, UiKit.SANS);
+        heroSub.setLineSpacing(dp(2), 1f);
+        heroSub.setPadding(0, dp(2), 0, 0);
+        heroText.addView(heroSub);
+        LinearLayout.LayoutParams htlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        htlp.setMarginStart(dp(12));
+        hero.addView(heroText, htlp);
+        col.addView(hero, UiKit.lpMatchWrap(this, 0, 0));
+
+        List<View> cards = new ArrayList<>(quickPresets.size());
+        for (TemplateLogic.TemplateSpec spec : quickPresets) {
+            cards.add(buildQuickStartCard(spec));
+        }
+        UiKit.addToGrid(this, col, cards, UiKit.gridColumns(this), 10);
+
+        LinearLayout moreCard = UiKit.groupedCard(this, p);
+        new FormBuilder.CardBuilder(this, p, moreCard)
+            .nav(I18n.t(S.main_empty_more_title), I18n.t(S.main_empty_more_sub), this::openCreateInstance);
+        col.addView(moreCard, UiKit.lpMatchWrap(this, 12, 0));
+    }
+
+    private View buildQuickStartCard(TemplateLogic.TemplateSpec spec) {
+        boolean recommended = TemplateLogic.PRESET_ID_STARTER.equals(spec.id);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.rippleRound(this, p.surface, p.surfacePressed, 20f));
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setPadding(dp(16), dp(14), dp(14), dp(14));
+        card.setOnClickListener(v -> openCreateInstance(spec.id));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleTv = UiKit.text(this, spec.name, 15.5f, p.textPrimary, UiKit.SANS_BOLD);
+        titleTv.setMaxLines(2);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginEnd(dp(8));
+        topRow.addView(titleTv, tlp);
+        topRow.addView(UiKit.chevron(this, p));
+        card.addView(topRow, UiKit.lpMatchWrap(this, 0, 0));
+
+        String tierLabel = TemplateLogic.formatSizeTierLabel(spec.sizeTier);
+        if (recommended || !tierLabel.isEmpty()) {
+            LinearLayout badges = UiKit.buttonRow(this);
+            if (recommended) {
+                badges.addView(UiKit.pill(this, I18n.t(S.main_quickstart_recommended),
+                    p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+            }
+            if (!tierLabel.isEmpty()) {
+                boolean isLight = TemplateLogic.SIZE_TIER_LIGHT.equals(spec.sizeTier);
+                badges.addView(UiKit.pill(this, tierLabel,
+                    isLight ? p.greenPill : p.surfaceMuted,
+                    isLight ? p.greenPillText : p.textSecondary,
+                    0, 22, 11f, 999f),
+                    UiKit.lpWrap(this, recommended ? 6 : 0, 0, 0, 0));
+            }
+            card.addView(badges, UiKit.lpMatchWrap(this, 6, 0));
+        }
+
+        if (!spec.description.isEmpty()) {
+            TextView descTv = UiKit.text(this, spec.description, 12.5f, p.textSecondary, UiKit.SANS);
+            descTv.setMaxLines(3);
+            descTv.setEllipsize(TextUtils.TruncateAt.END);
+            descTv.setLineSpacing(dp(2), 1f);
+            descTv.setPadding(0, dp(8), 0, 0);
+            card.addView(descTv);
+        }
+        return card;
     }
 
     private View buildInstanceCard(Instance inst) {
@@ -495,11 +585,19 @@ public final class MainActivity extends OronixActivity {
     }
 
     private void openCreateInstance() {
+        openCreateInstance(null);
+    }
+
+    private void openCreateInstance(String presetId) {
         if (!InstanceProvisioner.isSupportedAbi()) {
             Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, InstanceProvisioner.deviceAbi()), Toast.LENGTH_LONG).show();
             return;
         }
-        startActivity(new Intent(this, CreateInstanceActivity.class));
+        if (presetId != null && !presetId.isEmpty()) {
+            startActivity(CreateInstanceActivity.intentWithPreset(this, presetId));
+        } else {
+            startActivity(new Intent(this, CreateInstanceActivity.class));
+        }
     }
 
     private void openSettingsSection(String section) {

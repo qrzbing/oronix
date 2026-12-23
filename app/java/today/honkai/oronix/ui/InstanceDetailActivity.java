@@ -108,7 +108,7 @@ public final class InstanceDetailActivity extends OronixActivity {
             return;
         }
 
-        initSubPage(inst.name, inst.distroLabel() + "  ·  " + inst.id, true);
+        initSubPage(inst.name, formatSubtitle(inst), true);
         if (page.collapsedTitle.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             ((FrameLayout.LayoutParams) page.collapsedTitle.getLayoutParams()).setMarginEnd(dp(100));
         }
@@ -229,12 +229,23 @@ public final class InstanceDetailActivity extends OronixActivity {
         super.onDestroy();
     }
 
+    private static String formatSubtitle(Instance inst) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(inst.distroLabel()).append("  ·  ").append(inst.id);
+        if (inst.cachedSizeBytes > 0) {
+            sb.append("  ·  ").append(InstanceStore.formatBytes(inst.cachedSizeBytes));
+        }
+        if (inst.scale120 > 0) {
+            sb.append("  ·  ").append(ViewportLayoutLogic.formatScale(inst.scale120));
+        }
+        return sb.toString();
+    }
+
     private void refreshHero() {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null) { finish(); return; }
         page.setTitle(inst.name);
-        String scaleSub = inst.scale120 > 0 ? ("  ·  " + ViewportLayoutLogic.formatScale(inst.scale120)) : "";
-        page.setSubtitle(inst.distroLabel() + "  ·  " + inst.id + scaleSub);
+        page.setSubtitle(formatSubtitle(inst));
 
         boolean running = LinuxService.isRunning(inst.id);
         heroHost.removeAllViews();
