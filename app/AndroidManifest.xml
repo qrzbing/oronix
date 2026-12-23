@@ -103,12 +103,6 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
-            android:name=".SshKeysActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize|stateHidden"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
-
-        <activity
             android:name=".TemplatesActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden"

@@ -122,13 +122,13 @@ final class Instance {
     int scale120;       /* 0 = inherit system density */
     boolean fakeRoot = true;
     String username = ""; /* empty = root; kept empty on legacy JSON load so /root stays intact */
+    boolean sharedSsh;
 
     long cachedSizeBytes = -1L;
     int cachedAppCount = -1;
 
     final Map<String, AppOverride> appOverrides = new LinkedHashMap<>();
     final List<CustomApp> customApps = new ArrayList<>();
-    final List<String> sshKeyIds = new ArrayList<>();
 
     File rootfsDir() {
         return new File(rootfsPath);
@@ -255,6 +255,7 @@ final class Instance {
         if (scale120 > 0) o.put("scale120", DesktopLogic.clampScale120(scale120));
         o.put("fakeRoot", fakeRoot);
         if (username != null && !username.isEmpty()) o.put("username", username);
+        if (sharedSsh) o.put("sharedSsh", true);
         if (cachedSizeBytes >= 0) o.put("cachedSizeBytes", cachedSizeBytes);
         if (cachedAppCount >= 0) o.put("cachedAppCount", cachedAppCount);
 
@@ -269,13 +270,6 @@ final class Instance {
             JSONArray ca = new JSONArray();
             for (CustomApp c : customApps) ca.put(c.toJson());
             o.put("customApps", ca);
-        }
-        if (!sshKeyIds.isEmpty()) {
-            JSONArray sk = new JSONArray();
-            for (String kid : sshKeyIds) {
-                if (kid != null && !kid.isEmpty()) sk.put(kid);
-            }
-            if (sk.length() > 0) o.put("sshKeyIds", sk);
         }
         return o;
     }
@@ -307,6 +301,7 @@ final class Instance {
         if (o.has("username") && !o.isNull("username")) {
             inst.username = DesktopLogic.sanitizeUsername(o.optString("username", ""));
         }
+        inst.sharedSsh = o.optBoolean("sharedSsh", false);
         inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);
         inst.cachedAppCount = o.optInt("cachedAppCount", -1);
 
@@ -327,13 +322,6 @@ final class Instance {
                     CustomApp c = CustomApp.fromJson(co);
                     if (!c.key.isEmpty() && !c.exec.isEmpty()) inst.customApps.add(c);
                 }
-            }
-        }
-        JSONArray sk = o.optJSONArray("sshKeyIds");
-        if (sk != null) {
-            for (int i = 0; i < sk.length(); i++) {
-                String kid = sk.optString(i, "").trim();
-                if (!kid.isEmpty() && !inst.sshKeyIds.contains(kid)) inst.sshKeyIds.add(kid);
             }
         }
         return inst;

@@ -702,11 +702,10 @@ public final class InstanceDetailActivity extends Activity {
         }
         pm.getMenu().add(0, 9, 5, I18n.t(S.inst_menu_update_runtime));
         pm.getMenu().add(0, 8, 6, I18n.t(S.inst_menu_edit_config));
-        pm.getMenu().add(0, 12, 7, I18n.t(S.inst_menu_ssh_keys));
-        pm.getMenu().add(0, 2, 8, I18n.t(S.tasks_menu_logs));
-        pm.getMenu().add(0, 3, 9, I18n.t(S.inst_menu_shortcut_perm));
-        pm.getMenu().add(0, 4, 10, I18n.t(S.inst_menu_reset));
-        pm.getMenu().add(0, 5, 11, I18n.t(S.inst_menu_delete));
+        pm.getMenu().add(0, 2, 7, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 3, 8, I18n.t(S.inst_menu_shortcut_perm));
+        pm.getMenu().add(0, 4, 9, I18n.t(S.inst_menu_reset));
+        pm.getMenu().add(0, 5, 10, I18n.t(S.inst_menu_delete));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
@@ -716,7 +715,6 @@ public final class InstanceDetailActivity extends Activity {
             else if (id == 11) showExportTemplateDialog(inst);
             else if (id == 9) installRuntimeBase(inst);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
-            else if (id == 12) showSshKeysDialog(inst);
             else if (id == 2) {
                 Intent i = new Intent(this, LogActivity.class);
                 i.putExtra(LogActivity.EXTRA_INSTANCE_ID, inst.id);
@@ -800,7 +798,6 @@ public final class InstanceDetailActivity extends Activity {
         if (inst == null) return;
         InstanceSettingsDialog.show(this, p, inst, new InstanceSettingsDialog.Callbacks() {
             @Override public void openInstanceTurnip(Instance i) { InstanceDetailActivity.this.openInstanceTurnip(i); }
-            @Override public void showSshKeysDialog(Instance i) { InstanceDetailActivity.this.showSshKeysDialog(i); }
             @Override public void showApplyTemplateDialog(Instance i) { InstanceDetailActivity.this.showApplyTemplateDialog(i); }
             @Override public void showExportTemplateDialog(Instance i) { InstanceDetailActivity.this.showExportTemplateDialog(i); }
             @Override public void openStoragePermissionSettings() { InstanceDetailActivity.this.openStoragePermissionSettings(); }
@@ -829,198 +826,6 @@ public final class InstanceDetailActivity extends Activity {
                 I18n.t(isRunning ? S.inst_turnip_synced_running : S.inst_turnip_synced),
                 isRunning ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
         });
-    }
-
-    private void showSshKeysDialog(Instance inst) {
-        List<SshKeyStore.SshKeyMeta> allKeys = SshKeyStore.list(this);
-        List<String> draft = new ArrayList<>();
-        for (String kid : inst.sshKeyIds) {
-            for (SshKeyStore.SshKeyMeta k : allKeys) {
-                if (k.id.equals(kid) && !draft.contains(kid)) {
-                    draft.add(kid);
-                    break;
-                }
-            }
-        }
-
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-
-        TextView intro = UiKit.text(this,
-            I18n.t(S.inst_ssh_dlg_intro, inst.effectiveHome()),
-            12.5f, p.textSecondary, UiKit.SANS);
-        intro.setPadding(dp(2), 0, dp(2), dp(10));
-        body.addView(intro);
-
-        UiKit.StyledDialog[] dlgRef = new UiKit.StyledDialog[1];
-        boolean hasSsh = Distro.hasOpensshClient(inst);
-        if (!hasSsh) {
-            LinearLayout sshWarn = new LinearLayout(this);
-            sshWarn.setOrientation(LinearLayout.VERTICAL);
-            sshWarn.setBackground(UiKit.roundRect(this, p.bg, 14f));
-            sshWarn.setPadding(dp(12), dp(10), dp(12), dp(10));
-            sshWarn.addView(UiKit.text(this, I18n.t(S.inst_ssh_missing_warn),
-                12.5f, p.textPrimary, UiKit.SANS_MED));
-            LinearLayout installBtn = UiKit.tonalButton(this, I18n.t(S.inst_ssh_install_btn),
-                R.drawable.ic_download, p.accentSoft, p.accentText, p.accentPressed);
-            installBtn.setMinimumHeight(dp(34));
-            installBtn.setPadding(dp(12), dp(6), dp(14), dp(6));
-            installBtn.setOnClickListener(v -> {
-                if (dlgRef[0] != null) dlgRef[0].dismiss();
-                installOpensshClient(inst, () -> showSshKeysDialog(inst));
-            });
-            sshWarn.addView(installBtn, UiKit.lpWrap(this, 0, 8, 0, 0));
-            body.addView(sshWarn, UiKit.lpMatchWrap(this, 0, 10));
-        }
-
-        LinearLayout listHost = new LinearLayout(this);
-        listHost.setOrientation(LinearLayout.VERTICAL);
-        body.addView(listHost, UiKit.lpMatchWrap(this, 0, 0));
-
-        TextView warnTv = UiKit.text(this, "", 12f, p.danger, UiKit.SANS);
-        warnTv.setPadding(dp(2), dp(8), dp(2), 0);
-        warnTv.setVisibility(View.GONE);
-        body.addView(warnTv);
-
-        TextView riskTv = UiKit.text(this,
-            I18n.t(S.inst_ssh_unenc_tip),
-            11.5f, p.textTertiary, UiKit.SANS);
-        riskTv.setPadding(dp(2), dp(6), dp(2), 0);
-        riskTv.setVisibility(View.GONE);
-        body.addView(riskTv);
-
-        Runnable[] renderRows = new Runnable[1];
-        renderRows[0] = () -> {
-            listHost.removeAllViews();
-            if (allKeys.isEmpty()) {
-                LinearLayout emptyBox = new LinearLayout(this);
-                emptyBox.setOrientation(LinearLayout.VERTICAL);
-                emptyBox.setBackground(UiKit.roundRect(this, p.bg, 14f));
-                emptyBox.setPadding(dp(14), dp(14), dp(14), dp(14));
-                emptyBox.addView(UiKit.text(this, I18n.t(S.inst_ssh_empty_msg),
-                    13f, p.textSecondary, UiKit.SANS));
-                LinearLayout goManage = UiKit.tonalButton(this, I18n.t(S.inst_ssh_go_manage), R.drawable.ic_key,
-                    p.accentSoft, p.accentText, p.accentPressed);
-                goManage.setOnClickListener(v -> {
-                    if (dlgRef[0] != null) dlgRef[0].dismiss();
-                    startActivity(new Intent(this, SshKeysActivity.class));
-                });
-                emptyBox.addView(goManage, UiKit.lpWrap(this, 0, 10, 0, 0));
-                listHost.addView(emptyBox, UiKit.lpMatchWrap(this, 0, 0));
-                warnTv.setVisibility(View.GONE);
-                riskTv.setVisibility(View.GONE);
-                return;
-            }
-
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(UiKit.roundRectStroke(this, p.bg, p.stroke, 1f, 14f));
-            UiKit.clipRounded(card, dp(14));
-            List<SshKeyLogic.ManagedEntry> selectedManaged = new ArrayList<>();
-            boolean hasUnenc = false;
-            for (int i = 0; i < allKeys.size(); i++) {
-                SshKeyStore.SshKeyMeta k = allKeys.get(i);
-                boolean sel = draft.contains(k.id);
-                if (sel) {
-                    selectedManaged.add(new SshKeyLogic.ManagedEntry(k.id, k.hostPattern));
-                    if (!k.encrypted) hasUnenc = true;
-                }
-                if (i > 0) card.addView(UiKit.hairline(this, p, 14));
-                String sub = SshKeyLogic.algorithmBadge(k.algorithm)
-                    + " · " + (k.encrypted ? I18n.t(S.create_ssh_encrypted) : I18n.t(S.create_ssh_unencrypted))
-                    + " · Host " + k.hostPattern;
-                card.addView(UiKit.optionRow(this, p, k.name, sub, sel, () -> {
-                    if (draft.contains(k.id)) draft.remove(k.id);
-                    else draft.add(k.id);
-                    renderRows[0].run();
-                }));
-            }
-            listHost.addView(card, UiKit.lpMatchWrap(this, 0, 0));
-
-            int wc = SshKeyLogic.countWildcardKeys(selectedManaged);
-            if (wc > SshKeyLogic.WILDCARD_KEY_WARN_THRESHOLD) {
-                warnTv.setText(I18n.t(S.create_ssh_wildcard_warn, wc));
-                warnTv.setVisibility(View.VISIBLE);
-            } else {
-                warnTv.setVisibility(View.GONE);
-            }
-            riskTv.setVisibility(hasUnenc ? View.VISIBLE : View.GONE);
-        };
-        renderRows[0].run();
-
-        if (!allKeys.isEmpty()) {
-            LinearLayout manageLink = UiKit.tonalButton(this, I18n.t(S.inst_ssh_manage_global), R.drawable.ic_key,
-                p.surfaceMuted, p.textSecondary, p.surfacePressed);
-            manageLink.setMinimumHeight(dp(34));
-            manageLink.setPadding(dp(12), dp(6), dp(14), dp(6));
-            manageLink.setOnClickListener(v -> {
-                if (dlgRef[0] != null) dlgRef[0].dismiss();
-                startActivity(new Intent(this, SshKeysActivity.class));
-            });
-            body.addView(manageLink, UiKit.lpWrap(this, 0, 10, 0, 0));
-        }
-
-        ScrollView sv = UiKit.cappedScrollView(this, 0.65f);
-        sv.addView(body);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_menu_ssh_keys), sv);
-        dlgRef[0] = sd;
-        sd.addAction(I18n.t(S.common_cancel), p.surfaceMuted, p.textSecondary, p.surfacePressed, sd::dismiss);
-        if (!allKeys.isEmpty() || !inst.sshKeyIds.isEmpty()) {
-            sd.addAction(I18n.t(S.inst_ssh_save_sync), p.accentSoft, p.accentText, p.accentPressed, () -> {
-                List<String> prevIds = new ArrayList<>(inst.sshKeyIds);
-                inst.sshKeyIds.clear();
-                inst.sshKeyIds.addAll(draft);
-                try {
-                    SshKeyStore.syncInstanceSshKeys(this, inst);
-                    InstanceStore.save(this);
-                    sd.dismiss();
-                    Toast.makeText(this,
-                        draft.isEmpty()
-                            ? I18n.t(S.inst_ssh_cleaned, inst.effectiveHome())
-                            : I18n.p(S.inst_ssh_synced_one, S.inst_ssh_synced_other, draft.size(), draft.size(), inst.effectiveHome()),
-                        Toast.LENGTH_SHORT).show();
-                    if (!draft.isEmpty() && !Distro.hasOpensshClient(inst)) {
-                        UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_ssh_no_client_title),
-                            I18n.t(S.inst_ssh_no_client_msg),
-                            I18n.t(S.inst_ssh_install_now), false, () -> installOpensshClient(inst, null));
-                    }
-                } catch (IOException e) {
-                    inst.sshKeyIds.clear();
-                    inst.sshKeyIds.addAll(prevIds);
-                    Toast.makeText(this, I18n.t(S.inst_ssh_sync_failed, e.getMessage()), Toast.LENGTH_LONG).show();
-                }
-            });
-        }
-        sd.show();
-    }
-
-    private void installOpensshClient(Instance inst, Runnable onDone) {
-        UiKit.ProgressDialog pd = UiKit.styledProgressDialog(this, p, I18n.t(S.inst_ssh_installing_title),
-            I18n.t(S.inst_ssh_installing_msg), null);
-        Thread t = new Thread(() -> {
-            try {
-                Distro.ensureOpensshClient(getApplicationContext(), inst, line -> runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed() && pd.isShowing() && line != null && !line.trim().isEmpty()) {
-                        pd.update(line.trim(), 0);
-                    }
-                }));
-                runOnUiThread(() -> {
-                    pd.dismiss();
-                    if (isFinishing() || isDestroyed()) return;
-                    Toast.makeText(this, I18n.t(S.inst_ssh_installed_toast), Toast.LENGTH_SHORT).show();
-                    if (onDone != null) onDone.run();
-                });
-            } catch (Throwable e) {
-                runOnUiThread(() -> {
-                    pd.dismiss();
-                    if (!isFinishing() && !isDestroyed()) {
-                        ReliabilityUi.showOperationErrorDialog(this, p, I18n.t(S.inst_ssh_install_failed), e, null);
-                    }
-                });
-            }
-        }, "InstallOpenssh");
-        t.setDaemon(true);
-        t.start();
     }
 
     private void confirmReset(Instance inst) {

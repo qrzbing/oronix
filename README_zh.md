@@ -76,7 +76,7 @@ LinuxService（foregroundServiceType="specialUse"）
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`pabridge_latency`）与纯 Java 单元测试（`I18n`、`AudioOutputLogic`、`ClipboardLogic`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`DocumentsLogic`、`ExternalDisplayLogic`、`GraphicsTabletLogic`、`HudLogic`、`MirrorLogic`、`ModifierRailLogic`、`TrackpadLogic`、`TurnipLogic`、`NixStoreLogic`、`ReliabilityLogic`、`SshKeyLogic`、`TemplateLogic`、`WaylandInputLogic`） |
+| [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`pabridge_latency`）与纯 Java 单元测试（`I18n`、`AudioOutputLogic`、`ClipboardLogic`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`DocumentsLogic`、`ExternalDisplayLogic`、`GraphicsTabletLogic`、`HudLogic`、`MirrorLogic`、`ModifierRailLogic`、`TrackpadLogic`、`TurnipLogic`、`NixStoreLogic`、`ReliabilityLogic`、`TemplateLogic`、`WaylandInputLogic`） |
 | [test.sh](test.sh) | `x86_64` glibc 宿主机 `lkernel` 回归测试脚本 |
 | [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 

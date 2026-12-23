@@ -958,6 +958,8 @@ public final class LinuxService extends Service {
         List<String> sysBinds = new ArrayList<>();
         String nixBind = Distro.sharedNixBindSpec(this, inst.rootfsDir());
         if (nixBind != null) sysBinds.add(nixBind);
+        String sshBind = Distro.sharedSshBindSpec(this, inst);
+        if (sshBind != null) sysBinds.add(sshBind);
         if (rtDir != null) {
             new File(inst.rootfsDir(), "run/user/0").mkdirs();
             sysBinds.add(rtDir.getPath() + ":/run/user/0");

@@ -10,10 +10,10 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -21,7 +21,6 @@ import java.util.List;
 final class InstanceSettingsDialog {
     interface Callbacks {
         void openInstanceTurnip(Instance inst);
-        void showSshKeysDialog(Instance inst);
         void showApplyTemplateDialog(Instance inst);
         void showExportTemplateDialog(Instance inst);
         void openStoragePermissionSettings();
@@ -97,22 +96,23 @@ final class InstanceSettingsDialog {
         cblp.topMargin = dp(act, 8);
         box.addView(cfgBtn, cblp);
 
-        int injectedCount = inst.sshKeyIds.size();
-        String sshBtnSub = injectedCount == 0 ? I18n.t(S.inst_set_ssh_none)
-            : I18n.p(S.inst_set_ssh_injected_one, S.inst_set_ssh_injected_other, injectedCount, injectedCount, inst.effectiveHome());
-        TextView sshBtn = UiKit.text(act, I18n.t(S.inst_menu_ssh_keys) + "\n" + sshBtnSub, 13f, p.accentText, UiKit.SANS_MED);
-        sshBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
-        sshBtn.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));
-        sshBtn.setClickable(true);
-        sshBtn.setFocusable(true);
-        sshBtn.setOnClickListener(v -> {
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-            if (cb != null) cb.showSshKeysDialog(inst);
+        Switch sharedSshSw = new Switch(act);
+        sharedSshSw.setChecked(inst.sharedSsh);
+        sharedSshSw.setOnCheckedChangeListener((b, on) -> {
+            inst.sharedSsh = on;
+            InstanceStore.save(act);
+            Distro.syncRuntimeConfigAsync(act, inst);
         });
+        LinearLayout sshRow = UiKit.settingsRow(act, p,
+            I18n.t(S.ssh_shared_title),
+            I18n.t(S.ssh_shared_sub_inst),
+            sharedSshSw, v -> sharedSshSw.toggle());
+        sshRow.setBackground(UiKit.rippleRound(act, p.surfaceMuted, p.surfacePressed, 12f));
+        sshRow.setPadding(dp(act, 14), dp(act, 10), dp(act, 12), dp(act, 10));
         LinearLayout.LayoutParams sklp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sklp.topMargin = dp(act, 8);
-        box.addView(sshBtn, sklp);
+        box.addView(sshRow, sklp);
 
         if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
             LinearLayout tplRow = new LinearLayout(act);
@@ -268,7 +268,6 @@ final class InstanceSettingsDialog {
                 String userRaw = userEt.getText().toString().trim();
                 String user = DesktopLogic.sanitizeUsername(userRaw);
                 String oldUser = inst.effectiveUsername();
-                String oldHomePath = inst.effectiveHome();
                 String userErr = null;
                 boolean userChanged = false;
                 if (LinuxService.isRunning(inst.id)) {
@@ -291,12 +290,6 @@ final class InstanceSettingsDialog {
                 InstanceStore.save(act);
                 Distro.syncRuntimeConfigAsync(act, inst);
                 if (userChanged) {
-                    if (!oldHomePath.equals(inst.effectiveHome())) {
-                        try { SshKeyStore.cleanupManagedKeysInHome(inst.rootfsDir(), oldHomePath); } catch (IOException ignored) {}
-                    }
-                    if (!inst.sshKeyIds.isEmpty()) {
-                        try { SshKeyStore.syncInstanceSshKeys(act, inst); } catch (IOException ignored) {}
-                    }
                     AppCatalog.invalidate(inst.id);
                 }
                 if (nameChanged || userChanged) {
