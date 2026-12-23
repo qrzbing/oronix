@@ -77,6 +77,7 @@ static void send_keyboard_enter(struct wl_client *c, uint32_t surf_id) {
     }
     send_ti_enter(c, surf_id);
     send_selection_to_client(c, 0);
+    send_prim_selection_to_client(c, 0);
 }
 
 void send_keyboard_leave(struct wl_client *c, uint32_t surf_id) {
@@ -113,6 +114,7 @@ void send_keyboard_leave(struct wl_client *c, uint32_t surf_id) {
         }
     }
     c->sel_sent_focused = 0;
+    c->prim_sel_sent_focused = 0;
 }
 
 void cancel_win_touches(struct wl_client *c, struct wl_win *win) {

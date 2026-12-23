@@ -138,6 +138,7 @@ enum global_name {
     G_XDG_DIALOG = 18,
     G_PTR_GESTURES = 19,
     G_WLR_DATA_CTRL = 20,
+    G_PRIM_SEL   = 21,
 };
 
 enum obj_type {
@@ -172,6 +173,11 @@ enum obj_type {
     OBJ_DATA_OFFER,
     OBJ_DC_OFFER,
     OBJ_DND_OFFER,
+    OBJ_PRIM_MGR,
+    OBJ_PRIM_DEV,
+    OBJ_PRIM_SRC,
+    OBJ_PRIM_OFFER,
+    OBJ_DC_PRIM_OFFER,
     OBJ_DMABUF,
     OBJ_DMABUF_PARAMS,
     OBJ_FRAC_SCALE_MGR,
@@ -632,9 +638,11 @@ struct wl_client {
     uint32_t gesture_fingers;
     uint32_t last_sel_gen;
     int sel_sent_focused;
+    uint32_t last_prim_sel_gen;
+    int prim_sel_sent_focused;
     int32_t last_output_scale;
     uint8_t has_xdg_dialog_mgr;
-    uint8_t is_box64; /* Box64 0.4.4 omits zwlr/ext data-control & wl_data_source listeners */
+    uint8_t is_box64; /* Box64 0.4.4 omits zwlr/ext data-control, primary-selection & wl_data_source listeners */
 };
 
 /* Pending callbacks emitted after dropping g_lock */

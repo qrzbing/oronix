@@ -109,19 +109,22 @@ void dispatch_srv_obj(int cidx, struct wl_client *c, uint32_t oid, uint16_t op, 
         }
         return;
     }
-    int is_dc = (so && so->type == OBJ_DC_OFFER);
-    if (!so || (so->type != OBJ_DATA_OFFER && !is_dc)) {
-        if (op == 1) { int fd = pop_in_fd(c); if (fd >= 0) close(fd); }
+    int is_dc_offer = (so && (so->type == OBJ_DC_OFFER || so->type == OBJ_DC_PRIM_OFFER));
+    int is_prim = (so && (so->type == OBJ_PRIM_OFFER || so->type == OBJ_DC_PRIM_OFFER));
+    if (!so || (so->type != OBJ_DATA_OFFER && !is_dc_offer && !is_prim)) {
+        if (op == 0 || op == 1) { int fd = pop_in_fd(c); if (fd >= 0) close(fd); }
         return;
     }
-    uint16_t recv_op = is_dc ? 0 : 1, dest_op = is_dc ? 1 : 2;
+    int is_wl_offer = (so->type == OBJ_DATA_OFFER);
+    uint16_t recv_op = is_wl_offer ? 1 : 0, dest_op = is_wl_offer ? 2 : 1;
     if (op == recv_op) { /* receive(mime, fd) */
         const char *mime = rd_str(r);
         int fd = pop_in_fd(c);
-        if (!r->ok || fd < 0) { if (fd >= 0) close(fd); return; }
-        if (is_dc && !g_allow_data_control) { close(fd); return; }
-        if (so->gen != g_sel.gen) { close(fd); return; }
-        if (so->is_host) {
+        if (!r->ok || !mime[0] || fd < 0) { if (fd >= 0) close(fd); return; }
+        if (is_dc_offer && !g_allow_data_control) { close(fd); return; }
+        const struct wl_sel *sel = is_prim ? &g_prim_sel : &g_sel;
+        if (so->gen != sel->gen) { close(fd); return; }
+        if (!is_prim && so->is_host) {
             const char *fpath = find_host_clip_file(mime);
             if (fpath) {
                 start_clip_write_file(fd, fpath);
@@ -133,24 +136,58 @@ void dispatch_srv_obj(int cidx, struct wl_client *c, uint32_t oid, uint16_t op, 
         } else if (so->src_cidx >= 0 && so->src_cidx < MAX_CLIENTS) {
             struct wl_client *sc = &g_clients[so->src_cidx];
             struct wl_obj *src_o = (sc->in_use && !sc->dead && !sc->is_box64) ? obj_get(sc, so->src_id) : NULL;
-            if (src_o && src_o->type == OBJ_DATA_SRC && g_sel.kind == 1 &&
-                g_sel.src_cidx == so->src_cidx && g_sel.src_id == so->src_id) {
+            int src_ok = src_o && sel->kind == 1 &&
+                         sel->src_cidx == so->src_cidx && sel->src_id == so->src_id &&
+                         (is_prim
+                          ? (src_o->type == OBJ_PRIM_SRC || (src_o->type == OBJ_DATA_SRC && src_o->aux != 0))
+                          : (src_o->type == OBJ_DATA_SRC));
+            if (src_ok) {
+                uint16_t send_op = (is_prim || src_o->aux) ? 0 : 1;
                 struct msg_buf m = {.n = 0};
                 mb_str(&m, mime);
-                wl_send_raw(sc, so->src_id, src_o->aux ? 0 : 1, m.b, m.n, fd); /* send */
-                client_flush(sc);
+                if (m.n > 0) {
+                    wl_send_raw(sc, so->src_id, send_op, m.b, m.n, fd); /* send */
+                    flush_or_wake(sc);
+                }
             }
             close(fd);
         } else {
             close(fd);
         }
     } else if (op == dest_op) { /* destroy (no delete_id for server-allocated ids) */
-        so->id = 0;
-    } else if (!is_dc && op == 0) { /* accept(serial, mime?) - ignore for clipboard offer */
+        memset(so, 0, sizeof(*so));
+    } else if (is_wl_offer && op == 0) { /* accept(serial, mime?) - ignore for clipboard offer */
         (void)rd_u32(r); (void)rd_str(r);
-    } else if (!is_dc && op == 4) { /* set_actions(actions, pref) - ignore for clipboard offer */
+    } else if (is_wl_offer && op == 4) { /* set_actions(actions, pref) - ignore for clipboard offer */
         (void)rd_u32(r); (void)rd_u32(r);
     }
+}
+
+static void set_primary_selection(int cidx, struct wl_client *c, uint32_t src_id, uint32_t expected_aux) {
+    if (src_id == 0) {
+        cancel_prim_selection_source();
+        memset(&g_prim_sel, 0, sizeof(g_prim_sel));
+        g_prim_sel.gen = next_serial();
+        broadcast_prim_selection_to_focused();
+        return;
+    }
+    struct wl_obj *so = obj_get(c, src_id);
+    int ok = so && (expected_aux == 0
+                    ? (so->type == OBJ_PRIM_SRC)
+                    : (so->type == OBJ_DATA_SRC && so->aux == expected_aux));
+    struct wl_data_src *ds = ok ? (struct wl_data_src *)so->ptr : NULL;
+    if (!ds) return;
+    if (g_prim_sel.kind == 1 && !(g_prim_sel.src_cidx == cidx && g_prim_sel.src_id == src_id)) {
+        cancel_prim_selection_source();
+    }
+    g_prim_sel.kind = 1;
+    g_prim_sel.gen = next_serial();
+    g_prim_sel.src_cidx = cidx;
+    g_prim_sel.src_id = src_id;
+    g_prim_sel.nmimes = ds->nmimes;
+    for (int i = 0; i < ds->nmimes; i++) snprintf(g_prim_sel.mimes[i], MAX_MIME_LEN, "%s", ds->mimes[i]);
+    g_prim_sel.sync_started = 0;
+    broadcast_prim_selection_to_focused();
 }
 
 void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r) {
@@ -165,10 +202,16 @@ void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl
         } else if (op == 1) { /* get_data_device(id, seat) */
             uint32_t id = rd_u32(r);
             (void)rd_u32(r);
-            if (r->ok && id && obj_set(c, id, OBJ_DATA_DEV, o->ver, NULL, o->aux)) {
-                if (o->aux) {
-                    if (g_allow_data_control) send_selection_to_dev(c, id, 1);
-                    else wl_send_raw(c, id, 2, NULL, 0, -1); /* finished */
+            uint32_t aux = o->aux;
+            uint8_t ver = o->ver;
+            if (r->ok && id && obj_set(c, id, OBJ_DATA_DEV, ver, NULL, aux)) {
+                if (aux) {
+                    if (g_allow_data_control) {
+                        send_selection_to_dev(c, id, 1);
+                        if (dc_supports_prim(obj_get(c, id))) send_prim_selection_to_dev(c, id, 1);
+                    } else {
+                        wl_send_raw(c, id, 2, NULL, 0, -1); /* finished */
+                    }
                 } else if (c->focused_kb_surf) {
                     send_selection_to_client(c, 1);
                 }
@@ -218,9 +261,14 @@ void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl
             g_sel.sync_started = 0;
             maybe_start_clip_sync();
             broadcast_selection_to_focused();
-        } else if (is_dc && op == 2) { /* set_primary_selection(source?) - shortcut: primary selection unsupported */
+        } else if (is_dc && op == 2) { /* set_primary_selection(source?) */
             uint32_t src_id = rd_u32(r);
-            if (r->ok && src_id) cancel_data_src(c, src_id);
+            if (!r->ok) return;
+            if (!g_allow_data_control || (o->aux == 2 && o->ver < 2)) {
+                if (src_id) cancel_data_src(c, src_id);
+                break;
+            }
+            set_primary_selection(cidx, c, src_id, o->aux);
         } else if ((!is_dc && op == 2) || (is_dc && op == 1)) {
             if (!is_dc && g_dnd.active && g_dnd.client_idx == cidx && g_dnd.data_dev_id == oid) {
                 dnd_hover_cancel(0);
@@ -229,8 +277,10 @@ void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl
         }
         break;
     }
-    case OBJ_DATA_SRC: {
+    case OBJ_DATA_SRC:
+    case OBJ_PRIM_SRC: {
         struct wl_data_src *ds = (struct wl_data_src *)o->ptr;
+        int is_prim_src = (o->type == OBJ_PRIM_SRC);
         if (op == 0 && ds) { /* offer(mime_type) */
             const char *mime = rd_str(r);
             if (r->ok && mime[0] && ds->nmimes < MAX_CLIP_MIMES) {
@@ -238,20 +288,59 @@ void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl
                 for (int i = 0; i < ds->nmimes; i++) if (strcmp(ds->mimes[i], mime) == 0) { dup = 1; break; }
                 if (!dup) {
                     snprintf(ds->mimes[ds->nmimes++], MAX_MIME_LEN, "%s", mime);
-                    if (g_sel.kind == 1 && g_sel.src_cidx == cidx && g_sel.src_id == oid &&
+                    if (!is_prim_src && g_sel.kind == 1 && g_sel.src_cidx == cidx && g_sel.src_id == oid &&
                         g_sel.nmimes < MAX_CLIP_MIMES) {
                         snprintf(g_sel.mimes[g_sel.nmimes++], MAX_MIME_LEN, "%s", mime);
                         maybe_start_clip_sync();
                     }
+                    if ((is_prim_src || o->aux != 0) && g_prim_sel.kind == 1 && g_prim_sel.src_cidx == cidx &&
+                        g_prim_sel.src_id == oid && g_prim_sel.nmimes < MAX_CLIP_MIMES) {
+                        snprintf(g_prim_sel.mimes[g_prim_sel.nmimes++], MAX_MIME_LEN, "%s", mime);
+                    }
                 }
             }
         } else if (op == 1) { /* destroy */
-            on_data_source_gone(cidx, oid);
+            if (!is_prim_src) on_data_source_gone(cidx, oid);
+            if (is_prim_src || o->aux != 0) on_prim_source_gone(cidx, oid);
             free(ds);
             obj_del(c, oid, 1);
         }
         break;
     }
+    case OBJ_PRIM_MGR:
+        if (op == 0) { /* create_source(id) */
+            uint32_t id = rd_u32(r);
+            if (!r->ok || !id) return;
+            struct wl_data_src *ds = calloc(1, sizeof(*ds));
+            if (!ds) { send_error(c, 1, 2, "oom"); return; }
+            if (!obj_set(c, id, OBJ_PRIM_SRC, o->ver, ds, 0)) free(ds);
+        } else if (op == 1) { /* get_device(id, seat) */
+            uint32_t id = rd_u32(r);
+            (void)rd_u32(r);
+            if (r->ok && id && obj_set(c, id, OBJ_PRIM_DEV, o->ver, NULL, 0)) {
+                if (c->focused_kb_surf && send_prim_selection_to_dev(c, id, 0)) {
+                    c->last_prim_sel_gen = g_prim_sel.gen;
+                    c->prim_sel_sent_focused = 1;
+                }
+            }
+        } else if (op == 2) { /* destroy */
+            obj_del(c, oid, 1);
+        }
+        break;
+    case OBJ_PRIM_DEV:
+        if (op == 0) { /* set_selection(source?, serial) */
+            uint32_t src_id = rd_u32(r);
+            (void)rd_u32(r);
+            if (!r->ok) return;
+            if (!c->focused_kb_surf) {
+                if (src_id) cancel_prim_src(c, src_id);
+                break;
+            }
+            set_primary_selection(cidx, c, src_id, 0);
+        } else if (op == 1) { /* destroy */
+            obj_del(c, oid, 1);
+        }
+        break;
     default:
         break;
     }

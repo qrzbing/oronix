@@ -12,11 +12,20 @@ const char *find_host_clip_file(const char *mime);
 void clear_host_clip_files(void);
 int populate_host_sel_mimes(void);
 void clip_read_abort(void);
+static inline int dc_supports_prim(const struct wl_obj *dev) {
+    return dev && dev->type == OBJ_DATA_DEV && (dev->aux == 1 || (dev->aux == 2 && dev->ver >= 2));
+}
 int cancel_data_src(struct wl_client *c, uint32_t src_id);
 void cancel_client_selection_source(void);
 int send_selection_to_dev(struct wl_client *c, uint32_t dev_id, int is_dc);
 void send_selection_to_client(struct wl_client *c, int force);
 void broadcast_selection_to_focused(void);
+int cancel_prim_src(struct wl_client *c, uint32_t src_id);
+void cancel_prim_selection_source(void);
+int send_prim_selection_to_dev(struct wl_client *c, uint32_t dev_id, int is_dc);
+void send_prim_selection_to_client(struct wl_client *c, int force);
+void broadcast_prim_selection_to_focused(void);
+void on_prim_source_gone(int cidx, uint32_t src_id);
 void maybe_start_clip_sync(void);
 void start_clip_write(int fd, const uint8_t *data, size_t len);
 void start_clip_write_file(int fd, const char *path);

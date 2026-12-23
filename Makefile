@@ -74,6 +74,7 @@ WL_TESTS := \
 	wl_xdg_dialog_test \
 	wl_hud_test \
 	wl_clipboard_test \
+	wl_primary_selection_test \
 	wl_cursor_test \
 	wl_external_display_test \
 	wl_tablet_cursor_test

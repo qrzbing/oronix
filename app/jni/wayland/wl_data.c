@@ -2,6 +2,7 @@
 
 /* --- Clipboard & Drag-and-Drop global state --- */
 struct wl_sel g_sel;
+struct wl_sel g_prim_sel;
 char g_clip_dir[256];
 struct wl_host_clip_file g_host_clip_files[MAX_HOST_CLIP_FILES];
 int g_nhost_clip_files;
@@ -247,6 +248,87 @@ void broadcast_selection_to_focused(void) {
         }
         if (dirty) flush_or_wake(c);
     }
+}
+
+/* --- Primary selection (zwp_primary_selection_v1) helpers ---
+ * Strictly isolated from g_sel and Android clipboard: never syncs or emits CB_CLIP_*. */
+
+int cancel_prim_src(struct wl_client *c, uint32_t src_id) {
+    if (!c || c->is_box64) return 0;
+    struct wl_obj *so = obj_get(c, src_id);
+    if (!so || (so->type != OBJ_PRIM_SRC && !(so->type == OBJ_DATA_SRC && so->aux != 0))) return 0;
+    wl_send_raw(c, src_id, 1, NULL, 0, -1); /* zwp_primary_selection_source / data_control_source.cancelled */
+    return 1;
+}
+
+void cancel_prim_selection_source(void) {
+    if (g_prim_sel.kind != 1) return;
+    if (g_prim_sel.src_cidx >= 0 && g_prim_sel.src_cidx < MAX_CLIENTS) {
+        struct wl_client *sc = &g_clients[g_prim_sel.src_cidx];
+        if (sc->in_use && !sc->dead && cancel_prim_src(sc, g_prim_sel.src_id)) {
+            flush_or_wake(sc);
+        }
+    }
+}
+
+int send_prim_selection_to_dev(struct wl_client *c, uint32_t dev_id, int is_dc) {
+    uint16_t sel_op = is_dc ? 3 : 1; /* data_control_device.primary_selection : zwp_primary_selection_device.selection */
+    if (g_prim_sel.kind == 0 || g_prim_sel.nmimes <= 0) {
+        uint32_t zero = 0;
+        wl_send_raw(c, dev_id, sel_op, &zero, 4, -1);
+        return 1;
+    }
+    uint32_t oid = srv_offer_new(c, g_prim_sel.gen, 0, g_prim_sel.src_cidx, g_prim_sel.src_id,
+                                 is_dc ? OBJ_DC_PRIM_OFFER : OBJ_PRIM_OFFER);
+    if (!oid) return 0;
+    wl_send_raw(c, dev_id, 0, &oid, 4, -1); /* data_offer */
+    for (int k = 0; k < g_prim_sel.nmimes; k++) {
+        struct msg_buf m = {.n = 0};
+        mb_str(&m, g_prim_sel.mimes[k]);
+        wl_send_raw(c, oid, 0, m.b, m.n, -1); /* offer */
+    }
+    wl_send_raw(c, dev_id, sel_op, &oid, 4, -1); /* selection / primary_selection */
+    return 1;
+}
+
+void send_prim_selection_to_client(struct wl_client *c, int force) {
+    if (!c || !c->in_use || c->dead || !c->focused_kb_surf) return;
+    if (!force && c->prim_sel_sent_focused && c->last_prim_sel_gen == g_prim_sel.gen) return;
+    int sent = 0;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type == OBJ_PRIM_DEV && send_prim_selection_to_dev(c, i, 0)) {
+            sent = 1;
+        }
+    }
+    if (sent || g_prim_sel.kind == 0) {
+        c->last_prim_sel_gen = g_prim_sel.gen;
+        c->prim_sel_sent_focused = 1;
+    }
+}
+
+void broadcast_prim_selection_to_focused(void) {
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        struct wl_client *c = &g_clients[i];
+        if (!c->in_use || c->dead) continue;
+        int dirty = 0;
+        if (c->focused_kb_surf) { send_prim_selection_to_client(c, 1); dirty = 1; }
+        if (g_allow_data_control) {
+            for (uint32_t j = 1; j < c->objs_hi; j++) {
+                if (dc_supports_prim(&c->objs[j]) && send_prim_selection_to_dev(c, j, 1)) {
+                    dirty = 1;
+                }
+            }
+        }
+        if (dirty) flush_or_wake(c);
+    }
+}
+
+void on_prim_source_gone(int cidx, uint32_t src_id) {
+    if (g_prim_sel.kind != 1 || g_prim_sel.src_cidx != cidx) return;
+    if (src_id != 0 && g_prim_sel.src_id != src_id) return;
+    memset(&g_prim_sel, 0, sizeof(g_prim_sel));
+    g_prim_sel.gen = next_serial();
+    broadcast_prim_selection_to_focused();
 }
 
 void maybe_start_clip_sync(void) {
@@ -693,4 +775,5 @@ void data_reset_on_stop(void) {
     clear_host_clip_files();
     g_clip_dir[0] = '\0';
     memset(&g_sel, 0, sizeof(g_sel));
+    memset(&g_prim_sel, 0, sizeof(g_prim_sel));
 }

@@ -34,6 +34,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_DATA_MGR,   "wl_data_device_manager", 3 },
                 { G_DATA_CTRL,  "ext_data_control_manager_v1", 1 },
                 { G_WLR_DATA_CTRL, "zwlr_data_control_manager_v1", 2 },
+                { G_PRIM_SEL,   "zwp_primary_selection_device_manager_v1", 1 },
                 { G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1 },
                 { G_VIEWPORTER, "wp_viewporter", 1 },
                 { G_TEXT_INPUT, "zwp_text_input_manager_v3", 1 },
@@ -50,6 +51,9 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                  * zwlr/ext data-control listeners so Wine falls back safely to wl_data_device_manager. */
                 if ((globs[i].id == G_WLR_DATA_CTRL || globs[i].id == G_DATA_CTRL) &&
                     (!g_allow_data_control || c->is_box64)) {
+                    continue;
+                }
+                if (globs[i].id == G_PRIM_SEL && c->is_box64) {
                     continue;
                 }
                 struct msg_buf m = {.n = 0};
@@ -113,6 +117,12 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                     return;
                 }
                 obj_set(c, nid, OBJ_DATA_MGR, v > 2 ? 2 : v, NULL, 2);
+            } else if (name == G_PRIM_SEL) {
+                if (c->is_box64) {
+                    send_error(c, 1, 0, "primary_selection disabled");
+                    return;
+                }
+                obj_set(c, nid, OBJ_PRIM_MGR, v > 1 ? 1 : v, NULL, 0);
             } else if (name == G_DMABUF && wlgpu_available()) {
                 if (obj_set(c, nid, OBJ_DMABUF, v, NULL, 0)) {
                     static const uint32_t fmts[] = { 0x34325258U, 0x34325241U, 0x34324258U, 0x34324241U };
@@ -351,6 +361,9 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
     case OBJ_DATA_MGR:
     case OBJ_DATA_DEV:
     case OBJ_DATA_SRC:
+    case OBJ_PRIM_MGR:
+    case OBJ_PRIM_DEV:
+    case OBJ_PRIM_SRC:
         dispatch_data_device(cidx, c, oid, o, op, &r);
         break;
 

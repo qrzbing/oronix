@@ -44,6 +44,7 @@ extern int g_ncbs;
 extern struct pending_rel g_rels[MAX_PENDING_RELS];
 extern int g_nrels;
 extern struct wl_sel g_sel;
+extern struct wl_sel g_prim_sel;
 extern char g_clip_dir[256];
 extern struct wl_host_clip_file g_host_clip_files[MAX_HOST_CLIP_FILES];
 extern int g_nhost_clip_files;

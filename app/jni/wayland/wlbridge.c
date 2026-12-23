@@ -217,7 +217,9 @@ void client_destroy(int cidx) {
     for (int i = 0; i < MAX_WINS; i++) {
         if (g_wins[i].in_use && g_wins[i].client_idx == cidx) destroy_win(&g_wins[i], 1);
     }
+    c->dead = 1;
     on_data_source_gone(cidx, 0);
+    on_prim_source_gone(cidx, 0);
     for (int i = 0; i < g_nrels; i++) {
         if (g_rels[i].cidx == cidx) g_rels[i].cidx = -1;
     }
@@ -227,7 +229,7 @@ void client_destroy(int cidx) {
             void *p = c->objs[i].ptr;
             if (t == OBJ_SHM_POOL) pool_unref((struct shm_pool *)p);
             else if (t == OBJ_BUFFER) buf_unref((struct shm_buf *)p);
-            else if (t == OBJ_REGION || t == OBJ_XDG_POS || t == OBJ_DATA_SRC ||
+            else if (t == OBJ_REGION || t == OBJ_XDG_POS || t == OBJ_DATA_SRC || t == OBJ_PRIM_SRC ||
                      t == OBJ_LOCKED_PTR || t == OBJ_CONFINED_PTR) free(p);
             else if (t == OBJ_SUBSURFACE && p) {
                 struct wl_sub *sub = (struct wl_sub *)p;
