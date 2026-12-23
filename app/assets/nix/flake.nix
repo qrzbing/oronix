@@ -399,10 +399,26 @@
               if [ -z "''${ORONIX_BINFMT_X86_64:-}" ]; then
                 case "$0" in
                   /*) export ORONIX_BINFMT_X86_64="$0" ;;
+                  */*)
+                    _oronix_dir="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P || true)"
+                    case "$_oronix_dir" in
+                      /) export ORONIX_BINFMT_X86_64="/$(basename -- "$0")" ;;
+                      /*) export ORONIX_BINFMT_X86_64="$_oronix_dir/$(basename -- "$0")" ;;
+                    esac
+                    unset _oronix_dir
+                    ;;
                   *)
-                    _oronix_self="$(command -v "$0" 2>/dev/null || true)"
+                    _oronix_self="$(command -v -- "$0" 2>/dev/null || true)"
                     case "$_oronix_self" in
                       /*) export ORONIX_BINFMT_X86_64="$_oronix_self" ;;
+                      */*)
+                        _oronix_dir="$(CDPATH= cd -- "$(dirname -- "$_oronix_self")" 2>/dev/null && pwd -P || true)"
+                        case "$_oronix_dir" in
+                          /) export ORONIX_BINFMT_X86_64="/$(basename -- "$_oronix_self")" ;;
+                          /*) export ORONIX_BINFMT_X86_64="$_oronix_dir/$(basename -- "$_oronix_self")" ;;
+                        esac
+                        unset _oronix_dir
+                        ;;
                     esac
                     unset _oronix_self
                     ;;
@@ -415,8 +431,8 @@
 
               # Fontconfig fallback when launched outside a login shell.
               if [ -z "''${FONTCONFIG_FILE:-}" ]; then
-                if [ -n "''${HOME:-}" ] && [ -r "$HOME/.local/state/oronix/fonts.conf" ]; then
-                  export FONTCONFIG_FILE="$HOME/.local/state/oronix/fonts.conf"
+                if [ -n "''${HOME:-}" ] && [ -r "''${HOME:-/root}/.local/state/oronix/fonts.conf" ]; then
+                  export FONTCONFIG_FILE="''${HOME:-/root}/.local/state/oronix/fonts.conf"
                 elif [ -r /root/.local/state/oronix/fonts.conf ]; then
                   export FONTCONFIG_FILE=/root/.local/state/oronix/fonts.conf
                 elif [ -r /etc/fonts/oronix-fonts.conf ]; then
@@ -432,16 +448,29 @@
 
               DXVK64_BIN="${dxvk64}/bin"
               DXVK32_BIN="${dxvk32}/bin"
+              DXVK_VER="${dxvk64.version}"
               BOX64_WRAP="${oronixBox64Script}/bin/oronix-box64"
               WINE_BIN="${wineX64}/bin/wine"
               WINESERVER_BIN="${wineX64}/bin/wineserver"
+              FLOCK_BIN="${lib.getBin pkgs.util-linux}/bin/flock"
 
               ACTION="''${1:-install}"
-              PFX="''${2:-''${WINEPREFIX:-''${XDG_DATA_HOME:-$HOME/.local/share}/oronix-wine/default}}"
+              PFX="''${2:-''${WINEPREFIX:-''${XDG_DATA_HOME:-''${HOME:-/root}/.local/share}/oronix-wine/default}}"
               DLLS="d3d8 d3d9 d3d10core d3d11 dxgi"
 
+              detect_prefix_arch() {
+                if [ -f "$PFX/system.reg" ] && grep -q '^#arch=win32' "$PFX/system.reg" 2>/dev/null; then
+                  PREFIX_ARCH="win32"
+                elif [ "''${WINEARCH:-}" = "win32" ]; then
+                  PREFIX_ARCH="win32"
+                else
+                  PREFIX_ARCH="win64"
+                fi
+                export WINEARCH="$PREFIX_ARCH"
+              }
+
               export WINEPREFIX="$PFX"
-              export WINEARCH="''${WINEARCH:-win64}"
+              detect_prefix_arch
               unset DISPLAY
               export WAYLAND_DISPLAY="''${WAYLAND_DISPLAY:-wayland-0}"
               export WINEDEBUG="-all"
@@ -453,13 +482,30 @@
                   WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init
                   "$BOX64_WRAP" "$WINESERVER_BIN" -w
                 fi
+                detect_prefix_arch
+              }
+
+              apply_reg_batch() {
+                _reg_name="$1"
+                _reg_file="$PFX/drive_c/windows/temp/$_reg_name"
+                _rc=0
+                WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" regedit /S "C:\\windows\\temp\\$_reg_name" || _rc=$?
+                rm -f "$_reg_file"
+                return "$_rc"
+              }
+
+              cleanup_staged_dlls() {
+                for _d in $DLLS; do
+                  rm -f "$PFX/drive_c/windows/system32/''${_d}.dll.oronix-tmp"
+                  rm -f "$PFX/drive_c/windows/syswow64/''${_d}.dll.oronix-tmp"
+                done
               }
 
               case "$ACTION" in
                 status)
                   echo "WINEPREFIX: $PFX"
                   if [ -d "$PFX/drive_c/windows/system32" ]; then
-                    echo "Prefix: initialized"
+                    echo "Prefix: initialized ($PREFIX_ARCH)"
                   else
                     echo "Prefix: not initialized yet"
                   fi
@@ -474,51 +520,135 @@
                   total=0
                   for dll in $DLLS; do
                     total=$((total + 1))
-                    if [ -f "$PFX/drive_c/windows/system32/''${dll}.dll" ] && cmp -s "$DXVK64_BIN/''${dll}.dll" "$PFX/drive_c/windows/system32/''${dll}.dll" 2>/dev/null; then
-                      installed64=$((installed64 + 1))
-                    fi
-                    if [ -f "$PFX/drive_c/windows/syswow64/''${dll}.dll" ] && cmp -s "$DXVK32_BIN/''${dll}.dll" "$PFX/drive_c/windows/syswow64/''${dll}.dll" 2>/dev/null; then
-                      installed32=$((installed32 + 1))
+                    if [ "$PREFIX_ARCH" = "win32" ]; then
+                      if [ -f "$PFX/drive_c/windows/system32/''${dll}.dll" ] && cmp -s "$DXVK32_BIN/''${dll}.dll" "$PFX/drive_c/windows/system32/''${dll}.dll" 2>/dev/null; then
+                        installed32=$((installed32 + 1))
+                      fi
+                    else
+                      if [ -f "$PFX/drive_c/windows/system32/''${dll}.dll" ] && cmp -s "$DXVK64_BIN/''${dll}.dll" "$PFX/drive_c/windows/system32/''${dll}.dll" 2>/dev/null; then
+                        installed64=$((installed64 + 1))
+                      fi
+                      if [ -f "$PFX/drive_c/windows/syswow64/''${dll}.dll" ] && cmp -s "$DXVK32_BIN/''${dll}.dll" "$PFX/drive_c/windows/syswow64/''${dll}.dll" 2>/dev/null; then
+                        installed32=$((installed32 + 1))
+                      fi
                     fi
                   done
-                  echo "DXVK 3.1.1 DLLs: 64-bit $installed64/$total, 32-bit $installed32/$total"
+                  if [ "$PREFIX_ARCH" = "win32" ]; then
+                    echo "DXVK $DXVK_VER DLLs: 32-bit $installed32/$total (win32 prefix)"
+                  else
+                    echo "DXVK $DXVK_VER DLLs: 64-bit $installed64/$total, 32-bit $installed32/$total"
+                  fi
                   reg_hits=0
                   if [ -f "$PFX/user.reg" ]; then
+                    _dll_sec="$(sed -n '/^\[Software\\\\Wine\\\\DllOverrides\]/,/^\[/{/^\[/d;p;}' "$PFX/user.reg" 2>/dev/null || true)"
                     for dll in $DLLS; do
-                      if grep -q "\"$dll\"=\"native,builtin\"" "$PFX/user.reg" 2>/dev/null; then
+                      if printf '%s\n' "$_dll_sec" | grep -Eq "^\"$dll\"=\"native,builtin\"[[:space:]]*$"; then
                         reg_hits=$((reg_hits + 1))
                       fi
                     done
+                    unset _dll_sec
                   fi
                   echo "DXVK DllOverrides: $reg_hits/$total"
-                  if [ "$installed64" -eq "$total" ] && [ "$installed32" -eq "$total" ] && [ "$reg_hits" -eq "$total" ]; then
-                    echo "Mode: DXVK 3.1.1 (Vulkan)"
+                  if [ "$PREFIX_ARCH" = "win32" ]; then
+                    if [ "$installed32" -eq "$total" ] && [ "$reg_hits" -eq "$total" ]; then
+                      echo "Mode: DXVK $DXVK_VER (Vulkan)"
+                    else
+                      echo "Mode: WineD3D (OpenGL / Zink)"
+                    fi
                   else
-                    echo "Mode: WineD3D (OpenGL / Zink)"
+                    if [ "$installed64" -eq "$total" ] && [ "$installed32" -eq "$total" ] && [ "$reg_hits" -eq "$total" ]; then
+                      echo "Mode: DXVK $DXVK_VER (Vulkan)"
+                    else
+                      echo "Mode: WineD3D (OpenGL / Zink)"
+                    fi
                   fi
                   ;;
                 install)
+                  mkdir -p "$PFX"
+                  exec 9>"$PFX/.oronix-init.lock"
+                  "$FLOCK_BIN" 9
                   ensure_prefix
-                  mkdir -p "$PFX/drive_c/windows/system32" "$PFX/drive_c/windows/syswow64"
-                  for dll in $DLLS; do
-                    cp -f "$DXVK64_BIN/''${dll}.dll" "$PFX/drive_c/windows/system32/''${dll}.dll"
-                    chmod 0644 "$PFX/drive_c/windows/system32/''${dll}.dll"
-                    cp -f "$DXVK32_BIN/''${dll}.dll" "$PFX/drive_c/windows/syswow64/''${dll}.dll"
-                    chmod 0644 "$PFX/drive_c/windows/syswow64/''${dll}.dll"
-                    "$BOX64_WRAP" "$WINE_BIN" reg add 'HKCU\Software\Wine\DllOverrides' /v "$dll" /d "native,builtin" /f >/dev/null
-                  done
-                  "$BOX64_WRAP" "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d wayland /f >/dev/null
+                  if [ "$PREFIX_ARCH" = "win32" ]; then
+                    mkdir -p "$PFX/drive_c/windows/system32"
+                    for dll in $DLLS; do
+                      if ! cp -f "$DXVK32_BIN/''${dll}.dll" "$PFX/drive_c/windows/system32/''${dll}.dll.oronix-tmp" \
+                        || ! chmod 0644 "$PFX/drive_c/windows/system32/''${dll}.dll.oronix-tmp"; then
+                        cleanup_staged_dlls
+                        exec 9>&-
+                        exit 1
+                      fi
+                    done
+                    for dll in $DLLS; do
+                      mv -f "$PFX/drive_c/windows/system32/''${dll}.dll.oronix-tmp" "$PFX/drive_c/windows/system32/''${dll}.dll"
+                    done
+                  else
+                    mkdir -p "$PFX/drive_c/windows/system32" "$PFX/drive_c/windows/syswow64"
+                    for dll in $DLLS; do
+                      if ! cp -f "$DXVK64_BIN/''${dll}.dll" "$PFX/drive_c/windows/system32/''${dll}.dll.oronix-tmp" \
+                        || ! chmod 0644 "$PFX/drive_c/windows/system32/''${dll}.dll.oronix-tmp" \
+                        || ! cp -f "$DXVK32_BIN/''${dll}.dll" "$PFX/drive_c/windows/syswow64/''${dll}.dll.oronix-tmp" \
+                        || ! chmod 0644 "$PFX/drive_c/windows/syswow64/''${dll}.dll.oronix-tmp"; then
+                        cleanup_staged_dlls
+                        exec 9>&-
+                        exit 1
+                      fi
+                    done
+                    for dll in $DLLS; do
+                      mv -f "$PFX/drive_c/windows/system32/''${dll}.dll.oronix-tmp" "$PFX/drive_c/windows/system32/''${dll}.dll"
+                      mv -f "$PFX/drive_c/windows/syswow64/''${dll}.dll.oronix-tmp" "$PFX/drive_c/windows/syswow64/''${dll}.dll"
+                    done
+                  fi
+                  mkdir -p "$PFX/drive_c/windows/temp"
+                  _reg_name="oronix-dxvk-install-$$.reg"
+                  {
+                    printf 'REGEDIT4\n\n'
+                    printf '[HKEY_CURRENT_USER\\Software\\Wine\\Drivers]\n'
+                    printf '"Graphics"="wayland"\n\n'
+                    printf '[HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides]\n'
+                    for dll in $DLLS; do
+                      printf '"%s"="native,builtin"\n' "$dll"
+                    done
+                  } > "$PFX/drive_c/windows/temp/$_reg_name"
+                  if ! apply_reg_batch "$_reg_name"; then
+                    exec 9>&-
+                    exit 1
+                  fi
                   "$BOX64_WRAP" "$WINESERVER_BIN" -w
-                  echo "DXVK 3.1.1 installed (64-bit + 32-bit) in $PFX"
+                  exec 9>&-
+                  if [ "$PREFIX_ARCH" = "win32" ]; then
+                    echo "DXVK $DXVK_VER installed (32-bit, win32 prefix) in $PFX"
+                  else
+                    echo "DXVK $DXVK_VER installed (64-bit + 32-bit) in $PFX"
+                  fi
                   ;;
                 uninstall)
+                  mkdir -p "$PFX"
+                  exec 9>"$PFX/.oronix-init.lock"
+                  "$FLOCK_BIN" 9
                   ensure_prefix
                   for dll in $DLLS; do
-                    "$BOX64_WRAP" "$WINE_BIN" reg delete 'HKCU\Software\Wine\DllOverrides' /v "$dll" /f >/dev/null 2>&1 || true
+                    rm -f "$PFX/drive_c/windows/system32/''${dll}.dll"
+                    if [ "$PREFIX_ARCH" != "win32" ]; then
+                      rm -f "$PFX/drive_c/windows/syswow64/''${dll}.dll"
+                    fi
                   done
-                  "$BOX64_WRAP" "$WINE_BIN" wineboot -u
+                  mkdir -p "$PFX/drive_c/windows/temp"
+                  _reg_name="oronix-dxvk-uninstall-$$.reg"
+                  {
+                    printf 'REGEDIT4\n\n'
+                    printf '[HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides]\n'
+                    for dll in $DLLS; do
+                      printf '"%s"=-\n' "$dll"
+                    done
+                  } > "$PFX/drive_c/windows/temp/$_reg_name"
+                  if ! apply_reg_batch "$_reg_name"; then
+                    exec 9>&-
+                    exit 1
+                  fi
+                  WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot -u
                   "$BOX64_WRAP" "$WINESERVER_BIN" -w
-                  echo "DXVK overrides removed (reverted to WineD3D) in $PFX"
+                  exec 9>&-
+                  echo "DXVK $DXVK_VER removed (reverted to WineD3D) in $PFX"
                   ;;
                 *)
                   echo "Usage: oronix-dxvk-setup [install|uninstall|status] [WINEPREFIX]" >&2
@@ -533,40 +663,118 @@
               BOX64_WRAP="${oronixBox64Script}/bin/oronix-box64"
               WINE_BIN="${wineX64}/bin/wine"
               WINESERVER_BIN="${wineX64}/bin/wineserver"
-              DXVK_SETUP="${oronixDxvkSetupScript}/bin/oronix-dxvk-setup"
+              FLOCK_BIN="${lib.getBin pkgs.util-linux}/bin/flock"
+              DXVK64_BIN="${dxvk64}/bin"
+              DXVK32_BIN="${dxvk32}/bin"
+              DLLS="d3d8 d3d9 d3d10core d3d11 dxgi"
 
-              export WINEPREFIX="''${WINEPREFIX:-''${XDG_DATA_HOME:-$HOME/.local/share}/oronix-wine/default}"
-              export WINEARCH="''${WINEARCH:-win64}"
+              export WINEPREFIX="''${WINEPREFIX:-''${XDG_DATA_HOME:-''${HOME:-/root}/.local/share}/oronix-wine/default}"
+              if [ -f "$WINEPREFIX/system.reg" ] && grep -q '^#arch=win32' "$WINEPREFIX/system.reg" 2>/dev/null; then
+                export WINEARCH="win32"
+              else
+                export WINEARCH="''${WINEARCH:-win64}"
+              fi
 
               # Force native Wayland driver (winewayland.drv); NEVER fall back to unaccelerated Xwayland.
               unset DISPLAY
               export WAYLAND_DISPLAY="''${WAYLAND_DISPLAY:-wayland-0}"
               export WINEDEBUG="''${WINEDEBUG:--all}"
 
-              # Auto-bootstrap a fresh prefix on first run (headless, non-blocking, Wayland + DXVK ready).
+              # Auto-bootstrap a fresh prefix on first run (flock-serialized, single batched regedit /S).
+              _oronix_bootstrapped=0
               if [ ! -f "$WINEPREFIX/.oronix-initialized" ]; then
                 mkdir -p "$WINEPREFIX"
-                # Suppress blocking modal Mono/Gecko GUI installers during prefix creation.
-                WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init >/dev/null 2>&1 || true
-                "$BOX64_WRAP" "$WINESERVER_BIN" -w >/dev/null 2>&1 || true
+                exec 9>"$WINEPREFIX/.oronix-init.lock"
+                "$FLOCK_BIN" 9
+                if [ ! -f "$WINEPREFIX/.oronix-initialized" ]; then
+                  # Suppress blocking modal Mono/Gecko GUI installers during prefix creation.
+                  if ! WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" wineboot --init; then
+                    echo "oronix-wine: wineboot --init failed for $WINEPREFIX" >&2
+                    exec 9>&-
+                    exit 1
+                  fi
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
 
-                # Pin winewayland.drv in registry.
-                "$BOX64_WRAP" "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d wayland /f >/dev/null 2>&1 || true
+                  if [ ! -d "$WINEPREFIX/drive_c/windows/system32" ]; then
+                    echo "oronix-wine: prefix initialization incomplete (missing system32) in $WINEPREFIX" >&2
+                    exec 9>&-
+                    exit 1
+                  fi
 
-                # Auto-install DXVK 3.1.1 (64-bit + 32-bit) when a Vulkan ICD is configured unless opted out.
-                if [ "''${ORONIX_WINE_DXVK:-1}" != "0" ] && [ -n "''${VK_DRIVER_FILES:-''${VK_ICD_FILENAMES:-}}" ]; then
-                  "$DXVK_SETUP" install "$WINEPREFIX" >/dev/null 2>&1 || true
-                fi
-                "$BOX64_WRAP" "$WINESERVER_BIN" -w >/dev/null 2>&1 || true
-                if [ -d "$WINEPREFIX/drive_c/windows/system32" ]; then
+                  _is_win32=0
+                  if [ -f "$WINEPREFIX/system.reg" ] && grep -q '^#arch=win32' "$WINEPREFIX/system.reg" 2>/dev/null; then
+                    _is_win32=1
+                  elif [ "$WINEARCH" = "win32" ]; then
+                    _is_win32=1
+                  fi
+
+                  _want_dxvk=0
+                  if [ "''${ORONIX_WINE_DXVK:-1}" != "0" ] && [ -n "''${VK_DRIVER_FILES:-''${VK_ICD_FILENAMES:-}}" ]; then
+                    _want_dxvk=1
+                  fi
+
+                  if [ "$_want_dxvk" -eq 1 ]; then
+                    if [ "$_is_win32" -eq 1 ]; then
+                      mkdir -p "$WINEPREFIX/drive_c/windows/system32"
+                      for dll in $DLLS; do
+                        cp -f "$DXVK32_BIN/''${dll}.dll" "$WINEPREFIX/drive_c/windows/system32/''${dll}.dll.oronix-tmp"
+                        chmod 0644 "$WINEPREFIX/drive_c/windows/system32/''${dll}.dll.oronix-tmp"
+                      done
+                      for dll in $DLLS; do
+                        mv -f "$WINEPREFIX/drive_c/windows/system32/''${dll}.dll.oronix-tmp" "$WINEPREFIX/drive_c/windows/system32/''${dll}.dll"
+                      done
+                    else
+                      mkdir -p "$WINEPREFIX/drive_c/windows/system32" "$WINEPREFIX/drive_c/windows/syswow64"
+                      for dll in $DLLS; do
+                        cp -f "$DXVK64_BIN/''${dll}.dll" "$WINEPREFIX/drive_c/windows/system32/''${dll}.dll.oronix-tmp"
+                        chmod 0644 "$WINEPREFIX/drive_c/windows/system32/''${dll}.dll.oronix-tmp"
+                        cp -f "$DXVK32_BIN/''${dll}.dll" "$WINEPREFIX/drive_c/windows/syswow64/''${dll}.dll.oronix-tmp"
+                        chmod 0644 "$WINEPREFIX/drive_c/windows/syswow64/''${dll}.dll.oronix-tmp"
+                      done
+                      for dll in $DLLS; do
+                        mv -f "$WINEPREFIX/drive_c/windows/system32/''${dll}.dll.oronix-tmp" "$WINEPREFIX/drive_c/windows/system32/''${dll}.dll"
+                        mv -f "$WINEPREFIX/drive_c/windows/syswow64/''${dll}.dll.oronix-tmp" "$WINEPREFIX/drive_c/windows/syswow64/''${dll}.dll"
+                      done
+                    fi
+                  fi
+
+                  # Batch Graphics=wayland and (when enabled) DXVK DllOverrides into ONE regedit /S call.
+                  mkdir -p "$WINEPREFIX/drive_c/windows/temp"
+                  _reg_name="oronix-init-$$.reg"
+                  _reg_file="$WINEPREFIX/drive_c/windows/temp/$_reg_name"
+                  {
+                    printf 'REGEDIT4\n\n'
+                    printf '[HKEY_CURRENT_USER\\Software\\Wine\\Drivers]\n'
+                    printf '"Graphics"="wayland"\n'
+                    if [ "$_want_dxvk" -eq 1 ]; then
+                      printf '\n[HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides]\n'
+                      for dll in $DLLS; do
+                        printf '"%s"="native,builtin"\n' "$dll"
+                      done
+                    fi
+                  } > "$_reg_file"
+                  if ! WINEDLLOVERRIDES="mscoree,mshtml=" "$BOX64_WRAP" "$WINE_BIN" regedit /S "C:\\windows\\temp\\$_reg_name"; then
+                    rm -f "$_reg_file"
+                    echo "oronix-wine: registry configuration failed for $WINEPREFIX" >&2
+                    exec 9>&-
+                    exit 1
+                  fi
+                  rm -f "$_reg_file"
+                  "$BOX64_WRAP" "$WINESERVER_BIN" -w
                   : > "$WINEPREFIX/.oronix-initialized"
+                  _oronix_bootstrapped=1
                 fi
+                exec 9>&-
               fi
 
               # Default DXVK settings: quiet logs unless overridden; optional HUD via DXVK_HUD=fps,devinfo.
               export DXVK_LOG_LEVEL="''${DXVK_LOG_LEVEL:-none}"
-              export DXVK_STATE_CACHE_PATH="''${DXVK_STATE_CACHE_PATH:-''${XDG_CACHE_HOME:-$HOME/.cache}/dxvk}"
+              export DXVK_STATE_CACHE_PATH="''${DXVK_STATE_CACHE_PATH:-''${XDG_CACHE_HOME:-''${HOME:-/root}/.cache}/dxvk}"
               mkdir -p "$DXVK_STATE_CACHE_PATH" 2>/dev/null || true
+
+              if [ "$_oronix_bootstrapped" -eq 1 ] && [ "$#" -eq 2 ] && [ "$1" = "wineboot" ] && [ "$2" = "--init" ]; then
+                exit 0
+              fi
 
               exec "$BOX64_WRAP" "$WINE_BIN" "$@"
             '';
@@ -582,7 +790,7 @@
               done
               cat > "$out/bin/wineserver" <<'EOF'
               #!/bin/sh
-              export WINEPREFIX="''${WINEPREFIX:-''${XDG_DATA_HOME:-$HOME/.local/share}/oronix-wine/default}"
+              export WINEPREFIX="''${WINEPREFIX:-''${XDG_DATA_HOME:-''${HOME:-/root}/.local/share}/oronix-wine/default}"
               EOF
               printf 'exec "%s" "%s" "$@"\n' "${oronixBox64Script}/bin/oronix-box64" "${wineX64}/bin/wineserver" >> "$out/bin/wineserver"
               chmod 0755 "$out/bin/wineserver"

@@ -642,13 +642,26 @@ public final class MirrorLogicTest {
             false, rtBash, rtPrefix, true, "busybox", false, true, "/bin/busybox") == null,
             "sh keeps valid Stage-0 busybox symlink before Stage-1");
 
-        /* 17. Fonts fallback config (MirrorLogic + flake.nix parity, XML validity & legacy flake sha) */
+        /* 17. Fonts fallback config (MirrorLogic + flake.nix parity, XML validity & legacy flake/lock shas) */
         String preFontsFlakeSha = "ec90e80f0499ac9caf517c46e8454081fdeea37f04856b6274ad1498d0a1b775";
+        String masterFlakeSha = "f4c299d3fb5a857d5bc2afec25e648be7846e6e9e8a37de690de4960b2288429";
         String preBox64WineFlakeSha = "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b";
+        String v1Box64WineFlakeSha = "1fd3c6ed1c5fa78ec7a127ead5b4738c5b3eec1d03ffee8795ba617a33238bdc";
+        String shippedLockSha = "430e339874da2e6fd3989a8dbbb09331fbc026bf5bf5fda5bba4ad9ab2b4843f";
         check(MirrorLogic.isKnownFlakeTemplateSha(preFontsFlakeSha, ""),
             "recognizes pre-fonts-fallback flake template sha");
+        check(MirrorLogic.isKnownFlakeTemplateSha(masterFlakeSha, ""),
+            "recognizes master shipped flake template sha");
         check(MirrorLogic.isKnownFlakeTemplateSha(preBox64WineFlakeSha, ""),
             "recognizes pre-box64-wine flake template sha");
+        check(MirrorLogic.isKnownFlakeTemplateSha(v1Box64WineFlakeSha, ""),
+            "recognizes 068b836 box64-wine flake template sha");
+        check(MirrorLogic.isKnownFlakeLockSha(shippedLockSha, ""),
+            "recognizes shipped legacy flake.lock sha");
+        check(MirrorLogic.isKnownFlakeLockSha(curNew, curNew)
+            && !MirrorLogic.isKnownFlakeLockSha(customSha, curNew)
+            && !MirrorLogic.isKnownFlakeLockSha("", curNew),
+            "isKnownFlakeLockSha recognizes marker match and preserves custom lock");
         check(MirrorLogic.classifyFlakeTemplate(curNew, curNew, curNew, preFontsFlakeSha, "", true)
             == MirrorLogic.FLAKE_NEED_REFRESH,
             "prompts runtime refresh after pre-fonts-fallback flake auto-upgrade");
@@ -656,6 +669,9 @@ public final class MirrorLogicTest {
         String defaultFontsXml = MirrorLogic.buildDefaultFontsConf("/root/.local/state/oronix/runtime");
         Document defaultFontsDoc = parseFontsConfXml(defaultFontsXml, "MirrorLogic.buildDefaultFontsConf");
         verifyFontsConfDocument(defaultFontsDoc, "MirrorLogic.buildDefaultFontsConf");
+        check(defaultFontsXml.contains("<dir>~/.nix-profile/share/fonts</dir>")
+            && defaultFontsXml.contains("<dir>~/.local/state/oronix/runtime/share/fonts</dir>"),
+            "MirrorLogic.buildDefaultFontsConf includes non-root ~/ font directories");
         check(defaultFontsXml.equals(MirrorLogic.buildDefaultFontsConf("")),
             "buildDefaultFontsConf falls back to default runtime state path when empty");
 
@@ -666,6 +682,9 @@ public final class MirrorLogicTest {
             String flakeFontsXml = extractFlakeFontsConfXml(flakeText);
             Document flakeFontsDoc = parseFontsConfXml(flakeFontsXml, "flake.nix fonts-conf");
             verifyFontsConfDocument(flakeFontsDoc, "flake.nix fonts-conf");
+            check(flakeFontsXml.contains("<dir>~/.nix-profile/share/fonts</dir>")
+                && flakeFontsXml.contains("<dir>~/.local/state/oronix/runtime/share/fonts</dir>"),
+                "flake.nix fonts-conf includes non-root ~/ font directories");
             check(canonicalFontRulesSignature(defaultFontsDoc).equals(canonicalFontRulesSignature(flakeFontsDoc)),
                 "GuestFsSync/MirrorLogic and flake.nix fontconfig rules stay identical");
 
@@ -680,6 +699,11 @@ public final class MirrorLogicTest {
             String gfsText = new String(Files.readAllBytes(guestFsSync.toPath()), StandardCharsets.UTF_8);
             check(gfsText.contains("MirrorLogic.buildDefaultFontsConf(Distro.RUNTIME_STATE)"),
                 "GuestFsSync.DEFAULT_FONTS_CONF_XML delegates to MirrorLogic.buildDefaultFontsConf");
+            check(gfsText.indexOf("$HOME/.local/state/oronix/fonts.conf") >= 0
+                && gfsText.indexOf("$HOME/.local/state/oronix/fonts.conf") < gfsText.indexOf("Distro.STATE_FONTS_CONF"),
+                "GuestFsSync.NIX_PROFILE_SH checks $HOME/.local/state/oronix/fonts.conf before /root");
+            check(gfsText.contains("Distro.syncBundledFlakeLock(ctx, flakeDir)"),
+                "GuestFsSync.syncInstanceFlake tracks/syncs untouched flake.lock");
         } catch (Exception e) {
             throw new AssertionError("FAIL: reading flake.nix / GuestFsSync.java: " + e.getMessage(), e);
         }

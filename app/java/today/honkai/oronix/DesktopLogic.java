@@ -86,7 +86,8 @@ final class DesktopLogic {
         "wps-office-wps", "wps-office-et", "wps-office-wpp", "wps-office-pdf", "wps-office-prometheus"
     ));
     private static final Set<String> WINE_APPS = new HashSet<>(Arrays.asList(
-        "wine", "wine64", "oronix-wine", "winecfg", "wineboot",
+        "wine", "wine64", "oronix-wine", "winecfg", "wineboot", "wineconsole",
+        "box64", "oronix-box64",
         "explorer.exe", "regedit", "msiexec", "winefile", "notepad"
     ));
 
@@ -185,37 +186,63 @@ final class DesktopLogic {
         return sb.toString();
     }
 
-    /** Removes freedesktop Exec field codes (%u, %U, %f, %F, ...) while keeping quoting intact. */
+    /** Removes freedesktop Exec field codes (%u, %U, %f, %F, ...) while keeping quoting and inner whitespace intact. */
     static String stripFieldCodes(String exec) {
         if (exec == null) return "";
-        exec = exec.replaceAll("[\"']%[fFuUdDnNickvm][\"']", "");
         StringBuilder out = new StringBuilder(exec.length());
         char quote = 0;
-        for (int i = 0; i < exec.length(); i++) {
+        boolean pendingSpace = false;
+        int len = exec.length();
+        for (int i = 0; i < len; i++) {
             char c = exec.charAt(i);
-            if (quote == 0 && (c == '"' || c == '\'')) {
-                quote = c;
-                out.append(c);
-            } else if (quote != 0 && c == quote) {
-                quote = 0;
-                out.append(c);
-            } else if (c == '\\' && quote != '\'' && i + 1 < exec.length()) {
-                out.append(c).append(exec.charAt(++i));
-            } else if (c == '%' && quote == 0 && i + 1 < exec.length()) {
-                char n = exec.charAt(i + 1);
-                if (n == '%') {
-                    out.append('%');
-                    i++;
-                } else if ("fFuUdDnNickvm".indexOf(n) >= 0) {
-                    i++;
+            if (quote == 0) {
+                if (Character.isWhitespace(c)) {
+                    if (out.length() > 0) pendingSpace = true;
+                    continue;
+                }
+                /* Standalone top-level quoted field code like "%F" or '%u' (only outside any enclosing quote). */
+                if ((c == '"' || c == '\'') && i + 3 < len
+                        && exec.charAt(i + 1) == '%'
+                        && "fFuUdDnNickvm".indexOf(exec.charAt(i + 2)) >= 0
+                        && exec.charAt(i + 3) == c
+                        && (i == 0 || Character.isWhitespace(exec.charAt(i - 1)))
+                        && (i + 4 == len || Character.isWhitespace(exec.charAt(i + 4)))) {
+                    i += 3;
+                    continue;
+                }
+                if (c == '%' && i + 1 < len) {
+                    char n = exec.charAt(i + 1);
+                    if (n == '%') {
+                        if (pendingSpace) { out.append(' '); pendingSpace = false; }
+                        out.append('%');
+                        i++;
+                        continue;
+                    } else if ("fFuUdDnNickvm".indexOf(n) >= 0) {
+                        i++;
+                        continue;
+                    }
+                }
+                if (pendingSpace) { out.append(' '); pendingSpace = false; }
+                if (c == '"' || c == '\'') {
+                    quote = c;
+                    out.append(c);
+                } else if (c == '\\' && i + 1 < len) {
+                    out.append(c).append(exec.charAt(++i));
                 } else {
                     out.append(c);
                 }
             } else {
-                out.append(c);
+                if (c == quote) {
+                    quote = 0;
+                    out.append(c);
+                } else if (c == '\\' && quote != '\'' && i + 1 < len) {
+                    out.append(c).append(exec.charAt(++i));
+                } else {
+                    out.append(c);
+                }
             }
         }
-        return out.toString().replaceAll("\\s+", " ").trim();
+        return out.toString();
     }
 
     static String extractExecCmd(String execClean) {
@@ -296,23 +323,29 @@ final class DesktopLogic {
         return false;
     }
 
+    private static int matchAppSet(String c) {
+        if (c == null || c.isEmpty()) return RECIPE_NONE;
+        if (FIREFOX_APPS.contains(c)) return RECIPE_FIREFOX;
+        if (ELECTRON_APPS.contains(c)) return RECIPE_ELECTRON;
+        if (ZED_APPS.contains(c)) return RECIPE_ZED;
+        if (X11_APPS.contains(c)) return RECIPE_X11;
+        if (WINE_APPS.contains(c) || (c.length() > 4 && c.endsWith(".exe"))) return RECIPE_WINE;
+        return RECIPE_NONE;
+    }
+
     static int matchRecipe(String execBase, String wmClass, String key) {
-        String[] cands = {
-            execBase != null ? execBase.toLowerCase(Locale.US) : "",
-            wmClass != null ? wmClass.toLowerCase(Locale.US) : "",
-            key != null ? key.toLowerCase(Locale.US).replace(".desktop", "") : ""
-        };
-        for (String c : cands) {
-            if (FIREFOX_APPS.contains(c)) return RECIPE_FIREFOX;
-            if (ELECTRON_APPS.contains(c)) return RECIPE_ELECTRON;
-            if (ZED_APPS.contains(c)) return RECIPE_ZED;
-            if (X11_APPS.contains(c)) return RECIPE_X11;
-            if (WINE_APPS.contains(c)) return RECIPE_WINE;
-        }
-        if (cands[2].startsWith("wine-") || cands[2].startsWith("builtin:wine-")) {
+        String ex = execBase != null ? execBase.toLowerCase(Locale.US) : "";
+        String wm = wmClass != null ? wmClass.toLowerCase(Locale.US) : "";
+        String kb = key != null ? key.toLowerCase(Locale.US).replace(".desktop", "") : "";
+
+        int r = matchAppSet(ex);
+        if (r != RECIPE_NONE) return r;
+        if (kb.startsWith("wine-") || kb.startsWith("builtin:wine-") || kb.startsWith("wine/")) {
             return RECIPE_WINE;
         }
-        return RECIPE_NONE;
+        r = matchAppSet(wm);
+        if (r != RECIPE_NONE) return r;
+        return matchAppSet(kb);
     }
 
     static String normalizeRecipeOverride(String v) {

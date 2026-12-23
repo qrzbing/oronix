@@ -879,12 +879,14 @@ public final class StoreActivity extends Activity {
 
         final Distro.CancelToken[] probeTok = { null };
         final NixStoreLogic.DryRunPlan[] curPlan = { null };
+        final boolean[] curLocalGlue = { false };
         final boolean[] curAllowUnfree = { false };
         final NixStoreLogic.InstalledPkg existing = explicitExisting != null ? explicitExisting : installedByAttr.get(row.attr);
 
         Runnable syncButtons = () -> {
             NixStoreLogic.DryRunPlan plan = curPlan[0];
             boolean inWl = whitelist.contains(row.attr);
+            boolean isLocalGlue = curLocalGlue[0];
             preview.setVisibility(View.GONE);
             if (plan == null) {
                 probeMsg.setPadding(dp(8), 0, 0, 0);
@@ -898,6 +900,11 @@ public final class StoreActivity extends Activity {
             neuBtn.setVisibility(View.VISIBLE);
             String skippedNote = plan.skippedCaches.isEmpty() ? ""
                 : ("\n" + I18n.t(S.store_skipped_caches, TextUtils.join(", ", plan.skippedCaches)));
+            boolean sameRev = existing != null && existing.isManaged() && targetState != null
+                && sid.equals(existing.sourceId)
+                && ((!targetState.rev.isEmpty() && targetState.rev.equals(existing.rev))
+                    || (!targetState.storePath.isEmpty()
+                        && targetState.storePath.equals(existing.immutableSourceStorePath())));
             if (plan.unfreeBlocked) {
                 probeMsg.setTextColor(p.danger);
                 probeMsg.setText(I18n.t(S.store_probe_unfree_blocked));
@@ -925,8 +932,6 @@ public final class StoreActivity extends Activity {
                     int fn = plan.toFetch.size();
                     probeMsg.setText(I18n.p(S.store_cache_hit_fetch_one, S.store_cache_hit_fetch_other, fn, fn, sz, fb) + skippedNote);
                 }
-                boolean sameRev = existing != null && existing.isManaged() && targetState != null
-                    && sid.equals(existing.sourceId) && targetState.rev.equals(existing.rev);
                 if (sameRev && plan.isAlreadyInStore()) {
                     posBtn.setEnabled(false);
                     posBtn.setText(I18n.t(S.store_tab_installed));
@@ -939,6 +944,45 @@ public final class StoreActivity extends Activity {
                     posBtn.setText(I18n.t(plan.isAlreadyInStore() ? S.store_install_cached : S.common_install));
                 }
                 neuBtn.setText(I18n.t(existing != null ? S.common_uninstall : S.store_reprobe));
+            } else if (isLocalGlue) {
+                probeMsg.setTextColor(p.greenPillText);
+                int bn = plan.toBuild.size();
+                int fn = plan.toFetch.size();
+                String sz = fn == 0 ? I18n.t(S.tapply_in_shared_store_nodl)
+                    : (plan.fetchSummary.isEmpty()
+                        ? I18n.p(S.tapply_fetch_items_one, S.tapply_fetch_items_other, fn, fn)
+                        : plan.fetchSummary);
+                String fb = plan.usedFallback ? I18n.t(S.store_fallback_cache_suffix) : "";
+                probeMsg.setText(I18n.p(S.tapply_local_glue_note_one, S.tapply_local_glue_note_other, bn, bn, sz) + fb + skippedNote);
+                StringBuilder pv = new StringBuilder();
+                int show = Math.min(5, plan.toBuild.size());
+                for (int i = 0; i < show; i++) {
+                    if (i > 0) pv.append('\n');
+                    pv.append("• ").append(NixStoreLogic.drvDisplayName(plan.toBuild.get(i)));
+                }
+                if (plan.toBuild.size() > show) pv.append('\n').append(I18n.t(S.store_more_items, plan.toBuild.size() - show));
+                preview.setText(pv.toString());
+                preview.setVisibility(View.VISIBLE);
+                if (existing != null) {
+                    posBtn.setEnabled(true);
+                    boolean forward = !isSwitch && targetState != null && targetState.historyIndexOf(existing.rev) >= 0;
+                    posBtn.setText(I18n.t(isSwitch ? S.store_switch_install : (forward ? S.store_update_install : S.store_switch_or_update)));
+                } else {
+                    posBtn.setEnabled(true);
+                    posBtn.setText(I18n.t(S.common_install));
+                }
+                neuBtn.setText(I18n.t(existing != null ? S.common_uninstall : S.store_reprobe));
+            } else if (plan.truncated) {
+                probeMsg.setTextColor(p.danger);
+                int fn = plan.toFetch.size();
+                String szPart = plan.fetchSummary.isEmpty() ? "" : (" (" + plan.fetchSummary + ")");
+                String fetchPart = fn == 0 ? ""
+                    : I18n.p(S.store_also_fetch_one, S.store_also_fetch_other, fn, fn, szPart);
+                int bn = Math.max(plan.declaredBuildCount, Math.max(1, plan.toBuild.size()));
+                probeMsg.setText(I18n.p(S.store_cache_miss_blocked_one, S.store_cache_miss_blocked_other, bn, bn, fetchPart) + skippedNote);
+                posBtn.setEnabled(false);
+                posBtn.setText(I18n.t(S.store_cannot_install));
+                neuBtn.setText(I18n.t(S.store_reprobe));
             } else {
                 probeMsg.setTextColor(p.danger);
                 int fn = plan.toFetch.size();
@@ -970,6 +1014,7 @@ public final class StoreActivity extends Activity {
             Distro.CancelToken tok = new Distro.CancelToken();
             probeTok[0] = tok;
             curPlan[0] = null;
+            curLocalGlue[0] = false;
             curAllowUnfree[0] = allowUnfree;
             pb.setVisibility(View.VISIBLE);
             probeMsg.setTextColor(p.textSecondary);
@@ -983,9 +1028,12 @@ public final class StoreActivity extends Activity {
                         msg -> main.post(() -> {
                             if (dlg.isShowing() && probeTok[0] == tok && curPlan[0] == null) probeMsg.setText(msg);
                         }));
+                    boolean verifiedGlue = NixStoreRepo.canBuildVerifiedLocalGlue(
+                        app, instance, targetSpec, row.attr, plan);
                     main.post(() -> {
                         if (!dlg.isShowing() || probeTok[0] != tok) return;
                         curPlan[0] = plan;
+                        curLocalGlue[0] = verifiedGlue;
                         syncButtons.run();
                     });
                 } catch (Distro.CancelledException ignored) {
@@ -995,6 +1043,7 @@ public final class StoreActivity extends Activity {
                         curPlan[0] = new NixStoreLogic.DryRunPlan(
                             Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
                             "", false, t.getMessage(), false);
+                        curLocalGlue[0] = false;
                         syncButtons.run();
                     });
                 }
@@ -1021,8 +1070,12 @@ public final class StoreActivity extends Activity {
             if (plan.isCacheHit()) {
                 dlg.dismiss();
                 startInstall(targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
-                    false, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
-            } else if (!plan.toBuild.isEmpty() && whitelist.contains(row.attr)) {
+                    false, false, null, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
+            } else if (curLocalGlue[0]) {
+                dlg.dismiss();
+                startInstall(targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
+                    true, true, plan.toFetch, curAllowUnfree[0], !plan.usedFallback, !plan.skippedCaches.isEmpty());
+            } else if (!plan.truncated && !plan.toBuild.isEmpty() && whitelist.contains(row.attr)) {
                 confirmLocalBuild(targetSpec, targetState, overrideFlakeRef, row.attr, row.version,
                     plan, curAllowUnfree[0], dlg);
             }
@@ -1032,7 +1085,7 @@ public final class StoreActivity extends Activity {
             NixStoreLogic.DryRunPlan plan = curPlan[0];
             if (plan != null && plan.unfreeBlocked) {
                 startProbe.accept(true);
-            } else if (plan != null && plan.isCacheHit() && existing != null) {
+            } else if (plan != null && (plan.isCacheHit() || curLocalGlue[0]) && existing != null) {
                 dlg.dismiss();
                 confirmRemove(existing);
             } else {
@@ -1096,7 +1149,7 @@ public final class StoreActivity extends Activity {
             .setPositiveButton(I18n.t(S.store_build_confirm_btn), (d, w) -> {
                 if (parentDlg.isShowing()) parentDlg.dismiss();
                 startInstall(targetSpec, targetState, overrideFlakeRef, attr, version,
-                    true, allowUnfree, !plan.usedFallback, !plan.skippedCaches.isEmpty());
+                    true, false, null, allowUnfree, !plan.usedFallback, false);
             })
             .setNegativeButton(I18n.t(S.common_cancel), null)
             .show();
@@ -1104,12 +1157,13 @@ public final class StoreActivity extends Activity {
 
     private void startInstall(NixStoreLogic.SourceSpec targetSpec, NixStoreLogic.SourceState targetState,
                               String overrideFlakeRef, String attr, String version, boolean allowLocalBuild,
+                              boolean localGlueOffline, List<String> preFetchPaths,
                               boolean allowUnfree, boolean primaryOnly, boolean allowFallback) {
-        String title = I18n.t(allowLocalBuild ? S.store_op_build_install : S.store_op_install, attr);
+        String title = I18n.t(allowLocalBuild && !localGlueOffline ? S.store_op_build_install : S.store_op_install, attr);
         runCancellableOp(title, true, (cancel, onStatus) ->
             NixStoreRepo.installPackage(getApplicationContext(), instance, targetSpec, targetState,
-                overrideFlakeRef, attr, version, allowLocalBuild, allowUnfree, primaryOnly, allowFallback,
-                cancel, onStatus),
+                overrideFlakeRef, attr, version, allowLocalBuild, localGlueOffline, preFetchPaths,
+                allowUnfree, primaryOnly, allowFallback, cancel, onStatus),
             entry -> {
                 int dn = entry.desktopKeys.size();
                 String note = dn == 0 ? "" : I18n.p(S.store_installed_apps_added_one, S.store_installed_apps_added_other, dn, dn);

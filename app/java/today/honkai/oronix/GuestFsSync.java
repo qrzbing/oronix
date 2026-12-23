@@ -103,7 +103,9 @@ final class GuestFsSync {
         + "done\n"
         + "unset _oronix_gs _oronix_gd\n"
         + "if [ -z \"${FONTCONFIG_FILE:-}\" ]; then\n"
-        + "  if [ -r " + Distro.STATE_FONTS_CONF + " ]; then\n"
+        + "  if [ -n \"${HOME:-}\" ] && [ -r \"$HOME/.local/state/oronix/fonts.conf\" ]; then\n"
+        + "    export FONTCONFIG_FILE=\"$HOME/.local/state/oronix/fonts.conf\"\n"
+        + "  elif [ -r " + Distro.STATE_FONTS_CONF + " ]; then\n"
         + "    export FONTCONFIG_FILE=" + Distro.STATE_FONTS_CONF + "\n"
         + "  elif [ -r " + Distro.DEFAULT_FONTS_CONF + " ]; then\n"
         + "    export FONTCONFIG_FILE=" + Distro.DEFAULT_FONTS_CONF + "\n"
@@ -174,6 +176,7 @@ final class GuestFsSync {
                 Distro.replaceSymlink(rootProf, profGuest);
             }
             String user = inst.effectiveUsername();
+            File userStateDir = null;
             if (!user.isEmpty()) {
                 File userHome = new File(rootfs, "home/" + user);
                 if (userHome.isDirectory()) {
@@ -181,6 +184,7 @@ final class GuestFsSync {
                     if (needsProfileLink(userProf, Distro.readlinkOrNull(userProf), profGuest)) {
                         Distro.replaceSymlink(userProf, profGuest);
                     }
+                    userStateDir = new File(userHome, ".local/state/oronix");
                 }
             }
 
@@ -196,6 +200,14 @@ final class GuestFsSync {
                     prunedLegacyAuto = true;
                 } else if (Distro.existsLstat(gcLink) && !gcGuest.equals(cur)) {
                     Distro.replaceSymlink(stateLink, gcGuest);
+                }
+                if (userStateDir != null
+                        && ("runtime".equals(pair[0]) || "fonts.conf".equals(pair[0]))
+                        && Distro.existsLstat(gcLink)) {
+                    File userStateLink = new File(userStateDir, pair[0]);
+                    if (!gcGuest.equals(Distro.readlinkOrNull(userStateLink))) {
+                        Distro.replaceSymlink(userStateLink, gcGuest);
+                    }
                 }
             }
             if (prunedLegacyAuto) pruneLegacyAutoGcRoots(shared);
@@ -228,7 +240,7 @@ final class GuestFsSync {
         File flakeDir = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1));
         flakeDir.mkdirs();
         Distro.readAssetFlakeShaAndSync(ctx, flakeDir, hasRuntime);
-        Distro.copyAssetIfAbsent(ctx, "nix/flake.lock", new File(flakeDir, "flake.lock"));
+        Distro.syncBundledFlakeLock(ctx, flakeDir);
 
         File instTurnip = new File(rootfs, "opt/turnip/libvulkan_freedreno.so");
         File sharedTurnip = TurnipStore.sharedTurnipFile(ctx);

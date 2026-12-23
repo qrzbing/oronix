@@ -554,6 +554,20 @@ final class TemplateLogic {
         return NixStoreLogic.isOnlyLocalGlueBuilds(toBuild);
     }
 
+    /**
+     * Full verified local-glue guard requiring an untouched bundled {@code flake.nix} digest and a
+     * complete, non-truncated dry-run plan whose build list contains only allowlisted glue derivations.
+     */
+    static boolean canBuildLocalGlue(TemplatePkg pkg, NixStoreLogic.SourceSpec spec,
+                                     NixStoreLogic.DryRunPlan plan, boolean bundledFlakeVerified) {
+        if (!bundledFlakeVerified || pkg == null || !pkg.allowLocalBuild || !pkg.isValid() || plan == null) {
+            return false;
+        }
+        if (!NixStoreLogic.isBuiltinLocalSource(spec)) return false;
+        if (!NixStoreLogic.isTrustedLocalGlueAttr(pkg.attr)) return false;
+        return plan.isOnlyLocalGlueBuilds();
+    }
+
     static MissingFilterResult selectMissingPackages(List<TemplatePkg> desired, Set<String> installedAttrs) {
         List<TemplatePkg> missing = new ArrayList<>();
         List<TemplatePkg> already = new ArrayList<>();
@@ -1330,7 +1344,6 @@ final class TemplateLogic {
             sb.append("    {\"sourceId\": ").append(NixStoreLogic.jsonStr(p.sourceId))
                 .append(", \"attr\": ").append(NixStoreLogic.jsonStr(p.attr));
             if (p.allowUnfree) sb.append(", \"allowUnfree\": true");
-            if (p.allowLocalBuild) sb.append(", \"allowLocalBuild\": true");
             if (!p.systems.isEmpty()) {
                 sb.append(", \"systems\": [");
                 for (int i = 0; i < p.systems.size(); i++) {
@@ -1676,7 +1689,7 @@ final class TemplateLogic {
             } else if (c == '{') {
                 js.expect('{');
                 String sid = NixStoreLogic.DEFAULT_SOURCE_ID, attr = "";
-                boolean unfree = false, localBuild = false;
+                boolean unfree = false;
                 List<String> systems = new ArrayList<>();
                 while (!js.tryConsume('}')) {
                     String k = js.readString();
@@ -1684,7 +1697,7 @@ final class TemplateLogic {
                     if ("sourceId".equals(k) && js.peekNonWs() == '"') sid = js.readString();
                     else if ("attr".equals(k) && js.peekNonWs() == '"') attr = js.readString();
                     else if ("allowUnfree".equals(k)) unfree = js.readBooleanOrSkip();
-                    else if ("allowLocalBuild".equals(k)) localBuild = js.readBooleanOrSkip();
+                    else if ("allowLocalBuild".equals(k)) js.readBooleanOrSkip(); /* Never trust allowLocalBuild from external JSON. */
                     else if ("systems".equals(k) && js.peekNonWs() == '[') {
                         js.expect('[');
                         while (!js.tryConsume(']')) {
@@ -1695,6 +1708,11 @@ final class TemplateLogic {
                     } else js.skipValue(0);
                     if (!js.tryConsume(',')) { js.expect('}'); break; }
                 }
+                String sidTrim = sid != null ? sid.trim() : "";
+                String normSid = NixStoreLogic.isValidSourceId(sidTrim) ? sidTrim : NixStoreLogic.DEFAULT_SOURCE_ID;
+                String normAttr = NixStoreLogic.stripSystemAttrPrefix(attr != null ? attr.trim() : "");
+                boolean localBuild = NixStoreLogic.ORONIX_LOCAL_SOURCE_ID.equals(normSid)
+                    && NixStoreLogic.isTrustedLocalGlueAttr(normAttr);
                 TemplatePkg pkg = new TemplatePkg(sid, attr, unfree, localBuild, systems);
                 if (pkg.isValid() && seen.add(pkg.sourceId + "#" + pkg.attr)) out.add(pkg);
             } else {
