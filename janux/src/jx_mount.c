@@ -26,6 +26,7 @@
 #define DMNT_FS_PROC         (1U << 8)
 #define DMNT_FS_DEVPTS       (1U << 9)
 #define DMNT_FS_SYSFS        (1U << 10)
+#define DMNT_OVERLAY         (1U << 11)
 
 #define DMNT_VNS_SUPPORTED         ((uint32_t)(CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | \
                                                CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP | \
@@ -39,6 +40,8 @@ struct dmnt_entry {
     uint16_t host_len;
     uint16_t guest_len;
     uint32_t flags;
+    int16_t  ovl_id;
+    uint16_t _pad;
 };
 
 struct dmnt_table {
@@ -48,6 +51,8 @@ struct dmnt_table {
     size_t   max_guest_len;
     uint32_t arena_used;
     uint32_t root_flags;
+    int16_t  root_ovl_id;
+    uint16_t _rpad;
     char     root[PATH_MAX_LEN];
     size_t   root_len;
     int      has_detached_oldroot;
@@ -368,7 +373,7 @@ static void dmnt_compact_locked(void) {
 }
 
 static int dmnt_append_locked(const char *host, size_t hlen, const char *guest, size_t glen,
-                              uint32_t flags) {
+                              uint32_t flags, int16_t ovl_id) {
     if (g_dmnt.count >= DMNT_MAX_MOUNTS) return -ENOSPC;
     while (hlen > 1 && host[hlen - 1] == '/') hlen--;
     while (glen > 1 && guest[glen - 1] == '/') glen--;
@@ -396,6 +401,8 @@ static int dmnt_append_locked(const char *host, size_t hlen, const char *guest, 
     m->host_len = (uint16_t)hlen;
     m->guest_len = (uint16_t)glen;
     m->flags = flags;
+    m->ovl_id = ovl_id;
+    m->_pad = 0;
     if (glen > g_dmnt.max_guest_len) g_dmnt.max_guest_len = glen;
     return 0;
 }
@@ -410,13 +417,14 @@ static void __attribute__((noinline)) dmnt_activate(void) {
         g_dmnt.max_guest_len = 0;
         g_dmnt.arena_used = 0;
         g_dmnt.root_flags = 0;
+        g_dmnt.root_ovl_id = -1;
         g_dmnt.has_detached_oldroot = 0;
         memcpy(g_dmnt.root, g_rootfs, g_rootfs_len + 1);
         g_dmnt.root_len = g_rootfs_len;
 
-        (void)dmnt_append_locked("/proc", 5, "/proc", 5, DMNT_PASSTHROUGH | DMNT_FS_PROC);
-        (void)dmnt_append_locked("/sys",  4, "/sys",  4, DMNT_PASSTHROUGH | DMNT_FS_SYSFS);
-        (void)dmnt_append_locked("/dev",  4, "/dev",  4, DMNT_PASSTHROUGH);
+        (void)dmnt_append_locked("/proc", 5, "/proc", 5, DMNT_PASSTHROUGH | DMNT_FS_PROC, -1);
+        (void)dmnt_append_locked("/sys",  4, "/sys",  4, DMNT_PASSTHROUGH | DMNT_FS_SYSFS, -1);
+        (void)dmnt_append_locked("/dev",  4, "/dev",  4, DMNT_PASSTHROUGH, -1);
 
         int has_cli_shm = 0;
         for (int i = 0; i < g_nbinds; i++) {
@@ -436,7 +444,7 @@ static void __attribute__((noinline)) dmnt_activate(void) {
                 shmlen = g_rootfs_len + 8;
             }
             if (shmlen > 0) {
-                (void)dmnt_append_locked(g_dmnt_wbuf1, shmlen, "/dev/shm", 8, 0);
+                (void)dmnt_append_locked(g_dmnt_wbuf1, shmlen, "/dev/shm", 8, 0, -1);
             }
         }
 
@@ -447,7 +455,7 @@ static void __attribute__((noinline)) dmnt_activate(void) {
                 fl |= DMNT_VINPUT_SYS_CHAR;
             }
             (void)dmnt_append_locked(g_binds[i].host, g_binds[i].host_len,
-                                     g_binds[i].guest, g_binds[i].guest_len, fl);
+                                     g_binds[i].guest, g_binds[i].guest_len, fl, -1);
         }
 
         dmnt_seq_end();
@@ -487,41 +495,64 @@ static int dmnt_map_vpath(const char *vpath, size_t vlen, char *out, size_t out_
         int rc = 0;
         int is_pass = 0;
         uint32_t fl = 0;
+        int16_t ovl_id = -1;
+        uint32_t ovl_gen = 0;
+        size_t ovl_rel_off = 0;
+        size_t ovl_rel_len = 0;
 
         if (bi >= 0) {
             const struct dmnt_entry *m = &g_dmnt.mounts[bi];
-            const char *mh = g_dmnt.arena + m->host_off;
-            size_t hlen = (size_t)m->host_len;
-            size_t glen = (size_t)m->guest_len;
-            const char *rest = (glen == 1 && g_dmnt.arena[m->guest_off] == '/') ? vpath : (vpath + glen);
-            size_t rlen = (glen == 1 && g_dmnt.arena[m->guest_off] == '/') ? vlen : (vlen - glen);
             fl = m->flags;
-            is_pass = (fl & DMNT_PASSTHROUGH) != 0;
-
-            if (hlen == 1 && mh[0] == '/' && rlen > 0) {
-                if (rlen + 1 > out_sz) rc = -ENAMETOOLONG;
-                else memcpy(out, rest, rlen + 1);
-            } else if (hlen + rlen + 1 > out_sz) {
-                rc = -ENAMETOOLONG;
+            if (__builtin_expect((fl & DMNT_OVERLAY) != 0 && m->ovl_id >= 0, 0)) {
+                size_t glen = (size_t)m->guest_len;
+                ovl_id = m->ovl_id;
+                ovl_gen = ovl_slot_gen(ovl_id);
+                if (glen == 1 && g_dmnt.arena[m->guest_off] == '/') {
+                    ovl_rel_off = (vlen > 0 && vpath[0] == '/') ? 1 : 0;
+                } else {
+                    ovl_rel_off = (vlen > glen && vpath[glen] == '/') ? (glen + 1) : vlen;
+                }
+                ovl_rel_len = vlen - ovl_rel_off;
             } else {
-                memcpy(out, mh, hlen);
-                memcpy(out + hlen, rest, rlen + 1);
+                const char *mh = g_dmnt.arena + m->host_off;
+                size_t hlen = (size_t)m->host_len;
+                size_t glen = (size_t)m->guest_len;
+                const char *rest = (glen == 1 && g_dmnt.arena[m->guest_off] == '/') ? vpath : (vpath + glen);
+                size_t rlen = (glen == 1 && g_dmnt.arena[m->guest_off] == '/') ? vlen : (vlen - glen);
+                is_pass = (fl & DMNT_PASSTHROUGH) != 0;
+
+                if (hlen == 1 && mh[0] == '/' && rlen > 0) {
+                    if (rlen + 1 > out_sz) rc = -ENAMETOOLONG;
+                    else memcpy(out, rest, rlen + 1);
+                } else if (hlen + rlen + 1 > out_sz) {
+                    rc = -ENAMETOOLONG;
+                } else {
+                    memcpy(out, mh, hlen);
+                    memcpy(out + hlen, rest, rlen + 1);
+                }
             }
         } else {
             fl = g_dmnt.root_flags;
-            is_pass = 0;
-            size_t rlen = g_dmnt.root_len;
-            if (rlen == 1 && g_dmnt.root[0] == '/') {
-                if (vlen + 1 > out_sz) rc = -ENAMETOOLONG;
-                else memcpy(out, vpath, vlen + 1);
-            } else if (vlen == 1 && vpath[0] == '/') {
-                if (rlen + 1 > out_sz) rc = -ENAMETOOLONG;
-                else memcpy(out, g_dmnt.root, rlen + 1);
-            } else if (rlen + vlen + 1 > out_sz) {
-                rc = -ENAMETOOLONG;
+            if (__builtin_expect((fl & DMNT_OVERLAY) != 0 && g_dmnt.root_ovl_id >= 0, 0)) {
+                ovl_id = g_dmnt.root_ovl_id;
+                ovl_gen = ovl_slot_gen(ovl_id);
+                ovl_rel_off = (vlen > 0 && vpath[0] == '/') ? 1 : 0;
+                ovl_rel_len = vlen - ovl_rel_off;
             } else {
-                memcpy(out, g_dmnt.root, rlen);
-                memcpy(out + rlen, vpath, vlen + 1);
+                is_pass = 0;
+                size_t rlen = g_dmnt.root_len;
+                if (rlen == 1 && g_dmnt.root[0] == '/') {
+                    if (vlen + 1 > out_sz) rc = -ENAMETOOLONG;
+                    else memcpy(out, vpath, vlen + 1);
+                } else if (vlen == 1 && vpath[0] == '/') {
+                    if (rlen + 1 > out_sz) rc = -ENAMETOOLONG;
+                    else memcpy(out, g_dmnt.root, rlen + 1);
+                } else if (rlen + vlen + 1 > out_sz) {
+                    rc = -ENAMETOOLONG;
+                } else {
+                    memcpy(out, g_dmnt.root, rlen);
+                    memcpy(out + rlen, vpath, vlen + 1);
+                }
             }
         }
 
@@ -529,6 +560,9 @@ static int dmnt_map_vpath(const char *vpath, size_t vlen, char *out, size_t out_
         if (s1 == __atomic_load_n(&g_dmnt.seq, __ATOMIC_RELAXED)) {
             if (is_pass_out) *is_pass_out = is_pass;
             if (flags_out) *flags_out = fl;
+            if (__builtin_expect(ovl_id >= 0, 0)) {
+                return ovl_resolve_path(ovl_id, ovl_gen, vpath + ovl_rel_off, ovl_rel_len, out, out_sz);
+            }
             return rc;
         }
     }
@@ -572,13 +606,22 @@ static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) {
         int best_bind = -1;
         size_t best_len = 0;
         int best_is_oldroot = 1;
+        int best_host_is_slash = 0;
 
         for (int i = 0; i < g_dmnt.count; i++) {
             const struct dmnt_entry *m = &g_dmnt.mounts[i];
-            const char *mh = g_dmnt.arena + m->host_off;
-            size_t hl = (size_t)m->host_len;
-            if (!path_prefix_match(host, mh, hl)) continue;
-            if ((m->flags & DMNT_FILE) && host[hl] != '\0') continue;
+            size_t hl = 0;
+            int host_is_slash = 0;
+            if (__builtin_expect((m->flags & DMNT_OVERLAY) != 0 && m->ovl_id >= 0, 0)) {
+                if (!ovl_strip_prefix_match(m->ovl_id, host, &hl)) continue;
+                host_is_slash = (hl == 1 && host[0] == '/');
+            } else {
+                const char *mh = g_dmnt.arena + m->host_off;
+                hl = (size_t)m->host_len;
+                if (!path_prefix_match(host, mh, hl)) continue;
+                if ((m->flags & DMNT_FILE) && host[hl] != '\0') continue;
+                host_is_slash = (hl == 1 && mh[0] == '/');
+            }
             const char *mg = g_dmnt.arena + m->guest_off;
             int is_old = path_prefix_match(mg, "/oldroot", 8);
             if (hl > best_len ||
@@ -586,17 +629,24 @@ static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) {
                 best_bind = i;
                 best_len = hl;
                 best_is_oldroot = is_old;
+                best_host_is_slash = host_is_slash;
             }
         }
 
         int rc = 0;
-        int root_matches = path_prefix_match(host, g_dmnt.root, g_dmnt.root_len);
-        if (best_bind >= 0 && (!root_matches || best_len > g_dmnt.root_len ||
-                               (best_len == g_dmnt.root_len && !best_is_oldroot))) {
+        size_t root_match_len = 0;
+        int root_matches = 0;
+        if (__builtin_expect((g_dmnt.root_flags & DMNT_OVERLAY) != 0 && g_dmnt.root_ovl_id >= 0, 0)) {
+            root_matches = ovl_strip_prefix_match(g_dmnt.root_ovl_id, host, &root_match_len);
+        } else if (path_prefix_match(host, g_dmnt.root, g_dmnt.root_len)) {
+            root_matches = 1;
+            root_match_len = g_dmnt.root_len;
+        }
+        if (best_bind >= 0 && (!root_matches || best_len > root_match_len ||
+                               (best_len == root_match_len && !best_is_oldroot))) {
             const struct dmnt_entry *m = &g_dmnt.mounts[best_bind];
             const char *mg = g_dmnt.arena + m->guest_off;
-            const char *rest = (m->host_len == 1 && g_dmnt.arena[m->host_off] == '/')
-                               ? host : (host + m->host_len);
+            const char *rest = best_host_is_slash ? host : (host + best_len);
             size_t rlen = c_strlen(rest);
             if ((size_t)m->guest_len == 1 && mg[0] == '/' && rlen > 0) {
                 if (rlen + 1 > out_sz) rc = -ERANGE;
@@ -609,7 +659,7 @@ static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) {
                 rc = 1;
             }
         } else if (root_matches) {
-            const char *rest = (g_dmnt.root_len == 1) ? host : (host + g_dmnt.root_len);
+            const char *rest = (root_match_len == 1) ? host : (host + root_match_len);
             if (*rest == '\0') {
                 if (out_sz < 2) rc = -ERANGE;
                 else { out[0] = '/'; out[1] = '\0'; rc = 1; }
@@ -719,7 +769,7 @@ static long __attribute__((noinline)) dmnt_synth_mountinfo_fd(long flags) {
     dmnt_write_lock();
     pb_str(&pb, "1 1 0:1 / / ");
     dmnt_pb_mnt_opts(&pb, g_dmnt.root_flags);
-    pb_str(&pb, " - tmpfs rootfs ");
+    pb_str(&pb, (g_dmnt.root_flags & DMNT_OVERLAY) ? " - overlay overlay " : " - tmpfs rootfs ");
     pb_str(&pb, (g_dmnt.root_flags & DMNT_RDONLY) ? "ro\n" : "rw\n");
 
     for (int i = 0; i < g_dmnt.count; i++) {
@@ -735,10 +785,11 @@ static long __attribute__((noinline)) dmnt_synth_mountinfo_fd(long flags) {
         dmnt_pb_mnt_opts(&pb, m->flags);
         const char *fst = "none";
         const char *src = "janux";
-        if (m->flags & DMNT_TMPFS)      { fst = "tmpfs";  src = "tmpfs"; }
-        else if (m->flags & DMNT_FS_PROC)   { fst = "proc";   src = "proc"; }
-        else if (m->flags & DMNT_FS_DEVPTS) { fst = "devpts"; src = "devpts"; }
-        else if (m->flags & DMNT_FS_SYSFS)  { fst = "sysfs";  src = "sysfs"; }
+        if (m->flags & DMNT_OVERLAY)        { fst = "overlay"; src = "overlay"; }
+        else if (m->flags & DMNT_TMPFS)     { fst = "tmpfs";   src = "tmpfs"; }
+        else if (m->flags & DMNT_FS_PROC)   { fst = "proc";    src = "proc"; }
+        else if (m->flags & DMNT_FS_DEVPTS) { fst = "devpts";  src = "devpts"; }
+        else if (m->flags & DMNT_FS_SYSFS)  { fst = "sysfs";   src = "sysfs"; }
         pb_str(&pb, " - ");
         pb_str(&pb, fst);
         pb_str(&pb, " ");
@@ -1083,10 +1134,16 @@ static long __attribute__((noinline)) handle_mount_syscall(
         size_t tvlen = c_strlen(g_dmnt_wbuf2);
         uint32_t new_bits = dmnt_mflags_to_bits(mflags);
         uint32_t mut_mask = DMNT_RDONLY | DMNT_NOSUID | DMNT_NODEV | DMNT_NOEXEC;
+        long remount_rc = 0;
 
         dmnt_seq_begin();
         if (tvlen == 1 && g_dmnt_wbuf2[0] == '/') {
-            g_dmnt.root_flags = (g_dmnt.root_flags & ~mut_mask) | new_bits;
+            if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 &&
+                !ovl_has_upper(g_dmnt.root_ovl_id) && !(new_bits & DMNT_RDONLY)) {
+                remount_rc = -EROFS;
+            } else {
+                g_dmnt.root_flags = (g_dmnt.root_flags & ~mut_mask) | new_bits;
+            }
         } else {
             int idx = -1;
             for (int i = g_dmnt.count - 1; i >= 0; i--) {
@@ -1098,15 +1155,25 @@ static long __attribute__((noinline)) handle_mount_syscall(
             }
             if (idx < 0) idx = dmnt_find_best_internal(g_dmnt_wbuf2, tvlen);
             if (idx >= 0) {
-                g_dmnt.mounts[idx].flags = (g_dmnt.mounts[idx].flags & ~mut_mask) | new_bits;
+                if ((g_dmnt.mounts[idx].flags & DMNT_OVERLAY) && g_dmnt.mounts[idx].ovl_id >= 0 &&
+                    !ovl_has_upper(g_dmnt.mounts[idx].ovl_id) && !(new_bits & DMNT_RDONLY)) {
+                    remount_rc = -EROFS;
+                } else {
+                    g_dmnt.mounts[idx].flags = (g_dmnt.mounts[idx].flags & ~mut_mask) | new_bits;
+                }
             } else {
-                g_dmnt.root_flags = (g_dmnt.root_flags & ~mut_mask) | new_bits;
+                if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 &&
+                    !ovl_has_upper(g_dmnt.root_ovl_id) && !(new_bits & DMNT_RDONLY)) {
+                    remount_rc = -EROFS;
+                } else {
+                    g_dmnt.root_flags = (g_dmnt.root_flags & ~mut_mask) | new_bits;
+                }
             }
         }
         dmnt_seq_end();
-        dmnt_invalidate_caches();
+        if (remount_rc == 0) dmnt_invalidate_caches();
         dmnt_write_unlock();
-        return 0;
+        return remount_rc;
     }
 
     /* 3. Bind mount (MS_BIND [| MS_REC]) */
@@ -1144,6 +1211,16 @@ static long __attribute__((noinline)) handle_mount_syscall(
         uint32_t base_fl = inherit & (DMNT_RDONLY | DMNT_PASSTHROUGH | DMNT_VINPUT_SYS_CHAR |
                                       DMNT_NOSUID | DMNT_NODEV | DMNT_NOEXEC |
                                       DMNT_FS_PROC | DMNT_FS_DEVPTS | DMNT_FS_SYSFS);
+        int16_t bind_ovl = -1;
+        if (sbi >= 0 && (g_dmnt.mounts[sbi].flags & DMNT_OVERLAY) &&
+            g_dmnt.mounts[sbi].ovl_id >= 0 && (size_t)g_dmnt.mounts[sbi].guest_len == svlen) {
+            bind_ovl = g_dmnt.mounts[sbi].ovl_id;
+            base_fl |= DMNT_OVERLAY;
+        } else if (sbi < 0 && svlen == 1 && g_dmnt_wbuf2[0] == '/' &&
+                   (g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0) {
+            bind_ovl = g_dmnt.root_ovl_id;
+            base_fl |= DMNT_OVERLAY;
+        }
         if (!S_ISDIR(src_st.st_mode)) base_fl |= DMNT_FILE;
         base_fl |= dmnt_mflags_to_bits(mflags);
 
@@ -1154,10 +1231,11 @@ static long __attribute__((noinline)) handle_mount_syscall(
             memcpy(g_dmnt.root, g_dmnt_wbuf1, shlen + 1);
             g_dmnt.root_len = shlen;
             g_dmnt.root_flags = base_fl;
+            g_dmnt.root_ovl_id = bind_ovl;
             memcpy(g_rootfs, g_dmnt_wbuf1, shlen + 1);
             g_rootfs_len = shlen;
         } else {
-            ret = dmnt_append_locked(g_dmnt_wbuf1, shlen, g_dmnt_wbuf4, dvlen, base_fl);
+            ret = dmnt_append_locked(g_dmnt_wbuf1, shlen, g_dmnt_wbuf4, dvlen, base_fl, bind_ovl);
         }
 
         /* Recursive bind (MS_REC): clone strict child mounts under src_vpath onto dst_vpath/<rel>.
@@ -1190,11 +1268,12 @@ static long __attribute__((noinline)) handle_mount_syscall(
                 if (!chost_len_ok) continue;
                 /* Reuse wbuf1? No, wbuf1 held src_host which is no longer needed here. */
                 memcpy(g_dmnt_wbuf1, g_dmnt.arena + cm.host_off, (size_t)cm.host_len + 1);
-                ret = dmnt_append_locked(g_dmnt_wbuf1, (size_t)cm.host_len, g_dmnt_wbuf3, ngl, cm.flags);
+                ret = dmnt_append_locked(g_dmnt_wbuf1, (size_t)cm.host_len, g_dmnt_wbuf3, ngl, cm.flags, cm.ovl_id);
                 if (ret < 0) break;
             }
         }
 
+        ovl_gc_locked();
         dmnt_seq_end();
         dmnt_invalidate_caches();
         dmnt_write_unlock();
@@ -1239,6 +1318,7 @@ static long __attribute__((noinline)) handle_mount_syscall(
                         memcpy(g_dmnt.root, mh, mhl + 1);
                         g_dmnt.root_len = mhl;
                         g_dmnt.root_flags = m->flags & ~DMNT_FILE;
+                        g_dmnt.root_ovl_id = m->ovl_id;
                         memcpy(g_rootfs, mh, mhl + 1);
                         g_rootfs_len = mhl;
                         g_rootfs_canon = 0;
@@ -1249,13 +1329,14 @@ static long __attribute__((noinline)) handle_mount_syscall(
                             memcpy(g_dmnt_wbuf1, g_dmnt_wbuf4, dvlen);
                             memcpy(g_dmnt_wbuf1 + dvlen, rel, rlen + 1);
                         }
-                        (void)dmnt_append_locked(mh, (size_t)m->host_len, g_dmnt_wbuf1, ngl, m->flags);
+                        (void)dmnt_append_locked(mh, (size_t)m->host_len, g_dmnt_wbuf1, ngl, m->flags, m->ovl_id);
                     }
                 }
             } else {
-                (void)dmnt_append_locked(mh, (size_t)m->host_len, mg, (size_t)m->guest_len, m->flags);
+                (void)dmnt_append_locked(mh, (size_t)m->host_len, mg, (size_t)m->guest_len, m->flags, m->ovl_id);
             }
         }
+        ovl_gc_locked();
         dmnt_seq_end();
         dmnt_dfd_clear_all();
         dmnt_cwd_clear();
@@ -1264,8 +1345,11 @@ static long __attribute__((noinline)) handle_mount_syscall(
         return found ? 0 : -EINVAL;
     }
 
-    /* 5. Filesystem mount (tmpfs, proc, devpts, sysfs; reject unsupported fstypes honestly with -EPERM) */
+    /* 5. Filesystem mount (tmpfs, proc, devpts, sysfs, overlay; reject unsupported fstypes honestly with -EPERM) */
     if (!fstype) return -EINVAL;
+    if (c_strcmp(fstype, "overlay") == 0) {
+        return handle_mount_overlay(target, mflags, (const char *)data, sc);
+    }
     int fs_kind = 0;
     if (c_strcmp(fstype, "tmpfs") == 0)       fs_kind = 1;
     else if (c_strcmp(fstype, "proc") == 0)   fs_kind = 2;
@@ -1312,11 +1396,13 @@ static long __attribute__((noinline)) handle_mount_syscall(
         memcpy(g_dmnt.root, mhost, mhlen + 1);
         g_dmnt.root_len = mhlen;
         g_dmnt.root_flags = fl;
+        g_dmnt.root_ovl_id = -1;
         memcpy(g_rootfs, mhost, mhlen + 1);
         g_rootfs_len = mhlen;
+        ovl_gc_locked();
         ret = 0;
     } else {
-        ret = dmnt_append_locked(mhost, mhlen, g_dmnt_wbuf2, dvlen, fl);
+        ret = dmnt_append_locked(mhost, mhlen, g_dmnt_wbuf2, dvlen, fl, -1);
     }
     dmnt_seq_end();
     if (ret < 0 && fs_kind == 1) {
@@ -1403,6 +1489,7 @@ static long __attribute__((noinline)) handle_umount2_syscall(const char *target,
     }
     g_dmnt.count = out_n;
     dmnt_compact_locked();
+    ovl_gc_locked();
     dmnt_seq_end();
     dmnt_dfd_clear_all();
     dmnt_cwd_clear();
@@ -1448,9 +1535,19 @@ static long __attribute__((noinline)) handle_pivot_root_syscall(
 
     dmnt_seq_begin();
 
-    /* Determine flags for the new root */
+    /* Determine flags and overlay id for the new root */
     int nbi = dmnt_find_best_internal(g_dmnt_wbuf2, nvlen);
     uint32_t new_root_flags = (nbi >= 0) ? g_dmnt.mounts[nbi].flags : g_dmnt.root_flags;
+    int16_t new_root_ovl = -1;
+    if (nbi >= 0 && (g_dmnt.mounts[nbi].flags & DMNT_OVERLAY) &&
+        g_dmnt.mounts[nbi].ovl_id >= 0 && (size_t)g_dmnt.mounts[nbi].guest_len == nvlen) {
+        new_root_ovl = g_dmnt.mounts[nbi].ovl_id;
+    } else if (nbi < 0 && nvlen == 1 && g_dmnt_wbuf2[0] == '/' &&
+               (g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0) {
+        new_root_ovl = g_dmnt.root_ovl_id;
+    } else {
+        new_root_flags &= ~DMNT_OVERLAY;
+    }
 
     /* Snapshot current mounts into GC staging buffers so we can rebuild cleanly */
     int old_count = g_dmnt.count;
@@ -1461,6 +1558,7 @@ static long __attribute__((noinline)) handle_pivot_root_syscall(
     /* Save old root path into wbuf3 (old_host is no longer needed) */
     size_t prev_rlen = g_dmnt.root_len;
     uint32_t prev_rflags = g_dmnt.root_flags;
+    int16_t prev_rovl = g_dmnt.root_ovl_id;
     memcpy(g_dmnt_wbuf3, g_dmnt.root, prev_rlen + 1);
 
     /* Reset active mount table to new root */
@@ -1470,6 +1568,7 @@ static long __attribute__((noinline)) handle_pivot_root_syscall(
     memcpy(g_dmnt.root, g_dmnt_wbuf1, nhlen + 1);
     g_dmnt.root_len = nhlen;
     g_dmnt.root_flags = new_root_flags & ~DMNT_FILE;
+    g_dmnt.root_ovl_id = new_root_ovl;
     memcpy(g_rootfs, g_dmnt_wbuf1, nhlen + 1);
     g_rootfs_len = nhlen;
 
@@ -1485,7 +1584,7 @@ static long __attribute__((noinline)) handle_pivot_root_syscall(
             const char *mh = g_dmnt_gc_arena + m->host_off;
             if ((size_t)m->guest_len > nvlen && path_prefix_match(mg, g_dmnt_wbuf2, nvlen)) {
                 const char *stripped = (nvlen == 1) ? mg : (mg + nvlen);
-                (void)dmnt_append_locked(mh, (size_t)m->host_len, stripped, c_strlen(stripped), m->flags);
+                (void)dmnt_append_locked(mh, (size_t)m->host_len, stripped, c_strlen(stripped), m->flags, m->ovl_id);
             }
         }
     } else {
@@ -1495,7 +1594,7 @@ static long __attribute__((noinline)) handle_pivot_root_syscall(
         g_dmnt.has_detached_oldroot = 0;
 
         /* 1. Old root "/" becomes mounted at put_old_rel (e.g. "/oldroot") */
-        (void)dmnt_append_locked(g_dmnt_wbuf3, prev_rlen, put_old_rel, por_len, prev_rflags);
+        (void)dmnt_append_locked(g_dmnt_wbuf3, prev_rlen, put_old_rel, por_len, prev_rflags, prev_rovl);
 
         /* 2. Reparent all prior mounts */
         for (int i = 0; i < old_count; i++) {
@@ -1509,7 +1608,7 @@ static long __attribute__((noinline)) handle_pivot_root_syscall(
             if ((size_t)m->guest_len > nvlen && path_prefix_match(mg, g_dmnt_wbuf2, nvlen)) {
                 /* Child mount inside new_root (e.g. /tmp/newroot -> /newroot) */
                 const char *stripped = (nvlen == 1) ? mg : (mg + nvlen);
-                (void)dmnt_append_locked(mh, (size_t)m->host_len, stripped, c_strlen(stripped), m->flags);
+                (void)dmnt_append_locked(mh, (size_t)m->host_len, stripped, c_strlen(stripped), m->flags, m->ovl_id);
             } else {
                 /* Mount on old root (e.g. /proc -> /oldroot/proc, /nix -> /oldroot/nix) */
                 size_t new_gl = por_len + (size_t)m->guest_len;
@@ -1517,11 +1616,12 @@ static long __attribute__((noinline)) handle_pivot_root_syscall(
                 /* Use wbuf1 safely (new_host already copied to g_dmnt.root) */
                 memcpy(g_dmnt_wbuf1, put_old_rel, por_len);
                 memcpy(g_dmnt_wbuf1 + por_len, mg, (size_t)m->guest_len + 1);
-                (void)dmnt_append_locked(mh, (size_t)m->host_len, g_dmnt_wbuf1, new_gl, m->flags);
+                (void)dmnt_append_locked(mh, (size_t)m->host_len, g_dmnt_wbuf1, new_gl, m->flags, m->ovl_id);
             }
         }
     }
 
+    ovl_gc_locked();
     dmnt_seq_end();
     dmnt_dfd_clear_all();
     dmnt_cwd_clear();
@@ -1561,9 +1661,16 @@ static long __attribute__((noinline)) handle_mount_setattr_syscall(
     dmnt_seq_begin();
     if (tvlen == 1 && g_dmnt_wbuf2[0] == '/') {
         g_dmnt.root_flags = (g_dmnt.root_flags & ~clr_bits) | set_bits;
+        if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 && !ovl_has_upper(g_dmnt.root_ovl_id)) {
+            g_dmnt.root_flags |= DMNT_RDONLY;
+        }
         if (recursive) {
             for (int i = 0; i < g_dmnt.count; i++) {
                 g_dmnt.mounts[i].flags = (g_dmnt.mounts[i].flags & ~clr_bits) | set_bits;
+                if ((g_dmnt.mounts[i].flags & DMNT_OVERLAY) && g_dmnt.mounts[i].ovl_id >= 0 &&
+                    !ovl_has_upper(g_dmnt.mounts[i].ovl_id)) {
+                    g_dmnt.mounts[i].flags |= DMNT_RDONLY;
+                }
             }
         }
     } else {
@@ -1578,14 +1685,25 @@ static long __attribute__((noinline)) handle_mount_setattr_syscall(
         int target_idx = (exact_idx >= 0) ? exact_idx : dmnt_find_best_internal(g_dmnt_wbuf2, tvlen);
         if (target_idx >= 0) {
             g_dmnt.mounts[target_idx].flags = (g_dmnt.mounts[target_idx].flags & ~clr_bits) | set_bits;
+            if ((g_dmnt.mounts[target_idx].flags & DMNT_OVERLAY) && g_dmnt.mounts[target_idx].ovl_id >= 0 &&
+                !ovl_has_upper(g_dmnt.mounts[target_idx].ovl_id)) {
+                g_dmnt.mounts[target_idx].flags |= DMNT_RDONLY;
+            }
         } else {
             g_dmnt.root_flags = (g_dmnt.root_flags & ~clr_bits) | set_bits;
+            if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 && !ovl_has_upper(g_dmnt.root_ovl_id)) {
+                g_dmnt.root_flags |= DMNT_RDONLY;
+            }
         }
         if (recursive) {
             for (int i = 0; i < g_dmnt.count; i++) {
                 if ((size_t)g_dmnt.mounts[i].guest_len > tvlen &&
                     path_prefix_match(g_dmnt.arena + g_dmnt.mounts[i].guest_off, g_dmnt_wbuf2, tvlen)) {
                     g_dmnt.mounts[i].flags = (g_dmnt.mounts[i].flags & ~clr_bits) | set_bits;
+                    if ((g_dmnt.mounts[i].flags & DMNT_OVERLAY) && g_dmnt.mounts[i].ovl_id >= 0 &&
+                        !ovl_has_upper(g_dmnt.mounts[i].ovl_id)) {
+                        g_dmnt.mounts[i].flags |= DMNT_RDONLY;
+                    }
                 }
             }
         }
@@ -1598,6 +1716,7 @@ static long __attribute__((noinline)) handle_mount_setattr_syscall(
 
 static void dmnt_on_clone_child(uint32_t ns_flags) {
     __atomic_store_n(&g_dmnt.lock, 0ULL, __ATOMIC_RELEASE);
+    ovl_on_fork_child();
     if (ns_flags == 0U) return;
     __atomic_fetch_or(&g_vns_mask, ns_flags, __ATOMIC_RELEASE);
     if (ns_flags & (uint32_t)CLONE_NEWUSER) {
@@ -1693,6 +1812,7 @@ static void dmnt_on_exec(void) {
     __atomic_store_n(&g_dmnt.lock, 0ULL, __ATOMIC_RELEASE);
     uint32_t s = __atomic_load_n(&g_dmnt.seq, __ATOMIC_RELAXED);
     if (s & 1U) __atomic_store_n(&g_dmnt.seq, s + 1U, __ATOMIC_RELEASE);
+    ovl_on_exec();
     if (dyn_mnt_active()) {
         dmnt_dfd_clear_all();
     }
@@ -1715,6 +1835,13 @@ static long __attribute__((noinline)) dmnt_handle_chroot(const char *host_p1, co
 
     int bi = dmnt_find_best_internal(vpath_p2, vl);
     uint32_t new_rflags = (bi >= 0) ? g_dmnt.mounts[bi].flags : g_dmnt.root_flags;
+    int16_t new_rovl = -1;
+    if (bi >= 0 && (g_dmnt.mounts[bi].flags & DMNT_OVERLAY) &&
+        g_dmnt.mounts[bi].ovl_id >= 0 && (size_t)g_dmnt.mounts[bi].guest_len == vl) {
+        new_rovl = g_dmnt.mounts[bi].ovl_id;
+    } else {
+        new_rflags &= ~DMNT_OVERLAY;
+    }
 
     g_dmnt.count = 0;
     g_dmnt.max_guest_len = 0;
@@ -1723,6 +1850,7 @@ static long __attribute__((noinline)) dmnt_handle_chroot(const char *host_p1, co
     g_dmnt.root[nl] = '\0';
     g_dmnt.root_len = nl;
     g_dmnt.root_flags = new_rflags & ~DMNT_FILE;
+    g_dmnt.root_ovl_id = new_rovl;
     memcpy(g_rootfs, host_p1, nl);
     g_rootfs[nl] = '\0';
     g_rootfs_len = nl;
@@ -1734,10 +1862,11 @@ static long __attribute__((noinline)) dmnt_handle_chroot(const char *host_p1, co
         const char *mh = g_dmnt_gc_arena + m->host_off;
         if ((size_t)m->guest_len > vl && path_prefix_match(mg, vpath_p2, vl)) {
             const char *stripped = mg + vl;
-            (void)dmnt_append_locked(mh, (size_t)m->host_len, stripped, c_strlen(stripped), m->flags);
+            (void)dmnt_append_locked(mh, (size_t)m->host_len, stripped, c_strlen(stripped), m->flags, m->ovl_id);
         }
     }
 
+    ovl_gc_locked();
     dmnt_seq_end();
     dmnt_dfd_clear_all();
     dmnt_cwd_clear();
@@ -1754,6 +1883,8 @@ static void dmnt_reset_all(void) {
     g_dmnt.arena_used = 0;
     g_dmnt.has_detached_oldroot = 0;
     g_dmnt.root_flags = 0;
+    g_dmnt.root_ovl_id = -1;
+    ovl_gc_locked();
     dmnt_seq_end();
     __atomic_store_n(&g_dyn_mnt_active, 0, __ATOMIC_RELEASE);
     dmnt_dfd_clear_all();

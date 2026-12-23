@@ -128,6 +128,7 @@ static int overlaps_host_protected(uintptr_t lo, uintptr_t hi, int include_argv)
     if (include_argv && ranges_overlap(lo, hi, g_argv_page_lo, g_argv_page_hi)) return 1;
     if (net_tcp_overlaps_range(lo, hi)) return 1;
     if (is_guest_bpf_range(lo, hi)) return 1;
+    if (ovl_is_dir_buf_range(lo, hi)) return 1;
     return 0;
 }
 
@@ -503,6 +504,7 @@ static void install_seccomp_and_sigsys(void) {
 #if JANUX_ENABLE_DYN_MOUNT
         __NR_mount, __NR_umount2, __NR_pivot_root, __NR_unshare,
         __NR_mount_setattr, __NR_capset, __NR_sethostname,
+        __NR_getdents64,
         __NR_dup, __NR_dup3,
 #ifdef __NR_dup2
         __NR_dup2,

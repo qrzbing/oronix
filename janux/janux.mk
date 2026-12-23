@@ -29,6 +29,7 @@ JANUX_SRCS := \
 	$(JANUX_DIR)/src/jx_net_tcp.c \
 	$(JANUX_DIR)/src/jx_procfs.c \
 	$(JANUX_DIR)/src/jx_mount.c \
+	$(JANUX_DIR)/src/jx_overlay.c \
 	$(JANUX_DIR)/src/jx_netlink.c \
 	$(JANUX_DIR)/src/jx_cred.c \
 	$(JANUX_DIR)/src/jx_sysv.c \

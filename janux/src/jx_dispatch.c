@@ -220,6 +220,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         if (ret == 0) {
             scratch_reset_all();
             robust_list_reset();
+            ovl_on_fork_child();
         }
         break;
 #endif
@@ -272,11 +273,17 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         break;
     case __NR_dup:
         ret = sc1(__NR_dup, a1);
-        if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) dmnt_dfd_dup((int)a1, (int)ret);
+        if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) {
+            dmnt_dfd_dup((int)a1, (int)ret);
+            ovl_dir_dup((int)a1, (int)ret);
+        }
         break;
     case __NR_dup3:
         ret = sc3(__NR_dup3, a1, a2, a3);
-        if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) dmnt_dfd_dup((int)a1, (int)ret);
+        if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) {
+            dmnt_dfd_dup((int)a1, (int)ret);
+            ovl_dir_dup((int)a1, (int)ret);
+        }
         break;
     case __NR_sigaltstack:
         ret = handle_sigaltstack_syscall(a1, a2, uc);
@@ -438,6 +445,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         if (ret == 0) {
             scratch_reset_all();
             robust_list_reset();
+            ovl_on_fork_child();
         }
         break;
 #endif
@@ -453,7 +461,10 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             ret = fl < 0 ? fl : a2;
         } else {
             ret = sc3(__NR_dup3, a1, a2, 0);
-            if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) dmnt_dfd_dup((int)a1, (int)ret);
+            if (ret >= 0 && __builtin_expect(dyn_mnt_active(), 0)) {
+                dmnt_dfd_dup((int)a1, (int)ret);
+                ovl_dir_dup((int)a1, (int)ret);
+            }
         }
         break;
 #endif
@@ -578,9 +589,10 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         uint32_t cur_tid = (uint32_t)sc0(__NR_gettid);
         if (cur_pid == (uint32_t)(owner >> 32) && cur_tid != (uint32_t)owner) {
             uint64_t self_id = ((uint64_t)cur_pid << 32) | cur_tid;
-            /* Let a sibling finish its brief IPC, mount, netlink vack, or net_tcp lock before exiting */
+            /* Let a sibling finish its brief IPC, mount, overlay, netlink vack, or net_tcp lock before exiting */
             if (sysv_holds_lock(self_id) || dmnt_holds_lock(self_id) ||
-                nl_vack_holds_lock(self_id) || net_tcp_holds_lock(self_id)) return;
+                ovl_holds_lock(self_id) || nl_vack_holds_lock(self_id) ||
+                net_tcp_holds_lock(self_id)) return;
             sc1(__NR_exit, 0);
         }
     }

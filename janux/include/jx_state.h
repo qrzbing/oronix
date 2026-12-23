@@ -152,11 +152,16 @@ static int g_vinput_enabled;
 #endif
 #if JANUX_ENABLE_DYN_MOUNT
 static int g_dyn_mnt_active;
+static int g_dmnt_ovl_active;
 static inline int dyn_mnt_active(void) {
     return __atomic_load_n(&g_dyn_mnt_active, __ATOMIC_ACQUIRE);
 }
+static inline int dyn_mnt_has_overlay(void) {
+    return __atomic_load_n(&g_dmnt_ovl_active, __ATOMIC_ACQUIRE);
+}
 #else
 static inline int dyn_mnt_active(void) { return 0; }
+static inline int dyn_mnt_has_overlay(void) { return 0; }
 #endif
 
 #endif /* JANUX_STATE_H */

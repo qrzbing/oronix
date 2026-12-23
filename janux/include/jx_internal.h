@@ -16,6 +16,19 @@ static int dmnt_is_ro(const char *vpath, size_t vlen);
 static int dmnt_check_path_ro(const char *host, const char *vpath, size_t vlen, int check_create);
 static int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_out, size_t vpath_sz);
 static int dmnt_cwd_lookup(const char *host_actual, char *vpath_out, size_t vpath_sz);
+
+static int ovl_resolve_path(int16_t ovl_id, uint32_t ovl_gen, const char *rel, size_t rel_len,
+                            char *out, size_t out_sz);
+static int ovl_has_upper(int16_t ovl_id);
+static uint32_t ovl_slot_gen(int16_t ovl_id);
+static void ovl_gc_locked(void);
+static int ovl_strip_prefix_match(int16_t ovl_id, const char *host, size_t *hlen_out);
+static void ovl_on_exec(void);
+static void ovl_on_fork_child(void);
+static long handle_mount_overlay(const char *target, unsigned long mflags,
+                                 const char *data, struct scratch_slot *sc);
+static int ovl_holds_lock(uint64_t self_id);
+static int ovl_is_dir_buf_range(uintptr_t lo, uintptr_t hi);
 #else
 static inline int dmnt_has_child(const char *vpath, size_t vlen, int include_self) {
     (void)vpath; (void)vlen; (void)include_self; return 0;
@@ -39,6 +52,9 @@ static inline int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_o
 static inline int dmnt_cwd_lookup(const char *host_actual, char *vpath_out, size_t vpath_sz) {
     (void)host_actual; (void)vpath_out; (void)vpath_sz; return 0;
 }
+static inline int ovl_holds_lock(uint64_t self_id) { (void)self_id; return 0; }
+static inline int ovl_is_dir_buf_range(uintptr_t lo, uintptr_t hi) { (void)lo; (void)hi; return 0; }
+static inline void ovl_on_fork_child(void) {}
 #endif
 
 void c_main(unsigned long *init_sp);

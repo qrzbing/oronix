@@ -83,15 +83,15 @@ static long __attribute__((noinline)) handle_readlinkat(int dirfd, const char *p
     }
 
     long r = sc4(__NR_readlinkat, AT_FDCWD, (long)host, (long)buf, (long)bufsiz);
-    if (r > 0 && c_strncmp(vpath, "/proc/", 6) == 0) {
+    if (r > 0 && (c_strncmp(vpath, "/proc/", 6) == 0 || c_strncmp(host, "/proc/", 6) == 0)) {
+        int pfd = -1;
+        int is_pfd = __builtin_expect(dyn_mnt_active(), 0) &&
+                     (dmnt_parse_proc_self_fd(vpath, &pfd) || dmnt_parse_proc_self_fd(host, &pfd));
         /* Reuse host/vpath scratch buffers to stay well inside Go's 32 KiB gsignal stack */
         size_t n = (size_t)r < PATH_MAX_LEN - 1 ? (size_t)r : PATH_MAX_LEN - 1;
         memcpy(host, buf, n);
         host[n] = '\0';
-        int pfd = -1;
-        if (__builtin_expect(dyn_mnt_active(), 0) &&
-            dmnt_parse_proc_self_fd(vpath, &pfd) &&
-            dmnt_dfd_lookup(pfd, host, vpath, PATH_MAX_LEN)) {
+        if (is_pfd && dmnt_dfd_lookup(pfd, host, vpath, PATH_MAX_LEN)) {
             size_t sl = c_strlen(vpath);
             size_t copy = sl < bufsiz ? sl : bufsiz;
             memcpy(buf, vpath, copy);
@@ -190,6 +190,7 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
                                                           char *p1, char *p2, struct scratch_slot *sc) {
     long ret = 0;
     int dyn_on = dyn_mnt_active();
+    int ovl_on = dyn_mnt_has_overlay();
     int vuser_on = dyn_mnt_in_vuserns();
     if (__builtin_expect(dirfd >= 0 && (dyn_on || vuser_on), 0)) {
         if (dmnt_try_open_proc_dirfd(dirfd, path, flags, mode, p1, p2, &ret)) return ret;
@@ -197,9 +198,11 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
 
     int excl_creat = (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
     int follow = !(flags & O_NOFOLLOW) && !excl_creat;
+    int want_write = !(flags & O_PATH) &&
+                     (((flags & O_ACCMODE) != O_RDONLY) || ((flags & (O_CREAT | O_TRUNC)) != 0));
     int need_vp = vinput_is_enabled() || dyn_on || vuser_on;
 
-    if (follow && !(flags & O_PATH)) {
+    if (follow && !(flags & O_PATH) && !__builtin_expect(ovl_on && want_write, 0)) {
         int op_dfd = AT_FDCWD;
         const char *op_path = NULL;
         int fast = try_fast_prepare_leaf_op(path, p1, sc, &op_dfd, &op_path);
@@ -239,6 +242,7 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
                 dir_cache_commit_pending(sc, ret);
                 if (ret >= 0) {
                     if (__builtin_expect(dyn_on, 0)) dmnt_record_open_fd((int)ret, p1, p2);
+                    if (__builtin_expect(ovl_on, 0)) ovl_on_open_fd((int)ret, p2);
                     if (flags & O_CREAT) nix_cache_invalidate_path(p1);
                     return ret;
                 }
@@ -263,6 +267,10 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
             long ro = dmnt_check_open_ro(p1, p2, flags, 0);
             if (ro < 0) return ro;
         }
+        if (__builtin_expect(ovl_on && want_write, 0)) {
+            long ov = ovl_prepare_open(p2, flags, p1, PATH_MAX_LEN);
+            if (ov < 0) return ov;
+        }
     }
     if (vinput_is_enabled() && !(flags & (O_PATH | O_DIRECTORY)) && vinput_try_open(p1, p2, flags, &ret)) {
         return ret;
@@ -270,6 +278,7 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
     ret = host_open_with_proc_fallback(p1, flags, mode);
     if (ret >= 0) {
         if (__builtin_expect(dyn_on, 0)) dmnt_record_open_fd((int)ret, p1, p2);
+        if (__builtin_expect(ovl_on, 0) && !(flags & O_PATH)) ovl_on_open_fd((int)ret, p2);
         if (flags & O_CREAT) nix_cache_invalidate_path(p1);
     }
     return ret;
@@ -635,6 +644,70 @@ static long __attribute__((noinline)) handle_ioctl_syscall(long fd, long req, lo
     return ret;
 }
 
+#if JANUX_ENABLE_DYN_MOUNT
+static long __attribute__((noinline)) handle_ovl_link_syscall(
+    int olddfd, const char *oldpath, int newdfd, const char *newpath,
+    long flags, char *p1, char *p2, struct scratch_slot *sc) {
+    int sidx = ovl_scratch_acquire();
+    if (sidx < 0) return -ENOMEM;
+    struct scratch_slot *os = &g_scratch_pool[sidx];
+    int follow = (flags & AT_SYMLINK_FOLLOW) != 0;
+    int r1 = resolve_guest_path_slot(olddfd, oldpath, follow ? RP_FOLLOW : 0,
+                                     p1, PATH_MAX_LEN, os->p1, PATH_MAX_LEN, sc);
+    int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(newdfd, newpath, RP_CHECK_RO_CREATE,
+                                                   p2, PATH_MAX_LEN, os->p2, PATH_MAX_LEN, sc);
+    if (r2 < 0) { scratch_release(sidx); return r2; }
+
+    long ov = 0;
+    if (sc) {
+        memcpy(sc->vpath, os->p1, c_strlen(os->p1) + 1);
+        memcpy(sc->rem, os->p2, c_strlen(os->p2) + 1);
+        scratch_release(sidx);
+        ov = ovl_prepare_link(sc->vpath, sc->rem, p1, PATH_MAX_LEN, p2, PATH_MAX_LEN);
+    } else {
+        ov = ovl_prepare_link(os->p1, os->p2, p1, PATH_MAX_LEN, p2, PATH_MAX_LEN);
+        scratch_release(sidx);
+    }
+    if (ov < 0) return ov;
+    dir_cache_bump_epoch();
+    long ret = host_linkat_or_copy(p1, p2, flags);
+    if (ret == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p2); }
+    return ret;
+}
+
+static long __attribute__((noinline)) handle_ovl_rename_syscall(
+    int olddfd, const char *oldpath, int newdfd, const char *newpath,
+    unsigned long flags, char *p1, char *p2, struct scratch_slot *sc) {
+    int sidx = ovl_scratch_acquire();
+    if (sidx < 0) return -ENOMEM;
+    struct scratch_slot *os = &g_scratch_pool[sidx];
+    int r1 = resolve_guest_path_slot(olddfd, oldpath, RP_CHECK_RO,
+                                     p1, PATH_MAX_LEN, os->p1, PATH_MAX_LEN, sc);
+    int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(newdfd, newpath, RP_CHECK_RO,
+                                                   p2, PATH_MAX_LEN, os->p2, PATH_MAX_LEN, sc);
+    if (r2 < 0) { scratch_release(sidx); return r2; }
+
+    long ov = 1;
+    if (sc) {
+        memcpy(sc->vpath, os->p1, c_strlen(os->p1) + 1);
+        memcpy(sc->rem, os->p2, c_strlen(os->p2) + 1);
+        scratch_release(sidx);
+        ov = ovl_handle_rename(sc->vpath, sc->rem, flags);
+    } else {
+        ov = ovl_handle_rename(os->p1, os->p2, flags);
+        scratch_release(sidx);
+    }
+    if (ov != 1) {
+        if (ov == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p1); nix_cache_invalidate_path(p2); }
+        return ov;
+    }
+    dir_cache_bump_epoch();
+    long ret = sc5(__NR_renameat2, AT_FDCWD, (long)p1, AT_FDCWD, (long)p2, (long)flags);
+    if (ret == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p1); nix_cache_invalidate_path(p2); }
+    return ret;
+}
+#endif
+
 static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a4, long a5, long a6,
                                       char *p1, char *p2, struct scratch_slot *sc,
                                       int *slot_idx, long *ret_out) {
@@ -648,22 +721,22 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         break;
 #endif
 #ifdef __NR_creat
-    case __NR_creat: {
-        int dyn_on = dyn_mnt_active();
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_CHECK_RO,
-                                         p1, PATH_MAX_LEN,
-                                         dyn_on ? p2 : NULL, dyn_on ? PATH_MAX_LEN : 0, sc);
-        ret = rc < 0 ? rc : sc4(__NR_openat, AT_FDCWD, (long)p1, O_CREAT | O_WRONLY | O_TRUNC, a2);
-        if (ret >= 0) {
-            if (__builtin_expect(dyn_on, 0)) dmnt_dfd_set((int)ret, p1, p2);
-            nix_cache_invalidate_path(p1);
-        }
+    case __NR_creat:
+        ret = handle_open_syscall(AT_FDCWD, (const char *)a1, O_CREAT | O_WRONLY | O_TRUNC, a2, p1, p2, sc);
         break;
-    }
 #endif
     case __NR_openat:
         ret = handle_open_syscall((int)a1, (const char *)a2, a3, a4, p1, p2, sc);
         break;
+#if JANUX_ENABLE_DYN_MOUNT
+    case __NR_getdents64:
+        if (!__builtin_expect(dyn_mnt_has_overlay(), 0)) {
+            ret = sc3(__NR_getdents64, a1, a2, a3);
+        } else {
+            ret = ovl_handle_getdents64((int)a1, (void *)a2, (size_t)a3);
+        }
+        break;
+#endif
 
     /* --- Stat / Access (always forward via modern *at syscalls allowed by Android Zygote seccomp) --- */
 #ifdef __NR_stat
@@ -717,9 +790,14 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         break;
 #ifdef __NR_symlink
     case __NR_symlink: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN,
+                                         ovl_on ? p1 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) &&
+                   (ret = ovl_handle_create_node(p1, 1, (const char *)a1, 0, 0)) != 1) {
+            if (ret == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p2); }
         } else {
             dir_cache_bump_epoch();
             ret = sc3(__NR_symlinkat, a1, AT_FDCWD, (long)p2);
@@ -729,9 +807,14 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #endif
     case __NR_symlinkat: {
-        int rc = resolve_guest_path_slot((int)a2, (const char *)a3, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot((int)a2, (const char *)a3, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN,
+                                         ovl_on ? p1 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) &&
+                   (ret = ovl_handle_create_node(p1, 1, (const char *)a1, 0, 0)) != 1) {
+            if (ret == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p2); }
         } else {
             dir_cache_bump_epoch();
             ret = sc3(__NR_symlinkat, a1, AT_FDCWD, (long)p2);
@@ -741,6 +824,12 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #ifdef __NR_link
     case __NR_link: {
+#if JANUX_ENABLE_DYN_MOUNT
+        if (__builtin_expect(dyn_mnt_has_overlay(), 0)) {
+            ret = handle_ovl_link_syscall(AT_FDCWD, (const char *)a1, AT_FDCWD, (const char *)a2, 0, p1, p2, sc);
+            break;
+        }
+#endif
         int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
         int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
@@ -754,6 +843,12 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #endif
     case __NR_linkat: {
+#if JANUX_ENABLE_DYN_MOUNT
+        if (__builtin_expect(dyn_mnt_has_overlay(), 0)) {
+            ret = handle_ovl_link_syscall((int)a1, (const char *)a2, (int)a3, (const char *)a4, a5, p1, p2, sc);
+            break;
+        }
+#endif
         int follow = (a5 & AT_SYMLINK_FOLLOW) != 0;
         int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, follow ? RP_FOLLOW : 0, p1, PATH_MAX_LEN, NULL, 0, sc);
         int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
@@ -768,6 +863,12 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #ifdef __NR_rename
     case __NR_rename: {
+#if JANUX_ENABLE_DYN_MOUNT
+        if (__builtin_expect(dyn_mnt_has_overlay(), 0)) {
+            ret = handle_ovl_rename_syscall(AT_FDCWD, (const char *)a1, AT_FDCWD, (const char *)a2, 0, p1, p2, sc);
+            break;
+        }
+#endif
         int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
@@ -784,6 +885,13 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     case __NR_renameat:
 #endif
     case __NR_renameat2: {
+#if JANUX_ENABLE_DYN_MOUNT
+        if (__builtin_expect(dyn_mnt_has_overlay(), 0)) {
+            ret = handle_ovl_rename_syscall((int)a1, (const char *)a2, (int)a3, (const char *)a4,
+                                            nr == __NR_renameat2 ? (unsigned long)a5 : 0UL, p1, p2, sc);
+            break;
+        }
+#endif
         int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
         int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
@@ -798,16 +906,32 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #ifdef __NR_unlink
     case __NR_unlink: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
-        ret = rc < 0 ? rc : sc3(__NR_unlinkat, AT_FDCWD, (long)p1, 0);
-        if (ret == 0) nix_cache_invalidate_path(p1);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN,
+                                         ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc < 0) {
+            ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) && (ret = ovl_handle_unlink(p2, 0)) != 1) {
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        } else {
+            ret = sc3(__NR_unlinkat, AT_FDCWD, (long)p1, 0);
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        }
         break;
     }
 #endif
     case __NR_unlinkat: {
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN,
+                                         ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) &&
+                   (ret = ovl_handle_unlink(p2, (a3 & AT_REMOVEDIR) != 0)) != 1) {
+            if (ret == 0) {
+                if (a3 & AT_REMOVEDIR) dir_cache_bump_epoch();
+                nix_cache_invalidate_path(p1);
+            }
         } else {
             if (a3 & AT_REMOVEDIR) dir_cache_bump_epoch();
             ret = sc3(__NR_unlinkat, AT_FDCWD, (long)p1, a3);
@@ -820,9 +944,13 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #ifdef __NR_rmdir
     case __NR_rmdir: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN,
+                                         ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) && (ret = ovl_handle_unlink(p2, 1)) != 1) {
+            if (ret == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p1); }
         } else {
             dir_cache_bump_epoch();
             ret = sc3(__NR_unlinkat, AT_FDCWD, (long)p1, AT_REMOVEDIR);
@@ -833,37 +961,72 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #endif
 #ifdef __NR_mkdir
     case __NR_mkdir: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN, NULL, 0, sc);
-        ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a2);
-        if (ret == 0) nix_cache_invalidate_path(p1);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN,
+                                         ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc < 0) {
+            ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) && (ret = ovl_handle_mkdir(p2, a2)) != 1) {
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        } else {
+            ret = sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a2);
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        }
         break;
     }
 #endif
     case __NR_mkdirat: {
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN, NULL, 0, sc);
-        ret = rc < 0 ? rc : sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a3);
-        if (ret == 0) nix_cache_invalidate_path(p1);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN,
+                                         ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc < 0) {
+            ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) && (ret = ovl_handle_mkdir(p2, a3)) != 1) {
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        } else {
+            ret = sc3(__NR_mkdirat, AT_FDCWD, (long)p1, a3);
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        }
         break;
     }
 #ifdef __NR_mknod
     case __NR_mknod: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN, NULL, 0, sc);
-        ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a2, a3);
-        if (ret == 0) nix_cache_invalidate_path(p1);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN,
+                                         ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc < 0) {
+            ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) && (ret = ovl_handle_create_node(p2, 0, NULL, a2, a3)) != 1) {
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        } else {
+            ret = sc4(__NR_mknodat, AT_FDCWD, (long)p1, a2, a3);
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        }
         break;
     }
 #endif
     case __NR_mknodat: {
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN, NULL, 0, sc);
-        ret = rc < 0 ? rc : sc4(__NR_mknodat, AT_FDCWD, (long)p1, a3, a4);
-        if (ret == 0) nix_cache_invalidate_path(p1);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO_CREATE, p1, PATH_MAX_LEN,
+                                         ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc < 0) {
+            ret = rc;
+        } else if (__builtin_expect(ovl_on, 0) && (ret = ovl_handle_create_node(p2, 0, NULL, a3, a4)) != 1) {
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        } else {
+            ret = sc4(__NR_mknodat, AT_FDCWD, (long)p1, a3, a4);
+            if (ret == 0) nix_cache_invalidate_path(p1);
+        }
         break;
     }
 
     /* --- Metadata / Cwd / Statfs / Xattr / Inotify --- */
 #ifdef __NR_chmod
     case __NR_chmod: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_EXIST | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a2);
         if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
         if (ret == 0) nix_cache_invalidate_path(p1);
@@ -871,7 +1034,10 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
 #endif
     case __NR_fchmodat: {
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_FOLLOW | RP_EXIST | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_FOLLOW | RP_EXIST | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
         ret = rc < 0 ? rc : sc3(__NR_fchmodat, AT_FDCWD, (long)p1, a3);
         if (ret == -EACCES && g_fake_root && c_strncmp(p1, "/dev/pts/", 9) == 0) ret = 0;
         if (ret == 0) nix_cache_invalidate_path(p1);
@@ -880,9 +1046,11 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #if defined(__NR_chown) || defined(__NR_lchown)
     case __NR_chown:
     case __NR_lchown: {
+        int ovl_on = dyn_mnt_has_overlay();
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1,
                                          (nr == __NR_chown ? RP_FOLLOW : 0) | RP_CHECK_RO,
-                                         p1, PATH_MAX_LEN, NULL, 0, sc);
+                                         p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
         if (rc < 0) ret = rc;
         else if (g_fake_root) {
             /* Use AT_SYMLINK_NOFOLLOW for lchown so dangling symlinks during pacman extract succeed */
@@ -900,10 +1068,12 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         if ((a5 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
             ret = g_fake_root ? 0 : sc5(__NR_fchownat, a1, a2, a3, a4, a5);
         } else {
+            int ovl_on = dyn_mnt_has_overlay();
             int follow = !(a5 & AT_SYMLINK_NOFOLLOW);
             int rc = resolve_guest_path_slot((int)a1, (const char *)a2,
                                              (follow ? RP_FOLLOW : 0) | RP_CHECK_RO,
-                                             p1, PATH_MAX_LEN, NULL, 0, sc);
+                                             p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+            if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
             if (rc < 0) ret = rc;
             else if (g_fake_root) ret = 0;
             else ret = sc5(__NR_fchownat, AT_FDCWD, (long)p1, a3, a4, a5);
@@ -914,13 +1084,21 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         ret = g_fake_root ? 0 : sc3(__NR_fchown, a1, a2, a3);
         break;
     case __NR_truncate: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc >= 0 && __builtin_expect(ovl_on, 0)) {
+            rc = (int)ovl_prepare_mutate_existing(p2, a2 == 0, p1, PATH_MAX_LEN);
+        }
         ret = rc < 0 ? rc : sc2(__NR_truncate, (long)p1, a2);
         break;
     }
 #ifdef __NR_utime
     case __NR_utime: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int ovl_on = dyn_mnt_has_overlay();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
         if (rc < 0) { ret = rc; break; }
         struct k_timespec ts[2];
         if (a2) {
@@ -935,10 +1113,13 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #if defined(__NR_utimes) || defined(__NR_futimesat)
     case __NR_utimes:
     case __NR_futimesat: {
+        int ovl_on = dyn_mnt_has_overlay();
         int dfd = (nr == __NR_utimes) ? AT_FDCWD : (int)a1;
         const char *upath = (nr == __NR_utimes) ? (const char *)a1 : (const char *)a2;
         const struct k_timeval *tv = (const struct k_timeval *)((nr == __NR_utimes) ? a2 : a3);
-        int rc = resolve_guest_path_slot(dfd, upath, RP_FOLLOW | RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int rc = resolve_guest_path_slot(dfd, upath, RP_FOLLOW | RP_CHECK_RO,
+                                         p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
         if (rc < 0) { ret = rc; break; }
         struct k_timespec ts[2];
         if (tv) {
@@ -953,10 +1134,12 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         if (!a2) {
             ret = sc4(__NR_utimensat, a1, 0, a3, a4);
         } else {
+            int ovl_on = dyn_mnt_has_overlay();
             int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
             int rc = resolve_guest_path_slot((int)a1, (const char *)a2,
                                              (follow ? RP_FOLLOW : 0) | RP_CHECK_RO,
-                                             p1, PATH_MAX_LEN, NULL, 0, sc);
+                                             p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+            if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
             ret = rc < 0 ? rc : sc4(__NR_utimensat, AT_FDCWD, (long)p1, a3, a4);
         }
         break;
@@ -1010,17 +1193,21 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
     }
     case __NR_setxattr:
     case __NR_lsetxattr: {
+        int ovl_on = dyn_mnt_has_overlay();
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1,
                                          (nr == __NR_setxattr ? RP_FOLLOW : 0) | RP_CHECK_RO,
-                                         p1, PATH_MAX_LEN, NULL, 0, sc);
+                                         p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
         ret = rc < 0 ? rc : sc5(nr, (long)p1, a2, a3, a4, a5);
         break;
     }
     case __NR_removexattr:
     case __NR_lremovexattr: {
+        int ovl_on = dyn_mnt_has_overlay();
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1,
                                          (nr == __NR_removexattr ? RP_FOLLOW : 0) | RP_CHECK_RO,
-                                         p1, PATH_MAX_LEN, NULL, 0, sc);
+                                         p1, PATH_MAX_LEN, ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
+        if (rc >= 0 && __builtin_expect(ovl_on, 0)) rc = (int)ovl_prepare_mutate_existing(p2, 0, p1, PATH_MAX_LEN);
         ret = rc < 0 ? rc : sc2(nr, (long)p1, a2);
         break;
     }

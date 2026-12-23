@@ -52,6 +52,15 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #ifndef SEEK_SET
 #define SEEK_SET 0
 #endif
+#ifndef SEEK_CUR
+#define SEEK_CUR 1
+#endif
+#ifndef DT_UNKNOWN
+#define DT_UNKNOWN 0
+#endif
+#ifndef DT_DIR
+#define DT_DIR 4
+#endif
 #ifndef SA_RESTORER
 #define SA_RESTORER 0x04000000
 #endif
@@ -352,6 +361,10 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define K_MOUNT_ATTR_NODEV       0x00000004ULL
 #define K_MOUNT_ATTR_NOEXEC      0x00000008ULL
 #define K_MOUNT_ATTR_IDMAP       0x00100000ULL
+
+#define K_RENAME_NOREPLACE       (1U << 0)
+#define K_RENAME_EXCHANGE        (1U << 1)
+#define K_RENAME_WHITEOUT        (1U << 2)
 
 #define K_LINUX_CAPABILITY_VERSION_1 0x19980330U
 #define K_LINUX_CAPABILITY_VERSION_2 0x20071026U
