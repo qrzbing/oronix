@@ -254,6 +254,8 @@ Java_today_honkai_oronix_WaylandServer_nativePointer(JNIEnv *env, jclass cls, ji
                                                      jint kind, jint timeMs, jfloat x, jfloat y, jint arg) {
     (void)cls;
     /* kind: 0=motion, 1=down(arg=btn), 2=up(arg=btn), 3=axis(x=v,y=h), 4=leave, 5=rel_down, 6=rel_up */
+    struct cursor_fast_move_snap fast_move;
+    int do_fast_move = 0;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use) {
@@ -261,14 +263,13 @@ Java_today_honkai_oronix_WaylandServer_nativePointer(JNIEnv *env, jclass cls, ji
         if (c->in_use && !c->dead) {
             dispatch_pointer_locked(win, popupId, kind, (uint32_t)timeMs, x, y, arg);
             if ((kind == 0 || kind == 1 || kind == 2) &&
-                g_cursor.enabled && g_cursor.win_id == win->win_id && g_cursor.needs_move &&
-                cursor_fast_move_unlock_if_ready(win)) {
-                drain_cbs(env);
-                return;
+                g_cursor.enabled && g_cursor.win_id == win->win_id && g_cursor.needs_move) {
+                do_fast_move = cursor_prepare_fast_move_locked(win, &fast_move);
             }
         }
     }
     pthread_mutex_unlock(&g_lock);
+    if (do_fast_move) cursor_exec_fast_move_unlocked(&fast_move);
     drain_cbs(env);
 }
 
@@ -676,6 +677,8 @@ Java_today_honkai_oronix_WaylandServer_nativeTablet(JNIEnv *env, jclass cls, jin
                                                     jfloat tiltXDeg, jfloat tiltYDeg, jint buttons) {
     (void)cls;
     /* kind: 0=hover, 1=down, 2=move, 3=up, 4=proximity_out, 5=cancel */
+    struct cursor_fast_move_snap fast_move;
+    int do_fast_move = 0;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use) {
@@ -684,14 +687,13 @@ Java_today_honkai_oronix_WaylandServer_nativeTablet(JNIEnv *env, jclass cls, jin
             dispatch_tablet_locked(win, popupId, kind, toolKind, (uint32_t)timeMs,
                                    x, y, pressure, distance, tiltXDeg, tiltYDeg, (uint32_t)buttons);
             if ((kind == 0 || kind == 1 || kind == 2 || kind == 3) &&
-                g_cursor.enabled && g_cursor.win_id == win->win_id && g_cursor.needs_move &&
-                cursor_fast_move_unlock_if_ready(win)) {
-                drain_cbs(env);
-                return;
+                g_cursor.enabled && g_cursor.win_id == win->win_id && g_cursor.needs_move) {
+                do_fast_move = cursor_prepare_fast_move_locked(win, &fast_move);
             }
         }
     }
     pthread_mutex_unlock(&g_lock);
+    if (do_fast_move) cursor_exec_fast_move_unlocked(&fast_move);
     drain_cbs(env);
 }
 

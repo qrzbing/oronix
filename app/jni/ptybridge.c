@@ -10,9 +10,23 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <android/api-level.h>
+#endif
+
+#ifndef SYS_close_range
+#ifdef __NR_close_range
+#define SYS_close_range __NR_close_range
+#else
+#define SYS_close_range 436
+#endif
+#endif
+
+extern char **environ;
 
 #define MAX_BINDS 128
 
@@ -26,7 +40,10 @@ static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[MAX_BINDS]) 
         if (!jb) continue;
         const char *s = (*env)->GetStringUTFChars(env, jb, NULL);
         if (s) {
-            if (s[0] != '\0') binds[nbinds++] = strdup(s);
+            if (s[0] != '\0') {
+                char *dup = strdup(s);
+                if (dup) binds[nbinds++] = dup;
+            }
             (*env)->ReleaseStringUTFChars(env, jb, s);
         }
         (*env)->DeleteLocalRef(env, jb);
@@ -128,51 +145,183 @@ static void read_vk_icd(char out[1024], const char *rootfs) {
     out[n] = '\0';
 }
 
-static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
-                       const char *cmd, char *binds[MAX_BINDS], int nbinds, int fake_root,
-                       const char *user, const char *pulse_server, int has_bus, const char *xdisplay,
-                       const char *vk_icd) {
+struct child_env {
+    char **items;
+    size_t len;
+    size_t cap;
+};
+
+static void child_env_free(struct child_env *e) {
+    if (!e || !e->items) return;
+    for (size_t i = 0; i < e->len; i++) free(e->items[i]);
+    free(e->items);
+    e->items = NULL;
+    e->len = 0;
+    e->cap = 0;
+}
+
+static void free_child_envp(char **envp) {
+    if (!envp) return;
+    for (size_t i = 0; envp[i]; i++) free(envp[i]);
+    free(envp);
+}
+
+static int child_env_ensure(struct child_env *e, size_t need) {
+    if (need <= e->cap) return 0;
+    size_t nc = e->cap ? e->cap : 32;
+    while (nc < need) {
+        if (nc > SIZE_MAX / 2 / sizeof(char *)) return -1;
+        nc *= 2;
+    }
+    char **ni = realloc(e->items, nc * sizeof(char *));
+    if (!ni) return -1;
+    e->items = ni;
+    e->cap = nc;
+    return 0;
+}
+
+static int env_entry_matches(const char *entry, const char *key, size_t klen) {
+    return entry && strncmp(entry, key, klen) == 0 && entry[klen] == '=';
+}
+
+static void child_env_unset(struct child_env *e, const char *key) {
+    size_t klen = strlen(key);
+    size_t dst = 0;
+    for (size_t src = 0; src < e->len; src++) {
+        if (env_entry_matches(e->items[src], key, klen)) {
+            free(e->items[src]);
+        } else {
+            e->items[dst++] = e->items[src];
+        }
+    }
+    e->len = dst;
+    if (e->items) e->items[e->len] = NULL;
+}
+
+static int child_env_set(struct child_env *e, const char *key, const char *val, int overwrite) {
+    if (!key || !val || key[0] == '\0') return -1;
+    size_t klen = strlen(key);
+    size_t vlen = strlen(val);
+    size_t first = (size_t)-1;
+    for (size_t i = 0; i < e->len; i++) {
+        if (env_entry_matches(e->items[i], key, klen)) {
+            if (!overwrite) return 0;
+            if (first == (size_t)-1) first = i;
+        }
+    }
+    char *kv = malloc(klen + 1 + vlen + 1);
+    if (!kv) return -1;
+    memcpy(kv, key, klen);
+    kv[klen] = '=';
+    memcpy(kv + klen + 1, val, vlen + 1);
+    if (first != (size_t)-1) {
+        free(e->items[first]);
+        e->items[first] = kv;
+        size_t dst = first + 1;
+        for (size_t src = first + 1; src < e->len; src++) {
+            if (env_entry_matches(e->items[src], key, klen)) {
+                free(e->items[src]);
+            } else {
+                e->items[dst++] = e->items[src];
+            }
+        }
+        e->len = dst;
+        e->items[e->len] = NULL;
+        return 0;
+    }
+    if (child_env_ensure(e, e->len + 2) != 0) {
+        free(kv);
+        return -1;
+    }
+    e->items[e->len++] = kv;
+    e->items[e->len] = NULL;
+    return 0;
+}
+
+/* Build child envp in parent BEFORE fork() so post-fork child never touches heap locks (setenv/malloc UB). */
+static char **build_child_envp(const char *pulse_server, int has_bus,
+                               const char *xdisplay, const char *vk_icd) {
+    struct child_env e = { NULL, 0, 0 };
+    if (child_env_ensure(&e, 32) != 0) return NULL;
+    e.items[0] = NULL;
+
+    if (environ) {
+        for (char **ep = environ; *ep; ep++) {
+            if (child_env_ensure(&e, e.len + 2) != 0) goto oom;
+            char *dup = strdup(*ep);
+            if (!dup) goto oom;
+            e.items[e.len++] = dup;
+            e.items[e.len] = NULL;
+        }
+    }
+
+    if (child_env_set(&e, "TERM", "xterm-256color", 1) != 0) goto oom;
+    if (child_env_set(&e, "XDG_RUNTIME_DIR", "/run/user/0", 1) != 0) goto oom;
+    if (child_env_set(&e, "WAYLAND_DISPLAY", "wayland-0", 1) != 0) goto oom;
+    if (child_env_set(&e, "SDL_JOYSTICK_DISABLE_UDEV", "1", 0) != 0) goto oom;
+    if (child_env_set(&e, "SDL_HINT_HIDAPI_LIBUSB", "0", 0) != 0) goto oom;
+    if (pulse_server && pulse_server[0] != '\0') {
+        if (child_env_set(&e, "PULSE_SERVER", pulse_server, 1) != 0) goto oom;
+        if (child_env_set(&e, "PULSE_COOKIE", "/run/user/0/pulse-cookie", 1) != 0) goto oom;
+        /* Oronix only bridges PulseAudio; skip PipeWire probing in OpenAL Soft. */
+        if (child_env_set(&e, "ALSOFT_DRIVERS", "pulse,null", 0) != 0) goto oom;
+    }
+    if (has_bus) {
+        if (child_env_set(&e, "DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1) != 0) goto oom;
+        /* PortalBridge does not run org.a11y.Bus / at-spi-bus-launcher. */
+        if (child_env_set(&e, "NO_AT_BRIDGE", "1", 0) != 0) goto oom;
+    } else {
+        child_env_unset(&e, "DBUS_SESSION_BUS_ADDRESS");
+    }
+    if (xdisplay && xdisplay[0] != '\0') {
+        if (child_env_set(&e, "DISPLAY", xdisplay, 1) != 0) goto oom;
+        /* xwayland-satellite is non-reparenting; without this OpenJDK AWT ignores WM resizes. */
+        if (child_env_set(&e, "_JAVA_AWT_WM_NONREPARENTING", "1", 0) != 0) goto oom;
+    } else {
+        child_env_unset(&e, "DISPLAY");
+    }
+    if (vk_icd && vk_icd[0] != '\0') {
+        if (child_env_set(&e, "VK_DRIVER_FILES", vk_icd, 1) != 0) goto oom;
+        if (child_env_set(&e, "VK_ICD_FILENAMES", vk_icd, 1) != 0) goto oom;
+    } else {
+        child_env_unset(&e, "VK_DRIVER_FILES");
+        child_env_unset(&e, "VK_ICD_FILENAMES");
+    }
+    return e.items;
+
+oom:
+    child_env_free(&e);
+    return NULL;
+}
+
+static int can_use_close_range(void) {
+#ifdef __ANDROID__
+    /* Android Zygote seccomp allowlisted close_range(2) in API 34 (Android 14);
+     * invoking it directly on older Android releases triggers fatal SIGSYS. */
+    return android_get_device_api_level() >= 34;
+#else
+    return 1;
+#endif
+}
+
+static int get_close_maxfd(void) {
     int maxfd = (int)sysconf(_SC_OPEN_MAX);
     if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
-    for (int fd = 3; fd < maxfd; fd++) close(fd);
+    return maxfd;
+}
+
+static void child_exec(const char *lkernel, const char *rootfs, const char *shell,
+                       const char *cmd, char *binds[MAX_BINDS], int nbinds, int fake_root,
+                       const char *user, char *const *envp, int maxfd, int use_close_range) {
+    /* Async-signal-safe operations only: parent is a multithreaded ART process. */
+    if (!use_close_range || syscall(SYS_close_range, 3U, ~0U, 0U) != 0) {
+        for (int fd = 3; fd < maxfd; fd++) close(fd);
+    }
 
     /* Unblock signals so guest does not inherit Zygote/ART blocked masks */
     sigset_t empty;
     sigemptyset(&empty);
     sigprocmask(SIG_SETMASK, &empty, NULL);
-
-    setenv("TERM", "xterm-256color", 1);
-    setenv("XDG_RUNTIME_DIR", "/run/user/0", 1);
-    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
-    setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 0);
-    setenv("SDL_HINT_HIDAPI_LIBUSB", "0", 0);
-    if (pulse_server && pulse_server[0] != '\0') {
-        setenv("PULSE_SERVER", pulse_server, 1);
-        setenv("PULSE_COOKIE", "/run/user/0/pulse-cookie", 1);
-        /* Oronix only bridges PulseAudio; skip PipeWire probing in OpenAL Soft. */
-        setenv("ALSOFT_DRIVERS", "pulse,null", 0);
-    }
-    if (has_bus) {
-        setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1);
-        /* PortalBridge does not run org.a11y.Bus / at-spi-bus-launcher. */
-        setenv("NO_AT_BRIDGE", "1", 0);
-    } else {
-        unsetenv("DBUS_SESSION_BUS_ADDRESS");
-    }
-    if (xdisplay && xdisplay[0] != '\0') {
-        setenv("DISPLAY", xdisplay, 1);
-        /* xwayland-satellite is non-reparenting; without this OpenJDK AWT ignores WM resizes. */
-        setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 0);
-    } else {
-        unsetenv("DISPLAY");
-    }
-    if (vk_icd && vk_icd[0] != '\0') {
-        setenv("VK_DRIVER_FILES", vk_icd, 1);
-        setenv("VK_ICD_FILENAMES", vk_icd, 1);
-    } else {
-        unsetenv("VK_DRIVER_FILES");
-        unsetenv("VK_ICD_FILENAMES");
-    }
 
     char *argv[1 + 1 + 2 + MAX_BINDS * 2 + 5 + 1];
     int ac = 0;
@@ -198,7 +347,7 @@ static void child_exec(const char *lkernel, const char *rootfs, const char *shel
         argv[ac++] = "-l";
     }
     argv[ac] = NULL;
-    execv(lkernel, argv);
+    execve(lkernel, argv, envp);
     _exit(127);
 }
 
@@ -253,6 +402,14 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
     read_xwayland_display(xdisplay, binds, nbinds);
     char vk_icd[1024];
     read_vk_icd(vk_icd, rootfs);
+    char **child_envp = build_child_envp(pulse_srv, has_bus, xdisplay, vk_icd);
+    if (!child_envp) {
+        close(master);
+        free_binds(binds, nbinds);
+        goto fail_str;
+    }
+    int maxfd = get_close_maxfd();
+    int use_close_range = can_use_close_range();
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -265,9 +422,11 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
         dup2(slave, 1);
         dup2(slave, 2);
         if (slave > 2) close(slave);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user, pulse_srv, has_bus, xdisplay, vk_icd);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user,
+                   child_envp, maxfd, use_close_range);
     }
 
+    free_child_envp(child_envp);
     free_binds(binds, nbinds);
     (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
     (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);
@@ -319,6 +478,15 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
     read_xwayland_display(xdisplay, binds, nbinds);
     char vk_icd[1024];
     read_vk_icd(vk_icd, rootfs);
+    char **child_envp = build_child_envp(pulse_srv, has_bus, xdisplay, vk_icd);
+    if (!child_envp) {
+        close(pfd[0]);
+        close(pfd[1]);
+        free_binds(binds, nbinds);
+        goto fail_str;
+    }
+    int maxfd = get_close_maxfd();
+    int use_close_range = can_use_close_range();
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -332,10 +500,12 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
         dup2(pfd[1], 1);
         dup2(pfd[1], 2);
         if (pfd[1] > 2) close(pfd[1]);
-        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user, pulse_srv, has_bus, xdisplay, vk_icd);
+        child_exec(lkernel, rootfs, shell, cmd, binds, nbinds, fakeRoot == JNI_TRUE, user,
+                   child_envp, maxfd, use_close_range);
     }
 
     close(pfd[1]);
+    free_child_envp(child_envp);
     free_binds(binds, nbinds);
     (*env)->ReleaseStringUTFChars(env, jLkernel, lkernel);
     (*env)->ReleaseStringUTFChars(env, jRootfs, rootfs);

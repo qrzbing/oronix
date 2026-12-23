@@ -1,5 +1,8 @@
 CC ?= gcc
-CFLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE
+HOST_ARCH := $(shell uname -m)
+LKERNEL_ARCH_FLAGS := $(if $(filter aarch64 arm64,$(HOST_ARCH)),-mno-outline-atomics -mbranch-protection=none,)
+EXTRA_CFLAGS ?=
+CFLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE $(LKERNEL_ARCH_FLAGS) $(EXTRA_CFLAGS)
 LDFLAGS = -nostdlib -static-pie -Wl,--no-dynamic-linker
 
 ANDROID_SDK_ROOT ?= $(if $(ANDROID_HOME),$(ANDROID_HOME),$(shell ls -d /nix/store/*-androidsdk/libexec/android-sdk 2>/dev/null | head -n 1))
@@ -15,7 +18,7 @@ KEYSTORE_PASS ?=
 KEY_PASS ?=
 export KEYSTORE_PASS KEY_PASS
 
-LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib \
+LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -DLKERNEL_ENABLE_TEST_HOOKS=0 -fvisibility=hidden -ffreestanding -nostdlib \
 	-fno-stack-protector -fno-asynchronous-unwind-tables -fPIE -static-pie \
 	-Wl,--no-dynamic-linker -Wl,-z,max-page-size=16384
 JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
@@ -50,7 +53,7 @@ lkernel: $(LKERNEL_SRCS)
 	@ls -lh $@
 
 test: lkernel
-	./test.sh
+	CC="$(CC)" ./test.sh
 	@mkdir -p build
 	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
 		app/test/wl_pointer_constraints_test.c \
@@ -108,11 +111,24 @@ test: lkernel
 		$(GPBRIDGE_SRCS) \
 		-pthread -o build/gpbridge_test && \
 		./build/gpbridge_test
-	@if [ -x "$(JAVA_HOME)/bin/javac" ]; then \
+	@if [ "$(SKIP_JAVA_TESTS)" = "1" ]; then \
+		echo "Skipping Java tests (SKIP_JAVA_TESTS=1)"; \
+	else \
+		JAVAC_BIN=""; JAVA_BIN=""; \
+		if [ -n "$(JAVA_HOME)" ] && [ -x "$(JAVA_HOME)/bin/javac" ] && [ -x "$(JAVA_HOME)/bin/java" ]; then \
+			JAVAC_BIN="$(JAVA_HOME)/bin/javac"; \
+			JAVA_BIN="$(JAVA_HOME)/bin/java"; \
+		elif command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then \
+			JAVAC_BIN="$$(command -v javac)"; \
+			JAVA_BIN="$$(command -v java)"; \
+		else \
+			echo "ERROR: javac/java not found (set JAVA_HOME, install JDK, or pass SKIP_JAVA_TESTS=1)" >&2; \
+			exit 1; \
+		fi; \
 		mkdir -p build/gen build/i18n-assets && \
-		"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \
+		"$$JAVA_BIN" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets && \
 		rm -rf build/test-classes && mkdir -p build/test-classes && \
-		"$(JAVA_HOME)/bin/javac" --release 11 -Xlint:deprecation -d build/test-classes \
+		"$$JAVAC_BIN" --release 11 -Xlint:deprecation -d build/test-classes \
 			build/gen/today/honkai/oronix/S.java \
 			app/java/today/honkai/oronix/I18n.java \
 			app/java/today/honkai/oronix/DesktopLogic.java app/java/today/honkai/oronix/DbusCodec.java \
@@ -148,26 +164,26 @@ test: lkernel
 			app/test/GraphicsTabletLogicTest.java \
 			app/test/AudioOutputLogicTest.java \
 			app/test/GamepadLogicTest.java && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.I18nTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DocumentsLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.HudLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TurnipLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ReliabilityLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.SshKeyLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TemplateLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.WaylandInputLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ModifierRailLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.TrackpadLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ClipboardLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.ExternalDisplayLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.GraphicsTabletLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.AudioOutputLogicTest && \
-		"$(JAVA_HOME)/bin/java" -cp build/test-classes today.honkai.oronix.GamepadLogicTest; \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.I18nTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DesktopLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DbusCodecTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DocumentsLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.HudLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.TurnipLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ReliabilityLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.SshKeyLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.TemplateLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.WaylandInputLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ModifierRailLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.TrackpadLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ClipboardLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ExternalDisplayLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.GraphicsTabletLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.AudioOutputLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.GamepadLogicTest; \
 	fi
 
 android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/hwstub.c app/jni/zinkkopper.c
@@ -183,6 +199,7 @@ android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HD
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
+	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -q '(NEEDED)'; then echo "ERROR: DT_NEEDED in libzinkkopper.so"; readelf -d build/jni/arm64-v8a/libzinkkopper.so; exit 1; fi
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
 	"$(NDK_BIN)/aarch64-linux-android26-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so
 	@ls -lh build/jni/arm64-v8a/*.so

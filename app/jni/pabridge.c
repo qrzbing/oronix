@@ -51,7 +51,8 @@ static void *client_thread(void *arg) {
     uint64_t deadline = now_ms() + AUTH_TIMEOUT_MS;
     int alive = 1;
 
-    while (alive && __atomic_load_n(&g_running, __ATOMIC_ACQUIRE) && !c->closing) {
+    while (alive && __atomic_load_n(&g_running, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) {
         struct pollfd pfds[2] = {
             { .fd = c->fd, .events = POLLIN | (c->out_len > c->out_off ? POLLOUT : 0) },
             { .fd = c->efd, .events = POLLIN },
@@ -194,6 +195,7 @@ static void *accept_thread(void *arg) {
         }
         if (slot) {
             memset(slot, 0, sizeof(*slot));
+            __atomic_store_n(&slot->closing, 0, __ATOMIC_RELEASE);
             slot->in_use = 1;
             slot->idx = g_next_client_id++;
             slot->fd = cfd;
@@ -318,7 +320,7 @@ Java_today_honkai_oronix_PulseServer_nativeStop(JNIEnv *env, jclass cls) {
     pthread_mutex_lock(&g_srv_lock);
     for (int i = 0; i < MAX_CLIENTS; i++) {
         if (g_clients[i].in_use || g_clients[i].joinable) {
-            g_clients[i].closing = 1;
+            __atomic_store_n(&g_clients[i].closing, 1, __ATOMIC_RELEASE);
             if (g_clients[i].fd >= 0) shutdown(g_clients[i].fd, SHUT_RDWR);
             wake_fd(g_clients[i].efd);
             to_join[nj++] = g_clients[i].th;
@@ -348,7 +350,8 @@ Java_today_honkai_oronix_PulseServer_nativeSetOutputDeviceId(JNIEnv *env, jclass
     if (pa_audio_set_output_device_id(id)) {
         int woken = 0;
         for (int i = 0; i < MAX_CLIENTS; i++) {
-            if (g_clients[i].in_use && !g_clients[i].closing && g_clients[i].efd >= 0) {
+            if (g_clients[i].in_use && !__atomic_load_n(&g_clients[i].closing, __ATOMIC_ACQUIRE) &&
+                g_clients[i].efd >= 0) {
                 wake_fd(g_clients[i].efd);
                 woken++;
             }

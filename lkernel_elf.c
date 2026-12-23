@@ -1015,6 +1015,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         if (committed) *committed = 1;
         dethread_siblings();
         __atomic_store_n(&g_mprotect_lock, 0ULL, __ATOMIC_RELEASE);
+        __atomic_clear(&g_altstack_lock, __ATOMIC_RELEASE);
         scratch_reset_all();
         sysv_on_exec();
         nl_pending_reset();

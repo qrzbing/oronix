@@ -208,7 +208,7 @@ void tw_pcm_format_info(struct pa_wr *w, const struct pa_spec *ss) {
 }
 
 int client_send(struct pa_client *c, struct pa_wr *w) {
-    if (!w->ok || c->closing) return -1;
+    if (!w->ok || __atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) return -1;
     uint32_t payload = (uint32_t)(w->n - PA_DESC_BYTES);
     wr_be32(w->b + 0, payload);
     wr_be32(w->b + 4, PA_CHAN_CTRL);

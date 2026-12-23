@@ -106,6 +106,16 @@ int kb_temp_ctrl_begin_locked(struct wl_win *win, struct wl_client *c,
                               uint32_t time_ms, uint32_t *out_saved_mods);
 void kb_temp_ctrl_end_locked(struct wl_client *c, uint32_t time_ms, uint32_t saved_mods);
 
+/* wl_cursor.c fast-move snapshot (symmetric lock protocol: prepare under g_lock, exec after unlock) */
+struct cursor_fast_move_snap {
+    struct wlgpu_win *gw;
+    ANativeWindow *nw;
+    uint32_t snap_gen;
+    int32_t dx, dy, dw, dh;
+};
+int cursor_prepare_fast_move_locked(struct wl_win *win, struct cursor_fast_move_snap *out);
+void cursor_exec_fast_move_unlocked(const struct cursor_fast_move_snap *snap);
+
 #pragma GCC visibility pop
 
 #endif

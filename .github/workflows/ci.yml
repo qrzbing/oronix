@@ -138,3 +138,26 @@ jobs:
               --notes "$NOTES" \
               --prerelease
           fi
+
+  test-lkernel-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install native ARM64 toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc clang make binutils
+
+      - name: Verify lkernel ARM64 build matrix (gcc, clang, vinput=0, test-hooks=0)
+        run: |
+          uname -a
+          make clean && make CC=gcc EXTRA_CFLAGS="-Werror" lkernel
+          make clean && make CC=clang EXTRA_CFLAGS="-Werror" lkernel
+          make clean && make CC=gcc EXTRA_CFLAGS="-DLKERNEL_ENABLE_VINPUT=0 -Werror" lkernel
+          make clean && make CC=clang EXTRA_CFLAGS="-DLKERNEL_ENABLE_VINPUT=0 -DLKERNEL_ENABLE_TEST_HOOKS=0 -Werror" lkernel
+          make clean
+
+      - name: Run native ARM64 lkernel and host C tests
+        run: make CC=gcc SKIP_JAVA_TESTS=1 test
