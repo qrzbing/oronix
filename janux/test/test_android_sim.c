@@ -639,7 +639,7 @@ static int run_robust_list_fallback(void) {
     if (other == 0) {
         close(pfd[1]);
         char ch = 0;
-        (void)read(pfd[0], &ch, 1);
+        if (read(pfd[0], &ch, 1) < 0) _exit(1);
         close(pfd[0]);
         _exit(0);
     }
