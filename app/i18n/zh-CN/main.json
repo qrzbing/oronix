@@ -111,7 +111,7 @@
   "main.set_restart_wl": "重启 Wayland 服务",
   "main.set_restart_wl_sub": "仅在窗口异常时使用，会关闭当前已打开的 Linux 窗口。",
   "main.set_sandbox": "禁用浏览器 / Electron 内置沙盒",
-  "main.set_sandbox_sub": "默认开启（有安全风险）。Firefox / Electron / Chromium 的嵌套 seccomp 与 lkernel 冲突，关闭后渲染进程将共享本应用权限；若已开启全部文件访问，建议在绑定挂载中仅挂载所需子目录，日常上网建议用原生浏览器。",
+  "main.set_sandbox_sub": "默认开启（有安全风险）。Firefox / Electron / Chromium 的嵌套 seccomp 与 Janux 冲突，关闭后渲染进程将共享本应用权限；若已开启全部文件访问，建议在绑定挂载中仅挂载所需子目录，日常上网建议用原生浏览器。",
   "main.set_sources": "软件源",
   "main.set_sources_sub": "%s（软件包商店索引与 Flake 源）",
   "main.set_status_bar": "窗口状态栏",

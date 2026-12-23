@@ -3,7 +3,7 @@ AR ?= ar
 HOST_ARCH := $(shell uname -m)
 HOST_ZINK_ARCH_FLAGS := $(if $(filter aarch64 arm64,$(HOST_ARCH)),-mno-outline-atomics,)
 
-include lkernel/lkernel.mk
+include janux/janux.mk
 
 ANDROID_SDK_ROOT ?= $(if $(ANDROID_HOME),$(ANDROID_HOME),$(shell ls -d /nix/store/*-androidsdk/libexec/android-sdk 2>/dev/null | head -n 1))
 JAVA_HOME ?= $(shell ls -d /nix/store/*-openjdk-21*/bin/javac 2>/dev/null | grep -v 'minimal\|headless' | head -n 1 | sed 's|/bin/javac$$||')
@@ -22,7 +22,7 @@ JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
 
 WL_INC = -Iapp/jni/wayland -Iapp/jni/gpu
 PA_INC = -Iapp/jni/audio
-GP_INC = -Iapp/jni/gamepad -Ilkernel/include
+GP_INC = -Iapp/jni/gamepad -Ijanux/include
 
 WLBRIDGE_CORE_SRCS = \
 	app/jni/wayland/wl_wire.c app/jni/wayland/wlbridge.c app/jni/wayland/wl_cb.c app/jni/wayland/wl_present.c \
@@ -40,7 +40,7 @@ WLBRIDGE_HDRS = \
 PABRIDGE_SRCS = app/jni/audio/pabridge.c app/jni/audio/pa_proto.c app/jni/audio/pa_aaudio.c app/jni/audio/pa_dsp.c app/jni/audio/pa_cmd.c
 PABRIDGE_HDRS = app/jni/audio/pabridge_priv.h
 GPBRIDGE_SRCS = app/jni/gamepad/gpbridge.c
-GPBRIDGE_HDRS = lkernel/include/lk_vinput_proto.h
+GPBRIDGE_HDRS = janux/include/jx_vinput_proto.h
 
 # --- Host C test build caching (.o + -MMD -MP + build/libwlcore_host.a) ---
 HOST_WL_CFLAGS = -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -MMD -MP -Iapp/test/stubs $(WL_INC)
@@ -76,22 +76,22 @@ HOST_ZINK_SO := build/host/libzinkkopper_host.so
 HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
 .SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
-.PHONY: all i18n lkernel test test-lkernel test-jni test-java bench-lkernel android-bins apk clean
+.PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk clean
 
-all: lkernel
+all: janux
 
 i18n: tools/I18nCompiler.java $(wildcard app/i18n/*/*.json)
 	@mkdir -p build/gen build/i18n-assets
 	"$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets
 
-build/lkernel: $(LKERNEL_SRCS)
+build/janux: $(JANUX_SRCS)
 	@mkdir -p build
-	$(CC) $(LKERNEL_CFLAGS) $(LKERNEL_LDFLAGS) -o $@ $(LKERNEL_ENTRY)
+	$(CC) $(JANUX_CFLAGS) $(JANUX_LDFLAGS) -o $@ $(JANUX_ENTRY)
 	@if readelf -r $@ | grep -qE 'R_(X86_64|AARCH64)_'; then echo "ERROR: relocations in $@"; exit 1; fi
 	@if readelf -l $@ | grep -q 'INTERP'; then echo "ERROR: PT_INTERP in $@"; exit 1; fi
 	@ls -lh $@
 
-lkernel: build/lkernel
+janux: build/janux
 
 # --- Cached host C test compilation rules ---
 build/obj/host/wl/%.o: app/jni/wayland/%.c
@@ -176,11 +176,11 @@ $(HOST_ZINK_SO): app/jni/gpu/zinkkopper.c
 
 -include $(HOST_DEPS)
 
-test-lkernel: lkernel
-	CC="$(CC)" LKERNEL_BIN=./build/lkernel ./lkernel/test/run.sh
+test-janux: janux
+	CC="$(CC)" JANUX_BIN=./build/janux ./janux/test/run.sh
 
-bench-lkernel: lkernel
-	CC="$(CC)" LKERNEL_BIN=./build/lkernel ./lkernel/test/run.sh --bench
+bench-janux: janux
+	CC="$(CC)" JANUX_BIN=./build/janux ./janux/test/run.sh --bench
 
 test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO)
 	@set -e; for t in $(JNI_TEST_BINS); do \
@@ -276,17 +276,18 @@ test-java:
 	fi
 
 test:
-	$(MAKE) test-lkernel
+	$(MAKE) test-janux
 	$(MAKE) test-jni
 	$(MAKE) test-java
 
-android-bins: $(LKERNEL_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/gpu/hwstub.c app/jni/gpu/zinkkopper.c
+android-bins: $(JANUX_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/gpu/hwstub.c app/jni/gpu/zinkkopper.c
 	@rm -rf build/jni/x86_64
 	@mkdir -p build/jni/arm64-v8a
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(LKERNEL_ANDROID_FLAGS) \
-		$(LKERNEL_ENTRY) -o build/jni/arm64-v8a/liblkernel.so
-	@if readelf -r build/jni/arm64-v8a/liblkernel.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
-	@if readelf -l build/jni/arm64-v8a/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
+	@rm -f build/jni/arm64-v8a/*.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JANUX_ANDROID_FLAGS) \
+		$(JANUX_ENTRY) -o build/jni/arm64-v8a/libjanux.so
+	@if readelf -r build/jni/arm64-v8a/libjanux.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
+	@if readelf -l build/jni/arm64-v8a/libjanux.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) app/jni/pty/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(PA_INC) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(WL_INC) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so

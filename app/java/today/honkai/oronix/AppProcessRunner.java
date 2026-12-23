@@ -171,7 +171,7 @@ final class AppProcessRunner {
         if (icon == null) icon = AppCatalog.makeMonogram(app.name, 128);
         WaylandServer.registerPendingLaunch(inst.id, app.key, app.wmClass, app.execBase, app.name, icon);
 
-        String lkernel = ctx.getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+        String janux = ctx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
         String tag = !app.execBase.isEmpty() ? app.execBase : app.name;
         AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, tag,
             "Launching app: " + app.name + " (" + app.execClean + ")");
@@ -179,7 +179,7 @@ final class AppProcessRunner {
             "$ " + DesktopEntryLogic.extractExecLine(script, app.execClean));
 
         int[] pair = PtyBridge.spawnPipe(
-            lkernel, sess.rootfs, sess.shell, script, sess.binds, sess.fakeRoot, sess.username);
+            janux, sess.rootfs, sess.shell, script, sess.binds, sess.fakeRoot, sess.username);
         if (pair == null || pair.length < 2 || pair[0] < 0) {
             notifyLaunchError(token, I18n.t(S.svc_err_spawn_guest));
             return;

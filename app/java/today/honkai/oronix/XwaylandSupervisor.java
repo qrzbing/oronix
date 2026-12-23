@@ -117,7 +117,7 @@ final class XwaylandSupervisor {
     private final String shell;
     private final boolean fakeRoot;
     private final String username;
-    private final String lkernel;
+    private final String janux;
     private final File rtDir;
     private final String[] binds;
     private final Object lock = new Object();
@@ -129,14 +129,14 @@ final class XwaylandSupervisor {
     private long nextRestartAllowedElapsedMs;
 
     XwaylandSupervisor(Context ctx, String instanceId, File rootfs, String shell, boolean fakeRoot,
-                       String username, String lkernel, File rtDir, String[] binds) {
+                       String username, String janux, File rtDir, String[] binds) {
         this.appCtx = ctx != null ? ctx.getApplicationContext() : null;
         this.instanceId = instanceId;
         this.rootfs = rootfs;
         this.shell = shell;
         this.fakeRoot = fakeRoot;
         this.username = username;
-        this.lkernel = lkernel;
+        this.janux = janux;
         this.rtDir = rtDir;
         this.binds = binds;
     }
@@ -240,7 +240,7 @@ final class XwaylandSupervisor {
         String cmd = "unset LD_PRELOAD MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER DISPLAY; "
             + pathPrefix + "export RUST_LOG=\"${RUST_LOG:-info}\"; "
             + "exec " + GuestConfigLogic.shQuote(sat) + " -glamor none -nolisten tcp";
-        int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), shell, cmd, binds, fakeRoot, username);
+        int[] pair = PtyBridge.spawnPipe(janux, rootfs.getAbsolutePath(), shell, cmd, binds, fakeRoot, username);
         if (pair == null || pair.length < 2 || pair[0] < 0) {
             Log.w(TAG, "Failed to spawn xwayland-satellite for " + instanceId);
             return null;

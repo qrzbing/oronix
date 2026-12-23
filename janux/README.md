@@ -1,0 +1,95 @@
+# Janux
+
+`janux` is a self-contained, zero-libc, freestanding `static-pie` in-process Linux runtime for `x86_64` and `aarch64` (`arm64`). It requires no Android SDK, no JDK, no `ptrace`/`proot`, and no root privileges.
+
+## Architecture
+
+### Single-Translation-Unit (Unity Build) & Seccomp BPF Model
+
+`janux` compiles through a single entry file ([janux.c](janux.c)) that `#include`s all headers (`include/jx_*.h`) and modules (`src/jx_*.c`) in strict acyclic topological order into ONE translation unit:
+
+- **Zero relocations & zero `PT_INTERP`**: Built with `-ffreestanding -nostdlib -fPIE -static-pie -Wl,--no-dynamic-linker` and verified by `readelf -r` (0 `R_X86_64_*`/`R_AARCH64_*`) and `readelf -l` (0 `INTERP`).
+- **Reverse-range Seccomp BPF (`[__executable_start, _etext)`)**:
+  1. The host BPF program checks `arch` and `nr` first (allowing Linux 5.11+ constant-action allow-bitmap caching for hot untrapped syscalls such as `read`, `write`, `mmap`, `futex`, `pipe`, `epoll`, `fork`, `pthread_create`).
+  2. Only trapped syscalls jump to the shared tail that compares `instruction_pointer` against `[g_host_text_lo, g_host_text_hi)` (derived from linker symbols `__executable_start` and `_etext`).
+  3. Raw syscalls issued inside `janux`'s own `.text` execute directly in the host kernel; guest syscalls outside that range trap with `SECCOMP_RET_TRAP` (`SIGSYS`) into `sigsys_handler` on `janux`'s protected `sigaltstack` arena.
+  4. Nested guest `seccomp` filters are transparently wrapped with the same host-text `ALLOW` prefix and dry-run in an in-process cBPF VM for trapped syscalls.
+
+### Module Layout
+
+```text
+janux/
+├── janux.c                # Thin Unity Build driver (strict topological #include order)
+├── janux.mk               # Shared build flags & source lists (used by root & standalone Makefile)
+├── Makefile               # Standalone zero-Android/zero-JDK build, test, bench, clean
+├── include/
+│   ├── jx_config.h        # Compile-time feature flag defaults (JANUX_ENABLE_*)
+│   ├── jx_uapi.h          # Kernel UAPI constants, ABI structs, _Static_assert checks
+│   ├── jx_state.h         # Core constants, structs, linker symbols, global runtime state
+│   ├── jx_internal.h      # Minimal cross-module forward prototypes
+│   └── jx_vinput_proto.h  # Canonical virtual evdev/hidraw wire protocol contract
+├── src/
+│   ├── jx_arch.c          # x86_64 / aarch64 raw syscalls, icache/TLS, stack pivot, _start
+│   ├── jx_base.c          # Freestanding libc, fmt_u64/fmt_proc_fd, scratch pool
+│   ├── jx_nix_cache.c     # Lock-free 2-way seqlock cache for read-only /nix/store paths
+│   ├── jx_vinput.c        # Virtual /dev/input/event*, /dev/hidraw*, uevent fallback
+│   ├── jx_path.c          # Virtual rootfs, -b bind mounts, symlink-jailing resolver
+│   ├── jx_procfs.c        # Unified jx_maps_iter() /proc/self/maps parser & /proc,/sys fallbacks
+│   ├── jx_netlink.c       # Android SELinux AF_NETLINK RTM_GETLINK synthetic fallback
+│   ├── jx_cred.c          # Fake-root virtual credentials, stat/SCM_CREDENTIALS/SO_PEERCRED
+│   ├── jx_sysv.c          # Userspace SysV shm*/sem* IPC emulation
+│   ├── jx_seccomp.c       # Host BPF compiler, nested guest cBPF VM, SIGSYS forwarding
+│   ├── jx_execmod.c       # Android SELinux mprotect(PROT_EXEC) atomic mremap fallback
+│   ├── jx_binfmt.c        # Foreign ELF binfmt (e.g. box64) & Chromium --no-sandbox hook
+│   ├── jx_elf.c           # In-process ELF64 & #! loader, dethread, auxv, comm/cmdline stealth
+│   ├── jx_dispatch_fs.c   # Path, filesystem, metadata, socket, and ioctl dispatch handlers
+│   ├── jx_dispatch.c      # Top-level SIGSYS handler & exec/signal/cred/compat dispatch
+│   └── jx_main.c          # Host segment/VA discovery, CLI parsing, env hygiene, c_main
+└── test/                  # Modular C regression suite & microbenchmark (run.sh)
+```
+
+## Compile-Time Feature Flags
+
+Pass overrides via `EXTRA_CFLAGS="-D..."`:
+
+| Flag | Default | Description |
+| :--- | :---: | :--- |
+| `JANUX_ENABLE_SYSV` | `1` | Userspace SysV `shm*`/`sem*` IPC emulation (`0` compiles stubs returning `-ENOSYS` and omits SysV BPF traps) |
+| `JANUX_ENABLE_BINFMT` | `1` | Foreign-arch ELF binfmt (`ORONIX_BINFMT_*` / `box64`) and `ORONIX_NO_SANDBOX=1` Chromium hook |
+| `JANUX_ENABLE_VINPUT` | `1` | Virtual `/dev/input/event*`, `/dev/hidraw*`, and `NETLINK_KOBJECT_UEVENT` subsystem |
+| `JANUX_ENABLE_TEST_HOOKS` | `1` | Enables `ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1` test hook (disabled in Android NDK builds) |
+
+## Standalone Build, Test & Benchmark
+
+Requires only `gcc` (or `clang`) with `-static-pie`, `binutils` (`readelf`), and `make`:
+
+```bash
+# Build ./janux (with zero-reloc and zero-PT_INTERP verification)
+make -C janux
+
+# Build with feature flags / strict warnings
+make -C janux clean && make -C janux EXTRA_CFLAGS="-DJANUX_ENABLE_VINPUT=0 -Werror"
+
+# Run full regression suite (or a single suite: fs, proc, sig, sysv, execmod, android, vinput)
+make -C janux test
+make -C janux test SUITE=fs
+
+# Run microbenchmark (supports --markdown / --json via BENCH_ARGS)
+make -C janux bench
+make -C janux bench BENCH_ARGS="--markdown"
+
+# Clean standalone artifacts (janux/janux and janux/build)
+make -C janux clean
+```
+
+## CLI Usage
+
+```bash
+./janux/janux [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+```
+
+Example:
+
+```bash
+./janux/janux -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/rootfs /bin/sh -l
+```

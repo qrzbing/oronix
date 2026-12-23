@@ -4,13 +4,13 @@
 
 Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`），用于在未 Root 的普通 Android 设备上直接运行未修改的 Linux 命令行程序与图形应用（原生 Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
-它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`lkernel`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.4 MB，不包含任何预编译第三方 GPU 驱动。
+它由进程内 `seccomp-bpf` + `SIGSYS` 运行时引擎（`janux`）、内置 Wayland 合成器及音频/Portal/Xwayland 桥接层、以及多实例 Nix 环境组成。项目采用免 Gradle 构建，APK 体积约 1.4 MB，不包含任何预编译第三方 GPU 驱动。
 
 ---
 
 ## 主要特性
 
-- **进程内 Linux 运行时（`lkernel`）**
+- **进程内 Linux 运行时（`janux`）**
   - 编译为零 `libc` 依赖的 freestanding `static-pie` 可执行文件（无 `PT_INTERP`、无重定位），内置用户态 ELF64 与 `#!` 加载器。
   - 采用选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）：引擎自身代码段与高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等）直接交由宿主机内核执行；仅在进程内拦截并改写路径虚拟化、`exec`、凭据模拟与 Android 沙盒兼容类系统调用。
   - 支持 `-b` 绑定挂载（最多 128 条）、虚拟凭据（默认 `fake-root`，也可按实例切换普通非 root 用户）、用户态 SysV `shm*`/`sem*` 模拟、跨 `execve` 更新内核进程名（`PR_SET_NAME` + `/proc/self/task/<pid>/comm`）与原地更新 `/proc/<pid>/cmdline`（使 `fastfetch`、`ps`、`htop`、`pgrep` 显示真实客体进程名与命令行），以及 Android SELinux/Zygote 兼容回退。
@@ -53,9 +53,9 @@ LinuxService（foregroundServiceType="specialUse"）
         ├─► WaylandServer         （libwlbridge.so：多实例共享 Wayland 合成器）
         │       ├─ wl_shm         → ANativeWindow / ASurfaceControl
         │       └─ linux-dmabuf   → 宿主 Turnip GPU blit → AHardwareBuffer → ASurfaceControl
-        └─► PtyBridge             （libptybridge.so：PTY/管道 + 绑定挂载 → execv liblkernel.so）
+        └─► PtyBridge             （libptybridge.so：PTY/管道 + 绑定挂载 → execv libjanux.so）
                 ▼
-        liblkernel.so（freestanding static-pie，零 libc）
+        libjanux.so（freestanding static-pie，零 libc）
                 ├─ 进程内 ELF64 / #! 加载器（透传宿主 AT_HWCAP/AT_HWCAP2/AT_CLKTCK）
                 ├─ 选择性 seccomp-bpf（引擎 .text 与热路径 syscall 直通）
                 ├─ 虚拟根、绑定挂载（-b）、虚拟凭据、用户态 SysV IPC 模拟
@@ -66,7 +66,7 @@ LinuxService（foregroundServiceType="specialUse"）
 
 | 路径 | 说明 |
 | :--- | :--- |
-| [lkernel/](lkernel/) | 零 Android/JDK 依赖的独立 freestanding `static-pie` 运行时（[README](lkernel/README.md)）：单翻译单元入口 `lkernel.c`、头文件 `include/lk_*.h`（含 `lk_vinput_proto.h`）、模块化子系统 `src/lk_*.c`、共享 `lkernel.mk` 与独立 `Makefile` |
+| [janux/](janux/) | 零 Android/JDK 依赖的独立 freestanding `static-pie` 运行时（[README](janux/README.md)）：单翻译单元入口 `janux.c`、头文件 `include/jx_*.h`（含 `jx_vinput_proto.h`）、模块化子系统 `src/jx_*.c`、共享 `janux.mk` 与独立 `Makefile` |
 | [app/jni/](app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[wayland/](app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[gpu/](app/jni/gpu/)（Turnip/ASurfaceControl 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片与 `hwstub.c`）、[audio/](app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[pty/](app/jni/pty/)（`ptybridge.c`）与 [gamepad/](app/jni/gamepad/)（`gp_proto.h`、`gpbridge.c`） |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android 应用层（纯 Java 11，无 AndroidX/Compose）：实例管理、Nix 商店与源管理、镜像与 Turnip 管理、模块化 Wayland/X11/Portal/音频/终端服务 |
 | [app/i18n/](app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 10 个模块文件，及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
@@ -74,18 +74,18 @@ LinuxService（foregroundServiceType="specialUse"）
 | [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
 | [app/test/](app/test/) | 宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wlgpu_sc`、`pabridge_latency`、`ptybridge`）与纯 Java 单元测试（`I18n`、`AudioOutputLogic`、`ClipboardLogic`、`DesktopLogic`、`DbusCodec`、`DndLogic`、`DocumentsLogic`、`ExternalDisplayLogic`、`GraphicsTabletLogic`、`HudLogic`、`MirrorLogic`、`ModifierRailLogic`、`TrackpadLogic`、`TurnipLogic`、`NixStoreLogic`、`ReliabilityLogic`、`TemplateLogic`、`WaylandInputLogic`） |
-| [lkernel/test/](lkernel/test/) | 模块化双架构（`x86_64` / `aarch64`）`lkernel` C 回归测试与微基准套件（`lkernel/test/run.sh`） |
-| [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `lkernel`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
+| [janux/test/](janux/test/) | 模块化双架构（`x86_64` / `aarch64`）`janux` C 回归测试与微基准套件（`janux/test/run.sh`） |
+| [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `janux`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 
 ---
 
 ## 性能实测
 
-### `lkernel` vs `proot` vs `native chroot`
+### `janux` vs `proot` vs `native chroot`
 
 测试设备：**OPD2413**（`SM8750P` / Android 16 / Linux `6.6.118` / `aarch64` / SELinux Enforcing），通过 `adb shell` 单次未锁频运行。四组共享同一份 `archarm` rootfs，对比 Termux `proot 5.1.107.105`：
 
-| 测试项 | `native chroot` | **`lkernel`** | `proot` (seccomp) | `proot` (no-seccomp) | `lkernel` vs `proot(seccomp)` | `lkernel` vs 原生 |
+| 测试项 | `native chroot` | **`janux`** | `proot` (seccomp) | `proot` (no-seccomp) | `janux` vs `proot(seccomp)` | `janux` vs 原生 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `getpid` × 200k | 36.4 ms | **38.0 ms** | 45.8 ms | 35,798.7 ms | **1.2×** | 1.04× |
 | `pipe` r/w × 100k | 51.5 ms | **42.4 ms** | 52.9 ms | 37,236.7 ms | **1.2×** | 0.82×\* |
@@ -119,7 +119,7 @@ LinuxService（foregroundServiceType="specialUse"）
 
 ### Android 12+ 子进程限制与电池白名单
 
-Android 12+ 默认限制后台子进程数为 32（`max_phantom_processes=32`），`liblkernel.so` 派生的子进程会计入其中，并发编译或多进程场景下可能被 `SIGKILL`（`rc=137`）。
+Android 12+ 默认限制后台子进程数为 32（`max_phantom_processes=32`），`libjanux.so` 派生的子进程会计入其中，并发编译或多进程场景下可能被 `SIGKILL`（`rc=137`）。
 
 可在 Oronix 内打开 **设置 → 后台防杀与进程限制** 查看实时幽灵监控状态、当前/峰值子进程数与电池优化白名单状态（支持一键授权与复制匹配 API 的 ADB 命令），在系统**开发者选项 → 停用子进程限制**中关闭，或通过 ADB 执行：
 
@@ -147,17 +147,17 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
 
 ### 独立构建与 CLI 用法（Linux 宿主机）
 
-`lkernel` 可在常规 `x86_64` / `aarch64` Linux 上零 Android/JDK 依赖单独编译、测试与运行（编译特性开关详见 [lkernel/README.md](lkernel/README.md)）：
+`janux` 可在常规 `x86_64` / `aarch64` Linux 上零 Android/JDK 依赖单独编译、测试与运行（编译特性开关详见 [janux/README.md](janux/README.md)）：
 
 ```bash
-make -C lkernel && make -C lkernel test
-./lkernel/lkernel [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+make -C janux && make -C janux test
+./janux/janux [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
 ```
 
 示例：
 
 ```bash
-./lkernel/lkernel -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
+./janux/janux -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
 ```
 
 ---
@@ -166,7 +166,7 @@ make -C lkernel && make -C lkernel test
 
 ### 环境要求
 
-- **仅构建/测试宿主 `lkernel`**：`gcc`（支持 `-static-pie`）、`readelf`（binutils）、`make`；`make test` 支持 `x86_64` 与 `aarch64` glibc 宿主机（存在 `javac`/`java` 11+ 时同时运行 Java 单测）。
+- **仅构建/测试宿主 `janux`**：`gcc`（支持 `-static-pie`）、`readelf`（binutils）、`make`；`make test` 支持 `x86_64` 与 `aarch64` glibc 宿主机（存在 `javac`/`java` 11+ 时同时运行 Java 单测）。
 - **构建 Android APK**：
   - JDK 21（或 JDK 11+，编译目标 `--release 11`）
   - Android SDK：`build-tools`（`aapt2`、`d8`、`zipalign`、`apksigner`）、`platforms/android-*/android.jar`
@@ -180,7 +180,7 @@ make -C lkernel && make -C lkernel test
 # 1. 校验并编译多语言资源表（仅需 JDK 11+）
 make i18n
 
-# 2. 编译宿主 lkernel 并运行回归测试与 Java 单测
+# 2. 编译宿主 janux 并运行回归测试与 Java 单测
 make test
 
 # 3. 仅编译 arm64-v8a Android 原生二进制（build/jni/arm64-v8a/*.so）
@@ -214,7 +214,7 @@ make clean
 1. **禁用 Glycin 图片沙盒（`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）**
    - `gdk-pixbuf2 2.44+` 通过 `glycin` 调用 `bwrap` 解码图标与图片；免 Root Android 的 SELinux 禁止读取 `/proc/sys/kernel/overflowuid` 且禁用 `CLONE_NEWUSER`，会导致 GTK4/Firefox 图标加载失败。关闭后解码器仍在独立子进程中运行。
 2. **禁用浏览器 / Electron 内置沙盒（`--no-sandbox`、`ELECTRON_DISABLE_SANDBOX=1`、`MOZ_DISABLE_*_SANDBOX=1`）**
-   - `lkernel` 与客体共享进程级 `seccomp` 过滤器与唯一 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与其冲突并导致子进程崩溃。
+   - `janux` 与客体共享进程级 `seccomp` 过滤器与唯一 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与其冲突并导致子进程崩溃。
    - **安全影响**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法获取 Root 或读取其他应用私有数据），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.oronix` 应用的数据权限**（包括所有实例的 rootfs、SSH/Git 凭据与 Wayland 剪贴板）。
    - **建议**：开启该开关时，不要授予「全部文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），或收紧实例的绑定挂载（如填 `# none` 或仅挂载单个工作目录）；日常浏览不可信网页请优先使用 Android 原生浏览器。
 
@@ -224,7 +224,7 @@ make clean
 
 - **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。
 - **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
-- **`lkernel` 运行时**：`-b` 绑定挂载上限为 128 条；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
+- **`janux` 运行时**：`-b` 绑定挂载上限为 128 条；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
   - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消；已支持从 Android 分屏/多窗口拖入原生 Wayland 与 X11 应用）、`primary_selection` 以及触控模拟滚轮惯性。
   - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，采用 15 ms 键位表同步 + 16 ms 逐字节流以兼容 WPS Office 等多进程 XEmbed 应用）。
@@ -232,7 +232,7 @@ make clean
   - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
 - **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音）；显式音频输出路由依赖 Android `AudioPolicyManager`（`AAudioStreamBuilder_setDeviceId`），少数设备/ROM 的 OEM 音频策略可能覆盖指定路由（界面会通过实时真实路由检测如实提示）；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
 - **Nix 与打包**：`*-fhs` / `*-fhsenv` 包无法使用 `bubblewrap`/`CLONE_NEWUSER`（商店会提示并在索引存在时提供普通版改选）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
-- **测试覆盖**：`lkernel/test/run.sh` 支持 `x86_64` 与 `aarch64` glibc 宿主机（支持 `SUITE=<name>` 单套件运行与 `--bench` 微基准）。
+- **测试覆盖**：`janux/test/run.sh` 支持 `x86_64` 与 `aarch64` glibc 宿主机（支持 `SUITE=<name>` 单套件运行与 `--bench` 微基准）。
 
 ---
 

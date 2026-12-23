@@ -53,13 +53,13 @@ final class GuestCommandRunner {
     }
 
     private static int[] spawnGuestPipe(Context ctx, File rootfs, String proxy, String cmd) throws IOException {
-        String lkernel = ctx.getApplicationInfo().nativeLibraryDir + "/liblkernel.so";
+        String janux = ctx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
         String full = (proxy != null && !proxy.isEmpty())
             ? ("export http_proxy=" + GuestConfigLogic.shQuote(proxy.contains("://") ? proxy : ("http://" + proxy))
                 + " https_proxy=\"$http_proxy\" HTTP_PROXY=\"$http_proxy\" HTTPS_PROXY=\"$http_proxy\"; " + cmd)
             : cmd;
         String[] binds = SharedNixStore.withSharedNixBind(ctx, rootfs, new String[0]);
-        int[] pair = PtyBridge.spawnPipe(lkernel, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true, null);
+        int[] pair = PtyBridge.spawnPipe(janux, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true, null);
         if (pair == null || pair.length < 2 || pair[0] < 0) throw new IOException(I18n.t(S.distro_err_spawn_guest));
         return pair;
     }

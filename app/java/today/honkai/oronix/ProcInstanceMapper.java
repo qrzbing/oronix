@@ -59,7 +59,7 @@ final class ProcInstanceMapper {
         List<String[]> cands = buildPathCandidates();
         if (cands.isEmpty()) return "";
 
-        /* lkernel unmaps initial argv during userspace execve, so check cmdline, cwd, maps, and fds. */
+        /* janux unmaps initial argv during userspace execve, so check cmdline, cwd, maps, and fds. */
         byte[] raw = readProcCmdline(pid);
         if (raw != null) {
             int start = 0;

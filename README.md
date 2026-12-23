@@ -4,13 +4,13 @@ English | [简体中文](README_zh.md) | [Sponsor (Afdian)](https://afdian.com/a
 
 Oronix is an Android application (`today.honkai.oronix`, `arm64-v8a`) for running unmodified Linux CLI and GUI applications (Wayland and rootless X11) on non-rooted Android devices without Termux, `proot`/`ptrace`, or a virtual machine.
 
-It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`lkernel`), a built-in Wayland compositor with audio/portal/Xwayland bridges, and a multi-instance Nix environment. The APK is built without Gradle (~1.4 MB) and ships with no bundled third-party GPU drivers.
+It combines an in-process `seccomp-bpf` + `SIGSYS` Linux runtime (`janux`), a built-in Wayland compositor with audio/portal/Xwayland bridges, and a multi-instance Nix environment. The APK is built without Gradle (~1.4 MB) and ships with no bundled third-party GPU drivers.
 
 ---
 
 ## Features
 
-- **In-process Linux runtime (`lkernel`)**
+- **In-process Linux runtime (`janux`)**
   - Compiles as a freestanding, zero-libc `static-pie` binary (no `PT_INTERP`, no relocations) with an in-process ELF64 and `#!` loader.
   - Uses selective `seccomp-bpf` (`SECCOMP_RET_TRAP` / `SIGSYS`): hot-path syscalls (`read`, `write`, `mmap`, `futex`, `pipe`, `epoll`, `fork`, `pthread_create`, etc.) pass straight through to the host Linux kernel. Only path virtualization, `exec`, credential emulation, and Android sandbox compatibility syscalls are rewritten in-process.
   - Supports bind mounts (`-b`, up to 128), virtual credentials (default `fake-root` or per-instance non-root user), user-space SysV `shm*`/`sem*`, kernel process name (`PR_SET_NAME` + `/proc/self/task/<pid>/comm`) and in-place `/proc/<pid>/cmdline` updates across `execve` (so `fastfetch`, `ps`, `htop`, and `pgrep` see real guest names and command lines), and Android SELinux/Zygote workarounds.
@@ -53,9 +53,9 @@ LinuxService (foregroundServiceType="specialUse")
         ├─► WaylandServer         (libwlbridge.so: shared Wayland compositor)
         │       ├─ wl_shm         → ANativeWindow / ASurfaceControl
         │       └─ linux-dmabuf   → Host Turnip GPU blit → AHardwareBuffer → ASurfaceControl
-        └─► PtyBridge             (libptybridge.so: PTY/pipe + bind mounts → execv liblkernel.so)
+        └─► PtyBridge             (libptybridge.so: PTY/pipe + bind mounts → execv libjanux.so)
                 ▼
-        liblkernel.so (freestanding static-pie, zero libc)
+        libjanux.so (freestanding static-pie, zero libc)
                 ├─ In-process ELF64 / #! loader (forwards host AT_HWCAP/AT_HWCAP2/AT_CLKTCK)
                 ├─ Selective seccomp-bpf (engine .text & hot-path syscalls pass through)
                 ├─ Virtual rootfs, bind mounts (-b), virtual credentials, SysV IPC emulation
@@ -66,7 +66,7 @@ LinuxService (foregroundServiceType="specialUse")
 
 | Path | Description |
 | :--- | :--- |
-| [lkernel/](lkernel/) | Self-contained, zero-Android freestanding `static-pie` Linux runtime ([README](lkernel/README.md)): Unity Build driver `lkernel.c`, headers `include/lk_*.h` (including `lk_vinput_proto.h`), modular subsystems `src/lk_*.c`, shared `lkernel.mk`, and standalone `Makefile` |
+| [janux/](janux/) | Self-contained, zero-Android freestanding `static-pie` Linux runtime ([README](janux/README.md)): Unity Build driver `janux.c`, headers `include/jx_*.h` (including `jx_vinput_proto.h`), modular subsystems `src/jx_*.c`, shared `janux.mk`, and standalone `Makefile` |
 | [app/jni/](app/jni/) | Android native bridges organized into 5 subsystems: [wayland/](app/jni/wayland/) (modular Wayland compositor `wlbridge.c`, `wl_*.c`), [gpu/](app/jni/gpu/) (Turnip/ASurfaceControl presenter `wlgpu_*.c`, `zinkkopper.c` preload shim, `hwstub.c`), [audio/](app/jni/audio/) (PulseAudio → AAudio bridge `pabridge.c`, `pa_*.c`), [pty/](app/jni/pty/) (`ptybridge.c`), and [gamepad/](app/jni/gamepad/) (`gp_proto.h`, `gpbridge.c`) |
 | [app/java/today/honkai/oronix/](app/java/today/honkai/oronix/) | Android app layer (pure Java 11, no AndroidX/Compose): instance management, Nix store & sources, mirrors & Turnip manager, modular Wayland/X11/Portal/Audio/Terminal services |
 | [app/i18n/](app/i18n/) | Modular per-language JSON translations (`en/`, `zh-CN/`, each split into `_meta.json` + 10 domain files, and contributor guide [app/i18n/README.md](app/i18n/README.md)) |
@@ -74,18 +74,18 @@ LinuxService (foregroundServiceType="specialUse")
 | [app/assets/nix/](app/assets/nix/) | Per-instance Nix graphics base template (`flake.nix` and locked `flake.lock` for `aarch64-linux` / `x86_64-linux`) |
 | [app/assets/term/](app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
 | [app/test/](app/test/) | Host-side C test suites (`wl_pointer_constraints`, `wl_glock_decouple`, `wl_input_gestures`, `wl_xdg_dialog`, `wl_hud`, `wl_clipboard`, `wl_cursor`, `wl_external_display`, `wl_tablet_cursor`, `wlgpu_sc`, `pabridge_latency`, `ptybridge`) and pure Java unit tests (`I18n`, `AudioOutputLogic`, `ClipboardLogic`, `DesktopLogic`, `DbusCodec`, `DndLogic`, `DocumentsLogic`, `ExternalDisplayLogic`, `GraphicsTabletLogic`, `HudLogic`, `MirrorLogic`, `ModifierRailLogic`, `TrackpadLogic`, `TurnipLogic`, `NixStoreLogic`, `ReliabilityLogic`, `TemplateLogic`, `WaylandInputLogic`) |
-| [lkernel/test/](lkernel/test/) | Modular `x86_64` / `aarch64` C regression test suite and microbenchmark (`lkernel/test/run.sh`) for `lkernel` |
-| [Makefile](Makefile) | Gradle-free build for host `lkernel`, tests, `arm64-v8a` native `.so` libraries, and APK packaging/signing |
+| [janux/test/](janux/test/) | Modular `x86_64` / `aarch64` C regression test suite and microbenchmark (`janux/test/run.sh`) for `janux` |
+| [Makefile](Makefile) | Gradle-free build for host `janux`, tests, `arm64-v8a` native `.so` libraries, and APK packaging/signing |
 
 ---
 
 ## Benchmarks
 
-### `lkernel` vs `proot` vs `native chroot`
+### `janux` vs `proot` vs `native chroot`
 
 Measured on an **OPD2413** (`SM8750P` / Android 16 / Linux `6.6.118` / `aarch64` / SELinux Enforcing) in a single unlocked-frequency `adb shell` run. All four setups used the same `archarm` rootfs, compared against Termux `proot 5.1.107.105`:
 
-| Benchmark | `native chroot` | **`lkernel`** | `proot` (seccomp) | `proot` (no-seccomp) | `lkernel` vs `proot(seccomp)` | `lkernel` vs native |
+| Benchmark | `native chroot` | **`janux`** | `proot` (seccomp) | `proot` (no-seccomp) | `janux` vs `proot(seccomp)` | `janux` vs native |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `getpid` × 200k | 36.4 ms | **38.0 ms** | 45.8 ms | 35,798.7 ms | **1.2×** | 1.04× |
 | `pipe` r/w × 100k | 51.5 ms | **42.4 ms** | 52.9 ms | 37,236.7 ms | **1.2×** | 0.82×\* |
@@ -119,7 +119,7 @@ Desktop applications verified on this device include `kitty`, `foot`, `blender`,
 
 ### Android 12+ Phantom Process Limit & Battery Whitelist
 
-Android 12+ enforces a default limit of 32 background child processes (`max_phantom_processes=32`). Processes spawned under `liblkernel.so` count toward this limit and may be killed with `SIGKILL` (`rc=137`) during parallel builds or multi-process workloads.
+Android 12+ enforces a default limit of 32 background child processes (`max_phantom_processes=32`). Processes spawned under `libjanux.so` count toward this limit and may be killed with `SIGKILL` (`rc=137`) during parallel builds or multi-process workloads.
 
 Open **Settings → Background & Process Reliability** in Oronix to inspect live phantom-process monitoring status, live/peak child process counts, and battery optimization status (with one-tap whitelist & copyable ADB commands), disable **Developer Options → Disable child process restrictions**, or run via ADB:
 
@@ -145,19 +145,19 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
   sh -c 'eglinfo -p wayland -B && glmark2-wayland --size 1920x1080'
 ```
 
-### Standalone `lkernel` Build & CLI (Linux)
+### Standalone `janux` Build & CLI (Linux)
 
-`lkernel` can be built, tested, and run directly on a standard Linux host (`x86_64` or `aarch64`) without Android SDK or JDK (see [lkernel/README.md](lkernel/README.md) for feature flags and details):
+`janux` can be built, tested, and run directly on a standard Linux host (`x86_64` or `aarch64`) without Android SDK or JDK (see [janux/README.md](janux/README.md) for feature flags and details):
 
 ```bash
-make -C lkernel && make -C lkernel test
-./lkernel/lkernel [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+make -C janux && make -C janux test
+./janux/janux [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
 ```
 
 Example:
 
 ```bash
-./lkernel/lkernel -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
+./janux/janux -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
 ```
 
 ---
@@ -166,7 +166,7 @@ Example:
 
 ### Prerequisites
 
-- **Host `lkernel` & tests**: `gcc` (with `-static-pie` support), `readelf` (binutils), `make`. `make test` runs on `x86_64` and `aarch64` glibc hosts (and uses `javac`/`java` 11+ for the Java unit tests).
+- **Host `janux` & tests**: `gcc` (with `-static-pie` support), `readelf` (binutils), `make`. `make test` runs on `x86_64` and `aarch64` glibc hosts (and uses `javac`/`java` 11+ for the Java unit tests).
 - **Android APK**:
   - JDK 21 (or JDK 11+, compiled with `--release 11`)
   - Android SDK: `build-tools` (`aapt2`, `d8`, `zipalign`, `apksigner`), `platforms/android-*/android.jar`
@@ -180,7 +180,7 @@ Example:
 # 1. Validate & compile i18n translation tables (requires JDK 11+ only)
 make i18n
 
-# 2. Build host lkernel and run regression + Java unit tests
+# 2. Build host janux and run regression + Java unit tests
 make test
 
 # 3. Build arm64-v8a Android native binaries (build/jni/arm64-v8a/*.so)
@@ -214,7 +214,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 1. **Disable Glycin image sandbox (`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`)**
    - `gdk-pixbuf2 2.44+` invokes `bwrap` via `glycin` to decode icons/images. Rootless Android SELinux blocks `/proc/sys/kernel/overflowuid` and `CLONE_NEWUSER`, causing GTK4/Firefox icon loading to fail. Decoders still run in a separate helper subprocess.
 2. **Disable browser / Electron sandbox (`--no-sandbox`, `ELECTRON_DISABLE_SANDBOX=1`, `MOZ_DISABLE_*_SANDBOX=1`)**
-   - `lkernel` shares the process-wide `seccomp` filter and `SIGSYS` handler with the guest, so nested browser/Electron sandboxes conflict with it and crash child processes.
+   - `janux` shares the process-wide `seccomp` filter and `SIGSYS` handler with the guest, so nested browser/Electron sandboxes conflict with it and crash child processes.
    - **Security impact**: Everything remains inside Android's `untrusted_app` sandbox (no root access, no access to other apps' private data), **but if a malicious webpage or extension compromises a renderer/decoder process, it gains full access to Oronix's app data** — including all instances' rootfs, stored SSH/Git credentials, and the Wayland clipboard.
    - **Recommendation**: When this toggle is enabled, do not grant **All Files Access** (`MANAGE_EXTERNAL_STORAGE`), or restrict bind mounts (e.g., `# none` or a single working directory). Prefer a native Android browser for untrusted web browsing.
 
@@ -224,7 +224,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 
 - **GPU coverage**: Hardware acceleration only supports Qualcomm Adreno (`/dev/kgsl-3d0`). Mali and other GPUs fall back to `wl_shm` CPU rendering.
 - **Background survival**: `LinuxService` uses `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions. Exclude `today.honkai.oronix` from battery optimization (or run `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) if long-running sessions are needed.
-- **`lkernel` runtime**: Maximum 128 `-b` bind mounts; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
+- **`janux` runtime**: Maximum 128 `-b` bind mounts; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
 - **Wayland / X11 GUI**:
   - Guest-initiated drag-and-drop (`start_drag`, dragging out from Linux to Android or between Linux windows) is not yet supported (cancels immediately; Android → Linux split-screen/multi-window drops are supported for both Wayland and X11 apps); `primary_selection` and scroll inertia for touch-emulated scrolling are not supported yet.
   - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit; uses 15 ms keymap sync plus 16 ms per-character paced delivery for multi-process XEmbed apps such as WPS Office).
@@ -232,7 +232,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
   - `wl_subsurface` requires Android 10+ (API 29+); host clipboard bridges UTF-8 text only (up to 1 MiB); `dmabuf` supports single-plane `create_immed` buffers.
 - **Audio & Portal**: PulseAudio bridge supports playback only (no recording); explicit audio output routing relies on Android `AudioPolicyManager` (`AAudioStreamBuilder_setDeviceId`) and may be overridden by OEM HAL policies on some devices (surfaced transparently via live actual-route reporting). `OpenURI` supports URI schemes (`http`/`https`/`mailto`/`tel`) only; `FileChooser` uses read-only snapshots for opening files and writes back on close/move for saving.
 - **Nix & packaging**: `*-fhs` / `*-fhsenv` packages cannot use `bubblewrap`/`CLONE_NEWUSER` (the store warns and offers non-FHS equivalents when indexed). Manual indirect GC roots (e.g. `nix build -o /root/result`) are not protected across instances sharing `/nix`.
-- **Testing**: `lkernel/test/run.sh` targets `x86_64` and `aarch64` glibc hosts (use `SUITE=<name>` to filter suites or `--bench` to run the microbenchmark).
+- **Testing**: `janux/test/run.sh` targets `x86_64` and `aarch64` glibc hosts (use `SUITE=<name>` to filter suites or `--bench` to run the microbenchmark).
 
 ---
 
