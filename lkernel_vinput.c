@@ -1,6 +1,6 @@
 /* Included by lkernel.c (single TU for -static-pie zero-relocation BPF layout). */
 
-#include "app/jni/gp_proto.h"
+#include "app/jni/gamepad/gp_proto.h"
 
 /* --- Virtual /dev/input/event* and /dev/hidraw* subsystem --- */
 

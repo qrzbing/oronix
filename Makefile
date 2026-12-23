@@ -1,6 +1,8 @@
 CC ?= gcc
+AR ?= ar
 HOST_ARCH := $(shell uname -m)
 LKERNEL_ARCH_FLAGS := $(if $(filter aarch64 arm64,$(HOST_ARCH)),-mno-outline-atomics -mbranch-protection=none,)
+HOST_ZINK_ARCH_FLAGS := $(if $(filter aarch64 arm64,$(HOST_ARCH)),-mno-outline-atomics,)
 EXTRA_CFLAGS ?=
 CFLAGS = -O2 -Wall -Wextra -fvisibility=hidden -ffreestanding -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE $(LKERNEL_ARCH_FLAGS) $(EXTRA_CFLAGS)
 LDFLAGS = -nostdlib -static-pie -Wl,--no-dynamic-linker
@@ -23,22 +25,59 @@ LKERNEL_ANDROID_FLAGS = -O2 -Wall -Wextra -DLKERNEL_ENABLE_TEST_HOOKS=0 -fvisibi
 	-Wl,--no-dynamic-linker -Wl,-z,max-page-size=16384
 JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
 
-LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_vinput.c lkernel_dispatch.c app/jni/gp_proto.h
-WLBRIDGE_CORE_SRCS = app/jni/wl_wire.c app/jni/wlbridge.c \
-	app/jni/wl_shell.c app/jni/wl_subsurface.c app/jni/wl_popup.c \
-	app/jni/wl_seat.c app/jni/wl_pointer.c app/jni/wl_cursor.c app/jni/wl_data.c \
-	app/jni/wl_dispatch.c app/jni/wl_dispatch_surface.c app/jni/wl_dispatch_input.c \
-	app/jni/wl_jni.c app/jni/wl_jni_input.c app/jni/wl_jni_data.c
-WLBRIDGE_GPU_SRCS = app/jni/wlgpu_vk.c app/jni/wlgpu_present.c
-WLBRIDGE_SRCS = $(WLBRIDGE_CORE_SRCS) $(WLBRIDGE_GPU_SRCS)
-WLBRIDGE_HDRS = app/jni/wlbridge_priv.h app/jni/wl_types.h app/jni/wl_wire.h \
-	app/jni/wl_shell.h app/jni/wl_seat.h app/jni/wlgpu.h app/jni/wlgpu_priv.h
-PABRIDGE_SRCS = app/jni/pabridge.c app/jni/pa_proto.c app/jni/pa_audio.c app/jni/pa_cmd.c
-PABRIDGE_HDRS = app/jni/pabridge_priv.h
-GPBRIDGE_SRCS = app/jni/gpbridge.c
-GPBRIDGE_HDRS = app/jni/gp_proto.h
+WL_INC = -Iapp/jni/wayland -Iapp/jni/gpu
+PA_INC = -Iapp/jni/audio
+GP_INC = -Iapp/jni/gamepad
 
-.PHONY: all i18n test android-bins apk clean
+LKERNEL_SRCS = lkernel.c lkernel_sysv.c lkernel_elf.c lkernel_vinput.c lkernel_dispatch.c app/jni/gamepad/gp_proto.h
+WLBRIDGE_CORE_SRCS = \
+	app/jni/wayland/wl_wire.c app/jni/wayland/wlbridge.c \
+	app/jni/wayland/wl_shell.c app/jni/wayland/wl_subsurface.c app/jni/wayland/wl_popup.c \
+	app/jni/wayland/wl_seat.c app/jni/wayland/wl_pointer.c app/jni/wayland/wl_cursor.c app/jni/wayland/wl_data.c \
+	app/jni/wayland/wl_dispatch.c app/jni/wayland/wl_dispatch_surface.c app/jni/wayland/wl_dispatch_input.c \
+	app/jni/wayland/wl_jni.c app/jni/wayland/wl_jni_input.c app/jni/wayland/wl_jni_data.c
+WLBRIDGE_GPU_SRCS = app/jni/gpu/wlgpu_vk.c app/jni/gpu/wlgpu_present.c
+WLBRIDGE_SRCS = $(WLBRIDGE_CORE_SRCS) $(WLBRIDGE_GPU_SRCS)
+WLBRIDGE_HDRS = \
+	app/jni/wayland/wlbridge_priv.h app/jni/wayland/wl_types.h app/jni/wayland/wl_wire.h \
+	app/jni/wayland/wl_shell.h app/jni/wayland/wl_seat.h \
+	app/jni/gpu/wlgpu.h app/jni/gpu/wlgpu_priv.h
+PABRIDGE_SRCS = app/jni/audio/pabridge.c app/jni/audio/pa_proto.c app/jni/audio/pa_audio.c app/jni/audio/pa_cmd.c
+PABRIDGE_HDRS = app/jni/audio/pabridge_priv.h
+GPBRIDGE_SRCS = app/jni/gamepad/gpbridge.c
+GPBRIDGE_HDRS = app/jni/gamepad/gp_proto.h
+
+# --- Host C test build caching (.o + -MMD -MP + build/libwlcore_host.a) ---
+HOST_WL_CFLAGS = -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -MMD -MP -Iapp/test/stubs $(WL_INC)
+HOST_PA_CFLAGS = -O2 -Wall -Wextra -DPABRIDGE_HOST_TEST -MMD -MP -Iapp/test/stubs $(PA_INC)
+HOST_GP_CFLAGS = -O2 -Wall -Wextra -DGPBRIDGE_HOST_TEST -MMD -MP $(GP_INC)
+HOST_ZINK_CFLAGS = -O2 -Wall -Wextra -shared -fPIC -nostdlib -fno-stack-protector $(HOST_ZINK_ARCH_FLAGS) -Wl,--allow-shlib-undefined
+
+WL_CORE_OBJS := $(patsubst app/jni/wayland/%.c,build/obj/host/wl/%.o,$(WLBRIDGE_CORE_SRCS))
+WL_HARNESS_OBJ := build/obj/host/wl_test_harness.o
+WL_TESTS := \
+	wl_pointer_constraints_test \
+	wl_glock_decouple_test \
+	wl_input_gestures_test \
+	wl_xdg_dialog_test \
+	wl_hud_test \
+	wl_clipboard_test \
+	wl_cursor_test \
+	wl_external_display_test \
+	wl_tablet_cursor_test
+WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
+WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
+
+PA_HOST_SRCS := app/jni/audio/pa_audio.c app/jni/audio/pa_cmd.c app/jni/audio/pa_proto.c
+PA_HOST_OBJS := $(patsubst app/jni/audio/%.c,build/obj/host/pa/%.o,$(PA_HOST_SRCS)) build/obj/host/pa/pabridge_latency_test.o
+GP_HOST_OBJS := build/obj/host/gp/gpbridge.o build/obj/host/gp/gpbridge_test.o
+
+JNI_TEST_BINS := $(WL_TEST_BINS) build/pabridge_latency_test build/gpbridge_test
+HOST_ZINK_SO := build/host/libzinkkopper_host.so
+HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(PA_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
+
+.SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(PA_HOST_OBJS) $(GP_HOST_OBJS)
+.PHONY: all i18n test test-lkernel test-jni test-java android-bins apk clean
 
 all: lkernel
 
@@ -52,65 +91,71 @@ lkernel: $(LKERNEL_SRCS)
 	@if readelf -l $@ | grep -q 'INTERP'; then echo "ERROR: PT_INTERP in $@"; exit 1; fi
 	@ls -lh $@
 
-test: lkernel
-	CC="$(CC)" ./test.sh
-	@mkdir -p build
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
-		app/test/wl_pointer_constraints_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_pointer_constraints_test && \
-		./build/wl_pointer_constraints_test
-	$(CC) -O2 -Wall -Wextra -DPABRIDGE_HOST_TEST -Iapp/test/stubs -Iapp/jni \
-		app/test/pabridge_latency_test.c \
-		app/jni/pa_audio.c app/jni/pa_cmd.c app/jni/pa_proto.c \
-		-pthread -o build/pabridge_latency_test && \
-		./build/pabridge_latency_test
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -Iapp/test/stubs -Iapp/jni \
-		app/test/wl_glock_decouple_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_glock_decouple_test && \
-		./build/wl_glock_decouple_test
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
-		app/test/wl_input_gestures_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_input_gestures_test && \
-		./build/wl_input_gestures_test
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
-		app/test/wl_xdg_dialog_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_xdg_dialog_test && \
-		./build/wl_xdg_dialog_test
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST \
-		-Iapp/test/stubs -Iapp/jni \
-		app/test/wl_hud_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_hud_test && \
-		./build/wl_hud_test
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -Iapp/test/stubs -Iapp/jni \
-		app/test/wl_clipboard_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_clipboard_test && \
-		./build/wl_clipboard_test
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -Iapp/test/stubs -Iapp/jni \
-		app/test/wl_cursor_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_cursor_test && \
-		./build/wl_cursor_test
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -Iapp/test/stubs -Iapp/jni \
-		app/test/wl_external_display_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_external_display_test && \
-		./build/wl_external_display_test
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -Iapp/test/stubs -Iapp/jni \
-		app/test/wl_tablet_cursor_test.c \
-		$(WLBRIDGE_CORE_SRCS) \
-		-pthread -o build/wl_tablet_cursor_test && \
-		./build/wl_tablet_cursor_test
-	$(CC) -O2 -Wall -Wextra -DGPBRIDGE_HOST_TEST -Iapp/jni \
-		app/test/gpbridge_test.c \
-		$(GPBRIDGE_SRCS) \
-		-pthread -o build/gpbridge_test && \
-		./build/gpbridge_test
+# --- Cached host C test compilation rules ---
+build/obj/host/wl/%.o: app/jni/wayland/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WL_CFLAGS) -c $< -o $@
+
+$(WL_HARNESS_OBJ): app/test/wl_test_harness.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WL_CFLAGS) -c $< -o $@
+
+build/libwlcore_host.a: $(WL_CORE_OBJS)
+	@mkdir -p $(dir $@)
+	@rm -f $@
+	$(AR) rcs $@ $^
+
+build/obj/host/tests/%.o: app/test/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WL_CFLAGS) -c $< -o $@
+
+$(WL_TEST_BINS): build/%: build/obj/host/tests/%.o $(WL_HARNESS_OBJ) build/libwlcore_host.a
+	@mkdir -p $(dir $@)
+	$(CC) $< $(WL_HARNESS_OBJ) build/libwlcore_host.a -pthread -o $@
+
+build/obj/host/pa/%.o: app/jni/audio/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_PA_CFLAGS) -c $< -o $@
+
+build/obj/host/pa/pabridge_latency_test.o: app/test/pabridge_latency_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_PA_CFLAGS) -c $< -o $@
+
+build/pabridge_latency_test: $(PA_HOST_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $^ -pthread -o $@
+
+build/obj/host/gp/gpbridge.o: app/jni/gamepad/gpbridge.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_GP_CFLAGS) -c $< -o $@
+
+build/obj/host/gp/gpbridge_test.o: app/test/gpbridge_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_GP_CFLAGS) -c $< -o $@
+
+build/gpbridge_test: $(GP_HOST_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $^ -pthread -o $@
+
+$(HOST_ZINK_SO): app/jni/gpu/zinkkopper.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_ZINK_CFLAGS) $< -o $@
+	@if readelf -d $@ | grep -q '(NEEDED)'; then \
+		echo "ERROR: DT_NEEDED in $@"; readelf -d $@; exit 1; \
+	fi
+
+-include $(HOST_DEPS)
+
+test-lkernel: lkernel
+	C_INCLUDE_PATH="$(CURDIR)/app/jni/gamepad$(if $(C_INCLUDE_PATH),:$(C_INCLUDE_PATH),)" CC="$(CC)" ./test.sh
+
+test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO)
+	@set -e; for t in $(JNI_TEST_BINS); do \
+		echo "=== $$t ==="; \
+		./"$$t"; \
+	done
+
+test-java:
 	@if [ "$(SKIP_JAVA_TESTS)" = "1" ]; then \
 		echo "Skipping Java tests (SKIP_JAVA_TESTS=1)"; \
 	else \
@@ -185,7 +230,12 @@ test: lkernel
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.GamepadLogicTest; \
 	fi
 
-android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/hwstub.c app/jni/zinkkopper.c
+test:
+	$(MAKE) test-lkernel
+	$(MAKE) test-jni
+	$(MAKE) test-java
+
+android-bins: $(LKERNEL_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/gpu/hwstub.c app/jni/gpu/zinkkopper.c
 	@rm -rf build/jni/x86_64
 	@mkdir -p build/jni/arm64-v8a
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(LKERNEL_ANDROID_FLAGS) \
@@ -193,14 +243,14 @@ android-bins: $(LKERNEL_SRCS) app/jni/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HD
 		lkernel.c -o build/jni/arm64-v8a/liblkernel.so
 	@if readelf -r build/jni/arm64-v8a/liblkernel.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
 	@if readelf -l build/jni/arm64-v8a/liblkernel.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) app/jni/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) app/jni/pty/ptybridge.c -o build/jni/arm64-v8a/libptybridge.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(PA_INC) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(WL_INC) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(GP_INC) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/gpu/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
 	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -q '(NEEDED)'; then echo "ERROR: DT_NEEDED in libzinkkopper.so"; readelf -d build/jni/arm64-v8a/libzinkkopper.so; exit 1; fi
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/hwstub.c -o build/jni/arm64-v8a/libhardware.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/gpu/hwstub.c -o build/jni/arm64-v8a/libhardware.so
 	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins
@@ -220,50 +270,12 @@ apk: android-bins
 	(cd build && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf base.apk -C dex classes.dex)
 	(cd build/pkg && PATH="$(JAVA_HOME)/bin:$$PATH" jar uf0 ../base.apk lib)
 	"$(BUILD_TOOLS)/zipalign" -f -p 4 build/base.apk build/aligned.apk
-	@props="$(KEYSTORE_PROPERTIES)"; \
-	ks="$(KEYSTORE)"; alias="$(KEY_ALIAS)"; sp="$$KEYSTORE_PASS"; kp="$$KEY_PASS"; \
-	if [ -n "$$props" ] && [ ! -f "$$props" ]; then \
-		echo "ERROR: KEYSTORE_PROPERTIES not found: $$props" >&2; exit 1; \
-	fi; \
-	if [ -z "$$ks" ] && [ -z "$$props" ] && [ -f keystore.properties ]; then \
-		props="keystore.properties"; \
-	fi; \
-	if [ -z "$$ks" ] && [ -n "$$props" ]; then \
-		cr="$$(printf '\r')"; \
-		while IFS='=' read -r k v || [ -n "$$k" ]; do \
-			v="$${v%$$cr}"; \
-			case "$$k" in \
-				storeFile) ks="$$v" ;; \
-				keyAlias) alias="$$v" ;; \
-				storePassword) sp="$$v" ;; \
-				keyPassword) kp="$$v" ;; \
-			esac; \
-		done < "$$props"; \
-		case "$$ks" in /*) ;; "") ;; *) ks="$$(dirname "$$props")/$$ks" ;; esac; \
-		if [ -z "$$ks" ] || [ -z "$$alias" ] || [ -z "$$sp" ] || [ ! -f "$$ks" ]; then \
-			echo "ERROR: invalid KEYSTORE_PROPERTIES or missing storeFile in $$props" >&2; exit 1; \
-		fi; \
-	elif [ -n "$$ks" ]; then \
-		if [ ! -f "$$ks" ]; then \
-			echo "ERROR: KEYSTORE not found: $$ks" >&2; exit 1; \
-		fi; \
-		: "$${alias:=androiddebugkey}"; : "$${sp:=android}"; \
-	else \
-		ks="$(HOME)/.android/debug.keystore"; alias="androiddebugkey"; sp="android"; \
-		if [ ! -f "$$ks" ]; then \
-			mkdir -p "$$(dirname "$$ks")"; \
-			"$(JAVA_HOME)/bin/keytool" -genkeypair -v -keystore "$$ks" -storepass android \
-				-alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-				-dname "CN=Android Debug,O=Android,C=US"; \
-		fi; \
-	fi; \
-	: "$${kp:=$$sp}"; \
-	echo "Signing APK with $$ks (alias=$$alias)"; \
-	KEYSTORE_PASS="$$sp" KEY_PASS="$$kp" PATH="$(JAVA_HOME)/bin:$$PATH" \
-		"$(BUILD_TOOLS)/apksigner" sign \
-		--ks "$$ks" --ks-key-alias "$$alias" \
-		--ks-pass env:KEYSTORE_PASS --key-pass env:KEY_PASS \
-		--out build/oronix.apk build/aligned.apk
+	@KEYSTORE_PROPERTIES="$(KEYSTORE_PROPERTIES)" \
+	KEYSTORE="$(KEYSTORE)" \
+	KEY_ALIAS="$(KEY_ALIAS)" \
+	JAVA_HOME="$(JAVA_HOME)" \
+	BUILD_TOOLS="$(BUILD_TOOLS)" \
+		./tools/sign-apk.sh build/aligned.apk build/oronix.apk
 	@ls -lh build/oronix.apk
 
 clean:

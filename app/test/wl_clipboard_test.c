@@ -12,81 +12,9 @@
  *   persistence (both after EOF and disconnect-before-EOF)
  * - nativeStop() cleanup and lazy s_mid_clip_file reset across restart
  */
-#include "wlbridge_priv.h"
+#include "wl_test_harness.h"
 #include <assert.h>
 #include <dirent.h>
-
-/* --- Minimal wlgpu stubs --- */
-struct wlgpu_win { int refs; uint32_t detach_gen; };
-int wlgpu_init(const char *p) { (void)p; return 0; }
-void wlgpu_shutdown(void) {}
-int wlgpu_available(void) { return 0; }
-int wlgpu_has_ubwc(void) { return 0; }
-int wlgpu_has_sync_fd(void) { return 0; }
-const char *wlgpu_last_error(void) { return ""; }
-void wlgpu_set_wake_cb(void (*cb)(void)) { (void)cb; }
-struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h, uint32_t o, uint32_t s, uint32_t f, uint64_t m) {
-    (void)fd; (void)w; (void)h; (void)o; (void)s; (void)f; (void)m; return NULL;
-}
-void wlgpu_free_dmabuf(struct wlgpu_buf *b) { (void)b; }
-struct wlgpu_win *wlgpu_win_ensure(struct wlgpu_win **winp) {
-    if (!winp) return NULL;
-    if (!*winp) {
-        *winp = calloc(1, sizeof(**winp));
-        if (*winp) (*winp)->refs = 1;
-    }
-    return *winp;
-}
-void wlgpu_win_ref(struct wlgpu_win *w) { if (w) w->refs++; }
-void wlgpu_win_unref(struct wlgpu_win *w) { if (w && --w->refs == 0) free(w); }
-uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w) { return w ? ++w->detach_gen : 0; }
-uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w) { return w ? w->detach_gen : 0; }
-void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int e, int wk) { (void)w; (void)e; (void)wk; }
-uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *u) { (void)w; if (u) *u = 0; return 0; }
-int wlgpu_present_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
-                       int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                       struct wlgpu_buf *b, int *fd) {
-    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
-    (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)fd; return 0;
-}
-int wlgpu_present_rect_try(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
-                           int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-                           struct wlgpu_buf *b, int mb, int *fd) {
-    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz;
-    (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)mb; (void)fd; return 0;
-}
-int wlgpu_present_shm(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
-                      int32_t z, float hz, int opq, const uint8_t *px, uint32_t st, uint32_t bw, uint32_t bh,
-                      int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
-    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)hz; (void)opq;
-    (void)px; (void)st; (void)bw; (void)bh; (void)sx; (void)sy; (void)sw; (void)sh; return 0;
-}
-int wlgpu_present_rgba(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh, int32_t z, const uint32_t *px, uint32_t wp, uint32_t hp) { (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)px; (void)wp; (void)hp; return 0; }
-void wlgpu_cursor_move(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh, int32_t z, int v) { (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v; }
-void wlgpu_win_set_rect(struct wlgpu_win *w, uint32_t g, ANativeWindow *n, int32_t x, int32_t y, int32_t dw, int32_t dh,
-                        int32_t z, int v) {
-    (void)w; (void)g; (void)n; (void)x; (void)y; (void)dw; (void)dh; (void)z; (void)v;
-}
-void wlgpu_win_detach(struct wlgpu_win *w) { (void)w; }
-void wlgpu_win_destroy(struct wlgpu_win **w) {
-    if (w && *w) {
-        struct wlgpu_win *gw = *w;
-        *w = NULL;
-        wlgpu_win_unref(gw);
-    }
-}
-void wlgpu_wait_idle(void) {}
-
-/* --- JNI exports under test --- */
-extern jboolean Java_today_honkai_oronix_WaylandServer_nativeStart(
-    JNIEnv *, jclass, jstring, jint, jint, jint, jint, jint, jint, jstring);
-extern void Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *, jclass);
-extern void Java_today_honkai_oronix_WaylandServer_nativeSetFocus(JNIEnv *, jclass, jint, jboolean);
-extern void Java_today_honkai_oronix_WaylandServer_nativeSetHostClipboard(JNIEnv *, jclass, jbyteArray);
-extern void Java_today_honkai_oronix_WaylandServer_nativeSetClipboardDir(JNIEnv *, jclass, jstring);
-extern jint Java_today_honkai_oronix_WaylandServer_nativeSelectionGen(JNIEnv *, jclass);
-extern jboolean Java_today_honkai_oronix_WaylandServer_nativeSetHostClipboardRich(
-    JNIEnv *, jclass, jint, jbyteArray, jobjectArray, jobjectArray);
 
 /* --- Mock JNI objects & thread-safe callback recorder --- */
 enum mock_kind { MOCK_STR = 1, MOCK_BYTES = 2, MOCK_OBJARR = 3 };
