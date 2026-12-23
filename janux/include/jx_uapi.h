@@ -156,6 +156,13 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define __NR_get_robust_list 274
 #endif
 #endif
+#ifndef __NR_ptrace
+#if defined(__aarch64__)
+#define __NR_ptrace 117
+#else
+#define __NR_ptrace 101
+#endif
+#endif
 
 #ifndef K_MFD_CLOEXEC
 #define K_MFD_CLOEXEC 1U
@@ -287,9 +294,17 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define K_TCSETSW2               0x402c542cU
 #define K_TCSETSF2               0x402c542dU
 #define K_SOL_SOCKET             1
+#define K_SO_TYPE                3
 #define K_SO_PEERCRED            17
 #define K_SCM_CREDENTIALS        2
+#define K_AF_INET                2
+#define K_AF_INET6               10
 #define K_AF_NETLINK             16
+#define K_SOCK_STREAM            1
+#define K_TCP_ESTABLISHED        1
+#define K_TCP_SYN_SENT           2
+#define K_TCP_CLOSE              7
+#define K_TCP_LISTEN             10
 #define K_NETLINK_KOBJECT_UEVENT 15
 #define K_RTM_NEWLINK            16
 #define K_RTM_GETLINK            18
@@ -309,6 +324,8 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define K_SIOCGIFNAME            0x8910U
 #define K_SIOCGIFFLAGS           0x8913U
 #define K_SIOCGIFINDEX           0x8933U
+#define K_PTRACE_ATTACH          16
+#define K_PTRACE_SEIZE           0x4206
 
 #define K_MS_RDONLY              1UL
 #define K_MS_NOSUID              2UL
@@ -361,6 +378,21 @@ struct k_cap_user_data {
 struct k_iovec {
     void  *iov_base;
     size_t iov_len;
+};
+
+struct k_sockaddr_in {
+    uint16_t sin_family;
+    uint16_t sin_port;
+    uint8_t  sin_addr[4];
+    uint8_t  sin_zero[8];
+};
+
+struct k_sockaddr_in6 {
+    uint16_t sin6_family;
+    uint16_t sin6_port;
+    uint32_t sin6_flowinfo;
+    uint8_t  sin6_addr[16];
+    uint32_t sin6_scope_id;
 };
 
 struct k_sockaddr_nl {
@@ -463,6 +495,8 @@ _Static_assert(offsetof(siginfo_t, si_errno) == 4 && offsetof(siginfo_t, si_code
                "siginfo_t layout mismatch");
 _Static_assert(offsetof(ucontext_t, uc_stack) == 16 && sizeof(stack_t) == 24,
                "ucontext_t.uc_stack layout mismatch");
+_Static_assert(sizeof(struct k_sockaddr_in) == 16 && sizeof(struct k_sockaddr_in6) == 28,
+               "sockaddr_in/in6 ABI layout mismatch");
 _Static_assert(sizeof(struct k_sockaddr_nl) == 12 && sizeof(struct k_nlmsghdr) == 16 &&
                sizeof(struct k_ifinfomsg) == 16 && sizeof(struct k_rtattr) == 4 &&
                sizeof(struct k_iovec) == 16, "netlink/iovec ABI layout mismatch");

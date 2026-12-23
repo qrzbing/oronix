@@ -207,6 +207,22 @@ static int synth_proc_kind(const char *hpath) {
     if (c_strcmp(p, "diskstats") == 0) return 8;
     if (c_strcmp(p, "sys/kernel/overflowuid") == 0) return 9;
     if (c_strcmp(p, "sys/kernel/overflowgid") == 0) return 10;
+    if (c_strcmp(p, "net/tcp") == 0) return 11;
+    if (c_strcmp(p, "net/tcp6") == 0) return 12;
+    const char *q = p;
+    if (c_strncmp(q, "self/", 5) == 0) {
+        q += 5;
+    } else if (c_strncmp(q, "thread-self/", 12) == 0) {
+        q += 12;
+    } else if (*q >= '0' && *q <= '9') {
+        while (*q >= '0' && *q <= '9') q++;
+        if (*q != '/') return 0;
+        q++;
+    } else {
+        return 0;
+    }
+    if (c_strcmp(q, "net/tcp") == 0) return 11;
+    if (c_strcmp(q, "net/tcp6") == 0) return 12;
     return 0;
 }
 
@@ -289,6 +305,8 @@ static long __attribute__((noinline)) synth_proc_fd(const char *hpath, long flag
         }
     } else if (kind == 9 || kind == 10) {
         pb_str(&pb, "65534\n");
+    } else if (kind == 11 || kind == 12) {
+        net_tcp_emit_proc(fd, kind == 12);
     }
     pb_flush(&pb);
     (void)sc3(__NR_lseek, fd, 0, 0);

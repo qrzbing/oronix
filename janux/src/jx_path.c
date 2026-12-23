@@ -896,7 +896,6 @@ static void add_bind_mount(const char *spec) {
     g_nbinds++;
 }
 
-#if JANUX_ENABLE_SYSV || JANUX_ENABLE_DIR_CACHE || JANUX_ENABLE_DYN_MOUNT
 static void init_ipc_dir(void) {
     g_ipc_dir[0] = '\0';
     g_ipc_dir_len = 0;
@@ -929,6 +928,3 @@ static void init_ipc_dir(void) {
         g_ipc_dir_len = bl + sl;
     }
 }
-#else
-static inline void init_ipc_dir(void) {}
-#endif

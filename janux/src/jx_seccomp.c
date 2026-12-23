@@ -126,6 +126,7 @@ static int overlaps_host_protected(uintptr_t lo, uintptr_t hi, int include_argv)
 #endif
     if (ranges_overlap(lo, hi, g_exec_stage_lo, g_exec_stage_hi)) return 1;
     if (include_argv && ranges_overlap(lo, hi, g_argv_page_lo, g_argv_page_hi)) return 1;
+    if (net_tcp_overlaps_range(lo, hi)) return 1;
     if (is_guest_bpf_range(lo, hi)) return 1;
     return 0;
 }
@@ -485,7 +486,11 @@ static void install_seccomp_and_sigsys(void) {
         __NR_chdir, __NR_chroot, __NR_getcwd, __NR_statfs, __NR_inotify_add_watch,
         __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr,
         __NR_setxattr, __NR_lsetxattr, __NR_removexattr, __NR_lremovexattr,
-        __NR_connect, __NR_bind, __NR_getsockname, __NR_getpeername, __NR_recvmsg,
+        __NR_connect, __NR_bind, __NR_listen, __NR_accept4,
+#ifdef __NR_accept
+        __NR_accept,
+#endif
+        __NR_getsockname, __NR_getpeername, __NR_recvmsg,
         __NR_execve, __NR_execveat,
 #ifdef __NR_vfork
         __NR_vfork,
@@ -645,6 +650,14 @@ static void install_seccomp_and_sigsys(void) {
     BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_seccomp, 0, 4));
     BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
     BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_SET_MODE_FILTER, 1, 0));
+    BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    BPF_EMIT_TRAP_JA();
+
+    /* Reject PTRACE_ATTACH/SEIZE by default to avoid Breakpad SIGSYS+SIGSTOP freeze; keep TRACEME untrapped. */
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ptrace, 0, 5));
+    BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_PTRACE_ATTACH, 2, 0));
+    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_PTRACE_SEIZE, 1, 0));
     BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
     BPF_EMIT_TRAP_JA();
 

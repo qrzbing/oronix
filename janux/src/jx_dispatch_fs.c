@@ -173,7 +173,17 @@ static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const s
         }
     }
     if (nr == __NR_connect) release_slot_now(slot_idx);
-    return sc3(nr, fd, (long)addr, addrlen);
+    long r = sc3(nr, fd, (long)addr, addrlen);
+    if ((r == 0 || (nr == __NR_connect && r == -EINPROGRESS)) &&
+        addr && addrlen >= (long)sizeof(sa_family_t)) {
+        uint16_t fam = 0;
+        memcpy(&fam, addr, sizeof(fam));
+        if (fam == K_AF_INET || fam == K_AF_INET6) {
+            if (nr == __NR_bind) net_tcp_on_bind((int)fd);
+            else net_tcp_on_connect((int)fd, addr, addrlen, r);
+        }
+    }
+    return r;
 }
 
 static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char *path, long flags, long mode,
@@ -521,14 +531,22 @@ static long __attribute__((noinline)) handle_getsockname_syscall(long fd, long a
     }
     long ret = sc3(__NR_getsockname, fd, addr, addrlen);
     if (ret == 0 && addr && addrlen) {
-        uint32_t alen = *(uint32_t *)addrlen;
-        if (__atomic_load_n(&g_nl_bind_denied, __ATOMIC_ACQUIRE) && alen >= 12) {
-            struct k_sockaddr_nl sa;
-            memcpy(&sa, (const void *)addr, sizeof(sa));
-            if (sa.nl_family == K_AF_NETLINK && sa.nl_pid == 0) {
-                /* Match kernel's auto-bind nl_pid assigned on the first sendto() */
-                sa.nl_pid = (uint32_t)sc0(__NR_getpid);
-                memcpy((void *)addr, &sa, sizeof(sa));
+        uint32_t alen = 0;
+        memcpy(&alen, (const void *)addrlen, sizeof(alen));
+        if (alen >= sizeof(sa_family_t)) {
+            uint16_t fam = 0;
+            memcpy(&fam, (const void *)addr, sizeof(fam));
+            if (fam == K_AF_INET || fam == K_AF_INET6) {
+                net_tcp_on_sock_query((int)fd, 0);
+            } else if (__atomic_load_n(&g_nl_bind_denied, __ATOMIC_ACQUIRE) &&
+                       alen >= 12 && fam == K_AF_NETLINK) {
+                struct k_sockaddr_nl sa;
+                memcpy(&sa, (const void *)addr, sizeof(sa));
+                if (sa.nl_pid == 0) {
+                    /* Match kernel's auto-bind nl_pid assigned on the first sendto() */
+                    sa.nl_pid = (uint32_t)sc0(__NR_getpid);
+                    memcpy((void *)addr, &sa, sizeof(sa));
+                }
             }
         }
     }
@@ -1039,6 +1057,15 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         }
         ret = handle_sock_unix(nr, a1, (const struct sockaddr *)a2, a3, p1, sc, slot_idx);
         break;
+    case __NR_listen:
+        ret = sc2(__NR_listen, a1, a2);
+        if (ret == 0) net_tcp_on_listen((int)a1);
+        break;
+    case __NR_accept4:
+        release_slot_now(slot_idx);
+        ret = sc4(__NR_accept4, a1, a2, a3, a4);
+        if (ret >= 0) net_tcp_on_accept((int)ret);
+        break;
     case __NR_sendto:
         ret = handle_sendto_nl(a1, (const void *)a2, (size_t)a3, a4, (const void *)a5, a6);
         break;
@@ -1057,6 +1084,17 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
             break;
         }
         ret = sc3(__NR_getpeername, a1, a2, a3);
+        if (ret == 0 && a2 && a3) {
+            uint32_t alen = 0;
+            memcpy(&alen, (const void *)a3, sizeof(alen));
+            if (alen >= sizeof(sa_family_t)) {
+                uint16_t fam = 0;
+                memcpy(&fam, (const void *)a2, sizeof(fam));
+                if (fam == K_AF_INET || fam == K_AF_INET6) {
+                    net_tcp_on_sock_query((int)a1, 1);
+                }
+            }
+        }
         break;
     case __NR_getsockopt:
         ret = handle_getsockopt_syscall(a1, a2, a3, a4, a5);

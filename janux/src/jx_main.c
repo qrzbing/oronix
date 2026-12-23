@@ -245,6 +245,10 @@ void c_main(unsigned long *init_sp) {
 #if JANUX_ENABLE_TEST_HOOKS
         if (c_strcmp(envp[i], "ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1") == 0) g_test_force_execmod = 1;
 #endif
+        if (c_strncmp(envp[i], "ORONIX_ALLOW_PTRACE_ATTACH=", 27) == 0) {
+            int allow = (envp[i][27] == '1' && envp[i][28] == '\0');
+            __atomic_store_n(&g_allow_ptrace_attach, allow, __ATOMIC_RELEASE);
+        }
         if (c_strncmp(envp[i], "PATH=", 5) == 0) continue;
         if (c_strncmp(envp[i], "HOME=", 5) == 0) continue;
         if (c_strncmp(envp[i], "TMPDIR=", 7) == 0) continue;

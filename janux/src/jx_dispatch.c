@@ -286,6 +286,14 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
             ? handle_install_guest_bpf(0, (unsigned long)a2, (const struct sock_fprog *)a3)
             : sc3(SYS_seccomp, a1, a2, a3);
         break;
+    case __NR_ptrace:
+        if ((a1 == K_PTRACE_ATTACH || a1 == K_PTRACE_SEIZE) &&
+            !__atomic_load_n(&g_allow_ptrace_attach, __ATOMIC_ACQUIRE)) {
+            ret = -EPERM;
+        } else {
+            ret = sc4(__NR_ptrace, a1, a2, a3, a4);
+        }
+        break;
     case __NR_prctl:
         if (a1 == PR_SET_SECCOMP && a2 == SECCOMP_MODE_FILTER) {
             ret = handle_install_guest_bpf(1, 0, (const struct sock_fprog *)a3);
@@ -420,6 +428,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
     case __NR_accept:
         release_slot_now(slot_idx);
         ret = sc4(__NR_accept4, a1, a2, a3, 0);
+        if (ret >= 0) net_tcp_on_accept((int)ret);
         break;
 #endif
 #ifdef __NR_fork
@@ -569,8 +578,9 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         uint32_t cur_tid = (uint32_t)sc0(__NR_gettid);
         if (cur_pid == (uint32_t)(owner >> 32) && cur_tid != (uint32_t)owner) {
             uint64_t self_id = ((uint64_t)cur_pid << 32) | cur_tid;
-            /* Let a sibling finish its brief IPC, mount, or netlink vack lock before exiting */
-            if (sysv_holds_lock(self_id) || dmnt_holds_lock(self_id) || nl_vack_holds_lock(self_id)) return;
+            /* Let a sibling finish its brief IPC, mount, netlink vack, or net_tcp lock before exiting */
+            if (sysv_holds_lock(self_id) || dmnt_holds_lock(self_id) ||
+                nl_vack_holds_lock(self_id) || net_tcp_holds_lock(self_id)) return;
             sc1(__NR_exit, 0);
         }
     }

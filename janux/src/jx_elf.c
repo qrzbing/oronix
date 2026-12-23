@@ -825,6 +825,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
         sysv_on_exec();
         dmnt_on_exec();
         nl_pending_reset();
+        net_tcp_on_exec();
         robust_list_reset();
         nix_cache_invalidate();
         unmap_guest_memory();
@@ -854,6 +855,14 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
 
     size_t vlen = c_strlen(cur_vpath) + 1;
     memcpy(g_guest_exe, cur_vpath, vlen);
+
+    int allow_ptrace = 0;
+    for (int i = 0; i < envc; i++) {
+        if (c_strncmp(es->s_envp[i], "ORONIX_ALLOW_PTRACE_ATTACH=", 27) == 0) {
+            allow_ptrace = (es->s_envp[i][27] == '1' && es->s_envp[i][28] == '\0');
+        }
+    }
+    __atomic_store_n(&g_allow_ptrace_attach, allow_ptrace, __ATOMIC_RELEASE);
 
     uintptr_t sp = build_guest_stack(argc, es->s_argv, envc, es->s_envp,
                                      es->argv_ptrs, es->envp_ptrs,
