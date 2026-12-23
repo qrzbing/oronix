@@ -8,12 +8,56 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 
 ### 中文
 
+#### 新增功能
+- **首跑 Time-to-Wow 改造与默认入门套件 `Starter Desktop` (`preset-starter`)**：
+  - 首页 0 实例空态新增 4 张开箱场景卡（推荐 **桌面入门套件 Starter**、**VSCodium + Zed 开发**、**Blender + Krita 创意**、**GPU 性能基准演示**）+「更多预设 / 自定义空白实例」入口
+  - `CreateInstanceActivity` 将官方预设置顶为第一区块（默认选中轻量化全开源 `starter-desktop`，`Minimal` 移至末尾，各预设展示 `轻量/中等/大型` 体量标签），并将「用户模式 + 共享 SSH」默认折叠为「高级选项」单行摘要
+  - 新建实例执行模板预检全部绿灯（命中缓存或官方零编译胶水白名单、无 `unfree`/本地编译/报错）时自动跳过中间确认弹窗直通安装，全成功以 Toast 替代阻塞总结弹窗直达实例详情页
+- **软件商店零等待精选目录、免索引直装与批量「全部更新 (N)」**：
+  - 新增纯 JVM `StoreFeaturedLogic`、`StoreFeaturedStore` 与随 APK 内置的 6 分类双语精选种子（`app/assets/store-featured.json`，支持 `ETag` + GitHub 镜像后台静默热更）：首次进入默认 `nixos-unstable` 零等待直接逛、直接装（跨源直达 `oronix-packages` 与 `qrzbing/nur-packages` 特色包）；未下载 10 万+ 全量索引时搜索可实时过滤精选并支持「直接按属性名探测安装」
+  - 为内置 `Oronix Packages` 与 `qrzbing/nur-packages` 配置预生成轻量 `store/index.json` 并接入 GitHub 镜像故障转移（远端不可用时自动回退本地 `nix search`）
+  - 已安装 Tab 新增顶部批量 **「全部更新 (N)」**（`StoreBatchUpdateHelper`）：默认仅升级版本实际前移包（`!sameVersion && isForward`），预检确认框支持按需勾选同版本重建包，全程严格 `--max-jobs 0` 逐包更新，单包失败不阻断且支持失败项一键重试
+- **分实例私有空间占用展示**：启用 `Instance.cachedSizeBytes`，在 **设置 → 存储与缓存** 新增「实例私有存储」分区并与共享 `/nix` 一并异步刷新持久化，清晰区分实例私有数据（`/home`、`/etc`、`/var`）与共享 `/nix` 存储，并在实例详情页副标题显示已缓存大小
+- **一键脱敏诊断报告与架构指南**：
+  - `AppLogStore` 补全抓取 `OronixPA`、`OronixGP`、`Oronix.Reliability`、`Oronix.Distro` logcat；新增纯 JVM `DiagnosticsLogic` 与后台采集器 `DiagnosticsCollector`，在 **日志页** 与 **稳定性与后台诊断** 页面提供「一键复制诊断报告」与「导出 `.txt`」（自动脱敏 URL/代理凭据、认证头/Cookie/Token、`/home/<user>` 与外置存储私密路径，保留设备/GPU/Turnip/幽灵进程/`ApplicationExitInfo` 与技术栈轨迹）
+  - 新增仓库根文档 `AGENTS.md`，沉淀跨层架构图、6 条静态架构红线与构建测试口令
+
+#### 优化改进
+- **国内 Nix 二进制缓存三级自动降级**：`MirrorLogic` 为内置国内镜像（TUNA / BFSU / USTC / NJU / CERNET）自动生成 `主镜像 (priority=10) → 互备国内镜像 (priority=20, 如 TUNA↔NJU) → cache.nixos.org (priority=40)` 降级链
+- **2 处本地安全边界收口**：
+  - `TermServer` `/ws` WebSocket 握手强制校验同源 `Origin`（放行无 `Origin` 的本地客户端或精确 `http://127.0.0.1:<port>` / `http://localhost:<port>`，拒绝跨站、重复 `Origin` 与 `"null"` 来源防 CSWSH）
+  - Wayland `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` 改为**默认关闭**（全链路广播、`bind`、`get_data_device`、`receive`、`set_selection` 拦截并支持热切换），防止无焦点后台进程跨实例静默读取剪贴板，同时不影响常规 GUI 应用聚焦复制粘贴；在 **设置 → 兼容性与安全** 新增「命令行剪贴板访问 (`wl-copy` / `wl-paste`)」显式开关，并扩充 `wl_clipboard_test`（115 项检查）
+- 纯 JVM 逻辑单测增至 **27 套**（新增 `StoreFeaturedLogicTest` 与 `DiagnosticsLogicTest`，30 个纯 JVM 零 Android 类）
+
 #### Bug 修复
+- **国内镜像缺缓存不降级直接报错（如 TUNA 半同步缺 `.narinfo`/`.nar.xz` 时安装 `fastfetch`/`mpv` 失败）**：修复 `NixStoreRepo.probePackage` 在 Stage 1 遇到瞬时错误直接返回而不进入 Stage 2 的问题，放宽 Stage 2 探测超时至 `connect-timeout 8` / `download-attempts 2`，且 `installPackage` / `buildInstallCmd` 不再因 `primaryOnly` 剥离低优先级 fallback cache（仍严格维持 `--max-jobs 0`）
 - **Android Zygote seccomp 下 `set_robust_list` / `get_robust_list` 导致客体崩溃（如 ARM64 Steam `steamclient.so` 触发 `SIGSEGV`）**：在 `janux` 新增纯被动兜底模块 `src/jx_robust.c`（原生 Linux 保持零 `SIGSYS` 开销与内核原生 `exit_robust_list()`；仅在 Android Zygote 拦截 `nr=99/100` 时接管）。内置 4096 槽静态 `.bss` 哈希表（Knuth 后移删除、动态 `tgkill(..., 0)` 死 TID 回收、跨未拦截 `fork()` 抗死锁 PID 标记自旋锁、`execve`/`vfork` 复位与释放锁后再写客体内存以兼容 `PAGE_GUARD`/`protectDB`），并在 `janux/test` 中新增 `--trap-robust-list` 模拟与 9 项回归测试
 
 ### English
 
+#### Added
+- **First-run Time-to-Wow overhaul & new default `Starter Desktop` (`preset-starter`) preset**:
+  - Replaced the 0-instance empty state in `MainActivity` with 4 curated quick-start scenario cards (recommended **Starter Desktop**, **VSCodium + Zed Dev**, **Blender + Krita Creative**, **GPU Benchmark Demo**) plus a **More presets / Custom blank instance** action
+  - Reordered `CreateInstanceActivity` to place Official Presets first (defaulting to the lightweight all-FOSS `starter-desktop` preset, moving `Minimal` to the end, displaying `Light`/`Medium`/`Large` size tiers) and collapsed User Mode + Shared SSH into an expandable **Advanced options** summary card
+  - Added green-light straight-through preset installation in `TemplateApplyHelper` / `TemplateLogic` for newly-created instances: skips intermediate confirmation and summary dialogs when preflight is 100% ready (cached or allowlisted Oronix glue builds with zero unfree/build/error items), preserving full dialogs whenever confirmation or error triage is needed
+- **Zero-wait Store curated catalog, direct-by-attr install, prebuilt Flake indexes, and batch "Update All (N)"**:
+  - Added pure-JVM `StoreFeaturedLogic`, `StoreFeaturedStore`, and a bundled 6-category bilingual curated catalog seed (`app/assets/store-featured.json` with silent background `ETag` + GitHub mirror refresh): `nixos-unstable` now opens immediately with browsable curated apps (including cross-source `oronix-packages` and `qrzbing/nur-packages` highlights), live curated search, and **direct-by-attr probe & install** without downloading the 65–85 MB full index
+  - Configured prebuilt lightweight `store/index.json` URLs with GitHub mirror failover (and local `nix search` fallback) for built-in `Oronix Packages` and `qrzbing/nur-packages`
+  - Added batch **Update All (N)** (`StoreBatchUpdateHelper`) to the Installed tab: defaults to real forward version upgrades (`!sameVersion && isForward`) with an opt-in checkbox for same-version rebuilds, sequential dry-run preflight, strict `--max-jobs 0` execution, per-package fault isolation, and failed-item retry
+- **Per-instance private storage tracking**: wired `Instance.cachedSizeBytes` into a new **Instance Private Storage** breakdown under **Settings → Storage & Cache** (scanned asynchronously alongside shared `/nix`, clearly separating private `/home`/`/etc`/`/var` data from shared `/nix`) and displayed cached sizes in `InstanceDetailActivity`'s subtitle
+- **One-tap redacted diagnostics report & `AGENTS.md`**:
+  - Expanded `AppLogStore` logcat tags to capture `OronixPA`, `OronixGP`, `Oronix.Reliability`, and `Oronix.Distro`; added pure-JVM `DiagnosticsLogic` and background `DiagnosticsCollector` with **Copy Diagnostics** / **Export (.txt)** actions in `LogActivity` and **Background & Process Reliability** (redacting URL/proxy credentials, auth/cookie/token values, `/home/<user>`, and external storage subpaths while preserving device, GPU/Turnip, phantom-process, `ApplicationExitInfo`, and stack-trace details)
+  - Added root contributor & AI guide [AGENTS.md](AGENTS.md) documenting cross-layer architecture, static boundary invariants, and build/test commands
+
+#### Improved
+- **3-tier domestic Nix binary cache fallback**: `MirrorLogic` now configures a paired domestic backup mirror (`priority=20`, e.g., `TUNA ↔ NJU`) between the primary CN mirror (`priority=10`) and `cache.nixos.org` (`priority=40`)
+- **2 local security hardenings**:
+  - `TermServer` `/ws` handshake now validates WebSocket `Origin` via `DiagnosticsLogic.isAllowedTermWsOrigin` (allowing absent Origin or exact `http://127.0.0.1:<port>` / `http://localhost:<port>`, rejecting cross-origin, duplicate `Origin`, and `"null"` origins against CSWSH)
+  - Wayland `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` are now **disabled by default** (enforced across advertisement, `bind`, `get_data_device`, `receive`, `set_selection`, and live toggling) to prevent unfocused background cross-instance clipboard snooping without affecting normal focused GUI copy/paste; added an explicit **CLI clipboard access (`wl-copy` / `wl-paste`)** toggle under **Settings → Compatibility & Security** and expanded `wl_clipboard_test` (115 checks)
+- Expanded pure-JVM test coverage to **27 suites** (`StoreFeaturedLogicTest`, `DiagnosticsLogicTest`; 30 pure-JVM zero-Android classes)
+
 #### Fixed
+- **Domestic Nix mirror misses failing instead of falling back to secondary caches (e.g., TUNA missing `.narinfo`/`.nar.xz` on `fastfetch`/`mpv`)**: fixed `NixStoreRepo.probePackage` short-circuiting Stage 1 transient errors before Stage 2, relaxed Stage 2 probe timeouts to `connect-timeout 8` / `download-attempts 2`, and stopped `installPackage` / `buildInstallCmd` from stripping fallback substituters when `primaryOnly` was set (preserving `--max-jobs 0`)
 - **Guest crashes under Android Zygote seccomp blocking `set_robust_list` / `get_robust_list` (e.g., ARM64 Steam `steamclient.so` `SIGSEGV`)**: added a pure passive fallback module `src/jx_robust.c` in `janux` (zero `SIGSYS` overhead and native kernel `exit_robust_list()` preserved on Linux; activated only when Android Zygote traps `nr=99/100`). Uses a process-private 4096-slot `.bss` hash table with Knuth backward-shift deletion, dynamic `tgkill(..., 0)` dead-TID reaping, a PID-tagged fork-safe spinlock, `execve`/`vfork` resets, and lock-free guest-memory writes compatible with `PAGE_GUARD`/`protectDB`, covered by a new `--trap-robust-list` harness mode and 9 regression tests in `janux/test`
 
 ## v0.4.4 (2026-12-23)

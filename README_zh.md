@@ -22,9 +22,9 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
   - 内置英文与简体中文，支持在 **设置 → 应用语言** 手动切换或跟随系统。
   - 翻译源按 `<语种>/{_meta,<模块>}.json` 模块化保存在 [app/i18n/](app/i18n/)，构建期编译为 DEFLATE 压缩行索引资产（每语种仅约 20 KB，不增加 `classes.dex` 与 `resources.arsc` 体积）；欢迎通过 PR 贡献新语言，详见 [app/i18n/README.md](app/i18n/README.md)。
 - **图形化 Nix 软件商店与应用启动器**
-  - 内置软件商店支持 `nixos-unstable`（单 `rev` 锁定，按需手动更新）与自定义 Flake/NUR 源，内置常见镜像源预设（NJU / CERNET / TUNA / BFSU / USTC / 官方上游及自定义）与额外二进制缓存（Attic / Cachix）。
+  - 内置软件商店支持 `nixos-unstable`（单 `rev` 锁定，按需手动更新）与自定义 Flake/NUR 源，提供**零等待 6 分类精选目录**（`store/featured.json` 离线种子 + `ETag` 后台热更）、**免拉全量索引按属性直探直装**、内置 `Oronix Packages` 与 `qrzbing/nur-packages` 的预生成轻量 `store/index.json`（含 GitHub 镜像故障转移）、已安装页**批量「全部更新 (N)」**，以及内置镜像源预设（NJU / CERNET / TUNA / BFSU / USTC / 官方上游及自定义）的**国内三级二进制缓存降级**（`主镜像 → 互备国内镜像 → cache.nixos.org`）与额外缓存（Attic / Cachix）。
   - 安装前执行 `nix build --dry-run` 缓存检查，默认以 `--max-jobs 0` 零编译装卸，支持显式放行 `unfree` 与本地构建确认，以及软件源与单包历史版本回滚。
-  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、由 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) 驱动的官方一键预设目录（`templates/index.json` 内置离线种子与 `ETag` 热更新，含极简默认、KDE 桌面、GPU 性能基准演示、Blender + Krita 创意套件、VSCodium + Zed 开发工作站、本地 Vulkan AI `llama-cpp-vulkan`、WPS Office 365 以及实验性 ARM64 **Windows 应用栈 Box64 + Wine + DXVK**）、逐实例「挂载共享 `~/.ssh`」开关（`0700` 宿主机私有目录，排除云备份与 SAF 暴露）、删除实例与卸载软件后的 `/nix/store` 一键 GC 空间回收引导、按应用定制 DPI 缩放 / 窗口大小与虚拟分辨率 / 屏幕方向 / 软键盘布局与自动弹出 / 返回键行为 / 启动配方 / 参数与环境变量、集中日志查看以及离线 `xterm.js` 终端。
+  - 自动扫描 `.desktop` 应用，支持固定到桌面快捷方式、首跑 4 卡开箱引导与由 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) 驱动的官方一键预设目录（`templates/index.json` 内置离线种子、体量分级、`ETag` 热更新与绿灯直通安装，含 **桌面入门套件 Starter (`preset-starter`)**、KDE 桌面、GPU 性能基准演示、Blender + Krita 创意套件、VSCodium + Zed 开发工作站、本地 Vulkan AI `llama-cpp-vulkan`、WPS Office 365、实验性 ARM64 **Windows 应用栈 Box64 + Wine + DXVK** 及极简默认）、逐实例「挂载共享 `~/.ssh`」开关（`0700` 宿主机私有目录，排除云备份与 SAF 暴露）、分实例私有空间与共享 `/nix` 明细统计及一键 GC 回收引导、按应用定制 DPI 缩放 / 窗口大小与虚拟分辨率 / 屏幕方向 / 软键盘布局与自动弹出 / 返回键行为 / 启动配方 / 参数与环境变量、集中日志与**一键脱敏诊断报告复制/导出**以及离线 `xterm.js` 终端。
 - **原生 Wayland 与无根 X11 GUI**
   - 内置零第三方依赖的纯 C Wayland 合成器（`libwlbridge.so`，多实例共享），将每个 `xdg_toplevel` 1:1 映射为独立 Android 多任务窗口（`WaylandActivity`），支持系统分屏、浮窗、最近任务，以及每窗口视口尺寸与虚拟分辨率模式（固定分辨率 1:1 居中、虚拟分辨率等比 HWC 硬件铺满与无最大化客户端自定尺寸，支持应用设置持久化或在运行中任务弹窗内实时切换）；同时支持免 Root **外接显示器 `Presentation` 单窗投屏闭环**（`WaylandPresentation` + 纯黑 OLED `TouchpadControllerActivity`：外接鼠标自动 `requestPointerCapture()` 驱动外屏 `ASurfaceControl` 硬件光标、面向手写笔平板的**数位板模式**（`GraphicsTabletLogic` + `ExternalStylusController`，支持智能混合 / 纯数位板锁定且保留双指缩放平移、等比有效区边框与 `100%`/`75%`/`50%` 缩放、左手 180° 翻转及 `zwp_tablet_tool_v2.set_cursor` 双源硬件光标与十字准星）、横向 `Shift`/`Ctrl`/`Alt`/`Super`/`MMB` 栏、四边可选 macOS 风格悬浮图标 Dock 与「应用」全部应用启动菜单/暗色长按菜单及 `Alt+Tab` 轮切、外接实体键盘零干扰直通或按需唤起手机端中文软键盘且不挤压外屏画面、投屏时自动切回外屏原生 Linux 文件对话框的零死锁 Portal 门控、外屏独立 VSync 脱钩与单 `wl_output` 热更新、4K 默认 `1080p@fit` HWC 硬件拉伸及拔线无缝回迁手机）。
   - 支持 `wl_compositor` v6（`preferred_buffer_scale` / `preferred_buffer_transform`）、`xdg_wm_base` v3（API 29+ 统一子图层 `ASurfaceControl` 渲染 `xdg_popup`）、`xdg_wm_dialog_v1`（三态模态与非模态浮动工具面板 Z-Order 管理）、`xdg_activation_v1`、`wl_subcompositor`、双向文本与图片剪贴板（`wl_data_device_manager` / `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` + 独立只读 `OronixClipProvider`，PNG 零解码直通与 16 MiB 非阻塞流式同步）、Android → Linux 分屏/多窗口拖放（文件、图片、文本，原生 Wayland `wl_data_device` v3）、`zwp_text_input_manager_v3` 中文输入法（支持全局/单应用软键盘压缩窗口或悬浮覆盖模式及按应用关闭自动弹出）、`wp_fractional_scale_v1`、`wp_viewporter`、按客户端动态同步 `wl_output.scale`、`wl_touch` / `wl_pointer`（支持 `wl_pointer.set_cursor` `ASurfaceControl` 硬件图层光标、可选单机相对触控板模式及物理毫米速度加速/双指滚动与早期捏合升级/无手势客户端原子 `Ctrl+滚轮` 回退/双击拖拽/右键与安全三指中键、无 `wl_touch` 客户端模拟指针与鼠标前进/后退侧键）、`zwp_relative_pointer_manager_v1` + `zwp_pointer_constraints_v1` 与 Android `requestPointerCapture()` 指针捕获（1:1 原始鼠标增量、捕获态触控板归一化、`Ctrl+Alt+G` 强制逃生）、`zwp_pointer_gestures_v1` v3（Android 14+ 触控板捏合/滑动、虚拟触控板捏合缩放与无 `wl_touch` 客户端双指模拟捏合）、完整小键盘 XKB（`NumLock`/`Mod2` 同步）、`zwp_tablet_manager_v2` 手写笔输入与 `zwp_tablet_tool_v2.set_cursor` + 多指针防误触（压感、倾斜角、悬停距离、悬停/冷却抑制与双指破窗、API 33+ `FLAG_CANCELED`、侧键与笔/橡皮切换，支持标准尾键及 OPPO/一加手写笔笔身双击，对未绑定客户端自动回退 `wl_pointer`）、可选零开销实时 GPU/FPS 性能浮窗（默认关闭）、可选可折叠悬浮修饰键与触控/手写笔中键条（`Ctrl`/`Shift`/`Alt`/`MMB`/`Esc`/`撤销`/`触控`，C 侧物理/虚拟双掩码并兼容 Blender Continuous Grab，默认关闭）、可配置窗口返回行为（优先关闭弹出菜单，默认发 `Esc`，支持 `XF86Back` / 退回后台 / 双击关闭 / 忽略）、解耦非阻塞 GPU/Binder 呈现及按显示设备高刷请求。
@@ -44,7 +44,7 @@ Oronix 是一个 Android 应用（包名 `today.honkai.oronix`，`arm64-v8a`）�
 
 ```text
 Android UI（实例管理 / 软件商店 / 软件源 / 镜像源 / Turnip / 配置编辑 / 日志 / 离线 xterm.js）
-        │  127.0.0.1 HTTP + WebSocket（随机端口与 128-bit token）
+        │  127.0.0.1 HTTP + WebSocket（随机端口、128-bit token 与 Origin 校验）
         ▼
 LinuxService（foregroundServiceType="specialUse"）
         ├─► TermServer            （本地 HTTP/WS 终端桥）
@@ -74,10 +74,11 @@ LinuxService（foregroundServiceType="specialUse"）
 | [app/i18n/](app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 10 个模块文件，及贡献指南 [app/i18n/README.md](app/i18n/README.md)） |
 | [tools/I18nCompiler.java](tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验格式并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [tools/check-arch.sh](tools/check-arch.sh) | 零依赖静态架构边界门禁脚本：校验子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界以及零 AndroidX/旧控件约束 |
-| [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`） |
+| [app/assets/nix/](app/assets/nix/) | 每实例 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`），同级含离线目录种子 `presets-index.json` 与 `store-featured.json` |
 | [app/assets/term/](app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [app/test/](app/test/) | 13 套宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wlgpu_sc`、`pabridge_latency`、`ptybridge`、`gpbridge`）与位于 [app/test/today/honkai/oronix/](app/test/today/honkai/oronix/) 下与业务子包一一对应的 25 套纯 JVM Java 单元测试 |
+| [app/test/](app/test/) | 13 套宿主机原生 C 单元测试（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wlgpu_sc`、`pabridge_latency`、`ptybridge`、`gpbridge`）与位于 [app/test/today/honkai/oronix/](app/test/today/honkai/oronix/) 下与业务子包一一对应的 27 套纯 JVM Java 单元测试 |
 | [janux/test/](janux/test/) | 模块化双架构（`x86_64` / `aarch64`）`janux` C 回归测试与微基准套件（`janux/test/run.sh`） |
+| [AGENTS.md](AGENTS.md) | 精炼架构地图、静态边界不变量与贡献者 / AI 开发指南 |
 | [Makefile](Makefile) | 免 Gradle 构建脚本：宿主 `janux`、测试、`arm64-v8a` 原生 `.so` 与 APK 打包签名 |
 
 ---
@@ -212,7 +213,7 @@ make clean
 
 ## 安全与兼容性说明
 
-在 **设置 → 兼容性与安全** 中提供两个默认开启的独立开关（均支持按实例或按单个应用关闭/覆盖）：
+在 **设置 → 兼容性与安全** 中提供三个独立开关（前两项默认开启且支持按实例或按单个应用关闭/覆盖，第三项默认关闭）：
 
 1. **禁用 Glycin 图片沙盒（`GLYCIN_DISABLE_SANDBOX=i-know-the-risks`）**
    - `gdk-pixbuf2 2.44+` 通过 `glycin` 调用 `bwrap` 解码图标与图片；免 Root Android 的 SELinux 禁止读取 `/proc/sys/kernel/overflowuid` 且禁用 `CLONE_NEWUSER`，会导致 GTK4/Firefox 图标加载失败。关闭后解码器仍在独立子进程中运行。
@@ -220,6 +221,8 @@ make clean
    - `janux` 与客体共享进程级 `seccomp` 过滤器与唯一 `SIGSYS` 处理器，浏览器/Electron 的嵌套沙盒会与其冲突并导致子进程崩溃。
    - **安全影响**：所有进程仍受外层 Android `untrusted_app` 沙盒约束（无法获取 Root 或读取其他应用私有数据），但**关闭应用内沙盒后，一旦恶意网页或扩展攻破渲染/解码进程，攻击者将拥有整个 `today.honkai.oronix` 应用的数据权限**（包括所有实例的 rootfs、SSH/Git 凭据与 Wayland 剪贴板）。
    - **建议**：开启该开关时，不要授予「全部文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），或收紧实例的绑定挂载（如填 `# none` 或仅挂载单个工作目录）；日常浏览不可信网页请优先使用 Android 原生浏览器。
+3. **命令行剪贴板访问（`wl-copy` / `wl-paste`）——默认关闭**
+   - 控制共享 Wayland 合成器是否广播 `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`。保持关闭可防止无焦点后台进程跨实例静默读取全局与 Android 剪贴板，同时不影响常规图形应用聚焦后的复制粘贴（`wl_data_device`）。
 
 ---
 
