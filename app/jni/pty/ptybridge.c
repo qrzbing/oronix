@@ -267,6 +267,7 @@ static char **build_child_envp(const char *pulse_server, int has_bus,
     if (child_env_set(&e, "WAYLAND_DISPLAY", "wayland-0", 1) != 0) goto oom;
     if (child_env_set(&e, "SDL_JOYSTICK_DISABLE_UDEV", "1", 0) != 0) goto oom;
     if (child_env_set(&e, "SDL_HINT_HIDAPI_LIBUSB", "0", 0) != 0) goto oom;
+    if (child_env_set(&e, "APPIMAGE_EXTRACT_AND_RUN", "1", 0) != 0) goto oom;
     if (pulse_server && pulse_server[0] != '\0') {
         if (child_env_set(&e, "PULSE_SERVER", pulse_server, 1) != 0) goto oom;
         if (child_env_set(&e, "PULSE_COOKIE", "/run/user/0/pulse-cookie", 1) != 0) goto oom;

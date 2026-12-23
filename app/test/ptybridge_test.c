@@ -400,9 +400,10 @@ static void test_child_env_and_builder(void) {
     assert(strcmp(find_env_val(envp, "TERM", &cnt), "xterm-256color") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "XDG_RUNTIME_DIR", &cnt), "/run/user/0") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "WAYLAND_DISPLAY", &cnt), "wayland-0") == 0 && cnt == 1);
-    /* overwrite=0 preserves pre-existing SDL_JOYSTICK_DISABLE_UDEV, sets missing SDL_HINT_HIDAPI_LIBUSB */
+    /* overwrite=0 preserves pre-existing SDL_JOYSTICK_DISABLE_UDEV, sets missing SDL_HINT_HIDAPI_LIBUSB & APPIMAGE_EXTRACT_AND_RUN */
     assert(strcmp(find_env_val(envp, "SDL_JOYSTICK_DISABLE_UDEV", &cnt), "custom0") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "SDL_HINT_HIDAPI_LIBUSB", &cnt), "0") == 0 && cnt == 1);
+    assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "1") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "PULSE_SERVER", &cnt), "tcp:127.0.0.1:4713") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "PULSE_COOKIE", &cnt), "/run/user/0/pulse-cookie") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "ALSOFT_DRIVERS", &cnt), "pulse,null") == 0 && cnt == 1);
@@ -423,6 +424,7 @@ static void test_child_env_and_builder(void) {
     assert(find_env_val(envp, "VK_DRIVER_FILES", &cnt) == NULL && cnt == 0);
     assert(find_env_val(envp, "VK_ICD_FILENAMES", &cnt) == NULL && cnt == 0);
     assert(strcmp(find_env_val(envp, "TERM", &cnt), "xterm-256color") == 0 && cnt == 1);
+    assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "1") == 0 && cnt == 1);
     pty_test_free_child_envp(envp);
 
     /* Case C: NULL environ still builds a valid NULL-terminated envp */
@@ -431,6 +433,19 @@ static void test_child_env_and_builder(void) {
     assert(envp != NULL);
     assert(strcmp(find_env_val(envp, "WAYLAND_DISPLAY", &cnt), "wayland-0") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "SDL_JOYSTICK_DISABLE_UDEV", &cnt), "1") == 0 && cnt == 1);
+    assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "1") == 0 && cnt == 1);
+    pty_test_free_child_envp(envp);
+
+    /* Case D: overwrite=0 preserves explicit pre-existing APPIMAGE_EXTRACT_AND_RUN=0 */
+    char *override_env[] = {
+        "PATH=/usr/bin:/bin",
+        "APPIMAGE_EXTRACT_AND_RUN=0",
+        NULL,
+    };
+    environ = override_env;
+    envp = pty_test_build_child_envp("", 0, "", "");
+    assert(envp != NULL);
+    assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "0") == 0 && cnt == 1);
     pty_test_free_child_envp(envp);
 
     environ = saved_environ;

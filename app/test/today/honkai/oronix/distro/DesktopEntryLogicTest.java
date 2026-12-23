@@ -1,5 +1,7 @@
 package today.honkai.oronix.distro;
 
+import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import today.honkai.oronix.core.GuestConfigLogic;
 
@@ -50,6 +52,8 @@ public final class DesktopEntryLogicTest {
             "launch script exports SDL_JOYSTICK_DISABLE_UDEV=1");
         check(mpvScript.contains("export SDL_HINT_HIDAPI_LIBUSB=\"${SDL_HINT_HIDAPI_LIBUSB:-0}\""),
             "launch script exports SDL_HINT_HIDAPI_LIBUSB=0");
+        check(mpvScript.contains("export APPIMAGE_EXTRACT_AND_RUN=\"${APPIMAGE_EXTRACT_AND_RUN:-1}\""),
+            "launch script exports APPIMAGE_EXTRACT_AND_RUN=1");
 
         /* 3. Firefox sandbox enabled vs disabled, glycin override off */
         String ffOn = DesktopEntryLogic.buildLaunchScript(
@@ -276,6 +280,42 @@ public final class DesktopEntryLogicTest {
             "wine recipe allows extraEnv to override default BOX64_LOG");
         check(wineScript.endsWith("exec oronix-wine winecfg"), "wine recipe preserves exact exec line");
 
+        /* 7. APPIMAGE_EXTRACT_AND_RUN default and override ordering (inherited env & per-app extraEnv) */
+        String appImgDefault = DesktopEntryLogic.buildLaunchScript(
+            "/bin/sh -c 'printf %s \"$APPIMAGE_EXTRACT_AND_RUN\"'", "sh", "", "appimage.desktop",
+            "", false, false, false, "", "");
+        String appImgOverride = DesktopEntryLogic.buildLaunchScript(
+            "/bin/sh -c 'printf %s \"$APPIMAGE_EXTRACT_AND_RUN\"'", "sh", "", "appimage.desktop",
+            "", false, false, false, "", "APPIMAGE_EXTRACT_AND_RUN=0\n");
+        check(appImgDefault.contains("export APPIMAGE_EXTRACT_AND_RUN=\"${APPIMAGE_EXTRACT_AND_RUN:-1}\"\n"),
+            "launch script exports APPIMAGE_EXTRACT_AND_RUN default even when compat toggles are off");
+        check(appImgOverride.indexOf("export APPIMAGE_EXTRACT_AND_RUN=\"${APPIMAGE_EXTRACT_AND_RUN:-1}\"")
+                < appImgOverride.indexOf("export APPIMAGE_EXTRACT_AND_RUN='0'"),
+            "extraEnv APPIMAGE_EXTRACT_AND_RUN=0 is emitted after default export");
+        if (new File("/bin/sh").canExecute()) {
+            check("1".equals(evalLaunchScript(null, appImgDefault)),
+                "unset APPIMAGE_EXTRACT_AND_RUN evaluates to 1 in /bin/sh");
+            check("0".equals(evalLaunchScript("0", appImgDefault)),
+                "inherited APPIMAGE_EXTRACT_AND_RUN=0 preserved by default export in /bin/sh");
+            check("0".equals(evalLaunchScript("1", appImgOverride)),
+                "per-app extraEnv APPIMAGE_EXTRACT_AND_RUN=0 overrides inherited value in /bin/sh");
+        }
+
         System.out.println("DesktopEntryLogicTest: " + passed + " checks passed");
+    }
+
+    private static String evalLaunchScript(String initialAppImageEnv, String script) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
+            if (initialAppImageEnv == null) pb.environment().remove("APPIMAGE_EXTRACT_AND_RUN");
+            else pb.environment().put("APPIMAGE_EXTRACT_AND_RUN", initialAppImageEnv);
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "sh exit " + rc);
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("sh eval failed: " + e.getMessage(), e);
+        }
     }
 }

@@ -712,6 +712,12 @@ public final class MirrorLogicTest {
             check(gfsText.indexOf("$HOME/.local/state/oronix/fonts.conf") >= 0
                 && gfsText.indexOf("$HOME/.local/state/oronix/fonts.conf") < gfsText.indexOf("InstanceProvisioner.STATE_FONTS_CONF"),
                 "GuestFsSync.NIX_PROFILE_SH checks $HOME/.local/state/oronix/fonts.conf before /root");
+            int nixProfStart = gfsText.indexOf("private static final String NIX_PROFILE_SH =");
+            int nixProfEnd = gfsText.indexOf("private static final String[] GLIBC_PROBE_BINS", nixProfStart);
+            check(nixProfStart >= 0 && nixProfEnd > nixProfStart, "GuestFsSync defines NIX_PROFILE_SH");
+            String nixProfBlock = gfsText.substring(nixProfStart, nixProfEnd);
+            check(nixProfBlock.contains("export APPIMAGE_EXTRACT_AND_RUN=\\\"${APPIMAGE_EXTRACT_AND_RUN:-1}\\\"\\n"),
+                "GuestFsSync.NIX_PROFILE_SH exports APPIMAGE_EXTRACT_AND_RUN with override preservation");
             check(gfsText.contains("FlakeAssetSync.syncBundledFlakeLock(ctx, flakeDir)"),
                 "GuestFsSync.syncInstanceFlake tracks/syncs untouched flake.lock");
         } catch (Exception e) {

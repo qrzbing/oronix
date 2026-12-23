@@ -35,6 +35,7 @@ public final class GuestConfigLogicTest {
         check(!GuestConfigLogic.buildCompatProfile(true, false).contains("MOZ_DISABLE"), "profile glycin only");
         check(!GuestConfigLogic.buildCompatProfile(true, false).contains("ELECTRON_DISABLE_SANDBOX"), "profile no electron when off");
         check(!GuestConfigLogic.buildCompatProfile(true, false).contains("ORONIX_NO_SANDBOX"), "profile no oronix no-sandbox when off");
+        check(!profBoth.contains("APPIMAGE_EXTRACT_AND_RUN"), "compat profile does not tie APPIMAGE_EXTRACT_AND_RUN to sandbox toggles");
 
         /* 2. Symlink resolution clamped inside rootfs & loop protection */
         Map<String, String> links = new HashMap<>();
