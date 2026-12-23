@@ -1,11 +1,11 @@
 package today.honkai.oronix;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -16,54 +16,35 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pure-JVM Turnip GPU classification, guest opengl-driver sync state machine,
- * Samsung 8G2-OneUI recommendation/fallback chain, and Atom XML / expanded_assets HTML parsers
+ * Pure-JVM Turnip GPU classification, static {@code drivers.json} catalog parser,
+ * JSON-driven device recommendation, Host ELF/ZIP validation, and Guest Flake command/GC-root logic
  * (zero Android or org.json dependencies).
  */
 final class TurnipLogic {
     private TurnipLogic() {}
 
+    static final String TURNIP_DEFAULT_REPO = "The412Banner/Banners-Turnip";
+    static final int TURNIP_PROBE_BYTES = 1024 * 1024;
+    static final long TURNIP_MAX_BYTES = 64L * 1024 * 1024;
+    static final String DRIVERS_MANIFEST_URL =
+        NixStoreLogic.ORONIX_PACKAGES_RAW_BASE + "/drivers/drivers.json";
+
     /* ======================== 1. GPU BADGE & ICD CLASSIFICATION ======================== */
 
-    enum HostGpuState {
-        MISSING,
-        BLOCKED,
-        READY_IDLE,
-        ACTIVE_DMABUF,
-        RUNTIME_FAILED
-    }
-
-    enum GuestTurnipSource {
-        NONE,
-        SHARED,
-        INSTANCE_OVERRIDE,
-        CUSTOM_ICD
-    }
-
-    /** 7-state truthful GPU classification for instance cards, detail hero, and global banner. */
-    enum GpuState {
-        TURNIP_ZINK,
-        TURNIP_VULKAN,
-        GUEST_PENDING_SYNC,
-        MISSING_HOST,
-        MISSING_GUEST,
-        HOST_FAILED,
-        SW_SHM
-    }
+    enum HostGpuState { MISSING, BLOCKED, READY_IDLE, ACTIVE_DMABUF, RUNTIME_FAILED }
+    enum GuestTurnipSource { NONE, FLAKE_TURNIP, CUSTOM_ICD }
+    enum GpuState { TURNIP_ZINK, TURNIP_VULKAN, MISSING_HOST, MISSING_GUEST, HOST_FAILED, SW_SHM }
 
     static final String ORONIX_TURNIP_MARKER_NAME = ".oronix-turnip";
     static final String ORONIX_TURNIP_STORE_TOKEN = "-turnip-oronix-";
+    private static final Pattern ICD_LIBRARY_PATH = Pattern.compile("\"library_path\"\\s*:\\s*\"([^\"]+)\"");
 
-    private static final Pattern ICD_LIBRARY_PATH = Pattern.compile(
-        "\"library_path\"\\s*:\\s*\"([^\"]+)\"");
-
-    /**
-     * Verifies whether a resolved /run/opengl-driver Vulkan ICD belongs to Oronix's KGSL Turnip
-     * derivation rather than upstream pkgs.mesa's DRM-only freedreno ICD.
-     */
     static boolean isOronixTurnipIcd(boolean hasMarkerFile, String resolvedPath, String icdJson) {
         if (hasMarkerFile) return true;
-        if (resolvedPath != null && resolvedPath.contains(ORONIX_TURNIP_STORE_TOKEN)) return true;
+        if (resolvedPath != null && (resolvedPath.contains(ORONIX_TURNIP_STORE_TOKEN)
+                || resolvedPath.contains(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN))) {
+            return true;
+        }
         if (icdJson != null && !icdJson.isEmpty()) {
             Matcher m = ICD_LIBRARY_PATH.matcher(icdJson);
             if (m.find()) {
@@ -75,58 +56,24 @@ final class TurnipLogic {
     }
 
     static GpuState classifyInstanceGpu(HostGpuState host, GuestTurnipSource guest,
-                                        boolean guestBuiltInOpenGlDriver,
-                                        boolean guestTurnipDirty,
-                                        boolean zinkEnabled) {
+                                        boolean guestBuiltInOpenGlDriver, boolean zinkEnabled) {
         HostGpuState h = host != null ? host : HostGpuState.MISSING;
         GuestTurnipSource g = guest != null ? guest : GuestTurnipSource.NONE;
-
         if (h == HostGpuState.BLOCKED || h == HostGpuState.RUNTIME_FAILED) return GpuState.HOST_FAILED;
-
-        boolean hasGuestConfig = g != GuestTurnipSource.NONE;
-        boolean hasGuestEffective = hasGuestConfig || guestBuiltInOpenGlDriver;
-        if (h == HostGpuState.MISSING) {
-            return hasGuestEffective ? GpuState.MISSING_HOST : GpuState.SW_SHM;
-        }
-
-        /* Host is READY_IDLE or ACTIVE_DMABUF */
-        if (g == GuestTurnipSource.CUSTOM_ICD) {
-            return zinkEnabled ? GpuState.TURNIP_ZINK : GpuState.TURNIP_VULKAN;
-        }
-        if (guestTurnipDirty) {
-            return GpuState.GUEST_PENDING_SYNC;
-        }
-        if (!hasGuestConfig && !guestBuiltInOpenGlDriver) {
-            return GpuState.MISSING_GUEST;
-        }
-        if (hasGuestConfig && !guestBuiltInOpenGlDriver) {
-            return GpuState.GUEST_PENDING_SYNC;
-        }
+        boolean hasGuest = (g != GuestTurnipSource.NONE) || guestBuiltInOpenGlDriver;
+        if (h == HostGpuState.MISSING) return hasGuest ? GpuState.MISSING_HOST : GpuState.SW_SHM;
+        if (!hasGuest) return GpuState.MISSING_GUEST;
         return zinkEnabled ? GpuState.TURNIP_ZINK : GpuState.TURNIP_VULKAN;
     }
 
-    static GpuState classifyGlobalGpu(HostGpuState host, boolean hasSharedGuestTurnip,
-                                      boolean hasGlobalCustomIcd, boolean anyInstanceTurnipReady,
-                                      boolean anyInstanceTurnipDirty, boolean zinkEnabled) {
+    static GpuState classifyGlobalGpu(HostGpuState host, boolean hasGlobalCustomIcd,
+                                      boolean anyInstanceTurnipReady, boolean zinkEnabled) {
         HostGpuState h = host != null ? host : HostGpuState.MISSING;
         if (h == HostGpuState.BLOCKED || h == HostGpuState.RUNTIME_FAILED) return GpuState.HOST_FAILED;
-
-        boolean hasAnyGuest = hasSharedGuestTurnip || hasGlobalCustomIcd
-            || anyInstanceTurnipReady || anyInstanceTurnipDirty;
-        if (h == HostGpuState.MISSING) {
-            return hasAnyGuest ? GpuState.MISSING_HOST : GpuState.SW_SHM;
-        }
-
-        if (hasGlobalCustomIcd || anyInstanceTurnipReady) {
-            return zinkEnabled ? GpuState.TURNIP_ZINK : GpuState.TURNIP_VULKAN;
-        }
-        if (anyInstanceTurnipDirty) {
-            return GpuState.GUEST_PENDING_SYNC;
-        }
-        if (hasSharedGuestTurnip) {
-            return zinkEnabled ? GpuState.TURNIP_ZINK : GpuState.TURNIP_VULKAN;
-        }
-        return GpuState.MISSING_GUEST;
+        boolean hasAnyGuest = hasGlobalCustomIcd || anyInstanceTurnipReady;
+        if (h == HostGpuState.MISSING) return hasAnyGuest ? GpuState.MISSING_HOST : GpuState.SW_SHM;
+        if (!hasAnyGuest) return GpuState.MISSING_GUEST;
+        return zinkEnabled ? GpuState.TURNIP_ZINK : GpuState.TURNIP_VULKAN;
     }
 
     static String gpuBadgeLabel(GpuState state) {
@@ -134,7 +81,6 @@ final class TurnipLogic {
         switch (state) {
             case TURNIP_ZINK: return "Turnip + Zink";
             case TURNIP_VULKAN: return "Turnip";
-            case GUEST_PENDING_SYNC: return I18n.t(S.gpu_badge_pending_sync);
             case MISSING_HOST: return I18n.t(S.gpu_badge_missing_host);
             case MISSING_GUEST: return I18n.t(S.gpu_badge_missing_guest);
             case HOST_FAILED: return I18n.t(S.gpu_badge_host_failed);
@@ -151,179 +97,576 @@ final class TurnipLogic {
         return gpuBadgeLabel(state);
     }
 
-    /* ======================== 2. GUEST TURNIP SYNC HASH & COMMAND ======================== */
+    /* ======================== 2. HOST TURNIP FILENAME, ZIP & ELF VALIDATION ======================== */
 
-    static final String TURNIP_SHA_NONE = "none";
-
-    enum TurnipSyncState {
-        CLEAN,
-        NEED_ADD,
-        NEED_UPDATE,
-        NEED_REMOVE;
-
-        boolean isDirty() {
-            return this != CLEAN;
-        }
-    }
-
-    static String normalizeTurnipSha(String raw) {
-        if (raw == null) return "";
-        return MirrorLogic.normalizeSha256Digest(raw);
-    }
-
-    static String normalizeTurnipStateToken(String raw) {
-        if (raw == null) return "";
-        String t = raw.trim().toLowerCase(Locale.US);
-        if (TURNIP_SHA_NONE.equals(t)) return TURNIP_SHA_NONE;
-        return MirrorLogic.normalizeSha256Digest(t);
-    }
-
-    /**
-     * Classifies whether an instance's /run/opengl-driver needs a lightweight #opengl-driver sync.
-     * Supports add, upgrade, remove, and legacy instances without .applied-turnip-sha256.
-     */
-    static TurnipSyncState classifyGuestTurnipSync(String desiredTurnipSha, String appliedTurnipSha,
-                                                   boolean builtInOpenGlDriver, boolean hasRuntime) {
-        if (!hasRuntime) return TurnipSyncState.CLEAN;
-        String desiredNorm = normalizeTurnipSha(desiredTurnipSha);
-        String desired = desiredNorm.isEmpty() ? TURNIP_SHA_NONE : desiredNorm;
-        String applied = normalizeTurnipStateToken(appliedTurnipSha);
-
-        if (TURNIP_SHA_NONE.equals(desired)) {
-            return builtInOpenGlDriver ? TurnipSyncState.NEED_REMOVE : TurnipSyncState.CLEAN;
-        }
-        if (!builtInOpenGlDriver) {
-            return TurnipSyncState.NEED_ADD;
-        }
-        /* desired is a 64-hex sha and builtInOpenGlDriver is true */
-        if (applied.isEmpty()) {
-            /* Legacy instance built before .applied-turnip-sha256 existed; avoid false-nagging on untouched instances. */
-            return TurnipSyncState.CLEAN;
-        }
-        if (desired.equals(applied)) {
-            return TurnipSyncState.CLEAN;
-        }
-        if (TURNIP_SHA_NONE.equals(applied)) {
-            return TurnipSyncState.NEED_ADD;
-        }
-        return TurnipSyncState.NEED_UPDATE;
-    }
-
-    /** Lightweight Nix command rebuilding ONLY #opengl-driver and atomically updating its GC root. */
-    static String buildOpenGlDriverInstallCmd(String safeId) {
-        String gcDir = DesktopLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
-        return "set -eu\n"
-            + "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
-            + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
-            + "GC=" + gcDir + "\n"
-            + "mkdir -p \"$GC\"\n"
-            + "OUT=$(nix build --max-jobs 1 --no-link --print-out-paths"
-            + " path:" + MirrorLogic.FLAKE_DIR_PATH + "#opengl-driver)\n"
-            + "set -- $OUT\n"
-            + "[ \"$#\" -eq 1 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
-            + "ln -sfn \"$1\" \"$GC/opengl-driver\"\n";
-    }
-
-    /* Content-hashed host Turnip filename helpers so Android Bionic dlopen() bypasses stale path caching. */
     private static final Pattern SAFE_HOST_TURNIP_NAME = Pattern.compile(
         "^libvulkan_freedreno(?:-[0-9a-f]{8})?\\.so$");
 
+    static String normalizeTurnipSha(String raw) {
+        return raw == null ? "" : MirrorLogic.normalizeSha256Digest(raw);
+    }
+
     static String hostTurnipFileName(String sha256) {
         String norm = normalizeTurnipSha(sha256);
-        if (norm.length() < 8) return "libvulkan_freedreno.so";
-        return "libvulkan_freedreno-" + norm.substring(0, 8) + ".so";
+        return norm.length() < 8 ? "libvulkan_freedreno.so" : ("libvulkan_freedreno-" + norm.substring(0, 8) + ".so");
     }
 
     static boolean isSafeHostTurnipFileName(String name) {
         return name != null && SAFE_HOST_TURNIP_NAME.matcher(name).matches();
     }
 
-    /* ======================== 3. SAMSUNG 8G2-ONEUI & FALLBACK CHAIN ======================== */
+    /** Picks the Vulkan driver .so entry from a Host Turnip zip archive, rejecting unsafe paths. */
+    static String chooseTurnipZipEntry(List<String> entries, String metaLibraryName) {
+        if (entries == null || entries.isEmpty()) return null;
+        String wantBase = (metaLibraryName != null && metaLibraryName.toLowerCase(Locale.US).endsWith(".so"))
+            ? MirrorLogic.baseName(metaLibraryName.replace('\\', '/')) : "";
+        String byMeta = null, byExact = null, byHint = null, onlySo = null;
+        int soCount = 0;
+        for (String raw : entries) {
+            if (raw == null || raw.isEmpty() || raw.endsWith("/") || raw.indexOf('\0') >= 0) continue;
+            String norm = raw.replace('\\', '/');
+            if (norm.startsWith("/") || norm.equals("..") || norm.startsWith("../")
+                || norm.endsWith("/..") || norm.contains("/../")) continue;
+            String base = MirrorLogic.baseName(norm);
+            String bl = base.toLowerCase(Locale.US);
+            if (!bl.endsWith(".so")) continue;
+            soCount++;
+            if (onlySo == null) onlySo = raw;
+            if (!wantBase.isEmpty() && base.equals(wantBase) && byMeta == null) byMeta = raw;
+            if ("libvulkan_freedreno.so".equals(bl) && byExact == null) byExact = raw;
+            if ((bl.contains("freedreno") || bl.contains("turnip") || bl.contains("vulkan")) && byHint == null) {
+                byHint = raw;
+            }
+        }
+        if (byMeta != null) return byMeta;
+        if (byExact != null) return byExact;
+        if (byHint != null) return byHint;
+        return soCount == 1 ? onlySo : null;
+    }
 
-    private static final Pattern ADRENO_NUM = Pattern.compile(
-        "adreno[^0-9]*([6-9][0-9]{2})", Pattern.CASE_INSENSITIVE);
-    private static final List<String> SOC_A8XX = Arrays.asList(
-        "SM8750", "SM8735", "SM8850", "SM8845", "QCS8750");
-    private static final List<String> SOC_710_720 = Arrays.asList(
-        "SM6450", "SM7435", "SM7550", "SM7635", "SM7750");
-    private static final List<String> SOC_8G2 = Arrays.asList(
-        "SM8550", "QCS8550", "QCM8550");
-    private static final List<String> SOC_STD = Arrays.asList(
-        "SM8650", "SM8635", "SM8550", "SM8475", "SM8450", "SM8350", "SM8250", "SM8150",
-        "SM7675", "SM7475", "SM7450", "SM7325", "SM7250", "SM7150", "SM7125", "QCS8550", "QCM8550");
+    /* shortcut: scans up to 1 MiB for NUL-delimited .dynstr names instead of parsing PT_DYNAMIC,
+       and requires EM_AARCH64 since Oronix only supports Turnip on ARM64 Adreno. */
+    static String validateHostTurnipElf(byte[] head, int len) {
+        int n = head == null ? 0 : Math.min(len, head.length);
+        if (n < 64 || head[0] != 0x7f || head[1] != 'E' || head[2] != 'L' || head[3] != 'F') {
+            return I18n.t(S.turnip_elf_invalid);
+        }
+        if (head[4] != 2 || head[5] != 1) return I18n.t(S.turnip_elf_not_64le, "arm64-v8a Android");
+        int eType = (head[16] & 0xff) | ((head[17] & 0xff) << 8);
+        int eMachine = (head[18] & 0xff) | ((head[19] & 0xff) << 8);
+        if (eType != 3) return I18n.t(S.turnip_elf_not_dyn);
+        if (eMachine != 183) return I18n.t(S.turnip_elf_not_arm64, "arm64-v8a Android");
+        if (containsDynstr(head, n, "libc.so.6") && !containsDynstr(head, n, "liblog.so")
+                && !containsDynstr(head, n, "libnativewindow.so")) {
+            return I18n.t(S.turnip_elf_host_got_linux);
+        }
+        boolean hasBionic = containsDynstr(head, n, "liblog.so")
+            || containsDynstr(head, n, "libandroid.so")
+            || containsDynstr(head, n, "libnativewindow.so")
+            || (containsDynstr(head, n, "libc.so") && !containsDynstr(head, n, "libc.so.6"));
+        if (!hasBionic) return I18n.t(S.turnip_elf_host_no_bionic);
+        if (!containsDynstr(head, n, "HMI") && !containsDynstr(head, n, "vk_icdGetInstanceProcAddr")) {
+            return I18n.t(S.turnip_elf_host_no_vulkan);
+        }
+        return null;
+    }
+
+    private static boolean containsDynstr(byte[] buf, int len, String name) {
+        int m = name.length();
+        for (int i = 0, limit = len - m - 1; i <= limit; i++) {
+            if (i > 0 && buf[i - 1] != 0) continue;
+            if ((buf[i] & 0xff) != name.charAt(0) || buf[i + m] != 0) continue;
+            boolean ok = true;
+            for (int j = 1; j < m; j++) {
+                if ((buf[i + j] & 0xff) != name.charAt(j)) { ok = false; break; }
+            }
+            if (ok) return true;
+        }
+        return false;
+    }
+
+    /* ======================== 3. STATIC DRIVERS.JSON CATALOG MODEL & PARSER ======================== */
+
+    static final class VariantInfo {
+        final String name, slug, flakeAttr, openglDriverAttr, description;
+        final List<String> fallbackOrder;
+
+        VariantInfo(String name, String slug, String flakeAttr, String openglDriverAttr,
+                    String description, List<String> fallbackOrder) {
+            this.name = nn(name); this.slug = nn(slug);
+            this.flakeAttr = nn(flakeAttr); this.openglDriverAttr = nn(openglDriverAttr);
+            this.description = nn(description);
+            this.fallbackOrder = immList(fallbackOrder);
+        }
+    }
+
+    static final class AdrenoRule {
+        final List<Integer> adrenoNumbers;
+        final int minAdreno, maxAdreno;
+        final boolean requireSamsung, requireOneUi;
+        final String variant;
+
+        AdrenoRule(List<Integer> nums, int minA, int maxA, boolean reqSam, boolean reqOneUi, String variant) {
+            this.adrenoNumbers = immList(nums);
+            this.minAdreno = minA; this.maxAdreno = maxA;
+            this.requireSamsung = reqSam; this.requireOneUi = reqOneUi;
+            this.variant = nn(variant);
+        }
+    }
+
+    static final class SocRule {
+        final List<String> prefixes;
+        final boolean requireSamsung, requireOneUi;
+        final String variant;
+
+        SocRule(List<String> prefixes, boolean reqSam, boolean reqOneUi, String variant) {
+            List<String> norm = new ArrayList<>();
+            if (prefixes != null) {
+                for (String p : prefixes) if (p != null && !p.trim().isEmpty()) norm.add(p.trim().toUpperCase(Locale.US));
+            }
+            this.prefixes = Collections.unmodifiableList(norm);
+            this.requireSamsung = reqSam; this.requireOneUi = reqOneUi;
+            this.variant = nn(variant);
+        }
+    }
+
+    static final class DeviceRules {
+        final String adrenoRegex;
+        final Pattern compiledAdrenoPattern;
+        final List<String> nonAdrenoKeywords;
+        final List<AdrenoRule> adrenoRules;
+        final List<SocRule> socRules;
+
+        DeviceRules(String adrenoRegex, List<String> nonAdrenoKeywords,
+                    List<AdrenoRule> adrenoRules, List<SocRule> socRules) {
+            String rx = (adrenoRegex != null && !adrenoRegex.trim().isEmpty()) ? adrenoRegex.trim() : DEFAULT_ADRENO_REGEX;
+            Pattern pat;
+            try { pat = Pattern.compile(rx, Pattern.CASE_INSENSITIVE); }
+            catch (Throwable ignored) { rx = DEFAULT_ADRENO_REGEX; pat = Pattern.compile(rx, Pattern.CASE_INSENSITIVE); }
+            this.adrenoRegex = rx;
+            this.compiledAdrenoPattern = pat;
+            List<String> kw = new ArrayList<>();
+            if (nonAdrenoKeywords != null) {
+                for (String k : nonAdrenoKeywords) if (k != null && !k.trim().isEmpty()) kw.add(k.trim().toLowerCase(Locale.US));
+            }
+            this.nonAdrenoKeywords = Collections.unmodifiableList(kw);
+            this.adrenoRules = immList(adrenoRules);
+            this.socRules = immList(socRules);
+        }
+    }
+
+    static final class DriverAsset {
+        final String variant, slug, name, url, sha256, tag, date, flakeAttr, openglDriverAttr;
+        final long size;
+
+        DriverAsset(String variant, String slug, String name, String url, String sha256,
+                    long size, String tag, String date, String flakeAttr, String openglDriverAttr) {
+            this.variant = nn(variant); this.slug = nn(slug); this.name = nn(name);
+            this.url = nn(url); this.sha256 = nn(sha256); this.size = Math.max(0L, size);
+            this.tag = nn(tag); this.date = nn(date);
+            this.flakeAttr = nn(flakeAttr); this.openglDriverAttr = nn(openglDriverAttr);
+        }
+    }
+
+    static final class VariantRelease {
+        final String variant, tag, date, slug, flakeAttr, openglDriverAttr;
+        final DriverAsset host, guest;
+
+        VariantRelease(String variant, String tag, String date, String slug,
+                       String flakeAttr, String openglDriverAttr, DriverAsset host, DriverAsset guest) {
+            this.variant = nn(variant); this.tag = nn(tag); this.date = nn(date);
+            this.slug = nn(slug); this.flakeAttr = nn(flakeAttr); this.openglDriverAttr = nn(openglDriverAttr);
+            this.host = host; this.guest = guest;
+        }
+    }
+
+    static final class ReleaseEntry {
+        final String tag, date;
+        final boolean prerelease;
+        final List<DriverAsset> hostAssets, guestAssets;
+
+        ReleaseEntry(String tag, String date, boolean prerelease,
+                     List<DriverAsset> hostAssets, List<DriverAsset> guestAssets) {
+            this.tag = nn(tag); this.date = nn(date); this.prerelease = prerelease;
+            this.hostAssets = immList(hostAssets);
+            this.guestAssets = immList(guestAssets);
+        }
+
+        DriverAsset findHostAsset(String variant) {
+            if (variant == null) return null;
+            for (DriverAsset a : hostAssets) if (variant.equals(a.variant)) return a;
+            return null;
+        }
+
+        DriverAsset findGuestAsset(String variant) {
+            if (variant == null) return null;
+            for (DriverAsset a : guestAssets) if (variant.equals(a.variant)) return a;
+            return null;
+        }
+    }
+
+    static final class DriverCatalog {
+        final int schemaVersion;
+        final String upstreamRepo, generatedAt;
+        final List<VariantInfo> variants;
+        final Map<String, VariantInfo> variantByName;
+        final DeviceRules deviceRules;
+        final Map<String, VariantRelease> latest;
+        final List<ReleaseEntry> releases;
+
+        DriverCatalog(int schemaVersion, String upstreamRepo, String generatedAt,
+                      List<VariantInfo> variants, DeviceRules deviceRules,
+                      Map<String, VariantRelease> latest, List<ReleaseEntry> releases) {
+            this.schemaVersion = schemaVersion;
+            this.upstreamRepo = (upstreamRepo != null && !upstreamRepo.isEmpty()) ? upstreamRepo : TURNIP_DEFAULT_REPO;
+            this.generatedAt = nn(generatedAt);
+            this.variants = immList(variants);
+            Map<String, VariantInfo> vMap = new LinkedHashMap<>();
+            for (VariantInfo vi : this.variants) vMap.put(vi.name, vi);
+            this.variantByName = Collections.unmodifiableMap(vMap);
+            this.deviceRules = deviceRules;
+            this.latest = latest != null ? Collections.unmodifiableMap(new LinkedHashMap<>(latest)) : Collections.emptyMap();
+            this.releases = immList(releases);
+        }
+
+        VariantInfo findVariant(String name) { return name != null ? variantByName.get(name) : null; }
+
+        VariantInfo findVariantBySlug(String slug) {
+            if (slug == null || slug.isEmpty()) return null;
+            for (VariantInfo vi : variants) if (slug.equals(vi.slug)) return vi;
+            return null;
+        }
+
+        String variantDescription(String name) {
+            VariantInfo vi = findVariant(name);
+            return vi != null ? vi.description : "";
+        }
+
+        VariantRelease latestFor(String variant) { return variant != null ? latest.get(variant) : null; }
+
+        List<String> hostVariantNames() {
+            Set<String> out = new LinkedHashSet<>();
+            for (VariantInfo vi : variants) {
+                VariantRelease vr = latest.get(vi.name);
+                if (vr != null && vr.host != null) out.add(vi.name);
+            }
+            for (ReleaseEntry r : releases) {
+                for (DriverAsset a : r.hostAssets) if (!a.variant.isEmpty()) out.add(a.variant);
+            }
+            return Collections.unmodifiableList(new ArrayList<>(out));
+        }
+
+        List<VariantRelease> guestVariants() {
+            List<VariantRelease> out = new ArrayList<>();
+            for (VariantInfo vi : variants) {
+                VariantRelease vr = latest.get(vi.name);
+                if (vr != null && vr.guest != null && isValidOpenGlDriverAttr(vr.openglDriverAttr)) out.add(vr);
+            }
+            for (VariantRelease vr : latest.values()) {
+                if (vr.guest != null && isValidOpenGlDriverAttr(vr.openglDriverAttr)
+                        && !variantByName.containsKey(vr.variant)) {
+                    out.add(vr);
+                }
+            }
+            return Collections.unmodifiableList(out);
+        }
+
+        DriverAsset findHostUpdate(String installedRepo, String installedTag, String installedVariant) {
+            if (installedTag == null || installedTag.isEmpty() || installedVariant == null || installedVariant.isEmpty()) {
+                return null;
+            }
+            if (!upstreamRepo.equals(installedRepo) && !TURNIP_DEFAULT_REPO.equals(installedRepo)) return null;
+            VariantRelease vr = latest.get(installedVariant);
+            if (vr == null || vr.host == null || vr.host.tag.isEmpty()) return null;
+            return installedTag.equals(vr.host.tag) ? null : vr.host;
+        }
+    }
+
+    /** Parses static {@code drivers/drivers.json} via NixStoreLogic.JsonStream (zero Android/org.json deps). */
+    static DriverCatalog parseDriversCatalog(String json, boolean preferChinese) throws IOException {
+        if (json == null || json.trim().isEmpty()) throw new IOException("empty drivers.json");
+        NixStoreLogic.JsonStream js = new NixStoreLogic.JsonStream(
+            new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
+        Map<String, Object> root = asMap(readJsonValue(js, 0));
+        if (root == null) throw new IOException("drivers.json root must be object");
+
+        int schemaVersion = (int) longVal(root.get("schemaVersion"), 0L);
+        if (schemaVersion != 1) throw new IOException("unsupported drivers.json schemaVersion: " + schemaVersion);
+        String upstreamRepo = strVal(root.get("upstreamRepo"));
+        String generatedAt = strVal(root.get("generatedAt"));
+
+        List<VariantInfo> variants = new ArrayList<>();
+        Map<String, Object> vMap = asMap(root.get("variants"));
+        if (vMap != null) {
+            for (Map.Entry<String, Object> e : vMap.entrySet()) {
+                Map<String, Object> vo = asMap(e.getValue());
+                String name = e.getKey().trim();
+                if (name.isEmpty() || vo == null) continue;
+                Map<String, Object> dMap = asMap(vo.get("description"));
+                String en = dMap != null ? strVal(dMap.get("en")) : "";
+                String zh = dMap != null ? strVal(dMap.get("zh-CN")) : "";
+                String desc = preferChinese ? (!zh.isEmpty() ? zh : en) : (!en.isEmpty() ? en : zh);
+                variants.add(new VariantInfo(name, strVal(vo.get("slug")), strVal(vo.get("flakeAttr")),
+                    strVal(vo.get("openglDriverAttr")), desc, strList(vo.get("fallbackOrder"))));
+            }
+        }
+
+        DeviceRules rules = parseDeviceRulesMap(asMap(root.get("deviceRules")));
+
+        Map<String, VariantRelease> latest = new LinkedHashMap<>();
+        Map<String, Object> lMap = asMap(root.get("latest"));
+        if (lMap != null) {
+            for (Map.Entry<String, Object> e : lMap.entrySet()) {
+                Map<String, Object> lo = asMap(e.getValue());
+                String varName = e.getKey().trim();
+                if (varName.isEmpty() || lo == null) continue;
+                String tag = strVal(lo.get("tag")), date = strVal(lo.get("date")), slug = strVal(lo.get("slug"));
+                String flakeAttr = strVal(lo.get("flakeAttr")), glAttr = strVal(lo.get("openglDriverAttr"));
+                DriverAsset host = parseAssetMap(asMap(lo.get("host")), varName, slug, tag, date, "", "");
+                DriverAsset guest = parseAssetMap(asMap(lo.get("guest")), varName, slug, tag, date, flakeAttr, glAttr);
+                if (host != null || guest != null) {
+                    latest.put(varName, new VariantRelease(varName, tag, date, slug, flakeAttr, glAttr, host, guest));
+                }
+            }
+        }
+
+        List<ReleaseEntry> releases = new ArrayList<>();
+        List<Object> rList = asList(root.get("releases"));
+        if (rList != null) {
+            for (Object item : rList) {
+                Map<String, Object> ro = asMap(item);
+                if (ro == null) continue;
+                String tag = strVal(ro.get("tag")), date = strVal(ro.get("date"));
+                if (tag.isEmpty()) continue;
+                boolean pre = boolVal(ro.get("prerelease"));
+                List<DriverAsset> hosts = parseAssetList(asList(ro.get("host")), tag, date);
+                List<DriverAsset> guests = parseAssetList(asList(ro.get("guest")), tag, date);
+                if (!hosts.isEmpty() || !guests.isEmpty()) {
+                    releases.add(new ReleaseEntry(tag, date, pre, hosts, guests));
+                }
+            }
+        }
+
+        if (variants.isEmpty() && latest.isEmpty() && releases.isEmpty()) {
+            throw new IOException("empty drivers.json catalog");
+        }
+        return new DriverCatalog(schemaVersion, upstreamRepo, generatedAt, variants, rules, latest, releases);
+    }
+
+    private static DeviceRules parseDeviceRulesMap(Map<String, Object> m) {
+        if (m == null) return null;
+        List<AdrenoRule> aRules = new ArrayList<>();
+        List<Object> rawA = asList(m.get("adrenoRules"));
+        if (rawA != null) {
+            for (Object o : rawA) {
+                Map<String, Object> r = asMap(o);
+                if (r == null) continue;
+                List<Integer> nums = new ArrayList<>();
+                List<Object> rawNums = asList(r.get("adrenoNumbers"));
+                if (rawNums != null) {
+                    for (Object n : rawNums) if (n instanceof Long) nums.add(((Long) n).intValue());
+                }
+                aRules.add(new AdrenoRule(nums, (int) longVal(r.get("minAdreno"), -1L),
+                    (int) longVal(r.get("maxAdreno"), -1L), boolVal(r.get("requireSamsung")),
+                    boolVal(r.get("requireOneUi")), strVal(r.get("variant"))));
+            }
+        }
+        List<SocRule> sRules = new ArrayList<>();
+        List<Object> rawS = asList(m.get("socRules"));
+        if (rawS != null) {
+            for (Object o : rawS) {
+                Map<String, Object> r = asMap(o);
+                if (r == null) continue;
+                sRules.add(new SocRule(strList(r.get("prefixes")), boolVal(r.get("requireSamsung")),
+                    boolVal(r.get("requireOneUi")), strVal(r.get("variant"))));
+            }
+        }
+        return new DeviceRules(strVal(m.get("adrenoRegex")), strList(m.get("nonAdrenoKeywords")), aRules, sRules);
+    }
+
+    private static List<DriverAsset> parseAssetList(List<Object> raw, String defTag, String defDate) {
+        if (raw == null) return Collections.emptyList();
+        List<DriverAsset> out = new ArrayList<>();
+        for (Object o : raw) {
+            DriverAsset a = parseAssetMap(asMap(o), "", "", defTag, defDate, "", "");
+            if (a != null) out.add(a);
+        }
+        return out;
+    }
+
+    private static DriverAsset parseAssetMap(Map<String, Object> m, String defVar, String defSlug,
+                                             String defTag, String defDate, String defFlake, String defGl) {
+        if (m == null) return null;
+        String name = strVal(m.get("name"));
+        String url = MirrorLogic.normalizeUrl(strVal(m.get("url")));
+        if (name.isEmpty() || !url.startsWith("https://")) return null;
+        String var = orDef(strVal(m.get("variant")), defVar);
+        String slug = orDef(strVal(m.get("slug")), defSlug);
+        String tag = orDef(strVal(m.get("tag")), defTag);
+        String date = orDef(strVal(m.get("date")), defDate);
+        String flake = orDef(strVal(m.get("flakeAttr")), defFlake);
+        String gl = orDef(strVal(m.get("openglDriverAttr")), defGl);
+        String sha = MirrorLogic.normalizeSha256Digest(strVal(m.get("sha256")));
+        return new DriverAsset(var, slug, name, url, sha, longVal(m.get("size"), 0L), tag, date, flake, gl);
+    }
+
+    private static Object readJsonValue(NixStoreLogic.JsonStream js, int depth) throws IOException {
+        if (depth > 32) throw new IOException("JSON nesting too deep");
+        int b = js.peekNonWs();
+        if (b == '"') return js.readString();
+        if (b == '{') {
+            js.expect('{');
+            Map<String, Object> map = new LinkedHashMap<>();
+            while (!js.tryConsume('}')) {
+                String k = js.readString();
+                js.expect(':');
+                map.put(k, readJsonValue(js, depth + 1));
+                if (!js.tryConsume(',')) { js.expect('}'); break; }
+            }
+            return map;
+        }
+        if (b == '[') {
+            js.expect('[');
+            List<Object> list = new ArrayList<>();
+            while (!js.tryConsume(']')) {
+                list.add(readJsonValue(js, depth + 1));
+                if (!js.tryConsume(',')) { js.expect(']'); break; }
+            }
+            return list;
+        }
+        if (b == 't' || b == 'f') return js.readBooleanOrSkip();
+        if (b == '-' || (b >= '0' && b <= '9')) return js.readLongOrSkip();
+        js.skipValue(depth);
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object o) { return o instanceof Map ? (Map<String, Object>) o : null; }
+    @SuppressWarnings("unchecked")
+    private static List<Object> asList(Object o) { return o instanceof List ? (List<Object>) o : null; }
+    private static String strVal(Object o) { return o instanceof String ? ((String) o).trim() : ""; }
+    private static long longVal(Object o, long def) { return o instanceof Long ? (Long) o : def; }
+    private static boolean boolVal(Object o) { return Boolean.TRUE.equals(o); }
+    private static String orDef(String v, String def) { return !v.isEmpty() ? v : def; }
+    private static String nn(String s) { return s != null ? s : ""; }
+    private static <T> List<T> immList(List<T> l) {
+        return l != null ? Collections.unmodifiableList(new ArrayList<>(l)) : Collections.emptyList();
+    }
+
+    private static List<String> strList(Object o) {
+        List<Object> raw = asList(o);
+        if (raw == null) return Collections.emptyList();
+        List<String> out = new ArrayList<>(raw.size());
+        for (Object item : raw) { String s = strVal(item); if (!s.isEmpty()) out.add(s); }
+        return out;
+    }
+
+    /* ======================== 4. JSON-DRIVEN DEVICE RECOMMENDATION & FALLBACK ======================== */
+
+    private static final String DEFAULT_ADRENO_REGEX = "adreno[^0-9]*([6-9][0-9]{2})";
+    private static final DeviceRules DEFAULT_DEVICE_RULES = new DeviceRules(
+        DEFAULT_ADRENO_REGEX,
+        Arrays.asList("mali", "immortalis", "xclipse", "powervr", "maleoon", "vivante", "swiftshader"),
+        Arrays.asList(
+            new AdrenoRule(Collections.singletonList(740), -1, -1, true, true, "8G2-OneUI"),
+            new AdrenoRule(Collections.emptyList(), 800, 999, false, false, "A8xx"),
+            new AdrenoRule(Arrays.asList(710, 720, 722), -1, -1, false, false, "710-720-Test"),
+            new AdrenoRule(Collections.emptyList(), 600, 799, false, false, "Standard")
+        ),
+        Arrays.asList(
+            new SocRule(Arrays.asList("SM8550", "QCS8550", "QCM8550"), true, true, "8G2-OneUI"),
+            new SocRule(Arrays.asList("SM8750", "SM8735", "SM8850", "SM8845", "QCS8750"), false, false, "A8xx"),
+            new SocRule(Arrays.asList("SM6450", "SM7435", "SM7550", "SM7635", "SM7750"), false, false, "710-720-Test"),
+            new SocRule(Arrays.asList(
+                "SM8650", "SM8635", "SM8550", "SM8475", "SM8450", "SM8350", "SM8250", "SM8150",
+                "SM7675", "SM7475", "SM7450", "SM7325", "SM7250", "SM7150", "SM7125", "QCS8550", "QCM8550"),
+                false, false, "Standard")
+        )
+    );
 
     static String recommendTurnipVariant(String gpuRenderer, String socModel) {
-        return recommendTurnipVariant(gpuRenderer, socModel, "", "", false);
+        return recommendTurnipVariant(null, gpuRenderer, socModel, "", "", false);
     }
 
     static String recommendTurnipVariant(String gpuRenderer, String socModel,
                                          String manufacturer, String brand, boolean isOneUi) {
-        boolean isSamsung = containsIgnoreCase(manufacturer, "samsung")
-            || containsIgnoreCase(brand, "samsung");
+        return recommendTurnipVariant(null, gpuRenderer, socModel, manufacturer, brand, isOneUi);
+    }
+
+    static String recommendTurnipVariant(DeviceRules rules, String gpuRenderer, String socModel,
+                                         String manufacturer, String brand, boolean isOneUi) {
+        DeviceRules eff = rules != null ? rules : DEFAULT_DEVICE_RULES;
+        boolean isSamsung = containsIgnoreCase(manufacturer, "samsung") || containsIgnoreCase(brand, "samsung");
         int adrenoNum = -1;
         if (gpuRenderer != null && !gpuRenderer.isEmpty()) {
-            Matcher m = ADRENO_NUM.matcher(gpuRenderer);
-            if (m.find()) {
-                adrenoNum = Integer.parseInt(m.group(1));
+            Matcher m = eff.compiledAdrenoPattern.matcher(gpuRenderer);
+            if (m.find() && m.groupCount() >= 1) {
+                try { adrenoNum = Integer.parseInt(m.group(1)); } catch (NumberFormatException ignored) {}
             } else {
                 String gl = gpuRenderer.toLowerCase(Locale.US);
-                if (gl.contains("mali") || gl.contains("immortalis") || gl.contains("xclipse")
-                        || gl.contains("powervr") || gl.contains("maleoon") || gl.contains("vivante")
-                        || gl.contains("swiftshader")) {
-                    return "";
-                }
+                for (String kw : eff.nonAdrenoKeywords) if (gl.contains(kw)) return "";
             }
         }
         if (adrenoNum >= 0) {
-            if (adrenoNum == 740 && isSamsung && isOneUi) return "8G2-OneUI";
-            if (adrenoNum >= 800) return "A8xx";
-            if (adrenoNum == 710 || adrenoNum == 720 || adrenoNum == 722) return "710-720-Test";
-            return "Standard";
+            for (AdrenoRule r : eff.adrenoRules) {
+                if ((r.requireSamsung && !isSamsung) || (r.requireOneUi && !isOneUi)) continue;
+                boolean match = !r.adrenoNumbers.isEmpty()
+                    ? r.adrenoNumbers.contains(adrenoNum)
+                    : ((r.minAdreno >= 0 || r.maxAdreno >= 0)
+                        && (r.minAdreno < 0 || adrenoNum >= r.minAdreno)
+                        && (r.maxAdreno < 0 || adrenoNum <= r.maxAdreno));
+                if (match && !r.variant.isEmpty()) return r.variant;
+            }
+            return "";
         }
         if (socModel != null && !socModel.isEmpty()) {
             String s = socModel.trim().toUpperCase(Locale.US);
-            if (isSamsung && isOneUi) {
-                for (String p : SOC_8G2) if (s.startsWith(p)) return "8G2-OneUI";
+            for (SocRule r : eff.socRules) {
+                if ((r.requireSamsung && !isSamsung) || (r.requireOneUi && !isOneUi)) continue;
+                for (String p : r.prefixes) if (s.startsWith(p) && !r.variant.isEmpty()) return r.variant;
             }
-            for (String p : SOC_A8XX) if (s.startsWith(p)) return "A8xx";
-            for (String p : SOC_710_720) if (s.startsWith(p)) return "710-720-Test";
-            for (String p : SOC_STD) if (s.startsWith(p)) return "Standard";
         }
         return "";
     }
 
-    static List<String> turnipVariantFallbackOrder(String recommended) {
-        if (recommended == null || recommended.trim().isEmpty()) {
-            return Collections.emptyList();
+    static boolean isDetectedNonAdrenoGpu(boolean isArm64, String gpuRenderer, String recommendedVariant) {
+        return isDetectedNonAdrenoGpu(null, isArm64, gpuRenderer, recommendedVariant);
+    }
+
+    static boolean isDetectedNonAdrenoGpu(DeviceRules rules, boolean isArm64,
+                                          String gpuRenderer, String recommendedVariant) {
+        if (!isArm64 || (recommendedVariant != null && !recommendedVariant.trim().isEmpty())
+                || gpuRenderer == null || gpuRenderer.trim().isEmpty()) {
+            return false;
         }
+        String gl = gpuRenderer.toLowerCase(Locale.US);
+        DeviceRules eff = rules != null ? rules : DEFAULT_DEVICE_RULES;
+        for (String kw : eff.nonAdrenoKeywords) if (gl.contains(kw)) return true;
+        return !gl.contains("adreno");
+    }
+
+    static List<String> variantFallbackOrder(DriverCatalog catalog, String recommended) {
+        if (recommended == null || recommended.trim().isEmpty()) return Collections.emptyList();
         String rec = recommended.trim();
-        if ("8G2-OneUI".equals(rec)) {
-            return Collections.unmodifiableList(Arrays.asList("8G2-OneUI", "Standard", "Banners-AIO"));
+        if (catalog != null) {
+            VariantInfo vi = catalog.findVariant(rec);
+            if (vi != null && !vi.fallbackOrder.isEmpty()) return vi.fallbackOrder;
         }
-        if ("710-720-Test".equals(rec)) {
-            return Collections.unmodifiableList(Arrays.asList("710-720-Test", "Standard"));
-        }
-        if ("A8xx".equals(rec)) {
-            return Collections.unmodifiableList(Arrays.asList("A8xx", "Banners-AIO"));
-        }
-        if ("Standard".equals(rec)) {
-            return Collections.unmodifiableList(Arrays.asList("Standard", "Banners-AIO"));
-        }
-        Set<String> out = new LinkedHashSet<>();
-        out.add(rec);
-        out.add("Standard");
-        out.add("Banners-AIO");
+        if ("8G2-OneUI".equals(rec)) return Collections.unmodifiableList(Arrays.asList("8G2-OneUI", "Standard", "Banners-AIO"));
+        if ("710-720-Test".equals(rec)) return Collections.unmodifiableList(Arrays.asList("710-720-Test", "Standard"));
+        if ("A8xx".equals(rec)) return Collections.unmodifiableList(Arrays.asList("A8xx", "Banners-AIO"));
+        if ("Standard".equals(rec)) return Collections.unmodifiableList(Arrays.asList("Standard", "Banners-AIO"));
+        Set<String> out = new LinkedHashSet<>(Arrays.asList(rec, "Standard", "Banners-AIO"));
         return Collections.unmodifiableList(new ArrayList<>(out));
     }
 
-    static String pickDefaultVariant(String installedVariant, String recommendedVariant,
-                                     List<String> availableVariants) {
+    static String pickDefaultVariant(DriverCatalog catalog, String installedVariant,
+                                     String recommendedVariant, List<String> availableVariants) {
         if (availableVariants == null || availableVariants.isEmpty()) return "";
-        if (installedVariant != null && !installedVariant.isEmpty()
-                && availableVariants.contains(installedVariant)) {
+        if (installedVariant != null && !installedVariant.isEmpty() && availableVariants.contains(installedVariant)) {
             return installedVariant;
         }
-        for (String cand : turnipVariantFallbackOrder(recommendedVariant)) {
+        for (String cand : variantFallbackOrder(catalog, recommendedVariant)) {
             if (availableVariants.contains(cand)) return cand;
         }
         return "";
@@ -333,497 +676,115 @@ final class TurnipLogic {
         return haystack != null && haystack.toLowerCase(Locale.US).contains(needle.toLowerCase(Locale.US));
     }
 
-    /* ======================== 4. TURNIP RELEASE FEED URL HELPERS ======================== */
+    /* ======================== 5. GUEST FLAKE COMMANDS & GC-ROOT PARSING ======================== */
 
-    static final String TURNIP_RELEASES_ATOM_URL =
-        "https://github.com/" + MirrorLogic.TURNIP_DEFAULT_REPO + "/releases.atom";
+    private static final Pattern VALID_OPENGL_DRIVER_ATTR = Pattern.compile("^opengl-driver-turnip-[a-z0-9-]+$");
+    private static final Pattern SPLIT_VERSION_TAG = Pattern.compile("-(v[0-9]|\\d+\\.\\d+|\\d{4}-\\d{2}-\\d{2}|\\d{8})");
+    private static final List<String> KNOWN_SLUGS_LONGEST_FIRST = Arrays.asList(
+        "710-720-test", "banners-aio", "8g2-oneui", "standard", "a8xx");
 
-    static String turnipExpandedAssetsUrl(String tag) {
-        if (tag == null) return "";
-        String t = tag.trim();
-        if (t.isEmpty() || t.contains("/") || t.contains("\\") || t.contains("..")
-                || t.indexOf('\0') >= 0 || t.indexOf('\n') >= 0 || t.indexOf('\r') >= 0) {
-            return "";
-        }
-        return "https://github.com/" + MirrorLogic.TURNIP_DEFAULT_REPO
-            + "/releases/expanded_assets/" + encodePathSegment(t);
+    static boolean isValidOpenGlDriverAttr(String attr) {
+        return attr != null && attr.length() <= 64 && VALID_OPENGL_DRIVER_ATTR.matcher(attr).matches();
     }
 
-    private static String encodePathSegment(String s) {
-        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
-        StringBuilder sb = new StringBuilder(bytes.length);
-        final char[] hex = "0123456789ABCDEF".toCharArray();
-        for (byte b : bytes) {
-            int c = b & 0xff;
-            boolean unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-                || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
-            if (unreserved) {
-                sb.append((char) c);
-            } else {
-                sb.append('%').append(hex[(c >>> 4) & 0xf]).append(hex[c & 0xf]);
+    static String buildFlakeOpenGlDriverInstallCmd(String safeId, String flakeRef, String openglDriverAttr) {
+        if (safeId == null || safeId.trim().isEmpty()) throw new IllegalArgumentException("invalid safeId");
+        String cleanRef = NixStoreLogic.normalizeFlakeUrl(flakeRef);
+        if (cleanRef.isEmpty()) throw new IllegalArgumentException("invalid flakeRef");
+        if (!isValidOpenGlDriverAttr(openglDriverAttr)) {
+            throw new IllegalArgumentException("invalid openglDriverAttr: " + openglDriverAttr);
+        }
+        return buildOpenGlDriverGcCmd(safeId, DesktopLogic.shQuote(cleanRef + "#" + openglDriverAttr));
+    }
+
+    static String buildResetOpenGlDriverToMesaCmd(String safeId) {
+        if (safeId == null || safeId.trim().isEmpty()) throw new IllegalArgumentException("invalid safeId");
+        return buildOpenGlDriverGcCmd(safeId, "path:" + MirrorLogic.FLAKE_DIR_PATH + "#opengl-driver");
+    }
+
+    private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget) {
+        String gcDir = DesktopLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
+        return "set -eu\n"
+            + NixStoreLogic.NIX_ENV_PREFIX + "\n"
+            + "GC=" + gcDir + "\n"
+            + "mkdir -p \"$GC\"\n"
+            + "OUT=$(nix build --max-jobs 1 --no-link --print-out-paths " + buildTarget + ")\n"
+            + "set -- $OUT\n"
+            + "[ \"$#\" -eq 1 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
+            + "ln -sfn \"$1\" \"$GC/opengl-driver\"\n";
+    }
+
+    static final class InstalledGuestInfo {
+        final String slug, tag;
+        final boolean isFlakeTurnip;
+
+        InstalledGuestInfo(String slug, String tag, boolean isFlakeTurnip) {
+            this.slug = nn(slug); this.tag = nn(tag); this.isFlakeTurnip = isFlakeTurnip;
+        }
+
+        String variantName(DriverCatalog catalog) {
+            if (slug.isEmpty()) return "";
+            if (catalog != null) {
+                VariantInfo vi = catalog.findVariantBySlug(slug);
+                if (vi != null && !vi.name.isEmpty()) return vi.name;
             }
+            if ("standard".equals(slug)) return "Standard";
+            if ("a8xx".equals(slug)) return "A8xx";
+            if ("banners-aio".equals(slug)) return "Banners-AIO";
+            if ("8g2-oneui".equals(slug)) return "8G2-OneUI";
+            if ("710-720-test".equals(slug)) return "710-720-Test";
+            return slug;
         }
-        return sb.toString();
-    }
 
-    /* ======================== 5. ATOM XML & EXPANDED_ASSETS HTML PARSERS ======================== */
-
-    static final class AtomReleaseEntry {
-        final String tag;
-        final String date;
-
-        AtomReleaseEntry(String tag, String date) {
-            this.tag = tag;
-            this.date = date != null ? date : "";
-        }
-    }
-
-    static final class TurnipAsset {
-        final String name;
-        final String variant;
-        final String downloadUrl;
-        final String sha256;
-        final long size;
-
-        TurnipAsset(String name, String variant, String downloadUrl, String sha256, long size) {
-            this.name = name;
-            this.variant = variant;
-            this.downloadUrl = downloadUrl;
-            this.sha256 = sha256 != null ? sha256 : "";
-            this.size = Math.max(0L, size);
+        String displayName(DriverCatalog catalog) {
+            String vName = variantName(catalog);
+            if (!tag.isEmpty() && !vName.isEmpty()) return tag + " · " + vName;
+            if (!vName.isEmpty()) return vName;
+            return !tag.isEmpty() ? tag : "Turnip";
         }
     }
 
-    static final class TurnipRelease {
-        final String tag;
-        final String date;
-        final List<TurnipAsset> assets;
+    static InstalledGuestInfo parseInstalledGuestTurnipFromStorePath(String storePath) {
+        if (storePath == null || storePath.trim().isEmpty()) return null;
+        String s = storePath.trim();
+        if (!s.startsWith("/nix/store/")) return null;
+        int afterStore = "/nix/store/".length();
+        int nextSlash = s.indexOf('/', afterStore);
+        String entry = nextSlash > afterStore ? s.substring(afterStore, nextSlash) : s.substring(afterStore);
 
-        TurnipRelease(String tag, String date, List<TurnipAsset> assets) {
-            this.tag = tag;
-            this.date = date != null ? date : "";
-            this.assets = assets;
+        int flakeIdx = entry.indexOf(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN);
+        if (flakeIdx >= 0) {
+            String rest = entry.substring(flakeIdx + MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN.length());
+            if (rest.isEmpty()) return null;
+            String[] split = splitSlugAndTag(rest);
+            return new InstalledGuestInfo(split[0], split[1], true);
         }
-
-        TurnipAsset findVariant(String variant) {
-            if (assets == null || variant == null) return null;
-            for (TurnipAsset a : assets) {
-                if (a != null && variant.equals(a.variant)) return a;
-            }
-            return null;
-        }
-
-        List<String> variantNames() {
-            List<String> out = new ArrayList<>(assets.size());
-            for (TurnipAsset a : assets) out.add(a.variant);
-            return out;
-        }
-    }
-
-    private static final Pattern ATOM_ENTRY_RE = Pattern.compile(
-        "<entry\\b[^>]*>(.*?)</entry>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-    private static final Pattern ATOM_LINK_HREF_RE = Pattern.compile(
-        "<link\\b[^>]*\\bhref\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ATOM_ID_RE = Pattern.compile(
-        "<id\\b[^>]*>(.*?)</id>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-    private static final Pattern ATOM_UPDATED_RE = Pattern.compile(
-        "<(?:updated|published)\\b[^>]*>(.*?)</(?:updated|published)>",
-        Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-    private static final Pattern ISO_DATE_PREFIX = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2})");
-
-    /** Parses GitHub releases.atom feed into ordered (tag, YYYY-MM-DD) entries. */
-    static List<AtomReleaseEntry> parseReleasesAtom(String xml, int maxEntries) {
-        if (xml == null || xml.isEmpty() || maxEntries <= 0) return Collections.emptyList();
-        List<AtomReleaseEntry> out = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
-        Matcher em = ATOM_ENTRY_RE.matcher(xml);
-        while (em.find() && out.size() < maxEntries) {
-            String body = em.group(1);
-            String tag = extractTagFromAtomEntry(body);
-            if (tag.isEmpty() || !seen.add(tag)) continue;
-            String date = "";
-            Matcher dm = ATOM_UPDATED_RE.matcher(body);
-            if (dm.find()) {
-                String rawDate = unescapeXml(dm.group(1)).trim();
-                Matcher iso = ISO_DATE_PREFIX.matcher(rawDate);
-                if (iso.find()) date = iso.group(1);
-            }
-            out.add(new AtomReleaseEntry(tag, date));
-        }
-        return out;
-    }
-
-    private static String extractTagFromAtomEntry(String entryBody) {
-        Matcher lm = ATOM_LINK_HREF_RE.matcher(entryBody);
-        while (lm.find()) {
-            String href = unescapeXml(lm.group(1)).trim();
-            int idx = href.indexOf("/releases/tag/");
-            if (idx >= 0) {
-                String tail = href.substring(idx + "/releases/tag/".length());
-                int q = tail.indexOf('?');
-                if (q >= 0) tail = tail.substring(0, q);
-                int h = tail.indexOf('#');
-                if (h >= 0) tail = tail.substring(0, h);
-                while (tail.endsWith("/")) tail = tail.substring(0, tail.length() - 1);
-                String decoded = decodePercentUtf8(tail).trim();
-                if (!decoded.isEmpty() && !decoded.contains("/") && !decoded.contains("..")) {
-                    return decoded;
-                }
-            }
-        }
-        Matcher im = ATOM_ID_RE.matcher(entryBody);
-        if (im.find()) {
-            String id = unescapeXml(im.group(1)).trim();
-            int slash = id.lastIndexOf('/');
-            if (slash >= 0 && slash + 1 < id.length()) {
-                String tail = decodePercentUtf8(id.substring(slash + 1)).trim();
-                if (!tail.isEmpty() && !tail.contains("..")) return tail;
-            }
-        }
-        return "";
-    }
-
-    private static final Pattern HTML_LI_RE = Pattern.compile(
-        "<li\\b[^>]*>(.*?)</li>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-    private static final Pattern HTML_HREF_RE = Pattern.compile(
-        "href\\s*=\\s*[\"']([^\"']+/releases/download/[^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
-    private static final Pattern HTML_SHA256_RE = Pattern.compile(
-        "sha256:([0-9a-fA-F]{64})");
-    private static final Pattern HTML_SIZE_RE = Pattern.compile(
-        "(?<![0-9A-Za-z.])(\\d+(?:\\.\\d+)?)\\s*(Bytes|Byte|B|KB|KiB|MB|MiB|GB|GiB)(?![A-Za-z])");
-
-    /**
-     * Parses GitHub's /releases/expanded_assets/<tag> HTML fragment into TurnipAsset items.
-     * Supports relative and full GitHub download links, optional sha256 digests, and human sizes.
-     */
-    static List<TurnipAsset> parseExpandedAssetsHtml(String html, String repo, String tag, boolean host) {
-        if (html == null || html.isEmpty() || repo == null || repo.isEmpty() || tag == null || tag.isEmpty()) {
-            return Collections.emptyList();
-        }
-        String repoPath = "/" + repo.toLowerCase(Locale.US) + "/releases/download/";
-        Map<String, TurnipAsset> byName = new LinkedHashMap<>();
-
-        Matcher liMatcher = HTML_LI_RE.matcher(html);
-        boolean foundLi = false;
-        while (liMatcher.find()) {
-            foundLi = true;
-            extractAssetFromFragment(liMatcher.group(1), repoPath, tag, host, true, byName);
-        }
-        if (!foundLi) {
-            extractAssetFromFragment(html, repoPath, tag, host, false, byName);
-        }
-
-        List<TurnipAsset> out = new ArrayList<>(byName.values());
-        out.sort(Comparator.comparingInt((TurnipAsset a) -> MirrorLogic.turnipVariantRank(a.variant))
-            .thenComparing(a -> a.variant, String.CASE_INSENSITIVE_ORDER));
-        return out;
-    }
-
-    private static void extractAssetFromFragment(String frag, String repoPathLower, String tag,
-                                                 boolean host, boolean singleRow, Map<String, TurnipAsset> out) {
-        Matcher hm = HTML_HREF_RE.matcher(frag);
-        String fragSha = "";
-        long fragSize = 0L;
-        if (singleRow) {
-            Matcher sm = HTML_SHA256_RE.matcher(frag);
-            if (sm.find()) {
-                fragSha = MirrorLogic.normalizeSha256Digest(sm.group(1));
-            }
-            fragSize = parseFirstSizeBytes(frag);
-        }
-
-        while (hm.find()) {
-            String rawHref = unescapeXml(hm.group(1)).trim();
-            int q = rawHref.indexOf('?');
-            if (q >= 0) rawHref = rawHref.substring(0, q);
-            String relPath;
-            if (rawHref.startsWith("https://github.com/")) {
-                relPath = rawHref.substring("https://github.com".length());
-            } else if (rawHref.startsWith("/")) {
-                relPath = rawHref;
-            } else {
-                continue;
-            }
-            if (!relPath.toLowerCase(Locale.US).startsWith(repoPathLower)) continue;
-            int lastSlash = relPath.lastIndexOf('/');
-            if (lastSlash < 0 || lastSlash + 1 >= relPath.length()) continue;
-            String fileName = decodePercentUtf8(relPath.substring(lastSlash + 1)).trim();
-            String variant = MirrorLogic.classifyTurnipVariant(fileName, tag, host);
-            if (variant == null) continue;
-            String fullUrl = MirrorLogic.normalizeUrl("https://github.com" + relPath);
-            if (!fullUrl.startsWith("https://github.com/")) continue;
-            if (!out.containsKey(fileName)) {
-                out.put(fileName, new TurnipAsset(fileName, variant, fullUrl, fragSha, fragSize));
-            }
-        }
-    }
-
-    static long parseHumanSizeBytes(String text) {
-        if (text == null || text.isEmpty()) return 0L;
-        Matcher m = HTML_SIZE_RE.matcher(text);
-        if (!m.find()) return 0L;
-        return computeSizeBytes(m.group(1), m.group(2));
-    }
-
-    private static long parseFirstSizeBytes(String frag) {
-        /* Strip tags so attribute values don't interfere, then find size token. */
-        String plain = frag.replaceAll("<[^>]+>", " ");
-        Matcher m = HTML_SIZE_RE.matcher(plain);
-        long best = 0L;
-        while (m.find()) {
-            long val = computeSizeBytes(m.group(1), m.group(2));
-            if (val > 0L) best = val;
-        }
-        return best;
-    }
-
-    private static long computeSizeBytes(String numStr, String unit) {
-        try {
-            double v = Double.parseDouble(numStr);
-            if (v <= 0 || Double.isNaN(v) || Double.isInfinite(v)) return 0L;
-            double mult;
-            switch (unit) {
-                case "KB": case "KiB": mult = 1024.0; break;
-                case "MB": case "MiB": mult = 1024.0 * 1024.0; break;
-                case "GB": case "GiB": mult = 1024.0 * 1024.0 * 1024.0; break;
-                default: mult = 1.0; break;
-            }
-            return Math.round(v * mult);
-        } catch (NumberFormatException e) {
-            return 0L;
-        }
-    }
-
-    static String unescapeXml(String s) {
-        if (s == null || s.indexOf('&') < 0) return s != null ? s : "";
-        StringBuilder sb = new StringBuilder(s.length());
-        int i = 0;
-        while (i < s.length()) {
-            char c = s.charAt(i);
-            if (c == '&') {
-                int semi = s.indexOf(';', i + 1);
-                if (semi > i + 1 && semi - i <= 12) {
-                    String ent = s.substring(i + 1, semi);
-                    if ("amp".equals(ent)) { sb.append('&'); i = semi + 1; continue; }
-                    if ("lt".equals(ent)) { sb.append('<'); i = semi + 1; continue; }
-                    if ("gt".equals(ent)) { sb.append('>'); i = semi + 1; continue; }
-                    if ("quot".equals(ent)) { sb.append('"'); i = semi + 1; continue; }
-                    if ("apos".equals(ent)) { sb.append('\''); i = semi + 1; continue; }
-                    if (ent.startsWith("#")) {
-                        try {
-                            int cp = (ent.length() > 1 && (ent.charAt(1) == 'x' || ent.charAt(1) == 'X'))
-                                ? Integer.parseInt(ent.substring(2), 16)
-                                : Integer.parseInt(ent.substring(1), 10);
-                            if (cp > 0 && cp <= 0x10FFFF) {
-                                sb.append(Character.toChars(cp));
-                                i = semi + 1;
-                                continue;
-                            }
-                        } catch (NumberFormatException ignored) {}
-                    }
-                }
-            }
-            sb.append(c);
-            i++;
-        }
-        return sb.toString();
-    }
-
-    static String decodePercentUtf8(String s) {
-        if (s == null || s.indexOf('%') < 0) return s != null ? s : "";
-        byte[] buf = new byte[s.length()];
-        int len = 0;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '%' && i + 2 < s.length()) {
-                int hi = hexDigit(s.charAt(i + 1));
-                int lo = hexDigit(s.charAt(i + 2));
-                if (hi >= 0 && lo >= 0) {
-                    if (len >= buf.length) {
-                        buf = Arrays.copyOf(buf, Math.max(16, buf.length * 2));
-                    }
-                    buf[len++] = (byte) ((hi << 4) | lo);
-                    i += 2;
-                    continue;
-                }
-            }
-            byte[] utf = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
-            if (len + utf.length > buf.length) {
-                buf = Arrays.copyOf(buf, Math.max(buf.length * 2, len + utf.length));
-            }
-            System.arraycopy(utf, 0, buf, len, utf.length);
-            len += utf.length;
-        }
-        return new String(buf, 0, len, StandardCharsets.UTF_8);
-    }
-
-    private static int hexDigit(char c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    }
-
-    /* ======================== 7. DUAL-SIDE SAME-TAG SELECTION & CLASSIFICATION ======================== */
-
-    static final class DualTurnipPair {
-        final String tag;
-        final String date;
-        final String variant;
-        final TurnipAsset hostAsset;
-        final TurnipAsset guestAsset;
-        final boolean usedFallbackVariant;
-
-        DualTurnipPair(String tag, String date, String variant,
-                       TurnipAsset hostAsset, TurnipAsset guestAsset,
-                       boolean usedFallbackVariant) {
-            this.tag = tag != null ? tag : "";
-            this.date = date != null ? date : "";
-            this.variant = variant != null ? variant : "";
-            this.hostAsset = hostAsset;
-            this.guestAsset = guestAsset;
-            this.usedFallbackVariant = usedFallbackVariant;
-        }
-
-        long totalSize() {
-            long h = hostAsset != null ? Math.max(0L, hostAsset.size) : 0L;
-            long g = guestAsset != null ? Math.max(0L, guestAsset.size) : 0L;
-            return h + g;
-        }
-    }
-
-    enum DualInstallAction {
-        INSTALL_BOTH,
-        UPDATE_BOTH,
-        ALIGN_PAIR,
-        ALREADY_CURRENT
-    }
-
-    /**
-     * Picks the newest same-tag (Host + Guest) Turnip pair matching the deduplicated variant preference
-     * chain: preferredVariant -> turnipVariantFallbackOrder(recommendedVariant) -> Standard -> Banners-AIO.
-     */
-    static DualTurnipPair selectDualTurnipPair(List<TurnipRelease> hostReleases,
-                                               List<TurnipRelease> guestReleases,
-                                               String preferredVariant,
-                                               String recommendedVariant) {
-        if (hostReleases == null || hostReleases.isEmpty()
-                || guestReleases == null || guestReleases.isEmpty()) {
-            return null;
-        }
-        Map<String, TurnipRelease> guestByTag = new HashMap<>();
-        for (TurnipRelease g : guestReleases) {
-            if (g != null && g.tag != null && !g.tag.isEmpty() && !guestByTag.containsKey(g.tag)) {
-                guestByTag.put(g.tag, g);
-            }
-        }
-        if (guestByTag.isEmpty()) return null;
-
-        String pref = preferredVariant != null ? preferredVariant.trim() : "";
-        String rec = recommendedVariant != null ? recommendedVariant.trim() : "";
-        Set<String> variantOrder = new LinkedHashSet<>();
-        if (!pref.isEmpty()) variantOrder.add(pref);
-        for (String v : turnipVariantFallbackOrder(rec)) {
-            if (v != null && !v.isEmpty()) variantOrder.add(v);
-        }
-        variantOrder.add("Standard");
-        variantOrder.add("Banners-AIO");
-
-        String primaryWant = !pref.isEmpty() ? pref : rec;
-        for (String variant : variantOrder) {
-            for (TurnipRelease hostRel : hostReleases) {
-                if (hostRel == null || hostRel.tag == null || hostRel.tag.isEmpty()) continue;
-                TurnipRelease guestRel = guestByTag.get(hostRel.tag);
-                if (guestRel == null) continue;
-                TurnipAsset hostAsset = hostRel.findVariant(variant);
-                TurnipAsset guestAsset = guestRel.findVariant(variant);
-                if (hostAsset != null && guestAsset != null) {
-                    String date = (hostRel.date != null && !hostRel.date.isEmpty())
-                        ? hostRel.date
-                        : (guestRel.date != null ? guestRel.date : "");
-                    boolean usedFallback = !primaryWant.isEmpty() && !primaryWant.equals(variant);
-                    return new DualTurnipPair(hostRel.tag, date, variant, hostAsset, guestAsset, usedFallback);
-                }
-            }
+        int legacyIdx = entry.indexOf(ORONIX_TURNIP_STORE_TOKEN);
+        if (legacyIdx >= 0) {
+            String rest = entry.substring(legacyIdx + ORONIX_TURNIP_STORE_TOKEN.length());
+            if (rest.isEmpty()) return null;
+            if ("local".equals(rest)) return new InstalledGuestInfo("", "local", false);
+            String[] split = splitSlugAndTag(rest);
+            return new InstalledGuestInfo(split[0], split[1], false);
         }
         return null;
     }
 
-    /**
-     * Returns whether the prominent one-tap dual setup card should be offered.
-     * On arm64 devices with no recommended Turnip variant (e.g. Mali / Immortalis / Xclipse /
-     * PowerVR / Maleoon / unknown GPUs), suppress the card unless a Turnip driver is already
-     * installed or the user explicitly picked a variant chip.
-     */
-    static boolean shouldOfferDualSetup(boolean isArm64, String recommendedVariant,
-                                        boolean hostInstalled, boolean guestInstalled,
-                                        boolean userPickedVariant) {
-        if (!isArm64) return false;
-        if (recommendedVariant != null && !recommendedVariant.trim().isEmpty()) return true;
-        return hostInstalled || guestInstalled || userPickedVariant;
-    }
-
-    /**
-     * Non-Adreno-aware overload: on positively detected non-Adreno GPUs (Mali / Immortalis /
-     * Xclipse / PowerVR / Maleoon / SwiftShader), tapping a variant filter chip merely to
-     * browse releases never enables the One-Tap Dual Setup CTA unless a driver is already
-     * installed.
-     */
-    static boolean shouldOfferDualSetup(boolean isArm64, String gpuRenderer, String recommendedVariant,
-                                        boolean hostInstalled, boolean guestInstalled,
-                                        boolean userPickedVariant) {
-        boolean explicitChoice = userPickedVariant
-            && !isDetectedNonAdrenoGpu(isArm64, gpuRenderer, recommendedVariant);
-        return shouldOfferDualSetup(isArm64, recommendedVariant, hostInstalled, guestInstalled, explicitChoice);
-    }
-
-    /**
-     * Returns whether an auto-dual launch intent should auto-open the dual-install confirmation.
-     * Requires a recognized arm64 Adreno recommended variant so non-Adreno devices never
-     * auto-prompt into an incompatible install.
-     */
-    static boolean shouldAutoTriggerDualSetup(boolean isArm64, String recommendedVariant) {
-        return isArm64 && recommendedVariant != null && !recommendedVariant.trim().isEmpty();
-    }
-
-    /**
-     * Returns true when a probed GPU renderer string identifies a non-Adreno GPU on arm64 and no
-     * Turnip variant is recommended.
-     */
-    static boolean isDetectedNonAdrenoGpu(boolean isArm64, String gpuRenderer, String recommendedVariant) {
-        if (!isArm64) return false;
-        if (recommendedVariant != null && !recommendedVariant.trim().isEmpty()) return false;
-        if (gpuRenderer == null || gpuRenderer.trim().isEmpty()) return false;
-        return !gpuRenderer.toLowerCase(Locale.US).contains("adreno");
-    }
-
-    static DualInstallAction classifyDualInstallAction(boolean hostInstalled, String hostRepo,
-                                                       String hostTag, String hostVariant,
-                                                       boolean guestInstalled, String guestRepo,
-                                                       String guestTag, String guestVariant,
-                                                       DualTurnipPair pair) {
-        if (pair == null) return DualInstallAction.ALREADY_CURRENT;
-        if (!hostInstalled && !guestInstalled) return DualInstallAction.INSTALL_BOTH;
-        String hRepo = hostRepo != null ? hostRepo : "";
-        String hTag = hostTag != null ? hostTag : "";
-        String hVar = hostVariant != null ? hostVariant : "";
-        String gRepo = guestRepo != null ? guestRepo : "";
-        String gTag = guestTag != null ? guestTag : "";
-        String gVar = guestVariant != null ? guestVariant : "";
-        boolean hostDefault = hostInstalled && MirrorLogic.TURNIP_DEFAULT_REPO.equals(hRepo)
-            && !hTag.isEmpty() && !hVar.isEmpty();
-        boolean guestDefault = guestInstalled && MirrorLogic.TURNIP_DEFAULT_REPO.equals(gRepo)
-            && !gTag.isEmpty() && !gVar.isEmpty();
-        if (hostDefault && guestDefault
-                && pair.tag.equals(hTag) && pair.variant.equals(hVar)
-                && pair.tag.equals(gTag) && pair.variant.equals(gVar)) {
-            return DualInstallAction.ALREADY_CURRENT;
+    private static String[] splitSlugAndTag(String rest) {
+        Matcher m = SPLIT_VERSION_TAG.matcher(rest);
+        if (m.find() && m.start() > 0) {
+            return new String[]{ rest.substring(0, m.start()), rest.substring(m.start() + 1) };
         }
-        if (hostDefault && guestDefault
-                && hTag.equals(gTag) && hVar.equals(gVar)
-                && !pair.tag.equals(hTag)) {
-            return DualInstallAction.UPDATE_BOTH;
+        for (String known : KNOWN_SLUGS_LONGEST_FIRST) {
+            if (rest.equals(known)) return new String[]{ known, "" };
+            if (rest.startsWith(known + "-") && rest.length() > known.length() + 1) {
+                return new String[]{ known, rest.substring(known.length() + 1) };
+            }
         }
-        return DualInstallAction.ALIGN_PAIR;
+        int lastDash = rest.lastIndexOf('-');
+        if (lastDash > 0 && lastDash + 1 < rest.length()) {
+            return new String[]{ rest.substring(0, lastDash), rest.substring(lastDash + 1) };
+        }
+        return new String[]{ rest, "" };
     }
 }

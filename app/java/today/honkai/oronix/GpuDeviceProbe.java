@@ -1,5 +1,6 @@
 package today.honkai.oronix;
 
+import android.content.Context;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
@@ -64,8 +65,13 @@ final class GpuDeviceProbe {
     }
 
     static String recommendForCurrentDevice(String gpuRenderer) {
+        return recommendForCurrentDevice(null, gpuRenderer);
+    }
+
+    static String recommendForCurrentDevice(Context ctx, String gpuRenderer) {
+        TurnipLogic.DeviceRules rules = ctx != null ? TurnipRepo.readCachedDeviceRules(ctx) : null;
         return TurnipLogic.recommendTurnipVariant(
-            gpuRenderer, deviceSocModel(), deviceManufacturer(), deviceBrand(), isSamsungOneUi());
+            rules, gpuRenderer, deviceSocModel(), deviceManufacturer(), deviceBrand(), isSamsungOneUi());
     }
 
     static String probeGpuRenderer() {

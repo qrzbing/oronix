@@ -1,12 +1,14 @@
 package today.honkai.oronix;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
-/** Pure-JVM unit tests for TurnipLogic (zero Android or JUnit dependencies). */
+/** Pure-JVM unit tests for slimmed TurnipLogic (drivers.json catalog, deviceRules, Host ELF/ZIP, Guest Flake). */
 public final class TurnipLogicTest {
     private static int passed = 0;
 
@@ -15,7 +17,146 @@ public final class TurnipLogicTest {
         passed++;
     }
 
-    public static void main(String[] args) {
+    private static final String SHA_H_STD_NEW = "ea351ea7b15f25b289879c8d8ae07518ce51b7769a09a7892c75516dd553dcff";
+    private static final String SHA_G_STD_NEW = "0f11f161a70c1d6bb7749253da519d470d07384dff0ad40448b94c3368bba228";
+    private static final String SHA_H_A8_NEW  = "89a0df3a882527048353cece1fde3afccb7a9105458bd28dfaed1e541545fdb0";
+    private static final String SHA_G_A8_NEW  = "1b08d5384e6b3c2f2a48812a9821ebe4dc5e37cca4eef8de8f7c744e1edfd90f";
+    private static final String SHA_H_AIO_NEW = "d1cddc2fb6cbc51f560737cc636916a50daf7e48d5fae6300947e6c2b3cd6812";
+    private static final String SHA_G_AIO_NEW = "56d20ec10fbad158ff5633d977f4c672ade3e98cf5de437b18ef53af9276bc7e";
+    private static final String SHA_H_8G2_NEW = "645593a137e0571686db7b6e20c2db74137adf06f4a008263f279dadc85362e8";
+    private static final String SHA_G_8G2_NEW = "5932c2926f698e0c9d9b4c2c4dc20f6ba50e608dd8da7f43cd11b43bd1b23b38";
+    private static final String SHA_H_710_NEW = "1a08f9759cff09e26576a76d881f802bb4ff6a8cfe07eb9457fdf170faf1b12b";
+    private static final String SHA_G_710_NEW = "8e068ba56da50ff0f558f96ce78c2e4dae9b85fdad9c2aac21f914a4adeda670";
+    private static final String SHA_H_STD_OLD = "8aee6d4d19b141518109eba4fe6319d6330e968ba8ac58aa90dc7802721c857f";
+
+    /** Realistic fixture matching oronix-packages/drivers/drivers.json exact schema v1. */
+    private static final String SAMPLE_DRIVERS_JSON =
+        "{\n"
+        + "  \"schemaVersion\": 1,\n"
+        + "  \"upstreamRepo\": \"The412Banner/Banners-Turnip\",\n"
+        + "  \"generatedAt\": \"2026-12-23T01:30:03Z\",\n"
+        + "  \"variants\": {\n"
+        + "    \"Standard\": {\n"
+        + "      \"slug\": \"standard\",\n"
+        + "      \"flakeAttr\": \"turnip-standard\",\n"
+        + "      \"openglDriverAttr\": \"opengl-driver-turnip-standard\",\n"
+        + "      \"description\": {\n"
+        + "        \"en\": \"Adreno 6xx / 7xx (Snapdragon 8 Gen 3 & earlier)\",\n"
+        + "        \"zh-CN\": \"Adreno 6xx / 7xx（骁龙 8 Gen 3 及更早）\"\n"
+        + "      },\n"
+        + "      \"fallbackOrder\": [\"Standard\", \"Banners-AIO\"]\n"
+        + "    },\n"
+        + "    \"A8xx\": {\n"
+        + "      \"slug\": \"a8xx\",\n"
+        + "      \"flakeAttr\": \"turnip-a8xx\",\n"
+        + "      \"openglDriverAttr\": \"opengl-driver-turnip-a8xx\",\n"
+        + "      \"description\": {\n"
+        + "        \"en\": \"Adreno 8xx (Snapdragon 8 Elite, experimental)\",\n"
+        + "        \"zh-CN\": \"Adreno 8xx（骁龙 8 Elite 等，实验性）\"\n"
+        + "      },\n"
+        + "      \"fallbackOrder\": [\"A8xx\", \"Banners-AIO\"]\n"
+        + "    },\n"
+        + "    \"Banners-AIO\": {\n"
+        + "      \"slug\": \"banners-aio\",\n"
+        + "      \"flakeAttr\": \"turnip-banners-aio\",\n"
+        + "      \"openglDriverAttr\": \"opengl-driver-turnip-banners-aio\",\n"
+        + "      \"description\": {\n"
+        + "        \"en\": \"All-in-One Adreno bundle\",\n"
+        + "        \"zh-CN\": \"全系 Adreno 合并版\"\n"
+        + "      },\n"
+        + "      \"fallbackOrder\": [\"Banners-AIO\", \"Standard\"]\n"
+        + "    },\n"
+        + "    \"8G2-OneUI\": {\n"
+        + "      \"slug\": \"8g2-oneui\",\n"
+        + "      \"flakeAttr\": \"turnip-8g2-oneui\",\n"
+        + "      \"openglDriverAttr\": \"opengl-driver-turnip-8g2-oneui\",\n"
+        + "      \"description\": {\n"
+        + "        \"en\": \"Snapdragon 8 Gen 2 One UI flicker fix\",\n"
+        + "        \"zh-CN\": \"骁龙 8 Gen 2 One UI 闪烁修复\"\n"
+        + "      },\n"
+        + "      \"fallbackOrder\": [\"8G2-OneUI\", \"Standard\", \"Banners-AIO\"]\n"
+        + "    },\n"
+        + "    \"710-720-Test\": {\n"
+        + "      \"slug\": \"710-720-test\",\n"
+        + "      \"flakeAttr\": \"turnip-710-720-test\",\n"
+        + "      \"openglDriverAttr\": \"opengl-driver-turnip-710-720-test\",\n"
+        + "      \"description\": {\n"
+        + "        \"en\": \"Adreno 710 / 720 / 722 (experimental)\",\n"
+        + "        \"zh-CN\": \"Adreno 710 / 720 / 722（实验性）\"\n"
+        + "      },\n"
+        + "      \"fallbackOrder\": [\"710-720-Test\", \"Standard\"]\n"
+        + "    }\n"
+        + "  },\n"
+        + "  \"deviceRules\": {\n"
+        + "    \"adrenoRegex\": \"adreno[^0-9]*([6-9][0-9]{2})\",\n"
+        + "    \"nonAdrenoKeywords\": [\"mali\", \"immortalis\", \"xclipse\", \"powervr\", \"maleoon\", \"vivante\", \"swiftshader\"],\n"
+        + "    \"adrenoRules\": [\n"
+        + "      {\"adrenoNumbers\": [740], \"requireSamsung\": true, \"requireOneUi\": true, \"variant\": \"8G2-OneUI\"},\n"
+        + "      {\"minAdreno\": 800, \"maxAdreno\": 999, \"variant\": \"A8xx\"},\n"
+        + "      {\"adrenoNumbers\": [710, 720, 722], \"variant\": \"710-720-Test\"},\n"
+        + "      {\"minAdreno\": 600, \"maxAdreno\": 799, \"variant\": \"Standard\"}\n"
+        + "    ],\n"
+        + "    \"socRules\": [\n"
+        + "      {\"prefixes\": [\"SM8550\", \"QCS8550\", \"QCM8550\"], \"requireSamsung\": true, \"requireOneUi\": true, \"variant\": \"8G2-OneUI\"},\n"
+        + "      {\"prefixes\": [\"SM8750\", \"SM8735\", \"SM8850\", \"SM8845\", \"QCS8750\"], \"variant\": \"A8xx\"},\n"
+        + "      {\"prefixes\": [\"SM6450\", \"SM7435\", \"SM7550\", \"SM7635\", \"SM7750\"], \"variant\": \"710-720-Test\"},\n"
+        + "      {\"prefixes\": [\"SM8650\", \"SM8550\", \"SM8475\", \"QCS8550\"], \"variant\": \"Standard\"}\n"
+        + "    ]\n"
+        + "  },\n"
+        + "  \"latest\": {\n"
+        + "    \"Standard\": {\n"
+        + "      \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\", \"slug\": \"standard\",\n"
+        + "      \"flakeAttr\": \"turnip-standard\", \"openglDriverAttr\": \"opengl-driver-turnip-standard\",\n"
+        + "      \"host\": {\"name\": \"Turnip-v27.0.0-20261223-r2.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2.zip\", \"sha256\": \"" + SHA_H_STD_NEW + "\", \"size\": 2642456, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"},\n"
+        + "      \"guest\": {\"name\": \"Turnip-v27.0.0-20261223-r2-Linux.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-Linux.zip\", \"sha256\": \"" + SHA_G_STD_NEW + "\", \"size\": 3220971, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"}\n"
+        + "    },\n"
+        + "    \"A8xx\": {\n"
+        + "      \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\", \"slug\": \"a8xx\",\n"
+        + "      \"flakeAttr\": \"turnip-a8xx\", \"openglDriverAttr\": \"opengl-driver-turnip-a8xx\",\n"
+        + "      \"host\": {\"name\": \"Turnip-v27.0.0-20261223-r2-A8xx.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-A8xx.zip\", \"sha256\": \"" + SHA_H_A8_NEW + "\", \"size\": 2699943, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"},\n"
+        + "      \"guest\": {\"name\": \"Turnip-v27.0.0-20261223-r2-A8xx-Linux.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-A8xx-Linux.zip\", \"sha256\": \"" + SHA_G_A8_NEW + "\", \"size\": 3308144, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"}\n"
+        + "    },\n"
+        + "    \"Banners-AIO\": {\n"
+        + "      \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\", \"slug\": \"banners-aio\",\n"
+        + "      \"flakeAttr\": \"turnip-banners-aio\", \"openglDriverAttr\": \"opengl-driver-turnip-banners-aio\",\n"
+        + "      \"host\": {\"name\": \"Turnip-v27.0.0-20261223-r2-Banners-AIO.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-Banners-AIO.zip\", \"sha256\": \"" + SHA_H_AIO_NEW + "\", \"size\": 2713372, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"},\n"
+        + "      \"guest\": {\"name\": \"Turnip-v27.0.0-20261223-r2-Banners-AIO-Linux.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-Banners-AIO-Linux.zip\", \"sha256\": \"" + SHA_G_AIO_NEW + "\", \"size\": 3325061, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"}\n"
+        + "    },\n"
+        + "    \"8G2-OneUI\": {\n"
+        + "      \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\", \"slug\": \"8g2-oneui\",\n"
+        + "      \"flakeAttr\": \"turnip-8g2-oneui\", \"openglDriverAttr\": \"opengl-driver-turnip-8g2-oneui\",\n"
+        + "      \"host\": {\"name\": \"Turnip-v27.0.0-20261223-r2-8G2-OneUI.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-8G2-OneUI.zip\", \"sha256\": \"" + SHA_H_8G2_NEW + "\", \"size\": 2642585, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"},\n"
+        + "      \"guest\": {\"name\": \"Turnip-v27.0.0-20261223-r2-8G2-OneUI-Linux.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-8G2-OneUI-Linux.zip\", \"sha256\": \"" + SHA_G_8G2_NEW + "\", \"size\": 3221100, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"}\n"
+        + "    },\n"
+        + "    \"710-720-Test\": {\n"
+        + "      \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\", \"slug\": \"710-720-test\",\n"
+        + "      \"flakeAttr\": \"turnip-710-720-test\", \"openglDriverAttr\": \"opengl-driver-turnip-710-720-test\",\n"
+        + "      \"host\": {\"name\": \"Turnip-v27.0.0-20261223-r2-710-720-Test.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-710-720-Test.zip\", \"sha256\": \"" + SHA_H_710_NEW + "\", \"size\": 2642446, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"},\n"
+        + "      \"guest\": {\"name\": \"Turnip-v27.0.0-20261223-r2-710-720-Test-Linux.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-710-720-Test-Linux.zip\", \"sha256\": \"" + SHA_G_710_NEW + "\", \"size\": 3221189, \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\"}\n"
+        + "    }\n"
+        + "  },\n"
+        + "  \"releases\": [\n"
+        + "    {\n"
+        + "      \"tag\": \"v27.0.0-20261223-r2\", \"date\": \"2026-12-23\",\n"
+        + "      \"host\": [\n"
+        + "        {\"variant\": \"Standard\", \"slug\": \"standard\", \"name\": \"Turnip-v27.0.0-20261223-r2.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2.zip\", \"sha256\": \"" + SHA_H_STD_NEW + "\", \"size\": 2642456},\n"
+        + "        {\"variant\": \"A8xx\", \"slug\": \"a8xx\", \"name\": \"Turnip-v27.0.0-20261223-r2-A8xx.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-A8xx.zip\", \"sha256\": \"" + SHA_H_A8_NEW + "\", \"size\": 2699943}\n"
+        + "      ],\n"
+        + "      \"guest\": [\n"
+        + "        {\"variant\": \"Standard\", \"slug\": \"standard\", \"name\": \"Turnip-v27.0.0-20261223-r2-Linux.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223-r2/Turnip-v27.0.0-20261223-r2-Linux.zip\", \"sha256\": \"" + SHA_G_STD_NEW + "\", \"size\": 3220971, \"flakeAttr\": \"turnip-standard\", \"openglDriverAttr\": \"opengl-driver-turnip-standard\"}\n"
+        + "      ]\n"
+        + "    },\n"
+        + "    {\n"
+        + "      \"tag\": \"v27.0.0-20261223\", \"date\": \"2026-12-23\", \"prerelease\": true,\n"
+        + "      \"host\": [\n"
+        + "        {\"variant\": \"Standard\", \"slug\": \"standard\", \"name\": \"Turnip-v27.0.0-20261223.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223/Turnip-v27.0.0-20261223.zip\", \"sha256\": \"" + SHA_H_STD_OLD + "\", \"size\": 2642457}\n"
+        + "      ],\n"
+        + "      \"guest\": []\n"
+        + "    }\n"
+        + "  ]\n"
+        + "}\n";
+
+    public static void main(String[] args) throws Exception {
         File i18nDir = new File("build/i18n-assets/i18n");
         if (i18nDir.isDirectory()) {
             I18n.initFromDirectory(i18nDir, I18n.TAG_EN, Locale.US);
@@ -24,14 +165,10 @@ public final class TurnipLogicTest {
         testOronixTurnipIcdDetection();
         testGpuBadgeClassifierMatrix();
         testGlobalGpuClassifierAndLabels();
-        testGuestTurnipSyncStateMachine();
-        testOpenGlDriverCmdAndHostFileName();
-        testSamsung8G2OneUiAndFallback();
-        testTurnipExpandedAssetsUrl();
-        testAtomAndExpandedAssetsParsers();
-        testSelectDualTurnipPair();
-        testClassifyDualInstallAction();
-        testShouldOfferDualSetupAndNonAdreno();
+        testHostFileNameZipAndElfValidation();
+        testParseDriversCatalog();
+        testJsonDrivenDeviceRulesAndFallback();
+        testFlakeCommandsAndGcRootParsing();
 
         System.out.println("TurnipLogicTest: " + passed + " checks passed");
     }
@@ -42,112 +179,69 @@ public final class TurnipLogicTest {
         check(!TurnipLogic.isOronixTurnipIcd(false, mesaPath, mesaJson),
             "rejects upstream pkgs.mesa DRM-only freedreno ICD");
 
-        String oronixPath = "/nix/store/bbb222-turnip-oronix-local/share/vulkan/icd.d/freedreno_icd.aarch64.json";
-        String oronixJson = "{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\"/nix/store/bbb222-turnip-oronix-local/lib/libvulkan_freedreno.so\",\"api_version\":\"1.4.370\"}}";
-        check(TurnipLogic.isOronixTurnipIcd(true, mesaPath, mesaJson),
-            "accepts when .oronix-turnip marker exists");
-        check(TurnipLogic.isOronixTurnipIcd(false, oronixPath, ""),
-            "accepts resolved path containing -turnip-oronix-");
+        String oronixPath = "/nix/store/bbb222-turnip-oronix-standard-v27.0.0/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+        String flakeGlPath = "/nix/store/ccc333-oronix-opengl-driver-turnip-standard-v27.0.0/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+        String oronixJson = "{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\"/nix/store/bbb222-turnip-oronix-standard-v27.0.0/lib/libvulkan_freedreno.so\",\"api_version\":\"1.4.370\"}}";
+        check(TurnipLogic.isOronixTurnipIcd(true, mesaPath, mesaJson), "accepts when .oronix-turnip marker exists");
+        check(TurnipLogic.isOronixTurnipIcd(false, oronixPath, ""), "accepts resolved path containing -turnip-oronix-");
+        check(TurnipLogic.isOronixTurnipIcd(false, flakeGlPath, ""), "accepts resolved path containing -oronix-opengl-driver-turnip-");
         check(TurnipLogic.isOronixTurnipIcd(false, "/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json", oronixJson),
             "accepts JSON library_path containing -turnip-oronix-");
-        check(!TurnipLogic.isOronixTurnipIcd(false, null, null),
-            "rejects null path and null json");
-        check(!TurnipLogic.isOronixTurnipIcd(false, "/run/opengl-driver/icd.json", "{not json"),
-            "rejects malformed json without marker");
+        check(!TurnipLogic.isOronixTurnipIcd(false, null, null), "rejects null path and null json");
+        check(!TurnipLogic.isOronixTurnipIcd(false, "/run/opengl-driver/icd.json", "{not json"), "rejects malformed json");
     }
 
     private static void testGpuBadgeClassifierMatrix() {
-        /* 1. SW_SHM: Host missing + Guest none + not built-in */
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.NONE, false, false, true)
+            TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.NONE, false, true)
             == TurnipLogic.GpuState.SW_SHM, "no host, no guest -> SW_SHM");
-
-        /* 2. MISSING_HOST: Host missing + Guest shared / instance / custom / built-in */
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.SHARED, true, false, true)
-            == TurnipLogic.GpuState.MISSING_HOST, "missing host + built-in shared guest -> MISSING_HOST");
+            TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.FLAKE_TURNIP, true, true)
+            == TurnipLogic.GpuState.MISSING_HOST, "missing host + flake guest -> MISSING_HOST");
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.SHARED, false, true, true)
-            == TurnipLogic.GpuState.MISSING_HOST, "missing host + dirty shared guest -> MISSING_HOST");
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.INSTANCE_OVERRIDE, true, false, false)
-            == TurnipLogic.GpuState.MISSING_HOST, "missing host + instance override -> MISSING_HOST");
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.CUSTOM_ICD, false, false, true)
+            TurnipLogic.HostGpuState.MISSING, TurnipLogic.GuestTurnipSource.CUSTOM_ICD, false, true)
             == TurnipLogic.GpuState.MISSING_HOST, "missing host + custom icd -> MISSING_HOST");
-
-        /* 3. HOST_FAILED: Host blocked or runtime failed */
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.BLOCKED, TurnipLogic.GuestTurnipSource.SHARED, true, false, true)
+            TurnipLogic.HostGpuState.BLOCKED, TurnipLogic.GuestTurnipSource.FLAKE_TURNIP, true, true)
             == TurnipLogic.GpuState.HOST_FAILED, "blocked host -> HOST_FAILED");
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.RUNTIME_FAILED, TurnipLogic.GuestTurnipSource.SHARED, true, false, true)
+            TurnipLogic.HostGpuState.RUNTIME_FAILED, TurnipLogic.GuestTurnipSource.FLAKE_TURNIP, true, true)
             == TurnipLogic.GpuState.HOST_FAILED, "runtime failed host -> HOST_FAILED");
-
-        /* 5. MISSING_GUEST: Host ready/active + no guest */
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.READY_IDLE, TurnipLogic.GuestTurnipSource.NONE, false, false, true)
+            TurnipLogic.HostGpuState.READY_IDLE, TurnipLogic.GuestTurnipSource.NONE, false, true)
             == TurnipLogic.GpuState.MISSING_GUEST, "ready host + no guest -> MISSING_GUEST");
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.ACTIVE_DMABUF, TurnipLogic.GuestTurnipSource.NONE, false, false, true)
+            TurnipLogic.HostGpuState.ACTIVE_DMABUF, TurnipLogic.GuestTurnipSource.NONE, false, true)
             == TurnipLogic.GpuState.MISSING_GUEST, "active host + no guest -> MISSING_GUEST");
-
-        /* 6. GUEST_PENDING_SYNC: Host ready/active + guest dirty or not built in */
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.READY_IDLE, TurnipLogic.GuestTurnipSource.SHARED, false, true, true)
-            == TurnipLogic.GpuState.GUEST_PENDING_SYNC, "ready host + guest not built in -> GUEST_PENDING_SYNC");
+            TurnipLogic.HostGpuState.READY_IDLE, TurnipLogic.GuestTurnipSource.FLAKE_TURNIP, true, true)
+            == TurnipLogic.GpuState.TURNIP_ZINK, "ready host + flake guest + zink -> TURNIP_ZINK");
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.ACTIVE_DMABUF, TurnipLogic.GuestTurnipSource.SHARED, true, true, true)
-            == TurnipLogic.GpuState.GUEST_PENDING_SYNC, "active host + guest upgraded dirty -> GUEST_PENDING_SYNC");
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.READY_IDLE, TurnipLogic.GuestTurnipSource.NONE, true, true, true)
-            == TurnipLogic.GpuState.GUEST_PENDING_SYNC, "ready host + guest removed dirty -> GUEST_PENDING_SYNC");
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.READY_IDLE, TurnipLogic.GuestTurnipSource.INSTANCE_OVERRIDE, false, false, true)
-            == TurnipLogic.GpuState.GUEST_PENDING_SYNC, "ready host + instance override not built in -> GUEST_PENDING_SYNC");
-
-        /* 7. TURNIP_ZINK: Host ready/active + Guest built-in clean or custom ICD + Zink ON */
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.READY_IDLE, TurnipLogic.GuestTurnipSource.SHARED, true, false, true)
-            == TurnipLogic.GpuState.TURNIP_ZINK, "ready host + clean guest + zink -> TURNIP_ZINK");
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.ACTIVE_DMABUF, TurnipLogic.GuestTurnipSource.INSTANCE_OVERRIDE, true, false, true)
-            == TurnipLogic.GpuState.TURNIP_ZINK, "active host + clean override + zink -> TURNIP_ZINK");
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.ACTIVE_DMABUF, TurnipLogic.GuestTurnipSource.CUSTOM_ICD, false, false, true)
+            TurnipLogic.HostGpuState.ACTIVE_DMABUF, TurnipLogic.GuestTurnipSource.CUSTOM_ICD, false, true)
             == TurnipLogic.GpuState.TURNIP_ZINK, "active host + custom icd + zink -> TURNIP_ZINK");
-
-        /* 8. TURNIP_VULKAN: Host ready/active + Guest ready + Zink OFF */
         check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.ACTIVE_DMABUF, TurnipLogic.GuestTurnipSource.SHARED, true, false, false)
-            == TurnipLogic.GpuState.TURNIP_VULKAN, "active host + clean guest + no zink -> TURNIP_VULKAN");
-        check(TurnipLogic.classifyInstanceGpu(
-            TurnipLogic.HostGpuState.READY_IDLE, TurnipLogic.GuestTurnipSource.CUSTOM_ICD, false, false, false)
-            == TurnipLogic.GpuState.TURNIP_VULKAN, "ready host + custom icd + no zink -> TURNIP_VULKAN");
+            TurnipLogic.HostGpuState.ACTIVE_DMABUF, TurnipLogic.GuestTurnipSource.FLAKE_TURNIP, true, false)
+            == TurnipLogic.GpuState.TURNIP_VULKAN, "active host + flake guest + no zink -> TURNIP_VULKAN");
     }
 
     private static void testGlobalGpuClassifierAndLabels() {
-        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.MISSING, false, false, false, false, true)
+        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.MISSING, false, false, true)
             == TurnipLogic.GpuState.SW_SHM, "global: neither installed -> SW_SHM");
-        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.MISSING, true, false, false, false, true)
-            == TurnipLogic.GpuState.MISSING_HOST, "global: shared guest only -> MISSING_HOST");
-        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.READY_IDLE, false, false, false, false, true)
+        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.MISSING, false, true, true)
+            == TurnipLogic.GpuState.MISSING_HOST, "global: guest only -> MISSING_HOST");
+        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.READY_IDLE, false, false, true)
             == TurnipLogic.GpuState.MISSING_GUEST, "global: host only -> MISSING_GUEST");
-        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.READY_IDLE, true, false, false, true, true)
-            == TurnipLogic.GpuState.GUEST_PENDING_SYNC, "global: host ready + all instances dirty -> GUEST_PENDING_SYNC");
-        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.READY_IDLE, true, false, true, true, true)
-            == TurnipLogic.GpuState.TURNIP_ZINK, "global: host ready + at least one instance ready -> TURNIP_ZINK");
-        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.READY_IDLE, true, false, false, false, true)
-            == TurnipLogic.GpuState.TURNIP_ZINK, "global: host + shared guest with 0 instances -> TURNIP_ZINK");
-        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.BLOCKED, true, false, true, false, true)
+        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.READY_IDLE, false, true, true)
+            == TurnipLogic.GpuState.TURNIP_ZINK, "global: host + instance guest + zink -> TURNIP_ZINK");
+        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.READY_IDLE, true, false, false)
+            == TurnipLogic.GpuState.TURNIP_VULKAN, "global: host + global custom icd + no zink -> TURNIP_VULKAN");
+        check(TurnipLogic.classifyGlobalGpu(TurnipLogic.HostGpuState.BLOCKED, false, true, true)
             == TurnipLogic.GpuState.HOST_FAILED, "global: blocked host -> HOST_FAILED");
 
-        /* Labels in English & Chinese */
         I18n.setLanguage("en", Locale.US);
         check("Turnip + Zink".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.TURNIP_ZINK)), "en TURNIP_ZINK");
         check("Turnip".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.TURNIP_VULKAN)), "en TURNIP_VULKAN");
         check("wl_shm".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.SW_SHM)), "en SW_SHM");
-        check(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.GUEST_PENDING_SYNC).contains("Turnip"), "en pending sync");
         check(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.MISSING_HOST).contains("wl_shm"), "en missing host");
         check(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.MISSING_GUEST).contains("wl_shm"), "en missing guest");
         check(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.HOST_FAILED).contains("wl_shm"), "en host failed");
@@ -157,62 +251,13 @@ public final class TurnipLogicTest {
             "active dmabuf without guest still shows missing guest");
 
         I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
-        check("Turnip · 待同步".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.GUEST_PENDING_SYNC)), "zh pending sync");
         check("wl_shm · 缺 Host".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.MISSING_HOST)), "zh missing host");
         check("wl_shm · 缺 Guest".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.MISSING_GUEST)), "zh missing guest");
         check("wl_shm · 驱动异常".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.HOST_FAILED)), "zh host failed");
         I18n.setLanguage("en", Locale.US);
     }
 
-    private static void testGuestTurnipSyncStateMachine() {
-        String sha1 = "1".repeat(64);
-        String sha2 = "2".repeat(64);
-
-        /* Before runtime installed -> always CLEAN */
-        check(TurnipLogic.classifyGuestTurnipSync(sha1, "none", false, false) == TurnipLogic.TurnipSyncState.CLEAN,
-            "no runtime -> CLEAN");
-
-        /* Normal lifecycle: add -> synced -> upgrade -> synced -> remove -> synced */
-        check(TurnipLogic.classifyGuestTurnipSync(sha1, "none", false, true) == TurnipLogic.TurnipSyncState.NEED_ADD,
-            "added turnip -> NEED_ADD");
-        check(TurnipLogic.classifyGuestTurnipSync(sha1, sha1, true, true) == TurnipLogic.TurnipSyncState.CLEAN,
-            "matching applied sha -> CLEAN");
-        check(TurnipLogic.classifyGuestTurnipSync(sha2, sha1, true, true) == TurnipLogic.TurnipSyncState.NEED_UPDATE,
-            "changed sha -> NEED_UPDATE");
-        check(TurnipLogic.classifyGuestTurnipSync("", sha2, true, true) == TurnipLogic.TurnipSyncState.NEED_REMOVE,
-            "removed turnip while built in -> NEED_REMOVE");
-        check(TurnipLogic.classifyGuestTurnipSync("", "none", false, true) == TurnipLogic.TurnipSyncState.CLEAN,
-            "removed and synced -> CLEAN");
-
-        /* Added then removed before syncing -> CLEAN */
-        check(TurnipLogic.classifyGuestTurnipSync("", "none", false, true) == TurnipLogic.TurnipSyncState.CLEAN,
-            "never built in + desired none -> CLEAN");
-        check(TurnipLogic.classifyGuestTurnipSync("", sha1, false, true) == TurnipLogic.TurnipSyncState.CLEAN,
-            "not built in + desired none -> CLEAN even if stale applied sha");
-
-        /* Applied matches sha1, but opengl-driver missing turnip -> NEED_ADD */
-        check(TurnipLogic.classifyGuestTurnipSync(sha1, sha1, false, true) == TurnipLogic.TurnipSyncState.NEED_ADD,
-            "applied matches sha but opengl-driver lacks turnip -> NEED_ADD");
-
-        /* Legacy instances lacking .applied-turnip-sha256 */
-        check(TurnipLogic.classifyGuestTurnipSync("", "", false, true) == TurnipLogic.TurnipSyncState.CLEAN,
-            "legacy without turnip & desired none -> CLEAN");
-        check(TurnipLogic.classifyGuestTurnipSync(sha1, "", false, true) == TurnipLogic.TurnipSyncState.NEED_ADD,
-            "legacy without turnip & newly installed turnip -> NEED_ADD");
-        check(TurnipLogic.classifyGuestTurnipSync("", "", true, true) == TurnipLogic.TurnipSyncState.NEED_REMOVE,
-            "legacy with built-in turnip & user removed turnip -> NEED_REMOVE");
-        check(TurnipLogic.classifyGuestTurnipSync(sha1, "", true, true) == TurnipLogic.TurnipSyncState.CLEAN,
-            "legacy with built-in turnip & untouched file -> CLEAN");
-    }
-
-    private static void testOpenGlDriverCmdAndHostFileName() {
-        String cmd = TurnipLogic.buildOpenGlDriverInstallCmd("nix-3");
-        check(cmd.contains("--max-jobs 1 --no-link --print-out-paths"), "uses nix build flags");
-        check(cmd.contains("path:/etc/oronix/flake#opengl-driver"), "builds opengl-driver target");
-        check(!cmd.contains("#runtime") && !cmd.contains("#fonts-conf"), "does not rebuild runtime or fonts-conf");
-        check(cmd.contains("/nix/var/nix/gcroots/oronix/nix-3"), "updates instance gcroot dir");
-        check(cmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "atomically links opengl-driver gcroot");
-
+    private static void testHostFileNameZipAndElfValidation() {
         String sha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
         String fn = TurnipLogic.hostTurnipFileName(sha);
         check("libvulkan_freedreno-abcdef01.so".equals(fn), "content-hashed host turnip filename");
@@ -221,424 +266,293 @@ public final class TurnipLogicTest {
         check(!TurnipLogic.isSafeHostTurnipFileName("../libvulkan_freedreno.so"), "rejects traversal");
         check(!TurnipLogic.isSafeHostTurnipFileName("libvulkan_freedreno-ABCDEF01.so"), "rejects uppercase hex");
         check(!TurnipLogic.isSafeHostTurnipFileName("other.so"), "rejects arbitrary filename");
-        check("libvulkan_freedreno.so".equals(TurnipLogic.hostTurnipFileName("bad")), "invalid sha falls back to default name");
+        check("libvulkan_freedreno.so".equals(TurnipLogic.hostTurnipFileName("bad")), "invalid sha falls back");
+
+        /* ZIP entry selection */
+        check("vulkan.ad07xx.so".equals(TurnipLogic.chooseTurnipZipEntry(
+            Arrays.asList("meta.json", "vulkan.ad07xx.so", "other.so"), "vulkan.ad07xx.so")), "prefers meta.json libraryName");
+        check("libvulkan_freedreno.so".equals(TurnipLogic.chooseTurnipZipEntry(
+            Arrays.asList("meta.json", "freedreno_icd.aarch64.json", "libvulkan_freedreno.so"), "")), "picks freedreno so");
+        check(TurnipLogic.chooseTurnipZipEntry(Arrays.asList("../libvulkan_freedreno.so", "meta.json"), "") == null,
+            "rejects zip traversal");
+        check(TurnipLogic.chooseTurnipZipEntry(Arrays.asList("a.so", "b.so"), "") == null,
+            "rejects ambiguous non-vulkan so pair");
+
+        /* Host Android Bionic ELF validation */
+        byte[] glibcElf = new byte[128];
+        glibcElf[0] = 0x7f; glibcElf[1] = 'E'; glibcElf[2] = 'L'; glibcElf[3] = 'F';
+        glibcElf[4] = 2; glibcElf[5] = 1; glibcElf[16] = 3; glibcElf[18] = (byte) 183;
+        byte[] glibcTag = "libc.so.6\0".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(glibcTag, 0, glibcElf, 80, glibcTag.length);
+        check(TurnipLogic.validateHostTurnipElf(glibcElf, glibcElf.length) != null, "host rejects glibc .so");
+
+        byte[] bionicNoSym = new byte[128];
+        System.arraycopy(glibcElf, 0, bionicNoSym, 0, 64);
+        byte[] libcTag = "libc.so\0".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(libcTag, 0, bionicNoSym, 70, libcTag.length);
+        check(TurnipLogic.validateHostTurnipElf(bionicNoSym, bionicNoSym.length) != null,
+            "host rejects bionic .so without Vulkan entry symbol");
+
+        byte[] hostHmi = bionicNoSym.clone();
+        byte[] hmiTag = "HMI\0".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(hmiTag, 0, hostHmi, 90, hmiTag.length);
+        check(TurnipLogic.validateHostTurnipElf(hostHmi, hostHmi.length) == null, "host accepts bionic aarch64 .so with HMI");
+
+        byte[] hostIcd = bionicNoSym.clone();
+        byte[] icdTag = "vk_icdGetInstanceProcAddr\0".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(icdTag, 0, hostIcd, 90, icdTag.length);
+        check(TurnipLogic.validateHostTurnipElf(hostIcd, hostIcd.length) == null,
+            "host accepts bionic aarch64 .so with vk_icdGetInstanceProcAddr");
+
+        byte[] hostX86 = hostHmi.clone(); hostX86[18] = 62;
+        check(TurnipLogic.validateHostTurnipElf(hostX86, hostX86.length) != null, "host rejects x86_64 .so");
+        byte[] hostExec = hostHmi.clone(); hostExec[16] = 2;
+        check(TurnipLogic.validateHostTurnipElf(hostExec, hostExec.length) != null, "host rejects ET_EXEC");
+        check(TurnipLogic.validateHostTurnipElf(new byte[]{ 'P', 'K', 3, 4 }, 4) != null, "host rejects zip bytes");
     }
 
-    private static void testSamsung8G2OneUiAndFallback() {
-        /* S23 One UI -> 8G2-OneUI */
-        check("8G2-OneUI".equals(TurnipLogic.recommendTurnipVariant(
-            "Adreno (TM) 740", "SM8550", "samsung", "samsung", true)),
-            "Samsung S23 One UI Adreno 740 -> 8G2-OneUI");
-        check("8G2-OneUI".equals(TurnipLogic.recommendTurnipVariant(
-            "", "SM8550-AC", "Samsung", "samsung", true)),
-            "Samsung S23 One UI SoC fallback -> 8G2-OneUI");
-        check("8G2-OneUI".equals(TurnipLogic.recommendTurnipVariant(
-            "", "QCS8550", "Qualcomm", "samsung", true)),
-            "Samsung brand QCS8550 One UI -> 8G2-OneUI");
+    private static void testParseDriversCatalog() throws Exception {
+        check(TurnipLogic.DRIVERS_MANIFEST_URL.equals(
+            "https://raw.githubusercontent.com/qrzbing/oronix-packages/master/drivers/drivers.json"),
+            "DRIVERS_MANIFEST_URL points to oronix-packages raw drivers.json");
 
-        /* S23 on AOSP/LineageOS (not One UI) -> Standard */
-        check("Standard".equals(TurnipLogic.recommendTurnipVariant(
-            "Adreno (TM) 740", "SM8550", "samsung", "samsung", false)),
-            "Samsung S23 AOSP (no One UI) -> Standard");
+        TurnipLogic.DriverCatalog catEn = TurnipLogic.parseDriversCatalog(SAMPLE_DRIVERS_JSON, false);
+        check(catEn.schemaVersion == 1, "schemaVersion == 1");
+        check(TurnipLogic.TURNIP_DEFAULT_REPO.equals(catEn.upstreamRepo), "upstreamRepo parsed");
+        check("2026-12-23T01:30:03Z".equals(catEn.generatedAt), "generatedAt parsed");
+        check(catEn.variants.size() == 5, "all 5 variants parsed");
+        check(catEn.variantDescription("Standard").contains("Adreno 6xx / 7xx")
+            && catEn.variantDescription("Standard").contains("Snapdragon 8 Gen 3"), "en description parsed");
+        check(catEn.findVariantBySlug("8g2-oneui") != null
+            && "8G2-OneUI".equals(catEn.findVariantBySlug("8g2-oneui").name), "findVariantBySlug works");
 
-        /* S24 (8 Gen 3 / Adreno 750) One UI -> Standard */
-        check("Standard".equals(TurnipLogic.recommendTurnipVariant(
-            "Adreno (TM) 750", "SM8650", "samsung", "samsung", true)),
-            "Samsung S24 One UI Adreno 750 -> Standard");
+        TurnipLogic.DriverCatalog catZh = TurnipLogic.parseDriversCatalog(SAMPLE_DRIVERS_JSON, true);
+        check(catZh.variantDescription("8G2-OneUI").contains("闪烁修复"), "zh-CN description parsed");
+        check(catZh.variantDescription("Banners-AIO").equals("全系 Adreno 合并版"), "zh-CN AIO description");
 
-        /* S25 (8 Elite / Adreno 830) One UI -> A8xx */
-        check("A8xx".equals(TurnipLogic.recommendTurnipVariant(
-            "Adreno (TM) 830", "SM8750", "samsung", "samsung", true)),
-            "Samsung S25 One UI Adreno 830 -> A8xx");
+        check(catEn.latest.size() == 5, "latest map has 5 variants");
+        TurnipLogic.VariantRelease stdLatest = catEn.latestFor("Standard");
+        check(stdLatest != null && "v27.0.0-20261223-r2".equals(stdLatest.tag)
+            && "opengl-driver-turnip-standard".equals(stdLatest.openglDriverAttr), "latest Standard metadata");
+        check(stdLatest.host != null && SHA_H_STD_NEW.equals(stdLatest.host.sha256)
+            && stdLatest.host.size == 2642456L, "latest Standard host asset");
+        check(stdLatest.guest != null && SHA_G_STD_NEW.equals(stdLatest.guest.sha256)
+            && stdLatest.guest.size == 3220971L, "latest Standard guest asset");
 
-        /* Samsung Mali / Xclipse -> unsupported empty */
-        check(TurnipLogic.recommendTurnipVariant(
-            "Mali-G715-Immortalis MC11", "SM8550", "samsung", "samsung", true).isEmpty(),
-            "Mali overrides SM8550 -> empty");
-        check(TurnipLogic.recommendTurnipVariant(
-            "Samsung Xclipse 940", "", "samsung", "samsung", true).isEmpty(),
-            "Xclipse -> empty");
+        check(catEn.releases.size() == 2, "releases array has 2 entries");
+        check(!catEn.releases.get(0).prerelease && catEn.releases.get(1).prerelease, "prerelease parsed");
+        check(catEn.releases.get(0).findHostAsset("A8xx") != null
+            && SHA_H_A8_NEW.equals(catEn.releases.get(0).findHostAsset("A8xx").sha256), "release host asset lookup");
+        check(catEn.releases.get(1).findHostAsset("Standard") != null
+            && "v27.0.0-20261223".equals(catEn.releases.get(1).findHostAsset("Standard").tag), "release host inherits tag");
 
-        /* Non-Samsung 8 Gen 2 -> Standard */
-        check("Standard".equals(TurnipLogic.recommendTurnipVariant(
-            "Adreno (TM) 740", "SM8550", "OnePlus", "OnePlus", false)),
-            "OnePlus 11 Adreno 740 -> Standard");
+        check(catEn.hostVariantNames().equals(Arrays.asList("Standard", "A8xx", "Banners-AIO", "8G2-OneUI", "710-720-Test")),
+            "hostVariantNames preserves catalog order");
+        check(catEn.guestVariants().size() == 5, "guestVariants returns all 5 valid Flake variants");
 
-        /* Fallback orders */
+        /* Host update detection */
+        TurnipLogic.DriverAsset upd = catEn.findHostUpdate(
+            TurnipLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261223", "Standard");
+        check(upd != null && "v27.0.0-20261223-r2".equals(upd.tag) && SHA_H_STD_NEW.equals(upd.sha256),
+            "findHostUpdate finds newer tag for same variant");
+        check(catEn.findHostUpdate(TurnipLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261223-r2", "Standard") == null,
+            "same tag has no update");
+        check(catEn.findHostUpdate("", "v27.0.0-20261223", "Standard") == null,
+            "custom local import suppresses auto update");
+        check(catEn.findHostUpdate(TurnipLogic.TURNIP_DEFAULT_REPO, "v27.0.0-20261223", "UnknownVar") == null,
+            "unknown variant has no update");
+
+        /* Malformed & unsupported schema rejections */
+        boolean badSchema = false;
+        try { TurnipLogic.parseDriversCatalog("{\"schemaVersion\": 99}", false); }
+        catch (IOException e) { badSchema = true; }
+        check(badSchema, "rejects unsupported schemaVersion");
+
+        boolean emptyJson = false;
+        try { TurnipLogic.parseDriversCatalog("", false); }
+        catch (IOException e) { emptyJson = true; }
+        check(emptyJson, "rejects empty json");
+    }
+
+    private static void testJsonDrivenDeviceRulesAndFallback() throws Exception {
+        TurnipLogic.DriverCatalog cat = TurnipLogic.parseDriversCatalog(SAMPLE_DRIVERS_JSON, false);
+        TurnipLogic.DeviceRules jsonRules = cat.deviceRules;
+        check(jsonRules != null && !jsonRules.adrenoRules.isEmpty() && !jsonRules.socRules.isEmpty(),
+            "deviceRules parsed from drivers.json");
+
+        /* Run identical recommendation matrix against BOTH JSON rules AND null offline fallback */
+        for (TurnipLogic.DeviceRules rules : Arrays.asList(jsonRules, null)) {
+            String lbl = rules != null ? "jsonRules" : "offlineFallback";
+            check("8G2-OneUI".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "Adreno (TM) 740", "SM8550", "samsung", "samsung", true)),
+                lbl + ": Samsung S23 One UI Adreno 740 -> 8G2-OneUI");
+            check("8G2-OneUI".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "", "SM8550-AC", "Samsung", "samsung", true)),
+                lbl + ": Samsung S23 One UI SoC fallback -> 8G2-OneUI");
+            check("Standard".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "Adreno (TM) 740", "SM8550", "samsung", "samsung", false)),
+                lbl + ": Samsung S23 AOSP (no One UI) -> Standard");
+            check("Standard".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "Adreno (TM) 740", "SM8550", "OnePlus", "OnePlus", false)),
+                lbl + ": Non-Samsung Adreno 740 -> Standard");
+            check("Standard".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "Adreno (TM) 750", "SM8650", "samsung", "samsung", true)),
+                lbl + ": Samsung S24 One UI Adreno 750 -> Standard");
+            check("Standard".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)", "", "", "", false)),
+                lbl + ": ANGLE-wrapped Adreno 740 -> Standard");
+            check("A8xx".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "Adreno (TM) 830", "SM8750", "samsung", "samsung", true)),
+                lbl + ": Adreno 830 -> A8xx");
+            check("A8xx".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "Adreno830v2", "", "", "", false)),
+                lbl + ": KGSL Adreno830v2 -> A8xx");
+            check("710-720-Test".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "Adreno (TM) 720", "", "", "", false)),
+                lbl + ": Adreno 720 -> 710-720-Test");
+            check("710-720-Test".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "", "SM7550", "", "", false)),
+                lbl + ": SoC SM7550 -> 710-720-Test");
+            check("A8xx".equals(TurnipLogic.recommendTurnipVariant(
+                rules, "", "SM8750P", "", "", false)),
+                lbl + ": SoC SM8750P -> A8xx");
+            check(TurnipLogic.recommendTurnipVariant(
+                rules, "Adreno (TM) 540", "", "", "", false).isEmpty(),
+                lbl + ": Adreno 540 unsupported -> empty");
+            check(TurnipLogic.recommendTurnipVariant(
+                rules, "", "MT6991", "", "", false).isEmpty(),
+                lbl + ": MediaTek SoC -> empty");
+
+            String[][] nonAdrenoDevices = {
+                { "Mali-G715-Immortalis MC11", "SM8550" },
+                { "Immortalis-G720 MC12", "MT6989" },
+                { "Samsung Xclipse 940", "S5E9945" },
+                { "PowerVR B-Series BXM-8-256", "" },
+                { "Maleoon 910", "Kirin 9000S" },
+                { "Android Emulator OpenGL ES Translator (SwiftShader)", "" }
+            };
+            for (String[] dev : nonAdrenoDevices) {
+                String rec = TurnipLogic.recommendTurnipVariant(rules, dev[0], dev[1], "samsung", "samsung", true);
+                check(rec.isEmpty(), lbl + ": " + dev[0] + " -> empty");
+                check(TurnipLogic.isDetectedNonAdrenoGpu(rules, true, dev[0], rec),
+                    lbl + ": " + dev[0] + " detected as non-Adreno");
+                check(!TurnipLogic.isDetectedNonAdrenoGpu(rules, false, dev[0], rec),
+                    lbl + ": non-arm64 never flags non-Adreno");
+            }
+            check(!TurnipLogic.isDetectedNonAdrenoGpu(rules, true, "Adreno (TM) 540", ""),
+                lbl + ": legacy Adreno 540 does not trigger non-Adreno warning");
+            check(!TurnipLogic.isDetectedNonAdrenoGpu(rules, true, "", ""),
+                lbl + ": empty renderer does not false-alarm");
+        }
+
+        /* Prove dynamic JSON rules (future variant not in hardcoded offline fallback) */
+        String dynamicJson = "{"
+            + "\"schemaVersion\": 1,"
+            + "\"variants\": {\"A9xx\": {\"slug\": \"a9xx\", \"flakeAttr\": \"turnip-a9xx\", \"openglDriverAttr\": \"opengl-driver-turnip-a9xx\", \"description\": {\"en\": \"Next-gen\"}, \"fallbackOrder\": [\"A9xx\", \"A8xx\"]}},"
+            + "\"deviceRules\": {"
+            + "  \"adrenoRegex\": \"adreno[^0-9]*([6-9][0-9]{2})\","
+            + "  \"nonAdrenoKeywords\": [\"custombadgpu\"],"
+            + "  \"adrenoRules\": [{\"minAdreno\": 900, \"maxAdreno\": 999, \"variant\": \"A9xx\"}],"
+            + "  \"socRules\": [{\"prefixes\": [\"SM9999\"], \"variant\": \"A9xx\"}]"
+            + "}}";
+        TurnipLogic.DriverCatalog dynCat = TurnipLogic.parseDriversCatalog(dynamicJson, false);
+        check("A9xx".equals(TurnipLogic.recommendTurnipVariant(dynCat.deviceRules, "Adreno (TM) 950", "", "", "", false)),
+            "dynamic JSON adrenoRule matches future A9xx");
+        check("A9xx".equals(TurnipLogic.recommendTurnipVariant(dynCat.deviceRules, "", "SM9999-AB", "", "", false)),
+            "dynamic JSON socRule matches future SM9999");
+        check(TurnipLogic.recommendTurnipVariant(dynCat.deviceRules, "CustomBadGPU 100", "SM9999", "", "", false).isEmpty(),
+            "dynamic JSON nonAdrenoKeywords blocks SoC fallback");
+        check(Arrays.asList("A9xx", "A8xx").equals(TurnipLogic.variantFallbackOrder(dynCat, "A9xx")),
+            "variantFallbackOrder reads JSON fallbackOrder");
+
+        /* Fallback order & default variant picking */
         check(Arrays.asList("8G2-OneUI", "Standard", "Banners-AIO")
-            .equals(TurnipLogic.turnipVariantFallbackOrder("8G2-OneUI")), "8G2-OneUI fallback order");
-        check(Arrays.asList("710-720-Test", "Standard")
-            .equals(TurnipLogic.turnipVariantFallbackOrder("710-720-Test")), "710-720-Test fallback order");
-        check(Arrays.asList("A8xx", "Banners-AIO")
-            .equals(TurnipLogic.turnipVariantFallbackOrder("A8xx")), "A8xx fallback order");
-        check(Arrays.asList("Standard", "Banners-AIO")
-            .equals(TurnipLogic.turnipVariantFallbackOrder("Standard")), "Standard fallback order");
-        check(TurnipLogic.turnipVariantFallbackOrder("").isEmpty(), "empty rec -> empty fallback");
-
-        /* Default variant picking with fallback */
-        check("8G2-OneUI".equals(TurnipLogic.pickDefaultVariant(
-            "", "8G2-OneUI", Arrays.asList("Standard", "8G2-OneUI", "Banners-AIO"))),
-            "picks 8G2-OneUI when available");
+            .equals(TurnipLogic.variantFallbackOrder(cat, "8G2-OneUI")), "catalog 8G2-OneUI fallback order");
         check("Standard".equals(TurnipLogic.pickDefaultVariant(
-            "", "8G2-OneUI", Arrays.asList("Standard", "Banners-AIO"))),
-            "falls back from 8G2-OneUI to Standard");
-        check("Banners-AIO".equals(TurnipLogic.pickDefaultVariant(
-            "", "8G2-OneUI", Collections.singletonList("Banners-AIO"))),
-            "falls back from 8G2-OneUI to Banners-AIO");
+            cat, "", "8G2-OneUI", Arrays.asList("Standard", "Banners-AIO"))), "falls back 8G2-OneUI -> Standard");
         check("A8xx".equals(TurnipLogic.pickDefaultVariant(
-            "A8xx", "Standard", Arrays.asList("Standard", "A8xx"))),
-            "preserves installed variant when present");
+            cat, "A8xx", "Standard", Arrays.asList("Standard", "A8xx"))), "preserves installed variant");
     }
 
-    private static void testTurnipExpandedAssetsUrl() {
-        check("https://github.com/The412Banner/Banners-Turnip/releases/expanded_assets/v27.0.0-20261217"
-            .equals(TurnipLogic.turnipExpandedAssetsUrl("v27.0.0-20261217")),
-            "builds expanded_assets url");
-        check(TurnipLogic.turnipExpandedAssetsUrl("../evil").isEmpty(), "rejects traversal in tag");
-    }
-
-    private static void testAtomAndExpandedAssetsParsers() {
-        String atomXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-            + "<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"
-            + "  <entry>\n"
-            + "    <id>tag:github.com,2008:Repository/123/v27.0.0-20261217</id>\n"
-            + "    <updated>2026-12-17T08:15:00Z</updated>\n"
-            + "    <link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/The412Banner/Banners-Turnip/releases/tag/v27.0.0-20261217\"/>\n"
-            + "    <title>Turnip v27.0.0-20261217</title>\n"
-            + "  </entry>\n"
-            + "  <entry>\n"
-            + "    <id>tag:github.com,2008:Repository/123/v27.0.0-20261217</id>\n"
-            + "    <updated>2026-12-17T08:15:00Z</updated>\n"
-            + "    <link rel=\"alternate\" href=\"https://github.com/The412Banner/Banners-Turnip/releases/tag/v27.0.0-20261217\"/>\n"
-            + "  </entry>\n"
-            + "  <entry>\n"
-            + "    <id>tag:github.com,2008:Repository/123/v27.0.0-20261216</id>\n"
-            + "    <published>2026-12-16T22:00:00Z</published>\n"
-            + "  </entry>\n"
-            + "  <entry>\n"
-            + "    <id>tag:github.com,2008:Repository/123/v27.0.0-20261215</id>\n"
-            + "    <updated>2026-12-15T10:00:00Z</updated>\n"
-            + "    <link href=\"https://github.com/The412Banner/Banners-Turnip/releases/tag/v27.0.0-20261215?foo=1&amp;bar=2\"/>\n"
-            + "  </entry>\n"
-            + "</feed>";
-
-        List<TurnipLogic.AtomReleaseEntry> entries = TurnipLogic.parseReleasesAtom(atomXml, 2);
-        check(entries.size() == 2, "respects maxEntries and deduplicates");
-        check("v27.0.0-20261217".equals(entries.get(0).tag) && "2026-12-17".equals(entries.get(0).date),
-            "parses first entry tag and date");
-        check("v27.0.0-20261216".equals(entries.get(1).tag) && "2026-12-16".equals(entries.get(1).date),
-            "falls back to <id> and <published>");
-
-        List<TurnipLogic.AtomReleaseEntry> allEntries = TurnipLogic.parseReleasesAtom(atomXml, 10);
-        check(allEntries.size() == 3 && "v27.0.0-20261215".equals(allEntries.get(2).tag),
-            "strips query params & XML entities from tag link");
-
-        String shaA = "a".repeat(64);
-        String shaB = "b".repeat(64);
-        String tag = "v27.0.0-20261217";
-        String html = "<ul class=\"Box\">\n"
-            + "  <li class=\"Box-row\">\n"
-            + "    <a href=\"/The412Banner/Banners-Turnip/releases/download/" + tag + "/Turnip-" + tag + "-8G2-OneUI.zip\">8G2</a>\n"
-            + "    <clipboard-copy value=\"sha256:" + shaA + "\"></clipboard-copy>\n"
-            + "    <span>1.50 MB</span>\n"
-            + "  </li>\n"
-            + "  <li class=\"Box-row\">\n"
-            + "    <a href=\"/The412Banner/Banners-Turnip/releases/download/" + tag + "/Turnip-" + tag + ".zip\">Std</a>\n"
-            + "    <span>1.42 MB</span>\n"
-            + "  </li>\n"
-            + "  <li class=\"Box-row\">\n"
-            + "    <a href=\"https://github.com/The412Banner/Banners-Turnip/releases/download/" + tag + "/Turnip-" + tag + "-A8xx-Linux.zip\">A8xx Linux</a>\n"
-            + "    <span>sha256:" + shaB + "</span>\n"
-            + "    <span>2.0 MB</span>\n"
-            + "  </li>\n"
-            + "  <li class=\"Box-row\">\n"
-            + "    <a href=\"/The412Banner/Banners-Turnip/releases/download/" + tag + "/Turnip-" + tag + "-Wayland.zip\">Wayland</a>\n"
-            + "    <span>1.1 MB</span>\n"
-            + "  </li>\n"
-            + "  <li class=\"Box-row\">\n"
-            + "    <a href=\"https://evil.example.com/The412Banner/Banners-Turnip/releases/download/" + tag + "/Turnip-" + tag + "-Fake.zip\">Fake</a>\n"
-            + "  </li>\n"
-            + "</ul>";
-
-        List<TurnipLogic.TurnipAsset> hostAssets = TurnipLogic.parseExpandedAssetsHtml(
-            html, MirrorLogic.TURNIP_DEFAULT_REPO, tag, true);
-        check(hostAssets.size() == 2, "parses 2 host assets (ignores linux, wayland, third-party host)");
-        check("Standard".equals(hostAssets.get(0).variant)
-            && hostAssets.get(0).downloadUrl.equals("https://github.com/The412Banner/Banners-Turnip/releases/download/" + tag + "/Turnip-" + tag + ".zip")
-            && hostAssets.get(0).size > 1_400_000L,
-            "sorts Standard first and parses size");
-        check("8G2-OneUI".equals(hostAssets.get(1).variant)
-            && shaA.equals(hostAssets.get(1).sha256)
-            && hostAssets.get(1).size == Math.round(1.50 * 1024 * 1024),
-            "parses 8G2-OneUI variant, sha256, and exact MB size");
-
-        List<TurnipLogic.TurnipAsset> guestAssets = TurnipLogic.parseExpandedAssetsHtml(
-            html, MirrorLogic.TURNIP_DEFAULT_REPO, tag, false);
-        check(guestAssets.size() == 1
-            && "A8xx".equals(guestAssets.get(0).variant)
-            && shaB.equals(guestAssets.get(0).sha256)
-            && guestAssets.get(0).size == 2L * 1024L * 1024L,
-            "parses guest Linux asset from full GitHub URL with sha256 and size");
-
-        check(TurnipLogic.parseHumanSizeBytes("512 KB") == 512L * 1024L, "parses KB");
-        check(TurnipLogic.parseHumanSizeBytes("1024 Bytes") == 1024L, "parses Bytes");
-        check(TurnipLogic.parseExpandedAssetsHtml("<html>no assets</html>", MirrorLogic.TURNIP_DEFAULT_REPO, tag, true).isEmpty(),
-            "empty HTML returns empty list");
-    }
-
-    private static TurnipLogic.TurnipAsset mkAsset(String variant, boolean host, long size) {
-        String name = "Turnip-" + variant + (host ? ".zip" : "-Linux.zip");
-        return new TurnipLogic.TurnipAsset(name, variant,
-            "https://github.com/The412Banner/Banners-Turnip/releases/download/v/" + name, "", size);
-    }
-
-    private static TurnipLogic.TurnipRelease mkRel(String tag, String date, TurnipLogic.TurnipAsset... assets) {
-        return new TurnipLogic.TurnipRelease(tag, date, Arrays.asList(assets));
-    }
-
-    private static void testSelectDualTurnipPair() {
-        /* Null / empty inputs */
-        check(TurnipLogic.selectDualTurnipPair(null, null, "", "") == null, "null lists -> null");
-        check(TurnipLogic.selectDualTurnipPair(Collections.emptyList(), Collections.emptyList(), "", "Standard") == null,
-            "empty lists -> null");
-
-        TurnipLogic.TurnipRelease hNew = mkRel("v27.0.2", "2026-12-20",
-            mkAsset("Standard", true, 1_500_000L), mkAsset("Banners-AIO", true, 1_800_000L));
-        TurnipLogic.TurnipRelease hMid = mkRel("v27.0.1", "2026-12-18",
-            mkAsset("Standard", true, 1_400_000L), mkAsset("8G2-OneUI", true, 1_600_000L));
-        TurnipLogic.TurnipRelease hOld = mkRel("v27.0.0", "2026-12-15",
-            mkAsset("8G2-OneUI", true, 1_550_000L), mkAsset("Banners-AIO", true, 1_750_000L));
-
-        TurnipLogic.TurnipRelease gNew = mkRel("v27.0.2", "2026-12-20",
-            mkAsset("Standard", false, 2_100_000L));
-        TurnipLogic.TurnipRelease gMidHostOnly8g2 = mkRel("v27.0.1", "2026-12-18",
-            mkAsset("Standard", false, 2_000_000L));
-        TurnipLogic.TurnipRelease gOld = mkRel("v27.0.0", "2026-12-15",
-            mkAsset("8G2-OneUI", false, 2_200_000L), mkAsset("Banners-AIO", false, 2_300_000L));
-
-        /* 1. 8G2-OneUI recommended falls back to older tag where BOTH host and guest have 8G2-OneUI */
-        TurnipLogic.DualTurnipPair p8g2 = TurnipLogic.selectDualTurnipPair(
-            Arrays.asList(hNew, hMid, hOld),
-            Arrays.asList(gNew, gMidHostOnly8g2, gOld),
-            "", "8G2-OneUI");
-        check(p8g2 != null, "8G2-OneUI finds older matching tag pair");
-        check("v27.0.0".equals(p8g2.tag) && "2026-12-15".equals(p8g2.date), "picks v27.0.0 with matching 8G2-OneUI");
-        check("8G2-OneUI".equals(p8g2.variant) && !p8g2.usedFallbackVariant, "exact recommended variant -> usedFallbackVariant=false");
-        check(p8g2.hostAsset.name.endsWith(".zip") && !p8g2.hostAsset.name.endsWith("-Linux.zip"), "host asset matches");
-        check(p8g2.guestAsset.name.endsWith("-Linux.zip"), "guest asset matches");
-        check(p8g2.totalSize() == 1_550_000L + 2_200_000L, "totalSize sums host and guest");
-
-        /* 2. 8G2-OneUI absent on guest across all tags -> falls back to Standard on newest tag */
-        TurnipLogic.DualTurnipPair p8g2Fb = TurnipLogic.selectDualTurnipPair(
-            Arrays.asList(hNew, hMid),
-            Arrays.asList(gNew, gMidHostOnly8g2),
-            "", "8G2-OneUI");
-        check(p8g2Fb != null && "v27.0.2".equals(p8g2Fb.tag) && "Standard".equals(p8g2Fb.variant),
-            "8G2-OneUI falls back to Standard on newest tag");
-        check(p8g2Fb.usedFallbackVariant, "fallback from 8G2-OneUI to Standard sets usedFallbackVariant=true");
-
-        /* 3. A8xx fallback order prefers Banners-AIO before Standard */
-        TurnipLogic.TurnipRelease hA8 = mkRel("v27.0.3", "2026-12-21",
-            mkAsset("Standard", true, 1_000L), mkAsset("Banners-AIO", true, 2_000L), mkAsset("A8xx", true, 3_000L));
-        TurnipLogic.TurnipRelease gA8 = mkRel("v27.0.3", "2026-12-21",
-            mkAsset("Standard", false, 4_000L), mkAsset("Banners-AIO", false, 5_000L));
-        TurnipLogic.DualTurnipPair pA8Fb = TurnipLogic.selectDualTurnipPair(
-            Collections.singletonList(hA8), Collections.singletonList(gA8), "", "A8xx");
-        check(pA8Fb != null && "Banners-AIO".equals(pA8Fb.variant) && pA8Fb.usedFallbackVariant,
-            "A8xx fallback order prefers Banners-AIO over Standard");
-
-        /* 4. Mismatched tags skipped; no overlapping tag -> null */
-        TurnipLogic.TurnipRelease hOnly = mkRel("v27.9.9", "2026-12-22", mkAsset("Standard", true, 1_000L));
-        TurnipLogic.TurnipRelease gDiff = mkRel("v27.8.8", "2026-12-21", mkAsset("Standard", false, 1_000L));
-        check(TurnipLogic.selectDualTurnipPair(
-            Collections.singletonList(hOnly), Collections.singletonList(gDiff), "", "Standard") == null,
-            "disjoint tags return null");
-        TurnipLogic.DualTurnipPair pSkip = TurnipLogic.selectDualTurnipPair(
-            Arrays.asList(hOnly, hNew), Arrays.asList(gDiff, gNew), "", "Standard");
-        check(pSkip != null && "v27.0.2".equals(pSkip.tag) && "Standard".equals(pSkip.variant)
-            && !pSkip.usedFallbackVariant, "skips unmatched newer tag and pairs overlapping tag");
-
-        /* 5. Preferred variant overrides recommended when available, and sets fallback when unavailable */
-        TurnipLogic.DualTurnipPair pPref = TurnipLogic.selectDualTurnipPair(
-            Arrays.asList(hNew, hOld), Arrays.asList(gNew, gOld), "Banners-AIO", "Standard");
-        check(pPref != null && "v27.0.0".equals(pPref.tag) && "Banners-AIO".equals(pPref.variant)
-            && !pPref.usedFallbackVariant, "preferred Banners-AIO beats recommended Standard");
-        TurnipLogic.DualTurnipPair pPrefFb = TurnipLogic.selectDualTurnipPair(
-            Collections.singletonList(hNew), Collections.singletonList(gNew), "A8xx", "Standard");
-        check(pPrefFb != null && "Standard".equals(pPrefFb.variant) && pPrefFb.usedFallbackVariant,
-            "unavailable preferred A8xx falls back to Standard with usedFallbackVariant=true");
-
-        /* 6. Empty preferred and recommended -> Standard/Banners-AIO with usedFallbackVariant=false */
-        TurnipLogic.DualTurnipPair pNoRec = TurnipLogic.selectDualTurnipPair(
-            Collections.singletonList(hNew), Collections.singletonList(gNew), "", "");
-        check(pNoRec != null && "Standard".equals(pNoRec.variant) && !pNoRec.usedFallbackVariant,
-            "empty pref & rec picks Standard without fallback flag");
-
-        /* 7. Date falls back to guestRel.date when hostRel.date is empty */
-        TurnipLogic.TurnipRelease hNoDate = mkRel("v27.0.2", "", mkAsset("Standard", true, 1_000L));
-        TurnipLogic.DualTurnipPair pDateFb = TurnipLogic.selectDualTurnipPair(
-            Collections.singletonList(hNoDate), Collections.singletonList(gNew), "", "");
-        check(pDateFb != null && "2026-12-20".equals(pDateFb.date), "uses guest date if host date empty");
-
-        /* 8. Unrequested experimental variant alone returns null */
-        TurnipLogic.TurnipRelease hExp = mkRel("v27.0.2", "2026-12-20", mkAsset("710-720-Test", true, 1_000L));
-        TurnipLogic.TurnipRelease gExp = mkRel("v27.0.2", "2026-12-20", mkAsset("710-720-Test", false, 1_000L));
-        check(TurnipLogic.selectDualTurnipPair(
-            Collections.singletonList(hExp), Collections.singletonList(gExp), "", "") == null,
-            "does not auto-select unrequested 710-720-Test variant");
-    }
-
-    private static void testClassifyDualInstallAction() {
-        String repo = MirrorLogic.TURNIP_DEFAULT_REPO;
-        TurnipLogic.DualTurnipPair pair = new TurnipLogic.DualTurnipPair(
-            "v27.0.2", "2026-12-20", "Standard",
-            mkAsset("Standard", true, 1_500_000L), mkAsset("Standard", false, 2_100_000L), false);
-
-        /* Null pair */
-        check(TurnipLogic.classifyDualInstallAction(false, "", "", "", false, "", "", "", null)
-            == TurnipLogic.DualInstallAction.ALREADY_CURRENT, "null pair -> ALREADY_CURRENT");
-
-        /* Neither installed -> INSTALL_BOTH */
-        check(TurnipLogic.classifyDualInstallAction(false, "", "", "", false, "", "", "", pair)
-            == TurnipLogic.DualInstallAction.INSTALL_BOTH, "neither installed -> INSTALL_BOTH");
-        check(TurnipLogic.classifyDualInstallAction(false, null, null, null, false, null, null, null, pair)
-            == TurnipLogic.DualInstallAction.INSTALL_BOTH, "neither installed with nulls -> INSTALL_BOTH");
-
-        /* Exact match on both -> ALREADY_CURRENT */
-        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "Standard",
-                true, repo, "v27.0.2", "Standard", pair)
-            == TurnipLogic.DualInstallAction.ALREADY_CURRENT, "both match pair -> ALREADY_CURRENT");
-
-        /* Both installed and aligned on older tag -> UPDATE_BOTH */
-        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.1", "Standard",
-                true, repo, "v27.0.1", "Standard", pair)
-            == TurnipLogic.DualInstallAction.UPDATE_BOTH, "both aligned on older tag -> UPDATE_BOTH");
-        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.1", "8G2-OneUI",
-                true, repo, "v27.0.1", "8G2-OneUI", pair)
-            == TurnipLogic.DualInstallAction.UPDATE_BOTH, "both aligned on older tag with other variant -> UPDATE_BOTH");
-
-        /* Only one side installed -> ALIGN_PAIR */
-        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "Standard",
-                false, "", "", "", pair)
-            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "only host installed -> ALIGN_PAIR");
-        check(TurnipLogic.classifyDualInstallAction(false, "", "", "",
-                true, repo, "v27.0.2", "Standard", pair)
-            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "only guest installed -> ALIGN_PAIR");
-
-        /* Both installed but mismatched tags or variants -> ALIGN_PAIR */
-        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "Standard",
-                true, repo, "v27.0.1", "Standard", pair)
-            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "mismatched tags -> ALIGN_PAIR");
-        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "Standard",
-                true, repo, "v27.0.2", "A8xx", pair)
-            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "mismatched variants -> ALIGN_PAIR");
-        check(TurnipLogic.classifyDualInstallAction(true, repo, "v27.0.2", "A8xx",
-                true, repo, "v27.0.2", "A8xx", pair)
-            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "same tag different target variant -> ALIGN_PAIR");
-
-        /* Custom / non-default repo builds -> ALIGN_PAIR */
-        check(TurnipLogic.classifyDualInstallAction(true, "", "", "",
-                true, repo, "v27.0.1", "Standard", pair)
-            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "custom host + default guest -> ALIGN_PAIR");
-        check(TurnipLogic.classifyDualInstallAction(true, "", "", "",
-                true, "", "", "", pair)
-            == TurnipLogic.DualInstallAction.ALIGN_PAIR, "both custom -> ALIGN_PAIR");
-    }
-
-    private static void testShouldOfferDualSetupAndNonAdreno() {
-        /* Non-arm64 never offers dual setup or auto-triggers, nor flags non-Adreno arm64 banner */
-        check(!TurnipLogic.shouldOfferDualSetup(false, "Standard", false, false, false),
-            "non-arm64 with rec -> false");
-        check(!TurnipLogic.shouldOfferDualSetup(false, "", true, true, true),
-            "non-arm64 even when installed & picked -> false");
-        check(!TurnipLogic.shouldAutoTriggerDualSetup(false, "Standard"),
-            "non-arm64 never auto-triggers dual setup");
-        check(!TurnipLogic.isDetectedNonAdrenoGpu(false, "Mali-G715", ""),
-            "non-arm64 does not trigger arm64 non-Adreno notice");
-
-        /* arm64 with recognized Adreno recommended variant -> always offers & allows auto-trigger */
-        for (String rec : Arrays.asList("Standard", "8G2-OneUI", "A8xx", "710-720-Test")) {
-            check(TurnipLogic.shouldOfferDualSetup(true, rec, false, false, false),
-                "arm64 with rec=" + rec + " offers dual setup");
-            check(TurnipLogic.shouldAutoTriggerDualSetup(true, rec),
-                "arm64 with rec=" + rec + " allows autoDual");
+    private static void testFlakeCommandsAndGcRootParsing() throws Exception {
+        /* Attr allowlist validation */
+        for (String ok : Arrays.asList(
+                "opengl-driver-turnip-standard",
+                "opengl-driver-turnip-a8xx",
+                "opengl-driver-turnip-banners-aio",
+                "opengl-driver-turnip-8g2-oneui",
+                "opengl-driver-turnip-710-720-test")) {
+            check(TurnipLogic.isValidOpenGlDriverAttr(ok), "accepts valid attr: " + ok);
+        }
+        for (String bad : Arrays.asList(
+                null, "", "opengl-driver-turnip-", "opengl-driver", "turnip-standard",
+                "opengl-driver-turnip-Standard", "opengl-driver-turnip-a;id",
+                "opengl-driver-turnip-$(whoami)", "opengl-driver-turnip-a/b",
+                "opengl-driver-turnip-a b", "opengl-driver-turnip-" + "a".repeat(50))) {
+            check(!TurnipLogic.isValidOpenGlDriverAttr(bad), "rejects invalid attr: " + bad);
         }
 
-        /* arm64 without recommended variant (null/empty/blank) -> suppressed unless installed or user picked */
-        check(!TurnipLogic.shouldOfferDualSetup(true, "", false, false, false),
-            "arm64 empty rec + fresh -> suppressed");
-        check(!TurnipLogic.shouldOfferDualSetup(true, null, false, false, false),
-            "arm64 null rec + fresh -> suppressed");
-        check(!TurnipLogic.shouldOfferDualSetup(true, "   ", false, false, false),
-            "arm64 blank rec + fresh -> suppressed");
-        check(!TurnipLogic.shouldAutoTriggerDualSetup(true, ""),
-            "arm64 empty rec never auto-triggers dual setup");
-        check(!TurnipLogic.shouldAutoTriggerDualSetup(true, null),
-            "arm64 null rec never auto-triggers dual setup");
-        check(!TurnipLogic.shouldAutoTriggerDualSetup(true, "  "),
-            "arm64 blank rec never auto-triggers dual setup");
+        /* Flake install command */
+        String installCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
+            "nix-3", NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-turnip-8g2-oneui");
+        check(installCmd.contains("--max-jobs 1 --no-link --print-out-paths"), "flake cmd uses nix build flags");
+        check(installCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-turnip-8g2-oneui'"),
+            "flake cmd quotes flakeRef#attr");
+        check(installCmd.contains("/nix/var/nix/gcroots/oronix/nix-3"), "flake cmd targets instance gcroot dir");
+        check(installCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "flake cmd atomically pins opengl-driver");
 
-        /* Explicit user choice or pre-existing driver keeps manual dual setup card available */
-        check(TurnipLogic.shouldOfferDualSetup(true, "", true, false, false),
-            "arm64 empty rec + hostInstalled -> allowed");
-        check(TurnipLogic.shouldOfferDualSetup(true, "", false, true, false),
-            "arm64 empty rec + guestInstalled -> allowed");
-        check(TurnipLogic.shouldOfferDualSetup(true, "", false, false, true),
-            "arm64 empty rec + userPickedVariant -> allowed");
+        /* Reset to Mesa command */
+        String resetCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd("nix-3");
+        check(resetCmd.contains("--max-jobs 1 --no-link --print-out-paths"), "reset cmd uses nix build flags");
+        check(resetCmd.contains("path:/etc/oronix/flake#opengl-driver"), "reset cmd builds stock Mesa opengl-driver");
+        check(resetCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "reset cmd atomically pins opengl-driver");
 
-        /* End-to-end non-Adreno GPU detection matrix */
-        String[][] nonAdrenoDevices = {
-            { "Mali-G715-Immortalis MC11", "Tensor G4" },
-            { "Immortalis-G720 MC12", "MT6989" },
-            { "Samsung Xclipse 940", "S5E9945" },
-            { "PowerVR B-Series BXM-8-256", "" },
-            { "Maleoon 910", "Kirin 9000S" },
-            { "Mali-G78", "EXYNOS2100" },
-            { "Android Emulator OpenGL ES Translator (SwiftShader)", "" }
+        if (new File("/bin/sh").canExecute()) {
+            check(new ProcessBuilder("/bin/sh", "-n", "-c", installCmd).start().waitFor() == 0,
+                "flake install cmd passes sh -n");
+            check(new ProcessBuilder("/bin/sh", "-n", "-c", resetCmd).start().waitFor() == 0,
+                "reset mesa cmd passes sh -n");
+        }
+
+        /* Injection rejections in command builder */
+        boolean rejAttr = false;
+        try { TurnipLogic.buildFlakeOpenGlDriverInstallCmd("nix-1", NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL, "bad;rm -rf /"); }
+        catch (IllegalArgumentException e) { rejAttr = true; }
+        check(rejAttr, "builder rejects invalid openglDriverAttr");
+
+        boolean rejRef = false;
+        try { TurnipLogic.buildFlakeOpenGlDriverInstallCmd("nix-1", "github:a/b;id", "opengl-driver-turnip-standard"); }
+        catch (IllegalArgumentException e) { rejRef = true; }
+        check(rejRef, "builder rejects unsafe flakeRef");
+
+        /* GC-root store path parsing */
+        TurnipLogic.DriverCatalog cat = TurnipLogic.parseDriversCatalog(SAMPLE_DRIVERS_JSON, false);
+        String[][] cases = {
+            { "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-standard-v27.0.0-20261223-r2", "standard", "v27.0.0-20261223-r2", "Standard" },
+            { "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-a8xx-v27.0.0-20261223-r2", "a8xx", "v27.0.0-20261223-r2", "A8xx" },
+            { "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-banners-aio-v27.0.0-20261223-r2", "banners-aio", "v27.0.0-20261223-r2", "Banners-AIO" },
+            { "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-8g2-oneui-v27.0.0-20261223-r2", "8g2-oneui", "v27.0.0-20261223-r2", "8G2-OneUI" },
+            { "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-710-720-test-v27.0.0-20261223-r2", "710-720-test", "v27.0.0-20261223-r2", "710-720-Test" },
+            { "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-future-gpu-v28.1.0/share/vulkan", "future-gpu", "v28.1.0", "future-gpu" }
         };
-        for (String[] dev : nonAdrenoDevices) {
-            String rec = TurnipLogic.recommendTurnipVariant(dev[0], dev[1]);
-            check(rec.isEmpty(), dev[0] + " recommends empty variant");
-            check(!TurnipLogic.shouldOfferDualSetup(true, rec, false, false, false),
-                dev[0] + " suppresses dual setup card");
-            check(!TurnipLogic.shouldOfferDualSetup(true, dev[0], rec, false, false, true),
-                dev[0] + " suppresses dual setup card even after tapping a variant filter chip");
-            check(TurnipLogic.shouldOfferDualSetup(true, dev[0], rec, true, false, false),
-                dev[0] + " still allows dual setup card if host Turnip already installed");
-            check(TurnipLogic.shouldOfferDualSetup(true, dev[0], rec, false, true, true),
-                dev[0] + " still allows dual setup card if guest Turnip already installed");
-            check(!TurnipLogic.shouldAutoTriggerDualSetup(true, rec),
-                dev[0] + " suppresses autoDual prompt");
-            check(TurnipLogic.isDetectedNonAdrenoGpu(true, dev[0], rec),
-                dev[0] + " triggers non-Adreno compatibility notice");
+        for (String[] c : cases) {
+            TurnipLogic.InstalledGuestInfo info = TurnipLogic.parseInstalledGuestTurnipFromStorePath(c[0]);
+            check(info != null && info.isFlakeTurnip && c[1].equals(info.slug) && c[2].equals(info.tag),
+                "parses flake store path: " + c[1] + " / " + c[2]);
+            check(c[3].equals(info.variantName(cat)), "resolves variantName: " + c[3]);
+            check((c[2] + " · " + c[3]).equals(info.displayName(cat)), "formats displayName: " + info.displayName(cat));
         }
 
-        /* Adreno GPUs do not trigger non-Adreno notice */
-        String rec740 = TurnipLogic.recommendTurnipVariant("Adreno (TM) 740", "SM8550");
-        check("Standard".equals(rec740), "Adreno 740 -> Standard");
-        check(!TurnipLogic.isDetectedNonAdrenoGpu(true, "Adreno (TM) 740", rec740),
-            "Adreno 740 is not non-Adreno");
-        check(TurnipLogic.shouldOfferDualSetup(true, rec740, false, false, false),
-            "Adreno 740 offers dual setup");
-        check(TurnipLogic.shouldOfferDualSetup(true, "Adreno (TM) 740", rec740, false, false, false),
-            "Adreno 740 offers dual setup (gpuRenderer-aware overload)");
-        check(TurnipLogic.shouldAutoTriggerDualSetup(true, rec740),
-            "Adreno 740 allows autoDual");
+        TurnipLogic.InstalledGuestInfo legacy = TurnipLogic.parseInstalledGuestTurnipFromStorePath(
+            "/nix/store/0123456789abcdef0123456789abcdef-turnip-oronix-local");
+        check(legacy != null && !legacy.isFlakeTurnip && legacy.slug.isEmpty() && "local".equals(legacy.tag),
+            "parses legacy -turnip-oronix-local");
 
-        /* Unprobed / unknown GPU and legacy Adreno 5xx */
-        check(!TurnipLogic.isDetectedNonAdrenoGpu(true, "", ""),
-            "unprobed empty renderer does not false-alarm non-Adreno notice");
-        check(!TurnipLogic.isDetectedNonAdrenoGpu(true, null, ""),
-            "null renderer does not false-alarm non-Adreno notice");
-        check(!TurnipLogic.isDetectedNonAdrenoGpu(true, "Adreno (TM) 540", ""),
-            "legacy Adreno 540 does not trigger non-Adreno notice");
-        check(!TurnipLogic.shouldOfferDualSetup(true, "", false, false, false),
-            "legacy/unknown without rec still suppresses dual setup card");
-        check(TurnipLogic.shouldOfferDualSetup(true, "", "", false, false, true),
-            "unprobed GPU still permits explicit variant chip choice");
-        check(TurnipLogic.shouldOfferDualSetup(true, "Adreno (TM) 540", "", false, false, true),
-            "legacy Adreno 540 still permits explicit variant chip choice");
-        check(!TurnipLogic.shouldOfferDualSetup(false, "Adreno (TM) 740", "Standard", true, true, true),
-            "non-arm64 always returns false (gpuRenderer-aware overload)");
+        check(TurnipLogic.parseInstalledGuestTurnipFromStorePath(
+            "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver") == null, "plain Mesa opengl-driver -> null");
+        check(TurnipLogic.parseInstalledGuestTurnipFromStorePath(
+            "/nix/store/0123456789abcdef0123456789abcdef-mesa-25.0.0") == null, "upstream mesa -> null");
+        check(TurnipLogic.parseInstalledGuestTurnipFromStorePath(null) == null, "null -> null");
+        check(TurnipLogic.parseInstalledGuestTurnipFromStorePath("/etc/passwd") == null, "non-store path -> null");
     }
 }

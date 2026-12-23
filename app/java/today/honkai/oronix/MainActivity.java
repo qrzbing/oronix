@@ -179,23 +179,32 @@ public final class MainActivity extends Activity {
         return "arm64-v8a".equals(Distro.deviceAbi());
     }
 
-    private boolean needsTurnipGuide() {
-        return isArm64() && !recommendedTurnip.isEmpty() && !Distro.isTurnipHintDismissed(this)
-            && (!Distro.hostTurnipFile(this).isFile() || !Distro.sharedTurnipFile(this).isFile());
+    private boolean needsTurnipGuide(List<Instance> instances) {
+        if (!isArm64() || recommendedTurnip.isEmpty() || Distro.isTurnipHintDismissed(this)) return false;
+        boolean hasHost = Distro.hostTurnipFile(this).isFile();
+        if (!hasHost) return true;
+        if (instances == null || instances.isEmpty()) return false;
+        return Distro.countInstancesWithGuestTurnip(this, instances) == 0 && Distro.getVkIcd(this).isEmpty();
     }
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
         if (!isArm64()) { recommendedTurnip = ""; return; }
-        recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(GpuDeviceProbe.cachedGpuRenderer());
+        recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(this, GpuDeviceProbe.cachedGpuRenderer());
+        List<Instance> instances = InstanceStore.list(this);
+        boolean hostReady = Distro.hostTurnipFile(this).isFile();
+        boolean guestSatisfied = instances.isEmpty()
+            || Distro.countInstancesWithGuestTurnip(this, instances) > 0
+            || !Distro.getVkIcd(this).isEmpty();
         if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
             || Distro.isTurnipHintDismissed(this)
-            || (Distro.hostTurnipFile(this).isFile() && Distro.sharedTurnipFile(this).isFile())) {
+            || (hostReady && guestSatisfied)) {
             return;
         }
         gpuProbeStarted = true;
+        android.content.Context app = getApplicationContext();
         Thread t = new Thread(() -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
-            String rec = GpuDeviceProbe.recommendForCurrentDevice(gpu);
+            String rec = GpuDeviceProbe.recommendForCurrentDevice(app, gpu);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (!rec.equals(recommendedTurnip)) {
@@ -357,7 +366,7 @@ public final class MainActivity extends Activity {
         maybeAddExternalDisplayBanner(col);
         ReliabilityUi.maybeAddIncidentCard(this, p, col, this::renderCurrentTab);
         boolean hasStorageGuide = maybeAddStorageGuide(col);
-        boolean hasTurnipGuide = maybeAddTurnipGuide(col, instances.isEmpty());
+        boolean hasTurnipGuide = maybeAddTurnipGuide(col, instances);
         ReliabilityUi.maybeAddBatteryGuide(this, p, col, instances.size(), running,
             hasStorageGuide, hasTurnipGuide, this::openBatterySettings, this::renderCurrentTab);
         col.addView(UiKit.sectionHeader(this, p, instances.isEmpty()
@@ -624,10 +633,9 @@ public final class MainActivity extends Activity {
         Distro.openBatteryOptimizationSettings(this);
     }
 
-    private boolean maybeAddTurnipGuide(LinearLayout col, boolean noInstances) {
-        if (!needsTurnipGuide()) return false;
+    private boolean maybeAddTurnipGuide(LinearLayout col, List<Instance> instances) {
+        if (!needsTurnipGuide(instances)) return false;
         boolean hasHost = Distro.hostTurnipFile(this).isFile();
-        boolean hasGuest = Distro.sharedTurnipFile(this).isFile();
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(UiKit.roundRect(this, p.surface, 20f));
@@ -641,12 +649,7 @@ public final class MainActivity extends Activity {
         head.addView(UiKit.pill(this, I18n.t(S.main_recommended_badge, recommendedTurnip), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
         card.addView(head);
 
-        String msg = I18n.t(S.main_turnip_guide_status,
-                hasHost ? I18n.t(S.main_installed) : I18n.t(S.main_not_installed),
-                hasGuest ? I18n.t(S.main_installed) : I18n.t(S.main_not_installed)) + "\n"
-            + (noInstances && !hasGuest
-                ? I18n.t(S.main_turnip_guide_before_create)
-                : I18n.t(S.main_turnip_guide_after_create));
+        String msg = I18n.t(hasHost ? S.main_turnip_guide_guest_msg : S.main_turnip_guide_host_msg);
         TextView sub = UiKit.text(this, msg, 12.5f, p.textSecondary, UiKit.SANS);
         sub.setPadding(0, dp(6), 0, dp(12));
         card.addView(sub);
@@ -654,9 +657,10 @@ public final class MainActivity extends Activity {
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout go = UiKit.tonalButton(this, I18n.t(S.main_turnip_dual_setup_btn),
+        LinearLayout go = UiKit.tonalButton(this,
+            I18n.t(hasHost ? S.main_turnip_guide_guest_btn : S.main_turnip_guide_host_btn),
             R.drawable.ic_download, p.accentSoft, p.accentText, p.accentPressed);
-        go.setOnClickListener(v -> startActivity(TurnipActivity.dualSetupIntent(this)));
+        go.setOnClickListener(v -> startActivity(TurnipActivity.intent(this, !hasHost, null)));
         btns.addView(go);
         LinearLayout skip = UiKit.tonalButton(this, I18n.t(S.main_not_now), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
         skip.setOnClickListener(v -> {
@@ -822,14 +826,15 @@ public final class MainActivity extends Activity {
         /* 4. Graphics & Drivers */
         col.addView(UiKit.sectionHeader(this, p, I18n.t(S.main_sec_gpu)));
         LinearLayout gpuCard = UiKit.groupedCard(this, p);
-        String turnipInfo = Distro.turnipSummaryWithMeta(this, Distro.sharedTurnipFile(this),
-            Distro.turnipSlot(false, null));
-        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_guest_turnip),
-            turnipInfo.isEmpty() ? I18n.t(S.main_set_guest_turnip_empty) : I18n.t(S.main_set_turnip_installed, turnipInfo),
+        List<Instance> allInstances = InstanceStore.list(this);
+        int guestTurnipCount = Distro.countInstancesWithGuestTurnip(this, allInstances);
+        String guestTurnipSub = guestTurnipCount > 0
+            ? I18n.t(S.main_set_guest_turnip_count, guestTurnipCount, allInstances.size())
+            : I18n.t(S.main_set_guest_turnip_empty);
+        gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_guest_turnip), guestTurnipSub,
             UiKit.chevron(this, p), v -> startActivity(TurnipActivity.intent(this, false, null))));
         gpuCard.addView(UiKit.hairline(this, p, 18));
-        String hostTurnipInfo = Distro.turnipSummaryWithMeta(this, Distro.hostTurnipFile(this),
-            Distro.turnipSlot(true, null));
+        String hostTurnipInfo = Distro.hostTurnipSummaryWithMeta(this);
         String hostTurnipErr = Distro.hostTurnipBlockedError(this);
         String hostTurnipSub;
         if (!hostTurnipErr.isEmpty()) {

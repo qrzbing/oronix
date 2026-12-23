@@ -651,60 +651,6 @@ final class MirrorLogic {
         return slash >= 0 ? vpath.substring(slash + 1) : vpath;
     }
 
-    static final String TURNIP_DEFAULT_REPO = "The412Banner/Banners-Turnip";
-    static final String TURNIP_RELEASES_URL =
-        "https://api.github.com/repos/" + TURNIP_DEFAULT_REPO + "/releases?per_page=12";
-    static final int TURNIP_PROBE_BYTES = 1024 * 1024;
-    static final long TURNIP_MAX_BYTES = 64L * 1024 * 1024;
-
-    private static final List<String> TURNIP_VARIANT_ORDER = Arrays.asList(
-        "Standard", "A8xx", "Banners-AIO", "8G2-OneUI", "710-720-Test");
-
-    static String recommendTurnipVariant(String gpuRenderer, String socModel) {
-        return TurnipLogic.recommendTurnipVariant(gpuRenderer, socModel);
-    }
-
-    /**
-     * Classifies a Banners-Turnip GitHub release asset for the requested side (host Android Bionic vs
-     * guest Linux glibc). Returns the variant name (e.g. "Standard", "A8xx"), or null if unrelated.
-     */
-    static String classifyTurnipVariant(String assetName, String tagName, boolean host) {
-        if (assetName == null || assetName.isEmpty()) return null;
-        String lower = assetName.toLowerCase(Locale.US);
-        if (!lower.startsWith("turnip") || !lower.endsWith(".zip")) return null;
-        if (lower.endsWith("-wayland.zip")) return null;
-        boolean isLinux = lower.endsWith("-linux.zip");
-        if (host == isLinux) return null;
-        String stem = assetName.substring(0, assetName.length() - (isLinux ? 10 : 4));
-        String stemLower = stem.toLowerCase(Locale.US);
-        String prefix = (tagName != null && !tagName.isEmpty()) ? ("turnip-" + tagName.toLowerCase(Locale.US)) : "";
-        String rest;
-        if (!prefix.isEmpty() && stemLower.startsWith(prefix)
-            && (stem.length() == prefix.length() || stem.charAt(prefix.length()) == '-' || stem.charAt(prefix.length()) == '_')) {
-            rest = stem.substring(prefix.length());
-        } else if (stemLower.startsWith("turnip-") || stemLower.startsWith("turnip_")) {
-            rest = stem.substring(7);
-        } else {
-            rest = stem;
-        }
-        while (rest.startsWith("-") || rest.startsWith("_")) rest = rest.substring(1);
-        return rest.isEmpty() ? "Standard" : rest;
-    }
-
-    static int turnipVariantRank(String variant) {
-        int idx = TURNIP_VARIANT_ORDER.indexOf(variant);
-        return idx >= 0 ? idx : TURNIP_VARIANT_ORDER.size();
-    }
-
-    static String turnipVariantDesc(String variant) {
-        if ("Standard".equals(variant)) return I18n.t(S.turnip_var_standard);
-        if ("A8xx".equals(variant)) return I18n.t(S.turnip_var_a8xx);
-        if ("Banners-AIO".equals(variant)) return I18n.t(S.turnip_var_aio);
-        if ("8G2-OneUI".equals(variant)) return I18n.t(S.turnip_var_8g2_oneui);
-        if ("710-720-Test".equals(variant)) return I18n.t(S.turnip_var_710_720);
-        return I18n.t(S.turnip_var_other);
-    }
-
     static String normalizeSha256Digest(String raw) {
         if (raw == null) return "";
         String s = raw.trim().toLowerCase(Locale.US);
@@ -716,101 +662,6 @@ final class MirrorLogic {
             if (!hex) return "";
         }
         return s;
-    }
-
-    /** Picks the Vulkan driver .so entry from a Turnip zip archive, rejecting unsafe paths. */
-    static String chooseTurnipZipEntry(List<String> entries, String metaLibraryName) {
-        if (entries == null || entries.isEmpty()) return null;
-        String wantBase = (metaLibraryName != null && metaLibraryName.toLowerCase(Locale.US).endsWith(".so"))
-            ? baseName(metaLibraryName.replace('\\', '/')) : "";
-        String byMeta = null, byExact = null, byHint = null, onlySo = null;
-        int soCount = 0;
-        for (String raw : entries) {
-            if (raw == null || raw.isEmpty() || raw.endsWith("/") || raw.indexOf('\0') >= 0) continue;
-            String norm = raw.replace('\\', '/');
-            if (norm.startsWith("/") || norm.equals("..") || norm.startsWith("../")
-                || norm.endsWith("/..") || norm.contains("/../")) continue;
-            String base = baseName(norm);
-            String bl = base.toLowerCase(Locale.US);
-            if (!bl.endsWith(".so")) continue;
-            soCount++;
-            if (onlySo == null) onlySo = raw;
-            if (!wantBase.isEmpty() && base.equals(wantBase) && byMeta == null) byMeta = raw;
-            if ("libvulkan_freedreno.so".equals(bl) && byExact == null) byExact = raw;
-            if ((bl.contains("freedreno") || bl.contains("turnip") || bl.contains("vulkan")) && byHint == null) {
-                byHint = raw;
-            }
-        }
-        if (byMeta != null) return byMeta;
-        if (byExact != null) return byExact;
-        if (byHint != null) return byHint;
-        return soCount == 1 ? onlySo : null;
-    }
-
-    static String pickTurnipUpdateTag(String installedRepo, String installedTag, String installedVariant,
-                                      String latestTag, List<String> latestVariants) {
-        if (!TURNIP_DEFAULT_REPO.equals(installedRepo)) return "";
-        if (installedTag == null || installedTag.isEmpty() || latestTag == null || latestTag.isEmpty()) return "";
-        if (installedTag.equals(latestTag)) return "";
-        if (installedVariant != null && !installedVariant.isEmpty()
-            && (latestVariants == null || !latestVariants.contains(installedVariant))) {
-            return "";
-        }
-        return latestTag;
-    }
-
-    /* shortcut: scans up to 1 MiB for NUL-delimited .dynstr names instead of parsing PT_DYNAMIC,
-       and requires EM_AARCH64 since Oronix only supports Turnip on ARM64 Adreno. */
-    private static String validateAarch64SoHeader(byte[] head, int n, String archHint) {
-        if (n < 64 || head[0] != 0x7f || head[1] != 'E' || head[2] != 'L' || head[3] != 'F') {
-            return I18n.t(S.turnip_elf_invalid);
-        }
-        if (head[4] != 2 || head[5] != 1) {
-            return I18n.t(S.turnip_elf_not_64le, archHint);
-        }
-        int eType = readLe16(head, 16);
-        int eMachine = readLe16(head, 18);
-        if (eType != 3) {
-            return I18n.t(S.turnip_elf_not_dyn);
-        }
-        if (eMachine != 183) {
-            return I18n.t(S.turnip_elf_not_arm64, archHint);
-        }
-        return null;
-    }
-
-    private static boolean hasBionicDynstr(byte[] head, int n) {
-        return containsDynstr(head, n, "liblog.so")
-            || containsDynstr(head, n, "libandroid.so")
-            || containsDynstr(head, n, "libnativewindow.so")
-            || (containsDynstr(head, n, "libc.so") && !containsDynstr(head, n, "libc.so.6"));
-    }
-
-    static String validateGuestTurnipElf(byte[] head, int len) {
-        int n = head == null ? 0 : Math.min(len, head.length);
-        String hdrErr = validateAarch64SoHeader(head, n, "aarch64-linux");
-        if (hdrErr != null) return hdrErr;
-        if (hasBionicDynstr(head, n)) {
-            return I18n.t(S.turnip_elf_guest_got_android);
-        }
-        return null;
-    }
-
-    static String validateHostTurnipElf(byte[] head, int len) {
-        int n = head == null ? 0 : Math.min(len, head.length);
-        String hdrErr = validateAarch64SoHeader(head, n, "arm64-v8a Android");
-        if (hdrErr != null) return hdrErr;
-        if (containsDynstr(head, n, "libc.so.6") && !containsDynstr(head, n, "liblog.so")
-                && !containsDynstr(head, n, "libnativewindow.so")) {
-            return I18n.t(S.turnip_elf_host_got_linux);
-        }
-        if (!hasBionicDynstr(head, n)) {
-            return I18n.t(S.turnip_elf_host_no_bionic);
-        }
-        if (!containsDynstr(head, n, "HMI") && !containsDynstr(head, n, "vk_icdGetInstanceProcAddr")) {
-            return I18n.t(S.turnip_elf_host_no_vulkan);
-        }
-        return null;
     }
 
     /** Extracts the PT_INTERP path from an ELF64 little-endian header buffer, or "" if absent/invalid. */
@@ -851,20 +702,5 @@ final class MirrorLogic {
 
     private static long readLe64(byte[] b, int o) {
         return (readLe32(b, o) & 0xffffffffL) | ((long) readLe32(b, o + 4) << 32);
-    }
-
-    private static boolean containsDynstr(byte[] buf, int len, String name) {
-        int m = name.length();
-        int limit = len - m - 1;
-        for (int i = 0; i <= limit; i++) {
-            if (i > 0 && buf[i - 1] != 0) continue;
-            if ((buf[i] & 0xff) != name.charAt(0) || buf[i + m] != 0) continue;
-            boolean ok = true;
-            for (int j = 1; j < m; j++) {
-                if ((buf[i + j] & 0xff) != name.charAt(j)) { ok = false; break; }
-            }
-            if (ok) return true;
-        }
-        return false;
     }
 }

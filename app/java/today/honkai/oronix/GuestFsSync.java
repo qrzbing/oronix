@@ -241,29 +241,6 @@ final class GuestFsSync {
         flakeDir.mkdirs();
         Distro.readAssetFlakeShaAndSync(ctx, flakeDir, hasRuntime);
         Distro.syncBundledFlakeLock(ctx, flakeDir);
-
-        File instTurnip = new File(rootfs, "opt/turnip/libvulkan_freedreno.so");
-        File sharedTurnip = TurnipStore.sharedTurnipFile(ctx);
-        File srcTurnip = (instTurnip.isFile() && !Distro.isSymlink(instTurnip)) ? instTurnip
-            : (sharedTurnip.isFile() && !Distro.isSymlink(sharedTurnip) ? sharedTurnip : null);
-        File flakeTurnip = new File(flakeDir, "turnip/libvulkan_freedreno.so");
-        File appliedTurnip = new File(flakeDir, TurnipStore.TURNIP_APPLIED_MARKER);
-        /* Seed legacy instances before modifying flake/turnip so adding/upgrading/removing flags dirty accurately. */
-        if (hasRuntime && !appliedTurnip.exists()) {
-            try {
-                if (!TurnipStore.hasBuiltInGuestTurnip(ctx, rootfs)) {
-                    Distro.writeTextIfChanged(appliedTurnip, TurnipLogic.TURNIP_SHA_NONE + "\n");
-                } else if (flakeTurnip.isFile() && !Distro.isSymlink(flakeTurnip)) {
-                    String prevSha = TurnipLogic.normalizeTurnipSha(Distro.fileSha256(flakeTurnip));
-                    if (!prevSha.isEmpty()) Distro.writeTextIfChanged(appliedTurnip, prevSha + "\n");
-                }
-            } catch (Throwable ignored) {}
-        }
-        if (srcTurnip != null) {
-            Distro.copyFileIfDiff(srcTurnip, flakeTurnip);
-        } else if (flakeTurnip.exists() || Distro.isSymlink(flakeTurnip)) {
-            flakeTurnip.delete();
-        }
     }
 
     static void syncRuntimeConfig(Context ctx, Instance inst) {

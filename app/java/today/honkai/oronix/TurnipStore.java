@@ -22,20 +22,18 @@ import java.util.zip.ZipFile;
 import org.json.JSONObject;
 
 /**
- * Turnip driver storage, metadata, ZIP/ELF import validation, host load circuit breaker,
- * and guest Turnip sync/GPU state probing extracted from {@link Distro}.
+ * Host Turnip (Android Bionic) atomic storage, ELF/ZIP validation, crash circuit breaker,
+ * and ground-truth Guest Turnip Nix GC-root probing extracted from {@link Distro}.
  */
 final class TurnipStore {
     private static final String HOST_TURNIP_ACTIVE_FILE = "active-host-turnip.txt";
+    private static final String HOST_META_KEY = Distro.KEY_TURNIP_META_PREFIX + "host";
     /* Lock invariant: HOST_TURNIP_LOCK lives on TurnipStore and is NEVER nested inside Distro.NIX_LOCK. */
     private static final Object HOST_TURNIP_LOCK = new Object();
-    static final String TURNIP_APPLIED_MARKER = ".applied-turnip-sha256";
 
     private TurnipStore() {}
 
-    static File sharedTurnipFile(Context ctx) {
-        return new File(new File(ctx.getApplicationContext().getFilesDir(), "turnip"), "libvulkan_freedreno.so");
-    }
+    /* ======================== 1. HOST TURNIP STORAGE & CIRCUIT BREAKER ======================== */
 
     static File hostTurnipDir(Context ctx) {
         return new File(ctx.getApplicationContext().getFilesDir(), "turnip-host");
@@ -65,7 +63,6 @@ final class TurnipStore {
                         return hashed;
                     } catch (Throwable ignored) {}
                 }
-                return legacy;
             }
             return legacy;
         }
@@ -80,11 +77,8 @@ final class TurnipStore {
                 fos.write((fileName + "\n").getBytes(StandardCharsets.UTF_8));
                 fos.getFD().sync();
             }
-            try {
-                Os.rename(tmp.getPath(), target.getPath());
-            } catch (ErrnoException e) {
-                throw new IOException(e.getMessage(), e);
-            }
+            try { Os.rename(tmp.getPath(), target.getPath()); }
+            catch (ErrnoException e) { throw new IOException(e.getMessage(), e); }
             committed = true;
         } finally {
             if (!committed) tmp.delete();
@@ -98,18 +92,14 @@ final class TurnipStore {
         String hashedName = TurnipLogic.hostTurnipFileName(sha);
         File dst = new File(dir, hashedName);
         synchronized (HOST_TURNIP_LOCK) {
-            try {
-                Os.rename(stage.getPath(), dst.getPath());
-            } catch (ErrnoException e) {
-                throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
-            }
+            try { Os.rename(stage.getPath(), dst.getPath()); }
+            catch (ErrnoException e) { throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e); }
             writeActiveHostTurnipName(dir, hashedName);
             File[] files = dir.listFiles();
             if (files != null) {
                 for (File f : files) {
-                    if (f == null) continue;
-                    String fn = f.getName();
-                    if (!fn.equals(hashedName) && fn.startsWith("libvulkan_freedreno") && fn.endsWith(".so")) {
+                    if (f != null && !hashedName.equals(f.getName())
+                            && f.getName().startsWith("libvulkan_freedreno") && f.getName().endsWith(".so")) {
                         f.delete();
                     }
                 }
@@ -118,23 +108,18 @@ final class TurnipStore {
         }
     }
 
-    static File instanceTurnipFile(Instance inst) {
-        return new File(inst.rootfsDir(), "opt/turnip/libvulkan_freedreno.so");
+    static Distro.TurnipMeta getHostTurnipMeta(Context ctx) {
+        return getHostTurnipMeta(ctx, hostTurnipFile(ctx));
     }
 
-    static String turnipSlot(boolean host, Instance instOrNull) {
-        if (host) return "host";
-        return instOrNull != null ? ("guest_" + Distro.safeNixId(instOrNull.id)) : "guest_shared";
-    }
-
-    static Distro.TurnipMeta getTurnipMeta(Context ctx, File f, String slot) {
+    static Distro.TurnipMeta getHostTurnipMeta(Context ctx, File f) {
         if (f == null || !f.isFile() || Distro.isSymlink(f)) return null;
-        return getTurnipMetaForSha(ctx, Distro.fileSha256(f), slot);
+        return getHostTurnipMetaForSha(ctx, Distro.fileSha256(f));
     }
 
-    private static Distro.TurnipMeta getTurnipMetaForSha(Context ctx, String fileSha, String slot) {
+    private static Distro.TurnipMeta getHostTurnipMetaForSha(Context ctx, String fileSha) {
         if (fileSha == null || fileSha.isEmpty()) return null;
-        String raw = Distro.prefs(ctx).getString(Distro.KEY_TURNIP_META_PREFIX + slot, "");
+        String raw = Distro.prefs(ctx).getString(HOST_META_KEY, "");
         if (raw.isEmpty()) return null;
         try {
             JSONObject o = new JSONObject(raw);
@@ -146,53 +131,30 @@ final class TurnipStore {
         }
     }
 
-    private static String encodeTurnipMetaJson(Distro.TurnipMeta meta) {
-        if (meta == null || meta.sha.isEmpty()) return "";
-        try {
-            return new JSONObject()
-                .put("repo", meta.repo).put("tag", meta.tag).put("asset", meta.asset)
-                .put("variant", meta.variant).put("label", meta.label).put("sha", meta.sha)
-                .toString();
-        } catch (Throwable ignored) {
-            return "";
-        }
-    }
-
-    private static void saveTurnipMeta(Context ctx, String slot, Distro.TurnipMeta meta) {
-        String json = encodeTurnipMetaJson(meta);
-        if (json.isEmpty()) return;
-        Distro.prefs(ctx).edit().putString(Distro.KEY_TURNIP_META_PREFIX + slot, json).apply();
-    }
-
-    private static void clearTurnipMeta(Context ctx, String slot) {
-        Distro.prefs(ctx).edit().remove(Distro.KEY_TURNIP_META_PREFIX + slot).apply();
-    }
-
-    static String turnipSummary(File f) {
+    static String hostTurnipSummary(File f) {
         if (f == null || !f.isFile() || Distro.isSymlink(f)) return "";
         String sha = Distro.fileSha256(f);
-        return InstanceStore.formatBytes(f.length())
-            + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
+        return InstanceStore.formatBytes(f.length()) + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
     }
 
-    static String turnipSummaryWithMeta(Context ctx, File f, String slot) {
+    static String hostTurnipSummaryWithMeta(Context ctx) {
+        File f = hostTurnipFile(ctx);
         if (f == null || !f.isFile() || Distro.isSymlink(f)) return "";
         String sha = Distro.fileSha256(f);
-        String base = InstanceStore.formatBytes(f.length())
-            + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
-        Distro.TurnipMeta meta = getTurnipMetaForSha(ctx, sha, slot);
+        String base = InstanceStore.formatBytes(f.length()) + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
+        Distro.TurnipMeta meta = getHostTurnipMetaForSha(ctx, sha);
         String name = meta != null ? meta.displayName() : "";
         return name.isEmpty() ? base : (name + " · " + base);
     }
 
-    private static void importTurnipFile(InputStream in, File dst, boolean host) throws IOException {
+    private static void importHostTurnipFile(InputStream in, File dst) throws IOException {
         if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException(I18n.t(S.distro_err_create_dir, parent.getPath()));
         }
         File tmp = new File(parent, dst.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
-        byte[] head = new byte[MirrorLogic.TURNIP_PROBE_BYTES];
+        byte[] head = new byte[TurnipLogic.TURNIP_PROBE_BYTES];
         int headLen = 0;
         long total = 0;
         boolean committed = false;
@@ -202,9 +164,7 @@ final class TurnipStore {
                 int n;
                 while ((n = in.read(buf)) > 0) {
                     total += n;
-                    if (total > MirrorLogic.TURNIP_MAX_BYTES) {
-                        throw new IOException(I18n.t(S.distro_err_turnip_too_large));
-                    }
+                    if (total > TurnipLogic.TURNIP_MAX_BYTES) throw new IOException(I18n.t(S.distro_err_turnip_too_large));
                     if (headLen < head.length) {
                         int take = Math.min(n, head.length - headLen);
                         System.arraycopy(buf, 0, head, headLen, take);
@@ -214,125 +174,98 @@ final class TurnipStore {
                 }
             }
             if (total == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
-            String err = host
-                ? MirrorLogic.validateHostTurnipElf(head, headLen)
-                : MirrorLogic.validateGuestTurnipElf(head, headLen);
+            String err = TurnipLogic.validateHostTurnipElf(head, headLen);
             if (err != null) throw new IOException(err);
-            if (host) {
-                try { Os.chmod(tmp.getPath(), 0444); } catch (Throwable ignored) {}
-            }
-            try {
-                Os.rename(tmp.getPath(), dst.getPath());
-            } catch (ErrnoException e) {
-                throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
-            }
+            try { Os.chmod(tmp.getPath(), 0444); } catch (Throwable ignored) {}
+            try { Os.rename(tmp.getPath(), dst.getPath()); }
+            catch (ErrnoException e) { throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e); }
             committed = true;
         } finally {
             if (!committed) tmp.delete();
         }
     }
 
-    private static String readZipEntryTextCapped(ZipFile zf, ZipEntry entry, int maxBytes) throws IOException {
-        try (InputStream in = zf.getInputStream(entry)) {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 1024));
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                if (bos.size() + n > maxBytes) return "";
-                bos.write(buf, 0, n);
-            }
-            return bos.toString(StandardCharsets.UTF_8.name());
-        }
-    }
-
-    private static String importTurnipZipFile(File zipFile, File dst, boolean host) throws IOException {
+    private static String extractHostTurnipZip(File zipFile, File dst) throws IOException {
         try (ZipFile zf = new ZipFile(zipFile)) {
             List<String> names = new ArrayList<>();
             ZipEntry metaEntry = null;
             Enumeration<? extends ZipEntry> en = zf.entries();
             while (en.hasMoreElements()) {
                 ZipEntry e = en.nextElement();
-                String name = e.getName();
-                names.add(name);
-                if (!e.isDirectory() && metaEntry == null && "meta.json".equalsIgnoreCase(MirrorLogic.baseName(name.replace('\\', '/')))) {
+                names.add(e.getName());
+                if (!e.isDirectory() && metaEntry == null
+                        && "meta.json".equalsIgnoreCase(MirrorLogic.baseName(e.getName().replace('\\', '/')))) {
                     metaEntry = e;
                 }
             }
-            String metaLib = "";
-            String metaName = "";
+            String metaLib = "", metaName = "";
             if (metaEntry != null) {
-                try {
-                    String txt = readZipEntryTextCapped(zf, metaEntry, 64 * 1024);
-                    if (!txt.isEmpty()) {
-                        JSONObject o = new JSONObject(txt);
+                try (InputStream in = zf.getInputStream(metaEntry)) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream(1024);
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0 && bos.size() + n <= 64 * 1024) bos.write(buf, 0, n);
+                    if (bos.size() > 0) {
+                        JSONObject o = new JSONObject(bos.toString(StandardCharsets.UTF_8.name()));
                         metaLib = o.optString("libraryName", "").trim();
                         metaName = o.optString("name", "").trim();
                     }
                 } catch (Throwable ignored) {}
             }
-            String chosen = MirrorLogic.chooseTurnipZipEntry(names, metaLib);
+            String chosen = TurnipLogic.chooseTurnipZipEntry(names, metaLib);
             ZipEntry soEntry = chosen != null ? zf.getEntry(chosen) : null;
-            if (soEntry == null || soEntry.isDirectory()) {
-                throw new IOException(I18n.t(S.distro_err_zip_no_so));
-            }
-            try (InputStream in = zf.getInputStream(soEntry)) {
-                importTurnipFile(in, dst, host);
-            }
+            if (soEntry == null || soEntry.isDirectory()) throw new IOException(I18n.t(S.distro_err_zip_no_so));
+            try (InputStream in = zf.getInputStream(soEntry)) { importHostTurnipFile(in, dst); }
             return metaName;
         } catch (ZipException e) {
             throw new IOException(I18n.t(S.distro_err_zip_invalid), e);
         }
     }
 
-    private static File prepareTurnipDest(Context app, boolean host, Instance instOrNull) throws IOException {
-        if (host && !"arm64-v8a".equals(Distro.deviceAbi())) {
+    private static File prepareHostStage(Context app) throws IOException {
+        if (!"arm64-v8a".equals(Distro.deviceAbi())) {
             throw new IOException(I18n.t(S.distro_err_host_turnip_abi, Distro.deviceAbi()));
         }
-        if (!host) Distro.ensureSharedNix(app);
-        File dst;
-        if (host) {
-            dst = new File(hostTurnipDir(app), "libvulkan_freedreno.stage." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
-        } else {
-            dst = instOrNull != null ? instanceTurnipFile(instOrNull) : sharedTurnipFile(app);
-        }
-        File parent = dst.getParentFile();
-        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-            throw new IOException(I18n.t(S.distro_err_create_dir, parent.getPath()));
-        }
-        return dst;
+        File dir = hostTurnipDir(app);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException(I18n.t(S.distro_err_create_dir, dir.getPath()));
+        return new File(dir, "libvulkan_freedreno.stage." + Distro.TMP_SEQ.incrementAndGet() + ".tmp");
     }
 
-    private static void finalizeTurnipInstall(Context app, boolean host, Instance instOrNull, File dst, Distro.TurnipMeta meta) {
-        String slot = turnipSlot(host, instOrNull);
+    private static void finalizeHostInstall(Context app, File dst, Distro.TurnipMeta meta) {
         String sha = Distro.fileSha256(dst);
-        if (meta != null && !sha.isEmpty()) saveTurnipMeta(app, slot, meta.withSha(sha));
-        else clearTurnipMeta(app, slot);
-        if (host) resetHostTurnipBreaker(app);
-        else if (instOrNull != null) Distro.syncRuntimeConfig(app, instOrNull);
-        else Distro.syncAllInstalled(app);
+        SharedPreferences.Editor ed = Distro.prefs(app).edit();
+        if (meta != null && !sha.isEmpty()) {
+            try {
+                Distro.TurnipMeta m = meta.withSha(sha);
+                ed.putString(HOST_META_KEY, new JSONObject()
+                    .put("repo", m.repo).put("tag", m.tag).put("asset", m.asset)
+                    .put("variant", m.variant).put("label", m.label).put("sha", m.sha).toString());
+            } catch (Throwable ignored) {}
+        } else {
+            ed.remove(HOST_META_KEY);
+        }
+        ed.remove(Distro.KEY_HOST_TURNIP_PENDING)
+            .remove(Distro.KEY_HOST_TURNIP_BLOCKED)
+            .remove(Distro.KEY_HOST_TURNIP_ERR)
+            .commit();
     }
 
-    /** Imports either a raw .so or a Turnip .zip archive (auto-detected by magic bytes). */
-    static void importTurnipStream(Context ctx, boolean host, Instance instOrNull,
-                                   InputStream in, String fallbackLabel) throws IOException {
+    /** Imports a local Host Turnip .so or .zip archive (auto-detected by magic bytes). */
+    static void importHostTurnipStream(Context ctx, InputStream in, String fallbackLabel) throws IOException {
         if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         Context app = ctx.getApplicationContext();
-        File dst = prepareTurnipDest(app, host, instOrNull);
+        File stage = prepareHostStage(app);
         boolean committed = false;
         try {
             PushbackInputStream pb = new PushbackInputStream(in, 4);
             byte[] magic = new byte[4];
             int got = 0;
-            while (got < 4) {
-                int r = pb.read(magic, got, 4 - got);
-                if (r <= 0) break;
-                got += r;
-            }
+            while (got < 4) { int r = pb.read(magic, got, 4 - got); if (r <= 0) break; got += r; }
             if (got == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
             pb.unread(magic, 0, got);
             String label = fallbackLabel != null ? fallbackLabel.trim() : "";
             if (MirrorLogic.isZipHeader(magic, got)) {
-                File tmpZip = new File(dst.getParentFile(), dst.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".zip.tmp");
+                File tmpZip = new File(stage.getParentFile(), stage.getName() + "." + Distro.TMP_SEQ.incrementAndGet() + ".zip.tmp");
                 try {
                     try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmpZip), 65536)) {
                         byte[] buf = new byte[65536];
@@ -340,220 +273,38 @@ final class TurnipStore {
                         int n;
                         while ((n = pb.read(buf)) > 0) {
                             total += n;
-                            if (total > MirrorLogic.TURNIP_MAX_BYTES) {
-                                throw new IOException(I18n.t(S.distro_err_zip_too_large));
-                            }
+                            if (total > TurnipLogic.TURNIP_MAX_BYTES) throw new IOException(I18n.t(S.distro_err_zip_too_large));
                             out.write(buf, 0, n);
                         }
                     }
-                    String metaName = importTurnipZipFile(tmpZip, dst, host);
+                    String metaName = extractHostTurnipZip(tmpZip, stage);
                     if (!metaName.isEmpty()) label = metaName;
                 } finally {
                     tmpZip.delete();
                 }
             } else {
-                importTurnipFile(pb, dst, host);
+                importHostTurnipFile(pb, stage);
             }
-            File finalDst = host ? commitHostTurnipStaged(app, dst) : dst;
+            File finalDst = commitHostTurnipStaged(app, stage);
             committed = true;
-            Distro.TurnipMeta meta = label.isEmpty() ? null : new Distro.TurnipMeta("", "", "", "", label, "");
-            finalizeTurnipInstall(app, host, instOrNull, finalDst, meta);
+            finalizeHostInstall(app, finalDst, label.isEmpty() ? null : new Distro.TurnipMeta("", "", "", "", label, ""));
         } finally {
-            if (host && !committed) dst.delete();
+            if (!committed) stage.delete();
         }
     }
 
-    static void importTurnipZip(Context ctx, boolean host, Instance instOrNull,
-                                File zipFile, Distro.TurnipMeta meta) throws IOException {
+    static void importHostTurnipZip(Context ctx, File zipFile, Distro.TurnipMeta meta) throws IOException {
         Context app = ctx.getApplicationContext();
-        File dst = prepareTurnipDest(app, host, instOrNull);
+        File stage = prepareHostStage(app);
         boolean committed = false;
         try {
-            importTurnipZipFile(zipFile, dst, host);
-            File finalDst = host ? commitHostTurnipStaged(app, dst) : dst;
+            extractHostTurnipZip(zipFile, stage);
+            File finalDst = commitHostTurnipStaged(app, stage);
             committed = true;
-            finalizeTurnipInstall(app, host, instOrNull, finalDst, meta);
+            finalizeHostInstall(app, finalDst, meta);
         } finally {
-            if (host && !committed) dst.delete();
+            if (!committed) stage.delete();
         }
-    }
-
-    static final class DualInstallResult {
-        final String hostSha;
-        final String guestSha;
-        final List<Instance> staleInstances;
-
-        DualInstallResult(String hostSha, String guestSha, List<Instance> staleInstances) {
-            this.hostSha = hostSha != null ? hostSha : "";
-            this.guestSha = guestSha != null ? guestSha : "";
-            this.staleInstances = staleInstances != null ? staleInstances : new ArrayList<>();
-        }
-    }
-
-    static List<Instance> collectStaleGuestTurnipInstances(Context ctx) {
-        Context app = ctx.getApplicationContext();
-        List<Instance> stale = new ArrayList<>();
-        for (Instance inst : InstanceStore.list(app)) {
-            if (checkGuestTurnipSyncState(app, inst).isDirty()) {
-                stale.add(inst);
-            }
-        }
-        return stale;
-    }
-
-    /**
-     * Atomically stages, validates, and commits a same-tag (Host + Shared Guest) Turnip pair.
-     * Both ELF archives are extracted and verified before any live file or preference is touched;
-     * any error during the two-phase rename rolls back both sides cleanly.
-     */
-    static DualInstallResult commitDualTurnipZips(Context ctx, File hostZip, Distro.TurnipMeta hostMeta,
-                                                  File guestZip, Distro.TurnipMeta guestMeta) throws IOException {
-        Context app = ctx.getApplicationContext();
-        if (!"arm64-v8a".equals(Distro.deviceAbi())) {
-            throw new IOException(I18n.t(S.distro_err_host_turnip_abi, Distro.deviceAbi()));
-        }
-        if (hostZip == null || !hostZip.isFile() || guestZip == null || !guestZip.isFile()) {
-            throw new IOException(I18n.t(S.distro_err_open_file));
-        }
-        Distro.ensureSharedNix(app);
-
-        File hostDir = hostTurnipDir(app);
-        if (!hostDir.isDirectory() && !hostDir.mkdirs()) {
-            throw new IOException(I18n.t(S.distro_err_create_dir, hostDir.getPath()));
-        }
-        File guestDst = sharedTurnipFile(app);
-        File guestDir = guestDst.getParentFile();
-        if (guestDir != null && !guestDir.isDirectory() && !guestDir.mkdirs()) {
-            throw new IOException(I18n.t(S.distro_err_create_dir, guestDir.getPath()));
-        }
-
-        long seq = Distro.TMP_SEQ.incrementAndGet();
-        File hostStage = new File(hostDir, ".dual-host." + seq + ".stage.tmp");
-        File guestStage = new File(guestDir, ".dual-guest." + seq + ".stage.tmp");
-        File guestBak = new File(guestDir, ".dual-guest." + seq + ".bak");
-        String hostSha;
-        String guestSha;
-        boolean committed = false;
-
-        try {
-            /* Phase 1: Stage & validate BOTH before mutating any live file, pref, or flake. */
-            importTurnipZipFile(hostZip, hostStage, true);
-            hostSha = Distro.fileSha256(hostStage);
-            if (hostSha.isEmpty()) {
-                throw new IOException(I18n.t(S.distro_err_write_driver, "host sha256 failed"));
-            }
-            importTurnipZipFile(guestZip, guestStage, false);
-            guestSha = Distro.fileSha256(guestStage);
-            if (guestSha.isEmpty()) {
-                throw new IOException(I18n.t(S.distro_err_write_driver, "guest sha256 failed"));
-            }
-
-            /* Phase 2: Two-phase commit under HOST_TURNIP_LOCK (never nested inside Distro.NIX_LOCK). */
-            String hostHashedName = TurnipLogic.hostTurnipFileName(hostSha);
-            File hostDst = new File(hostDir, hostHashedName);
-            File activeFile = new File(hostDir, HOST_TURNIP_ACTIVE_FILE);
-            synchronized (HOST_TURNIP_LOCK) {
-                String prevHostActive = Distro.readTrimmed(activeFile);
-                boolean hostExisted = hostDst.isFile() && !Distro.isSymlink(hostDst)
-                    && hostSha.equals(Distro.fileSha256(hostDst));
-                boolean movedHostStage = false;
-                boolean updatedActive = false;
-                boolean backedUpGuest = false;
-                boolean movedGuestStage = false;
-                try {
-                    /* Step 1 (Host): move stage -> hashed dst (or drop stage if identical file exists) & write active pointer. */
-                    if (!hostExisted) {
-                        try {
-                            Os.rename(hostStage.getPath(), hostDst.getPath());
-                        } catch (ErrnoException e) {
-                            throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
-                        }
-                        movedHostStage = true;
-                    } else {
-                        hostStage.delete();
-                    }
-                    writeActiveHostTurnipName(hostDir, hostHashedName);
-                    updatedActive = true;
-
-                    /* Step 2 (Guest): back up existing live file, then atomically install staged guest driver. */
-                    if (guestDst.isFile() || Distro.isSymlink(guestDst)) {
-                        try {
-                            Os.rename(guestDst.getPath(), guestBak.getPath());
-                        } catch (ErrnoException e) {
-                            throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
-                        }
-                        backedUpGuest = true;
-                    }
-                    try {
-                        Os.rename(guestStage.getPath(), guestDst.getPath());
-                    } catch (ErrnoException e) {
-                        throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e);
-                    }
-                    movedGuestStage = true;
-                    committed = true;
-                } catch (Throwable t) {
-                    if (backedUpGuest) {
-                        try {
-                            if (movedGuestStage) guestDst.delete();
-                            if (guestBak.exists()) Os.rename(guestBak.getPath(), guestDst.getPath());
-                        } catch (Throwable ignored) {}
-                    } else if (movedGuestStage) {
-                        try { guestDst.delete(); } catch (Throwable ignored) {}
-                    }
-                    if (updatedActive) {
-                        try {
-                            if (!prevHostActive.isEmpty()) writeActiveHostTurnipName(hostDir, prevHostActive);
-                            else activeFile.delete();
-                        } catch (Throwable ignored) {}
-                    }
-                    if (movedHostStage && !hostExisted && !hostHashedName.equals(prevHostActive)) {
-                        try { hostDst.delete(); } catch (Throwable ignored) {}
-                    }
-                    if (t instanceof IOException) throw (IOException) t;
-                    if (t instanceof RuntimeException) throw (RuntimeException) t;
-                    if (t instanceof Error) throw (Error) t;
-                    throw new IOException(t.getMessage(), t);
-                }
-
-                /* Both renames succeeded: delete backup & prune stale host .so files. */
-                if (backedUpGuest) guestBak.delete();
-                File[] files = hostDir.listFiles();
-                if (files != null) {
-                    for (File f : files) {
-                        if (f == null) continue;
-                        String fn = f.getName();
-                        if (!fn.equals(hostHashedName) && fn.startsWith("libvulkan_freedreno") && fn.endsWith(".so")) {
-                            f.delete();
-                        }
-                    }
-                }
-            }
-        } finally {
-            if (hostStage.exists()) hostStage.delete();
-            if (guestStage.exists()) guestStage.delete();
-            if (!committed && guestBak.exists() && !guestDst.exists()) {
-                try { Os.rename(guestBak.getPath(), guestDst.getPath()); } catch (Throwable ignored) {}
-            }
-        }
-
-        /* Post-commit finalization (outside HOST_TURNIP_LOCK): single atomic SharedPreferences commit. */
-        SharedPreferences.Editor ed = Distro.prefs(app).edit()
-            .remove(Distro.KEY_HOST_TURNIP_PENDING)
-            .remove(Distro.KEY_HOST_TURNIP_BLOCKED)
-            .remove(Distro.KEY_HOST_TURNIP_ERR);
-        String hostSlotKey = Distro.KEY_TURNIP_META_PREFIX + turnipSlot(true, null);
-        String guestSlotKey = Distro.KEY_TURNIP_META_PREFIX + turnipSlot(false, null);
-        String hostJson = encodeTurnipMetaJson(hostMeta != null ? hostMeta.withSha(hostSha) : null);
-        String guestJson = encodeTurnipMetaJson(guestMeta != null ? guestMeta.withSha(guestSha) : null);
-        if (!hostJson.isEmpty()) ed.putString(hostSlotKey, hostJson);
-        else ed.remove(hostSlotKey);
-        if (!guestJson.isEmpty()) ed.putString(guestSlotKey, guestJson);
-        else ed.remove(guestSlotKey);
-        ed.commit();
-
-        WaylandServer.clearCachedGpuFlags();
-        Distro.syncAllInstalled(app);
-        return new DualInstallResult(hostSha, guestSha, collectStaleGuestTurnipInstances(app));
     }
 
     static void removeHostTurnip(Context ctx) {
@@ -570,7 +321,7 @@ final class TurnipStore {
                 }
             }
         }
-        clearTurnipMeta(app, turnipSlot(true, null));
+        Distro.prefs(app).edit().remove(HOST_META_KEY).apply();
         resetHostTurnipBreaker(app);
     }
 
@@ -594,10 +345,7 @@ final class TurnipStore {
             if ("__LOAD__".equals(raw)) return I18n.t(S.distro_turnip_load_failed);
             return raw.isEmpty() ? I18n.t(S.distro_turnip_blocked_default) : raw;
         }
-        if (sha.equals(sp.getString(Distro.KEY_HOST_TURNIP_PENDING, ""))) {
-            return I18n.t(S.distro_turnip_blocked_crash);
-        }
-        return "";
+        return sha.equals(sp.getString(Distro.KEY_HOST_TURNIP_PENDING, "")) ? I18n.t(S.distro_turnip_blocked_crash) : "";
     }
 
     /** Persists a synchronous pending marker before dlopen so a native crash trips the circuit breaker next launch. */
@@ -613,11 +361,9 @@ final class TurnipStore {
         if (sha.isEmpty()) return null;
         SharedPreferences sp = Distro.prefs(ctx);
         if (sha.equals(sp.getString(Distro.KEY_HOST_TURNIP_PENDING, ""))) {
-            sp.edit()
-                .remove(Distro.KEY_HOST_TURNIP_PENDING)
+            sp.edit().remove(Distro.KEY_HOST_TURNIP_PENDING)
                 .putString(Distro.KEY_HOST_TURNIP_BLOCKED, sha)
-                .putString(Distro.KEY_HOST_TURNIP_ERR, "__CRASH__")
-                .commit();
+                .putString(Distro.KEY_HOST_TURNIP_ERR, "__CRASH__").commit();
             return new Distro.HostTurnipAttempt(null, sha, true);
         }
         if (sha.equals(sp.getString(Distro.KEY_HOST_TURNIP_BLOCKED, ""))) {
@@ -639,22 +385,7 @@ final class TurnipStore {
         ed.commit();
     }
 
-    static void removeGuestTurnip(Context ctx, Instance instOrNull) {
-        Context app = ctx.getApplicationContext();
-        clearTurnipMeta(app, turnipSlot(false, instOrNull));
-        if (instOrNull != null) {
-            instanceTurnipFile(instOrNull).delete();
-            new File(instOrNull.rootfsDir(),
-                MirrorLogic.FLAKE_DIR_PATH.substring(1) + "/turnip/libvulkan_freedreno.so").delete();
-            Distro.syncRuntimeConfig(app, instOrNull);
-        } else {
-            File shared = sharedTurnipFile(app);
-            File dir = shared.getParentFile();
-            if (dir != null) dir.mkdirs();
-            shared.delete();
-            Distro.syncAllInstalled(app);
-        }
-    }
+    /* ======================== 2. GROUND-TRUTH GUEST TURNIP & GPU PROBING ======================== */
 
     static boolean hasBuiltInGuestTurnip(Context ctx, File rootfs) {
         if (rootfs == null || !rootfs.isDirectory()) return false;
@@ -667,11 +398,28 @@ final class TurnipStore {
         boolean hasMarker = (siblingMarker != null && siblingMarker.exists())
             || (guestMarker != null && guestMarker.exists());
         if (TurnipLogic.isOronixTurnipIcd(hasMarker, icd.getPath(), null)) return true;
-        String json = "";
-        if (icd.length() > 0 && icd.length() <= 8192) {
-            json = Distro.readTrimmed(icd);
-        }
+        String json = (icd.length() > 0 && icd.length() <= 8192) ? Distro.readTrimmed(icd) : "";
         return TurnipLogic.isOronixTurnipIcd(false, icd.getPath(), json);
+    }
+
+    static TurnipLogic.InstalledGuestInfo readInstalledGuestTurnip(Context ctx, Instance inst) {
+        if (ctx == null || inst == null) return null;
+        File gcLink = new File(Distro.sharedNixDir(ctx),
+            "var/nix/gcroots/oronix/" + Distro.safeNixId(inst.id) + "/opengl-driver");
+        String target = Distro.readlinkOrNull(gcLink);
+        if (target == null || target.isEmpty()) {
+            target = Distro.readlinkOrNull(new File(inst.rootfsDir(), "root/.local/state/oronix/opengl-driver"));
+        }
+        TurnipLogic.InstalledGuestInfo parsed = TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
+        if (parsed != null) return parsed;
+        return hasBuiltInGuestTurnip(ctx, inst.rootfsDir()) ? new TurnipLogic.InstalledGuestInfo("", "local", false) : null;
+    }
+
+    static int countInstancesWithGuestTurnip(Context ctx, List<Instance> instances) {
+        if (ctx == null || instances == null || instances.isEmpty()) return 0;
+        int n = 0;
+        for (Instance inst : instances) if (readInstalledGuestTurnip(ctx, inst) != null) n++;
+        return n;
     }
 
     static TurnipLogic.HostGpuState probeHostGpuState(Context ctx) {
@@ -680,22 +428,19 @@ final class TurnipStore {
         if (WaylandServer.isRunning()) {
             if (WaylandServer.isGpuAvailable()) return TurnipLogic.HostGpuState.ACTIVE_DMABUF;
             if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
-            if (!hostTurnipBlockedError(ctx).isEmpty()) return TurnipLogic.HostGpuState.BLOCKED;
-            return TurnipLogic.HostGpuState.RUNTIME_FAILED;
+            return hostTurnipBlockedError(ctx).isEmpty()
+                ? TurnipLogic.HostGpuState.RUNTIME_FAILED : TurnipLogic.HostGpuState.BLOCKED;
         }
         if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
-        if (!hostTurnipBlockedError(ctx).isEmpty()) return TurnipLogic.HostGpuState.BLOCKED;
-        return TurnipLogic.HostGpuState.READY_IDLE;
+        return hostTurnipBlockedError(ctx).isEmpty()
+            ? TurnipLogic.HostGpuState.READY_IDLE : TurnipLogic.HostGpuState.BLOCKED;
     }
 
     static TurnipLogic.GuestTurnipSource probeGuestTurnipSource(Context ctx, Instance inst) {
         if (inst == null) return TurnipLogic.GuestTurnipSource.NONE;
         String custom = (inst.vkIcd != null ? inst.vkIcd : Distro.getVkIcd(ctx)).trim();
         if (!custom.isEmpty()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
-        File instFile = instanceTurnipFile(inst);
-        if (instFile.isFile() && !Distro.isSymlink(instFile)) return TurnipLogic.GuestTurnipSource.INSTANCE_OVERRIDE;
-        File sharedFile = sharedTurnipFile(ctx);
-        if (sharedFile.isFile() && !Distro.isSymlink(sharedFile)) return TurnipLogic.GuestTurnipSource.SHARED;
+        if (readInstalledGuestTurnip(ctx, inst) != null) return TurnipLogic.GuestTurnipSource.FLAKE_TURNIP;
         File rf = inst.rootfsDir();
         if (rf.isDirectory()) {
             Distro.sharedNixDir(ctx);
@@ -705,77 +450,26 @@ final class TurnipStore {
         return TurnipLogic.GuestTurnipSource.NONE;
     }
 
-    static String desiredGuestTurnipSha(Context ctx, Instance inst) {
-        if (inst == null) return "";
-        File instFile = instanceTurnipFile(inst);
-        if (instFile.isFile() && !Distro.isSymlink(instFile)) return Distro.fileSha256(instFile);
-        File sharedFile = sharedTurnipFile(ctx);
-        if (sharedFile.isFile() && !Distro.isSymlink(sharedFile)) return Distro.fileSha256(sharedFile);
-        return "";
-    }
-
-    static TurnipLogic.TurnipSyncState checkGuestTurnipSyncState(Context ctx, Instance inst) {
-        if (inst == null) return TurnipLogic.TurnipSyncState.CLEAN;
-        if (probeGuestTurnipSource(ctx, inst) == TurnipLogic.GuestTurnipSource.CUSTOM_ICD) {
-            return TurnipLogic.TurnipSyncState.CLEAN;
-        }
-        File rootfs = inst.rootfsDir();
-        if (!new File(rootfs, "usr/bin/nix").exists()) return TurnipLogic.TurnipSyncState.CLEAN;
-        boolean hasRuntime = Distro.hasRuntimeGcRoot(ctx, inst.id);
-        if (!hasRuntime) return TurnipLogic.TurnipSyncState.CLEAN;
-        boolean builtIn = hasBuiltInGuestTurnip(ctx, rootfs);
-        String desired = desiredGuestTurnipSha(ctx, inst);
-        File appliedFile = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1) + "/" + TURNIP_APPLIED_MARKER);
-        String applied = Distro.readTrimmed(appliedFile);
-        return TurnipLogic.classifyGuestTurnipSync(desired, applied, builtIn, hasRuntime);
-    }
-
     static TurnipLogic.GpuState classifyInstanceGpu(Context ctx, Instance inst) {
         if (inst == null) return TurnipLogic.GpuState.SW_SHM;
         TurnipLogic.GuestTurnipSource guest = probeGuestTurnipSource(ctx, inst);
-        boolean builtIn = hasBuiltInGuestTurnip(ctx, inst.rootfsDir());
-        TurnipLogic.TurnipSyncState sync = (guest == TurnipLogic.GuestTurnipSource.CUSTOM_ICD)
-            ? TurnipLogic.TurnipSyncState.CLEAN
-            : checkGuestTurnipSyncState(ctx, inst);
-        TurnipLogic.HostGpuState host = probeHostGpuState(ctx);
-        return TurnipLogic.classifyInstanceGpu(host, guest, builtIn, sync.isDirty(), inst.effectiveZink(ctx));
+        boolean builtIn = (guest == TurnipLogic.GuestTurnipSource.FLAKE_TURNIP)
+            || hasBuiltInGuestTurnip(ctx, inst.rootfsDir());
+        return TurnipLogic.classifyInstanceGpu(probeHostGpuState(ctx), guest, builtIn, inst.effectiveZink(ctx));
     }
 
     static TurnipLogic.GpuState classifyGlobalGpu(Context ctx, List<Instance> instances) {
-        File shared = sharedTurnipFile(ctx);
-        boolean hasShared = shared.isFile() && !Distro.isSymlink(shared);
         boolean hasGlobalCustom = !Distro.getVkIcd(ctx).isEmpty();
         boolean anyReady = false;
-        boolean anyDirty = false;
         if (instances != null) {
             for (Instance inst : instances) {
-                TurnipLogic.GuestTurnipSource src = probeGuestTurnipSource(ctx, inst);
-                boolean builtIn = hasBuiltInGuestTurnip(ctx, inst.rootfsDir());
-                if (src == TurnipLogic.GuestTurnipSource.CUSTOM_ICD) {
+                if (probeGuestTurnipSource(ctx, inst) != TurnipLogic.GuestTurnipSource.NONE
+                        || hasBuiltInGuestTurnip(ctx, inst.rootfsDir())) {
                     anyReady = true;
-                } else {
-                    TurnipLogic.TurnipSyncState sync = checkGuestTurnipSyncState(ctx, inst);
-                    if (sync.isDirty()) {
-                        anyDirty = true;
-                    } else if (builtIn) {
-                        anyReady = true;
-                    }
+                    break;
                 }
             }
         }
-        TurnipLogic.HostGpuState host = probeHostGpuState(ctx);
-        return TurnipLogic.classifyGlobalGpu(host, hasShared, hasGlobalCustom, anyReady, anyDirty, Distro.isZinkEnabled(ctx));
-    }
-
-    static void writeAppliedTurnipMarker(File rootfs) {
-        File flakeDir = new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1));
-        File flakeTurnip = new File(flakeDir, "turnip/libvulkan_freedreno.so");
-        String sha = (flakeTurnip.isFile() && !Distro.isSymlink(flakeTurnip)) ? Distro.fileSha256(flakeTurnip) : "";
-        String norm = TurnipLogic.normalizeTurnipSha(sha);
-        try {
-            flakeDir.mkdirs();
-            Distro.writeTextIfChanged(new File(flakeDir, TURNIP_APPLIED_MARKER),
-                (norm.isEmpty() ? TurnipLogic.TURNIP_SHA_NONE : norm) + "\n");
-        } catch (Throwable ignored) {}
+        return TurnipLogic.classifyGlobalGpu(probeHostGpuState(ctx), hasGlobalCustom, anyReady, Distro.isZinkEnabled(ctx));
     }
 }
