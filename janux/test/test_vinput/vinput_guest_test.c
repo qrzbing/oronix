@@ -4,6 +4,7 @@
 #include <linux/filter.h>
 #include <linux/netlink.h>
 #include <linux/seccomp.h>
+#include <net/if.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -215,6 +216,11 @@ int main(int argc, char **argv) {
     struct ucred ucr;
     socklen_t ucr_len = sizeof(ucr);
     TEST_ASSERT_ERRNO(getsockopt(fd0, SOL_SOCKET, SO_PEERCRED, &ucr, &ucr_len), ENOTSOCK);
+
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strcpy(ifr.ifr_name, "lo");
+    TEST_ASSERT_ERRNO(ioctl(fd0, SIOCGIFINDEX, &ifr), ENOTTY);
 
     /* O_CREAT | O_EXCL on existing virtual input device must return -EEXIST */
     TEST_ASSERT_ERRNO(open("/dev/input/event0", O_RDWR | O_CREAT | O_EXCL, 0600), EEXIST);

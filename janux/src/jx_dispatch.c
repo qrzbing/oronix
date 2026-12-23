@@ -569,8 +569,8 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
         uint32_t cur_tid = (uint32_t)sc0(__NR_gettid);
         if (cur_pid == (uint32_t)(owner >> 32) && cur_tid != (uint32_t)owner) {
             uint64_t self_id = ((uint64_t)cur_pid << 32) | cur_tid;
-            /* Let a sibling finish its brief IPC or dynamic-mount metadata lock before exiting */
-            if (sysv_holds_lock(self_id) || dmnt_holds_lock(self_id)) return;
+            /* Let a sibling finish its brief IPC, mount, or netlink vack lock before exiting */
+            if (sysv_holds_lock(self_id) || dmnt_holds_lock(self_id) || nl_vack_holds_lock(self_id)) return;
             sc1(__NR_exit, 0);
         }
     }

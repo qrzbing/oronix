@@ -3,6 +3,7 @@
 
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <ifaddrs.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/netlink.h>
@@ -1065,6 +1066,358 @@ static void test_vnetns_netlink_and_zero_trap(void) {
     TEST_ASSERT(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+static int run_vnetns_post_exec_check(void) {
+    /* Post-execve from multithreaded vack hammer: vnetns survives exec, lock/table cleanly reset */
+    TEST_ASSERT(if_nametoindex("lo") == 1);
+    struct if_nameindex *ni = if_nameindex();
+    TEST_ASSERT(ni != NULL);
+    int found_lo = 0;
+    for (size_t i = 0; ni[i].if_index != 0 || ni[i].if_name != NULL; i++) {
+        if (ni[i].if_index == 1 && ni[i].if_name && strcmp(ni[i].if_name, "lo") == 0) {
+            found_lo = 1;
+        }
+    }
+    if_freenameindex(ni);
+    TEST_ASSERT(found_lo == 1);
+
+    struct ifaddrs *ifa = NULL;
+    TEST_ASSERT(getifaddrs(&ifa) == 0);
+    if (ifa) freeifaddrs(ifa);
+    return 0;
+}
+
+struct vack_hammer_ctx {
+    int shared_fd;
+    uint32_t expect_pid;
+    uint8_t expect_req[40];
+    volatile int ready;
+    volatile int stop;
+};
+
+static void *vack_hammer_worker(void *arg) {
+    struct vack_hammer_ctx *ctx = (struct vack_hammer_ctx *)arg;
+    struct sockaddr_nl dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.nl_family = AF_NETLINK;
+
+    __atomic_fetch_add(&ctx->ready, 1, __ATOMIC_RELEASE);
+    int iter = 0;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        /* 1. Concurrent getsockname on shared vack fd must NEVER suffer transient miss */
+        struct sockaddr_nl gsa;
+        memset(&gsa, 0xCC, sizeof(gsa));
+        socklen_t gslen = sizeof(gsa);
+        TEST_ASSERT(getsockname(ctx->shared_fd, (struct sockaddr *)&gsa, &gslen) == 0);
+        TEST_ASSERT(gslen == sizeof(gsa) && gsa.nl_family == AF_NETLINK &&
+                    gsa.nl_pid == ctx->expect_pid);
+
+        /* 2. Concurrent recvmsg(MSG_PEEK) on shared vack fd must NEVER miss AF_NETLINK msg_name */
+        uint8_t rbuf[64];
+        struct sockaddr_nl from;
+        memset(&from, 0xCC, sizeof(from));
+        struct iovec iov = { rbuf, sizeof(rbuf) };
+        struct msghdr mh;
+        memset(&mh, 0, sizeof(mh));
+        mh.msg_name = &from;
+        mh.msg_namelen = sizeof(from);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        ssize_t nr = recvmsg(ctx->shared_fd, &mh, MSG_PEEK);
+        assert_nl_ack_exact(rbuf, nr, ctx->expect_req, 555, ctx->expect_pid);
+        TEST_ASSERT(mh.msg_namelen == sizeof(from) && from.nl_family == AF_NETLINK);
+
+        /* 3. Churn per-thread vack sockets to exercise nl_vack_put / slot reclamation concurrently */
+        if ((iter & 7) == 0) {
+            int tfd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+            TEST_ASSERT(tfd >= 0);
+            uint8_t req[40];
+            size_t rlen = 0;
+            fill_rtm_newaddr_req(req, &rlen, (uint32_t)(1000 + iter), ctx->expect_pid);
+            TEST_ASSERT(sendto(tfd, req, rlen, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)rlen);
+            nr = recv(tfd, rbuf, sizeof(rbuf), 0);
+            assert_nl_ack_exact(rbuf, nr, req, (uint32_t)(1000 + iter), ctx->expect_pid);
+            close(tfd);
+        }
+        iter++;
+    }
+    return NULL;
+}
+
+static void test_vnetns_concurrency_and_edges(void) {
+    pid_t p = fork();
+    if (p == 0) {
+        TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNET) == 0);
+        uint32_t my_pid = (uint32_t)getpid();
+        struct sockaddr_nl dst;
+        memset(&dst, 0, sizeof(dst));
+        dst.nl_family = AF_NETLINK;
+
+        /* 1. Request without NLM_F_ACK succeeds without swapping fd (RTM_GETLINK still works on same fd) */
+        int noack_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+        TEST_ASSERT(noack_fd >= 0);
+        uint8_t noack_req[40];
+        size_t noack_len = 0;
+        fill_rtm_newaddr_req(noack_req, &noack_len, 42, my_pid);
+        struct nlmsghdr nh_mod;
+        memcpy(&nh_mod, noack_req, sizeof(nh_mod));
+        nh_mod.nlmsg_flags = NLM_F_REQUEST | NLM_F_CREATE | NLM_F_EXCL; /* no NLM_F_ACK */
+        memcpy(noack_req, &nh_mod, sizeof(nh_mod));
+        TEST_ASSERT(sendto(noack_fd, noack_req, noack_len, 0,
+                           (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)noack_len);
+        uint8_t tmpbuf[64];
+        TEST_ASSERT_ERRNO(recv(noack_fd, tmpbuf, sizeof(tmpbuf), MSG_DONTWAIT), EAGAIN);
+        /* Verify socket remained a real AF_NETLINK socket via getsockname */
+        struct sockaddr_nl nsa;
+        socklen_t nslen = sizeof(nsa);
+        memset(&nsa, 0, sizeof(nsa));
+        TEST_ASSERT(getsockname(noack_fd, (struct sockaddr *)&nsa, &nslen) == 0 &&
+                    nsa.nl_family == AF_NETLINK);
+        close(noack_fd);
+
+        /* 2. getsockname & recvmsg POSIX truncation / NULL / negative / MSG_PEEK edge cases on vack fd */
+        int nl_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+        TEST_ASSERT(nl_fd >= 0);
+        struct sockaddr_nl sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.nl_family = AF_NETLINK;
+        sa.nl_pid = my_pid;
+        TEST_ASSERT(bind(nl_fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+
+        uint8_t req1[40], rbuf[128];
+        size_t req1_len = 0;
+        fill_rtm_newaddr_req(req1, &req1_len, 77, my_pid);
+        TEST_ASSERT(sendto(nl_fd, req1, req1_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req1_len);
+
+        struct sockaddr_nl gsa;
+        socklen_t gslen = sizeof(gsa);
+        TEST_ASSERT_ERRNO(getsockname(nl_fd, NULL, NULL), EFAULT);
+        TEST_ASSERT_ERRNO(getsockname(nl_fd, (struct sockaddr *)&gsa, NULL), EFAULT);
+        TEST_ASSERT_ERRNO(getsockname(nl_fd, NULL, &gslen), EFAULT);
+        socklen_t neglen = (socklen_t)-1;
+        TEST_ASSERT_ERRNO(getsockname(nl_fd, (struct sockaddr *)&gsa, &neglen), EINVAL);
+        neglen = (socklen_t)-1;
+        TEST_ASSERT_ERRNO(getsockname(nl_fd, NULL, &neglen), EINVAL);
+        socklen_t zlen = 0;
+        TEST_ASSERT(getsockname(nl_fd, NULL, &zlen) == 0 && zlen == sizeof(gsa));
+
+        uint8_t trunc_buf[16];
+        memset(trunc_buf, 0xDD, sizeof(trunc_buf));
+        socklen_t slen = 4;
+        TEST_ASSERT(getsockname(nl_fd, (struct sockaddr *)trunc_buf, &slen) == 0);
+        TEST_ASSERT(slen == sizeof(struct sockaddr_nl));
+        uint16_t fam = 0;
+        memcpy(&fam, trunc_buf, sizeof(fam));
+        TEST_ASSERT(fam == AF_NETLINK);
+        for (size_t i = 4; i < sizeof(trunc_buf); i++) TEST_ASSERT(trunc_buf[i] == 0xDD);
+
+        /* recvmsg(NULL) -> EFAULT */
+        TEST_ASSERT_ERRNO(recvmsg(nl_fd, NULL, 0), EFAULT);
+
+        /* recvmsg(MSG_PEEK) with msg_namelen = 4 -> truncates to 4B, sets msg_namelen = 12, preserves packet */
+        memset(trunc_buf, 0xEE, sizeof(trunc_buf));
+        struct iovec iov = { rbuf, sizeof(rbuf) };
+        struct msghdr mh;
+        memset(&mh, 0, sizeof(mh));
+        mh.msg_name = trunc_buf;
+        mh.msg_namelen = 4;
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        ssize_t nr = recvmsg(nl_fd, &mh, MSG_PEEK);
+        assert_nl_ack_exact(rbuf, nr, req1, 77, my_pid);
+        TEST_ASSERT(mh.msg_namelen == sizeof(struct sockaddr_nl));
+        memcpy(&fam, trunc_buf, sizeof(fam));
+        TEST_ASSERT(fam == AF_NETLINK);
+        for (size_t i = 4; i < sizeof(trunc_buf); i++) TEST_ASSERT(trunc_buf[i] == 0xEE);
+
+        /* recvmsg(MSG_PEEK) with msg_name != NULL and msg_namelen = 0 -> sets msg_namelen = 12 */
+        memset(trunc_buf, 0xEE, sizeof(trunc_buf));
+        mh.msg_name = trunc_buf;
+        mh.msg_namelen = 0;
+        nr = recvmsg(nl_fd, &mh, MSG_PEEK);
+        assert_nl_ack_exact(rbuf, nr, req1, 77, my_pid);
+        TEST_ASSERT(mh.msg_namelen == sizeof(struct sockaddr_nl));
+        for (size_t i = 0; i < sizeof(trunc_buf); i++) TEST_ASSERT(trunc_buf[i] == 0xEE);
+
+        /* recvmsg with msg_name == NULL consumes packet cleanly */
+        mh.msg_name = NULL;
+        mh.msg_namelen = 0;
+        nr = recvmsg(nl_fd, &mh, 0);
+        assert_nl_ack_exact(rbuf, nr, req1, 77, my_pid);
+
+        /* 3. dup / dup2 / dup3 / fcntl(F_DUPFD_CLOEXEC) preserve vack identity even after closing original */
+        fill_rtm_newaddr_req(req1, &req1_len, 88, my_pid);
+        TEST_ASSERT(sendto(nl_fd, req1, req1_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req1_len);
+        int d1 = dup(nl_fd);
+        TEST_ASSERT(d1 >= 0);
+        int d2 = fcntl(nl_fd, F_DUPFD_CLOEXEC, 0);
+        TEST_ASSERT(d2 >= 0);
+        close(nl_fd);
+
+        gslen = sizeof(gsa);
+        memset(&gsa, 0, sizeof(gsa));
+        TEST_ASSERT(getsockname(d1, (struct sockaddr *)&gsa, &gslen) == 0 &&
+                    gsa.nl_family == AF_NETLINK && gsa.nl_pid == my_pid);
+        gslen = sizeof(gsa);
+        memset(&gsa, 0, sizeof(gsa));
+        TEST_ASSERT(getsockname(d2, (struct sockaddr *)&gsa, &gslen) == 0 &&
+                    gsa.nl_family == AF_NETLINK && gsa.nl_pid == my_pid);
+
+        struct sockaddr_nl from;
+        memset(&from, 0xCC, sizeof(from));
+        mh.msg_name = &from;
+        mh.msg_namelen = sizeof(from);
+        nr = recvmsg(d2, &mh, 0);
+        assert_nl_ack_exact(rbuf, nr, req1, 88, my_pid);
+        TEST_ASSERT(mh.msg_namelen == sizeof(from) && from.nl_family == AF_NETLINK);
+
+        /* Second sendto on duplicated fd d1 also works cleanly */
+        uint8_t req2[32];
+        size_t req2_len = 0;
+        fill_rtm_newlink_req(req2, &req2_len, 89, 0);
+        TEST_ASSERT(sendto(d1, req2, req2_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req2_len);
+        nr = recv(d1, rbuf, sizeof(rbuf), 0);
+        assert_nl_ack_exact(rbuf, nr, req2, 89, my_pid);
+        close(d1);
+        close(d2);
+
+        /* 4. SIOCGIFINDEX edge cases: arg == NULL and non-NUL-terminated 16-byte ifr_name */
+        int ufd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        TEST_ASSERT(ufd >= 0);
+        TEST_ASSERT_ERRNO(ioctl(ufd, SIOCGIFINDEX, NULL), EFAULT);
+        struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
+        memset(ifr.ifr_name, 'a', sizeof(ifr.ifr_name)); /* 16 bytes, no NUL */
+        TEST_ASSERT_ERRNO(ioctl(ufd, SIOCGIFINDEX, &ifr), ENODEV);
+        close(ufd);
+
+        int rfd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(rfd >= 0);
+        TEST_ASSERT_ERRNO(ioctl(rfd, SIOCGIFINDEX, NULL), ENOTTY);
+        close(rfd);
+
+        /* 5. Churn >24 sequential vack sockets to verify table reclamation past NL_VACK_MAX */
+        for (int i = 0; i < 24; i++) {
+            int cfd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+            TEST_ASSERT(cfd >= 0);
+            fill_rtm_newaddr_req(req1, &req1_len, (uint32_t)(200 + i), my_pid);
+            TEST_ASSERT(sendto(cfd, req1, req1_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req1_len);
+            gslen = sizeof(gsa);
+            memset(&gsa, 0, sizeof(gsa));
+            TEST_ASSERT(getsockname(cfd, (struct sockaddr *)&gsa, &gslen) == 0 &&
+                        gsa.nl_family == AF_NETLINK && gsa.nl_pid == my_pid);
+            nr = recv(cfd, rbuf, sizeof(rbuf), 0);
+            assert_nl_ack_exact(rbuf, nr, req1, (uint32_t)(200 + i), my_pid);
+            close(cfd);
+        }
+
+        /* 6. Multithreaded concurrent vack hammer + untrapped fork() lock-theft recovery */
+        int shared_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+        TEST_ASSERT(shared_fd >= 0);
+        TEST_ASSERT(bind(shared_fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+        struct vack_hammer_ctx hctx;
+        memset(&hctx, 0, sizeof(hctx));
+        hctx.shared_fd = shared_fd;
+        hctx.expect_pid = my_pid;
+        size_t sreq_len = 0;
+        fill_rtm_newaddr_req(hctx.expect_req, &sreq_len, 555, my_pid);
+        TEST_ASSERT(sendto(shared_fd, hctx.expect_req, sreq_len, 0,
+                           (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)sreq_len);
+
+        pthread_t th[4];
+        for (int i = 0; i < 4; i++) {
+            TEST_ASSERT(pthread_create(&th[i], NULL, vack_hammer_worker, &hctx) == 0);
+        }
+        while (__atomic_load_n(&hctx.ready, __ATOMIC_ACQUIRE) < 4) sched_yield();
+
+        for (int f = 0; f < 10; f++) {
+            pid_t fc = fork();
+            if (fc == 0) {
+                struct sockaddr_nl csa;
+                socklen_t clen = sizeof(csa);
+                memset(&csa, 0xCC, sizeof(csa));
+                if (getsockname(shared_fd, (struct sockaddr *)&csa, &clen) != 0 ||
+                    clen != sizeof(csa) || csa.nl_family != AF_NETLINK || csa.nl_pid != my_pid) {
+                    _exit(31);
+                }
+                uint8_t cbuf[64];
+                struct sockaddr_nl cfrom;
+                memset(&cfrom, 0xCC, sizeof(cfrom));
+                struct iovec ciov = { cbuf, sizeof(cbuf) };
+                struct msghdr cmh;
+                memset(&cmh, 0, sizeof(cmh));
+                cmh.msg_name = &cfrom;
+                cmh.msg_namelen = sizeof(cfrom);
+                cmh.msg_iov = &ciov;
+                cmh.msg_iovlen = 1;
+                ssize_t cnr = recvmsg(shared_fd, &cmh, MSG_PEEK);
+                if (cnr != 36 || cmh.msg_namelen != sizeof(cfrom) || cfrom.nl_family != AF_NETLINK) {
+                    _exit(32);
+                }
+                _exit(0);
+            }
+            int fst = 0;
+            TEST_ASSERT(fc > 0 && waitpid(fc, &fst, 0) == fc && WIFEXITED(fst) && WEXITSTATUS(fst) == 0);
+        }
+        __atomic_store_n(&hctx.stop, 1, __ATOMIC_RELEASE);
+        for (int i = 0; i < 4; i++) TEST_ASSERT(pthread_join(th[i], NULL) == 0);
+
+        /* 7. Multithreaded execve() while siblings hammer vack table */
+        pid_t ec = fork();
+        if (ec == 0) {
+            hctx.ready = 0;
+            hctx.stop = 0;
+            pthread_t eth[4];
+            for (int i = 0; i < 4; i++) {
+                TEST_ASSERT(pthread_create(&eth[i], NULL, vack_hammer_worker, &hctx) == 0);
+            }
+            while (__atomic_load_n(&hctx.ready, __ATOMIC_ACQUIRE) < 4) sched_yield();
+            char *eargv[] = { "/bin/test_mount", "--vnetns-post-exec", NULL };
+            execv("/bin/test_mount", eargv);
+            _exit(99);
+        }
+        int est = 0;
+        TEST_ASSERT(ec > 0 && waitpid(ec, &est, 0) == ec && WIFEXITED(est) && WEXITSTATUS(est) == 0);
+
+        close(shared_fd);
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+static int run_bwrap_vnetns_net_check(int android_deny_all_sendto) {
+    /* Verify if_nametoindex("lo"), if_nameindex(), and (when host RTM_GETADDR is permitted)
+     * getifaddrs() all work inside real bwrap --unshare-all. */
+    TEST_ASSERT(if_nametoindex("lo") == 1);
+
+    struct if_nameindex *ni = if_nameindex();
+    TEST_ASSERT(ni != NULL);
+    int found_lo = 0;
+    for (size_t i = 0; ni[i].if_index != 0 || ni[i].if_name != NULL; i++) {
+        if (ni[i].if_index == 1 && ni[i].if_name && strcmp(ni[i].if_name, "lo") == 0) {
+            found_lo = 1;
+        }
+    }
+    if_freenameindex(ni);
+    TEST_ASSERT(found_lo == 1);
+
+    if (!android_deny_all_sendto) {
+        struct ifaddrs *ifa = NULL;
+        TEST_ASSERT(getifaddrs(&ifa) == 0);
+        int found_ifa_lo = 0;
+        for (struct ifaddrs *it = ifa; it != NULL; it = it->ifa_next) {
+            if (it->ifa_name && strcmp(it->ifa_name, "lo") == 0) {
+                found_ifa_lo = 1;
+            }
+        }
+        if (ifa) freeifaddrs(ifa);
+        TEST_ASSERT(found_ifa_lo == 1);
+    }
+
+    printf("%s\n", android_deny_all_sendto ? "BWRAP_VNETNS_NET_ANDROID_OK" : "BWRAP_VNETNS_NET_OK");
+    return 0;
+}
+
 static int run_siocgifindex_retry_check(void) {
     /* Exercised under wrap_android_eacces --deny-siocgifindex-highfd (fd >= 50 -> EACCES). */
     int ufd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -1101,7 +1454,7 @@ static int run_vnetns_android_unit_check(void) {
      * bind(AF_NETLINK), and sendto(AF_NETLINK) ALL return -EACCES from host kernel. */
     TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNET) == 0);
 
-    /* Even when both AF_UNIX and AF_INET SIOCGIFINDEX return EACCES, "lo" resolves to 1 */
+    /* Even when both AF_UNIX and AF_INET SIOCGIFINDEX return EACCES, "lo" resolves to 1 on sockets */
     TEST_ASSERT(if_nametoindex("lo") == 1);
     int ufd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     TEST_ASSERT(ufd >= 0);
@@ -1109,7 +1462,31 @@ static int run_vnetns_android_unit_check(void) {
     memset(&ifr, 0, sizeof(ifr));
     strcpy(ifr.ifr_name, "no_such_dev99");
     TEST_ASSERT_ERRNO(ioctl(ufd, SIOCGIFINDEX, &ifr), EACCES);
+    memset(ifr.ifr_name, 'l', sizeof(ifr.ifr_name)); /* non-NUL-terminated 16B must NOT match "lo" */
+    TEST_ASSERT_ERRNO(ioctl(ufd, SIOCGIFINDEX, &ifr), EACCES);
+    TEST_ASSERT_ERRNO(ioctl(ufd, SIOCGIFINDEX, NULL), EACCES);
     close(ufd);
+
+    /* Non-socket regular file and closed fd must NEVER falsely succeed with lo -> 1 on EACCES */
+    int reg_fd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(reg_fd >= 0);
+    memset(&ifr, 0, sizeof(ifr));
+    strcpy(ifr.ifr_name, "lo");
+    TEST_ASSERT_ERRNO(ioctl(reg_fd, SIOCGIFINDEX, &ifr), EACCES);
+    close(reg_fd);
+    TEST_ASSERT_ERRNO(ioctl(999, SIOCGIFINDEX, &ifr), EACCES);
+
+    /* if_nameindex() still succeeds inside vnetns under Android SELinux netlink denial */
+    struct if_nameindex *ni = if_nameindex();
+    TEST_ASSERT(ni != NULL);
+    int found_lo = 0;
+    for (size_t i = 0; ni[i].if_index != 0 || ni[i].if_name != NULL; i++) {
+        if (ni[i].if_index == 1 && ni[i].if_name && strcmp(ni[i].if_name, "lo") == 0) {
+            found_lo = 1;
+        }
+    }
+    if_freenameindex(ni);
+    TEST_ASSERT(found_lo == 1);
 
     int nl_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
     TEST_ASSERT(nl_fd >= 0);
@@ -1225,9 +1602,19 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--bwrap-seccomp") == 0) {
         return run_bwrap_seccomp_check();
     }
+    if (argc >= 2 && strcmp(argv[1], "--vnetns-post-exec") == 0) {
+        return run_vnetns_post_exec_check();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--bwrap-vnetns-net") == 0) {
+        return run_bwrap_vnetns_net_check(0);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--bwrap-vnetns-net-android") == 0) {
+        return run_bwrap_vnetns_net_check(1);
+    }
 
     test_userns_and_caps();
     test_vnetns_netlink_and_zero_trap();
+    test_vnetns_concurrency_and_edges();
     test_binds_tmpfs_ro_and_rec();
     test_two_stage_pivot_and_exec();
     test_nix_cache_invalidation_on_submount();

@@ -569,6 +569,28 @@ suite_mount() {
     assert_eq "BWRAP_SECCOMP_OK" "$vaout" "real bwrap --unshare-all --seccomp under Android Zygote+SELinux vnetns simulation"
     assert_eq "" "$(cat "$vaerr")" "Android Zygote+SELinux bwrap --unshare-all --seccomp stderr must be empty"
 
+    # Test 3f1c: if_nametoindex("lo") / if_nameindex() / getifaddrs() inside real bwrap --unshare-all
+    local bw_net_prefix=(
+        --unshare-all --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp
+        --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64
+        --bind /nix /nix --
+    )
+    assert_eq "BWRAP_VNETNS_NET_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            "${bw_net_prefix[@]}" /bin/test_mount --bwrap-vnetns-net)" \
+        "if_nametoindex/if_nameindex/getifaddrs inside real bwrap --unshare-all"
+    assert_eq "BWRAP_VNETNS_NET_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-netlink-getlink32 \
+            "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            "${bw_net_prefix[@]}" /bin/test_mount --bwrap-vnetns-net)" \
+        "if_nametoindex/if_nameindex/getifaddrs inside real bwrap --unshare-all under SELinux RTM_GETLINK denial"
+    vaout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+        "${bw_net_prefix[@]}" /bin/test_mount --bwrap-vnetns-net-android 2>"$vaerr")"
+    assert_eq "BWRAP_VNETNS_NET_ANDROID_OK" "$vaout" \
+        "if_nametoindex/if_nameindex inside real bwrap --unshare-all under Android Zygote+SELinux vnetns simulation"
+    assert_eq "" "$(cat "$vaerr")" "Android Zygote+SELinux bwrap --unshare-all net stderr must be empty"
+
     # Test 3f2: Real bwrap symlink jail escape attempts inside --tmpfs /etc
     assert_eq "BWRAP_JAIL_OK" \
         "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \

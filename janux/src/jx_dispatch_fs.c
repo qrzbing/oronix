@@ -504,10 +504,11 @@ static long __attribute__((noinline)) handle_getsockname_syscall(long fd, long a
     }
     uint32_t vack_npid = 0;
     if (nl_vack_lookup((int)fd, &vack_npid)) {
-        if (!addr || !addrlen) return -EFAULT;
+        if (!addrlen) return -EFAULT;
         int32_t ulen = 0;
         memcpy(&ulen, (const void *)addrlen, sizeof(ulen));
         if (ulen < 0) return -EINVAL;
+        if (ulen > 0 && !addr) return -EFAULT;
         struct k_sockaddr_nl sa;
         memset(&sa, 0, sizeof(sa));
         sa.nl_family = K_AF_NETLINK;
@@ -553,23 +554,29 @@ static long __attribute__((noinline)) handle_ioctl_syscall(long fd, long req, lo
         return sc3(__NR_ioctl, fd, req, arg);
     }
 
-    if (cmd == K_SIOCGIFINDEX && arg != 0) {
+    if (cmd == K_SIOCGIFINDEX) {
+        if (vinput_is_enabled() && vinput_identify_fd((int)fd, NULL, NULL, NULL, NULL)) {
+            return -ENOTTY;
+        }
         long ret = sc3(__NR_ioctl, fd, req, arg);
         /* Android 10-16 SELinux unpriv_unix_sock_ioctls denies SIOCGIFINDEX on AF_UNIX SOCK_DGRAM
          * (used by glibc if_nametoindex("lo") in bwrap loopback_setup), while AF_INET UDP allows it. */
-        if (ret == -EACCES) {
-            int sfd = (int)sc3(__NR_socket, 2 /* AF_INET */, 2 /* SOCK_DGRAM */ | SOCK_CLOEXEC, 0);
-            if (sfd >= 0) {
-                ret = sc3(__NR_ioctl, sfd, req, arg);
-                (void)sc1(__NR_close, sfd);
-            }
-            if (ret == -EACCES || ret == -EPERM) {
-                char ifname[16];
-                memcpy(ifname, (const void *)arg, sizeof(ifname));
-                if (ifname[0] == 'l' && ifname[1] == 'o' && ifname[2] == '\0') {
-                    int32_t idx = 1;
-                    memcpy((char *)arg + 16, &idx, sizeof(idx));
-                    return 0;
+        if (ret == -EACCES && arg != 0) {
+            struct stat st;
+            if (sc2(__NR_fstat, fd, (long)&st) == 0 && S_ISSOCK(st.st_mode)) {
+                int sfd = (int)sc3(__NR_socket, 2 /* AF_INET */, 2 /* SOCK_DGRAM */ | SOCK_CLOEXEC, 0);
+                if (sfd >= 0) {
+                    ret = sc3(__NR_ioctl, sfd, req, arg);
+                    (void)sc1(__NR_close, sfd);
+                }
+                if (ret == -EACCES || ret == -EPERM) {
+                    char ifname[16];
+                    memcpy(ifname, (const void *)arg, sizeof(ifname));
+                    if (ifname[0] == 'l' && ifname[1] == 'o' && ifname[2] == '\0') {
+                        int32_t idx = 1;
+                        memcpy((char *)arg + 16, &idx, sizeof(idx));
+                        return 0;
+                    }
                 }
             }
         }

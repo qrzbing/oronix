@@ -25,7 +25,7 @@ static struct {
 static int g_nl_pending_cnt;
 
 #if JANUX_ENABLE_DYN_MOUNT
-#define NL_VACK_MAX 8
+#define NL_VACK_MAX 16
 
 struct nl_vack_pkt {
     struct k_nlmsghdr hdr;
@@ -35,100 +35,181 @@ struct nl_vack_pkt {
 _Static_assert(sizeof(struct nl_vack_pkt) == 36, "nl_vack_pkt size mismatch");
 
 static struct {
-    uint64_t key;    /* ((uint64_t)pid << 32) | (uint32_t)fd; 0 = empty, 1 = locked */
     uint64_t dev;
     uint64_t ino;
     uint32_t nl_pid;
+    int32_t  hint_fd;
+    uint32_t used;
+    uint32_t _pad;
 } g_nl_vack[NL_VACK_MAX];
+static volatile uint64_t g_nl_vack_lock; /* (pid << 32) | (tid ? tid : 1); 0 = unlocked */
 static int g_nl_vack_cnt;
+static uint32_t g_nl_vack_evict;
+
+static inline int nl_vack_holds_lock(uint64_t self_id) {
+    uint64_t cur = __atomic_load_n(&g_nl_vack_lock, __ATOMIC_ACQUIRE);
+    return cur != 0ULL && cur == self_id;
+}
+
+static int nl_vack_lock_acquire(uint32_t pid, uint32_t tid) {
+    uint64_t self = ((uint64_t)pid << 32) | (tid ? tid : 1U);
+    for (;;) {
+        uint64_t cur = __atomic_load_n(&g_nl_vack_lock, __ATOMIC_ACQUIRE);
+        if (cur == 0ULL) {
+            if (__atomic_compare_exchange_n(&g_nl_vack_lock, &cur, self, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                return 0;
+            }
+        } else if ((uint32_t)(cur >> 32) != pid) {
+            /* Recover stale lock inherited across untrapped multithreaded fork(). */
+            if (__atomic_compare_exchange_n(&g_nl_vack_lock, &cur, self, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                return 1;
+            }
+        }
+        cpu_relax();
+    }
+}
+
+static inline void nl_vack_lock_release(void) {
+    __atomic_store_n(&g_nl_vack_lock, 0ULL, __ATOMIC_RELEASE);
+}
+
+static void nl_vack_recount_locked(void) {
+    int cnt = 0;
+    for (int i = 0; i < NL_VACK_MAX; i++) {
+        if (g_nl_vack[i].used) cnt++;
+    }
+    __atomic_store_n(&g_nl_vack_cnt, cnt, __ATOMIC_RELEASE);
+}
 
 static int __attribute__((noinline)) nl_vack_lookup(int fd, uint32_t *nl_pid_out) {
     if (fd < 0 || __atomic_load_n(&g_nl_vack_cnt, __ATOMIC_ACQUIRE) <= 0) return 0;
+    struct stat st;
+    if (sc2(__NR_fstat, fd, (long)&st) != 0 || !S_ISSOCK(st.st_mode)) return 0;
+    uint64_t dev = (uint64_t)st.st_dev;
+    uint64_t ino = (uint64_t)st.st_ino;
     uint32_t pid = (uint32_t)sc0(__NR_getpid);
-    uint64_t want = ((uint64_t)pid << 32) | (uint32_t)fd;
+    uint32_t tid = (uint32_t)sc0(__NR_gettid);
+    if (nl_vack_lock_acquire(pid, tid)) nl_vack_recount_locked();
+    int found = 0;
+    uint32_t npid = 0;
     for (int i = 0; i < NL_VACK_MAX; i++) {
-        uint64_t cur = __atomic_load_n(&g_nl_vack[i].key, __ATOMIC_ACQUIRE);
-        if (cur != want) continue;
-        if (!__atomic_compare_exchange_n(&g_nl_vack[i].key, &cur, 1ULL, 0,
-                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-            continue;
+        if (g_nl_vack[i].used && g_nl_vack[i].dev == dev && g_nl_vack[i].ino == ino) {
+            npid = g_nl_vack[i].nl_pid;
+            g_nl_vack[i].hint_fd = fd;
+            found = 1;
+            break;
         }
-        uint64_t dev = g_nl_vack[i].dev;
-        uint64_t ino = g_nl_vack[i].ino;
-        uint32_t npid = g_nl_vack[i].nl_pid;
-        struct stat st;
-        int match = (sc2(__NR_fstat, fd, (long)&st) == 0 &&
-                     S_ISSOCK(st.st_mode) &&
-                     (uint64_t)st.st_dev == dev &&
-                     (uint64_t)st.st_ino == ino);
-        if (match) {
-            __atomic_store_n(&g_nl_vack[i].key, want, __ATOMIC_RELEASE);
-            if (nl_pid_out) *nl_pid_out = npid;
-            return 1;
-        }
-        g_nl_vack[i].dev = 0;
-        g_nl_vack[i].ino = 0;
-        g_nl_vack[i].nl_pid = 0;
-        __atomic_store_n(&g_nl_vack[i].key, 0ULL, __ATOMIC_RELEASE);
-        __atomic_sub_fetch(&g_nl_vack_cnt, 1, __ATOMIC_RELEASE);
-        return 0;
     }
-    return 0;
+    nl_vack_lock_release();
+    if (found && nl_pid_out) *nl_pid_out = npid;
+    return found;
 }
 
-static void __attribute__((noinline)) nl_vack_put(uint32_t pid, int fd, uint64_t dev, uint64_t ino,
+static void __attribute__((noinline)) nl_vack_put(int fd, uint64_t dev, uint64_t ino,
                                                   uint32_t nl_pid) {
     if (fd < 0) return;
-    uint64_t want = ((uint64_t)pid << 32) | (uint32_t)fd;
-    for (int pass = 0; pass < 3; pass++) {
-        for (int i = 0; i < NL_VACK_MAX; i++) {
-            uint64_t cur = __atomic_load_n(&g_nl_vack[i].key, __ATOMIC_ACQUIRE);
-            if (cur == 1ULL) continue;
-            int ok = 0;
-            if (pass == 0) ok = (cur == want);
-            else if (pass == 1) ok = (cur == 0ULL);
-            else ok = (cur != 0ULL && (uint32_t)(cur >> 32) != pid);
-            if (!ok && pass == 2 && cur != 0ULL) {
-                /* Also reclaim closed/reused fds from the same PID so table never fills */
-                if (__atomic_compare_exchange_n(&g_nl_vack[i].key, &cur, 1ULL, 0,
-                                                __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-                    struct stat st;
-                    int alive = (sc2(__NR_fstat, (int)(uint32_t)cur, (long)&st) == 0 &&
-                                 S_ISSOCK(st.st_mode) &&
-                                 (uint64_t)st.st_dev == g_nl_vack[i].dev &&
-                                 (uint64_t)st.st_ino == g_nl_vack[i].ino);
-                    if (!alive) {
-                        g_nl_vack[i].dev = dev;
-                        g_nl_vack[i].ino = ino;
-                        g_nl_vack[i].nl_pid = nl_pid;
-                        __atomic_store_n(&g_nl_vack[i].key, want, __ATOMIC_RELEASE);
-                        return;
-                    }
-                    __atomic_store_n(&g_nl_vack[i].key, cur, __ATOMIC_RELEASE);
-                }
-                continue;
+    uint32_t pid = (uint32_t)sc0(__NR_getpid);
+    uint32_t tid = (uint32_t)sc0(__NR_gettid);
+    if (nl_vack_lock_acquire(pid, tid)) nl_vack_recount_locked();
+    int empty = -1;
+    for (int i = 0; i < NL_VACK_MAX; i++) {
+        if (g_nl_vack[i].used) {
+            if (g_nl_vack[i].dev == dev && g_nl_vack[i].ino == ino) {
+                g_nl_vack[i].nl_pid = nl_pid;
+                g_nl_vack[i].hint_fd = fd;
+                nl_vack_lock_release();
+                return;
             }
-            if (!ok) continue;
-            if (__atomic_compare_exchange_n(&g_nl_vack[i].key, &cur, 1ULL, 0,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        } else if (empty < 0) {
+            empty = i;
+        }
+    }
+    if (empty >= 0) {
+        g_nl_vack[empty].dev = dev;
+        g_nl_vack[empty].ino = ino;
+        g_nl_vack[empty].nl_pid = nl_pid;
+        g_nl_vack[empty].hint_fd = fd;
+        g_nl_vack[empty].used = 1;
+        __atomic_add_fetch(&g_nl_vack_cnt, 1, __ATOMIC_RELEASE);
+        nl_vack_lock_release();
+        return;
+    }
+    nl_vack_lock_release();
+
+    /* Table full: probe one slot at a time outside the lock to reclaim closed/reused fds */
+    for (int i = 0; i < NL_VACK_MAX; i++) {
+        int hfd = -1;
+        uint64_t pdev = 0, pino = 0;
+        if (nl_vack_lock_acquire(pid, tid)) nl_vack_recount_locked();
+        if (g_nl_vack[i].used) {
+            hfd = g_nl_vack[i].hint_fd;
+            pdev = g_nl_vack[i].dev;
+            pino = g_nl_vack[i].ino;
+        }
+        nl_vack_lock_release();
+
+        struct stat st;
+        int alive = (hfd >= 0 && sc2(__NR_fstat, hfd, (long)&st) == 0 &&
+                     S_ISSOCK(st.st_mode) &&
+                     (uint64_t)st.st_dev == pdev &&
+                     (uint64_t)st.st_ino == pino);
+        if (!alive) {
+            if (nl_vack_lock_acquire(pid, tid)) nl_vack_recount_locked();
+            for (int j = 0; j < NL_VACK_MAX; j++) {
+                if (g_nl_vack[j].used && g_nl_vack[j].dev == dev && g_nl_vack[j].ino == ino) {
+                    g_nl_vack[j].nl_pid = nl_pid;
+                    g_nl_vack[j].hint_fd = fd;
+                    nl_vack_lock_release();
+                    return;
+                }
+            }
+            if (!g_nl_vack[i].used ||
+                (g_nl_vack[i].dev == pdev && g_nl_vack[i].ino == pino)) {
+                int was_used = (int)g_nl_vack[i].used;
                 g_nl_vack[i].dev = dev;
                 g_nl_vack[i].ino = ino;
                 g_nl_vack[i].nl_pid = nl_pid;
-                if (cur == 0ULL) __atomic_add_fetch(&g_nl_vack_cnt, 1, __ATOMIC_RELEASE);
-                __atomic_store_n(&g_nl_vack[i].key, want, __ATOMIC_RELEASE);
+                g_nl_vack[i].hint_fd = fd;
+                g_nl_vack[i].used = 1;
+                if (!was_used) __atomic_add_fetch(&g_nl_vack_cnt, 1, __ATOMIC_RELEASE);
+                nl_vack_lock_release();
                 return;
             }
+            nl_vack_lock_release();
         }
     }
+
+    /* All entries are live: overwrite round-robin */
+    if (nl_vack_lock_acquire(pid, tid)) nl_vack_recount_locked();
+    for (int j = 0; j < NL_VACK_MAX; j++) {
+        if (g_nl_vack[j].used && g_nl_vack[j].dev == dev && g_nl_vack[j].ino == ino) {
+            g_nl_vack[j].nl_pid = nl_pid;
+            g_nl_vack[j].hint_fd = fd;
+            nl_vack_lock_release();
+            return;
+        }
+    }
+    int ev = (int)(g_nl_vack_evict++ % (uint32_t)NL_VACK_MAX);
+    int was_used = (int)g_nl_vack[ev].used;
+    g_nl_vack[ev].dev = dev;
+    g_nl_vack[ev].ino = ino;
+    g_nl_vack[ev].nl_pid = nl_pid;
+    g_nl_vack[ev].hint_fd = fd;
+    g_nl_vack[ev].used = 1;
+    if (!was_used) __atomic_add_fetch(&g_nl_vack_cnt, 1, __ATOMIC_RELEASE);
+    nl_vack_lock_release();
 }
 
 static int __attribute__((noinline)) nl_try_vnetns_sendto(long fd, const void *buf, size_t len,
                                                           const void *addr, long *ret_out) {
+    if (len > 0x7fffffffUL) return 0;
     struct k_sockaddr_nl dst;
     struct k_nlmsghdr nh;
     memcpy(&dst, addr, sizeof(dst));
     memcpy(&nh, buf, sizeof(nh));
-    if (dst.nl_family != K_AF_NETLINK || dst.nl_pid != 0 ||
+    if (dst.nl_family != K_AF_NETLINK || dst.nl_pid != 0 || dst.nl_groups != 0 ||
         !(nh.nlmsg_flags & K_NLM_F_REQUEST) ||
         nh.nlmsg_len < sizeof(struct k_nlmsghdr) || nh.nlmsg_len > len ||
         (nh.nlmsg_type != K_RTM_NEWADDR && nh.nlmsg_type != K_RTM_NEWLINK)) {
@@ -152,7 +233,14 @@ static int __attribute__((noinline)) nl_try_vnetns_sendto(long fd, const void *b
         }
     }
 
-    uint32_t npid = nh.nlmsg_pid ? nh.nlmsg_pid : (local_nl_pid ? local_nl_pid : pid);
+    /* Requests without NLM_F_ACK need no reply: succeed without swapping fd or touching host netlink. */
+    if (!(nh.nlmsg_flags & K_NLM_F_ACK)) {
+        *ret_out = (long)len;
+        return 1;
+    }
+
+    uint32_t bound_pid = local_nl_pid ? local_nl_pid : (nh.nlmsg_pid ? nh.nlmsg_pid : pid);
+    uint32_t ack_pid = nh.nlmsg_pid ? nh.nlmsg_pid : bound_pid;
     long fdflags = sc3(__NR_fcntl, fd, F_GETFD, 0);
     long flflags = sc3(__NR_fcntl, fd, F_GETFL, 0);
     int cloexec = (fdflags >= 0 && (fdflags & FD_CLOEXEC)) != 0;
@@ -169,25 +257,23 @@ static int __attribute__((noinline)) nl_try_vnetns_sendto(long fd, const void *b
 
     if (is_vack) {
         uint8_t qbuf[128];
-        for (int q = 0; q < 4; q++) {
+        for (int q = 0; q < 16; q++) {
             long qn = sc6(__NR_recvfrom, fd, (long)qbuf, (long)sizeof(qbuf), K_MSG_DONTWAIT, 0, 0);
             if (qn <= 0) break;
             (void)sc6(__NR_sendto, sv[1], (long)qbuf, qn, K_MSG_DONTWAIT | MSG_NOSIGNAL, 0, 0);
         }
     }
 
-    if (nh.nlmsg_flags & K_NLM_F_ACK) {
-        struct nl_vack_pkt ack;
-        ack.hdr.nlmsg_len = (uint32_t)sizeof(ack);
-        ack.hdr.nlmsg_type = K_NLMSG_ERROR;
-        ack.hdr.nlmsg_flags = K_NLM_F_CAPPED;
-        ack.hdr.nlmsg_seq = nh.nlmsg_seq;
-        ack.hdr.nlmsg_pid = npid;
-        ack.error = 0;
-        ack.req = nh;
-        (void)sc6(__NR_sendto, sv[1], (long)&ack, (long)sizeof(ack),
-                  K_MSG_DONTWAIT | MSG_NOSIGNAL, 0, 0);
-    }
+    struct nl_vack_pkt ack;
+    ack.hdr.nlmsg_len = (uint32_t)sizeof(ack);
+    ack.hdr.nlmsg_type = K_NLMSG_ERROR;
+    ack.hdr.nlmsg_flags = K_NLM_F_CAPPED;
+    ack.hdr.nlmsg_seq = nh.nlmsg_seq;
+    ack.hdr.nlmsg_pid = ack_pid;
+    ack.error = 0;
+    ack.req = nh;
+    (void)sc6(__NR_sendto, sv[1], (long)&ack, (long)sizeof(ack),
+              K_MSG_DONTWAIT | MSG_NOSIGNAL, 0, 0);
 
     (void)sc1(__NR_close, sv[1]);
     long dr = sc3(__NR_dup3, sv[0], fd, cloexec ? O_CLOEXEC : 0);
@@ -199,12 +285,13 @@ static int __attribute__((noinline)) nl_try_vnetns_sendto(long fd, const void *b
 
     struct stat st;
     if (sc2(__NR_fstat, fd, (long)&st) == 0) {
-        nl_vack_put(pid, (int)fd, (uint64_t)st.st_dev, (uint64_t)st.st_ino, npid);
+        nl_vack_put((int)fd, (uint64_t)st.st_dev, (uint64_t)st.st_ino, bound_pid);
     }
     *ret_out = (long)len;
     return 1;
 }
 #else
+static inline int nl_vack_holds_lock(uint64_t self_id) { (void)self_id; return 0; }
 static inline int nl_vack_lookup(int fd, uint32_t *nl_pid_out) {
     (void)fd; (void)nl_pid_out; return 0;
 }
@@ -253,7 +340,9 @@ static void nl_pending_reset(void) {
     __atomic_store_n(&g_nl_pending_cnt, 0, __ATOMIC_RELEASE);
 #if JANUX_ENABLE_DYN_MOUNT
     memset(g_nl_vack, 0, sizeof(g_nl_vack));
+    g_nl_vack_evict = 0;
     __atomic_store_n(&g_nl_vack_cnt, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_nl_vack_lock, 0ULL, __ATOMIC_RELEASE);
 #endif
 }
 
@@ -400,12 +489,14 @@ static long __attribute__((noinline)) try_recvmsg_nl(long fd, struct k_msghdr *m
         uint32_t orig_namelen = (msg && msg->msg_name) ? msg->msg_namelen : 0U;
         release_slot_now(slot_idx);
         long ret = sc3(__NR_recvmsg, fd, (long)msg, flags);
-        if (ret >= 0 && msg && msg->msg_name && orig_namelen >= 12U) {
+        if (ret >= 0 && msg && msg->msg_name) {
             struct k_sockaddr_nl from;
             memset(&from, 0, sizeof(from));
             from.nl_family = K_AF_NETLINK;
-            memcpy(msg->msg_name, &from, sizeof(from));
-            msg->msg_namelen = sizeof(from);
+            uint32_t copy = orig_namelen < (uint32_t)sizeof(from)
+                          ? orig_namelen : (uint32_t)sizeof(from);
+            if (copy > 0) memcpy(msg->msg_name, &from, copy);
+            msg->msg_namelen = (uint32_t)sizeof(from);
         }
         *handled = 1;
         return ret;
@@ -439,12 +530,14 @@ static long __attribute__((noinline)) try_recvmsg_nl(long fd, struct k_msghdr *m
         }
     }
     if (msg) {
-        if (msg->msg_name && msg->msg_namelen >= 12) {
+        if (msg->msg_name && (int32_t)msg->msg_namelen >= 0) {
             struct k_sockaddr_nl from;
             memset(&from, 0, sizeof(from));
             from.nl_family = K_AF_NETLINK;
-            memcpy(msg->msg_name, &from, sizeof(from));
-            msg->msg_namelen = sizeof(from);
+            uint32_t copy = msg->msg_namelen < (uint32_t)sizeof(from)
+                          ? msg->msg_namelen : (uint32_t)sizeof(from);
+            if (copy > 0) memcpy(msg->msg_name, &from, copy);
+            msg->msg_namelen = (uint32_t)sizeof(from);
         }
         msg->msg_controllen = 0;
         msg->msg_flags = rem > 0 ? K_MSG_TRUNC : 0;
