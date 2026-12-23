@@ -815,17 +815,17 @@ final class TemplateLogic {
 
         /* 1. Explicit archive URLs */
         if (pathLower.endsWith(".tar.gz") || pathLower.endsWith(".tgz")) {
-            String fetch = MirrorLogic.applyGithubMirror(norm, githubMirrorPrefix);
+            String fetch = GithubMirrorPolicy.applyGithubMirror(norm, githubMirrorPrefix);
             return new ResolvedRemote(norm, fetch, REMOTE_KIND_ARCHIVE, "tar.gz", suggestNameFromPath(path, host));
         }
         if (pathLower.endsWith(".zip")) {
-            String fetch = MirrorLogic.applyGithubMirror(norm, githubMirrorPrefix);
+            String fetch = GithubMirrorPolicy.applyGithubMirror(norm, githubMirrorPrefix);
             return new ResolvedRemote(norm, fetch, REMOTE_KIND_ARCHIVE, "zip", suggestNameFromPath(path, host));
         }
 
         /* 2. Raw GitHub / Gist single-file JSON */
         if ("raw.githubusercontent.com".equals(host) || "gist.githubusercontent.com".equals(host)) {
-            String fetch = MirrorLogic.applyGithubMirror(norm, githubMirrorPrefix);
+            String fetch = GithubMirrorPolicy.applyGithubMirror(norm, githubMirrorPrefix);
             return new ResolvedRemote(norm, fetch, REMOTE_KIND_JSON, "", suggestNameFromPath(path, host));
         }
 
@@ -837,7 +837,7 @@ final class TemplateLogic {
             raw.append(segs[0]).append('/').append(stripGitSuffix(segs[1]));
             for (int i = 3; i < segs.length; i++) raw.append('/').append(segs[i]);
             String rawStr = raw.toString();
-            String fetch = MirrorLogic.applyGithubMirror(rawStr, githubMirrorPrefix);
+            String fetch = GithubMirrorPolicy.applyGithubMirror(rawStr, githubMirrorPrefix);
             return new ResolvedRemote(norm, fetch, REMOTE_KIND_JSON, "", suggestNameFromPath(path, segs[1]));
         }
 
@@ -853,7 +853,7 @@ final class TemplateLogic {
 
         /* 5. Any direct .json URL */
         if (pathLower.endsWith(".json")) {
-            String fetch = MirrorLogic.applyGithubMirror(norm, githubMirrorPrefix);
+            String fetch = GithubMirrorPolicy.applyGithubMirror(norm, githubMirrorPrefix);
             return new ResolvedRemote(norm, fetch, REMOTE_KIND_JSON, "", suggestNameFromPath(path, host));
         }
 
@@ -869,7 +869,7 @@ final class TemplateLogic {
                     return null;
                 }
                 String archiveUrl = "https://github.com/" + owner + "/" + repo + "/archive/" + ref + ".tar.gz";
-                String fetch = MirrorLogic.applyGithubMirror(archiveUrl, githubMirrorPrefix);
+                String fetch = GithubMirrorPolicy.applyGithubMirror(archiveUrl, githubMirrorPrefix);
                 return new ResolvedRemote(norm, fetch, REMOTE_KIND_ARCHIVE, "tar.gz", owner + "/" + repo);
             }
         }

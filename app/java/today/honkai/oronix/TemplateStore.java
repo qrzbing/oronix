@@ -221,22 +221,22 @@ final class TemplateStore {
         }
         String rawProxy = Distro.getProxy(ctx);
         Proxy proxy = Distro.parseProxy(rawProxy);
-        List<TurnipLogic.CandidateUrl> candidates = Distro.githubCandidateUrls(ctx, resolved.fetchUrl, rawProxy);
+        List<GithubMirrorPolicy.CandidateUrl> candidates = Distro.githubCandidateUrls(ctx, resolved.fetchUrl, rawProxy);
         if (candidates.isEmpty()) {
             throw new IOException(I18n.t(S.tplstore_err_bad_url));
         }
         IOException lastErr = null;
         for (int ci = 0; ci < candidates.size(); ci++) {
-            TurnipLogic.CandidateUrl cand = candidates.get(ci);
+            GithubMirrorPolicy.CandidateUrl cand = candidates.get(ci);
             if (cancel != null) cancel.check();
-            int connectTimeout = cand.isMirrored() ? TurnipLogic.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+            int connectTimeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
             HttpURLConnection conn = null;
             try {
                 conn = Distro.openFollowingRedirects(
                     ctx, cand.url, proxy, MirrorLogic.ACCEPT_ANY, ifNoneMatch, ifModifiedSince, connectTimeout, cancel);
                 if (conn.getResponseCode() == 304) {
-                    if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                    if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
                     }
                     return FetchResult.notModified(resolved.originalUrl);
                 }
@@ -274,8 +274,8 @@ final class TemplateStore {
                             etag, lastMod, "", now);
                         list = java.util.Collections.singletonList(spec);
                     }
-                    if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                        TurnipLogic.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                    if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                        GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
                     }
                     return new FetchResult(false, list, resolved.originalUrl, etag, lastMod);
                 }
@@ -283,8 +283,8 @@ final class TemplateStore {
                 if (cancel != null && cancel.isCancelled()) throw new Distro.CancelledException();
                 if (e instanceof Distro.CancelledException) throw e;
                 lastErr = e;
-                if (cand.isMirrored() && TurnipLogic.isPublicGithubMirror(cand.mirrorPrefix)) {
-                    TurnipLogic.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                    GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
                 }
             } finally {
                 if (conn != null) {

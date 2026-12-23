@@ -17,8 +17,8 @@ import java.util.regex.Pattern;
 
 /**
  * Pure-JVM Turnip GPU classification, guest opengl-driver sync state machine,
- * Samsung 8G2-OneUI recommendation/fallback chain, GitHub mirror/cooldown policy,
- * and Atom XML / expanded_assets HTML parsers (zero Android or org.json dependencies).
+ * Samsung 8G2-OneUI recommendation/fallback chain, and Atom XML / expanded_assets HTML parsers
+ * (zero Android or org.json dependencies).
  */
 final class TurnipLogic {
     private TurnipLogic() {}
@@ -333,142 +333,10 @@ final class TurnipLogic {
         return haystack != null && haystack.toLowerCase(Locale.US).contains(needle.toLowerCase(Locale.US));
     }
 
-    /* ======================== 4. GITHUB 3-STATE MIRROR & COOLDOWN ======================== */
+    /* ======================== 4. TURNIP RELEASE FEED URL HELPERS ======================== */
 
-    static final String GH_MIRROR_MODE_AUTO = "auto";
-    static final String GH_MIRROR_MODE_DIRECT = "direct";
-    static final String GH_MIRROR_MODE_CUSTOM = "custom";
-
-    static final List<String> DEFAULT_CN_GH_MIRRORS = Collections.unmodifiableList(Arrays.asList(
-        "https://gh-proxy.com",
-        "https://ghfast.top"
-    ));
-
-    static final long MIRROR_COOLDOWN_MS = 10L * 60L * 1000L;
-    static final int MIRROR_CONNECT_TIMEOUT_MS = 8000;
     static final String TURNIP_RELEASES_ATOM_URL =
         "https://github.com/" + MirrorLogic.TURNIP_DEFAULT_REPO + "/releases.atom";
-
-    static final class MirrorCooldown {
-        private final Map<String, Long> failedAtMs = new HashMap<>();
-
-        synchronized void recordFailure(String mirrorPrefix, long nowMs) {
-            String key = MirrorLogic.normalizeUrl(mirrorPrefix);
-            if (!key.isEmpty()) failedAtMs.put(key, nowMs);
-        }
-
-        synchronized void recordSuccess(String mirrorPrefix) {
-            String key = MirrorLogic.normalizeUrl(mirrorPrefix);
-            if (!key.isEmpty()) failedAtMs.remove(key);
-        }
-
-        synchronized boolean isInCooldown(String mirrorPrefix, long nowMs) {
-            String key = MirrorLogic.normalizeUrl(mirrorPrefix);
-            if (key.isEmpty()) return false;
-            Long ts = failedAtMs.get(key);
-            if (ts == null) return false;
-            if (nowMs < ts || nowMs - ts >= MIRROR_COOLDOWN_MS) {
-                failedAtMs.remove(key);
-                return false;
-            }
-            return true;
-        }
-
-        synchronized void clear() {
-            failedAtMs.clear();
-        }
-    }
-
-    static final MirrorCooldown SHARED_MIRROR_COOLDOWN = new MirrorCooldown();
-
-    static boolean isPublicGithubMirror(String prefix) {
-        String norm = MirrorLogic.normalizeUrl(prefix);
-        return !norm.isEmpty() && DEFAULT_CN_GH_MIRRORS.contains(norm);
-    }
-
-    static String firstHealthyPublicMirror(MirrorCooldown cooldown, long nowMs) {
-        for (String m : DEFAULT_CN_GH_MIRRORS) {
-            if (cooldown == null || !cooldown.isInCooldown(m, nowMs)) return m;
-        }
-        return "";
-    }
-
-    /**
-     * Lossless 3-state GitHub mirror migration:
-     * - If KEY_GITHUB_MIRROR_MODE is absent: legacy null -> auto, legacy "" -> direct, non-empty -> custom.
-     * - If KEY_GITHUB_MIRROR_MODE is present: validates mode ("custom" requires valid URL, else falls back to auto).
-     */
-    static String migrateGithubMirrorMode(boolean hasModeKey, String storedMode,
-                                          boolean hasLegacyKey, String legacyMirrorRaw) {
-        if (hasModeKey) {
-            if (GH_MIRROR_MODE_DIRECT.equals(storedMode)) return GH_MIRROR_MODE_DIRECT;
-            if (GH_MIRROR_MODE_CUSTOM.equals(storedMode)) {
-                return MirrorLogic.normalizeUrl(legacyMirrorRaw).isEmpty()
-                    ? GH_MIRROR_MODE_AUTO : GH_MIRROR_MODE_CUSTOM;
-            }
-            return GH_MIRROR_MODE_AUTO;
-        }
-        if (!hasLegacyKey || legacyMirrorRaw == null) return GH_MIRROR_MODE_AUTO;
-        if (legacyMirrorRaw.trim().isEmpty()) return GH_MIRROR_MODE_DIRECT;
-        return MirrorLogic.normalizeUrl(legacyMirrorRaw).isEmpty()
-            ? GH_MIRROR_MODE_DIRECT : GH_MIRROR_MODE_CUSTOM;
-    }
-
-    static boolean shouldPreferCnAtomListing(String mirrorMode, boolean isChinese, String effectiveProxy) {
-        boolean noProxy = effectiveProxy == null || effectiveProxy.trim().isEmpty();
-        return GH_MIRROR_MODE_AUTO.equals(mirrorMode) && isChinese && noProxy;
-    }
-
-    static final class CandidateUrl {
-        final String url;
-        final String mirrorPrefix;
-
-        CandidateUrl(String url, String mirrorPrefix) {
-            this.url = url;
-            this.mirrorPrefix = mirrorPrefix != null ? mirrorPrefix : "";
-        }
-
-        boolean isMirrored() {
-            return !mirrorPrefix.isEmpty();
-        }
-    }
-
-    static List<CandidateUrl> buildGithubCandidateUrls(String targetUrl, String mirrorMode,
-                                                       String customMirror, boolean isChinese,
-                                                       String effectiveProxy, MirrorCooldown cooldown,
-                                                       long nowMs) {
-        String clean = MirrorLogic.normalizeUrl(targetUrl);
-        if (clean.isEmpty()) return Collections.emptyList();
-        boolean isGh = clean.startsWith("https://github.com/")
-            || clean.startsWith("https://api.github.com/")
-            || clean.startsWith("https://raw.githubusercontent.com/")
-            || clean.startsWith("https://gist.githubusercontent.com/");
-        if (!isGh) {
-            return Collections.singletonList(new CandidateUrl(clean, ""));
-        }
-        List<CandidateUrl> out = new ArrayList<>();
-        if (GH_MIRROR_MODE_CUSTOM.equals(mirrorMode)) {
-            String normCustom = MirrorLogic.normalizeUrl(customMirror);
-            if (!normCustom.isEmpty()) {
-                out.add(new CandidateUrl(MirrorLogic.applyGithubMirror(clean, normCustom), normCustom));
-            }
-            out.add(new CandidateUrl(clean, ""));
-            return out;
-        }
-        if (GH_MIRROR_MODE_AUTO.equals(mirrorMode)
-                && isChinese
-                && (effectiveProxy == null || effectiveProxy.trim().isEmpty())) {
-            for (String m : DEFAULT_CN_GH_MIRRORS) {
-                if (cooldown == null || !cooldown.isInCooldown(m, nowMs)) {
-                    out.add(new CandidateUrl(MirrorLogic.applyGithubMirror(clean, m), m));
-                }
-            }
-            out.add(new CandidateUrl(clean, ""));
-            return out;
-        }
-        out.add(new CandidateUrl(clean, ""));
-        return out;
-    }
 
     static String turnipExpandedAssetsUrl(String tag) {
         if (tag == null) return "";
@@ -498,48 +366,7 @@ final class TurnipLogic {
         return sb.toString();
     }
 
-    /* ======================== 5. RATE-LIMIT HEADER PARSING ======================== */
-
-    static boolean isRateLimitedResponse(int httpCode, String rateLimitRemaining, String retryAfter) {
-        if (httpCode == 429) return true;
-        if (httpCode != 403) return false;
-        String rem = rateLimitRemaining != null ? rateLimitRemaining.trim() : "";
-        if ("0".equals(rem)) return true;
-        String ra = retryAfter != null ? retryAfter.trim() : "";
-        return !ra.isEmpty();
-    }
-
-    static long parseRateLimitWaitSeconds(String retryAfter, String rateLimitReset, long nowEpochSec) {
-        if (retryAfter != null) {
-            String ra = retryAfter.trim();
-            if (!ra.isEmpty()) {
-                try {
-                    long v = Long.parseLong(ra);
-                    if (v > 0L) return Math.min(v, 86400L);
-                } catch (NumberFormatException ignored) {}
-            }
-        }
-        if (rateLimitReset != null) {
-            String rr = rateLimitReset.trim();
-            if (!rr.isEmpty()) {
-                try {
-                    long epoch = Long.parseLong(rr);
-                    long diff = epoch - nowEpochSec;
-                    if (diff > 0L) return Math.min(diff, 86400L);
-                } catch (NumberFormatException ignored) {}
-            }
-        }
-        return 0L;
-    }
-
-    static String formatWaitDuration(long seconds) {
-        if (seconds <= 0L) return "";
-        if (seconds < 60L) return seconds + "s";
-        long mins = (seconds + 59L) / 60L;
-        return mins + "m";
-    }
-
-    /* ======================== 6. ATOM XML & EXPANDED_ASSETS HTML PARSERS ======================== */
+    /* ======================== 5. ATOM XML & EXPANDED_ASSETS HTML PARSERS ======================== */
 
     static final class AtomReleaseEntry {
         final String tag;

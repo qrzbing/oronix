@@ -517,17 +517,7 @@ public final class MirrorLogicTest {
             "", "v27.0.0-20261216", "A8xx", "v27.0.0-20261217", Arrays.asList("A8xx")).isEmpty(),
             "custom import does not auto-flag update");
 
-        /* 14. GitHub mirror rewriting and Turnip variant recommendation */
-        String ghDl = "https://github.com/The412Banner/Banners-Turnip/releases/download/v1/Turnip-v1.zip";
-        check(ghDl.equals(MirrorLogic.applyGithubMirror(ghDl, "")), "empty mirror keeps url");
-        check(ghDl.equals(MirrorLogic.applyGithubMirror(ghDl, "not-a-url")), "invalid mirror keeps url");
-        check(("https://gh.example.com/" + ghDl).equals(MirrorLogic.applyGithubMirror(ghDl, "https://gh.example.com/")),
-            "ghproxy mirror strips trailing slash");
-        check(("https://gh.example.com/p/" + MirrorLogic.TURNIP_RELEASES_URL).equals(
-            MirrorLogic.applyGithubMirror(MirrorLogic.TURNIP_RELEASES_URL, "https://gh.example.com/p/")),
-            "ghproxy applies to api.github.com");
-        check("https://example.org/a.zip".equals(MirrorLogic.applyGithubMirror("https://example.org/a.zip", "https://gh.example.com")),
-            "mirror ignores non-github hosts");
+        /* 14. Turnip variant recommendation */
         check("A8xx".equals(MirrorLogic.recommendTurnipVariant("Adreno (TM) 830", "")), "adreno 830 -> A8xx");
         check("A8xx".equals(MirrorLogic.recommendTurnipVariant("Adreno830v2", "")), "kgsl adreno 830 -> A8xx");
         check("Standard".equals(MirrorLogic.recommendTurnipVariant("Adreno (TM) 750", "")), "adreno 750 -> Standard");

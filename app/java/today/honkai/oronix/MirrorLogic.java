@@ -734,21 +734,6 @@ final class MirrorLogic {
     private static final List<String> TURNIP_VARIANT_ORDER = Arrays.asList(
         "Standard", "A8xx", "Banners-AIO", "8G2-OneUI", "710-720-Test");
 
-    /** Rewrites a GitHub HTTPS URL through an optional ghproxy-style prefix ({@code <prefix>/https://...}). */
-    static String applyGithubMirror(String url, String mirrorPrefix) {
-        String cleanUrl = normalizeUrl(url);
-        if (cleanUrl.isEmpty()) return "";
-        String prefix = normalizeUrl(mirrorPrefix);
-        if (prefix.isEmpty()) return cleanUrl;
-        if (!cleanUrl.startsWith("https://github.com/")
-                && !cleanUrl.startsWith("https://api.github.com/")
-                && !cleanUrl.startsWith("https://raw.githubusercontent.com/")
-                && !cleanUrl.startsWith("https://gist.githubusercontent.com/")) {
-            return cleanUrl;
-        }
-        return prefix + "/" + cleanUrl;
-    }
-
     static String recommendTurnipVariant(String gpuRenderer, String socModel) {
         return TurnipLogic.recommendTurnipVariant(gpuRenderer, socModel);
     }

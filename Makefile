@@ -135,7 +135,7 @@ test: lkernel
 			app/java/today/honkai/oronix/DocumentsLogic.java \
 			app/java/today/honkai/oronix/DndLogic.java \
 			app/java/today/honkai/oronix/HudLogic.java \
-			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/TurnipLogic.java \
+			app/java/today/honkai/oronix/MirrorLogic.java app/java/today/honkai/oronix/GithubMirrorPolicy.java app/java/today/honkai/oronix/TurnipLogic.java \
 			app/java/today/honkai/oronix/NixStoreLogic.java \
 			app/java/today/honkai/oronix/ReliabilityLogic.java \
 			app/java/today/honkai/oronix/SshKeyLogic.java \
@@ -153,7 +153,7 @@ test: lkernel
 			app/test/DocumentsLogicTest.java \
 			app/test/DndLogicTest.java \
 			app/test/HudLogicTest.java \
-			app/test/MirrorLogicTest.java app/test/TurnipLogicTest.java app/test/NixStoreLogicTest.java \
+			app/test/MirrorLogicTest.java app/test/GithubMirrorPolicyTest.java app/test/TurnipLogicTest.java app/test/NixStoreLogicTest.java \
 			app/test/ReliabilityLogicTest.java \
 			app/test/SshKeyLogicTest.java app/test/TemplateLogicTest.java \
 			app/test/WaylandInputLogicTest.java \
@@ -171,6 +171,7 @@ test: lkernel
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.DndLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.HudLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.MirrorLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.GithubMirrorPolicyTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.TurnipLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.NixStoreLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ReliabilityLogicTest && \

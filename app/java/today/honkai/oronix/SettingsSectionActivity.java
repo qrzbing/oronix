@@ -97,7 +97,7 @@ public final class SettingsSectionActivity extends Activity {
     private String cutoutDraft = "";
     private boolean proxyCustomMode;
     private String proxyDraft = "";
-    private String mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_AUTO;
+    private String mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_AUTO;
     private String mirrorDraft = "";
     private boolean langCustomMode;
     private String langDraft = "";
@@ -1363,16 +1363,16 @@ public final class SettingsSectionActivity extends Activity {
         /* GitHub Mirror Mode (Auto / Direct / Custom) */
         page.col.addView(UiKit.sectionHeader(this, p, I18n.t(S.setsec_net_sec_gh)));
         String savedCustomMirror = Distro.getGithubCustomMirror(this);
-        boolean isGhAuto = TurnipLogic.GH_MIRROR_MODE_AUTO.equals(mirrorModeDraft);
-        boolean isGhDirect = TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(mirrorModeDraft);
-        boolean isGhCustom = TurnipLogic.GH_MIRROR_MODE_CUSTOM.equals(mirrorModeDraft);
+        boolean isGhAuto = GithubMirrorPolicy.GH_MIRROR_MODE_AUTO.equals(mirrorModeDraft);
+        boolean isGhDirect = GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(mirrorModeDraft);
+        boolean isGhCustom = GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mirrorModeDraft);
 
         LinearLayout ghModeCard = UiKit.groupedCard(this, p);
         ghModeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_net_gh_auto_title),
             I18n.t(S.setsec_net_gh_auto_sub), isGhAuto, () -> {
-                if (!isGhAuto || !TurnipLogic.GH_MIRROR_MODE_AUTO.equals(Distro.getGithubMirrorMode(this))) {
-                    mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_AUTO;
-                    Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_AUTO, "");
+                if (!isGhAuto || !GithubMirrorPolicy.GH_MIRROR_MODE_AUTO.equals(Distro.getGithubMirrorMode(this))) {
+                    mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_AUTO;
+                    Distro.setGithubMirrorConfig(this, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "");
                     Toast.makeText(this, I18n.t(S.setsec_net_gh_auto_toast), Toast.LENGTH_SHORT).show();
                     render();
                 }
@@ -1380,9 +1380,9 @@ public final class SettingsSectionActivity extends Activity {
         ghModeCard.addView(UiKit.hairline(this, p, 18));
         ghModeCard.addView(UiKit.optionRow(this, p, I18n.t(S.setsec_net_gh_direct_title),
             I18n.t(S.setsec_net_gh_direct_sub), isGhDirect, () -> {
-                if (!isGhDirect || !TurnipLogic.GH_MIRROR_MODE_DIRECT.equals(Distro.getGithubMirrorMode(this))) {
-                    mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_DIRECT;
-                    Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_DIRECT, "");
+                if (!isGhDirect || !GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(Distro.getGithubMirrorMode(this))) {
+                    mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT;
+                    Distro.setGithubMirrorConfig(this, GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT, "");
                     Toast.makeText(this, I18n.t(S.setsec_net_gh_direct_toast), Toast.LENGTH_SHORT).show();
                     render();
                 }
@@ -1394,7 +1394,7 @@ public final class SettingsSectionActivity extends Activity {
                 : I18n.t(S.setsec_net_gh_custom_sub),
             isGhCustom, () -> {
                 if (!isGhCustom) {
-                    mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_CUSTOM;
+                    mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM;
                     render();
                 }
             }));
@@ -1414,8 +1414,8 @@ public final class SettingsSectionActivity extends Activity {
                 String raw = mirrorField.getTrimmed();
                 if (raw.isEmpty()) {
                     mirrorDraft = "";
-                    mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_DIRECT;
-                    Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_DIRECT, "");
+                    mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT;
+                    Distro.setGithubMirrorConfig(this, GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT, "");
                     Toast.makeText(this, I18n.t(S.setsec_net_gh_direct_toast), Toast.LENGTH_SHORT).show();
                     render();
                     return;
@@ -1426,16 +1426,16 @@ public final class SettingsSectionActivity extends Activity {
                     return;
                 }
                 mirrorDraft = norm;
-                mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_CUSTOM;
-                Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_CUSTOM, norm);
+                mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM;
+                Distro.setGithubMirrorConfig(this, GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM, norm);
                 Toast.makeText(this, I18n.t(S.setsec_net_gh_saved), Toast.LENGTH_SHORT).show();
                 render();
             });
             LinearLayout mReset = UiKit.tonalButton(this, I18n.t(S.common_reset_default), 0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
             mReset.setOnClickListener(v -> {
                 mirrorDraft = "";
-                mirrorModeDraft = TurnipLogic.GH_MIRROR_MODE_AUTO;
-                Distro.setGithubMirrorConfig(this, TurnipLogic.GH_MIRROR_MODE_AUTO, "");
+                mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_AUTO;
+                Distro.setGithubMirrorConfig(this, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "");
                 Toast.makeText(this, I18n.t(S.setsec_net_gh_auto_toast), Toast.LENGTH_SHORT).show();
                 render();
             });
