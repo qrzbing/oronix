@@ -1024,22 +1024,6 @@ final class Distro {
     static TurnipLogic.GpuState classifyInstanceGpu(Context ctx, Instance inst) { return TurnipStore.classifyInstanceGpu(ctx, inst); }
     static TurnipLogic.GpuState classifyGlobalGpu(Context ctx, List<Instance> instances) { return TurnipStore.classifyGlobalGpu(ctx, instances); }
 
-    /** Verifies on-disk /etc/oronix/flake/flake.nix is a regular file whose SHA-256 matches the bundled APK asset. */
-    static boolean isBundledFlakeUntouched(Context ctx, Instance inst) {
-        return inst != null && isBundledFlakeUntouched(ctx, inst.rootfsDir());
-    }
-
-    static boolean isBundledFlakeUntouched(Context ctx, File rootfs) {
-        if (ctx == null || rootfs == null) return false;
-        byte[] assetBytes = readAssetBytes(ctx, "nix/flake.nix");
-        if (assetBytes == null) return false;
-        String assetSha = sha256Hex(assetBytes);
-        if (assetSha.isEmpty()) return false;
-        File flakeFile = new File(rootfs, MirrorLogic.FLAKE_NIX_PATH.substring(1));
-        String curSha = fileSha256(flakeFile);
-        return !curSha.isEmpty() && assetSha.equals(curSha);
-    }
-
     /** Installs or upgrades an untouched flake.lock while preserving any user-edited lock file. */
     static void syncBundledFlakeLock(Context ctx, File flakeDir) {
         if (ctx == null || flakeDir == null) return;

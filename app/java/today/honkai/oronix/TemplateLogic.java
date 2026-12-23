@@ -543,29 +543,30 @@ final class TemplateLogic {
     }
 
     /**
-     * Permits {@code --max-jobs 1} ONLY for trusted zero-compile glue packages (e.g. {@code box64-wine})
-     * declared in Oronix's built-in {@code /etc/oronix/flake} when dry-run confirms every build item is
-     * local Oronix glue (upstream deps 100% substituted from binary cache).
+     * Permits {@code --max-jobs 1} ONLY for trusted zero-compile glue packages (e.g. {@code box64-wine},
+     * {@code preset-*}, {@code gpu-tools}, {@code ai-tools}, {@code fonts-conf}) from built-in
+     * {@code oronix-packages} when dry-run confirms every build item is official Oronix glue
+     * (upstream deps 100% substituted from binary cache).
      */
-    static boolean canBuildLocalGlue(TemplatePkg pkg, NixStoreLogic.SourceSpec spec, List<String> toBuild) {
+    static boolean canBuildOronixGlue(TemplatePkg pkg, NixStoreLogic.SourceSpec spec, List<String> toBuild) {
         if (pkg == null || !pkg.allowLocalBuild || !pkg.isValid()) return false;
-        if (!NixStoreLogic.isBuiltinLocalSource(spec)) return false;
-        if (!NixStoreLogic.isTrustedLocalGlueAttr(pkg.attr)) return false;
-        return NixStoreLogic.isOnlyLocalGlueBuilds(toBuild);
+        if (!NixStoreLogic.isBuiltinOronixPackagesSource(spec)) return false;
+        if (!NixStoreLogic.isTrustedOronixGlueAttr(pkg.attr)) return false;
+        return NixStoreLogic.isOnlyOronixGlueBuilds(toBuild);
     }
 
     /**
-     * Full verified local-glue guard requiring an untouched bundled {@code flake.nix} digest and a
-     * complete, non-truncated dry-run plan whose build list contains only allowlisted glue derivations.
+     * Full verified Oronix glue guard requiring a complete, non-truncated dry-run plan whose build list
+     * contains only allowlisted zero-compile Oronix glue derivations.
      */
-    static boolean canBuildLocalGlue(TemplatePkg pkg, NixStoreLogic.SourceSpec spec,
-                                     NixStoreLogic.DryRunPlan plan, boolean bundledFlakeVerified) {
-        if (!bundledFlakeVerified || pkg == null || !pkg.allowLocalBuild || !pkg.isValid() || plan == null) {
+    static boolean canBuildOronixGlue(TemplatePkg pkg, NixStoreLogic.SourceSpec spec,
+                                      NixStoreLogic.DryRunPlan plan) {
+        if (pkg == null || !pkg.allowLocalBuild || !pkg.isValid() || plan == null) {
             return false;
         }
-        if (!NixStoreLogic.isBuiltinLocalSource(spec)) return false;
-        if (!NixStoreLogic.isTrustedLocalGlueAttr(pkg.attr)) return false;
-        return plan.isOnlyLocalGlueBuilds();
+        if (!NixStoreLogic.isBuiltinOronixPackagesSource(spec)) return false;
+        if (!NixStoreLogic.isTrustedOronixGlueAttr(pkg.attr)) return false;
+        return plan.isOnlyOronixGlueBuilds();
     }
 
     static MissingFilterResult selectMissingPackages(List<TemplatePkg> desired, Set<String> installedAttrs) {
@@ -642,15 +643,7 @@ final class TemplateLogic {
                 String attr = NixStoreLogic.stripSystemAttrPrefix(pkg.attr);
                 NixStoreLogic.SourceSpec srcSpec = sourceById.get(pkg.sourceId);
                 if (srcSpec != null && srcSpec.isFlake() && srcSpec.flakeUrl.startsWith("path:")) {
-                    if (NixStoreLogic.isBuiltinLocalSource(srcSpec) && NixStoreLogic.isTrustedLocalGlueAttr(attr)) {
-                        if (pkgKeys.add(srcSpec.id + "#" + attr)) {
-                            List<String> sys = "box64-wine".equals(attr)
-                                ? Collections.singletonList("aarch64-linux") : null;
-                            spec.packages.add(new TemplatePkg(srcSpec.id, attr, pkg.unfree, true, sys));
-                        }
-                    } else {
-                        skipped.add(I18n.t(S.tpl_skip_local_source, attr, srcSpec.flakeUrl));
-                    }
+                    skipped.add(I18n.t(S.tpl_skip_local_source, attr, srcSpec.flakeUrl));
                     continue;
                 }
                 if (!NixStoreLogic.isValidAttr(attr)) {
@@ -659,7 +652,11 @@ final class TemplateLogic {
                 }
                 String sid = pkg.sourceId;
                 if (pkgKeys.add(sid + "#" + attr)) {
-                    spec.packages.add(new TemplatePkg(sid, attr, pkg.unfree, false, null));
+                    boolean allowGlue = NixStoreLogic.isBuiltinOronixPackagesSource(srcSpec)
+                        && NixStoreLogic.isTrustedOronixGlueAttr(attr);
+                    List<String> sys = (allowGlue && ("box64-wine".equals(attr) || "preset-box64-wine".equals(attr)))
+                        ? Collections.singletonList("aarch64-linux") : null;
+                    spec.packages.add(new TemplatePkg(sid, attr, pkg.unfree, allowGlue, sys));
                 }
                 if (srcSpec != null && !srcSpec.builtin) {
                     addExportedSourceAndCache(srcSpec, cacheById, exportedSources, exportedCaches);
@@ -689,7 +686,11 @@ final class TemplateLogic {
                         continue;
                     }
                     if (pkgKeys.add(matched.id + "#" + mAttr)) {
-                        spec.packages.add(new TemplatePkg(matched.id, mAttr, pkg.unfree, false, null));
+                        boolean allowGlue = NixStoreLogic.isBuiltinOronixPackagesSource(matched)
+                            && NixStoreLogic.isTrustedOronixGlueAttr(mAttr);
+                        List<String> sys = (allowGlue && ("box64-wine".equals(mAttr) || "preset-box64-wine".equals(mAttr)))
+                            ? Collections.singletonList("aarch64-linux") : null;
+                        spec.packages.add(new TemplatePkg(matched.id, mAttr, pkg.unfree, allowGlue, sys));
                     }
                     if (!matched.builtin) {
                         addExportedSourceAndCache(matched, cacheById, exportedSources, exportedCaches);
@@ -1711,8 +1712,8 @@ final class TemplateLogic {
                 String sidTrim = sid != null ? sid.trim() : "";
                 String normSid = NixStoreLogic.isValidSourceId(sidTrim) ? sidTrim : NixStoreLogic.DEFAULT_SOURCE_ID;
                 String normAttr = NixStoreLogic.stripSystemAttrPrefix(attr != null ? attr.trim() : "");
-                boolean localBuild = NixStoreLogic.ORONIX_LOCAL_SOURCE_ID.equals(normSid)
-                    && NixStoreLogic.isTrustedLocalGlueAttr(normAttr);
+                boolean localBuild = NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(normSid)
+                    && NixStoreLogic.isTrustedOronixGlueAttr(normAttr);
                 TemplatePkg pkg = new TemplatePkg(sid, attr, unfree, localBuild, systems);
                 if (pkg.isValid() && seen.add(pkg.sourceId + "#" + pkg.attr)) out.add(pkg);
             } else {

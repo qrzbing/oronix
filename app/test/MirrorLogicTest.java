@@ -5,6 +5,8 @@ import java.io.File;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -69,41 +71,7 @@ public final class MirrorLogicTest {
         return raw.replace("${pkgs.fontconfig.out}", "/nix/store/fontconfig-out").trim() + "\n";
     }
 
-    private static String canonicalFontRulesSignature(Document doc) {
-        StringBuilder sb = new StringBuilder();
-        for (Element el : childElements(doc.getDocumentElement(), null)) {
-            String tag = el.getTagName();
-            if ("selectfont".equals(tag) || "alias".equals(tag) || "match".equals(tag)) {
-                appendCanonicalElement(sb, el);
-            }
-        }
-        return sb.toString();
-    }
-
-    private static void appendCanonicalElement(StringBuilder sb, Element el) {
-        sb.append('<').append(el.getTagName());
-        List<String> attrs = new ArrayList<>();
-        for (int i = 0; i < el.getAttributes().getLength(); i++) {
-            Node a = el.getAttributes().item(i);
-            attrs.add(a.getNodeName() + "=" + a.getNodeValue());
-        }
-        Collections.sort(attrs);
-        for (String a : attrs) sb.append(' ').append(a);
-        sb.append('>');
-        NodeList kids = el.getChildNodes();
-        for (int i = 0; i < kids.getLength(); i++) {
-            Node k = kids.item(i);
-            if (k instanceof Element) {
-                appendCanonicalElement(sb, (Element) k);
-            } else if (k.getNodeType() == Node.TEXT_NODE) {
-                String t = k.getTextContent().trim();
-                if (!t.isEmpty()) sb.append(t);
-            }
-        }
-        sb.append("</").append(el.getTagName()).append('>');
-    }
-
-    private static void verifyFontsConfDocument(Document doc, String label) {
+    private static void verifyFontRejectRules(Document doc, String label) {
         Element root = doc.getDocumentElement();
         /* Verify <selectfont><rejectfont> blocks CarroisGothicSC + Android specialty/clock fonts without harming normal fonts. */
         Set<String> rejectedGlobs = new LinkedHashSet<>();
@@ -139,6 +107,28 @@ public final class MirrorLogicTest {
                 && !base.startsWith("droid") && !base.contains("emoji"),
                 label + ": does not reject normal Android font " + g);
         }
+    }
+
+    private static void verifyGenericFontMatches(Document doc, String label) {
+        Element root = doc.getDocumentElement();
+        Set<String> matchedGenerics = new LinkedHashSet<>();
+        for (Element m : childElements(root, "match")) {
+            if (!"pattern".equals(m.getAttribute("target"))) continue;
+            for (Element t : childElements(m, "test")) {
+                if ("family".equals(t.getAttribute("name"))) {
+                    for (Element s : childElements(t, "string")) {
+                        matchedGenerics.add(s.getTextContent().trim());
+                    }
+                }
+            }
+        }
+        check(matchedGenerics.contains("sans-serif") && matchedGenerics.contains("serif")
+            && matchedGenerics.contains("monospace"), label + ": preserves generic family match rules");
+    }
+
+    private static void verifyFontsConfDocument(Document doc, String label) {
+        Element root = doc.getDocumentElement();
+        verifyFontRejectRules(doc, label);
 
         /* Verify Windows Office metric-compatible fallback aliases use binding="same" + <accept>. */
         Map<String, List<String>> expectedAliases = new LinkedHashMap<>();
@@ -183,20 +173,89 @@ public final class MirrorLogicTest {
         }
         check(hasMonospacePreferCjk, label + ": preserves monospace CJK prefer alias");
 
-        /* Verify generic family strong-bind <match> rules remain intact. */
-        Set<String> matchedGenerics = new LinkedHashSet<>();
-        for (Element m : childElements(root, "match")) {
-            if (!"pattern".equals(m.getAttribute("target"))) continue;
-            for (Element t : childElements(m, "test")) {
-                if ("family".equals(t.getAttribute("name"))) {
-                    for (Element s : childElements(t, "string")) {
-                        matchedGenerics.add(s.getTextContent().trim());
-                    }
-                }
-            }
+        verifyGenericFontMatches(doc, label);
+    }
+
+    private static void verifyRuntimeInstallBranches(String rtCmd) {
+        if (!new File("/bin/sh").canExecute()) return;
+        Path tmp = null;
+        try {
+            tmp = Files.createTempDirectory("oronix-rt-test-");
+            Path binDir = Files.createDirectory(tmp.resolve("bin"));
+            Path gcDir = tmp.resolve("gc");
+            Path logFile = tmp.resolve("nix-args.log");
+            Path fakeNix = binDir.resolve("nix");
+            String stub = "#!/bin/sh\n"
+                + "printf '%s\\n' \"$*\" >> " + DesktopLogic.shQuote(logFile.toString()) + "\n"
+                + "for arg in \"$@\"; do\n"
+                + "  case \"$arg\" in\n"
+                + "    *#runtime) printf '/nix/store/11111111111111111111111111111111-oronix-runtime\\n' ;;\n"
+                + "    *#opengl-driver) printf '/nix/store/22222222222222222222222222222222-oronix-opengl-driver\\n' ;;\n"
+                + "    *#fonts-conf) printf '/nix/store/33333333333333333333333333333333-oronix-fonts.conf\\n' ;;\n"
+                + "  esac\n"
+                + "done\n";
+            Files.write(fakeNix, stub.getBytes(StandardCharsets.UTF_8));
+            fakeNix.toFile().setExecutable(true);
+
+            String testScript = rtCmd.replace("'/nix/var/nix/gcroots/oronix/nix-2'",
+                DesktopLogic.shQuote(gcDir.toString()));
+            check(!testScript.equals(rtCmd), "test rewrites GC dir cleanly");
+
+            Process syn = new ProcessBuilder("/bin/sh", "-n", "-c", testScript).start();
+            check(syn.waitFor() == 0, "buildRuntimeInstallCmd passes POSIX sh syntax check");
+
+            /* Branch 1: fresh GC dir -> builds and links all 3 outputs */
+            runTestShell(testScript, binDir);
+            check("/nix/store/11111111111111111111111111111111-oronix-runtime".equals(
+                    Files.readSymbolicLink(gcDir.resolve("runtime")).toString())
+                && "/nix/store/22222222222222222222222222222222-oronix-opengl-driver".equals(
+                    Files.readSymbolicLink(gcDir.resolve("opengl-driver")).toString())
+                && "/nix/store/33333333333333333333333333333333-oronix-fonts.conf".equals(
+                    Files.readSymbolicLink(gcDir.resolve("fonts-conf")).toString()),
+                "fresh install links runtime, opengl-driver, and fonts-conf");
+            String log1 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
+            check(log1.contains("#runtime") && log1.contains("#opengl-driver") && log1.contains("#fonts-conf"),
+                "fresh install invokes nix build on all 3 targets");
+
+            /* Branch 2: external Flake Turnip opengl-driver GC root -> preserves opengl-driver and builds only 2 targets */
+            String extTurnipTarget = "/nix/store/99999999999999999999999999999999-oronix-opengl-driver-turnip-standard-v27.0.0";
+            Files.deleteIfExists(gcDir.resolve("opengl-driver"));
+            Files.createSymbolicLink(gcDir.resolve("opengl-driver"), Paths.get(extTurnipTarget));
+            Files.deleteIfExists(logFile);
+
+            runTestShell(testScript, binDir);
+            check(extTurnipTarget.equals(Files.readSymbolicLink(gcDir.resolve("opengl-driver")).toString())
+                && "/nix/store/11111111111111111111111111111111-oronix-runtime".equals(
+                    Files.readSymbolicLink(gcDir.resolve("runtime")).toString())
+                && "/nix/store/33333333333333333333333333333333-oronix-fonts.conf".equals(
+                    Files.readSymbolicLink(gcDir.resolve("fonts-conf")).toString()),
+                "runtime refresh preserves external Turnip opengl-driver GC root");
+            String log2 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
+            check(log2.contains("#runtime") && log2.contains("#fonts-conf") && !log2.contains("#opengl-driver"),
+                "runtime refresh with external Turnip skips building local #opengl-driver");
+        } catch (Exception e) {
+            throw new AssertionError("FAIL: runtime install branch test: " + e.getMessage(), e);
+        } finally {
+            if (tmp != null) deleteRec(tmp.toFile());
         }
-        check(matchedGenerics.contains("sans-serif") && matchedGenerics.contains("serif")
-            && matchedGenerics.contains("monospace"), label + ": preserves generic family match rules");
+    }
+
+    private static void runTestShell(String script, Path binDir) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
+        String oldPath = pb.environment().getOrDefault("PATH", "/usr/bin:/bin");
+        pb.environment().put("PATH", binDir.toString() + ":" + oldPath);
+        Process p = pb.start();
+        int rc = p.waitFor();
+        check(rc == 0, "runtime install script exited " + rc);
+    }
+
+    private static void deleteRec(File f) {
+        if (f == null) return;
+        if (f.isDirectory() && !Files.isSymbolicLink(f.toPath())) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteRec(k);
+        }
+        f.delete();
     }
 
     public static void main(String[] args) {
@@ -314,7 +373,9 @@ public final class MirrorLogicTest {
         check(rtCmd.contains("--max-jobs 1") && rtCmd.contains("path:/etc/oronix/flake#runtime")
             && rtCmd.contains("path:/etc/oronix/flake#opengl-driver")
             && rtCmd.contains("path:/etc/oronix/flake#fonts-conf")
+            && rtCmd.contains(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN)
             && rtCmd.contains("/nix/var/nix/gcroots/oronix/nix-2"), "runtime install command");
+        verifyRuntimeInstallBranches(rtCmd);
 
         /* 8. Nix channel URL, primary substituter, and ABI->system mapping */
         check(MirrorLogic.nixChannelUrl(nju, "nixos-unstable")
@@ -632,11 +693,12 @@ public final class MirrorLogicTest {
             false, rtBash, rtPrefix, true, "busybox", false, true, "/bin/busybox") == null,
             "sh keeps valid Stage-0 busybox symlink before Stage-1");
 
-        /* 17. Fonts fallback config (MirrorLogic + flake.nix parity, XML validity & legacy flake/lock shas) */
+        /* 17. Fonts fallback config (slim pre-runtime XML + full flake.nix fonts-conf + legacy flake/lock shas) */
         String preFontsFlakeSha = "ec90e80f0499ac9caf517c46e8454081fdeea37f04856b6274ad1498d0a1b775";
         String masterFlakeSha = "f4c299d3fb5a857d5bc2afec25e648be7846e6e9e8a37de690de4960b2288429";
         String preBox64WineFlakeSha = "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b";
         String v1Box64WineFlakeSha = "1fd3c6ed1c5fa78ec7a127ead5b4738c5b3eec1d03ffee8795ba617a33238bdc";
+        String preSlimFlakeSha = "aaa38731b49b4ec4ba82626813a2114dca787a8620b8d60a245a05adaab166ad";
         String shippedLockSha = "430e339874da2e6fd3989a8dbbb09331fbc026bf5bf5fda5bba4ad9ab2b4843f";
         check(MirrorLogic.isKnownFlakeTemplateSha(preFontsFlakeSha, ""),
             "recognizes pre-fonts-fallback flake template sha");
@@ -646,6 +708,8 @@ public final class MirrorLogicTest {
             "recognizes pre-box64-wine flake template sha");
         check(MirrorLogic.isKnownFlakeTemplateSha(v1Box64WineFlakeSha, ""),
             "recognizes 068b836 box64-wine flake template sha");
+        check(MirrorLogic.isKnownFlakeTemplateSha(preSlimFlakeSha, ""),
+            "recognizes 824-line pre-slim flake template sha");
         check(MirrorLogic.isKnownFlakeLockSha(shippedLockSha, ""),
             "recognizes shipped legacy flake.lock sha");
         check(MirrorLogic.isKnownFlakeLockSha(curNew, curNew)
@@ -658,10 +722,15 @@ public final class MirrorLogicTest {
 
         String defaultFontsXml = MirrorLogic.buildDefaultFontsConf("/root/.local/state/oronix/runtime");
         Document defaultFontsDoc = parseFontsConfXml(defaultFontsXml, "MirrorLogic.buildDefaultFontsConf");
-        verifyFontsConfDocument(defaultFontsDoc, "MirrorLogic.buildDefaultFontsConf");
-        check(defaultFontsXml.contains("<dir>~/.nix-profile/share/fonts</dir>")
-            && defaultFontsXml.contains("<dir>~/.local/state/oronix/runtime/share/fonts</dir>"),
-            "MirrorLogic.buildDefaultFontsConf includes non-root ~/ font directories");
+        verifyFontRejectRules(defaultFontsDoc, "MirrorLogic.buildDefaultFontsConf");
+        verifyGenericFontMatches(defaultFontsDoc, "MirrorLogic.buildDefaultFontsConf");
+        check(defaultFontsXml.contains("<dir>/usr/share/fonts/android</dir>")
+            && defaultFontsXml.contains("<dir>~/.nix-profile/share/fonts</dir>")
+            && defaultFontsXml.contains("<dir>~/.local/state/oronix/runtime/share/fonts</dir>")
+            && defaultFontsXml.contains("<dir>/root/.local/state/oronix/runtime/share/fonts</dir>"),
+            "MirrorLogic.buildDefaultFontsConf includes Android, nix-profile, and runtime font dirs");
+        check(defaultFontsXml.split("\n", -1).length <= 40,
+            "MirrorLogic.buildDefaultFontsConf stays a compact pre-runtime fallback");
         check(defaultFontsXml.equals(MirrorLogic.buildDefaultFontsConf("")),
             "buildDefaultFontsConf falls back to default runtime state path when empty");
 
@@ -669,14 +738,14 @@ public final class MirrorLogicTest {
             File flakeFile = new File("app/assets/nix/flake.nix");
             check(flakeFile.isFile(), "app/assets/nix/flake.nix exists");
             String flakeText = new String(Files.readAllBytes(flakeFile.toPath()), StandardCharsets.UTF_8);
+            check(!flakeText.contains("box64-wine") && !flakeText.contains("oronix-packages"),
+                "slimmed local flake.nix omits box64-wine and keeps nixpkgs as its sole input");
             String flakeFontsXml = extractFlakeFontsConfXml(flakeText);
             Document flakeFontsDoc = parseFontsConfXml(flakeFontsXml, "flake.nix fonts-conf");
             verifyFontsConfDocument(flakeFontsDoc, "flake.nix fonts-conf");
             check(flakeFontsXml.contains("<dir>~/.nix-profile/share/fonts</dir>")
                 && flakeFontsXml.contains("<dir>~/.local/state/oronix/runtime/share/fonts</dir>"),
                 "flake.nix fonts-conf includes non-root ~/ font directories");
-            check(canonicalFontRulesSignature(defaultFontsDoc).equals(canonicalFontRulesSignature(flakeFontsDoc)),
-                "GuestFsSync/MirrorLogic and flake.nix fontconfig rules stay identical");
 
             int rtIdx = flakeText.indexOf("runtime = pkgs.buildEnv");
             check(rtIdx >= 0, "flake.nix defines runtime");

@@ -343,11 +343,11 @@ public final class TemplateLogicTest {
             "box64-wine zh-CN name & desc clearly marked 实验性");
         check(boxWine.packages.size() == 2, "box64-wine has 2 packages (box64-wine + dejavu_fonts)");
         TemplateLogic.TemplatePkg bwMain = boxWine.packages.get(0);
-        check(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID.equals(bwMain.sourceId)
+        check(NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(bwMain.sourceId)
             && "box64-wine".equals(bwMain.attr)
             && bwMain.isValid() && !bwMain.allowUnfree && bwMain.allowLocalBuild
             && Collections.singletonList("aarch64-linux").equals(bwMain.systems),
-            "box64-wine uses oronix-local, allowLocalBuild=true, FOSS, aarch64-linux only");
+            "box64-wine uses oronix-packages, allowLocalBuild=true, FOSS, aarch64-linux only");
         TemplateLogic.TemplatePkg bwFonts = boxWine.packages.get(1);
         check(NixStoreLogic.DEFAULT_SOURCE_ID.equals(bwFonts.sourceId)
             && "dejavu_fonts".equals(bwFonts.attr)
@@ -363,15 +363,21 @@ public final class TemplateLogicTest {
             && "box64-wine".equals(bwX64.skippedUnsupported.get(0).attr),
             "box64-wine system filtering supports aarch64-linux and skips on x86_64-linux");
 
-        NixStoreLogic.SourceSpec localBuiltinSpec = NixStoreLogic.SourceSpec.oronixLocal();
+        NixStoreLogic.SourceSpec oronixBuiltinSpec = NixStoreLogic.SourceSpec.oronixPackages();
         List<String> validGlueDrvs = Arrays.asList(
             "/nix/store/11111111111111111111111111111111-oronix-box64-0.4.4.drv",
             "/nix/store/22222222222222222222222222222222-oronix-box64-wine.drv");
+        List<String> validPresetDrvs = Collections.singletonList(
+            "/nix/store/44444444444444444444444444444444-oronix-preset-kde.drv");
         List<String> badUpstreamDrvs = Arrays.asList(
             "/nix/store/22222222222222222222222222222222-oronix-box64-wine.drv",
             "/nix/store/33333333333333333333333333333333-wine-wow64-11.0.drv");
-        check(TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, validGlueDrvs),
-            "canBuildLocalGlue allows trusted oronix-local#box64-wine with glue-only drvs");
+        check(TemplateLogic.canBuildOronixGlue(bwMain, oronixBuiltinSpec, validGlueDrvs),
+            "canBuildOronixGlue allows trusted oronix-packages#box64-wine with glue-only drvs");
+        TemplateLogic.TemplatePkg presetKdePkg = new TemplateLogic.TemplatePkg(
+            NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "preset-kde", false, true, null);
+        check(TemplateLogic.canBuildOronixGlue(presetKdePkg, oronixBuiltinSpec, validPresetDrvs),
+            "canBuildOronixGlue allows trusted oronix-packages#preset-kde with preset glue drv");
         NixStoreLogic.DryRunPlan validGluePlan = NixStoreLogic.parseDryRun(0,
             "these 2 derivations will be built:\n"
             + "  /nix/store/11111111111111111111111111111111-oronix-box64-0.4.4.drv\n"
@@ -380,24 +386,22 @@ public final class TemplateLogicTest {
             "these 3 derivations will be built:\n"
             + "  /nix/store/11111111111111111111111111111111-oronix-box64-0.4.4.drv\n"
             + "  /nix/store/22222222222222222222222222222222-oronix-box64-wine.drv\n", false);
-        check(TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, validGluePlan, true),
-            "canBuildLocalGlue(plan, verified=true) allows complete verified glue plan");
-        check(!TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, validGluePlan, false),
-            "canBuildLocalGlue(plan, verified=false) rejects modified flake.nix");
-        check(!TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, truncGluePlan, true),
-            "canBuildLocalGlue(plan, verified=true) rejects truncated dry-run plan");
-        check(!TemplateLogic.canBuildLocalGlue(bwMain, localBuiltinSpec, badUpstreamDrvs),
-            "canBuildLocalGlue rejects when any upstream drv would compile locally");
-        check(!TemplateLogic.canBuildLocalGlue(bwMain, NixStoreLogic.SourceSpec.nixosUnstable(), validGlueDrvs),
-            "canBuildLocalGlue rejects non-oronix-local source");
-        check(!TemplateLogic.canBuildLocalGlue(
-                new TemplateLogic.TemplatePkg(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", false, false, null),
-                localBuiltinSpec, validGlueDrvs),
-            "canBuildLocalGlue requires explicit allowLocalBuild=true");
-        check(!TemplateLogic.canBuildLocalGlue(
-                new TemplateLogic.TemplatePkg(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "runtime", false, true, null),
-                localBuiltinSpec, validGlueDrvs),
-            "canBuildLocalGlue rejects untrusted attr even on oronix-local");
+        check(TemplateLogic.canBuildOronixGlue(bwMain, oronixBuiltinSpec, validGluePlan),
+            "canBuildOronixGlue(plan) allows complete verified glue plan");
+        check(!TemplateLogic.canBuildOronixGlue(bwMain, oronixBuiltinSpec, truncGluePlan),
+            "canBuildOronixGlue(plan) rejects truncated dry-run plan");
+        check(!TemplateLogic.canBuildOronixGlue(bwMain, oronixBuiltinSpec, badUpstreamDrvs),
+            "canBuildOronixGlue rejects when any upstream drv would compile locally");
+        check(!TemplateLogic.canBuildOronixGlue(bwMain, NixStoreLogic.SourceSpec.nixosUnstable(), validGlueDrvs),
+            "canBuildOronixGlue rejects non-oronix-packages source");
+        check(!TemplateLogic.canBuildOronixGlue(
+                new TemplateLogic.TemplatePkg(NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "box64-wine", false, false, null),
+                oronixBuiltinSpec, validGlueDrvs),
+            "canBuildOronixGlue requires explicit allowLocalBuild=true");
+        check(!TemplateLogic.canBuildOronixGlue(
+                new TemplateLogic.TemplatePkg(NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "turnip-standard", false, true, null),
+                oronixBuiltinSpec, validGlueDrvs),
+            "canBuildOronixGlue rejects untrusted attr even on oronix-packages");
 
         check(boxWine.customApps.size() == 4, "box64-wine has 4 customApps");
         TemplateLogic.TemplateCustomApp wineRun = boxWine.customApps.get(0);
@@ -563,19 +567,21 @@ public final class TemplateLogicTest {
             + "  \"postInstallScript\": \"rm -rf /\",\n"
             + "  \"flakeNix\": \"{ evil = 1; }\",\n"
             + "  \"packages\": [\"foot\", {\"attr\": \"git\", \"allowLocalBuild\": true}, "
-            + "{\"sourceId\": \"oronix-local\", \"attr\": \"runtime\", \"allowLocalBuild\": true}, "
-            + "{\"sourceId\": \"oronix-local\", \"attr\": \"box64-wine\"}],\n"
+            + "{\"sourceId\": \"oronix-packages\", \"attr\": \"turnip-standard\", \"allowLocalBuild\": true}, "
+            + "{\"sourceId\": \"oronix-packages\", \"attr\": \"box64-wine\"}, "
+            + "{\"sourceId\": \"oronix-packages\", \"attr\": \"preset-kde\"}],\n"
             + "  \"sources\": [{\"id\": \"local\", \"flakeUrl\": \"path:/etc/passwd\"}],\n"
             + "  \"extraCaches\": [{\"url\": \"file:///etc/shadow\", \"publicKey\": \"bad\"}]\n"
             + "}";
         TemplateLogic.TemplateSpec safeParsed = TemplateLogic.parseTemplateJson(hostile);
-        check(!safeParsed.builtin && safeParsed.packages.size() == 4
+        check(!safeParsed.builtin && safeParsed.packages.size() == 5
             && "foot".equals(safeParsed.packages.get(0).attr)
             && !safeParsed.packages.get(1).allowLocalBuild
             && !safeParsed.packages.get(2).allowLocalBuild
             && safeParsed.packages.get(3).allowLocalBuild
+            && safeParsed.packages.get(4).allowLocalBuild
             && safeParsed.sources.isEmpty() && safeParsed.extraCaches.isEmpty(),
-            "ignores hostile fields & JSON allowLocalBuild, derives allowLocalBuild only for oronix-local#box64-wine");
+            "ignores hostile fields & JSON allowLocalBuild, derives allowLocalBuild only for trusted oronix-packages glue");
 
         /* External JSON attempting to spoof builtin ID + builtin=true cannot bypass executable-override warning */
         String spoofBuiltin = "{\n"
@@ -775,7 +781,7 @@ public final class TemplateLogicTest {
             && NixStoreLogic.DEFAULT_SOURCE_ID.equals(wpsRep.template.packages.get(2).sourceId),
             "exportFromInstance preserves built-in qrzbing-nur-packages without exporting built-in source/cache");
 
-        /* 6c. Export with built-in oronix-local#box64-wine preserves trusted local glue pkg without exporting path: source */
+        /* 6c. Export with built-in oronix-packages preserves trusted glue flag without exporting built-in source/cache */
         TemplateLogic.ExportInput wineEx = new TemplateLogic.ExportInput();
         wineEx.templateName = "My Wine";
         wineEx.fakeRoot = false;
@@ -784,20 +790,30 @@ public final class TemplateLogicTest {
         wineEx.nowMs = 23456L;
         wineEx.allSources = NixStoreLogic.builtinSources();
         wineEx.installed = Arrays.asList(
-            new NixStoreLogic.InstalledPkg(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "box64-wine", "",
+            new NixStoreLogic.InstalledPkg(NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "box64-wine", "",
                 "/nix/store/44444444444444444444444444444444-oronix-box64-wine",
                 Collections.emptyList(), "box64-wine"),
-            new NixStoreLogic.InstalledPkg(NixStoreLogic.ORONIX_LOCAL_SOURCE_ID, "runtime", "",
-                "/nix/store/55555555555555555555555555555555-oronix-runtime",
-                Collections.emptyList(), "runtime"));
+            new NixStoreLogic.InstalledPkg(NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "preset-kde", "",
+                "/nix/store/55555555555555555555555555555555-oronix-preset-kde",
+                Collections.emptyList(), "preset-kde"),
+            new NixStoreLogic.InstalledPkg(NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "turnip-standard", "",
+                "/nix/store/66666666666666666666666666666666-turnip-oronix-standard-v27.0.0",
+                Collections.emptyList(), "turnip-standard"));
         TemplateLogic.ExportReport wineRep = TemplateLogic.exportFromInstance(wineEx);
-        check(wineRep.exportedPkgCount == 1 && wineRep.skippedItems.size() == 1
+        check(wineRep.exportedPkgCount == 3 && wineRep.skippedItems.isEmpty()
             && wineRep.template.sources.isEmpty() && wineRep.template.extraCaches.isEmpty()
-            && NixStoreLogic.ORONIX_LOCAL_SOURCE_ID.equals(wineRep.template.packages.get(0).sourceId)
+            && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(wineRep.template.packages.get(0).sourceId)
             && "box64-wine".equals(wineRep.template.packages.get(0).attr)
             && wineRep.template.packages.get(0).allowLocalBuild
-            && Collections.singletonList("aarch64-linux").equals(wineRep.template.packages.get(0).systems),
-            "exportFromInstance preserves built-in oronix-local#box64-wine and skips untrusted local attrs");
+            && Collections.singletonList("aarch64-linux").equals(wineRep.template.packages.get(0).systems)
+            && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(wineRep.template.packages.get(1).sourceId)
+            && "preset-kde".equals(wineRep.template.packages.get(1).attr)
+            && wineRep.template.packages.get(1).allowLocalBuild
+            && wineRep.template.packages.get(1).systems.isEmpty()
+            && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(wineRep.template.packages.get(2).sourceId)
+            && "turnip-standard".equals(wineRep.template.packages.get(2).attr)
+            && !wineRep.template.packages.get(2).allowLocalBuild,
+            "exportFromInstance preserves built-in oronix-packages pkgs and sets allowLocalBuild only for trusted glue");
 
         /* 7. Duplicate, system filter, incremental missing selection */
         TemplateLogic.TemplateSpec dup = TemplateLogic.duplicateTemplate(kde, "kde-custom", "我的 KDE", 7777L);

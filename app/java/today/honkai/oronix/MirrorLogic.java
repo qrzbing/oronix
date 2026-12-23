@@ -367,7 +367,7 @@ final class MirrorLogic {
         return sb.toString();
     }
 
-    /** Generates fallback /etc/fonts/oronix-fonts.conf matching app/assets/nix/flake.nix fonts-conf. */
+    /** Minimal pre-runtime fallback /etc/fonts/oronix-fonts.conf (initialized instances use flake.nix#fonts-conf). */
     static String buildDefaultFontsConf(String runtimeState) {
         String rt = (runtimeState != null && !runtimeState.isEmpty())
             ? runtimeState : "/root/.local/state/oronix/runtime";
@@ -386,123 +386,26 @@ final class MirrorLogic {
             + "  <cachedir>/root/.cache/fontconfig</cachedir>\n"
             + "  <include ignore_missing=\"yes\">/root/.nix-profile/etc/fonts/conf.d</include>\n"
             + "  <include ignore_missing=\"yes\">" + rt + "/etc/fonts/conf.d</include>\n"
-            /* Reject Android specialty/clock/small-caps fonts so missing-font fallbacks never render ALL CAPS or clock glyphs. */
-            + "  <selectfont>\n"
-            + "    <rejectfont>\n"
-            + "      <glob>/usr/share/fonts/android/CarroisGothicSC*</glob>\n"
-            + "      <glob>/usr/share/fonts/android/AndroidClock*</glob>\n"
-            + "      <glob>/usr/share/fonts/android/Clockopia*</glob>\n"
-            + "      <glob>/usr/share/fonts/android/ComingSoon*</glob>\n"
-            + "      <glob>/usr/share/fonts/android/DancingScript*</glob>\n"
-            + "      <pattern>\n"
-            + "        <patelt name=\"family\"><string>Carrois Gothic SC</string></patelt>\n"
-            + "      </pattern>\n"
-            + "    </rejectfont>\n"
-            + "  </selectfont>\n"
-            /* Metric-compatible and Android fallbacks for common Windows Office fonts. */
-            + "  <alias binding=\"same\">\n"
-            + "    <family>Calibri</family>\n"
-            + "    <accept>\n"
-            + "      <family>Carlito</family>\n"
-            + "      <family>Noto Sans</family>\n"
-            + "      <family>Roboto</family>\n"
-            + "      <family>Noto Sans CJK SC</family>\n"
-            + "    </accept>\n"
-            + "  </alias>\n"
-            + "  <alias binding=\"same\">\n"
-            + "    <family>Cambria</family>\n"
-            + "    <accept>\n"
-            + "      <family>Caladea</family>\n"
-            + "      <family>Noto Serif</family>\n"
-            + "      <family>Noto Serif CJK SC</family>\n"
-            + "    </accept>\n"
-            + "  </alias>\n"
-            + "  <alias binding=\"same\">\n"
-            + "    <family>Arial</family>\n"
-            + "    <accept>\n"
-            + "      <family>Liberation Sans</family>\n"
-            + "      <family>Noto Sans</family>\n"
-            + "      <family>Roboto</family>\n"
-            + "      <family>Noto Sans CJK SC</family>\n"
-            + "    </accept>\n"
-            + "  </alias>\n"
-            + "  <alias binding=\"same\">\n"
-            + "    <family>Helvetica</family>\n"
-            + "    <accept>\n"
-            + "      <family>Liberation Sans</family>\n"
-            + "      <family>Noto Sans</family>\n"
-            + "      <family>Roboto</family>\n"
-            + "      <family>Noto Sans CJK SC</family>\n"
-            + "    </accept>\n"
-            + "  </alias>\n"
-            + "  <alias binding=\"same\">\n"
-            + "    <family>Times New Roman</family>\n"
-            + "    <accept>\n"
-            + "      <family>Liberation Serif</family>\n"
-            + "      <family>Noto Serif</family>\n"
-            + "      <family>Noto Serif CJK SC</family>\n"
-            + "    </accept>\n"
-            + "  </alias>\n"
-            + "  <alias binding=\"same\">\n"
-            + "    <family>Times</family>\n"
-            + "    <accept>\n"
-            + "      <family>Liberation Serif</family>\n"
-            + "      <family>Noto Serif</family>\n"
-            + "      <family>Noto Serif CJK SC</family>\n"
-            + "    </accept>\n"
-            + "  </alias>\n"
-            + "  <alias binding=\"same\">\n"
-            + "    <family>Courier New</family>\n"
-            + "    <accept>\n"
-            + "      <family>Liberation Mono</family>\n"
-            + "      <family>DejaVu Sans Mono</family>\n"
-            + "      <family>Droid Sans Mono</family>\n"
-            + "      <family>Noto Sans Mono</family>\n"
-            + "      <family>Noto Sans Mono CJK SC</family>\n"
-            + "    </accept>\n"
-            + "  </alias>\n"
-            + "  <alias binding=\"same\">\n"
-            + "    <family>Courier</family>\n"
-            + "    <accept>\n"
-            + "      <family>Liberation Mono</family>\n"
-            + "      <family>DejaVu Sans Mono</family>\n"
-            + "      <family>Droid Sans Mono</family>\n"
-            + "      <family>Noto Sans Mono</family>\n"
-            + "      <family>Noto Sans Mono CJK SC</family>\n"
-            + "    </accept>\n"
-            + "  </alias>\n"
-            /* Strong-bind generic families so fontconfig picks Latin + SC instead of defaulting to CJK KR. */
+            + "  <selectfont><rejectfont>\n"
+            + "    <glob>/usr/share/fonts/android/CarroisGothicSC*</glob>\n"
+            + "    <glob>/usr/share/fonts/android/AndroidClock*</glob>\n"
+            + "    <glob>/usr/share/fonts/android/Clockopia*</glob>\n"
+            + "    <glob>/usr/share/fonts/android/ComingSoon*</glob>\n"
+            + "    <glob>/usr/share/fonts/android/DancingScript*</glob>\n"
+            + "    <pattern><patelt name=\"family\"><string>Carrois Gothic SC</string></patelt></pattern>\n"
+            + "  </rejectfont></selectfont>\n"
             + "  <match target=\"pattern\">\n"
             + "    <test qual=\"any\" name=\"family\"><string>sans-serif</string></test>\n"
-            + "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\">\n"
-            + "      <string>Noto Sans</string>\n"
-            + "      <string>Roboto</string>\n"
-            + "      <string>Noto Sans CJK SC</string>\n"
-            + "    </edit>\n"
+            + "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>Noto Sans</string><string>Roboto</string><string>Noto Sans CJK SC</string></edit>\n"
             + "  </match>\n"
             + "  <match target=\"pattern\">\n"
             + "    <test qual=\"any\" name=\"family\"><string>serif</string></test>\n"
-            + "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\">\n"
-            + "      <string>Noto Serif</string>\n"
-            + "      <string>Noto Serif CJK SC</string>\n"
-            + "    </edit>\n"
+            + "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>Noto Serif</string><string>Noto Serif CJK SC</string></edit>\n"
             + "  </match>\n"
-            /* Strong-bind monospace families so LANG=zh_CN does not promote proportional Noto Sans CJK SC ahead of them. */
             + "  <match target=\"pattern\">\n"
             + "    <test qual=\"any\" name=\"family\"><string>monospace</string></test>\n"
-            + "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\">\n"
-            + "      <string>JetBrains Mono</string>\n"
-            + "      <string>Droid Sans Mono</string>\n"
-            + "      <string>Noto Sans Mono</string>\n"
-            + "      <string>Noto Sans Mono CJK SC</string>\n"
-            + "    </edit>\n"
+            + "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>JetBrains Mono</string><string>Droid Sans Mono</string><string>Noto Sans Mono</string><string>Noto Sans Mono CJK SC</string></edit>\n"
             + "  </match>\n"
-            + "  <alias>\n"
-            + "    <family>monospace</family>\n"
-            + "    <prefer>\n"
-            + "      <family>Noto Sans CJK SC</family>\n"
-            + "    </prefer>\n"
-            + "  </alias>\n"
             + "</fontconfig>\n";
     }
 
@@ -629,7 +532,12 @@ final class MirrorLogic {
         return NIX_GCROOTS_ROOT + "/" + safeId + "/" + name;
     }
 
-    /** Evaluates the instance flake once and pins runtime outputs directly under the shared /nix GC roots. */
+    static final String EXTERNAL_TURNIP_GL_TOKEN = "-oronix-opengl-driver-turnip-";
+
+    /**
+     * Evaluates the instance flake once and pins runtime outputs directly under the shared /nix GC roots.
+     * Preserves an externally installed Flake Turnip {@code opengl-driver} GC root across runtime refreshes.
+     */
     static String buildRuntimeInstallCmd(String safeId) {
         String gcDir = DesktopLogic.shQuote(NIX_GCROOTS_ROOT + "/" + safeId);
         return "set -eu\n"
@@ -637,15 +545,32 @@ final class MirrorLogic {
             + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
             + "GC=" + gcDir + "\n"
             + "mkdir -p \"$GC\"\n"
-            + "OUT=$(nix build --max-jobs 1 --no-link --print-out-paths"
+            + "KEEP_EXT_GL=0\n"
+            + "if [ -L \"$GC/opengl-driver\" ]; then\n"
+            + "  GL_TARGET=$(readlink \"$GC/opengl-driver\" 2>/dev/null || true)\n"
+            + "  case \"$GL_TARGET\" in\n"
+            + "    *" + EXTERNAL_TURNIP_GL_TOKEN + "*) KEEP_EXT_GL=1 ;;\n"
+            + "  esac\n"
+            + "fi\n"
+            + "if [ \"$KEEP_EXT_GL\" -eq 1 ]; then\n"
+            + "  OUT=$(nix build --max-jobs 1 --no-link --print-out-paths"
+            + " path:" + FLAKE_DIR_PATH + "#runtime"
+            + " path:" + FLAKE_DIR_PATH + "#fonts-conf)\n"
+            + "  set -- $OUT\n"
+            + "  [ \"$#\" -eq 2 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
+            + "  ln -sfn \"$1\" \"$GC/runtime\"\n"
+            + "  ln -sfn \"$2\" \"$GC/fonts-conf\"\n"
+            + "else\n"
+            + "  OUT=$(nix build --max-jobs 1 --no-link --print-out-paths"
             + " path:" + FLAKE_DIR_PATH + "#runtime"
             + " path:" + FLAKE_DIR_PATH + "#opengl-driver"
             + " path:" + FLAKE_DIR_PATH + "#fonts-conf)\n"
-            + "set -- $OUT\n"
-            + "[ \"$#\" -eq 3 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
-            + "ln -sfn \"$1\" \"$GC/runtime\"\n"
-            + "ln -sfn \"$2\" \"$GC/opengl-driver\"\n"
-            + "ln -sfn \"$3\" \"$GC/fonts-conf\"\n";
+            + "  set -- $OUT\n"
+            + "  [ \"$#\" -eq 3 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
+            + "  ln -sfn \"$1\" \"$GC/runtime\"\n"
+            + "  ln -sfn \"$2\" \"$GC/opengl-driver\"\n"
+            + "  ln -sfn \"$3\" \"$GC/fonts-conf\"\n"
+            + "fi\n";
     }
 
     static List<ConfigFileSpec> defaultConfigFiles() {
@@ -687,7 +612,8 @@ final class MirrorLogic {
         "f4c299d3fb5a857d5bc2afec25e648be7846e6e9e8a37de690de4960b2288429",
         "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b",
         "1fd3c6ed1c5fa78ec7a127ead5b4738c5b3eec1d03ffee8795ba617a33238bdc",
-        "8f069ceb519cf3ea44454382729096593e49dd5c416ec03160e38b349f0a0f2e"
+        "8f069ceb519cf3ea44454382729096593e49dd5c416ec03160e38b349f0a0f2e",
+        "aaa38731b49b4ec4ba82626813a2114dca787a8620b8d60a245a05adaab166ad"
     ));
     /* SHA-256 digests of previously shipped app/assets/nix/flake.lock templates (for untouched-file detection). */
     private static final List<String> LEGACY_FLAKE_LOCK_SHAS = Collections.unmodifiableList(Arrays.asList(
