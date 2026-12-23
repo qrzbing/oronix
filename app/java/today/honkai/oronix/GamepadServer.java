@@ -15,6 +15,7 @@ import android.os.Vibrator;
 import android.system.Os;
 import android.util.Log;
 import android.util.SparseArray;
+import android.util.SparseBooleanArray;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -156,11 +157,22 @@ final class GamepadServer {
         int lastAbsRX;
         int lastAbsRY;
 
+        /* Per-device rumble mailbox (leaf lock; NEVER acquire any other lock while held) */
+        final Object rumbleLock = new Object();
+        int pendingStrong;
+        int pendingWeak;
+        int pendingDur;
+        int rumbleGen;
+        boolean rumblePending;
+        boolean rumbleScheduled;
+
         /* bgHandler-owned rumble throttling & motor transition state */
         final GamepadLogic.RumbleThrottle rumbleThrottle = new GamepadLogic.RumbleThrottle();
         boolean rumbleFlushScheduled;
+        int rumbleFlushGen;
         int lastStrongAmp;
         int lastWeakAmp;
+        final Runnable rumbleTask = () -> runRumbleOnBg(this);
         final Runnable rumbleFlushTask = () -> flushRumbleOnBg(this);
 
         TrackedDevice(int slot, int androidDeviceId, String name, AxisSpec spec) {
@@ -215,6 +227,8 @@ final class GamepadServer {
 
     private static final AtomicReferenceArray<TrackedDevice> SLOTS = new AtomicReferenceArray<>(MAX_DEVICES);
     private static final SparseArray<TrackedDevice> BY_DEV_ID = new SparseArray<>();
+    private static final SparseBooleanArray PROBE_PENDING = new SparseBooleanArray();
+    private static final SparseBooleanArray PROBE_FAILED = new SparseBooleanArray();
     private static final CopyOnWriteArrayList<Runnable> DEVICE_LISTENERS = new CopyOnWriteArrayList<>();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
@@ -306,6 +320,10 @@ final class GamepadServer {
             }
             registerScreenOffReceiverLocked(app);
 
+            synchronized (STATE_LOCK) {
+                PROBE_PENDING.clear();
+                PROBE_FAILED.clear();
+            }
             if (enabled) {
                 scanConnectedDevicesLocked();
             }
@@ -323,16 +341,28 @@ final class GamepadServer {
             if (refCount > 0 || !running) return;
 
             Handler h = bgHandler;
+            running = false;
             synchronized (FOCUS_LOCK) {
                 if (h != null) h.removeCallbacks(FOCUS_BLUR_TASK);
                 FOCUS_DEBOUNCE.reset();
                 focusedInstId = "";
                 focusedWinId = 0;
+                resetAllInputCaches();
             }
 
             List<TrackedDevice> snapshot = snapshotTrackedDevices();
+            synchronized (STATE_LOCK) {
+                for (int i = 0; i < MAX_DEVICES; i++) SLOTS.set(i, null);
+                BY_DEV_ID.clear();
+                PROBE_PENDING.clear();
+                PROBE_FAILED.clear();
+            }
             for (TrackedDevice td : snapshot) {
-                if (h != null) h.removeCallbacks(td.rumbleFlushTask);
+                invalidateDeviceRumble(td);
+                if (h != null) {
+                    h.removeCallbacks(td.rumbleTask);
+                    h.removeCallbacks(td.rumbleFlushTask);
+                }
                 cancelPhysicalDevice(td.androidDeviceId);
             }
 
@@ -346,11 +376,10 @@ final class GamepadServer {
 
             nativeStopAllRumble();
             nativeStop();
-            running = false;
 
-            synchronized (STATE_LOCK) {
-                for (int i = 0; i < MAX_DEVICES; i++) SLOTS.set(i, null);
-                BY_DEV_ID.clear();
+            /* Re-cancel physical motors after worker join in case a vibrate finished concurrently. */
+            for (TrackedDevice td : snapshot) {
+                cancelPhysicalDevice(td.androidDeviceId);
             }
 
             bgHandler = null;
@@ -404,6 +433,7 @@ final class GamepadServer {
                     FOCUS_DEBOUNCE.reset();
                     focusedInstId = "";
                     focusedWinId = 0;
+                    resetAllInputCaches();
                 }
             }
             if (running) {
@@ -419,19 +449,25 @@ final class GamepadServer {
             notifyDeviceListeners();
             return;
         }
+        if (!on) {
+            stopAllPhysicalRumbleAsync();
+        }
         Handler h = bgHandler;
         if (h != null) {
             h.post(() -> {
                 synchronized (LIFECYCLE_LOCK) {
                     if (!running) return;
                     if (enabled) {
-                        scanConnectedDevicesLocked();
-                        String curFocus;
-                        synchronized (FOCUS_LOCK) {
-                            curFocus = FOCUS_DEBOUNCE.isFocused() ? focusedInstId : "";
+                        synchronized (STATE_LOCK) {
+                            PROBE_PENDING.clear();
+                            PROBE_FAILED.clear();
                         }
-                        if (!curFocus.isEmpty()) {
-                            nativeSetFocusedInstance(curFocus);
+                        scanConnectedDevicesLocked();
+                        synchronized (FOCUS_LOCK) {
+                            String curFocus = FOCUS_DEBOUNCE.isFocused() ? focusedInstId : "";
+                            if (!curFocus.isEmpty()) {
+                                nativeSetFocusedInstance(curFocus);
+                            }
                         }
                     } else {
                         clearFocusImmediateLocked();
@@ -476,26 +512,23 @@ final class GamepadServer {
             clearFocusedWindow(winId);
             return;
         }
-        boolean instChanged;
         synchronized (FOCUS_LOCK) {
             Handler h = bgHandler;
             if (h != null) h.removeCallbacks(FOCUS_BLUR_TASK);
             FOCUS_DEBOUNCE.onFocusGained();
-            instChanged = !norm.equals(focusedInstId);
+            boolean instChanged = !norm.equals(focusedInstId);
             focusedInstId = norm;
             focusedWinId = winId;
-        }
-        if (instChanged) {
-            resetAllInputCaches();
-        }
-        if (running && enabled) {
-            nativeSetFocusedInstance(norm);
+            if (instChanged) {
+                resetAllInputCaches();
+            }
+            if (running && enabled) {
+                nativeSetFocusedInstance(norm);
+            }
         }
     }
 
     static void clearFocusedWindow(int winId) {
-        Handler h = bgHandler;
-        long delayMs = -1L;
         boolean clearNow = false;
         synchronized (FOCUS_LOCK) {
             if (focusedWinId != 0 && winId != 0 && focusedWinId != winId) {
@@ -504,52 +537,50 @@ final class GamepadServer {
             if (!FOCUS_DEBOUNCE.isFocused() && focusedInstId.isEmpty()) {
                 return;
             }
+            Handler h = bgHandler;
             long now = SystemClock.uptimeMillis();
             if (h == null) {
                 FOCUS_DEBOUNCE.reset();
                 focusedInstId = "";
                 focusedWinId = 0;
+                resetAllInputCaches();
+                if (running) {
+                    nativeSetFocusedInstance("");
+                    nativeStopAllRumble();
+                }
                 clearNow = true;
             } else if (FOCUS_DEBOUNCE.onFocusLost(now)) {
-                delayMs = Math.max(1L, FOCUS_DEBOUNCE.remainingDebounceMs(now));
+                long delayMs = Math.max(1L, FOCUS_DEBOUNCE.remainingDebounceMs(now));
+                h.removeCallbacks(FOCUS_BLUR_TASK);
+                h.postDelayed(FOCUS_BLUR_TASK, delayMs);
             }
         }
         if (clearNow) {
-            resetAllInputCaches();
-            if (running) {
-                nativeSetFocusedInstance("");
-                nativeStopAllRumble();
-            }
             stopAllPhysicalRumbleNow();
-        } else if (delayMs >= 0L && h != null) {
-            h.removeCallbacks(FOCUS_BLUR_TASK);
-            h.postDelayed(FOCUS_BLUR_TASK, delayMs);
         }
     }
 
     private static void onFocusBlurTick() {
         boolean neutralize = false;
-        long retryDelay = -1L;
         synchronized (FOCUS_LOCK) {
             long now = SystemClock.uptimeMillis();
             if (FOCUS_DEBOUNCE.shouldNeutralize(now)) {
                 focusedInstId = "";
                 focusedWinId = 0;
+                resetAllInputCaches();
+                if (running) {
+                    nativeSetFocusedInstance("");
+                    nativeStopAllRumble();
+                }
                 neutralize = true;
             } else if (FOCUS_DEBOUNCE.isBlurPending()) {
-                retryDelay = Math.max(1L, FOCUS_DEBOUNCE.remainingDebounceMs(now));
+                long retryDelay = Math.max(1L, FOCUS_DEBOUNCE.remainingDebounceMs(now));
+                Handler h = bgHandler;
+                if (h != null) h.postDelayed(FOCUS_BLUR_TASK, retryDelay);
             }
         }
         if (neutralize) {
-            resetAllInputCaches();
-            if (running) {
-                nativeSetFocusedInstance("");
-                nativeStopAllRumble();
-            }
             stopAllPhysicalRumbleNow();
-        } else if (retryDelay >= 0L) {
-            Handler h = bgHandler;
-            if (h != null) h.postDelayed(FOCUS_BLUR_TASK, retryDelay);
         }
     }
 
@@ -560,16 +591,11 @@ final class GamepadServer {
             FOCUS_DEBOUNCE.reset();
             focusedInstId = "";
             focusedWinId = 0;
-        }
-        resetAllInputCaches();
-        if (running) {
-            nativeSetFocusedInstance("");
-            nativeStopAllRumble();
-        }
-        /* Stop physical motors immediately on calling thread, then reset bgHandler state. */
-        List<TrackedDevice> snapshot = snapshotTrackedDevices();
-        for (TrackedDevice td : snapshot) {
-            cancelPhysicalDevice(td.androidDeviceId);
+            resetAllInputCaches();
+            if (running) {
+                nativeSetFocusedInstance("");
+                nativeStopAllRumble();
+            }
         }
         stopAllPhysicalRumbleAsync();
     }
@@ -581,16 +607,11 @@ final class GamepadServer {
             FOCUS_DEBOUNCE.reset();
             focusedInstId = "";
             focusedWinId = 0;
-        }
-        resetAllInputCaches();
-        if (running) {
-            nativeSetFocusedInstance("");
-            nativeStopAllRumble();
-        }
-        /* Stop physical motors immediately on calling thread, then reset bgHandler state. */
-        List<TrackedDevice> snapshot = snapshotTrackedDevices();
-        for (TrackedDevice td : snapshot) {
-            cancelPhysicalDevice(td.androidDeviceId);
+            resetAllInputCaches();
+            if (running) {
+                nativeSetFocusedInstance("");
+                nativeStopAllRumble();
+            }
         }
         stopAllPhysicalRumbleAsync();
     }
@@ -693,17 +714,23 @@ final class GamepadServer {
 
     private static void removeAllTrackedDevicesLocked() {
         List<TrackedDevice> snapshot = snapshotTrackedDevices();
+        synchronized (STATE_LOCK) {
+            for (int i = 0; i < MAX_DEVICES; i++) SLOTS.set(i, null);
+            BY_DEV_ID.clear();
+            PROBE_PENDING.clear();
+            PROBE_FAILED.clear();
+        }
         Handler h = bgHandler;
         for (TrackedDevice td : snapshot) {
-            if (h != null) h.removeCallbacks(td.rumbleFlushTask);
+            invalidateDeviceRumble(td);
+            if (h != null) {
+                h.removeCallbacks(td.rumbleTask);
+                h.removeCallbacks(td.rumbleFlushTask);
+            }
             cancelPhysicalDevice(td.androidDeviceId);
             if (running) {
                 nativeRemoveDevice(td.slot);
             }
-        }
-        synchronized (STATE_LOCK) {
-            for (int i = 0; i < MAX_DEVICES; i++) SLOTS.set(i, null);
-            BY_DEV_ID.clear();
         }
     }
 
@@ -711,6 +738,10 @@ final class GamepadServer {
         boolean changed = false;
         synchronized (LIFECYCLE_LOCK) {
             if (!running || !enabled) return;
+            synchronized (STATE_LOCK) {
+                PROBE_PENDING.delete(deviceId);
+                PROBE_FAILED.delete(deviceId);
+            }
             InputDevice dev = getInputDeviceSafe(deviceId);
             if (dev != null && isGamepadInputDevice(dev)) {
                 changed = addOrUpdateDeviceLocked(dev) != null;
@@ -725,6 +756,10 @@ final class GamepadServer {
         boolean removed;
         synchronized (LIFECYCLE_LOCK) {
             if (!running) return;
+            synchronized (STATE_LOCK) {
+                PROBE_PENDING.delete(deviceId);
+                PROBE_FAILED.delete(deviceId);
+            }
             removed = removeDeviceByIdLocked(deviceId);
         }
         if (removed) notifyDeviceListeners();
@@ -763,6 +798,8 @@ final class GamepadServer {
         synchronized (STATE_LOCK) {
             SLOTS.set(slot, td);
             BY_DEV_ID.put(devId, td);
+            PROBE_PENDING.delete(devId);
+            PROBE_FAILED.delete(devId);
         }
         AppLogStore.append("", AppLogStore.CAT_EVENT, "gamepad",
             "Gamepad connected: event" + slot + " (" + td.name + ", motors=" + td.motorCount + ")");
@@ -778,9 +815,16 @@ final class GamepadServer {
             if (td.slot >= 0 && td.slot < MAX_DEVICES && SLOTS.get(td.slot) == td) {
                 SLOTS.set(td.slot, null);
             }
+            PROBE_PENDING.delete(deviceId);
+            /* Freeing a slot may let previously rejected gamepads succeed on retry. */
+            PROBE_FAILED.clear();
         }
+        invalidateDeviceRumble(td);
         Handler h = bgHandler;
-        if (h != null) h.removeCallbacks(td.rumbleFlushTask);
+        if (h != null) {
+            h.removeCallbacks(td.rumbleTask);
+            h.removeCallbacks(td.rumbleFlushTask);
+        }
         cancelPhysicalDevice(deviceId);
         if (running) {
             nativeRemoveDevice(td.slot);
@@ -796,19 +840,60 @@ final class GamepadServer {
         }
     }
 
-    private static TrackedDevice findOrProbeDevice(int devId, InputDevice evDev) {
-        TrackedDevice td = findTrackedByDeviceId(devId);
-        if (td != null || devId <= 0 || !running || !enabled) return td;
-        InputDevice dev = evDev != null ? evDev : getInputDeviceSafe(devId);
-        if (dev == null || !isGamepadInputDevice(dev)) return null;
-        synchronized (LIFECYCLE_LOCK) {
-            if (!running || !enabled) return null;
-            td = findTrackedByDeviceId(devId);
-            if (td != null) return td;
-            td = addOrUpdateDeviceLocked(dev);
+    /**
+     * Schedules an asynchronous probe on bgHandler for an unseen device ID without ever
+     * acquiring LIFECYCLE_LOCK or blocking the UI thread in nativeAddDevice().
+     */
+    private static void scheduleAsyncProbe(int devId) {
+        if (devId <= 0 || !running || !enabled) return;
+        Handler h = bgHandler;
+        if (h == null) return;
+        synchronized (STATE_LOCK) {
+            if (BY_DEV_ID.get(devId) != null
+                    || PROBE_PENDING.get(devId)
+                    || PROBE_FAILED.get(devId)) {
+                return;
+            }
+            PROBE_PENDING.put(devId, true);
         }
-        if (td != null) notifyDeviceListeners();
-        return td;
+        if (!h.post(() -> runAsyncProbeOnBg(devId))) {
+            synchronized (STATE_LOCK) {
+                PROBE_PENDING.delete(devId);
+            }
+        }
+    }
+
+    private static void runAsyncProbeOnBg(int devId) {
+        boolean changed = false;
+        synchronized (LIFECYCLE_LOCK) {
+            if (!running || !enabled) {
+                synchronized (STATE_LOCK) {
+                    PROBE_PENDING.delete(devId);
+                }
+                return;
+            }
+            TrackedDevice existing = findTrackedByDeviceId(devId);
+            if (existing != null) {
+                synchronized (STATE_LOCK) {
+                    PROBE_PENDING.delete(devId);
+                    PROBE_FAILED.delete(devId);
+                }
+                return;
+            }
+            InputDevice dev = getInputDeviceSafe(devId);
+            TrackedDevice added = (dev != null && isGamepadInputDevice(dev))
+                ? addOrUpdateDeviceLocked(dev) : null;
+            synchronized (STATE_LOCK) {
+                PROBE_PENDING.delete(devId);
+                if (added == null) {
+                    PROBE_FAILED.put(devId, true);
+                } else {
+                    PROBE_FAILED.delete(devId);
+                }
+            }
+            changed = (added != null);
+        }
+        if (changed) notifyDeviceListeners();
     }
 
     private static InputDevice getInputDeviceSafe(int devId) {
@@ -843,19 +928,27 @@ final class GamepadServer {
         if (!running || !enabled || ev == null) return false;
         int devId = ev.getDeviceId();
         int source = ev.getSource();
+        int kc = ev.getKeyCode();
         TrackedDevice td = findTrackedByDeviceId(devId);
-        if (td == null && devId > 0) {
-            /* Lazily probe if hotplug listener hasn't processed a just-connected gamepad yet. */
-            int kcProbe = ev.getKeyCode();
+        int devSources = 0;
+        if (td != null) {
+            devSources = td.sources;
+        } else if (devId > 0) {
+            /* Lazily probe on bgHandler if hotplug listener hasn't processed a just-connected gamepad yet. */
             if (GamepadLogic.isGamepadSource(source)
-                    || kcProbe == KeyEvent.KEYCODE_BACK
-                    || GamepadLogic.mapAndroidKeyToLinuxBtn(kcProbe) >= 0) {
-                td = findOrProbeDevice(devId, ev.getDevice());
+                    || kc == KeyEvent.KEYCODE_BACK
+                    || GamepadLogic.mapAndroidKeyToLinuxBtn(kc) >= 0) {
+                InputDevice evDev = ev.getDevice();
+                if (evDev == null) {
+                    scheduleAsyncProbe(devId);
+                } else if (!evDev.isVirtual() && GamepadLogic.isGamepadSource(evDev.getSources())) {
+                    devSources = evDev.getSources();
+                    scheduleAsyncProbe(devId);
+                }
             }
         }
-        int effectiveSource = td != null ? (source | td.sources) : source;
+        int effectiveSource = source | devSources;
         boolean isFallback = (ev.getFlags() & KeyEvent.FLAG_FALLBACK) != 0;
-        int kc = ev.getKeyCode();
         int cls = GamepadLogic.classifyGamepadKey(kc, effectiveSource, isFallback);
         if (cls == GamepadLogic.KEY_ACTION_IGNORE) {
             return false;
@@ -947,8 +1040,12 @@ final class GamepadServer {
         if (!GamepadLogic.isGamepadSource(ev.getSource())) return false;
         if (ev.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
 
-        TrackedDevice td = findOrProbeDevice(ev.getDeviceId(), ev.getDevice());
-        if (td == null) return true;
+        int devId = ev.getDeviceId();
+        TrackedDevice td = findTrackedByDeviceId(devId);
+        if (td == null) {
+            if (devId > 0) scheduleAsyncProbe(devId);
+            return true;
+        }
 
         int hist = ev.getHistorySize();
         synchronized (UI_FRAME_LOCK) {
@@ -1098,55 +1195,167 @@ final class GamepadServer {
 
     /* ======================== RUMBLE UPCALL & MOTORS ======================== */
 
+    private static int getRumbleGen(TrackedDevice td) {
+        synchronized (td.rumbleLock) {
+            return td.rumbleGen;
+        }
+    }
+
+    private static void invalidateDeviceRumble(TrackedDevice td) {
+        synchronized (td.rumbleLock) {
+            td.rumbleGen++;
+            td.pendingStrong = 0;
+            td.pendingWeak = 0;
+            td.pendingDur = 0;
+            td.rumblePending = false;
+        }
+    }
+
+    private static void stopDeviceRumble(TrackedDevice td, boolean cancelImmediately) {
+        Handler h = bgHandler;
+        boolean needPost = false;
+        synchronized (td.rumbleLock) {
+            td.rumbleGen++;
+            td.pendingStrong = 0;
+            td.pendingWeak = 0;
+            td.pendingDur = 0;
+            if (h != null) {
+                td.rumblePending = true;
+                if (!td.rumbleScheduled) {
+                    td.rumbleScheduled = true;
+                    needPost = true;
+                }
+            } else {
+                td.rumblePending = false;
+            }
+        }
+        if (cancelImmediately) {
+            cancelPhysicalDevice(td.androidDeviceId);
+        }
+        if (needPost && !h.post(td.rumbleTask)) {
+            synchronized (td.rumbleLock) {
+                td.rumbleScheduled = false;
+            }
+        }
+    }
+
     /** Invoked by libgpbridge.so worker thread (exact JNI signature "(IIII)V"). */
     private static void onNativeRumble(int slot, int strongMag, int weakMag, int durationMs) {
         if (slot < 0 || slot >= MAX_DEVICES) return;
         Handler h = bgHandler;
         if (h == null) return;
         boolean isStop = strongMag <= 0 && weakMag <= 0;
-        if (!isStop && !rumbleEnabled) return;
+        if (!isStop && (!running || !enabled || !rumbleEnabled)) return;
         TrackedDevice td = SLOTS.get(slot);
         if (td == null) return;
         if (!isStop && !td.rumbleSupported) return;
-        Runnable task = () -> handleRumbleOnBg(td, strongMag, weakMag, durationMs);
-        if (isStop) {
-            h.postAtFrontOfQueue(task);
-        } else {
-            h.post(task);
+        boolean needPost = false;
+        synchronized (td.rumbleLock) {
+            if (isStop) {
+                td.rumbleGen++;
+                td.pendingStrong = 0;
+                td.pendingWeak = 0;
+                td.pendingDur = 0;
+            } else {
+                td.pendingStrong = strongMag;
+                td.pendingWeak = weakMag;
+                td.pendingDur = durationMs;
+            }
+            td.rumblePending = true;
+            if (!td.rumbleScheduled) {
+                td.rumbleScheduled = true;
+                needPost = true;
+            }
+        }
+        if (needPost && !h.post(td.rumbleTask)) {
+            synchronized (td.rumbleLock) {
+                td.rumbleScheduled = false;
+            }
         }
     }
 
-    private static void handleRumbleOnBg(TrackedDevice td, int strongMag, int weakMag, int durationMs) {
+    private static void runRumbleOnBg(TrackedDevice td) {
+        int strongMag;
+        int weakMag;
+        int durationMs;
+        int gen;
+        boolean hasPending;
+        synchronized (td.rumbleLock) {
+            td.rumbleScheduled = false;
+            hasPending = td.rumblePending;
+            td.rumblePending = false;
+            strongMag = td.pendingStrong;
+            weakMag = td.pendingWeak;
+            durationMs = td.pendingDur;
+            gen = td.rumbleGen;
+        }
+        if (!hasPending) return;
+
         Handler h = bgHandler;
-        int s = rumbleEnabled ? strongMag : 0;
-        int w = rumbleEnabled ? weakMag : 0;
-        int d = rumbleEnabled ? durationMs : 0;
-        long now = SystemClock.uptimeMillis();
-        if (td.rumbleThrottle.submit(s, w, d, now)) {
+        boolean isStop = strongMag <= 0 && weakMag <= 0;
+        if (isStop || !rumbleEnabled) {
             if (h != null && td.rumbleFlushScheduled) {
                 h.removeCallbacks(td.rumbleFlushTask);
                 td.rumbleFlushScheduled = false;
+            }
+            td.rumbleThrottle.reset();
+            td.lastStrongAmp = 0;
+            td.lastWeakAmp = 0;
+            cancelPhysicalDevice(td.androidDeviceId);
+            return;
+        }
+
+        if (!running || !enabled || SLOTS.get(td.slot) != td || getRumbleGen(td) != gen) {
+            if (h != null && td.rumbleFlushScheduled) {
+                h.removeCallbacks(td.rumbleFlushTask);
+                td.rumbleFlushScheduled = false;
+            }
+            td.rumbleThrottle.reset();
+            return;
+        }
+
+        long now = SystemClock.uptimeMillis();
+        if (td.rumbleThrottle.submit(strongMag, weakMag, durationMs, now)) {
+            if (h != null && td.rumbleFlushScheduled) {
+                h.removeCallbacks(td.rumbleFlushTask);
+                td.rumbleFlushScheduled = false;
+            }
+            if (!running || !enabled || !rumbleEnabled || SLOTS.get(td.slot) != td || getRumbleGen(td) != gen) {
+                td.rumbleThrottle.reset();
+                return;
             }
             applyPhysicalRumbleOnBg(td,
                 td.rumbleThrottle.getDispatchedStrongAmp(),
                 td.rumbleThrottle.getDispatchedWeakAmp(),
                 td.rumbleThrottle.getDispatchedDurationMs());
-        } else if (h != null && !td.rumbleFlushScheduled) {
-            long delay = Math.max(1L, td.rumbleThrottle.remainingDelayMs(now));
-            td.rumbleFlushScheduled = true;
-            h.postDelayed(td.rumbleFlushTask, delay);
+        } else if (h != null) {
+            td.rumbleFlushGen = gen;
+            if (!td.rumbleFlushScheduled) {
+                long delay = Math.max(1L, td.rumbleThrottle.remainingDelayMs(now));
+                td.rumbleFlushScheduled = true;
+                h.postDelayed(td.rumbleFlushTask, delay);
+            }
         }
     }
 
     private static void flushRumbleOnBg(TrackedDevice td) {
         td.rumbleFlushScheduled = false;
+        int gen = td.rumbleFlushGen;
+        if (!running || !enabled || !rumbleEnabled || SLOTS.get(td.slot) != td || getRumbleGen(td) != gen) {
+            td.rumbleThrottle.reset();
+            return;
+        }
         Handler h = bgHandler;
         long now = SystemClock.uptimeMillis();
         if (td.rumbleThrottle.flushDue(now)) {
-            int sAmp = rumbleEnabled ? td.rumbleThrottle.getDispatchedStrongAmp() : 0;
-            int wAmp = rumbleEnabled ? td.rumbleThrottle.getDispatchedWeakAmp() : 0;
-            int dur = rumbleEnabled ? td.rumbleThrottle.getDispatchedDurationMs() : 0;
-            applyPhysicalRumbleOnBg(td, sAmp, wAmp, dur);
+            if (!running || !enabled || !rumbleEnabled || SLOTS.get(td.slot) != td || getRumbleGen(td) != gen) {
+                td.rumbleThrottle.reset();
+                return;
+            }
+            applyPhysicalRumbleOnBg(td,
+                td.rumbleThrottle.getDispatchedStrongAmp(),
+                td.rumbleThrottle.getDispatchedWeakAmp(),
+                td.rumbleThrottle.getDispatchedDurationMs());
         } else if (td.rumbleThrottle.hasPending() && h != null) {
             long delay = Math.max(1L, td.rumbleThrottle.remainingDelayMs(now));
             td.rumbleFlushScheduled = true;
@@ -1181,11 +1390,9 @@ final class GamepadServer {
     }
 
     private static void stopAllPhysicalRumbleAsync() {
-        Handler h = bgHandler;
-        if (h != null) {
-            h.postAtFrontOfQueue(GamepadServer::stopAllPhysicalRumbleNow);
-        } else {
-            stopAllPhysicalRumbleNow();
+        List<TrackedDevice> snapshot = snapshotTrackedDevices();
+        for (TrackedDevice td : snapshot) {
+            stopDeviceRumble(td, true);
         }
     }
 
@@ -1193,6 +1400,7 @@ final class GamepadServer {
         Handler h = bgHandler;
         List<TrackedDevice> snapshot = snapshotTrackedDevices();
         for (TrackedDevice td : snapshot) {
+            invalidateDeviceRumble(td);
             if (h != null) {
                 h.removeCallbacks(td.rumbleFlushTask);
                 td.rumbleFlushScheduled = false;

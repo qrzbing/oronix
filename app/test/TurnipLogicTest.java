@@ -721,6 +721,12 @@ public final class TurnipLogicTest {
             check(rec.isEmpty(), dev[0] + " recommends empty variant");
             check(!TurnipLogic.shouldOfferDualSetup(true, rec, false, false, false),
                 dev[0] + " suppresses dual setup card");
+            check(!TurnipLogic.shouldOfferDualSetup(true, dev[0], rec, false, false, true),
+                dev[0] + " suppresses dual setup card even after tapping a variant filter chip");
+            check(TurnipLogic.shouldOfferDualSetup(true, dev[0], rec, true, false, false),
+                dev[0] + " still allows dual setup card if host Turnip already installed");
+            check(TurnipLogic.shouldOfferDualSetup(true, dev[0], rec, false, true, true),
+                dev[0] + " still allows dual setup card if guest Turnip already installed");
             check(!TurnipLogic.shouldAutoTriggerDualSetup(true, rec),
                 dev[0] + " suppresses autoDual prompt");
             check(TurnipLogic.isDetectedNonAdrenoGpu(true, dev[0], rec),
@@ -734,6 +740,8 @@ public final class TurnipLogicTest {
             "Adreno 740 is not non-Adreno");
         check(TurnipLogic.shouldOfferDualSetup(true, rec740, false, false, false),
             "Adreno 740 offers dual setup");
+        check(TurnipLogic.shouldOfferDualSetup(true, "Adreno (TM) 740", rec740, false, false, false),
+            "Adreno 740 offers dual setup (gpuRenderer-aware overload)");
         check(TurnipLogic.shouldAutoTriggerDualSetup(true, rec740),
             "Adreno 740 allows autoDual");
 
@@ -746,5 +754,11 @@ public final class TurnipLogicTest {
             "legacy Adreno 540 does not trigger non-Adreno notice");
         check(!TurnipLogic.shouldOfferDualSetup(true, "", false, false, false),
             "legacy/unknown without rec still suppresses dual setup card");
+        check(TurnipLogic.shouldOfferDualSetup(true, "", "", false, false, true),
+            "unprobed GPU still permits explicit variant chip choice");
+        check(TurnipLogic.shouldOfferDualSetup(true, "Adreno (TM) 540", "", false, false, true),
+            "legacy Adreno 540 still permits explicit variant chip choice");
+        check(!TurnipLogic.shouldOfferDualSetup(false, "Adreno (TM) 740", "Standard", true, true, true),
+            "non-arm64 always returns false (gpuRenderer-aware overload)");
     }
 }

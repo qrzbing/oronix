@@ -57,8 +57,11 @@ typedef JNIEnv *gp_jni_env_t;
 #define GP_MAX_CTL_CLIENTS     64
 #define GP_CMD_RING_CAP        2048
 #define GP_CMD_CTRL_RESERVE    128
-#define GP_MAX_FRAME_EVENTS    32
-#define GP_DEFAULT_WATCHDOG_MS 5000ULL
+#define GP_MAX_FRAME_EVENTS     32
+#define GP_DEFAULT_WATCHDOG_MS  5000ULL
+#define GP_MAX_DATA_RX_PER_POLL 64
+#define GP_MAX_CTL_RX_PER_POLL  64
+#define GP_MAX_LINEARIZE_RX     256
 
 #define GP_EV_BYTES            8U   /* covers 0..GP_EV_MAX (0x1f), LP64 long-aligned */
 #define GP_KEY_BYTES           96U  /* covers 0..GP_KEY_MAX (0x2ff), 12 * 8B */
@@ -99,7 +102,6 @@ struct gp_device {
     uint8_t                 absbit[GP_ABS_BYTES];
     uint8_t                 ffbit[GP_FF_BYTES];
     struct gp_input_absinfo absinfo[GP_ABS_COUNT];
-    uint16_t                ff_gain;
     struct gp_ff_slot       effects[GP_MAX_EFFECTS];
     int                     active_rumble_playing;
     uint16_t                active_strong;
@@ -133,6 +135,7 @@ struct gp_instance {
     int     ctl_listen_fd;
     int     slot_listen_fd[GP_MAX_DEVICES];
     struct gp_data_client *grab_client[GP_MAX_DEVICES];
+    uint16_t ff_gain[GP_MAX_DEVICES];
     uint8_t key_state[GP_MAX_DEVICES][GP_KEY_BYTES];
     int32_t abs_val[GP_MAX_DEVICES][GP_ABS_COUNT];
 };
@@ -183,6 +186,7 @@ struct gp_cmd {
 
 static pthread_mutex_t g_life_lock = PTHREAD_MUTEX_INITIALIZER;
 static int             g_running = 0;
+static int             g_worker_started = 0;
 static int             g_wake_efd = -1;
 static pthread_t       g_worker_th;
 
@@ -248,8 +252,10 @@ static void wake_worker(void) {
     int efd = __atomic_load_n(&g_wake_efd, __ATOMIC_ACQUIRE);
     if (efd < 0) return;
     uint64_t one = 1;
-    ssize_t r = write(efd, &one, sizeof(one));
-    (void)r;
+    ssize_t r;
+    do {
+        r = write(efd, &one, sizeof(one));
+    } while (r < 0 && errno == EINTR);
 }
 
 static inline void set_bit(uint8_t *bits, size_t max_bytes, uint32_t bit) {
@@ -308,7 +314,7 @@ static void format_sysfs_bitmap(const uint8_t *bits, size_t nbytes, char *out, s
         if (w == highest) {
             n = snprintf(out + pos, out_sz - pos, "%llx", (unsigned long long)words[w]);
         } else {
-            n = snprintf(out + pos, out_sz - pos, " %016llx", (unsigned long long)words[w]);
+            n = snprintf(out + pos, out_sz - pos, " %llx", (unsigned long long)words[w]);
         }
         if (n < 0 || (size_t)n >= out_sz - pos) break;
         pos += (size_t)n;
@@ -485,8 +491,9 @@ static void recompute_slot_rumble(int slot, int force_emit, gp_jni_env_t env) {
         }
     }
 
-    uint16_t out_strong = any_playing ? apply_ff_gain(max_strong, dev->ff_gain) : 0;
-    uint16_t out_weak = any_playing ? apply_ff_gain(max_weak, dev->ff_gain) : 0;
+    uint16_t inst_gain = (focused_idx >= 0) ? g_insts[focused_idx].ff_gain[slot] : 0xFFFFU;
+    uint16_t out_strong = any_playing ? apply_ff_gain(max_strong, inst_gain) : 0;
+    uint16_t out_weak = any_playing ? apply_ff_gain(max_weak, inst_gain) : 0;
 
     if (!any_playing || (out_strong == 0 && out_weak == 0)) {
         if (dev->active_rumble_playing) {
@@ -550,27 +557,12 @@ static void cleanup_data_client(struct gp_data_client *c, gp_jni_env_t env) {
     int inst_idx = c->inst_idx;
     int slot = c->slot;
     uint64_t cookie = c->cookie;
+    int was_writable = c->writable;
 
     if (inst_idx >= 0 && inst_idx < GP_MAX_INSTANCES &&
         slot >= 0 && slot < GP_MAX_DEVICES &&
         g_insts[inst_idx].grab_client[slot] == c) {
         g_insts[inst_idx].grab_client[slot] = NULL;
-    }
-
-    if (slot >= 0 && slot < GP_MAX_DEVICES && g_slots[slot].active) {
-        struct gp_device *dev = &g_slots[slot];
-        int erased = 0;
-        for (int i = 0; i < GP_MAX_EFFECTS; i++) {
-            if (dev->effects[i].in_use &&
-                dev->effects[i].owner_inst_idx == inst_idx &&
-                dev->effects[i].owner_cookie == cookie) {
-                memset(&dev->effects[i], 0, sizeof(dev->effects[i]));
-                erased = 1;
-            }
-        }
-        if (erased) {
-            recompute_slot_rumble(slot, 0, env);
-        }
     }
 
     if (c->fd >= 0) {
@@ -579,12 +571,48 @@ static void cleanup_data_client(struct gp_data_client *c, gp_jni_env_t env) {
     }
     c->active = 0;
     c->grabbing = 0;
+    c->writable = 0;
+
+    int changed = 0;
+    if (was_writable &&
+        inst_idx >= 0 && inst_idx < GP_MAX_INSTANCES && g_insts[inst_idx].active &&
+        slot >= 0 && slot < GP_MAX_DEVICES) {
+        int has_other_writable = 0;
+        for (int i = 0; i < GP_MAX_DATA_CLIENTS; i++) {
+            if (g_data_clients[i].active &&
+                g_data_clients[i].inst_idx == inst_idx &&
+                g_data_clients[i].slot == slot &&
+                g_data_clients[i].writable) {
+                has_other_writable = 1;
+                break;
+            }
+        }
+        if (!has_other_writable && g_insts[inst_idx].ff_gain[slot] != 0xFFFFU) {
+            g_insts[inst_idx].ff_gain[slot] = 0xFFFFU;
+            changed = 1;
+        }
+    }
+
+    if (slot >= 0 && slot < GP_MAX_DEVICES && g_slots[slot].active) {
+        struct gp_device *dev = &g_slots[slot];
+        for (int i = 0; i < GP_MAX_EFFECTS; i++) {
+            if (dev->effects[i].in_use &&
+                dev->effects[i].owner_inst_idx == inst_idx &&
+                dev->effects[i].owner_cookie == cookie) {
+                memset(&dev->effects[i], 0, sizeof(dev->effects[i]));
+                changed = 1;
+            }
+        }
+        if (changed) {
+            recompute_slot_rumble(slot, 0, env);
+        }
+    }
 }
 
 static int parse_client_abstract_addr(const struct sockaddr_un *peer, socklen_t peer_len,
                                       uint64_t *cookie_out, int *writable_out, int *has_cookie_out) {
     *cookie_out = 0;
-    *writable_out = 1;
+    *writable_out = 0;
     *has_cookie_out = 0;
 
     size_t hdr = offsetof(struct sockaddr_un, sun_path);
@@ -604,10 +632,11 @@ static int parse_client_abstract_addr(const struct sockaddr_un *peer, socklen_t 
     p++;
     if (!isdigit((unsigned char)*p)) return 0;
     while (isdigit((unsigned char)*p)) p++;
+    int writable = 0;
     if (*p == 'w') {
-        *writable_out = 1;
+        writable = 1;
     } else if (*p == 'r') {
-        *writable_out = 0;
+        writable = 0;
     } else {
         return 0;
     }
@@ -629,6 +658,7 @@ static int parse_client_abstract_addr(const struct sockaddr_un *peer, socklen_t 
     }
     if (digits == 0 || digits > 16) return 0;
     *cookie_out = cookie;
+    *writable_out = writable;
     *has_cookie_out = 1;
     return 1;
 }
@@ -645,7 +675,8 @@ static void accept_pending_slot_clients(int inst_idx, int slot) {
         memset(&peer, 0, sizeof(peer));
         int cfd = accept4(lfd, (struct sockaddr *)&peer, &peer_len, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (cfd < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             break;
         }
         struct gp_data_client *c = NULL;
@@ -699,7 +730,7 @@ static void send_event_to_client(struct gp_data_client *c, uint16_t type, uint16
         ssize_t r = send(c->fd, &ev, sizeof(ev), MSG_NOSIGNAL | MSG_DONTWAIT);
         if (r == (ssize_t)sizeof(ev)) {
             c->dropped = 0;
-        } else if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        } else if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
             return;
         } else {
             cleanup_data_client(c, env);
@@ -808,8 +839,10 @@ static void apply_ff_event(struct gp_data_client *c, const struct gp_input_event
         int32_t v = ev->value;
         if (v < 0) v = 0;
         if (v > 0xFFFF) v = 0xFFFF;
-        dev->ff_gain = (uint16_t)v;
-        recompute_slot_rumble(slot, 0, env);
+        if (c->inst_idx >= 0 && c->inst_idx < GP_MAX_INSTANCES && g_insts[c->inst_idx].active) {
+            g_insts[c->inst_idx].ff_gain[slot] = (uint16_t)v;
+            recompute_slot_rumble(slot, 0, env);
+        }
         return;
     }
 
@@ -836,13 +869,20 @@ static void apply_ff_event(struct gp_data_client *c, const struct gp_input_event
     }
 }
 
-/* Strictly drains all pending write(EV_FF) packets from c->fd before any ctl RPC. */
-static void drain_client_data_rx(struct gp_data_client *c, gp_jni_env_t env) {
+/* Drains up to max_packets pending write(EV_FF) packets from c->fd.
+ * When disconnect_on_flood is set (used by handle_ctl_rpc's linearizing pre-drain),
+ * exceeding max_packets disconnects the abusive flooding peer. */
+static void drain_client_data_rx(struct gp_data_client *c, int max_packets,
+                                 int disconnect_on_flood, gp_jni_env_t env) {
     if (!c || !c->active || c->fd < 0) return;
     uint8_t buf[sizeof(struct gp_input_event) * 16];
-    for (;;) {
+    int drained = 0;
+    int eintr_retries = 0;
+    while (drained < max_packets) {
         ssize_t n = recv(c->fd, buf, sizeof(buf), MSG_DONTWAIT);
         if (n > 0) {
+            drained++;
+            eintr_retries = 0;
             size_t count = (size_t)n / sizeof(struct gp_input_event);
             for (size_t i = 0; i < count; i++) {
                 struct gp_input_event ev;
@@ -856,9 +896,25 @@ static void drain_client_data_rx(struct gp_data_client *c, gp_jni_env_t env) {
             return;
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) return;
-        if (errno == EINTR) continue;
+        if (errno == EINTR) {
+            if (++eintr_retries < 8) continue;
+            return;
+        }
         cleanup_data_client(c, env);
         return;
+    }
+    if (disconnect_on_flood && c->active && c->fd >= 0) {
+        uint8_t probe[1];
+        ssize_t r;
+        do {
+            r = recv(c->fd, probe, sizeof(probe), MSG_DONTWAIT | MSG_PEEK);
+        } while (r < 0 && errno == EINTR);
+        if (r > 0) {
+            LOGW("Disconnecting flooding data client (slot=%d, drained>=%d)", c->slot, drained);
+            cleanup_data_client(c, env);
+        } else if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+            cleanup_data_client(c, env);
+        }
     }
 }
 
@@ -947,6 +1003,7 @@ static void unmaterialize_slot_in_instance(int inst_idx, int slot, gp_jni_env_t 
         }
     }
     inst->grab_client[slot] = NULL;
+    inst->ff_gain[slot] = 0xFFFFU;
     memset(inst->key_state[slot], 0, GP_KEY_BYTES);
     memset(inst->abs_val[slot], 0, sizeof(inst->abs_val[slot]));
 
@@ -977,6 +1034,7 @@ static void unmaterialize_slot_in_instance(int inst_idx, int slot, gp_jni_env_t 
             if (join_path2(path, sizeof(path), dir_ev, "uevent") == 0) unlink(path);
             if (join_path2(path, sizeof(path), dir_ev, "dev") == 0) unlink(path);
             if (join_path2(path, sizeof(path), dir_ev, "device") == 0) unlink(path);
+            if (join_path2(path, sizeof(path), dir_ev, "subsystem") == 0) unlink(path);
             rmdir(dir_ev);
         }
         if (join_path2(dir_id, sizeof(dir_id), dir_in, "id") == 0) {
@@ -997,11 +1055,12 @@ static void unmaterialize_slot_in_instance(int inst_idx, int slot, gp_jni_env_t 
         if (join_path2(path, sizeof(path), dir_in, "phys") == 0) unlink(path);
         if (join_path2(path, sizeof(path), dir_in, "uniq") == 0) unlink(path);
         if (join_path2(path, sizeof(path), dir_in, "uevent") == 0) unlink(path);
+        if (join_path2(path, sizeof(path), dir_in, "subsystem") == 0) unlink(path);
         rmdir(dir_in);
     }
 }
 
-static int materialize_slot_in_instance(int inst_idx, int slot) {
+static int materialize_slot_in_instance(int inst_idx, int slot, gp_jni_env_t env) {
     struct gp_instance *inst = &g_insts[inst_idx];
     struct gp_device *dev = &g_slots[slot];
     if (!inst->active || !dev->active) return -1;
@@ -1024,74 +1083,78 @@ static int materialize_slot_in_instance(int inst_idx, int slot) {
 
     /* 1. Build sys-dev-input/input<N> tree */
     snprintf(namebuf, sizeof(namebuf), "input%d", slot);
-    if (join_path3(dir_in, sizeof(dir_in), inst->vinput_dir, "sys-dev-input", namebuf) != 0) return -1;
-    if (ensure_dir(dir_in, 0755) != 0) return -1;
+    if (join_path3(dir_in, sizeof(dir_in), inst->vinput_dir, "sys-dev-input", namebuf) != 0) goto fail;
+    if (ensure_dir(dir_in, 0755) != 0) goto fail;
 
-    if (join_path2(dir_id, sizeof(dir_id), dir_in, "id") != 0 || ensure_dir(dir_id, 0755) != 0) return -1;
-    if (join_path2(dir_cap, sizeof(dir_cap), dir_in, "capabilities") != 0 || ensure_dir(dir_cap, 0755) != 0) return -1;
+    if (join_path2(dir_id, sizeof(dir_id), dir_in, "id") != 0 || ensure_dir(dir_id, 0755) != 0) goto fail;
+    if (join_path2(dir_cap, sizeof(dir_cap), dir_in, "capabilities") != 0 || ensure_dir(dir_cap, 0755) != 0) goto fail;
     snprintf(namebuf, sizeof(namebuf), "event%d", slot);
-    if (join_path2(dir_ev, sizeof(dir_ev), dir_in, namebuf) != 0 || ensure_dir(dir_ev, 0755) != 0) return -1;
+    if (join_path2(dir_ev, sizeof(dir_ev), dir_in, namebuf) != 0 || ensure_dir(dir_ev, 0755) != 0) goto fail;
 
     snprintf(content, sizeof(content), "%s\n", dev->name);
-    if (join_path2(path, sizeof(path), dir_in, "name") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_in, "name") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%s\n", dev->phys);
-    if (join_path2(path, sizeof(path), dir_in, "phys") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_in, "phys") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%s\n", dev->uniq);
-    if (join_path2(path, sizeof(path), dir_in, "uniq") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_in, "uniq") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
 
     snprintf(content, sizeof(content),
              "PRODUCT=%x/%x/%x/%x\nNAME=\"%s\"\nPHYS=\"%s\"\nPROP=0\nEV=%s\nKEY=%s\nABS=%s\nFF=%s\n",
              GP_BUS_VIRTUAL, GP_VIRTUAL_VENDOR, GP_VIRTUAL_PRODUCT, GP_VIRTUAL_VERSION,
              dev->name, dev->phys, ev_hex, key_hex, abs_hex, ff_hex);
-    if (join_path2(path, sizeof(path), dir_in, "uevent") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_in, "uevent") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
+    if (join_path2(path, sizeof(path), dir_in, "subsystem") != 0 ||
+        create_symlink_force("../../../../class/input", path) != 0) goto fail;
 
     /* id/bustype, vendor, product, version */
     snprintf(content, sizeof(content), "%04x\n", GP_BUS_VIRTUAL);
-    if (join_path2(path, sizeof(path), dir_id, "bustype") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_id, "bustype") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%04x\n", GP_VIRTUAL_VENDOR);
-    if (join_path2(path, sizeof(path), dir_id, "vendor") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_id, "vendor") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%04x\n", GP_VIRTUAL_PRODUCT);
-    if (join_path2(path, sizeof(path), dir_id, "product") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_id, "product") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%04x\n", GP_VIRTUAL_VERSION);
-    if (join_path2(path, sizeof(path), dir_id, "version") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_id, "version") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
 
     /* capabilities/ev, key, abs, ff */
     snprintf(content, sizeof(content), "%s\n", ev_hex);
-    if (join_path2(path, sizeof(path), dir_cap, "ev") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_cap, "ev") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%s\n", key_hex);
-    if (join_path2(path, sizeof(path), dir_cap, "key") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_cap, "key") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%s\n", abs_hex);
-    if (join_path2(path, sizeof(path), dir_cap, "abs") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_cap, "abs") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%s\n", ff_hex);
-    if (join_path2(path, sizeof(path), dir_cap, "ff") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_cap, "ff") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
 
-    /* input<N>/event<N>/{uevent,dev,device} */
+    /* input<N>/event<N>/{uevent,dev,device,subsystem} */
     snprintf(content, sizeof(content), "MAJOR=%u\nMINOR=%u\nDEVNAME=input/event%d\n",
              GP_EVDEV_MAJOR, minor, slot);
-    if (join_path2(path, sizeof(path), dir_ev, "uevent") != 0 || write_text_file(path, content, 0644) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_ev, "uevent") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
     snprintf(content, sizeof(content), "%u:%u\n", GP_EVDEV_MAJOR, minor);
-    if (join_path2(path, sizeof(path), dir_ev, "dev") != 0 || write_text_file(path, content, 0644) != 0) return -1;
-    if (join_path2(path, sizeof(path), dir_ev, "device") != 0 || create_symlink_force("..", path) != 0) return -1;
+    if (join_path2(path, sizeof(path), dir_ev, "dev") != 0 || write_text_file(path, content, 0644) != 0) goto fail;
+    if (join_path2(path, sizeof(path), dir_ev, "device") != 0 || create_symlink_force("..", path) != 0) goto fail;
+    if (join_path2(path, sizeof(path), dir_ev, "subsystem") != 0 ||
+        create_symlink_force("../../../../../class/input", path) != 0) goto fail;
 
     /* 2. sys-class-input/ & sys-dev-char/ symlinks */
     snprintf(namebuf, sizeof(namebuf), "input%d", slot);
     snprintf(target, sizeof(target), "../../devices/virtual/input/input%d", slot);
     if (join_path3(path, sizeof(path), inst->vinput_dir, "sys-class-input", namebuf) != 0 ||
-        create_symlink_force(target, path) != 0) return -1;
+        create_symlink_force(target, path) != 0) goto fail;
 
     snprintf(namebuf, sizeof(namebuf), "event%d", slot);
     snprintf(target, sizeof(target), "../../devices/virtual/input/input%d/event%d", slot, slot);
     if (join_path3(path, sizeof(path), inst->vinput_dir, "sys-class-input", namebuf) != 0 ||
-        create_symlink_force(target, path) != 0) return -1;
+        create_symlink_force(target, path) != 0) goto fail;
 
     snprintf(namebuf, sizeof(namebuf), "%u:%u", GP_EVDEV_MAJOR, minor);
     if (join_path3(path, sizeof(path), inst->vinput_dir, "sys-dev-char", namebuf) != 0 ||
-        create_symlink_force(target, path) != 0) return -1;
+        create_symlink_force(target, path) != 0) goto fail;
 
     /* 3. udev-data/c13:<64+N> */
     snprintf(namebuf, sizeof(namebuf), "c%u:%u", GP_EVDEV_MAJOR, minor);
     if (join_path3(path, sizeof(path), inst->vinput_dir, "udev-data", namebuf) != 0 ||
-        write_text_file(path, "E:ID_INPUT=1\nE:ID_INPUT_JOYSTICK=1\n", 0644) != 0) return -1;
+        write_text_file(path, "E:ID_INPUT=1\nE:ID_INPUT_JOYSTICK=1\n", 0644) != 0) goto fail;
 
     /* 4. Bind data socket <vinputDir>/e<N> */
     if (inst->slot_listen_fd[slot] >= 0) {
@@ -1099,18 +1162,22 @@ static int materialize_slot_in_instance(int inst_idx, int slot) {
         inst->slot_listen_fd[slot] = -1;
     }
     snprintf(namebuf, sizeof(namebuf), "e%d", slot);
-    if (join_path2(path, sizeof(path), inst->vinput_dir, namebuf) != 0) return -1;
+    if (join_path2(path, sizeof(path), inst->vinput_dir, namebuf) != 0) goto fail;
     int sfd = bind_seqpacket_socket(path, 16);
-    if (sfd < 0) return -1;
+    if (sfd < 0) goto fail;
     inst->slot_listen_fd[slot] = sfd;
 
     /* 5. LAST: create <vinputDir>/dev/event<N> so inotify IN_CREATE fires after everything is ready! */
     snprintf(namebuf, sizeof(namebuf), "event%d", slot);
-    if (join_path3(path, sizeof(path), inst->vinput_dir, "dev", namebuf) != 0) return -1;
+    if (join_path3(path, sizeof(path), inst->vinput_dir, "dev", namebuf) != 0) goto fail;
     int dfd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0660);
-    if (dfd < 0) return -1;
+    if (dfd < 0) goto fail;
     close(dfd);
     return 0;
+
+fail:
+    unmaterialize_slot_in_instance(inst_idx, slot, env);
+    return -1;
 }
 
 /* ---- Control RPC (EVIOC*) handler ---- */
@@ -1133,6 +1200,13 @@ static uint32_t copy_bits_to_resp(const uint8_t *bits, uint32_t bit_bytes, uint8
     return n;
 }
 
+static void send_ctl_reply(int fd, const void *buf, size_t len) {
+    ssize_t r;
+    do {
+        r = send(fd, buf, len, MSG_NOSIGNAL | MSG_DONTWAIT);
+    } while (r < 0 && errno == EINTR);
+}
+
 static void handle_ctl_rpc(struct gp_ctl_client *cc, const uint8_t *rx, size_t rx_len, gp_jni_env_t env) {
     uint8_t tx[sizeof(struct gp_ctl_resp) + GP_MAX_IOCTL_PAYLOAD];
     struct gp_ctl_resp resp;
@@ -1143,7 +1217,7 @@ static void handle_ctl_rpc(struct gp_ctl_client *cc, const uint8_t *rx, size_t r
 
     if (rx_len < sizeof(struct gp_ctl_req)) {
         memcpy(tx, &resp, sizeof(resp));
-        (void)send(cc->fd, tx, sizeof(resp), MSG_NOSIGNAL | MSG_DONTWAIT);
+        send_ctl_reply(cc->fd, tx, sizeof(resp));
         return;
     }
 
@@ -1180,11 +1254,16 @@ static void handle_ctl_rpc(struct gp_ctl_client *cc, const uint8_t *rx, size_t r
     struct gp_device *dev = &g_slots[slot];
     struct gp_instance *inst = &g_insts[inst_idx];
 
-    /* STRICT LINEARIZABILITY: drain all pending write(EV_FF) on matching data socket FIRST! */
+    /* STRICT LINEARIZABILITY: drain pending write(EV_FF) on matching data socket FIRST! */
     struct gp_data_client *dc = find_data_client_by_cookie(inst_idx, slot, req.cookie);
     if (dc) {
-        drain_client_data_rx(dc, env);
+        drain_client_data_rx(dc, GP_MAX_LINEARIZE_RX, 1, env);
         if (!dc->active) dc = NULL;
+    }
+    /* Reject revoked/closed/unknown FD cookies on all ioctls. */
+    if (req.cookie != 0 && !dc) {
+        resp.ret = -ENODEV;
+        goto send_reply;
     }
 
     uint32_t cmd = req.cmd;
@@ -1225,6 +1304,7 @@ static void handle_ctl_rpc(struct gp_ctl_client *cc, const uint8_t *rx, size_t r
         goto send_reply;
     }
     if (cmd == GP_EVIOCSCLOCKID) {
+        if (!dc) { resp.ret = -ENODEV; goto send_reply; }
         if (req.in_len < 4U) { resp.ret = -EINVAL; goto send_reply; }
         int32_t clkid = 0;
         memcpy(&clkid, in_data, 4U);
@@ -1232,12 +1312,12 @@ static void handle_ctl_rpc(struct gp_ctl_client *cc, const uint8_t *rx, size_t r
             resp.ret = -EINVAL;
             goto send_reply;
         }
-        if (dc) dc->clock_id = clkid;
+        dc->clock_id = clkid;
         resp.ret = 0;
         goto send_reply;
     }
     if (cmd == GP_EVIOCGRAB) {
-        if (!dc) { resp.ret = -EINVAL; goto send_reply; }
+        if (!dc) { resp.ret = -ENODEV; goto send_reply; }
         if (req.raw_arg != 0) {
             if (inst->grab_client[slot] != NULL) {
                 resp.ret = -EBUSY;
@@ -1258,16 +1338,16 @@ static void handle_ctl_rpc(struct gp_ctl_client *cc, const uint8_t *rx, size_t r
         goto send_reply;
     }
     if (cmd == GP_EVIOCREVOKE) {
+        if (!dc) { resp.ret = -ENODEV; goto send_reply; }
         if (req.raw_arg != 0) { resp.ret = -EINVAL; goto send_reply; }
-        if (dc) {
-            dc->revoked = 1;
-            cleanup_data_client(dc, env);
-        }
+        dc->revoked = 1;
+        cleanup_data_client(dc, env);
         resp.ret = 0;
         goto send_reply;
     }
     if (cmd == GP_EVIOCSFF) {
-        if (!(req.flags & GP_REQ_F_WRITABLE)) { resp.ret = -EACCES; goto send_reply; }
+        if (!dc) { resp.ret = -ENODEV; goto send_reply; }
+        if (!(req.flags & GP_REQ_F_WRITABLE) || !dc->writable) { resp.ret = -EACCES; goto send_reply; }
         if (!(dev->caps & GP_CAPS_RUMBLE)) { resp.ret = -ENOSYS; goto send_reply; }
         if (req.in_len < sizeof(struct gp_ff_effect) || out_cap < sizeof(struct gp_ff_effect)) {
             resp.ret = -EINVAL;
@@ -1328,7 +1408,8 @@ static void handle_ctl_rpc(struct gp_ctl_client *cc, const uint8_t *rx, size_t r
         goto send_reply;
     }
     if (cmd == GP_EVIOCRMFF) {
-        if (!(req.flags & GP_REQ_F_WRITABLE)) { resp.ret = -EACCES; goto send_reply; }
+        if (!dc) { resp.ret = -ENODEV; goto send_reply; }
+        if (!(req.flags & GP_REQ_F_WRITABLE) || !dc->writable) { resp.ret = -EACCES; goto send_reply; }
         if (!(dev->caps & GP_CAPS_RUMBLE)) { resp.ret = -ENOSYS; goto send_reply; }
         int32_t eid = (int32_t)req.raw_arg;
         if (eid < 0 || eid >= GP_MAX_EFFECTS) { resp.ret = -EINVAL; goto send_reply; }
@@ -1436,7 +1517,7 @@ static void handle_ctl_rpc(struct gp_ctl_client *cc, const uint8_t *rx, size_t r
 
 send_reply:
     memcpy(tx, &resp, sizeof(resp));
-    (void)send(cc->fd, tx, sizeof(resp) + resp.out_len, MSG_NOSIGNAL | MSG_DONTWAIT);
+    send_ctl_reply(cc->fd, tx, sizeof(resp) + resp.out_len);
 }
 
 /* ---- Worker command execution ---- */
@@ -1497,12 +1578,13 @@ static int exec_register_instance(const char *inst_id, const char *vinput_dir, g
     inst->ctl_listen_fd = ctl_fd;
     for (int s = 0; s < GP_MAX_DEVICES; s++) {
         inst->slot_listen_fd[s] = -1;
+        inst->ff_gain[s] = 0xFFFFU;
     }
 
     /* Materialize all currently-added device slots */
     for (int s = 0; s < GP_MAX_DEVICES; s++) {
         if (g_slots[s].active) {
-            if (materialize_slot_in_instance(idx, s) != 0) {
+            if (materialize_slot_in_instance(idx, s, env) != 0) {
                 LOGW("Failed to materialize slot %d for instance %s", s, inst_id);
             }
         }
@@ -1560,7 +1642,7 @@ static void exec_set_focus(const char *inst_id, gp_jni_env_t env) {
 }
 
 static int exec_add_device(int32_t android_dev_id, const char *name,
-                           int32_t caps, int32_t flat_x, int32_t flat_y) {
+                           int32_t caps, int32_t flat_x, int32_t flat_y, gp_jni_env_t env) {
     for (int s = 0; s < GP_MAX_DEVICES; s++) {
         if (g_slots[s].active && g_slots[s].android_dev_id == android_dev_id) {
             return s;
@@ -1579,13 +1661,13 @@ static int exec_add_device(int32_t android_dev_id, const char *name,
     dev->caps = caps;
     dev->flat_x = flat_x;
     dev->flat_y = flat_y;
-    dev->ff_gain = 0xFFFFU;
     sanitize_device_name(name, dev->name, sizeof(dev->name));
     build_device_caps_and_abs(dev, slot);
 
     for (int i = 0; i < GP_MAX_INSTANCES; i++) {
         if (g_insts[i].active) {
-            if (materialize_slot_in_instance(i, slot) != 0) {
+            g_insts[i].ff_gain[slot] = 0xFFFFU;
+            if (materialize_slot_in_instance(i, slot, env) != 0) {
                 LOGW("Failed to materialize slot %d in instance %s", slot, g_insts[i].inst_id);
             }
         }
@@ -1643,7 +1725,7 @@ static void exec_command(struct gp_cmd *cmd, gp_jni_env_t env) {
             exec_set_focus(cmd->str1, env);
             break;
         case CMD_ADD_DEV:
-            res = exec_add_device(cmd->iarg1, cmd->str2, cmd->iarg2, cmd->iarg3, cmd->iarg4);
+            res = exec_add_device(cmd->iarg1, cmd->str2, cmd->iarg2, cmd->iarg3, cmd->iarg4, env);
             break;
         case CMD_REMOVE_DEV:
             exec_remove_device(cmd->slot, env);
@@ -1804,7 +1886,8 @@ static void accept_pending_ctl_clients(int inst_idx) {
     for (;;) {
         int cfd = accept4(lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (cfd < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             break;
         }
         struct gp_ctl_client *cc = NULL;
@@ -1902,7 +1985,12 @@ static void *worker_thread_main(void *arg) {
         /* Pass 2: wake eventfd & queued commands */
         if (pr > 0 && (pfds[0].revents & POLLIN)) {
             uint64_t tmp;
-            while (read(g_wake_efd, &tmp, sizeof(tmp)) > 0) {}
+            for (;;) {
+                ssize_t r = read(g_wake_efd, &tmp, sizeof(tmp));
+                if (r > 0) continue;
+                if (r < 0 && errno == EINTR) continue;
+                break;
+            }
         }
         drain_cmd_ring(env);
         if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) break;
@@ -1914,20 +2002,20 @@ static void *worker_thread_main(void *arg) {
                 struct gp_data_client *c = &g_data_clients[tags[k].idx];
                 if (!c->active) continue;
                 if (pfds[k].revents & POLLIN) {
-                    drain_client_data_rx(c, env);
+                    drain_client_data_rx(c, GP_MAX_DATA_RX_PER_POLL, 0, env);
                 }
                 if (c->active && (pfds[k].revents & (POLLHUP | POLLERR | POLLNVAL))) {
                     cleanup_data_client(c, env);
                 }
             }
 
-            /* Pass 4: ctl client RPCs (each also calls drain_client_data_rx for matching cookie!) */
+            /* Pass 4: ctl client RPCs (each also drains matching cookie data RX first) */
             for (int k = 1; k < nfds; k++) {
                 if (tags[k].kind != PK_CTL_CLIENT || pfds[k].revents == 0) continue;
                 struct gp_ctl_client *cc = &g_ctl_clients[tags[k].idx];
                 if (!cc->active) continue;
                 if (pfds[k].revents & POLLIN) {
-                    for (;;) {
+                    for (int iter = 0; iter < GP_MAX_CTL_RX_PER_POLL && cc->active; iter++) {
                         ssize_t n = recv(cc->fd, ctl_rx, sizeof(ctl_rx), MSG_DONTWAIT);
                         if (n > 0) {
                             handle_ctl_rpc(cc, ctl_rx, (size_t)n, env);
@@ -1966,6 +2054,9 @@ static void *worker_thread_main(void *arg) {
         sweep_rumble_watchdog(env);
     }
 
+    /* Clear g_running BEFORE cleanup & waiter drain (covers abnormal poll() < 0 exit). */
+    __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
+
     /* Clean shutdown: stop all active rumbles, unlink dev/event<N> & sysfs/sockets, wake waiters */
     for (int i = 0; i < GP_MAX_INSTANCES; i++) {
         if (g_insts[i].active) {
@@ -1995,7 +2086,7 @@ static void *worker_thread_main(void *arg) {
     }
     g_focused_inst_id[0] = '\0';
 
-    /* Unblock any queued sync waiters on shutdown */
+    /* Unblock any queued sync waiters on shutdown, preserving each waiter's fail_result. */
     pthread_mutex_lock(&g_q_lock);
     while (g_q_count > 0) {
         struct gp_sync_waiter *w = g_cmd_ring[g_q_head].waiter;
@@ -2003,7 +2094,6 @@ static void *worker_thread_main(void *arg) {
         g_q_count--;
         if (w) {
             pthread_mutex_lock(&w->mu);
-            w->result = -1;
             w->done = 1;
             pthread_cond_signal(&w->cv);
             pthread_mutex_unlock(&w->mu);
@@ -2087,9 +2177,16 @@ static int enqueue_sync(struct gp_cmd *cmd, int fail_result) {
 
 GP_API int gp_start(void) {
     pthread_mutex_lock(&g_life_lock);
-    if (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
-        pthread_mutex_unlock(&g_life_lock);
-        return 1;
+    if (g_worker_started) {
+        if (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+            pthread_mutex_unlock(&g_life_lock);
+            return 1;
+        }
+        /* Reap worker after an abnormal poll() exit before restarting. */
+        pthread_join(g_worker_th, NULL);
+        g_worker_started = 0;
+        int old_efd = __atomic_exchange_n(&g_wake_efd, -1, __ATOMIC_ACQ_REL);
+        if (old_efd >= 0) close(old_efd);
     }
     int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (efd < 0) {
@@ -2119,13 +2216,14 @@ GP_API int gp_start(void) {
         pthread_mutex_unlock(&g_life_lock);
         return 0;
     }
+    g_worker_started = 1;
     pthread_mutex_unlock(&g_life_lock);
     return 1;
 }
 
 GP_API void gp_stop(void) {
     pthread_mutex_lock(&g_life_lock);
-    if (!__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+    if (!g_worker_started) {
         pthread_mutex_unlock(&g_life_lock);
         return;
     }
@@ -2134,15 +2232,11 @@ GP_API void gp_stop(void) {
     pthread_cond_broadcast(&g_q_space_cv);
     pthread_mutex_unlock(&g_q_lock);
     wake_worker();
-    pthread_t th = g_worker_th;
-    pthread_mutex_unlock(&g_life_lock);
-
-    pthread_join(th, NULL);
-
-    pthread_mutex_lock(&g_life_lock);
+    pthread_join(g_worker_th, NULL);
+    g_worker_started = 0;
     int efd = __atomic_exchange_n(&g_wake_efd, -1, __ATOMIC_ACQ_REL);
-    pthread_mutex_unlock(&g_life_lock);
     if (efd >= 0) close(efd);
+    pthread_mutex_unlock(&g_life_lock);
 }
 
 GP_API int gp_register_instance(const char *inst_id, const char *vinput_dir) {

@@ -124,7 +124,9 @@ public final class TouchpadControllerActivity extends Activity
                 return false;
             }
             if (action == MotionEvent.ACTION_DOWN) {
-                if (isPalmActionPointer(ev) || isCanceledEvent(ev)) {
+                if (isPalmActionPointer(ev) || isCanceledEvent(ev)
+                        || (!hasStylusPointer(ev) && stylusController != null
+                            && stylusController.isStylusNear(ev.getEventTime()))) {
                     swallowingInvalid = true;
                     wakingTap = false;
                 } else {
@@ -912,22 +914,23 @@ public final class TouchpadControllerActivity extends Activity
         super.onDestroy();
     }
 
-    private void syncGamepadFocus(boolean hasFocus) {
-        if (hasFocus && resumed && activeWinId > 0 && !isFinishing() && !isDestroyed()) {
+    private boolean syncGamepadFocus(boolean hasFocus) {
+        if (hasFocus && resumed && !isStartMenuOpen() && activeWinId > 0
+                && !isFinishing() && !isDestroyed()) {
             String instId = WaylandServer.resolveInstanceIdForWindow(activeWinId);
             if (instId != null && !instId.isEmpty()) {
                 GamepadServer.setFocusedInstance(instId, activeWinId);
-                return;
+                return true;
             }
         }
         if (activeWinId > 0) {
             GamepadServer.clearFocusedWindow(activeWinId);
         }
+        return false;
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
-        if (GamepadServer.dispatchKeyEvent(ev)) return true;
         if (isStartMenuOpen()) {
             if (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
                     && ev.getAction() == KeyEvent.ACTION_DOWN) {
@@ -936,13 +939,14 @@ public final class TouchpadControllerActivity extends Activity
             }
             return super.dispatchKeyEvent(ev);
         }
+        if (GamepadServer.dispatchKeyEvent(ev)) return true;
         return (keyboard != null && keyboard.dispatchKeyEvent(ev)) || super.dispatchKeyEvent(ev);
     }
 
     @Override
-    public boolean onGenericMotionEvent(MotionEvent ev) {
-        if (GamepadServer.dispatchGenericMotionEvent(ev)) return true;
-        return super.onGenericMotionEvent(ev);
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        if (!isStartMenuOpen() && GamepadServer.dispatchGenericMotionEvent(ev)) return true;
+        return super.dispatchGenericMotionEvent(ev);
     }
 
     @SuppressWarnings("deprecation")
@@ -1959,7 +1963,7 @@ public final class TouchpadControllerActivity extends Activity
     }
 
     private boolean handleGenericMotion(MotionEvent ev) {
-        if (GamepadServer.dispatchGenericMotionEvent(ev)) return true;
+        if (!isStartMenuOpen() && GamepadServer.dispatchGenericMotionEvent(ev)) return true;
         if (ev == null || ev.getPointerCount() <= 0) return false;
         if (stylusController != null && stylusController.handleGenericMotion(ev)) {
             return true;
@@ -2726,6 +2730,18 @@ public final class TouchpadControllerActivity extends Activity
             dismissDockMenu();
             dismissAudioMenu();
             dismissStartMenu();
+            if (railLogic != null) {
+                long nowMs = SystemClock.uptimeMillis();
+                for (int s = 0; s < ModifierRailLogic.SLOT_COUNT; s++) {
+                    if (slotTouchDown[s]) {
+                        railLogic.onSlotCancel(s, nowMs, false);
+                    }
+                }
+                if (undoTouchDown) {
+                    railLogic.onUndoCancel();
+                }
+            }
+            cancelModifierTimers();
         }
         float chromeAlpha = oledDimmed ? 0.06f : 1.0f;
         if (topBar != null) topBar.setAlpha(chromeAlpha);
@@ -3211,6 +3227,7 @@ public final class TouchpadControllerActivity extends Activity
 
     private void handleStartMenuVisibilityChanged(boolean open) {
         rebuildDockLauncherTile();
+        syncGamepadFocus(!open && hasWindowFocus());
         if (open) {
             dismissDockMenu();
             dismissAudioMenu();
@@ -4073,11 +4090,14 @@ public final class TouchpadControllerActivity extends Activity
             syncMouseButtons(0, now, true);
             if (stylusController != null) stylusController.onActiveWindowChanging(nowMs);
             cancelActiveTrackpadGesture(now);
-            if (winId <= 0) GamepadServer.clearFocusedWindow(prevWinId);
         }
         activeWinId = winId;
-        if (resumed && hasWindowFocus() && activeWinId > 0) {
-            syncGamepadFocus(true);
+        boolean focusedNewWindow = false;
+        if (resumed && hasWindowFocus() && !isStartMenuOpen() && activeWinId > 0) {
+            focusedNewWindow = syncGamepadFocus(true);
+        }
+        if (prevWinId > 0 && prevWinId != winId && !focusedNewWindow) {
+            GamepadServer.clearFocusedWindow(prevWinId);
         }
         activeTitle = (title != null && !title.isEmpty())
             ? title : (winId > 0 ? ("Linux #" + winId) : "");

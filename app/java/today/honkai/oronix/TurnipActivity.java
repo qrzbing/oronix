@@ -678,6 +678,9 @@ public final class TurnipActivity extends Activity {
         String mirrorMode = Distro.getGithubMirrorMode(this);
         String customMirror = Distro.getGithubCustomMirror(this);
         StringBuilder msg = new StringBuilder();
+        if (TurnipLogic.isDetectedNonAdrenoGpu(isArm64, gpuRenderer, recommendedVariant)) {
+            msg.append(I18n.t(S.turnip_device_non_adreno, gpuRenderer)).append("\n\n");
+        }
         msg.append(I18n.t(S.turnip_dl_target, sideLabel)).append('\n')
             .append(I18n.t(S.turnip_dl_version, rel.tag)).append('\n')
             .append(I18n.t(S.turnip_dl_variant, asset.variant, MirrorLogic.turnipVariantDesc(asset.variant))).append('\n')
@@ -741,9 +744,10 @@ public final class TurnipActivity extends Activity {
         File guestFile = Distro.sharedTurnipFile(this);
         boolean hostInstalled = hostFile.isFile() && !Distro.isSymlink(hostFile) && hostFile.length() > 0;
         boolean guestInstalled = guestFile.isFile() && !Distro.isSymlink(guestFile) && guestFile.length() > 0;
-        boolean explicitVariantChoice = userPickedVariant && !selectedVariant.isEmpty();
+        boolean explicitVariantChoice = userPickedVariant && !selectedVariant.isEmpty()
+            && !TurnipLogic.isDetectedNonAdrenoGpu(isArm64, gpuRenderer, recommendedVariant);
         if (!TurnipLogic.shouldOfferDualSetup(
-                isArm64, recommendedVariant, hostInstalled, guestInstalled, explicitVariantChoice)) {
+                isArm64, gpuRenderer, recommendedVariant, hostInstalled, guestInstalled, explicitVariantChoice)) {
             return null;
         }
         Distro.TurnipMeta hostMeta = hostInstalled
@@ -865,12 +869,16 @@ public final class TurnipActivity extends Activity {
 
     private void confirmDualInstall(TurnipLogic.DualTurnipPair pair, TurnipLogic.DualInstallAction action) {
         if (pair == null || pair.hostAsset == null || pair.guestAsset == null) return;
+        autoDualShown = true;
         String effProxy = Distro.getProxy(this);
         String mirrorMode = Distro.getGithubMirrorMode(this);
         String customMirror = Distro.getGithubCustomMirror(this);
         String tagDisplay = pair.date.isEmpty() ? pair.tag : I18n.t(S.turnip_tag_date, pair.tag, pair.date);
 
         StringBuilder msg = new StringBuilder();
+        if (TurnipLogic.isDetectedNonAdrenoGpu(isArm64, gpuRenderer, recommendedVariant)) {
+            msg.append(I18n.t(S.turnip_device_non_adreno, gpuRenderer)).append("\n\n");
+        }
         msg.append(I18n.t(S.turnip_dl_version, tagDisplay)).append('\n')
             .append(I18n.t(S.turnip_dl_variant, pair.variant, MirrorLogic.turnipVariantDesc(pair.variant))).append('\n');
         if (pair.usedFallbackVariant) {

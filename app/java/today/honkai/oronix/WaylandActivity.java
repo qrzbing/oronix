@@ -753,8 +753,8 @@ public final class WaylandActivity extends Activity
     }
 
     @Override
-    public boolean onGenericMotionEvent(MotionEvent ev) {
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
         if (GamepadServer.dispatchGenericMotionEvent(ev)) return true;
-        return super.onGenericMotionEvent(ev);
+        return super.dispatchGenericMotionEvent(ev);
     }
 }

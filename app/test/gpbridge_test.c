@@ -298,16 +298,26 @@ static void test_sysfs_udev_and_inotify_lifecycle(void) {
     assert(strcmp(content, "3003f\n") == 0);
     snprintf(p, sizeof(p), "%s/sys-dev-input/input0/capabilities/ff", dir);
     read_file_str(p, content, sizeof(content));
-    assert(strcmp(content, "100010000 0000000000000000\n") == 0);
+    assert(strcmp(content, "100010000 0\n") == 0);
+
+    snprintf(p, sizeof(p), "%s/sys-dev-input/input0/subsystem", dir);
+    ssize_t rl = readlink(p, linkbuf, sizeof(linkbuf) - 1);
+    assert(rl > 0); linkbuf[rl] = '\0';
+    assert(strcmp(linkbuf, "../../../../class/input") == 0);
 
     snprintf(p, sizeof(p), "%s/sys-dev-input/input0/event0/uevent", dir);
     read_file_str(p, content, sizeof(content));
     assert(strcmp(content, "MAJOR=13\nMINOR=64\nDEVNAME=input/event0\n") == 0);
 
     snprintf(p, sizeof(p), "%s/sys-dev-input/input0/event0/device", dir);
-    ssize_t rl = readlink(p, linkbuf, sizeof(linkbuf) - 1);
+    rl = readlink(p, linkbuf, sizeof(linkbuf) - 1);
     assert(rl > 0); linkbuf[rl] = '\0';
     assert(strcmp(linkbuf, "..") == 0);
+
+    snprintf(p, sizeof(p), "%s/sys-dev-input/input0/event0/subsystem", dir);
+    rl = readlink(p, linkbuf, sizeof(linkbuf) - 1);
+    assert(rl > 0); linkbuf[rl] = '\0';
+    assert(strcmp(linkbuf, "../../../../../class/input") == 0);
 
     snprintf(p, sizeof(p), "%s/sys-class-input/input0", dir);
     rl = readlink(p, linkbuf, sizeof(linkbuf) - 1);
@@ -585,9 +595,11 @@ static void test_ff_effects_rdonly_and_gain(void) {
     assert(g_recs[1].strong_mag >= 19999 && g_recs[1].strong_mag <= 20001);
     assert(g_recs[1].weak_mag >= 9999 && g_recs[1].weak_mag <= 10001);
 
-    /* Different cookie trying to erase effect 0 gets -EACCES */
+    /* Different connected writable client trying to erase effect 0 gets -EACCES */
+    int data_w2 = connect_data_client(dir, 0, 1, 0xCCCCULL);
     r = do_ctl_rpc(ctl, 0, 0xCCCCULL, GP_EVIOCRMFF, GP_REQ_F_WRITABLE, 0, NULL, 0, NULL, 0);
     assert(r.ret == -EACCES);
+    close(data_w2);
 
     /* EVIOCRMFF by owner erases effect 0 and stops rumble */
     r = do_ctl_rpc(ctl, 0, cookie_w, GP_EVIOCRMFF, GP_REQ_F_WRITABLE, 0, NULL, 0, NULL, 0);
@@ -956,6 +968,359 @@ static void test_syn_dropped_recovery(void) {
     printf("[PASS] test_syn_dropped_recovery\n");
 }
 
+static int connect_data_client_raw_addr(const char *vinput_dir, int slot, const char *abstract_name) {
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    assert(fd >= 0);
+
+    if (abstract_name != NULL) {
+        struct sockaddr_un self_addr;
+        memset(&self_addr, 0, sizeof(self_addr));
+        self_addr.sun_family = AF_UNIX;
+        self_addr.sun_path[0] = '\0';
+        size_t n = strlen(abstract_name);
+        assert(n < sizeof(self_addr.sun_path) - 1);
+        memcpy(self_addr.sun_path + 1, abstract_name, n);
+        socklen_t slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n);
+        assert(bind(fd, (struct sockaddr *)&self_addr, slen) == 0);
+    }
+
+    struct sockaddr_un srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.sun_family = AF_UNIX;
+    int m = snprintf(srv.sun_path, sizeof(srv.sun_path), "%s/e%d", vinput_dir, slot);
+    assert(m > 0 && (size_t)m < sizeof(srv.sun_path));
+    socklen_t srv_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)m + 1);
+    assert(connect(fd, (struct sockaddr *)&srv, srv_len) == 0);
+    return fd;
+}
+
+/* ---- Test 11: Per-instance ff_gain isolation & reset on last writable close ---- */
+static void test_per_instance_ff_gain_isolation(void) {
+    char dirA[128], dirB[128];
+    make_temp_dir(dirA, sizeof(dirA));
+    make_temp_dir(dirB, sizeof(dirB));
+    rumble_reset();
+    gp_test_set_rumble_cb(mock_rumble_cb, NULL);
+
+    assert(gp_start() == 1);
+    assert(gp_add_device(1101, "Gain Iso Pad", 1, 0, 0) == 0);
+    assert(gp_register_instance("instA", dirA) == 1);
+    assert(gp_register_instance("instB", dirB) == 1);
+    gp_set_focused_instance("instA");
+
+    uint64_t cA = 0x11A00001ULL, cB = 0x11B00001ULL;
+    int dA = connect_data_client(dirA, 0, 1, cA);
+    int dB = connect_data_client(dirB, 0, 1, cB);
+    int ctlA = connect_ctl_client(dirA);
+    int ctlB = connect_ctl_client(dirB);
+
+    /* Focused instA starts rumble at 40000 / 20000 */
+    struct gp_ff_effect eff, out_eff;
+    memset(&eff, 0, sizeof(eff));
+    eff.type = GP_FF_RUMBLE;
+    eff.id = -1;
+    eff.replay_length = 2000;
+    eff.u.rumble.strong_magnitude = 40000;
+    eff.u.rumble.weak_magnitude = 20000;
+    assert(do_ctl_rpc(ctlA, 0, cA, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == 0);
+    struct gp_input_event playA = { 0, 0, GP_EV_FF, (uint16_t)out_eff.id, 1 };
+    assert(send(dA, &playA, sizeof(playA), MSG_NOSIGNAL) == (ssize_t)sizeof(playA));
+    assert(rumble_wait_count(1, 1000) == 1);
+    assert(g_recs[0].strong_mag == 40000 && g_recs[0].weak_mag == 20000);
+
+    /* Unfocused instB writes GP_FF_GAIN = 0: must NOT affect focused instA! */
+    struct gp_input_event gain0 = { 0, 0, GP_EV_FF, GP_FF_GAIN, 0 };
+    assert(send(dB, &gain0, sizeof(gain0), MSG_NOSIGNAL) == (ssize_t)sizeof(gain0));
+    gp_test_sync();
+    assert(g_rec_count == 1);
+
+    /* Re-trigger in instA still uses instA's 0xFFFF gain */
+    assert(send(dA, &playA, sizeof(playA), MSG_NOSIGNAL) == (ssize_t)sizeof(playA));
+    assert(rumble_wait_count(2, 1000) == 2);
+    assert(g_recs[1].strong_mag == 40000 && g_recs[1].weak_mag == 20000);
+
+    /* instA lowers its own gain to 25% (~10000 / ~5000) */
+    struct gp_input_event gain25 = { 0, 0, GP_EV_FF, GP_FF_GAIN, 0x4000 };
+    assert(send(dA, &gain25, sizeof(gain25), MSG_NOSIGNAL) == (ssize_t)sizeof(gain25));
+    assert(rumble_wait_count(3, 1000) == 3);
+    assert(g_recs[2].strong_mag >= 9999 && g_recs[2].strong_mag <= 10001);
+    assert(g_recs[2].weak_mag >= 4999 && g_recs[2].weak_mag <= 5001);
+
+    /* Close last writable client in instA -> stops rumble and resets instA ff_gain to 0xFFFF */
+    close(dA);
+    assert(rumble_wait_count(4, 1000) == 4);
+    assert(g_recs[3].strong_mag == 0 && g_recs[3].weak_mag == 0);
+
+    uint64_t cA2 = 0x11A00002ULL;
+    int dA2 = connect_data_client(dirA, 0, 1, cA2);
+    eff.id = -1;
+    assert(do_ctl_rpc(ctlA, 0, cA2, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == 0);
+    struct gp_input_event playA2 = { 0, 0, GP_EV_FF, (uint16_t)out_eff.id, 1 };
+    assert(send(dA2, &playA2, sizeof(playA2), MSG_NOSIGNAL) == (ssize_t)sizeof(playA2));
+    assert(rumble_wait_count(5, 1000) == 5);
+    assert(g_recs[4].strong_mag == 40000 && g_recs[4].weak_mag == 20000);
+
+    /* Switch focus to instB -> instB's gain is still 0 (muted), then closing dB resets it */
+    gp_set_focused_instance("instB");
+    assert(rumble_wait_count(6, 1000) == 6);
+    assert(g_recs[5].strong_mag == 0 && g_recs[5].weak_mag == 0);
+
+    eff.id = -1;
+    assert(do_ctl_rpc(ctlB, 0, cB, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == 0);
+    struct gp_input_event playB = { 0, 0, GP_EV_FF, (uint16_t)out_eff.id, 1 };
+    assert(send(dB, &playB, sizeof(playB), MSG_NOSIGNAL) == (ssize_t)sizeof(playB));
+    gp_test_sync();
+    assert(g_rec_count == 6);
+
+    close(dB);
+    gp_test_sync();
+    uint64_t cB2 = 0x11B00002ULL;
+    int dB2 = connect_data_client(dirB, 0, 1, cB2);
+    eff.id = -1;
+    assert(do_ctl_rpc(ctlB, 0, cB2, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == 0);
+    struct gp_input_event playB2 = { 0, 0, GP_EV_FF, (uint16_t)out_eff.id, 1 };
+    assert(send(dB2, &playB2, sizeof(playB2), MSG_NOSIGNAL) == (ssize_t)sizeof(playB2));
+    assert(rumble_wait_count(7, 1000) == 7);
+    assert(g_recs[6].strong_mag == 40000 && g_recs[6].weak_mag == 20000);
+
+    close(dA2); close(dB2); close(ctlA); close(ctlB);
+    gp_stop();
+    cleanup_dir_tree(dirA);
+    cleanup_dir_tree(dirB);
+    printf("[PASS] test_per_instance_ff_gain_isolation\n");
+}
+
+/* ---- Test 12: EVIOCREVOKE & dc!=NULL / dc->writable enforcement ---- */
+static void test_eviocrevoke_and_require_dc(void) {
+    char dir[128];
+    make_temp_dir(dir, sizeof(dir));
+    rumble_reset();
+    gp_test_set_rumble_cb(mock_rumble_cb, NULL);
+
+    assert(gp_start() == 1);
+    assert(gp_register_instance("inst1", dir) == 1);
+    gp_set_focused_instance("inst1");
+    assert(gp_add_device(1201, "Revoke Pad", 1, 0, 0) == 0);
+
+    uint64_t cW = 0x12000001ULL;
+    uint64_t cR = 0x12000002ULL;
+    int dW = connect_data_client(dir, 0, 1, cW);
+    int dR = connect_data_client(dir, 0, 0, cR);
+    int ctl = connect_ctl_client(dir);
+
+    struct gp_ff_effect eff, out_eff;
+    memset(&eff, 0, sizeof(eff));
+    eff.type = GP_FF_RUMBLE;
+    eff.id = -1;
+    eff.replay_length = 2000;
+    eff.u.rumble.strong_magnitude = 30000;
+
+    /* State-mutating ioctls with cookie==0 must fail with -ENODEV */
+    int32_t clk_mono = CLOCK_MONOTONIC;
+    assert(do_ctl_rpc(ctl, 0, 0, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, 0, GP_EVIOCRMFF, GP_REQ_F_WRITABLE, 0,
+                      NULL, 0, NULL, 0).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, 0, GP_EVIOCSCLOCKID, 0, 0,
+                      &clk_mono, 4, NULL, 0).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, 0, GP_EVIOCGRAB, 0, 1, NULL, 0, NULL, 0).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, 0, GP_EVIOCREVOKE, 0, 0, NULL, 0, NULL, 0).ret == -ENODEV);
+
+    /* Read-only client forging GP_REQ_F_WRITABLE must still get -EACCES */
+    assert(do_ctl_rpc(ctl, 0, cR, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == -EACCES);
+    assert(do_ctl_rpc(ctl, 0, cR, GP_EVIOCRMFF, GP_REQ_F_WRITABLE, 0,
+                      NULL, 0, NULL, 0).ret == -EACCES);
+
+    /* Upload effect, grab, and play on cW */
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == 0);
+    assert(out_eff.id == 0);
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCGRAB, 0, 1, NULL, 0, NULL, 0).ret == 0);
+    struct gp_input_event play = { 0, 0, GP_EV_FF, 0, 1 };
+    assert(send(dW, &play, sizeof(play), MSG_NOSIGNAL) == (ssize_t)sizeof(play));
+    assert(rumble_wait_count(1, 1000) == 1 && g_recs[0].strong_mag == 30000);
+
+    /* EVIOCREVOKE succeeds, stops rumble, closes data socket */
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCREVOKE, 0, 0, NULL, 0, NULL, 0).ret == 0);
+    assert(rumble_wait_count(2, 1000) == 2 && g_recs[1].strong_mag == 0);
+    struct gp_input_event tmp_ev;
+    assert(recv_ev_timeout(dW, &tmp_ev, 500) == -1);
+
+    /* Every subsequent ioctl using revoked cookie cW must fail with -ENODEV */
+    int32_t ver = 0;
+    char namebuf[64];
+    uint32_t cmd_gname = GP_IOC(GP_IOC_READ, 'E', GP_EVIOC_NR_GNAME, sizeof(namebuf));
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCGVERSION, 0, 0, NULL, 0, &ver, 4).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, cW, cmd_gname, 0, 0, NULL, 0, namebuf, sizeof(namebuf)).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCRMFF, GP_REQ_F_WRITABLE, 0,
+                      NULL, 0, NULL, 0).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCSCLOCKID, 0, 0,
+                      &clk_mono, 4, NULL, 0).ret == -ENODEV);
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCGRAB, 0, 1, NULL, 0, NULL, 0).ret == -ENODEV);
+
+    /* Verify zero gp_ff_slot leak: a fresh client can still allocate all GP_MAX_EFFECTS slots */
+    uint64_t cW2 = 0x12000003ULL;
+    int dW2 = connect_data_client(dir, 0, 1, cW2);
+    for (int i = 0; i < GP_MAX_EFFECTS; i++) {
+        eff.id = -1;
+        struct gp_ctl_resp r = do_ctl_rpc(ctl, 0, cW2, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                                          &eff, sizeof(eff), &out_eff, sizeof(out_eff));
+        assert(r.ret == 0 && out_eff.id == i);
+    }
+
+    close(dW); close(dR); close(dW2); close(ctl);
+    gp_stop();
+    cleanup_dir_tree(dir);
+    printf("[PASS] test_eviocrevoke_and_require_dc\n");
+}
+
+/* ---- Test 13: Fail-closed abstract address parsing ---- */
+static void test_fail_closed_abstract_addr_parse(void) {
+    char dir[128];
+    make_temp_dir(dir, sizeof(dir));
+    rumble_reset();
+    gp_test_set_rumble_cb(mock_rumble_cb, NULL);
+
+    assert(gp_start() == 1);
+    assert(gp_register_instance("inst1", dir) == 1);
+    gp_set_focused_instance("inst1");
+    assert(gp_add_device(1301, "FailClosed Pad", 1, 0, 0) == 0);
+
+    uint64_t cW = 0x13000001ULL;
+    int dW = connect_data_client(dir, 0, 1, cW);
+    int dUnbound = connect_data_client_raw_addr(dir, 0, NULL);
+    int dBadHex  = connect_data_client_raw_addr(dir, 0, "oxvd:e0w:ZZZZ");
+    int dBadMode = connect_data_client_raw_addr(dir, 0, "oxvd:e0x:1234");
+    int dForeign = connect_data_client_raw_addr(dir, 0, "other:e0w:1234");
+    int ctl = connect_ctl_client(dir);
+
+    struct gp_ff_effect eff, out_eff;
+    memset(&eff, 0, sizeof(eff));
+    eff.type = GP_FF_RUMBLE;
+    eff.id = -1;
+    eff.replay_length = 2000;
+    eff.u.rumble.strong_magnitude = 42000;
+    assert(do_ctl_rpc(ctl, 0, cW, GP_EVIOCSFF, GP_REQ_F_WRITABLE, 0,
+                      &eff, sizeof(eff), &out_eff, sizeof(out_eff)).ret == 0);
+    struct gp_input_event play = { 0, 0, GP_EV_FF, 0, 1 };
+    assert(send(dW, &play, sizeof(play), MSG_NOSIGNAL) == (ssize_t)sizeof(play));
+    assert(rumble_wait_count(1, 1000) == 1 && g_recs[0].strong_mag == 42000);
+
+    /* Unbound and malformed peers must all fail closed (writable=0): GP_FF_GAIN=0 is ignored */
+    struct gp_input_event gain0 = { 0, 0, GP_EV_FF, GP_FF_GAIN, 0 };
+    int bad_fds[4] = { dUnbound, dBadHex, dBadMode, dForeign };
+    for (int i = 0; i < 4; i++) {
+        assert(send(bad_fds[i], &gain0, sizeof(gain0), MSG_NOSIGNAL) == (ssize_t)sizeof(gain0));
+    }
+    gp_test_sync();
+    assert(g_rec_count == 1);
+
+    /* Re-play still reports full 42000 magnitude */
+    assert(send(dW, &play, sizeof(play), MSG_NOSIGNAL) == (ssize_t)sizeof(play));
+    assert(rumble_wait_count(2, 1000) == 2 && g_recs[1].strong_mag == 42000);
+
+    for (int i = 0; i < 4; i++) close(bad_fds[i]);
+    close(dW); close(ctl);
+    gp_stop();
+    cleanup_dir_tree(dir);
+    printf("[PASS] test_fail_closed_abstract_addr_parse\n");
+}
+
+struct flood_ctx {
+    int fd;
+    volatile int stop;
+};
+
+static void *flood_sender_thread(void *arg) {
+    struct flood_ctx *fc = (struct flood_ctx *)arg;
+    struct gp_input_event ev = { 0, 0, GP_EV_FF, GP_FF_GAIN, 0xFFFF };
+    while (!__atomic_load_n(&fc->stop, __ATOMIC_ACQUIRE)) {
+        ssize_t r = send(fc->fd, &ev, sizeof(ev), MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            break;
+        }
+        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd = { .fd = fc->fd, .events = POLLOUT };
+            (void)poll(&pfd, 1, 5);
+        }
+    }
+    return NULL;
+}
+
+/* ---- Test 14: Bounded flood drain (Pass 3 fairness & ctl linearize disconnect) ---- */
+static void test_bounded_flood_drain(void) {
+    char dir[128];
+    make_temp_dir(dir, sizeof(dir));
+    assert(gp_start() == 1);
+    assert(gp_register_instance("inst1", dir) == 1);
+    gp_set_focused_instance("inst1");
+    assert(gp_add_device(1401, "Flood Guard Pad", 1, 0, 0) == 0);
+
+    uint64_t cGood  = 0x14000001ULL;
+    uint64_t cFlood = 0x14000002ULL;
+    int dGood  = connect_data_client(dir, 0, 1, cGood);
+    int dFlood = connect_data_client(dir, 0, 1, cFlood);
+    int ctl    = connect_ctl_client(dir);
+
+    /* Ensure both data clients are accepted before flooding */
+    int32_t ver = 0;
+    assert(do_ctl_rpc(ctl, 0, cGood, GP_EVIOCGVERSION, 0, 0, NULL, 0, &ver, 4).ret == 0);
+    assert(do_ctl_rpc(ctl, 0, cFlood, GP_EVIOCGVERSION, 0, 0, NULL, 0, &ver, 4).ret == 0);
+
+    /* Part A: Continuous EV_FF flood on dFlood must NOT starve cmd ring or healthy clients */
+    int sndbuf = 1024 * 1024;
+    (void)setsockopt(dFlood, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    struct flood_ctx fc = { .fd = dFlood, .stop = 0 };
+    pthread_t th;
+    assert(pthread_create(&th, NULL, flood_sender_thread, &fc) == 0);
+
+    /* Give flooder a moment to saturate the socket, then verify worker stays responsive */
+    struct timespec ts = { 0, 10 * 1000 * 1000 }; /* 10ms */
+    nanosleep(&ts, NULL);
+    uint64_t t0 = test_now_ms();
+    gp_send_button(0, GP_BTN_SOUTH, 1);
+    gp_send_sync(0);
+    gp_test_sync();
+    uint64_t elapsed = test_now_ms() - t0;
+    assert(elapsed < 1000);
+
+    struct gp_input_event ev;
+    assert(recv_ev_timeout(dGood, &ev, 1000) == 1 && ev.type == GP_EV_KEY && ev.code == GP_BTN_SOUTH);
+    assert(recv_ev_timeout(dGood, &ev, 1000) == 1 && ev.type == GP_EV_SYN);
+
+    /* Part B: ctl RPC on flooding cookie exceeds linearizing cap (>256) and disconnects abuser */
+    struct gp_ctl_resp r;
+    int disconnected = 0;
+    for (int attempt = 0; attempt < 10; attempt++) {
+        r = do_ctl_rpc(ctl, 0, cFlood, GP_EVIOCGVERSION, 0, 0, NULL, 0, &ver, 4);
+        if (r.ret == -ENODEV) {
+            disconnected = 1;
+            break;
+        }
+        nanosleep(&ts, NULL);
+    }
+    assert(disconnected == 1);
+
+    /* Healthy client still works cleanly */
+    assert(do_ctl_rpc(ctl, 0, cGood, GP_EVIOCGVERSION, 0, 0, NULL, 0, &ver, 4).ret == 0);
+
+    __atomic_store_n(&fc.stop, 1, __ATOMIC_RELEASE);
+    pthread_join(th, NULL);
+    close(dFlood);
+    close(dGood);
+    close(ctl);
+    gp_stop();
+    cleanup_dir_tree(dir);
+    printf("[PASS] test_bounded_flood_drain\n");
+}
+
 int main(void) {
     test_sysfs_udev_and_inotify_lifecycle();
     test_all_evioc_ioctls();
@@ -967,6 +1332,10 @@ int main(void) {
     test_neutralize_and_stop_all_rumble();
     test_watchdog_and_replay_expiry();
     test_syn_dropped_recovery();
-    printf("gpbridge_test: ALL 10 TEST SUITES PASSED\n");
+    test_per_instance_ff_gain_isolation();
+    test_eviocrevoke_and_require_dc();
+    test_fail_closed_abstract_addr_parse();
+    test_bounded_flood_drain();
+    printf("gpbridge_test: ALL 14 TEST SUITES PASSED\n");
     return 0;
 }

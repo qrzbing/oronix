@@ -942,6 +942,20 @@ final class TurnipLogic {
     }
 
     /**
+     * Non-Adreno-aware overload: on positively detected non-Adreno GPUs (Mali / Immortalis /
+     * Xclipse / PowerVR / Maleoon / SwiftShader), tapping a variant filter chip merely to
+     * browse releases never enables the One-Tap Dual Setup CTA unless a driver is already
+     * installed.
+     */
+    static boolean shouldOfferDualSetup(boolean isArm64, String gpuRenderer, String recommendedVariant,
+                                        boolean hostInstalled, boolean guestInstalled,
+                                        boolean userPickedVariant) {
+        boolean explicitChoice = userPickedVariant
+            && !isDetectedNonAdrenoGpu(isArm64, gpuRenderer, recommendedVariant);
+        return shouldOfferDualSetup(isArm64, recommendedVariant, hostInstalled, guestInstalled, explicitChoice);
+    }
+
+    /**
      * Returns whether an auto-dual launch intent should auto-open the dual-install confirmation.
      * Requires a recognized arm64 Adreno recommended variant so non-Adreno devices never
      * auto-prompt into an incompatible install.

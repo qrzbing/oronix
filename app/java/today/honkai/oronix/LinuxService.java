@@ -401,7 +401,7 @@ public final class LinuxService extends Service {
 
     @SuppressWarnings("deprecation")
     private static int wifiLockMode() {
-        return Build.VERSION.SDK_INT >= 29
+        return Build.VERSION.SDK_INT >= 34
             ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
             : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
     }
@@ -867,6 +867,7 @@ public final class LinuxService extends Service {
             inRoot.mkdirs();
             try { Os.chmod(inRoot.getPath(), 0700); } catch (Throwable ignored) {}
             vinputDir = new File(inRoot, shortVinputId(inst.id));
+            Distro.deleteRecursive(vinputDir);
             vinputDir.mkdirs();
             try { Os.chmod(vinputDir.getPath(), 0700); } catch (Throwable ignored) {}
             new File(rootDir, "run/udev/data").mkdirs();
@@ -918,6 +919,7 @@ public final class LinuxService extends Service {
                     inst.rootfsPath, rtDir != null ? rtDir.getAbsolutePath() : null);
             }
             if (gpRegistered) GamepadServer.unregisterInstance(inst.id);
+            if (vinputDir != null) Distro.deleteRecursive(vinputDir);
             if (gpAcquired) GamepadServer.release();
             if (paOk) PulseServer.release();
             if (wlOk) WaylandServer.release();
@@ -1012,6 +1014,7 @@ public final class LinuxService extends Service {
             Distro.deleteRecursive(new File(sess.rtDir, "dnd"));
         }
         if (sess.gamepadRegistered) GamepadServer.unregisterInstance(sess.id);
+        if (sess.vinputDir != null) Distro.deleteRecursive(sess.vinputDir);
         if (sess.gamepadAcquired) GamepadServer.release();
         if (sess.pulseAcquired) PulseServer.release();
         if (sess.waylandAcquired) WaylandServer.release();
