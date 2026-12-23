@@ -38,6 +38,7 @@ janux/
 │   ├── jx_netlink.c       # Android SELinux AF_NETLINK RTM_GETLINK synthetic fallback
 │   ├── jx_cred.c          # Fake-root virtual credentials, stat/SCM_CREDENTIALS/SO_PEERCRED
 │   ├── jx_sysv.c          # Userspace SysV shm*/sem* IPC emulation
+│   ├── jx_robust.c        # Passive Android Zygote set_robust_list/get_robust_list fallback
 │   ├── jx_seccomp.c       # Host BPF compiler, nested guest cBPF VM, SIGSYS forwarding
 │   ├── jx_execmod.c       # Android SELinux mprotect(PROT_EXEC) atomic mremap fallback
 │   ├── jx_binfmt.c        # Foreign ELF binfmt (e.g. box64) & Chromium --no-sandbox hook

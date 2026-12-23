@@ -88,7 +88,7 @@ static int run_proc_mount(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <--proc-mount|--deny-linkat|--deny-tcgets2|--deny-netlink-all|--deny-netlink-getlink32> ...\n",
+        fprintf(stderr, "usage: %s <--proc-mount|--deny-linkat|--deny-tcgets2|--deny-netlink-all|--deny-netlink-getlink32|--trap-robust-list> ...\n",
                 argc > 0 ? argv[0] : "wrap_android_eacces");
         return 2;
     }
@@ -161,6 +161,19 @@ int main(int argc, char **argv) {
             BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 32U, 0, 1),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        int rc = install_filter(flt, sizeof(flt) / sizeof(flt[0]));
+        if (rc != 0) return rc;
+    } else if (strcmp(argv[1], "--trap-robust-list") == 0) {
+        struct sock_filter flt[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_AUDIT_ARCH, 1, 0),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_set_robust_list, 1, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_get_robust_list, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
         };
         int rc = install_filter(flt, sizeof(flt) / sizeof(flt[0]));

@@ -217,7 +217,10 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         /* Avoid shared VM across userspace execve */
         release_slot_now(slot_idx);
         ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
-        if (ret == 0) scratch_reset_all();
+        if (ret == 0) {
+            scratch_reset_all();
+            robust_list_reset();
+        }
         break;
 #endif
     case __NR_clone: {
@@ -228,6 +231,7 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         long r = sc5(__NR_clone, flags, 0, a3, a4, a5);
         if (r == 0) {
             scratch_reset_all();
+            robust_list_reset();
             if (a2 != 0) uc_set_sp(uc, (uintptr_t)a2);
         }
         ret = r;
@@ -355,10 +359,15 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
 #ifdef __NR_fanotify_mark
     case __NR_fanotify_mark:
 #endif
-#ifdef __NR_set_robust_list
-    case __NR_set_robust_list:
-#endif
         ret = -ENOSYS;
+        break;
+
+    /* --- Futex robust list (passive fallback when trapped by Android Zygote seccomp) --- */
+    case __NR_set_robust_list:
+        ret = handle_set_robust_list((uintptr_t)a1, (size_t)a2);
+        break;
+    case __NR_get_robust_list:
+        ret = handle_get_robust_list((int)a1, (uintptr_t)a2, (uintptr_t)a3);
         break;
 
     /* --- Legacy syscalls trapped by Android Zygote seccomp -> modern equivalents --- */
@@ -372,7 +381,10 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
     case __NR_fork:
         release_slot_now(slot_idx);
         ret = sc5(__NR_clone, SIGCHLD, 0, 0, 0, 0);
-        if (ret == 0) scratch_reset_all();
+        if (ret == 0) {
+            scratch_reset_all();
+            robust_list_reset();
+        }
         break;
 #endif
 #ifdef __NR_pipe

@@ -25,11 +25,12 @@
 #include "src/jx_vinput.c"
 #include "src/jx_path.c"
 
-/* --- Layer 2: /proc & /sys streaming/fallbacks, netlink, credentials, SysV IPC --- */
+/* --- Layer 2: /proc & /sys streaming/fallbacks, netlink, credentials, SysV IPC, robust_list --- */
 #include "src/jx_procfs.c"
 #include "src/jx_netlink.c"
 #include "src/jx_cred.c"
 #include "src/jx_sysv.c"
+#include "src/jx_robust.c"
 
 /* --- Layer 3: Seccomp BPF / nested guest cBPF VM & SELinux execmod fallback --- */
 #include "src/jx_seccomp.c"

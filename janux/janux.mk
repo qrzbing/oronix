@@ -29,6 +29,7 @@ JANUX_SRCS := \
 	$(JANUX_DIR)/src/jx_netlink.c \
 	$(JANUX_DIR)/src/jx_cred.c \
 	$(JANUX_DIR)/src/jx_sysv.c \
+	$(JANUX_DIR)/src/jx_robust.c \
 	$(JANUX_DIR)/src/jx_seccomp.c \
 	$(JANUX_DIR)/src/jx_execmod.c \
 	$(JANUX_DIR)/src/jx_binfmt.c \

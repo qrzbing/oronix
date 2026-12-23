@@ -3,14 +3,24 @@
 
 #include <dirent.h>
 #include <ifaddrs.h>
+#include <linux/filter.h>
+#include <linux/futex.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
+#include <linux/seccomp.h>
 #include <net/if.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stddef.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
+#include <ucontext.h>
 
 #define SIM_TCGETS2  0x802c542aU
 #define SIM_TCSETS2  0x402c542bU
@@ -33,6 +43,39 @@ static int run_baseline(void) {
     struct ifaddrs *ifa = NULL;
     TEST_ASSERT(getifaddrs(&ifa) == 0);
     if (ifa) freeifaddrs(ifa);
+
+    /* Native Linux zero-trap verification: janux BPF must not trap set/get_robust_list.
+     * Fill a 32 KiB sigaltstack with 0xAA; any SIGSYS writes a signal frame onto it. */
+    unsigned char *astk = mmap(NULL, 32768, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    TEST_ASSERT(astk != MAP_FAILED);
+    stack_t nss = { .ss_sp = astk, .ss_flags = 0, .ss_size = 32768 };
+    TEST_ASSERT(sigaltstack(&nss, NULL) == 0);
+
+    memset(astk, 0xAA, 32768);
+    struct robust_list_head *rh = NULL;
+    size_t rlen = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &rh, &rlen) == 0);
+    TEST_ASSERT(rh != NULL && rlen == sizeof(struct robust_list_head));
+    TEST_ASSERT(syscall(SYS_set_robust_list, rh, rlen) == 0);
+
+    size_t touched = 0;
+    for (size_t i = 0; i < 32768; i++) {
+        if (astk[i] != 0xAA) touched++;
+    }
+    TEST_ASSERT(touched == 0);
+
+    /* Positive control: genuinely trapped syscall must write a SIGSYS frame onto astk */
+    TEST_ASSERT(syscall(SYS_faccessat, AT_FDCWD, "/etc/os-release", F_OK) == 0);
+    for (size_t i = 0; i < 32768; i++) {
+        if (astk[i] != 0xAA) touched++;
+    }
+    TEST_ASSERT(touched > 0);
+
+    stack_t dss = { .ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0 };
+    TEST_ASSERT(sigaltstack(&dss, NULL) == 0);
+    TEST_ASSERT(munmap(astk, 32768) == 0);
+
     printf("ANDROID_BASELINE_OK\n");
     return 0;
 }
@@ -383,11 +426,485 @@ static int run_netlink_getlink32(void) {
     return 0;
 }
 
+/* --- Robust list Zygote SECCOMP_RET_TRAP fallback tests --- */
+
+struct robust_iso_worker {
+    pthread_barrier_t *b_check;
+    pthread_barrier_t *b_done;
+    pid_t tid;
+    struct robust_list_head *init_head;
+    size_t init_len;
+    struct robust_list_head custom_head;
+};
+
+static void *robust_iso_thread(void *arg) {
+    struct robust_iso_worker *w = (struct robust_iso_worker *)arg;
+    w->tid = (pid_t)syscall(SYS_gettid);
+    w->init_head = NULL;
+    w->init_len = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &w->init_head, &w->init_len) == 0);
+    TEST_ASSERT(w->init_head != NULL && w->init_len == sizeof(struct robust_list_head));
+    TEST_ASSERT(w->init_head->futex_offset == -32);
+
+    /* Overwrite with custom head, read back, then restore glibc head */
+    memset(&w->custom_head, 0, sizeof(w->custom_head));
+    w->custom_head.list.next = &w->custom_head.list;
+    w->custom_head.futex_offset = -32;
+    TEST_ASSERT(syscall(SYS_set_robust_list, &w->custom_head, sizeof(w->custom_head)) == 0);
+    struct robust_list_head *h = NULL;
+    size_t l = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &h, &l) == 0 && h == &w->custom_head && l == 24);
+    TEST_ASSERT(syscall(SYS_set_robust_list, w->init_head, sizeof(struct robust_list_head)) == 0);
+    h = NULL;
+    l = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &h, &l) == 0 && h == w->init_head && l == 24);
+
+    pthread_barrier_wait(w->b_check);
+    pthread_barrier_wait(w->b_done);
+    return NULL;
+}
+
+static void *robust_churn_thread(void *arg) {
+    (void)arg;
+    struct robust_list_head *h = NULL;
+    size_t l = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &h, &l) == 0);
+    TEST_ASSERT(h != NULL && l == sizeof(struct robust_list_head));
+    return (void *)1;
+}
+
+struct robust_hammer_ctx {
+    volatile int ready;
+    volatile int stop;
+    volatile pid_t first_tid;
+};
+
+static void *robust_hammer_thread(void *arg) {
+    struct robust_hammer_ctx *ctx = (struct robust_hammer_ctx *)arg;
+    pid_t tid = (pid_t)syscall(SYS_gettid);
+    pid_t expected = 0;
+    __atomic_compare_exchange_n(&ctx->first_tid, &expected, tid, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+
+    struct robust_list_head local_h;
+    local_h.list.next = &local_h.list;
+    local_h.futex_offset = -32;
+    local_h.list_op_pending = NULL;
+
+    __atomic_fetch_add(&ctx->ready, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE)) {
+        struct robust_list_head *h = NULL;
+        size_t l = 0;
+        (void)syscall(SYS_set_robust_list, &local_h, sizeof(local_h));
+        (void)syscall(SYS_get_robust_list, 0, &h, &l);
+        (void)syscall(SYS_set_robust_list, NULL, sizeof(local_h));
+        (void)syscall(SYS_set_robust_list, &local_h, sizeof(local_h));
+    }
+    return NULL;
+}
+
+static void wait_tid_reaped(pid_t pid, pid_t tid) {
+    for (int i = 0; i < 500; i++) {
+        errno = 0;
+        if (syscall(SYS_tgkill, pid, tid, 0) == -1 && errno == ESRCH) return;
+        struct timespec ts = { 0, 1000000L };
+        nanosleep(&ts, NULL);
+    }
+}
+
+static __attribute__((noinline)) void test_vfork_robust(void) {
+    pid_t vp = vfork();
+    if (vp == 0) {
+        struct robust_list_head *vh = (struct robust_list_head *)0x1;
+        size_t vl = 0;
+        long rc = syscall(SYS_get_robust_list, 0, &vh, &vl);
+        if (rc != 0 || vh != NULL || vl != sizeof(struct robust_list_head)) _exit(21);
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(vp > 0 && waitpid(vp, &st, 0) == vp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+static void *g_robust_guard_page;
+static size_t g_robust_guard_size;
+static volatile sig_atomic_t g_robust_guard_faults;
+static volatile long g_robust_sig_rc;
+static struct robust_list_head *volatile g_robust_sig_head;
+static volatile size_t g_robust_sig_len;
+
+static void robust_guard_segv_fn(int sig, siginfo_t *info, void *uctx) {
+    (void)sig;
+    (void)uctx;
+    uintptr_t addr = (uintptr_t)(info ? info->si_addr : NULL);
+    uintptr_t base = (uintptr_t)g_robust_guard_page;
+    size_t sz = g_robust_guard_size;
+    if (base && sz && addr >= base && addr < base + sz) {
+        /* Re-entrantly invoke get_robust_list before unprotecting page:
+         * deterministically deadlocks if g_robust_lock was still held on fault. */
+        struct robust_list_head *sh = NULL;
+        size_t sl = 0;
+        g_robust_sig_rc = syscall(SYS_get_robust_list, 0, &sh, &sl);
+        g_robust_sig_head = sh;
+        g_robust_sig_len = sl;
+        if (mprotect(g_robust_guard_page, sz, PROT_READ | PROT_WRITE) == 0) {
+            g_robust_guard_faults++;
+            return;
+        }
+    }
+    _exit(98);
+}
+
+static volatile sig_atomic_t g_robust_sigsys_cnt;
+static volatile int g_robust_si_code;
+static volatile int g_robust_si_errno;
+static volatile int g_robust_si_syscall;
+
+static void robust_guest_sigsys_fn(int sig, siginfo_t *info, void *uctx) {
+    (void)sig;
+    if (!info || !uctx) _exit(97);
+    g_robust_sigsys_cnt++;
+    g_robust_si_code = info->si_code;
+    g_robust_si_errno = info->si_errno;
+    g_robust_si_syscall = info->si_syscall;
+    ucontext_t *uc = (ucontext_t *)uctx;
+#if defined(__x86_64__)
+    uc->uc_mcontext.gregs[REG_RAX] = -EACCES;
+#elif defined(__aarch64__)
+    uc->uc_mcontext.regs[0] = (uint64_t)(long)-EACCES;
+#else
+#error "Unsupported architecture"
+#endif
+}
+
+static int run_robust_post_exec(const char *old_tid_str) {
+    struct robust_list_head *h = NULL;
+    size_t l = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &h, &l) == 0);
+    TEST_ASSERT(h != NULL && l == sizeof(struct robust_list_head) && l == 24);
+    TEST_ASSERT(h->futex_offset == -32);
+
+    pid_t old_tid = (pid_t)atoi(old_tid_str);
+    TEST_ASSERT(old_tid > 0);
+    wait_tid_reaped(getpid(), old_tid);
+    TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, old_tid, &h, &l), ESRCH);
+    return 0;
+}
+
+static int run_robust_list_fallback(void) {
+    /* Exercised under wrap_android_eacces --trap-robust-list (SECCOMP_RET_TRAP data=0). */
+
+    /* 1. Steam exact startup check (before any manual set_robust_list) */
+    struct robust_list_head *orig_head = NULL;
+    size_t len = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &orig_head, &len) == 0);
+    TEST_ASSERT(orig_head != NULL && len == sizeof(struct robust_list_head) && len == 24);
+    TEST_ASSERT(orig_head->futex_offset == -32);
+    TEST_ASSERT(orig_head->list.next == &orig_head->list);
+
+    pid_t self_pid = getpid();
+    pid_t self_tid = (pid_t)syscall(SYS_gettid);
+    struct robust_list_head *h = NULL;
+    size_t l = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, self_tid, &h, &l) == 0);
+    TEST_ASSERT(h == orig_head && l == 24);
+
+    /* 2. Kernel ABI & error semantics */
+    static const size_t bad_lens[] = { 0, 23, 25, (size_t)-1 };
+    for (size_t i = 0; i < sizeof(bad_lens) / sizeof(bad_lens[0]); i++) {
+        TEST_ASSERT_ERRNO(syscall(SYS_set_robust_list, orig_head, bad_lens[i]), EINVAL);
+    }
+
+    TEST_ASSERT(syscall(SYS_set_robust_list, NULL, sizeof(struct robust_list_head)) == 0);
+    h = (struct robust_list_head *)0x1;
+    l = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &h, &l) == 0 && h == NULL && l == 24);
+    /* Deleting an already-absent entry is a benign no-op */
+    TEST_ASSERT(syscall(SYS_set_robust_list, NULL, sizeof(struct robust_list_head)) == 0);
+    TEST_ASSERT(syscall(SYS_set_robust_list, orig_head, sizeof(struct robust_list_head)) == 0);
+    h = NULL;
+    l = 0;
+    TEST_ASSERT(syscall(SYS_get_robust_list, 0, &h, &l) == 0 && h == orig_head && l == 24);
+
+    /* PID validation MUST run before NULL output pointer check */
+    TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, -1, NULL, NULL), ESRCH);
+    TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, 99999999, NULL, NULL), ESRCH);
+
+    TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, 0, NULL, &l), EFAULT);
+    TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, 0, &h, NULL), EFAULT);
+    TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, 0, NULL, NULL), EFAULT);
+
+    /* Live separate child process PID -> -EPERM (even with NULL pointers) */
+    int pfd[2];
+    TEST_ASSERT(pipe(pfd) == 0);
+    pid_t other = fork();
+    if (other == 0) {
+        close(pfd[1]);
+        char ch = 0;
+        (void)read(pfd[0], &ch, 1);
+        close(pfd[0]);
+        _exit(0);
+    }
+    TEST_ASSERT(other > 0);
+    close(pfd[0]);
+    TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, other, &h, &l), EPERM);
+    TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, other, NULL, NULL), EPERM);
+    close(pfd[1]);
+    int st = 0;
+    TEST_ASSERT(waitpid(other, &st, 0) == other && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* 3. Multi-threaded isolation & dead-TID expiry */
+    {
+        enum { NWORK = 16 };
+        pthread_barrier_t b_check, b_done;
+        TEST_ASSERT(pthread_barrier_init(&b_check, NULL, NWORK + 1) == 0);
+        TEST_ASSERT(pthread_barrier_init(&b_done, NULL, NWORK + 1) == 0);
+        pthread_t th[NWORK];
+        struct robust_iso_worker ws[NWORK];
+        for (int i = 0; i < NWORK; i++) {
+            memset(&ws[i], 0, sizeof(ws[i]));
+            ws[i].b_check = &b_check;
+            ws[i].b_done = &b_done;
+            TEST_ASSERT(pthread_create(&th[i], NULL, robust_iso_thread, &ws[i]) == 0);
+        }
+        pthread_barrier_wait(&b_check);
+        for (int i = 0; i < NWORK; i++) {
+            TEST_ASSERT(ws[i].tid > 0 && ws[i].init_head != NULL && ws[i].init_head != orig_head);
+            for (int j = 0; j < i; j++) {
+                TEST_ASSERT(ws[i].init_head != ws[j].init_head);
+                TEST_ASSERT(ws[i].tid != ws[j].tid);
+            }
+            h = NULL;
+            l = 0;
+            TEST_ASSERT(syscall(SYS_get_robust_list, ws[i].tid, &h, &l) == 0);
+            TEST_ASSERT(h == ws[i].init_head && l == 24);
+        }
+        pthread_barrier_wait(&b_done);
+        for (int i = 0; i < NWORK; i++) {
+            TEST_ASSERT(pthread_join(th[i], NULL) == 0);
+        }
+        for (int i = 0; i < NWORK; i++) {
+            wait_tid_reaped(self_pid, ws[i].tid);
+            TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, ws[i].tid, &h, &l), ESRCH);
+        }
+        pthread_barrier_destroy(&b_check);
+        pthread_barrier_destroy(&b_done);
+    }
+
+    /* 4. Dead-TID reclamation past capacity (4200 > ROBUST_TBL_CAP = 4096) */
+    {
+        enum { TOTAL_CHURN = 4200, BATCH = 16 };
+        pthread_attr_t attr;
+        TEST_ASSERT(pthread_attr_init(&attr) == 0);
+        size_t stksz = 65536;
+        long pmin = sysconf(_SC_THREAD_STACK_MIN);
+        if (pmin > 0 && (size_t)pmin > stksz) stksz = (size_t)pmin;
+        TEST_ASSERT(pthread_attr_setstacksize(&attr, stksz) == 0);
+
+        for (int done = 0; done < TOTAL_CHURN; ) {
+            int n = (TOTAL_CHURN - done < BATCH) ? (TOTAL_CHURN - done) : BATCH;
+            pthread_t th[BATCH];
+            for (int i = 0; i < n; i++) {
+                TEST_ASSERT(pthread_create(&th[i], &attr, robust_churn_thread, NULL) == 0);
+            }
+            for (int i = 0; i < n; i++) {
+                void *res = NULL;
+                TEST_ASSERT(pthread_join(th[i], &res) == 0 && res == (void *)1);
+            }
+            done += n;
+        }
+        /* Main thread's entry must survive reaping intact */
+        h = NULL;
+        l = 0;
+        TEST_ASSERT(syscall(SYS_get_robust_list, 0, &h, &l) == 0 && h == orig_head && l == 24);
+        /* One more fresh post-churn thread must succeed */
+        pthread_t post_th;
+        void *post_res = NULL;
+        TEST_ASSERT(pthread_create(&post_th, &attr, robust_churn_thread, NULL) == 0);
+        TEST_ASSERT(pthread_join(post_th, &post_res) == 0 && post_res == (void *)1);
+        pthread_attr_destroy(&attr);
+    }
+
+    /* 5. Fork / raw clone / concurrent lock-theft / vfork safety */
+    {
+        /* 5a. glibc fork() */
+        pid_t fp = fork();
+        if (fp == 0) {
+            struct robust_list_head *fh = NULL;
+            size_t fl = 0;
+            if (syscall(SYS_get_robust_list, 0, &fh, &fl) != 0 || fh == NULL || fl != 24) _exit(11);
+            errno = 0;
+            if (syscall(SYS_get_robust_list, self_pid, &fh, &fl) != -1 || errno != EPERM) _exit(12);
+            _exit(0);
+        }
+        TEST_ASSERT(fp > 0 && waitpid(fp, &st, 0) == fp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 5b. Raw clone(SIGCHLD) -> lazy PID wipe yields head == NULL */
+        pid_t cp = (pid_t)syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+        if (cp == 0) {
+            struct robust_list_head *ch = (struct robust_list_head *)0x1;
+            size_t cl = 0;
+            if (syscall(SYS_get_robust_list, 0, &ch, &cl) != 0 || ch != NULL || cl != 24) _exit(13);
+            struct robust_list_head lh;
+            lh.list.next = &lh.list;
+            lh.futex_offset = -32;
+            lh.list_op_pending = NULL;
+            if (syscall(SYS_set_robust_list, &lh, sizeof(lh)) != 0) _exit(14);
+            ch = NULL;
+            cl = 0;
+            if (syscall(SYS_get_robust_list, 0, &ch, &cl) != 0 || ch != &lh || cl != 24) _exit(15);
+            _exit(0);
+        }
+        TEST_ASSERT(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 5c. Concurrent lock-theft stress across 20 forks while 4 siblings hammer table */
+        struct robust_hammer_ctx hctx = { 0, 0, 0 };
+        pthread_t hth[4];
+        for (int i = 0; i < 4; i++) {
+            TEST_ASSERT(pthread_create(&hth[i], NULL, robust_hammer_thread, &hctx) == 0);
+        }
+        while (__atomic_load_n(&hctx.ready, __ATOMIC_ACQUIRE) < 4) sched_yield();
+        for (int iter = 0; iter < 20; iter++) {
+            int raw_clone = (iter & 1);
+            pid_t sp = raw_clone ? (pid_t)syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0) : fork();
+            if (sp == 0) {
+                struct robust_list_head *sh = (struct robust_list_head *)0x1;
+                size_t sl = 0;
+                if (syscall(SYS_get_robust_list, 0, &sh, &sl) != 0 || sl != 24) _exit(16);
+                if (raw_clone && sh != NULL) _exit(17);
+                if (!raw_clone && sh == NULL) _exit(18);
+                struct robust_list_head lh;
+                lh.list.next = &lh.list;
+                lh.futex_offset = -32;
+                lh.list_op_pending = NULL;
+                if (syscall(SYS_set_robust_list, &lh, sizeof(lh)) != 0) _exit(19);
+                _exit(0);
+            }
+            TEST_ASSERT(sp > 0 && waitpid(sp, &st, 0) == sp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        }
+        __atomic_store_n(&hctx.stop, 1, __ATOMIC_RELEASE);
+        for (int i = 0; i < 4; i++) TEST_ASSERT(pthread_join(hth[i], NULL) == 0);
+
+        /* 5d. vfork() child reset + parent preservation */
+        test_vfork_robust();
+        h = NULL;
+        l = 0;
+        TEST_ASSERT(syscall(SYS_get_robust_list, 0, &h, &l) == 0 && h == orig_head && l == 24);
+    }
+
+    /* 6. Multithreaded execve() reset */
+    for (int iter = 0; iter < 3; iter++) {
+        pid_t ep = fork();
+        if (ep == 0) {
+            struct robust_hammer_ctx ectx = { 0, 0, 0 };
+            pthread_t eth[4];
+            for (int i = 0; i < 4; i++) {
+                TEST_ASSERT(pthread_create(&eth[i], NULL, robust_hammer_thread, &ectx) == 0);
+            }
+            while (__atomic_load_n(&ectx.ready, __ATOMIC_ACQUIRE) < 4) sched_yield();
+            pid_t sib_tid = __atomic_load_n(&ectx.first_tid, __ATOMIC_ACQUIRE);
+            TEST_ASSERT(sib_tid > 0);
+            char tid_buf[32];
+            snprintf(tid_buf, sizeof(tid_buf), "%d", (int)sib_tid);
+            char *ea[] = { "/bin/test_android_sim", "--robust-post-exec", tid_buf, NULL };
+            execv("/bin/test_android_sim", ea);
+            _exit(127);
+        }
+        TEST_ASSERT(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
+    /* 7. PAGE_GUARD / SIGSEGV unlocked-write proof */
+    {
+        long pgl = sysconf(_SC_PAGESIZE);
+        size_t pgsz = (pgl > 0) ? (size_t)pgl : 4096U;
+        void *pg = mmap(NULL, pgsz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        TEST_ASSERT(pg != MAP_FAILED);
+        g_robust_guard_page = pg;
+        g_robust_guard_size = pgsz;
+        g_robust_guard_faults = 0;
+        g_robust_sig_rc = -1;
+        g_robust_sig_head = NULL;
+        g_robust_sig_len = 0;
+
+        struct sigaction segv_sa, segv_old;
+        memset(&segv_sa, 0, sizeof(segv_sa));
+        segv_sa.sa_sigaction = robust_guard_segv_fn;
+        segv_sa.sa_flags = SA_SIGINFO;
+        TEST_ASSERT(sigaction(SIGSEGV, &segv_sa, &segv_old) == 0);
+        TEST_ASSERT(mprotect(pg, pgsz, PROT_NONE) == 0);
+
+        struct robust_list_head **head_out = (struct robust_list_head **)pg;
+        size_t *len_out = (size_t *)((char *)pg + 64);
+        TEST_ASSERT(syscall(SYS_get_robust_list, 0, head_out, len_out) == 0);
+        TEST_ASSERT(g_robust_guard_faults == 1);
+        TEST_ASSERT(*head_out == orig_head && *len_out == 24);
+        TEST_ASSERT(g_robust_sig_rc == 0 && g_robust_sig_head == orig_head && g_robust_sig_len == 24);
+
+        TEST_ASSERT(sigaction(SIGSEGV, &segv_old, NULL) == 0);
+        g_robust_guard_page = NULL;
+        g_robust_guard_size = 0;
+        TEST_ASSERT(munmap(pg, pgsz) == 0);
+    }
+
+    /* 8. Nested guest seccomp BPF priority under --trap-robust-list */
+    {
+        /* 8a. Guest BPF SECCOMP_RET_ERRNO | EPERM on SYS_get_robust_list */
+        pid_t bp = fork();
+        if (bp == 0) {
+            struct sock_filter flt[] = {
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_get_robust_list, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            };
+            struct sock_fprog pr = { .len = (unsigned short)(sizeof(flt) / sizeof(flt[0])), .filter = flt };
+            TEST_ASSERT(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr) == 0);
+            struct robust_list_head *bh = NULL;
+            size_t bl = 0;
+            TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, 0, &bh, &bl), EPERM);
+            TEST_ASSERT(syscall(SYS_set_robust_list, orig_head, sizeof(struct robust_list_head)) == 0);
+            _exit(0);
+        }
+        TEST_ASSERT(bp > 0 && waitpid(bp, &st, 0) == bp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+        /* 8b. Guest SIGSYS handler + SECCOMP_RET_TRAP | 42 on SYS_get_robust_list */
+        bp = fork();
+        if (bp == 0) {
+            struct sigaction gsa;
+            memset(&gsa, 0, sizeof(gsa));
+            gsa.sa_sigaction = robust_guest_sigsys_fn;
+            gsa.sa_flags = SA_SIGINFO | SA_NODEFER;
+            TEST_ASSERT(sigaction(SIGSYS, &gsa, NULL) == 0);
+            struct sock_filter flt[] = {
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_get_robust_list, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | 42),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            };
+            struct sock_fprog pr = { .len = (unsigned short)(sizeof(flt) / sizeof(flt[0])), .filter = flt };
+            TEST_ASSERT(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr) == 0);
+            g_robust_sigsys_cnt = 0;
+            struct robust_list_head *bh = NULL;
+            size_t bl = 0;
+            TEST_ASSERT_ERRNO(syscall(SYS_get_robust_list, 0, &bh, &bl), EACCES);
+            TEST_ASSERT(g_robust_sigsys_cnt == 1);
+            TEST_ASSERT(g_robust_si_code == 1 /* SYS_SECCOMP */);
+            TEST_ASSERT(g_robust_si_errno == 42);
+            TEST_ASSERT(g_robust_si_syscall == SYS_get_robust_list);
+            _exit(0);
+        }
+        TEST_ASSERT(bp > 0 && waitpid(bp, &st, 0) == bp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
+    printf("ROBUST_LIST_FALLBACK_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--proc-fallback") == 0) return run_proc_fallback();
     if (argc >= 2 && strcmp(argv[1], "--linkat-fallback") == 0) return run_linkat_fallback();
     if (argc >= 2 && strcmp(argv[1], "--tcgets2-fallback") == 0) return run_tcgets2_fallback();
     if (argc >= 2 && strcmp(argv[1], "--netlink-fallback") == 0) return run_netlink_fallback();
     if (argc >= 2 && strcmp(argv[1], "--netlink-getlink32") == 0) return run_netlink_getlink32();
+    if (argc >= 2 && strcmp(argv[1], "--robust-list-fallback") == 0) return run_robust_list_fallback();
+    if (argc >= 3 && strcmp(argv[1], "--robust-post-exec") == 0) return run_robust_post_exec(argv[2]);
     return run_baseline();
 }

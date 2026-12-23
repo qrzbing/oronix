@@ -331,6 +331,15 @@ suite_android() {
     assert_eq "NETLINK_GETLINK32_OK" \
         "$("$BUILD_DIR/wrap_android_eacces" --deny-netlink-getlink32 "$JANUX_BIN" "$ROOT" /bin/test_android_sim --netlink-getlink32)" \
         "SELinux NETLINK_ROUTE 32B RTM_GETLINK + host RTM_GETADDR fallback"
+
+    local rout rerr
+    rerr="$ROOT/tmp/robust.stderr"
+    rout="$("$BUILD_DIR/wrap_android_eacces" --trap-robust-list \
+        "$JANUX_BIN" "$ROOT" /bin/test_android_sim --robust-list-fallback 2>"$rerr")"
+    assert_eq "ROBUST_LIST_FALLBACK_OK" "$rout" \
+        "Zygote SECCOMP_RET_TRAP set_robust_list/get_robust_list fallback"
+    assert_eq "" "$(cat "$rerr")" \
+        "Zygote robust_list fallback stderr must be empty"
 }
 
 run_vinput_mode() {

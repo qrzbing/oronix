@@ -139,6 +139,20 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define __NR_memfd_create 319
 #endif
 #endif
+#ifndef __NR_set_robust_list
+#if defined(__aarch64__)
+#define __NR_set_robust_list 99
+#else
+#define __NR_set_robust_list 273
+#endif
+#endif
+#ifndef __NR_get_robust_list
+#if defined(__aarch64__)
+#define __NR_get_robust_list 100
+#else
+#define __NR_get_robust_list 274
+#endif
+#endif
 
 #ifndef K_MFD_CLOEXEC
 #define K_MFD_CLOEXEC 1U
@@ -365,6 +379,11 @@ _Static_assert(sizeof(struct k_termios) == 36 && sizeof(struct k_termios2) == 44
 _Static_assert(sizeof(struct ipc64_perm) == 48 && sizeof(struct shmid64_ds) == 112 &&
                sizeof(struct sembuf) == 6 && sizeof(struct flock) == 32,
                "SysV IPC/flock ABI layout mismatch");
+_Static_assert(sizeof(struct robust_list_head) == 24 &&
+               offsetof(struct robust_list_head, list) == 0 &&
+               offsetof(struct robust_list_head, futex_offset) == 8 &&
+               offsetof(struct robust_list_head, list_op_pending) == 16,
+               "struct robust_list_head ABI layout mismatch");
 #if defined(__aarch64__)
 _Static_assert(sizeof(struct semid64_ds) == 88 && offsetof(struct semid64_ds, sem_nsems) == 64,
                "aarch64 semid64_ds layout mismatch");
