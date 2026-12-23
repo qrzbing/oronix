@@ -1,16 +1,43 @@
 #define _GNU_SOURCE
 #include "harness.h"
 
+#include <arpa/inet.h>
 #include <dirent.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/seccomp.h>
 #include <linux/stat.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stddef.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+
+#if defined(__x86_64__)
+#define TEST_AUDIT_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define TEST_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#else
+#error "Unsupported architecture"
+#endif
+
+#ifndef CLONE_NEWTIME
+#define CLONE_NEWTIME 0x00000080
+#endif
+#ifndef NLM_F_CAPPED
+#define NLM_F_CAPPED 0x100
+#endif
 
 #ifndef __NR_mount_setattr
 #define __NR_mount_setattr 442
@@ -249,11 +276,19 @@ static void test_userns_and_caps(void) {
         /* sethostname inside CLONE_NEWUTS */
         TEST_ASSERT(sethostname("janux-uts", 9) == 0);
 
-        /* Honest rejection of CLONE_NEWNET and unsupported filesystems */
-        TEST_ASSERT_ERRNO(unshare(CLONE_NEWNET), EPERM);
-        TEST_ASSERT_ERRNO(syscall(SYS_clone, CLONE_NEWNET | SIGCHLD, 0, NULL, NULL, 0), EPERM);
+        /* Virtual CLONE_NEWNET succeeds in unshare() and clone() */
+        TEST_ASSERT(unshare(CLONE_NEWNET) == 0);
+        pid_t net_c = (pid_t)syscall(SYS_clone, CLONE_NEWNET | SIGCHLD, 0, NULL, NULL, 0);
+        if (net_c == 0) _exit(0);
+        int nst = 0;
+        TEST_ASSERT(net_c > 0 && waitpid(net_c, &nst, 0) == net_c && WIFEXITED(nst) && WEXITSTATUS(nst) == 0);
+
+        /* Honest rejection of CLONE_NEWTIME and unsupported kernel filesystems */
+        TEST_ASSERT_ERRNO(unshare(CLONE_NEWTIME), EPERM);
         TEST_ASSERT_ERRNO(mount("none", "/tmp", "overlay", 0, NULL), EPERM);
         TEST_ASSERT_ERRNO(mount("/dev/null", "/tmp", "ext4", 0, NULL), EPERM);
+        TEST_ASSERT_ERRNO(mount("none", "/tmp", "fuse", 0, NULL), EPERM);
+        TEST_ASSERT_ERRNO(mount("/dev/null", "/tmp", "squashfs", 0, NULL), EPERM);
 
         _exit(0);
     }
@@ -766,6 +801,397 @@ static void test_mt_seqlock_stress(void) {
     TEST_ASSERT(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+static int count_open_fds(void) {
+    DIR *d = opendir("/proc/self/fd");
+    TEST_ASSERT(d != NULL);
+    int dfd = dirfd(d);
+    int cnt = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        if (atoi(de->d_name) == dfd) continue;
+        cnt++;
+    }
+    closedir(d);
+    return cnt;
+}
+
+static void fill_rtm_newaddr_req(uint8_t *buf, size_t *len_out, uint32_t seq, uint32_t nl_pid) {
+    struct nlmsghdr nh;
+    memset(buf, 0, 40);
+    memset(&nh, 0, sizeof(nh));
+    nh.nlmsg_len = 40;
+    nh.nlmsg_type = RTM_NEWADDR;
+    nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
+    nh.nlmsg_seq = seq;
+    nh.nlmsg_pid = nl_pid;
+    memcpy(buf, &nh, sizeof(nh));
+    *len_out = 40;
+}
+
+static void fill_rtm_newlink_req(uint8_t *buf, size_t *len_out, uint32_t seq, uint32_t nl_pid) {
+    struct nlmsghdr nh;
+    memset(buf, 0, 32);
+    memset(&nh, 0, sizeof(nh));
+    nh.nlmsg_len = 32;
+    nh.nlmsg_type = RTM_NEWLINK;
+    nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+    nh.nlmsg_seq = seq;
+    nh.nlmsg_pid = nl_pid;
+    memcpy(buf, &nh, sizeof(nh));
+    *len_out = 32;
+}
+
+static void assert_nl_ack_exact(const uint8_t *ack_buf, ssize_t nr, const uint8_t *req_buf,
+                                uint32_t expect_seq, uint32_t expect_pid) {
+    TEST_ASSERT(nr == 36);
+    struct nlmsghdr hdr, echoed, orig;
+    int32_t err = -1;
+    memcpy(&hdr, ack_buf, sizeof(hdr));
+    memcpy(&err, ack_buf + 16, sizeof(err));
+    memcpy(&echoed, ack_buf + 20, sizeof(echoed));
+    memcpy(&orig, req_buf, sizeof(orig));
+    TEST_ASSERT(hdr.nlmsg_len == 36);
+    TEST_ASSERT(hdr.nlmsg_type == NLMSG_ERROR);
+    TEST_ASSERT(hdr.nlmsg_flags == NLM_F_CAPPED);
+    TEST_ASSERT(hdr.nlmsg_seq == expect_seq);
+    TEST_ASSERT(hdr.nlmsg_pid == expect_pid);
+    TEST_ASSERT(err == 0);
+    TEST_ASSERT(memcmp(&echoed, &orig, sizeof(orig)) == 0);
+}
+
+static void test_vnetns_netlink_and_zero_trap(void) {
+    pid_t p = fork();
+    if (p == 0) {
+        TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNET) == 0);
+
+        /* Non-socket SIOCGIFINDEX must still return ENOTTY */
+        int reg_fd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(reg_fd >= 0);
+        struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
+        strcpy(ifr.ifr_name, "lo");
+        TEST_ASSERT_ERRNO(ioctl(reg_fd, SIOCGIFINDEX, &ifr), ENOTTY);
+        close(reg_fd);
+        TEST_ASSERT(if_nametoindex("lo") == 1);
+
+        int fds_base = count_open_fds();
+        uint32_t my_pid = (uint32_t)getpid();
+
+        /* 1. Sequential RTM_NEWADDR + RTM_NEWLINK + zero-trap recv/recvfrom verification */
+        int nl_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+        TEST_ASSERT(nl_fd >= 0);
+        struct sockaddr_nl sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.nl_family = AF_NETLINK;
+        sa.nl_pid = my_pid;
+        TEST_ASSERT(bind(nl_fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+
+        struct sockaddr_nl dst;
+        memset(&dst, 0, sizeof(dst));
+        dst.nl_family = AF_NETLINK;
+
+        unsigned char *astk = mmap(NULL, 32768, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        TEST_ASSERT(astk != MAP_FAILED);
+        stack_t nss = { .ss_sp = astk, .ss_flags = 0, .ss_size = 32768 };
+        TEST_ASSERT(sigaltstack(&nss, NULL) == 0);
+
+        uint8_t req1[40], req2[32], rbuf[256];
+        size_t req1_len = 0, req2_len = 0;
+        fill_rtm_newaddr_req(req1, &req1_len, 10, my_pid);
+        TEST_ASSERT(sendto(nl_fd, req1, req1_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req1_len);
+
+        /* Preserve FD_CLOEXEC and blocking mode across socketpair swap */
+        TEST_ASSERT((fcntl(nl_fd, F_GETFD) & FD_CLOEXEC) != 0);
+        TEST_ASSERT((fcntl(nl_fd, F_GETFL) & O_NONBLOCK) == 0);
+
+        /* getsockname on swapped vack fd must still report AF_NETLINK and nl_pid */
+        struct sockaddr_nl gsa;
+        memset(&gsa, 0xCC, sizeof(gsa));
+        socklen_t gslen = sizeof(gsa);
+        TEST_ASSERT(getsockname(nl_fd, (struct sockaddr *)&gsa, &gslen) == 0);
+        TEST_ASSERT(gslen == sizeof(gsa) && gsa.nl_family == AF_NETLINK && gsa.nl_pid == my_pid);
+
+        /* recv() / __NR_recvfrom on swapped vack fd MUST NOT trigger SIGSYS (0 bytes touched in astk) */
+        memset(astk, 0xAA, 32768);
+        ssize_t nr = recv(nl_fd, rbuf, sizeof(rbuf), 0);
+        size_t touched = 0;
+        for (size_t i = 0; i < 32768; i++) if (astk[i] != 0xAA) touched++;
+        TEST_ASSERT(touched == 0);
+        assert_nl_ack_exact(rbuf, nr, req1, 10, my_pid);
+
+        /* Second sequential request with nlmsg_pid=0 -> inherits saved local_nl_pid/getpid() */
+        fill_rtm_newlink_req(req2, &req2_len, 11, 0);
+        TEST_ASSERT(sendto(nl_fd, req2, req2_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req2_len);
+        memset(astk, 0xAA, 32768);
+        nr = recv(nl_fd, rbuf, sizeof(rbuf), 0);
+        touched = 0;
+        for (size_t i = 0; i < 32768; i++) if (astk[i] != 0xAA) touched++;
+        TEST_ASSERT(touched == 0);
+        assert_nl_ack_exact(rbuf, nr, req2, 11, my_pid);
+
+        /* Also verify plain AF_UNIX recvfrom is never trapped by janux BPF */
+        int sp[2];
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, sp) == 0);
+        TEST_ASSERT(send(sp[1], "abcd", 4, 0) == 4);
+        char pbuf[16] = {0};
+        memset(astk, 0xAA, 32768);
+        TEST_ASSERT(recvfrom(sp[0], pbuf, sizeof(pbuf), 0, NULL, NULL) == 4);
+        touched = 0;
+        for (size_t i = 0; i < 32768; i++) if (astk[i] != 0xAA) touched++;
+        TEST_ASSERT(touched == 0 && memcmp(pbuf, "abcd", 4) == 0);
+        close(sp[0]);
+        close(sp[1]);
+
+        /* Positive control: genuinely trapped syscall writes a SIGSYS frame onto astk */
+        TEST_ASSERT(syscall(SYS_faccessat, AT_FDCWD, "/etc/os-release", F_OK) == 0);
+        for (size_t i = 0; i < 32768; i++) if (astk[i] != 0xAA) touched++;
+        TEST_ASSERT(touched > 0);
+
+        stack_t dss = { .ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0 };
+        TEST_ASSERT(sigaltstack(&dss, NULL) == 0);
+        TEST_ASSERT(munmap(astk, 32768) == 0);
+
+        /* 2. Pipelined sendto+sendto+recv+recvmsg(msg_name) + opposite O_CLOEXEC/O_NONBLOCK flags */
+        int nl_fd2 = socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK, NETLINK_ROUTE);
+        TEST_ASSERT(nl_fd2 >= 0);
+        TEST_ASSERT((fcntl(nl_fd2, F_GETFD) & FD_CLOEXEC) == 0);
+        TEST_ASSERT((fcntl(nl_fd2, F_GETFL) & O_NONBLOCK) != 0);
+
+        fill_rtm_newaddr_req(req1, &req1_len, 101, my_pid);
+        fill_rtm_newlink_req(req2, &req2_len, 102, my_pid);
+        TEST_ASSERT(sendto(nl_fd2, req1, req1_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req1_len);
+        TEST_ASSERT(sendto(nl_fd2, req2, req2_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req2_len);
+
+        TEST_ASSERT((fcntl(nl_fd2, F_GETFD) & FD_CLOEXEC) == 0);
+        TEST_ASSERT((fcntl(nl_fd2, F_GETFL) & O_NONBLOCK) != 0);
+        TEST_ASSERT(count_open_fds() == fds_base + 2);
+
+        /* Drain first pipelined ACK via recv() */
+        nr = recv(nl_fd2, rbuf, sizeof(rbuf), 0);
+        assert_nl_ack_exact(rbuf, nr, req1, 101, my_pid);
+
+        /* Drain second pipelined ACK via recvmsg() and verify msg_name patched to AF_NETLINK */
+        struct sockaddr_nl from;
+        memset(&from, 0xCC, sizeof(from));
+        struct iovec iov = { rbuf, sizeof(rbuf) };
+        struct msghdr mh;
+        memset(&mh, 0, sizeof(mh));
+        mh.msg_name = &from;
+        mh.msg_namelen = sizeof(from);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        nr = recvmsg(nl_fd2, &mh, 0);
+        assert_nl_ack_exact(rbuf, nr, req2, 102, my_pid);
+        TEST_ASSERT(mh.msg_namelen == sizeof(from) && from.nl_family == AF_NETLINK &&
+                    from.nl_pid == 0 && from.nl_groups == 0);
+
+        /* Empty non-blocking vack fd must return EAGAIN (never hang or double-invoke recvmsg) */
+        mh.msg_namelen = sizeof(from);
+        TEST_ASSERT_ERRNO(recvmsg(nl_fd2, &mh, MSG_DONTWAIT), EAGAIN);
+        TEST_ASSERT_ERRNO(recv(nl_fd2, rbuf, sizeof(rbuf), MSG_DONTWAIT), EAGAIN);
+
+        /* 3. close(fd) + fd reuse: st_dev/st_ino must prevent false vack match on reused fd */
+        int reuse1 = nl_fd;
+        close(nl_fd);
+        int tmp_inet = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        TEST_ASSERT(tmp_inet >= 0);
+        if (tmp_inet != reuse1) {
+            TEST_ASSERT(dup2(tmp_inet, reuse1) == reuse1);
+            close(tmp_inet);
+        }
+        struct sockaddr_in sin;
+        memset(&sin, 0, sizeof(sin));
+        sin.sin_family = AF_INET;
+        sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        TEST_ASSERT(bind(reuse1, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+        struct sockaddr_storage ss;
+        memset(&ss, 0xCC, sizeof(ss));
+        socklen_t sslen = sizeof(ss);
+        TEST_ASSERT(getsockname(reuse1, (struct sockaddr *)&ss, &sslen) == 0);
+        TEST_ASSERT(ss.ss_family == AF_INET);
+        close(reuse1);
+
+        int reuse2 = nl_fd2;
+        close(nl_fd2);
+        int usp[2];
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, usp) == 0);
+        if (usp[1] == reuse2) {
+            int tmp = usp[0];
+            usp[0] = usp[1];
+            usp[1] = tmp;
+        } else if (usp[0] != reuse2) {
+            TEST_ASSERT(dup2(usp[0], reuse2) == reuse2);
+            close(usp[0]);
+            usp[0] = reuse2;
+        }
+        TEST_ASSERT(send(usp[1], "ping", 4, 0) == 4);
+        memset(&from, 0xCC, sizeof(from));
+        memset(&mh, 0, sizeof(mh));
+        iov.iov_base = rbuf;
+        iov.iov_len = sizeof(rbuf);
+        mh.msg_name = &from;
+        mh.msg_namelen = sizeof(from);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        TEST_ASSERT(recvmsg(usp[0], &mh, 0) == 4);
+        TEST_ASSERT(mh.msg_namelen == 0); /* unnamed AF_UNIX must NOT be patched to AF_NETLINK */
+        close(usp[0]);
+        close(usp[1]);
+
+        /* 4. Zero leaked FDs */
+        TEST_ASSERT(count_open_fds() == fds_base);
+
+        /* 5. clone(CLONE_NEWNET | SIGCHLD) activates vnetns in child without touching parent */
+        pid_t c = (pid_t)syscall(SYS_clone, CLONE_NEWNET | SIGCHLD, 0, NULL, NULL, 0);
+        if (c == 0) {
+            int cfd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+            TEST_ASSERT(cfd >= 0);
+            uint32_t cpid = (uint32_t)getpid();
+            fill_rtm_newaddr_req(req1, &req1_len, 7, cpid);
+            TEST_ASSERT(sendto(cfd, req1, req1_len, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)req1_len);
+            nr = recv(cfd, rbuf, sizeof(rbuf), 0);
+            assert_nl_ack_exact(rbuf, nr, req1, 7, cpid);
+            close(cfd);
+            _exit(0);
+        }
+        int cst = 0;
+        TEST_ASSERT(c > 0 && waitpid(c, &cst, 0) == c && WIFEXITED(cst) && WEXITSTATUS(cst) == 0);
+
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
+static int run_siocgifindex_retry_check(void) {
+    /* Exercised under wrap_android_eacces --deny-siocgifindex-highfd (fd >= 50 -> EACCES). */
+    int ufd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(ufd >= 0);
+    TEST_ASSERT(dup2(ufd, 50) == 50);
+    if (ufd != 50) close(ufd);
+
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strcpy(ifr.ifr_name, "lo");
+    TEST_ASSERT(ioctl(50, SIOCGIFINDEX, &ifr) == 0);
+    TEST_ASSERT(ifr.ifr_ifindex == 1);
+
+    /* Nonexistent iface on denied AF_UNIX fd must retry on AF_INET and return ENODEV (not EACCES) */
+    memset(&ifr, 0, sizeof(ifr));
+    strcpy(ifr.ifr_name, "no_such_dev99");
+    TEST_ASSERT_ERRNO(ioctl(50, SIOCGIFINDEX, &ifr), ENODEV);
+    close(50);
+
+    /* Non-socket regular file (fd < 50) must still return ENOTTY */
+    int reg_fd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(reg_fd >= 0 && reg_fd < 50);
+    memset(&ifr, 0, sizeof(ifr));
+    strcpy(ifr.ifr_name, "lo");
+    TEST_ASSERT_ERRNO(ioctl(reg_fd, SIOCGIFINDEX, &ifr), ENOTTY);
+    close(reg_fd);
+
+    printf("SIOCGIFINDEX_RETRY_OK\n");
+    return 0;
+}
+
+static int run_vnetns_android_unit_check(void) {
+    /* Exercised under wrap_android_eacces --android-sandbox-vnetns where SIOCGIFINDEX,
+     * bind(AF_NETLINK), and sendto(AF_NETLINK) ALL return -EACCES from host kernel. */
+    TEST_ASSERT(unshare(CLONE_NEWUSER | CLONE_NEWNET) == 0);
+
+    /* Even when both AF_UNIX and AF_INET SIOCGIFINDEX return EACCES, "lo" resolves to 1 */
+    TEST_ASSERT(if_nametoindex("lo") == 1);
+    int ufd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(ufd >= 0);
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strcpy(ifr.ifr_name, "no_such_dev99");
+    TEST_ASSERT_ERRNO(ioctl(ufd, SIOCGIFINDEX, &ifr), EACCES);
+    close(ufd);
+
+    int nl_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    TEST_ASSERT(nl_fd >= 0);
+
+    /* nl_groups != 0 MUST still return EACCES even in vnetns */
+    struct sockaddr_nl bad;
+    memset(&bad, 0, sizeof(bad));
+    bad.nl_family = AF_NETLINK;
+    bad.nl_pid = (uint32_t)getpid();
+    bad.nl_groups = 1;
+    TEST_ASSERT_ERRNO(bind(nl_fd, (struct sockaddr *)&bad, sizeof(bad)), EACCES);
+
+    /* nl_pid = getpid(), nl_groups = 0 MUST succeed in vnetns */
+    struct sockaddr_nl sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nl_family = AF_NETLINK;
+    sa.nl_pid = (uint32_t)getpid();
+    TEST_ASSERT(bind(nl_fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+
+    /* Both RTM_NEWADDR and RTM_NEWLINK succeed via virtual ACK without hitting host netlink */
+    struct sockaddr_nl dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.nl_family = AF_NETLINK;
+    uint8_t req1[40], req2[32], rbuf[128];
+    size_t l1 = 0, l2 = 0;
+    uint32_t pid = (uint32_t)getpid();
+    fill_rtm_newaddr_req(req1, &l1, 0, pid);
+    fill_rtm_newlink_req(req2, &l2, 1, pid);
+    TEST_ASSERT(sendto(nl_fd, req1, l1, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)l1);
+    ssize_t nr = recv(nl_fd, rbuf, sizeof(rbuf), 0);
+    assert_nl_ack_exact(rbuf, nr, req1, 0, pid);
+    TEST_ASSERT(sendto(nl_fd, req2, l2, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)l2);
+    nr = recv(nl_fd, rbuf, sizeof(rbuf), 0);
+    assert_nl_ack_exact(rbuf, nr, req2, 1, pid);
+    close(nl_fd);
+
+    printf("VNETNS_ANDROID_UNIT_OK\n");
+    return 0;
+}
+
+static int run_emit_seccomp(const char *path) {
+    /* Glycin-style cBPF filter: reject untrapped SYS_ptrace (EPERM) and janux-trapped
+     * SYS_sethostname / SYS_mount (distinct ENOPKG to prove guest BPF VM ran post-exec). */
+    struct sock_filter flt[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, TEST_AUDIT_ARCH, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_ptrace, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sethostname, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_mount, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOPKG),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    TEST_ASSERT(fd >= 0);
+    TEST_ASSERT(write(fd, flt, sizeof(flt)) == (ssize_t)sizeof(flt));
+    close(fd);
+    return 0;
+}
+
+static int run_bwrap_seccomp_check(void) {
+    /* Running inside bwrap --unshare-all --seccomp <fd>: verify sandbox mounts AND seccomp filter */
+    char buf[256] = {0};
+    read_file_str("/etc/os-release", buf, sizeof(buf));
+    TEST_ASSERT(strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+    TEST_ASSERT_ERRNO(open("/etc/os-release", O_WRONLY), EROFS);
+    create_file_str("/tmp/sc.txt", "seccomp-ok");
+    read_file_str("/tmp/sc.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "seccomp-ok") == 0);
+
+    /* Untrapped syscall blocked by kernel-wrapped guest seccomp filter */
+    TEST_ASSERT_ERRNO(syscall(SYS_ptrace, 0, 0, 0, 0), EPERM);
+    /* Trapped syscalls blocked by janux's in-process cBPF VM with distinct ENOPKG */
+    TEST_ASSERT_ERRNO(sethostname("blocked", 7), ENOPKG);
+    TEST_ASSERT_ERRNO(mount("tmpfs", "/tmp", "tmpfs", 0, NULL), ENOPKG);
+
+    printf("BWRAP_SECCOMP_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--post-exec") == 0) {
         return run_post_exec_check();
@@ -787,8 +1213,21 @@ int main(int argc, char **argv) {
         printf("OVERFLOW_ID_OK\n");
         return 0;
     }
+    if (argc >= 2 && strcmp(argv[1], "--siocgifindex-retry") == 0) {
+        return run_siocgifindex_retry_check();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--vnetns-android-unit") == 0) {
+        return run_vnetns_android_unit_check();
+    }
+    if (argc >= 3 && strcmp(argv[1], "--emit-seccomp") == 0) {
+        return run_emit_seccomp(argv[2]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--bwrap-seccomp") == 0) {
+        return run_bwrap_seccomp_check();
+    }
 
     test_userns_and_caps();
+    test_vnetns_netlink_and_zero_trap();
     test_binds_tmpfs_ro_and_rec();
     test_two_stage_pivot_and_exec();
     test_nix_cache_invalidation_on_submount();

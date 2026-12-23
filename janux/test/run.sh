@@ -416,6 +416,18 @@ suite_mount() {
     assert_eq "MOUNT_UNIT_OK" "$uout" "dynamic mount unit tests under Android Zygote/SELinux simulation"
     assert_eq "" "$(cat "$uerr")" "Android Zygote simulation unit stderr must be empty"
 
+    # 2b. SIOCGIFINDEX AF_UNIX EACCES -> AF_INET retry fallback + full Android vnetns SELinux unit checks
+    assert_eq "SIOCGIFINDEX_RETRY_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-siocgifindex-highfd \
+            "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_mount --siocgifindex-retry)" \
+        "SIOCGIFINDEX AF_UNIX EACCES -> AF_INET retry fallback"
+    local verr="$ROOT/tmp/vnetns_android.stderr"
+    local vout
+    vout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_mount --vnetns-android-unit 2>"$verr")"
+    assert_eq "VNETNS_ANDROID_UNIT_OK" "$vout" "vnetns unit tests under Android Zygote+SELinux simulation"
+    assert_eq "" "$(cat "$verr")" "Android vnetns unit stderr must be empty"
+
     # 3. Real bubblewrap (bwrap) & buildFHSEnv-fidelity end-to-end tests
     local bwrap_host
     bwrap_host="$(find_host_bwrap)"
@@ -511,11 +523,51 @@ suite_mount() {
     assert_eq "BWRAP_BASIC_OK" "$aout" "real bwrap under Android Zygote/SELinux simulation"
     assert_eq "" "$(cat "$aerr")" "Android Zygote bwrap stderr must be empty"
 
-    # Test 3f: Real bwrap --unshare-net must fail honestly with EPERM
-    local net_rc=0
-    "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
-        --unshare-net "${bw_basic_args[@]}" >/dev/null 2>&1 || net_rc=$?
-    [ "$net_rc" -ne 0 ] || { echo "FAIL: bwrap --unshare-net must fail honestly" >&2; exit 1; }
+    # Test 3f: Real bwrap --unshare-net and --unshare-all (fake-root & no-fake-root)
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --unshare-net "${bw_basic_args[@]}")" \
+        "real bwrap --unshare-net (fake-root)"
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --unshare-net "${bw_basic_args[@]}")" \
+        "real bwrap --unshare-net (no-fake-root)"
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --unshare-all "${bw_basic_args[@]}")" \
+        "real bwrap --unshare-all (fake-root)"
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            --unshare-all "${bw_basic_args[@]}")" \
+        "real bwrap --unshare-all (no-fake-root)"
+
+    # Test 3f1: Real bwrap --unshare-all --seccomp <fd> (glycin-style seccomp BPF filter fd)
+    "$JANUX_BIN" "$ROOT" /bin/test_mount --emit-seccomp /tmp/glycin.bpf
+    local bw_sc_args=(
+        --unshare-all --seccomp 3
+        --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp
+        --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64
+        --bind /nix /nix -- /bin/test_mount --bwrap-seccomp
+    )
+    assert_eq "BWRAP_SECCOMP_OK" \
+        "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+            "${bw_sc_args[@]}" 3<"$ROOT/tmp/glycin.bpf")" \
+        "real bwrap --unshare-all --seccomp <fd> (glycin-style)"
+
+    # Test 3f1b: Real bwrap --unshare-all (and --seccomp <fd>) under full Android Zygote + SELinux vnetns simulation
+    # (trapped mount/unshare/pivot_root/PR_CAPBSET_DROP + EACCES on SIOCGIFINDEX/bind(nl)/sendto(nl))
+    local vaerr="$ROOT/tmp/bwrap_android_vnetns.stderr"
+    local vaout
+    vaout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+        --unshare-all --die-with-parent "${bw_basic_args[@]}" 2>"$vaerr")"
+    assert_eq "BWRAP_BASIC_OK" "$vaout" "real bwrap --unshare-all under Android Zygote+SELinux vnetns simulation"
+    assert_eq "" "$(cat "$vaerr")" "Android Zygote+SELinux bwrap --unshare-all stderr must be empty"
+    vaout="$("$BUILD_DIR/wrap_android_eacces" --android-sandbox-vnetns "$ROOT/tmp/deny_overflow" \
+        "$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" \
+        "${bw_sc_args[@]}" 3<"$ROOT/tmp/glycin.bpf" 2>"$vaerr")"
+    assert_eq "BWRAP_SECCOMP_OK" "$vaout" "real bwrap --unshare-all --seccomp under Android Zygote+SELinux vnetns simulation"
+    assert_eq "" "$(cat "$vaerr")" "Android Zygote+SELinux bwrap --unshare-all --seccomp stderr must be empty"
 
     # Test 3f2: Real bwrap symlink jail escape attempts inside --tmpfs /etc
     assert_eq "BWRAP_JAIL_OK" \
