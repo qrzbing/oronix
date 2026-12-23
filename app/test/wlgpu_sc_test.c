@@ -85,6 +85,7 @@ static struct {
     int total_set_fr;
     int total_set_fr_strat;
     int total_reparent_null;
+    int total_stream_dirty_marks;
     int8_t last_vis;
     int32_t last_z;
     int32_t last_px, last_py;
@@ -116,6 +117,7 @@ static void mock_reset_stats(void) {
     g_mock.total_set_fr = 0;
     g_mock.total_set_fr_strat = 0;
     g_mock.total_reparent_null = 0;
+    g_mock.total_stream_dirty_marks = 0;
     g_mock.last_vis = -1;
     g_mock.last_z = 0;
     g_mock.last_px = g_mock.last_py = 0;
@@ -139,6 +141,7 @@ static void mock_reset_all(void) {
     pthread_mutex_unlock(&g_mock.mu);
     mock_reset_stats();
     memset(&g_sc, 0, sizeof(g_sc));
+    wlgpu_stream_set_sink_nw(NULL);
     wlgpu_set_wake_cb(NULL);
 }
 
@@ -192,10 +195,10 @@ void wlgpu_slot_destroy_vk(struct gpu_slot *s) {
     pthread_mutex_unlock(&g_mock.mu);
 }
 
-void wlgpu_stream_detach_op(struct wlgpu_win *gw) {
-    assert(gw != NULL);
-    gw->stream = NULL;
-    __atomic_store_n(&gw->stream_active, 0, __ATOMIC_RELEASE);
+void wlgpu_stream_sink_mark_dirty(void) {
+    pthread_mutex_lock(&g_mock.mu);
+    g_mock.total_stream_dirty_marks++;
+    pthread_mutex_unlock(&g_mock.mu);
 }
 
 ASurfaceControl *ASurfaceControl_createFromWindow(ANativeWindow *parent, const char *debug_name) {
@@ -907,6 +910,126 @@ static void test_detach_destroy_refcount_zero_leaks(void) {
     assert(mock_pending_count() == 0);
 }
 
+/* ---- Test 6: Aquicast stream stage_slot, zero fd leaks, meta ring, pacing & GL rects ---- */
+static void test_stream_stage_meta_pacing_and_gl_rects(void) {
+    /* 6a: sink_nw guard prevents ASurfaceControl creation & preserves last_slot across detach */
+    install_api31_sc_ext();
+    struct wlgpu_win *gw = NULL;
+    assert(wlgpu_win_ensure(&gw) == gw);
+    ANativeWindow enc_nw = { 77 }, local_nw = { 78 };
+    wlgpu_stream_set_sink_nw(&enc_nw);
+    assert(wlgpu_stream_is_sink_nw(&enc_nw) == 1);
+    assert(wlgpu_stream_is_sink_nw(&local_nw) == 0);
+    assert(wlgpu_stream_is_sink_nw(NULL) == 0);
+
+    uint32_t gen = wlgpu_win_detach_gen(gw);
+    ARect sr = { 0, 0, 1248, 688 };
+    int acq1_r, acq1_w, acq2_r, acq2_w;
+    make_sync_pipe(1, &acq1_r, &acq1_w);
+    make_sync_pipe(1, &acq2_r, &acq2_w);
+
+    wlgpu_win_lock_op(gw);
+    int rfd = -1;
+    int s0 = try_pick_slot(gw, gen, 0, &rfd);
+    assert(s0 == 0);
+    gw->slots[s0].ahb = mock_ahb_new(200);
+    assert(wlgpu_stream_stage_slot(gw, s0, acq1_r, 1, &sr) == 1);
+    assert(gw->slots[s0].sf_busy == 0);
+    assert(gw->slots[s0].stream_acq_fd == acq1_r);
+    assert(gw->last_slot == s0 && gw->last_opaque == 1);
+    assert(g_mock.total_stream_dirty_marks == 1);
+    assert(wlgpu_win_tx_done_seq(gw, NULL) == 1);
+
+    /* Overwriting same slot's stream_acq_fd closes prior fd without leak */
+    assert(wlgpu_stream_stage_slot(gw, s0, acq2_r, 0, &sr) == 1);
+    assert(fd_is_closed(acq1_r));
+    assert(gw->slots[s0].stream_acq_fd == acq2_r);
+    assert(gw->last_opaque == 0);
+    assert(g_mock.total_stream_dirty_marks == 2);
+    wlgpu_win_unlock_op(gw);
+
+    /* wlgpu_win_set_rect with enc_nw must be a no-op (zero ASurfaceControl created) */
+    wlgpu_win_set_rect(gw, gen, &enc_nw, 0, 0, 1248, 688, 1000, 1);
+    assert(g_mock.live_sc == 0 && g_mock.total_tx_applied == 0);
+
+    /* wlgpu_win_detach closes stream_acq_fd AND preserves last_slot for zero-black-screen switchback */
+    wlgpu_win_detach(gw);
+    assert(fd_is_closed(acq2_r));
+    assert(gw->slots[s0].stream_acq_fd == -1);
+    assert(gw->last_slot == s0 && gw->slots[s0].ahb != NULL);
+    close(acq1_w);
+    close(acq2_w);
+
+    /* Hot switchback to local_nw immediately reattaches preserved last_slot! */
+    uint32_t gen2 = wlgpu_win_detach_gen(gw);
+    wlgpu_win_set_rect(gw, gen2, &local_nw, 0, 0, 1080, 2400, 1000, 1);
+    assert(g_mock.live_sc == 1 && g_mock.total_set_buf == 1 && g_mock.last_ahb == gw->slots[s0].ahb);
+
+    while (mock_fire_next_tx_complete(-1)) {}
+    wlgpu_win_destroy(&gw);
+    wlgpu_stream_set_sink_nw(NULL);
+
+    /* 6b: 64-entry PTS metadata ring wraparound + exact + <=16us tolerance + miss */
+    struct wlgpu_stream_meta_ring ring;
+    memset(&ring, 0, sizeof(ring));
+    uint32_t ep = 0;
+    int64_t mono = 0;
+    assert(wlgpu_stream_meta_lookup(&ring, 1000, &ep, &mono) == 0);
+
+    for (int i = 0; i < 80; i++) {
+        wlgpu_stream_meta_record(&ring, 100000LL + (int64_t)i * 16667LL, (uint32_t)(i + 1), 200000LL + i);
+    }
+    /* First 16 entries (0..15) were evicted by wraparound; entries 16..79 remain */
+    assert(wlgpu_stream_meta_lookup(&ring, 100000LL, &ep, &mono) == 0);
+    int64_t pts79 = 100000LL + 79LL * 16667LL;
+    assert(wlgpu_stream_meta_lookup(&ring, pts79, &ep, &mono) == 1);
+    assert(ep == 80 && mono == 200079LL);
+    /* Tolerance <= 16 us (both +16 and -16 hit; +/-17 misses) */
+    assert(wlgpu_stream_meta_lookup(&ring, pts79 + 16LL, &ep, &mono) == 1 && ep == 80);
+    assert(wlgpu_stream_meta_lookup(&ring, pts79 - 16LL, &ep, &mono) == 1 && ep == 80);
+    assert(wlgpu_stream_meta_lookup(&ring, pts79 + 17LL, &ep, &mono) == 0);
+    assert(wlgpu_stream_meta_lookup(&ring, pts79 - 17LL, &ep, &mono) == 0);
+
+    /* 6c: Tail-frame coalescing timer pacing math */
+    const int64_t MS = 1000000LL;
+    assert(wlgpu_stream_pace_poll_ms(0, 1, 1, 0, 100 * MS) == -1);
+    assert(wlgpu_stream_pace_poll_ms(1, 0, 0, 200 * MS, 100 * MS) == -1); /* idle -> strict 0 FPS */
+    assert(wlgpu_stream_pace_poll_ms(1, 1, 0, 0, 100 * MS) == 0);
+    assert(wlgpu_stream_pace_poll_ms(1, 0, 1, 100 * MS, 100 * MS) == 0);
+    /* Ceil rounding: 1ns remaining -> 1ms; 8.3ms remaining -> 9ms */
+    assert(wlgpu_stream_pace_poll_ms(1, 1, 0, 100 * MS + 1, 100 * MS) == 1);
+    assert(wlgpu_stream_pace_poll_ms(1, 1, 0, 108 * MS + 300000LL, 100 * MS) == 9);
+    /* Phase-locked advance vs stale clamp */
+    int64_t p60 = 1000000000LL / 60LL;
+    int64_t n1 = wlgpu_stream_pace_next_ns(0, 100 * MS, 60);
+    assert(n1 == 100 * MS + p60);
+    int64_t n2 = wlgpu_stream_pace_next_ns(n1, n1 + 500000LL, 60); /* 0.5ms jitter -> phase-locked */
+    assert(n2 == n1 + p60);
+    int64_t n3 = wlgpu_stream_pace_next_ns(n2, n2 + 5 * p60, 60);  /* stale -> snapped to now + period */
+    assert(n3 == n2 + 6 * p60);
+
+    /* 6d: OpenGL bottom-left Y-origin scissor & viewport conversion on 2560x1440 2x2 atlas */
+    int32_t sc_x, sc_y, sc_w, sc_h, vp_x, vp_y, vp_w, vp_h;
+    /* Top-left tile (0, 0, 1248, 688) -> GL scissor y = 1440 - 688 = 752 */
+    assert(wlgpu_stream_calc_gl_rects(2560, 1440, 0, 0, 1248, 688, 0, 0, 1248, 688,
+                                      &sc_x, &sc_y, &sc_w, &sc_h, &vp_x, &vp_y, &vp_w, &vp_h) == 1);
+    assert(sc_x == 0 && sc_y == 752 && sc_w == 1248 && sc_h == 688);
+    assert(vp_x == 0 && vp_y == 752 && vp_w == 1248 && vp_h == 688);
+    /* Bottom-right tile (1312, 752, 1248, 688) -> GL scissor y = 0; 64px gutter strictly untouched */
+    assert(wlgpu_stream_calc_gl_rects(2560, 1440, 1312, 752, 1248, 688, 1312, 752, 1248, 688,
+                                      &sc_x, &sc_y, &sc_w, &sc_h, &vp_x, &vp_y, &vp_w, &vp_h) == 1);
+    assert(sc_x == 1312 && sc_y == 0 && sc_w == 1248 && sc_h == 688);
+    assert(vp_x == 1312 && vp_y == 0 && vp_w == 1248 && vp_h == 688);
+    /* Out-of-bounds popup in top-left tile gets exact viewport but scissor stays clipped to tile */
+    assert(wlgpu_stream_calc_gl_rects(2560, 1440, 0, 0, 1248, 688, 1100, 500, 300, 300,
+                                      &sc_x, &sc_y, &sc_w, &sc_h, &vp_x, &vp_y, &vp_w, &vp_h) == 1);
+    assert(sc_x == 0 && sc_y == 752 && sc_w == 1248 && sc_h == 688);
+    assert(vp_x == 1100 && vp_y == 640 && vp_w == 300 && vp_h == 300);
+    /* Degenerate/off-canvas rect rejected */
+    assert(wlgpu_stream_calc_gl_rects(2560, 1440, 2600, 0, 100, 100, 2600, 0, 100, 100,
+                                      &sc_x, &sc_y, &sc_w, &sc_h, &vp_x, &vp_y, &vp_w, &vp_h) == 0);
+}
+
 int main(void) {
     printf("Running wlgpu_sc_test...\n");
     RUN_TEST(test_slot_allocation_exhaustion_and_wakeup);
@@ -914,6 +1037,7 @@ int main(void) {
     RUN_TEST(test_ext_vsync_tx_done_and_wake_outside_lock);
     RUN_TEST(test_geometry_cursor_move_and_set_rect);
     RUN_TEST(test_detach_destroy_refcount_zero_leaks);
+    RUN_TEST(test_stream_stage_meta_pacing_and_gl_rects);
     printf("wlgpu_sc_test: %d/%d tests passed.\n", g_tests_passed, g_tests_passed);
     return 0;
 }

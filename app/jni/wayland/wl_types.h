@@ -403,7 +403,14 @@ struct wl_win {
     uint64_t ext_vsync_next_us;
     uint32_t ext_tx_seen_seq;
     int stream_active;
-    int32_t stream_w, stream_h, stream_fps;
+    int stream_slot;
+    int32_t stream_tile_x, stream_tile_y, stream_tile_w, stream_tile_h;
+    int stream_saved_valid;
+    int32_t stream_saved_disp_w, stream_saved_disp_h;
+    int32_t stream_saved_phys_w, stream_saved_phys_h;
+    int32_t stream_saved_scale120;
+    int stream_saved_unmaximized;
+    float stream_saved_refresh_hz;
     int unmaximized;
     int32_t last_client_w, last_client_h;
     uint32_t last_dnd_drop_ms;

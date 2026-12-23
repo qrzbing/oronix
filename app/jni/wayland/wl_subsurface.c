@@ -147,6 +147,13 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
         if (cs && cs->sub) cs->sub->z_order = h.base_z + (i - rpos);
     }
 
+    if (h.win && h.win->stream_active) {
+        if (send_scale) send_tree_frac_scale(c, root, 0);
+        wlgpu_stream_sink_mark_dirty();
+        wake_server();
+        return;
+    }
+
     struct rect_op ops[256];
     int nops = 0;
     int host_win_idx = root->win_idx;
@@ -359,11 +366,6 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
     struct surf_host h;
     int32_t lw = 0, lh = 0;
     if (find_surf_host(c, s, &h) && h.mapped && h.nw && surf_log_size(s, &lw, &lh)) {
-        /* shortcut: W7 single-window cast probe renders root AHB only; composite subsurfaces in multi-pass/atlas v1. */
-        if (h.win && h.win->stream_active) {
-            release_buf_if_live(c, buf_id, buf);
-            return;
-        }
         int host_win_idx = (h.root && h.root->win_idx >= 0) ? h.root->win_idx : -1;
         int host_win_id = (host_win_idx >= 0 && g_wins[host_win_idx].in_use) ? g_wins[host_win_idx].win_id : 0;
         int host_popup_idx = (h.root && h.root->popup_idx >= 0) ? h.root->popup_idx : -1;
@@ -474,6 +476,107 @@ void commit_child_subsurfaces(struct wl_client *c, int cidx, struct wl_surf *s, 
         struct surf_host h;
         if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
     }
+}
+
+static void collect_stream_emit_surf(struct wl_surf *s, struct wl_surf *root,
+                                     const struct wl_win *w, int32_t s120,
+                                     struct wlgpu_win *root_gw,
+                                     int32_t disp_ox, int32_t disp_oy,
+                                     int32_t cur_ox, int32_t cur_oy,
+                                     int32_t root_dx, int32_t root_dy, int32_t root_dw, int32_t root_dh,
+                                     int is_popup, int win_first_layer,
+                                     struct wlgpu_stream_layer *out, int *n, int cap) {
+    if (!s || *n >= cap) return;
+    struct wlgpu_win *gw = NULL;
+    int32_t dx = 0, dy = 0, dw = 0, dh = 0;
+    int opaque = 0;
+    if (s == root) {
+        if (!root_gw) return;
+        gw = root_gw;
+        dx = root_dx; dy = root_dy; dw = root_dw; dh = root_dh;
+        opaque = (!is_popup && (*n == win_first_layer)) ? 1 : 0;
+    } else if (s->sub) {
+        if (!s->sub_layer) return;
+        int32_t lw = 0, lh = 0;
+        if (!surf_log_size(s, &lw, &lh)) return;
+        int32_t px = log_to_phys(cur_ox, s120);
+        int32_t py = log_to_phys(cur_oy, s120);
+        int32_t pw = log_to_phys(lw, s120); if (pw < 1) pw = 1;
+        int32_t ph = log_to_phys(lh, s120); if (ph < 1) ph = 1;
+        win_rect_v2d(w, &px, &py, &pw, &ph);
+        gw = s->sub_layer;
+        dx = px + disp_ox; dy = py + disp_oy; dw = pw; dh = ph;
+        opaque = 0;
+    } else {
+        return;
+    }
+    if (dw <= 0 || dh <= 0) return;
+    wlgpu_win_ref(gw);
+    out[(*n)++] = (struct wlgpu_stream_layer){
+        .gw = gw,
+        .tile_x = w->stream_tile_x,
+        .tile_y = w->stream_tile_y,
+        .tile_w = w->stream_tile_w,
+        .tile_h = w->stream_tile_h,
+        .dst_x = w->stream_tile_x + dx,
+        .dst_y = w->stream_tile_y + dy,
+        .dst_w = dw,
+        .dst_h = dh,
+        .opaque = opaque,
+    };
+}
+
+static void collect_stream_tree_rec(struct wl_client *c, struct wl_surf *s, struct wl_surf *root,
+                                    const struct wl_win *w, int32_t s120,
+                                    struct wlgpu_win *root_gw,
+                                    int32_t disp_ox, int32_t disp_oy,
+                                    int32_t ox, int32_t oy, int parent_vis,
+                                    int32_t root_dx, int32_t root_dy, int32_t root_dw, int32_t root_dh,
+                                    int is_popup, int win_first_layer,
+                                    struct wlgpu_stream_layer *out, int *n, int cap, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH || *n >= cap) return;
+    int32_t cur_ox = ox;
+    int32_t cur_oy = oy;
+    int vis = parent_vis;
+    if (s->sub) {
+        cur_ox += s->sub->c_x;
+        cur_oy += s->sub->c_y;
+        vis = parent_vis && s->sub_mapped;
+    }
+    if (!vis) return;
+    if (s->c_stack.n == 0) {
+        collect_stream_emit_surf(s, root, w, s120, root_gw, disp_ox, disp_oy,
+                                 cur_ox, cur_oy, root_dx, root_dy, root_dw, root_dh,
+                                 is_popup, win_first_layer, out, n, cap);
+        return;
+    }
+    for (int i = 0; i < s->c_stack.n && *n < cap; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) {
+            collect_stream_emit_surf(s, root, w, s120, root_gw, disp_ox, disp_oy,
+                                     cur_ox, cur_oy, root_dx, root_dy, root_dw, root_dh,
+                                     is_popup, win_first_layer, out, n, cap);
+        } else {
+            collect_stream_tree_rec(c, surf_get(c, cid), root, w, s120, root_gw,
+                                    disp_ox, disp_oy, cur_ox, cur_oy, vis,
+                                    root_dx, root_dy, root_dw, root_dh,
+                                    is_popup, win_first_layer, out, n, cap, depth + 1);
+        }
+    }
+}
+
+void collect_stream_surf_tree_locked(struct wl_client *c, struct wl_surf *root,
+                                     const struct wl_win *w, struct wlgpu_win *root_gw,
+                                     int32_t disp_ox, int32_t disp_oy,
+                                     int32_t root_dx, int32_t root_dy, int32_t root_dw, int32_t root_dh,
+                                     int is_popup, int win_first_layer,
+                                     struct wlgpu_stream_layer *out, int *n, int cap) {
+    if (!c || !root || !w || !out || !n || *n >= cap) return;
+    int32_t s120 = win_eff_scale120(c, w);
+    collect_stream_tree_rec(c, root, root, w, s120, root_gw,
+                            disp_ox, disp_oy, -root->c_gx, -root->c_gy, 1,
+                            root_dx, root_dy, root_dw, root_dh,
+                            is_popup, win_first_layer, out, n, cap, 0);
 }
 
 void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int depth) {

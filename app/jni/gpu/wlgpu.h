@@ -105,13 +105,38 @@ void wlgpu_win_detach(struct wlgpu_win *w);
 /* Detach and release all GPU slots under op_lock, then drop owner ref. Must be called without holding g_lock. */
 void wlgpu_win_destroy(struct wlgpu_win **winp);
 
-/* Single-window hardware stream mode (lazy dlopen EGL/GLES2 -> generic ANativeWindow*).
- * Must be called without holding g_lock. */
-int wlgpu_win_attach_stream(struct wlgpu_win *w, ANativeWindow *enc_nw,
-                            int32_t width, int32_t height, int32_t fps);
-void wlgpu_win_detach_stream(struct wlgpu_win *w);
-/* Lock-free atomic submitted-frame counter safe under g_lock. */
-uint64_t wlgpu_win_stream_submitted(const struct wlgpu_win *w);
+#define WLGPU_STREAM_MAX_WINS   4
+#define WLGPU_STREAM_MAX_LAYERS 64
+#define WLGPU_STREAM_META_CAP   64
+
+struct wlgpu_stream_layer {
+    struct wlgpu_win *gw;
+    int32_t tile_x, tile_y, tile_w, tile_h;
+    int32_t dst_x, dst_y, dst_w, dst_h;
+    int opaque;
+};
+
+/* Shared multi-window atlas hardware stream sink (lazy dlopen EGL/GLES2 -> generic ANativeWindow*).
+ * open/close/composite MUST be called without holding g_lock. */
+int wlgpu_stream_sink_open(ANativeWindow *enc_nw, int32_t width, int32_t height, int32_t fps);
+void wlgpu_stream_sink_close(void);
+int wlgpu_stream_sink_info(ANativeWindow **out_nw, int32_t *out_w, int32_t *out_h, int32_t *out_fps);
+
+/* Lock-free atomic / leaf-lock sink state helpers safe under g_lock or any JNI thread. */
+void wlgpu_stream_sink_set_layout_epoch(uint32_t epoch);
+int wlgpu_stream_sink_request_resubmit(void);
+void wlgpu_stream_sink_mark_dirty(void);
+uint64_t wlgpu_stream_sink_submitted_count(void);
+int wlgpu_stream_sink_lookup_meta(int64_t pts_us, uint32_t *out_epoch, int64_t *out_submit_mono_us);
+
+/* Tail-frame coalescing timer helpers for server_loop(). */
+int wlgpu_stream_sink_poll_timeout_ms(int64_t now_ns);
+int wlgpu_stream_sink_take_due(int64_t now_ns, uint32_t *out_epoch, int *out_was_forced);
+
+/* Phase 2 composite (MUST be called without holding g_lock). */
+int wlgpu_stream_sink_composite(const struct wlgpu_stream_layer *layers, int nlayers,
+                                uint32_t layout_epoch, int force_resubmit, int64_t now_ns);
+
 /* Pure aspect-fit letterbox viewport math (unit-tested on host). */
 void wlgpu_stream_calc_aspect_fit(int32_t src_w, int32_t src_h,
                                   int32_t dst_w, int32_t dst_h,

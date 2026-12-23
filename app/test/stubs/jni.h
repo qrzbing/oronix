@@ -22,6 +22,8 @@ typedef jobject  jclass;
 typedef jobject  jstring;
 typedef jobject  jarray;
 typedef jarray   jbyteArray;
+typedef jarray   jintArray;
+typedef jarray   jlongArray;
 typedef jarray   jfloatArray;
 typedef jarray   jobjectArray;
 typedef struct _jmethodID *jmethodID;
@@ -48,6 +50,8 @@ struct JNINativeInterface_ {
     jbyteArray (*NewByteArray)(JNIEnv *, jsize);
     void (*SetByteArrayRegion)(JNIEnv *, jbyteArray, jsize, jsize, const jbyte *);
     void (*GetByteArrayRegion)(JNIEnv *, jbyteArray, jsize, jsize, jbyte *);
+    void (*GetIntArrayRegion)(JNIEnv *, jintArray, jsize, jsize, jint *);
+    void (*SetLongArrayRegion)(JNIEnv *, jlongArray, jsize, jsize, const jlong *);
     void (*SetFloatArrayRegion)(JNIEnv *, jfloatArray, jsize, jsize, const jfloat *);
     jbyte *(*GetByteArrayElements)(JNIEnv *, jbyteArray, jboolean *);
     void (*ReleaseByteArrayElements)(JNIEnv *, jbyteArray, jbyte *, jint);

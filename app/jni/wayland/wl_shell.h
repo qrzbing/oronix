@@ -9,8 +9,7 @@ extern struct wl_win g_wins[MAX_WINS];
 
 static inline ANativeWindow *popup_host_nw(const struct wl_popup *p) {
     if (!p || !p->in_use) return NULL;
-    if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use &&
-        !g_wins[p->win_idx].stream_active) {
+    if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use) {
         return g_wins[p->win_idx].nw;
     }
     return NULL;
@@ -54,6 +53,12 @@ int slist_insert(struct wl_sub_list *l, int pos, uint32_t id);
 int sub_is_eff_sync(struct wl_client *c, struct wl_surf *s);
 void send_tree_frac_scale(struct wl_client *c, struct wl_surf *s, int depth);
 void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_scale);
+void collect_stream_surf_tree_locked(struct wl_client *c, struct wl_surf *root,
+                                     const struct wl_win *w, struct wlgpu_win *root_gw,
+                                     int32_t disp_ox, int32_t disp_oy,
+                                     int32_t root_dx, int32_t root_dy, int32_t root_dw, int32_t root_dh,
+                                     int is_popup, int win_first_layer,
+                                     struct wlgpu_stream_layer *out, int *n, int cap);
 void collect_detach_sub_tree(struct wl_client *c, struct wl_surf *s, struct gw_list *out, int depth);
 void detach_sub_tree(struct wl_client *c, struct wl_surf *s, int depth);
 void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int depth);

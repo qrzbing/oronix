@@ -31,12 +31,11 @@ struct wlgpu_win {
     uint32_t detach_gen;
     int destroyed;
     int attached;
+    int has_slot;
     int ext_vsync;
     int ext_wake;
     uint32_t tx_done_seq;
     uint64_t tx_done_us;
-    int stream_active;
-    uint64_t stream_submitted;
     void *user_data;
 };
 
@@ -102,9 +101,32 @@ struct wl_test_gpu_state {
     int cnt_set_rect;
     int cnt_detach;
     int cnt_destroy;
-    int cnt_stream_attach;
-    int cnt_stream_detach;
-    int stream_attach_fail;
+    int cnt_sink_open;
+    int cnt_sink_close;
+    int cnt_sink_composite;
+    int sink_open_fail;
+
+    /* Shared mock stream sink state */
+    int sink_open;
+    int sink_dirty;
+    int sink_force_resubmit;
+    ANativeWindow *sink_nw;
+    int32_t sink_w, sink_h, sink_fps;
+    uint32_t sink_layout_epoch;
+    int64_t sink_next_submit_ns;
+    int64_t sink_last_pts_us;
+    uint64_t sink_submitted;
+    struct {
+        int valid;
+        int64_t pts_us;
+        uint32_t epoch;
+        int64_t submit_mono_us;
+    } sink_meta[WLGPU_STREAM_META_CAP];
+    uint32_t sink_meta_write_idx;
+    struct wlgpu_stream_layer last_composite_layers[WLGPU_STREAM_MAX_LAYERS];
+    int last_composite_nlayers;
+    uint32_t last_composite_epoch;
+    int last_composite_forced;
 
     /* Last recorded call parameters */
     struct wl_test_gpu_call last_rect;
@@ -143,6 +165,16 @@ void wl_test_gpu_simulate_tx_complete(struct wlgpu_win *gw, uint64_t latch_us);
 struct wl_test_float_array {
     jsize len;
     jfloat data[4];
+};
+
+struct wl_test_int_array {
+    jsize len;
+    jint data[16];
+};
+
+struct wl_test_long_array {
+    jsize len;
+    jlong data[4];
 };
 
 struct wl_test_jni_hooks {

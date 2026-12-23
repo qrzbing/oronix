@@ -203,6 +203,11 @@ void dismiss_popup_tree_collect(int pidx, struct gw_list *det) {
     if (p->mapped) {
         p->mapped = 0;
         sync_win_popup_z_orders(p->win_idx);
+        if (p->win_idx >= 0 && p->win_idx < MAX_WINS &&
+            g_wins[p->win_idx].in_use && g_wins[p->win_idx].stream_active) {
+            wlgpu_stream_sink_mark_dirty();
+            wake_server();
+        }
         queue_cb(CB_POPUP_CLOSE, p->popup_id, NULL, NULL);
     }
 }
@@ -325,6 +330,10 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
     memset(p, 0, sizeof(*p));
     if (was_mapped) {
         sync_win_popup_z_orders(wi);
+        if (wi >= 0 && wi < MAX_WINS && g_wins[wi].in_use && g_wins[wi].stream_active) {
+            wlgpu_stream_sink_mark_dirty();
+            wake_server();
+        }
         if (notify_java) queue_cb(CB_POPUP_CLOSE, pid, NULL, NULL);
     }
 }

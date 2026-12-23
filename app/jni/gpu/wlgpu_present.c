@@ -194,7 +194,10 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
     wlgpu_win_lock_op(gw);
     if (win_aborted(gw, expected_gen)) { rc = WLGPU_PRESENT_ABORTED; goto fail; }
 
-    if (!gw->stream) {
+    int is_stream = wlgpu_stream_is_sink_nw(nw);
+    if (is_stream) {
+        if (gw->sc) detach_sc_op(gw);
+    } else {
         int sc_rc = ensure_sc_op(gw, expected_gen, nw, "oronix-wl-gpu");
         if (sc_rc != 1) { rc = sc_rc; goto fail; }
     }
@@ -210,7 +213,9 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
         wait_sync_fd(s->blit_done_fd, 200);
         close_fd_p(&s->blit_done_fd);
     }
+    pthread_mutex_lock(&gw->lock);
     if (gw->last_slot == slot_idx) gw->last_slot = -1;
+    pthread_mutex_unlock(&gw->lock);
 
     int32_t csx = 0, csy = 0, crx = (int32_t)b->w, cry = (int32_t)b->h;
     if (sw > 0 && sh > 0) {
@@ -268,8 +273,8 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
     }
 
     ARect sr = { 0, 0, (int32_t)tw, (int32_t)th };
-    if (gw->stream) {
-        int ok = wlgpu_stream_submit_slot(gw, slot_idx, acq_fd, b->opaque, &sr);
+    if (is_stream) {
+        int ok = wlgpu_stream_stage_slot(gw, slot_idx, acq_fd, b->opaque, &sr);
         acq_fd = -1;
         wlgpu_win_unlock_op(gw);
         return ok ? 1 : 0;
@@ -320,7 +325,10 @@ static int present_cpu_ahb_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANa
     wlgpu_win_lock_op(gw);
     if (win_aborted(gw, expected_gen)) { rc = WLGPU_PRESENT_ABORTED; goto fail; }
 
-    if (!gw->stream) {
+    int is_stream = wlgpu_stream_is_sink_nw(nw);
+    if (is_stream) {
+        if (gw->sc) detach_sc_op(gw);
+    } else {
         int sc_rc = ensure_sc_op(gw, expected_gen, nw, sc_name);
         if (sc_rc != 1) { rc = sc_rc; goto fail; }
     }
@@ -338,7 +346,9 @@ static int present_cpu_ahb_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANa
         wait_sync_fd(sf_rel_fd, 50);
         close_fd_p(&sf_rel_fd);
     }
+    pthread_mutex_lock(&gw->lock);
     if (gw->last_slot == slot_idx) gw->last_slot = -1;
+    pthread_mutex_unlock(&gw->lock);
     if (!slot_ensure_shm(s, rw, rh)) { rc = 0; goto fail; }
 
     void *bits = NULL;
@@ -356,8 +366,8 @@ static int present_cpu_ahb_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANa
     if (win_aborted(gw, expected_gen)) { rc = WLGPU_PRESENT_ABORTED; goto fail; }
 
     ARect sr = { 0, 0, (int32_t)rw, (int32_t)rh };
-    if (gw->stream) {
-        int ok = wlgpu_stream_submit_slot(gw, slot_idx, -1, opaque, &sr);
+    if (is_stream) {
+        int ok = wlgpu_stream_stage_slot(gw, slot_idx, -1, opaque, &sr);
         wlgpu_win_unlock_op(gw);
         return ok ? 1 : 0;
     }

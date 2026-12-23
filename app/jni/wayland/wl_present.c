@@ -427,7 +427,7 @@ void drain_pending_surface_ops(void) {
         int snap_wid = w->win_id;
         if (w->needs_attach_flush) {
             w->needs_attach_flush = 0;
-            if (w->nw && !w->stream_active) {
+            if (w->nw) {
                 struct wl_surf *root = surf_get(c, w->surf_id);
                 if (root) flush_attached_subs(c, cidx, root, 0);
                 w = &g_wins[i];
@@ -468,4 +468,97 @@ void present_reset_on_stop(void) {
         close(g_rels[i].fd);
     }
     g_nrels = 0;
+}
+
+/* Phase 1 (caller holds g_lock, <50 us): collect visible layers for up to 4 active streamed
+ * windows in exact Z-order (root + collect_stack_dfs subsurfaces + mapped popups) and ref each gw. */
+static void collect_stream_layers_locked(struct wlgpu_stream_layer *layers, int *nlayers, int cap) {
+    int win_idxs[WLGPU_STREAM_MAX_WINS];
+    int nwins = 0;
+    for (int i = 0; i < MAX_WINS && nwins < WLGPU_STREAM_MAX_WINS; i++) {
+        if (g_wins[i].in_use && g_wins[i].stream_active && g_wins[i].nw &&
+            g_wins[i].stream_tile_w > 0 && g_wins[i].stream_tile_h > 0) {
+            win_idxs[nwins++] = i;
+        }
+    }
+    for (int i = 0; i < nwins; i++) {
+        for (int j = i + 1; j < nwins; j++) {
+            if (g_wins[win_idxs[j]].stream_slot < g_wins[win_idxs[i]].stream_slot) {
+                int tmp = win_idxs[i];
+                win_idxs[i] = win_idxs[j];
+                win_idxs[j] = tmp;
+            }
+        }
+    }
+
+    for (int k = 0; k < nwins && *nlayers < cap; k++) {
+        int wi = win_idxs[k];
+        struct wl_win *w = &g_wins[wi];
+        struct wl_client *c = &g_clients[w->client_idx];
+        if (!c->in_use || c->dead) continue;
+        struct wl_surf *root = surf_get(c, w->surf_id);
+        if (!root) continue;
+
+        int win_first_layer = *nlayers;
+        int32_t rdx = 0, rdy = 0, rdw = 0, rdh = 0;
+        win_root_disp_rect(c, w, root, &rdx, &rdy, &rdw, &rdh);
+        collect_stream_surf_tree_locked(c, root, w, w->gpu, 0, 0, rdx, rdy, rdw, rdh,
+                                        0, win_first_layer, layers, nlayers, cap);
+
+        /* Collect mapped in-window popups sorted by ascending Z-order (p->order). */
+        int plist[MAX_POPUPS];
+        int np = 0;
+        for (int pi = 0; pi < MAX_POPUPS; pi++) {
+            struct wl_popup *p = &g_popups[pi];
+            if (p->in_use && p->win_idx == wi && p->mapped && !p->done_sent) {
+                plist[np++] = pi;
+            }
+        }
+        for (int i = 0; i < np; i++) {
+            for (int j = i + 1; j < np; j++) {
+                if (g_popups[plist[j]].order < g_popups[plist[i]].order) {
+                    int tmp = plist[i];
+                    plist[i] = plist[j];
+                    plist[j] = tmp;
+                }
+            }
+        }
+        int32_t s120 = win_eff_scale120(c, w);
+        for (int i = 0; i < np && *nlayers < cap; i++) {
+            struct wl_popup *p = &g_popups[plist[i]];
+            struct wl_surf *ps = surf_get(c, p->surf_id);
+            if (!ps) continue;
+            int32_t pdx = 0, pdy = 0, pdw = 0, pdh = 0;
+            popup_root_disp_rect(w, p, ps, s120, &pdx, &pdy, &pdw, &pdh);
+            collect_stream_surf_tree_locked(c, ps, w, p->gpu, p->phys_x, p->phys_y,
+                                            pdx, pdy, pdw, pdh,
+                                            1, win_first_layer, layers, nlayers, cap);
+        }
+    }
+}
+
+/* Two-phase lock-free stream composite (caller MUST NOT hold g_lock). */
+int wl_stream_maybe_composite_at(int64_t now_ns) {
+    uint32_t epoch = 0;
+    int was_forced = 0;
+    if (!wlgpu_stream_sink_take_due(now_ns, &epoch, &was_forced)) return 0;
+
+    struct wlgpu_stream_layer layers[WLGPU_STREAM_MAX_LAYERS];
+    int nlayers = 0;
+    pthread_mutex_lock(&g_lock);
+    collect_stream_layers_locked(layers, &nlayers, WLGPU_STREAM_MAX_LAYERS);
+    pthread_mutex_unlock(&g_lock);
+
+    int rc = wlgpu_stream_sink_composite(layers, nlayers, epoch, was_forced, now_ns);
+    for (int i = 0; i < nlayers; i++) {
+        wlgpu_win_unref(layers[i].gw);
+    }
+    return rc;
+}
+
+int wl_stream_maybe_composite(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+    return wl_stream_maybe_composite_at(now_ns);
 }

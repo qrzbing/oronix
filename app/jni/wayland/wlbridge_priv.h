@@ -142,6 +142,8 @@ void present_shm_layer(struct wl_client *c, struct wlgpu_win **layer, ANativeWin
 int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf);
 int has_immediate_work_locked(void);
 void present_reset_on_stop(void);
+int wl_stream_maybe_composite_at(int64_t now_ns);
+int wl_stream_maybe_composite(void);
 
 /* wl_dispatch.c */
 void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, size_t plen);

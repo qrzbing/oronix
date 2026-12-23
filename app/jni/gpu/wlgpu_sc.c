@@ -8,6 +8,16 @@
 
 struct wlgpu_sc_api g_sc;
 void (*g_wake_cb)(void);
+static ANativeWindow *g_stream_sink_nw;
+
+void wlgpu_stream_set_sink_nw(ANativeWindow *nw) {
+    __atomic_store_n(&g_stream_sink_nw, nw, __ATOMIC_RELEASE);
+}
+
+int wlgpu_stream_is_sink_nw(const ANativeWindow *nw) {
+    if (!nw) return 0;
+    return __atomic_load_n(&g_stream_sink_nw, __ATOMIC_ACQUIRE) == nw;
+}
 
 void wlgpu_set_wake_cb(void (*cb)(void)) {
     __atomic_store_n(&g_wake_cb, cb, __ATOMIC_RELEASE);
@@ -59,6 +69,7 @@ struct wlgpu_win *wlgpu_win_ensure(struct wlgpu_win **winp) {
     pthread_condattr_destroy(&ca);
     for (int i = 0; i < GPU_SLOTS; i++) {
         gw->slots[i].blit_done_fd = -1;
+        gw->slots[i].stream_acq_fd = -1;
         gw->slots[i].sf_rel_fd = -1;
     }
     *winp = gw;
@@ -201,6 +212,7 @@ int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int
     }
     *out_sf_rel_fd = gw->slots[chosen].sf_rel_fd;
     gw->slots[chosen].sf_rel_fd = -1;
+    close_fd_p(&gw->slots[chosen].stream_acq_fd);
     gw->slots[chosen].sf_busy = 1;
     gw->slots[chosen].use_seq++;
     gw->next_slot = (chosen + 1) % GPU_SLOTS;
@@ -240,6 +252,7 @@ int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int
     }
     *out_sf_rel_fd = gw->slots[chosen].sf_rel_fd;
     gw->slots[chosen].sf_rel_fd = -1;
+    close_fd_p(&gw->slots[chosen].stream_acq_fd);
     gw->slots[chosen].sf_busy = 1;
     gw->slots[chosen].use_seq++;
     gw->next_slot = (chosen + 1) % GPU_SLOTS;
@@ -272,6 +285,7 @@ void detach_sc_op(struct wlgpu_win *gw) {
         gw->slots[i].sf_busy = 0;
         gw->slots[i].use_seq++;
         close_fd_p(&gw->slots[i].sf_rel_fd);
+        close_fd_p(&gw->slots[i].stream_acq_fd);
     }
     pthread_cond_broadcast(&gw->cond);
     pthread_mutex_unlock(&gw->lock);
@@ -344,6 +358,150 @@ void wlgpu_stream_calc_aspect_fit(int32_t src_w, int32_t src_h,
     if (out_h) *out_h = vh;
 }
 
+/* Caller holds gw->op_lock (never g_lock). Takes ownership of acq_fd (closes/stores). */
+int wlgpu_stream_stage_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd,
+                            int opaque, const ARect *sr) {
+    if (!gw || slot_idx < 0 || slot_idx >= GPU_SLOTS || !sr) {
+        close_fd_p(&acq_fd);
+        if (gw && slot_idx >= 0 && slot_idx < GPU_SLOTS) {
+            release_picked_slot(gw, &gw->slots[slot_idx]);
+        }
+        return 0;
+    }
+    struct gpu_slot *s = &gw->slots[slot_idx];
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now_us_val = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+
+    int do_wake = 0;
+    pthread_mutex_lock(&gw->lock);
+    close_fd_p(&s->stream_acq_fd);
+    s->stream_acq_fd = acq_fd;
+    s->sf_busy = 0;
+    gw->cur_slot = slot_idx;
+    gw->last_slot = slot_idx;
+    gw->last_sr = *sr;
+    gw->last_opaque = opaque;
+    gw->detached = 0;
+    if (!gw->destroyed) {
+        gw->tx_done_us = now_us_val;
+        gw->tx_done_seq++;
+        if (gw->want_wake) { gw->want_wake = 0; do_wake = 1; }
+        if (gw->ext_wake) { gw->ext_wake = 0; do_wake = 1; }
+    }
+    pthread_cond_signal(&gw->cond);
+    pthread_mutex_unlock(&gw->lock);
+
+    wlgpu_stream_sink_mark_dirty();
+    if (do_wake) {
+        void (*cb)(void) = __atomic_load_n(&g_wake_cb, __ATOMIC_ACQUIRE);
+        if (cb) cb();
+    }
+    return 1;
+}
+
+void wlgpu_stream_meta_record(struct wlgpu_stream_meta_ring *ring, int64_t pts_us,
+                              uint32_t layout_epoch, int64_t submit_mono_us) {
+    if (!ring) return;
+    uint32_t idx = ring->write_idx % WLGPU_STREAM_META_CAP;
+    ring->entries[idx] = (struct wlgpu_stream_meta_entry){
+        .valid = 1,
+        .pts_us = pts_us,
+        .layout_epoch = layout_epoch,
+        .submit_mono_us = submit_mono_us,
+    };
+    ring->write_idx++;
+}
+
+int wlgpu_stream_meta_lookup(const struct wlgpu_stream_meta_ring *ring, int64_t pts_us,
+                             uint32_t *out_epoch, int64_t *out_submit_mono_us) {
+    if (!ring) return 0;
+    /* Pass 1: exact match (most recent first) */
+    for (uint32_t k = 0; k < WLGPU_STREAM_META_CAP; k++) {
+        uint32_t idx = (ring->write_idx - 1U - k) % WLGPU_STREAM_META_CAP;
+        const struct wlgpu_stream_meta_entry *e = &ring->entries[idx];
+        if (e->valid && e->pts_us == pts_us) {
+            if (out_epoch) *out_epoch = e->layout_epoch;
+            if (out_submit_mono_us) *out_submit_mono_us = e->submit_mono_us;
+            return 1;
+        }
+    }
+    /* Pass 2: nearest match within <= 16 us tolerance (most recent wins ties) */
+    int found = 0;
+    uint64_t best_diff = 17ULL;
+    uint32_t best_epoch = 0;
+    int64_t best_mono = 0;
+    for (uint32_t k = 0; k < WLGPU_STREAM_META_CAP; k++) {
+        uint32_t idx = (ring->write_idx - 1U - k) % WLGPU_STREAM_META_CAP;
+        const struct wlgpu_stream_meta_entry *e = &ring->entries[idx];
+        if (!e->valid) continue;
+        uint64_t diff = (e->pts_us >= pts_us)
+                        ? ((uint64_t)e->pts_us - (uint64_t)pts_us)
+                        : ((uint64_t)pts_us - (uint64_t)e->pts_us);
+        if (diff <= 16ULL && diff < best_diff) {
+            best_diff = diff;
+            best_epoch = e->layout_epoch;
+            best_mono = e->submit_mono_us;
+            found = 1;
+        }
+    }
+    if (found) {
+        if (out_epoch) *out_epoch = best_epoch;
+        if (out_submit_mono_us) *out_submit_mono_us = best_mono;
+        return 1;
+    }
+    return 0;
+}
+
+int wlgpu_stream_pace_poll_ms(int open, int dirty, int force_resubmit,
+                              int64_t next_submit_ns, int64_t now_ns) {
+    if (!open || (!dirty && !force_resubmit)) return -1;
+    if (next_submit_ns <= 0 || now_ns >= next_submit_ns) return 0;
+    int64_t rem_ns = next_submit_ns - now_ns;
+    int64_t ms = (rem_ns + 999999LL) / 1000000LL;
+    if (ms < 1LL) ms = 1LL;
+    if (ms > (int64_t)INT32_MAX) ms = (int64_t)INT32_MAX;
+    return (int)ms;
+}
+
+int64_t wlgpu_stream_pace_next_ns(int64_t prev_next_ns, int64_t now_ns, int32_t fps) {
+    int32_t eff_fps = (fps >= 15 && fps <= 120) ? fps : 60;
+    int64_t period_ns = 1000000000LL / (int64_t)eff_fps;
+    if (prev_next_ns > 0 && now_ns >= prev_next_ns && (now_ns - prev_next_ns) < period_ns) {
+        return prev_next_ns + period_ns;
+    }
+    return now_ns + period_ns;
+}
+
+int wlgpu_stream_calc_gl_rects(int32_t canvas_w, int32_t canvas_h,
+                               int32_t tile_x, int32_t tile_y, int32_t tile_w, int32_t tile_h,
+                               int32_t dst_x, int32_t dst_y, int32_t dst_w, int32_t dst_h,
+                               int32_t *out_sc_x, int32_t *out_sc_y, int32_t *out_sc_w, int32_t *out_sc_h,
+                               int32_t *out_vp_x, int32_t *out_vp_y, int32_t *out_vp_w, int32_t *out_vp_h) {
+    if (canvas_w <= 0 || canvas_h <= 0 || tile_w <= 0 || tile_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+        return 0;
+    }
+    int32_t sx = tile_x;
+    int32_t sy = canvas_h - (tile_y + tile_h);
+    int32_t sw = tile_w;
+    int32_t sh = tile_h;
+    if (sx < 0) { sw += sx; sx = 0; }
+    if (sy < 0) { sh += sy; sy = 0; }
+    if (sx + sw > canvas_w) sw = canvas_w - sx;
+    if (sy + sh > canvas_h) sh = canvas_h - sy;
+    if (sw <= 0 || sh <= 0) return 0;
+
+    if (out_sc_x) *out_sc_x = sx;
+    if (out_sc_y) *out_sc_y = sy;
+    if (out_sc_w) *out_sc_w = sw;
+    if (out_sc_h) *out_sc_h = sh;
+    if (out_vp_x) *out_vp_x = dst_x;
+    if (out_vp_y) *out_vp_y = canvas_h - (dst_y + dst_h);
+    if (out_vp_w) *out_vp_w = dst_w;
+    if (out_vp_h) *out_vp_h = dst_h;
+    return 1;
+}
+
 void calc_sc_pos_scale(const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                        int32_t *out_px, int32_t *out_py, float *out_xs, float *out_ys) {
     int32_t sw = sr->right - sr->left;
@@ -398,10 +556,12 @@ void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
     }
 
     int prev = gw->cur_slot;
+    pthread_mutex_lock(&gw->lock);
     gw->cur_slot = slot_idx;
     gw->last_slot = slot_idx;
     gw->last_sr = *sr;
     gw->last_opaque = opaque;
+    pthread_mutex_unlock(&gw->lock);
     gw->visible = 1;
     gw->last_dx = dx; gw->last_dy = dy; gw->last_dw = dw; gw->last_dh = dh; gw->last_z = z_order;
     int has_prev = (prev >= 0 && prev != slot_idx);
@@ -443,7 +603,7 @@ static void win_set_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANati
     if (!gw) return;
     wlgpu_sc_ext_init();
     wlgpu_win_lock_op(gw);
-    if (win_aborted(gw, expected_gen) || gw->stream) {
+    if (win_aborted(gw, expected_gen) || wlgpu_stream_is_sink_nw(nw)) {
         wlgpu_win_unlock_op(gw);
         return;
     }
@@ -528,7 +688,6 @@ void wlgpu_win_detach(struct wlgpu_win *gw) {
     if (!gw) return;
     wlgpu_win_cancel_wait(gw);
     wlgpu_win_lock_op(gw);
-    wlgpu_stream_detach_op(gw);
     detach_sc_op(gw);
     wlgpu_win_unlock_op(gw);
 }
@@ -538,6 +697,7 @@ static void slot_destroy(struct gpu_slot *s) {
         wait_sync_fd(s->blit_done_fd, 200);
         close_fd_p(&s->blit_done_fd);
     }
+    close_fd_p(&s->stream_acq_fd);
     close_fd_p(&s->sf_rel_fd);
     wlgpu_slot_destroy_vk(s);
     if (s->ahb) {
@@ -546,6 +706,7 @@ static void slot_destroy(struct gpu_slot *s) {
     }
     memset(s, 0, sizeof(*s));
     s->blit_done_fd = -1;
+    s->stream_acq_fd = -1;
     s->sf_rel_fd = -1;
 }
 
@@ -558,11 +719,10 @@ void wlgpu_win_destroy(struct wlgpu_win **winp) {
     pthread_mutex_lock(&gw->lock);
     __atomic_store_n(&gw->destroyed, 1, __ATOMIC_RELEASE);
     __atomic_add_fetch(&gw->detach_gen, 1U, __ATOMIC_ACQ_REL);
+    gw->last_slot = -1;
     pthread_cond_broadcast(&gw->cond);
     pthread_mutex_unlock(&gw->lock);
-    wlgpu_stream_detach_op(gw);
     detach_sc_op(gw);
-    gw->last_slot = -1;
     for (int i = 0; i < GPU_SLOTS; i++) slot_destroy(&gw->slots[i]);
     wlgpu_win_unlock_op(gw);
     wlgpu_win_unref(gw);

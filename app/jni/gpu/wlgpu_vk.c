@@ -13,6 +13,7 @@
 
 static char g_vk_err[256];
 struct wlgpu_vk_state g_vk;
+static uint64_t g_next_ahb_uid;
 
 /* Leaf mutex protecting Vulkan g_vk.pool / g_vk.queue / dmabuf import & free / slot Vk alloc.
  * NEVER acquire while holding g_lock; NEVER hold across AHardwareBuffer_allocate/release,
@@ -456,6 +457,7 @@ void slot_free_ahb(struct gpu_slot *s) {
     }
     if (s->ahb) { AHardwareBuffer_release(s->ahb); s->ahb = NULL; }
     s->ahb_gen++;
+    s->ahb_uid = 0;
     s->w = s->h = 0;
     s->is_shm = 0;
 }
@@ -586,6 +588,7 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
     }
     wlgpu_vk_unlock();
     s->ahb_gen++;
+    s->ahb_uid = __atomic_add_fetch(&g_next_ahb_uid, 1ULL, __ATOMIC_RELAXED);
     s->w = w; s->h = h; s->is_shm = 0;
     return 1;
 }
@@ -602,6 +605,7 @@ int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h) {
     };
     if (AHardwareBuffer_allocate(&desc, &s->ahb) != 0 || !s->ahb) return 0;
     s->ahb_gen++;
+    s->ahb_uid = __atomic_add_fetch(&g_next_ahb_uid, 1ULL, __ATOMIC_RELAXED);
     s->w = w; s->h = h; s->is_shm = 1;
     return 1;
 }

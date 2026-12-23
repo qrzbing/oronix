@@ -379,6 +379,11 @@ void *server_loop(void *arg) {
             }
             int ext_ms = ext_vsync_poll_timeout_locked(now_us());
             if (ext_ms >= 0 && (poll_ms < 0 || ext_ms < poll_ms)) poll_ms = ext_ms;
+            struct timespec sts;
+            clock_gettime(CLOCK_MONOTONIC, &sts);
+            int64_t snow_ns = (int64_t)sts.tv_sec * 1000000000LL + (int64_t)sts.tv_nsec;
+            int stream_ms = wlgpu_stream_sink_poll_timeout_ms(snow_ns);
+            if (stream_ms >= 0 && (poll_ms < 0 || stream_ms < poll_ms)) poll_ms = stream_ms;
             if (g_clip_read.fd >= 0) {
                 uint64_t now = clip_now_ms();
                 uint64_t idle_elapsed = (now >= g_clip_read.last_rx_ms) ? (now - g_clip_read.last_rx_ms) : 0;
@@ -486,6 +491,7 @@ void *server_loop(void *arg) {
         drain_external_vsyncs_locked(now_us());
         pthread_mutex_unlock(&g_lock);
         drain_deferred_gpu_work();
+        wl_stream_maybe_composite();
         drain_cbs(env);
     }
 
