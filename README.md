@@ -77,7 +77,7 @@ LinuxService (foregroundServiceType="specialUse")
 | [app/assets/nix/](app/assets/nix/) | Per-instance Nix graphics base template (`flake.nix` and locked `flake.lock` for `aarch64-linux` / `x86_64-linux`) |
 | [app/assets/term/](app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
 | [app/test/](app/test/) | Host-side C test suites (`wl_pointer_constraints`, `wl_glock_decouple`, `wl_input_gestures`, `wl_xdg_dialog`, `wl_hud`, `wl_clipboard`, `wl_cursor`, `wl_external_display`, `wl_tablet_cursor`, `pabridge_latency`) and pure Java unit tests (`I18n`, `AudioOutputLogic`, `ClipboardLogic`, `DesktopLogic`, `DbusCodec`, `DndLogic`, `DocumentsLogic`, `ExternalDisplayLogic`, `GraphicsTabletLogic`, `HudLogic`, `MirrorLogic`, `ModifierRailLogic`, `TrackpadLogic`, `TurnipLogic`, `NixStoreLogic`, `ReliabilityLogic`, `TemplateLogic`, `WaylandInputLogic`) |
-| [test.sh](test.sh) | `x86_64` glibc host regression suite for `lkernel` |
+| [lkernel/test/](lkernel/test/) | Modular `x86_64` / `aarch64` C regression test suite and microbenchmark (`lkernel/test/run.sh`) for `lkernel` |
 | [Makefile](Makefile) | Gradle-free build for host `lkernel`, tests, `arm64-v8a` native `.so` libraries, and APK packaging/signing |
 
 ---
@@ -168,7 +168,7 @@ Example:
 
 ### Prerequisites
 
-- **Host `lkernel` & tests**: `gcc` (with `-static-pie` support), `readelf` (binutils), `make`. `make test` expects an `x86_64` glibc host (and `javac`/`java` 11+ for the Java unit tests).
+- **Host `lkernel` & tests**: `gcc` (with `-static-pie` support), `readelf` (binutils), `make`. `make test` runs on `x86_64` and `aarch64` glibc hosts (and uses `javac`/`java` 11+ for the Java unit tests).
 - **Android APK**:
   - JDK 21 (or JDK 11+, compiled with `--release 11`)
   - Android SDK: `build-tools` (`aapt2`, `d8`, `zipalign`, `apksigner`), `platforms/android-*/android.jar`
@@ -226,7 +226,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
 
 - **GPU coverage**: Hardware acceleration only supports Qualcomm Adreno (`/dev/kgsl-3d0`). Mali and other GPUs fall back to `wl_shm` CPU rendering.
 - **Background survival**: `LinuxService` uses `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions. Exclude `today.honkai.oronix` from battery optimization (or run `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) if long-running sessions are needed.
-- **`lkernel` runtime**: Maximum 128 `-b` bind mounts; `execveat(AT_EMPTY_PATH)` is not implemented; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
+- **`lkernel` runtime**: Maximum 128 `-b` bind mounts; `/proc` and `/sys` nodes denied by Android SELinux use minimal synthetic fallbacks (system-wide CPU/load/IO/sensors are unavailable without root, and `hidepid` hides other UIDs); user-space SysV `shm*`/`sem*` has fixed table limits.
 - **Wayland / X11 GUI**:
   - Guest-initiated drag-and-drop (`start_drag`, dragging out from Linux to Android or between Linux windows) is not yet supported (cancels immediately; Android → Linux split-screen/multi-window drops are supported for both Wayland and X11 apps); `primary_selection` and scroll inertia for touch-emulated scrolling are not supported yet.
   - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit; uses 15 ms keymap sync plus 16 ms per-character paced delivery for multi-process XEmbed apps such as WPS Office).
@@ -234,7 +234,7 @@ Under **Settings → Compatibility & Security**, two toggles are enabled by defa
   - `wl_subsurface` requires Android 10+ (API 29+); host clipboard bridges UTF-8 text only (up to 1 MiB); `dmabuf` supports single-plane `create_immed` buffers.
 - **Audio & Portal**: PulseAudio bridge supports playback only (no recording); explicit audio output routing relies on Android `AudioPolicyManager` (`AAudioStreamBuilder_setDeviceId`) and may be overridden by OEM HAL policies on some devices (surfaced transparently via live actual-route reporting). `OpenURI` supports URI schemes (`http`/`https`/`mailto`/`tel`) only; `FileChooser` uses read-only snapshots for opening files and writes back on close/move for saving.
 - **Nix & packaging**: `*-fhs` / `*-fhsenv` packages cannot use `bubblewrap`/`CLONE_NEWUSER` (the store warns and offers non-FHS equivalents when indexed). Manual indirect GC roots (e.g. `nix build -o /root/result`) are not protected across instances sharing `/nix`.
-- **Testing**: `test.sh` currently targets `x86_64` glibc hosts only.
+- **Testing**: `lkernel/test/run.sh` targets `x86_64` and `aarch64` glibc hosts (use `SUITE=<name>` to filter suites or `--bench` to run the microbenchmark).
 
 ---
 
