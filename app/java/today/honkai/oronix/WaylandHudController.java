@@ -3,7 +3,6 @@ package today.honkai.oronix;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.DragEvent;
 import android.view.Gravity;
@@ -19,12 +18,8 @@ import android.widget.TextView;
  * Allocates zero views, schedules zero timers, and invokes zero JNI while disabled.
  */
 final class WaylandHudController {
-    private static final long POLL_INTERVAL_MS = 500L;
     private static final float ALPHA_IDLE = 0.62f;
     private static final float ALPHA_ACTIVE = 0.92f;
-    private static final int COLOR_DOT_GPU_FAST = 0xFF4ADE80;
-    private static final int COLOR_DOT_GPU_WARN = 0xFFFBBF24;
-    private static final int COLOR_DOT_SHM      = 0xFF94A3B8;
 
     private static final class PassthroughCapsule extends LinearLayout {
         PassthroughCapsule(Context ctx) {
@@ -48,23 +43,32 @@ final class WaylandHudController {
     }
 
     private final WaylandActivity act;
-    private final Runnable pollTask = this::onPollTick;
+    private final HudPoller poller;
 
-    private HudLogic.Tracker tracker;
     private PassthroughCapsule capsule;
     private GradientDrawable dotBg;
     private TextView labelView;
-
     private boolean resumed = false;
-    private boolean polling = false;
-    private boolean hudAcquired = false;
-
-    private String lastText = null;
-    private int lastTone = -1;
-    private int lastIdleState = -1;
 
     WaylandHudController(WaylandActivity act) {
         this.act = act;
+        this.poller = new HudPoller(new HudPoller.Host() {
+            @Override public View getScheduleView() { return act.root; }
+            @Override public int getHudWinId() { return act.winId; }
+            @Override public boolean canPollHud() {
+                return resumed && act.winId > 0 && !act.isFinishing() && !act.isDestroyed()
+                    && capsule != null && labelView != null && dotBg != null;
+            }
+            @Override public void onHudTextChanged(String text) {
+                if (labelView != null) labelView.setText(text);
+            }
+            @Override public void onHudToneChanged(int tone, int dotColor) {
+                if (dotBg != null) dotBg.setColor(dotColor);
+            }
+            @Override public void onHudIdleChanged(boolean idle) {
+                if (capsule != null) capsule.setAlpha(idle ? ALPHA_IDLE : ALPHA_ACTIVE);
+            }
+        });
     }
 
     void onResume() {
@@ -74,33 +78,25 @@ final class WaylandHudController {
 
     void onPause() {
         resumed = false;
-        stopPolling();
-        releaseHudRef();
+        poller.stop(false);
     }
 
     void onDestroy() {
         resumed = false;
-        stopPolling();
-        releaseHudRef();
+        poller.stop(false);
     }
 
     void syncSettings() {
         if (act.isFinishing() || act.isDestroyed()) {
-            stopPolling();
-            releaseHudRef();
+            poller.stop(false);
             return;
         }
         boolean enabled = Distro.isHudEnabled(act) && act.winId > 0;
         if (!enabled) {
-            stopPolling();
-            releaseHudRef();
+            poller.stop(true);
             if (capsule != null && capsule.getVisibility() != View.GONE) {
                 capsule.setVisibility(View.GONE);
             }
-            if (tracker != null) tracker.reset();
-            lastText = null;
-            lastTone = -1;
-            lastIdleState = -1;
             return;
         }
         if (!resumed) {
@@ -113,8 +109,7 @@ final class WaylandHudController {
         if (capsule.getVisibility() != View.VISIBLE) {
             capsule.setVisibility(View.VISIBLE);
         }
-        acquireHudRef();
-        startPolling();
+        poller.start(false);
     }
 
     void updateInsets() {
@@ -164,7 +159,7 @@ final class WaylandHudController {
 
         GradientDrawable dBg = new GradientDrawable();
         dBg.setShape(GradientDrawable.OVAL);
-        dBg.setColor(COLOR_DOT_SHM);
+        dBg.setColor(HudPoller.COLOR_DOT_SHM);
         View dot = new View(act);
         dot.setBackground(dBg);
         dot.setClickable(false);
@@ -195,74 +190,5 @@ final class WaylandHudController {
         capsule = cap;
         dotBg = dBg;
         labelView = tv;
-    }
-
-    private void acquireHudRef() {
-        if (!hudAcquired) {
-            hudAcquired = true;
-            WaylandServer.acquireHud();
-        }
-    }
-
-    private void releaseHudRef() {
-        if (hudAcquired) {
-            hudAcquired = false;
-            WaylandServer.releaseHud();
-        }
-    }
-
-    private void startPolling() {
-        if (polling || !resumed || act.root == null) return;
-        polling = true;
-        if (tracker == null) tracker = new HudLogic.Tracker();
-        else tracker.reset();
-        sampleOnce();
-        act.root.removeCallbacks(pollTask);
-        act.root.postDelayed(pollTask, POLL_INTERVAL_MS);
-    }
-
-    private void stopPolling() {
-        if (!polling) return;
-        polling = false;
-        if (act.root != null) act.root.removeCallbacks(pollTask);
-    }
-
-    private void onPollTick() {
-        if (!polling || !resumed || act.isFinishing() || act.isDestroyed() || act.root == null) {
-            polling = false;
-            return;
-        }
-        sampleOnce();
-        if (polling && resumed && !act.isFinishing() && !act.isDestroyed()) {
-            act.root.postDelayed(pollTask, POLL_INTERVAL_MS);
-        }
-    }
-
-    private void sampleOnce() {
-        if (act.winId <= 0 || capsule == null || labelView == null || dotBg == null) return;
-        long packed = WaylandServer.windowHudStats(act.winId);
-        if (tracker == null) tracker = new HudLogic.Tracker();
-        HudLogic.Sample s = tracker.sample(packed, SystemClock.elapsedRealtime());
-        if (s == null) return;
-        String text = HudLogic.formatBadge(s);
-        if (!text.equals(lastText)) {
-            labelView.setText(text);
-            lastText = text;
-        }
-        if (s.tone != lastTone) {
-            dotBg.setColor(toneColor(s.tone));
-            lastTone = s.tone;
-        }
-        int idleState = s.idle ? 1 : 0;
-        if (idleState != lastIdleState) {
-            capsule.setAlpha(s.idle ? ALPHA_IDLE : ALPHA_ACTIVE);
-            lastIdleState = idleState;
-        }
-    }
-
-    private static int toneColor(int tone) {
-        if (tone == HudLogic.TONE_GPU_FAST) return COLOR_DOT_GPU_FAST;
-        if (tone == HudLogic.TONE_GPU_WARN) return COLOR_DOT_GPU_WARN;
-        return COLOR_DOT_SHM;
     }
 }
