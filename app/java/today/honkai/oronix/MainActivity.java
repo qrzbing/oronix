@@ -816,7 +816,7 @@ public final class MainActivity extends Activity {
             UiKit.chevron(this, p), v -> startActivity(new Intent(this, SourcesActivity.class))));
         repoCard.addView(UiKit.hairline(this, p, 18));
         boolean bsCached = Distro.isBootstrapCached(this);
-        long nixBytes = SettingsSectionActivity.lastSharedNixSizeBytes;
+        long nixBytes = Distro.getCachedSharedNixSize();
         String storageSub = (bsCached
             ? I18n.t(S.main_storage_bs_cached, InstanceStore.formatBytes(Distro.cachedBootstrapTar(this).length()))
             : I18n.t(S.main_storage_bs_uncached))
@@ -853,7 +853,7 @@ public final class MainActivity extends Activity {
         zinkSw.setChecked(Distro.isZinkEnabled(this));
         zinkSw.setOnCheckedChangeListener((b, on) -> {
             Distro.setZinkEnabled(this, on);
-            Distro.syncAllInstalled(this);
+            Distro.syncAllInstalledAsync(this);
         });
         gpuCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_zink),
             I18n.t(S.main_set_zink_sub),
@@ -880,7 +880,7 @@ public final class MainActivity extends Activity {
         glycinSw.setChecked(Distro.isCompatGlycin(this));
         glycinSw.setOnCheckedChangeListener((b, on) -> {
             Distro.setCompatGlycin(this, on);
-            Distro.syncAllInstalled(this);
+            Distro.syncAllInstalledAsync(this);
         });
         compatCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_glycin),
             I18n.t(S.main_set_glycin_sub),
@@ -890,7 +890,7 @@ public final class MainActivity extends Activity {
         sbSw.setChecked(Distro.isCompatSandbox(this));
         sbSw.setOnCheckedChangeListener((b, on) -> {
             Distro.setCompatSandbox(this, on);
-            Distro.syncAllInstalled(this);
+            Distro.syncAllInstalledAsync(this);
         });
         compatCard.addView(UiKit.settingsRow(this, p, I18n.t(S.main_set_sandbox),
             I18n.t(S.main_set_sandbox_sub),

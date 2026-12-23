@@ -31,6 +31,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -376,6 +379,10 @@ public final class LinuxService extends Service {
         }
     };
     private static void syncTelemetrySampler() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            MAIN.post(LinuxService::syncTelemetrySampler);
+            return;
+        }
         if (instance != null && runningCount() > 0) {
             if (!telemetryScheduled) {
                 telemetryScheduled = true;
@@ -395,9 +402,32 @@ public final class LinuxService extends Service {
     private static final AtomicInteger TOKEN_GEN = new AtomicInteger(1);
     private static volatile LinuxService instance;
     private static volatile boolean wakeLockHeld;
+    private static final class CommandTask implements Runnable {
+        private final Runnable body;
+        private final Runnable onAbort;
+
+        CommandTask(Runnable body, Runnable onAbort) {
+            this.body = body;
+            this.onAbort = onAbort;
+        }
+
+        @Override
+        public void run() {
+            body.run();
+        }
+
+        void abort() {
+            if (onAbort != null) onAbort.run();
+        }
+    }
+
     private final Object wakeLockGuard = new Object();
     private PowerManager.WakeLock cpuWakeLock;
     private WifiManager.WifiLock wifiWakeLock;
+    private ExecutorService worker;
+    private volatile boolean destroyed;
+    private int inFlightCommands;
+    private int latestStartId;
 
     @SuppressWarnings("deprecation")
     private static int wifiLockMode() {
@@ -688,10 +718,29 @@ public final class LinuxService extends Service {
     }
 
     static void ensureTerminal(Context ctx, String instanceId, Consumer<String> onUrl) {
-        LinuxService svc = instance;
-        if (svc != null && isRunning(instanceId)) {
-            String url = svc.ensureTerminalInternal(instanceId);
-            MAIN.post(() -> onUrl.accept(url));
+        Context appCtx = ctx.getApplicationContext();
+        if (instance != null && isRunning(instanceId)) {
+            MAIN.post(() -> {
+                LinuxService cur = instance;
+                if (cur != null && !cur.destroyed && isRunning(instanceId)) {
+                    boolean queued = cur.enqueueWorkerTask(() -> {
+                        if (isRunning(instanceId)) {
+                            String url = cur.ensureTerminalInternal(instanceId);
+                            MAIN.post(() -> onUrl.accept(url));
+                        } else {
+                            synchronized (PENDING_TERMS) {
+                                PENDING_TERMS.computeIfAbsent(instanceId, k -> new ArrayList<>()).add(onUrl);
+                            }
+                            MAIN.post(() -> startInstance(appCtx, instanceId));
+                        }
+                    }, () -> MAIN.post(() -> onUrl.accept(null)));
+                    if (queued) return;
+                }
+                synchronized (PENDING_TERMS) {
+                    PENDING_TERMS.computeIfAbsent(instanceId, k -> new ArrayList<>()).add(onUrl);
+                }
+                startInstance(appCtx, instanceId);
+            });
             return;
         }
         synchronized (PENDING_TERMS) {
@@ -717,11 +766,87 @@ public final class LinuxService extends Service {
     }
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        worker = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "OronixSvcWorker");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    @Override
     public IBinder onBind(Intent intent) { return null; }
+
+    /** Must be called on the main thread. Returns false without invoking onAbort if the service is shutting down. */
+    private boolean enqueueWorkerTask(Runnable task, Runnable onAbort) {
+        ExecutorService exec = worker;
+        if (destroyed || exec == null || exec.isShutdown()) return false;
+        inFlightCommands++;
+        CommandTask wrapped = new CommandTask(() -> {
+            try {
+                if (!destroyed && instance == this) {
+                    task.run();
+                } else if (onAbort != null) {
+                    onAbort.run();
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "Service worker command failed", t);
+                if (onAbort != null) onAbort.run();
+            } finally {
+                MAIN.post(this::onCommandFinished);
+            }
+        }, onAbort);
+        try {
+            exec.execute(wrapped);
+            return true;
+        } catch (RejectedExecutionException e) {
+            inFlightCommands--;
+            return false;
+        }
+    }
+
+    private void onCommandFinished() {
+        if (inFlightCommands > 0) inFlightCommands--;
+        maybeStopOrRefreshNotif();
+    }
+
+    private void maybeStopOrRefreshNotif() {
+        if (destroyed || instance != this) return;
+        if (runningCount() == 0) {
+            if (inFlightCommands == 0 && latestStartId != 0) {
+                stopSelfResult(latestStartId);
+            }
+        } else {
+            updateForegroundNotif();
+        }
+    }
+
+    private void handleStartAction(String instId) {
+        if (destroyed || instance != this) {
+            flushPendingStarts(instId, false);
+            flushPendingTerms(instId, null);
+            return;
+        }
+        Instance inst = InstanceStore.find(this, instId);
+        if (inst == null) {
+            flushPendingStarts(instId, false);
+            flushPendingTerms(instId, null);
+            return;
+        }
+        if (startInstanceInternal(inst) != null) {
+            flushPendingStarts(instId, true);
+            flushPendingTerms(instId, ensureTerminalIfRequested(instId));
+        } else {
+            flushPendingStarts(instId, false);
+            flushPendingTerms(instId, null);
+        }
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         instance = this;
+        latestStartId = startId;
         String action = intent != null ? intent.getAction() : ACTION_STOP_ALL;
         String instId = intent != null ? intent.getStringExtra(EXTRA_INSTANCE_ID) : null;
 
@@ -730,50 +855,65 @@ public final class LinuxService extends Service {
         }
 
         if (ACTION_STOP_ALL.equals(action)) {
-            stopAllInternal();
-            stopSelf();
+            if (!enqueueWorkerTask(this::stopAllInternal, null)) maybeStopOrRefreshNotif();
             return START_NOT_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
-            stopInstanceInternal(instId);
-            if (runningCount() == 0) stopSelf();
-            else updateForegroundNotif();
+            if (instId == null || instId.isEmpty()) {
+                maybeStopOrRefreshNotif();
+                return START_NOT_STICKY;
+            }
+            if (!enqueueWorkerTask(() -> stopInstanceInternal(instId), null)) maybeStopOrRefreshNotif();
             return START_NOT_STICKY;
         }
         if (ACTION_START.equals(action)) {
-            Instance inst = InstanceStore.find(this, instId);
-            if (inst == null) {
+            if (instId == null || instId.isEmpty()) {
                 flushPendingStarts(instId, false);
                 flushPendingTerms(instId, null);
-                if (runningCount() == 0) stopSelf();
+                maybeStopOrRefreshNotif();
                 return START_NOT_STICKY;
             }
-            if (startInstanceInternal(inst) != null) {
-                flushPendingStarts(instId, true);
-                flushPendingTerms(instId, ensureTerminalIfRequested(instId));
-            } else {
+            Runnable abort = () -> {
                 flushPendingStarts(instId, false);
                 flushPendingTerms(instId, null);
+            };
+            if (!enqueueWorkerTask(() -> handleStartAction(instId), abort)) {
+                abort.run();
+                maybeStopOrRefreshNotif();
             }
-            if (runningCount() == 0) stopSelf();
-            else updateForegroundNotif();
             return START_NOT_STICKY;
         }
         if (ACTION_RESTART.equals(action)) {
-            stopInstanceInternal(instId);
-            Instance inst = InstanceStore.find(this, instId);
-            if (inst != null) startInstanceInternal(inst);
-            if (runningCount() == 0) stopSelf();
-            else updateForegroundNotif();
+            if (instId == null || instId.isEmpty()) {
+                maybeStopOrRefreshNotif();
+                return START_NOT_STICKY;
+            }
+            if (!enqueueWorkerTask(() -> {
+                stopInstanceInternal(instId);
+                if (destroyed || instance != this) return;
+                Instance inst = InstanceStore.find(this, instId);
+                if (inst != null) startInstanceInternal(inst);
+            }, null)) {
+                maybeStopOrRefreshNotif();
+            }
             return START_NOT_STICKY;
         }
         if (ACTION_LAUNCH_APP.equals(action)) {
-            String appKey = intent.getStringExtra(EXTRA_APP_KEY);
-            int token = intent.getIntExtra(EXTRA_LAUNCH_TOKEN, 0);
-            handleLaunchApp(instId, appKey, token);
-            if (runningCount() == 0) stopSelf();
-            else updateForegroundNotif();
+            String appKey = intent != null ? intent.getStringExtra(EXTRA_APP_KEY) : null;
+            int token = intent != null ? intent.getIntExtra(EXTRA_LAUNCH_TOKEN, 0) : 0;
+            if (instId == null || instId.isEmpty() || appKey == null || appKey.isEmpty()) {
+                notifyLaunchError(token, I18n.t(S.svc_err_inst_not_found, instId != null ? instId : ""));
+                maybeStopOrRefreshNotif();
+                return START_NOT_STICKY;
+            }
+            Runnable abort = () -> notifyLaunchError(token, I18n.t(S.svc_err_inst_start_failed));
+            if (!enqueueWorkerTask(() -> handleLaunchApp(instId, appKey, token), abort)) {
+                abort.run();
+                maybeStopOrRefreshNotif();
+            }
+            return START_NOT_STICKY;
         }
+        maybeStopOrRefreshNotif();
         return START_NOT_STICKY;
     }
 
@@ -846,6 +986,7 @@ public final class LinuxService extends Service {
 
     private InstanceSession startInstanceInternal(Instance inst) {
         synchronized (SESSIONS) {
+            if (destroyed || instance != this) return null;
             InstanceSession existing = SESSIONS.get(inst.id);
             if (existing != null) return existing;
         }
@@ -897,6 +1038,9 @@ public final class LinuxService extends Service {
             InstanceSession sess = new InstanceSession(inst, binds, rtDir, vinputDir,
                 wlOk, paOk, gpAcquired, gpRegistered, portal, xwl);
             synchronized (SESSIONS) {
+                if (destroyed || instance != this) {
+                    throw new InterruptedException("Service destroyed during instance start");
+                }
                 SESSIONS.put(inst.id, sess);
             }
             syncTelemetrySampler();
@@ -923,9 +1067,13 @@ public final class LinuxService extends Service {
             if (gpAcquired) GamepadServer.release();
             if (paOk) PulseServer.release();
             if (wlOk) WaylandServer.release();
-            Log.e(TAG, "Failed to start instance " + inst.id, t);
-            AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
-                "Instance start failed: " + t.getMessage());
+            if (destroyed && t instanceof InterruptedException) {
+                Log.i(TAG, "Aborted starting instance " + inst.id + " because service was destroyed");
+            } else {
+                Log.e(TAG, "Failed to start instance " + inst.id, t);
+                AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
+                    "Instance start failed: " + t.getMessage());
+            }
             notifyStateChanged();
             return null;
         }
@@ -1324,14 +1472,20 @@ public final class LinuxService extends Service {
         return end == p.length() ? p : p.substring(0, end);
     }
 
-    static List<String> xwaylandSocketPaths(String preferredInstanceId) {
+    static List<String> xwaylandSocketPathsForInstance(String instanceId) {
+        return xwaylandSocketPaths(instanceId, false);
+    }
+
+    static List<String> xwaylandSocketPaths(String preferredInstanceId, boolean allowCrossInstanceFallback) {
         List<String> out = new ArrayList<>();
         synchronized (SESSIONS) {
             if (preferredInstanceId != null && !preferredInstanceId.isEmpty()) {
                 InstanceSession pref = SESSIONS.get(preferredInstanceId);
                 String sp = pref != null && pref.xwayland != null ? pref.xwayland.socketPath() : null;
                 if (sp != null) out.add(sp);
+                return out;
             }
+            if (!allowCrossInstanceFallback) return out;
             for (InstanceSession s : SESSIONS.values()) {
                 String sp = s.xwayland != null ? s.xwayland.socketPath() : null;
                 if (sp != null && !out.contains(sp)) out.add(sp);
@@ -1521,14 +1675,46 @@ public final class LinuxService extends Service {
 
     @Override
     public void onDestroy() {
-        stopAllInternal();
+        List<InstanceSession> leftover = null;
+        synchronized (SESSIONS) {
+            destroyed = true;
+            if (instance == this) {
+                instance = null;
+                if (!SESSIONS.isEmpty()) {
+                    leftover = new ArrayList<>(SESSIONS.values());
+                    SESSIONS.clear();
+                }
+            }
+        }
+        ExecutorService exec = worker;
+        worker = null;
+        if (exec != null) {
+            List<Runnable> dropped = exec.shutdownNow();
+            for (Runnable r : dropped) {
+                if (r instanceof CommandTask) {
+                    try { ((CommandTask) r).abort(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+        if (leftover != null) {
+            final List<InstanceSession> toClose = leftover;
+            Thread cleanup = new Thread(() -> {
+                for (InstanceSession s : toClose) {
+                    closeSessionResources(s);
+                    AppLogStore.append(s.id, AppLogStore.CAT_EVENT, "instance", "Instance stopped · " + s.label);
+                }
+                notifyStateChanged();
+            }, "OronixSvcDestroy");
+            cleanup.setDaemon(false);
+            cleanup.start();
+        }
         synchronized (wakeLockGuard) {
             releaseWakeLockLocked();
             cpuWakeLock = null;
             wifiWakeLock = null;
         }
-        if (instance == this) instance = null;
         syncTelemetrySampler();
+        notifyStateChanged();
         super.onDestroy();
     }
 }

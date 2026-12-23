@@ -594,6 +594,19 @@ public final class TerminalActivity extends Activity {
             sharedEntry = null;
         }
         cleanupDedicated();
+        if (webView != null) {
+            try {
+                if (webView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) webView.getParent()).removeView(webView);
+                }
+                webView.stopLoading();
+                webView.loadUrl("about:blank");
+                webView.onPause();
+                webView.removeAllViews();
+                webView.destroy();
+            } catch (Throwable ignored) {}
+            webView = null;
+        }
         if (hadDedicated) LinuxService.notifyStateChanged();
         super.onDestroy();
     }

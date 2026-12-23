@@ -432,7 +432,6 @@ public final class SourcesActivity extends Activity {
             }
             Distro.saveCustomSources(this, list);
             if (indexChanged) {
-                NixStoreRepo.deleteCustomSourceState(getApplicationContext(), spec.id);
                 states.remove(spec.id);
                 counts.remove(spec.id);
                 Toast.makeText(this, I18n.t(S.source_saved_cleared), Toast.LENGTH_LONG).show();
@@ -440,7 +439,20 @@ public final class SourcesActivity extends Activity {
             cacheTouched[0] = false;
             dlg.dismiss();
             render();
-            reloadStatusesAsync();
+            if (indexChanged) {
+                Context app = getApplicationContext();
+                String sid = spec.id;
+                Thread t = new Thread(() -> {
+                    NixStoreRepo.deleteCustomSourceState(app, sid);
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) reloadStatusesAsync();
+                    });
+                }, "DelSourceState");
+                t.setDaemon(true);
+                t.start();
+            } else {
+                reloadStatusesAsync();
+            }
         }));
         dlg.show();
     }
@@ -483,7 +495,11 @@ public final class SourcesActivity extends Activity {
                 List<NixStoreLogic.SourceSpec> list = Distro.getCustomSources(this);
                 list.removeIf(x -> x.id.equals(spec.id));
                 Distro.saveCustomSources(this, list);
-                NixStoreRepo.deleteCustomSourceState(getApplicationContext(), spec.id);
+                Context app = getApplicationContext();
+                String sid = spec.id;
+                Thread delT = new Thread(() -> NixStoreRepo.deleteCustomSourceState(app, sid), "DelSourceState");
+                delT.setDaemon(true);
+                delT.start();
                 states.remove(spec.id);
                 counts.remove(spec.id);
                 if (spec.id.equals(Distro.getLastStoreSource(this))) {

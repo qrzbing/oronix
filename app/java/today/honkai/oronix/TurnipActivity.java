@@ -1513,10 +1513,10 @@ public final class TurnipActivity extends Activity {
                     if (inst != null) {
                         inst.proxy = newProxy.isEmpty() ? null : newProxy;
                         InstanceStore.save(this);
-                        Distro.syncRuntimeConfig(this, inst);
+                        Distro.syncRuntimeConfigAsync(this, inst);
                     } else {
                         Distro.setProxy(this, newProxy);
-                        Distro.syncAllInstalled(this);
+                        Distro.syncAllInstalledAsync(this);
                     }
                 }
                 Distro.setGithubMirrorConfig(this, newMode, newMirror);

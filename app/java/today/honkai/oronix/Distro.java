@@ -33,6 +33,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -1335,30 +1337,32 @@ final class Distro {
     }
 
     static void reinstallInstance(Context ctx, Instance inst, InstallListener listener) throws IOException {
-        enterNixLock();
-        try {
-            ensureSharedNix(ctx);
-            File tar = ensureBootstrapTar(ctx, false, listener);
-            File rootfs = inst.rootfsDir();
-            listener.onStage(I18n.t(S.distro_stage_clean_old), 60);
-            removeInstanceNixRoots(ctx, inst.id);
-            deleteRecursive(rootfs);
-            rootfs.mkdirs();
-            extractInto(ctx, tar, inst, listener);
-            if (!inst.sshKeyIds.isEmpty()) {
-                try {
-                    SshKeyStore.syncInstanceSshKeys(ctx, inst);
-                } catch (IOException e) {
-                    android.util.Log.w("Oronix.Distro", "Failed to sync SSH keys on reinstall: " + e.getMessage());
+        synchronized (NIX_LOCK) {
+            enterNixLock();
+            try {
+                ensureSharedNix(ctx);
+                File tar = ensureBootstrapTar(ctx, false, listener);
+                File rootfs = inst.rootfsDir();
+                listener.onStage(I18n.t(S.distro_stage_clean_old), 60);
+                removeInstanceNixRoots(ctx, inst.id);
+                deleteRecursive(rootfs);
+                rootfs.mkdirs();
+                extractInto(ctx, tar, inst, listener);
+                if (!inst.sshKeyIds.isEmpty()) {
+                    try {
+                        SshKeyStore.syncInstanceSshKeys(ctx, inst);
+                    } catch (IOException e) {
+                        android.util.Log.w("Oronix.Distro", "Failed to sync SSH keys on reinstall: " + e.getMessage());
+                    }
                 }
+                inst.cachedAppCount = -1;
+                inst.cachedSizeBytes = -1;
+                InstanceStore.upsert(ctx, inst);
+                installRuntimeBase(ctx, inst, listener);
+                listener.onStage(I18n.t(S.distro_stage_reset_done), 100);
+            } finally {
+                exitNixLock();
             }
-            inst.cachedAppCount = -1;
-            inst.cachedSizeBytes = -1;
-            InstanceStore.upsert(ctx, inst);
-            installRuntimeBase(ctx, inst, listener);
-            listener.onStage(I18n.t(S.distro_stage_reset_done), 100);
-        } finally {
-            exitNixLock();
         }
     }
 
@@ -1394,8 +1398,30 @@ final class Distro {
         syncRuntimeConfig(ctx, inst);
     }
 
+    private static final ExecutorService SYNC_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "OronixConfigSync");
+        t.setDaemon(true);
+        return t;
+    });
+
     static void syncRuntimeConfig(Context ctx, Instance inst) { GuestFsSync.syncRuntimeConfig(ctx, inst); }
     static void syncAllInstalled(Context ctx) { GuestFsSync.syncAllInstalled(ctx); }
+
+    static void syncRuntimeConfigAsync(Context ctx, Instance inst) {
+        if (ctx == null || inst == null) return;
+        Context app = ctx.getApplicationContext();
+        SYNC_EXECUTOR.execute(() -> {
+            try { syncRuntimeConfig(app, inst); } catch (Throwable ignored) {}
+        });
+    }
+
+    static void syncAllInstalledAsync(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        SYNC_EXECUTOR.execute(() -> {
+            try { syncAllInstalled(app); } catch (Throwable ignored) {}
+        });
+    }
     static void syncGlibcLoaderLink(File rootfs) { GuestFsSync.syncGlibcLoaderLink(rootfs); }
     static void syncGlibcToolsLinks(File rootfs) { GuestFsSync.syncGlibcToolsLinks(rootfs); }
     static boolean syncGuestUser(File rootfs, String username, String shell, boolean write) { return GuestFsSync.syncGuestUser(rootfs, username, shell, write); }
@@ -2090,8 +2116,23 @@ final class Distro {
             byte[] cur = Files.readAllBytes(f.toPath());
             if (java.util.Arrays.equals(cur, bytes)) return;
         }
-        try (FileOutputStream fos = new FileOutputStream(f)) {
-            fos.write(bytes);
+        File parent = f.getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        File tmp = new File(parent, "." + f.getName() + "." + TMP_SEQ.incrementAndGet() + ".tmp");
+        boolean committed = false;
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(bytes);
+                fos.getFD().sync();
+            }
+            try {
+                Os.rename(tmp.getPath(), f.getPath());
+            } catch (ErrnoException e) {
+                throw new IOException("Atomic replace failed for " + f.getPath() + ": " + e.getMessage(), e);
+            }
+            committed = true;
+        } finally {
+            if (!committed) tmp.delete();
         }
     }
 
@@ -2124,12 +2165,10 @@ final class Distro {
 
     static void setCachedSharedNixSize(long bytes) {
         cachedSharedNixSizeBytes = bytes;
-        SettingsSectionActivity.lastSharedNixSizeBytes = bytes;
     }
 
     static void clearCachedSharedNixSize() {
         cachedSharedNixSizeBytes = -1L;
-        SettingsSectionActivity.lastSharedNixSizeBytes = -1L;
     }
 
     static class GuestCommandException extends IOException {

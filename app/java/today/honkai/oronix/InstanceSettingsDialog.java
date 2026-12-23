@@ -289,7 +289,7 @@ final class InstanceSettingsDialog {
                     userChanged = true;
                 }
                 InstanceStore.save(act);
-                Distro.syncRuntimeConfig(act, inst);
+                Distro.syncRuntimeConfigAsync(act, inst);
                 if (userChanged) {
                     if (!oldHomePath.equals(inst.effectiveHome())) {
                         try { SshKeyStore.cleanupManagedKeysInHome(inst.rootfsDir(), oldHomePath); } catch (IOException ignored) {}

@@ -74,8 +74,11 @@ final class WaylandImeController {
             pendCommit.setLength(0); pendDelBeforeBytes = 0; pendDelAfterBytes = 0;
             sentPreedit = (pb != null && pb.length > 0);
             if (cs != null && hasSurr) {
-                int s = Math.min(surrCursor, surrAnchor), e = Math.max(surrCursor, surrAnchor);
-                surrText = surrText.substring(0, s) + cs + surrText.substring(e);
+                String base = surrText != null ? surrText : "";
+                int len = base.length();
+                int s = Math.max(0, Math.min(Math.min(surrCursor, surrAnchor), len));
+                int e = Math.max(s, Math.min(Math.max(surrCursor, surrAnchor), len));
+                surrText = base.substring(0, s) + cs + base.substring(e);
                 surrCursor = surrAnchor = s + cs.length();
             }
             WaylandServer.imeUpdate(wid, db, da, cb, pb, pcur);
@@ -166,14 +169,17 @@ final class WaylandImeController {
                 for (int i = 0; i < Math.min(afterLength, 64); i++) host.sendSyntheticKey(111, false);
                 return true;
             }
-            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            String base = surrText != null ? surrText : "";
+            int len = base.length();
+            int selS = Math.max(0, Math.min(Math.min(surrCursor, surrAnchor), len));
+            int selE = Math.max(selS, Math.min(Math.max(surrCursor, surrAnchor), len));
             int bStart = Math.max(0, selS - Math.max(0, beforeLength));
-            if (bStart > 0 && Character.isLowSurrogate(surrText.charAt(bStart))) bStart--;
-            int aEnd = Math.min(surrText.length(), selE + Math.max(0, afterLength));
-            if (aEnd < surrText.length() && Character.isLowSurrogate(surrText.charAt(aEnd))) aEnd++;
-            pendDelBeforeBytes += utf16RangeByteLen(surrText, bStart, selS);
-            pendDelAfterBytes += utf16RangeByteLen(surrText, selE, aEnd);
-            surrText = surrText.substring(0, bStart) + surrText.substring(aEnd);
+            if (bStart > 0 && bStart < len && Character.isLowSurrogate(base.charAt(bStart))) bStart--;
+            int aEnd = Math.min(len, selE + Math.max(0, afterLength));
+            if (aEnd < len && Character.isLowSurrogate(base.charAt(aEnd))) aEnd++;
+            pendDelBeforeBytes += utf16RangeByteLen(base, bStart, selS);
+            pendDelAfterBytes += utf16RangeByteLen(base, selE, aEnd);
+            surrText = base.substring(0, bStart) + base.substring(aEnd);
             surrCursor = surrAnchor = bStart;
             dirty = true;
             maybeFlush();
@@ -183,13 +189,16 @@ final class WaylandImeController {
         @Override
         public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
             if (!hasSurr) return deleteSurroundingText(beforeLength, afterLength);
-            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            String base = surrText != null ? surrText : "";
+            int len = base.length();
+            int selS = Math.max(0, Math.min(Math.min(surrCursor, surrAnchor), len));
+            int selE = Math.max(selS, Math.min(Math.max(surrCursor, surrAnchor), len));
             int bChars = 0, aChars = 0;
             for (int i = 0; i < beforeLength && selS - bChars > 0; i++) {
-                bChars += Character.charCount(Character.codePointBefore(surrText, selS - bChars));
+                bChars += Character.charCount(Character.codePointBefore(base, selS - bChars));
             }
-            for (int i = 0; i < afterLength && selE + aChars < surrText.length(); i++) {
-                aChars += Character.charCount(Character.codePointAt(surrText, selE + aChars));
+            for (int i = 0; i < afterLength && selE + aChars < len; i++) {
+                aChars += Character.charCount(Character.codePointAt(base, selE + aChars));
             }
             return deleteSurroundingText(bChars, aChars);
         }
@@ -197,30 +206,40 @@ final class WaylandImeController {
         @Override
         public CharSequence getTextBeforeCursor(int n, int flags) {
             if (!hasSurr || n <= 0) return "";
-            int selS = Math.min(surrCursor, surrAnchor);
-            return surrText.substring(Math.max(0, selS - n), selS);
+            String base = surrText != null ? surrText : "";
+            int selS = Math.max(0, Math.min(Math.min(surrCursor, surrAnchor), base.length()));
+            return base.substring(Math.max(0, selS - n), selS);
         }
 
         @Override
         public CharSequence getTextAfterCursor(int n, int flags) {
             if (!hasSurr || n <= 0) return "";
-            int selE = Math.max(surrCursor, surrAnchor);
-            return surrText.substring(selE, Math.min(surrText.length(), selE + n));
+            String base = surrText != null ? surrText : "";
+            int len = base.length();
+            int selE = Math.max(0, Math.min(Math.max(surrCursor, surrAnchor), len));
+            return base.substring(selE, Math.min(len, selE + n));
         }
 
         @Override
         public CharSequence getSelectedText(int flags) {
             if (!hasSurr || surrCursor == surrAnchor) return null;
-            return surrText.substring(Math.min(surrCursor, surrAnchor), Math.max(surrCursor, surrAnchor));
+            String base = surrText != null ? surrText : "";
+            int len = base.length();
+            int s = Math.max(0, Math.min(Math.min(surrCursor, surrAnchor), len));
+            int e = Math.max(s, Math.min(Math.max(surrCursor, surrAnchor), len));
+            return s < e ? base.substring(s, e) : null;
         }
 
         @Override
         public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
             if (Build.VERSION.SDK_INT < 31 || !hasSurr) return null;
-            int selS = Math.min(surrCursor, surrAnchor), selE = Math.max(surrCursor, surrAnchor);
+            String base = surrText != null ? surrText : "";
+            int len = base.length();
+            int selS = Math.max(0, Math.min(Math.min(surrCursor, surrAnchor), len));
+            int selE = Math.max(selS, Math.min(Math.max(surrCursor, surrAnchor), len));
             int start = Math.max(0, selS - Math.max(0, beforeLength));
-            int end = Math.min(surrText.length(), selE + Math.max(0, afterLength));
-            return new SurroundingText(surrText.substring(start, end), selS - start, selE - start, start);
+            int end = Math.min(len, selE + Math.max(0, afterLength));
+            return new SurroundingText(base.substring(start, end), selS - start, selE - start, start);
         }
 
         @Override
@@ -1011,8 +1030,8 @@ final class WaylandImeController {
 
     private List<String> candidateX11Sockets() {
         int wid = winId();
-        String instId = wid > 0 ? WaylandServer.instanceIdForWindow(wid) : "";
-        return LinuxService.xwaylandSocketPaths(instId);
+        String instId = wid > 0 ? WaylandServer.resolveInstanceIdForWindow(wid) : "";
+        return LinuxService.xwaylandSocketPathsForInstance(instId);
     }
 
     void sendManualText(String s) {

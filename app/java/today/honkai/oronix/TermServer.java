@@ -162,9 +162,9 @@ final class TermServer {
             InputStream in = new BufferedInputStream(sock.getInputStream());
             OutputStream out = sock.getOutputStream();
             String reqLine = readLine(in);
-            if (reqLine == null) { sock.close(); return; }
+            if (reqLine == null) return;
             String[] parts = reqLine.split(" ");
-            if (parts.length < 2) { sock.close(); return; }
+            if (parts.length < 2) return;
             String rawTarget = parts[1];
 
             Map<String, String> headers = new HashMap<>();
@@ -188,11 +188,10 @@ final class TermServer {
             if ("/ws".equals(path)) {
                 if (!hasValidToken(query)) {
                     sendHttp(out, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
-                    sock.close();
                     return;
                 }
                 String key = headers.get("sec-websocket-key");
-                if (key == null) { sock.close(); return; }
+                if (key == null) return;
                 String accept = computeWsAccept(key);
                 String resp = "HTTP/1.1 101 Switching Protocols\r\n"
                     + "Upgrade: websocket\r\n"
@@ -217,7 +216,6 @@ final class TermServer {
             if ("/".equals(path) || "/index.html".equals(path)) {
                 if (!hasValidToken(query)) {
                     sendHttp(out, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
-                    sock.close();
                     return;
                 }
                 serveAsset(out, "term/index.html", "text/html; charset=utf-8");
@@ -230,8 +228,14 @@ final class TermServer {
             } else {
                 sendHttp(out, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8));
             }
-            sock.close();
         } catch (Throwable ignored) {
+        } finally {
+            synchronized (clientLock) {
+                if (activeWsSock == sock) {
+                    activeWsSock = null;
+                    activeWsOut = null;
+                }
+            }
             try { sock.close(); } catch (IOException ignored2) {}
         }
     }
