@@ -277,8 +277,34 @@ public final class MirrorLogicTest {
         MirrorLogic.MirrorSpec nju = MirrorLogic.find(null, "nju");
         check(nju.builtin && nju.baseUrl.equals("https://mirrors.nju.edu.cn"), "finds nju");
         check(MirrorLogic.nixSubstituters(nju)
-            .equals("https://mirrors.nju.edu.cn/nix-channels/store?priority=10 https://cache.nixos.org?priority=40"),
-            "nju nix with priority");
+            .equals("https://mirrors.nju.edu.cn/nix-channels/store?priority=10 https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=20 https://cache.nixos.org?priority=40"),
+            "nju nix with 3-tier domestic fallback chain");
+        MirrorLogic.MirrorSpec tuna = MirrorLogic.find(null, "tuna");
+        MirrorLogic.MirrorSpec bfsu = MirrorLogic.find(null, "bfsu");
+        MirrorLogic.MirrorSpec ustc = MirrorLogic.find(null, "ustc");
+        MirrorLogic.MirrorSpec cernet = MirrorLogic.find(null, "cernet");
+        check(MirrorLogic.nixSubstituters(tuna)
+            .equals("https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10 https://mirrors.nju.edu.cn/nix-channels/store?priority=20 https://cache.nixos.org?priority=40"),
+            "tuna -> nju -> cache.nixos.org 3-tier chain");
+        check(MirrorLogic.nixSubstituters(bfsu)
+            .equals("https://mirrors.bfsu.edu.cn/nix-channels/store?priority=10 https://mirrors.nju.edu.cn/nix-channels/store?priority=20 https://cache.nixos.org?priority=40"),
+            "bfsu -> nju -> cache.nixos.org 3-tier chain");
+        check(MirrorLogic.nixSubstituters(ustc)
+            .equals("https://mirrors.ustc.edu.cn/nix-channels/store?priority=10 https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=20 https://cache.nixos.org?priority=40"),
+            "ustc -> tuna -> cache.nixos.org 3-tier chain");
+        check(MirrorLogic.nixSubstituters(cernet)
+            .equals("https://mirrors.cernet.edu.cn/nix-channels/store?priority=10 https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=20 https://cache.nixos.org?priority=40"),
+            "cernet -> tuna -> cache.nixos.org 3-tier chain");
+        for (MirrorLogic.MirrorSpec b : MirrorLogic.BUILTIN) {
+            if (MirrorLogic.ID_OFFICIAL.equals(b.id)) continue;
+            String[] parts = MirrorLogic.nixSubstituters(b).split(" ");
+            check(parts.length == 3
+                && parts[0].endsWith("?priority=10")
+                && parts[1].endsWith("?priority=20")
+                && parts[2].equals("https://cache.nixos.org?priority=40")
+                && !parts[0].substring(0, parts[0].indexOf('?')).equals(parts[1].substring(0, parts[1].indexOf('?'))),
+                "domestic mirror " + b.id + " emits 3 distinct prioritized substituters");
+        }
         check(MirrorLogic.bootstrapDownloadUrl(nju, "arm64-v8a")
             .equals("https://mirrors.nju.edu.cn/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz"),
             "nju bootstrap arm64");
@@ -321,8 +347,19 @@ public final class MirrorLogicTest {
         check(conf.contains("stalled-download-timeout = 20\n"), "sets stalled timeout");
         check(conf.contains("download-attempts = 3\n"), "sets download attempts");
         check(conf.contains("narinfo-cache-negative-ttl = 60\n"), "sets negative ttl");
-        check(conf.contains("substituters = https://mirrors.nju.edu.cn/nix-channels/store?priority=10 https://cache.nixos.org?priority=40\n"),
-            "sets prioritized substituters");
+        check(conf.contains("substituters = https://mirrors.nju.edu.cn/nix-channels/store?priority=10 https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=20 https://cache.nixos.org?priority=40\n"),
+            "sets 3-tier prioritized substituters for nju");
+        check(conf.contains("trusted-public-keys = " + MirrorLogic.OFFICIAL_NIX_KEY + "\n"),
+            "sets official trusted-public-keys");
+        String tunaConf = MirrorLogic.buildNixConf(tuna);
+        check(tunaConf.contains("substituters = https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10 https://mirrors.nju.edu.cn/nix-channels/store?priority=20 https://cache.nixos.org?priority=40\n"),
+            "sets 3-tier prioritized substituters for tuna");
+        String customConf = MirrorLogic.buildNixConf(custom);
+        check(customConf.contains("substituters = https://nix.local/store?priority=5 https://cache.nixos.org?priority=40\n"),
+            "custom mirror does not insert domestic backup");
+        String offConf = MirrorLogic.buildNixConf(off);
+        check(offConf.contains("substituters = https://cache.nixos.org?priority=40\n"),
+            "official mirror keeps single cache.nixos.org substituter");
         check(conf.contains("!include /etc/nix/nix.local.conf\n"), "includes nix.local.conf");
 
         String dbusIn = "<busconfig>\n  <type>session</type>\n  <include ignore_missing=\"yes\">/etc/dbus-1/session.conf</include>\n</busconfig>\n";

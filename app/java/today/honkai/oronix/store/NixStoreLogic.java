@@ -40,6 +40,8 @@ public final class NixStoreLogic {
     static final String ORONIX_PACKAGES_SOURCE_NAME = "Oronix Packages";
     public static final String ORONIX_PACKAGES_FLAKE_URL = "github:qrzbing/oronix-packages";
     public static final String ORONIX_PACKAGES_RAW_BASE = "https://raw.githubusercontent.com/qrzbing/oronix-packages/master";
+    public static final String ORONIX_PACKAGES_INDEX_URL = ORONIX_PACKAGES_RAW_BASE + "/store/index.json";
+    public static final String QRZ_NUR_INDEX_URL = "https://raw.githubusercontent.com/qrzbing/nur-packages/main/store/index.json";
     static final int MAX_ORONIX_GLUE_BUILDS = 24;
     private static final Set<String> TRUSTED_ORONIX_GLUE_ATTRS = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList("box64-wine", "fonts-conf", "gpu-tools", "ai-tools")));
@@ -128,12 +130,12 @@ public final class NixStoreLogic {
 
         static SourceSpec qrzNur() {
             return new SourceSpec(QRZ_NUR_SOURCE_ID, QRZ_NUR_SOURCE_NAME, SOURCE_TYPE_FLAKE,
-                QRZ_NUR_FLAKE_URL, "", "", MirrorLogic.EXTRA_CACHE_ID_HONKAI, true);
+                QRZ_NUR_FLAKE_URL, QRZ_NUR_INDEX_URL, "", MirrorLogic.EXTRA_CACHE_ID_HONKAI, true);
         }
 
         static SourceSpec oronixPackages() {
             return new SourceSpec(ORONIX_PACKAGES_SOURCE_ID, ORONIX_PACKAGES_SOURCE_NAME, SOURCE_TYPE_FLAKE,
-                ORONIX_PACKAGES_FLAKE_URL, "", "", MirrorLogic.EXTRA_CACHE_ID_HONKAI, true);
+                ORONIX_PACKAGES_FLAKE_URL, ORONIX_PACKAGES_INDEX_URL, "", MirrorLogic.EXTRA_CACHE_ID_HONKAI, true);
         }
     }
 
@@ -650,6 +652,127 @@ public final class NixStoreLogic {
         if (!pkg.version.isEmpty()) return pkg.version.equals(row.version);
         if (row.version.isEmpty()) return false;
         return storePathDisplayName(pkg.storePath).endsWith("-" + row.version);
+    }
+
+    public static final class UpdateCandidate {
+        public final InstalledPkg pkg;
+        public final SourceSpec spec;
+        public final SourceState state;
+        public final PkgRow row;
+        public final boolean sameVersion;
+        public final boolean isForward;
+
+        public UpdateCandidate(InstalledPkg pkg, SourceSpec spec, SourceState state,
+                               PkgRow row, boolean sameVersion, boolean isForward) {
+            this.pkg = pkg;
+            this.spec = spec;
+            this.state = state;
+            this.row = row;
+            this.sameVersion = sameVersion;
+            this.isForward = isForward;
+        }
+    }
+
+    public static final class UpdateSummary {
+        public final List<UpdateCandidate> forwardUpgrades;
+        public final List<UpdateCandidate> sameVersionRebuilds;
+        public final List<UpdateCandidate> downgrades;
+
+        public UpdateSummary(List<UpdateCandidate> forwardUpgrades,
+                             List<UpdateCandidate> sameVersionRebuilds,
+                             List<UpdateCandidate> downgrades) {
+            this.forwardUpgrades = forwardUpgrades != null
+                ? Collections.unmodifiableList(new ArrayList<>(forwardUpgrades)) : Collections.emptyList();
+            this.sameVersionRebuilds = sameVersionRebuilds != null
+                ? Collections.unmodifiableList(new ArrayList<>(sameVersionRebuilds)) : Collections.emptyList();
+            this.downgrades = downgrades != null
+                ? Collections.unmodifiableList(new ArrayList<>(downgrades)) : Collections.emptyList();
+        }
+
+        public int forwardCount() { return forwardUpgrades.size(); }
+        public int rebuildCount() { return sameVersionRebuilds.size(); }
+        public int downgradeCount() { return downgrades.size(); }
+        public boolean hasAnyForward() { return !forwardUpgrades.isEmpty() || !sameVersionRebuilds.isEmpty(); }
+    }
+
+    /**
+     * Classifies installed package updates into:
+     * - forwardUpgrades: version changed and source moved forward (default Update All target)
+     * - sameVersionRebuilds: same version and source moved forward (opt-in rebuilds)
+     * - downgrades: source moved backward / switched away (excluded from Update All)
+     */
+    public static UpdateSummary classifyUpdates(List<UpdateCandidate> candidates) {
+        List<UpdateCandidate> forward = new ArrayList<>();
+        List<UpdateCandidate> rebuilds = new ArrayList<>();
+        List<UpdateCandidate> downgrades = new ArrayList<>();
+        if (candidates != null) {
+            Set<String> seen = new HashSet<>();
+            for (UpdateCandidate c : candidates) {
+                if (c == null || c.pkg == null || !c.pkg.isManaged() || c.pkg.attr.isEmpty()
+                        || c.spec == null || c.state == null || c.row == null) {
+                    continue;
+                }
+                String key = !c.pkg.profileKey.isEmpty()
+                    ? c.pkg.profileKey : (c.pkg.sourceId + "#" + c.pkg.attr);
+                if (!seen.add(key)) continue;
+                if (!c.isForward) {
+                    downgrades.add(c);
+                } else if (c.sameVersion) {
+                    rebuilds.add(c);
+                } else {
+                    forward.add(c);
+                }
+            }
+        }
+        Comparator<UpdateCandidate> byTitle = Comparator.comparing(
+            c -> c.pkg.displayTitle().toLowerCase(Locale.ROOT));
+        forward.sort(byTitle);
+        rebuilds.sort(byTitle);
+        downgrades.sort(byTitle);
+        return new UpdateSummary(forward, rebuilds, downgrades);
+    }
+
+    /**
+     * Parses Nix dry-run download size text such as "0.46 MiB download, 1.52 MiB unpacked" into bytes,
+     * returning -1 if empty or unparseable.
+     */
+    static long parseFetchDownloadBytes(String fetchSummary) {
+        if (fetchSummary == null) return -1L;
+        String s = fetchSummary.trim();
+        if (s.isEmpty()) return -1L;
+        int dlIdx = s.toLowerCase(Locale.ROOT).indexOf("download");
+        String part = dlIdx > 0 ? s.substring(0, dlIdx).trim() : s;
+        String[] toks = part.split("\\s+");
+        if (toks.length < 2) return -1L;
+        double val;
+        try {
+            val = Double.parseDouble(toks[0]);
+        } catch (NumberFormatException e) {
+            return -1L;
+        }
+        if (Double.isNaN(val) || Double.isInfinite(val) || val < 0.0) return -1L;
+        String unit = toks[1].toLowerCase(Locale.ROOT);
+        double mult;
+        if ("b".equals(unit)) mult = 1.0;
+        else if ("kib".equals(unit) || "kb".equals(unit) || "k".equals(unit)) mult = 1024.0;
+        else if ("mib".equals(unit) || "mb".equals(unit) || "m".equals(unit)) mult = 1024.0 * 1024.0;
+        else if ("gib".equals(unit) || "gb".equals(unit) || "g".equals(unit)) mult = 1024.0 * 1024.0 * 1024.0;
+        else if ("tib".equals(unit) || "tb".equals(unit) || "t".equals(unit)) mult = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+        else return -1L;
+        double bytes = val * mult;
+        if (bytes >= (double) Long.MAX_VALUE) return Long.MAX_VALUE;
+        return Math.round(bytes);
+    }
+
+    static String formatBinaryBytes(long bytes) {
+        if (bytes <= 0L) return "0 B";
+        if (bytes < 1024L) return bytes + " B";
+        double kib = bytes / 1024.0;
+        if (kib < 1024.0) return String.format(Locale.US, "%.1f KiB", kib);
+        double mib = kib / 1024.0;
+        if (mib < 1024.0) return String.format(Locale.US, "%.1f MiB", mib);
+        double gib = mib / 1024.0;
+        return String.format(Locale.US, "%.2f GiB", gib);
     }
 
     public static String stripSystemAttrPrefix(String attrPath) {
@@ -1441,22 +1564,50 @@ public final class NixStoreLogic {
     static String buildDryRunCmd(String flakeRef, String attr, String substitutersOrNull, boolean allowUnfree) {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
+        boolean primaryOnlyStage = substitutersOrNull != null && !substitutersOrNull.isEmpty();
         StringBuilder sb = new StringBuilder();
         sb.append(NIX_ENV_PREFIX).append('\n');
         if (allowUnfree) sb.append("NIXPKGS_ALLOW_UNFREE=1 ");
         /* fallback=true on --dry-run skips unreachable caches (e.g. cache.nixos.org without proxy) instead of aborting.
          * always-allow-substitutes=true fetches cached symlinkJoin/wrapQtAppsHook wrappers (e.g. prismlauncher, krita)
-         * instead of flagging them as local builds and pulling hundreds of build-time -dev dependencies. */
+         * instead of flagging them as local builds and pulling hundreds of build-time -dev dependencies.
+         * Stage 1 (primary mirror) stays snappy (5s / 1 attempt); Stage 2 (fallback chain incl. cache.nixos.org) uses 8s / 2 attempts. */
         sb.append("nix build --dry-run --no-link --option flake-registry ''"
             + " --option always-allow-substitutes true"
-            + " --option fallback true --option connect-timeout 3 --option download-attempts 1");
+            + " --option fallback true --option connect-timeout ")
+            .append(primaryOnlyStage ? "5 --option download-attempts 1" : "8 --option download-attempts 2");
         if (allowUnfree) sb.append(" --impure");
-        if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
+        if (primaryOnlyStage) {
             sb.append(" --option substituters ").append(GuestConfigLogic.shQuote(substitutersOrNull))
                 .append(" --option extra-substituters ''");
         }
         sb.append(' ').append(GuestConfigLogic.shQuote(flakeRef + "#" + attr)).append('\n');
         return sb.toString();
+    }
+
+    /**
+     * Returns true when a Stage-1 (primary-only) dry-run error is fatal (e.g. SIGKILL/signal) or a deterministic
+     * Nix evaluation/attribute/platform/broken error that cannot be resolved by trying fallback substituters.
+     * Transient HTTP/network/missing-narinfo/missing-nar errors return false so Stage 2 fallback runs.
+     */
+    static boolean isFatalOrEvalProbeError(DryRunPlan plan) {
+        if (plan == null || plan.error.isEmpty()) return false;
+        if (plan.exitCode > 128) return true;
+        String lower = plan.error.toLowerCase(Locale.ROOT);
+        return lower.contains("does not provide attribute")
+            || (lower.contains("attribute ") && lower.contains("missing"))
+            || lower.contains("is marked as broken")
+            || lower.contains("is not available on the requested hostplatform")
+            || lower.contains("is marked as insecure")
+            || lower.contains("because it has an unfree license")
+            || lower.contains("refusing to evaluate")
+            || lower.contains("infinite recursion encountered")
+            || lower.contains("syntax error")
+            || (lower.contains("assertion ") && lower.contains("failed"))
+            || lower.contains("cannot coerce ")
+            || lower.contains("undefined variable")
+            || lower.contains("has been removed")
+            || lower.contains("does not contain a 'flake.nix'");
     }
 
     /**
@@ -1502,13 +1653,10 @@ public final class NixStoreLogic {
                     }
                 }
                 if (fetchArgs.length() > 0) {
+                    /* Always preserve nix.conf priority-ordered fallback substituters during install (never strip them). */
                     sb.append("nix-store -r --option max-jobs 0 --option always-allow-substitutes true");
                     if (allowFallback) {
-                        sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
-                    }
-                    if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-                        sb.append(" --option substituters ").append(GuestConfigLogic.shQuote(substitutersOrNull))
-                            .append(" --option extra-substituters ''");
+                        sb.append(" --option fallback true --option connect-timeout 8 --option download-attempts 2");
                     }
                     sb.append(fetchArgs).append(" >/dev/null\n");
                 }
@@ -1527,12 +1675,11 @@ public final class NixStoreLogic {
             if (allowUnfree) sb.append(" --impure");
             if (allowFallback && !allowLocalBuild) {
                 /* NEVER combine --max-jobs 1 with --option fallback true; strictly bounded by --max-jobs 0. */
-                sb.append(" --option fallback true --option connect-timeout 3 --option download-attempts 1");
+                sb.append(" --option fallback true --option connect-timeout 8 --option download-attempts 2");
             }
-            if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
-                sb.append(" --option substituters ").append(GuestConfigLogic.shQuote(substitutersOrNull))
-                    .append(" --option extra-substituters ''");
-            }
+            /* Never override --option substituters / --option extra-substituters here: rely on nix.conf's
+             * priority ordering (primary -> backup domestic -> cache.nixos.org + extra caches) so a missing
+             * .nar.xz payload on the primary mirror falls back cleanly instead of failing the install. */
             sb.append(' ').append(target).append(")\n");
         }
         sb.append("set -- $OUT\n");

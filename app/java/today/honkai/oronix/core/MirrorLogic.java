@@ -25,6 +25,7 @@ public final class MirrorLogic {
     static final String OFFICIAL_ALPINE = "https://dl-cdn.alpinelinux.org/alpine";
     public static final String DEFAULT_SOURCE_ID = "nixos-unstable";
     static final int PRIO_MIRROR = 10;
+    static final int PRIO_BACKUP_MIRROR = 20;
     static final int PRIO_OFFICIAL = 40;
 
     static final String NIX_CONF_PATH = "/etc/nix/nix.conf";
@@ -163,12 +164,50 @@ public final class MirrorLogic {
         return withPriority(primary, PRIO_MIRROR);
     }
 
+    /** Returns the paired backup domestic mirror id for built-in CN mirrors, or "" for official/custom mirrors. */
+    static String backupDomesticMirrorId(MirrorSpec m) {
+        if (m == null || !m.builtin) return "";
+        if (ID_TUNA.equals(m.id)) return ID_NJU;
+        if (ID_BFSU.equals(m.id)) return ID_NJU;
+        if (ID_USTC.equals(m.id)) return ID_TUNA;
+        if (ID_NJU.equals(m.id)) return ID_TUNA;
+        if (ID_CERNET.equals(m.id)) return ID_TUNA;
+        return "";
+    }
+
+    private static String stripUrlQuery(String url) {
+        if (url == null) return "";
+        int q = url.indexOf('?');
+        return q >= 0 ? url.substring(0, q) : url;
+    }
+
+    /** Returns the paired domestic backup substituter tagged at priority=20, or "" if none / duplicate of primary. */
+    static String nixBackupSubstituter(MirrorSpec m) {
+        String backupId = backupDomesticMirrorId(m);
+        if (backupId.isEmpty() || backupId.equals(m.id)) return "";
+        MirrorSpec backup = null;
+        for (MirrorSpec b : BUILTIN) {
+            if (backupId.equals(b.id)) { backup = b; break; }
+        }
+        if (backup == null) return "";
+        String url = !backup.nix.isEmpty() ? backup.nix
+            : (!backup.baseUrl.isEmpty() ? backup.baseUrl + "/nix-channels/store" : "");
+        if (url.isEmpty() || url.equals(OFFICIAL_NIX) || url.startsWith(OFFICIAL_NIX + "?")) return "";
+        String primaryBare = stripUrlQuery(nixPrimarySubstituter(m));
+        if (!primaryBare.isEmpty() && primaryBare.equals(stripUrlQuery(url))) return "";
+        return withPriority(url, PRIO_BACKUP_MIRROR);
+    }
+
     static String nixSubstituters(MirrorSpec m) {
         String primary = nixPrimarySubstituter(m);
         String off = withPriority(OFFICIAL_NIX, PRIO_OFFICIAL);
         if (primary.isEmpty()) {
             if (m != null && m.nix.startsWith(OFFICIAL_NIX + "?")) return withPriority(m.nix, PRIO_OFFICIAL);
             return off;
+        }
+        String backup = nixBackupSubstituter(m);
+        if (!backup.isEmpty()) {
+            return primary + " " + backup + " " + off;
         }
         return primary + " " + off;
     }

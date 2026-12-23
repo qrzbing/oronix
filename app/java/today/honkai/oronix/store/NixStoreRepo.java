@@ -2,10 +2,13 @@ package today.honkai.oronix.store;
 
 import android.content.Context;
 import android.system.Os;
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -21,6 +24,7 @@ import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.PtyBridge;
 import today.honkai.oronix.S;
+import today.honkai.oronix.core.GithubMirrorPolicy;
 import today.honkai.oronix.core.GuestCommandRunner;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
@@ -514,43 +518,89 @@ public final class NixStoreRepo {
         File tmpJson = new File(tmpDir, "oronix-search-" + System.nanoTime() + ".json");
         int[] written = { 0 };
         try {
+            boolean fetchedPrebuilt = false;
             if (!spec.indexUrl.isEmpty()) {
-                if (spec.indexUrl.toLowerCase(Locale.ROOT).endsWith(".br")) {
-                    status(onStatus, I18n.t(S.repo_stage_dl_source_index, spec.name));
-                    HttpClient.downloadWithRedirects(ctx, spec.indexUrl, tmpBr, proxy, cancel,
-                        (done, total) -> status(onStatus, formatDl(I18n.t(S.repo_dl_index_label), done, total)));
-                    if (!new File(rootfs, "usr/bin/brotli").exists()) {
-                        synchronized (SharedNixStore.NIX_LOCK) {
-                            SharedNixStore.enterNixLock();
-                            try { InstanceProvisioner.ensureBrotli(ctx, inst, cancel); }
-                            finally { SharedNixStore.exitNixLock(); }
+                List<GithubMirrorPolicy.CandidateUrl> candidates = PrefsStore.githubCandidateUrls(ctx, spec.indexUrl, guestProxy);
+                boolean isBrotli = spec.indexUrl.toLowerCase(Locale.ROOT).endsWith(".br");
+                for (GithubMirrorPolicy.CandidateUrl cand : candidates) {
+                    if (cancel != null) cancel.check();
+                    int connectTimeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+                    written[0] = 0;
+                    tmpTsv.delete();
+                    tmpBr.delete();
+                    try {
+                        if (isBrotli) {
+                            status(onStatus, I18n.t(S.repo_stage_dl_source_index, spec.name));
+                            HttpClient.downloadWithRedirects(ctx, cand.url, tmpBr, proxy, connectTimeout, cancel,
+                                (done, total) -> status(onStatus, formatDl(I18n.t(S.repo_dl_index_label), done, total)));
+                            if (!new File(rootfs, "usr/bin/brotli").exists()) {
+                                synchronized (SharedNixStore.NIX_LOCK) {
+                                    SharedNixStore.enterNixLock();
+                                    try { InstanceProvisioner.ensureBrotli(ctx, inst, cancel); }
+                                    finally { SharedNixStore.exitNixLock(); }
+                                }
+                            }
+                            status(onStatus, I18n.t(S.repo_stage_trim_index));
+                            String brCmd = "brotli -dc " + GuestConfigLogic.shQuote("/tmp/" + tmpBr.getName()) + " 2>/dev/null";
+                            long detailed;
+                            try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
+                                detailed = GuestCommandRunner.runGuestCmdStreamDetailed(ctx, rootfs, "", brCmd, cancel, in -> {
+                                    written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
+                                        n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
+                                    byte[] drain = new byte[4096];
+                                    while (in.read(drain, 0, drain.length) > 0) {}
+                                });
+                            }
+                            int rc = PtyBridge.exitCodeOf(detailed);
+                            if (rc != 0) {
+                                throw GuestCommandRunner.guestCommandFailed(ctx, "brotli", inst.id,
+                                    rc, PtyBridge.wasSignaled(detailed), "", I18n.t(S.repo_err_index_decompress, rc));
+                            }
+                        } else {
+                            status(onStatus, I18n.t(S.repo_stage_stream_source_index, spec.name));
+                            HttpURLConnection conn = null;
+                            try {
+                                conn = HttpClient.openFollowingRedirects(
+                                    ctx, cand.url, proxy, MirrorLogic.ACCEPT_ANY, null, null, connectTimeout, cancel);
+                                try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
+                                     FileOutputStream fos = new FileOutputStream(tmpTsv)) {
+                                    if (cancel != null) cancel.check();
+                                    written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
+                                        n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
+                                    if (cancel != null) cancel.check();
+                                }
+                            } finally {
+                                if (conn != null) {
+                                    if (cancel != null) cancel.conn.compareAndSet(conn, null);
+                                    conn.disconnect();
+                                }
+                            }
                         }
-                    }
-                    status(onStatus, I18n.t(S.repo_stage_trim_index));
-                    String brCmd = "brotli -dc " + GuestConfigLogic.shQuote("/tmp/" + tmpBr.getName()) + " 2>/dev/null";
-                    long detailed;
-                    try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
-                        detailed = GuestCommandRunner.runGuestCmdStreamDetailed(ctx, rootfs, "", brCmd, cancel, in -> {
-                            written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
-                                n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n)));
-                            byte[] drain = new byte[4096];
-                            while (in.read(drain, 0, drain.length) > 0) {}
-                        });
-                    }
-                    int rc = PtyBridge.exitCodeOf(detailed);
-                    if (rc != 0) {
-                        throw GuestCommandRunner.guestCommandFailed(ctx, "brotli", inst.id,
-                            rc, PtyBridge.wasSignaled(detailed), "", I18n.t(S.repo_err_index_decompress, rc));
-                    }
-                } else {
-                    status(onStatus, I18n.t(S.repo_stage_stream_source_index, spec.name));
-                    try (FileOutputStream fos = new FileOutputStream(tmpTsv)) {
-                        HttpClient.streamUrl(ctx, spec.indexUrl, proxy, cancel, in ->
-                            written[0] = NixStoreLogic.trimPackagesJson(in, fos, system, spec.attrStripPrefix, true,
-                                n -> status(onStatus, I18n.t(S.repo_stage_indexed_count, n))));
+                        if (written[0] > 0) {
+                            if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                                GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+                            }
+                            fetchedPrebuilt = true;
+                            break;
+                        }
+                    } catch (IOException e) {
+                        if (cancel != null && cancel.isCancelled()) throw new HttpClient.CancelledException();
+                        if (e instanceof HttpClient.CancelledException) throw e;
+                        if (e instanceof GuestCommandRunner.GuestCommandException
+                                && ((GuestCommandRunner.GuestCommandException) e).exitCode == 137) {
+                            throw e;
+                        }
+                        if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+                            GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+                        }
+                        written[0] = 0;
+                        tmpTsv.delete();
+                        tmpBr.delete();
                     }
                 }
-            } else {
+            }
+            if (!fetchedPrebuilt) {
+                /* Graceful fallback to local `nix search` when prebuilt indexUrl is unset or unavailable (e.g. 404). */
                 synchronized (SharedNixStore.NIX_LOCK) {
                     SharedNixStore.enterNixLock();
                     try {
@@ -661,6 +711,7 @@ public final class NixStoreRepo {
                                                  String attr, boolean allowUnfree,
                                                  HttpClient.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         SharedNixStore.ensureSharedNix(ctx);
+        FlakeAssetSync.syncRuntimeConfig(ctx, inst);
         NixStoreLogic.SourceSpec effSpec = spec != null ? spec : findSource(ctx, src != null ? src.sourceId : "");
         String flakeRef = (overrideFlakeRef != null && !overrideFlakeRef.isEmpty())
             ? overrideFlakeRef : resolveFlakeRef(ctx, effSpec, src);
@@ -682,8 +733,12 @@ public final class NixStoreRepo {
                     boolean oronixGlueOnly = NixStoreLogic.isBuiltinOronixPackagesSource(effSpec)
                         && NixStoreLogic.isTrustedOronixGlueAttr(attr)
                         && p1.isOnlyOronixGlueBuilds();
-                    if (p1.isCacheHit() || oronixGlueOnly || p1.unfreeBlocked || !p1.error.isEmpty()) return p1;
+                    if (p1.isCacheHit() || oronixGlueOnly || p1.unfreeBlocked
+                            || NixStoreLogic.isFatalOrEvalProbeError(p1)) {
+                        return p1;
+                    }
 
+                    if (cancel != null) cancel.check();
                     status(onStatus, I18n.t(S.repo_stage_check_fallback_cache));
                     String cmd2 = NixStoreLogic.buildDryRunCmd(flakeRef, attr, null, allowUnfree);
                     GuestCommandRunner.CmdResult r2 = GuestCommandRunner.runGuestCmdFull(ctx, rootfs, proxy, cmd2, MAX_CMD_BYTES, cancel, onStatus);
@@ -717,12 +772,14 @@ public final class NixStoreRepo {
                                                      boolean allowUnfree, boolean primaryOnly, boolean allowFallback,
                                                      HttpClient.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         SharedNixStore.ensureSharedNix(ctx);
+        FlakeAssetSync.syncRuntimeConfig(ctx, inst);
         NixStoreLogic.SourceSpec effSpec = spec != null ? spec : findSource(ctx, src != null ? src.sourceId : "");
         String flakeRef = (overrideFlakeRef != null && !overrideFlakeRef.isEmpty())
             ? overrideFlakeRef : resolveFlakeRef(ctx, effSpec, src);
         if (flakeRef.isEmpty()) throw new IOException(I18n.t(S.repo_err_source_not_imported));
         String safeId = SharedNixStore.safeNixId(inst.id);
-        String subs = primaryOnly ? primarySubstituterIfFastPath(ctx, inst, effSpec) : "";
+        /* Never strip fallback substituters during install (primaryOnly kept for binary signature compatibility):
+         * rely on nix.conf's priority chain (primary -> backup domestic -> cache.nixos.org + extra caches). */
         File rootfs = inst.rootfsDir();
         String sid = src != null && !src.sourceId.isEmpty() ? src.sourceId : effSpec.id;
         String rev = src != null ? src.rev : "";
@@ -745,9 +802,10 @@ public final class NixStoreRepo {
                 String replaceKey = prev != null ? prev.profileKey : "";
                 String existingSp = prev != null ? prev.storePath : "";
                 status(onStatus, allowLocalBuild ? I18n.t(S.repo_stage_local_build_install) : I18n.t(S.repo_stage_cache_dl_install));
+                boolean effAllowFallback = allowFallback || !allowLocalBuild || twoPhaseOronixGlue;
                 String cmd = NixStoreLogic.buildInstallCmd(
                     safeId, flakeRef, attr, allowLocalBuild, twoPhaseOronixGlue, preFetchPaths,
-                    allowUnfree, subs, allowFallback, replaceKey, existingSp);
+                    allowUnfree, null, effAllowFallback, replaceKey, existingSp);
                 GuestCommandRunner.CmdResult r = GuestCommandRunner.runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
                     cmd, MAX_CMD_BYTES, cancel, onStatus);
                 if (r.exitCode != 0) {
@@ -950,6 +1008,22 @@ public final class NixStoreRepo {
             out.put(p.profileKey, new UpdateInfo(specs.get(p.sourceId), st, row, sameVer, isForward));
         }
         return out;
+    }
+
+    static NixStoreLogic.UpdateSummary summarizeUpdates(List<NixStoreLogic.InstalledPkg> installed,
+                                                        Map<String, UpdateInfo> updates) {
+        if (installed == null || installed.isEmpty() || updates == null || updates.isEmpty()) {
+            return NixStoreLogic.classifyUpdates(Collections.emptyList());
+        }
+        List<NixStoreLogic.UpdateCandidate> candidates = new ArrayList<>();
+        for (NixStoreLogic.InstalledPkg p : installed) {
+            if (p == null || !p.isManaged() || p.profileKey.isEmpty()) continue;
+            UpdateInfo info = updates.get(p.profileKey);
+            if (info == null) continue;
+            candidates.add(new NixStoreLogic.UpdateCandidate(
+                p, info.spec, info.state, info.row, info.sameVersion, info.isForward));
+        }
+        return NixStoreLogic.classifyUpdates(candidates);
     }
 
     static Map<String, List<NixStoreLogic.PkgVersion>> loadProfileHistory(Context ctx, Instance inst,
