@@ -11,6 +11,7 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -24,6 +25,7 @@ import today.honkai.oronix.core.GuestCommandRunner;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.ui.LogActivity;
 import today.honkai.oronix.ui.SettingsSectionActivity;
 import today.honkai.oronix.ui.UiKit;
 
@@ -589,7 +591,36 @@ public final class ReliabilityUi {
         oemNote.setPadding(dp(act, 4), dp(act, 12), dp(act, 4), dp(act, 4));
         page.col.addView(oemNote);
 
-        /* 3. Latest Kill Incident (if any) */
+        /* 3. Diagnostics Report */
+        page.col.addView(UiKit.sectionHeader(act, p, I18n.t(S.rel_sec_diagnostics)));
+        LinearLayout diagCard = UiKit.groupedCard(act, p);
+        LinearLayout diagBox = new LinearLayout(act);
+        diagBox.setOrientation(LinearLayout.VERTICAL);
+        diagBox.setPadding(dp(act, 18), dp(act, 14), dp(act, 16), dp(act, 14));
+        diagBox.addView(UiKit.text(act, I18n.t(S.rel_diag_card_title), 15f, p.textPrimary, UiKit.SANS_BOLD));
+        TextView diagSub = UiKit.text(act, I18n.t(S.rel_diag_card_sub), 12.5f, p.textSecondary, UiKit.SANS);
+        diagSub.setLineSpacing(dp(act, 2), 1f);
+        diagSub.setPadding(0, dp(act, 5), 0, dp(act, 12));
+        diagBox.addView(diagSub);
+
+        HorizontalScrollView diagScroll = new HorizontalScrollView(act);
+        diagScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout diagBtns = new LinearLayout(act);
+        diagBtns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout copyDiagBtn = UiKit.tonalButton(act, I18n.t(S.rel_diag_btn_copy), R.drawable.ic_copy,
+            p.accentSoft, p.accentText, p.accentPressed);
+        copyDiagBtn.setOnClickListener(v -> DiagnosticsCollector.copyToClipboardAsync(act));
+        LinearLayout exportDiagBtn = UiKit.tonalButton(act, I18n.t(S.rel_diag_btn_export), R.drawable.ic_download,
+            p.surfaceMuted, p.textPrimary, p.surfacePressed);
+        exportDiagBtn.setOnClickListener(v -> act.startActivity(LogActivity.exportDiagnosticsIntent(act)));
+        diagBtns.addView(copyDiagBtn);
+        diagBtns.addView(exportDiagBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+        diagScroll.addView(diagBtns);
+        diagBox.addView(diagScroll);
+        diagCard.addView(diagBox);
+        page.col.addView(diagCard, UiKit.lpMatchWrap(act, 0, 0));
+
+        /* 4. Latest Kill Incident (if any) */
         ReliabilityMonitor.Incident latest = ReliabilityMonitor.latestIncident();
         if (latest != null && latest.diagnosis != null
                 && latest.diagnosis.verdict != ReliabilityLogic.Verdict.USER_STOPPED) {

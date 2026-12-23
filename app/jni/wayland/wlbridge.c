@@ -9,6 +9,7 @@ jclass g_cls;
 
 int g_running;
 int g_hud_enabled = 0;
+int g_allow_data_control = 0;
 int g_listen_fd = -1;
 int g_wake_fd = -1;
 pthread_t g_thread;
@@ -50,6 +51,47 @@ void wake_server(void) {
         ssize_t r = write(fd, &one, sizeof(one));
         (void)r;
     }
+}
+
+void wl_server_set_allow_data_control(int allow) {
+    int on = allow ? 1 : 0;
+    pthread_mutex_lock(&g_lock);
+    int prev = g_allow_data_control;
+    g_allow_data_control = on;
+    if (g_running && prev != on) {
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            struct wl_client *c = &g_clients[i];
+            if (!c->in_use || c->dead || c->is_box64) continue;
+            int dirty = 0;
+            for (uint32_t j = 1; j < c->objs_hi; j++) {
+                if (c->objs[j].type == OBJ_REGISTRY) {
+                    if (on) {
+                        struct msg_buf m1 = {.n = 0};
+                        mb_u32(&m1, G_DATA_CTRL);
+                        mb_str(&m1, "ext_data_control_manager_v1");
+                        mb_u32(&m1, 1);
+                        wl_send_raw(c, j, 0, m1.b, m1.n, -1); /* wl_registry.global */
+                        struct msg_buf m2 = {.n = 0};
+                        mb_u32(&m2, G_WLR_DATA_CTRL);
+                        mb_str(&m2, "zwlr_data_control_manager_v1");
+                        mb_u32(&m2, 2);
+                        wl_send_raw(c, j, 0, m2.b, m2.n, -1); /* wl_registry.global */
+                    } else {
+                        uint32_t g1 = G_DATA_CTRL;
+                        uint32_t g2 = G_WLR_DATA_CTRL;
+                        wl_send_raw(c, j, 1, &g1, 4, -1); /* wl_registry.global_remove */
+                        wl_send_raw(c, j, 1, &g2, 4, -1); /* wl_registry.global_remove */
+                    }
+                    dirty = 1;
+                } else if (!on && c->objs[j].type == OBJ_DATA_DEV && c->objs[j].aux) {
+                    wl_send_raw(c, j, 2, NULL, 0, -1); /* data_control_device.finished */
+                    dirty = 1;
+                }
+            }
+            if (dirty) flush_or_wake(c);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 void win_request_vsync_locked(struct wl_win *w) {

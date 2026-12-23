@@ -22,6 +22,7 @@ extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_curs
 extern jmethodID g_mid_modal, g_mid_clip_file;
 extern int g_running;
 extern int g_hud_enabled;
+extern int g_allow_data_control;
 extern int g_listen_fd;
 extern int g_wake_fd;
 extern pthread_t g_thread;
@@ -94,6 +95,7 @@ static inline uint64_t clip_now_ms(void) {
 }
 
 void wake_server(void);
+void wl_server_set_allow_data_control(int allow);
 void win_request_vsync_locked(struct wl_win *w);
 void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms);
 void drain_external_vsyncs_locked(uint64_t now);

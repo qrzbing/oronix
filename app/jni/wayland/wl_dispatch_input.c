@@ -119,6 +119,7 @@ void dispatch_srv_obj(int cidx, struct wl_client *c, uint32_t oid, uint16_t op, 
         const char *mime = rd_str(r);
         int fd = pop_in_fd(c);
         if (!r->ok || fd < 0) { if (fd >= 0) close(fd); return; }
+        if (is_dc && !g_allow_data_control) { close(fd); return; }
         if (so->gen != g_sel.gen) { close(fd); return; }
         if (so->is_host) {
             const char *fpath = find_host_clip_file(mime);
@@ -165,8 +166,12 @@ void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl
             uint32_t id = rd_u32(r);
             (void)rd_u32(r);
             if (r->ok && id && obj_set(c, id, OBJ_DATA_DEV, o->ver, NULL, o->aux)) {
-                if (o->aux) send_selection_to_dev(c, id, 1);
-                else if (c->focused_kb_surf) send_selection_to_client(c, 1);
+                if (o->aux) {
+                    if (g_allow_data_control) send_selection_to_dev(c, id, 1);
+                    else wl_send_raw(c, id, 2, NULL, 0, -1); /* finished */
+                } else if (c->focused_kb_surf) {
+                    send_selection_to_client(c, 1);
+                }
             }
         } else if (op == 2 && o->aux) { /* ext_data_control_manager_v1.destroy */
             obj_del(c, oid, 1);
@@ -182,7 +187,7 @@ void dispatch_data_device(int cidx, struct wl_client *c, uint32_t oid, struct wl
             uint32_t src_id = rd_u32(r);
             if (!is_dc) (void)rd_u32(r);
             if (!r->ok) return;
-            if (!is_dc && !c->focused_kb_surf) {
+            if ((is_dc && !g_allow_data_control) || (!is_dc && !c->focused_kb_surf)) {
                 if (src_id) cancel_data_src(c, src_id);
                 break;
             }

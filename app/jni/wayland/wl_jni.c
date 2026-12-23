@@ -121,6 +121,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     (void)cls;
     pthread_mutex_lock(&g_lock);
     __atomic_store_n(&g_hud_enabled, 0, __ATOMIC_RELEASE);
+    g_allow_data_control = 0;
     if (!g_running) { pthread_mutex_unlock(&g_lock); return; }
     g_running = 0;
     wake_server();
@@ -587,6 +588,12 @@ Java_today_honkai_oronix_WaylandServer_nativeClientPid(JNIEnv *env, jclass cls, 
     }
     pthread_mutex_unlock(&g_lock);
     return pid;
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetAllowDataControl(JNIEnv *env, jclass cls, jboolean allow) {
+    (void)env; (void)cls;
+    wl_server_set_allow_data_control(allow ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL

@@ -66,6 +66,8 @@
   "setsec.binds_sec_list_count": "已配置挂载 · %d",
   "setsec.binds_sec_manual": "手动添加挂载",
   "setsec.binds_sec_presets": "快速添加预设",
+  "setsec.compat_data_control_sub": "默认关闭。开启后向容器暴露 ext/zwlr_data_control_manager_v1 以支持无焦点命令行工具读写剪贴板；关闭可防止后台进程跨实例静默读取剪贴板（不影响常规图形应用复制粘贴）。",
+  "setsec.compat_data_control_title": "命令行剪贴板访问 (wl-copy / wl-paste)",
   "setsec.cut_36_sub": "适合单边小孔径打孔屏，超过 36 dp 仍自动避让",
   "setsec.cut_48_sub": "适合大多数常见打孔屏，超过 48 dp 仍自动避让",
   "setsec.cut_64_sub": "适合较深挖孔或药丸区域，超过 64 dp 仍自动避让",

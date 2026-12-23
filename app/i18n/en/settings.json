@@ -66,6 +66,8 @@
   "setsec.binds_sec_list_count": "Configured Mounts · %d",
   "setsec.binds_sec_manual": "Add Mount Manually",
   "setsec.binds_sec_presets": "Quick Presets",
+  "setsec.compat_data_control_sub": "Off by default. Exposes ext/zwlr_data_control_manager_v1 so CLI tools can read/write clipboard without window focus; keep off to prevent background cross-instance clipboard snooping (normal GUI copy/paste is unaffected).",
+  "setsec.compat_data_control_title": "CLI Clipboard Access (wl-copy / wl-paste)",
   "setsec.cut_36_sub": "Good for small single-side punch-holes; avoids cutouts deeper than 36 dp",
   "setsec.cut_48_sub": "Good for most punch-hole displays; avoids cutouts deeper than 48 dp",
   "setsec.cut_64_sub": "Good for deeper punch-holes or pills; avoids cutouts deeper than 64 dp",

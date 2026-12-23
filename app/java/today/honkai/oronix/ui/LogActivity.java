@@ -1,11 +1,13 @@
 package today.honkai.oronix.ui;
 
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -18,15 +20,26 @@ import today.honkai.oronix.S;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.platform.DiagnosticsCollector;
 
 public final class LogActivity extends OronixActivity {
     public static final String EXTRA_INSTANCE_ID = "instance_id";
     public static final String EXTRA_CATEGORY = "category";
+    public static final String EXTRA_EXPORT_DIAGNOSTICS = "export_diagnostics";
     private static final int REQ_EXPORT = 401;
+    private static final int REQ_EXPORT_DIAG = 402;
+
+    public static Intent exportDiagnosticsIntent(Context ctx) {
+        Intent i = new Intent(ctx, LogActivity.class);
+        i.putExtra(EXTRA_INSTANCE_ID, "");
+        i.putExtra(EXTRA_EXPORT_DIAGNOSTICS, true);
+        return i;
+    }
 
     private String instanceId;
     private String instanceName;
     private int activeCat = AppLogStore.CAT_APP;
+    private boolean autoExportFinish;
     private final TextView[] tabViews = new TextView[3];
     private TextView logView;
     private TextView hintView;
@@ -76,8 +89,22 @@ public final class LogActivity extends OronixActivity {
         }
         page.col.addView(tabs, UiKit.lpMatchWrap(this, 4, 0));
 
+        HorizontalScrollView diagScroll = new HorizontalScrollView(this);
+        diagScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout diagBar = UiKit.buttonRow(this);
+        LinearLayout copyDiagBtn = UiKit.compactTonalButton(this, I18n.t(S.rel_diag_btn_copy_short),
+            R.drawable.ic_copy, p.accentSoft, p.accentText, p.accentPressed);
+        copyDiagBtn.setOnClickListener(v -> DiagnosticsCollector.copyToClipboardAsync(this));
+        LinearLayout exportDiagBtn = UiKit.compactTonalButton(this, I18n.t(S.rel_diag_btn_export_short),
+            R.drawable.ic_download, p.surface, p.textPrimary, p.surfacePressed);
+        exportDiagBtn.setOnClickListener(v -> exportDiagnostics());
+        diagBar.addView(copyDiagBtn);
+        diagBar.addView(exportDiagBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+        diagScroll.addView(diagBar);
+        page.col.addView(diagScroll, UiKit.lpMatchWrap(this, 10, 0));
+
         hintView = UiKit.text(this, I18n.t(S.log_hint_newest), 12.5f, p.textTertiary, UiKit.SANS);
-        hintView.setPadding(dp(2), dp(16), 0, dp(10));
+        hintView.setPadding(dp(2), dp(14), 0, dp(10));
         page.col.addView(hintView);
 
         logView = UiKit.text(this, "", 12f, p.textPrimary, Typeface.MONOSPACE);
@@ -87,6 +114,11 @@ public final class LogActivity extends OronixActivity {
         page.col.addView(logView, UiKit.lpMatchWrap(this, 0, 0));
 
         selectTab(activeCat);
+        if (savedInstanceState == null && getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_EXPORT_DIAGNOSTICS, false)) {
+            autoExportFinish = true;
+            exportDiagnostics();
+        }
     }
 
     @Override
@@ -150,18 +182,48 @@ public final class LogActivity extends OronixActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void exportDiagnostics() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, DiagnosticsCollector.defaultExportFilename());
+        try {
+            startActivityForResult(i, REQ_EXPORT_DIAG);
+        } catch (Throwable t) {
+            Toast.makeText(this, I18n.t(S.log_err_picker), Toast.LENGTH_SHORT).show();
+            if (autoExportFinish) finish();
+        }
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_EXPORT_DIAG) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                DiagnosticsCollector.writeReportToUriAsync(this, data.getData(),
+                    autoExportFinish ? this::finish : null);
+            } else if (autoExportFinish) {
+                finish();
+            }
+            return;
+        }
         if (req == REQ_EXPORT && res == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
-            String content = AppLogStore.format(instanceId, activeCat, false);
-            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                if (os != null) os.write(content.getBytes(StandardCharsets.UTF_8));
-                Toast.makeText(this, I18n.t(S.log_exported), Toast.LENGTH_SHORT).show();
-            } catch (Throwable t) {
-                Toast.makeText(this, I18n.t(S.log_err_export, t.getMessage()), Toast.LENGTH_SHORT).show();
-            }
+            int cat = activeCat;
+            String instId = instanceId;
+            AsyncActionRunner.runAsync(this,
+                () -> {
+                    String content = AppLogStore.format(instId, cat, false);
+                    try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                        if (os != null) os.write(content.getBytes(StandardCharsets.UTF_8));
+                    }
+                    return Boolean.TRUE;
+                },
+                ok -> Toast.makeText(this, I18n.t(S.log_exported), Toast.LENGTH_SHORT).show(),
+                t -> Toast.makeText(this,
+                    I18n.t(S.log_err_export, t != null ? t.getMessage() : "unknown"),
+                    Toast.LENGTH_SHORT).show());
         }
     }
 }

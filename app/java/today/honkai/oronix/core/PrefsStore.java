@@ -112,6 +112,7 @@ public final class PrefsStore {
     static final String KEY_ZINK = "zink";
     static final String KEY_COMPAT_GLYCIN = "compat_glycin";
     static final String KEY_COMPAT_SANDBOX = "compat_sandbox";
+    static final String KEY_ALLOW_DATA_CONTROL = "allow_data_control";
     public static final String KEY_HOST_TURNIP_PENDING = "host_turnip_pending_sha";
     public static final String KEY_HOST_TURNIP_BLOCKED = "host_turnip_blocked_sha";
     public static final String KEY_HOST_TURNIP_ERR = "host_turnip_err";
@@ -627,4 +628,6 @@ public final class PrefsStore {
     public static void setCompatGlycin(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_COMPAT_GLYCIN, v).apply(); }
     public static boolean isCompatSandbox(Context ctx) { return prefs(ctx).getBoolean(KEY_COMPAT_SANDBOX, true); }
     public static void setCompatSandbox(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_COMPAT_SANDBOX, v).apply(); }
+    public static boolean isAllowDataControl(Context ctx) { return ctx != null && prefs(ctx).getBoolean(KEY_ALLOW_DATA_CONTROL, false); }
+    public static void setAllowDataControl(Context ctx, boolean v) { if (ctx != null) prefs(ctx).edit().putBoolean(KEY_ALLOW_DATA_CONTROL, v).apply(); }
 }
