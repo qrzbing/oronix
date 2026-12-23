@@ -92,7 +92,7 @@
   "main.set_gamepad_sub": "虚拟 evdev 手柄桥接（/dev/input/event*）、双马达震动与设备诊断",
   "main.set_gfx_runtime": "图形与运行时",
   "main.set_glycin": "禁用 Glycin 图片沙盒",
-  "main.set_glycin_sub": "默认开启。免 Root Android 下 bwrap 不可用，跳过探测可避免 GTK4/Firefox 加载图标崩溃（可在实例或应用内覆盖）。",
+  "main.set_glycin_sub": "默认开启。虽然 janux 现已兼容 bwrap --unshare-all --seccomp，保持开启可跳过每张图片的 bwrap 启动开销以加快 GTK4/Firefox 图标加载（可在实例或应用内覆盖）。",
   "main.set_guest_turnip": "客体 Turnip 驱动（共享）",
   "main.set_guest_turnip_count": "已在 %2$d 个实例中的 %1$d 个启用",
   "main.set_guest_turnip_empty": "未安装 · 在线下载或导入 Linux 版",

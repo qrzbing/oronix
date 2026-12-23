@@ -262,7 +262,7 @@
   "store.fetch_and_switch": "Fetch & Switch",
   "store.fetch_index": "Fetch Index",
   "store.fhs_switch": "Switch to regular %s →",
-  "store.fhs_warn": "Note: *-fhs packages rely on bubblewrap / CLONE_NEWUSER user namespaces, which usually fail on Android kernels. Oronix already provides nix-ld compatibility — try the regular %s package instead.",
+  "store.fhs_warn": "Tip: *-fhs packages run via bubblewrap (supported by janux), but add FHS wrapper overhead. Oronix already provides nix-ld compatibility — the regular %s package is usually lighter and faster.",
   "store.gc_done": "Garbage collection complete",
   "store.gc_msg": "Runs nix-collect-garbage -d to delete old profile generations, unpinned source history, orphan TSV indexes, and shared packages not referenced by any instance (afterwards, old sources and app versions cannot be rolled back offline).",
   "store.gc_start": "Start Cleanup",

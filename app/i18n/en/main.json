@@ -92,7 +92,7 @@
   "main.set_gamepad_sub": "Virtual evdev bridge (/dev/input/event*), dual-motor rumble, and controller diagnostics",
   "main.set_gfx_runtime": "Graphics & Runtime",
   "main.set_glycin": "Disable Glycin Image Sandbox",
-  "main.set_glycin_sub": "On by default. bwrap is unavailable on rootless Android; skipping probing prevents GTK4/Firefox icon crashes (overridable per instance/app).",
+  "main.set_glycin_sub": "On by default. Although janux supports bwrap --unshare-all --seccomp, skipping per-image bwrap startup makes GTK4/Firefox icon loading faster (overridable per instance/app).",
   "main.set_guest_turnip": "Guest Turnip Driver (Shared)",
   "main.set_guest_turnip_count": "Active on %1$d of %2$d instances",
   "main.set_guest_turnip_empty": "Not installed · Download or import Linux build",

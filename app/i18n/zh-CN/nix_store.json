@@ -262,7 +262,7 @@
   "store.fetch_and_switch": "拉取并切换",
   "store.fetch_index": "拉取索引",
   "store.fhs_switch": "改选普通版 %s →",
-  "store.fhs_warn": "提示：*-fhs 包依赖 bubblewrap / CLONE_NEWUSER 用户命名空间，在 Android 内核上通常无法启动。Oronix 已提供 nix-ld 兼容，建议改选普通版 %s。",
+  "store.fhs_warn": "提示：*-fhs 包通过 bubblewrap 运行（janux 现已兼容），但会带来额外 FHS 包装开销。Oronix 已提供 nix-ld 兼容，普通版 %s 通常更轻量、启动更快。",
   "store.gc_done": "垃圾回收完成",
   "store.gc_msg": "将执行 nix-collect-garbage -d，删除旧的 profile 代次、未钉住的历史软件源与孤立 TSV 索引，以及未被任何实例引用的共享包（清理后旧版源与旧版 App 将无法离线回滚）。",
   "store.gc_start": "开始清理",

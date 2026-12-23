@@ -230,16 +230,24 @@ make clean
 ## 已知限制
 
 - **GPU 覆盖**：硬件加速目前仅支持高通 Adreno（`/dev/kgsl-3d0`）；Mali 等其他 GPU 自动回退为 `wl_shm` CPU 软渲染。
-- **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`）。
-- **`janux` 运行时**：静态 `-b` 绑定挂载上限为 128 条（进程内动态挂载表上限 512 条；用户态虚拟 `overlay` 最多 32 个活跃挂载、每挂载最多 16 层 lower，`redirect_dir=off`）；虚拟命名空间支持 `CLONE_NEWNS`/`CLONE_NEWUSER`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWCGROUP`（以及仅兼容模拟、无内核 PID/网络隔离的 `CLONE_NEWPID`/`CLONE_NEWNET`），`unshare(CLONE_NEWTIME)` 与 `ext4`/`fuse`/`squashfs` 等内核文件系统均诚实返回 `-EPERM`；被 Android SELinux 拒绝的 `/proc` 与 `/sys` 节点采用最小合成回退（免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；用户态 SysV `shm*`/`sem*` 具有固定容量上限。
+- **后台保活**：`LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话；长期后台运行建议将 `today.honkai.oronix` 加入电池优化白名单（或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`），并结合 **设置 → 后台防杀与进程限制** 排查。
+- **`janux` 运行时**：
+  - **挂载与命名空间**：静态 `-b` 绑定挂载上限为 128 条，进程内动态挂载表上限 512 条；虚拟命名空间支持 `CLONE_NEWNS`/`CLONE_NEWUSER`/`CLONE_NEWUTS`/`CLONE_NEWIPC`/`CLONE_NEWCGROUP`，以及仅兼容模拟的 `CLONE_NEWPID`/`CLONE_NEWNET`（不提供内核级 PID 隔离、独立网络栈、虚拟网卡或 `iptables`）；`unshare(CLONE_NEWTIME)` 与内核文件系统（`ext4`/`fuse`/`squashfs`）诚实返回 `-EPERM`。
+  - **用户态 OverlayFS**：最多支持 32 个活跃挂载、每挂载最多 16 层 lower 与 64 路并发合并目录流；强制 `redirect_dir=off`（跨层重命名 lower/合并目录返回 `-EXDEV`），不支持跨层硬链接与设备节点，且对 overlay 子目录做 bind mount 会绑定到解析后的底层目录。
+  - **Android SELinux / Zygote 边界**：为防止 Breakpad `SIGSYS`+`SIGSTOP` 冻死进程，`PTRACE_ATTACH` / `PTRACE_SEIZE` 默认返回 `-EPERM`（直接启动 `gdb <cmd>` / `strace <cmd>` 可用；对已有进程附加 `-p` 需显式导出 `ORONIX_ALLOW_PTRACE_ATTACH=1`）；被动 `robust_list` 兜底每进程最多追踪 4,095 活跃线程，因 Zygote 阻断内核注册，线程异常崩溃/`SIGKILL` 时不会触发内核 `FUTEX_OWNER_DIED` / `EOWNERDEAD` 恢复且不支持跨进程 `get_robust_list`；合成 `/proc/net/tcp[6]` 仅在 SELinux 返回 `-EACCES` 时启用，最多追踪 512 个经 `janux` 建立的 TCP 套接字（`/proc/net/udp`、`/proc/net/unix` 及其他受限 `/proc`/`/sys` 节点仍受 SELinux 拒绝，免 Root 下无法读取整机 CPU/负载/I/O 与传感器，且 `hidepid` 仅可见同 UID 进程）；嵌套客体 `seccomp` 过滤器为进程级共享（不支持按线程差异化过滤），用户态 SysV `shm*`/`sem*` 具有固定容量上限。
 - **Wayland / X11 GUI**：
-  - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消；已支持从 Android 分屏/多窗口拖入原生 Wayland 与 X11 应用）、`primary_selection` 以及触控模拟滚轮惯性。
-  - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，采用 15 ms 键位表同步 + 16 ms 逐字节流以兼容 WPS Office 等多进程 XEmbed 应用）。
-  - `xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
-  - `wl_subsurface` 依赖 Android 10+（API 29+）；宿主剪贴板仅同步纯 UTF-8 文本（上限 1 MiB）；`dmabuf` 仅支持单平面 `create_immed` 缓冲。
-- **音频与 Portal**：PulseAudio 桥仅支持播放（不支持录音），输出路由直接跟随 Android 系统媒体输出；`OpenURI` 仅支持 URI scheme（`http`/`https`/`mailto`/`tel`）；`FileChooser` 打开文件为只读快照，保存文件在关闭/移动时写回。
-- **Nix 与打包**：标准 `bwrap`（`--bind`/`--ro-bind`/`--dev`/`--proc`/`--tmpfs`/`--symlink`/`--remount-ro`/`--overlay`/`--tmp-overlay`/`--ro-overlay`/`--unshare-net`/`--unshare-all --seccomp`）与 Nix `buildFHSEnv` 现已通过 `janux` 进程内动态挂载表与用户态 OverlayFS 引擎支持，且默认导出 `APPIMAGE_EXTRACT_AND_RUN=1` 免 FUSE 运行 AppImage；真实内核 FUSE（`/dev/fuse`）挂载在免 Root 下仍不可用（商店仍会在存在更轻量的原生非 FHS 替代包时给出改选提示）；在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
-- **测试覆盖**：`janux/test/run.sh` 支持 `x86_64` 与 `aarch64` glibc 宿主机（支持 `SUITE=<name>` 单套件运行与 `--bench` 微基准）。
+  - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放，当前会立即取消）；从 Android 分屏/多窗口拖入的 `content://` 文件以一次性只读快照落在 `/run/user/0/dnd`（无实时写回），X11 `XDND` 仅在松手落点原子投递（无悬停预览）。暂不支持 `primary_selection` 与触控模拟滚轮惯性。
+  - 宿主剪贴板支持双向纯 UTF-8 文本（上限 1 MiB）与光栅图片（经 `OronixClipProvider`，上限 16 MiB），不支持富文本 `text/html` 或文件 URI 剪贴板；`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` 默认关闭。
+  - X11 中文/Unicode 输入通过手动弹出软键盘或外接实体键盘配合系统输入法提交时生效（无自动弹出与行内 preedit，采用 15 ms 键位表同步 + 16 ms 逐字节流以兼容 WPS Office 等多进程 XEmbed 应用）。`xwayland-satellite` 当前不透传 `_NET_WM_STATE_MODAL`。
+  - `dmabuf` 仅支持单平面 `create_immed` 缓冲（`XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888`，拒绝 v1 异步 `create`）。
+- **音频与 Portal**：
+  - PulseAudio 桥仅支持 PCM 播放（不支持录音，不支持 AC3/DTS 直通），输出路由直接跟随 Android 系统媒体输出（在部分原生 AOSP/Pixel ROM 外接带音频 EDID 的有线 HDMI 显示器时，系统媒体输出面板可能不提供切回本机扬声器的选项）。
+  - `OpenURI` 支持 `http`/`https`/`mailto`/`tel` 以及实例家目录内的本地 `file://`（经 `OronixDocumentsProvider` 转 `content://`，家目录外及 `.ssh` 路径被拒绝；不支持基于 D-Bus `UNIX_FD` 传递的 `OpenFile`/`OpenDirectory`）。`FileChooser` 打开 SAF 文件为一次性只读快照，保存文件在关闭/移动时写回。
+- **Nix、打包与实验性 Windows 应用栈**：
+  - 标准 `bwrap`（`--bind`/`--ro-bind`/`--dev`/`--proc`/`--tmpfs`/`--symlink`/`--remount-ro`/`--overlay`/`--tmp-overlay`/`--ro-overlay`/`--unshare-net`/`--unshare-all --seccomp`）与 Nix `buildFHSEnv` 现已通过 `janux` 进程内动态挂载表与用户态 OverlayFS 引擎支持，且默认导出 `APPIMAGE_EXTRACT_AND_RUN=1` 兼容 Type-2 AppImage；真实内核 FUSE（`/dev/fuse`，如旧版 Type-1 ISO AppImage 或 FUSE 挂载）在免 Root 下仍不可用。
+  - 默认以 `--max-jobs 0` 仅拉取二进制缓存；缓存未命中的包需用户手动确认放行本地编译，大型编译受移动端内存、温控与幽灵进程限制。在终端手动产生的外部间接 GC root（如 `nix build -o /root/result`）无法在共享 `/nix` 的多实例间受保护。
+  - 实验性 ARM64 **Windows 应用栈（Box64 + Wine + DXVK）** 依赖高通 Adreno + Turnip/Zink；Box64 0.4.4 缺失 Wayland `data_control`/`wl_data_source` 包装，内核级反作弊及部分 x86_64 程序暂不可用。
+- **测试覆盖**：`janux/test/run.sh` 支持 `x86_64` 与 `aarch64` glibc 宿主机（传入 `--suite <name>` 或 `--bench`，或执行 `make -C janux test SUITE=<name>`）。
 
 ---
 

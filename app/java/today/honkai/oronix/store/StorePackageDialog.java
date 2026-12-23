@@ -194,9 +194,9 @@ final class StorePackageDialog {
         if (!fhsBase.isEmpty()) {
             LinearLayout warn = new LinearLayout(act);
             warn.setOrientation(LinearLayout.VERTICAL);
-            warn.setBackground(UiKit.roundRect(act, p.dangerSoft, 10f));
+            warn.setBackground(UiKit.roundRect(act, p.accentSoft, 10f));
             warn.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
-            warn.addView(UiKit.text(act, I18n.t(S.store_fhs_warn, fhsBase), 12.5f, p.danger, UiKit.SANS));
+            warn.addView(UiKit.text(act, I18n.t(S.store_fhs_warn, fhsBase), 12.5f, p.textPrimary, UiKit.SANS));
             TextView altBtn = UiKit.text(act, I18n.t(S.store_fhs_switch, fhsBase), 13f, p.accentText, UiKit.SANS_MED);
             altBtn.setPadding(0, dp(act, 6), 0, dp(act, 2));
             altBtn.setClickable(true);

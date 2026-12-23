@@ -349,7 +349,7 @@ final class StoreListAdapter extends BaseAdapter {
             unfreePill = UiKit.pill(act, "unfree", p.dangerSoft, p.danger, 0, 18, 10f, 999f);
             top.addView(unfreePill, UiKit.lpWrap(act, 6, 0, 0, 0));
 
-            fhsPill = UiKit.pill(act, "FHS", p.dangerSoft, p.danger, 0, 18, 10f, 999f);
+            fhsPill = UiKit.pill(act, "FHS", p.surfaceMuted, p.textSecondary, 0, 18, 10f, 999f);
             top.addView(fhsPill, UiKit.lpWrap(act, 6, 0, 0, 0));
 
             whitelistPill = UiKit.pill(act, I18n.t(S.store_tab_whitelist), p.accentSoft, p.accentText, 0, 18, 10f, 999f);
