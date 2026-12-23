@@ -359,17 +359,17 @@ endif
 	    readelf -S build/jni/arm64-v8a/libzinkkopper.so | grep -qE '\b(ANDROID_REL|ANDROID_RELR|RELR)\b|\.relr\.'; then \
 		echo "ERROR: unsupported Android/RELR dynamic relocations in libzinkkopper.so"; readelf -d -S build/jni/arm64-v8a/libzinkkopper.so; exit 1; \
 	fi
+	@if readelf -d build/jni/arm64-v8a/libwlbridge.so | grep -qiE 'libEGL|libGLES'; then echo "ERROR: static EGL/GLES DT_NEEDED in libwlbridge.so"; readelf -d build/jni/arm64-v8a/libwlbridge.so; exit 1; fi
 	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins
-	@rm -rf build/pkg/lib build/classes build/dex build/gen build/i18n-assets build/cast-probe-assets build/res.zip build/base.apk build/aligned.apk
-	@mkdir -p build/classes build/dex build/gen build/i18n-assets build/cast-probe-assets/cast-probe build/pkg/lib/arm64-v8a
-	cp tools/cast-probe/index.html build/cast-probe-assets/cast-probe/index.html
+	@rm -rf build/pkg/lib build/classes build/dex build/gen build/i18n-assets build/res.zip build/base.apk build/aligned.apk
+	@mkdir -p build/classes build/dex build/gen build/i18n-assets build/pkg/lib/arm64-v8a
 	"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets
 	cp build/jni/arm64-v8a/*.so build/pkg/lib/arm64-v8a/
 	"$(BUILD_TOOLS)/aapt2" compile --dir app/res -o build/res.zip
 	"$(BUILD_TOOLS)/aapt2" link -o build/base.apk -I "$(ANDROID_JAR)" \
-		--manifest app/AndroidManifest.xml -A app/assets -A build/i18n-assets -A build/cast-probe-assets --java build/gen build/res.zip
+		--manifest app/AndroidManifest.xml -A app/assets -A build/i18n-assets --java build/gen build/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/classes \
 		$$(find app/java -name '*.java' | sort) build/gen/today/honkai/oronix/R.java build/gen/today/honkai/oronix/S.java
