@@ -40,6 +40,7 @@
 #define PA_INVALID_IDX     0xFFFFFFFFU
 #define PA_VOL_NORM        0x10000U
 #define PA_CHANNELS_MAX    32
+#define PA_MAX_PLAYBACK_CH 8
 #define PA_FLAG_SHMMASK    0xFF000000U
 #define PA_FLAG_SEEKMASK   0x000000FFU
 #define MAX_FRAME_LEN      (4U * 1024U * 1024U)
@@ -196,8 +197,8 @@ struct pa_stream {
     uint64_t rs_step; /* 32.32 fixed-point (spec.rate / hw_rate) */
     uint64_t rs_frac;
     int rs_primed;
-    float rs_hist[4][8];
-    float last_out[8];
+    float rs_hist[4][PA_MAX_PLAYBACK_CH];
+    float last_out[PA_MAX_PLAYBACK_CH];
     int need_fade_in;
 };
 
@@ -295,7 +296,7 @@ int client_send(struct pa_client *c, struct pa_wr *w);
 int send_ack(struct pa_client *c, uint32_t tag);
 int send_err(struct pa_client *c, uint32_t tag, uint32_t code);
 
-/* pa_audio.c */
+/* pa_aaudio.c */
 int pa_audio_set_output_device_id(int32_t id);
 int32_t pa_audio_get_output_device_id(void);
 uint32_t pa_audio_get_route_gen(void);
@@ -307,6 +308,10 @@ void stream_ensure_started(struct pa_stream *s);
 void stream_refresh_actual_device(struct pa_stream *s, int mark_verified);
 void stream_mark_reopen_pending(struct pa_stream *s);
 void stream_destroy(struct pa_stream *s);
+
+/* pa_dsp.c */
+aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
+                                             void *audio, int32_t num_frames);
 void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_tl,
                          uint32_t req_pre, uint32_t req_min, uint64_t cap_frames);
 void push_frames(struct pa_stream *s, const uint8_t *src, size_t nframes);

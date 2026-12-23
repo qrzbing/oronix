@@ -315,56 +315,9 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             int32_t hx = rd_i32(&r);
             int32_t hy = rd_i32(&r);
             if (!r.ok) return;
-            struct wl_surf *s = NULL;
-            if (sid != 0) {
-                struct wl_obj *so = obj_get(c, sid);
-                if (!so || so->type != OBJ_SURFACE || !so->ptr) {
-                    send_error(c, 1, 0, "invalid cursor surface");
-                    return;
-                }
-                s = (struct wl_surf *)so->ptr;
-                if (s->has_role && !s->is_cursor) {
-                    send_error(c, oid, 0, "surface already has role");
-                    return;
-                }
-            }
-            if (!c->focused_ptr_surf || c->ptr_enter_serial == 0 || serial != c->ptr_enter_serial) {
-                break;
-            }
-            if (sid == 0) {
-                c->cursor_surf_id = 0;
-                c->cursor_hx = 0;
-                c->cursor_hy = 0;
-                c->cursor_mode = WL_CURSOR_HIDDEN;
-                cursor_on_client_change(c, 1);
-            } else {
-                s->is_cursor = 1;
-                s->has_role = 1;
-                if (!s->cursor_output_entered) {
-                    s->cursor_output_entered = 1;
-                    for (uint32_t i = 1; i < c->objs_hi; i++) {
-                        if (c->objs[i].type == OBJ_OUTPUT) {
-                            wl_send_raw(c, s->id, 0, &i, 4, -1); /* wl_surface.enter */
-                        }
-                    }
-                }
-                send_frac_scale(c, s);
-                int same_surf = (c->cursor_mode == WL_CURSOR_CUSTOM && c->cursor_surf_id == sid);
-                int hs_changed = (c->cursor_hx != hx || c->cursor_hy != hy);
-                c->cursor_surf_id = sid;
-                c->cursor_hx = hx;
-                c->cursor_hy = hy;
-                c->cursor_mode = WL_CURSOR_CUSTOM;
-                if (same_surf) {
-                    if (hs_changed) cursor_on_client_change(c, 0);
-                } else {
-                    cursor_on_client_change(c, 1);
-                }
-                if (s->committed_frame_cb) {
-                    int vwid = cursor_find_vsync_win_id(c);
-                    if (vwid > 0) win_request_vsync_locked(find_win(vwid));
-                }
-            }
+            cursor_set_surface_locked(c, oid, c->focused_ptr_surf != 0, c->ptr_enter_serial,
+                                      serial, sid, hx, hy,
+                                      &c->cursor_surf_id, &c->cursor_hx, &c->cursor_hy, &c->cursor_mode);
         } else if (op == 1) {
             ptr_on_pointer_release(c, oid);
             obj_del(c, oid, 1);

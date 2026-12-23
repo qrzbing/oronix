@@ -19,6 +19,7 @@ extern jclass g_cls;
 extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
 extern jmethodID g_mid_popup_open, g_mid_popup_close;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
+extern jmethodID g_mid_modal, g_mid_clip_file;
 extern int g_running;
 extern int g_hud_enabled;
 extern int g_listen_fd;
@@ -97,25 +98,76 @@ void win_request_vsync_locked(struct wl_win *w);
 void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms);
 void drain_external_vsyncs_locked(uint64_t now);
 int ext_vsync_poll_timeout_locked(uint64_t now);
-void wl_clear_clip_file_mid(void);
+void client_destroy(int cidx);
+void *server_loop(void *arg);
+
+/* wl_cb.c */
+void cb_init_mids(JNIEnv *env, jclass cls);
+void cb_reset_on_stop(void);
 void queue_cb(enum cb_kind kind, int win_id, const char *a, const char *b);
 void queue_cb_ints(enum cb_kind kind, int win_id, int32_t i0, int32_t i1, int32_t i2, int32_t i3, int32_t i4);
 void queue_cb_bytes(enum cb_kind kind, int win_id, const uint8_t *data, size_t len, int32_t i0, int32_t i1, int32_t i2);
 void drain_cbs(JNIEnv *env);
+
+/* wl_present.c */
+struct dmabuf_present_req {
+    struct wl_client *c;
+    int cidx;
+    struct wlgpu_win **layer;
+    ANativeWindow *nw;
+    struct shm_buf *buf;
+    uint32_t buf_id;
+    int32_t dx, dy, dw, dh, z_order;
+    float hz;
+    int32_t sx, sy, sw, sh;
+    int nonblock;
+    int max_busy;
+    int ext_vsync;
+    int ext_vsync_armed;
+    int flush_on_release;
+    int skip_release_on_busy;
+    int live_win_idx;
+    int live_popup_idx;
+    int live_id;
+    struct wlgpu_win *out_gw;
+    uint32_t out_snap_gen;
+    int out_released;
+};
+
+int present_dmabuf_unlocked(struct dmabuf_present_req *req);
 void present_shm_layer(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw, int32_t dx, int32_t dy, int32_t dw, int32_t dh, int32_t z_order, float hz, struct shm_buf *b, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf);
-void client_destroy(int cidx);
-void *server_loop(void *arg);
+int has_immediate_work_locked(void);
+void present_reset_on_stop(void);
 
 /* wl_dispatch.c */
 void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, size_t plen);
 
-/* wl_cursor.c */
+/* wl_cursor_raster.c */
 struct cursor_pix *cursor_pix_alloc(uint32_t w, uint32_t h);
 void cursor_pix_ref(struct cursor_pix *p);
 void cursor_pix_unref(struct cursor_pix *p);
+int32_t round_f32(float v);
+float clamp_f32(float v, float lo, float hi);
+int32_t cursor_default_size_px(const struct wl_win *win, int32_t eff_s120);
+int32_t cursor_default_hotspot(int32_t sz);
+struct cursor_pix *cursor_rasterize_default_arrow(int32_t sz);
+struct cursor_pix *cursor_rasterize_tablet_reticle(int32_t sz);
+
+/* wl_cursor.c */
+void cursor_win_disp_bounds(const struct wl_win *win, float *out_w, float *out_h);
+struct wl_tablet_tool *cursor_active_tablet_tool_locked(struct wl_client *c);
+int cursor_compute_visible_locked(const struct wl_win *win, struct wl_client *c);
+void cursor_ensure_pos_locked(struct wl_win *win);
+void cursor_release_surf_dmabuf(struct wl_client *c, uint32_t sid);
+void cursor_release_queued_dmabuf(struct wl_client *c);
 void cursor_surf_clear_staging(struct wl_client *c, struct wl_surf *s);
 void cursor_release_surf_dmabuf_if_unused(struct wl_client *c, uint32_t sid);
+void cursor_set_surface_locked(struct wl_client *c, uint32_t err_oid,
+                               int focused_ok, uint32_t expected_serial,
+                               uint32_t serial, uint32_t sid, int32_t hx, int32_t hy,
+                               uint32_t *dst_surf_id, int32_t *dst_hx, int32_t *dst_hy,
+                               uint8_t *dst_mode);
 void cursor_on_surface_destroy(struct wl_client *c, struct wl_surf *s);
 void cursor_on_client_change(struct wl_client *c, int pixels_changed);
 void cursor_on_client_destroy(int cidx);

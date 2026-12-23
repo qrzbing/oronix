@@ -25,25 +25,28 @@ PA_INC = -Iapp/jni/audio
 GP_INC = -Iapp/jni/gamepad -Ilkernel/include
 
 WLBRIDGE_CORE_SRCS = \
-	app/jni/wayland/wl_wire.c app/jni/wayland/wlbridge.c \
+	app/jni/wayland/wl_wire.c app/jni/wayland/wlbridge.c app/jni/wayland/wl_cb.c app/jni/wayland/wl_present.c \
 	app/jni/wayland/wl_shell.c app/jni/wayland/wl_subsurface.c app/jni/wayland/wl_popup.c \
-	app/jni/wayland/wl_seat.c app/jni/wayland/wl_pointer.c app/jni/wayland/wl_cursor.c app/jni/wayland/wl_data.c \
+	app/jni/wayland/wl_seat.c app/jni/wayland/wl_pointer.c \
+	app/jni/wayland/wl_cursor.c app/jni/wayland/wl_cursor_raster.c app/jni/wayland/wl_data.c \
 	app/jni/wayland/wl_dispatch.c app/jni/wayland/wl_dispatch_surface.c app/jni/wayland/wl_dispatch_input.c \
 	app/jni/wayland/wl_jni.c app/jni/wayland/wl_jni_input.c app/jni/wayland/wl_jni_data.c
-WLBRIDGE_GPU_SRCS = app/jni/gpu/wlgpu_vk.c app/jni/gpu/wlgpu_present.c
+WLBRIDGE_GPU_SRCS = app/jni/gpu/wlgpu_vk.c app/jni/gpu/wlgpu_sc.c app/jni/gpu/wlgpu_present.c
 WLBRIDGE_SRCS = $(WLBRIDGE_CORE_SRCS) $(WLBRIDGE_GPU_SRCS)
 WLBRIDGE_HDRS = \
 	app/jni/wayland/wlbridge_priv.h app/jni/wayland/wl_types.h app/jni/wayland/wl_wire.h \
 	app/jni/wayland/wl_shell.h app/jni/wayland/wl_seat.h \
 	app/jni/gpu/wlgpu.h app/jni/gpu/wlgpu_priv.h
-PABRIDGE_SRCS = app/jni/audio/pabridge.c app/jni/audio/pa_proto.c app/jni/audio/pa_audio.c app/jni/audio/pa_cmd.c
+PABRIDGE_SRCS = app/jni/audio/pabridge.c app/jni/audio/pa_proto.c app/jni/audio/pa_aaudio.c app/jni/audio/pa_dsp.c app/jni/audio/pa_cmd.c
 PABRIDGE_HDRS = app/jni/audio/pabridge_priv.h
 GPBRIDGE_SRCS = app/jni/gamepad/gpbridge.c
 GPBRIDGE_HDRS = lkernel/include/lk_vinput_proto.h
 
 # --- Host C test build caching (.o + -MMD -MP + build/libwlcore_host.a) ---
 HOST_WL_CFLAGS = -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -MMD -MP -Iapp/test/stubs $(WL_INC)
+HOST_WLGPU_SC_CFLAGS = -O2 -Wall -Wextra -DWLGPU_SC_HOST_TEST -MMD -MP -Iapp/test/stubs -Iapp/jni/gpu
 HOST_PA_CFLAGS = -O2 -Wall -Wextra -DPABRIDGE_HOST_TEST -MMD -MP -Iapp/test/stubs $(PA_INC)
+HOST_PTY_CFLAGS = -O2 -Wall -Wextra -DPTYBRIDGE_HOST_TEST -MMD -MP
 HOST_GP_CFLAGS = -O2 -Wall -Wextra -DGPBRIDGE_HOST_TEST -MMD -MP $(GP_INC)
 HOST_ZINK_CFLAGS = -O2 -Wall -Wextra -shared -fPIC -nostdlib -fno-stack-protector $(HOST_ZINK_ARCH_FLAGS) -Wl,--allow-shlib-undefined
 
@@ -62,15 +65,17 @@ WL_TESTS := \
 WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
 WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
 
-PA_HOST_SRCS := app/jni/audio/pa_audio.c app/jni/audio/pa_cmd.c app/jni/audio/pa_proto.c
+WLGPU_SC_HOST_OBJS := build/obj/host/gpu/wlgpu_sc.o build/obj/host/gpu/wlgpu_sc_test.o
+PA_HOST_SRCS := app/jni/audio/pa_aaudio.c app/jni/audio/pa_dsp.c app/jni/audio/pa_cmd.c app/jni/audio/pa_proto.c
 PA_HOST_OBJS := $(patsubst app/jni/audio/%.c,build/obj/host/pa/%.o,$(PA_HOST_SRCS)) build/obj/host/pa/pabridge_latency_test.o
+PTY_HOST_OBJS := build/obj/host/pty/ptybridge.o build/obj/host/pty/ptybridge_test.o
 GP_HOST_OBJS := build/obj/host/gp/gpbridge.o build/obj/host/gp/gpbridge_test.o
 
-JNI_TEST_BINS := $(WL_TEST_BINS) build/pabridge_latency_test build/gpbridge_test
+JNI_TEST_BINS := $(WL_TEST_BINS) build/wlgpu_sc_test build/pabridge_latency_test build/ptybridge_test build/gpbridge_test
 HOST_ZINK_SO := build/host/libzinkkopper_host.so
-HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(PA_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
+HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
-.SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(PA_HOST_OBJS) $(GP_HOST_OBJS)
+.SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
 .PHONY: all i18n lkernel test test-lkernel test-jni test-java bench-lkernel android-bins apk clean
 
 all: lkernel
@@ -110,6 +115,18 @@ $(WL_TEST_BINS): build/%: build/obj/host/tests/%.o $(WL_HARNESS_OBJ) build/libwl
 	@mkdir -p $(dir $@)
 	$(CC) $< $(WL_HARNESS_OBJ) build/libwlcore_host.a -pthread -o $@
 
+build/obj/host/gpu/wlgpu_sc.o: app/jni/gpu/wlgpu_sc.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WLGPU_SC_CFLAGS) -c $< -o $@
+
+build/obj/host/gpu/wlgpu_sc_test.o: app/test/wlgpu_sc_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WLGPU_SC_CFLAGS) -c $< -o $@
+
+build/wlgpu_sc_test: $(WLGPU_SC_HOST_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $^ -pthread -o $@
+
 build/obj/host/pa/%.o: app/jni/audio/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_PA_CFLAGS) -c $< -o $@
@@ -121,6 +138,18 @@ build/obj/host/pa/pabridge_latency_test.o: app/test/pabridge_latency_test.c
 build/pabridge_latency_test: $(PA_HOST_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $^ -pthread -o $@
+
+build/obj/host/pty/ptybridge.o: app/jni/pty/ptybridge.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_PTY_CFLAGS) -c $< -o $@
+
+build/obj/host/pty/ptybridge_test.o: app/test/ptybridge_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_PTY_CFLAGS) -c $< -o $@
+
+build/ptybridge_test: $(PTY_HOST_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $^ -o $@
 
 build/obj/host/gp/gpbridge.o: app/jni/gamepad/gpbridge.c
 	@mkdir -p $(dir $@)

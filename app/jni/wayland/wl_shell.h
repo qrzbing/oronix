@@ -40,7 +40,7 @@ void destroy_win(struct wl_win *w, int notify_java);
 void send_output_info(struct wl_client *c, uint32_t oid, uint8_t ver);
 void broadcast_output_info_locked(int scale_changed);
 
-/* wlbridge.c */
+/* wl_present.c */
 int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
                          int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                          int32_t z_order, float hz, struct shm_buf *b,

@@ -1,7 +1,12 @@
+#ifdef PTYBRIDGE_HOST_TEST
+#define _GNU_SOURCE
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifndef PTYBRIDGE_HOST_TEST
 #include <jni.h>
+#endif
 #include <limits.h>
 #include <signal.h>
 #include <stdint.h>
@@ -30,6 +35,7 @@ extern char **environ;
 
 #define MAX_BINDS 128
 
+#ifndef PTYBRIDGE_HOST_TEST
 static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[MAX_BINDS]) {
     int nbinds = 0;
     if (!jBinds) return 0;
@@ -54,6 +60,7 @@ static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[MAX_BINDS]) 
 static void free_binds(char *binds[MAX_BINDS], int nbinds) {
     for (int i = 0; i < nbinds; i++) free(binds[i]);
 }
+#endif /* !PTYBRIDGE_HOST_TEST */
 
 static int g_pulse_port = 0;
 
@@ -294,6 +301,7 @@ oom:
     return NULL;
 }
 
+#ifndef PTYBRIDGE_HOST_TEST
 static int can_use_close_range(void) {
 #ifdef __ANDROID__
     /* Android Zygote seccomp allowlisted close_range(2) in API 34 (Android 14);
@@ -623,6 +631,7 @@ Java_today_honkai_oronix_PtyBridge_waitPidDetailed(JNIEnv *env, jclass cls, jint
     }
     return (jlong)(uint32_t)-1;
 }
+#endif /* !PTYBRIDGE_HOST_TEST */
 
 struct path_prefix {
     char s[PATH_MAX];
@@ -666,6 +675,7 @@ static int path_matches_any(const char *s, const struct path_prefix *pf, int npf
     return 0;
 }
 
+#ifndef PTYBRIDGE_HOST_TEST
 static int proc_is_live_uid(pid_t pid, uid_t uid, int check_uid) {
     char path[64], buf[512];
     snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
@@ -856,3 +866,89 @@ Java_today_honkai_oronix_PtyBridge_killInstanceProcesses(JNIEnv *env, jclass cls
     }
     return (jint)nseen;
 }
+#else /* PTYBRIDGE_HOST_TEST */
+
+void pty_test_set_pulse_port(int port) {
+    __atomic_store_n(&g_pulse_port, (port > 0 && port <= 65535) ? port : 0, __ATOMIC_RELEASE);
+}
+
+void pty_test_format_pulse_server(char out[32], char **binds, int nbinds) {
+    format_pulse_server(out, binds, nbinds);
+}
+
+int pty_test_has_session_bus(char **binds, int nbinds) {
+    return has_session_bus(binds, nbinds);
+}
+
+void pty_test_read_xwayland_display(char out[16], char **binds, int nbinds) {
+    read_xwayland_display(out, binds, nbinds);
+}
+
+void pty_test_read_vk_icd(char out[1024], const char *rootfs) {
+    read_vk_icd(out, rootfs);
+}
+
+struct child_env *pty_test_env_new(void) {
+    struct child_env *e = calloc(1, sizeof(*e));
+    if (!e) return NULL;
+    if (child_env_ensure(e, 4) != 0) {
+        free(e);
+        return NULL;
+    }
+    e->items[0] = NULL;
+    return e;
+}
+
+int pty_test_env_set(struct child_env *e, const char *key, const char *val, int overwrite) {
+    return child_env_set(e, key, val, overwrite);
+}
+
+void pty_test_env_unset(struct child_env *e, const char *key) {
+    child_env_unset(e, key);
+}
+
+int pty_test_env_push_raw(struct child_env *e, const char *raw) {
+    if (!e || !raw) return -1;
+    if (child_env_ensure(e, e->len + 2) != 0) return -1;
+    char *dup = strdup(raw);
+    if (!dup) return -1;
+    e->items[e->len++] = dup;
+    e->items[e->len] = NULL;
+    return 0;
+}
+
+char *const *pty_test_env_items(const struct child_env *e, size_t *out_len) {
+    if (out_len) *out_len = e ? e->len : 0;
+    return e ? e->items : NULL;
+}
+
+void pty_test_env_free(struct child_env *e) {
+    if (!e) return;
+    child_env_free(e);
+    free(e);
+}
+
+char **pty_test_build_child_envp(const char *pulse_server, int has_bus,
+                                 const char *xdisplay, const char *vk_icd) {
+    return build_child_envp(pulse_server, has_bus, xdisplay, vk_icd);
+}
+
+void pty_test_free_child_envp(char **envp) {
+    free_child_envp(envp);
+}
+
+int pty_test_path_matches_one(const char *path, const char *prefix, int allow_colon, int cmdline) {
+    struct path_prefix pf[2];
+    int npf = 0;
+    add_one_prefix(prefix, allow_colon, pf, &npf, 2);
+    return path_matches_any(path, pf, npf, cmdline);
+}
+
+int pty_test_path_matches_pair(const char *path, const char *raw_root, const char *raw_rt, int cmdline) {
+    struct path_prefix pf[4];
+    int npf = 0;
+    add_prefixes(raw_root, 0, pf, &npf, 4);
+    add_prefixes(raw_rt, 1, pf, &npf, 4);
+    return path_matches_any(path, pf, npf, cmdline);
+}
+#endif /* !PTYBRIDGE_HOST_TEST */

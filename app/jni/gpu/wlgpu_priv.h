@@ -1,32 +1,44 @@
 /*
  * Host-side Turnip Vulkan + ASurfaceControl presenter internal definitions.
+ * Define WLGPU_NO_VULKAN (or WLGPU_SC_HOST_TEST) before including to keep a
+ * translation unit completely free of Vulkan/dma-buf header dependencies.
  */
 #ifndef ORONIX_WLGPU_PRIV_H
 #define ORONIX_WLGPU_PRIV_H
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
+#if !defined(WLGPU_NO_VULKAN) && !defined(WLGPU_SC_HOST_TEST)
 #define VK_USE_PLATFORM_ANDROID_KHR
+#endif
+
 #include "wlgpu.h"
 
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/rect.h>
 #include <android/surface_control.h>
+#ifndef WLGPU_SC_HOST_TEST
 #include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/dma-buf.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+
+#if !defined(WLGPU_NO_VULKAN) && !defined(WLGPU_SC_HOST_TEST)
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>
+#endif
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixWL", __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "OronixWL", __VA_ARGS__)
@@ -36,8 +48,69 @@
 #define DRM_FORMAT_XBGR8888 0x34324258U
 #define DRM_FORMAT_ABGR8888 0x34324241U
 
-#define GPU_SLOTS 4
+#define GPU_SLOTS    4
+#define SLOT_BUSY    (-1)
+#define SLOT_ABORTED (-2)
 
+/* Optional API 30/31 ASurfaceControl symbols resolved once via dlsym (core API 29 symbols linked directly). */
+struct wlgpu_sc_api {
+    void (*txSetCrop)(ASurfaceTransaction *, ASurfaceControl *, const ARect *);
+    void (*txSetPosition)(ASurfaceTransaction *, ASurfaceControl *, int32_t, int32_t);
+    void (*txSetScale)(ASurfaceTransaction *, ASurfaceControl *, float, float);
+    void (*txSetBufferTransform)(ASurfaceTransaction *, ASurfaceControl *, int32_t);
+    void (*txSetFrameRate)(ASurfaceTransaction *, ASurfaceControl *, float, int8_t);
+    void (*txSetFrameRateStrategy)(ASurfaceTransaction *, ASurfaceControl *, float, int8_t, int8_t);
+};
+
+struct gpu_slot_vk;
+
+struct gpu_slot {
+    AHardwareBuffer *ahb;
+    struct gpu_slot_vk *vk;
+    uint32_t w, h;
+    int is_shm;
+    int blit_done_fd;
+    int sf_busy;
+    int sf_rel_fd;
+    uint32_t use_seq;
+};
+
+struct wlgpu_win {
+    int refs;                 /* atomic general lifecycle refcount */
+    pthread_mutex_t op_lock;  /* per-layer GPU/Binder serializer (never acquired under g_lock) */
+    pthread_mutex_t lock;     /* leaf mutex for slot busy/rel_fd, sc/sc_gen, detach/destroy, cond */
+    pthread_cond_t cond;
+    uint32_t detach_gen;      /* atomic generation bumped by wlgpu_win_cancel_wait() */
+    int detached;
+    int destroyed;
+    int want_wake;
+    int ext_vsync;
+    int ext_wake;
+    uint32_t tx_done_seq;
+    uint64_t tx_done_us;
+    ASurfaceControl *sc;
+    ANativeWindow *parent_nw;
+    uint32_t sc_gen;
+    float applied_hz;
+    struct gpu_slot slots[GPU_SLOTS];
+    int cur_slot;
+    int next_slot;
+    int last_slot;
+    ARect last_sr;
+    int last_opaque;
+    int visible;
+    int32_t last_dx, last_dy, last_dw, last_dh, last_z;
+};
+
+struct tx_ctx {
+    struct wlgpu_win *gw;
+    ASurfaceControl *sc;
+    uint32_t gen;
+    uint32_t slot_seq;
+    int prev_slot;
+};
+
+#if !defined(WLGPU_NO_VULKAN) && !defined(WLGPU_SC_HOST_TEST)
 /* Minimal Android hwvulkan HAL declarations (avoids private libhardware headers) */
 struct hw_module_methods_t;
 struct hw_device_t {
@@ -64,14 +137,13 @@ struct hwvulkan_device_t {
     PFN_vkGetInstanceProcAddr GetInstanceProcAddr;
 };
 
-/* Optional API 30/31 ASurfaceControl symbols resolved once via dlsym (core API 29 symbols linked directly). */
-struct wlgpu_sc_api {
-    void (*txSetCrop)(ASurfaceTransaction *, ASurfaceControl *, const ARect *);
-    void (*txSetPosition)(ASurfaceTransaction *, ASurfaceControl *, int32_t, int32_t);
-    void (*txSetScale)(ASurfaceTransaction *, ASurfaceControl *, float, float);
-    void (*txSetBufferTransform)(ASurfaceTransaction *, ASurfaceControl *, int32_t);
-    void (*txSetFrameRate)(ASurfaceTransaction *, ASurfaceControl *, float, int8_t);
-    void (*txSetFrameRateStrategy)(ASurfaceTransaction *, ASurfaceControl *, float, int8_t, int8_t);
+struct gpu_slot_vk {
+    VkImage img;
+    VkDeviceMemory mem;
+    VkCommandBuffer cmd;
+    VkFence fence;
+    VkSemaphore wait_src;
+    VkSemaphore wait_sf;
 };
 
 struct wlgpu_vk_state {
@@ -130,57 +202,7 @@ struct wlgpu_buf {
     VkImage img;
     VkDeviceMemory mem;
 };
-
-struct gpu_slot {
-    AHardwareBuffer *ahb;
-    VkImage img;
-    VkDeviceMemory mem;
-    uint32_t w, h;
-    int is_shm;
-    VkCommandBuffer cmd;
-    VkFence fence;
-    VkSemaphore wait_src;
-    VkSemaphore wait_sf;
-    int blit_done_fd;
-    int sf_busy;
-    int sf_rel_fd;
-    uint32_t use_seq;
-};
-
-struct wlgpu_win {
-    int refs;                 /* atomic general lifecycle refcount */
-    pthread_mutex_t op_lock;  /* per-layer GPU/Binder serializer (never acquired under g_lock) */
-    pthread_mutex_t lock;     /* leaf mutex for slot busy/rel_fd, sc/sc_gen, detach/destroy, cond */
-    pthread_cond_t cond;
-    uint32_t detach_gen;      /* atomic generation bumped by wlgpu_win_cancel_wait() */
-    int detached;
-    int destroyed;
-    int want_wake;
-    int ext_vsync;
-    int ext_wake;
-    uint32_t tx_done_seq;
-    uint64_t tx_done_us;
-    ASurfaceControl *sc;
-    ANativeWindow *parent_nw;
-    uint32_t sc_gen;
-    float applied_hz;
-    struct gpu_slot slots[GPU_SLOTS];
-    int cur_slot;
-    int next_slot;
-    int last_slot;
-    ARect last_sr;
-    int last_opaque;
-    int visible;
-    int32_t last_dx, last_dy, last_dw, last_dh, last_z;
-};
-
-struct tx_ctx {
-    struct wlgpu_win *gw;
-    ASurfaceControl *sc;
-    uint32_t gen;
-    uint32_t slot_seq;
-    int prev_slot;
-};
+#endif /* !WLGPU_NO_VULKAN && !WLGPU_SC_HOST_TEST */
 
 static inline void close_fd_p(int *fdp) {
     if (fdp && *fdp >= 0) {
@@ -201,18 +223,40 @@ static inline void wait_sync_fd(int fd, int timeout_ms) {
     (void)poll(&pfd, 1, timeout_ms);
 }
 
+static inline int win_aborted(const struct wlgpu_win *gw, uint32_t expected_gen) {
+    return __atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen ||
+           __atomic_load_n(&gw->destroyed, __ATOMIC_ACQUIRE) != 0;
+}
+
 #pragma GCC visibility push(hidden)
 
+/* wlgpu_sc.c (Vulkan-free ASurfaceControl + 4-slot AHB scheduler) */
 extern struct wlgpu_sc_api g_sc;
-extern struct wlgpu_vk_state g_vk;
 extern void (*g_wake_cb)(void);
+void wlgpu_sc_ext_init(void);
+void wlgpu_win_lock_op(struct wlgpu_win *gw);
+void wlgpu_win_unlock_op(struct wlgpu_win *gw);
+int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int *out_sf_rel_fd);
+int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int *out_sf_rel_fd);
+void release_picked_slot(struct wlgpu_win *gw, struct gpu_slot *s);
+void detach_sc_op(struct wlgpu_win *gw);
+int ensure_sc_op(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw, const char *name);
+void calc_sc_pos_scale(const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                       int32_t *out_px, int32_t *out_py, float *out_xs, float *out_ys);
+void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
+                    const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                    int32_t z_order, float target_hz);
+
+/* Hook into Vulkan slot teardown (implemented in wlgpu_vk.c, mocked in wlgpu_sc_test.c) */
+void wlgpu_slot_destroy_vk(struct gpu_slot *s);
+
+#if !defined(WLGPU_NO_VULKAN) && !defined(WLGPU_SC_HOST_TEST)
+extern struct wlgpu_vk_state g_vk;
 
 /* wlgpu_vk.c */
-void wlgpu_sc_ext_init(void);
 void wlgpu_vk_lock(void);
 void wlgpu_vk_unlock(void);
 void slot_free_ahb(struct gpu_slot *s);
-void slot_free_all(struct gpu_slot *s);
 int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h);
 int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h);
 int import_temp_sync_sem(VkSemaphore sem, int fd);
@@ -220,6 +264,7 @@ int import_temp_sync_sem(VkSemaphore sem, int fd);
 /* wlgpu_present.c */
 void wlgpu_present_reset_sync_cache(void);
 int wlgpu_present_sync_state(void);
+#endif /* !WLGPU_NO_VULKAN && !WLGPU_SC_HOST_TEST */
 
 #pragma GCC visibility pop
 

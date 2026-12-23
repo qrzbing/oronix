@@ -38,22 +38,8 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
     if (!g_jvm) (*env)->GetJavaVM(env, &g_jvm);
     if (!g_cls) {
         g_cls = (*env)->NewGlobalRef(env, cls);
-        g_mid_open         = (*env)->GetStaticMethodID(env, g_cls, "onWindowOpen",     "(ILjava/lang/String;Ljava/lang/String;)V");
-        g_mid_close        = (*env)->GetStaticMethodID(env, g_cls, "onWindowClose",    "(I)V");
-        g_mid_title        = (*env)->GetStaticMethodID(env, g_cls, "onWindowTitle",    "(ILjava/lang/String;)V");
-        g_mid_app_id       = (*env)->GetStaticMethodID(env, g_cls, "onWindowAppId",    "(ILjava/lang/String;)V");
-        g_mid_activate     = (*env)->GetStaticMethodID(env, g_cls, "onWindowActivate", "(I)V");
-        g_mid_parent       = (*env)->GetStaticMethodID(env, g_cls, "onWindowParent",   "(II)V");
-        g_mid_client_size  = (*env)->GetStaticMethodID(env, g_cls, "onWindowClientSize", "(III)V");
-        g_mid_vsync        = (*env)->GetStaticMethodID(env, g_cls, "onRequestVsync",   "(I)V");
-        g_mid_popup_open   = (*env)->GetStaticMethodID(env, g_cls, "onPopupOpen",      "(IIIIII)V");
-        g_mid_popup_close  = (*env)->GetStaticMethodID(env, g_cls, "onPopupClose",     "(I)V");
-        g_mid_clip_set     = (*env)->GetStaticMethodID(env, g_cls, "onGuestClipboard", "([B)V");
-        g_mid_ime_state    = (*env)->GetStaticMethodID(env, g_cls, "onImeState",       "(IIIIII)V");
-        g_mid_ime_surr     = (*env)->GetStaticMethodID(env, g_cls, "onImeSurrounding", "(I[BIII)V");
-        g_mid_ime_cursor   = (*env)->GetStaticMethodID(env, g_cls, "onImeCursor",      "(IIIII)V");
-        g_mid_ptr_lock     = (*env)->GetStaticMethodID(env, g_cls, "onPointerLock",    "(IZ)V");
     }
+    cb_init_mids(env, g_cls);
 
     const char *path = (*env)->GetStringUTFChars(env, jPath, NULL);
     if (!path || strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
@@ -150,20 +136,8 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     cursor_reset_on_stop();
     memset(g_act_tokens, 0, sizeof(g_act_tokens));
     g_act_tok_next = 0;
-    clip_read_abort();
-    for (int i = 0; i < g_nclip_writes; i++) clip_write_close(&g_clip_writes[i]);
-    g_nclip_writes = 0;
-    dnd_reset_all();
-    free(g_host_clip); g_host_clip = NULL; g_host_clip_len = 0; g_host_clip_gen = 0;
-    clear_host_clip_files();
-    g_clip_dir[0] = '\0';
-    wl_clear_clip_file_mid();
-    memset(&g_sel, 0, sizeof(g_sel));
-    for (int i = 0; i < g_nrels; i++) {
-        buf_unref(g_rels[i].buf);
-        close(g_rels[i].fd);
-    }
-    g_nrels = 0;
+    data_reset_on_stop();
+    present_reset_on_stop();
     pthread_mutex_unlock(&g_lock);
 
     /* Drain deferred GPU detaches/destroys/dmabuf frees OUTSIDE g_lock before wlgpu_shutdown. */
@@ -177,8 +151,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     int wfd = __atomic_exchange_n(&g_wake_fd, -1, __ATOMIC_ACQ_REL);
     if (wfd >= 0) close(wfd);
     if (g_sock_path[0]) { unlink(g_sock_path); g_sock_path[0] = '\0'; }
-    for (int i = 0; i < g_ncbs; i++) free(g_cbs[i].bytes);
-    g_ncbs = 0;
+    cb_reset_on_stop();
     pthread_mutex_unlock(&g_lock);
     (void)env;
 }

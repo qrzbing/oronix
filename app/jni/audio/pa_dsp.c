@@ -1,0 +1,538 @@
+/*
+ * Lock-free SPSC audio consumer DSP (gain, anti-click ramps, Catmull-Rom
+ * resampler), table-driven buffer-attribute tier sizing, and sample conversion.
+ */
+#include "pabridge_priv.h"
+
+#define RAMP_FRAMES 32U
+
+static inline float clamp_f32(float v) {
+    if (!(v == v)) return 0.0f; /* sanitize NaN */
+    if (v > 1.0f) return 1.0f;
+    if (v < -1.0f) return -1.0f;
+    return v;
+}
+
+static inline int16_t f32_to_i16(float v) {
+    v = clamp_f32(v);
+    int32_t iv = (int32_t)(v * 32767.0f + (v >= 0.0f ? 0.5f : -0.5f));
+    if (iv > 32767) iv = 32767;
+    else if (iv < -32768) iv = -32768;
+    return (int16_t)iv;
+}
+
+static void copy_gain_i16(int16_t *dst, const int16_t *src, size_t samples, int32_t g) {
+    if (g == 0) { memset(dst, 0, samples * 2); return; }
+    if (g == 65536) { memcpy(dst, src, samples * 2); return; }
+    for (size_t i = 0; i < samples; i++) {
+        int32_t v = (int32_t)(((int64_t)src[i] * g) >> 16);
+        if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
+        dst[i] = (int16_t)v;
+    }
+}
+
+static void copy_gain_f32(float *dst, const float *src, size_t samples, int32_t g) {
+    if (g == 0) { memset(dst, 0, samples * 4); return; }
+    if (g == 65536) {
+        for (size_t i = 0; i < samples; i++) dst[i] = clamp_f32(src[i]);
+        return;
+    }
+    float fg = (float)g * (1.0f / 65536.0f);
+    for (size_t i = 0; i < samples; i++) dst[i] = clamp_f32(src[i] * fg);
+}
+
+static inline void read_ring_frame_f32(const struct pa_stream *s, uint64_t frame_idx, float *out) {
+    uint64_t idx = frame_idx & (s->ring_cap_frames - 1);
+    uint8_t nch = s->spec.ch;
+    if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+        const int16_t *p = (const int16_t *)(s->ring + idx * s->frame_out);
+        for (uint8_t ch = 0; ch < nch; ch++) out[ch] = (float)p[ch] * (1.0f / 32768.0f);
+    } else {
+        const float *p = (const float *)(s->ring + idx * s->frame_out);
+        for (uint8_t ch = 0; ch < nch; ch++) out[ch] = clamp_f32(p[ch]);
+    }
+}
+
+static inline void save_last_out(struct pa_stream *s, const uint8_t *frame_ptr) {
+    uint8_t nch = s->spec.ch;
+    if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+        const int16_t *p = (const int16_t *)frame_ptr;
+        for (uint8_t ch = 0; ch < nch; ch++) s->last_out[ch] = (float)p[ch] * (1.0f / 32768.0f);
+    } else {
+        const float *p = (const float *)frame_ptr;
+        for (uint8_t ch = 0; ch < nch; ch++) s->last_out[ch] = p[ch];
+    }
+}
+
+static inline float eval_catmull_rom(const float hist[4][PA_MAX_PLAYBACK_CH], uint8_t ch, float t) {
+    float y0 = hist[0][ch], y1 = hist[1][ch];
+    float y2 = hist[2][ch], y3 = hist[3][ch];
+    float c0 = y1;
+    float c1 = 0.5f * (y2 - y0);
+    float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * t + c2) * t + c1) * t + c0;
+}
+
+static void apply_fade_in(struct pa_stream *s, uint8_t *dst, size_t nframes) {
+    size_t ramp = nframes < RAMP_FRAMES ? nframes : RAMP_FRAMES;
+    if (ramp == 0) return;
+    uint8_t nch = s->spec.ch;
+    float inv = 1.0f / (float)ramp;
+    if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+        int16_t *p = (int16_t *)dst;
+        for (size_t i = 0; i < ramp; i++) {
+            float k = (float)(i + 1) * inv;
+            for (uint8_t ch = 0; ch < nch; ch++) {
+                p[i * nch + ch] = (int16_t)((float)p[i * nch + ch] * k);
+            }
+        }
+    } else {
+        float *p = (float *)dst;
+        for (size_t i = 0; i < ramp; i++) {
+            float k = (float)(i + 1) * inv;
+            for (uint8_t ch = 0; ch < nch; ch++) p[i * nch + ch] *= k;
+        }
+    }
+}
+
+static void write_fade_out_silence(struct pa_stream *s, uint8_t *dst, size_t nframes) {
+    if (nframes == 0) return;
+    uint8_t nch = s->spec.ch;
+    int non_zero = 0;
+    for (uint8_t ch = 0; ch < nch; ch++) {
+        if (s->last_out[ch] != 0.0f) { non_zero = 1; break; }
+    }
+    size_t ramp = non_zero ? (nframes < RAMP_FRAMES ? nframes : RAMP_FRAMES) : 0;
+    if (ramp > 0) {
+        float inv = 1.0f / (float)ramp;
+        if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+            int16_t *p = (int16_t *)dst;
+            for (size_t i = 0; i < ramp; i++) {
+                float k = (float)(ramp - 1 - i) * inv;
+                for (uint8_t ch = 0; ch < nch; ch++) {
+                    p[i * nch + ch] = f32_to_i16(s->last_out[ch] * k);
+                }
+            }
+        } else {
+            float *p = (float *)dst;
+            for (size_t i = 0; i < ramp; i++) {
+                float k = (float)(ramp - 1 - i) * inv;
+                for (uint8_t ch = 0; ch < nch; ch++) p[i * nch + ch] = s->last_out[ch] * k;
+            }
+        }
+    }
+    if (nframes > ramp) {
+        memset(dst + ramp * s->frame_out, 0, (nframes - ramp) * s->frame_out);
+    }
+    memset(s->last_out, 0, sizeof(s->last_out));
+    s->need_fade_in = 1;
+}
+
+aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
+                                             void *audio, int32_t num_frames) {
+    struct pa_stream *s = (struct pa_stream *)ud;
+    if (num_frames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    size_t want = (size_t)num_frames;
+    uint8_t *dst = (uint8_t *)audio;
+
+    /* Lock-free, wait-free consumer path: never blocks or trylock-drops audio bursts. */
+    int64_t fw = AAudioStream_getFramesWritten(hw);
+    int64_t fr = AAudioStream_getFramesRead(hw);
+    if (fw > fr && s->hw_rate > 0) {
+        uint64_t us = (uint64_t)(fw - fr) * 1000000ULL / s->hw_rate;
+        if (us > 500000ULL) us = 500000ULL;
+        __atomic_store_n(&s->hw_latency_us, us, __ATOMIC_RELAXED);
+    }
+
+    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_RELAXED);
+    uint32_t fg = __atomic_load_n(&s->flush_gen, __ATOMIC_ACQUIRE);
+    if (fg != s->cb_flush_gen) {
+        uint64_t ft = __atomic_load_n(&s->flush_to_frames, __ATOMIC_ACQUIRE);
+        if (ft > rpos) {
+            rpos = ft;
+            __atomic_store_n(&s->rpos_frames, rpos, __ATOMIC_RELEASE);
+        }
+        s->cb_flush_gen = fg;
+        s->rs_primed = 0;
+        s->rs_frac = 0;
+        s->need_fade_in = 1;
+        memset(s->last_out, 0, sizeof(s->last_out));
+    }
+
+    if (__atomic_load_n(&s->corked, __ATOMIC_ACQUIRE) || !s->ring) {
+        write_fade_out_silence(s, dst, want);
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+
+    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t avail = (wpos > rpos) ? (wpos - rpos) : 0;
+    int drain_pending = __atomic_load_n(&s->drain_pending, __ATOMIC_ACQUIRE);
+    int started_now = 0, uflow_now = 0, drain_done_now = 0;
+
+    if (__atomic_load_n(&s->prebuffering, __ATOMIC_ACQUIRE)) {
+        uint32_t pb_f = __atomic_load_n(&s->prebuf_frames, __ATOMIC_ACQUIRE);
+        uint32_t tl_f = __atomic_load_n(&s->tlength_frames, __ATOMIC_ACQUIRE);
+        uint64_t burst_need = (s->spec.rate == s->hw_rate)
+            ? want
+            : (((uint64_t)want * s->spec.rate + s->hw_rate - 1) / s->hw_rate + 3ULL);
+        uint64_t gate = pb_f > burst_need ? pb_f : burst_need;
+        if (tl_f > 0 && gate > tl_f) gate = tl_f;
+        if (avail >= gate || drain_pending) {
+            __atomic_store_n(&s->prebuffering, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s->notify_started, 1, __ATOMIC_RELEASE);
+            started_now = 1;
+        } else {
+            write_fade_out_silence(s, dst, want);
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+    }
+
+    int32_t sg = __atomic_load_n(&s->gain_q16, __ATOMIC_RELAXED);
+    int32_t gg = __atomic_load_n(&g_sink_gain_q16, __ATOMIC_RELAXED);
+    int32_t g = (int32_t)(((int64_t)sg * (int64_t)gg) >> 16);
+
+    uint64_t in_consumed = 0;
+    size_t out_done = 0;
+
+    if (s->spec.rate == s->hw_rate) {
+        uint64_t pop = avail < want ? avail : want;
+        uint64_t mask = s->ring_cap_frames - 1;
+        uint64_t copied = 0;
+        while (copied < pop) {
+            uint64_t idx = (rpos + copied) & mask;
+            uint64_t chunk = s->ring_cap_frames - idx;
+            if (chunk > pop - copied) chunk = pop - copied;
+            size_t nsamp = (size_t)(chunk * s->spec.ch);
+            const uint8_t *src = s->ring + idx * s->frame_out;
+            uint8_t *out = dst + copied * s->frame_out;
+            if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+                copy_gain_i16((int16_t *)out, (const int16_t *)src, nsamp, g);
+            } else {
+                copy_gain_f32((float *)out, (const float *)src, nsamp, g);
+            }
+            copied += chunk;
+        }
+        in_consumed = pop;
+        out_done = (size_t)pop;
+    } else {
+        uint8_t nch = s->spec.ch;
+        float fgain = (float)g * (1.0f / 65536.0f);
+        while (out_done < want) {
+            if (!s->rs_primed) {
+                if (avail - in_consumed < 3) break;
+                read_ring_frame_f32(s, rpos + in_consumed, s->rs_hist[1]);
+                memcpy(s->rs_hist[0], s->rs_hist[1], nch * sizeof(float));
+                read_ring_frame_f32(s, rpos + in_consumed + 1, s->rs_hist[2]);
+                read_ring_frame_f32(s, rpos + in_consumed + 2, s->rs_hist[3]);
+                in_consumed += 3;
+                s->rs_primed = 1;
+                s->rs_frac = 0;
+            }
+            uint64_t adv = s->rs_frac >> 32;
+            if (adv > 0) {
+                if (avail - in_consumed < adv) break;
+                for (uint64_t k = 0; k < adv; k++) {
+                    memcpy(s->rs_hist[0], s->rs_hist[1], nch * sizeof(float));
+                    memcpy(s->rs_hist[1], s->rs_hist[2], nch * sizeof(float));
+                    memcpy(s->rs_hist[2], s->rs_hist[3], nch * sizeof(float));
+                    read_ring_frame_f32(s, rpos + in_consumed, s->rs_hist[3]);
+                    in_consumed++;
+                }
+                s->rs_frac &= 0xFFFFFFFFULL;
+            }
+            float t = (float)s->rs_frac * (1.0f / 4294967296.0f);
+            if (s->out_fmt == AAUDIO_FORMAT_PCM_I16) {
+                int16_t *outp = (int16_t *)(dst + out_done * s->frame_out);
+                for (uint8_t ch = 0; ch < nch; ch++) {
+                    outp[ch] = f32_to_i16(eval_catmull_rom(s->rs_hist, ch, t) * fgain);
+                }
+            } else {
+                float *outp = (float *)(dst + out_done * s->frame_out);
+                for (uint8_t ch = 0; ch < nch; ch++) {
+                    outp[ch] = clamp_f32(eval_catmull_rom(s->rs_hist, ch, t) * fgain);
+                }
+            }
+            s->rs_frac += s->rs_step;
+            out_done++;
+        }
+    }
+
+    if (out_done > 0) {
+        if (s->need_fade_in) {
+            apply_fade_in(s, dst, out_done);
+            s->need_fade_in = 0;
+        }
+        save_last_out(s, dst + (out_done - 1) * s->frame_out);
+    }
+
+    uint64_t played = __atomic_load_n(&s->playing_frames, __ATOMIC_RELAXED);
+    if (in_consumed > 0) {
+        if (played == 0) {
+            __atomic_store_n(&s->notify_started, 1, __ATOMIC_RELEASE);
+            started_now = 1;
+        }
+        played += in_consumed;
+        __atomic_store_n(&s->playing_frames, played, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->rpos_frames, rpos + in_consumed, __ATOMIC_RELEASE);
+    }
+
+    if (out_done < want) {
+        size_t miss = want - out_done;
+        write_fade_out_silence(s, dst + out_done * s->frame_out, miss);
+        if (drain_pending) {
+            uint64_t dsf = __atomic_add_fetch(&s->drain_silence_frames, miss, __ATOMIC_RELAXED);
+            if (dsf >= s->drain_tail_frames) {
+                __atomic_store_n(&s->drain_done, 1, __ATOMIC_RELEASE);
+                drain_done_now = 1;
+            }
+        } else if (played > 0) {
+            uint64_t prev_ur = __atomic_load_n(&s->underrun_frames, __ATOMIC_RELAXED);
+            if (prev_ur == 0) {
+                __atomic_store_n(&s->notify_underflow, 1, __ATOMIC_RELEASE);
+                uflow_now = 1;
+            }
+            __atomic_fetch_add(&s->total_underrun_cbs, 1, __ATOMIC_RELAXED);
+            /* Never re-arm prebuffering on transient underflow: avoid cascading silence drops. */
+        }
+        uint64_t miss_in = (s->spec.rate == s->hw_rate || s->hw_rate == 0)
+            ? (uint64_t)miss
+            : (((uint64_t)miss * (uint64_t)s->spec.rate + (uint64_t)(s->hw_rate / 2U)) / (uint64_t)s->hw_rate);
+        if (miss > 0 && miss_in == 0) miss_in = 1;
+        __atomic_fetch_add(&s->underrun_frames, miss_in, __ATOMIC_RELAXED);
+    } else {
+        __atomic_store_n(&s->underrun_frames, 0, __ATOMIC_RELAXED);
+    }
+
+    uint32_t tl_f = __atomic_load_n(&s->tlength_frames, __ATOMIC_ACQUIRE);
+    uint64_t rem_avail = avail > in_consumed ? (avail - in_consumed) : 0;
+    int should_wake = (in_consumed > 0) || (out_done < want && rem_avail < tl_f && !drain_pending)
+        || drain_done_now || started_now || uflow_now;
+    if (should_wake) wake_fd(s->client->efd);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+/* --- Table-driven hardware-aware buffer attribute sizing --- */
+
+static inline uint32_t u32_max(uint32_t a, uint32_t b) { return a > b ? a : b; }
+static inline uint32_t u32_min(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+static inline uint32_t sat_u32_aligned(uint64_t v, uint32_t f) {
+    uint32_t cap = align_dn(UINT32_MAX, f);
+    if (v >= cap) return cap;
+    return align_up((uint32_t)v, f);
+}
+
+static inline uint32_t ms_to_bytes(uint64_t bps, uint32_t ms, uint32_t f) {
+    uint64_t raw = (bps * (uint64_t)ms + 999ULL) / 1000ULL;
+    uint32_t b = sat_u32_aligned(raw, f);
+    return b < f ? f : b;
+}
+
+enum {
+    PA_MR_QUARTER_EFF = 0,
+    PA_MR_FIXED_OR_QUARTER_60,
+    PA_MR_FIXED,
+};
+
+struct pa_tier_cfg {
+    uint8_t base_def_tl_ms;  /* >0 -> ms_to_bytes(ms); 0 -> bps / 12 (~83 ms) */
+    uint8_t sub_hw_buf;      /* subtract hw_buf_b from req_tl for adjust_latency */
+    uint8_t lo_mr_ms;        /* minreq lower floor in ms */
+    uint8_t mr_mode;         /* PA_MR_* default minreq strategy */
+    uint8_t hi_def_mr_ms;    /* upper cap for quarter-based default minreq */
+    uint8_t def_mr_ms;       /* fixed default minreq in ms */
+    uint8_t min_tl_ms;       /* minimum tlength floor in ms */
+    uint8_t tl_use_hw_buf;   /* 0: burst_b + mr*mult + rs_pad; 1: hw_buf_b + mr*mult + rs_pad */
+    uint8_t tl_mr_mult;      /* multiplier for mr in min_tl term (1 or 2) */
+    uint8_t pb_use_hw_buf;   /* 0: burst_b + rs_pad; 1: hw_buf_b + f*8 + rs_pad */
+    uint8_t use_half_def_pb; /* 1: default prebuf = min(max_pb, tl/2); 0: max_pb */
+};
+
+static const struct pa_tier_cfg k_tier_cfgs[5] = {
+    /* 0: Tier 1a - MMAP + LOW_LATENCY + adjust_latency */
+    { 60, 1,  2, PA_MR_QUARTER_EFF,          8,  0, 12, 0, 2, 0, 1 },
+    /* 1: Tier 1b - MMAP + LOW_LATENCY + !adjust_latency */
+    { 60, 0,  4, PA_MR_FIXED_OR_QUARTER_60, 15, 20, 20, 0, 2, 0, 0 },
+    /* 2: Tier 2a - FastMixer / API < 30 + LOW_LATENCY + adjust_latency */
+    {  0, 1,  4, PA_MR_QUARTER_EFF,         12,  0, 24, 1, 1, 0, 0 },
+    /* 3: Tier 2b - FastMixer / API < 30 + LOW_LATENCY + !adjust_latency */
+    {  0, 0,  5, PA_MR_FIXED,                0, 20, 40, 1, 2, 1, 0 },
+    /* 4: Tier 3  - Normal / Bluetooth A2DP (!LOW_LATENCY) */
+    {  0, 0, 10, PA_MR_FIXED,                0, 20, 40, 1, 2, 1, 0 },
+};
+
+void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_tl,
+                         uint32_t req_pre, uint32_t req_min, uint64_t cap_frames) {
+    uint32_t f = s->frame_in ? s->frame_in : 1U;
+    uint64_t bps = (uint64_t)s->spec.rate * (uint64_t)f;
+    uint32_t max_aligned = align_dn(UINT32_MAX, f);
+    uint64_t max_bytes64 = cap_frames * (uint64_t)f;
+    uint32_t max_bytes = (max_bytes64 > max_aligned) ? max_aligned : align_dn((uint32_t)max_bytes64, f);
+    if (max_bytes < f) max_bytes = f;
+
+    uint32_t hw_r = s->hw_rate ? s->hw_rate : s->spec.rate;
+    uint64_t burst_f = s->hw_burst_frames
+        ? (((uint64_t)s->hw_burst_frames * (uint64_t)s->spec.rate + (uint64_t)hw_r - 1ULL) / (uint64_t)hw_r)
+        : (uint64_t)(s->spec.rate / 50U);
+    uint64_t hw_buf_f = s->hw_buf_frames
+        ? (((uint64_t)s->hw_buf_frames * (uint64_t)s->spec.rate + (uint64_t)hw_r - 1ULL) / (uint64_t)hw_r)
+        : (burst_f * 2ULL);
+    uint32_t burst_b = sat_u32_aligned(burst_f * (uint64_t)f, f);
+    if (burst_b < f) burst_b = f;
+    uint32_t hw_buf_b = sat_u32_aligned(hw_buf_f * (uint64_t)f, f);
+    if (hw_buf_b < f) hw_buf_b = f;
+
+    /* Catmull-Rom 3-frame warmup safety pad when resampling. */
+    uint32_t rs_pad = (s->spec.rate != hw_r) ? (4U * f) : 0U;
+
+    int has_req_tl = (req_tl != 0U && req_tl != PA_INVALID_IDX);
+    int has_req_min = (req_min != 0U && req_min != PA_INVALID_IDX);
+    int is_low_lat = (s->hw_perf_mode == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    int is_mmap = (s->hw_mmap == 1);
+    int adj = (s->adjust_latency != 0);
+    int tier_idx = is_low_lat ? ((is_mmap ? 0 : 2) + (adj ? 0 : 1)) : 4;
+    const struct pa_tier_cfg *tc = &k_tier_cfgs[tier_idx];
+
+    uint32_t max_mr_cap = align_dn(max_bytes / 4U, f);
+    if (max_mr_cap < f) max_mr_cap = f;
+    uint32_t three_burst = sat_u32_aligned((uint64_t)burst_b * 3ULL, f);
+    uint32_t base_def_tl = tc->base_def_tl_ms ? ms_to_bytes(bps, tc->base_def_tl_ms, f)
+                                              : sat_u32_aligned(bps / 12ULL, f);
+    uint32_t aligned_req_tl = has_req_tl ? align_up(req_tl, f) : 0U;
+    uint32_t eff_req_tl = !has_req_tl ? base_def_tl
+        : (tc->sub_hw_buf ? ((aligned_req_tl > hw_buf_b) ? (aligned_req_tl - hw_buf_b) : 0U)
+                          : aligned_req_tl);
+
+    uint32_t lo_mr = u32_max(ms_to_bytes(bps, tc->lo_mr_ms, f), burst_b);
+    uint32_t def_mr;
+    if (tc->mr_mode == PA_MR_QUARTER_EFF) {
+        uint32_t hi_def_mr = u32_max(ms_to_bytes(bps, tc->hi_def_mr_ms, f), lo_mr);
+        def_mr = align_up(eff_req_tl / 4U, f);
+        if (def_mr < lo_mr) def_mr = lo_mr;
+        if (def_mr > hi_def_mr) def_mr = hi_def_mr;
+    } else if (tc->mr_mode == PA_MR_FIXED_OR_QUARTER_60 && has_req_tl && req_tl <= base_def_tl) {
+        uint32_t hi_def_mr = u32_max(ms_to_bytes(bps, tc->hi_def_mr_ms, f), lo_mr);
+        def_mr = align_up(req_tl / 4U, f);
+        if (def_mr < lo_mr) def_mr = lo_mr;
+        if (def_mr > hi_def_mr) def_mr = hi_def_mr;
+    } else {
+        def_mr = u32_max(ms_to_bytes(bps, tc->def_mr_ms, f), lo_mr);
+    }
+
+    uint32_t mr = has_req_min ? align_up(req_min, f) : def_mr;
+    if (mr < lo_mr) mr = lo_mr;
+    if (mr > max_mr_cap) mr = max_mr_cap;
+    if (mr < f) mr = f;
+
+    uint64_t tl_base = tc->tl_use_hw_buf ? (uint64_t)hw_buf_b : (uint64_t)burst_b;
+    uint32_t extra_term = sat_u32_aligned(tl_base + (uint64_t)mr * (uint64_t)tc->tl_mr_mult + (uint64_t)rs_pad, f);
+    uint32_t min_tl = u32_max(ms_to_bytes(bps, tc->min_tl_ms, f), u32_max(three_burst, extra_term));
+    if (min_tl < f * 4U) min_tl = f * 4U;
+    uint32_t def_tl = u32_max(base_def_tl, min_tl);
+    uint32_t tl = has_req_tl ? eff_req_tl : def_tl;
+    uint32_t min_pb = tc->pb_use_hw_buf
+        ? sat_u32_aligned((uint64_t)hw_buf_b + (uint64_t)f * 8ULL + (uint64_t)rs_pad, f)
+        : sat_u32_aligned((uint64_t)burst_b + (uint64_t)rs_pad, f);
+
+    uint32_t max_tl = align_dn(max_bytes / 2U, f);
+    if (max_tl < min_tl) max_tl = align_dn(max_bytes, f);
+    if (tl < min_tl) tl = min_tl;
+    if (tl > max_tl) tl = max_tl;
+
+    if (s->early_requests != 0) {
+        uint32_t third_tl = align_dn(tl / 3U, f);
+        uint32_t two_burst = sat_u32_aligned((uint64_t)burst_b * 2ULL, f);
+        uint32_t early_cap = u32_min(third_tl, two_burst);
+        if (early_cap < lo_mr) early_cap = lo_mr;
+        if (mr > early_cap) mr = early_cap;
+    }
+
+    if (mr > tl / 2U) mr = align_dn(tl / 2U, f);
+    if (mr < f) mr = f;
+
+    uint32_t max_pb = (tl > mr) ? (tl - mr) : f;
+    uint32_t pb;
+    if (req_pre == 0U) {
+        pb = 0U;
+    } else if (req_pre == PA_INVALID_IDX) {
+        pb = tc->use_half_def_pb ? u32_min(max_pb, align_dn(tl / 2U, f)) : max_pb;
+        if (pb < min_pb) pb = min_pb;
+    } else {
+        pb = align_dn(req_pre, f);
+        if (pb < min_pb) pb = min_pb;
+    }
+    if (pb > max_pb) pb = max_pb;
+
+    uint32_t ml = (req_max == 0U || req_max == PA_INVALID_IDX) ? max_bytes : align_up(req_max, f);
+    if (ml < tl) ml = tl;
+    if (ml > max_bytes) ml = max_bytes;
+
+    s->maxlength = ml;
+    s->tlength = tl;
+    s->minreq = mr;
+    s->prebuf = pb;
+    __atomic_store_n(&s->tlength_frames, tl / f, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->prebuf_frames, pb / f, __ATOMIC_RELEASE);
+}
+
+/* --- Producer sample conversion & SPSC ring push --- */
+
+static void convert_samples(uint8_t fmt, uint8_t *dst, const uint8_t *src, size_t nsamp) {
+    if (fmt == FMT_S16LE) { memcpy(dst, src, nsamp * 2); return; }
+    if (fmt == FMT_F32LE) { memcpy(dst, src, nsamp * 4); return; }
+    if (fmt == FMT_U8) {
+        int16_t *d = (int16_t *)dst;
+        for (size_t i = 0; i < nsamp; i++) d[i] = (int16_t)(((int32_t)src[i] - 128) << 8);
+    } else if (fmt == FMT_S16BE) {
+        uint16_t *d = (uint16_t *)dst;
+        for (size_t i = 0; i < nsamp; i++) d[i] = (uint16_t)((src[i * 2] << 8) | src[i * 2 + 1]);
+    } else if (fmt == FMT_F32BE) {
+        uint32_t *d = (uint32_t *)dst;
+        for (size_t i = 0; i < nsamp; i++) d[i] = rd_be32(src + i * 4);
+    } else if (fmt == FMT_S32LE) {
+        float *d = (float *)dst;
+        for (size_t i = 0; i < nsamp; i++) {
+            int32_t v; memcpy(&v, src + i * 4, 4);
+            d[i] = (float)v * (1.0f / 2147483648.0f);
+        }
+    } else if (fmt == FMT_S24LE) {
+        float *d = (float *)dst;
+        for (size_t i = 0; i < nsamp; i++) {
+            int32_t v = (int32_t)((uint32_t)src[i * 3] | ((uint32_t)src[i * 3 + 1] << 8) |
+                                  ((uint32_t)src[i * 3 + 2] << 16));
+            if (v & 0x800000) v |= ~0xFFFFFF;
+            d[i] = (float)v * (1.0f / 8388608.0f);
+        }
+    } else if (fmt == FMT_S24_32LE) {
+        float *d = (float *)dst;
+        for (size_t i = 0; i < nsamp; i++) {
+            uint32_t u; memcpy(&u, src + i * 4, 4);
+            int32_t v = (int32_t)(u << 8);
+            d[i] = (float)v * (1.0f / 2147483648.0f);
+        }
+    }
+}
+
+void push_frames(struct pa_stream *s, const uint8_t *src, size_t nframes) {
+    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
+    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t used = (wpos > rpos) ? (wpos - rpos) : 0;
+    uint64_t free_f = (used < s->ring_cap_frames) ? (s->ring_cap_frames - used) : 0;
+    if (nframes > free_f) nframes = (size_t)free_f;
+    uint64_t mask = s->ring_cap_frames - 1;
+    size_t done = 0;
+    while (done < nframes) {
+        uint64_t idx = (wpos + done) & mask;
+        size_t chunk = (size_t)(s->ring_cap_frames - idx);
+        if (chunk > nframes - done) chunk = nframes - done;
+        if (src) {
+            convert_samples(s->spec.fmt, s->ring + idx * s->frame_out,
+                            src + done * s->frame_in, chunk * s->spec.ch);
+        } else {
+            memset(s->ring + idx * s->frame_out, 0, chunk * s->frame_out);
+        }
+        done += chunk;
+    }
+    __atomic_store_n(&s->wpos_frames, wpos + nframes, __ATOMIC_RELEASE);
+}
