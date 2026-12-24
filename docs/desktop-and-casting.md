@@ -12,7 +12,7 @@ Oronix includes a built-in pure-C Wayland compositor, on-demand rootless X11 (`X
 | :--- | :--- | :--- | :--- |
 | **On-Device Multi-Window** | Everyday use on phones, tablets, foldables, and Samsung DeX / Android Desktop | Each Linux top-level window maps 1:1 to a native Android multitasking window (split-screen, freeform, recents) | Local Android AAudio; touch, stylus, relative trackpad, captured mouse, physical keyboard, IME, virtual gamepads |
 | **External Display Projection** | Connecting a phone or stylus tablet to a USB-C / HDMI monitor or TV | Rootless external-display desktop with floating 4-edge glass Dock, All Apps Start Menu, and `Alt+Tab` cycling (auto-yields to DeX / Android Desktop) | Local Android audio routing; phone acts as a pure-black OLED touchpad, ExpressKeys rail, or **Graphics Tablet**, plus captured mouse & direct keyboard |
-| **Aquicast Browser / VR Streaming (Experimental)** | Streaming Linux windows to a PC, iPad, or standalone XR headset browser over USB, loopback, or trusted LAN | Tracks up to 64 Wayland windows; composites up to 4 active visible tiles into 1 shared H.264/HEVC stream for up to 4 concurrent browser windows (Niri Hub + `#win` VR spatial panels) | Audio remains on host Android (AAudio); per-window browser Pointer Lock, CJK IME, drag-and-drop file upload, bidirectional text & image clipboard |
+| **Aquicast Browser / VR Streaming (Experimental)** | Streaming Linux windows to a PC, iPad, or standalone XR headset browser over USB, loopback, or trusted LAN | Tracks up to 64 Wayland windows across **Hyprland-style numbered workspaces (`WS 1..9`)**; composites up to 4 active visible tiles into 1 shared H.264/HEVC stream for up to 4 concurrent browser windows | Audio remains on host Android (AAudio); per-window browser Pointer Lock, CJK IME, drag-and-drop file upload, bidirectional text & image clipboard |
 
 ---
 
@@ -118,9 +118,10 @@ Enable under **Settings → Aquicast (Experimental)** — **off by default** wit
 ### Multi-Window & VR 1-to-N Fan-Out
 
 - **Shared hardware encoder**: Tracks up to **64 Wayland windows** and composites up to **4 active visible tiles** into a single shared hardware H.264 / HEVC stream.
-- **Up to 4 concurrent browser windows**:
-  - Open the **Niri scrolling Hub** (with per-tab pop-out `↗` and `+Win` buttons) for multi-column desktop browsing.
-  - Open independent **`#win=auto|<id>`** single-window spatial panels on standalone XR headsets — complete with modal dialog stacking and click-to-resume pills when more than 4 windows are active.
+- **Up to 4 concurrent Hyprland-style numbered workspaces (`WS 1..9`)**:
+  - Every browser window acts as an independent numbered Niri workspace (**`1` `2` `3` `4`** always shown in the top bar, `5..9` shown dynamically, plus **`+WS`**) with its own filtered tab strip, independent `1|2` column layout, and `[WS N]` title.
+  - Opening a second tab with the same URL, clicking **`+WS`**, or duplicating a tab automatically lands on the lowest unviewed workspace (empty, with a direct **Launch App** / **Move window here** panel) instead of mirroring Window 1; collaborative viewing is allowed with a peer-active dot indicator.
+  - Move windows (together with their modal/file dialogs) across workspaces via tab **`→`** (or right-click), tear off to a fresh workspace via **`↗`**, or use **`Alt+Shift+1..9`** (switch WS) and **`Ctrl+Alt+Shift+1..9`** (move focused window). Empty workspaces automatically sleep `MediaCodec`/EGL for zero idle power, while exceeding 4 visible windows shows a per-column click-to-resume pill.
 - **Adaptive resolution & thermal guardrail**: Dynamically sizes to your browser viewport up to **`2560×1440`** by default, or opt in to **4K (Active-Cooled XR)**, which automatically enforces a **`3840×2160@30fps`** thermal guardrail when `>= 3` tiles are visible simultaneously.
 
 ### Browser Interaction, Input & Launcher
@@ -128,7 +129,7 @@ Enable under **Settings → Aquicast (Experimental)** — **off by default** wit
 - **Host-coordinated browser Pointer Lock**: Full relative pointer lock for 3D apps and games inside the browser; press **`Esc`** to release.
 - **Per-window CJK IME routing**: Works across native Wayland windows and streamed X11 windows.
 - **Drag-and-drop & clipboard**: Supports browser-to-Linux multi-file drag-and-drop (for both Wayland and X11 apps) and bidirectional text + raster image clipboard.
-- **Parent-attached file dialogs**: In-container `zenity` / `kdialog` file chooser dialogs open inside their parent VR window rather than floating away.
+- **Workspace-attached file dialogs**: In-container `zenity` / `kdialog` file chooser dialogs automatically inherit their parent window's workspace rather than floating into another workspace.
 - **Allowlisted GUI app launcher**: Start visible GUI apps from already-running instances directly from the browser (never cold-starts stopped instances or opens terminals; disabled over plain-HTTP LAN unless explicitly opted in).
 
 ### On-Demand Web Client, Transport & Safeguards
