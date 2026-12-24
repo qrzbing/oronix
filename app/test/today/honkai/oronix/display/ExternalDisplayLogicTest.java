@@ -768,6 +768,48 @@ public final class ExternalDisplayLogicTest {
             "native_desktop mode always yields");
     }
 
+    private static void testCastConflictPolicy() {
+        /* Recovery target constants */
+        checkEq(ExternalDisplayLogic.RECOVERY_NONE, 0, "RECOVERY_NONE == 0");
+        checkEq(ExternalDisplayLogic.RECOVERY_EXTERNAL, 1, "RECOVERY_EXTERNAL == 1");
+        checkEq(ExternalDisplayLogic.RECOVERY_LOCAL, 2, "RECOVERY_LOCAL == 2");
+
+        /* shouldExcludeWindowFromCast */
+        check(ExternalDisplayLogic.shouldExcludeWindowFromCast(true),
+            "externally hosted window excluded from cast");
+        check(!ExternalDisplayLogic.shouldExcludeWindowFromCast(false),
+            "non-external window eligible for cast");
+
+        /* shouldHandbackToLocalPhone: all 4 truth-table cases */
+        check(ExternalDisplayLogic.shouldHandbackToLocalPhone(false, false),
+            "no cast connected -> handback to phone");
+        check(ExternalDisplayLogic.shouldHandbackToLocalPhone(false, true),
+            "cast disconnected even if canAccept=true -> handback to phone");
+        check(ExternalDisplayLogic.shouldHandbackToLocalPhone(true, false),
+            "cast connected but full -> handback to phone");
+        check(!ExternalDisplayLogic.shouldHandbackToLocalPhone(true, true),
+            "cast connected with capacity -> skip local phone handback");
+
+        /* postStreamRecoveryTarget: all 8 truth-table cases */
+        checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(true, false, false),
+            ExternalDisplayLogic.RECOVERY_NONE, "still streaming (no hosts) -> none");
+        checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(true, false, true),
+            ExternalDisplayLogic.RECOVERY_NONE, "still streaming (local alive) -> none");
+        checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(true, true, false),
+            ExternalDisplayLogic.RECOVERY_NONE, "still streaming (external alive) -> none");
+        checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(true, true, true),
+            ExternalDisplayLogic.RECOVERY_NONE, "still streaming (both alive) -> none");
+
+        checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(false, true, false),
+            ExternalDisplayLogic.RECOVERY_EXTERNAL, "post-stream external alive -> external");
+        checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(false, true, true),
+            ExternalDisplayLogic.RECOVERY_EXTERNAL, "post-stream both alive -> external takes precedence");
+        checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(false, false, true),
+            ExternalDisplayLogic.RECOVERY_LOCAL, "post-stream local alive -> local");
+        checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(false, false, false),
+            ExternalDisplayLogic.RECOVERY_NONE, "post-stream no live host -> none");
+    }
+
     public static void main(String[] args) {
         testViewportPolicy();
         testDisplaySelection();
@@ -782,6 +824,7 @@ public final class ExternalDisplayLogicTest {
         testLauncherInstanceSelection();
         testHwKbdAndFileDialogModes();
         testDesktopModeAutoYield();
+        testCastConflictPolicy();
         System.out.println("ExternalDisplayLogicTest: " + passed + " checks passed");
     }
 }

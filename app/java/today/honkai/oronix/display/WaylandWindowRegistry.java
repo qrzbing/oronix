@@ -158,10 +158,16 @@ public final class WaylandWindowRegistry {
         return out;
     }
 
+    public static boolean isExternallyHosted(int winId) {
+        WindowEntry e = getWindowEntry(winId);
+        return e != null && e.externalHost != null;
+    }
+
     static boolean bindExternalHost(int winId, WaylandWindowHost host) {
         WindowEntry e = getWindowEntry(winId);
         if (e == null || host == null) return false;
         e.externalHost = host;
+        STREAMING_WIN_IDS.remove(winId);
         WaylandTaskController.cancelLaunchWatchdog(e);
         e.pendingBal = false;
         WaylandTaskController.cancelBalNotif(winId);
@@ -421,6 +427,10 @@ public final class WaylandWindowRegistry {
         if (winId > 0) STREAMING_WIN_IDS.add(winId);
     }
 
+    public static void unmarkStreamingWindow(int winId) {
+        if (winId > 0) STREAMING_WIN_IDS.remove(winId);
+    }
+
     public static void setStreamingWindows(Collection<Integer> winIds) {
         List<Integer> prev = new ArrayList<>(STREAMING_WIN_IDS);
         List<Integer> next = new ArrayList<>();
@@ -438,7 +448,11 @@ public final class WaylandWindowRegistry {
             for (int winId : next) {
                 if (!isStreamingWindow(winId)) continue;
                 WindowEntry e = WINDOWS.get(winId);
-                if (e == null || e.externalHost != null) continue;
+                if (e == null) continue;
+                if (ExternalDisplayLogic.shouldExcludeWindowFromCast(e.externalHost != null)) {
+                    STREAMING_WIN_IDS.remove(winId);
+                    continue;
+                }
                 WaylandTaskController.cancelLaunchWatchdog(e);
                 WaylandTaskController.cancelBalNotif(winId);
                 e.pendingBal = false;
@@ -478,11 +492,22 @@ public final class WaylandWindowRegistry {
         WaylandServer.MAIN.post(() -> {
             for (int winId : copy) {
                 WindowEntry e = WINDOWS.get(winId);
-                if (e == null || e.externalHost != null || isStreamingWindow(winId)) continue;
+                if (e == null) continue;
+                boolean streaming = isStreamingWindow(winId);
+                WaylandWindowHost extHost = e.externalHost;
+                WaylandActivity act = e.activity;
+                int target = ExternalDisplayLogic.postStreamRecoveryTarget(
+                    streaming,
+                    extHost != null && extHost.isHostAlive(),
+                    extHost == null && act != null && act.isHostAlive());
+                if (streaming) continue;
                 WaylandServer.dismissPopups(winId);
                 clearPopupsForWindow(winId);
-                WaylandActivity act = e.activity;
-                if (act != null && act.isHostAlive()) act.reattachSurface();
+                if (target == ExternalDisplayLogic.RECOVERY_EXTERNAL) {
+                    extHost.onHostReattachSurface(winId);
+                } else if (target == ExternalDisplayLogic.RECOVERY_LOCAL) {
+                    act.reattachSurface();
+                }
             }
         });
     }
@@ -503,6 +528,7 @@ public final class WaylandWindowRegistry {
         WindowEntry e = getWindowEntry(winId);
         if (e == null || host == null || surface == null || !surface.isValid() || dispW <= 0 || dispH <= 0) return 0L;
         if (e.externalHost != host) e.externalHost = host;
+        STREAMING_WIN_IDS.remove(winId);
         long gen = ++nextSurfaceGen;
         e.surfaceOwner = host;
         e.surfaceGen = gen;
