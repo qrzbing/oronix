@@ -407,6 +407,14 @@ public final class GuestConfigLogicTest {
         check("''".equals(GuestConfigLogic.shQuote(null))
             && "'a'\\''b'".equals(GuestConfigLogic.shQuote("a'b")), "shQuote");
 
+        /* 10. Portal profile: GTK_USE_PORTAL=1 is opt-in via portal-use-android-filechooser marker */
+        String portalProf = GuestConfigLogic.buildPortalProfile();
+        check(portalProf.contains("/run/user/0/bin/xdg-open")
+            && portalProf.contains("/run/user/0/" + GuestConfigLogic.PORTAL_USE_ANDROID_MARKER)
+            && !portalProf.contains("portal-no-filechooser")
+            && portalProf.contains("export GTK_USE_PORTAL=\"${GTK_USE_PORTAL:-1}\""),
+            "buildPortalProfile gates GTK_USE_PORTAL on positive opt-in marker");
+
         System.out.println("GuestConfigLogicTest: " + passed + " checks passed");
     }
 

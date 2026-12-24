@@ -248,6 +248,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/platform/ReliabilityLogic.java"
     "$JAVA_ROOT/portal/DbusCodec.java"
     "$JAVA_ROOT/portal/DocumentsLogic.java"
+    "$JAVA_ROOT/portal/PortalFileChooserLogic.java"
     "$JAVA_ROOT/x11/ClipboardLogic.java"
     "$JAVA_ROOT/x11/DndLogic.java"
     "$JAVA_ROOT/x11/X11WireCodec.java"

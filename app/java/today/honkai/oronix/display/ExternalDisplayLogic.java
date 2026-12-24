@@ -286,8 +286,12 @@ public final class ExternalDisplayLogic {
         return FILE_DIALOG_ANDROID_SAF.equals(s) ? FILE_DIALOG_ANDROID_SAF : FILE_DIALOG_LINUX_NATIVE;
     }
 
-    public static boolean shouldHidePortalFileChooser(boolean projecting, String mode) {
-        return projecting && FILE_DIALOG_LINUX_NATIVE.equals(normalizeFileDialogMode(mode));
+    /** Migrates legacy per-projection file dialog pref into the global mode (defaulting to Linux native). */
+    public static String migrateFileDialogMode(boolean hasGlobalKey, String globalVal,
+                                               boolean hasLegacyExtKey, String legacyExtVal) {
+        if (hasGlobalKey) return normalizeFileDialogMode(globalVal);
+        if (hasLegacyExtKey) return normalizeFileDialogMode(legacyExtVal);
+        return DEFAULT_FILE_DIALOG_MODE;
     }
 
     /**

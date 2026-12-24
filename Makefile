@@ -247,6 +247,7 @@ test-java:
 			app/java/today/honkai/oronix/platform/ReliabilityLogic.java \
 			app/java/today/honkai/oronix/portal/DbusCodec.java \
 			app/java/today/honkai/oronix/portal/DocumentsLogic.java \
+			app/java/today/honkai/oronix/portal/PortalFileChooserLogic.java \
 			app/java/today/honkai/oronix/x11/ClipboardLogic.java \
 			app/java/today/honkai/oronix/x11/DndLogic.java \
 			app/java/today/honkai/oronix/x11/X11WireCodec.java \
@@ -280,6 +281,7 @@ test-java:
 			app/test/today/honkai/oronix/platform/ReliabilityLogicTest.java \
 			app/test/today/honkai/oronix/portal/DbusCodecTest.java \
 			app/test/today/honkai/oronix/portal/DocumentsLogicTest.java \
+			app/test/today/honkai/oronix/portal/PortalFileChooserLogicTest.java \
 			app/test/today/honkai/oronix/x11/ClipboardLogicTest.java \
 			app/test/today/honkai/oronix/x11/DndLogicTest.java \
 			app/test/today/honkai/oronix/x11/X11WireCodecTest.java \
@@ -312,6 +314,7 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.platform.ReliabilityLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.portal.DbusCodecTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.portal.DocumentsLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.portal.PortalFileChooserLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.x11.ClipboardLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.x11.DndLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.x11.X11WireCodecTest && \

@@ -109,7 +109,7 @@ public final class LinuxService extends Service {
 
     private final WakeLockController wakeLocks = new WakeLockController();
     private final AudioFocusController audioFocus = new AudioFocusController();
-    private final Runnable castStatusListener = this::syncCastNotification;
+    private final Runnable castStatusListener = this::onCastStatusChanged;
     private ExecutorService worker;
     private volatile boolean destroyed;
     private int inFlightCommands;
@@ -379,6 +379,11 @@ public final class LinuxService extends Service {
     private void updateForegroundNotif() {
         WakeLockController.updateForegroundNotification(
             this, SessionManager.snapshotRunningLabels(), ACTION_STOP_ALL);
+    }
+
+    private void onCastStatusChanged() {
+        syncCastNotification();
+        PortalBridge.syncFileChooserPolicy(this);
     }
 
     private void syncCastNotification() {

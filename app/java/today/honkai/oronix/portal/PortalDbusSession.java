@@ -49,7 +49,8 @@ final class PortalDbusSession {
     static final String IFACE_REQUEST = "org.freedesktop.portal.Request";
     static final String NS_APPEARANCE = "org.freedesktop.appearance";
     static final String KEY_COLOR_SCHEME = "color-scheme";
-    static final String NO_FILECHOOSER_MARKER = "portal-no-filechooser";
+    static final String USE_ANDROID_FILECHOOSER_MARKER = GuestConfigLogic.PORTAL_USE_ANDROID_MARKER;
+    static final String LEGACY_NO_FILECHOOSER_MARKER = "portal-no-filechooser";
 
     private static final int NOTIF_BASE = 3000;
     private static final AtomicInteger NOTIF_SEQ = new AtomicInteger(0);
@@ -136,10 +137,17 @@ final class PortalDbusSession {
 
     final Context ctx;
     final String instanceId;
+    final String januxPath;
+    final String rootfsPath;
+    final String shell;
+    final String username;
+    final String homeDir;
+    final String nixProfileDir;
     final File rtDir;
     final File busFile;
     final File xdgOpenFile;
-    final File noFileChooserMarker;
+    final File useAndroidFileChooserMarker;
+    final File legacyNoFileChooserMarker;
     final String[] binds;
     final boolean fakeRoot;
     final String machineId;
@@ -152,6 +160,7 @@ final class PortalDbusSession {
     private final Object markerLock = new Object();
     private final AtomicInteger serialGen = new AtomicInteger(1);
     private final AtomicInteger reqSeq = new AtomicInteger(1);
+    private int lastGtkPortalMarkerState = -1;
 
     private volatile Listener listener;
     private volatile boolean ready;
@@ -159,14 +168,22 @@ final class PortalDbusSession {
     private volatile OutputStream out;
     volatile int lastColorScheme;
 
-    PortalDbusSession(Context ctx, Instance inst, File rtDir, File busFile, File xdgOpenFile,
+    PortalDbusSession(Context ctx, Instance inst, String januxPath, String nixProfileDir,
+                      File rtDir, File busFile, File xdgOpenFile,
                       String[] binds, int dbusPid, String machineId) {
         this.ctx = ctx;
         this.instanceId = inst.id;
+        this.januxPath = januxPath != null ? januxPath : "";
+        this.rootfsPath = inst.rootfsPath;
+        this.shell = (inst.shell != null && !inst.shell.isEmpty()) ? inst.shell : "/bin/sh";
+        this.username = inst.effectiveUsername();
+        this.homeDir = inst.effectiveHome();
+        this.nixProfileDir = nixProfileDir != null ? nixProfileDir : "";
         this.rtDir = rtDir;
         this.busFile = busFile;
         this.xdgOpenFile = xdgOpenFile;
-        this.noFileChooserMarker = new File(rtDir, NO_FILECHOOSER_MARKER);
+        this.useAndroidFileChooserMarker = new File(rtDir, USE_ANDROID_FILECHOOSER_MARKER);
+        this.legacyNoFileChooserMarker = new File(rtDir, LEGACY_NO_FILECHOOSER_MARKER);
         this.binds = binds;
         this.fakeRoot = inst.fakeRoot;
         this.dbusPid = dbusPid;
@@ -476,7 +493,7 @@ final class PortalDbusSession {
             }
 
             installXdgOpenShim();
-            syncFileChooserMarker(PortalBridge.isFileChooserExposed(ctx));
+            syncGtkPortalMarker(PortalBridge.shouldExportGtkUsePortal(ctx));
             lastColorScheme = PortalBridge.currentColorScheme(ctx, null);
             ready = true;
             readyLatch.countDown();
@@ -518,27 +535,33 @@ final class PortalDbusSession {
 
     private void clearFileChooserMarker() {
         synchronized (markerLock) {
-            noFileChooserMarker.delete();
+            useAndroidFileChooserMarker.delete();
+            legacyNoFileChooserMarker.delete();
+            lastGtkPortalMarkerState = 0;
         }
     }
 
-    void syncFileChooserMarker(boolean exposed) {
+    void syncGtkPortalMarker(boolean exportGtkPortal) {
         synchronized (markerLock) {
+            int want = (exportGtkPortal && !closed.get()) ? 1 : 0;
+            if (lastGtkPortalMarkerState == want) return;
             try {
-                if (exposed || closed.get()) {
-                    noFileChooserMarker.delete();
+                legacyNoFileChooserMarker.delete();
+                if (want == 0) {
+                    useAndroidFileChooserMarker.delete();
                 } else {
-                    File dir = noFileChooserMarker.getParentFile();
+                    File dir = useAndroidFileChooserMarker.getParentFile();
                     if (dir != null) dir.mkdirs();
-                    if (!noFileChooserMarker.isFile()) {
-                        try (FileOutputStream fos = new FileOutputStream(noFileChooserMarker)) {
+                    if (!useAndroidFileChooserMarker.isFile()) {
+                        try (FileOutputStream fos = new FileOutputStream(useAndroidFileChooserMarker)) {
                             /* Empty marker checked by /etc/profile.d/oronix-portal.sh. */
                         }
                     }
-                    Os.chmod(noFileChooserMarker.getPath(), 0644);
+                    Os.chmod(useAndroidFileChooserMarker.getPath(), 0644);
                 }
+                lastGtkPortalMarkerState = want;
             } catch (Throwable t) {
-                Log.w(TAG, "Failed to sync FileChooser marker: " + t.getMessage());
+                Log.w(TAG, "Failed to sync GTK portal marker: " + t.getMessage());
             }
         }
     }

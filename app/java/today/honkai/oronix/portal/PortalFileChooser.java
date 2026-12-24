@@ -8,19 +8,23 @@ import android.net.Uri;
 import android.os.FileObserver;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.system.Os;
 import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -34,11 +38,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import today.honkai.oronix.I18n;
+import today.honkai.oronix.PtyBridge;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.PosixFs;
+import today.honkai.oronix.platform.ReliabilityMonitor;
 
 /**
  * XDG {@code org.freedesktop.portal.FileChooser} v3 handler and {@link SaveWatcher} writeback bridge.
@@ -49,11 +56,15 @@ final class PortalFileChooser {
     private static final String GUEST_PORTAL_DIR = "/run/user/0/portal";
     private static final int MAX_SAVE_WATCHERS = 16;
     private static final long SAVE_FLUSH_TIMEOUT_MS = 1500;
+    private static final int MAX_NATIVE_STDERR_BYTES = 8 * 1024;
+    private static final int MAX_NATIVE_OUTPUT_BYTES = 4 * 1024 * 1024;
+    private static final long MISSING_CHOOSER_TOAST_COOLDOWN_MS = 15_000L;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ConcurrentHashMap<Integer, ActiveRequest> PICKERS = new ConcurrentHashMap<>();
     private static final Set<String> DRAINING_PORTAL_DIRS = ConcurrentHashMap.newKeySet();
     private static final AtomicInteger PICKER_SEQ = new AtomicInteger(1);
+    private static final AtomicLong LAST_MISSING_CHOOSER_TOAST_MS = new AtomicLong(Long.MIN_VALUE);
 
     private static final class ActiveRequest {
         final PortalFileChooser owner;
@@ -64,13 +75,18 @@ final class PortalFileChooser {
         final boolean directory;
         final String currentName;
         final int notifId;
+        final String notifTitle;
+        final Intent safIntent;
         final AtomicBoolean resultHandled = new AtomicBoolean(false);
         final AtomicBoolean finished = new AtomicBoolean(false);
+        private final Object nativeLock = new Object();
+        private int nativePid;
         volatile boolean cancelled;
         volatile PortalActivity activity;
 
         ActiveRequest(PortalFileChooser owner, int pickerId, String handle, String sender,
-                      boolean save, boolean directory, String currentName, int notifId) {
+                      boolean save, boolean directory, String currentName,
+                      int notifId, String notifTitle, Intent safIntent) {
             this.owner = owner;
             this.pickerId = pickerId;
             this.handle = handle;
@@ -79,10 +95,38 @@ final class PortalFileChooser {
             this.directory = directory;
             this.currentName = currentName;
             this.notifId = notifId;
+            this.notifTitle = notifTitle;
+            this.safIntent = safIntent;
+        }
+
+        boolean attachNativePid(int pid) {
+            synchronized (nativeLock) {
+                if (cancelled || finished.get()) return false;
+                nativePid = pid;
+                return true;
+            }
+        }
+
+        void clearNativePid(int pid) {
+            synchronized (nativeLock) {
+                if (nativePid == pid) nativePid = 0;
+            }
         }
 
         void cancel(boolean emitResponse) {
-            cancelled = true;
+            int pidToKill;
+            synchronized (nativeLock) {
+                cancelled = true;
+                pidToKill = nativePid;
+                nativePid = 0;
+            }
+            if (pidToKill > 0) {
+                int p = pidToKill;
+                ReliabilityMonitor.markUserKilledPid(p);
+                Thread killer = new Thread(() -> PtyBridge.killGroup(p, false), "PortalKill-" + pickerId);
+                killer.setDaemon(true);
+                killer.start();
+            }
             if (!finished.compareAndSet(false, true)) return;
             PICKERS.remove(pickerId, this);
             owner.activeByHandle.remove(handle, this);
@@ -273,15 +317,35 @@ final class PortalFileChooser {
             dbus.sendError(m, "org.freedesktop.DBus.Error.InvalidArgs", "Duplicate handle_token");
             return;
         }
-        /* Never return a D-Bus error here: cached portal clients deadlock/cancel if OpenFile/SaveFile fails. */
-        if (!PortalBridge.isFileChooserExposed(dbus.ctx)) {
-            AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal",
-                "FileChooser fallback to Android SAF (client cached portal prior to projection)");
-        }
-
-        boolean directory = !save && PortalDbusSession.optBool(opts, "directory");
+        /* Never return a D-Bus error here: portal clients deadlock/cancel if OpenFile/SaveFile fails. */
+        PortalFileChooserLogic.ChooserRequest chooserReq =
+            PortalFileChooserLogic.ChooserRequest.fromDbusCall(save, title, opts);
+        boolean directory = chooserReq.directory;
         String currentName = DbusCodec.sanitizeFileName(
             PortalDbusSession.optString(opts, "current_name"), "untitled");
+        Intent saf = buildSafIntent(save, directory, currentName, opts);
+
+        int pickerId = PICKER_SEQ.getAndIncrement();
+        int notifId = PortalDbusSession.nextNotifId();
+        String notifTitle = (title != null && !title.isEmpty()) ? title
+            : (save ? I18n.t(S.portal_save_file)
+                : (directory ? I18n.t(S.portal_select_dir) : I18n.t(S.portal_select_file)));
+        ActiveRequest req = new ActiveRequest(this, pickerId, handle, m.sender,
+            save, directory, currentName, notifId, notifTitle, saf);
+        activeByHandle.put(handle, req);
+        dbus.sendReplyObjectPath(m, handle);
+
+        if (PortalBridge.shouldUseNativeFileChooser(dbus.ctx)) {
+            Thread nativeWorker = new Thread(() -> runNativeChooser(req, chooserReq), "PortalNative-" + pickerId);
+            nativeWorker.setDaemon(true);
+            nativeWorker.start();
+        } else {
+            launchAndroidSaf(req);
+        }
+    }
+
+    private static Intent buildSafIntent(boolean save, boolean directory, String currentName,
+                                         Map<String, DbusCodec.Variant> opts) {
         Intent saf;
         if (save) {
             saf = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -300,23 +364,24 @@ final class PortalFileChooser {
             String[] mimes = DbusCodec.extractMimeFilters(opts, PortalFileChooser::mimeFromExt);
             if (mimes != null) saf.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
         }
+        return saf;
+    }
 
-        int pickerId = PICKER_SEQ.getAndIncrement();
-        int notifId = PortalDbusSession.nextNotifId();
-        ActiveRequest req = new ActiveRequest(this, pickerId, handle, m.sender,
-            save, directory, currentName, notifId);
-        activeByHandle.put(handle, req);
-        PICKERS.put(pickerId, req);
-        dbus.sendReplyObjectPath(m, handle);
-
-        String notifTitle = (title != null && !title.isEmpty()) ? title
-            : (save ? I18n.t(S.portal_save_file)
-                : (directory ? I18n.t(S.portal_select_dir) : I18n.t(S.portal_select_file)));
+    private void launchAndroidSaf(ActiveRequest req) {
+        if (req.finished.get() || req.cancelled || dbus.isClosed()) return;
+        PICKERS.put(req.pickerId, req);
+        if (req.finished.get() || req.cancelled || dbus.isClosed()) {
+            PICKERS.remove(req.pickerId, req);
+            return;
+        }
         MAIN.post(() -> {
-            if (req.finished.get() || req.cancelled) return;
+            if (req.finished.get() || req.cancelled || dbus.isClosed()) {
+                PICKERS.remove(req.pickerId, req);
+                return;
+            }
             Intent actIntent = new Intent(dbus.ctx, PortalActivity.class);
-            actIntent.putExtra(PortalActivity.EXTRA_REQ_ID, pickerId);
-            actIntent.putExtra(PortalActivity.EXTRA_SAF_INTENT, saf);
+            actIntent.putExtra(PortalActivity.EXTRA_REQ_ID, req.pickerId);
+            actIntent.putExtra(PortalActivity.EXTRA_SAF_INTENT, req.safIntent);
             Activity fg = WaylandServer.foregroundActivity();
             if (fg != null && !fg.isFinishing()) {
                 try {
@@ -327,8 +392,137 @@ final class PortalFileChooser {
                 }
             }
             actIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            dbus.postPortalNotif(notifId, notifTitle, I18n.t(S.portal_tap_file_picker), actIntent);
+            dbus.postPortalNotif(req.notifId, req.notifTitle, I18n.t(S.portal_tap_file_picker), actIntent);
         });
+    }
+
+    private void runNativeChooser(ActiveRequest req, PortalFileChooserLogic.ChooserRequest chooserReq) {
+        if (req.finished.get() || req.cancelled || dbus.isClosed()) return;
+        if (dbus.januxPath.isEmpty() || dbus.rootfsPath == null || dbus.rootfsPath.isEmpty()) {
+            launchAndroidSaf(req);
+            return;
+        }
+        portalDir.mkdirs();
+        File outFile = new File(portalDir, "native-" + req.pickerId + ".out");
+        PosixFs.removeIfFileOrSymlink(outFile);
+        String outGuestPath = GUEST_PORTAL_DIR + "/" + outFile.getName();
+
+        String script;
+        try {
+            script = PortalFileChooserLogic.buildNativeChooserScript(
+                chooserReq, dbus.homeDir, dbus.nixProfileDir, outGuestPath);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to build native FileChooser command: " + t.getMessage());
+            launchAndroidSaf(req);
+            return;
+        }
+        if (req.finished.get() || req.cancelled || dbus.isClosed()) return;
+
+        int[] pair = PtyBridge.spawnPipe(
+            dbus.januxPath, dbus.rootfsPath, dbus.shell, script, dbus.binds, dbus.fakeRoot, dbus.username);
+        if (pair == null || pair.length < 2 || pair[0] < 0 || pair[1] <= 0) {
+            PosixFs.removeIfFileOrSymlink(outFile);
+            Log.w(TAG, "Failed to spawn native FileChooser for " + dbus.instanceId + "; falling back to Android SAF");
+            AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal",
+                "Native FileChooser spawn failed; falling back to Android SAF");
+            launchAndroidSaf(req);
+            return;
+        }
+
+        int pipeFd = pair[0];
+        int pid = pair[1];
+        if (!req.attachNativePid(pid)) {
+            ReliabilityMonitor.markUserKilledPid(pid);
+            PtyBridge.killGroup(pid, true);
+            PtyBridge.closeFd(pipeFd);
+            PosixFs.removeIfFileOrSymlink(outFile);
+            return;
+        }
+
+        ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream(512);
+        int exitCode = -1;
+        String rawOut = "";
+        try {
+            byte[] buf = new byte[2048];
+            int n;
+            while ((n = PtyBridge.readFd(pipeFd, buf)) > 0) {
+                int remain = MAX_NATIVE_STDERR_BYTES - stderrBuf.size();
+                if (remain > 0) stderrBuf.write(buf, 0, Math.min(n, remain));
+            }
+        } finally {
+            PtyBridge.closeFd(pipeFd);
+            req.clearNativePid(pid);
+            long detailed = PtyBridge.waitPidDetailed(pid);
+            exitCode = PtyBridge.exitCodeOf(detailed);
+            if (exitCode == 0 && !req.cancelled && !dbus.isClosed()) {
+                rawOut = readNativeOutputFile(outFile);
+            }
+            PosixFs.removeIfFileOrSymlink(outFile);
+        }
+
+        if (req.cancelled || req.finished.get() || dbus.isClosed()) return;
+
+        String stderrText = new String(stderrBuf.toByteArray(), StandardCharsets.UTF_8);
+        PortalFileChooserLogic.NativeResult res =
+            PortalFileChooserLogic.classifyResult(exitCode, rawOut, stderrText, chooserReq.multiple);
+        switch (res.kind) {
+            case SELECTED:
+                AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal",
+                    "Native FileChooser selected " + res.uris.size() + " path(s)");
+                req.complete(0, res.uris, null);
+                return;
+            case CANCELLED:
+                req.complete(1, Collections.emptyList(), null);
+                return;
+            case NOT_INSTALLED:
+                AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal",
+                    "Neither zenity nor kdialog is installed; falling back to Android SAF");
+                maybeShowMissingChooserToast();
+                launchAndroidSaf(req);
+                return;
+            case ERROR:
+            default:
+                String msg = "Native FileChooser failed (code=" + res.exitCode + ")"
+                    + (res.stderrSummary.isEmpty() ? "" : (": " + res.stderrSummary));
+                Log.w(TAG, msg);
+                AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal",
+                    msg + "; falling back to Android SAF");
+                launchAndroidSaf(req);
+        }
+    }
+
+    private void maybeShowMissingChooserToast() {
+        long now = SystemClock.elapsedRealtime();
+        long prev = LAST_MISSING_CHOOSER_TOAST_MS.get();
+        if ((prev == Long.MIN_VALUE || now - prev >= MISSING_CHOOSER_TOAST_COOLDOWN_MS)
+                && LAST_MISSING_CHOOSER_TOAST_MS.compareAndSet(prev, now)) {
+            MAIN.post(() -> Toast.makeText(dbus.ctx,
+                I18n.t(S.portal_native_chooser_missing), Toast.LENGTH_LONG).show());
+        }
+    }
+
+    private static String readNativeOutputFile(File outFile) {
+        if (outFile == null || !outFile.exists()) return "";
+        try {
+            StructStat st = Os.lstat(outFile.getPath());
+            if (!OsConstants.S_ISREG(st.st_mode) || OsConstants.S_ISLNK(st.st_mode)) return "";
+            if (st.st_size <= 0L) return "";
+            int cap = (int) Math.min(st.st_size, MAX_NATIVE_OUTPUT_BYTES);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.min(cap, 4096));
+            try (InputStream in = new BufferedInputStream(new FileInputStream(outFile), 4096)) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    int remain = MAX_NATIVE_OUTPUT_BYTES - baos.size();
+                    if (remain <= 0) break;
+                    baos.write(buf, 0, Math.min(n, remain));
+                }
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to read native FileChooser output: " + t.getMessage());
+            return "";
+        }
     }
 
     void cancelAllPending() {

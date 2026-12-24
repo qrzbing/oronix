@@ -104,6 +104,8 @@
   "main.set_cutout_sub_cur": "Fill into punch-hole/notch areas when depth does not exceed threshold (current: %s)",
   "main.set_ext_display": "External Display",
   "main.set_ext_display_sub": "USB-C / HDMI projection, resolution presets, auto-project, and OLED touchpad dim",
+  "main.set_file_dialog": "File Dialogs",
+  "main.set_file_dialog_sub": "Use Linux native file dialogs (default, with zenity/kdialog for portal-only apps) or Android's file picker",
   "main.set_gamepad": "Gamepad",
   "main.set_gamepad_sub": "Virtual evdev bridge (/dev/input/event*), dual-motor rumble, and controller diagnostics",
   "main.set_gfx_runtime": "Graphics & Runtime",

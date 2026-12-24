@@ -104,6 +104,8 @@
   "main.set_cutout_sub_cur": "挖孔/刘海深度不超过阈值时允许画面完整铺入（当前：%s）",
   "main.set_ext_display": "外接显示器",
   "main.set_ext_display_sub": "USB-C / HDMI 外接投屏、分辨率预设、自动投屏与触控板 OLED 暗屏",
+  "main.set_file_dialog": "文件对话框",
+  "main.set_file_dialog_sub": "默认使用 Linux 原生文件对话框（支持 zenity/kdialog 供纯 Portal 应用使用），或切换为 Android 文件选择器",
   "main.set_gamepad": "游戏手柄",
   "main.set_gamepad_sub": "虚拟 evdev 手柄桥接（/dev/input/event*）、双马达震动与设备诊断",
   "main.set_gfx_runtime": "图形与运行时",

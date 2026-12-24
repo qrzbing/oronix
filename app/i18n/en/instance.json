@@ -278,6 +278,7 @@
   "inst.tri_on": "On",
   "inst.user_normal_chip": "User",
   "inst.winsize_custom_opt": "Custom…",
+  "portal.native_chooser_missing": "Install zenity or kdialog for native Linux file dialogs; falling back to Android picker",
   "portal.need_all_files": "\"All files access\" is required to pick folders directly",
   "portal.notif_channel": "Linux Desktop Requests",
   "portal.open_file": "Open File",

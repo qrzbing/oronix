@@ -278,6 +278,7 @@
   "inst.tri_on": "开启",
   "inst.user_normal_chip": "普通用户",
   "inst.winsize_custom_opt": "自定义…",
+  "portal.native_chooser_missing": "未安装 zenity 或 kdialog，已回退至 Android 文件选择器",
   "portal.need_all_files": "需要「所有文件访问权限」才能直接选择目录",
   "portal.notif_channel": "Linux 桌面请求",
   "portal.open_file": "打开文件",
