@@ -25,10 +25,13 @@ import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.HudLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
+import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
 import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastProtocolLogic;
 import today.honkai.oronix.platform.CastServer;
+import today.honkai.oronix.platform.CastWebLogic;
+import today.honkai.oronix.platform.CastWebStore;
 import today.honkai.oronix.portal.PortalBridge;
 
 /**
@@ -502,6 +505,60 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             });
         }
 
+        CastWebLogic.InstalledWebMeta webMeta = CastWebStore.readInstalledMeta(act);
+        boolean webInstalled = webMeta != null;
+        form.header(I18n.t(S.setsec_cast_sec_web))
+            .surfaceCard(0, card -> {
+                LinearLayout head = new LinearLayout(act);
+                head.setOrientation(LinearLayout.HORIZONTAL);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                head.addView(UiKit.text(act, I18n.t(S.setsec_cast_web_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                String webPillLabel;
+                if (!webInstalled) {
+                    webPillLabel = I18n.t(S.setsec_cast_web_state_missing);
+                } else if ("local".equalsIgnoreCase(webMeta.version)) {
+                    webPillLabel = I18n.t(S.setsec_cast_web_state_local);
+                } else {
+                    webPillLabel = webMeta.version.startsWith("v") ? webMeta.version : ("v" + webMeta.version);
+                }
+                head.addView(UiKit.pill(act, webPillLabel,
+                    webInstalled ? p.greenPill : p.surfaceMuted,
+                    webInstalled ? p.greenPillText : p.textSecondary,
+                    0, 24, 11.5f, 999f));
+                card.addView(head);
+
+                String webSub;
+                if (!webInstalled) {
+                    webSub = I18n.t(S.setsec_cast_web_missing_sub);
+                } else if (!webMeta.sha256.isEmpty()) {
+                    String shaShort = webMeta.sha256.length() > 12
+                        ? (webMeta.sha256.substring(0, 12) + "\u2026") : webMeta.sha256;
+                    webSub = I18n.t(S.setsec_cast_web_installed_sub, InstanceStore.formatBytes(webMeta.size), shaShort);
+                } else {
+                    webSub = I18n.t(S.setsec_cast_web_local_sub, InstanceStore.formatBytes(webMeta.size));
+                }
+                TextView subTv = UiKit.text(act, webSub, 13f, p.textSecondary, UiKit.SANS);
+                subTv.setPadding(0, host.dpPx(6), 0, 0);
+                card.addView(subTv);
+
+                LinearLayout btns = UiKit.buttonRow(act);
+                LinearLayout dlBtn = UiKit.tonalButton(act,
+                    I18n.t(webInstalled ? S.setsec_cast_web_btn_update : S.setsec_cast_web_btn_download),
+                    webInstalled ? R.drawable.ic_refresh : R.drawable.ic_download,
+                    p.accentSoft, p.accentText, p.accentPressed);
+                dlBtn.setOnClickListener(v -> downloadCastWebClient());
+                btns.addView(dlBtn);
+
+                if (webInstalled) {
+                    LinearLayout rmBtn = UiKit.tonalButton(act, I18n.t(S.setsec_cast_web_btn_remove),
+                        R.drawable.ic_close, p.dangerSoft, p.danger, p.surfacePressed);
+                    rmBtn.setOnClickListener(v -> removeCastWebClient());
+                    btns.addView(rmBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+                }
+                card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
+            });
+
         List<FormBuilder.RadioOption> codecOpts = Arrays.asList(
             FormBuilder.RadioOption.of(CastProtocolLogic.CODEC_PREF_AUTO,
                 I18n.t(S.setsec_cast_codec_auto_title), I18n.t(S.setsec_cast_codec_auto_sub)),
@@ -533,10 +590,52 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                     PrefsStore.setCastAllowLanHttp(act, on);
                     if (CastServer.isRunning()) LinuxService.startCast(act);
                 })
+            .toggle(I18n.t(S.setsec_cast_lan_launcher_title), I18n.t(S.setsec_cast_lan_launcher_sub),
+                PrefsStore.isCastAllowLanLauncher(act), on -> {
+                    PrefsStore.setCastAllowLanLauncher(act, on);
+                    CastServer.onSettingsChanged();
+                })
             .toggle(I18n.t(S.setsec_cast_proxy_title), I18n.t(S.setsec_cast_proxy_sub),
                 PrefsStore.isCastAllowRemoteProxy(act), on -> PrefsStore.setCastAllowRemoteProxy(act, on)));
 
         form.footer(I18n.t(S.setsec_cast_footer));
+    }
+
+    private void downloadCastWebClient() {
+        Activity act = host.activity();
+        UiKit.Palette p = host.palette();
+        Context app = act.getApplicationContext();
+        AsyncActionRunner.runWithProgress(act, p, I18n.t(S.setsec_cast_web_dl_title),
+            I18n.t(S.setsec_cast_web_stage_manifest), true, I18n.t(S.setsec_op_failed),
+            (cancel, progress) -> CastWebStore.downloadOrUpdate(app, cancel, progress),
+            meta -> {
+                String ver = meta != null && !meta.version.isEmpty()
+                    ? (meta.version.startsWith("v") ? meta.version : ("v" + meta.version)) : "v1";
+                Toast.makeText(act, I18n.t(S.setsec_cast_web_dl_ok, ver), Toast.LENGTH_SHORT).show();
+                host.render();
+            },
+            null,
+            err -> {
+                String msg = (err != null && err.getMessage() != null && !err.getMessage().isEmpty())
+                    ? err.getMessage() : I18n.t(S.setsec_op_failed);
+                Toast.makeText(act, I18n.t(S.setsec_cast_web_dl_fail, msg), Toast.LENGTH_LONG).show();
+                host.render();
+            });
+    }
+
+    private void removeCastWebClient() {
+        Activity act = host.activity();
+        Context app = act.getApplicationContext();
+        AsyncActionRunner.runAsync(act,
+            () -> {
+                CastWebStore.removeInstalled(app);
+                return Boolean.TRUE;
+            },
+            ok -> {
+                Toast.makeText(act, I18n.t(S.setsec_cast_web_removed), Toast.LENGTH_SHORT).show();
+                host.render();
+            },
+            err -> host.render());
     }
 
     private static void copyText(Activity act, String label, String text, String toastMsg) {

@@ -1,4 +1,5 @@
 {
+  "cast.toast_remote_launch": "Aquicast 已启动：%s",
   "dnd.err_not_accepted": "目标应用未接收拖放内容",
   "dnd.err_read_drop": "无法读取拖入的内容",
   "dnd.toast_staged_copy": "已作为临时副本传入，修改后请另存为",

@@ -30,7 +30,6 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
-import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.x11.WaylandClipboardBridge;
 
@@ -760,7 +759,7 @@ public final class WaylandTaskController {
                         "Deferred background window #" + winId + " (notification sent)");
                 }
                 if (castFull) {
-                    Toast.makeText(ctx, I18n.t(S.wl_toast_cast_limit_local, CastAtlasLogic.MAX_WINDOWS),
+                    Toast.makeText(ctx, I18n.t(S.wl_toast_cast_limit_local, CastServer.maxWindowCapacity()),
                         Toast.LENGTH_SHORT).show();
                 }
             }

@@ -93,6 +93,7 @@ public final class PrefsStore {
     static final String KEY_CAST_RES_CAP = "aquicast_res_cap";
     static final String KEY_CAST_ALLOW_PROXY = "aquicast_allow_proxy";
     static final String KEY_CAST_ALLOW_LAN_HTTP = "aquicast_allow_lan_http";
+    static final String KEY_CAST_ALLOW_LAN_LAUNCHER = "aquicast_allow_lan_launcher";
 
     /* --- Input / Trackpad / Modifier Rail / Tablet / Gamepad --- */
     public static final String TOUCH_MODE_DIRECT = "direct";
@@ -548,6 +549,12 @@ public final class PrefsStore {
     }
     public static void setCastAllowLanHttp(Context ctx, boolean v) {
         if (ctx != null) prefs(ctx).edit().putBoolean(KEY_CAST_ALLOW_LAN_HTTP, v).apply();
+    }
+    public static boolean isCastAllowLanLauncher(Context ctx) {
+        return ctx != null && prefs(ctx).getBoolean(KEY_CAST_ALLOW_LAN_LAUNCHER, false);
+    }
+    public static void setCastAllowLanLauncher(Context ctx, boolean v) {
+        if (ctx != null) prefs(ctx).edit().putBoolean(KEY_CAST_ALLOW_LAN_LAUNCHER, v).apply();
     }
 
     /* ======================== INPUT / TRACKPAD / TABLET / GAMEPAD / AUDIO ======================== */

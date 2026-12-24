@@ -1,0 +1,451 @@
+package today.honkai.oronix.platform;
+
+import android.content.Context;
+import android.system.ErrnoException;
+import android.system.Os;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
+import today.honkai.oronix.I18n;
+import today.honkai.oronix.S;
+import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.GithubMirrorPolicy;
+import today.honkai.oronix.core.HttpClient;
+import today.honkai.oronix.core.JsonStream;
+import today.honkai.oronix.core.PosixFs;
+import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.distro.InstanceProvisioner;
+import today.honkai.oronix.distro.InstanceStore;
+
+/**
+ * Scheme B external Aquicast v1 Web Client storage, manifest fetcher, and SHA-256 verified updater.
+ * Stores {@code index.html}, {@code meta.json}, and {@code etag} atomically under
+ * {@code <filesDir>/cast-web/}.
+ */
+public final class CastWebStore {
+    private static final String DIR_NAME = "cast-web";
+    private static final String HTML_FILE = "index.html";
+    private static final String META_FILE = "meta.json";
+    private static final String ETAG_FILE = "etag";
+
+    private static final Object OP_LOCK = new Object();
+    private static final Object CACHE_LOCK = new Object();
+
+    private static long cachedHtmlMtime = -1L;
+    private static long cachedHtmlLen = -1L;
+    private static long cachedMetaMtime = -1L;
+    private static long cachedMetaLen = -1L;
+    private static boolean cachedMetaPresent;
+    private static CastWebLogic.InstalledWebMeta cachedMeta;
+
+    private CastWebStore() {}
+
+    private static File storeDir(Context ctx) {
+        return new File(ctx.getApplicationContext().getFilesDir(), DIR_NAME);
+    }
+
+    private static File htmlFile(Context ctx) {
+        return new File(storeDir(ctx), HTML_FILE);
+    }
+
+    private static File metaFile(Context ctx) {
+        return new File(storeDir(ctx), META_FILE);
+    }
+
+    private static File etagFile(Context ctx) {
+        return new File(storeDir(ctx), ETAG_FILE);
+    }
+
+    public static boolean isInstalled(Context ctx) {
+        if (ctx == null) return false;
+        File html = htmlFile(ctx);
+        if (!html.isFile() || PosixFs.isSymlink(html)) return false;
+        long len = html.length();
+        return len > 0L && len <= CastWebLogic.MAX_BUNDLE_BYTES;
+    }
+
+    /**
+     * Returns installed metadata when {@code index.html} exists and is within size bounds, or
+     * {@code null} when not installed. If {@code index.html} exists without valid matching
+     * {@code meta.json} (e.g. manual dev push), returns a synthetic local fallback metadata object.
+     */
+    public static CastWebLogic.InstalledWebMeta readInstalledMeta(Context ctx) {
+        if (ctx == null) return null;
+        Context app = ctx.getApplicationContext();
+        File html = htmlFile(app);
+        if (!html.isFile() || PosixFs.isSymlink(html)) {
+            clearMetaCache();
+            return null;
+        }
+        long htmlLen = html.length();
+        if (htmlLen <= 0L || htmlLen > CastWebLogic.MAX_BUNDLE_BYTES) {
+            clearMetaCache();
+            return null;
+        }
+        long htmlMtime = html.lastModified();
+        File mf = metaFile(app);
+        boolean mfPresent = mf.isFile() && !PosixFs.isSymlink(mf);
+        long mfLen = mfPresent ? mf.length() : -1L;
+        long mfMtime = mfPresent ? mf.lastModified() : -1L;
+
+        synchronized (CACHE_LOCK) {
+            if (cachedMeta != null
+                    && cachedHtmlLen == htmlLen && cachedHtmlMtime == htmlMtime
+                    && cachedMetaPresent == mfPresent
+                    && cachedMetaLen == mfLen && cachedMetaMtime == mfMtime) {
+                return cachedMeta;
+            }
+        }
+
+        CastWebLogic.InstalledWebMeta parsed = null;
+        if (mfPresent && mfLen > 0L && mfLen <= CastWebLogic.MAX_MANIFEST_BYTES) {
+            try {
+                String raw = new String(Files.readAllBytes(mf.toPath()), StandardCharsets.UTF_8);
+                CastWebLogic.InstalledWebMeta cand = CastWebLogic.parseInstalledMeta(raw);
+                if (cand != null && cand.size == htmlLen) {
+                    parsed = cand;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (parsed == null) {
+            parsed = new CastWebLogic.InstalledWebMeta(
+                "local", "", htmlLen, CastWebLogic.PROTOCOL_MAJOR, "", Math.max(0L, htmlMtime));
+        }
+
+        synchronized (CACHE_LOCK) {
+            cachedHtmlLen = htmlLen;
+            cachedHtmlMtime = htmlMtime;
+            cachedMetaPresent = mfPresent;
+            cachedMetaLen = mfLen;
+            cachedMetaMtime = mfMtime;
+            cachedMeta = parsed;
+        }
+        return parsed;
+    }
+
+    public static byte[] readInstalledHtml(Context ctx) {
+        if (ctx == null) return null;
+        File html = htmlFile(ctx);
+        if (!html.isFile() || PosixFs.isSymlink(html)) return null;
+        long len = html.length();
+        if (len <= 0L || len > CastWebLogic.MAX_BUNDLE_BYTES) return null;
+        try {
+            byte[] bytes = Files.readAllBytes(html.toPath());
+            return CastWebLogic.isValidHtmlBundle(bytes) ? bytes : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static CastWebLogic.InstalledWebMeta downloadOrUpdate(Context ctx, HttpClient.CancelToken cancel)
+            throws Exception {
+        return downloadOrUpdate(ctx, cancel, null);
+    }
+
+    public static CastWebLogic.InstalledWebMeta downloadOrUpdate(Context ctx, HttpClient.CancelToken cancel,
+                                                                 InstanceProvisioner.InstallListener progress)
+            throws Exception {
+        if (ctx == null) throw new IOException("Context is null");
+        if (cancel != null) cancel.check();
+        Context app = ctx.getApplicationContext();
+
+        synchronized (OP_LOCK) {
+            if (cancel != null) cancel.check();
+            File dir = storeDir(app);
+            if (!PosixFs.ensurePrivateDirNoFollow(dir, 0700)) {
+                throw new IOException("Failed to prepare cast-web storage directory");
+            }
+
+            String effProxy = PrefsStore.getProxy(app);
+            Proxy proxy = HttpClient.parseProxy(effProxy);
+            File html = htmlFile(app);
+            File mf = metaFile(app);
+            File ef = etagFile(app);
+
+            byte[] existingBytes = readInstalledHtml(app);
+            String existingSha = (existingBytes != null) ? PosixFs.fileSha256(html) : "";
+            CastWebLogic.InstalledWebMeta installed = (existingBytes != null) ? readInstalledMeta(app) : null;
+            boolean hasVerifiedInstalled = installed != null
+                && !existingSha.isEmpty()
+                && existingSha.equalsIgnoreCase(installed.sha256)
+                && installed.protocolMajor == CastWebLogic.PROTOCOL_MAJOR;
+            String savedEtag = hasVerifiedInstalled ? PosixFs.readTrimmed(ef) : "";
+
+            if (progress != null) progress.onStage(I18n.t(S.setsec_cast_web_stage_manifest), 10);
+
+            CastWebLogic.WebManifest manifest = null;
+            String manifestEtag = "";
+            Throwable manifestErr = null;
+            List<GithubMirrorPolicy.CandidateUrl> manifestCands =
+                PrefsStore.githubCandidateUrls(app, CastWebLogic.MANIFEST_URL, effProxy);
+            if (manifestCands.isEmpty()) {
+                throw new IOException(I18n.t(S.setsec_cast_web_err_manifest));
+            }
+            for (GithubMirrorPolicy.CandidateUrl cand : manifestCands) {
+                if (cancel != null) cancel.check();
+                int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+                try {
+                    HttpClient.FetchTextResult res = HttpClient.fetchSmallTextConditional(
+                        app, cand.url, proxy, "application/json, */*;q=0.8",
+                        savedEtag.isEmpty() ? null : savedEtag,
+                        CastWebLogic.MAX_MANIFEST_BYTES, timeout, cancel);
+                    if (res.notModified && hasVerifiedInstalled) {
+                        recordMirrorOk(cand);
+                        if (!res.etag.isEmpty()) writeTextAtomic(ef, res.etag + "\n");
+                        if (progress != null) progress.onStage(I18n.t(S.setsec_stor_dl_done), 100);
+                        return installed;
+                    }
+                    CastWebLogic.WebManifest parsed = CastWebLogic.parseManifest(res.body);
+                    if (parsed == null) {
+                        int badProto = peekIncompatibleProtocolMajor(res.body);
+                        if (badProto > 0) {
+                            throw new IOException(I18n.t(
+                                S.setsec_cast_web_err_proto, badProto, CastWebLogic.PROTOCOL_MAJOR));
+                        }
+                        throw new IOException(I18n.t(S.setsec_cast_web_err_manifest));
+                    }
+                    recordMirrorOk(cand);
+                    manifest = parsed;
+                    manifestEtag = res.etag;
+                    break;
+                } catch (Throwable e) {
+                    if (e instanceof HttpClient.CancelledException || (cancel != null && cancel.isCancelled())) {
+                        throw e;
+                    }
+                    manifestErr = e;
+                    recordMirrorFail(cand);
+                }
+            }
+            if (manifest == null) {
+                if (manifestErr instanceof Exception) throw (Exception) manifestErr;
+                throw new IOException(manifestErr != null ? manifestErr.getMessage()
+                    : I18n.t(S.setsec_cast_web_err_manifest));
+            }
+
+            /* Already installed with matching verified SHA-256 and valid HTML: refresh meta/etag only. */
+            if (existingBytes != null
+                    && existingBytes.length == manifest.size
+                    && !existingSha.isEmpty()
+                    && existingSha.equals(manifest.sha256)) {
+                CastWebLogic.InstalledWebMeta refreshed = new CastWebLogic.InstalledWebMeta(
+                    manifest.version, manifest.sha256, manifest.size, manifest.protocolMajor,
+                    manifest.updatedAt,
+                    (installed != null && installed.installedAtMs > 0L)
+                        ? installed.installedAtMs : System.currentTimeMillis());
+                writeTextAtomic(mf, CastWebLogic.serializeInstalledMeta(refreshed) + "\n");
+                if (!manifestEtag.isEmpty()) writeTextAtomic(ef, manifestEtag + "\n");
+                else ef.delete();
+                clearMetaCache();
+                if (progress != null) progress.onStage(I18n.t(S.setsec_stor_dl_done), 100);
+                return refreshed;
+            }
+
+            /* Download verified HTML bundle to temp file in same directory, then atomic Os.rename. */
+            List<GithubMirrorPolicy.CandidateUrl> bundleCands =
+                PrefsStore.githubCandidateUrls(app, manifest.url, effProxy);
+            if (bundleCands.isEmpty()) {
+                throw new IOException(I18n.t(S.setsec_cast_web_err_bundle));
+            }
+            File tmp = new File(dir, "." + HTML_FILE + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
+            Throwable dlErr = null;
+            boolean committed = false;
+            try {
+                for (GithubMirrorPolicy.CandidateUrl cand : bundleCands) {
+                    if (cancel != null) cancel.check();
+                    tmp.delete();
+                    int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+                    try {
+                        downloadBoundedFileSynced(app, cand.url, tmp, proxy, timeout,
+                            manifest.size, cancel, progress);
+                        if (tmp.length() <= 0L || tmp.length() > CastWebLogic.MAX_BUNDLE_BYTES
+                                || tmp.length() != manifest.size) {
+                            throw new IOException(I18n.t(S.setsec_cast_web_err_size));
+                        }
+                        if (progress != null) progress.onStage(I18n.t(S.setsec_cast_web_stage_verify), 90);
+                        byte[] bytes = Files.readAllBytes(tmp.toPath());
+                        if (!CastWebLogic.isValidHtmlBundle(bytes)) {
+                            throw new IOException(I18n.t(S.setsec_cast_web_err_bundle));
+                        }
+                        String actualSha = PosixFs.fileSha256(tmp);
+                        if (!manifest.sha256.equals(actualSha)) {
+                            throw new IOException(I18n.t(S.setsec_cast_web_err_sha256));
+                        }
+                        try {
+                            Os.rename(tmp.getPath(), html.getPath());
+                        } catch (ErrnoException ee) {
+                            throw new IOException("Atomic rename failed: " + ee.getMessage(), ee);
+                        }
+                        committed = true;
+                        recordMirrorOk(cand);
+                        break;
+                    } catch (Throwable e) {
+                        tmp.delete();
+                        if (e instanceof HttpClient.CancelledException || (cancel != null && cancel.isCancelled())) {
+                            throw e;
+                        }
+                        dlErr = e;
+                        recordMirrorFail(cand);
+                    }
+                }
+                if (!committed) {
+                    if (dlErr instanceof Exception) throw (Exception) dlErr;
+                    throw new IOException(dlErr != null ? dlErr.getMessage()
+                        : I18n.t(S.setsec_cast_web_err_bundle));
+                }
+            } finally {
+                if (!committed) tmp.delete();
+            }
+
+            CastWebLogic.InstalledWebMeta meta = new CastWebLogic.InstalledWebMeta(
+                manifest.version, manifest.sha256, manifest.size,
+                manifest.protocolMajor, manifest.updatedAt, System.currentTimeMillis());
+            writeTextAtomic(mf, CastWebLogic.serializeInstalledMeta(meta) + "\n");
+            if (!manifestEtag.isEmpty()) writeTextAtomic(ef, manifestEtag + "\n");
+            else ef.delete();
+            clearMetaCache();
+
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast",
+                "Installed Aquicast Web Client " + meta.version + " (" + meta.size + " B)");
+            if (progress != null) progress.onStage(I18n.t(S.setsec_stor_dl_done), 100);
+            return meta;
+        }
+    }
+
+    public static void removeInstalled(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        synchronized (OP_LOCK) {
+            PosixFs.removeIfFileOrSymlink(htmlFile(app));
+            PosixFs.removeIfFileOrSymlink(metaFile(app));
+            PosixFs.removeIfFileOrSymlink(etagFile(app));
+            clearMetaCache();
+        }
+        AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast", "Removed cached Aquicast Web Client");
+    }
+
+    private static void downloadBoundedFileSynced(Context app, String url, File dst, Proxy proxy,
+                                                  int connectTimeoutMs, long expectedSize,
+                                                  HttpClient.CancelToken cancel,
+                                                  InstanceProvisioner.InstallListener progress) throws IOException {
+        HttpURLConnection conn = HttpClient.openFollowingRedirects(
+            app, url, proxy, "text/html, */*;q=0.8", null, null, connectTimeoutMs, cancel);
+        long contentLen = conn.getContentLengthLong();
+        if (contentLen > CastWebLogic.MAX_BUNDLE_BYTES) {
+            if (cancel != null) cancel.conn.compareAndSet(conn, null);
+            conn.disconnect();
+            throw new IOException(I18n.t(S.setsec_cast_web_err_size));
+        }
+        long denom = contentLen > 0L ? contentLen : expectedSize;
+        try (InputStream in = new BufferedInputStream(conn.getInputStream(), 16384);
+             FileOutputStream fos = new FileOutputStream(dst)) {
+            byte[] buf = new byte[16384];
+            long done = 0L;
+            long lastCb = 0L;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (cancel != null) cancel.check();
+                done += n;
+                if (done > CastWebLogic.MAX_BUNDLE_BYTES) {
+                    throw new IOException(I18n.t(S.setsec_cast_web_err_size));
+                }
+                fos.write(buf, 0, n);
+                if (progress != null && (done - lastCb >= 16384L || done == denom)) {
+                    lastCb = done;
+                    int pct = denom > 0L ? (20 + (int) Math.min(65L, (done * 65L) / denom)) : 40;
+                    String sz = InstanceStore.formatBytes(done)
+                        + (denom > 0L ? (" / " + InstanceStore.formatBytes(denom)) : "");
+                    progress.onStage(I18n.t(S.setsec_cast_web_stage_download, sz), pct);
+                }
+            }
+            if (cancel != null) cancel.check();
+            fos.flush();
+            fos.getFD().sync();
+        } catch (IOException e) {
+            if (cancel != null && cancel.isCancelled()) {
+                throw new HttpClient.CancelledException();
+            }
+            throw e;
+        } finally {
+            if (cancel != null) cancel.conn.compareAndSet(conn, null);
+            conn.disconnect();
+        }
+    }
+
+    /** Extracts a positive incompatible {@code protocolMajor != PROTOCOL_MAJOR} when present in JSON. */
+    private static int peekIncompatibleProtocolMajor(String json) {
+        if (json == null || json.isEmpty()) return 0;
+        byte[] raw = json.getBytes(StandardCharsets.UTF_8);
+        if (raw.length > CastWebLogic.MAX_MANIFEST_BYTES) return 0;
+        try {
+            JsonStream js = new JsonStream(new ByteArrayInputStream(raw));
+            if (js.peekNonWs() != '{') return 0;
+            js.expect('{');
+            int found = 0;
+            while (!js.tryConsume('}')) {
+                String k = js.readString();
+                js.expect(':');
+                if ("protocolMajor".equals(k)) {
+                    found = (int) js.readLongOrSkip();
+                } else {
+                    js.skipValue(0);
+                }
+                if (!js.tryConsume(',')) { js.expect('}'); break; }
+            }
+            return (found > 0 && found != CastWebLogic.PROTOCOL_MAJOR) ? found : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static void writeTextAtomic(File dst, String content) throws IOException {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        File tmp = new File(parent, "." + dst.getName() + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
+        boolean committed = false;
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(content.getBytes(StandardCharsets.UTF_8));
+                fos.getFD().sync();
+            }
+            try {
+                Os.rename(tmp.getPath(), dst.getPath());
+            } catch (ErrnoException e) {
+                throw new IOException("Atomic write failed for " + dst.getPath() + ": " + e.getMessage(), e);
+            }
+            committed = true;
+        } finally {
+            if (!committed) tmp.delete();
+        }
+    }
+
+    private static void recordMirrorOk(GithubMirrorPolicy.CandidateUrl cand) {
+        if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+            GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordSuccess(cand.mirrorPrefix);
+        }
+    }
+
+    private static void recordMirrorFail(GithubMirrorPolicy.CandidateUrl cand) {
+        if (cand.isMirrored() && GithubMirrorPolicy.isPublicGithubMirror(cand.mirrorPrefix)) {
+            GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN.recordFailure(cand.mirrorPrefix, System.currentTimeMillis());
+        }
+    }
+
+    private static void clearMetaCache() {
+        synchronized (CACHE_LOCK) {
+            cachedHtmlMtime = -1L;
+            cachedHtmlLen = -1L;
+            cachedMetaMtime = -1L;
+            cachedMetaLen = -1L;
+            cachedMetaPresent = false;
+            cachedMeta = null;
+        }
+    }
+}
