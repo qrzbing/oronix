@@ -636,9 +636,9 @@ public final class CastServer {
                     try { sock.close(); } catch (IOException ignored) {}
                     continue;
                 }
-                sock.setTcpNoDelay(true);
-                try { sock.setSendBufferSize(SO_SNDBUF_BYTES); } catch (IOException ignored) {}
                 try {
+                    sock.setTcpNoDelay(true);
+                    try { sock.setSendBufferSize(SO_SNDBUF_BYTES); } catch (IOException ignored) {}
                     Thread t = new Thread(() -> {
                         try {
                             handleClient(sock);
@@ -3260,9 +3260,12 @@ public final class CastServer {
             throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
         int rawLineBytes = 0;
-        applyRemainingTimeout(sock, deadlineNs, CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS);
-        int b;
-        while ((b = in.read()) >= 0) {
+        while (true) {
+            if (in.available() == 0) {
+                applyRemainingTimeout(sock, deadlineNs, CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS);
+            }
+            int b = in.read();
+            if (b < 0) break;
             if (++rawLineBytes > CastProtocolLogic.MAX_HTTP_LINE_BYTES) {
                 throw new BadHttpHeaderException("Header line too long");
             }
@@ -3273,6 +3276,9 @@ public final class CastServer {
                 throw new BadHttpHeaderException("NUL byte in HTTP header");
             }
             if (b == '\r') {
+                if (in.available() == 0) {
+                    applyRemainingTimeout(sock, deadlineNs, CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS);
+                }
                 int next = in.read();
                 if (next != '\n') {
                     throw new BadHttpHeaderException("Bare CR in HTTP header");
@@ -3289,9 +3295,6 @@ public final class CastServer {
                 return baos.toString("UTF-8");
             }
             baos.write(b);
-            if ((rawLineBytes & 0xff) == 0) {
-                applyRemainingTimeout(sock, deadlineNs, CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS);
-            }
         }
         if (rawLineBytes == 0) return null;
         throw new IOException("Premature EOF in HTTP header");
