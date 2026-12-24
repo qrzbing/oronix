@@ -8,11 +8,15 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import today.honkai.oronix.LinuxService;
+import today.honkai.oronix.WaylandServer;
 
 /**
  * Minimal host-side X11 Unicode/CJK input bridge over Xwayland's Unix domain socket.
@@ -26,25 +30,59 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class X11ImeBridge {
     private static final String TAG = "Oronix";
+    private static final int KC_BACKSPACE = 22;
     private static final int KC_TAB = 23;
     private static final int KC_RETURN = 36;
+    private static final int KC_DELETE = 119;
     private static final int MAP_SYNC_DELAY_MS = 15;
     private static final long KEY_STEP_DELAY_MS = 16L;
     private static final long SLOT_REUSE_GUARD_MS = 40L;
+    private static final int FOCUS_RETRY_COUNT = 3;
+    private static final long FOCUS_RETRY_DELAY_MS = 15L;
+    private static final int MAX_QUEUE_JOBS = 64;
     private static final int MAX_SUN_PATH = 104;
     private static final int MAX_SLOTS = 32;
+    private static final int TYPE_CANCELLED = -1;
+    private static final int TYPE_UNSUPPORTED = 0;
+    private static final int TYPE_OK = 1;
     private static final byte[] GET_FOCUS_REQ = { 43, 0, 1, 0 };
     private static final byte[] GET_MODMAP_REQ = { 119, 0, 1, 0 };
 
     private static final class Job {
         final List<String> sockPaths;
+        final int delBefore;
+        final int delAfter;
         final String text;
+        final boolean waitFocusSettle;
+        final BooleanSupplier shouldContinue;
         final Runnable onUnsupported;
+        final Runnable action;
 
-        Job(List<String> sockPaths, String text, Runnable onUnsupported) {
+        Job(List<String> sockPaths, int delBefore, int delAfter, String text,
+            boolean waitFocusSettle, BooleanSupplier shouldContinue, Runnable onUnsupported) {
             this.sockPaths = sockPaths;
+            this.delBefore = delBefore;
+            this.delAfter = delAfter;
             this.text = text;
+            this.waitFocusSettle = waitFocusSettle;
+            this.shouldContinue = shouldContinue;
             this.onUnsupported = onUnsupported;
+            this.action = null;
+        }
+
+        private Job(Runnable action) {
+            this.sockPaths = null;
+            this.delBefore = 0;
+            this.delAfter = 0;
+            this.text = null;
+            this.waitFocusSettle = false;
+            this.shouldContinue = null;
+            this.onUnsupported = null;
+            this.action = action;
+        }
+
+        static Job orderedAction(Runnable action) {
+            return new Job(action);
         }
     }
 
@@ -141,8 +179,10 @@ public final class X11ImeBridge {
                 boolean[] softUnsafe = new boolean[256];
                 boolean[] occupied = new boolean[256];
                 boolean[] unicodeOwned = new boolean[256];
+                hardUnsafe[KC_BACKSPACE] = true;
                 hardUnsafe[KC_TAB] = true;
                 hardUnsafe[KC_RETURN] = true;
+                hardUnsafe[KC_DELETE] = true;
 
                 os.write(GET_MODMAP_REQ);
                 os.flush();
@@ -219,14 +259,51 @@ public final class X11ImeBridge {
             return -1;
         }
 
-        boolean typeText(String text) throws IOException {
+        private boolean emitPacedKey(int kc, int slot, BooleanSupplier shouldContinue) throws IOException {
+            if (!canContinue(shouldContinue)) return false;
+            if (lastKeyEmitNs != 0L) {
+                long elapsedMs = (System.nanoTime() - lastKeyEmitNs) / 1_000_000L;
+                long stepWaitMs = X11WireCodec.x11KeyStepWaitMs(elapsedMs, KEY_STEP_DELAY_MS);
+                if (stepWaitMs > 0L) {
+                    if (!sleepCancelable(stepWaitMs, shouldContinue)) return false;
+                }
+            }
+            out.write(X11WireCodec.x11TestKeyEvent(xtestMajor, true, kc));
+            out.write(X11WireCodec.x11TestKeyEvent(xtestMajor, false, kc));
+            out.flush();
+            getInputFocus(true);
+            long emittedNs = System.nanoTime();
+            if (emittedNs == 0L) emittedNs = 1L;
+            lastKeyEmitNs = emittedNs;
+            if (slot >= 0) slotUsedNs[slot] = emittedNs;
+            return true;
+        }
+
+        int typeText(int delBefore, int delAfter, String text,
+                     boolean waitFocusSettle, BooleanSupplier shouldContinue) throws IOException {
+            if (!canContinue(shouldContinue)) return TYPE_CANCELLED;
+            if (waitFocusSettle) {
+                if (!sleepCancelable(FOCUS_RETRY_DELAY_MS, shouldContinue)) return TYPE_CANCELLED;
+            }
             int focus = getInputFocus(false);
-            if (focus == 0 || focus == 1) return false; /* None or PointerRoot: not a focused X11 window */
+            for (int retry = 0; (focus == 0 || focus == 1) && retry < FOCUS_RETRY_COUNT; retry++) {
+                if (!sleepCancelable(FOCUS_RETRY_DELAY_MS, shouldContinue)) return TYPE_CANCELLED;
+                focus = getInputFocus(false);
+            }
+            if (focus == 0 || focus == 1) return TYPE_UNSUPPORTED; /* None or PointerRoot: not a focused X11 window */
+
+            for (int d = 0; d < delBefore; d++) {
+                if (!emitPacedKey(KC_BACKSPACE, -1, shouldContinue)) return TYPE_CANCELLED;
+            }
+            for (int d = 0; d < delAfter; d++) {
+                if (!emitPacedKey(KC_DELETE, -1, shouldContinue)) return TYPE_CANCELLED;
+            }
 
             int slotCount = slotKcs.length;
-            int len = text.length();
+            int len = text != null ? text.length() : 0;
             int i = 0;
             while (i < len) {
+                if (!canContinue(shouldContinue)) return TYPE_CANCELLED;
                 int[] kcs = new int[Math.min(slotCount, len - i)];
                 int[] kSlots = new int[kcs.length];
                 int kLen = 0;
@@ -276,7 +353,7 @@ public final class X11ImeBridge {
                     }
                 }
                 if (reuseWaitMs > 0L) {
-                    try { Thread.sleep(reuseWaitMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                    if (!sleepCancelable(reuseWaitMs, shouldContinue)) return TYPE_CANCELLED;
                 }
 
                 boolean remapped = false;
@@ -300,29 +377,15 @@ public final class X11ImeBridge {
                         clientMapGen.put(clientId, mapGen);
                     }
                     getInputFocus(true);
-                    try { Thread.sleep(MAP_SYNC_DELAY_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                    if (!sleepCancelable(MAP_SYNC_DELAY_MS, shouldContinue)) return TYPE_CANCELLED;
                 }
                 /* Pace XTEST key pairs one character at a time: WPS's Qt5 XEmbed shell caches only one
                  * native KeyPress/KeyRelease per event-loop drain and overwrites earlier queued keys. */
                 for (int k = 0; k < kLen; k++) {
-                    if (lastKeyEmitNs != 0L) {
-                        long elapsedMs = (System.nanoTime() - lastKeyEmitNs) / 1_000_000L;
-                        long stepWaitMs = X11WireCodec.x11KeyStepWaitMs(elapsedMs, KEY_STEP_DELAY_MS);
-                        if (stepWaitMs > 0L) {
-                            try { Thread.sleep(stepWaitMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                        }
-                    }
-                    out.write(X11WireCodec.x11TestKeyEvent(xtestMajor, true, kcs[k]));
-                    out.write(X11WireCodec.x11TestKeyEvent(xtestMajor, false, kcs[k]));
-                    out.flush();
-                    getInputFocus(true);
-                    long emittedNs = System.nanoTime();
-                    if (emittedNs == 0L) emittedNs = 1L;
-                    lastKeyEmitNs = emittedNs;
-                    if (kSlots[k] >= 0) slotUsedNs[kSlots[k]] = emittedNs;
+                    if (!emitPacedKey(kcs[k], kSlots[k], shouldContinue)) return TYPE_CANCELLED;
                 }
             }
-            return true;
+            return TYPE_OK;
         }
 
         void close() {
@@ -330,10 +393,26 @@ public final class X11ImeBridge {
         }
     }
 
-    private static final LinkedBlockingQueue<Job> QUEUE = new LinkedBlockingQueue<>();
+    private static final LinkedBlockingQueue<Job> QUEUE = new LinkedBlockingQueue<>(MAX_QUEUE_JOBS);
     private static final Map<String, Conn> CONNS = new HashMap<>();
     private static final AtomicInteger IN_FLIGHT = new AtomicInteger(0);
     private static volatile boolean workerStarted = false;
+
+    private static boolean canContinue(BooleanSupplier shouldContinue) {
+        return shouldContinue == null || shouldContinue.getAsBoolean();
+    }
+
+    private static boolean sleepCancelable(long ms, BooleanSupplier shouldContinue) {
+        if (!canContinue(shouldContinue)) return false;
+        if (ms <= 0L) return true;
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return canContinue(shouldContinue);
+    }
 
     private static void ensureWorker() {
         if (workerStarted) return;
@@ -346,18 +425,68 @@ public final class X11ImeBridge {
         }
     }
 
+    public static boolean isX11Window(int winId) {
+        return winId > 0 && WaylandServer.isX11Window(winId);
+    }
+
+    public static List<String> candidateSocketsForWindow(int winId) {
+        if (winId <= 0) return Collections.emptyList();
+        String instId = WaylandServer.resolveInstanceIdForWindow(winId);
+        return LinuxService.xwaylandSocketPathsForInstance(instId);
+    }
+
+    public static boolean hasSocketForWindow(int winId) {
+        return isX11Window(winId) && !candidateSocketsForWindow(winId).isEmpty();
+    }
+
     public static boolean isBusy() {
         return IN_FLIGHT.get() > 0;
     }
 
-    public static void submit(List<String> sockPaths, String text, Runnable onUnsupported) {
-        if (sockPaths == null || sockPaths.isEmpty() || text == null || text.isEmpty()) {
-            if (onUnsupported != null) onUnsupported.run();
-            return;
+    /**
+     * Runs {@code action} inline when idle, or enqueues it behind any in-flight X11 IME text jobs
+     * so synthetic evdev edits and keyboard events preserve strict FIFO ordering.
+     * Returns {@code false} only if the bounded queue is full and the action was dropped.
+     */
+    public static boolean runOrdered(Runnable action) {
+        if (action == null) return true;
+        if (!isBusy()) {
+            action.run();
+            return true;
         }
         ensureWorker();
         IN_FLIGHT.incrementAndGet();
-        QUEUE.offer(new Job(sockPaths, text, onUnsupported));
+        if (!QUEUE.offer(Job.orderedAction(action))) {
+            IN_FLIGHT.decrementAndGet();
+            Log.w(TAG, "X11 IME queue full (" + MAX_QUEUE_JOBS + "); dropping ordered action");
+            return false;
+        }
+        return true;
+    }
+
+    public static void submit(List<String> sockPaths, String text, Runnable onUnsupported) {
+        submit(sockPaths, 0, 0, text, false, null, onUnsupported);
+    }
+
+    public static boolean submit(List<String> sockPaths, int delBefore, int delAfter, String text,
+                                 boolean waitFocusSettle, BooleanSupplier shouldContinue,
+                                 Runnable onUnsupported) {
+        int db = Math.max(0, delBefore);
+        int da = Math.max(0, delAfter);
+        String t = text != null ? text : "";
+        if (db == 0 && da == 0 && t.isEmpty()) return true;
+        if (sockPaths == null || sockPaths.isEmpty()) {
+            if (onUnsupported != null && canContinue(shouldContinue)) onUnsupported.run();
+            return false;
+        }
+        ensureWorker();
+        IN_FLIGHT.incrementAndGet();
+        if (!QUEUE.offer(new Job(sockPaths, db, da, t, waitFocusSettle, shouldContinue, onUnsupported))) {
+            IN_FLIGHT.decrementAndGet();
+            Log.w(TAG, "X11 IME queue full (" + MAX_QUEUE_JOBS + "); dropping commit");
+            return false;
+        }
+        return true;
     }
 
     public static void closeSocket(String sockPath) {
@@ -376,20 +505,48 @@ public final class X11ImeBridge {
             } catch (InterruptedException e) {
                 continue;
             }
-            boolean ok = false;
-            try {
-                for (String path : job.sockPaths) {
-                    if (tryType(path, job.text)) { ok = true; break; }
+            if (job.action != null) {
+                try {
+                    job.action.run();
+                } catch (Throwable t) {
+                    Log.w(TAG, "X11 IME ordered action failed: " + t.getMessage());
+                } finally {
+                    IN_FLIGHT.decrementAndGet();
                 }
+                continue;
+            }
+            try {
+                int result = TYPE_UNSUPPORTED;
+                if (!canContinue(job.shouldContinue)) {
+                    result = TYPE_CANCELLED;
+                } else {
+                    boolean settle = job.waitFocusSettle;
+                    for (String path : job.sockPaths) {
+                        result = tryType(path, job.delBefore, job.delAfter, job.text, settle, job.shouldContinue);
+                        settle = false;
+                        if (result != TYPE_UNSUPPORTED) break;
+                    }
+                }
+                if (result == TYPE_UNSUPPORTED && job.onUnsupported != null && canContinue(job.shouldContinue)) {
+                    try {
+                        job.onUnsupported.run();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "X11 IME fallback failed: " + t.getMessage());
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "X11 IME dispatch failed: " + t.getMessage());
             } finally {
                 IN_FLIGHT.decrementAndGet();
             }
-            if (!ok && job.onUnsupported != null) job.onUnsupported.run();
         }
     }
 
-    private static boolean tryType(String path, String text) {
+    private static int tryType(String path, int delBefore, int delAfter, String text,
+                               boolean waitFocusSettle, BooleanSupplier shouldContinue) {
+        boolean settle = waitFocusSettle;
         for (int attempt = 0; attempt < 2; attempt++) {
+            if (!canContinue(shouldContinue)) return TYPE_CANCELLED;
             Conn c;
             synchronized (CONNS) { c = CONNS.get(path); }
             boolean fresh = false;
@@ -399,16 +556,18 @@ public final class X11ImeBridge {
                     fresh = true;
                     synchronized (CONNS) { CONNS.put(path, c); }
                 }
-                return c.typeText(text);
+                int res = c.typeText(delBefore, delAfter, text, settle, shouldContinue);
+                return res;
             } catch (IOException e) {
                 closeSocket(path);
+                settle = false;
                 if (fresh || attempt == 1) {
                     Log.d(TAG, "X11 IME unavailable on " + path + ": " + e.getMessage());
-                    return false;
+                    return TYPE_UNSUPPORTED;
                 }
             }
         }
-        return false;
+        return TYPE_UNSUPPORTED;
     }
 
     private static Reply readReplyAllowErr(InputStream in) throws IOException {

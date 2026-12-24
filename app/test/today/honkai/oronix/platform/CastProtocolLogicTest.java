@@ -738,6 +738,190 @@ public final class CastProtocolLogicTest {
         return null;
     }
 
+    private static void testImeRoutingPlan() {
+        /* 1. Invalid winId -> NONE */
+        CastProtocolLogic.ImePlan inv = CastProtocolLogic.planImeDispatch(
+            0, "中文", "", 0, 0, true, false, true, false);
+        checkEq(CastProtocolLogic.IME_ROUTE_NONE, inv.route, "winId=0 -> NONE");
+        CastProtocolLogic.ImePlan neg = CastProtocolLogic.planImeDispatch(
+            -2, "a", "", 1, 0, false, true, false, false);
+        checkEq(CastProtocolLogic.IME_ROUTE_NONE, neg.route, "winId<0 -> NONE");
+
+        /* 2. Native Wayland windows ALWAYS route to WAYLAND (never touch X11/evdev) */
+        CastProtocolLogic.ImePlan wlActive = CastProtocolLogic.planImeDispatch(
+            1, "你好", "", 0, 0, false, true, false, false);
+        check(wlActive.route == CastProtocolLogic.IME_ROUTE_WAYLAND && wlActive.hasCommit,
+            "Wayland active text_input -> WAYLAND");
+        CastProtocolLogic.ImePlan wlInactive = CastProtocolLogic.planImeDispatch(
+            1, "你好", "ni", 1, 2, false, false, true, true);
+        check(wlInactive.route == CastProtocolLogic.IME_ROUTE_WAYLAND && wlInactive.hasCommit
+            && wlInactive.delBeforeKeys == 1 && wlInactive.delAfterKeys == 2,
+            "Wayland window without active text_input still routes straight to WAYLAND");
+        CastProtocolLogic.ImePlan wlCancel = CastProtocolLogic.planImeDispatch(
+            1, "", "", 0, 0, false, true, false, false);
+        check(wlCancel.route == CastProtocolLogic.IME_ROUTE_WAYLAND && !wlCancel.hasCommit,
+            "Wayland composition cancel routes to WAYLAND to clear preedit");
+
+        /* 3. X11 window that happens to have active zwp_text_input_v3 prefers WAYLAND */
+        CastProtocolLogic.ImePlan x11WithTi = CastProtocolLogic.planImeDispatch(
+            2, "中文", "", 0, 0, true, true, true, false);
+        checkEq(CastProtocolLogic.IME_ROUTE_WAYLAND, x11WithTi.route,
+            "X11 window with active text_input_v3 prefers WAYLAND");
+
+        /* 4. X11 window without active text_input_v3: preedit-only & cancel -> NONE */
+        CastProtocolLogic.ImePlan x11Preedit = CastProtocolLogic.planImeDispatch(
+            2, "", "zhong", 0, 0, true, false, true, false);
+        check(x11Preedit.route == CastProtocolLogic.IME_ROUTE_NONE && !x11Preedit.hasCommit
+            && x11Preedit.delBeforeKeys == 0 && x11Preedit.delAfterKeys == 0,
+            "X11 preedit-only update -> NONE");
+        CastProtocolLogic.ImePlan x11Cancel = CastProtocolLogic.planImeDispatch(
+            2, "", "", 0, 0, true, false, true, true);
+        checkEq(CastProtocolLogic.IME_ROUTE_NONE, x11Cancel.route, "X11 composition cancel -> NONE");
+
+        /* 5. X11 window: CJK, Chinese punctuation, mixed, Latin-1, emoji -> X11_BRIDGE when socket exists */
+        for (String s : new String[]{ "中文", "，。！？", "Hello世界", "café", "\uD83D\uDE00" }) {
+            CastProtocolLogic.ImePlan p = CastProtocolLogic.planImeDispatch(
+                3, s, "", 0, 0, true, false, true, false);
+            check(p.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE && p.hasCommit
+                && p.delBeforeKeys == 0 && p.delAfterKeys == 0,
+                "X11 non-ASCII commit -> X11_BRIDGE: " + s);
+        }
+
+        /* 6. X11 window: pure ASCII when bridge idle -> fast EVDEV; when busy -> X11_BRIDGE for FIFO ordering */
+        CastProtocolLogic.ImePlan x11AsciiIdle = CastProtocolLogic.planImeDispatch(
+            3, "Hello, world!\n", "", 0, 0, true, false, true, false);
+        check(x11AsciiIdle.route == CastProtocolLogic.IME_ROUTE_X11_EVDEV && x11AsciiIdle.hasCommit,
+            "X11 pure ASCII when idle -> X11_EVDEV");
+        CastProtocolLogic.ImePlan x11AsciiBusy = CastProtocolLogic.planImeDispatch(
+            3, "world", "", 0, 0, true, false, true, true);
+        check(x11AsciiBusy.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE && x11AsciiBusy.hasCommit,
+            "X11 pure ASCII when bridge busy -> X11_BRIDGE (preserves FIFO order)");
+        CastProtocolLogic.ImePlan x11CtrlBusy = CastProtocolLogic.planImeDispatch(
+            3, "\b", "", 0, 0, true, false, true, true);
+        check(x11CtrlBusy.route == CastProtocolLogic.IME_ROUTE_X11_EVDEV && x11CtrlBusy.hasCommit,
+            "X11 ASCII control char (\\b) even when busy -> X11_EVDEV (ordered via runOrdered)");
+        CastProtocolLogic.ImePlan x11CrOnlyBusy = CastProtocolLogic.planImeDispatch(
+            3, "\r", "", 0, 0, true, false, true, true);
+        checkEq(CastProtocolLogic.IME_ROUTE_X11_EVDEV, x11CrOnlyBusy.route,
+            "X11 standalone CR when busy -> X11_EVDEV");
+        CastProtocolLogic.ImePlan x11CrLfBusy = CastProtocolLogic.planImeDispatch(
+            3, "hi\r\n", "", 0, 0, true, false, true, true);
+        checkEq(CastProtocolLogic.IME_ROUTE_X11_BRIDGE, x11CrLfBusy.route,
+            "X11 CRLF when busy -> X11_BRIDGE");
+
+        /* 7. X11 window without socket -> falls back to EVDEV */
+        CastProtocolLogic.ImePlan x11NoSock = CastProtocolLogic.planImeDispatch(
+            3, "中文abc", "", 0, 0, true, false, false, false);
+        check(x11NoSock.route == CastProtocolLogic.IME_ROUTE_X11_EVDEV && x11NoSock.hasCommit,
+            "X11 without socket -> X11_EVDEV fallback");
+
+        /* 8. X11 window: delBefore / delAfter (mobile Backspace/Delete) & capping at 64 */
+        CastProtocolLogic.ImePlan x11Bs = CastProtocolLogic.planImeDispatch(
+            4, "", "", 1, 0, true, false, true, false);
+        check(x11Bs.route == CastProtocolLogic.IME_ROUTE_X11_EVDEV && !x11Bs.hasCommit
+            && x11Bs.delBeforeKeys == 1 && x11Bs.delAfterKeys == 0 && x11Bs.commitText.isEmpty(),
+            "X11 empty commit + single delBefore=1 while idle -> X11_EVDEV 1 Backspace");
+        CastProtocolLogic.ImePlan x11BsBusy = CastProtocolLogic.planImeDispatch(
+            4, "", "", 1, 0, true, false, true, true);
+        check(x11BsBusy.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE && !x11BsBusy.hasCommit
+            && x11BsBusy.delBeforeKeys == 1 && x11BsBusy.delAfterKeys == 0,
+            "X11 empty commit + delBefore=1 while bridge busy -> X11_BRIDGE (same-transport FIFO)");
+        CastProtocolLogic.ImePlan x11MultiDel = CastProtocolLogic.planImeDispatch(
+            4, "", "", 3, 0, true, false, true, false);
+        check(x11MultiDel.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE && !x11MultiDel.hasCommit
+            && x11MultiDel.delBeforeKeys == 3 && x11MultiDel.delAfterKeys == 0,
+            "X11 empty commit + multi-delete (3) with socket -> X11_BRIDGE (paced XTEST)");
+        CastProtocolLogic.ImePlan x11DelBoth = CastProtocolLogic.planImeDispatch(
+            4, "", "", 1, 1, true, false, true, false);
+        check(x11DelBoth.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE && !x11DelBoth.hasCommit
+            && x11DelBoth.delBeforeKeys == 1 && x11DelBoth.delAfterKeys == 1,
+            "X11 empty commit + delBefore=1,delAfter=1 with socket -> X11_BRIDGE");
+        CastProtocolLogic.ImePlan x11DelCap = CastProtocolLogic.planImeDispatch(
+            4, "", "", 5000, 999, true, false, false, false);
+        check(x11DelCap.route == CastProtocolLogic.IME_ROUTE_X11_EVDEV && !x11DelCap.hasCommit
+            && x11DelCap.delBeforeKeys == CastProtocolLogic.MAX_X11_IME_DELETE_KEYS
+            && x11DelCap.delAfterKeys == CastProtocolLogic.MAX_X11_IME_DELETE_KEYS,
+            "X11 delete counts capped at MAX_X11_IME_DELETE_KEYS (64)");
+        CastProtocolLogic.ImePlan x11DelCapBridge = CastProtocolLogic.planImeDispatch(
+            4, "", "", 5000, 999, true, false, true, false);
+        check(x11DelCapBridge.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE && !x11DelCapBridge.hasCommit
+            && x11DelCapBridge.delBeforeKeys == CastProtocolLogic.MAX_X11_IME_DELETE_KEYS
+            && x11DelCapBridge.delAfterKeys == CastProtocolLogic.MAX_X11_IME_DELETE_KEYS,
+            "X11 multi-delete with socket capped at MAX_X11_IME_DELETE_KEYS -> X11_BRIDGE");
+        CastProtocolLogic.ImePlan x11NegDel = CastProtocolLogic.planImeDispatch(
+            4, "", "", -5, -1, true, false, true, false);
+        checkEq(CastProtocolLogic.IME_ROUTE_NONE, x11NegDel.route,
+            "X11 negative delBefore/delAfter with empty commit -> NONE");
+        CastProtocolLogic.ImePlan x11Replace = CastProtocolLogic.planImeDispatch(
+            4, "替换", "", 3, 1, true, false, true, false);
+        check(x11Replace.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE && x11Replace.hasCommit
+            && x11Replace.delBeforeKeys == 3 && x11Replace.delAfterKeys == 1
+            && "替换".equals(x11Replace.commitText),
+            "X11 autocorrect replace (delBefore + CJK commit) routes atomically to X11_BRIDGE");
+
+        checkEq(0, CastProtocolLogic.clampX11DeleteCount(-10), "clampX11DeleteCount negative");
+        checkEq(0, CastProtocolLogic.clampX11DeleteCount(0), "clampX11DeleteCount zero");
+        checkEq(12, CastProtocolLogic.clampX11DeleteCount(12), "clampX11DeleteCount in range");
+        checkEq(CastProtocolLogic.MAX_X11_IME_DELETE_KEYS, CastProtocolLogic.clampX11DeleteCount(10000),
+            "clampX11DeleteCount capped at 64");
+
+        /* 9. X11 commit length capping without splitting UTF-16 surrogate pairs */
+        checkEq("", CastProtocolLogic.truncateX11Commit(null), "truncateX11Commit null");
+        checkEq("", CastProtocolLogic.truncateX11Commit(""), "truncateX11Commit empty");
+        checkEq("你好", CastProtocolLogic.truncateX11Commit("你好"), "truncateX11Commit short unchanged");
+
+        StringBuilder exact = new StringBuilder();
+        for (int i = 0; i < CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS; i++) exact.append('中');
+        checkEq(CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS,
+            CastProtocolLogic.truncateX11Commit(exact.toString()).length(),
+            "truncateX11Commit exact limit preserved");
+
+        StringBuilder over = new StringBuilder(exact);
+        over.append("溢出测试");
+        String overTrunc = CastProtocolLogic.truncateX11Commit(over.toString());
+        checkEq(CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS, overTrunc.length(),
+            "truncateX11Commit over limit capped at MAX_X11_IME_COMMIT_CHARS");
+
+        /* High surrogate at index MAX-1 must NOT be split from its low surrogate at MAX */
+        StringBuilder splitSurr = new StringBuilder();
+        for (int i = 0; i < CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS - 1; i++) splitSurr.append('a');
+        splitSurr.append("\uD83D\uDE00"); /* 😀 spans [511, 512] */
+        String surrTrunc = CastProtocolLogic.truncateX11Commit(splitSurr.toString());
+        checkEq(CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS - 1, surrTrunc.length(),
+            "truncateX11Commit drops dangling high surrogate at boundary");
+        check(!Character.isHighSurrogate(surrTrunc.charAt(surrTrunc.length() - 1)),
+            "truncateX11Commit never ends with orphan high surrogate");
+
+        /* Surrogate pair fitting completely at [MAX-2, MAX-1] is preserved intact */
+        StringBuilder fitSurr = new StringBuilder();
+        for (int i = 0; i < CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS - 2; i++) fitSurr.append('a');
+        fitSurr.append("\uD83D\uDE00").append("tail");
+        String fitTrunc = CastProtocolLogic.truncateX11Commit(fitSurr.toString());
+        checkEq(CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS, fitTrunc.length(),
+            "truncateX11Commit keeps complete surrogate pair ending at limit");
+        check(fitTrunc.endsWith("\uD83D\uDE00"),
+            "truncateX11Commit preserves complete surrogate pair intact");
+
+        /* planImeDispatch caps X11 commits (including surrogate safety) while leaving Wayland uncapped */
+        CastProtocolLogic.ImePlan x11Big = CastProtocolLogic.planImeDispatch(
+            5, over.toString(), "", 0, 0, true, false, true, false);
+        check(x11Big.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE && x11Big.hasCommit
+            && x11Big.commitText.length() == CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS,
+            "planImeDispatch caps X11 bridge commit at MAX_X11_IME_COMMIT_CHARS");
+
+        CastProtocolLogic.ImePlan x11SurrBoundary = CastProtocolLogic.planImeDispatch(
+            5, splitSurr.toString(), "", 0, 0, true, false, true, false);
+        check(x11SurrBoundary.route == CastProtocolLogic.IME_ROUTE_X11_EVDEV
+            && x11SurrBoundary.commitText.length() == CastProtocolLogic.MAX_X11_IME_COMMIT_CHARS - 1,
+            "planImeDispatch evaluates route on truncated X11 commit (pure ASCII after emoji trimmed)");
+
+        CastProtocolLogic.ImePlan wlBig = CastProtocolLogic.planImeDispatch(
+            5, over.toString(), "", 0, 0, false, true, false, false);
+        check(wlBig.route == CastProtocolLogic.IME_ROUTE_WAYLAND
+            && wlBig.commitText.length() == over.length(),
+            "planImeDispatch preserves full uncapped commit on native Wayland route");
+    }
+
     public static void main(String[] args) throws Exception {
         testBinaryHeaders();
         testOriginChecks();
@@ -748,6 +932,7 @@ public final class CastProtocolLogicTest {
         testPointerLockWireProtocol();
         testOutboundQueueDropToNextIdr();
         testExternalVectorsFileIfPresent();
+        testImeRoutingPlan();
         System.out.println("CastProtocolLogicTest: all " + passed + " checks passed");
     }
 }

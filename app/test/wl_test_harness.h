@@ -178,6 +178,11 @@ struct wl_test_long_array {
     jlong data[4];
 };
 
+struct wl_test_byte_array {
+    jsize len;
+    const uint8_t *data;
+};
+
 struct wl_test_jni_hooks {
     jmethodID (*get_static_mid)(JNIEnv *env, jclass cls, const char *name, const char *sig);
     void (*call_static_void)(JNIEnv *env, jclass cls, jmethodID mid, va_list ap);

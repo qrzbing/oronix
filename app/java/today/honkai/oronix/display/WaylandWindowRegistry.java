@@ -3,6 +3,7 @@ package today.honkai.oronix.display;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.Surface;
@@ -49,8 +50,19 @@ public final class WaylandWindowRegistry {
         }
     });
 
+    private static final class WinX11Meta {
+        final boolean isX11;
+        final String instId;
+
+        WinX11Meta(boolean isX11, String instId) {
+            this.isX11 = isX11;
+            this.instId = instId != null ? instId : "";
+        }
+    }
+
     private static volatile int openWindowCount = 0;
     private static final Set<Integer> STREAMING_WIN_IDS = ConcurrentHashMap.newKeySet();
+    private static final ConcurrentHashMap<Integer, WinX11Meta> WIN_X11_CACHE = new ConcurrentHashMap<>();
     private static long nextSurfaceGen = 0L;
 
     static final class PendingLaunch {
@@ -132,7 +144,11 @@ public final class WaylandWindowRegistry {
     public static boolean isWindowPointerLocked(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.pointerLocked; }
     public static boolean isWindowAutoImeDisabled(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.display.disableAutoIme; }
     public static String windowBackMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowBackMode(ctx, getWindowEntry(winId)); }
-    public static void markInteracted(int winId) { WindowEntry e = WINDOWS.get(winId); if (e != null) e.userInteracted = true; }
+    public static void markInteracted(int winId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return;
+        WindowEntry e = WINDOWS.get(winId);
+        if (e != null) e.userInteracted = true;
+    }
 
     public static boolean markCloseRequested(int winId) {
         WindowEntry e = WINDOWS.get(winId);
@@ -242,21 +258,31 @@ public final class WaylandWindowRegistry {
             WindowEntry p = WINDOWS.get(cur);
             if (p == null || p == e) break;
             String pidInst = effectiveInstanceId(p);
-            if (!pidInst.isEmpty()) { e.resolvedInstanceId = pidInst; return pidInst; }
+            if (!pidInst.isEmpty()) { e.resolvedInstanceId = pidInst; syncX11WindowCache(e); return pidInst; }
             cur = p.parentWinId;
         }
         int clientPid = e.clientPid > 0 ? e.clientPid : WaylandServer.clientPid(e.winId);
         if (clientPid > 0) {
             if (e.clientPid <= 0) e.clientPid = clientPid;
             String xwlInst = LinuxService.xwaylandInstanceForPid(clientPid);
-            if (!xwlInst.isEmpty()) { e.isX11 = true; e.resolvedInstanceId = xwlInst; return xwlInst; }
+            if (!xwlInst.isEmpty()) {
+                e.isX11 = true;
+                e.resolvedInstanceId = xwlInst;
+                syncX11WindowCache(e);
+                return xwlInst;
+            }
         }
         if (e.clientSid > 0) {
             String sidInst = LinuxService.xwaylandInstanceForPid(e.clientSid);
-            if (!sidInst.isEmpty()) { e.isX11 = true; e.resolvedInstanceId = sidInst; return sidInst; }
+            if (!sidInst.isEmpty()) {
+                e.isX11 = true;
+                e.resolvedInstanceId = sidInst;
+                syncX11WindowCache(e);
+                return sidInst;
+            }
         }
         String sole = LinuxService.soleRunningInstanceId();
-        if (!sole.isEmpty()) { e.resolvedInstanceId = sole; return sole; }
+        if (!sole.isEmpty()) { e.resolvedInstanceId = sole; syncX11WindowCache(e); return sole; }
         if (!e.instLookupStarted && clientPid > 0) {
             e.instLookupStarted = true;
             final int pid = clientPid, wid = e.winId;
@@ -267,6 +293,7 @@ public final class WaylandWindowRegistry {
                     WindowEntry latest = WINDOWS.get(wid);
                     if (latest != e || !latest.resolvedInstanceId.isEmpty()) return;
                     latest.resolvedInstanceId = found;
+                    syncX11WindowCache(latest);
                     if (latest.appKey.isEmpty() && resolveWindowDisplay(latest)) applyWindowDisplay(latest);
                     if (!latest.iconReal) resolveWindowIcon(latest);
                     notifyWindowChanged(wid);
@@ -288,17 +315,67 @@ public final class WaylandWindowRegistry {
         return "";
     }
 
+    static void syncX11WindowCache(WindowEntry e) {
+        if (e == null || e.winId <= 0) return;
+        WIN_X11_CACHE.put(e.winId, new WinX11Meta(e.isX11, effectiveInstanceId(e)));
+    }
+
+    static void removeX11WindowCache(int winId) {
+        if (winId > 0) WIN_X11_CACHE.remove(winId);
+    }
+
+    private static String probeX11InstanceByClientPid(int winId) {
+        if (winId <= 0) return "";
+        int pid = WaylandServer.clientPid(winId);
+        if (pid <= 0) return "";
+        String inst = LinuxService.xwaylandInstanceForPid(pid);
+        if (!inst.isEmpty()) return inst;
+        int[] ps = LinuxService.readProcPgidSid(pid);
+        if (ps != null && ps.length >= 2 && ps[1] > 0) {
+            inst = LinuxService.xwaylandInstanceForPid(ps[1]);
+            if (!inst.isEmpty()) return inst;
+        }
+        return "";
+    }
+
     public static boolean isX11Window(int winId) {
+        if (winId <= 0) return false;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            WinX11Meta meta = WIN_X11_CACHE.get(winId);
+            if (meta != null) return meta.isX11;
+            return !probeX11InstanceByClientPid(winId).isEmpty();
+        }
         WindowEntry e = getWindowEntry(winId);
-        if (e != null && e.isX11) return true;
+        if (e != null && e.isX11) {
+            syncX11WindowCache(e);
+            return true;
+        }
         int pid = (e != null && e.clientPid > 0) ? e.clientPid : WaylandServer.clientPid(winId);
-        boolean x11 = pid > 0 && !LinuxService.xwaylandInstanceForPid(pid).isEmpty();
-        if (!x11 && e != null && e.clientSid > 0) x11 = !LinuxService.xwaylandInstanceForPid(e.clientSid).isEmpty();
-        if (e != null && x11) e.isX11 = true;
+        String xwlInst = pid > 0 ? LinuxService.xwaylandInstanceForPid(pid) : "";
+        boolean x11 = !xwlInst.isEmpty();
+        if (!x11 && e != null && e.clientSid > 0) {
+            xwlInst = LinuxService.xwaylandInstanceForPid(e.clientSid);
+            x11 = !xwlInst.isEmpty();
+        }
+        if (e != null && x11) {
+            e.isX11 = true;
+            if (e.instanceId.isEmpty() && e.resolvedInstanceId.isEmpty() && !xwlInst.isEmpty()) {
+                e.resolvedInstanceId = xwlInst;
+            }
+            syncX11WindowCache(e);
+        }
         return x11;
     }
 
     public static String resolveInstanceIdForWindow(int winId) {
+        if (winId <= 0) return LinuxService.soleRunningInstanceId();
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            WinX11Meta meta = WIN_X11_CACHE.get(winId);
+            if (meta != null && !meta.instId.isEmpty()) return meta.instId;
+            String probed = probeX11InstanceByClientPid(winId);
+            if (!probed.isEmpty()) return probed;
+            return LinuxService.soleRunningInstanceId();
+        }
         String id = instanceIdForWindow(winId);
         if (!id.isEmpty()) return id;
         WindowEntry e = getWindowEntry(winId);
@@ -306,11 +383,8 @@ public final class WaylandWindowRegistry {
             id = resolveWindowInstanceFast(e);
             if (!id.isEmpty()) return id;
         } else if (winId > 0) {
-            int pid = WaylandServer.clientPid(winId);
-            if (pid > 0) {
-                id = LinuxService.xwaylandInstanceForPid(pid);
-                if (!id.isEmpty()) return id;
-            }
+            String probed = probeX11InstanceByClientPid(winId);
+            if (!probed.isEmpty()) return probed;
         }
         return LinuxService.soleRunningInstanceId();
     }
@@ -380,6 +454,7 @@ public final class WaylandWindowRegistry {
 
     public static void clearAllOnStop() {
         STREAMING_WIN_IDS.clear();
+        WIN_X11_CACHE.clear();
         ExternalDisplayController.getInstance().onWaylandServerStopped();
         ICON_RESOLVER.clearCache();
         POPUP_WIN.clear();

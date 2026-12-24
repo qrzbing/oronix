@@ -594,6 +594,29 @@ Java_today_honkai_oronix_WaylandServer_nativeHasTextInput(JNIEnv *env, jclass cl
 }
 
 JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeHasActiveTextInput(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    jboolean active = JNI_FALSE;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        struct wl_client *c = &g_clients[win->client_idx];
+        if (c->in_use && !c->dead) {
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type != OBJ_TEXT_INPUT || !c->objs[i].ptr) continue;
+                struct wl_text_input *ti = (struct wl_text_input *)c->objs[i].ptr;
+                if (ti->focused_surf == win->surf_id && ti->enabled) {
+                    active = JNI_TRUE;
+                    break;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return active;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeHasTablet(JNIEnv *env, jclass cls, jint winId) {
     (void)env; (void)cls;
     jboolean has = JNI_FALSE;
@@ -1159,6 +1182,7 @@ Java_today_honkai_oronix_WaylandServer_nativeImeUpdate(JNIEnv *env, jclass cls, 
     if (win && win->in_use) {
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
+            int sent = 0;
             for (uint32_t i = 1; i < c->objs_hi; i++) {
                 if (c->objs[i].type != OBJ_TEXT_INPUT || !c->objs[i].ptr) continue;
                 struct wl_text_input *ti = (struct wl_text_input *)c->objs[i].ptr;
@@ -1175,7 +1199,13 @@ Java_today_honkai_oronix_WaylandServer_nativeImeUpdate(JNIEnv *env, jclass cls, 
                         size_t chunk = utf8_clamp((const uint8_t *)cbuf + off, clen - off, 4000);
                         send_ti_str(c, i, 3, (const uint8_t *)cbuf + off, chunk, 0, 0, 0); /* commit_string */
                         off += chunk;
-                        if (off < clen) wl_send_raw(c, i, 5, &ti->serial, 4, -1); /* done */
+                        if (off < clen) {
+                            if (ti->has_preedit) {
+                                send_ti_str(c, i, 2, NULL, 0, 1, 0, 0); /* clear active preedit */
+                                ti->has_preedit = 0;
+                            }
+                            wl_send_raw(c, i, 5, &ti->serial, 4, -1); /* done */
+                        }
                     }
                 }
                 if (plen > 0) {
@@ -1183,13 +1213,18 @@ Java_today_honkai_oronix_WaylandServer_nativeImeUpdate(JNIEnv *env, jclass cls, 
                     int32_t cur = preeditCursor;
                     if (cur < 0) cur = 0;
                     if ((size_t)cur > pl) cur = (int32_t)pl;
-                    cur = (int32_t)utf8_clamp((const uint8_t *)pbuf, pl, (size_t)cur);
+                    cur = (int32_t)utf8_floor_boundary((const uint8_t *)pbuf, pl, (size_t)cur);
                     send_ti_str(c, i, 2, (const uint8_t *)pbuf, pl, 1, cur, cur); /* preedit_string */
+                    ti->has_preedit = 1;
+                } else if (ti->has_preedit) {
+                    send_ti_str(c, i, 2, NULL, 0, 1, 0, 0); /* clear active preedit */
+                    ti->has_preedit = 0;
                 }
                 wl_send_raw(c, i, 5, &ti->serial, 4, -1); /* done */
+                sent = 1;
                 break;
             }
-            flush_or_wake(c);
+            if (sent) flush_or_wake(c);
         }
     }
     pthread_mutex_unlock(&g_lock);

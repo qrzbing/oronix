@@ -574,6 +574,7 @@ struct wl_text_input {
     uint32_t serial;
     int p_state; /* 0=none, 1=enable, -1=disable */
     int enabled;
+    int has_preedit;
     int has_p_content;
     uint32_t p_hint, p_purpose;
     uint32_t hint, purpose;
