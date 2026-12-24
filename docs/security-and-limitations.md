@@ -1,0 +1,138 @@
+[← README](../README.md) | English | [简体中文](zh-CN/security-and-limitations.md)
+
+# Security, Compatibility & Known Limitations
+
+This document describes Oronix's security boundaries, configurable sandbox/clipboard toggles, Aquicast network precautions, and known runtime and platform limitations.
+
+---
+
+## Security Model Overview
+
+Oronix runs entirely inside Android's standard unprivileged `untrusted_app` sandbox — it requires **no root privileges** and has **no access to other applications' private data**. Within the app, host bridges enforce defense-in-depth defaults:
+
+- **Loopback-only local servers**:
+  - `TermServer` binds `127.0.0.1` on an ephemeral port, authenticates with a 128-bit random token, rejects duplicate `Origin` headers, and validates WebSocket `Origin` (rejecting `"null"` and cross-origin requests).
+  - `CastServer` (Aquicast) is **disabled by default** and binds `127.0.0.1` when enabled, using URL `#token=` authentication paired with constant-time `client_hello.auth`, strict WebSocket `Origin` validation, and `Authorization: Bearer <token>` on HTTP side-channels (`/drop`, `/clip/image`).
+- **Authenticated audio bridge**: `PulseServer` authenticates PulseAudio TCP connections using a 256-byte `0600` random cookie.
+- **Symlink-safe file sharing & `.ssh` protection**: `OronixDocumentsProvider` and `PortalOpenUri` (`OpenFile`) enforce `S_ISREG` and `O_NOFOLLOW` checks to prevent symlink escapes and block `.ssh` exposure. Per-instance shared `~/.ssh` is stored in a `0700` host-private directory excluded from Android backup and SAF.
+- **Scoped clipboard exposure**: `zwp_primary_selection_v1` (middle-click selection) is strictly isolated from Android's system clipboard, and global Wayland data-control protocols (`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`) are disabled by default.
+
+---
+
+## Compatibility & Security Toggles
+
+Under **Settings → Compatibility & Security**, three toggles control nested sandbox and clipboard isolation. The first two are **enabled by default** and can be overridden per instance or per app; the third is **disabled by default**.
+
+### 1. Disable Glycin Image Sandbox (Default: On)
+
+- **Mechanism**: Exports `GLYCIN_DISABLE_SANDBOX=i-know-the-risks`.
+- **Why it exists**: `gdk-pixbuf2 2.44+` invokes `bwrap --unshare-all --seccomp` via `glycin` to isolate image decoders. Although `janux` now supports `bwrap --unshare-all --seccomp` in-process (for compatibility, without kernel network isolation), keeping this toggle enabled skips per-image `bwrap` startup overhead for faster GTK4/Firefox icon loading while decoders still run in a separate helper subprocess.
+
+### 2. Disable Browser / Electron Sandbox (Default: On)
+
+- **Mechanism**: Applies `--no-sandbox`, `ELECTRON_DISABLE_SANDBOX=1`, and `MOZ_DISABLE_*_SANDBOX=1`.
+- **Why it exists**: `janux` shares the process-wide `seccomp` filter and `SIGSYS` handler with the guest, so nested browser/Electron sandboxes conflict with it and crash child processes.
+
+> [!WARNING]
+> **Security impact:** Everything remains inside Android's `untrusted_app` sandbox (no root access, no access to other apps' private data), **but if a malicious webpage or extension compromises a renderer/decoder process, it gains full access to Oronix's app data** — including all instances' rootfs, stored SSH/Git credentials, and the Wayland clipboard.
+
+**Hardening recommendations when this toggle is enabled:**
+
+- Do **not** grant **All Files Access** (`MANAGE_EXTERNAL_STORAGE`), or restrict bind mounts (e.g., `# none` or a single working directory).
+- Prefer a native Android browser for untrusted web browsing.
+
+### 3. CLI Clipboard Access (Default: Off)
+
+- **Scope**: CLI utilities such as `wl-copy` and `wl-paste`.
+- **Behavior**: Controls whether the shared Wayland compositor advertises `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`. Keeping it off prevents unfocused background processes across instances from silently reading the global/Android clipboard, while leaving normal focused GUI copy/paste (`wl_data_device`) unaffected.
+
+---
+
+## Aquicast Network Security
+
+Aquicast (experimental multi-window & VR browser streaming; see [Desktop, External Display & Casting](./desktop-and-casting.md)) follows a least-privilege network posture:
+
+- **Off by default**: Zero background threads, zero encoder or EGL overhead when disabled, and `MediaCodec`/EGL stay closed when zero windows are open.
+- **Loopback by default**: Binds `127.0.0.1` only (for local browser, USB `adb forward`, or a user-managed HTTPS reverse proxy).
+- **Opt-in LAN / USB tethering direct mode**: Uses **unencrypted HTTP** and should only be enabled on trusted local networks.
+- **Restricted remote app launching**: LAN remote app launch stays disabled unless separately opted in. Even when allowed, remote launching is restricted to a closed `AppCatalog` allowlist of visible non-terminal GUI apps in already-running instances (with rate limiting, audit logging, and an on-device Toast).
+- **On-demand verified Web client**: Zero web HTML is bundled inside the APK. The Web client is downloaded on demand from [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) (protocol v1, mandatory SHA-256 verification) and cached offline in app storage.
+- **Visibility & kill-switch**: Active casting displays a Home status / LAN warning banner and a foreground notification kill-switch that immediately stops streaming and disconnects all clients.
+
+---
+
+## Known Limitations
+
+### GPU Coverage
+
+- Hardware acceleration only supports **Qualcomm Adreno** (`/dev/kgsl-3d0`). Mali and other GPUs fall back to `wl_shm` CPU rendering. See [GPU Acceleration](./gpu-acceleration.md).
+
+### Background Survival
+
+- `LinuxService` runs with `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions.
+- Exclude `today.honkai.oronix` from battery optimization (via **Settings → Battery Optimization** or `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) and use **Settings → Android 12+ Phantom Process Limit** (**Background & Process Restrictions**) for long-running sessions. See [Getting Started](./getting-started.md) for Android 12+ phantom-process guidance.
+
+### janux Runtime
+
+- **Mounts & namespaces**:
+  - Maximum **128** static `-b` CLI bind mounts and **512** dynamic in-process mounts.
+  - Virtual namespaces cover `CLONE_NEWNS`, `CLONE_NEWUSER`, `CLONE_NEWUTS`, `CLONE_NEWIPC`, and `CLONE_NEWCGROUP`, plus compatibility-only in-process `CLONE_NEWPID` and `CLONE_NEWNET` (no real kernel PID isolation, isolated network stack, `veth`, or `iptables`).
+  - `unshare(CLONE_NEWTIME)` and kernel filesystems (`ext4`, `fuse`, `squashfs`) return `-EPERM`.
+- **Userspace OverlayFS**:
+  - Supports up to **32** active mounts, **16** lowers per mount, and **64** merged directory streams.
+  - Enforces `redirect_dir=off` (`-EXDEV` on lower/merged directory renames).
+  - Does not support cross-layer hard links or device nodes.
+  - Sub-directory bind mounts of an overlay bind the resolved underlying layer.
+- **Android SELinux / Zygote boundaries**:
+  - `PTRACE_ATTACH` / `PTRACE_SEIZE` return `-EPERM` by default to prevent Breakpad `SIGSYS`+`SIGSTOP` deadlocks (`gdb <cmd>` and `strace <cmd>` work directly; attaching to an existing process via `-p` requires `ORONIX_ALLOW_PTRACE_ATTACH=1`).
+  - Passive `robust_list` fallback supports up to **4,095** active threads per process without kernel `FUTEX_OWNER_DIED` / `EOWNERDEAD` recovery on ungraceful thread death, and rejects cross-process `get_robust_list`.
+  - Synthetic `/proc/net/tcp[6]` fallback activates strictly on SELinux `-EACCES` for up to **512** TCP sockets created under `janux`. `/proc/net/udp`, `/proc/net/unix`, and other restricted `/proc`/`/sys` nodes remain denied; system-wide CPU/load/IO/sensors are unavailable without root; and `hidepid` hides other UIDs.
+  - Nested guest `seccomp` filters are process-wide (not per-thread), and user-space SysV `shm*`/`sem*` has fixed table limits.
+
+### Wayland & X11 GUI
+
+- **Drag-and-drop & scrolling**:
+  - Guest-initiated drag-and-drop (`start_drag`, dragging out from Linux to Android or between Linux windows) is not yet supported and cancels immediately.
+  - Android → Linux split-screen/multi-window drops copy `content://` files as one-way read-only snapshots under `/run/user/0/dnd` (no live write-back).
+  - X11 `XDND` performs drop-time delivery without hover previews.
+  - Fling inertia for touch-emulated scrolling is not supported yet.
+- **Clipboard**:
+  - Host clipboard bridges plain UTF-8 text (up to **1 MiB**) and raster images (up to **16 MiB** via `OronixClipProvider`), excluding rich `text/html` and file URI clips.
+  - `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` are disabled by default.
+- **X11 IME & modality**:
+  - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit; uses 15 ms keymap sync plus 16 ms per-character paced delivery for multi-process XEmbed apps such as WPS Office).
+  - `xwayland-satellite` does not currently forward `_NET_WM_STATE_MODAL`.
+- **`dmabuf` formats**:
+  - Supports single-plane `create_immed` buffers (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`), rejecting v1 async `create`.
+- **Aquicast (Experimental)**:
+  - Supports up to **4 concurrent browser windows** (`4004 max_clients`) and **4 active visible atlas tiles** sharing a single hardware encoder, with MRU click-to-resume promotion for additional offscreen windows and a `3840×2160@30fps` VPU/thermal guardrail at 4K with `>= 3` visible tiles.
+  - Some fixed-size apps may ignore resize `configure` events (aspect-fitted inside their tile with reverse-mapped pointer/touch input).
+  - Audio is not streamed over the network (remains on host AAudio).
+
+### Audio & Portals
+
+- **PulseAudio bridge**:
+  - Supports PCM playback only (no recording, no AC3/DTS passthrough).
+  - Follows Android's system media output routing (on some stock AOSP/Pixel ROMs with wired HDMI audio displays, Android's system output switcher may not expose a built-in speaker toggle).
+- **`OpenURI` portal**:
+  - Supports `http`, `https`, `mailto`, `tel`, local `file://` URIs, and D-Bus `UNIX_FD` `OpenFile` inside the instance home directory via `OronixDocumentsProvider`.
+  - Paths outside home, symlinks, and `.ssh` are rejected; `OpenDirectory` is not supported.
+- **`FileChooser` portal**:
+  - Defaults to Linux-native dialogs (built-in toolkit choosers for GTK/Qt/Electron, plus in-container `zenity`/`kdialog` Wayland dialogs for pure-portal apps like Zed).
+  - When Android SAF mode is opted in (or neither `zenity` nor `kdialog` is installed), SAF reads use one-way snapshots (with a read-only copy notice) and saves write back on close/move.
+
+### Nix, Packaging & Experimental Windows Stack
+
+- **Bubblewrap & AppImages**:
+  - Standard `bwrap` (`--bind`, `--ro-bind`, `--dev`, `--proc`, `--tmpfs`, `--symlink`, `--remount-ro`, `--overlay`, `--tmp-overlay`, `--ro-overlay`, `--unshare-net`, `--unshare-all --seccomp`) and Nix `buildFHSEnv` are supported via `janux`'s in-process dynamic mount & OverlayFS engine, and `APPIMAGE_EXTRACT_AND_RUN=1` is exported by default for Type-2 AppImages.
+  - Real kernel FUSE (`/dev/fuse`, e.g., legacy Type-1 ISO AppImages or FUSE mounts) remains unsupported without root.
+- **Nix builds & GC roots**:
+  - Installs run with `--max-jobs 0` (binary caches only) by default. Packages missing from binary caches require explicit opt-in to build locally, and large compilations are constrained by mobile RAM, thermals, and phantom-process limits.
+  - Manual indirect GC roots (e.g., `nix build -o /root/result`) are not protected across instances sharing `/nix`.
+- **Experimental Windows stack (`Box64 + Wine + DXVK`)**:
+  - Requires Qualcomm Adreno with Turnip/Zink.
+  - Box64 0.4.4 omits Wayland `data_control` / `wl_data_source` wrappers, and kernel anti-cheat or certain x86_64 titles are unsupported.
+
+### Host Testing Scope
+
+- `janux/test/run.sh` targets `x86_64` and `aarch64` glibc hosts (pass `--suite <name>` or `--bench`, or run `make -C janux test SUITE=<name>`). See [Building from Source & Testing](./building.md).

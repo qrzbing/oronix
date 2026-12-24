@@ -1,0 +1,112 @@
+[← README](../README.md) | English | [简体中文](zh-CN/architecture.md)
+
+# System Architecture
+
+Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) is built in pure Java 11 and C **without Gradle** (~1.3 MB release APK, zero AndroidX, zero bundled third-party GPU drivers). It pairs an in-process Linux syscall runtime (`janux`) with native Android bridges for Wayland/X11, GPU acceleration, audio, input, and desktop portals.
+
+---
+
+## High-Level Overview
+
+```text
+Android UI (Instances / Store / Sources / Mirrors / Turnip / Config / Logs / Offline xterm.js)
+        │  127.0.0.1 HTTP + WebSocket (random port, 128-bit token & Origin check)
+        ▼
+LinuxService (foregroundServiceType="specialUse")
+        ├─► TermServer            (local HTTP/WS PTY bridge)
+        ├─► CastServer            (experimental Aquicast v1.2: 1-to-N zero-copy VR/Niri atlas emitter + on-demand Web client)
+        ├─► PulseServer           (libpabridge.so: PulseAudio TCP v21 → AAudio)
+        ├─► GamepadServer         (libgpbridge.so: virtual /dev/input + uevent + FF_RUMBLE)
+        ├─► PortalBridge          (per-instance dbus-daemon + xdg-desktop-portal)
+        ├─► XwaylandSupervisor    (xwayland-satellite + Xwayland -glamor none -nolisten tcp)
+        ├─► WaylandServer         (libwlbridge.so: shared Wayland compositor)
+        │       ├─ wl_shm         → ANativeWindow / ASurfaceControl
+        │       └─ linux-dmabuf   → Host Turnip GPU blit → AHardwareBuffer → ASurfaceControl
+        └─► PtyBridge             (libptybridge.so: PTY/pipe + bind mounts → execv libjanux.so)
+                ▼
+        libjanux.so (freestanding static-pie, zero libc)
+                ├─ In-process ELF64 / #! loader (forwards host AT_HWCAP/AT_HWCAP2/AT_CLKTCK)
+                ├─ Selective seccomp-bpf (engine .text & hot-path syscalls pass through)
+                ├─ Virtual rootfs, layered path fast-paths, static (-b) & dynamic mount tables (bwrap/buildFHSEnv), virtual credentials, SysV IPC emulation
+                └─ Guest Linux userspace: Stage-0 Alpine + shared /nix + per-instance glibc runtime
+```
+
+---
+
+## Core Subsystems
+
+### In-Process Linux Runtime (`janux`)
+
+`janux` compiles as a freestanding, zero-libc `static-pie` binary (`libjanux.so` on Android, `janux` on Linux hosts) via a single-translation-unit Unity Build (`janux/janux.c`) verified to contain **zero `PT_INTERP`** and **zero `R_AARCH64_*` / `R_X86_64_*` relocations**.
+
+Key mechanisms:
+
+- **In-process ELF64 & `#!` loader**: Maps guest binaries and dynamic linkers directly inside the process while forwarding host `AT_HWCAP`, `AT_HWCAP2`, and `AT_CLKTCK` auxiliary vectors.
+- **Selective `seccomp-bpf` (`SECCOMP_RET_TRAP` / `SIGSYS`)**: The BPF filter lets raw syscalls from `janux`'s own `.text` range (`[__executable_start, _etext)`) and hot-path guest syscalls (`read`, `write`, `mmap`, `futex`, `pipe`, `epoll`, `fork`, `pthread_create`, etc.) execute directly in the host Linux kernel (benefiting from Linux 5.11+ constant-action allow-bitmap caching). Only path virtualization, `exec`, credential emulation, and Android sandbox compatibility syscalls trap into `sigsys_handler`.
+- **Mounts, virtual namespaces & userspace OverlayFS**:
+  - Supports up to 128 static CLI bind mounts (`-b`) plus a lazy in-process dynamic mount table (up to 512 mounts, `src/jx_mount.c`) covering `mount`, `umount2`, two-stage `pivot_root`, `mount_setattr`, `unshare`, and `clone(CLONE_NEW*)`.
+  - Userspace OverlayFS (`src/jx_overlay.c`) implements multi-lower RW/RO `overlay` with atomic workdir copy-up, collision-free `<workdir>/.jx_wh/` whiteouts, and zero-`lseek`-trap merged `getdents64`, paired with zero-`recvfrom`-trap virtual `CLONE_NEWNET` Netlink loopback ACK and Android `SIOCGIFINDEX` fallback — enabling real `bubblewrap` (`bwrap --overlay` / `--tmp-overlay` / `--ro-overlay` / `--unshare-all --seccomp`) and Nix `buildFHSEnv` without kernel user namespaces or root.
+- **3-layer path resolution fast-paths**: Combines optimistic leaf `NOFOLLOW` execution (`RP_DEFER_LEAF`), ephemeral `O_PATH` + `d_path` verification (zero hidden FDs), and a cross-process coherent rootfs directory cache (`src/jx_dir_cache.c`), alongside a lock-free `/nix/store` cache (`src/jx_nix_cache.c`).
+- **Process identity, IPC, binfmt & Android compatibility**:
+  - Virtual credentials (default `fake-root` or per-instance non-root user) and userspace SysV `shm*`/`sem*` emulation.
+  - Foreign-arch ELF `binfmt` routing (`ORONIX_BINFMT_*` / Box64) and default `APPIMAGE_EXTRACT_AND_RUN=1` FUSE-less AppImage support.
+  - Virtual input bridging (`/dev/input/event*`, `/dev/hidraw*`, `NETLINK_KOBJECT_UEVENT`).
+  - Kernel process name (`PR_SET_NAME` + `/proc/self/task/<pid>/comm`) and in-place `/proc/<pid>/cmdline` updates across `execve` so `fastfetch`, `ps`, `htop`, and `pgrep` display real guest names and command lines.
+  - Android SELinux/Zygote workarounds: `mprotect(PROT_EXEC)` atomic `mremap` fallback, passive `set_robust_list`/`get_robust_list` fallback, cross-process synthetic `/proc/net/tcp[6]` on SELinux `-EACCES` (`src/jx_net_tcp.c`, enabling unmodified `lsof` and Steam IPC auth), and a default `PTRACE_ATTACH`/`PTRACE_SEIZE` `-EPERM` guard against Breakpad deadlocks.
+
+For module-level C internals, memory layouts, and compile-time feature flags (`JANUX_ENABLE_*`), see [`janux/README.md`](../janux/README.md).
+
+### Stage-0 Alpine & Per-Instance Nix glibc Runtime
+
+1. **Stage-0 bootstrap**: Each instance bootstraps from a minimal Alpine 3.21.3 rootfs (with Nix 2.23.3), then builds a per-instance glibc runtime base from `/etc/oronix/flake/flake.nix` containing `dbus`, `xwayland`, `xwayland-satellite`, `fontconfig` (with Office-compatible `carlito`, `caladea`, and `liberation_ttf` fonts and Android small-caps/clock fallback rejection), `glibcLocales`, `glibc.bin`, `tzdata`, `alsa-pulse-plugin`, `nix-ld` + common shared libraries, and Mesa/Zink.
+2. **Locale & timezone sync**: Guests default to `en_US.UTF-8` (falling back to `C.UTF-8` during bootstrap) and automatically inherit the Android host timezone.
+3. **Atomic glibc identity alignment**: `/etc/os-release` (`Oronix Linux`, removing `/etc/alpine-release` and `/usr/lib/os-release`), `/usr/bin/ldd`, and `/bin/sh` are atomically aligned to the Nix glibc runtime while preserving Stage-0 Alpine (`apk`) and BusyBox fallbacks. This ensures editors and toolchains such as VS Code, Zed, `detect-libc`, `rustup`, and `uv` detect a glibc environment instead of Alpine/musl.
+4. **Shared `/nix` with per-instance isolation**: All instances share a single host `/nix` store (`<filesDir>/nix` bind-mounted as `:/nix`), while each instance maintains an isolated rootfs (`<filesDir>/instances/<id>`), profile (`/nix/var/nix/profiles/oronix/<id>/profile`), and GC roots (`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver}`).
+
+### Built-In Wayland Compositor & Native Bridges
+
+Oronix ships a zero-dependency pure-C Wayland compositor (`libwlbridge.so`) shared across instances, with decoupled non-blocking GPU/Binder presentation (`g_lock` is never held across GPU, Binder, or blocking calls). Each `xdg_toplevel` maps 1:1 to an Android multitasking window (`WaylandActivity`) or external `WaylandPresentation` surface, and can optionally stream into Aquicast's lazy-`dlopen` EGL/GLES2 `MediaCodec` atlas (`wlgpu_stream.c`).
+
+#### Wayland Protocol Support
+
+| Category | Protocols & Key Capabilities |
+| :--- | :--- |
+| **Surface & Shell** | `wl_compositor` v6 (`preferred_buffer_scale` / `preferred_buffer_transform`), `xdg_wm_base` v3 (unified API 29+ child-`ASurfaceControl` `xdg_popup`), `xdg_wm_dialog_v1` (3-state modal vs. non-modal floating tool panel Z-order), `xdg_activation_v1`, `wl_subcompositor`, `wp_fractional_scale_v1`, `wp_viewporter`, `wl_output` (per-client scale sync & dynamic hot-updates) |
+| **GPU** | `zwp_linux_dmabuf_v1` (single-plane `create_immed` with UBWC + async `sync_fd`, 1-slot Mailbox frame coalescing, and physical-size `VK_FILTER_LINEAR` downsample blit via Turnip → `AHardwareBuffer` → `ASurfaceControl`) |
+| **Input** | `wl_touch`, `wl_pointer` (hardware `ASurfaceControl` cursor via `wl_pointer.set_cursor`, opt-in relative trackpad mode, touch-to-pointer fallback, mouse side buttons), `zwp_relative_pointer_manager_v1`, `zwp_pointer_constraints_v1` (Android `requestPointerCapture()` and Aquicast host-coordinated Pointer Lock), `zwp_pointer_gestures_v1` v3 (pinch/swipe), `zwp_tablet_manager_v2` (stylus pressure/tilt/hover, `set_cursor`, palm rejection, barrel/eraser), `zwp_text_input_manager_v3` (IME) |
+| **Clipboard & Selection** | `wl_data_device_manager` v3 (focused text/image clipboard & Android → Linux drag-and-drop), `zwp_primary_selection_v1` (middle-click primary selection, isolated from Android clipboard & Box64-gated), opt-in `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` (disabled by default) |
+
+#### Companion Native & Host Bridges
+
+- **`libpabridge.so` (`PulseServer`)**: PulseAudio native TCP v21 (authenticated via 256-byte `0600` cookie) to low-latency Android AAudio playback bridge with a lock-free SPSC ring buffer, native sample-rate resampling, automatic output-route reopen, 3-state `AudioFocus` policies, and headphone-unplug soft-ramp muting.
+- **`libgpbridge.so` (`GamepadServer`)**: Rootless virtual gamepad bridge exposing up to 16 Android physical controllers as `/dev/input/event*` + `/sys/class/input` + `NETLINK_KOBJECT_UEVENT` with API 31+ `FF_RUMBLE` haptics (sharing wire contract `janux/include/jx_vinput_proto.h`).
+- **`libptybridge.so` (`PtyBridge`)**: Spawns guest processes over PTYs/pipes with configured bind mounts, detailed `waitpid` exit reporting, and `/proc` child-process counting before `execv` into `libjanux.so`.
+- **`libzinkkopper.so` & `libhardware.so`**: Zero-`DT_NEEDED` guest-side Zink/Kopper preload shim and host-side `libhardware` stub used by dual-side Adreno Turnip acceleration (see [GPU Acceleration](./gpu-acceleration.md)).
+- **`PortalBridge`**: Per-instance `dbus-daemon` and `xdg-desktop-portal` (`OpenURI`, Linux-native-first `FileChooser`, and light/dark `Settings`) paired with `OronixDocumentsProvider`.
+- **`XwaylandSupervisor`**: On-demand rootless `Xwayland` via `xwayland-satellite`, paired with `X11ImeBridge` (CJK/Unicode input) and `X11DndBridge` (`XDND` v5 drops).
+- **`CastServer`**: Experimental Aquicast v1.2 1-to-N zero-copy multi-browser / VR spatial window streaming over `MediaCodec` with an on-demand Web client (see [Desktop, External Display & Casting](./desktop-and-casting.md)).
+
+### Lightweight i18n Pipeline
+
+Translations live as modular per-domain JSON files under [`app/i18n/`](../app/i18n/) (`<bcp47-tag>/{_meta,<module>}.json`). At build time, [`tools/I18nCompiler.java`](../tools/I18nCompiler.java) validates keys and `printf` format specifiers against `en/` and emits `S.java` plus DEFLATE-compressed, line-indexed asset tables under `assets/i18n/` (~20 KB per language, zero `classes.dex` or `resources.arsc` growth). See [`app/i18n/README.md`](../app/i18n/README.md) to add or update a language.
+
+---
+
+## Repository Layout
+
+| Path | Description |
+| :--- | :--- |
+| [`janux/`](../janux/) | Self-contained, zero-Android freestanding `static-pie` Linux runtime ([README](../janux/README.md)): Unity Build driver `janux.c`, headers `include/jx_*.h` (including `jx_vinput_proto.h`), modular subsystems `src/jx_*.c`, shared `janux.mk`, and standalone `Makefile` |
+| [`app/jni/`](../app/jni/) | Android native bridges organized into 5 subsystems: [`wayland/`](../app/jni/wayland/) (modular Wayland compositor `wlbridge.c`, `wl_*.c`), [`gpu/`](../app/jni/gpu/) (Turnip/`ASurfaceControl` presenter `wlgpu_*.c`, `zinkkopper.c` preload shim, `hwstub.c`), [`audio/`](../app/jni/audio/) (PulseAudio → AAudio bridge `pabridge.c`, `pa_*.c`), [`pty/`](../app/jni/pty/) (`ptybridge.c`), and [`gamepad/`](../app/jni/gamepad/) (`gpbridge.c`, sharing `janux/include/jx_vinput_proto.h`) |
+| [`app/java/today/honkai/oronix/`](../app/java/today/honkai/oronix/) | Modular Android app layer (pure Java 11, no AndroidX/Compose): root Manifest/JNI/i18n anchors (`OronixApp`, `MainActivity`, `LinuxService`, `WaylandServer`, `PulseServer`, `PtyBridge`, `GamepadServer`, `I18n`, …) plus 11 domain subpackages (`core/`, `distro/`, `store/`, `template/`, `gpu/`, `platform/`, `portal/`, `x11/`, `input/`, `display/`, `ui/`) |
+| [`app/i18n/`](../app/i18n/) | Modular per-language JSON translations (`en/`, `zh-CN/`, each split into `_meta.json` + 9 domain files, and contributor guide [`app/i18n/README.md`](../app/i18n/README.md)) |
+| [`tools/I18nCompiler.java`](../tools/I18nCompiler.java) | Zero-dependency JDK 11 compiler validating translations and emitting `S.java` + compressed `assets/i18n/` tables |
+| [`tools/check-arch.sh`](../tools/check-arch.sh) | Zero-dependency static architecture boundary gate enforcing subpackage consistency, root anchors, `core/` and `store/` isolation, pure-JVM zero-Android boundaries, and zero AndroidX/legacy widgets |
+| [`app/assets/nix/`](../app/assets/nix/) | Per-instance Nix graphics base template (`flake.nix` and locked `flake.lock` for `aarch64-linux` / `x86_64-linux`), alongside offline catalog seeds `presets-index.json` and `store-featured.json` |
+| [`app/assets/term/`](../app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
+| [`app/test/`](../app/test/) | 15 host-side C test suites (`wl_pointer_constraints`, `wl_glock_decouple`, `wl_input_gestures`, `wl_xdg_dialog`, `wl_hud`, `wl_clipboard`, `wl_primary_selection`, `wl_cursor`, `wl_external_display`, `wl_tablet_cursor`, `wl_stream`, `wlgpu_sc`, `pabridge_latency`, `ptybridge`, `gpbridge`) and 33 pure-JVM Java unit tests under [`app/test/today/honkai/oronix/`](../app/test/today/honkai/oronix/) mirroring the app subpackages |
+| [`janux/test/`](../janux/test/) | Modular `x86_64` / `aarch64` C regression test suite and microbenchmark (`janux/test/run.sh`) for `janux` |
+| [`AGENTS.md`](../AGENTS.md) | Contributor & AI engineering guide detailing Java package boundaries, `PURE_JVM_FILES`, lock ordering, Nix invariants, and native `.so` ELF invariants |
+| [`Makefile`](../Makefile) | Gradle-free build for host `janux`, tests, `arm64-v8a` native `.so` libraries, and APK packaging/signing |
+
+For package-level architectural invariants (`PURE_JVM_FILES`, lock-ordering rules, and native ELF verification checks), see [`AGENTS.md`](../AGENTS.md). For build and test instructions, see [Building from Source & Testing](./building.md).

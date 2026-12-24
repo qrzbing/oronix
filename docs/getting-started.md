@@ -1,0 +1,121 @@
+[← README](../README.md) | English | [简体中文](zh-CN/getting-started.md)
+
+# Getting Started with Oronix
+
+Oronix lets you run unmodified Linux CLI and GUI applications (Wayland and rootless X11) on non-rooted Android devices using an in-process Linux runtime (`janux`) and a shared multi-instance Nix environment — with no Termux, `proot`, or virtual machine required.
+
+---
+
+## Requirements & Downloads
+
+- **Supported devices**: Android 10+ (`minSdk=29`, `targetSdk=35`), **`arm64-v8a`** (uses Android `ASurfaceControl` for software and hardware-accelerated Linux window presentation).
+- **Downloads**: Prebuilt APKs are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases), including both tagged releases and rolling `prerelease` builds:
+  - **`release` APK (~1.3 MB)**: Compact, stripped production build for daily use. Ships with zero bundled third-party GPU drivers.
+  - **`*-debug.apk`**: Same-signature build containing unstripped native symbols for crash investigation and bug reports (can be installed directly over a release build without losing data).
+- **App language**: Oronix ships with **English** and **Simplified Chinese**. Switch anytime under **Settings → App Language** (`English`, `Simplified Chinese`, or `Follow System`) — this changes only the Android UI and leaves your guest Linux locale (`LANG`) untouched. Community translations are welcome; see [app/i18n/README.md](../app/i18n/README.md).
+
+---
+
+## First-Run Quick Start & Official Presets
+
+On first launch, Oronix presents the **Quick Start** screen with **4 scenario cards** so you can spin up a ready-to-use Linux workspace in one tap, or open **Official Presets** to pick a curated bundle or start from **Minimal Default**.
+
+Once packages are installed, Oronix automatically scans `.desktop` entries into launchable app cards inside each instance, and you can pin any Linux app directly to your Android home screen as a shortcut.
+
+### Official One-Click Presets
+
+Official presets are served from [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages). Oronix bundles an offline catalog seed with **size-tier hints** (`Light`, `Medium`, `Large`), refreshes the catalog automatically in the background using HTTP `ETag`, and runs straight-through binary-cache installs. You can create a new instance from a preset or incrementally apply a preset to an existing instance without removing existing packages.
+
+| Preset | Size | What It Includes |
+| :--- | :--- | :--- |
+| **Starter Desktop (`preset-starter`)** | Light | All-FOSS starter bundle: Kitty GPU terminal, PDF Arranger, GNOME Text Editor, `zenity` native Linux file dialogs, `htop`/`fastfetch`, and a one-tap `vkcube` Vulkan test (Zink enabled). |
+| **KDE File Manager Suite** (KDE Desktop) | Medium | Dolphin file manager, `kdialog` native Linux file dialogs, default MIME associations, thumbnails/KIO plugins, and Breeze icons. |
+| **GPU Benchmark Demo** | Light | `vkmark`, `glmark2`, `mesa-demos`, and `vulkan-tools` with Zink enabled plus one-tap Vulkan/EGL info and 1080p benchmark launchers. |
+| **Blender + Krita Creative Suite** | Large | Blender, Krita, and Breeze icons with Zink enabled plus landscape and manual-IME presets tailored for stylus and touch workflows. |
+| **VSCodium + Zed Dev Workspace** | Large | VSCodium, Zed Editor, Git, `ripgrep`, `fd`, `foot` terminal, and `zenity` native file dialogs with an unprivileged `dev` user, Zink, and browser/Electron sandbox compatibility. |
+| **Local Vulkan AI (`llama-cpp-vulkan`)** | Medium | `llama.cpp` (Vulkan backend), `vulkan-tools`, and `curl` with Zink enabled plus one-tap Vulkan AI device inspector and Llama.cpp WebUI launchers. |
+| **WPS Office Suite** (WPS Office 365) | Large | WPS Office 365 (from built-in `qrzbing/nur-packages`, requires unfree opt-in) and metric-compatible Office fonts (Carlito, Caladea, Liberation, DejaVu) with an unprivileged `office` user and sandbox compatibility. |
+| **Windows Apps (Box64 + Wine · Experimental)** | Large | ARM64-only preset with Box64, x86_64 Wine WoW64 (Wayland driver), DXVK, an unprivileged `wine` user, Zink/Turnip acceleration, and `.exe` / `winecfg` / Explorer / DXVK helpers. Requires Qualcomm Adreno with Turnip/Zink (see [GPU Acceleration](./gpu-acceleration.md#experimental-arm64-windows-apps-box64--wine--dxvk)). |
+| **Minimal Default** | Light | Pure Nix graphical runtime base with no extra apps installed — add only the packages you want from the Store or terminal. |
+
+---
+
+## Android 12+ Phantom Process Limit & Battery Survival
+
+Starting with **Android 12**, Android enforces a global cap of 32 background child processes (`max_phantom_processes=32`). Linux processes spawned inside Oronix count toward this limit, so parallel builds, multi-process apps (browsers, IDEs, compilers), or multiple running instances may be terminated abruptly with `SIGKILL` (`rc=137`).
+
+### Built-In Reliability Dashboard & Triage
+
+Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & Process Restrictions** on Android 10–11, and inspect active processes via **Settings → Service Status**) for built-in survival tools:
+
+- **Phantom process monitor**: Shows whether Android's 32-process restriction is currently active.
+- **Live & peak child process counter**: Tracks running Linux child processes in real time against the 32-process cap.
+- **`rc=137` root-cause triage**: When a session is killed with exit code `137`, Oronix diagnoses whether the cause was the 32-process phantom limit, low memory (`lmkd` OOM), or OEM background battery termination, and surfaces copyable **API-matched ADB commands**.
+- **One-tap battery optimization whitelist**: Opens system settings via **Settings → Battery Optimization** (or from inside the restrictions screen) to set Oronix to **Unrestricted**.
+- **Keep CPU awake (`PARTIAL_WAKE_LOCK`)**: Opt-in toggle (off by default) that keeps the CPU running while the screen is off for long AI inference or compilation tasks.
+- **Device health**: Live **free RAM** and **Android 10+ thermal health** indicators to spot memory pressure or throttling early.
+
+### Recommended Fixes
+
+1. **Disable the phantom process limit (Android 12L / 13+ on-device)**:
+   - Unlock **Developer Options** (tap *Build number* 7 times in Android Settings → About phone) and enable **Disable child process restrictions**.
+2. **Disable the phantom process limit via ADB (all Android 12+ devices, including Android 12 / API 31)**:
+   ```bash
+   adb shell "settings put global settings_enable_monitor_phantom_procs false"
+   ```
+3. **Exclude Oronix from Doze & battery optimization**:
+   - Tap **Settings → Battery Optimization** (or the battery whitelist shortcut inside **Settings → Android 12+ Phantom Process Limit**), or run via ADB:
+     ```bash
+     adb shell dumpsys deviceidle whitelist +today.honkai.oronix
+     ```
+   - On aggressive OEM ROMs (HyperOS/MIUI, ColorOS, OriginOS), also enable background activity / autostart and set battery usage to *Unrestricted* / *No restrictions* for long-running sessions.
+
+---
+
+## Managing Instances, Nix Store & Mirrors
+
+### Shared `/nix` Store & Guest Environment
+
+- **Shared store, isolated instances**: Every Nix instance shares a single host `/nix` store so common dependencies are downloaded once, while maintaining isolated per-instance profiles (`/nix/var/nix/profiles/oronix/<id>/profile`) and GC roots (`/nix/var/nix/gcroots/oronix/<id>/`). Deleting or resetting one instance never breaks others.
+- **Glibc runtime base**: New instances bootstrap from a minimal Alpine 3.21.3 + Nix 2.23.3 stage-0 environment into a per-instance glibc graphical base (`/etc/oronix/flake/flake.nix`) with `en_US.UTF-8` as the default guest locale (configurable under **Settings → Guest Locale (LANG)**; falls back to `C.UTF-8` during bootstrap) and automatic Android timezone sync. Guest OS identity (`/etc/os-release`), `/usr/bin/ldd`, and `/bin/sh` are aligned to the Nix glibc runtime so tools like VS Code, Zed, `rustup`, `uv`, and `detect-libc` detect glibc instead of Alpine/musl.
+- **Runtime user**: Run as default `fake-root` (`/root`) or create a per-instance unprivileged user (`/home/<username>`, recommended for desktop apps and development tools).
+- **AppImage support**: `APPIMAGE_EXTRACT_AND_RUN=1` is exported by default so Type-2 AppImages run without kernel FUSE (you can override this in your shell or per-app environment).
+
+### Graphical Package Store & Mirrors
+
+- **Sources**: Supports the built-in **`nixos-unstable`** channel (pinned to a single revision and updated only when you trigger a refresh) as well as custom Flake and NUR repositories.
+- **Zero-wait curated catalog**: Opens immediately to a **6-category curated catalog** (*Recommended*, *Browser & Office*, *Development*, *Creative & Media*, *Terminal & Tools*, *Oronix Curated*) backed by a bundled offline seed with background `ETag` updates.
+- **Direct-by-attr probe & install**: Install any known package attribute directly without waiting to download the full 100k+ `nixpkgs` index.
+- **Lightweight prebuilt indexes**: Built-in **Oronix Packages** and **[`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)** ship lightweight prebuilt indexes with automatic GitHub mirror failover.
+- **Batch updates & rollback**: Tap **Update All (N)** on the **Installed** tab to apply forward upgrades across installed packages in one pass. Per-source and per-package version rollback let you revert cleanly if an update misbehaves.
+- **Mirrors & binary caches**: Choose from built-in mirror presets (**NJU**, **CERNET**, **TUNA**, **BFSU**, **USTC**, **Official** `cache.nixos.org`, or a custom mirror URL) with automatic **3-tier domestic cache fallback** (`primary → backup CN mirror → cache.nixos.org`), plus support for extra binary caches (**Attic** / **Cachix**).
+- **Zero-compile default**: Package installs run `nix build --dry-run` to check cache availability and install with `--max-jobs 0` (binary cache only, avoiding accidental on-phone C/C++ builds). Unfree packages and local builds require explicit opt-in.
+
+### Storage, SSH, Terminal & Diagnostics
+
+- **Storage breakdown & GC**: View per-instance private storage alongside shared `/nix` store usage in **Settings → Storage & Cache** (and inside each instance), with guided garbage-collection (`nix-collect-garbage -d`) reclaim prompts after uninstalling packages or removing instances.
+- **Shared SSH keys**: Enable the per-instance **Mount shared `~/.ssh`** toggle to share a single host-private SSH key directory across selected instances. This directory is excluded from Android backups and Android Files / SAF sharing.
+- **Offline terminal**: Built-in `xterm.js` terminal runs completely offline over loopback for fast shell access alongside native Linux terminal emulators (`kitty`, `foot`, etc.).
+- **Logs & redacted diagnostics**: View centralized app, Wayland, audio, and runtime logs in **Settings → View All Logs**, or use **one-tap copy / export (`.txt`)** for a redacted diagnostics report that automatically strips passwords, tokens, proxy URLs, and usernames before you attach it to an issue.
+
+---
+
+## Companion Repositories
+
+Oronix keeps the APK minimal (~1.3 MB) by sourcing optional presets, drivers, extra packages, and the Aquicast web frontend from companion repositories:
+
+| Repository | Purpose |
+| :--- | :--- |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Official one-click instance presets, SHA-256-verified Host/Guest Turnip GPU driver catalog & Flake outputs, curated Store catalog, and zero-compile Oronix glue packages. |
+| [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | Built-in NUR Flake package source (including WPS Office 365) with prebuilt lightweight index and binary cache. |
+| [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 protocol specification and on-demand, SHA-256-verified Web client for multi-window and VR browser streaming. |
+
+---
+
+## Next Steps
+
+- **Qualcomm Adreno device?** Follow [GPU Acceleration (Turnip + Zink)](./gpu-acceleration.md) to unlock hardware Vulkan 1.4 and OpenGL 4.6 / GLES 3.2.
+- **Explore windowing, stylus, external monitors & VR streaming**: See [Desktop, External Display & Aquicast Streaming](./desktop-and-casting.md).
+- **Review security trade-offs & limits**: Read [Security & Limitations](./security-and-limitations.md).
+- **Compare with `nix-on-droid`, Termux, and AVF**: Read [How Oronix Compares](./comparison.md).
+- **Want to run `janux` standalone on Linux or inspect internals?** See [janux/README.md](../janux/README.md), [Architecture](./architecture.md), and [AGENTS.md](../AGENTS.md).

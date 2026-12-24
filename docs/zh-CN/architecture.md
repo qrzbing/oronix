@@ -1,0 +1,112 @@
+[← README](../../README_zh.md) | [English](../architecture.md) | 简体中文
+
+# 系统架构
+
+Oronix（包名 `today.honkai.oronix`，`arm64-v8a`，`minSdk=29`，`targetSdk=35`）使用纯 Java 11 与 C 编写并采用**免 Gradle** 构建（正式版 APK 约 1.3 MB，零 AndroidX 依赖，不内置任何第三方 GPU 驱动）。它将进程内 Linux 系统调用运行时引擎（`janux`）与面向 Wayland/X11、GPU 硬件加速、音频、输入及桌面 Portal 的 Android 原生桥接层有机结合。
+
+---
+
+## 整体架构概览
+
+```text
+Android UI（实例管理 / 软件商店 / 软件源 / 镜像源 / Turnip / 配置编辑 / 日志 / 离线 xterm.js）
+        │  127.0.0.1 HTTP + WebSocket（随机端口、128-bit Token 与 Origin 校验）
+        ▼
+LinuxService（foregroundServiceType="specialUse"）
+        ├─► TermServer            （本地 HTTP/WS 终端桥）
+        ├─► CastServer            （实验性 Aquicast v1.2：1-to-N 零拷贝 VR/Niri 图集发射端 + 按需外置网页客户端）
+        ├─► PulseServer           （libpabridge.so：PulseAudio TCP v21 → AAudio）
+        ├─► GamepadServer         （libgpbridge.so：虚拟 /dev/input + uevent + FF_RUMBLE）
+        ├─► PortalBridge          （按实例 dbus-daemon + xdg-desktop-portal）
+        ├─► XwaylandSupervisor    （xwayland-satellite + Xwayland -glamor none -nolisten tcp）
+        ├─► WaylandServer         （libwlbridge.so：多实例共享 Wayland 合成器）
+        │       ├─ wl_shm         → ANativeWindow / ASurfaceControl
+        │       └─ linux-dmabuf   → 宿主 Turnip GPU blit → AHardwareBuffer → ASurfaceControl
+        └─► PtyBridge             （libptybridge.so：PTY/管道 + 绑定挂载 → execv libjanux.so）
+                ▼
+        libjanux.so（freestanding static-pie，零 libc）
+                ├─ 进程内 ELF64 / #! 加载器（透传宿主 AT_HWCAP/AT_HWCAP2/AT_CLKTCK）
+                ├─ 选择性 seccomp-bpf（引擎 .text 与热路径 syscall 直通）
+                ├─ 虚拟根、分层路径快路径、静态 (-b) 与动态挂载表（bwrap/buildFHSEnv）、虚拟凭据、用户态 SysV IPC 模拟
+                └─ 客体 Linux 用户态：Stage-0 Alpine + 共享 /nix + 按实例 glibc 运行时
+```
+
+---
+
+## 核心子系统
+
+### 进程内 Linux 运行时（`janux`）
+
+`janux` 通过单翻译单元 Unity Build（`janux/janux.c`）编译为零 `libc` 依赖的 freestanding `static-pie` 可执行文件（Android 端为 `libjanux.so`，Linux 宿主机为 `janux`），构建门禁严格校验其包含 **0 条 `PT_INTERP`** 与 **0 条 `R_AARCH64_*` / `R_X86_64_*` 重定位**。
+
+核心机制：
+
+- **进程内 ELF64 与 `#!` 加载器**：在当前进程内直接映射客体二进制文件与动态链接器，同时透传宿主机的 `AT_HWCAP`、`AT_HWCAP2` 与 `AT_CLKTCK` 辅助向量。
+- **选择性 `seccomp-bpf`（`SECCOMP_RET_TRAP` / `SIGSYS`）**：BPF 过滤器直接放行来自 `janux` 自身 `.text` 区间（`[__executable_start, _etext)`）的原始系统调用以及客体高频热路径系统调用（`read`、`write`、`mmap`、`futex`、`pipe`、`epoll`、`fork`、`pthread_create` 等），使其直接进入宿主机 Linux 内核执行（并受益于 Linux 5.11+ 常量动作位图缓存）。仅路径虚拟化、`exec`、凭据模拟以及 Android 沙盒兼容类系统调用会陷入 `sigsys_handler`。
+- **挂载、虚拟命名空间与用户态 OverlayFS**：
+  - 支持最多 128 条静态命令行绑定挂载（`-b`）与惰性初始化的进程内动态挂载表（最多 512 条，`src/jx_mount.c`），涵盖 `mount`、`umount2`、两阶段 `pivot_root`、`mount_setattr`、`unshare` 与 `clone(CLONE_NEW*)`。
+  - 用户态 OverlayFS 引擎（`src/jx_overlay.c`）实现多层 lower 读写/只读 `overlay`、原子 workdir copy-up、无冲突 `<workdir>/.jx_wh/` whiteout 与零 `lseek` 拦截的合并 `getdents64`，并配合零 `recvfrom` 拦截的虚拟 `CLONE_NEWNET` Netlink 环回 ACK 与 Android `SIOCGIFINDEX` 回退，无需内核 user namespace 或 Root 即可运行真实 `bubblewrap`（`bwrap --overlay` / `--tmp-overlay` / `--ro-overlay` / `--unshare-all --seccomp`）与 Nix `buildFHSEnv`。
+- **三层路径解析快路径**：结合叶子节点 `NOFOLLOW` 乐观直执（`RP_DEFER_LEAF`）、无隐藏文件描述符的临时 `O_PATH` + `d_path` 校验，以及跨进程一致的根目录缓存（`src/jx_dir_cache.c`），并辅以无锁 `/nix/store` 缓存（`src/jx_nix_cache.c`）。
+- **进程身份、IPC、`binfmt` 与 Android 兼容性**：
+  - 虚拟凭据（默认 `fake-root` 或按实例配置的非 root 普通用户）与用户态 SysV `shm*`/`sem*` 模拟。
+  - 异构 ELF 用户态 `binfmt` 路由（`ORONIX_BINFMT_*` / Box64）以及默认导出 `APPIMAGE_EXTRACT_AND_RUN=1` 的免 FUSE AppImage 支持。
+  - 虚拟输入设备桥接（`/dev/input/event*`、`/dev/hidraw*`、`NETLINK_KOBJECT_UEVENT`）。
+  - 跨 `execve` 更新内核进程名（`PR_SET_NAME` + `/proc/self/task/<pid>/comm`）与原地更新 `/proc/<pid>/cmdline`，使 `fastfetch`、`ps`、`htop`、`pgrep` 显示真实的客体进程名与命令行。
+  - Android SELinux / Zygote 兼容回退：`mprotect(PROT_EXEC)` 原子 `mremap` 回退、被动 `set_robust_list` / `get_robust_list` 回退、SELinux `-EACCES` 下的跨进程合成 `/proc/net/tcp[6]`（`src/jx_net_tcp.c`，原生支持未修改的 `lsof` 与 Steam IPC 鉴权），以及默认拒绝 `PTRACE_ATTACH` / `PTRACE_SEIZE`（返回 `-EPERM`）的防 Breakpad 死锁保护。
+
+模块级 C 内部实现、内存布局与编译期特性开关（`JANUX_ENABLE_*`）详见 [`janux/README.md`](../../janux/README.md)。
+
+### Stage-0 Alpine 与按实例隔离的 Nix glibc 运行时
+
+1. **Stage-0 引导**：每个实例均从精简的 Alpine 3.21.3 rootfs（含 Nix 2.23.3）启动引导，随后依据 `/etc/oronix/flake/flake.nix` 为该实例构建 glibc 运行时底座，包含 `dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`（内置轻量 Office 兼容字体 `carlito`、`caladea`、`liberation_ttf` 并过滤 Android 小型大写/时钟等异常回退字体）、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用共享库、Mesa / Zink。
+2. **语言环境与时区同步**：客体默认使用 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`），并自动继承 Android 宿主机时区。
+3. **原子化 glibc 身份对齐**：将 `/etc/os-release`（写为 `Oronix Linux` 并清理 `/etc/alpine-release` 与 `/usr/lib/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 原子对齐到 Nix glibc 运行时，同时保留 Stage-0 Alpine（`apk`）与 BusyBox 作为回退保障。这可确保 VS Code、Zed、`detect-libc`、`rustup`、`uv` 等编辑器与工具链准确识别为 glibc 环境而非 Alpine / musl。
+4. **共享 `/nix` 与实例级隔离**：所有实例共享同一套宿主机 `/nix` 存储（`<filesDir>/nix` 绑定挂载为 `:/nix`），而每个实例拥有独立的 rootfs（`<filesDir>/instances/<id>`）、独立 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）以及独立 GC root（`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver}`）。
+
+### 内置 Wayland 合成器与原生桥接层
+
+Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），在多实例间共享，并采用解耦的非阻塞 GPU / Binder 呈现架构（持有 `g_lock` 期间绝不执行 GPU、Binder 或阻塞调用）。每个 `xdg_toplevel` 1:1 映射为一个独立的 Android 多任务窗口（`WaylandActivity`）或外接显示器 `WaylandPresentation` 表面，并可按需接入 Aquicast 的延迟 `dlopen` EGL/GLES2 `MediaCodec` 图集串流管线（`wlgpu_stream.c`）。
+
+#### Wayland 协议支持
+
+| 类别 | 支持协议与核心能力 |
+| :--- | :--- |
+| **表面与窗口外壳** | `wl_compositor` v6（`preferred_buffer_scale` / `preferred_buffer_transform`）、`xdg_wm_base` v3（API 29+ 统一子图层 `ASurfaceControl` 渲染 `xdg_popup`）、`xdg_wm_dialog_v1`（三态模态与非模态浮动工具面板 Z-Order 管理）、`xdg_activation_v1`、`wl_subcompositor`、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_output`（按客户端同步缩放比例并支持动态热更新） |
+| **GPU** | `zwp_linux_dmabuf_v1`（单平面 `create_immed`，支持 UBWC + 异步 `sync_fd`、1 槽 Mailbox 帧合并，以及经 Turnip → `AHardwareBuffer` → `ASurfaceControl` 的物理尺寸 `VK_FILTER_LINEAR` 降采样 Blit） |
+| **输入** | `wl_touch`、`wl_pointer`（基于 `wl_pointer.set_cursor` 的 `ASurfaceControl` 硬件光标、可选相对触控板模式、触控模拟指针回退、鼠标前进/后退侧键）、`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`（Android `requestPointerCapture()` 与 Aquicast 宿主机协同 Pointer Lock）、`zwp_pointer_gestures_v1` v3（捏合 / 滑动）、`zwp_tablet_manager_v2`（手写笔压感 / 倾斜角 / 悬停、`set_cursor`、防误触、笔身侧键 / 橡皮擦）、`zwp_text_input_manager_v3`（输入法 IME） |
+| **剪贴板与选择** | `wl_data_device_manager` v3（聚焦态文本/图片剪贴板与 Android → Linux 拖放）、`zwp_primary_selection_v1`（划词中键选择，严隔 Android 系统剪贴板并对 Box64 自动隐藏）、可选 `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`（默认关闭） |
+
+#### 配套原生与宿主桥接组件
+
+- **`libpabridge.so`（`PulseServer`）**：PulseAudio 原生 TCP v21（256 字节 `0600` Cookie 鉴权）至低延迟 Android AAudio 的音频播放桥，具备无锁 SPSC 环形缓冲、原生采样率重采样、输出路由变化自动重开、三态 `AudioFocus` 策略以及拔耳机软斜坡静音机制。
+- **`libgpbridge.so`（`GamepadServer`）**：免 Root 虚拟手柄桥，可将最多 16 路 Android 实体手柄映射为 `/dev/input/event*` + `/sys/class/input` + `NETLINK_KOBJECT_UEVENT`，并支持 API 31+ `FF_RUMBLE` 震动回传（共享线协议头文件 `janux/include/jx_vinput_proto.h`）。
+- **`libptybridge.so`（`PtyBridge`）**：负责在 `execv` 拉起 `libjanux.so` 前通过 PTY / 管道创建客体进程、注入配置的绑定挂载，并提供详尽的 `waitpid` 退出状态汇报与 `/proc` 子进程计数。
+- **`libzinkkopper.so` 与 `libhardware.so`**：供双侧高通 Adreno Turnip 硬件加速使用的零 `DT_NEEDED` 客体侧 Zink/Kopper 预加载垫片与宿主侧 `libhardware` 桩库（详见 [GPU 硬件加速](./gpu-acceleration.md)）。
+- **`PortalBridge`**：按实例启动 `dbus-daemon` 与 `xdg-desktop-portal`（`OpenURI`、Linux 原生优先的 `FileChooser` 及深浅色 `Settings`），并配套 `OronixDocumentsProvider`。
+- **`XwaylandSupervisor`**：按需拉起基于 `xwayland-satellite` 的无根 `Xwayland`，配套 `X11ImeBridge`（中文 / Unicode 输入）与 `X11DndBridge`（`XDND` v5 拖放）。
+- **`CastServer`**：实验性 Aquicast v1.2 1-to-N 零拷贝多浏览器 / VR 空间窗口 `MediaCodec` 串流服务，配套按需拉取的 Web 客户端（详见 [桌面、外接投屏与串流](./desktop-and-casting.md)）。
+
+### 轻量级多语言（i18n）管线
+
+翻译文本以按业务模块拆分的 JSON 文件存放在 [`app/i18n/`](../../app/i18n/) 下（`<bcp47-tag>/{_meta,<module>}.json`）。构建期间，[`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) 会以 `en/` 为基准校验所有键名与 `printf` 格式占位符，并生成 `S.java` 以及位于 `assets/i18n/` 下的 DEFLATE 压缩行索引资源表（每语种约 20 KB，不增加 `classes.dex` 与 `resources.arsc` 体积）。新增或更新语言翻译请参阅 [`app/i18n/README.md`](../../app/i18n/README.md)。
+
+---
+
+## 仓库目录结构
+
+| 路径 | 说明 |
+| :--- | :--- |
+| [`janux/`](../../janux/) | 零 Android 依赖的独立 freestanding `static-pie` Linux 运行时（[README](../../janux/README.md)）：Unity Build 入口 `janux.c`、头文件 `include/jx_*.h`（含 `jx_vinput_proto.h`）、模块化子系统 `src/jx_*.c`、共享 `janux.mk` 与独立 `Makefile` |
+| [`app/jni/`](../../app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[`wayland/`](../../app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[`gpu/`](../../app/jni/gpu/)（Turnip / `ASurfaceControl` 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片、`hwstub.c`）、[`audio/`](../../app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[`pty/`](../../app/jni/pty/)（`ptybridge.c`）与 [`gamepad/`](../../app/jni/gamepad/)（`gpbridge.c`，共享 `janux/include/jx_vinput_proto.h`） |
+| [`app/java/today/honkai/oronix/`](../../app/java/today/honkai/oronix/) | 模块化 Android 应用层（纯 Java 11，无 AndroidX / Compose）：根包 Manifest / JNI / i18n 锚点（`OronixApp`、`MainActivity`、`LinuxService`、`WaylandServer`、`PulseServer`、`PtyBridge`、`GamepadServer`、`I18n` 等）以及 11 个业务子包（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`ui/`） |
+| [`app/i18n/`](../../app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，以及贡献指南 [`app/i18n/README.md`](../../app/i18n/README.md)） |
+| [`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验翻译表并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
+| [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界，以及零 AndroidX / 旧版控件约束 |
+| [`app/assets/nix/`](../../app/assets/nix/) | 按实例使用的 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`），同级包含离线目录种子 `presets-index.json` 与 `store-featured.json` |
+| [`app/assets/term/`](../../app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
+| [`app/test/`](../../app/test/) | 15 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wlgpu_sc`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 33 套纯 JVM Java 单元测试 |
+| [`janux/test/`](../../janux/test/) | 面向 `janux` 的模块化 `x86_64` / `aarch64` C 回归测试与微基准套件（`janux/test/run.sh`） |
+| [`AGENTS.md`](../../AGENTS.md) | 贡献者与 AI 工程开发指南，详述 Java 包边界、`PURE_JVM_FILES`、锁顺序、Nix 不变量与原生 `.so` ELF 不变量 |
+| [`Makefile`](../../Makefile) | 免 Gradle 构建脚本，统一管理宿主机 `janux`、测试、`arm64-v8a` 原生 `.so` 库及 APK 打包签名 |
+
+关于包级架构不变量（`PURE_JVM_FILES`、锁顺序规则与原生 ELF 校验项），请参阅 [`AGENTS.md`](../../AGENTS.md)。构建与测试命令请参阅 [从源码构建与测试](./building.md)。

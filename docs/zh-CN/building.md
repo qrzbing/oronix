@@ -1,0 +1,94 @@
+[← README](../../README_zh.md) | [English](../building.md) | 简体中文
+
+# 从源码构建与测试
+
+Oronix 通过单个 [`Makefile`](../../Makefile) 实现**免 Gradle** 构建，可打包出约 1.3 MB 的 `arm64-v8a` 正式版 APK 并运行全部宿主机与原生测试套件。
+
+---
+
+## 前置依赖
+
+所需工具链取决于你要编译或测试的目标范围：
+
+| 目标范围 | 所需工具 |
+| :--- | :--- |
+| **宿主机 `janux` 与 C 桥接测试**（`make -C janux test`、`make test-janux`、`make test-jni`） | `x86_64` 或 `aarch64` glibc Linux 宿主机上的 `gcc`（支持 `-static-pie`）、`readelf`（`binutils`）与 `make`——无需 JDK 或 Android SDK |
+| **多语言编译与完整测试套件**（`make i18n`、`make test-java`、`make test`） | 除上述宿主机 C 工具链外，还需 **JDK 11+**（`javac` / `java`） |
+| **Android APK**（`make android-bins`、`make apk`） | **JDK 21**（或 JDK 11+，以 `--release 11` 目标编译）、**Android SDK**（`build-tools`：`aapt2`、`d8`、`zipalign`、`apksigner`；`platforms/android-*/android.jar`）、**Android NDK Clang**（`aarch64-linux-android29-clang` + `llvm-strip`）以及 `python3` |
+
+> [!NOTE]
+> 在 [`Makefile`](../../Makefile) 中，`make test` 会无条件依次执行 `test-janux`、`test-jni` 与 `test-java`，因此**运行 `make test` 需要 JDK 11+**。如需在没有 JDK 的环境中仅运行 C 测试套件，请直接执行 `make test-janux`（或 `make -C janux test`）与 `make test-jni`。
+
+---
+
+## 构建 Android APK（免 Gradle）
+
+[`Makefile`](../../Makefile) 会优先自动探测 `/nix/store` 下的 Android SDK 与 JDK 路径；在其他 Linux 发行版上通过环境变量显式指定即可：
+
+```bash
+# 1. 校验并编译多语言翻译表（仅需 JDK 11+）
+make i18n
+
+# 2. 编译宿主机 janux 并运行回归测试、C 桥接测试与 Java 单元测试（需 C 工具链 + JDK 11+）
+make test
+
+# 3. 编译 arm64-v8a Android 原生二进制（build/jni/arm64-v8a/*.so）
+make android-bins
+
+# 4. 打包并签名 APK（产物：build/oronix.apk；默认 BUILD_TYPE=release，传 BUILD_TYPE=debug 保留未剥离符号）
+make apk \
+  ANDROID_SDK_ROOT=/path/to/android-sdk \
+  JAVA_HOME=/path/to/jdk-21 \
+  NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+
+# 5. 安装到设备
+adb install -r build/oronix.apk
+
+# 6. 清理构建产物
+make clean
+```
+
+### 可选构建与签名覆写变量
+
+| 变量 | 默认值 / 行为 |
+| :--- | :--- |
+| `BUILD_TYPE` | `release`（剥离符号的 `.so`、压缩原生库、`d8 --release`）或 `debug`（保留未剥离符号、不压缩 `.so`、`d8 --debug`） |
+| `BUILD_TOOLS` | 自动探测最新版本的 `$(ANDROID_SDK_ROOT)/build-tools/*` |
+| `ANDROID_JAR` | 自动探测最新版本的 `$(ANDROID_SDK_ROOT)/platforms/android-*/android.jar` |
+| `KEYSTORE_PROPERTIES` | 指向 `keystore.properties` 文件的路径（含 `storeFile`、`keyAlias`、`storePassword`、`keyPassword`） |
+| `KEYSTORE` / `KEY_ALIAS` / `KEYSTORE_PASS` / `KEY_PASS` | 显式签名凭据（可替代 `KEYSTORE_PROPERTIES`） |
+
+若未指定签名变量，`tools/sign-apk.sh` 会优先读取仓库根目录下的 `./keystore.properties`；若不存在，则自动生成并使用 `~/.android/debug.keystore`。
+
+---
+
+## 独立构建 `janux` 与 Linux CLI 用法
+
+`janux` 可在常规 `x86_64` 或 `aarch64` Linux 宿主机上零 Android SDK / JDK 依赖直接编译、测试与运行（编译期特性开关与详情见 [`janux/README.md`](../../janux/README.md)）：
+
+```bash
+make -C janux && make -C janux test
+./janux/janux [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+```
+
+带绑定挂载的使用示例：
+
+```bash
+./janux/janux -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/nix-rootfs /bin/bash -l
+```
+
+---
+
+## 运行测试与架构边界检查
+
+| 命令 | 所需工具链 | 验证内容 |
+| :--- | :--- | :--- |
+| `make test` | C 工具链 + JDK 11+ | 完整测试套件：依次运行 `test-janux`、`test-jni` 与 `test-java` |
+| `make test-janux` / `make -C janux test` | `gcc`、`readelf`、`make` | 编译 `janux`（校验 0 重定位、0 `PT_INTERP`）并运行全部 C 回归测试套件（`fs`、`proc`、`sig`、`sysv`、`execmod`、`android`、`vinput`、`mount`） |
+| `make -C janux test SUITE=<name>` | `gcc`、`readelf`、`make` | 仅运行单个 `janux` 测试套件（等价于 `./janux/test/run.sh --suite <name>`） |
+| `make bench-janux` / `make -C janux bench` | `gcc`、`readelf`、`make` | 运行 `janux` 微基准测试（`./janux/test/run.sh --bench`，支持 `--markdown` / `--json`；详见 [性能基准测试](./benchmarks.md)） |
+| `make test-jni` | `gcc`、`readelf`、`make` | 编译并运行全部 15 套宿主机 C 桥接测试（11 套 Wayland、`wlgpu_sc`、`pabridge_latency`、`ptybridge`、`gpbridge`），并校验宿主机 `libzinkkopper_host.so` 具有 0 `DT_NEEDED` 与 0 Android / RELR 重定位 |
+| `make test-java` | JDK 11+ | 执行 `./tools/check-arch.sh`、编译多语言资源表（`make i18n`），并以 `--release 11 -Xlint:deprecation` 运行全部 33 套纯 JVM Java 单元测试 |
+| `./tools/check-arch.sh` | `bash`、`awk` | 静态架构边界门禁，校验全部 6 项包目录、根锚点、模块隔离、纯 JVM 与零 AndroidX 不变量 |
+
+提交 Pull Request 前，请阅读 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) 了解贡献流程与双授权条款、[`AGENTS.md`](../../AGENTS.md) 了解工程架构不变量，以及 [`app/i18n/README.md`](../../app/i18n/README.md) 了解多语言翻译校验规范。

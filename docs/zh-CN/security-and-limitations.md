@@ -1,0 +1,138 @@
+[← README](../../README_zh.md) | [English](../security-and-limitations.md) | 简体中文
+
+# 安全模型、兼容性与已知限制
+
+本文档说明 Oronix 的安全边界、可配置的沙盒与剪贴板隔离开关、Aquicast 网络安全注意事项，以及当前已知的运行时与平台限制。
+
+---
+
+## 安全模型概览
+
+Oronix 完全运行在 Android 标准的非特权 `untrusted_app` 应用沙盒内——**不需要 Root 权限**，也**无法访问其他应用的私有数据**。在应用内部，宿主机各桥接层默认遵循纵深防御策略：
+
+- **仅监听回环地址的本地服务**：
+  - `TermServer` 仅绑定 `127.0.0.1` 的随机临时端口，采用 128 位随机 Token 鉴权，拒绝重复的 `Origin` 请求头，并严格校验 WebSocket `Origin`（拒绝 `"null"` 及跨源请求）。
+  - `CastServer`（Aquicast）**默认关闭**，开启后默认仅绑定 `127.0.0.1`，通过 URL `#token=` 配合常量时间比对的 `client_hello.auth` 鉴权、严格的 WebSocket `Origin` 校验，以及 HTTP 侧信道（`/drop`、`/clip/image`）的 `Authorization: Bearer <token>` 保护。
+- **带认证的音频桥**：`PulseServer` 使用 256 字节、`0600` 权限的随机 Cookie 对 PulseAudio TCP 连接进行认证。
+- **防符号链接逃逸的文件共享与 `.ssh` 保护**：`OronixDocumentsProvider` 与 `PortalOpenUri`（`OpenFile`）强制执行 `S_ISREG` 与 `O_NOFOLLOW` 校验，防止符号链接越权并阻止 `.ssh` 暴露。按实例共享的 `~/.ssh` 存放在 `0700` 权限的宿主机私有目录中，且被排除在 Android 云备份与 SAF 访问范围之外。
+- **分级隔离的剪贴板暴露**：`zwp_primary_selection_v1`（Linux 划词中键选择）与 Android 系统剪贴板严格隔离；全局 Wayland 数据控制协议（`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`）默认关闭。
+
+---
+
+## 兼容性与安全开关
+
+在 **设置 → 兼容性与安全** 中提供三个独立开关，用于控制嵌套沙盒与剪贴板隔离。前两项**默认开启**且支持按实例或按单个应用关闭/覆盖，第三项**默认关闭**。
+
+### 1. 禁用 Glycin 图片沙盒（默认：开启）
+
+- **机制**：导出 `GLYCIN_DISABLE_SANDBOX=i-know-the-risks`。
+- **原因**：`gdk-pixbuf2 2.44+` 会通过 `glycin` 调用 `bwrap --unshare-all --seccomp` 隔离图片解码器。虽然 `janux` 现已在进程内兼容 `bwrap --unshare-all --seccomp`（无内核级网络隔离），但保持该开关开启可跳过每张图片的 `bwrap` 启动开销，从而显著加快 GTK4 / Firefox 图标加载速度，同时解码器仍在独立的辅助子进程中运行。
+
+### 2. 禁用浏览器 / Electron 内置沙盒（默认：开启）
+
+- **机制**：自动应用 `--no-sandbox`、`ELECTRON_DISABLE_SANDBOX=1` 与 `MOZ_DISABLE_*_SANDBOX=1`。
+- **原因**：`janux` 与客体共享进程级的 `seccomp` 过滤器与唯一 `SIGSYS` 处理器，浏览器 / Electron 的嵌套沙盒会与其冲突并导致子进程崩溃。
+
+> [!WARNING]
+> **安全影响：** 所有进程仍位于外层 Android `untrusted_app` 沙盒内（无 Root 权限，也无法访问其他应用的私有数据），**但一旦恶意网页或扩展攻破渲染/解码进程，攻击者将获得整个 Oronix 应用数据的完全访问权限**——包括所有实例的 rootfs、保存的 SSH / Git 凭据以及 Wayland 剪贴板。
+
+**开启此开关时的加固建议：**
+
+- **不要**授予 **全部文件访问权限**（`MANAGE_EXTERNAL_STORAGE`），或收紧绑定挂载范围（例如填写 `# none` 或仅挂载单个工作目录）。
+- 日常浏览不可信网页请优先使用 Android 原生浏览器。
+
+### 3. 命令行剪贴板访问（默认：关闭）
+
+- **适用范围**：`wl-copy`、`wl-paste` 等命令行工具。
+- **行为说明**：控制共享 Wayland 合成器是否广播 `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`。保持关闭可防止无焦点后台进程跨实例静默读取全局与 Android 系统剪贴板，同时不影响正常聚焦后的图形界面复制粘贴（`wl_data_device`）。
+
+---
+
+## Aquicast 网络安全
+
+Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏与串流](./desktop-and-casting.md)）默认遵循最小权限网络原则：
+
+- **默认关闭**：关闭时零后台线程、零编码器及 EGL 开销；开启后若当前无打开窗口，`MediaCodec` 与 EGL 也会自动保持关闭状态。
+- **默认仅监听回环地址**：仅绑定 `127.0.0.1`（供本机浏览器、USB `adb forward` 或用户自建 HTTPS 反向代理使用）。
+- **显式开启的局域网 / USB 网络共享直连模式**：采用**明文未加密 HTTP**，仅应在可信的本地网络中开启。
+- **受限的远程应用启动**：局域网远程启动应用默认关闭，需另行显式授权。即便放行，远程启动也严格受限于已运行实例内 `AppCatalog` 的封闭白名单（仅限可见的非终端图形应用，并配套频率限制、审计日志与本机 Toast 提示）。
+- **按需拉取且经校验的 Web 客户端**：APK 内零内置网页 HTML。Web 客户端按需从 [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) 下载（协议 v1，强制 SHA-256 校验）并离线缓存在应用私有存储中。
+- **可见状态提示与一键熔断**：串流活跃时，主页会显示状态与局域网安全警告横幅，前台通知栏亦提供一键熔断开关，可立即停止串流并断开所有客户端。
+
+---
+
+## 已知限制
+
+### GPU 覆盖范围
+
+- 硬件加速目前仅支持 **高通 Adreno**（`/dev/kgsl-3d0`）。Mali 及其他 GPU 将自动回退至 `wl_shm` CPU 软渲染。详见 [GPU 硬件加速](./gpu-acceleration.md)。
+
+### 后台保活
+
+- `LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话。
+- 建议将 `today.honkai.oronix` 加入电池优化白名单（通过 **设置 → 电池优化白名单** 或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`），并在长时运行场景下配合 **设置 → Android 12+ 子进程限制**（**后台防杀与进程限制**）进行排查与配置。Android 12+ 幽灵进程限制处理请参阅 [快速上手](./getting-started.md)。
+
+### janux 运行时
+
+- **挂载与命名空间**：
+  - 静态 `-b` 命令行绑定挂载上限为 **128** 条，进程内动态挂载表上限为 **512** 条。
+  - 虚拟命名空间支持 `CLONE_NEWNS`、`CLONE_NEWUSER`、`CLONE_NEWUTS`、`CLONE_NEWIPC` 与 `CLONE_NEWCGROUP`，以及仅用于兼容的进程内 `CLONE_NEWPID` 与 `CLONE_NEWNET`（不提供真正的内核级 PID 隔离、独立网络栈、`veth` 或 `iptables`）。
+  - `unshare(CLONE_NEWTIME)` 与内核文件系统（`ext4`、`fuse`、`squashfs`）均返回 `-EPERM`。
+- **用户态 OverlayFS**：
+  - 最多支持 **32** 个活跃挂载、每挂载最多 **16** 层 lower 及 **64** 路并发合并目录流。
+  - 强制 `redirect_dir=off`（重命名 lower / 合并目录返回 `-EXDEV`）。
+  - 不支持跨层硬链接与设备节点。
+  - 对 overlay 子目录执行 bind mount 会绑定到解析后的底层目录。
+- **Android SELinux / Zygote 边界**：
+  - 为防止 Breakpad 触发 `SIGSYS`+`SIGSTOP` 死锁，`PTRACE_ATTACH` / `PTRACE_SEIZE` 默认返回 `-EPERM`（直接启动 `gdb <cmd>` 与 `strace <cmd>` 可用；对已有进程附加 `-p` 需显式设置 `ORONIX_ALLOW_PTRACE_ATTACH=1`）。
+  - 被动 `robust_list` 回退机制每进程最多支持 **4,095** 个活跃线程；线程异常终止时不会触发内核 `FUTEX_OWNER_DIED` / `EOWNERDEAD` 恢复，且拒绝跨进程 `get_robust_list`。
+  - 合成 `/proc/net/tcp[6]` 回退仅在 SELinux 返回 `-EACCES` 时触发，最多追踪 **512** 个在 `janux` 下创建的 TCP 套接字。`/proc/net/udp`、`/proc/net/unix` 及其他受限 `/proc`/`/sys` 节点仍受 SELinux 拒绝；免 Root 无法读取整机 CPU / 负载 / I/O / 传感器；`hidepid` 会隐藏其他 UID 的进程。
+  - 嵌套客体 `seccomp` 过滤器为进程级共享（非按线程独立），用户态 SysV `shm*`/`sem*` 具有固定表容量上限。
+
+### Wayland 与 X11 图形界面
+
+- **拖放与滚动**：
+  - 暂不支持客体发起的拖放（`start_drag`，即从 Linux 拖出到 Android 或在 Linux 窗口间拖放），当前会立即取消。
+  - 从 Android 分屏/多窗口拖入的 `content://` 文件以一次性只读快照复制到 `/run/user/0/dnd`（无实时写回）。
+  - X11 `XDND` 仅在松手落点时投递，不提供悬停预览。
+  - 暂不支持触控模拟滚轮的惯性滚动（fling inertia）。
+- **剪贴板**：
+  - 宿主机剪贴板桥接支持纯 UTF-8 文本（上限 **1 MiB**）与光栅图片（经 `OronixClipProvider`，上限 **16 MiB**），不支持富文本 `text/html` 与文件 URI 剪贴板。
+  - `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` 默认关闭。
+- **X11 输入法与模态窗口**：
+  - X11 中文 / Unicode 输入需通过手动弹出软键盘或使用外接实体键盘配合 Android 输入法提交时生效（无自动弹出与行内 preedit；采用 15 ms 键位表同步 + 16 ms 逐字节流投递，以兼容 WPS Office 等多进程 XEmbed 应用）。
+  - `xwayland-satellite` 当前不转发 `_NET_WM_STATE_MODAL`。
+- **`dmabuf` 格式**：
+  - 仅支持单平面 `create_immed` 缓冲（`XRGB8888`、`ARGB8888`、`XBGR8888`、`ABGR8888`），拒绝 v1 异步 `create`。
+- **Aquicast（实验性）**：
+  - 最多支持 **4 个并发浏览器窗口**（超限返回 `4004 max_clients`）与 **4 个活跃可见图集槽**共享单路硬件编码器；其余离屏窗口按 MRU 策略点击即晋升恢复；在 4K 且可见槽数 `>= 3` 时强制触发 `3840×2160@30fps` VPU / 温控护栏。
+  - 部分固定尺寸应用可能会忽略调整大小的 `configure` 事件（将在其图集槽内等比缩放居中，并自动反算指针/触控输入坐标）。
+  - 音频不经网络传输（保留在宿主机 AAudio 播放）。
+
+### 音频与桌面 Portal
+
+- **PulseAudio 音频桥**：
+  - 仅支持 PCM 播放（不支持录音，不支持 AC3/DTS 直通）。
+  - 遵循 Android 系统媒体输出路由（在部分原生 AOSP / Pixel ROM 外接带音频功能的有线 HDMI 显示器时，Android 系统输出切换面板可能不提供切回本机扬声器的选项）。
+- **`OpenURI` Portal**：
+  - 支持 `http`、`https`、`mailto`、`tel`、实例家目录内的本地 `file://` URI，以及基于 D-Bus `UNIX_FD` 传递的 `OpenFile`（经 `OronixDocumentsProvider` 打开）。
+  - 家目录之外的路径、符号链接与 `.ssh` 均会被拒绝；暂不支持 `OpenDirectory`。
+- **`FileChooser` Portal**：
+  - 默认使用 Linux 原生文件对话框（GTK / Qt / Electron 使用自带文件框，Zed 等纯 Portal 应用按序调用容器内 `zenity` / `kdialog` 原生 Wayland 对话框）。
+  - 当手动切换为 Android SAF 模式（或容器内未安装 `zenity` 与 `kdialog`）时，SAF 读取使用一次性只读快照（附只读副本提示），保存操作在关闭或移动文件时写回。
+
+### Nix、打包格式与实验性 Windows 应用栈
+
+- **Bubblewrap 与 AppImage**：
+  - 标准 `bwrap`（`--bind`、`--ro-bind`、`--dev`、`--proc`、`--tmpfs`、`--symlink`、`--remount-ro`、`--overlay`、`--tmp-overlay`、`--ro-overlay`、`--unshare-net`、`--unshare-all --seccomp`）与 Nix `buildFHSEnv` 均已通过 `janux` 的进程内动态挂载与用户态 OverlayFS 引擎提供支持，且默认导出 `APPIMAGE_EXTRACT_AND_RUN=1` 以免 FUSE 运行 Type-2 AppImage。
+  - 免 Root 环境下仍不支持真实内核 FUSE（`/dev/fuse`，例如旧版 Type-1 ISO AppImage 或 FUSE 挂载）。
+- **Nix 构建与 GC Root**：
+  - 安装软件包默认以 `--max-jobs 0`（仅使用二进制缓存）执行。未命中二进制缓存的包需要用户显式确认才允许本地构建，而大型编译会受限于移动端内存、温控与幽灵进程限制。
+  - 在共享 `/nix` 的多实例之间，手动创建的间接 GC root（例如 `nix build -o /root/result`）不受自动保护。
+- **实验性 Windows 应用栈（`Box64 + Wine + DXVK`）**：
+  - 依赖高通 Adreno GPU 及 Turnip / Zink 加速。
+  - Box64 0.4.4 缺少 Wayland `data_control` / `wl_data_source` 包装，且不支持内核级反作弊及部分 x86_64 程序。
+
+### 宿主机测试范围
+
+- `janux/test/run.sh` 面向 `x86_64` 与 `aarch64` glibc Linux 宿主机（可传入 `--suite <name>` 或 `--bench`，或执行 `make -C janux test SUITE=<name>`）。详见 [从源码构建与测试](./building.md)。

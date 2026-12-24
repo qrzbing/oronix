@@ -1,0 +1,121 @@
+[← README](../../README_zh.md) | [English](../getting-started.md) | 简体中文
+
+# Oronix 快速上手
+
+Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Android 设备上直接运行未修改的 Linux 命令行与图形应用（原生 Wayland 与无根 X11）——核心由进程内 Linux 运行时（`janux`）与多实例共享的 Nix 环境驱动。
+
+---
+
+## 系统要求与下载
+
+- **支持设备**：Android 10 及以上（`minSdk=29`，`targetSdk=35`），**`arm64-v8a`** 架构（软件与硬件加速 Linux 窗口均基于 Android `ASurfaceControl` 呈现）。
+- **获取安装包**：预构建 APK 发布于 [GitHub Releases](https://github.com/qrzbing/oronix/releases)，包含正式标签版本与滚动 `prerelease` 构建：
+  - **`release` APK（约 1.3 MB）**：精简、已剥离调试符号的正式版，适合日常使用。安装包内不附带任何第三方 GPU 驱动。
+  - **`*-debug.apk`**：同签名版本，保留未剥离的原生调试符号，便于排查崩溃与提交问题反馈（可直接覆盖安装在正式版之上，不丢失数据）。
+- **应用语言**：Oronix 内置**英文**与**简体中文**。随时可在 **设置 → 应用语言** 中切换（`English`、`简体中文` 或 `跟随系统`）——此设置仅更改 Android 应用界面，不会影响 Linux 容器内的语言环境（`LANG`）。欢迎社区贡献更多语言翻译，详见 [app/i18n/README.md](../../app/i18n/README.md)。
+
+---
+
+## 首次启动快速引导与官方预设
+
+首次打开 Oronix 时，主界面会呈现「**快速开始**」**4 张场景卡片**，一键即可拉起开箱即用的 Linux 工作环境；你也可以打开**官方预设**目录挑选精选组合，或从**极简默认**空白实例开始自由定制。
+
+安装软件包后，Oronix 会自动扫描 `.desktop` 桌面条目并在实例内生成可启动的应用卡片；你还可以将任意 Linux 应用固定到 Android 桌面作为快捷方式。
+
+### 官方一键预设
+
+官方预设由 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) 维护。Oronix 内置离线目录种子并附带**体量分级提示**（`轻量`、`中等`、`大型`），后台通过 HTTP `ETag` 自动刷新目录，并优先直通二进制缓存完成安装。你可以基于预设新建实例，也可以将其增量应用到已有实例而绝不卸载现有软件。
+
+| 预设 | 体量 | 包含内容 |
+| :--- | :--- | :--- |
+| **桌面入门套件（`preset-starter`）** | 轻量 | 全开源入门套件：Kitty GPU 终端、PDF Arranger、GNOME 文本编辑器、`zenity` 原生 Linux 文件对话框、`htop`/`fastfetch`，以及一键 `vkcube` Vulkan 测试入口（默认开启 Zink）。 |
+| **KDE 文件管理完整套件**（KDE 桌面） | 中等 | Dolphin 文件管理器、`kdialog` 原生 Linux 文件对话框、默认 MIME 应用关联、缩略图/KIO 扩展插件与 Breeze 图标。 |
+| **GPU 性能基准演示** | 轻量 | `vkmark`、`glmark2`、`mesa-demos` 与 `vulkan-tools`（默认开启 Zink），附带 Vulkan/EGL 信息检测与 1080p 基准测试一键启动入口。 |
+| **Blender + Krita 创意套件** | 大型 | Blender、Krita 与 Breeze 图标（默认开启 Zink），并为手写笔与触控工作流预设横屏与手动唤起软键盘。 |
+| **VSCodium + Zed 开发工作站** | 大型 | VSCodium、Zed 编辑器、Git、`ripgrep`、`fd`、`foot` 终端与 `zenity` 原生文件对话框，预设非特权用户 `dev`、Zink 加速与浏览器/Electron 沙盒兼容。 |
+| **本地 Vulkan AI（`llama-cpp-vulkan`）** | 中等 | `llama.cpp`（Vulkan 后端）、`vulkan-tools` 与 `curl`（默认开启 Zink），附带一键 Vulkan AI 设备检测与 Llama.cpp WebUI 启动入口。 |
+| **WPS Office 办公套件**（WPS Office 365） | 大型 | WPS Office 365（来自内置 `qrzbing/nur-packages`，需确认启用非自由软件 `unfree`）与度量兼容 Office 字体（Carlito、Caladea、Liberation、DejaVu），预设非特权用户 `office` 与沙盒兼容。 |
+| **Windows 应用 (Box64 + Wine · 实验性)** | 大型 | 仅限 ARM64 的预设，包含 Box64、x86_64 Wine WoW64（Wayland 驱动）、DXVK、非特权用户 `wine`、Zink/Turnip 加速及 `.exe` / `winecfg` / 资源管理器 / DXVK 辅助工具。需配合高通 Adreno GPU 与 Turnip/Zink 使用（详见 [GPU 硬件加速](./gpu-acceleration.md#实验性-arm64-windows-应用box64--wine--dxvk)）。 |
+| **极简默认** | 轻量 | 纯净的 Nix 图形运行底座，不含额外软件——按需从软件包商店或终端自行安装。 |
+
+---
+
+## Android 12+ 幽灵进程限制与后台保活
+
+从 **Android 12** 起，系统全局强制限制后台子进程总数不得超过 32 个（`max_phantom_processes=32`）。Oronix 内派生的 Linux 进程也会计入该限额，因此在并发编译、运行多进程应用（浏览器、IDE、编译器）或多开实例时，会话可能会被系统直接以 `SIGKILL`（`rc=137`）终止。
+
+### 内置后台防杀面板与异常诊断
+
+打开 **设置 → Android 12+ 子进程限制**（Android 10–11 上显示为**后台防杀与进程限制**，并可通过 **设置 → 连接状态** 查看运行中任务），即可使用内置的保活与排查工具：
+
+- **幽灵进程监控状态**：实时显示 Android 的 32 进程限制当前是否处于生效状态。
+- **实时与峰值子进程计数**：对照 32 进程上限，实时追踪当前运行及近期峰值的 Linux 子进程数量。
+- **`rc=137` 根因智能诊断**：当会话因退出码 `137` 异常中止时，Oronix 会自动判断原因属于 32 进程幽灵限制、内存不足（`lmkd` OOM）还是厂商后台省电查杀，并给出匹配当前系统 API 版本、可一键复制的 **ADB 修复命令**。
+- **一键电池优化白名单**：通过 **设置 → 电池优化白名单**（或防杀面板内入口）直达系统设置，将 Oronix 的电池优化策略设为**无限制**。
+- **保持 CPU 唤醒（`PARTIAL_WAKE_LOCK`）**：可选开关（默认关闭），息屏后持续保持 CPU 活跃，适合长时间 AI 推理或编译任务。
+- **设备健康状态**：实时显示**可用内存**与 **Android 10+ 温控状态**，便于提前发现内存压力或过热降频。
+
+### 推荐修复步骤
+
+1. **关闭幽灵进程限制（Android 12L / 13+ 本机操作）**：
+   - 解锁**开发者选项**（在系统「设置 → 关于手机」中连续点击*版本号* 7 次），然后开启**停用子进程限制**。
+2. **通过 ADB 关闭幽灵进程限制（适用于所有 Android 12+ 设备，包括 Android 12 / API 31）**：
+   ```bash
+   adb shell "settings put global settings_enable_monitor_phantom_procs false"
+   ```
+3. **将 Oronix 排除出 Doze 与电池优化**：
+   - 点击 **设置 → 电池优化白名单**（或 **设置 → Android 12+ 子进程限制** 中的电池白名单入口），或通过 ADB 执行：
+     ```bash
+     adb shell dumpsys deviceidle whitelist +today.honkai.oronix
+     ```
+   - 在后台查杀较激进的国产 ROM（HyperOS/MIUI、ColorOS、OriginOS）上，长时后台运行时建议一并开启后台自启动，并将耗电管理设为*无限制* / *完全允许后台行为*。
+
+---
+
+## 实例管理、Nix 软件包商店与镜像源
+
+### 共享 `/nix` 存储与客体环境
+
+- **共享存储，实例隔离**：所有 Nix 实例共享宿主机上的同一份 `/nix` 存储，公共依赖只需下载一次；同时每个实例各自维护独立的 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。删除或重置某个实例不会破坏其他实例。
+- **glibc 图形运行底座**：新实例由精简的 Alpine 3.21.3 + Nix 2.23.3 Stage-0 环境引导，再按实例构建 glibc 图形底座（`/etc/oronix/flake/flake.nix`）。默认客体语言环境为 `en_US.UTF-8`（可在 **设置 → 语言环境 (LANG)** 调整；引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。客体系统标识（`/etc/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 均对齐至 Nix glibc 运行时，确保 VS Code、Zed、`rustup`、`uv` 与 `detect-libc` 等工具正确识别为 glibc 而非 Alpine/musl。
+- **运行用户**：默认以伪 root（`fake-root`，`/root`）运行，也可按实例创建非特权普通用户（`/home/<用户名>`，推荐用于桌面应用与开发工具）。
+- **AppImage 支持**：默认导出 `APPIMAGE_EXTRACT_AND_RUN=1`，无需内核 FUSE 即可直接运行 Type-2 AppImage（可在 Shell 或单应用环境变量中覆盖）。
+
+### 图形化软件包商店与镜像源
+
+- **软件源**：支持内置 **`nixos-unstable`** 频道（锁定单一 revision，仅在你手动刷新时更新），也支持添加自定义 Flake 与 NUR 仓库。
+- **零等待精选目录**：打开商店即呈现 **6 分类精选目录**（*推荐*、*浏览与办公*、*开发*、*创作与媒体*、*终端与工具*、*Oronix 特色*），基于内置离线种子并通过后台 `ETag` 自动保持更新。
+- **按属性直探直装**：无需等待下载 10 万+ 条完整 `nixpkgs` 索引，直接输入已知软件包属性名即可检测二进制缓存并安装。
+- **预生成轻量索引**：内置的 **Oronix Packages** 与 **[`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)** 自带预生成轻量索引，并支持 GitHub 镜像自动故障转移。
+- **批量更新与历史回滚**：在**已安装**页点击**全部更新 (N)**，即可一次性正向升级已装软件包。支持按软件源或按单个软件包回滚历史版本，遇到更新异常可快速还原。
+- **镜像源与二进制缓存**：内置多套镜像预设（**南京大学 NJU**、**校园网联合 CERNET**、**清华 TUNA**、**北外 BFSU**、**中科大 USTC**、**官方上游** `cache.nixos.org` 或自定义镜像地址），默认提供**国内三级二进制缓存自动降级**（`主镜像 → 互备国内镜像 → cache.nixos.org`），并支持添加额外二进制缓存（**Attic** / **Cachix**）。
+- **默认零编译安装**：安装软件包前会先通过 `nix build --dry-run` 探测缓存可用性，默认强制 `--max-jobs 0`（仅走二进制缓存，防止在手机上误触发耗时的本地 C/C++ 编译）。非自由软件（`unfree`）与本地构建均需显式确认放行。
+
+### 存储管理、SSH、终端与诊断报告
+
+- **存储统计与垃圾回收 (GC)**：在 **设置 → 存储与缓存**（及各实例内）分别查看每个实例的私有空间占用与共享 `/nix` 总占用；卸载软件包或删除实例后会自动提示执行垃圾回收（`nix-collect-garbage -d`）以回收空间。
+- **共享 SSH 密钥**：按实例开启**挂载共享 `~/.ssh`** 开关后，选中的实例可共享同一份宿主机私有 SSH 密钥目录。该目录已排除在 Android 云备份与系统「文件」/ SAF 共享之外。
+- **离线内置终端**：内置 `xterm.js` 终端完全经本地回环离线运行，随时提供快捷的 Shell 访问，可与原生 Linux 终端模拟器（`kitty`、`foot` 等）互补使用。
+- **集中日志与脱敏诊断报告**：在 **设置 → 查看全部日志** 中统一查看应用、Wayland、音频与运行时日志；支持**一键复制 / 导出（`.txt`）脱敏诊断报告**，提交 Issue 前会自动抹除密码、令牌、代理地址与用户名等敏感信息。
+
+---
+
+## 配套仓库
+
+为了让主安装包保持精简（约 1.3 MB），Oronix 将可选预设、GPU 驱动、扩展软件源与 Aquicast 网页前端拆分在以下配套仓库中按需获取：
+
+| 仓库 | 用途 |
+| :--- | :--- |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 官方一键实例预设、强制 SHA-256 校验的宿主/客体 Turnip GPU 驱动目录与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
+| [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | 内置 NUR Flake 软件源（含 WPS Office 365），附带预生成轻量索引与二进制缓存。 |
+| [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 协议规范，以及按需下载、强制 SHA-256 校验的多窗口与 VR 浏览器串流 Web 客户端。 |
+
+---
+
+## 下一步
+
+- **使用高通 Adreno 设备？** 请查阅 [GPU 硬件加速（Turnip + Zink）](./gpu-acceleration.md)，解锁硬件 Vulkan 1.4 与 OpenGL 4.6 / GLES 3.2。
+- **探索窗口管理、手写笔、外接显示器与 VR 串流**：请参阅 [桌面窗口、外接显示器与 Aquicast 串流](./desktop-and-casting.md)。
+- **了解安全权衡与运行边界**：请阅读 [安全与已知限制](./security-and-limitations.md)。
+- **对比 `nix-on-droid`、Termux 与 AVF**：请阅读 [方案对比](./comparison.md)。
+- **想在 Linux 上独立运行 `janux` 或了解内部设计？** 请查阅 [janux/README.md](../../janux/README.md)、[系统架构](./architecture.md) 与 [AGENTS.md](../../AGENTS.md)。
