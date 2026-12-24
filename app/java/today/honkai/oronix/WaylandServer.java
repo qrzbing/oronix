@@ -406,6 +406,10 @@ public final class WaylandServer {
         return WaylandWindowRegistry.isWindowImeActive(winId);
     }
 
+    public static boolean isWindowPointerLocked(int winId) {
+        return WaylandWindowRegistry.isWindowPointerLocked(winId);
+    }
+
     public static boolean openStreamSink(Surface encSurface, int width, int height, int fps) {
         return started && encSurface != null && encSurface.isValid() && width > 0 && height > 0 && fps > 0
             && nativeStreamSinkOpen(encSurface, width, height, fps);
@@ -425,6 +429,9 @@ public final class WaylandServer {
     }
     public static boolean lookupStreamFrameMeta(long ptsUs, long[] outMeta) {
         return started && outMeta != null && outMeta.length >= 2 && nativeStreamLookupMeta(ptsUs, outMeta);
+    }
+    public static void setStreamPointerLock(int winId, boolean locked) {
+        if (started && winId > 0) nativeStreamSetPointerLock(winId, locked);
     }
 
     public static void updateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz) {
@@ -781,6 +788,7 @@ public final class WaylandServer {
     private static native void nativeStreamResubmitLast();
     private static native long nativeStreamSubmittedCount();
     private static native boolean nativeStreamLookupMeta(long ptsUs, long[] outMeta);
+    private static native void nativeStreamSetPointerLock(int winId, boolean locked);
     private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native boolean nativeDismissPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);

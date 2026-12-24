@@ -505,6 +505,85 @@ public final class CastAtlasLogicTest {
         check(!planner.hasViewport() && planner.currentLayout() == null, "reset clears viewport and layout");
     }
 
+    private static void testPointerLockPropagationAndMetadataEpoch() {
+        /* Default constructors set ptrLocked=false; extended constructors preserve ptrLocked */
+        CastAtlasLogic.WindowSpec defWin = new CastAtlasLogic.WindowSpec(1, "a", "app", 0, true, false);
+        check(!defWin.ptrLocked, "6-arg WindowSpec defaults ptrLocked=false");
+        CastAtlasLogic.WindowSpec lockedWin = new CastAtlasLogic.WindowSpec(2, "fps", "game", 0, true, false, true);
+        check(lockedWin.ptrLocked, "7-arg WindowSpec preserves ptrLocked=true");
+
+        CastAtlasLogic.Tile defTile = new CastAtlasLogic.Tile(1, 1, 0, 0, 100, 100, 100, 100, 120, "a", "app", 0, true, false);
+        check(!defTile.ptrLocked, "14-arg Tile defaults ptrLocked=false");
+        CastAtlasLogic.Tile lockedTile = new CastAtlasLogic.Tile(2, 1, 0, 0, 100, 100, 100, 100, 120, "fps", "game", 0, true, false, true);
+        check(lockedTile.ptrLocked, "15-arg Tile preserves ptrLocked=true");
+
+        /* Legacy pack propagates ptrLocked */
+        CastAtlasLogic.AtlasLayout legacyPacked = CastAtlasLogic.pack(1,
+            Arrays.asList(defWin, lockedWin), null, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!legacyPacked.findTile(1).ptrLocked, "pack propagates ptrLocked=false");
+        check(legacyPacked.findTile(2).ptrLocked, "pack propagates ptrLocked=true");
+
+        /* Mode 3 packViewport propagates ptrLocked to both visible AND culled tiles */
+        List<CastAtlasLogic.WindowSpec> vpWins = Arrays.asList(
+            new CastAtlasLogic.WindowSpec(1, "vis-locked", "game1", 0, true, false, true),
+            new CastAtlasLogic.WindowSpec(2, "vis-free", "term", 0, false, false, false),
+            new CastAtlasLogic.WindowSpec(3, "culled-locked", "game2", 0, false, false, true),
+            new CastAtlasLogic.WindowSpec(4, "culled-free", "notes", 0, false, false, false)
+        );
+        CastAtlasLogic.ViewportSpec vp = new CastAtlasLogic.ViewportSpec(1440, 900, 2.0, 2, Arrays.asList(1, 2));
+        CastAtlasLogic.AtlasLayout vpPacked = CastAtlasLogic.packViewport(
+            1, vpWins, null, vp, CastAtlasLogic.EncoderCaps.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(vpPacked.findTile(1).streamId == CastAtlasLogic.STREAM_ID_ATLAS && vpPacked.findTile(1).ptrLocked,
+            "packViewport propagates ptrLocked=true on visible tile");
+        check(vpPacked.findTile(2).streamId == CastAtlasLogic.STREAM_ID_ATLAS && !vpPacked.findTile(2).ptrLocked,
+            "packViewport propagates ptrLocked=false on visible tile");
+        check(vpPacked.findTile(3).streamId == 0 && vpPacked.findTile(3).ptrLocked,
+            "packViewport propagates ptrLocked=true on culled tile");
+        check(vpPacked.findTile(4).streamId == 0 && !vpPacked.findTile(4).ptrLocked,
+            "packViewport propagates ptrLocked=false on culled tile");
+
+        /* Planner.reconcile (legacy): toggling ptrLocked alone does NOT bump epoch */
+        CastAtlasLogic.Planner legacyPlanner = new CastAtlasLogic.Planner();
+        CastAtlasLogic.AtlasLayout r1 = legacyPlanner.reconcile(
+            Collections.singletonList(new CastAtlasLogic.WindowSpec(1, "game", "game", 0, true, false, false)),
+            CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, r1.epoch, "legacy initial epoch=1");
+        check(!r1.findTile(1).ptrLocked, "legacy initial ptrLocked=false");
+
+        CastAtlasLogic.AtlasLayout r2 = legacyPlanner.reconcile(
+            Collections.singletonList(new CastAtlasLogic.WindowSpec(1, "game", "game", 0, true, false, true)),
+            CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, r2.epoch, "legacy ptrLocked true keeps epoch=1");
+        check(r2.sameGeometry(r1), "ptrLocked change keeps sameGeometry");
+        check(r2.findTile(1).ptrLocked, "legacy tile ptrLocked updated to true");
+
+        CastAtlasLogic.AtlasLayout r3 = legacyPlanner.reconcile(
+            Collections.singletonList(new CastAtlasLogic.WindowSpec(1, "game", "game", 0, true, false, false)),
+            CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, r3.epoch, "legacy ptrLocked false keeps epoch=1");
+        check(!r3.findTile(1).ptrLocked, "legacy tile ptrLocked updated to false");
+
+        /* Planner.reconcile (Mode 3 viewport): toggling ptrLocked on visible & culled does NOT bump epoch */
+        CastAtlasLogic.Planner vpPlanner = new CastAtlasLogic.Planner();
+        vpPlanner.setViewport(new CastAtlasLogic.ViewportSpec(1440, 900, 2.0, 1, Collections.singletonList(1)));
+        CastAtlasLogic.AtlasLayout m1 = vpPlanner.reconcile(Arrays.asList(
+            new CastAtlasLogic.WindowSpec(1, "game", "game", 0, true, false, false),
+            new CastAtlasLogic.WindowSpec(2, "bg", "bg", 0, false, false, false)
+        ), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, m1.epoch, "mode3 ptrLock initial epoch=1");
+        check(!m1.findTile(1).ptrLocked && !m1.findTile(2).ptrLocked, "mode3 initial ptrLocked=false");
+
+        CastAtlasLogic.AtlasLayout m2 = vpPlanner.reconcile(Arrays.asList(
+            new CastAtlasLogic.WindowSpec(1, "game", "game", 0, true, false, true),
+            new CastAtlasLogic.WindowSpec(2, "bg", "bg", 0, false, false, true)
+        ), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, m2.epoch, "mode3 ptrLocked toggle keeps epoch=1");
+        check(m2.findTile(1).streamId == CastAtlasLogic.STREAM_ID_ATLAS && m2.findTile(1).ptrLocked,
+            "mode3 visible tile ptrLocked refreshed to true");
+        check(m2.findTile(2).streamId == 0 && m2.findTile(2).ptrLocked,
+            "mode3 culled tile ptrLocked refreshed to true");
+    }
+
     public static void main(String[] args) throws Exception {
         testZeroToFourWindowsPacking();
         test4kOptIn();
@@ -513,6 +592,7 @@ public final class CastAtlasLogicTest {
         testRecommendedBitrateAnchorsAndInterpolation();
         testAdaptiveCanvasDeviceProfilesAndHysteresis();
         testMode3ConstantCanvasAndCulling();
+        testPointerLockPropagationAndMetadataEpoch();
         System.out.println("CastAtlasLogicTest: all " + passed + " checks passed");
     }
 }

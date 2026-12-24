@@ -62,9 +62,9 @@ public final class CastProtocolLogic {
     public static final int MAX_VISIBLE_IDS = 16;
 
     private static final List<String> V11_FEATURES_BASE = Collections.unmodifiableList(
-        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set"));
+        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "pointer-lock"));
     private static final List<String> V11_FEATURES_LAUNCHER = Collections.unmodifiableList(
-        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "launcher"));
+        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "pointer-lock", "launcher"));
 
     public static final int DEFAULT_MAX_VIDEO_FRAMES = 8;
     public static final int DEFAULT_MAX_VIDEO_BYTES = 2 * 1024 * 1024;
@@ -677,6 +677,7 @@ public final class CastProtocolLogic {
             sb.append(",\"parentWinId\":").append(t.parentWinId)
               .append(",\"focused\":").append(t.focused)
               .append(",\"imeActive\":").append(t.imeActive)
+              .append(",\"ptrLocked\":").append(t.ptrLocked)
               .append('}');
         }
         sb.append("]}");
@@ -684,7 +685,11 @@ public final class CastProtocolLogic {
     }
 
     public static String buildWinMetaJson(int winId, String title, Boolean imeActive) {
-        StringBuilder sb = new StringBuilder(96);
+        return buildWinMetaJson(winId, title, imeActive, null);
+    }
+
+    public static String buildWinMetaJson(int winId, String title, Boolean imeActive, Boolean ptrLocked) {
+        StringBuilder sb = new StringBuilder(112);
         sb.append("{\"t\":\"win_meta\",\"winId\":").append(winId);
         if (title != null) {
             sb.append(",\"title\":");
@@ -692,6 +697,9 @@ public final class CastProtocolLogic {
         }
         if (imeActive != null) {
             sb.append(",\"imeActive\":").append(imeActive.booleanValue());
+        }
+        if (ptrLocked != null) {
+            sb.append(",\"ptrLocked\":").append(ptrLocked.booleanValue());
         }
         sb.append('}');
         return sb.toString();
@@ -781,6 +789,7 @@ public final class CastProtocolLogic {
         public String reason = "";
         public String title;
         public Boolean imeActive;
+        public Boolean ptrLocked;
 
         public int w;
         public int h;
@@ -857,6 +866,7 @@ public final class CastProtocolLogic {
             this.reason = src.reason;
             this.title = src.title;
             this.imeActive = src.imeActive;
+            this.ptrLocked = src.ptrLocked;
             this.w = src.w;
             this.h = src.h;
             this.scale = src.scale;
@@ -934,6 +944,7 @@ public final class CastProtocolLogic {
                     case "reason":     m.reason = nn(readStringOrNull(js)); break;
                     case "title":      m.title = readStringOrNull(js); break;
                     case "imeActive":  m.imeActive = readBoxedBoolOrNull(js); break;
+                    case "ptrLocked":  m.ptrLocked = readBoxedBoolOrNull(js); break;
                     case "w":          m.w = (int) Math.round(js.readDoubleOrSkip()); break;
                     case "h":          m.h = (int) Math.round(js.readDoubleOrSkip()); break;
                     case "vw":         vw = (int) Math.round(js.readDoubleOrSkip()); break;
