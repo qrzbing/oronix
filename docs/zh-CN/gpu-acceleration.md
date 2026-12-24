@@ -67,7 +67,7 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
   sh -c 'eglinfo -p wayland -B && glmark2-wayland --size 1920x1080'
 ```
 
-在天玑 / 玄戒等新机型实测反馈时，可进入 **日志与诊断 → 一键上报**（仅上传经脱敏的设备/节点/系统 Vulkan 探针与近期日志文本至 `https://oronix-docker.honkai.today/diag`，返回短编号 `OX-XXXXXX`），或点**导出**保存本地 `.txt` 报告。关于 Adreno 830（`SM8750P`）的实测数据，请参阅 [性能实测](./benchmarks.md)。
+在天玑 / 玄戒等新机型实测反馈时，可进入 **日志与诊断 → 一键上报**（仅上传经脱敏的设备/节点/系统 Vulkan 探针与近期日志文本至 `https://oronix-doctor.honkai.today/diag`，返回短编号 `OX-XXXXXX`），或点**导出**保存本地 `.txt` 报告。关于 Adreno 830（`SM8750P`）的实测数据，请参阅 [性能实测](./benchmarks.md)。
 
 ---
 
