@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -326,6 +327,146 @@ public final class CastProtocolLogicTest {
         check(CastProtocolLogic.parseMessage("{\"t\":\"ping\",\"t0\":1} trailing") == null, "reject trailing garbage");
     }
 
+    private static void testV11ExtensionsAndLauncherPolicy() {
+        /* DEFAULT_FEATURES preserved untouched; buildFeatures appends v1.1 capabilities */
+        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window"),
+            CastProtocolLogic.DEFAULT_FEATURES, "DEFAULT_FEATURES unchanged");
+        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set"),
+            CastProtocolLogic.buildFeatures(false), "buildFeatures(false)");
+        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "launcher"),
+            CastProtocolLogic.buildFeatures(true), "buildFeatures(true)");
+
+        /* Launcher LAN gating */
+        check(CastProtocolLogic.isLauncherAllowedForSession(false, "127.0.0.1", false), "loopback mode allows launcher");
+        check(CastProtocolLogic.isLauncherAllowedForSession(false, "192.168.1.50", false), "non-lanHttp allows launcher");
+        check(CastProtocolLogic.isLauncherAllowedForSession(true, "127.0.0.1", false), "lanHttp + loopback peer allowed");
+        check(CastProtocolLogic.isLauncherAllowedForSession(true, "::1", false), "lanHttp + ::1 peer allowed");
+        check(CastProtocolLogic.isLauncherAllowedForSession(true, "::ffff:127.0.0.1", false), "lanHttp + mapped loopback allowed");
+        check(!CastProtocolLogic.isLauncherAllowedForSession(true, "192.168.1.50", false), "lanHttp + LAN peer blocked by default");
+        check(!CastProtocolLogic.isLauncherAllowedForSession(true, "", false), "lanHttp + empty peer blocked");
+        check(CastProtocolLogic.isLauncherAllowedForSession(true, "192.168.1.50", true), "lanHttp + LAN peer allowed when opted in");
+
+        /* Launcher ID validation */
+        check(!CastProtocolLogic.isValidLauncherId(null), "null launcher id rejected");
+        check(!CastProtocolLogic.isValidLauncherId(""), "empty launcher id rejected");
+        check(CastProtocolLogic.isValidLauncherId("inst-01"), "simple launcher id accepted");
+        check(CastProtocolLogic.isValidLauncherId("org.gnome.Terminal.desktop"), "desktop appKey accepted");
+        check(CastProtocolLogic.isValidLauncherId("默认实例"), "UTF-8 launcher id accepted");
+        StringBuilder max256 = new StringBuilder(256);
+        for (int i = 0; i < 256; i++) max256.append('a');
+        check(CastProtocolLogic.isValidLauncherId(max256.toString()), "256-char id accepted");
+        check(!CastProtocolLogic.isValidLauncherId(max256.toString() + "x"), "257-char id rejected");
+        check(!CastProtocolLogic.isValidLauncherId("bad\nid"), "newline control char rejected");
+        check(!CastProtocolLogic.isValidLauncherId("bad\rid"), "CR control char rejected");
+        check(!CastProtocolLogic.isValidLauncherId("bad\tid"), "tab control char rejected");
+        check(!CastProtocolLogic.isValidLauncherId("bad\0id"), "NUL control char rejected");
+        check(!CastProtocolLogic.isValidLauncherId("bad\u007fid"), "DEL control char rejected");
+
+        /* Launch rate-limit */
+        check(CastProtocolLogic.canLaunchNow(0L, 100L), "first launch (last=0) allowed");
+        check(CastProtocolLogic.canLaunchNow(-1L, 100L), "negative last allowed");
+        check(!CastProtocolLogic.canLaunchNow(1000L, 1000L), "0ms elapsed blocked");
+        check(!CastProtocolLogic.canLaunchNow(1000L, 1999L), "999ms elapsed blocked");
+        check(CastProtocolLogic.canLaunchNow(1000L, 2000L), "1000ms elapsed allowed");
+        check(CastProtocolLogic.canLaunchNow(1000L, 5000L), "4000ms elapsed allowed");
+        check(CastProtocolLogic.canLaunchNow(5000L, 1000L), "clock rollback allowed");
+
+        /* client_hello optional viewport hints */
+        CastProtocolLogic.ControlMessage hDef = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"tok\",\"profiles\":[\"atlas-h264\"]}");
+        check(hDef != null && hDef.vw == 0 && hDef.vh == 0 && hDef.dpr == 0.0 && hDef.cols == 1 && hDef.visible.isEmpty(),
+            "client_hello defaults vw/vh/dpr/cols/visible");
+        CastProtocolLogic.ControlMessage hVp = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"tok\",\"profiles\":[\"atlas-hevc\"],\"vw\":1440,\"vh\":900,\"dpr\":2.0}");
+        check(hVp != null && hVp.vw == 1440 && hVp.vh == 900 && Math.abs(hVp.dpr - 2.0) < 1e-9,
+            "client_hello parses vw/vh/dpr");
+
+        /* viewport control message */
+        CastProtocolLogic.ControlMessage vp1 = CastProtocolLogic.parseMessage(
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900,\"dpr\":2,\"cols\":2,\"visible\":[3,1,3,0,-5,\"bad\",2]}");
+        check(vp1 != null && "viewport".equals(vp1.t), "parse viewport type");
+        checkEq(1440, vp1.w, "viewport.w");
+        checkEq(900, vp1.h, "viewport.h");
+        check(Math.abs(vp1.dpr - 2.0) < 1e-9, "viewport.dpr");
+        checkEq(2, vp1.cols, "viewport.cols=2");
+        checkEq(Arrays.asList(3, 1, 2), vp1.visible, "viewport.visible deduped positive ints");
+
+        /* cols clamping and visible MAX_VISIBLE_IDS cap */
+        CastProtocolLogic.ControlMessage vpClampHi = CastProtocolLogic.parseMessage(
+            "{\"t\":\"viewport\",\"cols\":5,\"visible\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]}");
+        check(vpClampHi != null && vpClampHi.cols == 2, "viewport.cols >2 clamped to 2");
+        checkEq(CastProtocolLogic.MAX_VISIBLE_IDS, vpClampHi.visible.size(), "viewport.visible capped at 16");
+        checkEq(Integer.valueOf(16), vpClampHi.visible.get(15), "viewport.visible retains first 16");
+        CastProtocolLogic.ControlMessage vpClampZero = CastProtocolLogic.parseMessage("{\"t\":\"viewport\",\"cols\":0}");
+        check(vpClampZero != null && vpClampZero.cols == 1, "viewport.cols=0 defaults to 1");
+        CastProtocolLogic.ControlMessage vpClampNeg = CastProtocolLogic.parseMessage("{\"t\":\"viewport\",\"cols\":-3}");
+        check(vpClampNeg != null && vpClampNeg.cols == 1, "viewport.cols<0 defaults to 1");
+
+        /* app_list_req & app_launch */
+        CastProtocolLogic.ControlMessage req = CastProtocolLogic.parseMessage("{\"t\":\"app_list_req\"}");
+        check(req != null && "app_list_req".equals(req.t), "parse app_list_req");
+        CastProtocolLogic.ControlMessage launch = CastProtocolLogic.parseMessage(
+            "{\"t\":\"app_launch\",\"instId\":\"dev-1\",\"appKey\":\"foot.desktop\"}");
+        check(launch != null && "app_launch".equals(launch.t)
+            && "dev-1".equals(launch.instId) && "foot.desktop".equals(launch.appKey), "parse app_launch");
+
+        /* buildAppListJson (enabled, reason omission/inclusion, escaping, 200 cap) */
+        List<CastProtocolLogic.AppLauncherItem> items = new ArrayList<>();
+        items.add(new CastProtocolLogic.AppLauncherItem("i1", "Dev \"Main\"", "foot.desktop", "Foot 终端"));
+        String appListOk = CastProtocolLogic.buildAppListJson(true, null, items);
+        check(appListOk.contains("\"t\":\"app_list\"") && appListOk.contains("\"enabled\":true"), "app_list header");
+        check(!appListOk.contains("\"reason\""), "app_list omits null reason");
+        check(appListOk.contains("\"instName\":\"Dev \\\"Main\\\"\"") && appListOk.contains("\"name\":\"Foot 终端\""),
+            "app_list escapes item fields");
+        check(CastProtocolLogic.parseMessage(appListOk) != null, "app_list parses cleanly as valid JSON");
+
+        String appListDisabled = CastProtocolLogic.buildAppListJson(false, "lan_disabled", Collections.emptyList());
+        check(appListDisabled.contains("\"enabled\":false") && appListDisabled.contains("\"reason\":\"lan_disabled\"")
+            && appListDisabled.contains("\"apps\":[]"), "app_list disabled with reason");
+
+        List<CastProtocolLogic.AppLauncherItem> many = new ArrayList<>();
+        for (int i = 0; i < 230; i++) {
+            many.add(new CastProtocolLogic.AppLauncherItem("i", "Inst", "app-" + i, "App " + i));
+        }
+        String appListCapped = CastProtocolLogic.buildAppListJson(true, "", many);
+        check(!appListCapped.contains("\"reason\""), "app_list omits empty reason");
+        check(appListCapped.contains("\"app-199\"") && !appListCapped.contains("\"app-200\""),
+            "app_list capped at MAX_LAUNCHER_APPS=200");
+
+        /* buildAppLaunchAckJson */
+        String ackJson = CastProtocolLogic.buildAppLaunchAckJson("dev-1", "foot.desktop", true, "started");
+        CastProtocolLogic.ControlMessage ackParsed = CastProtocolLogic.parseMessage(ackJson);
+        check(ackParsed != null && "app_launch_ack".equals(ackParsed.t)
+            && "dev-1".equals(ackParsed.instId) && "foot.desktop".equals(ackParsed.appKey)
+            && "started".equals(ackParsed.msg) && ackJson.contains("\"ok\":true"), "roundtrip app_launch_ack");
+
+        /* buildLayoutJson: empty tiles -> streams: [], culled tiles -> streamId:0 + zeroed atlas rect */
+        CastAtlasLogic.AtlasLayout emptyLay = CastAtlasLogic.pack(
+            1, Collections.emptyList(), null, CastProtocolLogic.CODEC_H264, 60, false);
+        String emptyJson = CastProtocolLogic.buildLayoutJson(emptyLay);
+        check(emptyJson.contains("\"streams\":[]") && emptyJson.contains("\"tiles\":[]"),
+            "empty layout emits empty streams array");
+        check(CastProtocolLogic.parseMessage(emptyJson) != null, "empty layout valid JSON");
+
+        List<CastAtlasLogic.Tile> mixed = Arrays.asList(
+            new CastAtlasLogic.Tile(1, 1, 0, 0, 1152, 1504, 688, 898, 201, "win1", "app1", 0, true, false),
+            new CastAtlasLogic.Tile(2, 0, 99, 88, 77, 66, 688, 898, 201, "win2", "app2", 0, false, false)
+        );
+        CastAtlasLogic.AtlasLayout mixedLay = new CastAtlasLogic.AtlasLayout(
+            3, 64, 1, CastProtocolLogic.CODEC_H264, 2416, 1504, 60, mixed);
+        String mixedJson = CastProtocolLogic.buildLayoutJson(mixedLay);
+        check(mixedJson.contains("\"streams\":[{\"id\":1,"), "mixed layout emits active stream");
+        check(mixedJson.contains("{\"winId\":2,\"streamId\":0,\"x\":0,\"y\":0,\"w\":0,\"h\":0,\"lw\":688,\"lh\":898,"),
+            "culled tile zeroes x/y/w/h while keeping lw/lh/scale");
+        check(CastProtocolLogic.parseMessage(mixedJson) != null, "mixed layout valid JSON");
+
+        CastAtlasLogic.AtlasLayout allCulledLay = new CastAtlasLogic.AtlasLayout(
+            4, 64, 1, CastProtocolLogic.CODEC_H264, 2416, 1504, 60,
+            Collections.singletonList(mixed.get(1)));
+        String allCulledJson = CastProtocolLogic.buildLayoutJson(allCulledLay);
+        check(allCulledJson.contains("\"streams\":[]"), "all-culled layout emits empty streams");
+    }
+
     private static void testOutboundQueueDropToNextIdr() {
         CastProtocolLogic.OutboundQueue q = new CastProtocolLogic.OutboundQueue(8, 2 * 1024 * 1024);
         byte[] small = new byte[128];
@@ -477,6 +618,7 @@ public final class CastProtocolLogicTest {
         testSelectBestLanIpv4();
         testAuthWsAndProfileNegotiation();
         testControlMessages();
+        testV11ExtensionsAndLauncherPolicy();
         testOutboundQueueDropToNextIdr();
         testExternalVectorsFileIfPresent();
         System.out.println("CastProtocolLogicTest: all " + passed + " checks passed");

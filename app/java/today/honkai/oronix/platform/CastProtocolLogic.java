@@ -9,9 +9,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import today.honkai.oronix.core.JsonStream;
 
 /**
@@ -53,6 +55,15 @@ public final class CastProtocolLogic {
 
     public static final List<String> DEFAULT_FEATURES = Collections.unmodifiableList(
         Arrays.asList("ime", "clipboard", "resize", "multi-window"));
+
+    public static final long LAUNCH_MIN_INTERVAL_MS = 1000L;
+    public static final int MAX_LAUNCHER_APPS = 200;
+    public static final int MAX_VISIBLE_IDS = 16;
+
+    private static final List<String> V11_FEATURES_BASE = Collections.unmodifiableList(
+        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set"));
+    private static final List<String> V11_FEATURES_LAUNCHER = Collections.unmodifiableList(
+        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "launcher"));
 
     public static final int DEFAULT_MAX_VIDEO_FRAMES = 8;
     public static final int DEFAULT_MAX_VIDEO_BYTES = 2 * 1024 * 1024;
@@ -505,6 +516,27 @@ public final class CastProtocolLogic {
         return PROFILE_ATLAS_HEVC.equals(profile);
     }
 
+    public static List<String> buildFeatures(boolean allowLauncher) {
+        return allowLauncher ? V11_FEATURES_LAUNCHER : V11_FEATURES_BASE;
+    }
+
+    public static boolean isLauncherAllowedForSession(boolean lanHttpActive, String peerIp, boolean allowLanLauncher) {
+        return !lanHttpActive || isLoopbackAddress(peerIp) || allowLanLauncher;
+    }
+
+    public static boolean isValidLauncherId(String s) {
+        if (s == null || s.isEmpty() || s.length() > 256) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7f) return false;
+        }
+        return true;
+    }
+
+    public static boolean canLaunchNow(long lastLaunchMs, long nowMs) {
+        return lastLaunchMs <= 0L || nowMs < lastLaunchMs || (nowMs - lastLaunchMs) >= LAUNCH_MIN_INTERVAL_MS;
+    }
+
     /* ======================== 4. JSON CONTROL ENCODERS ======================== */
 
     public static final class Stats {
@@ -544,26 +576,94 @@ public final class CastProtocolLogic {
         return sb.toString();
     }
 
+    public static final class AppLauncherItem {
+        public final String instId;
+        public final String instName;
+        public final String appKey;
+        public final String name;
+
+        public AppLauncherItem(String instId, String instName, String appKey, String name) {
+            this.instId = instId != null ? instId : "";
+            this.instName = instName != null ? instName : "";
+            this.appKey = appKey != null ? appKey : "";
+            this.name = name != null ? name : "";
+        }
+    }
+
+    public static String buildAppListJson(boolean enabled, String reason, List<AppLauncherItem> apps) {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"t\":\"app_list\",\"enabled\":").append(enabled);
+        if (reason != null && !reason.isEmpty()) {
+            sb.append(",\"reason\":");
+            appendJsonString(sb, reason);
+        }
+        sb.append(",\"apps\":[");
+        if (apps != null && !apps.isEmpty()) {
+            int emitted = 0;
+            for (AppLauncherItem item : apps) {
+                if (item == null) continue;
+                if (emitted >= MAX_LAUNCHER_APPS) break;
+                if (emitted > 0) sb.append(',');
+                sb.append("{\"instId\":");
+                appendJsonString(sb, item.instId);
+                sb.append(",\"instName\":");
+                appendJsonString(sb, item.instName);
+                sb.append(",\"appKey\":");
+                appendJsonString(sb, item.appKey);
+                sb.append(",\"name\":");
+                appendJsonString(sb, item.name);
+                sb.append('}');
+                emitted++;
+            }
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    public static String buildAppLaunchAckJson(String instId, String appKey, boolean ok, String msg) {
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("{\"t\":\"app_launch_ack\",\"instId\":");
+        appendJsonString(sb, instId != null ? instId : "");
+        sb.append(",\"appKey\":");
+        appendJsonString(sb, appKey != null ? appKey : "");
+        sb.append(",\"ok\":").append(ok)
+          .append(",\"msg\":");
+        appendJsonString(sb, msg != null ? msg : "");
+        sb.append('}');
+        return sb.toString();
+    }
+
+    /**
+     * Serializes an {@link CastAtlasLogic.AtlasLayout} into a JSON {@code layout} frame.
+     * Emits {@code streams: [...]} only when {@link CastAtlasLogic.AtlasLayout#hasVisibleTiles()} is true,
+     * and {@code streams: []} when no visible tiles exist. Culled tiles ({@code streamId == 0}) always
+     * serialize zeroed atlas coordinates while preserving their logical column dimensions and scale.
+     */
     public static String buildLayoutJson(CastAtlasLogic.AtlasLayout layout) {
         StringBuilder sb = new StringBuilder(512);
         sb.append("{\"t\":\"layout\",\"epoch\":").append(layout.epoch)
           .append(",\"gutter\":").append(layout.gutter)
-          .append(",\"streams\":[{\"id\":").append(layout.streamId)
-          .append(",\"codec\":");
-        appendJsonString(sb, layout.codec);
-        sb.append(",\"w\":").append(layout.canvasW)
-          .append(",\"h\":").append(layout.canvasH)
-          .append(",\"fps\":").append(layout.fps)
-          .append("}],\"tiles\":[");
+          .append(",\"streams\":[");
+        if (layout.hasVisibleTiles()) {
+            sb.append("{\"id\":").append(layout.streamId)
+              .append(",\"codec\":");
+            appendJsonString(sb, layout.codec);
+            sb.append(",\"w\":").append(layout.canvasW)
+              .append(",\"h\":").append(layout.canvasH)
+              .append(",\"fps\":").append(layout.fps)
+              .append('}');
+        }
+        sb.append("],\"tiles\":[");
         for (int i = 0; i < layout.tiles.size(); i++) {
             if (i > 0) sb.append(',');
             CastAtlasLogic.Tile t = layout.tiles.get(i);
+            boolean culled = t.streamId <= 0;
             sb.append("{\"winId\":").append(t.winId)
-              .append(",\"streamId\":").append(t.streamId)
-              .append(",\"x\":").append(t.x)
-              .append(",\"y\":").append(t.y)
-              .append(",\"w\":").append(t.w)
-              .append(",\"h\":").append(t.h)
+              .append(",\"streamId\":").append(culled ? 0 : t.streamId)
+              .append(",\"x\":").append(culled ? 0 : t.x)
+              .append(",\"y\":").append(culled ? 0 : t.y)
+              .append(",\"w\":").append(culled ? 0 : t.w)
+              .append(",\"h\":").append(culled ? 0 : t.h)
               .append(",\"lw\":").append(t.lw)
               .append(",\"lh\":").append(t.lh)
               .append(",\"scale\":").append(formatScale(t.scale()))
@@ -712,9 +812,87 @@ public final class CastProtocolLogic {
         public long t0;
         public long serverUs;
         public Stats stats;
+
+        /* Aquicast v1.1 additive fields: client_hello viewport hint, viewport active-set, launcher */
+        public final int vw;
+        public final int vh;
+        public final double dpr;
+        public final int cols;
+        public final List<Integer> visible;
+        public final String instId;
+        public final String appKey;
+
+        public ControlMessage() {
+            this.vw = 0;
+            this.vh = 0;
+            this.dpr = 0.0;
+            this.cols = 1;
+            this.visible = Collections.emptyList();
+            this.instId = "";
+            this.appKey = "";
+        }
+
+        private ControlMessage(ControlMessage src, int vw, int vh, double dpr, int cols,
+                               List<Integer> visible, String instId, String appKey) {
+            this.t = src.t;
+            this.v = src.v;
+            this.auth = src.auth;
+            this.profiles = src.profiles;
+            this.features = src.features;
+            this.profile = src.profile;
+            this.emitter = src.emitter;
+            this.maxStreams = src.maxStreams;
+            this.maxTexSize = src.maxTexSize;
+            this.maxFps = src.maxFps;
+            this.code = src.code;
+            this.msg = src.msg;
+            this.epoch = src.epoch;
+            this.gutter = src.gutter;
+            this.winId = src.winId;
+            this.streamId = src.streamId;
+            this.op = src.op;
+            this.reason = src.reason;
+            this.title = src.title;
+            this.imeActive = src.imeActive;
+            this.w = src.w;
+            this.h = src.h;
+            this.scale = src.scale;
+            this.focused = src.focused;
+            this.hasFocused = src.hasFocused;
+            this.x = src.x;
+            this.y = src.y;
+            this.hasPos = src.hasPos;
+            this.dx = src.dx;
+            this.dy = src.dy;
+            this.btn = src.btn;
+            this.id = src.id;
+            this.src = src.src;
+            this.discrete = src.discrete;
+            this.ts = src.ts;
+            this.down = src.down;
+            this.mods = src.mods;
+            this.locked = src.locked;
+            this.commit = src.commit;
+            this.preedit = src.preedit;
+            this.cursor = src.cursor;
+            this.delBefore = src.delBefore;
+            this.delAfter = src.delAfter;
+            this.text = src.text;
+            this.seq = src.seq;
+            this.t0 = src.t0;
+            this.serverUs = src.serverUs;
+            this.stats = src.stats;
+            this.vw = vw;
+            this.vh = vh;
+            this.dpr = dpr;
+            this.cols = cols;
+            this.visible = visible != null ? visible : Collections.emptyList();
+            this.instId = instId != null ? instId : "";
+            this.appKey = appKey != null ? appKey : "";
+        }
     }
 
-    /** Parses any Aquicast v1 JSON control message using {@link JsonStream}, ignoring unknown fields. */
+    /** Parses any Aquicast v1 / v1.1 JSON control message using {@link JsonStream}, ignoring unknown fields. */
     public static ControlMessage parseMessage(String json) {
         if (json == null || json.isEmpty()) return null;
         try {
@@ -722,6 +900,13 @@ public final class CastProtocolLogic {
             if (js.peekNonWs() != '{') return null;
             js.expect('{');
             ControlMessage m = new ControlMessage();
+            int vw = 0;
+            int vh = 0;
+            double dpr = 0.0;
+            int cols = 1;
+            List<Integer> visible = Collections.emptyList();
+            String instId = "";
+            String appKey = "";
             while (!js.tryConsume('}')) {
                 String k = js.readString();
                 js.expect(':');
@@ -748,6 +933,17 @@ public final class CastProtocolLogic {
                     case "imeActive":  m.imeActive = readBoxedBoolOrNull(js); break;
                     case "w":          m.w = (int) Math.round(js.readDoubleOrSkip()); break;
                     case "h":          m.h = (int) Math.round(js.readDoubleOrSkip()); break;
+                    case "vw":         vw = (int) Math.round(js.readDoubleOrSkip()); break;
+                    case "vh":         vh = (int) Math.round(js.readDoubleOrSkip()); break;
+                    case "dpr":        dpr = js.readDoubleOrSkip(); break;
+                    case "cols": {
+                        int c = (int) js.readLongOrSkip();
+                        if (c > 0) cols = Math.max(1, Math.min(2, c));
+                        break;
+                    }
+                    case "visible":    visible = readVisibleIdsOrSkip(js); break;
+                    case "instId":     instId = nn(readStringOrNull(js)); break;
+                    case "appKey":     appKey = nn(readStringOrNull(js)); break;
                     case "scale":      m.scale = js.readDoubleOrSkip(); break;
                     case "focused":    m.focused = js.readBooleanOrSkip(); m.hasFocused = true; break;
                     case "x":          m.x = js.readDoubleOrSkip(); m.hasPos = true; break;
@@ -777,7 +973,7 @@ public final class CastProtocolLogic {
                 if (!js.tryConsume(',')) { js.expect('}'); break; }
             }
             if (js.peekNonWs() >= 0 || m.t.isEmpty()) return null;
-            return m;
+            return new ControlMessage(m, vw, vh, dpr, cols, visible, instId, appKey);
         } catch (IOException e) {
             return null;
         }
@@ -813,6 +1009,30 @@ public final class CastProtocolLogic {
             if (!js.tryConsume(',')) { js.expect(']'); break; }
         }
         return out;
+    }
+
+    private static List<Integer> readVisibleIdsOrSkip(JsonStream js) throws IOException {
+        if (js.peekNonWs() != '[') {
+            js.skipValue(0);
+            return Collections.emptyList();
+        }
+        js.expect('[');
+        List<Integer> out = new ArrayList<>();
+        Set<Integer> seen = new HashSet<>();
+        while (!js.tryConsume(']')) {
+            int b = js.peekNonWs();
+            if ((b >= '0' && b <= '9') || b == '-') {
+                long v = js.readLongOrSkip();
+                if (v > 0L && v <= Integer.MAX_VALUE && out.size() < MAX_VISIBLE_IDS) {
+                    int id = (int) v;
+                    if (seen.add(id)) out.add(id);
+                }
+            } else {
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) { js.expect(']'); break; }
+        }
+        return out.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(out);
     }
 
     private static Stats readStatsOrNull(JsonStream js) throws IOException {

@@ -242,6 +242,7 @@ test-java:
 			app/java/today/honkai/oronix/platform/AudioFocusLogic.java \
 			app/java/today/honkai/oronix/platform/CastAtlasLogic.java \
 			app/java/today/honkai/oronix/platform/CastProtocolLogic.java \
+			app/java/today/honkai/oronix/platform/CastWebLogic.java \
 			app/java/today/honkai/oronix/platform/DiagnosticsLogic.java \
 			app/java/today/honkai/oronix/platform/ReliabilityLogic.java \
 			app/java/today/honkai/oronix/portal/DbusCodec.java \
@@ -274,6 +275,7 @@ test-java:
 			app/test/today/honkai/oronix/platform/AudioFocusLogicTest.java \
 			app/test/today/honkai/oronix/platform/CastAtlasLogicTest.java \
 			app/test/today/honkai/oronix/platform/CastProtocolLogicTest.java \
+			app/test/today/honkai/oronix/platform/CastWebLogicTest.java \
 			app/test/today/honkai/oronix/platform/DiagnosticsLogicTest.java \
 			app/test/today/honkai/oronix/platform/ReliabilityLogicTest.java \
 			app/test/today/honkai/oronix/portal/DbusCodecTest.java \
@@ -305,6 +307,7 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.platform.AudioFocusLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.platform.CastAtlasLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.platform.CastProtocolLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.platform.CastWebLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.platform.DiagnosticsLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.platform.ReliabilityLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.portal.DbusCodecTest && \
